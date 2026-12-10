@@ -5724,8 +5724,10 @@ class Daemon:
             return
         box = self.__dict__.setdefault("_spill_box", {})
         job = getattr(self, "_spill_health", None)
-        if time.time() - getattr(self, "_spill_cycle_at", 0.0) >= spillhealth.EVERY_S and not (job and job.is_alive()):
-            self._spill_cycle_at = time.time()   # the hook is asked as often as a host is probed, not every minute
+        now = time.time()   # a full cycle every EVERY_S; between them only a failed host that is due to retry
+        if (now - getattr(self, "_spill_cycle_at", 0.0) >= spillhealth.EVERY_S or any(
+                spillhealth.read(*x).get("fails") and spillhealth.due(*x, now) for x in t)) and not (job and job.is_alive()):
+            self._spill_cycle_at = now
             self._spill_health = threading.Thread(target=spillhealth.cycle, args=(self.p, self.cfg, t, box), daemon=True, name="spill-health")
             self._spill_health.start()
         if "go" in box:   # only a host the hook let go is acted on: none before its first answer

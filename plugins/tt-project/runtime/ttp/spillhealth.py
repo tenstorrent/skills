@@ -14,8 +14,10 @@ cannot run without a copy of its commit, so the import then runs without it.
 
 Results are shared by every project on this machine (checkspill.claim_dir, one file per host and wrapper),
 so a host other projects share is probed once per EVERY_S, by whichever daemon gets its lock first (probe,
-in a thread). Each project's daemon then applies them (apply, its own step): a failing host gets
-checkspill's quarantine (kind "health", renewed on each failing result) and one event when it goes out; only
+in a thread). A host whose last probe failed is probed again sooner (due: after RETRY_S, doubling with each
+failure in a row up to RETRY_MAX_S; one pass does not reset the count, so a host that flaps keeps backing off),
+so a route that came back returns to the pool in minutes. Each project's daemon then applies them (apply, its
+own step): a failing host gets checkspill's quarantine (kind "health", renewed on each failing result) and one event when it goes out; only
 a passing result lifts it (checkspill.lift), never its time, and never a strikes quarantine. Hosts that reach
 their host through a forwarded loopback route (its ssh HostName is 127.0.0.0/8, ::1 or localhost) and failed
 to connect are the workstation tunnel being down, not a fault there: they go out quietly, with one low event
@@ -37,6 +39,7 @@ from pathlib import Path
 from . import checkspill, netwait, project, remotecheck, runnerenv
 
 EVERY_S = 600
+RETRY_S, RETRY_MAX_S = 60, 240   # a host that failed is probed again after RETRY_S, doubling per failure up to RETRY_MAX_S
 PROBE_TIMEOUT_S = 120   # the first probe on a host may build the pinned env there
 KIND = "health"
 WHERE = ".ttp-spill-health"
@@ -108,12 +111,21 @@ def check(host: str, wrap: list[str], build: bool = True) -> dict:
     return {"state": "fail", "why": f"{why}: {tail}" if tail else why}
 
 
+def due(host: str, wrap: list[str], build: bool, now: float) -> bool:
+    """Whether `host`'s shared result is old enough to probe again: EVERY_S, or after a failure RETRY_S doubled per
+    failure in a row (a pass keeps the count; a second pass in a row clears it; the same shape as checkspill.backoff_s)."""
+    r = read(host, wrap, build)
+    n = int(r.get("fails") or 0)
+    wait = EVERY_S if r.get("state") == "ok" or n < 1 else min(RETRY_MAX_S, RETRY_S * 2 ** min(n - 1, 8))
+    return now - float(r.get("at") or 0) >= wait
+
+
 def probe(targets: list[tuple[str, list[str], bool]], now: float | None = None) -> None:
-    """Probe each (host, wrap, build) whose shared result is older than EVERY_S; a host another daemon is probing
-    is left to it. Runs in a thread: it writes only the shared result files."""
+    """Probe each (host, wrap, build) that is due; a host another daemon is probing is left to it. Runs in a
+    thread: it writes only the shared result files."""
     for host, wrap, build in targets:
         now_ = time.time() if now is None else now
-        if now_ - float(read(host, wrap, build).get("at") or 0) < EVERY_S:
+        if not due(host, wrap, build, now_):
             continue
         f = _file(host, wrap, build)
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -122,9 +134,12 @@ def probe(targets: list[tuple[str, list[str], bool]], now: float | None = None) 
                 fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 continue
-            if now_ - float(read(host, wrap, build).get("at") or 0) < EVERY_S:
+            if not due(host, wrap, build, now_):
                 continue
-            project.durable_write(f, json.dumps({**check(host, wrap, build), "at": now_}))
+            before, res = read(host, wrap, build), check(host, wrap, build)
+            n = int(before.get("fails") or 0)
+            fails = n + 1 if res["state"] == "fail" else 0 if res["state"] == "ok" and before.get("state") == "ok" else n
+            project.durable_write(f, json.dumps({**res, "at": now_, "fails": fails}))
 
 
 def targets(cfg: dict | None, p=None) -> list[tuple[str, list[str], bool]]:

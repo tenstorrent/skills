@@ -6096,6 +6096,90 @@ def test_tunnel_down_spill_hosts_stay_out_quietly_with_one_bridge_event_and_a_re
         "no per-host back event for the tunnel hosts"
 
 
+def _retry_setup(env, tmp_path, monkeypatch):
+    """Three spill hosts, spill-a failing its health probe by the returned `res`; the probes run are counted in `seen`."""
+    from ttp import machines, spillhealth
+    hosts = ["spill-a", "spill-b", "spill-c"]
+    p = _health_setup(env, tmp_path, monkeypatch, hosts)
+    for h in hosts:
+        machines.add(h)
+    res, seen = {"spill-a": {"state": "fail", "why": "ssh failed: timed out"}}, []
+
+    def check(h, w, *_):
+        seen.append(h)
+        return res.get(h, {"state": "ok", "why": ""})
+    monkeypatch.setattr(spillhealth, "check", check)
+    return p, res, seen
+
+
+def test_a_quarantined_spill_host_that_answers_again_returns_within_minutes(env, tmp_path, monkeypatch):
+    """cells: spill_health_retry. A host that failed its health probe is probed again after RETRY_S, not EVERY_S,
+    and a passing probe lifts it; the healthy hosts are not probed before EVERY_S."""
+    from ttp import checkspill, spillhealth
+    p, res, seen = _retry_setup(env, tmp_path, monkeypatch)
+    cfg, now = p.config(), time.time()
+    spillhealth.probe(spillhealth.targets(cfg), now)
+    assert spillhealth.apply(p, cfg, now) == ["spill-a"] and checkspill.quarantined(p, "spill-a")
+    res.clear()
+    t = now + spillhealth.RETRY_S - 1
+    spillhealth.probe(spillhealth.targets(cfg), t)
+    assert checkspill.quarantined(p, "spill-a"), "not due yet"
+    t = now + spillhealth.RETRY_S + 1
+    spillhealth.probe(spillhealth.targets(cfg), t)
+    assert spillhealth.apply(p, cfg, t) == ["spill-a"] and not checkspill.quarantined(p, "spill-a")
+    assert seen.count("spill-b") == 1 and seen.count("spill-a") == 2
+
+
+def test_a_spill_host_that_keeps_failing_is_probed_with_a_doubling_backoff_up_to_a_cap(env, tmp_path, monkeypatch):
+    """cells: spill_health_backoff. A host failing again and again is probed after RETRY_S, 2x, 4x, ... never past
+    RETRY_MAX_S, and stays quarantined with one event."""
+    from ttp import checkspill, spillhealth
+    p, res, seen = _retry_setup(env, tmp_path, monkeypatch)
+    cfg, t = p.config(), time.time()
+    gaps, last = [], None
+    for _ in range(7000):
+        t += 1
+        before = len(seen)
+        spillhealth.probe(spillhealth.targets(cfg), t)
+        if "spill-a" in seen[before:]:
+            gaps.append(round(t - last) if last else 0)
+            last = t
+            spillhealth.apply(p, cfg, t)
+        if len(gaps) == 7:
+            break
+    assert gaps[1:] == [min(spillhealth.RETRY_MAX_S, spillhealth.RETRY_S * 2 ** i) for i in range(6)], gaps
+    assert gaps[-1] == spillhealth.RETRY_MAX_S < spillhealth.EVERY_S
+    assert checkspill.quarantined(p, "spill-a") and len(_spill_events(p, "Spill host spill-a failed its health check")) == 1
+
+
+def test_a_flapping_spill_host_keeps_its_failure_count_through_a_single_pass(env, tmp_path, monkeypatch):
+    """cells: spill_health_flap. A pass after a failure lifts the host but keeps the count, so its next failure is
+    retried later than the last; a second pass in a row clears the count."""
+    from ttp import spillhealth
+    p, res, seen = _retry_setup(env, tmp_path, monkeypatch)
+    cfg, t = p.config(), time.time()
+    tg = spillhealth.targets(cfg)[0]
+    assert tg[0] == "spill-a"
+
+    def fails():
+        return spillhealth.read(*tg).get("fails")
+
+    def run(fail):
+        nonlocal t
+        t += spillhealth.EVERY_S + 1
+        res.clear()
+        res.update({"spill-a": {"state": "fail", "why": "ssh failed"}} if fail else {})
+        spillhealth.probe([tg], t)
+    for want, fail in [(1, True), (1, False), (2, True), (2, False), (0, False)]:
+        run(fail)
+        assert fails() == want
+    run(True)
+    assert not spillhealth.due(*tg, t + spillhealth.RETRY_S - 1) and spillhealth.due(*tg, t + spillhealth.RETRY_S)
+    run(False)
+    run(True)
+    assert not spillhealth.due(*tg, t + spillhealth.RETRY_S) and spillhealth.due(*tg, t + 2 * spillhealth.RETRY_S)
+
+
 def test_a_health_quarantine_whose_time_ends_while_the_probe_still_fails_stays_out_until_a_pass(
         env, tmp_path, monkeypatch):
     """cells: spill_health_stays. A health quarantine whose time has run out while its host still fails its probe
@@ -6257,6 +6341,33 @@ def test_the_daemon_probes_spill_host_health_in_a_thread_and_acts_on_it(env, tmp
     d.check_spill_health()
     assert "health check failed (no python3)" in checkspill.quarantined(p, "check-host-a")
     assert not checkspill.quarantined(p, "check-host-b")
+
+
+def test_the_daemon_probes_a_failed_spill_host_again_between_full_rounds_and_lifts_it(env, tmp_path, monkeypatch):
+    """Daemon.check_spill_health: right after a full round, a failed host that is due to retry starts a probe round
+    of its own, and its pass lifts the quarantine."""
+    from ttp import checkspill, spillhealth
+    from ttp import daemon as dm
+    p = _health_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    res = {"check-host-a": {"state": "fail", "why": "no python3"}}
+    monkeypatch.setattr(spillhealth, "check", lambda h, w, *_: res.get(h, {"state": "ok", "why": ""}))
+    monkeypatch.setenv("TTP_TEST_SPILL_HEALTH", "1")
+    d = dm.Daemon(p.base)
+    d.check_spill_health()
+    d._spill_health.join(10)
+    d._spill_health_at = 0.0
+    d.check_spill_health()
+    assert checkspill.quarantined(p, "check-host-a")
+    res.clear()
+    tg = spillhealth.targets(p.config())[0]
+    r = spillhealth.read(*tg)
+    spillhealth._file(*tg).write_text(json.dumps({**r, "at": r["at"] - spillhealth.RETRY_S - 1}))
+    d._spill_health_at = 0.0
+    d.check_spill_health()   # no full round is due: the retry starts this one
+    d._spill_health.join(10)
+    d._spill_health_at = 0.0
+    d.check_spill_health()
+    assert not checkspill.quarantined(p, "check-host-a")
 
 
 def test_a_paused_or_held_spill_host_gets_no_health_probe_quarantine_or_event(env, tmp_path, monkeypatch):
