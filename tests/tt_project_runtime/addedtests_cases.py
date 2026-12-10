@@ -374,3 +374,34 @@ def test_a_check_that_collects_none_leaves_the_test_to_the_next_check(tmp_path):
     assert [c for c, _, _ in seen] == ["pytest -q tests/test_mod.py", "pytest -q tests/other.py"]
     assert seen[0][1] == "clean-a" and seen[1][1] == "clean-b"   # each check runs in its own tree
     assert seen[0][2] == [["tests/other.py", "test_new"]] and seen[1][2] == seen[0][2]
+
+
+def test_the_rerun_of_a_nested_run_is_ended_by_the_outer_run_when_the_inner_runner_is_killed(
+        env, tmp_path, monkeypatch):
+    # `ttp checks` run inside a check of an outer run (a test worker) is killed while the added test hangs
+    # in its rerun: the rerun child, in a session of its own, carries the outer token too.
+    from ttp import checkreap
+    pidf = tmp_path / "rerun.pid"
+    body = ("\n\ndef test_new():\n    import os, time\n    if _bump():\n        open(%r, 'w').write(str(os.getpid()))\n"
+            "        time.sleep(120)\n" % str(pidf))
+    _added_repo(env, tmp_path, monkeypatch, body)
+    inner = ("import subprocess, sys; from ttp import addedtests, cli\n"
+             "base = subprocess.run(['git', 'rev-parse', 'HEAD~1'], capture_output=True, text=True).stdout.strip()\n"
+             "cli._checks_base = lambda *a: base\naddedtests.SPREAD = False\n"
+             "cli.main(['checks', '--', sys.argv[1]])")
+    outer = checkreap.token()
+    runner = subprocess.Popen([sys.executable, "-c", inner, _ADDED_CHECK], env={
+        **os.environ, checkreap.MARKER: outer, "PYTHONPATH": str(RUNTIME)},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    pid = None
+    try:
+        pid = int(_reap_wait_file(pidf, timeout=90))
+        runner.kill()
+        runner.wait()
+        assert _reap_live(pid), "the rerun child should outlive its killed runner (nothing has reaped it yet)"
+        assert checkreap.reap(outer, grace_s=5)[1] == 0
+        assert not _reap_live(pid), "the outer run left the rerun of its inner run alive"
+    finally:
+        _reap_kill(runner)
+        if pid and _reap_live(pid):
+            os.kill(pid, signal.SIGKILL)
