@@ -7009,10 +7009,11 @@ def test_a_spill_probe_with_too_little_of_its_window_left_is_not_probed_and_neve
     assert ssh == [] and failed == []
 
 
-def test_ttp_checks_host_a_spill_host_runs_every_check_behind_checks_spill_wrap_cmd(env, tmp_path, monkeypatch):
+def test_ttp_checks_host_a_spill_host_runs_every_check_behind_checks_spill_wrap_cmd(env, tmp_path, monkeypatch, capsys):
     """`ttp checks --host <spill host>` runs the checks behind checks.spill_wrap_cmd as the automatic spill does
     (a check's own spill_wrap_cmd first), and unchanged when none is set; a check host that is no spill host
     never gets the wrapper."""
+    import pytest
     from ttp import checkspill, cli
     p, run, log = _host_pick_setup(env, tmp_path, monkeypatch)
     monkeypatch.setattr(checkspill, "allowed", lambda *a: "")
@@ -7033,6 +7034,13 @@ def test_ttp_checks_host_a_spill_host_runs_every_check_behind_checks_spill_wrap_
     assert ran("box1") == ["wrapped=no"]
     p.set_config("delivery.push_checks", [own])
     assert ran("spill1") == ["wrapped=own"]
+    p.set_config("delivery.push_checks", [cmd])
+    p.set_config("checks.spill_wrap_cmd", "env 'unclosed")
+    log.unlink(missing_ok=True)
+    with pytest.raises(SystemExit) as bad:
+        cli.main(["checks", "--fresh", "--host", "spill1"])
+    assert bad.value.code == 1 and not log.exists()   # a wrapper that does not parse: nothing ran
+    assert "does not parse" in capsys.readouterr().err
 
 
 def test_remote_ssh_limits_outlast_a_slow_login(monkeypatch):
