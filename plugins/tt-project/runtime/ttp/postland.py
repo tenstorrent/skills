@@ -615,13 +615,13 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
             load_reason = _local_load_why()
             if not load_reason:
                 return ""
-            if time.monotonic() >= deadline:
+            if checkcap.waiters():   # post-landing checks are asynchronous: they rank behind every waiting check
                 stopped.append(load_reason)
-                return f"its {budget:g} s local post-landing slot budget ended under host load: {load_reason}"
-            if checkcap.landing_ticket_waits():   # a landing check waits under the same load: it goes first
-                stopped.append(load_reason)
-                return f"a landing check waits for a checks slot under host load: {load_reason}"
-            return ""
+                return f"a check waits for a checks slot under host load: {load_reason}"
+            if time.monotonic() < deadline:
+                return ""
+            stopped.append(load_reason)
+            return f"its {budget:g} s local post-landing slot budget ended under host load: {load_reason}"
         grant = slot.env()
         n = str(grant.get(testslots.SLOTS_ENV) or "")
         n = min(workers, int(n)) if workers and n.isdigit() and int(n) > 0 else min(workers, os.cpu_count() or 1)
@@ -637,8 +637,8 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
         if rc == 0:   # a spill host's first cap when it has no run yet: the run's own time, not its slot wait
             checkwall.record_spill(p.state, cmd, "this host", held)
         if stopped:
-            say(f"local post-landing checks released their slot (slot budget {budget:g} s, or a landing check "
-                "waiting) under host load; the run is re-queued to spill")
+            say(f"local post-landing checks released their slot (a check waiting, or the {budget:g} s slot budget "
+                "passed) under host load; the run is re-queued to spill")
             return gatejudge.BUSY
         return rc
 
