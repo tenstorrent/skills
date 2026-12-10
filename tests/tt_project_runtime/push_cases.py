@@ -13300,7 +13300,8 @@ def test_a_host_with_no_git_credential_takes_the_push_record_and_never_fails_a_c
         (p.state / push.DETACHED / f"t{tid}-x.json").write_text(json.dumps(
             {**marker, "status": "failed", "exit": 1, "sha": None}))
         state, why = pushclaim.check_all(p, pushclaim.marker_claims(p, tid, 7))[:2]
-        assert state == pushclaim.MISSING and "ended failed" in why, why
+        # Failed, but this host never read the remote: unverifiable, never "not on the remote".
+        assert state == pushclaim.UNVERIFIABLE and "ended failed" in why and "not on" not in why, why
     else:   # the remote answered: it has no such branch, record or not
         assert task["status"] != "done" and res["status"] == "failed", (task["status"], res)
         assert "claimed a push that is not on the remote" in res["summary"], res

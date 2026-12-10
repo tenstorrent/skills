@@ -829,7 +829,10 @@ def _check_marker(p, c: dict, cache: dict) -> tuple[str, str]:
             state, said = fork
         if state == CONFIRMED:
             return state, f"{said} (pushed another way after {c['source']} ended {status})"
-        if state == UNKNOWN and not no_credential(said):   # unread for want of a credential: its record decides
+        if state == UNKNOWN and no_credential(said):   # its failed record decides; the remote was never read
+            return UNVERIFIABLE, (f"{c['source']} ended {status or 'without an outcome'} ({why[:200]}) and "
+                                  f"{short_ref(*to)} could not be read here ({said})")
+        if state == UNKNOWN:
             return state, said
     return (MISSING if m.get("exit") is not None else UNVERIFIABLE), (
         f"{c['source']} ended {status or 'without an outcome'} ({why[:200]}) and "
