@@ -143,6 +143,19 @@ def test_a_landing_that_left_a_tasks_commits_out_reads_dropped_until_its_change_
     assert landed.landed_at(p.db, lost) is not None
 
 
+def test_a_done_batch_member_with_a_landed_result_and_no_landing_rows_lands_when_it_is_done(env):
+    """A batch member's hand-off says it landed (res['landed']); with no push record of its own it lands
+    when it is done: landed_at answers that time (it raised NameError) and landed_whens carries it."""
+    from ttp import landed
+    p = make(env)
+    lead = p.db.add_task("lead", "s", kind="code", status="done", branch="ttp/t-lead")
+    tid = p.db.add_task("member", "s", kind="code", status="done", branch="ttp/t-lead")
+    p.db.update_task(tid, result=json.dumps({"landed": True, "batch": {"lead": lead, "members": [lead, tid]}}))
+    at = landed.landed_at(p.db, tid)
+    assert at == float(p.db.task(tid)["updated"]), at
+    assert landed.landed_whens(p, [tid])[tid] is not None
+
+
 def test_a_supersession_recorded_after_a_drop_verdict_wins_the_sha_back_until_a_later_drop(env, monkeypatch):
     """A drop verdict hides a sha only until a supersession for the same sha is recorded after it, and
     a drop recorded after the supersession wins the sha back: the record times decide, the same
@@ -2345,6 +2358,31 @@ def test_the_push_result_probe_reports_a_running_marker_with_a_bad_start_as_fail
         held.close()
     out = capsys.readouterr().out
     assert "not pushed (malformed marker" in out, out
+
+def test_the_push_result_of_a_failed_marker_says_failed_not_what_its_log_said_earlier(env, capsys):
+    """A push that ended still waiting for the workstation (exit 75, no reason) is a failed record: its
+    result leads with the failure and labels the log tail, which holds the earlier 'queued for the
+    workstation' line; finished stays 0 (the probe contract) and `--pushed` says 3."""
+    from ttp import push
+    p = make(env)
+    folder = p.state / push.DETACHED
+    folder.mkdir(parents=True)
+    log = folder / "x.log"
+    log.write_text("ttp push: origin/b is queued for the workstation (delivery.gh_route is workstation): "
+                   "run this push again for the answer\n")
+    marker = folder / "x.json"
+    marker.write_text(json.dumps({"id": "x", "status": "failed", "exit": push.BUSY, "log": str(log),
+                                  "ended": 1.0}))
+    assert push.result(marker) == 0
+    out = capsys.readouterr().out
+    first = out.splitlines()[0]
+    assert first.startswith("ttp push: failed, not pushed (exit 75") and "queued" not in first, out
+    assert out.index("last lines of its log") < out.index("queued for the workstation"), out
+    assert push.result(marker, pushed_only=True) == push.NOT_PUSHED
+    marker.write_text(json.dumps({"id": "x", "status": "queued", "queued": time.time(), "log": str(log)}))
+    capsys.readouterr()
+    assert push.result(marker) == 1 and "queued for the daemon" in capsys.readouterr().out
+
 
 def test_runs_carry_the_daemons_pid_namespace(env):
     from ttp import push

@@ -6702,9 +6702,12 @@ def result(marker: Path, pushed_only: bool = False) -> int:
             print(f"ttp push: warning: {after_words(a)}; the push stands")
     else:
         why = m.get("reason") or f"exit {m.get('exit')}"
-        print(f"ttp push: not pushed ({why}); log: {m.get('log')}")
+        if m.get("exit") == BUSY and not m.get("reason"):
+            why += ": it ended still waiting (a lock, or the workstation's answer) and published nothing"
+        print(f"ttp push: failed, not pushed ({why}); log: {m.get('log')}")
         tail = _tail(m.get("log"))
-        if tail:
+        if tail:   # earlier log lines ('queued for the workstation') say how far it got, not where it stands
+            print("ttp push: last lines of its log:")
             print(tail)
         return NOT_PUSHED if pushed_only else 0
     return 0
