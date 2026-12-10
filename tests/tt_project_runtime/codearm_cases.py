@@ -1682,11 +1682,56 @@ def test_a_spec_about_a_policy_file_or_term_is_policy_class_and_replay_14s_case_
     assert policyfiles.task_reason(_PF_LIST, t("x", "touch gate.py"))
     for term in ("add an audit record for each refusal", "tighten the review gate", "the budget cap check",
                  "change the push queue batching", "the ask gate wording", "a charter gate for tags"):
-        assert policyfiles.task_reason([], t("x", term)).startswith("policy term"), term
+        assert policyfiles.task_reason([], t(term)).startswith("policy term"), term
+        assert not policyfiles.task_reason([], t("x", term)), term   # only the title counts: specs repeat these words
     # ordinary specs, including the boilerplate every spec carries, are not policy
     assert not policyfiles.task_reason(_PF_LIST, t("tidy the helper", "rename a variable in util.py; land with `ttp push`; "
                                                                        "the approved head is pushed. See Daemon docs."))
     assert not policyfiles.task_reason(_PF_LIST, t("x", "uses os.path.join and json.dumps in helpers.py"))
+
+
+def test_policy_list_review_tier_is_read_apart_and_load_returns_only_the_stay_tier(tmp_path):
+    from ttp import policyfiles
+    (tmp_path / policyfiles.FILE).write_text(
+        "guard.py  # stay by default\n[review]\nbig.py  # mixed module\nsrc/**/wide.py\n[stay]\npush.py\n")
+    assert policyfiles.load_tiers(tmp_path) == (["guard.py", "push.py"], ["big.py", "src/**/wide.py"])
+    assert policyfiles.load(tmp_path) == ["guard.py", "push.py"]   # every stay and bounce check reads this one
+    assert policyfiles.load_tiers(tmp_path / "missing") == ([], [])
+    (tmp_path / policyfiles.FILE).write_text("[review]\nbig.py\n")
+    assert policyfiles.load(tmp_path) == []   # a list of review files only has no stay tier
+
+
+def test_a_task_naming_a_review_tier_file_takes_the_coin_and_is_not_bounced(env, tmp_path):
+    from ttp import codearm, policyfiles
+    p = make(env)
+    (p.harness / policyfiles.FILE).write_text("src/rt/*guard.py\n[review]\nsrc/rt/daemon.py\n")
+    stay = policyfiles.load(p.harness)
+    cfg = _ca_cfg(glm={**_CA_GLM, "harness": "mini-swe-agent"})
+    assert codearm.choose(p.db, cfg, _ca_task(p, "Where: src/rt/daemon.py"), "standard",
+                          policy=stay)["arm"] == "glm"
+    named = _ca_task(p, "Where: src/rt/runguard.py")
+    assert codearm.choose(p.db, cfg, named, "standard", policy=stay)["why"].startswith("policy: names")
+    assert policyfiles.bounce_diff(p, p.db.task(named["id"]), stay, {"src/rt/daemon.py": 3}) == ""
+    assert policyfiles.bounce_diff(p, p.db.task(named["id"]), stay, {"src/rt/runguard.py": 3}).startswith("policy files")
+
+
+def test_the_review_note_names_review_tier_files_on_any_project_and_stay_files_only_where_glm_work_covers(
+        env, monkeypatch):
+    from ttp import glmwork, policyfiles
+    p = make(env)
+    (p.harness / policyfiles.FILE).write_text("src/rt/*guard.py\n[review]\nsrc/rt/daemon.py\n")
+    task = _ca_task(p)
+    changed = {"src/rt/daemon.py": 2, "src/rt/runguard.py": 1, "src/other.py": 1}
+    monkeypatch.setattr(policyfiles, "task_diff", lambda *_a: (None, changed, ""))
+    monkeypatch.setattr(glmwork, "settings", lambda cfg: {})
+    line = policyfiles.review_line(p, task, "br")
+    assert "src/rt/daemon.py" in line and "runguard" not in line
+    monkeypatch.setattr(glmwork, "settings", lambda cfg: {"share": 1})
+    line = policyfiles.review_line(p, task, "br")
+    assert "src/rt/daemon.py" in line and "src/rt/runguard.py" in line and "src/other.py" not in line
+    (p.harness / policyfiles.FILE).write_text("src/rt/*guard.py\n")
+    monkeypatch.setattr(glmwork, "settings", lambda cfg: {})
+    assert policyfiles.review_line(p, task, "br") == ""
 
 
 def test_a_policy_class_task_never_takes_the_coin_and_shows_opus_with_the_reason(env):
@@ -1704,7 +1749,7 @@ def test_a_policy_class_task_never_takes_the_coin_and_shows_opus_with_the_reason
     # a task that gets a policy spec after its coin keeps no GLM run
     later = _ca_task(p)
     assert codearm.choose(p.db, cfg, later, "standard", policy=_PF_LIST)["run"] == "glm"
-    p.db.x("UPDATE tasks SET spec=? WHERE id=?", ("now also change the review gate", later["id"]))
+    p.db.x("UPDATE tasks SET title=? WHERE id=?", ("now also change the review gate", later["id"]))
     again = codearm.choose(p.db, cfg, p.db.task(later["id"]), "standard", policy=_PF_LIST)
     assert again["arm"] == "glm" and again["run"] == "claude" and "policy term" in again["why"]
 

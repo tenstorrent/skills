@@ -8,8 +8,14 @@ code repo root; `#` starts a comment; `**` crosses directories, `*` and `?` stay
 `/` matches that name at any depth. The plugin ships no list, only this format. A project with no list (missing or
 empty) cannot run the arm live (codearm.refusal): the share is 0 until it has one.
 
+A line `[review]` starts a second tier, `[stay]` goes back to the first (the default). The first tier is the high-risk
+code (guards, push and delivery, budgets, secrets, device and power paths): it stays on Opus and bounces. The review
+tier is broad modules that mix policy with ordinary code: a task naming one can take the coin and a branch touching one
+is not bounced; the Opus review is told which review-tier files the change touches (review_line) and reads them line
+by line. `load` returns the first tier only, so every stay and bounce check reads the narrow list.
+
 Two model-free uses (codearm): before the coin, a task is policy-class when its title, spec or `Where:` line names
-a listed file or uses a policy term (TERMS); after a run on the arm, a branch that changes a listed file is refused
+a listed file or has a policy term (TERMS) in its title; after a run on the arm, a branch that changes a listed file is refused
 (bounce_diff) and the task goes to Opus. A task the user ordered onto the arm (codearm.user_arm) skips both; its
 Opus review still reads the whole diff.
 """
@@ -35,18 +41,26 @@ PATH_TOKEN = re.compile(r"[\w./*-]*[\w*]\.\w+|[\w.*-]+/[\w./*-]+")
 MODULE_TOKEN = re.compile(r"\b([A-Za-z_]\w*)\.(_?[A-Za-z_]\w*)\b")
 
 
-def load(harness_dir) -> list[str]:
-    """The project's globs ([] when the file is missing, unreadable or empty)."""
+def load_tiers(harness_dir) -> tuple[list[str], list[str]]:
+    """The project's (stay, review) globs ([] each when the file is missing, unreadable or empty)."""
     try:
         text = (Path(harness_dir) / FILE).read_text()
     except (OSError, UnicodeDecodeError):
-        return []
-    out = []
+        return [], []
+    tiers: dict[str, list[str]] = {"stay": [], "review": []}
+    tier = "stay"
     for line in text.splitlines():
         line = line.split("#", 1)[0].strip()
-        if line:
-            out.append(line.lstrip("/"))
-    return out
+        if line in ("[stay]", "[review]"):
+            tier = line[1:-1]
+        elif line:
+            tiers[tier].append(line.lstrip("/"))
+    return tiers["stay"], tiers["review"]
+
+
+def load(harness_dir) -> list[str]:
+    """The project's stay-tier globs ([] when the file is missing, unreadable or empty)."""
+    return load_tiers(harness_dir)[0]
 
 
 def _regex(glob: str) -> re.Pattern:
@@ -88,7 +102,8 @@ def _concrete(patterns: list[str]) -> list[str]:
 def task_reason(patterns: list[str], task: dict) -> str:
     """Why `task` is policy-class ('' when it is not): a listed file named in its title or spec (a full path, a
     path tail such as `ttp/daemon.py`, a bare file name, or a dotted module name such as `coordfix._python_reads`
-    whose module is a listed file's) or a policy term."""
+    whose module is a listed file's) or a policy term in its title (a spec's boilerplate such as "approve for the push
+    queue" is not a policy change; a change that touches a listed file is still bounced after the run)."""
     text = f"{task.get('title') or ''}\n{task.get('spec') or ''}"
     concrete = _concrete(patterns)
     stems = {Path(g).stem: g for g in concrete if g.endswith(".py")}
@@ -103,7 +118,7 @@ def task_reason(patterns: list[str], task: dict) -> str:
     for mod, ident in MODULE_TOKEN.findall(text):
         if mod in stems and not mod[0].isupper():
             return f"names {mod}.{ident} (policy file {stems[mod]})"
-    if m := TERMS.search(text):
+    if m := TERMS.search(str(task.get("title") or "")):
         return f"policy term: {m.group(0).lower()}"
     return ""
 
@@ -201,15 +216,18 @@ def bounce_diff(p, task: dict, patterns: list[str], changed: dict | None) -> str
 
 
 def review_line(p, task: dict, branch: str) -> str:
-    """A review note naming the listed policy files a change touches ('' for none, no list or no readable diff): on a
-    project the GLM work route covers they are written on GLM and not bounced, so the reviewer looks at them closely."""
+    """A review note naming the listed policy files a change touches ('' for none, no list or no readable diff). On a
+    project the GLM work route covers, stay-tier files are written on GLM and not bounced; review-tier files never
+    bounce on any project. Either way the reviewer looks at them line by line."""
     from . import glmwork
-    if not branch or not glmwork.settings(p.config()):
+    if not branch:
         return ""
+    covered = bool(glmwork.settings(p.config()))
     try:
-        patterns = load(p.harness)
+        stay, review = load_tiers(p.harness)
+        patterns = (stay if covered else []) + review
         found = hits(patterns, task_diff(p, task, branch)[1] or {}) if patterns else []
     except Exception:   # best effort: the review goes on without the note
         return ""
-    return ("It touches policy files (harness/" + FILE + "): " + ", ".join(found)[:240] + ". They are written on GLM and "
-            "not bounced to Opus here; review these files line by line.") if found else ""
+    return ("It touches policy files (harness/" + FILE + "): " + ", ".join(found)[:240] + ". They may be written on a "
+            "cheaper model and are not bounced to Opus here; review these files line by line.") if found else ""

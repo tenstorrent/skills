@@ -1412,8 +1412,10 @@ searches, large reads and one-go edits: on mini's own message GLM code runs made
 Opus runs at about the same time per call. Each project keeps a list of policy files, the code that
 decides what needs an audit record, review, approval, budget or push, in `harness/policy_files.txt` (one glob per
 line relative to the code repo root, `#` starts a comment, `**` crosses directories, a pattern without `/` matches
-that name at any depth; the plugin ships no list). Before the coin, a task whose title, spec or `Where:` line
-names a listed file or a policy term stays on Opus; after a run, a branch that changes a listed file is refused
+that name at any depth; the plugin ships no list). A line `[review]` starts a second tier (`[stay]` goes back):
+broad modules that mix policy with ordinary code. A task naming one may take the coin and a branch touching one is not
+bounced; the Opus review is told which of them the change touches and reads them line by line. Before the coin, a
+task whose title, spec or `Where:` line names a first-tier file, or whose title has a policy term, stays on Opus; after a run, a branch that changes a listed file is refused
 (its tip saved under `refs/ttp/policy-bounce/t<id>`) and the task goes to Opus. A code task the user ordered onto
 the arm carries the coordinator's spec line `code_arm: user msg #<id>`: it skips the policy checks and the coin and
 runs on the arm while it is live (`ttp task show`: `glm (user msg #<id>)`); the line counts only on a task from the
