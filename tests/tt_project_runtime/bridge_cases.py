@@ -4016,6 +4016,7 @@ def test_bridge_config_health_is_validated_and_the_relay_gets_the_active_window(
     assert bridge.parse(json.loads(json.dumps(box)))["health"] == bridge.HEALTH
     cfg = bridge.parse({**json.loads(json.dumps(box)), "health": {"misses": 5, "active_s": 90}})
     assert cfg["health"] == {**bridge.HEALTH, "misses": 5, "active_s": 90}
+    assert bridge.parse({**json.loads(json.dumps(box)), "health": {"misses": 2}})["health"]["misses"] == 2   # the least allowed
     for bad in ({"misses": 0}, {"misses": 1}, {"misses": "3"}, {"misses": True}, {"nap": 3}, [], {"probe_floor_s": 40}, {"probe_cap_s": 2}):
         with pytest.raises(bridge.BadConfig, match="health"):
             bridge.parse({**json.loads(json.dumps(box)), "health": bad})
