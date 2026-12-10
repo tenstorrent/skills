@@ -736,7 +736,7 @@ def test_one_task_with_many_run_folders_is_read_only_until_the_time_is_up(env, m
     open_ = _oh_task(p, status="running")
     for i in range(8):
         _oh_run(p, open_, env, name=f"o{i}")
-    left = iter([True] * 11 + [False] * 100)   # the 8 local folders pass, then time runs out after three remote ones
+    left = iter([True] * 19 + [False] * 100)   # both local passes read the 8 folders, then time runs out after three remote ones
     monkeypatch.setattr(onhost, "_time_left", lambda: next(left))
     listed = []
     real = onhost.remote_jobs
@@ -764,6 +764,11 @@ def test_live_jobs_stops_between_local_run_folders_when_the_time_is_up(env, monk
     with pytest.raises(onhost.TimeUp):
         onhost.live_jobs(p, p.db.task(tid))
     assert len(read) == 2, read
+    monkeypatch.undo()   # the adopted-jobs pass reads the same folders under the same budget
+    walked = []
+    monkeypatch.setattr(jobstop, "_task_run_dirs", lambda p_, t, now, check=None: walked.append(check) or iter(()))
+    onhost.live_jobs(p, p.db.task(tid))
+    assert len(walked) == 2 and all(c is onhost._check_time for c in walked), walked
 
 
 def test_the_digests_stop_section_never_lists_run_folders_without_a_job_record(env, monkeypatch):

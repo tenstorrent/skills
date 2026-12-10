@@ -218,7 +218,7 @@ def live_jobs(p, task: dict) -> tuple[int, list[str], int, list[str]]:
             host = locks.canonical(cfg, j["host"])
         except Exception:
             host = j["host"]
-        if j["probe"].get("state") == "unreachable":
+        if not jobstop.remote_answered(j):
             u, ures = u + 1, ures + [host]
         else:
             n, res = n + 1, res + [host]

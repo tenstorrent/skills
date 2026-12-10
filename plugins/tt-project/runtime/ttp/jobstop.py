@@ -1223,7 +1223,7 @@ def task_live_jobs(p: Project, task: int, now: float | None = None, check=None) 
     out: list[Path] = []
     for _, d in _task_run_dirs(p, task, now, check):
         out += [rc for rc in _live_jobs(d) if rc not in out]
-    out += [rc for _, j in task_jobs(p, task, now) if j.get("adopted_from") and str(j.get("task")) == str(task)
+    out += [rc for _, j in task_jobs(p, task, now, check) if j.get("adopted_from") and str(j.get("task")) == str(task)
             and j.get("status") not in detach.CLOSED and running(rc := Path(j["rc"])) and rc not in out]
     return out
 
@@ -1241,13 +1241,17 @@ def task_remote_jobs(p: Project, task: int, check=None) -> list[dict]:
     return out
 
 
+def remote_answered(job: dict) -> bool:
+    """Whether a remote job (task_remote_jobs) is on a host that answered its last probe."""
+    return job["probe"].get("state") != "unreachable"
+
+
 def task_job_count(p: Project, task: int, now: float | None = None) -> int:
     """How many of this task's detached jobs still run: its live local ones (task_live_jobs) plus its remote
     ones whose host answered the last probe (task_remote_jobs). What a status reader counts as the task
     working on its own jobs."""
     now = time.time() if now is None else now
-    return len(task_live_jobs(p, task, now)) + sum(j["probe"].get("state") != "unreachable"
-                                                   for j in task_remote_jobs(p, task))
+    return len(task_live_jobs(p, task, now)) + sum(map(remote_answered, task_remote_jobs(p, task)))
 
 
 def working_text(n: int) -> str:
@@ -1270,7 +1274,7 @@ def waits_on_live_job(p: Project, t, now: float | None = None, probe: str = "") 
     res = {**res, "on_pass_cmd": f"{res.get('on_pass_cmd') or ''} {probe}"}
     now = time.time() if now is None else now
     local = [rc for rc in task_live_jobs(p, t["id"], now) if not detach.step_failures(rc)]
-    remote = [Path(j["path"]) for j in task_remote_jobs(p, t["id"]) if j["probe"].get("state") != "unreachable"]
+    remote = [Path(j["path"]) for j in task_remote_jobs(p, t["id"]) if remote_answered(j)]
     return any(names_job(res, rc) for rc in [*local, *remote])
 
 
@@ -1504,7 +1508,7 @@ def caller_task(p: Project, caller: str | None, caller_run: str | None) -> int |
     return int(caller)
 
 
-def task_jobs(p: Project, task: int, now: float | None = None) -> list[tuple[int, dict]]:
+def task_jobs(p: Project, task: int, now: float | None = None, check=None) -> list[tuple[int, dict]]:
     """(run id, registry entry) of each `ttp detach` job the task's runs of the last SWEEP_DAYS recorded,
     oldest run first. Only run folders the db records for the task and that lie in the project's runs
     folder are read, so a registry copied elsewhere never counts."""
@@ -1512,7 +1516,7 @@ def task_jobs(p: Project, task: int, now: float | None = None) -> list[tuple[int
     out = []
     runs = Path(os.path.realpath(p.runs))
     for tid in [int(task), *ancestors(p, task)]:   # plus the jobs it took over from the tasks it continues
-        for run_id, d in _task_run_dirs(p, tid, now):
+        for run_id, d in _task_run_dirs(p, tid, now, check):
             d = Path(os.path.realpath(d))
             if d.parent != runs:
                 continue

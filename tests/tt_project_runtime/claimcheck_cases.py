@@ -590,14 +590,11 @@ def _cc_detached_job(p, tid):
 
 def test_a_task_handed_off_blocked_while_its_detached_jobs_run_reads_as_working(env):
     """A running claim about a task handed off blocked holds while its own detached job lives, and the
-    digest row says it is working; once the job is gone, or its recorded pid is reused by another
-    process, the claim is false again."""
-    import json
-    import os
+    digest row says it is working; once the job is gone, the claim is false again."""
     from ttp import coordinator as coord
     p = make(env)
     tid = p.db.add_task("soak the box", "s", kind="work", status="blocked", blocked_reason="waits on its soak")
-    child, rc = _cc_detached_job(p, tid)
+    child, _ = _cc_detached_job(p, tid)
     try:
         coord.apply(p, [{"type": "reply", "text": f"Task #{tid} is running on the box.", "chat": "c1"}], turn=1)
         assert _cc_sent(p)[-1] == f"Task #{tid} is running on the box." and not _cc_false_events(p)
