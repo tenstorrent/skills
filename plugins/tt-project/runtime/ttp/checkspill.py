@@ -838,12 +838,10 @@ def max_load(cfg: dict | None) -> float | None:
         return None
 
 
-def host_load() -> float:
-    """This host's 1-min load average, NaN when unreadable."""
-    try:
-        return os.getloadavg()[0]
-    except (OSError, AttributeError):
-        return float("nan")
+def local_load() -> float:
+    """This host's 1-min load average (hostload.loads), NaN when unreadable."""
+    from . import hostload
+    return (hostload.loads() or (float("nan"),))[0]
 
 
 def smoke_check(cmd: Any) -> bool:
@@ -868,7 +866,7 @@ def load_hold(cmd: Any, cfg: dict | None, rank: int | None = None) -> str:
     cap = max_load(cfg)
     if cap is None or not any(_usable_host(h) for h in hosts(cfg)):
         return ""
-    ld = host_load()
+    ld = local_load()
     if ld != ld or ld <= cap:
         return ""
     if checkcap.is_urgent(rank) and smoke_check(cmd) \

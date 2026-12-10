@@ -14680,7 +14680,7 @@ def _max_load_project(env, monkeypatch, load, cap=4):
     p.set_config("delivery.checks_spill_hosts", ["spill-a"])
     cap is not None and p.set_config("delivery.checks_local_max_load", cap)
     monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
-    monkeypatch.setattr(checkspill, "host_load", lambda: load)
+    monkeypatch.setattr(checkspill, "local_load", lambda: load)
     checkspill.LAST_SKIPPED[:] = ["spill-a (busy: its cores are full)"]
     return p
 
@@ -14710,11 +14710,11 @@ def test_a_spillable_run_waits_for_a_spill_host_while_this_host_is_over_the_max_
     assert "load 9.0 is above delivery.checks_local_max_load 4" in why, why
     line = checkspill.hold_here("pytest tests", cfg, 3)
     assert "spill-a (busy: its cores are full)" in line and "does not run on this host" in line, line
-    monkeypatch.setattr(checkspill, "host_load", lambda: 4.0)
+    monkeypatch.setattr(checkspill, "local_load", lambda: 4.0)
     assert checkspill.held_here("pytest tests", cfg, 3) == "", "at the limit it runs here"
-    monkeypatch.setattr(checkspill, "host_load", lambda: float("nan"))
+    monkeypatch.setattr(checkspill, "local_load", lambda: float("nan"))
     assert checkspill.held_here("pytest tests", cfg, 3) == "", "an unreadable load never holds"
-    monkeypatch.setattr(checkspill, "host_load", lambda: 9.0)
+    monkeypatch.setattr(checkspill, "local_load", lambda: 9.0)
     monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: False)
     assert checkspill.held_here("validate", cfg, 3) == "", "a check that cannot spill runs here"
     monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
@@ -14767,7 +14767,7 @@ def test_push_checks_wait_for_a_spill_host_over_the_max_load(env, tmp_path, monk
     with pytest.raises(push.SpillWait):
         push.held_slot(["pytest tests"], "a" * 40, told.append, take, p)
     assert not here and any("checks_local_max_load" in x for x in told), (here, told)
-    monkeypatch.setattr(checkspill, "host_load", lambda: 1.0)
+    monkeypatch.setattr(checkspill, "local_load", lambda: 1.0)
     assert push.held_slot(["pytest tests"], "a" * 40, told.append, take, p) == ("slot", ["pytest tests"])
 
 
@@ -14793,7 +14793,7 @@ def test_a_post_landing_check_waits_for_a_spill_host_over_the_max_load(env, tmp_
     assert not here and any("checks_local_max_load" in x for x in said), (here, said)
     monkeypatch.setattr(postland, "_start_load_why", lambda cfg: "")   # this machine's real load is not the test's
     assert "checks_local_max_load" in postland._load_why(p, "pytest tests")
-    monkeypatch.setattr(checkspill, "host_load", lambda: 1.0)
+    monkeypatch.setattr(checkspill, "local_load", lambda: 1.0)
     assert "checks_local_max_load" not in postland._load_why(p, "pytest tests")
 
 
