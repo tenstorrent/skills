@@ -637,8 +637,8 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
         if rc == 0:   # a spill host's first cap when it has no run yet: the run's own time, not its slot wait
             checkwall.record_spill(p.state, cmd, "this host", held)
         if stopped:
-            say("local post-landing checks yielded their slot under host load (budget "
-                f"{budget:g} s, or a landing check waiting); the run is re-queued to spill")
+            say(f"local post-landing checks released their slot (slot budget {budget:g} s, or a landing check "
+                "waiting) under host load; the run is re-queued to spill")
             return gatejudge.BUSY
         return rc
 
