@@ -10,9 +10,10 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import time
 
 PR_SET_CHILD_SUBREAPER = 36
-SWEEP_ROUNDS = 20   # re-scans after the first: a fork between two scans shows in the next
+SWEEP_S = 30   # how long a timeout waits for what it killed to exit (one stuck in the kernel may never)
 
 
 def subreaper() -> bool:
@@ -51,24 +52,31 @@ def descendants(root: int) -> set:
     return out
 
 
-def end_new(before: set, rounds: int = SWEEP_ROUNDS) -> None:
+def end_new(before: set, wait_s: float = SWEEP_S) -> None:
     """SIGKILL every live descendant of this process not in `before`, scan after scan (a fork between scans
-    shows in the next), reaping the ended ones (orphans it adopted). rounds=0: reap only."""
-    for _ in range(rounds + 1):
-        ended = {p for p in descendants(os.getpid()) if _state_letter(p) in "ZX"}
-        for pid in ended:
-            try:
-                os.waitpid(pid, os.WNOHANG)
-            except OSError:
-                pass
-        new = descendants(os.getpid()) - before - ended
-        for pid in new if rounds else ():
+    shows in the next), until each has exited or wait_s passes, reaping the ended ones (orphans it adopted).
+    Only a scan that found nothing alive and nothing ended is final: the children of a process that exited
+    during a scan move to this one and may show in neither list until the next. wait_s=0: reap only."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        alive, ended = set(), False
+        for pid in descendants(os.getpid()):
+            if _state_letter(pid) in "ZX":
+                ended = True
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except OSError:
+                    pass
+            elif pid not in before:
+                alive.add(pid)
+        if not wait_s or not (alive or ended) or time.monotonic() > deadline:
+            return
+        for pid in alive:
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
-        if not new or not rounds:
-            return
+        time.sleep(0.005)   # a killed process exits once it next runs
 
 
 def run_command(command: str, cwd: str, env: dict, timeout: int) -> subprocess.CompletedProcess:
