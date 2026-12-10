@@ -400,6 +400,33 @@ def test_the_runner_ends_what_its_run_left_in_its_worker_scope(env, tmp_path, mo
         _ls_end(*procs)
 
 
+def test_a_run_that_lost_its_supervisor_has_its_worker_scope_stopped_but_not_a_shared_ssh_master(
+        env, tmp_path, monkeypatch):
+    """The reap of a run whose supervisor died stops what is left in its worker scope, with no child.pid to
+    read; a shared ssh connection master there stays, since other runs' sessions ride on it."""
+    from ttp import cpuquota, workercpu
+    import ttp.daemon as dm
+    p = make(env)
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("TTP_")}
+    plain = subprocess.Popen(["sleep", "300"], env=clean, start_new_session=True)
+    mux = subprocess.Popen(["ssh: /tmp/cm-host [mux]", "300"], executable="sleep", env=clean, start_new_session=True)
+    root, cg, rd = tmp_path / "cg", "0::/u.slice/ttp-worker-3-4.scope", tmp_path / "run"
+    (root / cg[4:]).mkdir(parents=True)
+    (root / cg[4:] / "cgroup.procs").write_text(f"{plain.pid}\n{mux.pid}\n")
+    rd.mkdir()
+    (rd / workercpu.SCOPE_FILE).write_text(cg + "\n")
+    monkeypatch.setattr(cpuquota, "CGROUP_ROOT", root)
+    d = dm.Daemon(p.base)
+    monkeypatch.setattr(d, "_this_boot", lambda boot: True)
+    monkeypatch.setattr(d, "_run_dir", lambda r: rd)
+    try:
+        time.sleep(0.2)
+        d._end_orphan({"id": 9, "boot_id": "b"})
+        assert plain.wait(5) == -signal.SIGTERM and mux.poll() is None
+    finally:
+        _ls_end(plain, mux)
+
+
 def test_a_hung_run_end_cleanup_never_holds_the_runner(env, tmp_path, monkeypatch):
     """The runner's run-end cleanup ends by END_LEFTOVERS_S even when it hangs."""
     import threading

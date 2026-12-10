@@ -5841,20 +5841,31 @@ class Daemon:
 
     def _end_orphan(self, r: dict) -> None:
         """A supervisor that died (kill -9, OOM) leaves its agent running with no wall clock, budget
-        or cancel, beside the retry of its task. End the agent's process group, TERM then KILL."""
+        or cancel, beside the retry of its task. End the agent's process group, TERM then KILL, then
+        what is left in the run's worker scope, as the runner's own end does (leftoverstop.end_scope)."""
         if not self._this_boot(r["boot_id"]):
             return   # a reboot already ended it
+        rd = self._run_dir(r)
         try:
-            pid_text, _, started = (self._run_dir(r) / "child.pid").read_text().partition("\n")
+            pid_text, _, started = (rd / "child.pid").read_text().partition("\n")
             pid, started = int(pid_text), started.strip()
         except (OSError, ValueError):
-            return
-        if _is_agent(pid, started):
+            pid = None
+        if pid and _is_agent(pid, started):
             log(self.p, f"run {r['id']} lost its supervisor; ending its agent (pid {pid})")
             _end_group(pid, ORPHAN_GRACE_S)
-        elif _run_group_left(pid, self._run_dir(r)):
+        elif pid and _run_group_left(pid, rd):
             log(self.p, f"run {r['id']} lost its supervisor and its agent; ending the agent's tools (group {pid})")
             _end_group(pid, ORPHAN_GRACE_S)
+        try:
+            cg = (rd / workercpu.SCOPE_FILE).read_text().strip()
+        except OSError:
+            return
+        from . import leftoverprocs, leftoverstop
+        keep = leftoverprocs.allowed(_read_result(rd / RESULT_FILE) or {})
+        for t in leftoverstop.end_scope(self.p.base, cg, keep, ORPHAN_GRACE_S):
+            log(self.p, f"run {r['id']} lost its supervisor; ended pid {t['pid']} ({t['comm']}) left in scope "
+                        f"{cg.rsplit('/', 1)[-1]}")
 
     def _result_said(self, r: dict) -> str:
         """What the run's own result.json says, for an abandoned reap's reason: its status and the head it names."""

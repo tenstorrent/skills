@@ -575,7 +575,8 @@ def end_scope(base: str | Path, cg: str | None, keep=frozenset(), term_s: float 
     """End what an ended run left in its own worker scope (`cg`, a ttp-worker-* scope's cgroup line, which
     processes that left the agent's group still sit in): SIGTERM, SIGKILL after term_s. Kept: this project's
     own detached work (_outlives), the pids in `keep` (its hand-off's leftover_procs), another user's or an
-    unreadable process, a device user, and the guarded (jobstop's, the daemon). Returns those ended, each
+    unreadable process, a device user, the guarded (jobstop's, the daemon) and a shared ssh connection master
+    (other runs' sessions ride on it; it ends itself once idle). Returns those ended, each
     {pid, start, cmd, comm}."""
     if not (cg and cg.rsplit("/", 1)[-1].startswith("ttp-worker-")):
         return []
@@ -587,11 +588,12 @@ def end_scope(base: str | Path, cg: str | None, keep=frozenset(), term_s: float 
     for pid in pids:
         env = _read_env(pid)
         if (pid in guarded or _uid(pid) != me or env is None or _outlives(env, p.base.resolve())
-                or _device_why(p, pid) or (start := _start(pid)) is None):
+                or _device_why(p, pid) or (start := _start(pid)) is None
+                or ((cmd := _cmd(pid)).startswith("ssh: ") and "[mux]" in cmd)):
             continue
         try:
             comm = (PROC / str(pid) / "comm").read_text().strip()
         except OSError:
             comm = "?"
-        out.append({"pid": pid, "start": start, "cmd": _cmd(pid), "comm": comm})
+        out.append({"pid": pid, "start": start, "cmd": cmd, "comm": comm})
     return end(out, term_s) if out else []
