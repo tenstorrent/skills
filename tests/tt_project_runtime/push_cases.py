@@ -2025,12 +2025,12 @@ def test_a_dead_detached_push_reads_as_failed_and_frees_the_branch(env, monkeypa
             time.sleep(0.05)
         assert _ttp("push", "--free") == 0, "a dead push must free the branch"
         r = _probe(p, probe)
-        assert r.returncode == 0 and "not pushed" in r.stdout and "without writing an outcome" in r.stdout, r
+        assert r.returncode == 3 and "not pushed" in r.stdout and "without writing an outcome" in r.stdout, r
         m = json.loads(marker.read_text())
         assert m["status"] == "failed" and m["exit"] is None and m["reason"]
         from ttp import push
         assert not push._run_lock(marker).exists()
-        assert _probe(p, probe).returncode == 0
+        assert _probe(p, probe).returncode == 3
     finally:
         try:
             os.killpg(pid, signal.SIGKILL)
@@ -2060,7 +2060,7 @@ def test_a_detached_push_killed_with_its_launcher_leaves_a_log_and_says_it_never
     m = json.loads(marker.read_text())
     assert m["status"] == "failed" and m["exit"] is None and "before it began" in m["reason"], m
     r = _probe(p, probe)
-    assert r.returncode == 0 and "without writing an outcome before it began" in r.stdout, r
+    assert r.returncode == 3 and "without writing an outcome before it began" in r.stdout, r
     assert "starting the push process" in r.stdout, "the log tail comes with the verdict"
 
 
@@ -2107,7 +2107,7 @@ def test_a_queued_push_the_daemon_never_starts_reads_as_failed(env, monkeypatch,
     m["queued"] -= push.QUEUED_S + 60
     marker.write_text(json.dumps(m))
     r = _probe(p, probe)
-    assert r.returncode == 0 and "did not start the queued push" in r.stdout, r
+    assert r.returncode == 3 and "did not start the queued push" in r.stdout, r
     push.tend(p)
     assert json.loads(marker.read_text())["status"] == "failed", "a failed push is never started late"
     assert _git_out(origin, "rev-parse", "proj") != _git_out(repo, "rev-parse", "HEAD")
@@ -2180,7 +2180,7 @@ def test_a_detached_own_push_stops_on_a_rebase_conflict_after_a_non_fast_forward
         env, monkeypatch, 'if [ "$n" -eq 1 ]; then\n' + _THEIRS.format(file="mine.txt") + 'fi\n')
     before = _git_out(repo, "rev-parse", "HEAD")
     r, m = _own_detach_until_done(p, capsys)
-    assert r.returncode == 0 and "not pushed (non_fast_forward: rebase onto origin/ttp/t7-exp" in r.stdout, r
+    assert r.returncode == 3 and "not pushed (non_fast_forward: rebase onto origin/ttp/t7-exp" in r.stdout, r
     assert m["exit"] == 3 and "conflicts" in m["reason"] and not m.get("retries")
     assert _git_out(repo, "rev-parse", "HEAD") == before and not _git_out(repo, "status", "--porcelain")
     assert _git_out(origin, "rev-parse", "ttp/t7-exp") == _git_out(other, "rev-parse", "t7")
@@ -2191,7 +2191,7 @@ def test_a_detached_own_push_stops_when_the_check_fails_on_the_rebased_commit(en
         env, monkeypatch, 'if [ "$n" -eq 1 ]; then\n' + _THEIRS.format(file="theirs.txt")
         + 'else\necho fails-on-the-rebase; exit 1\nfi\n')
     r, m = _own_detach_until_done(p, capsys)
-    assert r.returncode == 0 and "not pushed" in r.stdout and "check failed" in r.stdout, r
+    assert r.returncode == 3 and "not pushed" in r.stdout and "check failed" in r.stdout, r
     assert m["exit"] == 4 and [x["cause"] for x in m["retries"]] == ["non_fast_forward"]
     assert _git_out(origin, "rev-parse", "ttp/t7-exp") == _git_out(other, "rev-parse", "t7")
 
@@ -2200,7 +2200,7 @@ def test_a_detached_own_push_retries_a_non_fast_forward_at_most_push_retries_tim
     p, repo, origin, other, count = _own_moving_setup(
         env, monkeypatch, _THEIRS.format(file="theirs.txt"), retries=1)
     r, m = _own_detach_until_done(p, capsys)
-    assert r.returncode == 0 and "not pushed (non_fast_forward" in r.stdout and "already retried 1 time(s)" in r.stdout, r
+    assert r.returncode == 3 and "not pushed (non_fast_forward" in r.stdout and "already retried 1 time(s)" in r.stdout, r
     assert m["exit"] == 6 and len(m["retries"]) == 1 and count.read_text().strip() == "2"
     assert _git_out(origin, "rev-parse", "ttp/t7-exp") == _git_out(other, "rev-parse", "t7")
 
@@ -23396,7 +23396,7 @@ def test_push_cancel_stops_the_tasks_own_running_push_and_lands_nothing(env, mon
     assert m["status"] == "cancelled" and m["reason"] == f"cancelled by task #{mine}" and not m.get("sha")
     assert _ttp("push", "--free") == 0 and _git_out(origin, "rev-parse", "proj") == shared
     r = _probe(p, probe)
-    assert r.returncode == 0 and f"not pushed (cancelled by task #{mine})" in r.stdout, r
+    assert r.returncode == 3 and f"not pushed (cancelled by task #{mine})" in r.stdout, r
     assert _probe(p, probe + " --pushed").returncode == 3
     # Cancelling it again says it already ended.
     assert _ttp("push", "--cancel", str(marker)) == 0 and "already ended" in capsys.readouterr().out

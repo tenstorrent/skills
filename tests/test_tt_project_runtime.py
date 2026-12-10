@@ -18727,11 +18727,11 @@ def test_a_detached_push_whose_check_fails_reports_the_exit_and_log_tail(env, mo
     rc, marker, probe = _detach(capsys)
     assert rc == 0
     r = _probe_until_done(p, probe)
-    assert r.returncode == 0 and "not pushed (exit 4)" in r.stdout and "the-check-said-no" in r.stdout, r
+    assert r.returncode == 3 and "not pushed (exit 4)" in r.stdout and "the-check-said-no" in r.stdout, r
     m = json.loads(marker.read_text())
     assert (m["status"], m["exit"], m["sha"]) == ("failed", 4, None)
     assert _git_out(origin, "rev-parse", "proj") == before
-    assert _probe(p, probe).returncode == 0, "a finished push keeps answering 0"
+    assert _probe(p, probe).returncode == 3, "a finished push that did not push keeps answering 3"
 
 
 def test_a_detached_push_refuses_a_dirty_tree_at_once_without_a_marker(env, monkeypatch, capsys):
@@ -19075,7 +19075,7 @@ def test_a_stopped_detached_push_writes_its_outcome_with_the_signal(env, monkeyp
         assert started.exists() and json.loads(marker.read_text())["alive"]
         os.kill(pid, signal.SIGTERM)
         r = _probe_until_done(p, probe)
-        assert r.returncode == 0 and "not pushed (stopped by SIGTERM)" in r.stdout, r
+        assert r.returncode == 3 and "not pushed (stopped by SIGTERM)" in r.stdout, r
         assert json.loads(marker.read_text())["exit"] == 1
     finally:
         _release_detached(gate, [pid])
