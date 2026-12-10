@@ -2768,6 +2768,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   Local copies, other routes, `-e` commands other than ssh and `TTP_COPY_LANE=0` run the real tool as given. `ttp copy scp ARGS...` does the same (`-l` and the queue, no resume).
   A `timeout N` around the copy also counts the wait in the queue. The release flag `copy_lane` (`ttp rollout`) turns `copy.lane` on per ring; a
   project's own `copy.lane` wins. `ttp config <name> copy.lane false` turns it off for one project.
+  A plain `rsync` in a run goes through the lane too: the harness's `bin/rsync` is first on PATH and calls the same code (`ttp copy rsync`
+  needs no change in a script), then the real rsync, with its exit code. `scp` is not wrapped: call `ttp copy scp`.
 - Each machine in `ttp machines` gets a harmless `ssh <alias> true` at most every 20 minutes
   (`ssh.reach_probe_s`). The answer and its time are kept for every project on the host and shown in
   the coordinator's digest. A reply or notify saying a machine can't be reached is marked false when

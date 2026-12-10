@@ -221,3 +221,30 @@ def test_copy_lane_reaches_schedules_and_checks_as_well_as_workers_when_a_ring_t
     assert project.command_env(p)["TTP_COPY_LANE"] == "0"
     monkeypatch.setattr(rollout, "on", lambda *a, **k: True)
     assert project.command_env(p)["TTP_COPY_LANE"] == "1" and p.config()["copy"]["lane"] is True
+
+
+def test_copy_lane_rsync_wrapper_on_path_routes_bridge_copies_and_leaves_others(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import subprocess
+    import sys
+    log = _lane_stubs(tmp_path, monkeypatch)
+    plugin = RUNTIME.parent
+    harness = tmp_path / "harness"
+    (harness / "bin").mkdir(parents=True)
+    shutil.copy(plugin / "template" / "bin" / "rsync", harness / "bin" / "rsync")
+    os.symlink(plugin / "runtime", harness / "runtime")
+    env = {**os.environ, "PATH": f"{harness / 'bin'}:{os.environ['PATH']}", "TTP_PYTHON": sys.executable}
+
+    def rsync(*args, **extra):
+        return subprocess.run(["rsync", *args], env={**env, **extra}, capture_output=True, text=True, timeout=60)
+    got = rsync("-a", "bridge-box:/f", "/d")
+    assert got.returncode == 0, got.stderr
+    assert _lane_calls(log) == ["--bwlimit=250 --partial -a bridge-box:/f /d"], "the real rsync behind the wrapper, capped"
+    assert rsync("-a", "/a", "/b").returncode == 0 and _lane_calls(log)[-1] == "-a /a /b", "a local copy: as given"
+    assert rsync("-a", "/a", "other-box:/b").returncode == 0 and _lane_calls(log)[-1] == "-a /a other-box:/b"
+    assert rsync("-a", "bridge-box:/f", "/d", TTP_COPY_LANE="0").returncode == 0
+    assert _lane_calls(log)[-1] == "-a bridge-box:/f /d", "the off switch turns the wrapper off"
+    (tmp_path / "rsync.log").unlink()
+    _lane_stubs(tmp_path, monkeypatch, rcs=(23,))
+    assert rsync("-a", "bridge-box:/f", "/d").returncode == 23, "the real rsync's exit code comes back"

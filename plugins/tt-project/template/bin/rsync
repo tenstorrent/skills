@@ -1,0 +1,18 @@
+#!/bin/sh
+# Run as sh first: exec the interpreter the daemon named (TTP_PYTHON), else python3 from PATH.
+# Python reads the next line as a string.
+''''[ -x "${TTP_PYTHON:-}" ] || TTP_PYTHON=python3; exec "$TTP_PYTHON" "$0" "$@" # '''
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+# SPDX-License-Identifier: Apache-2.0
+# tt-project rsync wrapper
+"""rsync for tt-project runs: a copy over an ssh forward on the loopback address is rate capped and resumable,
+and a bulk upload waits for the host's one copy slot (see ttp/copylane.py); every other rsync runs untouched
+and the real rsync's exit code is returned. Config copy.lane off (TTP_COPY_LANE=0) runs it as it was."""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "runtime"))
+from ttp.copylane import run  # noqa: E402
+
+sys.exit(run("rsync", sys.argv[1:]))
