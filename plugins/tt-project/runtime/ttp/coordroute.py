@@ -684,7 +684,7 @@ def _wakes(state_dir, since: float, until: float) -> list[dict]:
 def shadow_started(state_dir, opus_run, shadow_run, why_routine, now: float | None = None, needs=()) -> None:
     path = shadow_path(state_dir, opus_run)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _prune(path.parent, time.time() if now is None else now)
+    _prune_shadow(path.parent, time.time() if now is None else now)
     rec = read_dict(path)
     rec.update({"opus_run": int(opus_run), "shadow_run": shadow_run, "ts": time.time() if now is None else now,
                 "routine_why": why_routine})
@@ -693,7 +693,7 @@ def shadow_started(state_dir, opus_run, shadow_run, why_routine, now: float | No
     _write(path, rec)
 
 
-def _prune(folder: Path, now: float) -> None:
+def _prune_shadow(folder: Path, now: float) -> None:
     """Drops pair files last written over SHADOW_KEEP_DAYS ago, so the folder stays bounded."""
     for old in folder.glob("*.json"):
         try:

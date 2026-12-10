@@ -307,8 +307,8 @@ def _deploy(p: Project, marker: Path, m: dict, poll_s: float | None = None) -> d
 
 KILL_GRACE_S = 5.0                 # how long an ended command gets after TERM, and again after KILL
 REAP_S = 10.0                      # how long a stopped command, and its output reader, are waited for
-PS_S = 10.0                        # the time limit of the `ps` that lists a check's processes (_kill_tree)
-GONE_POLL_S = 0.1                  # how often _kill_tree looks whether TERM ended a check's processes
+PS_S = 10.0                        # the time limit of the `ps` that lists a check's processes (_kill_check_tree)
+GONE_POLL_S = 0.1                  # how often _kill_check_tree looks whether TERM ended a check's processes
 
 
 def _kill(proc: subprocess.Popen) -> None:
@@ -331,7 +331,7 @@ def _kill(proc: subprocess.Popen) -> None:
         pass
 
 
-def _kill_tree(proc: subprocess.Popen) -> None:
+def _kill_check_tree(proc: subprocess.Popen) -> None:
     """End `proc` and every process below it (a check run in this process's group: its pytest and
     workers; its children, theirs and so on, from `ps`: none more where it cannot run), by pid: TERM,
     a short grace, then KILL whatever is left."""
@@ -475,7 +475,7 @@ def _streamed(cmd, cwd: Path, env: dict | None, timeout: float | None, group: bo
         timed_out = True
         _kill(proc)
     except BaseException as e:   # stopped: the command ends with it, and a change it made is still put back
-        _kill(proc) if group else _kill_tree(proc) if isinstance(e, Stopped) else proc.kill()
+        _kill(proc) if group else _kill_check_tree(proc) if isinstance(e, Stopped) else proc.kill()
         try:
             proc.wait(timeout=REAP_S)
         except BaseException:

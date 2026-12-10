@@ -714,7 +714,7 @@ def _read_body(path: str, stdin_text: str | None) -> str | None:
         return None
 
 
-def _form_problem(sub: str, args: list[str], stdin_text: str | None, cfg: dict | None,
+def _gh_form_problem(sub: str, args: list[str], stdin_text: str | None, cfg: dict | None,
                   cwd: str | None = None, live_body: str | None = None) -> str | None:
     """body_form_problem for the body `gh pr create|edit <args>` sets (none: --fill, an editor); a
     relative --body-file is read from `cwd` (None: this process's)."""
@@ -756,7 +756,7 @@ def form_problem(args: list[str], cwd: str | None = None, stdin_text: str | None
     from . import prread
     live_body = prread.recorded_body(args, stdin_text)
     if args[:2] in (["pr", "create"], ["pr", "edit"]):
-        return _form_problem(args[1], args[2:], stdin_text, cfg, cwd, live_body)
+        return _gh_form_problem(args[1], args[2:], stdin_text, cfg, cwd, live_body)
     if args[:1] == ["api"]:
         return _api_form_problem(args[1:], stdin_text, cfg, live_body)
     return None
@@ -1032,7 +1032,7 @@ def check(args: list[str], real: str, db=None, stdin_text: str | None = None, _d
             if "--dry-run" in more:
                 return None
             if any(a in ("-d", "--draft", "--draft=true") for a in more):
-                return (_form_problem("create", more, stdin_text, cfg) or _checks_problem()
+                return (_gh_form_problem("create", more, stdin_text, cfg) or _checks_problem()
                         or _size_problem(more, stdin_text, cfg) or _body_problem("create", more, real, stdin_text, cfg))
             return "refused: PRs are opened as drafts only; add --draft. " + HOW
         if sub == "ready":
@@ -1049,13 +1049,13 @@ def check(args: list[str], real: str, db=None, stdin_text: str | None = None, _d
         if sub == "edit":
             if _humans(_opts(more, ("--add-reviewer",))):
                 return _no_reviewers(seen, " ".join(more))
-            return (_form_problem("edit", more, stdin_text, cfg, live_body=live_body)
+            return (_gh_form_problem("edit", more, stdin_text, cfg, live_body=live_body)
                     or _body_problem("edit", more, real, stdin_text, cfg))
     if cmd == "issue" and rest[:1] == ["edit"]:   # a PR is an issue: this may rewrite a PR's body
         from . import prbody
         return prbody.issue_problem(
             rest[1:], _project_config() if cfg is None else cfg, real, stdin_text,
-            form=lambda: _form_problem("edit", rest[1:], stdin_text, cfg, live_body=live_body))
+            form=lambda: _gh_form_problem("edit", rest[1:], stdin_text, cfg, live_body=live_body))
     if os.environ.get("TTP_RUN_DIR"):
         from . import credguard
         why = credguard.gh_refusal(args)

@@ -2216,7 +2216,7 @@ def _existing_tip(repo: Path, remote: str, branch: str) -> str:
     side = push_side(repo, remote)
     ls = _git(repo, "ls-remote", "--heads", side, f"refs/heads/{branch}")
     if ls.returncode != 0 and bridged(repo, remote):
-        return _tracked(repo, remote, branch)
+        return _fetched_tip(repo, remote, branch)
     if ls.returncode != 0 or not any(ln.endswith(f"\trefs/heads/{branch}") for ln in ls.stdout.splitlines()):
         return ""
     return _fetch(repo, side, branch)
@@ -2439,6 +2439,12 @@ def own_target(p: Project, repo: Path) -> tuple[str, str]:
         raise ValueError(f"--own publishes only this task's own branch (ttp/t{task}-...), not {branch}, task "
                          f"#{m.group(1)}'s branch, which this task does not carry: not pushing. If the work "
                          f"must go onto {branch}, {pr_branch_route(branch)}")
+    return _own_gate(p, repo, task, branch, notes, carried), branch
+
+
+def _own_gate(p: Project, repo: Path, task: str | None, branch: str, notes: bool, carried: bool) -> str:
+    """The remote `--own` publishes `branch` to, once it is no shared branch, no foreign or missing pr_branch,
+    no no_post_prs one and within the size budget; else ValueError."""
     d = p.config().get("delivery") or {}
     remote, shared = _own_remote(p, repo, d)
     if carried and remote != LOCAL:
@@ -2462,7 +2468,7 @@ def own_target(p: Project, repo: Path) -> tuple[str, str]:
     if (why := prsize.budget_gate(p, _task_row(p, task), branch, head)) and not landgate.defer(
             p, task, head, why, land=False, say=lambda m: print(m, file=sys.stderr)):
         raise ValueError(why)
-    return remote, branch
+    return remote
 
 
 def _review_onto(p: Project, task: str, owner: str, branch: str) -> str:
@@ -2940,7 +2946,7 @@ def own_base(p: Project, repo: Path, remote: str) -> str | None:
         return None
     if remote == LOCAL:
         return _local_tip(repo, tgt[1]) or None
-    return _fetch(repo, *tgt) or _default_base(repo, *tgt) or (_tracked(repo, *tgt) if bridged(repo, remote) else "") or None
+    return _fetch(repo, *tgt) or _default_base(repo, *tgt) or (_fetched_tip(repo, *tgt) if bridged(repo, remote) else "") or None
 
 
 def _default_base(repo: Path, remote: str, branch: str) -> str:
@@ -3076,7 +3082,7 @@ def bridged(repo: Path, remote: str) -> bool:
     return bool(m) and m[1].removesuffix(".git").lower() == ghroute.repo_of(str(repo)).lower()
 
 
-def _tracked(repo: Path, remote: str, branch: str) -> str:
+def _fetched_tip(repo: Path, remote: str, branch: str) -> str:
     """The tip this checkout last fetched of remote/branch, or ""."""
     return _git(repo, "rev-parse", "--verify", "--quiet", tracking_ref(remote, branch)).stdout.strip()
 
@@ -3087,7 +3093,7 @@ def _branch_on_remote(repo: Path, remote: str, branch: str) -> bool:
     def has(side: str) -> bool:
         ls = _git(repo, "ls-remote", "--heads", side, f"refs/heads/{branch}")
         if ls.returncode != 0 and bridged(repo, remote):
-            return bool(_tracked(repo, remote, branch))
+            return bool(_fetched_tip(repo, remote, branch))
         return ls.returncode == 0 and any(ln.endswith(f"\trefs/heads/{branch}") for ln in ls.stdout.splitlines())
     return all(has(side) for side in push_sides(repo, remote))
 
@@ -5166,6 +5172,36 @@ def _silent(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None], collec
     return True
 
 
+def _say_pool_wait(told: float | None, pool_s: float, pooling: bool, now: float, cmd: Any,
+                   say: Callable[[str], None]) -> float | None:
+    """When the push log last gave the seconds a check has waited for a test-pool slot (every POOL_SAY_S while
+    it waits; None once it no longer does)."""
+    if pooling and pool_s >= 1 and (told is None or now - told >= POOL_SAY_S):
+        say(f"check waiting for a test-pool slot: {pool_s:.0f} s so far, not counted as run time: "
+            f"{cmd}{where(cmd)}")
+        return now
+    return None if not pooling else told
+
+
+def _wait_bound(proc: subprocess.Popen, cmd: Any, say: Callable[[str], None], waiting: tuple[bool, bool],
+                pool_s: float, wall_s: float) -> int | None:
+    """POOL_STARVED or QUEUED once check `proc` (waiting, as (for a pool slot, for a grant)) has waited past
+    pool_wait_s for a pool slot or past its limit plus check_queue_s for a grant, ended; else None."""
+    pooling, queued = waiting
+    if pooling and pool_wait_s and pool_s >= pool_wait_s:
+        _kill_check(proc)
+        say(f"check waited {pool_s:.0f} s for a test-pool slot, past its bound of {pool_wait_s:.0f} s, "
+            f"and was ended: {cmd}{where(cmd)} (delivery.push_pool_wait_s; unset: "
+            f"{POOL_WAIT_S / 3600:.0f} h; every pool host was busy or held that long)")
+        return POOL_STARVED
+    if queued and wall_s - pool_s >= check_limit_s + check_queue_s:
+        _kill_check(proc)
+        say(f"check still waiting for a grant (a lock, a checks lane or a checks slot) after "
+            f"{wall_s / 60:.0f} min and was ended before it ran: {cmd}{where(cmd)}")
+        return QUEUED
+    return None
+
+
 def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[str], None],
                 collect: workerloss.Collector | None = None, slot_stop: Callable[[], str] | None = None) -> int:
     """Wait for check `proc`; its exit code. Its time limit (check_limit_s) counts its run time: its wall time
@@ -5199,12 +5235,7 @@ def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[st
             pool_s, pooling = checkwait.pool(waits, started, now)
             pool_s = seen_pool.read(pool_s, now - started)
             _pool_status(pool_s, pooling, now)
-            if pooling and pool_s >= 1 and (told is None or now - told >= POOL_SAY_S):
-                told = now
-                say(f"check waiting for a test-pool slot: {pool_s:.0f} s so far, not counted as run time: "
-                    f"{cmd}{where(cmd)}")
-            elif not pooling:
-                told = None
+            told = _say_pool_wait(told, pool_s, pooling, now, cmd, say)
             if queued or pooling:
                 quiet_from = now
             if _silent(proc, cmd, say, collect, quiet_from, now):
@@ -5220,17 +5251,8 @@ def _timed_wait(proc: subprocess.Popen, waits: Path, cmd: Any, say: Callable[[st
                     continue
             ran = now - started - granted
             run_s = ran - pool_s   # its run time: a wait for a pool slot is the pool's, not the change's
-            if pooling and pool_wait_s and pool_s >= pool_wait_s:
-                _kill_check(proc)
-                say(f"check waited {pool_s:.0f} s for a test-pool slot, past its bound of {pool_wait_s:.0f} s, "
-                    f"and was ended: {cmd}{where(cmd)} (delivery.push_pool_wait_s; unset: "
-                    f"{POOL_WAIT_S / 3600:.0f} h; every pool host was busy or held that long)")
-                return POOL_STARVED
-            if queued and now - started - pool_s >= check_limit_s + check_queue_s:
-                _kill_check(proc)
-                say(f"check still waiting for a grant (a lock, a checks lane or a checks slot) after "
-                    f"{(now - started) / 60:.0f} min and was ended before it ran: {cmd}{where(cmd)}")
-                return QUEUED
+            if (rc := _wait_bound(proc, cmd, say, (pooling, queued), pool_s, now - started)) is not None:
+                return rc
             if not queued and run_s >= check_limit_s:
                 rc, window = _past_limit(proc, cmd, say, collect, window, now, started, run_s, pool_s,
                                             granted, pooling)
@@ -5298,7 +5320,7 @@ def _run_one(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], seen: 
                 seen.update(rc=0, text="".join(kept))
             return 0
         if rc in (QUEUED, POOL_BUSY):   # it never ran, or waited for a full pool at its limit: not the change
-            return _not_run(cmd, rc, say)
+            return _report_not_run(cmd, rc, say)
         # Failed before any test ran (its work dir gone, a bad archive, no free pool slot): the host or its pool,
         # not the change. A setup fault runs again up to setupfault.RERUNS times; a starved pool waits.
         fault = setupfault.starved() if rc == POOL_STARVED else (
@@ -5327,7 +5349,7 @@ def _run_one(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], seen: 
                 seen.update(rc=0, text="".join(kept))
             return 0
         if rc in (QUEUED, POOL_BUSY):
-            return _not_run(cmd, rc, say)
+            return _report_not_run(cmd, rc, say)
         if torn := syntaxfault.transient(collect.text(), repo, env.get("TTP_PUSH_TIP")):
             say(f"{syntaxfault.line(torn, str(cmd))}; not pushing. Hand off `waiting`; retry_when: "
                 f"test \"$(date +%s)\" -ge {int(time.time()) + syntaxfault.RETRY_S}")
@@ -5401,7 +5423,7 @@ def _check_once(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], col
             mark.close()
 
 
-def _not_run(cmd: Any, rc: int, say: Callable[[str], None]) -> int:
+def _report_not_run(cmd: Any, rc: int, say: Callable[[str], None]) -> int:
     """BUSY for check `cmd` that never ran (QUEUED) or waited for a full pool at its limit (POOL_BUSY): not the
     change; the hand-off waits QUEUED_RETRY_S."""
     say(f"{'queued, not run' if rc == QUEUED else 'busy, not failed'}: {cmd}{where(cmd)}; not pushing. "
@@ -6042,6 +6064,23 @@ def _start(p: Project, marker: Path, m: dict, lock, env: dict, nice: int = 0, wa
         checkdirs.cleanup(output, whole=True)
 
 
+def _detached_record(rid: str, top: Path, target: tuple[str, str], marker: Path, task: str | None, own: bool,
+                     d: dict) -> dict:
+    """The marker record of the detached push `rid` of `top` to `target` (remote, branch)."""
+    remote, branch = target
+    return {"id": rid, "repo": str(top), "head": _git(top, "rev-parse", "HEAD").stdout.strip(),
+            # where its worktree is made again should it be removed while the push runs (_requeue_gone)
+            "git_common": _git(top, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip(),
+            # a tree on a branch is never made again detached: its push would resolve another target
+            "on_branch": _git(top, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip(),
+            "target": f"{remote}/{branch}", "remote": remote, "branch": branch,
+            "log": str(marker.with_suffix(".log")), "lock": str(_run_lock(marker)),
+            "task": task, "run": os.environ.get("TTP_RUN_ID"), "own": own,
+            "retry_max": retries_of(d.get("push_retries")), "attempt": 1,
+            # what the daemon needs to start it again after a reboot, as for a queued push
+            "env": {k: os.environ[k] for k in os.environ if k in QUEUE_ENV or k.startswith("GIT_CONFIG_")}}
+
+
 def detach(p: Project, repo: Path, own: bool = False) -> int:
     """Start `ttp push` for `repo` in a process of its own and print its marker and probe. The quick
     refusals (pushing not allowed, no target, uncommitted changes, no checks for a code change) answer at once, without a marker.
@@ -6083,17 +6122,7 @@ def detach(p: Project, repo: Path, own: bool = False) -> int:
     marker = folder / f"{rid}.json"
     log = marker.with_suffix(".log")
     _prune(folder, time.time())
-    m = {"id": rid, "repo": str(top), "head": _git(top, "rev-parse", "HEAD").stdout.strip(),
-         # where its worktree is made again should it be removed while the push runs (_requeue_gone)
-         "git_common": _git(top, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip(),
-         # a tree on a branch is never made again detached: its push would resolve another target
-         "on_branch": _git(top, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip(),
-         "target": f"{remote}/{branch}", "remote": remote, "branch": branch,
-         "log": str(log), "lock": str(_run_lock(marker)),
-         "task": task, "run": os.environ.get("TTP_RUN_ID"), "own": own,
-         "retry_max": retries_of(d.get("push_retries")), "attempt": 1,
-         # what the daemon needs to start it again after a reboot, as for a queued push
-         "env": {k: os.environ[k] for k in os.environ if k in QUEUE_ENV or k.startswith("GIT_CONFIG_")}}
+    m = _detached_record(rid, top, (remote, branch), marker, task, own, d)
     try:
         m["check_run_dir"] = str(checkdirs.new(p.state, marker, scratch_need(p, top)))
         m["check_report_dir"] = str(checkdirs.reports(Path(m["check_run_dir"])))
@@ -6301,6 +6330,51 @@ def _reexec(up: _Upgraded) -> None:
               f"{__version__}", file=sys.stderr, flush=True)
 
 
+def _write_outcome(p: Project, repo: Path, marker: Path, own: bool, rc: int, reason: str | None,
+                   output: Path | None) -> int:
+    """Write the outcome of the detached push (exit `rc`, `reason` when it has one) into `marker`, then run
+    delivery.after_push once the push and run locks are let go; releases the check output directory; `rc`."""
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, signal.SIG_IGN)   # the outcome gets written
+    top = Path(_git(repo, "rev-parse", "--show-toplevel").stdout.strip() or repo)
+    sha = version = None
+    if rc == 0:
+        sha = (None if own else last_pushed) or _git(top, "rev-parse", "HEAD").stdout.strip() or None
+    if rc == 0 and not own:
+        version = pushed_version(p, top, sha or "HEAD")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        os.fsync(sys.stdout.fileno())
+    except (OSError, ValueError):
+        pass
+    m = read_dict(marker) or {"id": marker.stem, "pid": os.getpid(), "log": str(marker.with_suffix(".log"))}
+    m.update(status="pushed" if rc == 0 else "failed", exit=rc, sha=sha, version=version, ended=time.time())
+    if rc == 0 and not own and last_ff:
+        m["fast_forward"] = last_ff
+    if rc == 0 and not own and last_carried:
+        m["carried"] = last_carried
+    after = rc == 0 and not own and pending_after and after_set(p)
+    if after:
+        m["after_push"] = {"status": "running", "pid": os.getpid(), "started": time.time()}
+    if rc == 0 and last_reach:
+        m["reach"] = last_reach
+    if reason:
+        m["reason"] = reason
+    write_json(marker, m)
+    _forget_lock(marker)       # the outcome is written: a missing lock file reads as finished
+    if after:   # with the push lock and the run lock let go, so upgrades never wait for a deploy
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(sig, signal.SIG_DFL)   # its receipt records a kill (pushq.tend_receipts)
+        a = run_after(p, repo) or {"status": "skipped", "reason": "delivery.after_push is not set"}
+        m = read_dict(marker) or m
+        m["after_push"] = a
+        write_json(marker, m)
+    if output is not None:
+        checkdirs.release(output)
+    return rc
+
+
 def run_detached(p: Project, repo: Path, marker: Path, own: bool = False) -> int:
     """The detached process: wait for the launcher's go, push, and write the outcome into `marker`."""
     keep_run_lock_here()
@@ -6363,45 +6437,7 @@ def run_detached(p: Project, repo: Path, marker: Path, own: bool = False) -> int
         if output is not None:
             checkdirs.release(output)
         return rc
-    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(sig, signal.SIG_IGN)   # the outcome gets written
-    top = Path(_git(repo, "rev-parse", "--show-toplevel").stdout.strip() or repo)
-    sha = version = None
-    if rc == 0:
-        sha = (None if own else last_pushed) or _git(top, "rev-parse", "HEAD").stdout.strip() or None
-    if rc == 0 and not own:
-        version = pushed_version(p, top, sha or "HEAD")
-    sys.stdout.flush()
-    sys.stderr.flush()
-    try:
-        os.fsync(sys.stdout.fileno())
-    except (OSError, ValueError):
-        pass
-    m = read_dict(marker) or {"id": marker.stem, "pid": os.getpid(), "log": str(marker.with_suffix(".log"))}
-    m.update(status="pushed" if rc == 0 else "failed", exit=rc, sha=sha, version=version, ended=time.time())
-    if rc == 0 and not own and last_ff:
-        m["fast_forward"] = last_ff
-    if rc == 0 and not own and last_carried:
-        m["carried"] = last_carried
-    after = rc == 0 and not own and pending_after and after_set(p)
-    if after:
-        m["after_push"] = {"status": "running", "pid": os.getpid(), "started": time.time()}
-    if rc == 0 and last_reach:
-        m["reach"] = last_reach
-    if reason:
-        m["reason"] = reason
-    write_json(marker, m)
-    _forget_lock(marker)       # the outcome is written: a missing lock file reads as finished
-    if after:   # with the push lock and the run lock let go, so upgrades never wait for a deploy
-        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            signal.signal(sig, signal.SIG_DFL)   # its receipt records a kill (pushq.tend_receipts)
-        a = run_after(p, repo) or {"status": "skipped", "reason": "delivery.after_push is not set"}
-        m = read_dict(marker) or m
-        m["after_push"] = a
-        write_json(marker, m)
-    if output is not None:
-        checkdirs.release(output)
-    return rc
+    return _write_outcome(p, repo, marker, own, rc, reason, output)
 
 
 def _run_retrying(p: Project, repo: Path, marker: Path, own: bool, rec: dict | None) -> tuple[int, str | None]:

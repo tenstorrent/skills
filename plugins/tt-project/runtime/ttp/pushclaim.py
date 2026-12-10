@@ -328,7 +328,7 @@ def _landed_fixes(p, text: str, repo, target, fetches: dict, head: str = "",
                 # once, then decide again. A refresh that cannot run marks the claim, never a
                 # 'not landed' the ref's own staleness wrote.
                 rc, why = (landed.check(p, repo, what, fetch=False)
-                           if target and _fetch(Path(repo), *target, fetches)
+                           if target and _fetch_cached(Path(repo), *target, fetches)
                            else (landed.CANNOT, "cannot fetch the push branch"))
         if rc == landed.NOT_YET:
             where = short_ref(*(claim_target or target)) if (claim_target or target) else "the push branch"
@@ -663,7 +663,7 @@ def _ls(repo, remote: str, ref: str, cache: dict) -> tuple[list[str] | None, str
     return cache[k]
 
 
-def _fetch(repo, remote: str, ref: str, cache: dict) -> str:
+def _fetch_cached(repo, remote: str, ref: str, cache: dict) -> str:
     """The tip of remote's branch after a bounded fetch into its tracking ref, "" when it failed."""
     from .push import tracking_ref
     k = ("fetch", str(repo), remote, ref)
@@ -706,7 +706,7 @@ def _verify(repo, remote: str, ref: str, sha: str, cache: dict) -> tuple[str, st
         return CONFIRMED, f"{s} is the tip of {where}", ls
     if ref.startswith("refs/tags/"):
         return MISSING, f"{where} points at {tip[:12]}, not {s}", ls
-    after = _fetch(repo, remote, ref, cache)
+    after = _fetch_cached(repo, remote, ref, cache)
     if not after:
         return UNKNOWN, f"cannot fetch {where} to look for {s}", fetched
     full = _commit(repo, sha)

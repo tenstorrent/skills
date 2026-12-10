@@ -1002,7 +1002,7 @@ def _tail(text: str) -> str:
     return text if len(text) <= OUTPUT_CHARS else "…" + text[-OUTPUT_CHARS:]
 
 
-def _run_one(p: Project, check: dict, task: dict, path: Path,
+def _run_handoff_check(p: Project, check: dict, task: dict, path: Path,
              base_env: dict | None = None) -> tuple[int | str, str]:
     """(exit code, or "timeout" or "error: ..."; its output's tail). The command's process group is
     killed on a timeout."""
@@ -1048,7 +1048,7 @@ def run(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | None, deadli
                 got["broken"].append({"name": c["name"], "run": c["run"], "why": "timeout", "output": ""})
                 break
             c = dict(c, timeout_s=min(c["timeout_s"], left))
-        rc, output = _run_one(p, c, task, path, base_env)
+        rc, output = _run_handoff_check(p, c, task, path, base_env)
         if rc == 0:
             continue
         if rc == 1:

@@ -65,7 +65,7 @@ def ready_since(db, task: dict) -> float:
     return max(at, rq) if rq is not None else at
 
 
-def _gated(gate, cut: bool) -> str:
+def _gate_reason(gate, cut: bool) -> str:
     """A "gate" hold: budget_gate while the gate is closed to new work or cut the slots (`cut`), else the
     worker places are taken (project_cap): a reserve kept for urgent work is the project's own cap."""
     return "budget_gate" if cut or gate is not None and not getattr(gate, "allow_new_work", True) else "project_cap"
@@ -82,9 +82,9 @@ def cause(why, held_by: str | None, gate, free: bool, held: bool = False, preche
     if why is None:
         if free:
             return "checks" if held else "dispatch"   # held with nothing else: its own pre-review checks
-        return _gated(gate, cut)
+        return _gate_reason(gate, cut)
     if why == "gate":
-        return _gated(gate, cut)
+        return _gate_reason(gate, cut)
     if why in ("caps", "budget"):
         return "budget_gate"
     if why == "held":

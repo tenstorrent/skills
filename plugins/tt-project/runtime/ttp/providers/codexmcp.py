@@ -133,7 +133,7 @@ def _unquote(key: str) -> str:
     return key[1:-1] if key.startswith("'") else key
 
 
-def _slug(name: str) -> str:
+def _env_slug(name: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_") or "SERVER"
 
 
@@ -173,7 +173,7 @@ def translate(name: str, entry: dict, environ) -> tuple[dict, dict[str, str]]:
         value = bearer.group(1) if bearer else v
         var = only_var(value)
         if var is None:
-            var = f"TTP_MCP_{_slug(name)}_" + ("TOKEN" if bearer else f"HEADER{i}_TOKEN")
+            var = f"TTP_MCP_{_env_slug(name)}_" + ("TOKEN" if bearer else f"HEADER{i}_TOKEN")
             secrets[var] = expand(value, environ)
         elif var not in environ:
             raise Unset(var)
