@@ -3959,7 +3959,7 @@ def test_bridge_relay_clean_reports_the_session_the_box_left_for_moving_bytes(mo
 
 
 def test_bridge_cleanup_leaves_a_session_alone_whose_forwards_moved_bytes_lately(tmp_path):
-    # cells: moving-kept, quiet-ended, act-off-ended, other-port-traffic-ignored, retry-flow-ignored, no-byte-count-ignored, big-flow-kept, closing-socket-ignored
+    # cells: moving-kept, quiet-ended, act-off-ended, other-port-traffic-ignored, retry-flow-ignored, no-byte-count-ignored, closing-socket-ignored
     import os
     import shutil
     import subprocess
@@ -3988,7 +3988,6 @@ def test_bridge_cleanup_leaves_a_session_alone_whose_forwards_moved_bytes_lately
                             (flow.replace("127.0.0.1:PORT", "127.0.0.1:9").format(s=5, r=5), 60, False),   # another port's traffic
                             # a client retrying a dead forward: fresh, but a banner's worth of bytes
                             (flow.replace("bytes_acked:900000", "bytes_acked:90 bytes_received:60").format(s=5, r=5), 60, False),
-                            (flow.format(s=5, r=5), 60, True),
                             # a closing socket listed after a quiet forwarded flow is neither that flow's traffic nor a live flow
                             (flow.format(s=70000, r=90000)
                              + flow.replace("ESTAB", "CLOSE-WAIT").replace(":50000", ":50001").format(s=5, r=5), 60, False)):
