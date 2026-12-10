@@ -901,6 +901,14 @@ def sustained_load(now: float | None = None) -> float:
     return min(v for _, v in got)
 
 
+def landing_waits() -> bool:
+    """Whether a landing check waits in the host-wide checks queue (a locks.is_landing ticket)."""
+    try:
+        return any(locks.is_landing(t) for t in locks.queued(slot_dir(), RESOURCE))
+    except OSError:
+        return False
+
+
 POOL_DIRS_ENV = "TTP_CHECKS_POOL_DIRS"   # where pool runs' folders are looked for (os.pathsep-separated)
 POOL_MAX_AGE_S = 720 * 60.0   # an older ttp-check.* folder is a leftover, not a running check (checkspill's bound)
 POOL_FRESH_S = 300.0   # a folder this new counts with no process in it: its run's copy is under way (checkspill's)

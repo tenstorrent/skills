@@ -613,10 +613,15 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
         stopped = []
         def slot_stop() -> str:
             load_reason = _local_load_why()
-            if time.monotonic() < deadline or not load_reason:
+            if not load_reason:
                 return ""
-            stopped.append(load_reason)
-            return f"its {budget:g} s local post-landing slot budget ended under host load: {load_reason}"
+            if time.monotonic() >= deadline:
+                stopped.append(load_reason)
+                return f"its {budget:g} s local post-landing slot budget ended under host load: {load_reason}"
+            if checkcap.landing_waits():   # a landing check waits under the same load: it goes first
+                stopped.append(load_reason)
+                return f"a landing check waits for a checks slot under host load: {load_reason}"
+            return ""
         grant = slot.env()
         n = str(grant.get(testslots.SLOTS_ENV) or "")
         n = min(workers, int(n)) if workers and n.isdigit() and int(n) > 0 else min(workers, os.cpu_count() or 1)
@@ -632,8 +637,8 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
         if rc == 0:   # a spill host's first cap when it has no run yet: the run's own time, not its slot wait
             checkwall.record_spill(p.state, cmd, "this host", held)
         if stopped:
-            say(f"local post-landing checks passed their {budget:g} s slot budget under host load; "
-                "the slot is released and the run is re-queued to spill")
+            say("local post-landing checks yielded their slot under host load (budget "
+                f"{budget:g} s, or a landing check waiting); the run is re-queued to spill")
             return gatejudge.BUSY
         return rc
 
