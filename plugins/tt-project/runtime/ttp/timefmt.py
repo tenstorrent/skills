@@ -27,9 +27,10 @@ machine that last set it as `home_timezone_from`:
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -165,6 +166,31 @@ def short(ts: float, where, now: float | None = None) -> str:
         return long(ts, where)
     fmt = "%H:%M %Z" if gap < 20 * 3600 else "%a %H:%M %Z"
     return datetime.fromtimestamp(ts, _tz(where)).strftime(fmt)
+
+
+STAMP_AHEAD_S = 60      # a leading stamp later than the send time by more than this was estimated
+STAMP_BEHIND_S = 900    # and one earlier by more than this is stale
+
+
+def send_stamped(text: str, where, now: float | None = None) -> tuple[str, str]:
+    """(`text`, '') or, when it opens with an 'HH:MM <home zone abbreviation>' stamp more than a minute
+    ahead of the send time `now` or more than 15 minutes behind it, (`text` with that stamp set to the send
+    time, a line saying so): a model writes its message's own time from an estimate. Only a stamp at the very
+    start counts (one quoted or later in the text is left), in the zone's abbreviation at `now`; the stamp is
+    read as the nearest such clock time, so one across midnight is a minute off, not a day."""
+    at = datetime.fromtimestamp(time.time() if now is None else now, _tz(where))
+    m = re.match(rf"\s*(\d{{1,2}}):(\d{{2}})\s+{re.escape(at.strftime('%Z'))}(?![\w+-])", text)
+    if not m or int(m[1]) > 23 or int(m[2]) > 59:
+        return text, ""
+    base = at.replace(second=0, microsecond=0)
+    stamp = base.replace(hour=int(m[1]), minute=int(m[2]))
+    off = min(((stamp + timedelta(days=d) - base).total_seconds() for d in (-1, 0, 1)), key=abs)
+    if -STAMP_BEHIND_S <= off <= STAMP_AHEAD_S:
+        return text, ""
+    new = base.strftime("%H:%M")
+    return (text[:m.start(1)] + new + text[m.end(2):],
+            f"its leading stamp {m[1]}:{m[2]} was {dur(abs(off))} {'ahead of' if off > 0 else 'behind'} the send "
+            f"time; sent as {new}")
 
 
 def clock(env: dict | None = None, now: float | None = None) -> str:

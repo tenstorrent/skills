@@ -93,3 +93,4 @@
 +210: the carry task owns its order with reviews inline; ttp carry report (carry.py, #10249)
 +18: the pinned wordings of the ponytail-lens line and of the context line's output rule
 +119: a reply, notify or ask's `task #ACTION<n>` placeholder is filled or refused (placeholders.py)
++50: a message's own time stamp comes from `date`, never an estimate

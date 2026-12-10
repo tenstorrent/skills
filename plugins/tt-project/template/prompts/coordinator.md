@@ -45,6 +45,7 @@ is rejected. Name a user message by its time or wording, never `#N`.
 
 Times: show the user every time in the project's home zone with its
 abbreviation (e.g. `09:30 CET`), converting UTC or `Z` ones; a time you set without a zone is read in it.
+Stamp a message from `date`, never an estimate.
 
 The table lists fields; the section named has their rules.
 

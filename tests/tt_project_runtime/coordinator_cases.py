@@ -25014,3 +25014,30 @@ def test_restriction_pairs_does_its_per_item_work_once_per_item_not_once_per_pai
     assert coord._target.cache_info().misses == missed, "a second pass over the same charter parsed again"
     acts, objs = coord._target("Never push to main.")
     assert isinstance(acts, frozenset) and isinstance(objs, frozenset), "cached results must not be mutable"
+
+
+def test_a_leading_stamp_ahead_of_or_long_behind_the_send_time_is_set_to_it(env):
+    """A reply or notify that opens with an estimated 'HH:MM <home zone>' stamp is sent with the send time
+    instead; a close stamp, a quoted or later one and another zone's are sent as written."""
+    from datetime import datetime, timedelta
+    from ttp import coordinator as coord, timefmt
+    p = make(env)
+    p.set_config("home_timezone", "America/Los_Angeles")
+    tz = timefmt.zone(p)
+    now = datetime.now(tz)
+    zone = now.strftime("%Z")
+    at = lambda mins: (now + timedelta(minutes=mins)).strftime("%H:%M")
+    texts = [f"{at(4)} {zone}, the bench rows are in.", f"{at(-5)} {zone} rows in.", f"{at(-30)} {zone}: rows in.",
+             f"> {at(4)} {zone} said the owner.", f'"{at(4)} {zone}" was the stamp.', f"Rows in at {at(4)} {zone}.",
+             f"{at(4)} UTC rows in.", f"{at(4)} {zone}X rows in."]
+    coord.apply(p, [{"type": "reply", "chat": "c1", "text": t} for t in texts]
+                + [{"type": "notify", "text": f"{at(9)} {zone} box down.", "severity": "normal"}], turn=1)
+    got = [m["text"] for m in p.db.q("SELECT text FROM messages WHERE direction='out' ORDER BY id")]
+    assert len(got) == len(texts) + 1, got
+    for i in (0, 2, len(texts)):   # set to the send time, a minute roll aside
+        assert got[i][:5] in {at(0), at(1)} and got[i][5:] == (texts + [f"{at(9)} {zone} box down."])[i][5:], got[i]
+    for i in (1, 3, 4, 5, 6, 7):
+        assert got[i].startswith(texts[i]), (got[i], texts[i])
+    notes = [n for n in p.db.kv(coord.NOTES_KEY, []) if "leading stamp" in n]
+    assert len(notes) == 3 and sum("ahead of the send time" in n for n in notes) == 2 \
+        and any(n.startswith("notify:") for n in notes), notes

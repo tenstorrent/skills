@@ -2940,6 +2940,18 @@ def _onhost_checked(p: Project, text: str, chat: str | None, a: dict, rest: list
     return text
 
 
+def _stamp_checked(p: Project, text: str, notes: list, what: str) -> str:
+    """A reply or notify as timefmt.send_stamped sends it: a leading home-zone stamp the model estimated is set
+    to the send time, and the change is noted. Any fault posts the text unchanged."""
+    try:
+        text, why = timefmt.send_stamped(text, timefmt.home(p))
+    except Exception as e:
+        why = f"the stamp check failed ({type(e).__name__}: {e}); the message went unchecked"
+    if why:
+        notes.append(f"{what}: {why}")
+    return text
+
+
 def _wakemode_checked(p: Project, text: str, notes: list) -> str:
     """A reply, notify or ask as wakemode.guard posts it: a claim that the coordinator runs in its always-on
     session is sent marked (unverified) with the recorded wake mode when the wake ran without a session.
@@ -3229,6 +3241,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if a.get("claims"):
                     notes += obligations.check_claims(a["claims"], p)
                 cites = turnrules.check_cites(db, a, chat, notes)
+                a["text"] = _stamp_checked(p, a["text"], notes, "reply")
                 said = workernotify.named(a["text"])   # the ids the coordinator named, before onhost's status line
                 authored = a["text"]   # promises come only from what the coordinator wrote, never the checks' footers
                 a["text"] = _onhost_checked(p, a["text"], None if chat in (None, "all") else chat, a, order[k + 1:],
@@ -4199,6 +4212,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     raise ValueError(why)
                 if a.get("claims"):
                     notes += obligations.check_claims(a["claims"], p)
+                a["text"] = _stamp_checked(p, a["text"], notes, "notify")
                 said = workernotify.named(a["text"])   # the ids the coordinator named, before onhost's status line
                 authored = a["text"]   # promises come only from what the coordinator wrote, never the checks' footers
                 a["text"] = _onhost_checked(p, a["text"], None, a, order[k + 1:], batch_tasks, notes)
