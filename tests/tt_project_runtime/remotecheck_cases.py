@@ -6174,10 +6174,10 @@ def test_a_flapping_spill_host_keeps_its_failure_count_through_a_single_pass(env
         run(fail)
         assert fails() == want
     run(True)
-    assert not spillhealth.due(*tg, t + spillhealth.RETRY_S - 1) and spillhealth.due(*tg, t + spillhealth.RETRY_S)
+    assert not spillhealth.probe_due(*tg, t + spillhealth.RETRY_S - 1) and spillhealth.probe_due(*tg, t + spillhealth.RETRY_S)
     run(False)
     run(True)
-    assert not spillhealth.due(*tg, t + spillhealth.RETRY_S) and spillhealth.due(*tg, t + 2 * spillhealth.RETRY_S)
+    assert not spillhealth.probe_due(*tg, t + spillhealth.RETRY_S) and spillhealth.probe_due(*tg, t + 2 * spillhealth.RETRY_S)
 
 
 def test_a_health_quarantine_whose_time_ends_while_the_probe_still_fails_stays_out_until_a_pass(

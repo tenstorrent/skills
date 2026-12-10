@@ -5726,7 +5726,7 @@ class Daemon:
         job = getattr(self, "_spill_health", None)
         now = time.time()   # a full cycle every EVERY_S; between them only a failed host that is due to retry
         if (now - getattr(self, "_spill_cycle_at", 0.0) >= spillhealth.EVERY_S or any(
-                spillhealth.read(*x).get("fails") and spillhealth.due(*x, now) for x in t)) and not (job and job.is_alive()):
+                spillhealth.read(*x).get("fails") and spillhealth.probe_due(*x, now) for x in t)) and not (job and job.is_alive()):
             self._spill_cycle_at = now
             self._spill_health = threading.Thread(target=spillhealth.cycle, args=(self.p, self.cfg, t, box), daemon=True, name="spill-health")
             self._spill_health.start()
