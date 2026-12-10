@@ -379,7 +379,6 @@ def test_selfaudit_holdings_count_only_this_projects_held_locks_its_keeper_holds
     assert selfaudit.run_locks([d], p.base, "7") == [], "a lock its holder let go is not held"
 
 
-
 def test_self_watch_counts_the_live_detached_jobs_of_tasks_handed_off_blocked_or_waiting(env, monkeypatch):
     """A task that handed off blocked or waiting while its own detached jobs run has no running run, yet its
     jobs are held: the self-watch counts them (jobstop.task_live_jobs), not only the running runs' jobs."""
@@ -389,11 +388,13 @@ def test_self_watch_counts_the_live_detached_jobs_of_tasks_handed_off_blocked_or
     from ttp.daemon import Daemon
     p = make(env)
     now = _time.time()
-    for tid, status in ((41, "blocked"), (42, "waiting"), (43, "done")):
+    for tid, status in ((41, "blocked"), (42, "waiting"), (43, "done"), (44, "queued")):
         p.db.x("INSERT INTO tasks(id,title,spec,kind,status,priority,created,updated) VALUES(?,'t','s','work',?,3,0,0)",
                (tid, status))
         p.db.x("INSERT INTO runs(task,role,status,dir,started) VALUES(?,'worker','ok',?,?)",
                (tid, str(p.runs / str(tid)), now - 60))
+    # Queued #44's run still runs (its hand-off not settled yet): holdings() counts its jobs already.
+    p.db.x("INSERT INTO runs(task,role,status,dir,started) VALUES(44,'worker','running',?,?)", (str(p.runs / "x"), now))
     monkeypatch.setattr(jobstop, "task_live_jobs", lambda pp, task, now=None: [Path(f"{task}.rc")] * (task - 40))
     d = Daemon(p.base)
     d._selfaudit = selfaudit.Audit(p.base, "tt-project-x", crontab=lambda: [], units=lambda: [], host=lambda alias: None)

@@ -601,15 +601,26 @@ def test_a_task_handed_off_blocked_while_its_detached_jobs_run_reads_as_working(
     try:
         coord.apply(p, [{"type": "reply", "text": f"Task #{tid} is running on the box.", "chat": "c1"}], turn=1)
         assert _cc_sent(p)[-1] == f"Task #{tid} is running on the box." and not _cc_false_events(p)
+        coord.apply(p, [{"type": "reply", "text": f"Task #{tid} is stopped.", "chat": "c1"}], turn=1)
+        (ev,) = _cc_false_events(p)
+        assert f"#{tid} is blocked, its detached jobs still running" in ev["text"], ev["text"]
+        p.db.x("DELETE FROM events")
+        q = p.db.add_task("soak the other box", "s", kind="work", status="queued",
+                          labels=["start_when:test -e soak.done", "start_why:the soak ends"])
+        p.db.x("UPDATE runs SET task=? WHERE task=?", (q, tid))
+        (row,) = [x for x in coord.digest(p, {}, [], []).splitlines() if x.startswith(f"- #{q} |")]
+        assert "| queued (working: 1 detached job running; " in row, row
+        p.db.x("UPDATE runs SET task=? WHERE task=?", (tid, q))
         (row,) = [x for x in coord.digest(p, {}, [], []).splitlines() if x.startswith(f"- #{tid} |")]
-        assert f"| blocked (working: 1 detached job running) |" in row, row
+        assert "| blocked (working: 1 detached job running) |" in row, row
     finally:
         child.kill()
         child.wait()
     coord.apply(p, [{"type": "reply", "text": f"Task #{tid} is running again.", "chat": "c1"}], turn=2)
     (ev,) = _cc_false_events(p)
     assert f"#{tid} is blocked" in ev["text"] and "detached jobs still running" not in ev["text"], ev["text"]
-    # Its recorded pid now names another live process with another start time: still not its job.
+    # Its recorded pid now names another live process with another start time: the job's lock, not the pid,
+    # says whether it runs, so a reused pid never reads as the job.
     reg = rc.parent / "detached.json"
     reg.write_text(json.dumps([{**json.loads(reg.read_text())[0], "pid": os.getpid(), "pid_start": "1"}]))
     coord.apply(p, [{"type": "reply", "text": f"Task #{tid} is still running.", "chat": "c1"}], turn=3)
