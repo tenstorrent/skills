@@ -49,6 +49,10 @@ A project whose own rules let CPU-only checks run beside device jobs on a host l
 `checks.spill_beside_device` (ssh aliases, or "*" for every spill host; default none: beside_device): there
 neither the device locks, the broker nor the holder scan keep a run off (its pause and machine lock still
 do), and the run and its `ttp status` line say it runs beside a device job.
+A machines-list entry tagged `cpu-beside-device` (`ttp machines tag <alias> cpu-beside-device`; default untagged: beside_machine)
+says a device hold there does not exclude CPU work, for every project: the device gates above stand down as for
+beside_device, and the run also takes no hold of the machine lock and does not wait on it (lock_busy), so it never delays
+or waits behind a device holder; the pause and the load rule (checks.spill_load_near) still decide.
 A project may also set its own pre-run hook, `checks.spill_pre_cmd` (a command; default none, so nothing
 ships here: no neighbour, serving-state or site check): pick runs it here, read-only, before a run spills to a
 host that passed the gates above, with the host as its last argument (pre_check). Exit 0: go; PRE_SKIP_RC (75):
@@ -142,6 +146,7 @@ EXCLUDE_KEY = "checks_spill_exclude"   # delivery.checks_spill_exclude: hosts th
 ACCOUNT_KEY = "checks.spill_hosts"   # the account's pool (project.ACCOUNT_KEYS), after a project's own list
 NO_SPILL_KEY = "checks.no_spill_hosts"   # the account's ban list: hosts no project's checks spill to (banned)
 BESIDE_KEY = "spill_beside_device"   # checks.spill_beside_device: hosts a device job keeps no spill off (beside_device)
+BESIDE_TAG = "cpu-beside-device"   # machines-list tag: a device hold there excludes no CPU work (beside_machine)
 NO_DEVICE_KEY = "wrap_needs_device"   # checks.wrap_needs_device false: a wrapped run needs no device and may spill
 PRE_KEY = "spill_pre_cmd"   # checks.spill_pre_cmd: the project's own go/skip command before a spill to a host (pre_check)
 PRE_TIMEOUT_S = 30
@@ -668,6 +673,13 @@ def beside_device(cfg: dict | None, alias: str) -> bool:
     except ValueError:
         return False
     return got == "*" or alias in got or target(alias)[1] in got
+
+
+def beside_machine(alias: str) -> bool:
+    """Whether the machines list tags spill host `alias`'s machine or host BESIDE_TAG: device holds keep no CPU run off."""
+    from . import machines
+    known = machines.load()
+    return any(BESIDE_TAG in machines._tags_of(known.get(n) or {}) for n in dict.fromkeys(target(alias, known)))
 
 
 def pre_cmd_of(v: Any) -> tuple[str, ...]:
@@ -1321,6 +1333,8 @@ def lock_busy(p, cfg: dict, alias: str) -> str:
     """"" when the machine lock of spill host `alias` (and its host's, for one host of a machine: target) is
     free for a shared taker (as `ttp lock --probe --shared` answers), else why not: "busy (held by ...; N waiting)"."""
     from . import lockprobe
+    if beside_machine(alias):   # a device holder's lock never keeps this CPU run off
+        return ""
     for res in dict.fromkeys(target(alias)):
         try:
             rc, said = lockprobe.answer(p, cfg, res, shared_mode=True)
@@ -2057,7 +2071,7 @@ def _gate_hosts(p, cfg: dict, off: str, keep: set, mine: list, skipped: list[str
         if down := down_why(host):
             skipped.append(f"{alias} ({down})")
             continue
-        beside = beside_device(cfg, alias)   # the project lets its checks run there beside a device job
+        beside = beside_device(cfg, alias) or beside_machine(alias)   # the project or the machine lets checks run beside a device job
         why = allowed(p, cfg, alias)
         usable = not why   # past `allowed`, a skip is the host being busy unless it is out of reach
         why, dev = why or backed_off(host, now) or busy_why(host, now) or lock_busy(p, cfg, alias), ""
@@ -2151,8 +2165,9 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
                                               **({"beside": dev[:300]} if dev else {}),
                                               **({"workers": size[0]} if size[0] else {})})   # its cores (_run_cores)
         if got is not None:
-            got.lock = _take_hold(p, cfg, machine, what)
-            if got.lock is None:
+            share = beside_machine(alias)   # no hold of the machine lock: a device holder never waits on this run
+            got.lock = None if share else _take_hold(p, cfg, machine, what)
+            if got.lock is None and not share:
                 got.close()
                 skipped.append(f"{alias} (busy: its lock was taken just now)")
                 LAST_BUSY.append(alias)

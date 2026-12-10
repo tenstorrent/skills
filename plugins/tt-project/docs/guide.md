@@ -3451,7 +3451,10 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   `checks.spill_beside_device` (ssh aliases, or `"*"` for every spill host; default none) names hosts where the
   project's own rules let its CPU-only checks run beside a device job: there the device job keeps no run off, a
   pause or a held machine lock still does, and the run and its `ttp status` line say it runs beside a device job
-  (`ttp config <project> checks.spill_beside_device '["host-a"]'`). A spill host may be one host of a
+  (`ttp config <project> checks.spill_beside_device '["host-a"]'`). A machines-list entry tagged `cpu-beside-device`
+  (`ttp machines tag <alias> cpu-beside-device`; default untagged) does the same for every project and also leaves the machine
+  lock alone: the run takes no hold of it and does not wait on it, so a device holder is never delayed by the run and the
+  run never waits behind one; a pause and the load rule (`checks.spill_load_near`) still decide. A spill host may be one host of a
   machines-list entry with several hosts, written `<alias>:<host>` (`"cluster-a:host-b"`): it is allowed when its
   machine is, a pause of the machine or the host keeps it off, the device gate and probe look at the host and the
   run holds the machine's lock; single-host entries work as before. `checks.spill_pre_cmd` (user-set, no default)

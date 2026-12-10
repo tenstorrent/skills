@@ -1887,6 +1887,42 @@ def test_spill_beside_device_takes_a_listed_host_with_a_device_job_but_keeps_pau
                 if "spill_beside_device" in x], bad
 
 
+def test_a_machine_tagged_cpu_beside_device_takes_a_spill_run_that_never_holds_up_its_device_holder(
+        env, tmp_path, monkeypatch):
+    """A machines-list tag `cpu-beside-device` lets a run spill to that host while a device holder has its device lock
+    and its machine lock; the run takes no hold of the machine lock, so a device holder still takes it at once beside
+    the run; an untagged host with a device holder is skipped as before, and a pause still stops the tagged one."""
+    from ttp import checkspill, db as dbm_, locks, machines
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    told: list[str] = []
+    devs = [_device_hold(p, f"check-host-{x}-device") for x in "ab"]
+    machine_lock = locks.try_take(_spill_lock_paths(p, "check-host-a"), "task #4 (run 2)", "device soak")
+    assert machine_lock is not None
+    try:
+        assert not checkspill.beside_machine("check-host-a")
+        assert checkspill.pick(p, p.config(), told.append, "pytest -q") is None, "untagged: both skipped"
+        machines.add("check-host-a", tags=[checkspill.BESIDE_TAG])
+        assert checkspill.beside_machine("check-host-a") and not checkspill.beside_machine("check-host-b")
+        p.db.set_kv(dbm_.PAUSED_RESOURCES_KEY, {"check-host-a": {"reason": "user hold", "by": "user", "since": 1}})
+        assert checkspill.pick(p, p.config(), told.append, "pytest -q") is None, "a pause still stops it"
+        p.db.set_kv(dbm_.PAUSED_RESOURCES_KEY, {})
+        got = checkspill.pick(p, p.config(), told.append, "pytest -q")
+        try:
+            assert got is not None and got.host == "check-host-a" and got.lock is None, told
+            assert "check-host-b (a device job runs there" in told[-1], "the untagged host stays skipped"
+            machine_lock.close()
+            again = locks.try_take(_spill_lock_paths(p, "check-host-a"), "task #5 (run 1)", "device soak")
+            assert again is not None, "the run holds no machine lock a device holder would wait on"
+            again.close()
+        finally:
+            if got is not None:
+                got.close()
+    finally:
+        machine_lock.close()
+        for d in devs:
+            d.close()
+
+
 @_GNU_FIND
 def test_spill_beside_device_lets_a_listed_host_take_a_run_while_its_probe_finds_a_device_holder(
         env, tmp_path, monkeypatch):
