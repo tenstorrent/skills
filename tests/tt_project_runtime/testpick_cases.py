@@ -905,10 +905,10 @@ def test_a_landings_smoke_run_adds_the_changes_own_new_tests_and_what_its_files_
                                  "def test_foo_new():\n    assert foo.foo_one()\n")})
     got, note = testpick.also(repo, base, head, _PICK_FILES)
     assert got[0] == "tests/r/foo_cases.py::test_foo_new" and "tests/r/foo_cases.py" not in got, got
-    assert "tests/r/bar_cases.py" in got and note == "3 tests added", (got, note)
+    assert "tests/r/bar_cases.py::test_bar_one" in got and note == "2 tests added", (got, note)   # a case file adds its nearest tests
     # Over the cap the change's own test stays and the units its files reach are left to the run after landing.
     got, note = testpick.also(repo, base, head, _PICK_FILES, cap=1)
-    assert got == ["tests/r/foo_cases.py::test_foo_new"] and "2 more in 1 units left" in note, (got, note)
+    assert got == ["tests/r/foo_cases.py::test_foo_new"] and "1 more in 1 units left" in note, (got, note)
 
 
 def test_a_changed_helper_of_a_test_file_adds_the_tests_that_use_it_not_only_its_own_tests(tmp_path):

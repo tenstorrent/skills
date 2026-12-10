@@ -434,6 +434,10 @@ def _with_env(c, top: Path, env: dict[str, str]):
     return c2
 
 
+# closeness of a test to a change (lower is nearer): a named function costs its name count plus HOP_COST per caller hop;
+# the other signals are fixed ranks, a file the test names outranks a quoted module stem, a folder scan and a stem in its name
+HOP_COST, NAMED_FILE, QUOTED_STEM, FOLDER_SCAN, NAME_STEM, FAR = 20, 10, 14, 12, 30, 99_999
+MIN_NAME = 4   # a changed name or module stem shorter than this names too many tests to rank by
 HOT_HOPS = 2   # how far up its callers (in the same module) a changed function's name reaches
 
 
@@ -455,7 +459,7 @@ def _hot(top: Path, base: str, head: str, paths: list[str], us: dict[str, str]) 
         for hop in range(1, HOT_HOPS + 1):
             near |= {n: hop for n, u in uses.items() if n not in near and any(near.get(w) == hop - 1 for w in u)}
         for w, d in near.items():
-            if len(w) > 3 and w != "main" and d < hot.get(w, 99):
+            if len(w) >= MIN_NAME and w != "main" and d < hot.get(w, HOT_HOPS + 1):
                 hot[w] = d
     return hot
 
@@ -469,19 +473,19 @@ def _closeness(key: str, text: str, hot: dict[str, int], stems: set[str], folder
     or one of its callers named in the unit (the fewer units name it, the stronger; a caller weighs 20 more
     per step), a unit naming a changed file that is not code (a test of a prompt's wording), a unit naming
     a changed module as a string or in its own name, and a unit scanning the folder of a changed file (a
-    test over every module of the runtime, a new module there). 99_999 when none."""
+    test over every module of the runtime, a new module there). FAR when none."""
     words = set(re.findall(r"[\w-]+", text))
-    near = [df[w] + 20 * hot[w] for w in hot.keys() & words]
+    near = [df[w] + HOP_COST * hot[w] for w in hot.keys() & words]
     name = key.rpartition("::")[2] if "::" in key else Path(key).stem
     if any(f in text for f in files):
-        near.append(10)
+        near.append(NAMED_FILE)
     if any(f'"{m}"' in text for m in stems):
-        near.append(14)
+        near.append(QUOTED_STEM)
     if any(m in name for m in stems):
-        near.append(30)
+        near.append(NAME_STEM)
     if folders and SCAN.search(text) and folders & {w.lower() for w in words}:
-        near.append(12)
-    return min(near, default=99_999)
+        near.append(FOLDER_SCAN)
+    return min(near, default=FAR)
 
 
 def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX) -> tuple[list[str], str]:
@@ -507,7 +511,7 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX)
                 whole.add(p)
     hot = _hot(top, base, head, paths, us)
     code = [Path(p) for p in paths if p.endswith(".py") and p not in us and not any(k.startswith(f"{p}::") for k in us)]
-    stems = {p.stem for p in code if len(p.stem) > 3 and p.stem not in ("conftest", "__init__")}
+    stems = {p.stem for p in code if len(p.stem) >= MIN_NAME and p.stem not in ("conftest", "__init__")}
     added = set((_git(top, "diff", "--name-only", "--diff-filter=A", "--no-renames", "-z", f"{base}...{head}") or "").split("\0"))
     folders = {p.parent.name.lower() for p in code if str(p) in added and p.parent.name not in ("", "tests")}
     words = us.tokens()
@@ -522,11 +526,11 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX)
             continue
         if "::" in e:   # a changed test file's other tests come only when they name a changed function
             c = near(e, us[e])
-            if f not in paths or f in whole or c < 99_999:
+            if f not in paths or f in whole or c < FAR:
                 rank[e] = (c, 1)
         elif e.endswith("_cases.py") and (tests := {n: near(n, x) for n, x in _tests(us[e]).items()}) \
-                and any(c < 99_999 for c in tests.values()):
-            rank |= {f"{e}::{n}": (c, 1) for n, c in tests.items() if c < 99_999}
+                and any(c < FAR for c in tests.values()):
+            rank |= {f"{e}::{n}": (c, 1) for n, c in tests.items() if c < FAR}
         else:
             rank[e] = (near(e, us[e]), _weight(us, [e]))
     out, n, left = sorted(own), len(own), []

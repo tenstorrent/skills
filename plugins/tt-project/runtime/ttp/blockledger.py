@@ -34,6 +34,7 @@ TARGET = 0.05
 DONE = "blockledger:done:"   # + key_of(rule): {"how"}, stamped by the kv row's ts
 BACK_S = 7 * 86400
 SHOWN = 5
+CITE_MAX = 200   # longest cited user word kept in a row
 REFUSALS = ("refusals.jsonl", "glm_refusals.jsonl")
 REDIRECT = "redirect"   # glmguard.REDIRECTED: the refusal told the allowed way and the run went on
 USER_HOLD = "user hold"   # a wait whose start_why or hand-off cites the user's word (_held_rule): theirs, not blocked time
@@ -246,7 +247,7 @@ def _held_rule(data: dict, why: str, db: DB, tid: int | None, parked: bool = Fal
     task = (db.task(tid) if tid is not None else None) or {}
     cite = " ".join(str(x) for x in (deferral(task).get("why"), data.get("waiting_for"), data.get("why")) if x)
     if convgate.user_word(cite) or rulecite.SAFETY.search(cite):
-        return USER_HOLD if convgate.user_word(cite) else "safety hold", cite[:200]
+        return USER_HOLD if convgate.user_word(cite) else "safety hold", cite[:CITE_MAX]
     runs, files = own_files(db, tid) if tid is not None else ([], ())
     if _own_run_wait(str(data.get("probe") or ""), runs, str(Path(db.path).parent.parent.parent), files):
         return "own job", why

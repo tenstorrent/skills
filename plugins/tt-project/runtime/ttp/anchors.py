@@ -60,6 +60,9 @@ def deferred(task: dict) -> bool:
     return False
 
 
+PROBE_MAX = 2000   # longest probe kept as an anchor
+
+
 def retry_anchor(task: dict) -> list | None:
     """The labels of a blocked task whose hand-off set a `retry_when` probe (a worker handed off blocked and kept
     the probe that ends its wait) with that probe recorded as a `when` anchor, so the sweep requeues it when the
@@ -69,7 +72,7 @@ def retry_anchor(task: dict) -> list | None:
     res = load_result(task.get("result"))
     probe = res.get("retry_when") if res.get("status") == "blocked" else None   # a daemon block keeps an older, spent hand-off
     probe = probe.strip() if isinstance(probe, str) else ""
-    return [*without(task_labels(task)), label("when", probe[:2000])] if probe and probe.lower() != "now" else None
+    return [*without(task_labels(task)), label("when", probe[:PROBE_MAX])] if probe and probe.lower() != "now" else None
 
 
 def without(labels: list) -> list:
