@@ -5903,8 +5903,9 @@ NON_FF, REBOOT, UPGRADED = "non_fast_forward", "reboot", "runtime_upgraded"
 
 def _run_lock(marker: Path) -> Path:
     """The run lock of a detached push. Its name starts with `push:`, so an upgrade waits for it
-    (release.live_pushes) and `ttp push --free` counts it, except while it only waits for its turn (free)."""
-    return marker.parent.parent / "locks" / f"push:run-{marker.stem}.0.lock"
+    (release.live_pushes) and `ttp push --free` counts it, except while it only waits for its turn (free).
+    Absolute first: from a relative marker the lock would be looked for under '.' and read as free."""
+    return marker.absolute().parent.parent / "locks" / f"push:run-{marker.stem}.0.lock"
 
 
 def _own_ttp(p: Project | None = None) -> str:

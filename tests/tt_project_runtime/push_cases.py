@@ -2359,6 +2359,25 @@ def test_the_push_result_probe_reports_a_running_marker_with_a_bad_start_as_fail
     out = capsys.readouterr().out
     assert "not pushed (malformed marker" in out, out
 
+
+def test_the_push_result_probe_given_a_relative_marker_path_reads_the_same_run_lock(env, monkeypatch, capsys):
+    """`ttp push --result x.json` run in the markers' folder reads the push's own run lock: a relative
+    path once looked for the lock under '.', read the missing file as free and marked a live push failed."""
+    from ttp import locks, push
+    p = make(env)
+    folder = p.state / push.DETACHED
+    folder.mkdir(parents=True)
+    marker = folder / "x.json"
+    marker.write_text(json.dumps({"id": "x", "status": "running", "started": time.time(), "pid": os.getpid()}))
+    held = locks.try_take([push._run_lock(marker)], "detached push x")   # it really runs
+    monkeypatch.chdir(folder)
+    try:
+        assert push.result(Path("x.json")) == 1
+    finally:
+        held.close()
+    assert json.loads(marker.read_text())["status"] == "running"
+    assert "still running" in capsys.readouterr().out
+
 def test_the_push_result_of_a_failed_marker_says_failed_not_what_its_log_said_earlier(env, capsys):
     """A push that ended still waiting for the workstation (exit 75, no reason) is a failed record: its
     result leads with the failure and labels the log tail, which holds the earlier 'queued for the
