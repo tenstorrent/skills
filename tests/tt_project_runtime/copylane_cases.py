@@ -17,6 +17,7 @@ def _lane_stubs(tmp_path, monkeypatch, crossing=("bridge-box",), rcs=(0,), **set
         + "".join(f"{h}) echo hostname 127.0.0.1;; " for h in crossing)
         + 'jump-box) echo hostname far; echo proxyjump me@127.0.0.1:2222;; '
         + 'via-alias) echo hostname far; echo proxyjump bridge-box;; '
+        + 'cmd-alias) echo hostname far; echo proxycommand ssh -W %h:%p bridge-box;; '
         + '*) echo hostname far; echo proxyjump none;; esac; fi\n')
     (stubs / "rsync").write_text(
         f'#!/bin/sh\necho "$@" >> {tmp_path}/rsync.log\nn=$(wc -l < {tmp_path}/rsync.log)\n'
@@ -82,13 +83,15 @@ def test_copy_lane_caps_the_rate_keeps_a_lower_limit_and_resumes():
     assert "--partial" not in cap("-aP", "x", "h:/y") and "--partial" not in cap("--partial-dir=.p", "x", "h:/y")
     assert cap("-q", "x", "h:/y", tool="scp") == ["-l", "2000", "-q", "x", "h:/y"]
     assert cap("-l", "100", "x", "h:/y", tool="scp") == ["-l", "100", "x", "h:/y"]
+    assert cap("-l5000", "x", "h:/y", tool="scp") == ["-l2000", "x", "h:/y"]
+    assert cap("-l100", "x", "h:/y", tool="scp") == ["-l100", "x", "h:/y"]
 
 
 def test_copy_lane_finds_routes_through_a_forward(tmp_path, monkeypatch):
     from ttp import copylane
     _lane_stubs(tmp_path, monkeypatch)
     assert copylane.crosses_bridge("bridge-box") and copylane.crosses_bridge("jump-box")
-    assert copylane.crosses_bridge("via-alias") and not copylane.crosses_bridge("other-box")
+    assert copylane.crosses_bridge("via-alias") and copylane.crosses_bridge("cmd-alias") and not copylane.crosses_bridge("other-box")
     monkeypatch.setenv("PATH", "/nonexistent")
     assert not copylane.crosses_bridge("bridge-box"), "no ssh: the copy runs untouched"
 
@@ -183,6 +186,14 @@ def test_copy_lane_passes_a_killed_copy_on_as_the_shell_would_report_it(tmp_path
     _lane_stubs(tmp_path, monkeypatch)
     (tmp_path / "stubs" / "rsync").write_text("#!/bin/sh\nkill -9 $$\n")
     assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 137
+
+
+def test_copy_lane_never_retries_a_copy_whose_lists_come_from_stdin(tmp_path, monkeypatch):
+    from ttp import copylane
+    for form in (["--files-from", "-"], ["--files-from=-"], ["--exclude-from", "-"]):
+        log = _lane_stubs(tmp_path, monkeypatch, rcs=(12, 0))
+        assert copylane.run("rsync", ["-a", *form, "bridge-box:/f", "/d"]) == 12 and len(_lane_calls(log)) == 1
+        log.unlink()
 
 
 def test_copy_lane_gives_up_a_failing_login_sooner_than_a_cut_transfer(tmp_path, monkeypatch):

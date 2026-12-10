@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 
-from . import util
+from . import netwait, util
 
 ENV_LANE, ENV_SLOTS, ENV_BULK, ENV_RATE = "TTP_COPY_LANE", "TTP_COPY_SLOTS", "TTP_COPY_BULK_MB", "TTP_COPY_RATE_KBPS"
 FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings that have it
@@ -33,7 +33,6 @@ RESOURCE = "bridge-copy"
 BULK_MB, RATE_KBPS, SLOTS = 50, 250, 1
 RETRY_RC = (10, 12, 30, 35, 255)   # rsync: socket I/O, protocol stream, timeout, connection and ssh errors
 TRIES, POLL_S, BACKOFF_S = 8, 2.0, 5.0
-LOOPBACK = re.compile(r"^(127\.\d+\.\d+\.\d+|localhost|::1|\[::1\])$", re.I)
 RSYNC_VALUE_LONG = {"--rsh", "--bwlimit", "--partial-dir", "--exclude", "--include", "--filter", "--files-from",
                     "--exclude-from", "--include-from", "--log-file", "--rsync-path", "--timeout", "--port",
                     "--compare-dest", "--copy-dest", "--link-dest", "--backup-dir", "--suffix", "--temp-dir",
@@ -111,11 +110,6 @@ def remote_host(operand: str) -> str | None:
     return m.group(1) if m else None
 
 
-def _hop_host(hop: str) -> str:
-    """The host of a ProxyJump hop `[user@]host[:port]`."""
-    return re.sub(r"^(?:[^@]*@)?(\[[^\]]*\]|[^:]*)(?::\d+)?$", r"\1", hop.strip())
-
-
 def crosses_bridge(host: str, ssh_words: list[str] | None = None, depth: int = 3) -> bool:
     """Whether ssh reaches `host` through the loopback address: its resolved name is one (`ssh -G`, which
     reads the config and connects nowhere), or its ProxyJump or ProxyCommand names one, directly or by an alias
@@ -126,15 +120,23 @@ def crosses_bridge(host: str, ssh_words: list[str] | None = None, depth: int = 3
     except (OSError, subprocess.SubprocessError):
         return False
     got = {k: v for k, _, v in (ln.partition(" ") for ln in out.splitlines())}
-    if LOOPBACK.match(got.get("hostname", "")):
+    if netwait.loopback(got.get("hostname", "")):
         return True
     cmd = got.get("proxycommand", "none")
-    if cmd != "none" and re.search(r"(^|[\s@:])(127\.\d+\.\d+\.\d+|localhost)\b", cmd):
-        return True
+    if cmd != "none":
+        try:
+            words = shlex.split(cmd)
+        except ValueError:
+            words = cmd.split()
+        hop = next((netwait._ssh_target(words[i + 1:]) for i, w in enumerate(words) if os.path.basename(w) == "ssh"), "")
+        if hop and depth > 0 and (netwait.loopback(hop) or crosses_bridge(hop, ssh_words, depth - 1)):
+            return True
+        if any(netwait.loopback(x) for w in words for x in re.split(r"[,=:]", w) if x):
+            return True
     jump = got.get("proxyjump", "none")
     if jump == "none" or depth <= 0:
         return False
-    return any(LOOPBACK.match(h := _hop_host(hop)) or crosses_bridge(h, ssh_words, depth - 1)
+    return any(netwait.loopback(h := netwait._hop_host(hop)) or crosses_bridge(h, ssh_words, depth - 1)
                for hop in jump.split(","))
 
 
@@ -178,10 +180,14 @@ def capped(tool: str, args: list[str], given: dict[str, str], rate: int) -> list
                     out[i] = f"--bwlimit={rate}"
                 elif i + 1 < len(out):
                     out[i + 1] = str(rate)
-        elif tool == "scp" and a == "-l" and i + 1 < len(out):
+        elif tool == "scp" and (a == "-l" or re.fullmatch(r"-l\d+(\.\d+)?", a)):
             found = True
-            if rate and not 0 < util.as_float(out[i + 1], 0) <= rate * 8:
-                out[i + 1] = str(rate * 8)
+            joined = a != "-l"
+            if rate and not 0 < util.as_float(a[2:] if joined else out[i + 1] if i + 1 < len(out) else "", 0) <= rate * 8:
+                if joined:
+                    out[i] = f"-l{rate * 8}"
+                elif i + 1 < len(out):
+                    out[i + 1] = str(rate * 8)
     pre = [] if found or not rate else ([f"--bwlimit={rate}"] if tool == "rsync" else ["-l", str(rate * 8)])
     if tool == "rsync" and not {"--partial", "--no-partial", "--partial-dir", "-P"} & set(given):
         pre.append("--partial")
@@ -267,8 +273,8 @@ def run(tool: str, args: list[str]) -> int:
         held = _wait_turn(f"pid {os.getpid()} (ttp copy {tool})")
     try:
         argv = [real, *capped(tool, args, given, _setting(ENV_RATE, RATE_KBPS))]
-        tries = TRIES if tool == "rsync" and not any(a.startswith("--files-from") and a.endswith(("-", "=-"))
-                                                     for a in args) else 1
+        stdin_list = "-" in (given.get("--files-from"), given.get("--exclude-from"), given.get("--include-from"))
+        tries = TRIES if tool == "rsync" and not stdin_list else 1
         for n in range(1, tries + 1):
             rc = subprocess.call(argv, preexec_fn=_child_dies_with_us)
             rc = 128 - rc if rc < 0 else rc   # killed by a signal: the shell's 128+signal
