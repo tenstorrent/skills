@@ -14740,7 +14740,7 @@ class Daemon:
                     note["resumes"] = {"run": lost["run"], "session": lost["session"]}
                 else:
                     task = self._fresh_feed(task)
-                # What follows the prompt, built first so the prompt cap counts it (worker_task's reserve)
+                # What follows the prompt and the disk block that leads it, sized first so the prompt cap counts both
                 tail = startcheck.prompt_lines(found)   # a resumed session is told too
                 tail += probewake.prompt_lines(woke_probe, lambda ts: timefmt.long(ts, self.p))
                 glm, on_arm = glmwork.run_lines(self.cfg, task, routed, run_prov, note)   # the route's own blocks
@@ -14756,7 +14756,8 @@ class Daemon:
                 else:
                     prompt, lost = worker_task(self.p, task, cwd, branch, wake=note.get("wake"),
                                                conflict=note.get(conflictfix.KEY), provider=run_prov,
-                                               reserve=len(tail.encode())), None
+                                               reserve=len(tail.encode())
+                                               + ctxfork.disk_reserve(self.p, self.cfg, task["id"])), None
                     fitted, system = len(prompt.encode()), fitted_system(self.p, system)
                     prompt += tail
                 if fitted is not None and (cuts := promptdrift.final_cuts(self.p, system, prompt, fitted)):

@@ -176,6 +176,14 @@ def disk_block(p, cfg: dict, now: float | None = None, chars: int | None = None)
     return "\n\n".join(out + [tail])
 
 
+def disk_reserve(p, cfg: dict, task: int | None = None) -> int:
+    """The bytes a run that starts from the disk block adds before its prompt: the block and its join, which
+    the prompt cap counts (prompts._fit's reserve). 0 where the run gets no block (mode off, a blind review)."""
+    if mode(cfg) == "off" or (task and _blind(p, task)):
+        return 0
+    return len(disk_block(p, cfg).encode()) + 2
+
+
 def resume_lead(src: dict, delta: str) -> str:
     return (f"{RESUME_HEAD}\nEverything above is the session of run {src['run']} (task #{src['task']}: "
             f"{src['title'][:120]}), copied for you: this task carries on that work. The copy is yours; the "

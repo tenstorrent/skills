@@ -595,3 +595,31 @@ def test_batch_members_wait_while_their_lead_is_pushing_and_settle_when_its_push
     assert batchrun.tend(p) == []
     p.db.update_task(lead2["id"], status="failed")
     assert [(m, s) for m, s, _ in batchrun.tend(p)] == [(m2["id"], "queued")]
+
+
+def test_the_prompt_cap_counts_the_disk_context_block_that_leads_a_run(env, monkeypatch):
+    """A run that starts from the coordinator's context on disk gets that block before its prompt: the cap is
+    fitted with its size reserved, so the whole prompt the run starts with stays within worker.prompt_max_bytes."""
+    from ttp import ctxfork, promptdrift
+    p = make(env)
+    monkeypatch.setenv("TTP_TEST_WORKER_CONTEXT", "disk")
+    d, started = _batch_daemon(p, monkeypatch)
+    p.set_config("dispatch.batch", False)
+    _memories(p, [("fact", f"Unpinned note {i}: " + "x" * 300) for i in range(12)])
+    tid = p.db.add_task("one change", "Fix it.", kind="code", tier="standard", origin="user", priority=1)
+    block = ctxfork.disk_block(p, p.config())
+    assert block and ctxfork.disk_reserve(p, p.config(), tid) == len(block.encode()) + 2
+
+    def sent():
+        started.clear()
+        p.db.x("UPDATE tasks SET status='queued' WHERE id=?", (tid,))
+        d.dispatch()
+        (args, kw), = [(a, k) for a, k in started if k["task"]["id"] == tid]
+        return promptdrift.counted_size(p, kw["append_system"], block + "\n\n" + args[1]), args[1]
+    p.set_config("worker.prompt_max_bytes", 0)
+    free, prompt = sent()
+    assert "Unpinned note 0" in prompt
+    cap = free - 1000
+    p.set_config("worker.prompt_max_bytes", cap)
+    size, prompt = sent()
+    assert size <= cap, "the disk block counts: the memory block gave way for it"
