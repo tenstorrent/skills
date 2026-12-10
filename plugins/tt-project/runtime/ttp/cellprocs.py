@@ -33,8 +33,9 @@ def _state_letter(pid) -> str:
         return "X"
 
 
-def descendants(root: int) -> set:
-    """Every live descendant of `root`, from each task's children list (no scan of all of /proc)."""
+def descendants(root: int, prune=frozenset()) -> set:
+    """Every live descendant of `root`, from each task's children list (no scan of all of /proc), not looking
+    below the pids in `prune`."""
     out, todo = set(), [root]
     while todo:
         pid = todo.pop()
@@ -49,21 +50,23 @@ def descendants(root: int) -> set:
             except OSError:
                 continue
             out.update(new)
-            todo += new
+            todo += [k for k in new if k not in prune]
     return out
 
 
 def end_new(before: set, wait_s: float = SWEEP_S) -> None:
-    """SIGKILL every live descendant of this process not in `before`, scan after scan (a fork between scans
-    shows in the next), until each has exited or wait_s passes, reaping the ended ones (orphans it adopted).
-    Only a scan that found nothing alive and nothing ended is final: the children of a process that exited
-    during a scan move to this one and may show in neither list until the next. wait_s=0: reap only."""
-    deadline = time.monotonic() + wait_s
+    """SIGKILL every live descendant of this process not in `before` nor started by one, scan after scan (a fork
+    between scans shows in the next), until each has exited or wait_s passes, reaping the ended ones (orphans
+    it adopted). Only a scan that found nothing alive and no newly ended process is final: the children of a
+    process that exited during a scan move to this one and may show in neither list until the next.
+    wait_s=0: reap only."""
+    deadline, gone = time.monotonic() + wait_s, set()
     while True:
         alive, ended = set(), False
-        for pid in descendants(os.getpid()):
+        for pid in descendants(os.getpid(), before):
             if _state_letter(pid) in "ZX":
-                ended = True
+                ended |= pid not in gone
+                gone.add(pid)
                 try:
                     os.waitpid(pid, os.WNOHANG)
                 except OSError:
@@ -83,7 +86,7 @@ def end_new(before: set, wait_s: float = SWEEP_S) -> None:
 def run_command(command: str, cwd: str, env: dict, timeout: int) -> subprocess.CompletedProcess:
     """The command runner of mini-swe-agent's local environment, with a timeout that kills every process this
     command started (in any session) before its output is read; ones an earlier command left running stay,
-    though a child one of them forks while this command runs is killed with it (rare, and still the cell's own)."""
+    with what they start."""
     before = descendants(os.getpid())
     # own session: the command's group is killed on a timeout, as mini-swe-agent's own runner does
     proc = subprocess.Popen(command, shell=True, text=True, cwd=cwd, env=env, encoding="utf-8", errors="replace",
