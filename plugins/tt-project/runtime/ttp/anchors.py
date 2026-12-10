@@ -66,7 +66,8 @@ def retry_anchor(task: dict) -> list | None:
     probe passes. None when it already has an anchor or a deferral, or its hand-off has no probe (or "now")."""
     if anchor(task) or deferred(task):
         return None
-    probe = load_result(task.get("result")).get("retry_when")
+    res = load_result(task.get("result"))
+    probe = res.get("retry_when") if res.get("status") == "blocked" else None   # a daemon block keeps an older, spent hand-off
     probe = probe.strip() if isinstance(probe, str) else ""
     return [*without(task_labels(task)), label("when", probe[:2000])] if probe and probe.lower() != "now" else None
 

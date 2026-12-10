@@ -394,9 +394,12 @@ def test_a_blocked_hand_off_with_a_retry_when_probe_is_an_anchored_hold_the_swee
     p.db.update_task(c, status="blocked", labels=["start_when:test -e /y/ok || exit 1"],
                      result=json.dumps({"status": "blocked", "retry_when": "true"}))
     assert anchors.retry_anchor(p.db.task(b)) is None and anchors.retry_anchor(p.db.task(c)) is None
+    spent = p.db.add_task("spent")   # a daemon block over an older, woken hand-off: its probe is spent, not an anchor
+    p.db.update_task(spent, status="blocked", result=json.dumps({"status": "waiting", "woke": "x", "retry_when": "true"}))
+    assert anchors.retry_anchor(p.db.task(spent)) is None
     Daemon(p.base).sweep_holds()
     assert anchors.anchor(p.db.task(a)) == ("when", "test -e /x/ok || exit 1")
     assert anchors.anchor(p.db.task(b)) is None and anchors.anchor(p.db.task(c)) is None
     assert anchors.retry_anchor(p.db.task(a)) is None, "already anchored"
     assert [r["task"] for r in anchors.stale(p.db, {"coordinator": {"hold_max_h": 0.0001}}, time.time() + 7200,
-                                              anchors.track(p.db, time.time()))] == [b]
+                                              anchors.track(p.db, time.time()))] == [b, spent]

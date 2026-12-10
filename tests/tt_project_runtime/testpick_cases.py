@@ -967,6 +967,20 @@ def test_a_case_file_reached_through_a_changed_function_adds_only_its_tests_that
     assert got == ["tests/r/hop_cases.py::test_hop_outer"], got
 
 
+def test_a_test_two_hops_from_a_changed_function_or_scanning_its_folder_ranks_after_the_one_naming_it(tmp_path):
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    mod = "def leaf():\n    return {}\n\n\ndef mid():\n    return leaf()\n\n\ndef top():\n    return mid()\n"
+    base = _pick_change(repo, base, {
+        "plugins/x/runtime/ttp/chain.py": mod.format(1),
+        "tests/r/chain_cases.py": ("from ttp import chain\n\n\ndef test_chain_leaf():\n    assert chain.leaf()\n\n\n"
+                                   "def test_chain_top():\n    assert chain.top()\n")})
+    head = _pick_change(repo, base, {"plugins/x/runtime/ttp/chain.py": mod.format(2)})
+    got, _ = testpick.also(repo, base, head, _PICK_FILES)
+    assert got == ["tests/r/chain_cases.py::test_chain_leaf", "tests/r/chain_cases.py::test_chain_top"], got
+    assert testpick.also(repo, base, head, _PICK_FILES, cap=1)[0] == ["tests/r/chain_cases.py::test_chain_leaf"]
+
+
 def test_the_select_plugin_runs_added_tests_beside_a_marker_selected_run(tmp_path):
     from ttp import pushpass
     proj = tmp_path / "proj"
