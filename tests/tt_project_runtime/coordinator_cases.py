@@ -25041,3 +25041,18 @@ def test_a_leading_stamp_ahead_of_or_long_behind_the_send_time_is_set_to_it(env)
     notes = [n for n in p.db.kv(coord.NOTES_KEY, []) if "leading stamp" in n]
     assert len(notes) == 3 and sum("ahead of the send time" in n for n in notes) == 2 \
         and any(n.startswith("notify:") for n in notes), notes
+
+
+def test_a_leading_stamp_across_midnight_is_read_as_the_nearest_clock_time():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from ttp import timefmt
+    tz = "America/Los_Angeles"
+    after = datetime(2026, 12, 10, 0, 5, 20, tzinfo=ZoneInfo(tz)).timestamp()
+    before = datetime(2026, 12, 9, 23, 58, 20, tzinfo=ZoneInfo(tz)).timestamp()
+    assert timefmt.send_stamped("23:58 PST rows in.", tz, after) == ("23:58 PST rows in.", "")
+    text, why = timefmt.send_stamped("23:30 PST rows in.", tz, after)
+    assert text == "00:05 PST rows in." and "35m behind" in why, (text, why)
+    assert timefmt.send_stamped("23:59 PST rows in.", tz, before) == ("23:59 PST rows in.", "")
+    text, why = timefmt.send_stamped("00:01 PST rows in.", tz, before)
+    assert text == "23:58 PST rows in." and "3m ahead of" in why, (text, why)
