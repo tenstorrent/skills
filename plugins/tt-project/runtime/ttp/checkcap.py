@@ -156,7 +156,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import checkwait, diskgate, hostcpu, locks, obligations, poll_s, project, timefmt, urgent
+from . import checkwait, diskgate, hostcpu, landmark, locks, obligations, poll_s, project, timefmt, urgent
 from .util import read_dict
 from .lockreap import label as _label
 
@@ -902,9 +902,10 @@ def sustained_load(now: float | None = None) -> float:
 
 
 def landing_ticket_waits() -> bool:
-    """Whether a landing check waits in the host-wide checks queue (a locks.is_landing ticket)."""
+    """Whether a landing check waits for a host-wide checks slot: a locks.is_landing ticket in the checks queue
+    (RESOURCE) or among the runs parked outside it for their test slots (PARKED), where the load guard holds it."""
     try:
-        return any(locks.is_landing(t) for t in locks.queued(slot_dir(), RESOURCE))
+        return any(locks.is_landing(t) for res in (RESOURCE, PARKED) for t in locks.queued(slot_dir(), res))
     except OSError:
         return False
 
@@ -1882,6 +1883,7 @@ class _Wait:
     parked_told: bool = False
 
     def __post_init__(self):
+        self.landing = landmark.verified()   # inside a landing's checks: its tickets are landing tickets
         self.was_preempted = bool(os.environ.get(PREEMPTED_ENV))   # preempted once: queues at its place, asked again last
         self.label = {"priority": self.priority, "checks_project": self.project_name, "owed": bool(self.owns),
                       **({"preemptible": True} if self.preemptible else {}),
@@ -1901,7 +1903,8 @@ class _Wait:
 
     def _enqueue(self) -> Path:
         return locks.enqueue(slot_dir(), RESOURCE, self.queued_as, self.since, group=self.project_name,
-                             priority=self.priority, requeued=self.was_preempted, small=self.small)
+                             priority=self.priority, requeued=self.was_preempted, small=self.small,
+                             landing=self.landing)
 
     def _granted(self, told: bool = False) -> dict:
         return _granted(self.tell, self.state, self.project_name, self.priority, self.owns, self.since, told,
@@ -1919,7 +1922,8 @@ class _Wait:
         return self.urgent and is_urgent(self.priority) and not self.twin
 
     def _park_ticket(self, park: Path | None) -> Path | None:
-        return _park(self.parked, park, self.queued_as, self.since, self.project_name, self.priority, self.small)
+        return _park(self.parked, park, self.queued_as, self.since, self.project_name, self.priority, self.small,
+                     self.landing)
 
     def _urgent_ticket(self, ticket: Path | None) -> Path | None:
         return _urgent_wait(self._urgent_wanted(), ticket, self.queued_as, self.since, self.owns, self.priority)
@@ -2532,12 +2536,12 @@ def _drop_pass() -> None:
 
 
 def _park(parked: bool, park: Path | None, holder: str, since: float, project_name: str | None,
-          priority: int | None, small: bool = False) -> Path | None:
+          priority: int | None, small: bool = False, landing: bool = False) -> Path | None:
     """The PARKED ticket a run holds while it waits outside the queue for its test slots (acquire), at its
     arrival `since`; dropped once it no longer does."""
     if parked and park is None:
         park = _PARKS.park = locks.enqueue(slot_dir(), PARKED, holder, since, group=project_name, priority=priority,
-                                           small=small)
+                                           small=small, landing=landing)
     elif not parked and park is not None:
         _PARKS.park = None
         locks.dequeue(park)

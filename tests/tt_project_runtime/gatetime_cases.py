@@ -1455,6 +1455,8 @@ def test_post_land_drive_budget_releases_slot_and_retries_spill(env, tmp_path, m
     rows = checkcap.wait_records(p.state)
     assert len(rows) == 3 and "held_s" not in rows[0] and "held_s" not in rows[2], rows
     assert rows[1]["held_s"] == 100.0, rows
+
+
 @pytest.mark.parametrize("landing", [True, False])
 def test_post_land_local_slot_yields_early_to_a_waiting_landing_check_under_load(env, monkeypatch, landing):
     from pathlib import Path
@@ -1482,6 +1484,56 @@ def test_post_land_local_slot_yields_early_to_a_waiting_landing_check_under_load
     assert rc == (gatejudge.BUSY if landing else 0)
 
 
+@pytest.mark.parametrize("parked", [False, True])
+@pytest.mark.parametrize("landing", [True, False])
+def test_post_land_local_slot_yields_to_a_landing_waiter_that_really_queued_or_parked(
+        env, monkeypatch, landing, parked):
+    """A waiter goes through checkcap.acquire, no faked queue: a landing check (a verified landing mark) writes a
+    landing ticket, in the checks queue or, under the load guard, parked; the post-landing slot yields to it."""
+    import threading
+    import time
+    from ttp import checkcap, checkspill, gatejudge, landmark, postland, push
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "1")
+    monkeypatch.setattr(landmark, "verified", lambda env=None: landing)
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
+    cmd, freed, seen, done = push.check_list(["true"])[0], [], {}, threading.Event()
+    held = checkcap.acquire("post-landing run")
+    def wait():
+        try:
+            checkcap.acquire("waiter", startable=(lambda: False) if parked else None,
+                             stop=lambda: "over" if done.is_set() else "")
+        except checkcap.Cancelled:
+            pass
+    waiter = threading.Thread(target=wait)
+    monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
+    monkeypatch.setattr(postland, "_spill_while_loaded", lambda *a: (None, cmd))
+    monkeypatch.setattr(checkspill, "hold_here", lambda *a: "")
+    class Slot:
+        record = None
+        def __enter__(self): return self
+        def __exit__(self, *args): freed.append(True)
+        def env(self): return {}
+    monkeypatch.setattr(push, "check_slot", lambda *a, **k: Slot())
+    def run_one(command, repo, env, say, got, slot_stop=None, **kwargs):
+        seen["stop"] = slot_stop()   # well inside the slot budget
+        return 0
+    monkeypatch.setattr(push, "_run_one", run_one)
+    waiter.start()
+    try:
+        until = time.time() + 20
+        while time.time() < until and not checkcap.locks.queued(checkcap.slot_dir(), checkcap.PARKED if parked
+                                                                 else checkcap.RESOURCE):
+            time.sleep(0.05)
+        rc = postland._here_run(p, cmd, "a" * 40, p.root, {}, lambda line: None, {}, 1)
+    finally:
+        done.set()
+        waiter.join(20)
+        held.close()
+    assert bool(seen["stop"]) is landing and freed == [True]
+    assert rc == (gatejudge.BUSY if landing else 0)
+
+
 def test_landing_ticket_waits_sees_only_landing_tickets(env, monkeypatch):
     from pathlib import Path
     from ttp import checkcap, locks
@@ -1490,6 +1542,11 @@ def test_landing_ticket_waits_sees_only_landing_tickets(env, monkeypatch):
     assert not checkcap.landing_ticket_waits()
     tickets.append(Path(f"2-{locks.LANDING_TICKET}-b"))
     assert checkcap.landing_ticket_waits()
+    tickets[:] = [Path("1-plain-a")]
+    monkeypatch.setattr(locks, "queued", lambda d, r: tickets if r == checkcap.PARKED else [])
+    assert not checkcap.landing_ticket_waits()
+    tickets.append(Path(f"2-{locks.LANDING_TICKET}-b"))
+    assert checkcap.landing_ticket_waits(), "a landing run parked for its test slots waits too"
 
 
 def test_post_land_loaded_fallback_uses_a_claim_won_after_its_deadline(env, monkeypatch):
