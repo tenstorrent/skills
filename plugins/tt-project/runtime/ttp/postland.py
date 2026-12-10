@@ -615,7 +615,7 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
             load_reason = _local_load_why()
             if not load_reason:
                 return ""
-            if checkcap.waiters():   # post-landing checks are asynchronous: they rank behind every waiting check
+            if checkcap.check_waits():   # post-landing checks are asynchronous: they rank behind every waiting check
                 stopped.append(load_reason)
                 return f"a check waits for a checks slot under host load: {load_reason}"
             if time.monotonic() < deadline:

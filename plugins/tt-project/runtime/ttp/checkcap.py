@@ -901,7 +901,7 @@ def sustained_load(now: float | None = None) -> float:
     return min(v for _, v in got)
 
 
-def waiters() -> bool:
+def check_waits() -> bool:
     """Whether any check waits for a host-wide checks slot: a ticket in the queue (RESOURCE) or among the runs
     parked outside it for their test slots (PARKED), where the load guard holds it. An unreadable queue is no waiter."""
     try:
