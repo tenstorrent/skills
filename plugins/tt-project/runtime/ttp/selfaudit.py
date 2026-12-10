@@ -200,12 +200,10 @@ def holdings(dirs, base, registry: Path, run_dirs: list[Path]) -> dict:
 def idle_jobs(p, now: float) -> int:
     """The live detached jobs (jobstop.task_live_jobs) of the tasks handed off blocked, queued or waiting
     while their jobs run: holdings() reads the running runs' registries, so a task with one is left out."""
-    from .jobstop import SWEEP_DAYS, task_live_jobs
+    from .jobstop import task_live_jobs
     from .onhost import OPEN_IDLE
-    rows = p.db.q(f"SELECT DISTINCT t.id FROM tasks t JOIN runs r ON r.task=t.id WHERE t.status IN "
-                  f"({','.join('?' * len(OPEN_IDLE))}) AND COALESCE(r.started, 0)>? AND NOT EXISTS "
-                  "(SELECT 1 FROM runs x WHERE x.task=t.id AND x.status='running')",
-                  (*OPEN_IDLE, now - SWEEP_DAYS * 86400))
+    rows = p.db.q(f"SELECT t.id FROM tasks t WHERE t.status IN ({','.join('?' * len(OPEN_IDLE))}) AND NOT EXISTS "
+                  "(SELECT 1 FROM runs x WHERE x.task=t.id AND x.status='running')", OPEN_IDLE)
     return sum(len(task_live_jobs(p, r["id"], now)) for r in rows)
 
 

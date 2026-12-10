@@ -393,7 +393,7 @@ def test_self_watch_counts_the_live_detached_jobs_of_tasks_handed_off_blocked_or
                (tid, status))
         p.db.x("INSERT INTO runs(task,role,status,dir,started) VALUES(?,'worker','ok',?,?)",
                (tid, str(p.runs / str(tid)), now - 60))
-    # Queued #44's run still runs (its hand-off not settled yet): holdings() counts its jobs already.
+    # A task with a running run is left to holdings(), which reads that run's registry.
     p.db.x("INSERT INTO runs(task,role,status,dir,started) VALUES(44,'worker','running',?,?)", (str(p.runs / "x"), now))
     monkeypatch.setattr(jobstop, "task_live_jobs", lambda pp, task, now=None: [Path(f"{task}.rc")] * (task - 40))
     d = Daemon(p.base)
