@@ -122,6 +122,9 @@ under-share projects' turns, at most their shares; runtimes older than this orde
 
 Waiters take turns by project (locks.fair_order); within one, by task priority (1 first;
 a spec's `urgent:` line counts as 1, urgent.is_urgent), then arrival; a running check is never stopped.
+A run under a verified landing mark (landmark.verified) writes landing tickets (locks.LANDING_TICKET), in the queue and
+parked; locks.landing_first puts them ahead of the other waiters, an aged waiter (LANDING_AGE_S) never passed. The
+coordinator's own task-less run takes a landing lane but writes a plain ticket.
 The checks of a task that is a required owner of an open obligation (obligations.owned_open: an urgent
 deliverable owed to the user) queue at OBLIGATION_PRIORITY, ahead of every task priority, until it has its
 receipt or is dropped; the ticket and the status line mark them (OBLIGATION_MARK). Within the project
@@ -1436,7 +1439,7 @@ def state() -> dict:
     since = [float(r.get("since") or 0) for r in recs if not r.get("waiting")]
     urgent_held = locks.held_labels(urgent_paths()) if n else []
     queued, ahead, groups, arrived = [], {}, set(), []
-    for t in locks.fair_order(slot_dir(), RESOURCE, **order()):
+    for t in locks.landing_first(locks.fair_order(slot_dir(), RESOURCE, **order())):   # as my_turn admits
         try:
             queued.append(t.read_text().strip())
         except OSError:
@@ -2053,7 +2056,7 @@ class _Wait:
 
     def _tell_queued(self) -> None:
         if self.tell and self.ticket is not None:
-            n, q = self.n, locks.fair_order(slot_dir(), RESOURCE, **order())
+            n, q = self.n, locks.landing_first(locks.fair_order(slot_dir(), RESOURCE, **order()))
             ahead = q.index(self.ticket) if self.ticket in q else 0
             groups = len({locks.ticket_group(t) for t in q} | {locks.ticket_group(self.ticket)})
             self.tell(f"queued for a host-wide checks slot: {len(locks.held_labels(self.every))} of {n + extra(n)} running, "

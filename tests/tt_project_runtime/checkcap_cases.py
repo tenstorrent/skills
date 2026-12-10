@@ -6859,6 +6859,25 @@ def test_a_landing_check_never_waits_behind_task_checks_on_the_project_cap(env, 
     assert cli._landing_check(proj) == "coordinator"
 
 
+def test_a_landing_waiter_in_the_checks_queue_takes_the_next_slot_and_status_lists_it_first(env, monkeypatch):
+    """A landing ticket (checkcap writes one for a run under a landing mark) goes ahead of an older plain waiter
+    of another project for the next free slot, and status and the queued line list it in that order."""
+    from ttp import checkcap, locks, project
+    monkeypatch.setattr(project, "HOME_DIR", env["home"])
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "2")
+    d, now = checkcap.slot_dir(), time.time()
+    plain = locks.enqueue(d, checkcap.RESOURCE, "pa plain", now - 60, group="pa", priority=3)
+    land = locks.enqueue(d, checkcap.RESOURCE, "pb landing", now - 30, group="pb", priority=3, landing=True)
+    try:
+        assert locks.is_landing(land) and not locks.is_landing(plain)
+        assert locks.my_turn(d, checkcap.RESOURCE, land, 1, fair=True, **checkcap.order())
+        assert not locks.my_turn(d, checkcap.RESOURCE, plain, 1, fair=True, **checkcap.order())
+        assert checkcap.state()["queued"] == ["pb landing", "pa plain"]
+    finally:
+        locks.dequeue(plain)
+        locks.dequeue(land)
+
+
 def test_checks_slot_take_passes_its_landing_kind_to_the_lane_hold(env, monkeypatch, tmp_path):
     # _checks_slot_take hands _landing_check(p) to the lane hold as `landing`, so a push batch's checks
     # take the mark lane and the coordinator's own run its lane.
