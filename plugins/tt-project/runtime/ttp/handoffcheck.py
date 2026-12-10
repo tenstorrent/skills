@@ -657,7 +657,7 @@ def slop_gate(p: Project, cfg: dict, root, fork: str, head: str, sendbacks: int,
     `deadline`, time.monotonic, and inside a daemon tick step to SLOP_STEP_SHARE of the step's time
     left) never holds a hand-off: it passes with a note. (line, note, the new_noisy `at`s the line
     lists). `worker.handoff_slop_check` in `cfg` set to false turns the gate off (on by default). A `no_push`
-    change leaves its notes files out of the scan (slop.NOTES_PATHS)."""
+    change (its hand-off or spec says so, push.kept_off) leaves its notes files out of the scan (slop.NOTES_PATHS)."""
     from . import slop
     if (cfg.get("worker") or {}).get("handoff_slop_check") is False:
         return None, "", set()

@@ -374,8 +374,8 @@ coordinator with that evidence.
   daemon alike and on every model: the first hand-off whose diff adds duplicate rules, noisy comments
   or longer functions is sent back with the findings listed once; a later one goes through with them
   left for the reviewer. The scan gets at most 60 s, cut to what is left of the Stop hook's 120 s, and
-  a scan that cannot run or finish in time never holds the hand-off. A hand-off that sets `no_push`
-  leaves its notes files (`NOTES.md`, `scratch/`, `tmp/`, `tt-project/t<N>/`) out of the scan, and a
+  a scan that cannot run or finish in time never holds the hand-off. A change whose hand-off or spec sets
+  `no_push` leaves its notes files (`NOTES.md`, `scratch/`, `tmp/`, `tt-project/t<N>/`) out of the scan, and a
   ticket-shaped file name (`ABC-12.txt`, `out/ABC-12`) is never read as a ticket id.
   The built-in covering-tests gate (`worker.handoff_covering_cap_s`, 45; 0 turns it off) runs, at a done
   code hand-off whose checkout is at the branch head, the tests that cover the modules the diff touches

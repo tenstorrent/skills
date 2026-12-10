@@ -714,7 +714,7 @@ def delta(root, base: str, head: str, cfg: dict | None = None, cache: str | None
     change's own duplicates are kept and the result says the check is partial.
     The last delta is kept for the same base..head and config: a finish's hand-off gate and review
     block then scan once between them, whichever of the two runs first. `skip_notes` (a change kept off the
-    push branch) leaves its notes files (NOTES_PATHS) out of both sides."""
+    push branch) leaves its notes files (NOTES_PATHS) out of both sides; it keeps its own last delta."""
     memo = (_committish(root, base), _committish(root, head), json.dumps(cfg, sort_keys=True, default=str), skip_notes)
     kept = _STATE["delta"]   # one read: another thread may replace the global between a key check and its value
     if kept and kept[0] == memo:
