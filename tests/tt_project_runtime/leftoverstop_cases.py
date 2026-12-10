@@ -366,6 +366,40 @@ def test_the_runner_ends_its_agent_s_group_at_the_end(env, tmp_path, monkeypatch
             _ls_kill(pid)
 
 
+@pytest.mark.skipif(not pathlib.Path("/proc/self/environ").exists(), reason="Linux /proc only")
+def test_the_runner_ends_what_its_run_left_in_its_worker_scope(env, tmp_path, monkeypatch, capsys):
+    """At the run's end what is left in its own ttp-worker scope is stopped and logged; this project's
+    detached work there, pids the hand-off keeps and other scopes' processes stay."""
+    from ttp import cpuquota, leftoverstop, runner
+    p = make(env)
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("TTP_")}
+
+    def stub(**extra):
+        return subprocess.Popen(["sleep", "300"], env={**clean, **extra}, start_new_session=True)
+
+    plain, kept = stub(), stub()
+    own_job = stub(TTP_PROJECT=str(p.base), TTP_DETACHED="1")
+    foreign = stub(TTP_PROJECT=str(tmp_path / "elsewhere"), TTP_DETACHED="1")
+    procs = (plain, kept, own_job, foreign)
+    root, worker, cell = tmp_path / "cg", "0::/u.slice/ttp-worker-1-2.scope", "0::/u.slice/ttp-cell-1-2.scope"
+    for cg in (worker, cell):
+        (root / cg[4:]).mkdir(parents=True)
+        (root / cg[4:] / "cgroup.procs").write_text("".join(f"{x.pid}\n" for x in procs))
+    monkeypatch.setattr(cpuquota, "CGROUP_ROOT", root)
+    try:
+        time.sleep(0.2)
+        assert leftoverstop.end_scope(p.base, cell, term_s=1) == []
+        assert [t["pid"] for t in leftoverstop.end_scope(p.base, worker, {kept.pid, plain.pid}, 1)] == [foreign.pid]
+        assert foreign.wait(5) == -signal.SIGTERM
+        (tmp_path / "result.json").write_text(json.dumps(
+            {"leftover_procs": [{"pid": kept.pid, "stop": "kill it", "ends": "in an hour"}]}))
+        runner.end_leftovers(_dead_pid(), tmp_path, (str(p.base), worker))
+        assert plain.wait(5) == -signal.SIGTERM and kept.poll() is None and own_job.poll() is None
+        assert f"ended pid {plain.pid} (sleep) left in scope ttp-worker-1-2.scope" in capsys.readouterr().out
+    finally:
+        _ls_end(*procs)
+
+
 def test_a_hung_run_end_cleanup_never_holds_the_runner(env, tmp_path, monkeypatch):
     """The runner's run-end cleanup ends by END_LEFTOVERS_S even when it hangs."""
     import threading

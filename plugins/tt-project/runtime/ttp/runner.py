@@ -406,10 +406,11 @@ def _group_left(pgid: int, keep: set[int]) -> list[dict] | None:
     return out
 
 
-def end_leftovers(pgid: int, run_dir: Path) -> None:
+def end_leftovers(pgid: int, run_dir: Path, scope: tuple | None = None) -> None:
     """Once the agent ended: what is left of its process group (tools it left running; `ttp detach`
     jobs, detached checks and pushes run in their own sessions and are not in it; a pid its hand-off
-    lists in leftover_procs with how and when it stops stays)."""
+    lists in leftover_procs with how and when it stops stays), then what is left in its worker scope
+    `scope` (its project and cgroup line) but that detached work (leftoverstop.end_scope)."""
     try:
         from . import leftoverprocs
         try:
@@ -426,14 +427,19 @@ def end_leftovers(pgid: int, run_dir: Path) -> None:
             print(f"runner: left process group {pgid} running: its hand-off lists leftover_procs", flush=True)
         if ended:
             print(f"runner: ended the processes left in the agent's process group {pgid}", flush=True)
+        if scope and scope[0]:
+            from . import leftoverstop
+            for t in leftoverstop.end_scope(*scope, keep, END_GRACE_S):
+                print(f"runner: ended pid {t['pid']} ({t['comm']}) left in scope {scope[1].rsplit('/', 1)[-1]}",
+                      flush=True)
     except Exception as e:   # never lose the run's exit.json to a cleanup fault
         print(f"runner: could not end the run's leftover processes: {type(e).__name__}: {e}", flush=True)
 
 
-def end_leftovers_within(pgid: int, run_dir: Path) -> bool:
+def end_leftovers_within(pgid: int, run_dir: Path, scope: tuple | None = None) -> bool:
     """end_leftovers in a thread, waited on for at most END_LEFTOVERS_S: a /proc read of a hung process
     never holds the run's exit.json. False when it was left running (it ends with the runner)."""
-    t = threading.Thread(target=end_leftovers, args=(pgid, run_dir), name="end leftovers", daemon=True)
+    t = threading.Thread(target=end_leftovers, args=(pgid, run_dir, scope), name="end leftovers", daemon=True)
     t.start()
     t.join(END_LEFTOVERS_S)
     if t.is_alive():
@@ -744,13 +750,16 @@ def supervise(run_dir: Path) -> int:
             except OSError as e:   # the agent writes the file itself, masked at the end
                 ends[f] = f
                 print(f"runner: output goes unmasked until the run ends: {type(e).__name__}", flush=True)
-        cpu_low, low_label = 0, None
+        cpu_low, low_label, scope = 0, None, None
         if "cpu_ceiling_pct" in spec:   # a worker or reviewer run: its own CPU-ceiling scope (workercpu)
             from . import workercpu
             pct = int(spec["cpu_ceiling_pct"] or 0)
             argv, label = workercpu.wrap(argv, pct, name := workercpu.unit_name("worker"))
             if (opts := workercpu.scoped(argv)) is not None:
                 workercpu.enter(env, pct, name, opts)
+                if scope := env.get("TTP_CGROUP"):   # what the agent leaves in it ends with the run (end_leftovers)
+                    with contextlib.suppress(OSError):
+                        durable_write(run_dir / workercpu.SCOPE_FILE, f"{scope}\n")
                 low_label = run_dir / workercpu.LABEL_FILE   # should the scope not start: SCOPE_SH says so there
                 env[workercpu.LABEL_ENV], cpu_low = str(low_label), workercpu.LOW_NICE
             elif pct and workercpu._why_not():   # no scope: the lowest priority instead (workercpu)
@@ -1000,7 +1009,7 @@ def supervise(run_dir: Path) -> int:
             watchdog.wait(timeout=10)
         except subprocess.TimeoutExpired:
             pass
-    end_leftovers_within(child.pid, run_dir)
+    end_leftovers_within(child.pid, run_dir, scope and (env.get("TTP_PROJECT"), scope))
     remove_files(spec.get("private_files") or [])
     remove_tmp(run_dir, spec)
     if held:

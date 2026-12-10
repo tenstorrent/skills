@@ -550,3 +550,50 @@ def stop_orphans(p: Project, pids=None, by: str = "ttp leftover-procs --orphans 
                (time.time(), "daemon" if by.startswith("daemon") else "ttp", ORPHAN_EVENT, fp, "low", text,
                 json.dumps({"pids": [t["pid"] for t in stopped], "by": by, "text": text}), "handled"))
     return {"stopped": stopped, "kept": kept, "text": text}
+
+
+def scope_pids(cg: str | None) -> list[int]:
+    """The pids in the cgroup of /proc cgroup line `cg` (none when it is gone or not a v2 line)."""
+    from .cpuquota import CGROUP_ROOT
+    if not (cg and cg.startswith("0::/")):
+        return []
+    try:
+        return [int(x) for x in (CGROUP_ROOT / cg[4:] / "cgroup.procs").read_text().split()]
+    except (OSError, ValueError):
+        return []
+
+
+def _outlives(env: dict, base: Path) -> bool:
+    """Whether env is this project's own work that outlives its run by design: a `ttp detach` job, detached
+    checks or a detached push, and what they started."""
+    from .leftoverchecks import OUTLIVES
+    from .push import RUN_LOCK_FD_ENV
+    there = env.get("TTP_PROJECT") or ""
+    return (bool(there) and Path(there).resolve() == base
+            and any(env.get(k) for k in (*OUTLIVES, RUN_LOCK_FD_ENV)))
+
+
+def end_scope(base: str | Path, cg: str | None, keep=frozenset(), term_s: float = TERM_S) -> list[dict]:
+    """End what an ended run left in its own worker scope (`cg`, a ttp-worker-* scope's cgroup line, which
+    processes that left the agent's group still sit in): SIGTERM, SIGKILL after term_s. Kept: this project's
+    own detached work (_outlives), the pids in `keep` (its hand-off's leftover_procs), another user's or an
+    unreadable process, a device user, and the guarded (jobstop's, the daemon). Returns those ended, each
+    {pid, start, cmd, comm}."""
+    if not (cg and cg.rsplit("/", 1)[-1].startswith("ttp-worker-")):
+        return []
+    pids = [x for x in scope_pids(cg) if x not in keep]
+    if not pids:
+        return []
+    p, me = Project(base), os.getuid()
+    guarded, out = _guarded(p), []
+    for pid in pids:
+        env = _read_env(pid)
+        if (pid in guarded or _uid(pid) != me or env is None or _outlives(env, p.base.resolve())
+                or _device_why(p, pid) or (start := _start(pid)) is None):
+            continue
+        try:
+            comm = (PROC / str(pid) / "comm").read_text().strip()
+        except OSError:
+            comm = "?"
+        out.append({"pid": pid, "start": start, "cmd": _cmd(pid), "comm": comm})
+    return end(out, term_s) if out else []

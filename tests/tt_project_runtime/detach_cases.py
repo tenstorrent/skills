@@ -2481,6 +2481,43 @@ def test_stop_pids_stops_only_the_listed_processes_of_the_tasks_own_driver(env, 
             x.wait()
 
 
+def test_stop_pids_takes_a_pid_left_in_an_ended_run_s_scope_of_any_task(env, tmp_path, monkeypatch):
+    """A pid left in the worker scope an ended run of this project recorded may be listed by any task of
+    it; not while that run runs, not a detached job's process there, and not when the scope is another's."""
+    from ttp import jobstop, workercpu
+    p = make(env)
+    monkeypatch.delenv("TTP_DETACHED", raising=False)
+    tid = p.db.add_task("driver", "s", kind="work", tier="light", origin="user")
+    other = p.db.add_task("ended", "s", kind="work", tier="light", origin="user")
+    left, job = _task_proc(p, other), subprocess.Popen(
+        ["sleep", "60"], env={**os.environ, "TTP_PROJECT": str(p.base), "TTP_DETACHED": "1"}, start_new_session=True)
+    cg = "0::/u.slice/ttp-worker-4242-7.scope"
+    run = p.runs / "ended"
+    run.mkdir(parents=True)
+    (run / workercpu.SCOPE_FILE).write_text(f"{cg}\n")
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir,pid) VALUES(?,?,?,?,?,?,?)",
+           (other, "worker", "fake", time.time() - 60, "ok", str(run), 4242))
+    monkeypatch.setattr(jobstop, "_cgroup2", lambda pid: cg if pid in (left.pid, job.pid) else None)
+    try:
+        time.sleep(0.2)
+        f = _pidfile(p.root / "results" / f"t{tid}" / "left.pids", left.pid)
+        targets, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why is None and [t[0] for t in targets] == [left.pid], why
+        _, _, why = jobstop.plan_pids(p, _pidfile(f, job.pid), str(tid))
+        assert why and "ttp detach --stop" in why, why
+        (run / workercpu.SCOPE_FILE).write_text("0::/u.slice/ttp-worker-4242-8.scope\n")
+        _, _, why = jobstop.plan_pids(p, _pidfile(f, left.pid), str(tid))
+        assert why and f"belongs to task #{other}" in why, why
+        (run / workercpu.SCOPE_FILE).write_text(f"{cg}\n")
+        p.db.x("UPDATE runs SET status='running' WHERE task=?", (other,))
+        _, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why and f"belongs to task #{other}" in why, why
+    finally:
+        for x in (left, job):
+            x.kill()
+            x.wait()
+
+
 def test_stop_pids_escalates_to_sigkill_when_sigterm_is_ignored(env, tmp_path, monkeypatch):
     """A listed process that ignores SIGTERM is stopped by the SIGKILL step, and the outcome names its pid
     under the SIGKILL step (PIDS_TERM_S monkeypatched short so the test stays fast). The child says it is

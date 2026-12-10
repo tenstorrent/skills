@@ -52,6 +52,7 @@ WEIGHT = 20              # CPUWeight of a scope; the daemon's group keeps system
 SLICE = "ttpworkers.slice"   # parent of every scope: the host-wide quota (no dash: a dash nests a slice)
 HOST_PCT = 85            # default share of the host's cores for all scopes together
 LABEL_FILE = "cpu-ceiling.txt"   # in a run's folder: what status shows
+SCOPE_FILE = "worker-scope.txt"   # in a run's folder: its scope's cgroup line (jobstop.ended_scope_run)
 LOW_NICE = 19            # nice of a run or job (and its sessions) where no scope holds it
 SWEEP_S = 5              # how often keep_low looks for new sessions of a run
 PROBE_CACHE_S = 60       # how long _why_not's answer holds
