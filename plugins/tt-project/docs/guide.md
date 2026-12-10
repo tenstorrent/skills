@@ -2774,7 +2774,7 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   remote hosts of an rsync under one site, the copy runs on the source box (`ssh SRC rsync ... DST:PATH`, BatchMode, no agent
   forwarding, the same rate cap and `--partial`), so nothing crosses the bridge and no lane slot is taken. A BatchMode login from
   the source to the destination is tried first, with the result kept per host pair (an hour; ten minutes after a failure). A failed
-  login, an unknown site, an upload, `-e` or a caller option naming a local file (`--files-from`, `--exclude-from`, ...) uses the lane as before.
+  login, an unknown site, an upload, `-e` or a caller option naming a local file (`--files-from`, `--exclude-from`, ...) runs as before: through the lane for a bridge host, and rsync itself refuses two remote ends, so such a copy goes via a local directory.
 - Each machine in `ttp machines` gets a harmless `ssh <alias> true` at most every 20 minutes
   (`ssh.reach_probe_s`). The answer and its time are kept for every project on the host and shown in
   the coordinator's digest. A reply or notify saying a machine can't be reached is marked false when

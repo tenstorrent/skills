@@ -16,7 +16,7 @@ copy.lane off run the real tool untouched.
 An rsync between two remote hosts that config copy.sites (site name -> host names) puts in one site runs on the
 source box as `ssh SRC rsync ... DST:PATH` (agent forwarding off, BatchMode): no bytes cross the bridge, so it takes
 no slot. A BatchMode login from the source box to the destination is tried first and its result kept per host pair;
-a failed one, an unknown site or a caller option that names a local file runs the copy through the lane as before.
+a failed one, an unknown site or a caller option that names a local file runs the copy here as before (plain rsync refuses two remote ends, so it needs a hop through a local directory).
 """
 from __future__ import annotations
 
@@ -200,7 +200,7 @@ def trusted(ssh: list[str], src: str, dst: str) -> bool:
     except (OSError, subprocess.SubprocessError):
         rc = 255
     if rc:
-        print(f"ttp copy: {src} cannot log in to {dst} without a new key (exit {rc}); copying through the lane",
+        print(f"ttp copy: {src} cannot log in to {dst} without a new key (exit {rc}); running the copy here as before",
               file=sys.stderr, flush=True)
     try:
         project.write_json(path, {**util.read_dict(path), key: [now, rc == 0]})
