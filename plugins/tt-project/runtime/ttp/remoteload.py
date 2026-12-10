@@ -26,7 +26,7 @@ from . import hostcpu
 
 CACHE_S = 30.0
 SAMPLE_S = 1
-TIMEOUT_S = 15
+TIMEOUT_S = 75     # a slow host's login alone takes 30-40 s (key exchange, auth: ConnectTimeout does not cover them)
 POLL_S = 15.0
 TELL_MIN_S = 60.0   # the wait is told again at most this often
 SEP = "--ttp-sample--"

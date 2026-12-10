@@ -57,7 +57,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import sshagent, tailnet
+from . import remoteload, sshagent, tailnet
 
 FAULT_RC = 75
 GUARD_REFUSED = "the run's guard refused a command before it started"
@@ -120,7 +120,7 @@ LIST_CHECK_ENV = "TTP_REMOTE_LIST_CHECK_S"
 # Where a spilled run's cleanup also removes the host's stale pytest temp folders of this user
 # (orphanchecks.pytest_reap_script); empty: none (tests, whose fake host is this machine).
 PYTEST_ROOTS_ENV = "TTP_REMOTE_PYTEST_ROOTS"
-PROBE_TIMEOUT_S = 45
+PROBE_TIMEOUT_S = remoteload.TIMEOUT_S   # a login (key exchange, auth) on a slow host takes 30-40 s; ConnectTimeout does not bound it
 # After a tree copy timed out (STAGE_TIMED_OUT), the host's fault clears only once a sample copy of
 # STAGE_SAMPLE_BYTES (incompressible, so ssh's compression does not flatter it) lands there within
 # STAGE_PROBE_S: about 35 KB/s, twice what a 10 MB compressed tree needs within SETUP_TIMEOUT_S.
@@ -398,7 +398,6 @@ def wrap_busy(text: str) -> tuple[str, str]:
 def overloaded(host: str) -> str:
     """Why `host` is overloaded now (a fresh remoteload reading: demand at or above remoteload.factor() x its
     cores), or "": not, unreadable, or the load guard off."""
-    from . import remoteload
     if not (f := remoteload.factor()) or (r := remoteload.reading(host, fresh=True)) is None or r[0] < f * r[1]:
         return ""
     return f"its CPU was overloaded (runnable demand {r[0]:.1f} cores, near its {r[1]} cores)"

@@ -7007,3 +7007,40 @@ def test_a_spill_probe_with_too_little_of_its_window_left_is_not_probed_and_neve
     finally:
         checkspill.PROBE_DEADLINE.reset(token)
     assert ssh == [] and failed == []
+
+
+def test_ttp_checks_host_a_spill_host_runs_every_check_behind_checks_spill_wrap_cmd(env, tmp_path, monkeypatch):
+    """`ttp checks --host <spill host>` runs the checks behind checks.spill_wrap_cmd as the automatic spill does
+    (a check's own spill_wrap_cmd first), and unchanged when none is set; a check host that is no spill host
+    never gets the wrapper."""
+    from ttp import checkspill, cli
+    p, run, log = _host_pick_setup(env, tmp_path, monkeypatch)
+    monkeypatch.setattr(checkspill, "allowed", lambda *a: "")
+    cmd = f'echo "wrapped=${{TTP_TEST_WRAPPED:-no}}" >> {log}'
+    own = {"run": cmd, "spill_wrap_cmd": "env TTP_TEST_WRAPPED=own"}
+    p.set_config("delivery.checks_spill_hosts", ["spill1"])
+    p.set_config("delivery.checks_host", "box1")
+    p.set_config("delivery.push_checks", [cmd])
+
+    def ran(host, *extra):
+        log.unlink(missing_ok=True)
+        cli.main(["checks", "--fresh", "--host", host, *extra])
+        return log.read_text().splitlines()
+    assert ran("spill1") == ["wrapped=no"]
+    p.set_config("checks.spill_wrap_cmd", "env TTP_TEST_WRAPPED=cfg")
+    assert ran("spill1") == ["wrapped=cfg"]
+    assert ran("spill1", "--", cmd + "; true") == ["wrapped=cfg", "wrapped=cfg"]
+    assert ran("box1") == ["wrapped=no"]
+    p.set_config("delivery.push_checks", [own])
+    assert ran("spill1") == ["wrapped=own"]
+
+
+def test_remote_ssh_limits_outlast_a_slow_login():
+    """A host whose login takes 40 s (key exchange, auth) still gives a load reading and a check login: the
+    whole-command limits of both are above it, and the check login's is the load reading's."""
+    from ttp import remotecheck, remoteload
+    seen = []
+    remoteload._CACHE.clear()
+    remoteload.reading("slowhost", run=lambda *a, **k: seen.append(k["timeout"]) or subprocess.CompletedProcess(a, 1, "", ""))
+    assert seen == [remoteload.TIMEOUT_S] and remoteload.TIMEOUT_S >= 60
+    assert remotecheck.PROBE_TIMEOUT_S == remoteload.TIMEOUT_S

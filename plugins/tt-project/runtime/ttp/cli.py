@@ -4997,7 +4997,10 @@ def _cmd_checks(a) -> None:
     held_s = [dropped[i] for i in held_at.values()]
     mine = push.with_host(mine + held_s, checks_host)
     if pick:   # this run only: every check, the project's and those after `--`, on the host picked
-        own, mine = push.force_host(own, pick), push.force_host(mine, pick)
+        try:
+            own, mine = push.force_host(own, pick, cfg), push.force_host(mine, pick, cfg)
+        except ValueError as e:   # a spill wrapper that does not parse: config_problems names it
+            die(f"ttp checks: --host {pick}: {e}; nothing ran", 1)
         print(f"ttp checks: host: {pick} (from --host)", flush=True)
     # A program the commands after `--` run that is not installed: refused now, not an exit 127 later.
     from . import envfault

@@ -243,10 +243,13 @@ def with_host(checks: list, default: Any) -> list:
     return out
 
 
-def force_host(checks: list, alias: str) -> list:
-    """`checks` all run on `alias` (`ttp checks --host`), whatever host config gave each, for one run.
+def force_host(checks: list, alias: str, cfg: dict | None = None) -> list:
+    """`checks` all run on `alias` (`ttp checks --host`), whatever host config gave each, for one run; on a
+    spill host of `cfg` each one runs behind its spill wrapper (spill_wrap_of), as the automatic spill does.
     `local` keeps each one here with this machine's admission as a check with no host gets it (a
     `"host": "local"` check stays one); never `checks` itself changed."""
+    from . import checkspill
+    spill_hosts = checkspill._own_hosts(cfg)
     out = []
     for c in checks:
         c2 = Check(str(c))
@@ -255,6 +258,8 @@ def force_host(checks: list, alias: str) -> list:
         local = alias == remotecheck.LOCAL
         c2.host = (remotecheck.LOCAL if getattr(c, "host", "") == remotecheck.LOCAL else "") if local else alias
         c2.default_host = c2.spill_host = ""
+        if alias in spill_hosts:
+            c2.remote_wrap = spill_wrap_of(c2, cfg)
         out.append(c2)
     return out
 
