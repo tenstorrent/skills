@@ -64,13 +64,13 @@ def _inside(path: str, root: str) -> bool:
     return bool(root) and (path == root or path.startswith(root.rstrip("/") + "/"))
 
 
-def carried(tok: str) -> str:
+def check_marker(tok: str) -> str:
     """The marker value a check of run `tok` gets: the run's token, then the marker this process already
     carries (it runs inside an outer run), so the outer run finds the check even when this runner is gone."""
     return ",".join(filter(None, (tok, os.environ.get(MARKER, ""))))
 
 
-def _carries(environ: bytes, tok: str) -> bool:
+def _has_token(environ: bytes, tok: str) -> bool:
     """Whether the environment block `environ` marks a check of run `tok`."""
     prefix = f"{MARKER}=".encode()
     return any(e.startswith(prefix) and tok.encode() in e[len(prefix):].split(b",") for e in environ.split(b"\0"))
@@ -94,7 +94,7 @@ def tied(pid: int, tok: str, pgids=(), root: str = "", tmp: str = "") -> bool:
     if not tok or st is None or st[0] in ("Z", "X") or not _mine(pid):
         return False
     try:
-        if _carries((PROC / str(pid) / "environ").read_bytes(), tok):
+        if _has_token((PROC / str(pid) / "environ").read_bytes(), tok):
             return True
     except OSError:
         pass
@@ -119,7 +119,7 @@ def _inside_run(tok: str) -> bool:
     """Whether this process itself was started carrying run `tok` (its environment at exec, which a
     later os.environ change never alters): one of that run's checks, never its runner."""
     try:
-        return _carries((PROC / "self" / "environ").read_bytes(), tok)
+        return _has_token((PROC / "self" / "environ").read_bytes(), tok)
     except OSError:
         return False
 
