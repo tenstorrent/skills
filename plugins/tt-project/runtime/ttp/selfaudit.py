@@ -197,6 +197,17 @@ def holdings(dirs, base, registry: Path, run_dirs: list[Path]) -> dict:
             "jobs": jobs}
 
 
+def idle_jobs(p, now: float) -> int:
+    """The live detached jobs (jobstop.task_live_jobs) of the tasks handed off blocked, queued or waiting
+    while their jobs run: holdings() reads only the running runs' registries."""
+    from .jobstop import SWEEP_DAYS, task_live_jobs
+    from .onhost import OPEN_IDLE
+    rows = p.db.q(f"SELECT DISTINCT t.id FROM tasks t JOIN runs r ON r.task=t.id WHERE t.status IN "
+                  f"({','.join('?' * len(OPEN_IDLE))}) AND COALESCE(r.started, 0)>?",
+                  (*OPEN_IDLE, now - SWEEP_DAYS * 86400))
+    return sum(len(task_live_jobs(p, r["id"], now)) for r in rows)
+
+
 def line(snap: dict | None) -> str:
     """The part of the self-watch line this module adds ("" when it has nothing)."""
     snap = snap or {}

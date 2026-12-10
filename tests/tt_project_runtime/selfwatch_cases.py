@@ -379,6 +379,26 @@ def test_selfaudit_holdings_count_only_this_projects_held_locks_its_keeper_holds
     assert selfaudit.run_locks([d], p.base, "7") == [], "a lock its holder let go is not held"
 
 
+
+def test_self_watch_counts_the_live_detached_jobs_of_tasks_handed_off_blocked_or_waiting(env, monkeypatch):
+    """A task that handed off blocked or waiting while its own detached jobs run has no running run, yet its
+    jobs are held: the self-watch counts them (jobstop.task_live_jobs), not only the running runs' jobs."""
+    import time as _time
+    from pathlib import Path
+    from ttp import jobstop, selfaudit
+    from ttp.daemon import Daemon
+    p = make(env)
+    now = _time.time()
+    for tid, status in ((41, "blocked"), (42, "waiting"), (43, "done")):
+        p.db.x("INSERT INTO tasks(id,title,spec,kind,status,priority,created,updated) VALUES(?,'t','s','work',?,3,0,0)",
+               (tid, status))
+        p.db.x("INSERT INTO runs(task,role,status,dir,started) VALUES(?,'worker','ok',?,?)",
+               (tid, str(p.runs / str(tid)), now - 60))
+    monkeypatch.setattr(jobstop, "task_live_jobs", lambda pp, task, now=None: [Path(f"{task}.rc")] * (task - 40))
+    d = Daemon(p.base)
+    d._selfaudit = selfaudit.Audit(p.base, "tt-project-x", crontab=lambda: [], units=lambda: [], host=lambda alias: None)
+    assert d._self_audit(now, [])["holding"]["jobs"] == 3, "blocked #41's one job and waiting #42's two"
+
 def _sw_leak_world(tmp_path):
     """A fake /proc with: pid 3000, a busy loop of ended task 8701 (parent init); 3100, a process of task 55
     that has a live run, and its child 3101 that names ended task 8701; 3200 of ended task 60 (a keeper holds

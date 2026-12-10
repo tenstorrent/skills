@@ -563,3 +563,54 @@ def test_a_rewritten_probe_that_cannot_tell_falls_back_to_the_probe_as_written(e
     claims = [{"text": "fix landed on the branch", "expect": "false"}]
     claimcheck.prerun(p, [{"type": "reply", "text": "x", "claims": claims}])
     assert claims[0]["_rc"] == 2   # neither passes: the rewrite's answer stands
+
+
+def _cc_detached_job(p, tid):
+    """A run of task tid whose detached.json lists one job recorded running, and a child process holding
+    that job's lock as a live `ttp detach` driver does. Returns (child, rc)."""
+    import json
+    import subprocess
+    import sys
+    import time
+    from ttp import locks, runner
+    run_dir = p.runs / f"job-{tid}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+           (tid, "worker", "fake", time.time() - 60, "ok", str(run_dir)))
+    rc = run_dir / "soak.rc"
+    hold = "import fcntl, os, sys, time; fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT); " \
+           "fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush=True); time.sleep(60)"
+    child = subprocess.Popen([sys.executable, "-c", hold, str(locks.job_lock(rc))], stdout=subprocess.PIPE, text=True)
+    assert child.stdout.readline().strip() == "held"
+    (run_dir / "detached.json").write_text(json.dumps([{
+        "rc": str(rc), "name": "soak", "pid": child.pid, "pid_start": locks.start_time(child.pid),
+        "boot": runner.boot_id(), "status": "running", "started": time.time() - 30, "task": tid}]))
+    return child, rc
+
+
+def test_a_task_handed_off_blocked_while_its_detached_jobs_run_reads_as_working(env):
+    """A running claim about a task handed off blocked holds while its own detached job lives, and the
+    digest row says it is working; once the job is gone, or its recorded pid is reused by another
+    process, the claim is false again."""
+    import json
+    import os
+    from ttp import coordinator as coord
+    p = make(env)
+    tid = p.db.add_task("soak the box", "s", kind="work", status="blocked", blocked_reason="waits on its soak")
+    child, rc = _cc_detached_job(p, tid)
+    try:
+        coord.apply(p, [{"type": "reply", "text": f"Task #{tid} is running on the box.", "chat": "c1"}], turn=1)
+        assert _cc_sent(p)[-1] == f"Task #{tid} is running on the box." and not _cc_false_events(p)
+        (row,) = [x for x in coord.digest(p, {}, [], []).splitlines() if x.startswith(f"- #{tid} |")]
+        assert f"| blocked (working: 1 detached job running) |" in row, row
+    finally:
+        child.kill()
+        child.wait()
+    coord.apply(p, [{"type": "reply", "text": f"Task #{tid} is running again.", "chat": "c1"}], turn=2)
+    (ev,) = _cc_false_events(p)
+    assert f"#{tid} is blocked" in ev["text"] and "detached jobs still running" not in ev["text"], ev["text"]
+    # Its recorded pid now names another live process with another start time: still not its job.
+    reg = rc.parent / "detached.json"
+    reg.write_text(json.dumps([{**json.loads(reg.read_text())[0], "pid": os.getpid(), "pid_start": "1"}]))
+    coord.apply(p, [{"type": "reply", "text": f"Task #{tid} is still running.", "chat": "c1"}], turn=3)
+    assert len(_cc_false_events(p)) == 2 and f"#{tid} is blocked" in _cc_false_events(p)[-1]["text"]

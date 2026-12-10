@@ -11876,9 +11876,10 @@ class Daemon:
         known = machines.load()
         aliases = sorted({x for r in rows for x in coord.task_resources({"labels": r["labels"]}) if x in known})
         held = lambda alias: lockprobe.pause_in(self.p.db, self.cfg, alias)
+        holding = selfaudit.holdings(dirs, self.p.base, self.p.state / "holds", [self._run_dir(r) for r in rows])
+        holding["jobs"] += selfaudit.idle_jobs(self.p, now)
         return {"machines": a.probe(now, aliases, held), "installed": a.entries(now, {str(r["id"]) for r in rows}),
-                "holding": selfaudit.holdings(dirs, self.p.base, self.p.state / "holds",
-                                              [self._run_dir(r) for r in rows])}
+                "holding": holding}
 
     def retire_coord_guard(self) -> None:
         """Once per daemon start: the coordinator session spend guard is gone (every wake resumes the
