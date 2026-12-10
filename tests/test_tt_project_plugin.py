@@ -2567,8 +2567,8 @@ def test_runs_without_a_device_never_open_one_through_tests():
     assert "`TTP_NO_DEVICE=1` means your task holds no device" in worker
     assert "exact test ids or `-k` expression" in worker
     assert "only after `pytest --markers` shows the repo defines it" in worker
-    assert ("only through the device broker, `ttp devq` or `ttp lock` on a device resource, never directly, "
-            "not even by a fixture") in worker
+    assert ("only through the device broker, `ttp devq` or `ttp lock` on a device resource or your own Slurm "
+            "allocation, never directly, not even by a fixture") in worker
     # The `ttp lock` bullet stays whole: its exit-75 guidance is not split off by another bullet.
     raw = (prompts / "worker.md").read_text(encoding="utf-8")
     start = raw.index("in `ttp lock <resource> -- <command>`")
