@@ -102,28 +102,28 @@ def test_memory_pointers_past_the_listed_few_are_one_count_line(env):
     assert str(n - MEMORY_POINTERS_LISTED) in lines[-1]
 
 
-def test_the_prompt_cap_trims_memory_then_context_then_task_rules_and_never_the_task(env, monkeypatch):
-    """Under a cap lower than the prompts weigh, the memory block loses its last lines first, then the task rules;
-    the system prompt, the task and the restrictions pointer are the same bytes as without a cap."""
+def test_the_prompt_cap_trims_the_charter_then_memory_then_task_rules_and_never_the_task(env, monkeypatch):
+    """Under a cap lower than the prompts weigh, the charter digest and the task's charter block lose lines first,
+    memory and the task rules after; worker_system, the task and the restrictions pointer stay the same bytes."""
     from ttp import prompts
     p = _capped_project(env, goals=30)
     task = _a_task(p)
     size = lambda s: len(s.encode())
     monkeypatch.setattr(prompts, "prompt_cap", lambda p: 0)
     system, free = prompts.worker_system(p, task), prompts.worker_task(p, task, str(p.root), None)
-    memory, rules = prompts.worker_memory_block(p), prompts.worker_rules(p, task)
+    memory, rules = prompts.worker_memory_block(p), prompts.worker_rules(p, task).split(f"# {prompts.TASK_RULES_HEADER}")[1]
     own = size(system) + size(free) - size(prompts.restrictions_block(p)) - size(free[free.index("# YOUR TASK #"):].split("\n# ", 1)[0])
-    assert memory in free and rules in free
-    for cap, cut in ((own - 300, "memory"), (own - size(memory) - 300, "rules"), (1, "all")):
+    assert memory in free and rules in free and prompts.fitted_system(p, system) == system
+    for cap, cut in ((own - 300, "charter"), (1, "all")):
         monkeypatch.setattr(prompts, "prompt_cap", lambda p, cap=cap: cap)
         got = prompts.worker_task(p, task, str(p.root), None)
         assert prompts.worker_system(p, task) == system
         assert "# YOUR TASK #" + str(task["id"]) in got and prompts.restrictions_pointer(p) in got
-        assert size(got) < size(free)
-        if cut == "memory":
-            assert rules in got and memory not in got
-        if cut == "rules":
-            assert rules not in got
+        assert size(got) + size(prompts.fitted_system(p, system)) < size(free) + size(system)
+        if cut == "charter":
+            assert rules in got and memory in got
+        if cut == "all":
+            assert rules not in got and memory in got   # its entries are all pinned: the floor keeps them
         monkeypatch.setattr(prompts, "prompt_cap", lambda p: 0)
 
 
@@ -134,7 +134,7 @@ def test_the_prompt_cap_is_a_setting_and_zero_turns_it_off(env, monkeypatch):
     assert p.config()["worker"]["prompt_max_bytes"] == prompts.prompt_cap(p) == prompts.PROMPT_MAX_BYTES
     monkeypatch.setattr(p, "config", lambda: {"worker": {"prompt_max_bytes": 0}})
     assert prompts.prompt_cap(p) == 0
-    assert prompts._fit(p, task, ["# YOUR TASK #1\nx", "a" * 100], ["a" * 100]) != []
+    assert prompts._fit(p, task, ["# YOUR TASK #1\nx", "a" * 100], ["", "a" * 100]) != []
 
 
 def test_a_forked_run_is_not_counted_and_the_size_line_gives_the_median_per_role_and_the_runs_over_the_cap(env, monkeypatch):
@@ -239,7 +239,7 @@ def test_the_prompt_cap_records_what_it_cut_and_keeps_the_restrictions(env):
     p.set_config("worker.prompt_max_bytes", 6000)
     prompt = worker_task(p, task, str(p.root), None)
     cuts = fit_cuts(p)
-    assert [c[0] for c in cuts["cut"]][:1] == ["memory"] and all(c[1] > 0 for c in cuts["cut"])
+    assert [c[0] for c in cuts["cut"]][:2] == ["charter_repeat", "charter_more"] and all(c[1] > 0 for c in cuts["cut"])
     assert restrictions_block(p) in worker_system(p, task) and "# YOUR TASK #" in prompt
     assert prompt_cap(p) == 6000
 
@@ -304,3 +304,38 @@ def test_a_scoped_exception_stored_beside_many_bans_is_printed_once_with_each_ba
     assert lines[first + 10:] == ["- Keep content generic: no hostnames. (user msg #2)"] + items[3:]
     old = len(head + body)
     assert old - len(block) > 8 * len(text) - 9 * len(SCOPED_EXCEPTION)
+
+
+def test_an_over_size_prompt_gives_up_charter_before_memory_and_counts_the_text_appended_after_it(env, monkeypatch):
+    """Past worker.prompt_max_bytes the charter digest first drops the goal lines the task's own charter block
+    carries whole, then that block and the digest are shortened, all before the memory block; every Restrictions
+    item, the pinned memory and the task stay, and the text the daemon appends after the fit counts against the
+    cap, so the prompt sent fits it."""
+    from ttp import promptdrift, prompts
+    p = _capped_project(env, goals=30)
+    task = _a_task(p)
+    pinned = ["MEM-RULE: never delete another task's outputs."] + [f"Box {i} is the spare runner." for i in range(8)]
+    rules = [x for x in prompts.charter_restrictions(p.charter_path.read_text()).splitlines() if x.startswith("- ")]
+    monkeypatch.setattr(prompts, "prompt_cap", lambda p: 0)
+    free = prompts.worker_task(p, task, str(p.root), None)
+    full = promptdrift.counted_size(p, prompts.worker_system(p, task), free)
+    memory = prompts.worker_memory_block(p)
+    assert memory in free and f"# {prompts.TASK_CHARTER_HEADER}" in free
+    tail = "\n\n# ADDED BY THE DAEMON AFTER THE FIT\n" + "a" * 2000
+    cap = full - len(memory.encode()) // 2
+    monkeypatch.setattr(prompts, "prompt_cap", lambda p: cap)
+    prompt = prompts.worker_task(p, task, str(p.root), None, reserve=len(tail.encode()))
+    system = prompts.fitted_system(p, prompts.worker_system(p, task))
+    assert promptdrift.counted_size(p, system, prompt + tail) <= cap
+    assert memory in prompt, "the charter gave way first: the memory block is whole"
+    assert [c[0] for c in prompts.fit_cuts(p)["cut"]][0] == "charter_repeat"
+    assert all(x in system for x in rules) and prompts.restrictions_block(p) in system
+    monkeypatch.setattr(prompts, "prompt_cap", lambda p: 1)   # nothing fits: the floor stays
+    prompt = prompts.worker_task(p, task, str(p.root), None, reserve=len(tail.encode()))
+    system = prompts.fitted_system(p, prompts.worker_system(p, task))
+    assert all(x in prompt for x in pinned)
+    assert all(x in system for x in rules) and "Edit src/flange.py only." in prompt
+    assert [c[0] for c in prompts.fit_cuts(p)["cut"]] == ["charter_repeat", "charter_more", "charter", "rules"]
+    memory += "".join(f"\nUNPINNED-{i} " + "u" * 200 for i in range(20))   # unpinned lines go, the pinned stay
+    got = "\n\n".join(prompts._fit(p, task, ["# YOUR TASK #1\nx", memory], ["", memory]))
+    assert all(x in got for x in pinned) and "UNPINNED-0" not in got and prompts.fit_cuts(p)["cut"][-1][0] == "memory"

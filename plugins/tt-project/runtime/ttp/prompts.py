@@ -854,9 +854,12 @@ def prompt_cap(p: Project) -> int:
         return PROMPT_MAX_BYTES
 
 
+_TRIM_NOTE = "\n(cut to fit worker.prompt_max_bytes; the rest is in the memory folder and the charter)"
+
+
 def _trim(text: str, cut: int) -> str:
     """`text` less its last whole lines, enough that it ends `cut` bytes shorter with a line saying so."""
-    note = "\n(cut to fit worker.prompt_max_bytes; the rest is in the memory folder and the charter)"
+    note = _TRIM_NOTE
     lines, size = text.split("\n"), len(text.encode())
     while lines and size > len(text.encode()) - cut - len(note.encode()):
         size -= len(lines.pop().encode()) + 1
@@ -902,7 +905,8 @@ def worker_memory_block(p: Project) -> str:
     if len(ptrs) > MEMORY_POINTERS_LISTED:
         more.append(f"{len(ptrs) - MEMORY_POINTERS_LISTED} more memory entries: `grep -il <word of your task> "
                     f"{p.memory_dir}/*.md`")
-    if mem or more:
+    if mem or more:   # pinned ones first: the prompt cap (_fit) cuts from the end, down to them
+        mem = sorted(mem, key=lambda e: worker_memory(e) != 1)
         parts.append(_worker_heads(p, 0, len(p._memory_entries()))[1] + "\n".join([e["line"] for e in mem] + more))
     return "\n\n".join(parts)
 
@@ -962,14 +966,15 @@ def restart_block(p: Project, prev: dict) -> str:
 
 
 def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict | None = None,
-                conflict: dict | None = None, provider: str | None = None) -> str:
+                conflict: dict | None = None, provider: str | None = None, reserve: int = 0) -> str:
     """The per-task part of a worker's prompt, after worker_system(): the rules for its kind, the
     task itself, and a pointer back at the restrictions at the end. `wake` (the daemon's run note) marks a run
     that wakes a waiting task, at a tier that may be below the task's own. `conflict` (the run
     note's conflict_fix) marks a push-conflict fix: a light one gets conflict_fix_task's short prompt.
     `provider` (the one this run starts on; None: the task's pin, else the core provider) picks the
-    model a code worker's ponytail lane names."""
-    p._fit_cuts = None   # a prompt that returns before _fit reports no cuts
+    model a code worker's ponytail lane names. `reserve`: the bytes the daemon appends to it, which the prompt
+    cap counts (_fit)."""
+    p._fit_cuts = p._fit_system = None   # a prompt that returns before _fit reports no cuts
     cfg = p.config()
     kind = task["kind"] or "work"
     history = ""
@@ -1093,6 +1098,9 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
                  "workers, so do not install into it; its editable installs import the project root's code, not "
                  "yours; need other packages? make a venv of your own in the working directory)\n") if venv else ""
     memory, rules = worker_memory_block(p), worker_rules(p, task)
+    at = min([rules.find(f"# {h}") for h in (TASK_RULES_HEADER, TASK_MEMORY_HEADER) if rules.find(f"# {h}") > 0]
+             or [len(rules)]) if rules.startswith(f"# {TASK_CHARTER_HEADER}") else 0
+    more, rules = rules[:at].strip(), rules[at:].strip()   # the charter block is cut before memory, the rules after
     kind_text = _sections(_raw(p, f"kind-{kind}.md"), cfg)
     kind_text = _code_sections(p, kind_text, task, cfg) if kind == "code" else kind_text
     parts = [
@@ -1101,6 +1109,7 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
         kind_text.replace("{ponytail_skill}", skill_file())
         .replace("{ponytail_pin}", pinned(cfg, provider or task.get("provider"))),
         memory,
+        more,
         rules,
         f"# YOUR TASK #{task['id']}: {task['title']}\n"
         f"kind: {kind} · tier: {task['tier']}" + (f" · this run: {run_tier} wake" if wake else "")
@@ -1137,38 +1146,65 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
     if not blindreview.is_blind_task(dict(task)):   # a blind review's records would name the arms it scores
         parts.append(ctx := ctxblock.prompt_block(p, dict(task), "\n".join(parts), _system_memory(p), tag))
     parts.append(restrictions_pointer(p))
-    return "\n\n".join(_fit(p, task, parts, [memory, ctx, rules]))
+    return "\n\n".join(_fit(p, task, parts, [more, memory, ctx, rules], reserve))
 
 
-# What _fit cut, by name, so the run record can log it (fit_cuts); flex parts in the order _fit trims.
-FIT_NAMES = ("memory", "context", "rules")
+# What _fit cut, by name, so the run record can log it (fit_cuts), in the order it cuts: the charter digest's
+# goal lines the task's own charter block carries whole, that block, the digest, then the flex parts.
+FIT_NAMES = ("charter_repeat", "charter_more", "charter", "memory", "context", "rules")
 
 
 def fit_cuts(p: Project) -> dict | None:
-    """What the last _fit cut for `p`: which flex parts it trimmed and by how many bytes. None when nothing was
+    """What the last _fit cut for `p`: which parts it trimmed and by how many bytes. None when nothing was
     cut (promptdrift.final_cuts weighs what is still over worker.prompt_max_bytes)."""
     cuts = getattr(p, "_fit_cuts", None)
     return cuts if cuts and cuts["cut"] else None
 
 
-def _fit(p: Project, task: dict, parts: list[str], flex: list[str]) -> list[str]:
-    """The non-empty `parts` of a worker's task prompt within prompt_cap together with worker_system: past it
-    the parts of `flex` (in the order given: the memory block, the context block, the task rules) lose their
-    last lines. The binding restrictions, worker.md's blocks and the task itself are never cut. Forked runs
-    are not cut: their context is added after this prompt. Each trim is recorded on `p` (fit_cuts)."""
-    cap = prompt_cap(p)
+def fitted_system(p: Project, system: str) -> str:
+    """The system prompt to send with the last worker_task's prompt: `system` (worker_system) less what _fit cut
+    from its charter digest."""
+    return getattr(p, "_fit_system", None) or system
+
+
+def _fit(p: Project, task: dict, parts: list[str], flex: list[str], reserve: int = 0) -> list[str]:
+    """The non-empty `parts` of a worker's task prompt within prompt_cap together with worker_system and the
+    `reserve` bytes the daemon appends after it. Past it, in turn: the charter digest (worker_system's last
+    part) drops the goal lines the task's own charter block (flex[0]) carries whole; that block, then the
+    digest, lose their last lines; then the rest of `flex` (the memory block, never below the end of its last
+    pinned entry, the context block, the task rules). The binding restrictions, worker.md's blocks and the
+    task itself are never cut. Forked runs are not cut: their context is added after this prompt. Each trim is
+    recorded on `p` (fit_cuts), the shortened system prompt too (fitted_system)."""
+    cap, system = prompt_cap(p), worker_system(p, task)
     spec = next(x for x in parts if x.startswith("# YOUR TASK #"))
-    over = cap and len("\n\n".join(parts).encode()) + len(worker_system(p, task).encode()) - cap \
+    over = cap and len("\n\n".join(parts).encode()) + len(system.encode()) + reserve - cap \
         - len(restrictions_block(p).encode()) - len(spec.encode())
-    p._fit_cuts = {"cut": []}
-    for x, what in zip(flex, FIT_NAMES):
-        if over > 0 and x.strip():
-            i = next(i for i, y in enumerate(parts) if y is x)
-            parts[i] = _trim(x, over)
-            cut = len(x.encode()) - len(parts[i].encode())
-            over -= cut
-            if cut:
+    p._fit_cuts, more, size = {"cut": []}, flex[0], lambda x: len(x.encode())
+    at = system.rfind("\n\n" + _CHARTER_HEAD[:11]) + 2
+    digest = system[at:] if at > 1 else ""
+    if over > 0 and more and digest:
+        from .coordinator import clip
+        whole = {clip(x, GOAL_LINE_CHARS) for x in more.split("\n", 1)[-1].split("\n\n")}
+        kept = "\n".join(x for x in digest.split("\n") if x not in whole)
+        if cut := size(digest) - size(kept):
+            digest, over = kept, over - cut
+            p._fit_cuts["cut"].append([FIT_NAMES[0], cut])
+    memory = flex[1]
+    ends = [memory.find(e["line"]) + len(e["line"]) for e in worker_context(p, reserve=WORKER_RANKED_MIN_CHARS)[1]
+            if over > 0 and worker_memory(e) == 1 and e["line"] in memory]
+    floor = size(memory[:max(ends)]) + size(_TRIM_NOTE) if ends else 0
+    pieces = [more, digest] + flex[1:]
+    for k, (x, what) in enumerate(zip(pieces, FIT_NAMES[1:])):
+        room = size(x) - (floor if x is memory else size(digest.split("\n", 1)[0]) if k == 1 else 0)
+        if over > 0 and x.strip() and room > 0:
+            pieces[k] = _trim(x, min(over, room))
+            if cut := size(x) - size(pieces[k]):
+                over -= cut
                 p._fit_cuts["cut"].append([what, cut])
+    p._fit_system = system[:at] + pieces[1] if pieces[1] != system[at:] else None
+    for x, y in zip([more] + flex[1:], pieces[:1] + pieces[2:]):
+        if x.strip() and x is not y:
+            parts[next(i for i, z in enumerate(parts) if z is x)] = y
     return [x for x in parts if x.strip()]
 
 
