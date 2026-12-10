@@ -262,7 +262,9 @@ def _lineage_lines(db, task: dict, have: str, chain: list[dict], name: str, tag:
 def _tried_lines(db, task: dict, have: str, skip: set, where, tag: str) -> list[tuple[str, str]]:
     from . import tried
     try:
-        hits = tried.matches(db, task.get("title") or "", task.get("spec") or "", where, skip=skip)
+        from .coordinator import task_resources
+        hits = tried.matches(db, task.get("title") or "", task.get("spec") or "", where, skip=skip,
+                             resources=task_resources(task))
     except Exception:
         return []
     out = []

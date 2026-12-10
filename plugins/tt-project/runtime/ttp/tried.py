@@ -88,9 +88,11 @@ def named_apart(title1: str, title2: str) -> bool:
     return False
 
 
-def digit_names(title: str) -> set[str]:
-    """The words of a title that contain a digit, whole: boxa04 and nodeb04, host-1a and host-1b are other names."""
-    return set(re.findall(r"[\w.-]*\d[\w.-]*", (title or "").lower()))
+def digit_names(title: str, mixed: bool = False) -> set[str]:
+    """The words of a title that contain a digit, whole: boxa04 and nodeb04, host-1a and host-1b are other
+    names. `mixed` keeps only those that also hold a letter, leaving out counts, dates and task numbers."""
+    names = (w.strip(".-") for w in re.findall(r"[\w.-]*\d[\w.-]*", (title or "").lower()))
+    return {w for w in names if not mixed or re.search(r"[a-z]", w)}
 
 
 def _stem(w: str) -> str:
@@ -177,7 +179,7 @@ def similar(title1: str, spec1: str, title2: str, spec2: str, usual: frozenset =
     shared parameters and title subject that the parameters rule needs."""
     if named_apart(title1, title2):
         return False
-    d1, d2 = digit_names(title1), digit_names(title2)
+    d1, d2 = digit_names(title1, True), digit_names(title2, True)
     if d1 and d2 and d1 != d2:
         return False   # the same words on other machines or numbers are other work
     spec1, spec2 = content(spec1), content(spec2)
@@ -298,7 +300,7 @@ def entries(db, where=None, now: float | None = None, days: float = LEDGER_DAYS)
     task finished, or for a landed task when it landed, where that is recorded."""
     now = time.time() if now is None else now
     rows = db.q("SELECT id, title, spec, kind, status, attempts, spent_usd, result, "
-                "COALESCE(updated, created, 0) ts FROM tasks WHERE status IN ('done','failed','cancelled') "
+                "labels, COALESCE(updated, created, 0) ts FROM tasks WHERE status IN ('done','failed','cancelled') "
                 "AND kind != 'review' AND COALESCE(updated, created, 0) >= ? ORDER BY ts DESC, id DESC LIMIT ?",
                 (now - days * 86400, LEDGER_ROWS))
     landed = landing_times(db) if rows else {}
@@ -308,7 +310,7 @@ def entries(db, where=None, now: float | None = None, days: float = LEDGER_DAYS)
             continue   # never ran: nothing was tried
         res = load_result(t["result"])
         ts = float(t["ts"])
-        base = {"id": t["id"], "status": t["status"], "ts": ts, "date": timefmt.long(ts, where)}
+        base = {"id": t["id"], "status": t["status"], "labels": t["labels"], "ts": ts, "date": timefmt.long(ts, where)}
         items = [i for i in (res.get("tried") or []) if isinstance(i, dict) and str(i.get("title") or "").strip()] \
             if isinstance(res.get("tried"), list) else []
         for i in items:
@@ -334,20 +336,24 @@ def same_day(entry: dict, where=None, now: float | None = None) -> bool:
         datetime.fromtimestamp(time.time() if now is None else now, tz).date()
 
 
-def matches(db, title: str, spec: str, where=None, skip=None, now: float | None = None, keep=None) -> list[dict]:
+def matches(db, title: str, spec: str, where=None, skip=None, now: float | None = None,
+            resources: set[str] | None = None) -> list[dict]:
     """Every ledger entry new work (title, spec) repeats, newest first, leaving out `skip` (see match)
-    and the entries `keep`, when given, returns false for."""
+    and the entries whose resources are not the new work's `resources`, when both name some."""
+    from .coordinator import task_resources
     ledger = entries(db, where, now)
     usual = common(ledger)
     skips = {str(x) for x in skip} if isinstance(skip, (set, list, tuple)) else {str(skip)}
-    return [e for e in ledger if str(e["id"]) not in skips and (keep is None or keep(e))
-            and similar(title, spec or "", e["title"], e["spec"], usual)]
+    return [e for e in ledger if str(e["id"]) not in skips
+            and similar(title, spec or "", e["title"], e["spec"], usual)
+            and not (resources and (theirs := task_resources(e)) and resources != theirs)]
 
 
-def match(db, title: str, spec: str, where=None, skip=None, now: float | None = None, keep=None) -> dict | None:
+def match(db, title: str, spec: str, where=None, skip=None, now: float | None = None,
+          resources: set[str] | None = None) -> dict | None:
     """The ledger entry new work repeats: today's settled results first, then the newest. `skip` is
-    the task the new one continues (or a set of ids: its lineage); `keep` filters entries (see matches)."""
-    hits = matches(db, title, spec, where, skip, now, keep)
+    the task the new one continues (or a set of ids: its lineage); `resources` as in matches."""
+    hits = matches(db, title, spec, where, skip, now, resources)
     if not hits:
         return None
     today = [e for e in hits if e["outcome"] in SETTLED and same_day(e, where, now)]

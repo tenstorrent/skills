@@ -30,9 +30,13 @@ def _resources(a: dict) -> tuple[dict, str] | None:
     return ({**a, "resources": fixed}, f"resources={fixed} (was: {raw})") if fixed != raw else None
 
 
-def _open_titled(db, title: str):
-    return db.one(f"SELECT id, status FROM tasks WHERE title=? AND status NOT IN "
-                  f"({','.join('?' * len(TERMINAL_TASK_STATES))}) ORDER BY id DESC", (title, *TERMINAL_TASK_STATES))
+def _open_titled(db, title: str, mine: set[str] = frozenset()):
+    """The newest open task of this title, leaving out those on other resources than `mine`."""
+    from .coordinator import task_resources
+    return next((o for o in db.q(f"SELECT id, status, labels FROM tasks WHERE title=? AND status NOT IN "
+                                 f"({','.join('?' * len(TERMINAL_TASK_STATES))}) ORDER BY id DESC",
+                                 (title, *TERMINAL_TASK_STATES))
+                 if not (mine and (theirs := task_resources(o)) and mine != theirs)), None)
 
 
 def _add(p, a: dict) -> tuple[dict, list[str]] | tuple[dict, str]:
@@ -56,7 +60,10 @@ def _add(p, a: dict) -> tuple[dict, list[str]] | tuple[dict, str]:
         return {"type": "task_update", "id": old["id"], "spec": spec}, \
             [*was, f"task_update #{old['id']} with its spec (was: a task_add continuing #{old['id']}, which is " \
                    f"{old['status']}: it takes the new spec as its update)"]
-    dup = _open_titled(db, str(a.get("title") or "").strip())
+    from .coordinator import _resource_names
+    mine = set(_resource_names(a.get("resources") or [], "task_add", [])
+               + _resource_names(a.get("resources_read") or [], "task_add", []))
+    dup = _open_titled(db, str(a.get("title") or "").strip(), mine)
     if dup and prev is None and spec:   # with `continues` the meaning is the continue, not this title
         return {"type": "task_update", "id": dup["id"], "spec": spec}, \
             [*was, f"task_update #{dup['id']} with its spec (was: a task_add duplicating open task #{dup['id']})"]

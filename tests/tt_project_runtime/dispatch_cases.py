@@ -2818,20 +2818,33 @@ def test_task_add_queues_the_same_words_on_other_resources_and_refuses_the_same_
     one = {"type": "task_add", "title": "Audit the old cache files", "spec": spec, "resources": "zonec01"}
     assert coord.apply(p, [one]) == []
     assert "near duplicate" in coord.apply(p, [{**one, "title": "Audit the old cache files now"}])[0]
+    # The same title on other resources is a second task; on the same resources it stays one task's update.
+    n = p.db.q("SELECT COUNT(*) n FROM tasks")[0]["n"]
+    assert coord.apply(p, [{**one, "resources": ["zoned02"]}]) == []
+    assert p.db.q("SELECT COUNT(*) n FROM tasks")[0]["n"] == n + 1
+    assert coord.apply(p, [{**one, "resources": ["zoned02"]}]) == []
+    assert p.db.q("SELECT COUNT(*) n FROM tasks")[0]["n"] == n + 1
 
 
 def test_task_add_after_a_failed_task_on_another_machine_is_not_already_tried(env):
-    """The already-tried ledger reads titles' numbered names whole and weighs resources, so a rollout on
-    another box is new work, while the same box is still refused."""
-    from ttp import coordinator as coord
+    """The already-tried ledger weighs the resources of the new work and reads numbered names whole, so a
+    rollout on another box is new work, while the same box, or a title that only adds a date or a count,
+    is still refused."""
+    from ttp import coordinator as coord, tried
     p = make(env)
     spec = "Roll the new build out, check it and report."
-    first = p.db.add_task("Rollout boxa04: new build", spec, kind="work", labels=["resource:boxa04"])
+    first = p.db.add_task("Rollout the new build", spec, kind="work", labels=["resource:boxa04"])
     p.db.update_task(first, status="failed")
-    other = {"type": "task_add", "title": "Rollout nodeb04: new build", "spec": spec, "resources": ["nodeb04"]}
+    other = {"type": "task_add", "title": "Rollout the new build", "spec": spec, "resources": ["nodeb04"]}
     assert coord.apply(p, [other]) == []
-    again = {"type": "task_add", "title": "Rollout boxa04: new build", "spec": spec, "resources": ["boxa04"]}
+    again = {"type": "task_add", "title": "Rollout the new build", "spec": spec, "resources": ["boxa04"]}
     assert "already tried" in coord.apply(p, [again])[0]
+    # Names: another box in the title is other work; a count, a date or a trailing dot is not a name.
+    assert not tried.similar("Rollout boxa04: new build", spec, "Rollout nodeb04: new build", spec)
+    assert not tried.similar("Rollout box-04: new build", spec, "Rollout node-04: new build", spec)
+    assert tried.similar("Rollout boxa04: new build", spec, "Rollout boxa04. new build", spec)
+    assert tried.similar("Retry the new build rollout after 2026-12-08", spec, "Retry the new build rollout", spec)
+    assert tried.similar("Roll the 3 new builds out", spec, "Roll the new builds out (2 of them)", spec)
 
 
 def test_dispatch_holds_daemon_reviews_of_one_unchanged_subject_but_not_a_re_review(env):

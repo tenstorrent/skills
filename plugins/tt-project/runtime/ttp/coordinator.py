@@ -3270,8 +3270,11 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if (a.get("kind") or "work") not in kinds:
                     raise ValueError(f"{UNKNOWN_KIND} {str(a.get('kind'))[:40]!r} is not one of "
                                      f"{', '.join(sorted(kinds))}; resend it with one of them")
-                dup = db.one("SELECT id FROM tasks WHERE title=? AND status NOT IN ('done','failed','cancelled')",
-                             (title,))
+                mine = set(_resource_names(a.get("resources") or [], t, [])
+                           + _resource_names(a.get("resources_read") or [], t, []))
+                dup = next((o for o in db.q("SELECT id, labels FROM tasks WHERE title=? AND status NOT IN "
+                                            "('done','failed','cancelled')", (title,))
+                            if not (mine and (theirs := task_resources(o)) and mine != theirs)), None)
                 if dup and str(dup["id"]) != str(a.get("continues")):
                     raise InfoRejection(f"duplicate of open task #{dup['id']}")
                 # A premise a check already proved false (premise.repeat): nothing to do, named before the
@@ -3298,10 +3301,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                             f"add 'differs from #{fold[2]['id']}: <how>' to the spec and force: true")
                     notes.append(f"task_add {title[:80]!r}: forced past follow-up {fold[0]['id']} folded into "
                                  f"#{fold[2]['id']}")
-                mine = set(_resource_names(a.get("resources") or [], t, [])
-                           + _resource_names(a.get("resources_read") or [], t, []))
-                hit = tried.match(db, title, a.get("spec") or "", p, skip=skip, keep=lambda e: not (
-                    mine and (theirs := task_resources(db.task(e["id"]) or {})) and mine != theirs))
+                hit = tried.match(db, title, a.get("spec") or "", p, skip=skip, resources=mine)
                 if hit and hit["outcome"] in (*tried.REACHED, "done") and not a.get("force"):
                     notes.append(f"task_add {title[:80]!r}: not queued, already done: {tried.describe(hit, p)}; "
                                  f"that result stands (was: refused as already tried)")
