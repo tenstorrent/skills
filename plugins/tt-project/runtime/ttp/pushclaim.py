@@ -53,6 +53,7 @@ HANDOFF = "push_claim_handoff.json"   # the hand-off waiting on the check, in it
 AUDIT_KV = "push_audit"          # the last audit: {"at", "days", "counts", "gaps"}
 CONFIRMED, MISSING, UNKNOWN = "confirmed", "missing", "unknown"
 UNVERIFIABLE = "unverifiable"     # a claim neither confirmed nor shown missing (module doc)
+NO_CREDENTIAL = "this host has no git credential to read"   # an UNKNOWN the remote refused to answer (no_credential)
 BACKOFF_S = (60, 120, 300, 600, 1200, 1800)
 BOUND_S = 6 * 3600               # a claim the remote never answered for this long fails its task
 LS_TIMEOUT_S, FETCH_TIMEOUT_S = 20, 40
@@ -655,12 +656,31 @@ def _ls(repo, remote: str, ref: str, cache: dict) -> tuple[list[str] | None, str
     if k not in cache:
         r = _net(repo, cache, "ls-remote", remote, ref, timeout=LS_TIMEOUT_S)
         if r.returncode != 0:
+            from .pushq import AUTH_RE
             err = (r.stderr or "").strip().splitlines()
-            cache[k] = (None, f"git ls-remote {remote} failed: {err[-1] if err else f'exit {r.returncode}'}")
+            last = err[-1] if err else f"exit {r.returncode}"
+            cache[k] = (None, f"{NO_CREDENTIAL} {remote} ({last})" if AUTH_RE.search(r.stderr or "")
+                        else f"git ls-remote {remote} failed: {last}")
         else:
             rows = [ln.split("\t") for ln in r.stdout.splitlines() if "\t" in ln]
             cache[k] = ([s for s, n in rows if n == ref] + [s for s, n in rows if n == f"{ref}^{{}}"], "")
     return cache[k]
+
+
+def no_credential(why: str) -> bool:
+    """An UNKNOWN only because this host may not read the remote (a host that pushes through the
+    workstation route keeps no git credential): no wait ends it, only a push record (_record)."""
+    return NO_CREDENTIAL in why
+
+
+def _record(p, c: dict) -> str:
+    """The push record (a detached push marker) of the claim's task that pushed its commit, as its sha or
+    its head, to the claim's target: its name, "" when there is none."""
+    for marker, m in _markers(p, c["task"]):
+        if m.get("status") == "pushed" and c["sha"] in (m.get("sha"), m.get("head")) \
+                and _marker_target(p, m)[1] == (c["remote"], c["ref"]):
+            return marker.stem
+    return ""
 
 
 def _fetch_cached(repo, remote: str, ref: str, cache: dict) -> str:
@@ -796,7 +816,10 @@ def _check_marker(p, c: dict, cache: dict) -> tuple[str, str]:
         return UNVERIFIABLE, f"{c['source']} names no remote branch to check ({target or 'no target'})"
     sha = str(m.get("sha") or "") if status == "pushed" else ""
     if sha:
-        return verify(repo, to[0], to[1], sha, cache)
+        state, why = verify(repo, to[0], to[1], sha, cache)
+        if state == UNKNOWN and no_credential(why):
+            return CONFIRMED, f"{sha[:12]} was pushed to {short_ref(*to)} per {c['source']}'s record ({why})"
+        return state, why
     head = str(m.get("head") or "")
     why = str(m.get("reason") or m.get("message") or (f"exit {m['exit']}" if m.get("exit") is not None else "")
               or "no outcome")
@@ -820,6 +843,8 @@ def check(p, c: dict, cache: dict) -> tuple[str, str]:
         return _check_marker(p, c, cache)
     repo = c.get("repo") or p.root
     state, why = verify(repo, c["remote"], c["ref"], c["sha"], cache)
+    if state == UNKNOWN and no_credential(why) and c.get("task") and (rec := _record(p, c)):
+        return CONFIRMED, f"{c['sha'][:12]} was pushed to {short_ref(c['remote'], c['ref'])} per its push record {rec} ({why})"
     if state == MISSING and (head := _on_pr_head(c, repo, c["remote"], c["ref"], c["sha"], cache)):
         return head[0], f"{head[1]} ({why})"
     if state == MISSING and not c.get("strict") and (d := _default(p, repo)) and d != (c["remote"], c["ref"]):

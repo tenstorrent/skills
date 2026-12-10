@@ -8160,7 +8160,8 @@ class Daemon:
     def verify_pushes(self) -> None:
         """Tasks waiting in `pushing` on their claimed pushes (_defer_for_push): asked on the remote,
         outside any transaction, a few per tick with backoff. Confirmed: the hand-off is recorded.
-        Missing, or the remote unreadable past pushclaim.BOUND_S: the task fails naming remote, ref, sha.
+        Missing, or the remote unreadable past pushclaim.BOUND_S: the task fails naming remote, ref, sha;
+        unreadable for want of a credential here (pushclaim.no_credential), it waits for a push record.
         Skipped while the network is held; past the tick's Budget the rest wait, untouched, for the next."""
         cache = self._push_net("verify")
         if cache is None:
@@ -8175,13 +8176,15 @@ class Daemon:
                 due.append((t["id"], pv))
         for tid, pv in due[:pushclaim.PER_TICK]:
             try:
-                state, why, _ = pushclaim.check_all(self.p, list(pv.get("claims") or []), cache)
+                state, why, each = pushclaim.check_all(self.p, list(pv.get("claims") or []), cache)
             except pushclaim.OutOfTime as e:
                 self._push_keep("verify", cache)
                 log(self.p, f"claimed pushes: {e}; task {tid} and later ones are checked next tick")
                 break
             run_dir = Path(pv.get("dir") or ".")
-            if state == pushclaim.UNKNOWN and now - float(pv.get("since") or now) < pushclaim.BOUND_S:
+            # Unreadable for want of a credential is no sign of a lost push: it waits for a push record, unbounded.
+            cred = all(pushclaim.no_credential(w) for _, s, w in each if s == pushclaim.UNKNOWN)
+            if state == pushclaim.UNKNOWN and (cred or now - float(pv.get("since") or now) < pushclaim.BOUND_S):
                 tries = int(pv.get("tries") or 0) + 1
                 with db.tx():
                     t = db.task(tid)
@@ -8189,7 +8192,8 @@ class Daemon:
                         res = load_result(t["result"])
                         res[pushclaim.KEY] = {**pv, "tries": tries, "next": now + pushclaim.delay_s(tries), "last": why}
                         db.update_task(tid, result=dump_result(res),
-                                       blocked_reason=f"verifying its claimed push on the remote: {why}"[:500])
+                                       blocked_reason=(f"its claimed push waits for a push record: {why}" if cred
+                                                       else f"verifying its claimed push on the remote: {why}")[:500])
                 continue
             try:
                 handoff = json.loads((run_dir / pushclaim.HANDOFF).read_text())
@@ -8216,7 +8220,7 @@ class Daemon:
                     why = f"the remote could not be read for {int(pushclaim.BOUND_S // 3600)} h: {why}"
                 keep = [f for f in handoff.get("followups") or [] if isinstance(f, dict)
                         and (db.task(tid)["kind"] != "review" or str(f.get("title", "")).startswith("upstream:"))]
-                gone = "could not be verified on" if state == pushclaim.UNVERIFIABLE else "is not on"
+                gone = "is not on" if state == pushclaim.MISSING else "could not be verified on"
                 handoff = {"status": "failed", "followups": keep,
                            "summary": f"claimed a push that {gone} the remote: {why}. Its hand-off said: {said}"[:1500]}
             log(self.p, f"task {tid}: claimed push {state}: {why[:300]}")

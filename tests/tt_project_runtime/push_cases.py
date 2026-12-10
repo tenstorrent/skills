@@ -13249,6 +13249,56 @@ def test_an_unreadable_remote_keeps_a_claimed_push_waiting_with_backoff_and_fail
     assert "could not be read for 6 h" in res["summary"] and head[:12] in res["summary"]
 
 
+@pytest.mark.parametrize("case", ["record", "no_record", "absent"])
+def test_a_host_with_no_git_credential_takes_the_push_record_and_never_fails_a_claim_it_cannot_read(
+        env, monkeypatch, tmp_path, case):
+    """A host that pushes through the workstation route keeps no git credential, so its ls-remote is
+    refused. The task's push record proves the claim; with none the task waits, past the bound too, and
+    never reads 'not on the remote'. A remote that answers without the ref still fails the claim."""
+    from ttp import push, pushclaim
+    p, d, tid, path, head, origin = _claim_setup(env, monkeypatch, tmp_path,
+                                                 {"status": "done", "summary": "fix shipped",
+                                                  "pushed": [{"sha": "{head}", "ref": "origin/proj"}]})
+    for f in (lambda: p.db.update_task(tid, result=p.db.task(tid)["result"].replace("{head}", head)),
+              lambda: (tmp_path / f"run-{tid}" / "result.json").write_text(
+                  (tmp_path / f"run-{tid}" / "result.json").read_text().replace("{head}", head))):
+        f()   # _claim_setup fills in only the on_pass strings: the structured claim's sha too
+    _settle_probe(d, tid)
+    assert p.db.task(tid)["status"] == "pushing"
+    real = pushclaim._net
+
+    def net(repo, cache, *args, timeout):
+        if case != "absent" and args[0] == "ls-remote":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: could not read Username for "
+                                               "'https://example.invalid': terminal prompts disabled\n")
+        return real(repo, cache, *args, timeout=timeout)
+    monkeypatch.setattr(pushclaim, "_net", net)
+    marker = {"task": str(tid), "run": 7, "repo": str(path), "status": "pushed", "exit": 0,
+              "head": head, "sha": head, "remote": "origin", "branch": "proj"}
+    if case != "no_record":   # the workstation pushed it; this host cannot see it
+        (p.state / push.DETACHED).mkdir(parents=True, exist_ok=True)
+        (p.state / push.DETACHED / f"t{tid}-x.json").write_text(json.dumps(marker))
+    res = json.loads(p.db.task(tid)["result"])
+    res[pushclaim.KEY]["since"] = time.time() - pushclaim.BOUND_S - 1
+    p.db.update_task(tid, result=json.dumps(res))
+    d.verify_pushes()
+    task = p.db.task(tid)
+    res = json.loads(task["result"])
+    if case == "record":
+        assert task["status"] == "done", (task["status"], res)
+        assert "per its push record" in res["summary"] and pushclaim.NO_CREDENTIAL in res["summary"], res
+        # The record is the claim itself when it is the run's own detached push.
+        state, why = pushclaim.check_all(p, pushclaim.marker_claims(p, tid, 7))[:2]
+        assert state == pushclaim.CONFIRMED and "record" in why, why
+    elif case == "no_record":
+        assert task["status"] == "pushing", (task["status"], res)
+        assert task["blocked_reason"].startswith("its claimed push waits for a push record: ")
+        assert pushclaim.NO_CREDENTIAL in task["blocked_reason"] and "not on" not in task["blocked_reason"]
+    else:   # the remote answered: it has no such branch, record or not
+        assert task["status"] != "done" and res["status"] == "failed", (task["status"], res)
+        assert "claimed a push that is not on the remote" in res["summary"], res
+
+
 def test_verify_confirms_a_commit_below_the_tip_after_a_fetch_and_a_tag_elsewhere_is_missing(env, monkeypatch):
     from ttp import pushclaim
     p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
