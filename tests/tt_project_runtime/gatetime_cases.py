@@ -1482,14 +1482,14 @@ def test_post_land_local_slot_yields_early_to_a_waiting_landing_check_under_load
     assert rc == (gatejudge.BUSY if landing else 0)
 
 
-def test_landing_waits_sees_only_landing_tickets(env, monkeypatch):
+def test_landing_ticket_waits_sees_only_landing_tickets(env, monkeypatch):
     from pathlib import Path
     from ttp import checkcap, locks
     tickets = [Path("1-plain-a")]
     monkeypatch.setattr(locks, "queued", lambda d, r: tickets if r == checkcap.RESOURCE else [])
-    assert not checkcap.landing_waits()
+    assert not checkcap.landing_ticket_waits()
     tickets.append(Path(f"2-{locks.LANDING_TICKET}-b"))
-    assert checkcap.landing_waits()
+    assert checkcap.landing_ticket_waits()
 
 
 def test_post_land_loaded_fallback_uses_a_claim_won_after_its_deadline(env, monkeypatch):

@@ -901,7 +901,7 @@ def sustained_load(now: float | None = None) -> float:
     return min(v for _, v in got)
 
 
-def landing_waits() -> bool:
+def landing_ticket_waits() -> bool:
     """Whether a landing check waits in the host-wide checks queue (a locks.is_landing ticket)."""
     try:
         return any(locks.is_landing(t) for t in locks.queued(slot_dir(), RESOURCE))

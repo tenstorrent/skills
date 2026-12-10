@@ -618,7 +618,7 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
             if time.monotonic() >= deadline:
                 stopped.append(load_reason)
                 return f"its {budget:g} s local post-landing slot budget ended under host load: {load_reason}"
-            if checkcap.landing_waits():   # a landing check waits under the same load: it goes first
+            if checkcap.landing_ticket_waits():   # a landing check waits under the same load: it goes first
                 stopped.append(load_reason)
                 return f"a landing check waits for a checks slot under host load: {load_reason}"
             return ""
