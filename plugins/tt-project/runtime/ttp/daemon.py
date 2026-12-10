@@ -283,7 +283,7 @@ from . import sweepskip
 from . import testslots
 from . import timefmt
 from . import ttr
-from . import outagefold
+from . import highfold, outagefold
 from . import turngate
 from . import quietgate
 from . import turnsize
@@ -7702,6 +7702,10 @@ class Daemon:
         except Exception:   # bookkeeping: the turn is settled either way
             log(self.p, "coordinator wake record failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
         self._log_decided(r, note, decided)
+        try:   # each high event this turn met, and whether it acted on any (highfold.py)
+            highfold.record(db, self.cfg, [int(x) for x in (note.get("events") or [])], bool(decided), r.get("id"))
+        except Exception:   # bookkeeping: without it a repeat wakes as before
+            log(self.p, "high fold record failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
         if not decided:
             try:
                 turngate.record(db, self.cfg, note, r.get("id"), float(getattr(usage, "cost_usd", 0) or 0))
@@ -13703,6 +13707,10 @@ class Daemon:
                 queued = outagefold.screen(db, queued, now)
             except Exception:   # the fold only saves turns: a failure wakes as before
                 log(self.p, "outage fold failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
+            try:   # a repeat high event a no-op turn already met joins that turn (highfold.py)
+                queued = highfold.screen(db, self.cfg, queued, now)
+            except Exception:   # the fold only saves turns: a failure wakes as before
+                log(self.p, "high fold failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
         # Lead mode (leadmode.py): tasks wait for the coordinator itself, so a turn starts soon after the
         # last one ends, past the routine holds and gates; a turn that moved nothing backs it off.
         lead = None
