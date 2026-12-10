@@ -4990,6 +4990,18 @@ Workers can read Slack links you paste, using your Slack connector if you have o
     No sudo, no other account's process, no sshd config change. `ttp bridge doctor` names a port held by a
     stale session. `ttp setup` and the upgrade re-install bridge services whose command changed, so
     nothing needs running by hand on the workstation.
+  - The watcher never takes a slow link for a dead one. `ttp bridge watch` (every 30 s) checks each box's
+    forwarded ports in one login. Its probe's time limit is five times the slowest of the last eight
+    check logins' round trips, within `health.probe_floor_s` (6) and `health.probe_cap_s` (30) seconds.
+    A session is restarted only after `health.misses` (3) checks in a row failed, never on one; an
+    answering check starts the count over. A box that cannot be reached counts the same way. A session
+    whose ssh moved more than a keepalive's bytes in the last `health.active_s` (60) seconds is never
+    restarted: the watcher reads the ssh process's byte count (Linux `/proc`, macOS `nettop`; unknown counts
+    as moving), and the box-side cleanup (the relay's too) leaves a session whose connections through the
+    forwarded ports moved data that recently (`ss`; without it the cleanup works as before). The first
+    sample of a new ssh counts as moving, so recovery after a network change can take up to a minute.
+    Each restart is one JSON line in `bridge-restarts.log` (time, service, box, reason, round trip seen,
+    probe limit), and `ttp bridge status` shows the restarts of the last hour with the latest reason.
   - Bridge sessions and kept tunnels wait a random 0-60 s before ssh on each restart by launchd or
     systemd, so many reconnecting after a wake do not trip the host's sshd `MaxStartups`; the start
     that installs or restarts one does not wait. `ttp setup` and the upgrade add the wait to

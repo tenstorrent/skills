@@ -1,6 +1,7 @@
 {
   "socket_dir": "~/.ssh/tt-agent",
   "keep_awake": "on",
+  "health": {"misses": 3, "active_s": 60, "probe_floor_s": 6, "probe_cap_s": 30},
   "boxes": {
     "lab-box-1": {
       "login": {"agent": "~/path/to/agent-that-may-forward.sock", "identity": "~/.ssh/login-key.pub"},

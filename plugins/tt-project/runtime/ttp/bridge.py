@@ -121,8 +121,24 @@ def _keep_awake(v) -> bool:
     return word == "on"
 
 
+HEALTH = {"misses": 3, "active_s": 60, "probe_floor_s": 6, "probe_cap_s": 30}   # `health`: the watcher's defaults
+
+
+def _health(v) -> dict:
+    """bridge.health: {"misses": checks in a row that must fail before a session is restarted (3), "active_s": a
+    session that moved bytes this recently is never cut (60), "probe_floor_s" and "probe_cap_s": the bounds of the
+    box-side probe's time limit, which grows with the measured round trip (6 and 30)}."""
+    if not isinstance(v, dict) or set(v) - set(HEALTH) or not all(isinstance(x, int) and not isinstance(x, bool)
+                                                                   and x >= 1 for x in v.values()):
+        raise BadConfig(f"health: an object of whole numbers >= 1, from {', '.join(HEALTH)}")
+    out = {**HEALTH, **v}
+    if out["probe_floor_s"] > out["probe_cap_s"]:
+        raise BadConfig("health: probe_floor_s is at most probe_cap_s")
+    return out
+
+
 def parse(data: dict) -> dict:
-    """The checked config: {"socket_dir", "keep_awake", "boxes": {box: {"login": {...}, "agents": {agent: {...}}}}}.
+    """The checked config: {"socket_dir", "keep_awake", "health" (see HEALTH), "boxes": {box: {"login": {...}, "agents": {agent: {...}}}}}.
     Each agent: {"agent": "env" or a socket path on this computer, "forward": [host...], "direct": [host...]}.
     A forwarded host: {"name", "aliases", "target", "port", "adopt", "user", "host_key_alias", "interface"}
     ("interface": this computer reaches the target only bound to that interface; see bridge_relay); a direct
@@ -140,7 +156,8 @@ def parse(data: dict) -> dict:
     boxes = data.get("boxes")
     if not isinstance(boxes, dict) or not boxes:
         raise BadConfig("boxes: one entry per box (its ssh alias on this computer)")
-    out: dict = {"socket_dir": sock.rstrip("/"), "boxes": {}, "keep_awake": _keep_awake(data.get("keep_awake", "on"))}
+    out: dict = {"socket_dir": sock.rstrip("/"), "boxes": {}, "keep_awake": _keep_awake(data.get("keep_awake", "on")),
+           "health": _health(data.get("health", {}))}
     for box, b in boxes.items():
         _name(box, "box")
         if not isinstance(b, dict):
@@ -361,6 +378,9 @@ def service_argv(cfg: dict, box: str, agent: str, ssh: str | None = None, platfo
              if (h["interface"] or named_target(h["target"])) and not h["adopt"]]
     py = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
     awake = ["--keep-awake"] if cfg.get("keep_awake", True) and (platform or sys.platform) == "darwin" else []
+    active = cfg.get("health", HEALTH)["active_s"]
+    if active != HEALTH["active_s"]:   # the relay's cleanup spares a session that moved bytes this recently
+        awake += ["--active-s", str(active)]
     from .tunnel import spread
     return spread([py, str(RELAY), "--tag", f"{box}/{agent}", "--link", link(cfg, agent), *awake,
                    str(relay_dir(box, agent)), *[f"{h['name']}={h['target']}%{h['interface']}"

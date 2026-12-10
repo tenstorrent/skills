@@ -837,7 +837,7 @@ def test_bridge_relay_raises_its_open_file_limit_before_the_session_starts(monke
     order = []
     monkeypatch.setattr(bridge_relay, "raise_nofile", lambda *a, **k: order.append("raise") or 1024)
 
-    def run(ssh, tag, dd, state, link=""):
+    def run(ssh, tag, dd, state, link="", active=60):
         order.append("ssh")
         return 0
 
@@ -1439,7 +1439,7 @@ def test_bridge_forward_failure_cleans_once_and_retries(tmp_path, capfd):
     assert "-R" not in clean and "ForwardAgent=/agents/a.sock" not in clean and "ExitOnForwardFailure=yes" not in clean
     assert {"-a", "ForwardAgent=no", "ClearAllForwardings=yes", "ConnectTimeout=10", "BatchMode=yes",
             "IdentityFile=/keys/login.pub"} <= set(clean)
-    assert clean[clean.index("--") + 1] == "box-a" and clean[-1].endswith(f" {tag} bridge-{cid}+box-a+auto+ '' 2301 2302")
+    assert clean[clean.index("--") + 1] == "box-a" and clean[-1].endswith(f" {tag} bridge-{cid}+box-a+auto+ '' 60 2301 2302")
     err = capfd.readouterr().err
     assert "remote port forwarding failed" in err   # passed through to the log
     assert "box-a: ended a stale session holding port 2301 (pid 4242, 3600 s old)" in err
@@ -1493,7 +1493,7 @@ def test_bridge_box_cleanup_ends_only_this_computers_tagged_session(tmp_path):
             f'LISTEN 0 128 127.0.0.1:{p} 0.0.0.0:* users:(("sshd",pid={pid},fd=9))\n' for p, pid in rows) + "X\n")
         (bin_ / "ss").chmod(0o755)
         env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", XDG_CACHE_HOME=str(tmp_path / "cache"))
-        r = subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", tag, "bridge-aaaaaaaaaaaa+box-a+auto+", "",
+        r = subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", tag, "bridge-aaaaaaaaaaaa+box-a+auto+", "", "0",
                             "2301", "2302", "2303", "2304"],
                            capture_output=True, text=True, env=env, timeout=30)
         out = r.stdout.splitlines()
@@ -2223,7 +2223,7 @@ def test_bridge_box_cleanup_reads_session_records_and_spares_reused_pids(tmp_pat
         (bin_ / "ss").write_text("#!/bin/sh\nexit 0\n")
         (bin_ / "ss").chmod(0o755)
         env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", XDG_CACHE_HOME=str(tmp_path / "cache"))
-        r = subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", tag, mine, "", "2301"],
+        r = subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", tag, mine, "", "0", "2301"],
                            capture_output=True, text=True, env=env, timeout=30)
         out = r.stdout.splitlines()
         assert [ln.split()[:3] for ln in out if ln.startswith("ended")] == [["ended", "rec", str(stale.pid)]]
@@ -2265,7 +2265,7 @@ def test_bridge_box_cleanup_keeps_a_record_with_one_dead_and_one_live_pid(tmp_pa
         (bin_ / "ss").chmod(0o755)
         env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", XDG_CACHE_HOME=str(tmp_path / "cache"))
         r = subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", "ttp-bridge-tag=aaaaaaaaaaaa/box-a/auto/",
-                            "bridge-aaaaaaaaaaaa+box-a+auto+", "", "2301"],
+                            "bridge-aaaaaaaaaaaa+box-a+auto+", "", "0", "2301"],
                            capture_output=True, text=True, env=env, timeout=30)
         assert not [ln for ln in r.stdout.splitlines() if ln.startswith("ended")]
         assert (recs / name).exists()          # the live second pid keeps the record
@@ -2390,7 +2390,7 @@ def _box_cleanup(tmp_path, rows, link_pid=None, agent_rc=2, ports=("2301",)):
             os.symlink(os.path.join(sockdir, f"agent.{link_pid}"), home / "links" / "auto.sock")
         env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", HOME=str(home), XDG_CACHE_HOME=str(tmp_path / "cache"))
         r = subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", "ttp-bridge-tag=aaaaaaaaaaaa/box-a/auto/",
-                            "bridge-aaaaaaaaaaaa+box-a+auto+", "~/links/auto.sock", *ports],
+                            "bridge-aaaaaaaaaaaa+box-a+auto+", "~/links/auto.sock", "0", *ports],
                            capture_output=True, text=True, env=env, timeout=60)
         assert r.returncode == 0, r.stderr
         return r.stdout.splitlines()
@@ -2479,7 +2479,7 @@ def test_bridge_cleanup_that_leaves_a_port_held_is_a_failure_and_runs_again(tmp_
                             "--", *argv])
     calls = _calls(tmp_path / "s")
     assert rc == 0 and [("ttp-bridge-clean" in c[-1]) for c in calls] == [False, True, True, True, False]
-    assert calls[1][-1].endswith(" '~/links/auto.sock' 2301 2302")
+    assert calls[1][-1].endswith(" '~/links/auto.sock' 60 2301 2302")
     err = capfd.readouterr().err
     assert err.count("box-a: port 2301 is still held, by pid 4242") == 2
     assert err.count("cleaning up again in 0s before reconnecting") == 2
@@ -2703,7 +2703,7 @@ def _hidden_cleanup(tmp_path, port):
     (bin_ / "ss").chmod(0o755)
     env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", HOME=str(tmp_path), XDG_CACHE_HOME=str(tmp_path / "cache"))
     r = subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", "ttp-bridge-tag=aaaaaaaaaaaa/watch/",
-                        "bridge-aaaaaaaaaaaa+watch+", "~/links/none.sock", str(port)],
+                        "bridge-aaaaaaaaaaaa+watch+", "~/links/none.sock", "0", str(port)],
                        capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr
     return r.stdout.splitlines()
@@ -2739,7 +2739,7 @@ def test_bridge_cleanup_sends_only_term_to_the_identified_owner(tmp_path):
     try:
         env = dict(os.environ, HOME=str(tmp_path), XDG_CACHE_HOME=str(tmp_path / "cache"))
         r = subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", "ttp-bridge-tag=aaaaaaaaaaaa/watch/",
-                            "bridge-aaaaaaaaaaaa+watch+", "~/links/none.sock", str(port)],
+                            "bridge-aaaaaaaaaaaa+watch+", "~/links/none.sock", "0", str(port)],
                            capture_output=True, text=True, env=env, timeout=60)
         assert r.returncode == 0, r.stderr
         assert owner.wait(timeout=15) == -15, r.stdout   # killed by SIGTERM, nothing else
@@ -2753,9 +2753,11 @@ def test_bridge_cleanup_sends_only_term_to_the_identified_owner(tmp_path):
                 p.wait()
 
 
-def _watch_env(tmp_path, monkeypatch, platform, answers, loaded=True, watch=None, agents=True):
+def _watch_env(tmp_path, monkeypatch, platform, answers, loaded=True, watch=None, agents=True, misses=1, busy=False):
     """A watcher with a fake box (answers: the check's stdout per call, None for an unreachable box), a fake
-    launchctl/systemctl (loaded: the service is meant to run) and a fake release: the calls it saw."""
+    launchctl/systemctl (loaded: the service is meant to run) and a fake release: the calls it saw. The tests
+    of the older rules restart on the first miss (misses=1) and see no traffic on the session (busy=False);
+    the several-misses and byte-guard rules' tests set misses=3 and busy=None (the real check, on stubbed reads)."""
     import json
     import plistlib
     import subprocess
@@ -2768,6 +2770,7 @@ def _watch_env(tmp_path, monkeypatch, platform, answers, loaded=True, watch=None
         {"name": "build-a", "target": "build-a.example.com", "port": 2301}]}}}}}
     if watch:
         data["watch"] = watch
+    monkeypatch.setitem(bridge.HEALTH, "misses", misses)   # a config parsed later in the test takes it too
     cfg = bridge.parse(json.loads(json.dumps(data)))
     if agents:
         f = bridge.service_file("box-1", "auto", platform)
@@ -2794,6 +2797,8 @@ def _watch_env(tmp_path, monkeypatch, platform, answers, loaded=True, watch=None
     monkeypatch.setattr(bridge, "_run", run)
     monkeypatch.setattr(bridge_watch, "dest_answers", lambda d: True)
     monkeypatch.setattr(bridge_watch, "dest_resolves", lambda d: True)
+    if busy is not None:
+        monkeypatch.setattr(bridge_watch, "moving", lambda *a, **k: busy)
     monkeypatch.setattr(bridge_watch, "release",
                         lambda cfg, t, ports: seen["release"].append((t["service"], t["agent"], ports)) or True)
     return cfg, seen
@@ -3022,7 +3027,7 @@ def test_bridge_watch_heals_within_a_minute_of_the_network_back_after_a_wake(tmp
     os.utime(stamp, (wake_change, wake_change))
     now[0] = wake_change   # launchd runs the watch on the network change
     out = list(bridge_watch.run_window(cfg, "darwin", clock, sleep))
-    assert out[0].startswith("box-1: not reachable") and any(ln.endswith("did not answer; restarted") for ln in out)
+    assert out[0].startswith("box-1: not reachable") and any("did not answer (check 1 in a row" in ln and ln.endswith("; restarted") for ln in out)
     assert sum("not reachable" in ln for ln in out) >= 2   # every failed attempt in the window is logged
     assert out[-1].startswith(f"{svc}: answers again after")
     rec = json.loads((tmp_path / "ttp" / "bridge-heal.log").read_text())
@@ -3046,14 +3051,15 @@ def test_bridge_watch_frees_the_stale_port_restarts_and_heals_within_60s(tmp_pat
     assert seen["release"] == [(svc, "auto", [2301])]
     assert seen["run"][-1] == f"launchctl kickstart -k gui/{os.getuid()}/{svc}"
     assert bridge.bridge_marker("box-1", "auto").is_file()   # the restart skips the random start delay
-    assert out == [f"{svc}: port 2301 on box-1 did not answer; restarted"]
+    assert len(out) == 1 and out[0].startswith(f"{svc}: port 2301 on box-1 did not answer (check 1 in a row, round trip ")
+    assert out[0].endswith("); restarted")
     out = bridge_watch.run_pass(cfg, "darwin", t0 + bridge_watch.INTERVAL_S)   # the next default pass
     assert out == [f"{svc}: answers again after 30s"]
     rec = json.loads((tmp_path / "ttp" / "bridge-heal.log").read_text())
     assert rec["event"] == "" and rec["restarts"] == 1 and rec["seconds"] <= 60
     lines = bridge_watch.heal_lines("darwin")
-    assert lines[0].startswith("self-heal watch: not installed") and " after a " not in lines[1]
-    assert "answering again 30s later" in lines[1]
+    assert lines[0].startswith("self-heal watch: not installed") and " after a " not in lines[2]
+    assert "answering again 30s later" in lines[2]
     # a session `ttp bridge stop` stopped is left stopped
     cfg, seen = _watch_env(tmp_path / "b", monkeypatch, "darwin", ["down 2301\nttp-watch-done\n"], loaded=False)
     assert bridge_watch.run_pass(cfg, "darwin", t0) == [] and seen["release"] == []
@@ -3291,7 +3297,8 @@ def test_bridge_watch_never_probes_a_forward_whose_destination_does_not_resolve(
 
 
 def test_bridge_watch_check_tells_a_byte_from_silence_from_no_listener(tmp_path):
-    # cells: check-up, check-down, check-none, check-parallel
+    # cells: check-up, check-down, check-none, check-parallel, check-took
+    import re
     import shutil
     import socket
     import subprocess
@@ -3311,12 +3318,13 @@ def test_bridge_watch_check_tells_a_byte_from_silence_from_no_listener(tmp_path)
         closed.close()
         threading.Thread(target=lambda: talk.accept()[0].sendall(b"SSH-2.0"), daemon=True).start()
         t = time.monotonic()
-        r = subprocess.run(["sh", "-c", bridge_watch.CHECK, "x", *map(str, [up, *down, none])], capture_output=True,
+        r = subprocess.run(["sh", "-c", bridge_watch.CHECK, "x", "6", *map(str, [up, *down, none])], capture_output=True,
                            text=True, timeout=30)
         took = time.monotonic() - t
         lines = r.stdout.splitlines()
-        assert lines[-1] == "ttp-watch-done" and sorted(lines[:-1]) == sorted(
+        assert lines[-1] == "ttp-watch-done" and sorted(lines[:-2]) == sorted(
             [f"up {up}", f"none {none}", *(f"down {p}" for p in down)]), r.stdout
+        assert re.fullmatch(r"ttp-watch-took \d+", lines[-2]) and 5500 <= int(lines[-2].split()[1]) < 12000   # the probes' own time
         assert took < 15   # ten silent ports take one probe's 6 s, far inside the box login's 40 s, not 60 s
     finally:
         for sk in (talk, closed, *quiet):
@@ -3493,7 +3501,7 @@ def test_bridge_watch_release_runs_the_box_cleanup_for_only_the_dead_ports(tmp_p
     from ttp import bridge, bridge_relay, bridge_watch
     monkeypatch.setattr(bridge, "HOME_DIR", tmp_path)
     got = []
-    monkeypatch.setattr(bridge_relay, "clean", lambda ssh, prefix, ports, link="": got.append((ssh, prefix, ports)) or True)
+    monkeypatch.setattr(bridge_relay, "clean", lambda ssh, prefix, ports, link="", active_s=60, moving=None: got.append((ssh, prefix, ports)) or True)
     cfg = bridge.parse(json.loads(json.dumps({"boxes": {"box-1": {"login": {}, "agents": {"auto": {"agent": "env", "forward": [
         {"name": "build-a", "target": "build-a.example.com", "port": 2301}]}}}}})))
     assert bridge_watch.release(cfg, {"service": "s", "box": "box-1", "ports": [2301], "agent": "auto"}, [2301])
@@ -3709,3 +3717,320 @@ def test_ship_runtime_passes_no_refresh_to_the_remote_setup(monkeypatch):
     cli.ship_runtime("box")
     setups = [c[-1] for c in cmds if "bin/ttp setup" in c[-1]]
     assert setups[0].endswith("bin/ttp setup --no-refresh >/dev/null") and setups[1].endswith("bin/ttp setup >/dev/null")
+
+
+def test_bridge_watch_probe_limit_follows_the_measured_round_trip_within_its_bounds():
+    # cells: limit-floor, limit-scaled, limit-cap, rtt-less-box-time, rtt-no-took-slow-probe, rtt-keeps-eight
+    from ttp import bridge, bridge_watch
+    pol = dict(bridge.HEALTH)
+    limit = bridge_watch.probe_limit
+    assert limit({}, pol) == 6 and limit({"rtt": [0.05, 0.3]}, pol) == 6   # a fast link keeps the floor
+    assert limit({"rtt": [0.1, 2.0, 0.2]}, pol) == 10                       # the slowest recent login, five round trips
+    assert limit({"rtt": [1.5]}, pol) == 8                                  # whole seconds, rounded up
+    assert limit({"rtt": [20.0]}, pol) == 30                                # the cap
+    assert limit({"rtt": [20.0]}, {**pol, "probe_cap_s": 12, "probe_floor_s": 9}) == 12
+    st = {}
+    bridge_watch.note_rtt(st, 3.5, "up 2301\nttp-watch-took 3000\nttp-watch-done\n")   # the box's own 3 s are not the link's
+    assert st["rtt"] == [0.5]
+    bridge_watch.note_rtt(st, 9.0, "down 2301\nttp-watch-done\n")   # a slow probe and no took line: nothing to learn
+    assert st["rtt"] == [0.5]
+    bridge_watch.note_rtt(st, 0.4, "up 2301\nttp-watch-done\n")
+    assert st["rtt"] == [0.5, 0.4]
+    for i in range(10):
+        bridge_watch.note_rtt(st, 1.0 + i, "up 2301\nttp-watch-done\n")
+    assert len(st["rtt"]) == bridge_watch.RTT_KEEP and st["rtt"][-1] == 10.0
+
+
+def test_bridge_watch_check_gets_a_time_limit_that_grows_with_the_link(tmp_path, monkeypatch):
+    # cells: limit-in-script, limit-from-state, rtt-saved
+    import json
+    from ttp import bridge, bridge_watch
+    cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", ["up 2301\nttp-watch-done\n"] * 2)
+    scripts = []
+    inner = bridge._box
+    monkeypatch.setattr(bridge, "_box", lambda b, script, timeout=40, inp=None: scripts.append((script, timeout)) or inner(b, script, timeout, inp))
+    assert bridge_watch.run_pass(cfg, "darwin", 1_000_000.0) == []
+    assert " ttp-watch 6 2301" in scripts[0][0]                      # no round trip seen yet: the floor
+    st = json.loads((tmp_path / "ttp" / "bridge-watch.json").read_text())
+    assert len(st["rtt"]) == 1 and st["rtt"][0] < 1                  # this check's login time is kept
+    st["rtt"] = [2.0]   # the link got slow
+    (tmp_path / "ttp" / "bridge-watch.json").write_text(json.dumps(st))
+    assert bridge_watch.run_pass(cfg, "darwin", 1_000_031.0) == []
+    assert " ttp-watch 10 2301" in scripts[1][0] and scripts[1][1] == 10 + 34   # its login may wait as long as the probe
+
+
+def test_bridge_watch_one_missed_check_never_restarts_and_a_heal_resets_the_count(tmp_path, monkeypatch):
+    # cells: miss-1-kept, miss-2-kept, heal-resets, third-in-a-row-restarts, restart-logged-with-reason
+    import json
+    from ttp import bridge, bridge_watch
+    down, up = "down 2301\nttp-watch-done\n", "up 2301\nttp-watch-done\n"
+    cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", [down, down, up, down, down, down], misses=3)
+    t0 = 1_000_000.0
+    svc = bridge.label("box-1", "auto")
+    out = bridge_watch.run_pass(cfg, "darwin", t0)
+    assert out == [f"{svc}: port 2301 on box-1 did not answer (miss 1 of 3); not restarted"]
+    assert bridge_watch.run_pass(cfg, "darwin", t0 + 30) == [f"{svc}: port 2301 on box-1 did not answer (miss 2 of 3); not restarted"]
+    assert bridge_watch.run_pass(cfg, "darwin", t0 + 60) == []   # it answered: the count starts over
+    assert not any("kickstart" in c for c in seen["run"]) and seen["release"] == []
+    assert "(miss 1 of 3)" in bridge_watch.run_pass(cfg, "darwin", t0 + 90)[0]
+    assert "(miss 2 of 3)" in bridge_watch.run_pass(cfg, "darwin", t0 + 120)[0]
+    assert seen["release"] == [] and not any("kickstart" in c for c in seen["run"])
+    out = bridge_watch.run_pass(cfg, "darwin", t0 + 150)
+    assert len(out) == 1 and "(check 3 in a row, round trip " in out[0] and out[0].endswith("; restarted")
+    assert seen["release"] == [(svc, "auto", [2301])] and any("kickstart" in c for c in seen["run"])
+    rows = [json.loads(ln) for ln in (tmp_path / "ttp" / "bridge-restarts.log").read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["service"] == svc and rows[0]["box"] == "box-1" and rows[0]["at"] == t0 + 150
+    assert rows[0]["why"] == "port 2301 did not answer in 3 checks in a row"
+    assert rows[0]["probe_limit_s"] == 6 and "rtt_s" in rows[0]
+
+
+def test_bridge_watch_the_miss_count_is_the_config_keys(tmp_path, monkeypatch):
+    # cells: misses-from-config
+    from ttp import bridge, bridge_watch
+    down = "down 2301\nttp-watch-done\n"
+    cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", [down] * 5, misses=2)
+    assert bridge.HEALTH["misses"] == 2   # (the helper's monkeypatched default)
+    cfg["health"] = {**cfg["health"], "misses": 5}
+    for i in range(4):
+        assert "not restarted" in bridge_watch.run_pass(cfg, "darwin", 1_000_000.0 + 30 * i)[0]
+    assert seen["release"] == []
+    assert bridge_watch.run_pass(cfg, "darwin", 1_000_000.0 + 120)[0].endswith("; restarted")
+
+
+def test_bridge_watch_an_unreachable_box_needs_several_misses_before_its_bridges_restart(tmp_path, monkeypatch):
+    # cells: unreachable-1-kept, unreachable-2-kept, unreachable-3-restarts, restart-logged
+    import json
+    from ttp import bridge_watch
+    cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", [None] * 4, misses=3)
+    t0 = 1_000_000.0
+    out = bridge_watch.run_pass(cfg, "darwin", t0)
+    assert out == ["box-1: not reachable; 1 of 3 checks missed, nothing restarted; next check in 30s"]
+    out = bridge_watch.run_pass(cfg, "darwin", t0 + 30)
+    assert out == ["box-1: not reachable; 2 of 3 checks missed, nothing restarted; next check in 60s"]
+    assert not any("kickstart" in c for c in seen["run"])
+    out = bridge_watch.run_pass(cfg, "darwin", t0 + 90)
+    assert out == ["box-1: not reachable; restarted its bridges to retry the route"]
+    assert sum("kickstart" in c for c in seen["run"]) == 1
+    rows = [json.loads(ln) for ln in (tmp_path / "ttp" / "bridge-restarts.log").read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["why"] == "box not reachable for 3 checks in a row"
+
+
+def test_bridge_watch_io_bytes_reads_linux_proc_and_macos_nettop_and_says_unknown(monkeypatch):
+    # cells: linux-proc, linux-unreadable, macos-nettop, macos-garbage, macos-missing-tool
+    import os
+    import subprocess
+    from pathlib import Path
+    from ttp import bridge, bridge_watch
+    if Path("/proc/self/io").exists():
+        a = bridge_watch.io_bytes(str(os.getpid()), "linux")
+        with open(os.devnull, "wb") as f:
+            f.write(b"x" * 5000)
+        assert a is not None and bridge_watch.io_bytes(str(os.getpid()), "linux") >= a
+    assert bridge_watch.io_bytes("999999999", "linux") is None   # no such process: unknown
+    nettop = ("time,,interface,state,bytes_in,bytes_out,rx_dupe,rx_ooo,re-tx,rtt_avg,rcvsize,tx_win,tc_class,tc_mgt,"
+              "cc_algo,P,C,R,W,arch,\n12:00:00.1,ssh.4242,,,1500,700,0,0,0,,,,,,,,,,,\n")
+    monkeypatch.setattr(bridge, "_run", lambda argv, timeout=60, inp=None: seen.append(argv) or subprocess.CompletedProcess(argv, 0, nettop, ""))
+    seen = []
+    assert bridge_watch.io_bytes("4242", "darwin") == 2200
+    assert seen == [["nettop", "-P", "-L", "1", "-x", "-p", "4242"]]
+    for text in ("", "nothing useful\n", "time,,bytes_in,bytes_out,\n"):   # not the shape, or no row: unknown
+        monkeypatch.setattr(bridge, "_run", lambda argv, timeout=60, inp=None, t=text: subprocess.CompletedProcess(argv, 0, t, ""))
+        assert bridge_watch.io_bytes("4242", "darwin") is None
+    def missing(argv, timeout=60, inp=None):
+        raise FileNotFoundError("nettop")
+    monkeypatch.setattr(bridge, "_run", missing)
+    assert bridge_watch.io_bytes("4242", "darwin") is None
+
+
+def test_bridge_watch_moving_counts_growth_unknown_as_active_and_no_ssh_as_idle(monkeypatch):
+    # cells: baseline-counts-moved, growth-keeps-moving, keepalive-ages-out, new-ssh-new-baseline, unknown-is-active, no-ssh-idle
+    from ttp import bridge, bridge_watch
+    pol, t, st = dict(bridge.HEALTH), {"service": "svc"}, {}
+    pid, size = {"v": "100"}, {"v": 1000}
+    monkeypatch.setattr(bridge_watch, "session_pid", lambda t, platform: pid["v"])
+    monkeypatch.setattr(bridge_watch, "io_bytes", lambda p, platform: size["v"])
+    now = 1_000_000.0
+    assert bridge_watch.moving(t, "darwin", now, st, pol)                    # the first sample of this ssh: no history, active
+    size["v"] += 100   # a keepalive's bytes
+    assert bridge_watch.moving(t, "darwin", now + 30, st, pol)               # still inside the window of that first sample
+    assert not bridge_watch.moving(t, "darwin", now + 61, st, pol)           # nothing but keepalives for 60 s: idle
+    size["v"] += 10_000   # a transfer
+    assert bridge_watch.moving(t, "darwin", now + 70, st, pol)
+    assert bridge_watch.moving(t, "darwin", now + 100, st, pol) and not bridge_watch.moving(t, "darwin", now + 131, st, pol)
+    pid["v"] = "200"   # a new login: its counter says nothing of the past
+    assert bridge_watch.moving(t, "darwin", now + 140, st, pol) and st["io"]["svc"]["pid"] == "200"
+    assert not bridge_watch.moving(t, "darwin", now + 201, st, pol)
+    assert not bridge_watch.moving(t, "darwin", now + 201, st, {**pol, "active_s": 1})
+    size["v"] = None   # this system will not say: unknown counts as active, however long it has been
+    assert bridge_watch.moving(t, "darwin", now + 9999, st, pol)
+    pid["v"] = None    # no ssh at all: nothing is moving
+    assert not bridge_watch.moving(t, "darwin", now + 9999, st, pol)
+
+
+def test_bridge_watch_never_restarts_a_session_that_moved_bytes_in_the_last_minute(tmp_path, monkeypatch):
+    # cells: busy-kept-one-line, idle-restarts, growth-keeps, restart-logged-after-idle
+    import json
+    from ttp import bridge, bridge_watch
+    down = "down 2301\nttp-watch-done\n"
+    cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", [down] * 4, misses=1, busy=None)
+    size = {"v": 1000}
+    monkeypatch.setattr(bridge_watch, "session_pid", lambda t, platform: "4242")
+    monkeypatch.setattr(bridge_watch, "io_bytes", lambda p, platform: size["v"])
+    svc, t0 = bridge.label("box-1", "auto"), 1_000_000.0
+    out = bridge_watch.run_pass(cfg, "darwin", t0)
+    assert out == [f"{svc}: port 2301 on box-1 did not answer, but its session moved bytes in the last 60s; not restarted"]
+    size["v"] += 300   # only a keepalive
+    assert bridge_watch.run_pass(cfg, "darwin", t0 + 30) == []   # said once
+    assert seen["release"] == [] and not any("kickstart" in c for c in seen["run"])
+    size["v"] += 50_000   # a transfer
+    assert bridge_watch.run_pass(cfg, "darwin", t0 + 61) == [] and seen["release"] == []
+    out = bridge_watch.run_pass(cfg, "darwin", t0 + 125)   # a quiet minute and more since the transfer
+    assert len(out) == 1 and out[0].endswith("; restarted") and seen["release"] == [(svc, "auto", [2301])]
+    assert len((tmp_path / "ttp" / "bridge-restarts.log").read_text().splitlines()) == 1
+    st = json.loads((tmp_path / "ttp" / "bridge-watch.json").read_text())
+    assert svc not in st["io"]   # a restarted session starts a new count
+
+
+def test_bridge_watch_an_unreachable_box_keeps_the_session_that_is_moving_bytes(tmp_path, monkeypatch):
+    # cells: unreachable-busy-kept, unreachable-idle-restarts
+    from ttp import bridge_watch
+    cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", [None] * 3, misses=1, busy=True)
+    out = bridge_watch.run_pass(cfg, "darwin", 1_000_000.0)
+    assert len(out) == 1 and out[0].startswith("box-1: not reachable; kept ") and "moved bytes in the last 60s" in out[0]
+    assert not any("kickstart" in c for c in seen["run"])
+    cfg, seen = _watch_env(tmp_path / "b", monkeypatch, "darwin", [None], misses=1, busy=False)
+    assert bridge_watch.run_pass(cfg, "darwin", 1_000_000.0) == ["box-1: not reachable; restarted its bridges to retry the route"]
+
+
+def test_bridge_watch_a_cleanup_that_found_traffic_leaves_the_session_and_logs_once(tmp_path, monkeypatch):
+    # cells: cleanup-kept-no-restart, said-once, restart-after-quiet
+    from ttp import bridge, bridge_watch
+    down = "down 2301\nttp-watch-done\n"
+    cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", [down] * 3, misses=1)
+    answers = iter([None, None, True])   # the box saw data on its forwards twice, then not
+    monkeypatch.setattr(bridge_watch, "release",
+                        lambda cfg, t, ports: seen["release"].append((t["service"], t["agent"], ports)) or next(answers))
+    svc, t0 = bridge.label("box-1", "auto"), 1_000_000.0
+    out = bridge_watch.run_pass(cfg, "darwin", t0)
+    assert out == [f"{svc}: port 2301 on box-1 did not answer, but connections through them moved data in the last 60s; not restarted"]
+    assert bridge_watch.run_pass(cfg, "darwin", t0 + 30) == [] and not any("kickstart" in c for c in seen["run"])
+    out = bridge_watch.run_pass(cfg, "darwin", t0 + 60)
+    assert out[0].endswith("; restarted") and any("kickstart" in c for c in seen["run"]) and len(seen["release"]) == 3
+
+
+def test_bridge_watch_release_is_none_when_the_box_kept_a_moving_session(tmp_path, monkeypatch):
+    # cells: release-kept-none, release-freed-true, active-s-passed
+    import json
+    from ttp import bridge, bridge_relay, bridge_watch
+    monkeypatch.setattr(bridge, "HOME_DIR", tmp_path)
+    got = []
+    outcome = {"kept": True}
+
+    def clean(ssh, prefix, ports, link="", active_s=60, moving=None):
+        got.append(active_s)
+        if outcome["kept"]:
+            moving.append("4242")
+        return True
+    monkeypatch.setattr(bridge_relay, "clean", clean)
+    cfg = bridge.parse(json.loads(json.dumps({"health": {"active_s": 90}, "boxes": {"box-1": {"login": {}, "agents": {"auto": {
+        "agent": "env", "forward": [{"name": "build-a", "target": "build-a.example.com", "port": 2301}]}}}}})))
+    t = {"service": "s", "box": "box-1", "ports": [2301], "agent": "auto"}
+    assert bridge_watch.release(cfg, t, [2301]) is None
+    outcome["kept"] = False
+    assert bridge_watch.release(cfg, t, [2301]) is True and got == [90, 90]
+
+
+def test_bridge_relay_clean_reports_the_session_the_box_left_for_moving_bytes(monkeypatch, capfd):
+    # cells: kept-moving-collected, kept-other-not-collected, active-s-in-argv
+    import subprocess
+    from ttp import bridge_relay
+    seen = []
+    out = "kept 2301 777 moving bytes in the last 60s\nkept rec 888 a reused pid\nheld 2301 777\n"
+    monkeypatch.setattr(bridge_relay.subprocess, "run", lambda argv, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, out, ""))
+    moving = []
+    ssh = ["ssh", "-o", "BatchMode=yes", "--", "box-1", "true"]
+    assert bridge_relay.clean(ssh, "x/box-1/auto/", [2301], active_s=75, moving=moving) is False   # still held
+    assert moving == ["777"]
+    assert seen[0][-1].endswith(" 75 2301")   # the window reaches the box script
+    assert "is left alone: moving bytes in the last 60s" in capfd.readouterr().err
+    assert bridge_relay.clean(ssh, "x/box-1/auto/", [2301]) is False   # without a list nothing breaks
+
+
+def test_bridge_cleanup_leaves_a_session_alone_whose_forwards_moved_bytes_lately(tmp_path):
+    # cells: moving-kept, quiet-ended, act-off-ended, other-port-traffic-ignored
+    import os
+    import shutil
+    import subprocess
+    from ttp import bridge_relay
+    real = shutil.which("ss")
+    if not real:
+        import pytest
+        pytest.skip("no ss here")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    fixture = tmp_path / "ss.txt"
+    (bin_ / "ss").write_text(f'#!/bin/sh\ncase "$*" in *-Htni*) cat {fixture};; *) exec {real} "$@";; esac\n')
+    (bin_ / "ss").chmod(0o755)
+    env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", HOME=str(tmp_path), XDG_CACHE_HOME=str(tmp_path / "cache"))
+
+    def run(port, rows, act):
+        fixture.write_text(rows.replace("PORT", str(port)))
+        return subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", "ttp-bridge-tag=aaaaaaaaaaaa/watch/",
+                               "bridge-aaaaaaaaaaaa+watch+", "~/links/none.sock", str(act), str(port)],
+                              capture_output=True, text=True, env=env, timeout=60)
+    flow = "ESTAB 0 0 127.0.0.1:PORT 127.0.0.1:50000\n\t cubic rto:200 lastsnd:{s} lastrcv:{r} lastack:{s}\n"
+    for rows, act, kept in ((flow.format(s=500, r=900), 60, True),          # data went through a second ago
+                            (flow.format(s=70000, r=90000), 60, False),     # silent for over a minute
+                            (flow.format(s=500, r=900), 0, False),          # the guard is switched off
+                            ("ESTAB 0 0 127.0.0.1:9 127.0.0.1:50000\n\t cubic lastsnd:5 lastrcv:5\n", 60, False)):
+        holder, port = _port_holder("sshd: u@notty")
+        try:
+            r = run(port, rows, act)
+            assert r.returncode == 0, r.stderr
+            if kept:
+                assert r.stdout.splitlines()[0] == f"kept {port} {holder.pid} moving bytes in the last 60s", r.stdout
+                assert holder.poll() is None
+            else:
+                assert holder.wait(timeout=15) == -15, r.stdout   # ended by SIGTERM
+        finally:
+            if holder.poll() is None:
+                holder.kill()
+                holder.wait()
+
+
+def test_bridge_config_health_is_validated_and_the_relay_gets_the_active_window(tmp_path):
+    # cells: health-defaults, health-override, health-bad-keys, health-bad-values, health-bounds, argv-active-s
+    import json
+    import pytest
+    from ttp import bridge
+    box = {"boxes": {"box-1": {"login": {}, "agents": {"auto": {"agent": "env", "forward": [
+        {"name": "build-a", "target": "build-a.example.com", "port": 2301}]}}}}}
+    assert bridge.parse(json.loads(json.dumps(box)))["health"] == bridge.HEALTH
+    cfg = bridge.parse({**json.loads(json.dumps(box)), "health": {"misses": 5, "active_s": 90}})
+    assert cfg["health"] == {**bridge.HEALTH, "misses": 5, "active_s": 90}
+    for bad in ({"misses": 0}, {"misses": "3"}, {"misses": True}, {"nap": 3}, [], {"probe_floor_s": 40}, {"probe_cap_s": 2}):
+        with pytest.raises(bridge.BadConfig, match="health"):
+            bridge.parse({**json.loads(json.dumps(box)), "health": bad})
+    base = bridge.service_argv(bridge.parse(json.loads(json.dumps(box))), "box-1", "auto")
+    assert "--active-s" not in base   # the default window needs no flag
+    argv = bridge.service_argv(cfg, "box-1", "auto")
+    assert argv[argv.index("--active-s") + 1] == "90"
+
+
+def test_bridge_status_shows_the_restarts_of_the_last_hour(tmp_path, monkeypatch):
+    # cells: restarts-zero, restarts-counted, old-ones-not-counted, last-reason-and-rtt
+    import json
+    import time
+    from ttp import bridge, bridge_watch
+    monkeypatch.setattr(bridge, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(bridge_watch, "service_files", lambda platform=None: [tmp_path / "none"])
+    assert bridge_watch.heal_lines("darwin")[1] == "  restarts in the last hour: 0"
+    now = time.time()
+    rows = [{"at": round(now - 7200), "service": "old", "box": "b", "why": "w", "rtt_s": 0.1, "probe_limit_s": 6},
+            {"at": round(now - 1800), "service": "svc-a", "box": "b", "why": "port 2301 did not answer in 3 checks in a row",
+             "rtt_s": 0.4, "probe_limit_s": 6},
+            {"at": round(now - 60), "service": "svc-b", "box": "b", "why": "box not reachable for 3 checks in a row",
+             "rtt_s": 0.45, "probe_limit_s": 8}]
+    (tmp_path / "bridge-restarts.log").write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
+    line = bridge_watch.heal_lines("darwin")[1]
+    assert line == "  restarts in the last hour: 2 (last: svc-b, box not reachable for 3 checks in a row, round trip 0.45s)"

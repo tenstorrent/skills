@@ -56,6 +56,11 @@ LOGIN_S = INTERVAL_S                # a session's login younger than this may no
 RESOLVE_S = 5                       # the bound on one destination name lookup before probing it
 FAST_S, FAST_STEP_S = 120, 5        # after a network change: a check every FAST_STEP_S until all answer, at most FAST_S
 STATE, HEAL_LOG = "bridge-watch.json", "bridge-heal.log"   # in the bridge home (~/.tt-project)
+RESTART_LOG = "bridge-restarts.log"   # one JSON line per restart: when, which, why and the round trip seen
+RTT_KEEP = 8                         # check logins whose round trip is kept (the probe limit follows their slowest)
+RTT_FACTOR = 5                       # the probe's time limit: this many round trips, within the config's bounds
+ACTIVE_BYTES = 2048                  # a session whose ssh moved more than this between two checks carries traffic
+                                     # (a keepalive moves a few hundred bytes)
 
 
 def _home() -> Path:
@@ -64,12 +69,17 @@ def _home() -> Path:
 
 # On the box: per port `up` (a byte came), `down` (it connected, no byte: a stale forward, or a live one whose
 # target is off) or `none` (no listener), then the done line; `nocheck` when it lacks the tools (nothing is restarted).
+# `$1` is the probe's time limit in seconds (it grows with the measured round trip); `ttp-watch-took <ms>` is
+# how long the probes ran here, so the caller can tell the link's share of the check from theirs.
 CHECK = r"""command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 || { echo ttp-watch-nocheck; exit 0; }
+lim=$1; shift; t0=$(date +%s%N 2>/dev/null)
 for p in "$@"; do   # all ports at once, so the check takes one probe's time whatever their number
-  ( b=$(timeout 6 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$0" || exit 7; head -c 1 <&3' "$p" 2>/dev/null); rc=$?
+  ( b=$(timeout "$lim" bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$0" || exit 7; head -c 1 <&3' "$p" 2>/dev/null); rc=$?
     if [ -n "$b" ]; then echo "up $p"; elif [ $rc = 7 ]; then echo "none $p"; else echo "down $p"; fi ) &
 done
 wait
+t1=$(date +%s%N 2>/dev/null)
+case "$t0" in ''|*[!0-9]*) ;; *) case "$t1" in ''|*[!0-9]*) ;; *) echo "ttp-watch-took $(( (t1 - t0) / 1000000 ))";; esac;; esac
 echo ttp-watch-done"""
 
 
@@ -167,8 +177,9 @@ def _recovered(box: str, bs: dict, now: float) -> str | None:
     return f"{box}: reachable again after {secs}s"
 
 
-def release(cfg: dict, t: dict, ports: list[int]) -> bool:
-    """The box cleanup for the ports that did not answer; True once they are free."""
+def release(cfg: dict, t: dict, ports: list[int]) -> bool | None:
+    """The box cleanup for the ports that did not answer; True once they are free, None when it left a session
+    alone because connections through its ports moved data in the last `health.active_s` seconds."""
     from . import bridge, bridge_relay
     if t["agent"]:
         ssh, prefix = bridge.ssh_argv(cfg, t["box"], t["agent"]), f"{t['box']}/{t['agent']}/"
@@ -178,7 +189,56 @@ def release(cfg: dict, t: dict, ports: list[int]) -> bool:
     d = bridge.relay_dir(t["box"], t["agent"] or "watch")
     d.parent.mkdir(parents=True, exist_ok=True)   # computer_id keeps its file beside the relay dirs
     cid = bridge_relay.computer_id(str(d))
-    return bridge_relay.clean(ssh, f"{cid}/{prefix}", ports)
+    kept: list = []
+    freed = bridge_relay.clean(ssh, f"{cid}/{prefix}", ports, active_s=policy(cfg)["active_s"], moving=kept)
+    return None if kept else freed
+
+
+def policy(cfg: dict) -> dict:
+    """The watcher's tuning: the config's `health` object over bridge.HEALTH."""
+    from . import bridge
+    return {**bridge.HEALTH, **(cfg.get("health") or {})}
+
+
+def probe_limit(st: dict, pol: dict) -> int:
+    """The box-side probe's time limit: RTT_FACTOR times the slowest recent check login, within the config's
+    floor and cap (a slow link gets longer, never a fixed short one)."""
+    rtt = max(st.get("rtt") or [0])
+    return int(min(pol["probe_cap_s"], max(pol["probe_floor_s"], RTT_FACTOR * rtt)) + 0.999)
+
+
+def note_rtt(st: dict, wall: float, r_stdout: str) -> None:
+    """Keep one check's round trip: its wall time less the time the probes ran on the box (known from the check's
+    own `ttp-watch-took`, else only when no port was slow to answer)."""
+    m = re.search(r"^ttp-watch-took (\d+)$", r_stdout, re.M)
+    if m:
+        wall -= int(m.group(1)) / 1000
+    elif re.search(r"^down ", r_stdout, re.M):
+        return
+    st["rtt"] = ((st.get("rtt") or []) + [round(max(wall, 0.0), 2)])[-RTT_KEEP:]
+
+
+def log_restart(service: str, box: str, why: str, st: dict, pol: dict, now: float) -> None:
+    """The restart's record, with its reason and the round trip seen (its count is shown in `ttp bridge status`)."""
+    rec = {"at": round(now), "service": service, "box": box, "why": why,
+           "rtt_s": max(st.get("rtt") or [0]), "probe_limit_s": probe_limit(st, pol)}
+    _home().mkdir(parents=True, exist_ok=True)
+    durable_append(_home() / RESTART_LOG, json.dumps(rec) + "\n")
+
+
+def restarts_since(now: float, secs: int = 3600) -> list[dict]:
+    """The logged restarts of the last `secs` seconds."""
+    try:
+        lines = (_home() / RESTART_LOG).read_text().splitlines()[-500:]
+    except OSError:
+        return []
+    rows = []
+    for ln in lines:   # a torn or corrupt line is skipped, never the count
+        try:
+            rows.append(json.loads(ln))
+        except ValueError:
+            pass
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("at"), (int, float)) and now - r["at"] <= secs]
 
 
 def _unit(t: dict) -> str:
@@ -209,9 +269,9 @@ def restart(t: dict, platform: str) -> str:
     return "restarted" if r.returncode == 0 else f"restart refused: {(r.stderr or r.stdout).strip()[:160]}"
 
 
-def login_age(t: dict, platform: str) -> int | None:
-    """Seconds since the bridge session's ssh started (its service's newest ssh child: the relay's current login);
-    None when unknown, or when it has none yet (its random start wait, which a restart skips)."""
+def session_pid(t: dict, platform: str) -> str | None:
+    """The pid of the bridge session's ssh (its service's newest ssh child: the relay's current login); None
+    when it has none (not running, or in its random start wait)."""
     from . import bridge
     if platform == "darwin":
         r = bridge._run(["launchctl", "print", f"gui/{os.getuid()}/{t['service']}"])
@@ -220,13 +280,62 @@ def login_age(t: dict, platform: str) -> int | None:
         r = bridge._run(["systemctl", "--user", "show", "-p", "MainPID", "--value", "--", _unit(t)])
         pid = re.fullmatch(r"\s*([1-9]\d*)\s*", r.stdout)
     ssh = pid and bridge._run(["pgrep", "-n", "-x", "-P", pid.group(1), "ssh"]).stdout.split()
+    return ssh[0] if ssh else None
+
+
+def login_age(t: dict, platform: str) -> int | None:
+    """Seconds since the bridge session's ssh started; None when unknown, or when it has none yet."""
+    from . import bridge
+    ssh = session_pid(t, platform)
     if not ssh:
         return None
-    m = re.fullmatch(r"\s*(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)\s*", bridge._run(["ps", "-o", "etime=", "-p", ssh[0]]).stdout)
+    m = re.fullmatch(r"\s*(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)\s*", bridge._run(["ps", "-o", "etime=", "-p", ssh]).stdout)
     if not m:
         return None
     d, h, mi, sec = (int(x or 0) for x in m.groups())
     return ((d * 24 + h) * 60 + mi) * 60 + sec
+
+
+def io_bytes(pid: str, platform: str) -> int | None:
+    """Bytes the process has read and written so far (Linux /proc io: rchar and wchar; macOS nettop's per-process
+    bytes in and out); None when this system will not say."""
+    from . import bridge
+    if platform != "darwin":
+        try:
+            io = dict(ln.split(": ", 1) for ln in Path(f"/proc/{pid}/io").read_text().splitlines() if ": " in ln)
+            return int(io["rchar"]) + int(io["wchar"])
+        except (OSError, KeyError, ValueError):
+            return None
+    try:
+        rows = [ln.split(",") for ln in bridge._run(["nettop", "-P", "-L", "1", "-x", "-p", pid]).stdout.splitlines()
+                if ln.strip()]
+        head = next(r for r in rows if "bytes_in" in r and "bytes_out" in r)
+        i, o = head.index("bytes_in"), head.index("bytes_out")
+        data = [r for r in rows if r is not head and len(r) > max(i, o)]
+        return sum(int(r[i]) + int(r[o]) for r in data) if data else None
+    except (OSError, StopIteration, ValueError):
+        return None
+
+
+def moving(t: dict, platform: str, now: float, st: dict, pol: dict) -> bool:
+    """Whether the service's ssh carried traffic in the last `active_s` seconds: its byte count grew by more than
+    ACTIVE_BYTES between two checks. A session whose ssh cannot be read is unknown, which counts as moving; one
+    with no ssh at all moves nothing. Called on each check that finds the session failing, so a baseline exists."""
+    pid = session_pid(t, platform)
+    if not pid:
+        return False
+    b = io_bytes(pid, platform)
+    if b is None:
+        return True
+    io = st.setdefault("io", {})
+    rec = io.get(t["service"])
+    if not rec or rec.get("pid") != pid:   # the first sample of this ssh says nothing about the past: unknown
+        rec = {"pid": pid, "moved": now}
+    elif b - rec["bytes"] > ACTIVE_BYTES:
+        rec["moved"] = now
+    rec["bytes"] = b
+    io[t["service"]] = rec
+    return now - rec["moved"] < pol["active_s"]
 
 
 def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -> list[str]:
@@ -235,6 +344,7 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
     platform, now = platform or sys.platform, time.time() if now is None else now
     st, out = _load(), bridge.hold_pass(cfg, platform)   # first: a held box's sessions go, and targets() with them
     boxes, fails, off = st.setdefault("boxes", {}), st.setdefault("fail", {}), st.setdefault("unreachable", {})
+    miss, pol = st.setdefault("miss", {}), policy(cfg)   # consecutive failing checks per service; the tuning
     net = _net_stamp(platform)
     event = "network change" if net and st.get("net") and net > st["net"] else ""
     st["net"] = net
@@ -261,7 +371,11 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
             resolves = dict(zip([n[:2] for n in probes], ex.map(dest_resolves, [n[2] for n in probes])))
         unresolved = {sp for sp, ok in resolves.items() if not ok}
         ports = [p for p in ports if not any((t["service"], p) in unresolved for t in mine)]
-        r = bridge._box(box, "sh -c " + shlex.quote(CHECK) + " ttp-watch " + " ".join(map(str, ports)), timeout=40)
+        limit, began = probe_limit(st, pol), time.monotonic()
+        r = bridge._box(box, "sh -c " + shlex.quote(CHECK) + f" ttp-watch {limit} " + " ".join(map(str, ports)),
+                        timeout=limit + 34)
+        if "ttp-watch-done" in r.stdout:
+            note_rtt(st, time.monotonic() - began, r.stdout)
         if "ttp-watch-done" not in r.stdout:
             if "ttp-watch-nocheck" in r.stdout:   # it answered; it only lacks the tools, nothing is restarted
                 boxes.pop(box, None)
@@ -275,14 +389,27 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
                 bs = {}   # its last failed check was before a sleep: the outage is counted from this check
             n = bs.get("n", 0) + 1
             wait = BACKOFF_S[min(n, len(BACKOFF_S)) - 1]
-            due = now - bs.get("last", 0) >= _gap(bs.get("restarts", 0))
-            live = [t for t in mine if loaded(t, platform)] if due else []
+            # a slow link loses a check now and then: only several misses in a row, and no bytes moving on a
+            # session's ssh, make it a dead route
+            running = [t for t in mine if loaded(t, platform)]
+            busy = {t["service"] for t in running if moving(t, platform, now, st, pol)}
+            due = n >= pol["misses"] and now - bs.get("last", 0) >= _gap(bs.get("restarts", 0))
+            live = [t for t in running if t["service"] not in busy] if due else []
+            for t in live:
+                log_restart(t["service"], box, f"box not reachable for {n} checks in a row", st, pol, now)
             acts = [f"{t['service']}: {restart(t, platform)}" for t in live]
             boxes[box] = {"n": n, "at": now, "next": now + wait, "since": bs.get("since") or now,
                           "alert": bs.get("alert", 0), "restarts": bs.get("restarts", 0) + bool(acts),
                           "last": now if acts else bs.get("last", 0)}
-            out.append(f"{box}: not reachable; " + ("restarted its bridges to retry the route"
-                       if acts else f"next check in {wait}s or on a network change"))
+            if acts:
+                what = "restarted its bridges to retry the route"
+            elif n < pol["misses"]:
+                what = f"{n} of {pol['misses']} checks missed, nothing restarted; next check in {wait}s"
+            elif busy:
+                what = f"kept {', '.join(sorted(busy))} (moved bytes in the last {pol['active_s']}s); next check in {wait}s"
+            else:
+                what = f"next check in {wait}s or on a network change"
+            out.append(f"{box}: not reachable; {what}")
             if refused := [a for a in acts if not a.endswith(": restarted")]:
                 out.append(f"{box}: some restarts refused: {'; '.join(refused)}")
             if line := _down_alert(box, boxes[box], now):   # only after a check that failed: a sleep never alerts
@@ -329,6 +456,8 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
                     durable_append(_home() / HEAL_LOG, json.dumps(rec) + "\n")
                     out.append(f"{t['service']}: answers again after {rec['seconds']}s")
                     del fails[t["service"]]
+                for k in (miss, st.get("io", {})):
+                    k.pop(t["service"], None)
                 continue
             if not loaded(t, platform):
                 fails.pop(t["service"], None)
@@ -342,24 +471,53 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
                                "until its check changes")
                     f["said"] = True
                 continue
-            if f and now - f["last"] < _gap(f["restarts"]):
-                continue
             # a login under way is no failure yet: a spared session that comes up records no heal
             if t["agent"] and none >= set(t["ports"]) and (age := login_age(t, platform)) is not None and age < LOGIN_S:
                 out.append(f"{t['service']}: still logging in ({age}s); not restarted this pass")
+                miss.pop(t["service"], None)
                 waiting = True
+                continue
+            # a slow link fails a check now and then: only several in a row, with no bytes moving on the
+            # session's ssh, make a dead forward (the byte count is sampled on every miss, so it has a baseline)
+            m = miss.setdefault(t["service"], {"n": 0})
+            m["n"] += 1
+            busy = moving(t, platform, now, st, pol)
+            if m["n"] < pol["misses"]:
+                out.append(f"{t['service']}: port {', '.join(map(str, bad))} on {box} did not answer "
+                           f"(miss {m['n']} of {pol['misses']}); not restarted")
+                continue
+            if busy:
+                if not m.get("kept"):
+                    m["kept"] = True
+                    out.append(f"{t['service']}: port {', '.join(map(str, bad))} on {box} did not answer, but its "
+                               f"session moved bytes in the last {pol['active_s']}s; not restarted")
+                continue
+            if f and now - f["last"] < _gap(f["restarts"]):
+                continue
+            why = f"port {', '.join(map(str, bad))} did not answer in {m['n']} checks in a row"
+            freed = release(cfg, t, bad)
+            if freed is None:   # the box saw data moving through its forwards: the session is carrying traffic
+                if not m.get("kept"):
+                    m["kept"] = True
+                    out.append(f"{t['service']}: port {', '.join(map(str, bad))} on {box} did not answer, but "
+                               f"connections through them moved data in the last {pol['active_s']}s; not restarted")
                 continue
             f = fails.setdefault(t["service"], {"at": now, "event": event or ("network change" if fast else ""),
                                                 "restarts": 0, "last": 0})
-            freed = release(cfg, t, bad)
+            log_restart(t["service"], box, why, st, pol, now)
+            miss.pop(t["service"], None)
+            st.get("io", {}).pop(t["service"], None)
             said = restart(t, platform)
             if said == "restarted":   # a refused restart leaves the owed one marked
                 off[t["service"]] = gone
             f.update(restarts=f["restarts"] + 1, last=now, down=[p for p in bad if p in down], said=False)
-            out.append(f"{t['service']}: port {', '.join(map(str, bad))} on {box} did not answer"
+            out.append(f"{t['service']}: port {', '.join(map(str, bad))} on {box} did not answer "
+                       f"(check {m['n']} in a row, round trip {max(st.get('rtt') or [0])}s)"
                        f"{'' if freed else ' (still held after the cleanup)'}; {said}")
     names = {t["service"] for t in ts}
     st["fail"] = {k: v for k, v in fails.items() if k in names}
+    st["miss"] = {k: v for k, v in miss.items() if k in names}
+    st["io"] = {k: v for k, v in st.get("io", {}).items() if k in names}
     st["unreachable"] = {k: v for k, v in off.items() if k in names and v}
     # the fast window ends once every box answers and no service still fails (one held for its check to change aside)
     if not fast or not (any(t["box"] in boxes for t in ts) or waiting or any(not f.get("said") for f in st["fail"].values())):
@@ -386,6 +544,9 @@ def heal_lines(platform: str | None = None, n: int = 3) -> list[str]:
     except (OSError, ValueError):
         rows = []
     out = [f"self-heal watch: {'installed' if service_files(platform)[0].is_file() else 'not installed (`ttp bridge setup`)'}"]
+    recent = restarts_since(time.time())
+    out.append(f"  restarts in the last hour: {len(recent)}" + (
+        f" (last: {recent[-1]['service']}, {recent[-1]['why']}, round trip {recent[-1]['rtt_s']}s)" if recent else ""))
     for r in rows:
         out.append(f"  healed {r['service']} on {r['box']}: down at {time.strftime('%Y-%m-%d %H:%M %Z', time.localtime(r['failed_at']))}"
                    f"{' after a ' + r['event'] if r.get('event') else ''}, answering again {r['seconds']}s later"

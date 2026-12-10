@@ -7,7 +7,7 @@ is used through ssh's BindInterface, say). A reverse forward cannot bind its con
 session forwards such a host's box port to a unix socket here instead, and this relay connects
 each connection to that host's port 22 bound to the interface. Nothing else is carried.
 
-usage: bridge_relay.py [--tag <box>/<agent>] [--link <~/agent link>] [--keep-awake] <socket dir> [<name>=<host>[%<interface>] ...] -- <ssh argv...>
+usage: bridge_relay.py [--tag <box>/<agent>] [--link <~/agent link>] [--active-s <n>] [--keep-awake] <socket dir> [<name>=<host>[%<interface>] ...] -- <ssh argv...>
 
 It listens on <socket dir>/<name>.sock (mode 600, the directory 700), runs the ssh session, and
 exits with it, removing its sockets: the relay lives exactly as long as the session. It exits 4
@@ -33,6 +33,8 @@ their real uid, as ps reads it), never its own session or an ancestor of it, fou
   session's sshd keeps its ports after its command ends; the cleanup reads this computer's records for
   the box and agent, drops those whose pids are gone, and ends a recorded sshd that still has the
   recorded start time (a reused pid has another) or, in a record without one, still carries the tag.
+None of them is ended while a connection through the session's forward ports sent or received data in the
+last 60 s (--active-s): a session carrying traffic is only slow, whatever its forwards answer.
 Each is sent SIGTERM; SIGKILL follows after 5 s only while it lives and a forward port is still held.
 The cleanup then re-checks the ports: it succeeds only once they are free, and otherwise names each
 held port and its owner (when this account can see it). It never uses sudo and leaves untagged
@@ -444,6 +446,7 @@ def raise_nofile(want: int = NOFILE_WANT, rl=None) -> int | None:
 FORWARD_FAILED = "remote port forwarding failed"
 TAG = "ttp-bridge-tag="
 CLEAN_TIMEOUT = 45
+ACTIVE_S = 60   # a session whose forwarded ports carried data this recently is never ended by a cleanup
 STEADY_S = 60   # a session that stayed up this long starts a fresh count of forward failures
 AGENT_DEAD = 5  # the box-side loop's exit when this session's forwarded agent stopped answering (bridge.py)
 AGENT_RETRY_S = (1, 20, 60)   # reconnects after a dead agent (at once first), then the service's own restart pacing
@@ -469,12 +472,13 @@ AGENT_OK = ("ok() { t=; command -v timeout >/dev/null 2>&1 && t='timeout 10'; "
             "! printf '%s' \"$o\" | grep -qiE 'error fetching|communication with agent'; }; }")
 
 # On the box (POSIX sh; ss, else /proc): $1 the tag prefix, $2 the record name prefix, $3 the agent
-# link (a '~/' path, or empty), then the ports. Prints `ended <port> <pid> <age s>` per session it ends,
-# `kept <port> <pid> <why>` per one it leaves and, last, `held <port> <pid or ?>` per port still held;
+# link (a '~/' path, or empty), $4 the seconds a session counts as moving bytes, then the ports. Prints `ended <port> <pid> <age s>` per session it ends,
+# `kept <port> <pid> <why>` per one it leaves (`moving bytes ...`: a connection through its forwarded ports sent
+# or received data that recently, so it is carrying traffic and only slow, whatever its forwards answer) and, last, `held <port> <pid or ?>` per port still held;
 # <port> is `link` or `rec` for a session found by the agent link or its record. A port held by a listener
 # whose process this account cannot see (an sshd session is often unreadable to its own account) is left
 # alone: no other session is paused or signalled to find its owner.
-CLEANUP = r"""tag=$1; rec=$2; link=$3; shift 3; me=$(id -u); ports="$*"; seen=
+CLEANUP = r"""tag=$1; rec=$2; link=$3; act=$4; shift 4; me=$(id -u); ports="$*"; seen=
 case $link in '~/'*) link=$HOME/${link#'~/'};; esac
 mine=$$; p=$$   # this cleanup's own shell, its sshd and their ancestors are never ended
 while p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') && [ -n "$p" ] && [ "$p" -gt 1 ]; do mine="$mine $p"; done
@@ -497,6 +501,13 @@ held() {   # the port has a listener, whether or not this account can see its pr
     awk -v a="$(printf '0100007F:%04X' "$1")" '$2 == a && $4 == "0A" {f = 1} END {exit !f}' /proc/net/tcp
   fi
 }
+moving() {   # an established connection to a forwarded port moved data in the last $act s (no ss: unknown, not moving)
+  [ "$act" -gt 0 ] 2>/dev/null && command -v ss >/dev/null 2>&1 || return 1
+  ss -Htni 2>/dev/null | awk -v ps="$ports" -v w="$act" 'BEGIN {n = split(ps, a, " "); for (i = 1; i <= n; i++) p[a[i]] = 1}
+    $1 == "ESTAB" {split($4, l, ":"); split($5, r, ":"); hit = (l[1] == "127.0.0.1" && (l[2] in p)) || (r[1] == "127.0.0.1" && (r[2] in p)); next}
+    hit {for (i = 1; i <= NF; i++) if ($i ~ /^last(snd|rcv):/) {split($i, v, ":"); if (v[2] + 0 < w * 1000) f = 1}}
+    END {exit !f}'
+}
 any_held() { for q in $ports; do held "$q" && return 0; done; return 1; }
 alive() { kill -0 "$1" 2>/dev/null && case "$(ps -o stat= -p "$1" 2>/dev/null)" in *Z*) false;; esac; }   # a zombie has ended
 """ + AGENT_OK + "\n" + STARTED + r"""
@@ -512,6 +523,7 @@ end_one() {   # $1 the port (or link, rec), $2 the pid, $3 for rec its recorded 
       '$1 == p {k = 1; if (index($0, t)) f = 1} END {exit !(f || (!k && r != "rec"))}' \
       || { echo "kept $1 $2 not this computer's session"; return; }
   fi
+  moving && { echo "kept $1 $2 moving bytes in the last ${act}s"; return; }
   age=$(ps -o etimes= -p "$2" 2>/dev/null | tr -d ' ')
   kill -TERM "$2" 2>/dev/null; n=0
   while alive "$2" && [ $n -lt 5 ]; do sleep 1; n=$((n+1)); done
@@ -594,7 +606,7 @@ def tagged(ssh: list[str], tag: str) -> list[str]:
                        f'trap \'echo "ttp-bridge-end $?" >&2\' EXIT; ' + ssh[-1]]
 
 
-def cleanup_argv(ssh: list[str], prefix: str, ports: list[int], link: str = "") -> list[str]:
+def cleanup_argv(ssh: list[str], prefix: str, ports: list[int], link: str = "", active_s: int = ACTIVE_S) -> list[str]:
     """One login to the same box with the session's own login options: no forwards, no agent, a short timeout."""
     cut = ssh.index("--")
     out, skip = [], False
@@ -608,20 +620,22 @@ def cleanup_argv(ssh: list[str], prefix: str, ports: list[int], link: str = "") 
             continue
         out.append(a)
     script = "sh -c " + shlex.quote(CLEANUP) + " ttp-bridge-clean " + " ".join(
-        shlex.quote(x) for x in [TAG + prefix, rec_name(prefix), link, *map(str, ports)])
+        shlex.quote(x) for x in [TAG + prefix, rec_name(prefix), link, str(int(active_s)), *map(str, ports)])
     return out + ["-a", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10",
                   "--", ssh[cut + 1], script]
 
 
-def clean(ssh: list[str], prefix: str, ports: list[int], link: str = "") -> bool:
-    """One cleanup login; True once the box reports the session's ports free."""
+def clean(ssh: list[str], prefix: str, ports: list[int], link: str = "", active_s: int = ACTIVE_S,
+          moving: list | None = None) -> bool:
+    """One cleanup login; True once the box reports the session's ports free. A session whose forwarded ports
+    moved data in the last `active_s` seconds is left alone (its pid goes into `moving`, if given)."""
     box = ssh[ssh.index("--") + 1]
 
     def say(m: str) -> None:
         log(f"ttp bridge: {box}: {m}")
 
     try:
-        r = subprocess.run(cleanup_argv(ssh, prefix, ports, link), stdin=subprocess.DEVNULL, capture_output=True,
+        r = subprocess.run(cleanup_argv(ssh, prefix, ports, link, active_s), stdin=subprocess.DEVNULL, capture_output=True,
                            text=True, timeout=CLEAN_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
         say(f"the stale-session cleanup did not finish ({e})")
@@ -636,6 +650,8 @@ def clean(ssh: list[str], prefix: str, ports: list[int], link: str = "") -> bool
             say(f"ended a stale session {what} (pid {w[2]}, {w[3]} s old)")
         elif w[:1] == ["kept"] and len(w) >= 3:
             say(f"a session {what} (pid {w[2]}) is left alone: {' '.join(w[3:])}")
+            if w[3:5] == ["moving", "bytes"] and moving is not None:
+                moving.append(w[2])
         elif w[:1] == ["held"] and len(w) == 3:
             held.append(w[1])
             say(f"port {w[1]} is still held, " + (f"by pid {w[2]}" if w[2] != "?" else
@@ -801,10 +817,12 @@ def release_awake(proc) -> None:
 
 
 def main(argv: list[str], platform: str | None = None, awake_spawn=None) -> int:
-    tag, keep, link = "", False, ""
-    while argv[:1] in (["--tag"], ["--keep-awake"], ["--link"]):
+    tag, keep, link, active = "", False, "", ACTIVE_S
+    while argv[:1] in (["--tag"], ["--keep-awake"], ["--link"], ["--active-s"]):
         if argv[0] == "--keep-awake":
             keep, argv = True, argv[1:]
+        elif len(argv) > 1 and argv[0] == "--active-s":
+            active, argv = int(argv[1]) if argv[1].isdigit() else ACTIVE_S, argv[2:]
         elif len(argv) > 1:
             tag, link = (argv[1], link) if argv[0] == "--tag" else (tag, argv[1])
             argv = argv[2:]
@@ -842,7 +860,7 @@ def main(argv: list[str], platform: str | None = None, awake_spawn=None) -> int:
     if listeners:
         threading.Thread(target=supervise, args=(listeners, stop, lost), daemon=True).start()
     try:
-        rc = run(ssh, tag, d, state, link)
+        rc = run(ssh, tag, d, state, link, active)
         return RELAY_LOST if state["lost"] else rc
     finally:
         stop.set()
@@ -851,7 +869,7 @@ def main(argv: list[str], platform: str | None = None, awake_spawn=None) -> int:
             lst.close(unlink=True)
 
 
-def run(ssh: list[str], tag: str, d: str, state: dict, link: str = "") -> int:
+def run(ssh: list[str], tag: str, d: str, state: dict, link: str = "", active: int = ACTIVE_S) -> int:
     """The session (with --tag, its stale-session and dead-agent recovery) until it ends or is stopped."""
     if not tag:
         # own session: ssh is ended whole (its group) by end_group() once stopped
@@ -888,7 +906,7 @@ def run(ssh: list[str], tag: str, d: str, state: dict, link: str = "") -> int:
             log("ttp bridge: a reverse forward failed again right after the cleanup; exiting")
             return rc
         tries = 0
-        while not clean(ssh, prefix, ports, link):
+        while not clean(ssh, prefix, ports, link, active):
             if state["stop"] or tries >= len(CLEAN_RETRY_S):
                 log(f"ttp bridge: the forward ports stay held after {tries + 1} cleanups; exiting (the service "
                     "restarts the session)")
