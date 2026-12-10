@@ -179,10 +179,10 @@ def send_stamped(text: str, where, now: float | None = None) -> tuple[str, str]:
     start counts (one quoted or later in the text is left), in the zone's abbreviation at `now`; the stamp is
     read as the nearest such clock time, so one across midnight is a minute off, not a day."""
     at = datetime.fromtimestamp(time.time() if now is None else now, _tz(where))
-    m = re.match(rf"\s*(\d{{1,2}}):(\d{{2}})\s+{re.escape(at.strftime('%Z'))}(?![\w+-])", text)
+    m = re.match(rf"\s*(?P<h>\d{{1,2}}):(?P<m>\d{{2}})\s+{re.escape(at.strftime('%Z'))}(?![\w+-])", text)
     base = at.replace(second=0, microsecond=0)
     try:
-        stamp = base.replace(hour=int(m[1]), minute=int(m[2])) if m else None
+        stamp = base.replace(hour=int(m["h"]), minute=int(m["m"])) if m else None
     except ValueError:   # not a clock time, such as 25:10
         stamp = None
     if stamp is None:
@@ -191,8 +191,8 @@ def send_stamped(text: str, where, now: float | None = None) -> tuple[str, str]:
     if -STAMP_BEHIND_S <= off <= STAMP_AHEAD_S:
         return text, ""
     new = base.strftime("%H:%M")
-    return (text[:m.start(1)] + new + text[m.end(2):],
-            f"its leading stamp {m[1]}:{m[2]} was {dur(abs(off))} {'ahead of' if off > 0 else 'behind'} the send "
+    return (text[:m.start("h")] + new + text[m.end("m"):],
+            f"its leading stamp {m['h']}:{m['m']} was {dur(abs(off))} {'ahead of' if off > 0 else 'behind'} the send "
             f"time; sent as {new}")
 
 
