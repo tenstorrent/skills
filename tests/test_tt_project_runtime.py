@@ -27732,6 +27732,8 @@ DURABLE_EXEMPT = {
     ("slop.py", "os.replace(tmp, cache)"): "the scan's cache of per-blob numbers, rebuilt by the next scan if cut or lost; never state",
     ("devguard.py", '(root / "fake" / name).write_text(FAKE)'): "a fake tool in the self-test's own temp folder, gone when the self-test ends; never state",
     ("devguard.py", '(root / "child.py").write_text(CHILD)'): "a probe script in the self-test's own temp folder, gone when the self-test ends; never state",
+    ("devguard.py", '(root / "opener.py").write_text(OPENER)'): "a probe script in the self-test's own temp folder, gone when the self-test ends; never state",
+    ("devguard.py", '(root / "dev" / "0").write_text("")'): "a fake device node in the self-test's own temp folder, gone when the self-test ends; never state",
     ("streamguard.py", "with open(run_dir / WARN_FILE, \"a\") as f:"): "appends one fsync'd warning line per refused call that had already finished; a cut last line is skipped on read (take_warnings), a lost one costs only that warning",
 }
 

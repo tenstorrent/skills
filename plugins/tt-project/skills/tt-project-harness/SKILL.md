@@ -264,7 +264,9 @@ Company-wide practice; the long form is in the `tt-project:setup-box` skill's re
   run (no root, no NOPASSWD rule for it), no reset runs and the output says so.
 - A run cannot reset or power-cycle a machine unless an open machine change on it carries
   `--allows reset` or `--allows power` (`ttp machines change add <alias> ... --allows reset`), and the
-  machine has no pause, hold or out-of-service mark. PATH wrappers for `tt-smi`, `ipmitool`,
+  machine has no pause, hold or out-of-service mark. On a broker host the audit hook also refuses a run's
+  direct open of a `/dev/tenstorrent` node (outside a Slurm allocation, `ttp lock <device resource>` and
+  `ttp devq`) unless an open change carries `--allows device`. PATH wrappers for `tt-smi`, `ipmitool`,
   `tt-device-mcp` and `sudo`, the shell hook and a Python audit hook (`runtime/sitecustomize.py`, which
   reads every subprocess, exec and spawn of a tool by any path) refuse the forms (`tt-smi` with a
   reset flag or `-glx_reset`, `ipmitool power <not status>`/`raw`/`chassis power`/`mc reset`,

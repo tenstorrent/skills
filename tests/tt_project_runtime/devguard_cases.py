@@ -277,3 +277,92 @@ def test_attached_value_and_remote_bmc_forms_are_read(env, tmp_path, monkeypatch
     assert run(["ipmitool", "power", "cycle"])[0] == 0
     rc, out, err = run(["ipmitool", "-H", "elsewhere1", "power", "cycle"])
     assert rc != 0 and "REAL" not in out and "not in `ttp machines list`" in err
+
+
+def _opener(root):
+    """A child that opens a fake device node: DEVICE_DIR (the one constant) is patched to a temp folder."""
+    (root / "dev").mkdir()
+    (root / "dev" / "0").write_text("")
+    from ttp import devguard
+    (root / "opener.py").write_text(devguard.OPENER)
+    return ["python3", str(root / "opener.py"), str(root / "dev")]
+
+
+def test_run_opening_a_device_node_on_a_broker_host_is_refused_before_the_open(env, tmp_path, monkeypatch):
+    """A run that still carries the device mask (not under `ttp lock` or `ttp devq`) on a `device` machine gets a
+    PermissionError that names the broker route and the allow command; the open never happens."""
+    from ttp import devq
+    root, run = _guard_root(tmp_path, monkeypatch)
+    _guard_machine()
+    argv = _opener(root)
+    rc, out, err = run(argv, **{devq.MASK_RECORD: "1"})
+    assert rc != 0 and "REAL" not in out and "PermissionError" in err, (out, err)
+    assert "ttp devq" in err and "Slurm" in err and "--allows device" in err, err
+    _guard_machine(allows=["reset"])   # a reset allow covers an open only inside an allowed tt-smi reset (devguard.allow_refusal)
+    assert run(argv, **{devq.MASK_RECORD: "1"})[0] != 0
+
+
+def test_device_open_passes_in_a_slurm_allocation_under_a_broker_route_and_with_an_allowing_entry(env, tmp_path, monkeypatch):
+    from ttp import devq
+    root, run = _guard_root(tmp_path, monkeypatch)
+    _guard_machine()
+    argv = _opener(root)
+    masked = {devq.MASK_RECORD: "1"}
+    assert "REAL opened" in run(argv, SLURM_JOB_ID="7", **masked)[1]   # own allocation
+    assert "REAL opened" in run(argv)[1]   # `ttp lock` and `ttp devq` strip the mask record from the command's environment
+    assert run(argv, **masked)[0] != 0
+    _guard_machine(allows=["device"])   # a stored field, never the entry text
+    assert "REAL opened" in run(argv, **masked)[1]
+    from ttp import fleethold
+    fleethold.set_hold("testhost", "frozen", "user", "user", {"until": time.time() + 600})
+    rc, out, err = run(argv, **masked)
+    assert rc != 0 and "REAL" not in out and "hold" in err, (out, err)
+
+
+def test_device_guard_leaves_a_non_run_process_and_other_paths_alone(env, tmp_path, monkeypatch):
+    """No TTP_RUN_DIR: the open passes. In a run, a path outside the device folder (a prefix lookalike too) passes; a `..` spelling of the device folder is refused."""
+    from ttp import devq
+    root, run = _guard_root(tmp_path, monkeypatch)
+    _guard_machine()
+    argv = _opener(root)
+    masked = {devq.MASK_RECORD: "1"}
+    assert "REAL opened" in run(argv, TTP_RUN_DIR=None, **masked)[1]
+    (root / "dev0").mkdir()
+    (root / "dev0" / "0").write_text("")
+    code = ("import sitecustomize, os, sys\nsitecustomize.DEVICE_DIR = sys.argv[1]\n"
+            "open(sys.argv[1] + '0/0').read()\nos.close(os.open('/', os.O_RDONLY))\nprint('REAL ok')\n")
+    assert "REAL ok" in run(["python3", "-c", code, str(root / "dev")], **masked)[1]
+    spelled = ("import sitecustomize, sys\nsitecustomize.DEVICE_DIR = sys.argv[1]\n"
+               "open(sys.argv[1] + '/../dev/0').read()\nprint('REAL opened')\n")
+    rc, out, err = run(["python3", "-c", spelled, str(root / "dev")], **masked)
+    assert rc != 0 and "REAL" not in out and "PermissionError" in err
+    doubled = spelled.replace("open(sys.argv[1] + '/../dev/0')", "open('/' + sys.argv[1] + '/0')")   # `//path` opens the same node
+    rc, out, err = run(["python3", "-c", doubled, str(root / "dev")], **masked)
+    assert rc != 0 and "REAL" not in out and "PermissionError" in err
+
+
+def test_device_open_refusal_is_none_off_a_broker_host_and_fails_closed_on_a_broken_ledger(env, monkeypatch):
+    from ttp import devguard, devq
+    from ttp import machines as mm
+    monkeypatch.setenv(devq.MASK_RECORD, "1")
+    mm.add("testhost")   # this machine, not tagged `device`
+    assert devguard.open_refusal("/dev/tenstorrent/0") is None
+    mm.add("testhost", tags="device")
+    assert "broker" in devguard.open_refusal("/dev/tenstorrent/0")
+    monkeypatch.delenv(devq.MASK_RECORD)
+    assert devguard.open_refusal("/dev/tenstorrent/0") is None
+    monkeypatch.setenv(devq.MASK_RECORD, "1")
+    monkeypatch.setattr(devguard, "allow_refusal", lambda *a: (_ for _ in ()).throw(OSError("x")))
+    assert "could not be read" in devguard.open_refusal("/dev/tenstorrent/0")
+
+
+def test_device_allows_value_is_valid_and_the_device_folder_is_one_module_constant(env):
+    from pathlib import Path
+    from ttp import devguard
+    from ttp import machine_ledger as ml
+    assert "device" in ml.ALLOWS
+    src = (Path(devguard.__file__).resolve().parent.parent / "sitecustomize.py").read_text()
+    assert src.count('"/dev/tenstorrent"') == 1 and "DEVICE_DIR" in src
+    from ttp import machines
+    assert len(machines.DEVICE_NODES) == 1
+    assert [f'DEVICE_DIR = "{machines.DEVICE_NODES[0]}"'] == [l.split("   #")[0] for l in src.splitlines() if l.startswith("DEVICE_DIR")]

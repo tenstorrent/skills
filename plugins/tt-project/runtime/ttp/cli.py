@@ -19176,11 +19176,12 @@ def ttp_parser():
     c.add_argument("--allow-met-probe", dest="allow_met_probe", action="store_true",
                    help="record it even though its --until-probe passes already (the entry is overdue at once); "
                         "prints a warning")
-    c.add_argument("--allows", action="append", metavar="reset|power",
+    c.add_argument("--allows", action="append", metavar="reset|power|device",
                    help="what this change permits runs on the machine: `reset` (tt-smi reset forms, "
-                        "tt-device-mcp reset) or `power` (ipmitool power and raw, power or cycle forms); "
+                        "tt-device-mcp reset), `power` (ipmitool power and raw, power or cycle forms) or `device` "
+                        "(a direct open of a /dev/tenstorrent node); "
                         "repeatable or comma-separated. Without it, a run's device reset and power commands "
-                        "there are refused (devguard.py); a held, paused or out machine is refused regardless")
+                        "and direct device opens there are refused (devguard.py); a held, paused or out machine is refused regardless")
     c.add_argument("--since", metavar="T",
                    help="backdate the change's start, for one already made: a delay back (2h) or an ISO time "
                         "(home zone unless it names one); not in the future, at most 7 days back")

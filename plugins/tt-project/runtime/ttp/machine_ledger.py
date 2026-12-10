@@ -1459,11 +1459,11 @@ def change_quiet(alias: str, now: float, doc: dict | None = None) -> str:
     return _paused_why(_demand(alias, []))
 
 
-ALLOWS = ("reset", "power")   # what `--allows` on a change can permit (the `allows` field)
+ALLOWS = ("reset", "power", "device")   # what `--allows` on a change can permit (the `allows` field)
 
 
 def device_refusal(alias: str, kind: str, now: float | None = None) -> str:
-    """"" when an open, unexpired change on `alias` has `kind` ("reset" or "power") in its `allows` field and
+    """"" when an open, unexpired change on `alias` has `kind` (one of ALLOWS) in its `allows` field and
     nothing holds the machine (marked out of service, a machine-wide hold, a pause of a resource on it); else why
     not. The entry's free text is never read (devguard.py)."""
     from . import fleethold

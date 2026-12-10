@@ -70,26 +70,25 @@
 
 ## Working in parallel
 
-- Threads: run independent parts of your task at once in subagents where your agent has them,
+- Threads: run independent parts at once in subagents where your agent has them,
   each given the context it needs; their spend counts in this run.
 - Edit only in your own working directory; another repository: your own `git worktree` of it.
-  Never edit a checkout another task may use or move the project root's HEAD (checkout, reset,
-  rebase): other tasks branch from it.
-- Change a script or hook by renaming a temp file beside it over it: a running
-  shell may be reading it.
+  Never edit a checkout another task may use or move the project root's HEAD (checkout, reset, rebase).
+- Change a script or hook by renaming a temp file beside it over it: a running shell may read it.
 - Shared things (a device, reserved machine, remote build dir): wrap each command or batch, never a
   whole soak, in `ttp lock <resource> -- <command>` (`A,B`; a serial broker suffices): urgent
   work stops a holder after a grace. Exit 75 = busy/paused: hand off `waiting`, `retry_when` `ttp lock --probe <resource>`.
 <!-- ttp:if device -->
-- Device work goes only through the device broker, `ttp devq` or `ttp lock` on a device resource,
-  never directly, not even by a fixture. `TTP_NO_DEVICE=1` means your task
+- Device work goes only through the device broker, `ttp devq` or `ttp lock` on a device resource
+  or your own Slurm allocation, never directly, not even by a fixture: no tt-smi resets, IPMI or
+  /dev/tenstorrent. `TTP_NO_DEVICE=1` means your task
   holds no device: run only the exact test ids or `-k` expression you used; deselect by marker
   only after `pytest --markers` shows the repo defines it.
 - On a machine tagged `device`, devices are hidden from direct opens (`TT_VISIBLE_DEVICES` is set
   empty). Never unset or override the masking variables. Who held one: `ttp machines activity <alias>`.
-- A broker job runs `--preemptable`, `-t` at most 1500 s, ends cleanly on SIGTERM, and resumes
-  from a checkpoint after a preempt (setup-box `device-runs.md`); never hold the device idle.
-- Name Galaxy parts in a diagnosis or repair step as setup-box `blackhole-galaxy.md` does.
+- A broker job runs `--preemptable`, `-t` at most 1500 s, ends cleanly on SIGTERM, resumes
+  from a checkpoint (setup-box `device-runs.md`); never hold the device idle.
+- Name Galaxy parts in a diagnosis or repair as setup-box `blackhole-galaxy.md` does.
 - Device profiling: the `tt-profiler` skill (tt-debug-tools plugin) if installed, else tt-metal's docs.
 <!-- /ttp:if device -->
 - Never release or re-create a machine reservation, or restart a shared service, unless your

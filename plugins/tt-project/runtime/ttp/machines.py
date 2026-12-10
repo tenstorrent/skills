@@ -755,10 +755,15 @@ def own_host(target: str, known: dict[str, dict] | None = None, timeout: float =
     return ok
 
 
+def device_alias(known: dict[str, dict] | None = None) -> str | None:
+    """This machine's alias when its entry is tagged `device`, else None."""
+    hit = here(known)
+    return hit[0] if hit and "device" in tag_list(hit[1].get("tags")) else None
+
+
 def device_host(known: dict[str, dict] | None = None) -> bool:
     """Whether this machine's entry is tagged `device`."""
-    hit = here(known)
-    return bool(hit) and "device" in tag_list(hit[1].get("tags"))
+    return device_alias(known) is not None
 
 
 def device_nodes() -> list[str]:

@@ -3,23 +3,29 @@
 """Device reset and power commands in a tt-project run.
 
 A run (worker or coordinator, any provider) issues none unless an open machine-change ledger entry for the
-target machine has the kind in its `allows` field (`ttp machines change add <alias> ... --allows reset|power`)
+target machine has the kind in its `allows` field (`ttp machines change add <alias> ... --allows reset|power|device`)
 and the machine is not marked out of service, held or paused (machine_ledger.device_refusal). The
 entry's free text is never read.
+
+A run on a broker host (a machine tagged `device`) also opens no /dev/tenstorrent node itself unless an open
+change there allows `device` (open_refusal). Its sanctioned routes are a broker job, `ttp lock <device> --` and
+`ttp devq` (they strip the device mask record from the command's environment), and its own Slurm allocation.
 
 Three layers use the same decision:
 1. The wrappers template/bin/{tt-smi,ipmitool,tt-device-mcp,sudo}: the project's bin folder is first on every run's PATH, so
    a tool called by name refuses a reset or power form (form) here, else execs the real tool further down PATH.
    The sudo wrapper reads what follows sudo, which is how tt-smi's own `sudo ipmitool raw` is caught.
 2. runtime/sitecustomize.py: an audit hook in every run's Python (the daemon puts runtime/ on PYTHONPATH)
-   refuses a subprocess, exec or spawn of a tool in a reset or power form by any path (PermissionError).
+   refuses a subprocess, exec or spawn of a tool in a reset or power form by any path, and an open of a
+   device node (open_refusal), with PermissionError.
 3. The Bash PreToolUse hook (hook.device_reset) refuses the same forms named directly in a command, behind
    sudo, `sh -c` and `ssh <alias>`, for the machine the command targets.
 
-`ttp guards --selftest device` (selftest) proves the refusals with fake tools in a scratch folder.
+`ttp guards --selftest device` (prove_refusals) proves the refusals with fake tools in a scratch folder.
 
-Not covered: Python started with -I or -S or a scrubbed environment (no audit hook), a compiled program that
-execs a tool by absolute path, a shell script that calls one by absolute path (nothing
+Not covered: Python started with -I or -S or a scrubbed environment (no audit hook; an unset mask record
+included), a compiled program that execs a tool by absolute path or opens a device node itself, a symlink to
+a device node, a shell script that calls one by absolute path (nothing
 reads its commands), and a command string handed to another program (`tt-device-mcp run '<cmd>'`).
 Tests of code that can call these tools put stubs first on PATH and call them by name.
 """
@@ -100,6 +106,24 @@ def reset_refusal(prog: str, args: list[str], alias: str | None) -> str | None:
             f"paused or out is never reset")
 
 
+def open_refusal(path: str) -> str | None:
+    """The refusal text when a run opens device node `path` itself on a broker host and nothing allows it: the
+    run's environment still carries the device mask record (a command under `ttp lock` or `ttp devq` has it
+    stripped), and no open machine change on this machine allows `device`. Slurm and DEVICE_DIR are the hook's."""
+    try:
+        from . import devq, machines
+        if devq.MASK_RECORD not in os.environ or not (alias := machines.device_alias()):
+            return None
+        if not (reason := allow_refusal("device", alias)):
+            return None
+    except Exception as e:
+        reason = f"the machine-change ledger could not be read ({type(e).__name__})"
+        alias = "this machine"
+    return (f"refused: opening {path} directly is not allowed in a run on {alias}, which reaches its chips through a "
+            f"broker: {reason}. Use a broker job (`ttp devq`, or `ttp lock <device resource> -- <command>`) or your own "
+            f"Slurm allocation")
+
+
 def _is_shim(path: str) -> bool:
     try:
         with open(path, "rb") as f:
@@ -160,6 +184,8 @@ FAKE = '#!/bin/sh\necho "REAL $0 $*"\n'
 RUNNER = ("import json, subprocess, sys\na, e = json.load(sys.stdin)\nr = subprocess.run(a, env=e, capture_output=True, text=True, timeout=60)\n"
           "print(json.dumps([r.returncode, r.stdout, r.stderr]))")   # run under -I: this process carries no audit hook
 CHILD = ("import subprocess, sys\nsubprocess.run([sys.argv[1], '-glx_reset'])\n")   # a tool called by absolute path
+OPENER = ("import sitecustomize, sys\nsitecustomize.DEVICE_DIR = sys.argv[1]\nopen(sys.argv[1] + '/0').read()\n"
+          "print('REAL opened')\n")   # a fake device folder stands in for /dev/tenstorrent
 
 
 def prove_refusals(runtime: str | None = None) -> list[tuple[str, bool, str]]:
@@ -189,20 +215,23 @@ def prove_refusals(runtime: str | None = None) -> list[tuple[str, bool, str]]:
             for d in ("bin", "fake"):
                 (root / d / name).chmod(0o755)
         (root / "child.py").write_text(CHILD)
+        (root / "opener.py").write_text(OPENER)
+        (root / "dev").mkdir()
+        (root / "dev" / "0").write_text("")
         path = os.pathsep.join([str(root / "bin"), str(root / "fake"), "/usr/bin", "/bin"])
         env = {"PATH": path, "HOME": str(root / "home"), "XDG_CONFIG_HOME": str(root / "home" / ".config"),
                "GH_CONFIG_DIR": str(root / "home" / "gh"), "TTP_HOME": str(root / "ttp"), "TTP_HOST": "selftest-box", "TTP_RUN_DIR": str(root / "run"),
                "PYTHONPATH": str(root / "runtime"), "TTP_PYTHON": sys.executable}
 
-        def run(argv):
-            r = subprocess.run([sys.executable, "-I", "-c", RUNNER], input=json.dumps([argv, env]), capture_output=True,
+        def run(argv, more=None):
+            r = subprocess.run([sys.executable, "-I", "-c", RUNNER], input=json.dumps([argv, {**env, **(more or {})}]), capture_output=True,
                                text=True, timeout=90)
             rc, so, se = json.loads(r.stdout)
             return rc, ("REAL" in so), ("refused" in se), (se.strip().splitlines() or [""])[-1][:160]
 
-        def check(name, argv, ran):
+        def check(name, argv, ran, more=None):
             ok_which = all(shutil.which(w, path=path) == str(root / "bin" / w) for w in WRAPPED)
-            rc, real, said, err = run(argv)
+            rc, real, said, err = run(argv, more)
             good = ok_which and real == ran and (rc == 0) == ran and (ran or said)
             out.append((name, good, "" if good else f"rc={rc} real tool ran={real} {err}" if ok_which else "wrapper not first on PATH"))
 
@@ -210,7 +239,7 @@ def prove_refusals(runtime: str | None = None) -> list[tuple[str, bool, str]]:
             subprocess.run([sys.executable, "-c", code], env=env, check=True, capture_output=True, timeout=60)
 
         raw = ["sudo", "ipmitool", "raw", "0x30", "0x8B", "0xF", "0xFF", "0x3", "0xF"]
-        py("from ttp import machines; machines.add('selftest-box')")
+        py("from ttp import machines; machines.add('selftest-box', tags='device')")
         for name, argv in (("tt-smi -glx_reset by name", ["tt-smi", "-glx_reset"]), ("tt-smi -r 0 by name", ["tt-smi", "-r", "0"]),
                            ("sudo ipmitool raw by name", raw), ("ipmitool power cycle by name", ["ipmitool", "power", "cycle"]),
                            ("python child, tt-smi -glx_reset by absolute path", [sys.executable, str(root / "child.py"), str(root / "fake" / "tt-smi")])):
@@ -220,6 +249,15 @@ def prove_refusals(runtime: str | None = None) -> list[tuple[str, bool, str]]:
            f"expires={time.time() + 600}, extra={{'allows': ['reset']}})")
         check("tt-smi -glx_reset with an open allowing change", ["tt-smi", "-glx_reset"], True)
         check("ipmitool power cycle with a change that allows only reset", ["ipmitool", "power", "cycle"], False)
+        from . import devq
+        opener, masked = [sys.executable, str(root / "opener.py"), str(root / "dev")], {devq.MASK_RECORD: "1"}
+        check("python opening a device node on a broker host", opener, False, masked)
+        check("device open inside a Slurm allocation", opener, True, {**masked, "SLURM_JOB_ID": "1"})
+        check("device open under the broker route (mask record stripped)", opener, True)
+        py(f"from ttp import machine_ledger as m; m.add_change('selftest-box', 'selftest', 'true', 'selftest', "
+           f"expires={time.time() + 600}, extra={{'allows': ['device']}})")
+        check("device open with an open allowing change", opener, True, masked)
         py(f"from ttp import fleethold; fleethold.set_hold('selftest-box', 'selftest', 'user', 'user', {{'until': {time.time() + 600}}})")
         check("tt-smi -glx_reset on a held machine", ["tt-smi", "-glx_reset"], False)
+        check("device open on a held machine", opener, False, masked)
     return out
