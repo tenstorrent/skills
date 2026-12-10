@@ -36,8 +36,18 @@ def line(resource: str, free: bool, locks_dir: Path, res: str, paths: list[Path]
     if free:
         return f"{resource}: free"
     n, who_r = len(locks.queued(locks_dir, res)), locks.reserved_by(locks.reserve_path(locks_dir, res))
+    modes = locks.holder_modes(locks.holder_records(paths, where))
     return (f"{resource}: busy (held by {', '.join(locks.holders_now(paths, where)) or 'nobody'}; {n} waiting"
-            f"{f'; reserved for {who_r}' if who_r else ''})")
+            f"{f'; holders: {modes}' if modes else ''}{f'; reserved for {who_r}' if who_r else ''})")
+
+
+def cpu_gate(resource: str, paths: list[Path]) -> str:
+    """Why a CPU-only taker (`ttp lock --cpu`) may not join the shared holders of `resource` now, else "": the
+    machine's load against its cores, the rule the checks spill uses (remoteload.held: checks.spill_load_near
+    and checks.load_guard, no fixed cap; a machine whose load cannot be read never holds). With no holder
+    there is nothing to join: a free lock is taken as a plain one is."""
+    from . import remoteload
+    return remoteload.held(resource) if paths and locks.shared_holders(paths) else ""
 
 
 def report(resource: str, said: str, free: bool, locks_dir: Path | None = None, res: str = "",
@@ -54,10 +64,11 @@ def report(resource: str, said: str, free: bool, locks_dir: Path | None = None, 
     return out
 
 
-def answer(p, cfg: dict, resource: str, shared_mode: bool = False, as_json: bool = False) -> tuple[int, str | dict]:
-    """(exit code, line) of `ttp lock --probe [--shared] <resource>` in project p: 0 free, 75 busy or
-    paused; the line is report()'s dict when `as_json`. --shared on a device lock answers as the plain
-    probe does."""
+def answer(p, cfg: dict, resource: str, shared_mode: bool = False, as_json: bool = False,
+           cpu: bool = False) -> tuple[int, str | dict]:
+    """(exit code, line) of `ttp lock --probe [--shared|--cpu] <resource>` in project p: 0 free, 75 busy or
+    paused; the line is report()'s dict when `as_json`. --shared and --cpu on a device lock answer as the
+    plain probe does; --cpu is also busy while cpu_gate holds."""
     from . import shared
     if (held := pause(p, cfg, resource)) is not None:
         said = f"{resource}: paused" + (f" ({held['reason']})" if held.get("reason") else "")
@@ -68,6 +79,9 @@ def answer(p, cfg: dict, resource: str, shared_mode: bool = False, as_json: bool
     where = shared.locks_dir(p, res, cfg)
     paths = locks.slot_paths(where, res, shared.slots(p, res, cfg))
     free = locks.probe(where, res, paths, shared=shared_mode)
+    if free and cpu and shared_mode and (why := cpu_gate(resource, paths)):
+        said = f"{resource}: busy ({why})"
+        return 75, report(resource, said, False, where, res, paths, p) if as_json else said
     said = line(resource, free, where, res, paths, p)
     return (0 if free else 75), report(resource, said, free, where, res, paths, p) if as_json else said
 

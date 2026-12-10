@@ -2792,3 +2792,117 @@ def test_the_whole_run_path_yields_to_the_probe_too(env, tmp_path):
     assert t.returncode == 75 and time.time() - started < 6, (t.returncode, t.stderr)
     assert t.stderr.count("yielding board: stream") == 1, t.stderr
     assert "start" in marks.read_text() and "yield probe" not in t.stderr
+
+
+def _cpu_host(env, p, tmp_path, busy, cores=64):
+    """A run env whose `ssh` reads a host with `cores` cores `busy` (0..1) busy: the load `ttp lock --cpu` admits by
+    (remoteload.reading). Device tools are stubs that fail, found first on PATH: asserted before anything runs."""
+    from ttp import remoteload
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cpu = "".join(f"cpu{i} 0 0 0 0 0 0 0 0\n" for i in range(cores))
+    shot = lambda user, idle: f"cpu  {user} 0 0 {idle} 0 0 0 0\n{cpu}procs_running 1\n"
+    (tmp_path / "stat").write_text(shot(0, 1000) + f"{remoteload.SEP}\n" + shot(int(busy * 1000), 2000 - int(busy * 1000)))
+    for name, body in (("ssh", f"cat {shlex.quote(str(tmp_path / 'stat'))}"),
+                       *((t, "echo real device tool ran >&2; exit 97") for t in ("tt-smi", "ipmitool", "tt-reset"))):
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+    assert all(shutil.which(t, path=path) == str(bin_dir / t) for t in ("ssh", "tt-smi", "ipmitool", "tt-reset"))
+    return _lock_env(env, p, PATH=path, TTP_CHECKS_LOAD_GUARD="1")   # the suite turns the guard off
+
+
+def test_cpu_only_holders_share_a_machine_with_free_cores(env, tmp_path):
+    from ttp import shared
+    p = make(env)
+    run_env = _cpu_host(env, p, tmp_path, busy=0.1)
+    marks, go = tmp_path / "marks", tmp_path / "go"
+    a = _lock(run_env, "--cpu", "spill-a", cmd=_mark(marks, "a", go))
+    procs = [a]
+    try:
+        _until_or_ended(lambda: marks.exists() and "start a" in marks.read_text(), procs)
+        b = _lock(run_env, "--cpu", "--timeout", "0", "spill-a", cmd=_mark(marks, "b"))
+        procs.append(b)
+        assert b.wait(timeout=60) == 0, b.stderr.read()   # joined at once, with a still holding
+        assert marks.read_text().splitlines() == ["start a", "start b", "end b"]
+        r = _lock_probe(run_env, "spill-a", extra=("--cpu",))
+        assert r.returncode == 0 and r.stdout == "spill-a: free\n", (r.stdout, r.stderr)
+        assert any(x.startswith("spill-a: ") for x in shared.held(p)), shared.held(p)
+    finally:
+        go.touch()
+    assert _ended(procs, timeout=20)[0] == 0
+
+
+def test_a_cpu_only_holder_and_a_device_holder_never_run_together(env, tmp_path):
+    p = make(env)
+    run_env = _cpu_host(env, p, tmp_path, busy=0.1)
+    flag = tmp_path / "go"
+    # a device lock refuses --cpu outright; a plain holder of an ordinary lock blocks it, and it blocks a plain one
+    r = subprocess.run([sys.executable, str(TTP), "lock", "--cpu", "board-device", "--", "true"], env=run_env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and "--cpu" in r.stderr, (r.returncode, r.stderr)
+    for first, second in (((), ("--cpu",)), (("--cpu",), ())):
+        flag = tmp_path / f"go-{len(first)}"
+        h = _lock(run_env, *first, "spill-b", cmd=_until(flag))
+        procs = [h]
+        try:
+            _until_or_ended(lambda: _lock_probe(run_env, "spill-b").returncode == 75, procs)
+            r = subprocess.run([sys.executable, str(TTP), "lock", *second, "--timeout", "2", "spill-b", "--", "true"],
+                               env=run_env, capture_output=True, text=True, timeout=60)
+            assert r.returncode == 75, (first, second, r.returncode, r.stderr)
+            probe = _lock_probe(run_env, "spill-b", extra=second)
+            assert probe.returncode == 75 and "holders: " in probe.stdout, probe.stdout
+            assert ("1 exclusive" in probe.stdout) == (first == ()), probe.stdout
+        finally:
+            flag.touch()
+        assert _ended(procs, timeout=20) == [0]
+
+
+def test_a_cpu_only_holder_waits_while_the_machines_load_is_near_its_cores(env, tmp_path):
+    p = make(env)
+    run_env = _cpu_host(env, p, tmp_path, busy=0.9)
+    marks, go = tmp_path / "marks", tmp_path / "go"
+    a = _lock(run_env, "--cpu", "spill-c", cmd=_mark(marks, "a", go))   # a free lock is taken at any load
+    procs = [a]
+    try:
+        _until_or_ended(lambda: marks.exists() and "start a" in marks.read_text(), procs)
+        r = subprocess.run([sys.executable, str(TTP), "lock", "--cpu", "--timeout", "2", "spill-c", "--", "true"],
+                           env=run_env, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 75 and "near its 64 cores" in r.stderr and "cpu-only" in r.stderr, (r.returncode, r.stderr)
+        probe = _lock_probe(run_env, "spill-c", extra=("--cpu", "--json"))
+        assert probe.returncode == 75 and "near its 64 cores" in json.loads(probe.stdout)["line"], probe.stdout
+        # a --shared (read-only) taker is not gated by load
+        assert _lock_probe(run_env, "spill-c", extra=("--shared",)).returncode == 0
+    finally:
+        go.touch()
+    assert _ended(procs, timeout=20) == [0]
+
+
+def test_a_plain_lock_stays_exclusive_and_the_wait_line_names_the_holder_kind(env, tmp_path):
+    from ttp import lockprobe, locks
+    p = make(env)
+    run_env = _cpu_host(env, p, tmp_path, busy=0.1)
+    flag = tmp_path / "go"
+    h = _lock(run_env, "spill-d", cmd=_until(flag))
+    procs = [h]
+    try:
+        _until_or_ended(lambda: _lock_probe(run_env, "spill-d").returncode == 75, procs)
+        w = subprocess.run([sys.executable, str(TTP), "lock", "--timeout", "2", "spill-d", "--", "true"],
+                           env=run_env, capture_output=True, text=True, timeout=60)
+        assert w.returncode == 75 and "holders: 1 exclusive" in w.stderr, (w.returncode, w.stderr)
+        assert "(cpu-only)" not in w.stderr
+    finally:
+        flag.touch()
+    assert _ended(procs, timeout=20) == [0]
+    assert locks.holder_modes([{"shared": True}, {"shared": True}, {}]) == "1 exclusive, 2 shared (CPU-only or read-only)"
+    assert locks.holder_modes([]) == ""
+    assert locks.lock_probe_parts("ttp lock --probe --cpu a,b && make") == ([("a", True), ("b", True)], ["make"])
+    assert lockprobe.cpu_gate("spill-d", []) == ""
+
+
+def test_the_lock_wait_alert_names_the_kind_of_holder_that_blocks(tmp_path):
+    from ttp import lockreap
+    base = {"lock": "spill-e", "waited_s": 3600, "waiters": 1, "free_s": None}
+    h = {"holder": "task #1", "state": "alive", "why": "", "path": "x", "command": "make", "pid": 5}
+    assert "blocked by an exclusive holder" in lockreap.wait_text({**base, "holders": [h]})
+    assert "blocked by CPU-only or read-only holders" in lockreap.wait_text({**base, "holders": [{**h, "shared": True}]})

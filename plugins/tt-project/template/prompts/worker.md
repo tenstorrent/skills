@@ -78,6 +78,8 @@
 - Shared things (a device, reserved machine, remote build dir): wrap each command or batch, never a
   whole soak, in `ttp lock <resource> -- <command>` (`A,B`; a serial broker suffices): urgent
   work stops a holder after a grace. Exit 75 = busy/paused: hand off `waiting`, `retry_when` `ttp lock --probe <resource>`.
+  CPU-only commands (checks, builds, tests) on a many-core machine: `ttp lock --cpu <resource> -- <command>` shares it with other
+  `--cpu` holders while its load is under its cores; a device command never uses `--cpu`. Probe with `--probe --cpu`.
 <!-- ttp:if device -->
 - Device work goes only through the device broker, `ttp devq` or `ttp lock` on a device resource
   or your own Slurm allocation, never directly, not even by a fixture: no tt-smi resets, IPMI or

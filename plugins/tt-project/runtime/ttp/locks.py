@@ -848,7 +848,7 @@ _REDIRECT = re.compile(r"^\d*(?:>>?|<|>&|&>)")
 
 
 def lock_probe_parts(cmd: str) -> tuple[list[tuple[str, bool]], list[str]]:
-    """A wait probe's `ttp lock --probe [--shared] <resource>...` commands (joined by &&, || or ;, output
+    """A wait probe's `ttp lock --probe [--shared|--cpu] <resource>...` commands (joined by &&, || or ;, output
     redirections allowed) as (resource, shared), and its other commands as their text."""
     found, rest = [], []
     for part in re.split(r"&&|\|\||;", str(cmd or "")):
@@ -866,7 +866,7 @@ def lock_probe_parts(cmd: str) -> tuple[list[tuple[str, bool]], list[str]]:
                 words.append(x)
         names = [x for x in words[2:] if not x.startswith("-")]
         if words[:2] == ["ttp", "lock"] and "--probe" in words and "--timeout" not in words and len(names) == 1:
-            found += [(n, "--shared" in words) for n in names[0].split(",") if n]   # `--probe A,B`: each of them
+            found += [(n, "--shared" in words or "--cpu" in words) for n in names[0].split(",") if n]   # `--probe A,B`: each of them
         elif part.strip():
             rest.append(part.strip())
     return found, rest
@@ -1562,6 +1562,14 @@ def holder_kind(h: dict) -> str:
     whose = (f"project at {Path(root).parent if Path(root).name == FOLDER else root}" if root
              else "no project recorded")
     return f"{'a landing' if h.get('landing') else 'not a landing'}, {whose}"
+
+
+def holder_modes(recs: list[dict]) -> str:
+    """Which kind of holder blocks a waiter, for wait lines: "exclusive" (a plain or device lock: nothing else runs
+    with it) and/or "shared" (`ttp lock --cpu` or `--shared`: CPU-only or read-only work that others of its kind join)."""
+    n = sum(1 for r in recs if r.get("shared"))
+    return ", ".join(x for x in (f"{len(recs) - n} exclusive" if len(recs) > n else "",
+                                 f"{n} shared (CPU-only or read-only)" if n else "") if x)
 
 
 def landing_first(q: list[Path], now: float | None = None) -> list[Path]:

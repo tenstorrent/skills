@@ -9641,7 +9641,8 @@ def cmd_goal(a) -> None:
 LOCK_NA = 3   # `ttp lock --probe` outside a project, of a lock only a project keeps: no answer here
 
 
-def _machine_lock_answer(resource: str, shared_mode: bool, as_json: bool = False) -> tuple[int, str | dict]:
+def _machine_lock_answer(resource: str, shared_mode: bool, as_json: bool = False,
+                         cpu: bool = False) -> tuple[int, str | dict]:
     """(exit code, line) of `ttp lock --probe` outside any project (see _probe_machine_lock); the line
     is lockprobe.report's dict when `as_json`."""
     from . import fleethold, lockprobe, locks as lk, shared
@@ -9656,16 +9657,19 @@ def _machine_lock_answer(resource: str, shared_mode: bool, as_json: bool = False
     where = shared.root() / resource
     paths = lk.slot_paths(where, resource, shared.machine_slots(resource))
     free = lk.probe(where, resource, paths, shared=shared_mode and not resource.endswith("-device"))
+    if free and cpu and shared_mode and not resource.endswith("-device") and (why := lockprobe.cpu_gate(resource, paths)):
+        said = f"{resource}: busy ({why})"
+        return UPGRADE_BUSY, lockprobe.report(resource, said, False, where, resource, paths) if as_json else said
     said = lockprobe.line(resource, free, where, resource, paths)
     return (0 if free else UPGRADE_BUSY), lockprobe.report(resource, said, free, where, resource, paths) if as_json else said
 
 
-def _probe_machine_lock(resource: str, shared_mode: bool, as_json: bool = False) -> None:
+def _probe_machine_lock(resource: str, shared_mode: bool, as_json: bool = False, cpu: bool = False) -> None:
     """`ttp lock --probe` outside any project. A resource shared through `ttp machines` keeps its lock
     under ~/.tt-project/locks, where every project takes it: that lock answers, as the plain probe does
     (0 free, 75 busy, paused or reserved). Any other lock lives in some project's state, so there is
     nothing here to read: it says n/a and exits LOCK_NA. --json prints lockprobe.report instead."""
-    rc, said = _machine_lock_answer(resource, shared_mode, as_json)
+    rc, said = _machine_lock_answer(resource, shared_mode, as_json, cpu)
     print(json.dumps(said) if as_json else said)
     sys.exit(rc)
 
@@ -9839,6 +9843,13 @@ def cmd_lock(a) -> None:
     `ttp lock 'A|B' -- <cmd...>` takes one of alternatives (_lock_alternative): never a paused one, the
     first free one, else it waits for the first unpaused one; all paused exits 75 "held by pause on" them.
 
+    `ttp lock --cpu <resource> -- <cmd...>` is for CPU-only work (checks, builds, tests) on a many-core
+    machine: it is a shared hold (below) that also waits while the machine's load is near its cores
+    (remoteload.held, the checks spill's rule: no fixed cap, an unreadable load never holds), so CPU-only
+    holders share the machine instead of queuing one behind another. It joins only holders that are shared
+    too: a plain `ttp lock` holder (a device job, a reset) stays exclusive and waits for none of them.
+    The first holder takes a free lock without the load check, as a plain one does.
+
     `ttp lock --shared <resource> -- <cmd...>` is for read-only work: shared holders run together,
     while an exclusive holder (a plain `ttp lock`, or an exclusive task's whole-run hold) and shared
     ones exclude each other. A queued exclusive waiter is not jumped by later shared ones. Not for a
@@ -9874,7 +9885,7 @@ def cmd_lock(a) -> None:
     (hold.covers: the run itself, a later run of the task, or the keeper whose hold lists this job)
     probes free (exit 0, held_for_caller in --json) unless paused: its `ttp lock` runs under that hold.
     """
-    from . import hold, lockprobe, lockyield, locks as lk
+    from . import hold, lockprobe, lockyield, locks as lk, remoteload
     cmd = list(a.command or [])
     while cmd and cmd[0] == "--disruptive":   # given after the resource, where the command's words start
         a.disruptive, cmd = True, cmd[1:]
@@ -9883,6 +9894,9 @@ def cmd_lock(a) -> None:
     if a.json and cmd:
         die("ttp lock --json lists the locks and runs nothing: drop the command or --json")
     a.probe = a.probe or a.json
+    cpu = bool(getattr(a, "cpu", False))
+    a.shared = a.shared or cpu   # --cpu: a shared hold that also waits on the machine's load (lockprobe.cpu_gate)
+    mode = " --cpu" if cpu else " --shared" if a.shared else ""   # the flag a retry_when repeats
     if not cmd and not a.probe:
         die("usage: ttp lock [--disruptive] <resource> -- <command...>  |  ttp lock --probe <resource>")
     names = list(dict.fromkeys(n for n in a.resource.split(",") if n))
@@ -9893,8 +9907,8 @@ def cmd_lock(a) -> None:
         base = next((str(d) for d in [Path.cwd(), *Path.cwd().parents] if Project(d).exists()), None)
     if not base and a.probe:
         if len(names) == 1:
-            return _probe_machine_lock(names[0], a.shared, a.json)
-        return _lock_answers(a, [(n, *_machine_lock_answer(n, a.shared, a.json)) for n in names])
+            return _probe_machine_lock(names[0], a.shared, a.json, cpu)
+        return _lock_answers(a, [(n, *_machine_lock_answer(n, a.shared, a.json, cpu)) for n in names])
     if not base:
         die("ttp lock only works inside a tt-project run (or with TTP_PROJECT set)")
     p = Project(base)
@@ -9965,7 +9979,7 @@ def cmd_lock(a) -> None:
     dev = next((L for L in todo if L["device"]), None)
     if a.shared and dev and not a.probe:   # a probe answers for the plain lock: a retry_when keeps working
         die(f"{dev['name']} is a device lock: one command at a time may use the device, so it cannot be "
-            f"held shared. Use a plain `ttp lock {dev['name']} -- <command>`")
+            f"held shared or by --cpu. Use a plain `ttp lock {dev['name']} -- <command>`")
 
     # A newer user order on one of them holds a task created or last re-specified before it (userorder.py):
     # its take (before each try, as a pause) and its probe say busy, so the task waits until it is
@@ -10026,7 +10040,7 @@ def cmd_lock(a) -> None:
                  if isinstance(x, dict)} if mytask and ptask == mytask else set()
 
         def _answer(name: str) -> tuple[int, str | dict]:
-            rc, said = lockprobe.answer(p, cfg, name, a.shared, a.json)
+            rc, said = lockprobe.answer(p, cfg, name, a.shared, a.json, cpu)
             L = next(x for x in todo if x["res"] == lk.canonical(cfg, name))
             if rc != 0 and L["res"] in whole and lockprobe.pause(p, cfg, name) is None and (
                     cov := hold.covers(L["paths"], shared.holder(p, L["res"], hold.who(mytask), cfg), rspec)):
@@ -10145,7 +10159,7 @@ def cmd_lock(a) -> None:
     if cap:
         if timeout is not None and (timeout == 0 or timeout > cap):
             print(f"ttp lock: --timeout {timeout:.0f} capped to {cap:.0f} s inside a run; if it runs out, "
-                  f"hand off `waiting` with retry_when `ttp lock --probe{' --shared' if a.shared else ''} {what}`",
+                  f"hand off `waiting` with retry_when `ttp lock --probe{mode} {what}`",
                   file=sys.stderr, flush=True)
         capped = not timeout or timeout > cap
         timeout = _bounded(timeout)
@@ -10216,6 +10230,8 @@ def cmd_lock(a) -> None:
             _unwritable(e, L)
         tickets.append(L["ticket"])
 
+    gated: dict[str, str] = {}   # lock name: why its load gate holds a --cpu taker
+
     def _take() -> tuple[list | None, list]:
         # (the held slots of every lock, []) once all are this waiter's, else (None, [(lock, reserved for)]
         # of the ones it waits for). Several are taken only when the turn has come on each, and a slot
@@ -10227,6 +10243,10 @@ def cmd_lock(a) -> None:
             by = lk.reserved_by(L["mark"])
             L["mine"] = bool(by) and by == L["own"]
             by = None if L["mine"] else by
+            if cpu and not L["mine"] and not by and (why := lockprobe.cpu_gate(L["name"], L["paths"])):
+                gated[L["name"]] = why   # a CPU-only taker joins the shared holders only while load allows
+                out.append((L, None))
+                continue
             if by or (len(todo) > 1 and not L["mine"]
                       and not lk.turn(L["where"], L["res"], L["ticket"], L["paths"], past_multi=past_multi)):
                 out.append((L, by))
@@ -10251,6 +10271,9 @@ def cmd_lock(a) -> None:
                     g.close()
                 return None, [(L, None)]
             fs.append(f)
+        if cpu:
+            for L in todo:   # this start counts in the machine's demand until its load shows (remoteload)
+                remoteload.held(L["name"], start=True)
         return fs, []
 
     while True:
@@ -10283,7 +10306,7 @@ def cmd_lock(a) -> None:
                     lk.unreserve(L["mark"], L["own"])
             waited = time.time() - started
             if waited > 5:
-                print(f"ttp lock: got {what}{' (shared)' if a.shared else ''} after {waited / MIN_S:.1f} min",
+                print(f"ttp lock: got {what}{' (cpu-only)' if cpu else ' (shared)' if a.shared else ''} after {waited / MIN_S:.1f} min",
                       file=sys.stderr, flush=True)
             # The lock is held until the command itself has ended. A signal to this process (a
             # timeout, a cancel) is passed on to the command, and the lock is released only once
@@ -10341,7 +10364,7 @@ def cmd_lock(a) -> None:
         if any(lk.dropped(t) for t in tickets):   # its run ended: a reader took its place out of the queue
             _end_wait()
             die(f"the run this waited for has ended, so its place in the queue for {what} was dropped", UPGRADE_BUSY)
-        retry = f"retry_when `ttp lock --probe{' --shared' if a.shared else ''} {what}`"
+        retry = f"retry_when `ttp lock --probe{mode} {what}`"
         if after:
             _end_wait()
             die(f"not waiting for {what} while holding {', '.join(after)}: a resource's own lock comes before its "
@@ -10374,10 +10397,13 @@ def cmd_lock(a) -> None:
                 if by:
                     return f"{L['name']} (reserved for {by})"
                 ahead = len(lk.queued(L["where"], L["res"])) - 1
-                kinds = "; ".join(map(lk.holder_kind, lk.holder_records(L["paths"], p)))
-                return (f"{L['name']}{' (shared)' if a.shared else ''} (held by "
+                recs = lk.holder_records(L["paths"], p)
+                kinds = "; ".join(map(lk.holder_kind, recs))
+                modes = lk.holder_modes(recs)
+                return (f"{L['name']}{' (cpu-only)' if cpu else ' (shared)' if a.shared else ''} (held by "
                         f"{', '.join(lk.holders_now(L['paths'], p)) or 'another task'}"
-                        f"{f'; holder: {kinds}' if kinds else ''}"
+                        f"{f'; holder: {kinds}' if kinds else ''}{f'; holders: {modes}' if modes else ''}"
+                        f"{'; ' + gated[L['name']] if L['name'] in gated else ''}"
                         f"{f'; {ahead} ahead in queue' if ahead > 0 else ''})")
             line = ("waiting as a landing for " if landed_check else "waiting for ") \
                 + "; ".join(_why(L, by) for L, by in blocked)
@@ -10392,7 +10418,7 @@ def cmd_lock(a) -> None:
             _end_wait()
             die(f"{what} stayed busy for {timeout:.0f} s. Hand the task back now: result.json status "
                 f"`waiting`, waiting_for `{what}`, retry_when "
-                f"`ttp lock --probe{' --shared' if a.shared else ''} {what}`", UPGRADE_BUSY)
+                f"`ttp lock --probe{mode} {what}`", UPGRADE_BUSY)
         # Each try also reaps what keeps a lock whose holder is dead (lockreap: the daemon does it too).
         try:
             got = reaper.sweep([x for L, _by in blocked for x in L.get("paths") or []])
@@ -18484,6 +18510,10 @@ def ttp_parser():
     s.add_argument("--shared", action="store_true",
                    help="read mode: run alongside other shared holders; exclusive holders and these exclude each other "
                         "(not for device locks)")
+    s.add_argument("--cpu", action="store_true",
+                   help="CPU-only work (checks, builds, tests): a shared hold that also joins others only while the "
+                        "machine's load is under checks.spill_load_near x its cores; device and plain holders stay "
+                        "exclusive (not for device locks)")
     s.add_argument("--task", default=None,
                    help="probe for this task id: a free lock then also needs config locks.pre_grant_check to "
                         "grant it (default: TTP_TASK)")

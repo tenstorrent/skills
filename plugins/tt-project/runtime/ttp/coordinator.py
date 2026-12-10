@@ -6245,7 +6245,7 @@ def without_lock_probes(probe: Any, gone: set[str], canon: Any = None) -> str | 
 
     def gone_lock(cmd: list[str]) -> bool:
         at = next((i for i in range(1, len(cmd)) if os.path.basename(cmd[i - 1]) == "ttp"), None)
-        args = [x for x in cmd[at:] if x != "--shared"] if at is not None else []
+        args = [x for x in cmd[at:] if x not in ("--shared", "--cpu")] if at is not None else []
         return args[:2] == ["lock", "--probe"] and len(args) == 3 and (canon(args[2]) if canon else args[2]) in gone
 
     keep = [r for r, cmd in zip(raw, steps) if not gone_lock(cmd)]

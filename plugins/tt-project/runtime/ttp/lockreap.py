@@ -607,7 +607,11 @@ def wait_text(w: dict, now: float | None = None, kept: dict | None = None) -> st
             line += "; kept by " + ", ".join(f"pid {x['pid']} (`{x['command'][:80]}`)" for x in k["survivors"][:3])
             line += f" ({k['left']})"
         parts.append(line)
-    return (f"Lock {w['lock']} has a waiter for {_dur(w['waited_s'])} ({w['waiters']} waiting). "
+    live = [h for h in w["holders"] if h]
+    kind = ("an exclusive holder (nothing runs beside it)" if any(not h.get("shared") for h in live)
+            else "CPU-only or read-only holders (a waiter of that kind joins while the machine has free cores)")
+    return (f"Lock {w['lock']} has a waiter for {_dur(w['waited_s'])} ({w['waiters']} waiting"
+            f"{f'; blocked by {kind}' if live else ''}). "
             f"Holder: " + "; ".join(parts) + ".")[:1300] + " " + BOUND_TEXT
 
 
