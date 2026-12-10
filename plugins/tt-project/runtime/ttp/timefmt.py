@@ -180,10 +180,13 @@ def send_stamped(text: str, where, now: float | None = None) -> tuple[str, str]:
     read as the nearest such clock time, so one across midnight is a minute off, not a day."""
     at = datetime.fromtimestamp(time.time() if now is None else now, _tz(where))
     m = re.match(rf"\s*(\d{{1,2}}):(\d{{2}})\s+{re.escape(at.strftime('%Z'))}(?![\w+-])", text)
-    if not m or int(m[1]) > 23 or int(m[2]) > 59:
-        return text, ""
     base = at.replace(second=0, microsecond=0)
-    stamp = base.replace(hour=int(m[1]), minute=int(m[2]))
+    try:
+        stamp = base.replace(hour=int(m[1]), minute=int(m[2])) if m else None
+    except ValueError:   # not a clock time, such as 25:10
+        stamp = None
+    if stamp is None:
+        return text, ""
     off = min(((stamp + timedelta(days=d) - base).total_seconds() for d in (-1, 0, 1)), key=abs)
     if -STAMP_BEHIND_S <= off <= STAMP_AHEAD_S:
         return text, ""

@@ -25056,3 +25056,4 @@ def test_a_leading_stamp_across_midnight_is_read_as_the_nearest_clock_time():
     assert timefmt.send_stamped("23:59 PST rows in.", tz, before) == ("23:59 PST rows in.", "")
     text, why = timefmt.send_stamped("00:01 PST rows in.", tz, before)
     assert text == "23:58 PST rows in." and "3m ahead of" in why, (text, why)
+    assert timefmt.send_stamped("25:10 PST rows in.", tz, before) == ("25:10 PST rows in.", "")
