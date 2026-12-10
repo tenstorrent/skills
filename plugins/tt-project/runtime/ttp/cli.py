@@ -16016,7 +16016,7 @@ def _upgrade(p: Project, auto: bool = False, explicit: bool = False, took_over: 
         if auto:
             release.finish(p, "failed", why=moved[:300])
         die(f"upgrade not applied; the running harness is unchanged. {moved}", 1)
-    taken = sorted(set(left) & set(_git(h, "diff", "--name-only", "-z", "HEAD", merged).split("\0")))
+    taken = sorted(set(left) & set(_git(h, "diff", "--no-renames", "--name-only", "-z", "HEAD", merged).split("\0")))
     if taken:       # a running harness task's uncommitted files are among those the merge writes: git would abort it
         why = (f"a running harness task has uncommitted changes to files this release changes ({', '.join(taken[:5])}); "
                f"the harness is unchanged and still on {old_v} ({old_c})")
