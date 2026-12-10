@@ -690,7 +690,7 @@ JOB_STEP_FAILED = "a step of its detached job failed"   # its driver reported it
 JOB_FAILED = "detached job failed"   # what a `ttp detach --check` exit detach.FAILED_RC found (Daemon._job_failed)
 PROBE_TIMEOUT_S = 60
 CLAIM_EVERY_S = 30   # check_claims: how often due claim checks are re-run
-LANDED_REPROBE_S = 30   # a landing gate reruns after a recorded push at most this often (_start_probe_due)
+LANDED_REPROBE_S = 30   # a landing gate reruns after a recorded push at most this often (_start_stale_result)
 # A child the tick itself waits on (a device runner start, `ttp checks --detach`) runs in a session of
 # its own and is killed whole after this: under a minute, so one never holds a step past STEP_BUDGET_S.
 INLINE_CHILD_S = 25
@@ -4274,7 +4274,7 @@ class Daemon:
         cli_model = model   # the id the agent runs: a long-context form when the window asked for needs it
         if role == "coordinator" and model:
             try:
-                asked = coordsession.probe_due(prov, model)
+                asked = coordsession.stale_result(prov, model)
                 have = coordsession.probe_window(prov, model)
                 cli_model = coordsession.cli_model(self.cfg, model)
                 if asked:
@@ -5726,7 +5726,7 @@ class Daemon:
         job = getattr(self, "_spill_health", None)
         now = time.time()   # a full cycle every EVERY_S; between them only a failed host that is due to retry
         if (now - getattr(self, "_spill_cycle_at", 0.0) >= spillhealth.EVERY_S or any(
-                spillhealth.read(*x).get("fails") and spillhealth.probe_due(*x, now) for x in t)) and not (job and job.is_alive()):
+                spillhealth.read(*x).get("fails") and spillhealth.stale_result(*x, now) for x in t)) and not (job and job.is_alive()):
             self._spill_cycle_at = now
             self._spill_health = threading.Thread(target=spillhealth.cycle, args=(self.p, self.cfg, t, box), daemon=True, name="spill-health")
             self._spill_health.start()
@@ -17618,7 +17618,7 @@ class Daemon:
                 self._deferral_event(t, since, "deferral_expired",
                                      f"its start_when has not passed in {max_days:g} days: {d['when'][:300]}")
             self._drop_stale_probe(t["id"], d["when"])
-            if not self._start_probe_due(t["id"], d["when"], gates.get(str(t["id"])), pushed, now):
+            if not self._start_stale_result(t["id"], d["when"], gates.get(str(t["id"])), pushed, now):
                 continue
             if landed.missing_task_refs(db, d["when"]):
                 continue   # it can never pass: _raise_missing_task_refs raised it, once
@@ -17646,7 +17646,7 @@ class Daemon:
             log(self.p, "lane waits: " + traceback.format_exc().replace("\n", " | ")[:1000])
         self.release_review_holds(now)
 
-    def _start_probe_due(self, tid: int, when: str, gate: dict | None, pushed: float | None, now: float) -> bool:
+    def _start_stale_result(self, tid: int, when: str, gate: dict | None, pushed: float | None, now: float) -> bool:
         """Whether task `tid`'s start_when probe runs now: none of it running, and its cadence
         (startgate.every: a healthy not-yet of an arbitrary command backs off with the wait's length)
         passed since its last run (at most waitpoll.ORDERED_CAP_S for a task of an open user order), or what it
@@ -17738,7 +17738,7 @@ class Daemon:
 
     def _ordered(self, task: dict) -> bool:
         """Whether the task is one of an open user order: its waits are re-checked within waitpoll.ORDERED_CAP_S.
-        Reads the orders afresh and keeps them for _probe_gap and _start_probe_due until the next probe_waiting."""
+        Reads the orders afresh and keeps them for _probe_gap and _start_stale_result until the next probe_waiting."""
         self._ordered_ids = obligations.order_tasks(self.p.db)
         return task["id"] in self._ordered_ids
 

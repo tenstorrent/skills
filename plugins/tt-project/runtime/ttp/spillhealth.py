@@ -14,7 +14,7 @@ cannot run without a copy of its commit, so the import then runs without it.
 
 Results are shared by every project on this machine (checkspill.claim_dir, one file per host and wrapper),
 so a host other projects share is probed once per EVERY_S, by whichever daemon gets its lock first (probe,
-in a thread). A host whose last probe failed is probed again sooner (probe_due: after RETRY_S, doubling with each
+in a thread). A host whose last probe failed is probed again sooner (stale_result: after RETRY_S, doubling with each
 failure in a row up to RETRY_MAX_S; one pass does not reset the count, so a host that flaps keeps backing off),
 so a route that came back returns to the pool in minutes. Each project's daemon then applies them (apply, its
 own step): a failing host gets checkspill's quarantine (kind "health", renewed on each failing result) and one event when it goes out; only
@@ -111,7 +111,7 @@ def check(host: str, wrap: list[str], build: bool = True) -> dict:
     return {"state": "fail", "why": f"{why}: {tail}" if tail else why}
 
 
-def probe_due(host: str, wrap: list[str], build: bool, now: float) -> bool:
+def stale_result(host: str, wrap: list[str], build: bool, now: float) -> bool:
     """Whether `host`'s shared result is old enough to probe again: EVERY_S, or after a failure RETRY_S doubled per
     failure in a row (a pass keeps the count; a second pass in a row clears it; the same shape as checkspill.backoff_s)."""
     r = read(host, wrap, build)
@@ -125,7 +125,7 @@ def probe(targets: list[tuple[str, list[str], bool]], now: float | None = None) 
     thread: it writes only the shared result files."""
     for host, wrap, build in targets:
         now_ = time.time() if now is None else now
-        if not probe_due(host, wrap, build, now_):
+        if not stale_result(host, wrap, build, now_):
             continue
         f = _file(host, wrap, build)
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -134,7 +134,7 @@ def probe(targets: list[tuple[str, list[str], bool]], now: float | None = None) 
                 fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 continue
-            if not probe_due(host, wrap, build, now_):
+            if not stale_result(host, wrap, build, now_):
                 continue
             before, res = read(host, wrap, build), check(host, wrap, build)
             n = int(before.get("fails") or 0)
