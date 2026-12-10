@@ -10289,7 +10289,7 @@ def cmd_lock(a) -> None:
             fs.append(f)
         if cpu:
             for L in todo:   # this start counts in the machine's demand until its load shows (remoteload)
-                remoteload.held(L["name"], start=True)
+                remoteload.held(L["name"], start=True, timeout=remoteload.WATCH_TIMEOUT_S)
         return fs, []
 
     while True:

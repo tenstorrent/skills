@@ -2900,6 +2900,16 @@ def test_a_plain_lock_stays_exclusive_and_the_wait_line_names_the_holder_kind(en
     assert lockprobe.cpu_gate("spill-d", []) == ""
 
 
+def test_cpu_lock_on_a_host_whose_login_hangs_ends_inside_the_probe_limit(env, tmp_path):
+    p = make(env)
+    run_env = _cpu_host(env, p, tmp_path, busy=0.1)
+    (tmp_path / "bin" / "ssh").write_text("#!/bin/sh\nexec sleep 300\n")
+    start = time.monotonic()
+    r = subprocess.run([sys.executable, str(TTP), "lock", "--cpu", "--timeout", "0", "spill-h", "--", "true"],
+                       env=run_env, capture_output=True, text=True, timeout=60)   # the 75 s default would overrun
+    assert r.returncode == 0 and time.monotonic() - start < 60, (r.returncode, r.stderr)
+
+
 def test_the_cpu_gate_reads_a_hosts_load_with_the_short_watch_limit(monkeypatch):
     from pathlib import Path
     from ttp import lockprobe, locks, remoteload
