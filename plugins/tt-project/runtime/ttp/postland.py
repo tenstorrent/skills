@@ -504,7 +504,7 @@ def _spill(p: Project, cmd, sha: str, say, off: str = "", held: bool = False) ->
     from . import checkspill
     try:
         claim, out = checkspill.spill_run(p, p.config(), [cmd], say, f"post-landing checks on {sha[:10]}", off=off,
-                                           held=held)
+                                           **({"held": True} if held else {}))
     except Exception as e:   # noqa: BLE001
         say(f"spill hosts not tried ({e}): the checks run here")
         return None, cmd
@@ -532,6 +532,7 @@ def _spill_while_loaded(p: Project, cmd, sha: str, say, off: str):
     why = _load_why(p, cmd)
     if not why:
         return None, cmd
+    checkspill.LAST_BUSY.clear()   # no pick yet: an earlier run's busy hosts are not this run's
     if not checkspill.hosts(p.config()):
         say(f"{why}; no spill host is configured, falling back locally")
         return None, cmd

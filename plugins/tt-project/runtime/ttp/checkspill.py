@@ -1395,7 +1395,7 @@ def _failed(alias: str, why: str) -> tuple[int, str, str]:
 
 
 _OUT_OF_REACH = ("ssh ", "cannot run ssh", "it lacks", "its probe failed", "its pre-run hook error",
-                 "held, not probed", "its spill re-probe window ended")   # probe and hook
+                 "held, not probed", "its spill re-probe window ended", "its login stalled", "its link was cut")   # probe and hook
 LAST_BUSY: list[str] = []   # the hosts the last pick skipped only as busy (remote_only waits for them)
 LAST_SKIPPED: list[str] = []   # each host the last pick skipped, "host (why)" (hold_here names them)
 _READ: dict[str, tuple[int, float | None]] = {}   # the last probe's (cores, load) per host: pick sizes a run's workers from it
@@ -2468,6 +2468,7 @@ def spill_run(p, cfg: dict, cmds: list, tell, what: str = "", off: str = "", why
     The caller closes the claim once the run ends. `held`: the load guard holds the run here (policy_why)."""
     if not hosts(cfg):
         return None, cmds
+    LAST_BUSY.clear()   # until a pick below: an earlier run's busy hosts are not this run's (hold_here)
     why = policy_why(cfg, off, held) or here_why(cmds, cfg)
     if why:
         note_here(p.name, why, what)

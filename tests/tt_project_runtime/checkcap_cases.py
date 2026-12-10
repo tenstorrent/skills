@@ -14841,7 +14841,7 @@ def test_a_stalled_ssh_login_gets_widening_windows_and_no_failure_mark(env, monk
     free, why, note = checkspill.probe("spill-a")
     assert seen == [30 * (i + 1) for i in range(checkspill.PROBE_TIMEOUT_TRIES)], seen
     assert free == 0 and "not held against it" in why, why
-    assert not why.startswith(checkspill._OUT_OF_REACH), "pick counts it busy (up, slow), not out of reach"
+    assert why.startswith(checkspill._OUT_OF_REACH), "out of reach for this run (a run waiting on busy hosts goes on here)"
     assert checkspill.host_state("spill-a") == {}, "a stalled login does not count toward the failure tally"
 
 
