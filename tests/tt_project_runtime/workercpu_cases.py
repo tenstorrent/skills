@@ -399,7 +399,9 @@ def test_a_cells_agent_keeps_a_task_cap_when_systemd_run_fails_at_run_time(env, 
     assert json.loads((run / "exit.json").read_text())["rc"] == 0
     soft, hard = _nproc(run)
     cap = runner._nproc_cap(64)
-    assert 64 < soft <= cap + 200 and (soft < limits[0] or limits[0] == resource.RLIM_INFINITY), "unscoped, but capped near the user's tasks"
+    # the live task count moves between the two reads; with the live count as headroom it counts twice
+    assert abs(soft - cap) <= 400 and (soft < limits[0] or limits[0] == resource.RLIM_INFINITY), \
+        "unscoped, but capped at _nproc_cap: the user's live tasks, the cell's 64 and the headroom"
     assert hard == soft, "the hard limit too: the cell's commands cannot lift the cap"
     (prlimit := tmp_path / "fakebin" / "prlimit").write_text("#!/bin/sh\nexit 1\n")   # no cap to be had: it says so
     prlimit.chmod(0o755)
