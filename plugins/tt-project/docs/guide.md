@@ -5006,12 +5006,12 @@ Workers can read Slack links you paste, using your Slack connector if you have o
   - The watcher never takes a slow link for a dead one. `ttp bridge watch` (every 30 s) checks each box's
     forwarded ports in one login. Its probe's time limit is five times the slowest of the last eight
     check logins' round trips, within `health.probe_floor_s` (6) and `health.probe_cap_s` (30) seconds.
-    A session is restarted only after `health.misses` (3) checks in a row failed, never on one; an
+    A session is restarted only after `health.misses` (3, at least 2) checks in a row failed, never on one; an
     answering check starts the count over. A box that cannot be reached counts the same way. A session
     whose ssh moved more than a keepalive's bytes in the last `health.active_s` (60) seconds is never
     restarted: the watcher reads the ssh process's byte count (Linux `/proc`, macOS `nettop`; unknown counts
     as moving), and the box-side cleanup (the relay's too) leaves a session whose connections through the
-    forwarded ports moved data that recently (`ss`; without it the cleanup works as before). The first
+    forwarded ports moved data that recently (`ss`; a flow under 4 KB in all is a client retrying a dead forward and does not count; without it the cleanup works as before). The first
     sample of a new ssh counts as moving, so recovery after a network change can take up to a minute.
     Each restart is one JSON line in `bridge-restarts.log` (time, service, box, reason, round trip seen,
     probe limit), and `ttp bridge status` shows the restarts of the last hour with the latest reason.

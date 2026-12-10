@@ -501,11 +501,16 @@ held() {   # the port has a listener, whether or not this account can see its pr
     awk -v a="$(printf '0100007F:%04X' "$1")" '$2 == a && $4 == "0A" {f = 1} END {exit !f}' /proc/net/tcp
   fi
 }
-moving() {   # an established connection to a forwarded port moved data in the last $act s (no ss: unknown, not moving)
+moving() {   # a forwarded port's established flow carries real data, sent or received in the last $act s (no ss: unknown, not moving)
   [ "$act" -gt 0 ] 2>/dev/null && command -v ss >/dev/null 2>&1 || return 1
+  # a flow under 4 KB in all is a client retrying a dead forward, not traffic (shortcut: flows without byte counts pass on recency alone)
   ss -Htni 2>/dev/null | awk -v ps="$ports" -v w="$act" 'BEGIN {n = split(ps, a, " "); for (i = 1; i <= n; i++) p[a[i]] = 1}
-    $1 == "ESTAB" {split($4, l, ":"); split($5, r, ":"); hit = (l[1] == "127.0.0.1" && (l[2] in p)) || (r[1] == "127.0.0.1" && (r[2] in p)); next}
-    hit {for (i = 1; i <= NF; i++) if ($i ~ /^last(snd|rcv):/) {split($i, v, ":"); if (v[2] + 0 < w * 1000) f = 1}}
+    /^[^ \t]/ {split($4, l, ":"); split($5, r, ":"); hit = $1 == "ESTAB" && ((l[1] == "127.0.0.1" && (l[2] in p)) || (r[1] == "127.0.0.1" && (r[2] in p))); next}
+    hit {new = 0; b = 0; hb = 0
+      for (i = 1; i <= NF; i++) {split($i, v, ":")
+        if ($i ~ /^last(snd|rcv):/ && v[2] + 0 < w * 1000) new = 1
+        if ($i ~ /^bytes_(acked|received):/) {hb = 1; b += v[2]}}
+      if (new && (!hb || b >= 4096)) f = 1}
     END {exit !f}'
 }
 any_held() { for q in $ports; do held "$q" && return 0; done; return 1; }

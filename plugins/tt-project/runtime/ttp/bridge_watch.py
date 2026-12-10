@@ -270,8 +270,8 @@ def restart(t: dict, platform: str) -> str:
 
 
 def session_pid(t: dict, platform: str) -> str | None:
-    """The pid of the bridge session's ssh (its service's newest ssh child: the relay's current login); None
-    when it has none (not running, or in its random start wait)."""
+    """The pid of the bridge session's ssh (its service's newest ssh child, the relay's current login, else the service
+    itself when it is an ssh); None when it has none (not running, or in its random start wait)."""
     from . import bridge
     if platform == "darwin":
         r = bridge._run(["launchctl", "print", f"gui/{os.getuid()}/{t['service']}"])
@@ -280,6 +280,8 @@ def session_pid(t: dict, platform: str) -> str | None:
         r = bridge._run(["systemctl", "--user", "show", "-p", "MainPID", "--value", "--", _unit(t)])
         pid = re.fullmatch(r"\s*([1-9]\d*)\s*", r.stdout)
     ssh = pid and bridge._run(["pgrep", "-n", "-x", "-P", pid.group(1), "ssh"]).stdout.split()
+    if pid and not ssh and bridge._run(["ps", "-o", "comm=", "-p", pid.group(1)]).stdout.strip().endswith("ssh"):
+        return pid.group(1)   # a service that is the ssh itself, not a relay with an ssh child
     return ssh[0] if ssh else None
 
 

@@ -127,10 +127,12 @@ HEALTH = {"misses": 3, "active_s": 60, "probe_floor_s": 6, "probe_cap_s": 30}   
 def _health(v) -> dict:
     """bridge.health: {"misses": checks in a row that must fail before a session is restarted (3), "active_s": a
     session that moved bytes this recently is never cut (60), "probe_floor_s" and "probe_cap_s": the bounds of the
-    box-side probe's time limit, which grows with the measured round trip (6 and 30)}."""
+    box-side probe's time limit, which grows with the measured round trip (6 and 30)}. misses is at least 2."""
     if not isinstance(v, dict) or set(v) - set(HEALTH) or not all(isinstance(x, int) and not isinstance(x, bool)
                                                                    and x >= 1 for x in v.values()):
         raise BadConfig(f"health: an object of whole numbers >= 1, from {', '.join(HEALTH)}")
+    if v.get("misses", 3) < 2:
+        raise BadConfig("health: misses is at least 2 (a single missed check never restarts a session)")
     out = {**HEALTH, **v}
     if out["probe_floor_s"] > out["probe_cap_s"]:
         raise BadConfig("health: probe_floor_s is at most probe_cap_s")

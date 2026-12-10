@@ -3214,6 +3214,8 @@ def test_bridge_watch_spares_a_session_still_logging_in(tmp_path, monkeypatch):
             if argv[0] == "pgrep":
                 assert argv[-2:] == ["4242", "ssh"]   # the service's own ssh child, by exact name
                 return subprocess.CompletedProcess(argv, 0 if ps["pgrep"] else 1, ps["pgrep"], "")
+            if argv[:3] == ["ps", "-o", "comm="]:   # the service itself is a relay, not an ssh
+                return subprocess.CompletedProcess(argv, 0, "python3\n", "")
             if argv[0] == "ps":
                 assert argv[-1] == "4250"
                 return subprocess.CompletedProcess(argv, 0, ps["etime"], "")
@@ -3957,7 +3959,7 @@ def test_bridge_relay_clean_reports_the_session_the_box_left_for_moving_bytes(mo
 
 
 def test_bridge_cleanup_leaves_a_session_alone_whose_forwards_moved_bytes_lately(tmp_path):
-    # cells: moving-kept, quiet-ended, act-off-ended, other-port-traffic-ignored
+    # cells: moving-kept, quiet-ended, act-off-ended, other-port-traffic-ignored, retry-flow-ignored, big-flow-kept, closing-socket-ignored
     import os
     import shutil
     import subprocess
@@ -3982,7 +3984,13 @@ def test_bridge_cleanup_leaves_a_session_alone_whose_forwards_moved_bytes_lately
     for rows, act, kept in ((flow.format(s=500, r=900), 60, True),          # data went through a second ago
                             (flow.format(s=70000, r=90000), 60, False),     # silent for over a minute
                             (flow.format(s=500, r=900), 0, False),          # the guard is switched off
-                            ("ESTAB 0 0 127.0.0.1:9 127.0.0.1:50000\n\t cubic lastsnd:5 lastrcv:5\n", 60, False)):
+                            ("ESTAB 0 0 127.0.0.1:9 127.0.0.1:50000\n\t cubic lastsnd:5 lastrcv:5\n", 60, False),
+                            # a client retrying a dead forward: fresh, but a banner's worth of bytes
+                            (flow.replace("lastack", "bytes_acked:90 bytes_received:60 lastack").format(s=5, r=5), 60, False),
+                            (flow.replace("lastack", "bytes_acked:900000 bytes_received:60 lastack").format(s=5, r=5), 60, True),
+                            # a closing socket listed after an unrelated flow is not that flow's traffic
+                            ("ESTAB 0 0 127.0.0.1:9 127.0.0.1:50000\n\t cubic lastsnd:5 lastrcv:5\n"
+                             "CLOSE-WAIT 0 0 127.0.0.1:PORT 127.0.0.1:50001\n\t cubic lastsnd:5 lastrcv:5\n", 60, False)):
         holder, port = _port_holder("sshd: u@notty")
         try:
             r = run(port, rows, act)
@@ -4008,7 +4016,7 @@ def test_bridge_config_health_is_validated_and_the_relay_gets_the_active_window(
     assert bridge.parse(json.loads(json.dumps(box)))["health"] == bridge.HEALTH
     cfg = bridge.parse({**json.loads(json.dumps(box)), "health": {"misses": 5, "active_s": 90}})
     assert cfg["health"] == {**bridge.HEALTH, "misses": 5, "active_s": 90}
-    for bad in ({"misses": 0}, {"misses": "3"}, {"misses": True}, {"nap": 3}, [], {"probe_floor_s": 40}, {"probe_cap_s": 2}):
+    for bad in ({"misses": 0}, {"misses": 1}, {"misses": "3"}, {"misses": True}, {"nap": 3}, [], {"probe_floor_s": 40}, {"probe_cap_s": 2}):
         with pytest.raises(bridge.BadConfig, match="health"):
             bridge.parse({**json.loads(json.dumps(box)), "health": bad})
     base = bridge.service_argv(bridge.parse(json.loads(json.dumps(box))), "box-1", "auto")
@@ -4034,3 +4042,26 @@ def test_bridge_status_shows_the_restarts_of_the_last_hour(tmp_path, monkeypatch
     (tmp_path / "bridge-restarts.log").write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
     line = bridge_watch.heal_lines("darwin")[1]
     assert line == "  restarts in the last hour: 2 (last: svc-b, box not reachable for 3 checks in a row, round trip 0.45s)"
+
+
+def test_bridge_watch_session_pid_is_the_ssh_child_else_the_service_when_it_is_an_ssh(monkeypatch):
+    # cells: ssh-child, service-is-ssh, service-is-relay-without-ssh, no-service
+    import subprocess
+    from ttp import bridge, bridge_watch
+
+    def run_with(main, child, comm):
+        def fake(argv, **kw):
+            out = ""
+            if argv[0] == "systemctl":
+                out = f"{main}\n"
+            elif argv[0] == "pgrep":
+                out = f"{child}\n" if child else ""
+            elif argv[0] == "ps":
+                out = f"{comm}\n"
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        monkeypatch.setattr(bridge, "_run", fake)
+        return bridge_watch.session_pid({"service": "svc", "unit": "svc.service"}, "linux")
+    assert run_with(100, 200, "python3") == "200"
+    assert run_with(100, "", "ssh") == "100"
+    assert run_with(100, "", "python3") is None
+    assert run_with(0, "", "ssh") is None
