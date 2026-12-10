@@ -459,7 +459,8 @@ def handoff(db, cfg: dict | None, task: dict, new: str, text: str, now: float | 
 
 def fallbacks(p, now: float | None = None) -> list[int]:
     """Post the fallback outcome line (outcome_line) for each armed task no reply delivered to its
-    chat within its bound (_replied). The message ids."""
+    chat within its bound (_replied); a blocked hand-off that landed nothing and needs no step from the user folds
+    into the chat's digest as one plain line instead, never its wait text. The message ids posted."""
     from . import msgparts
     now = time.time() if now is None else now
     due = []
@@ -475,10 +476,23 @@ def fallbacks(p, now: float | None = None) -> list[int]:
             p.db.set_kv(FALLBACK_KV, keep)
     out: list[int] = []
     for item in due:
-        out += msgparts.post(p.db, outcome_line(item, item.get("facts") or {}),
-                             chat=None if item.get("chat") == "all" else item.get("chat"),
-                             kind="reply", severity="normal", ref=FALLBACK_REF)
+        facts = item.get("facts") or {}
+        line = outcome_line(item, facts)
+        chat = None if item.get("chat") == "all" else item.get("chat")
+        if facts.get("status") != "blocked" or facts.get("landed") or "Needs from you" in line:
+            out += msgparts.post(p.db, line, chat=chat, kind="reply", severity="normal", ref=FALLBACK_REF)
+        else:   # a blocked hand-off that landed nothing and asks nothing of the user is no outcome: one plain line, no wait text
+            plain = f"#{item['task']} " + " ".join(str(item.get("title") or "").split())
+            plain = f"{plain[:200]}: {outcome_words(facts)}"
+            if not _folded(p.db, item["chat"], plain):
+                routine(p, item["chat"], plain, "hand-off outcome", now)
     return out
+
+
+def _folded(db, chat, text: str) -> bool:
+    """Whether the chat's digest already holds this plain line."""
+    held = ((db.kv(KV) or {}).get("held") or {}).get(chat or "all") or []
+    return any(i.get("text") == text for i in held)
 
 
 def _replied(db, item: dict) -> bool:

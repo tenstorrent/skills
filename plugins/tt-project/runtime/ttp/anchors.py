@@ -75,6 +75,16 @@ def retry_anchor(task: dict) -> list | None:
     return [*without(task_labels(task)), label("when", probe[:PROBE_MAX])] if probe and probe.lower() != "now" else None
 
 
+def probe_wait(task: dict) -> str:
+    """The model-free probe a blocked task waits on ('' for none): its `when` anchor, or a hand-off's `retry_when`
+    the sweep has yet to anchor. The daemon requeues the task when the probe passes, so nothing else clears it."""
+    a = anchor(task)
+    if a:
+        return a[1] if a[0] == "when" else ""
+    labels = retry_anchor(task)
+    return anchor({"labels": labels})[1] if labels else ""
+
+
 def without(labels: list) -> list:
     return [lb for lb in labels if not (isinstance(lb, str) and lb.startswith(PREFIX))]
 

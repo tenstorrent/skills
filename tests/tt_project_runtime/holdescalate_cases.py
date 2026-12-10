@@ -403,3 +403,22 @@ def test_a_blocked_hand_off_with_a_retry_when_probe_is_an_anchored_hold_the_swee
     assert anchors.retry_anchor(p.db.task(a)) is None, "already anchored"
     assert [r["task"] for r in anchors.stale(p.db, {"coordinator": {"hold_max_h": 0.0001}}, time.time() + 7200,
                                               anchors.track(p.db, time.time()))] == [b, spent]
+
+
+def test_hold_escalate_leaves_a_blocked_task_on_its_own_retry_when_probe_alone(env):
+    """A blocked hand-off whose retry_when probe has not passed yet (exit 1), anchored or not, is waiting on
+    that probe: it is neither escalated nor requeued. One with no probe and no cited rule still escalates."""
+    from ttp import holdescalate as he
+    p = make(env)
+    now = time.time()
+    anchored = _he_hold(p, now, 40, "waiting for the shipping window to open", title="anchored")
+    p.db.update_task(anchored, labels=["waits:when:test -e /x/ok || exit 1"])
+    unanchored = _he_hold(p, now, 40, "waiting for the shipping window to open", title="unanchored")
+    p.db.update_task(unanchored, result=json.dumps({"status": "blocked", "retry_when": "test -e /y/ok || exit 1"}))
+    bare = _he_hold(p, now, 40, "waiting for the shipping window to open", title="bare")
+    for step in (0, 301, 900):
+        done = he.run(p.db, {}, now + step)
+        assert {d["task"] for d in done} <= {bare}, done
+    assert {p.db.task(t)["status"] for t in (anchored, unanchored)} == {"blocked"}
+    assert [e["task"] for e in _he_events(p)] == [bare]
+    assert p.db.task(bare)["status"] == "queued"

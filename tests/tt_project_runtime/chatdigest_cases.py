@@ -564,9 +564,9 @@ def test_a_reply_naming_each_finished_task_disarms_all_their_fallbacks(env, monk
 
 def test_a_reply_naming_tasks_before_they_ended_leaves_their_fallbacks_armed(env, monkeypatch):
     """A reply naming tasks before their last runs ended ('task #N will fix it') is not their outcome:
-    when they then end blocked with no later reply, each outcome line still posts."""
+    when they then end failed with no later reply, each outcome line still posts."""
     from ttp import chatdigest
-    p, tasks = _cd_three_reported(env, monkeypatch, "", -60, new="blocked")
+    p, tasks = _cd_three_reported(env, monkeypatch, "", -60, new="failed")
     assert len(chatdigest.fallbacks(p, time.time() + chatdigest.DEFAULT_FALLBACK_S + 60)) == 3
     lines = [m["text"] for m in p.db.q("SELECT text FROM messages WHERE ref=? ORDER BY id", (chatdigest.FALLBACK_REF,))]
     assert [l.split(" ", 1)[0] for l in lines] == [f"#{t['id']}" for t in tasks]
@@ -1118,3 +1118,32 @@ def test_a_wait_that_ran_out_of_tries_needs_the_user_only_when_it_waited_on_them
     owed_stale = stale.replace(what, "the user's reply")
     w = handback.need_wait(p.db, owed_tid, owed_stale)
     assert w["kind"] == "user" and handback.need_line(owed_tid, owed_stale, w) == f"\nNeeds from you: {owed_stale}", w
+
+
+def test_a_deferred_hand_off_that_landed_nothing_never_posts_its_wait_text_to_the_chat(env, monkeypatch):
+    """The fallback for a blocked hand-off that landed nothing and needs nothing from the user folds into the
+    chat's digest as one plain line (once), with none of its wait text, and posts nothing to the chat; one
+    the coordinator already answered by naming the task gets no line at all; one that landed, or that needs
+    a step from the user, still posts."""
+    from ttp import chatdigest, pushq
+    monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "on")
+    p = make(env)
+    p.set_config("coordinator.chat_digest_h", 2)
+    raw = "waiting on the soak to finish; resumes once its probe passes"
+    a = _cd_task(p, "blocked, no user step", chat="c1")
+    b = _cd_task(p, "answered by the coordinator", chat="c1")
+    c = _cd_task(p, "needs the user", chat="c1")
+    pushq._reply(p.db, b, "blocked", "Held.", raw)
+    p.db.post("out", f"Task #{b['id']} is waiting; nothing is needed from you.", chat="c1", kind="reply")
+    for t in (a, a):   # the same task handed off blocked twice
+        pushq._reply(p.db, t, "blocked", "Held.", raw)
+    chatdigest.handoff(p.db, None, c, "blocked", "Held.", facts={
+        "need": "run the Mac upgrade", "wait": {"kind": "user", "text": "waits on the user"}})
+    now = time.time()
+    got = chatdigest.fallbacks(p, now + chatdigest.DEFAULT_FALLBACK_S + 60)
+    posted = [p.db.one("SELECT text FROM messages WHERE id=?", (i,))["text"] for i in got]
+    assert len(posted) == 1 and "Needs from you: run the Mac upgrade" in posted[0], posted
+    held = p.db.kv(chatdigest.KV)["held"]["c1"]
+    assert [h["text"] for h in held] == [f"#{a['id']} blocked, no user step: blocked, not landed"], held
+    assert not any(raw in m["text"] or "waits on the coordinator" in m["text"]
+                   for m in p.db.q("SELECT text FROM messages WHERE direction='out'"))
