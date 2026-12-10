@@ -248,3 +248,68 @@ def test_copy_lane_rsync_wrapper_on_path_routes_bridge_copies_and_leaves_others(
     (tmp_path / "rsync.log").unlink()
     _lane_stubs(tmp_path, monkeypatch, rcs=(23,))
     assert rsync("-a", "bridge-box:/f", "/d").returncode == 23, "the real rsync's exit code comes back"
+
+
+def _site_stubs(tmp_path, monkeypatch, trust_ok=True):
+    """The lane stubs with every box behind a forward, and an ssh that logs each call (`-G` aside) and fails the
+    box-to-box login check (a command ending in `true`) unless `trust_ok`."""
+    log = _lane_stubs(tmp_path, monkeypatch, crossing=("box-a", "box-b", "box-c"))
+    ssh = tmp_path / "stubs" / "ssh"
+    ssh.write_text('#!/bin/sh\ncase " $* " in *" -G "*) echo hostname 127.0.0.1; exit 0;; esac\n'
+                   f'echo "$@" >> {tmp_path}/ssh.log\n'
+                   + ('' if trust_ok else 'case "$*" in *" true") exit 255;; esac\n'))
+    monkeypatch.setenv("TTP_COPY_SITES", '{"s1": ["box-a", "box-b"], "s2": ["box-c"]}')
+    return log, tmp_path / "ssh.log"
+
+
+def test_copy_lane_runs_a_same_site_copy_on_the_source_box_and_takes_no_slot(tmp_path, monkeypatch):
+    from ttp import copylane, locks, shared
+    log, ssh = _site_stubs(tmp_path, monkeypatch)
+    held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "another copy")   # the lane is busy
+    try:
+        assert copylane.run("rsync", ["-a", "box-a:/src/dir", "u@box-b:/dst/"]) == 0
+        assert copylane.run("rsync", ["-a", "--bwlimit=100", "box-a:/src/dir", "u@box-b:/dst/"]) == 0
+    finally:
+        held.close()
+    assert not _lane_calls(log), "no local rsync, no bytes through this host"
+    calls = _lane_calls(ssh)
+    opts = "-o BatchMode=yes -o ForwardAgent=no"
+    assert calls[0] == f"{opts} -o ConnectTimeout=10 box-a ssh {opts} -o ConnectTimeout=10 u@box-b true"
+    assert calls[1] == f"{opts} box-a rsync -e 'ssh {opts}' --bwlimit=250 --partial -a /src/dir u@box-b:/dst/"
+    assert len(calls) == 3 and "--partial -a --bwlimit=100" in calls[2], "the login is checked once per host pair"
+
+
+def test_copy_lane_keeps_other_copies_on_the_lane(tmp_path, monkeypatch):
+    from ttp import copylane
+    log, ssh = _site_stubs(tmp_path, monkeypatch)
+    monkeypatch.setenv("TTP_COPY_BULK_MB", "0")
+    (tmp_path / "f").write_text("x")
+    for args in (["box-a:/x", "box-c:/y"],                      # another site
+                 ["box-a:/x", "box-d:/y"],                      # a host no site names
+                 ["box-a:/x", "box-a:/y"],                      # the same host
+                 ["-e", "ssh -F cfg", "box-a:/x", "box-b:/y"],  # the caller's own command
+                 ["--files-from=/list", "box-a:/x", "box-b:/y"],
+                 [str(tmp_path / "f"), "box-b:/y"]):            # an upload
+        assert copylane.run("rsync", args) == 0
+    assert not _lane_calls(ssh), "no box ran anything"
+    assert len(_lane_calls(log)) == 6
+    monkeypatch.delenv("TTP_COPY_SITES")
+    assert copylane.run("rsync", ["box-a:/x", "box-b:/y"]) == 0 and not _lane_calls(ssh)
+
+
+def test_copy_lane_falls_back_to_the_lane_once_when_the_source_box_cannot_log_in(tmp_path, monkeypatch, capsys):
+    from ttp import copylane
+    log, ssh = _site_stubs(tmp_path, monkeypatch, trust_ok=False)
+    for _ in range(2):
+        assert copylane.run("rsync", ["-a", "box-a:/x", "box-b:/y"]) == 0
+    assert len(_lane_calls(ssh)) == 1, "one login check; the failure is kept"
+    assert _lane_calls(log) == ["--bwlimit=250 --partial -a box-a:/x box-b:/y"] * 2
+    assert capsys.readouterr().err.count("cannot log in") == 1
+
+
+def test_copy_lane_env_carries_the_sites_only_when_configured():
+    import json
+    from ttp import copylane
+    assert "TTP_COPY_SITES" not in copylane.env({"copy": {"lane": True, "sites": {"s": []}}})
+    got = copylane.env({"copy": {"sites": {"s": ["a", "b", 3], "bad": "x"}}})
+    assert json.loads(got["TTP_COPY_SITES"]) == {"s": ["a", "b"]}

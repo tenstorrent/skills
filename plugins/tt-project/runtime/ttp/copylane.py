@@ -13,10 +13,15 @@ flag copy_lane or the project turns it on:
   host-wide slots (default 1) in arrival order, for all projects; it never times out into running anyway.
 Downloads and small copies skip the queue. A copy whose route does not cross a forward, a local copy and
 copy.lane off run the real tool untouched.
+An rsync between two remote hosts that config copy.sites (site name -> host names) puts in one site runs on the
+source box as `ssh SRC rsync ... DST:PATH` (agent forwarding off, BatchMode): no bytes cross the bridge, so it takes
+no slot. A BatchMode login from the source box to the destination is tried first and its result kept per host pair;
+a failed one, an unknown site or a caller option that names a local file runs the copy through the lane as before.
 """
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import re
 import shlex
@@ -27,6 +32,8 @@ import time
 from . import netwait, util
 
 ENV_LANE, ENV_SLOTS, ENV_BULK, ENV_RATE = "TTP_COPY_LANE", "TTP_COPY_SLOTS", "TTP_COPY_BULK_MB", "TTP_COPY_RATE_KBPS"
+ENV_SITES = "TTP_COPY_SITES"   # JSON {site: [host, ...]}: set only when copy.sites names some
+TRUST_OK_S, TRUST_FAIL_S, TRUST_TIMEOUT_S = 3600, 600, 35
 FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings that have it
 MARK = "# tt-project rsync wrapper"
 RESOURCE = "bridge-copy"
@@ -48,10 +55,16 @@ def env(cfg: dict | None) -> dict[str, str]:
     switch, the host-wide slots, the upload size (MB) over which a copy queues, and the rate cap (KB/s)."""
     c = (cfg or {}).get("copy")
     c = c if isinstance(c, dict) else {}
-    return {ENV_LANE: "1" if str(c.get("lane", False)).strip().lower() in ("1", "true", "on", "yes") else "0",
-            ENV_SLOTS: str(int(util.num_in(c.get("slots", SLOTS), 1, 64, SLOTS))),
-            ENV_BULK: str(int(util.num_in(c.get("bulk_mb", BULK_MB), 0, 10 ** 7, BULK_MB))),
-            ENV_RATE: str(int(util.num_in(c.get("rate_kbps", RATE_KBPS), 0, 10 ** 7, RATE_KBPS)))}
+    out = {ENV_LANE: "1" if str(c.get("lane", False)).strip().lower() in ("1", "true", "on", "yes") else "0",
+           ENV_SLOTS: str(int(util.num_in(c.get("slots", SLOTS), 1, 64, SLOTS))),
+           ENV_BULK: str(int(util.num_in(c.get("bulk_mb", BULK_MB), 0, 10 ** 7, BULK_MB))),
+           ENV_RATE: str(int(util.num_in(c.get("rate_kbps", RATE_KBPS), 0, 10 ** 7, RATE_KBPS)))}
+    sites = c.get("sites")
+    sites = {str(k): [h for h in v if isinstance(h, str)] for k, v in sites.items() if isinstance(v, list)} \
+        if isinstance(sites, dict) else {}
+    if any(sites.values()):
+        out[ENV_SITES] = json.dumps(sites, sort_keys=True)
+    return out
 
 
 def ring_gate(cfg: dict, project: str, raw: dict | None) -> dict:
@@ -138,6 +151,62 @@ def crosses_bridge(host: str, ssh_words: list[str] | None = None, depth: int = 3
         return False
     return any(netwait.loopback(h := netwait._hop_host(hop)) or crosses_bridge(h, ssh_words, depth - 1)
                for hop in jump.split(","))
+
+
+LOCAL_FILE_OPTS = {"-e", "--rsh", "--files-from", "--exclude-from", "--include-from", "--read-batch",
+                   "--write-batch", "--only-write-batch", "--log-file"}   # name a local command or file: not for the box
+
+
+def same_site(a: str, b: str) -> bool:
+    """Whether config copy.sites (kept in the environment) lists the two different hosts under one site."""
+    sites = util.loads_dict(os.environ.get(ENV_SITES))
+    return a != b and any(isinstance(h, list) and a in h and b in h for h in sites.values())
+
+
+def box_to_box(tool: str, args: list[str], ops: list[int], given: dict[str, str], ssh: list[str]) -> list[str] | None:
+    """The command that runs this rsync on its source box (`ssh SRC rsync ... DST:PATH`), None when the copy is not
+    from one remote host to another of the same site, names a local file or command, or the source box cannot log in
+    to the destination."""
+    if tool != "rsync" or len(ops) < 2 or LOCAL_FILE_OPTS & set(given):
+        return None
+    pre = [re.match(r"^([^/:]+):", args[i]) for i in ops]
+    if not all(pre):
+        return None
+    srcs, dst = {m.group(1) for m in pre[:-1]}, pre[-1].group(1)
+    if len(srcs) != 1 or not same_site(remote_host(args[ops[0]]) or "", remote_host(args[ops[-1]]) or ""):
+        return None
+    inner = list(args)
+    for i, m in zip(ops[:-1], pre):
+        inner[i] = args[i][m.end():]
+    inner = ["rsync", "-e", "ssh -o BatchMode=yes -o ForwardAgent=no", *capped(tool, inner, given, _setting(ENV_RATE, RATE_KBPS))]
+    src = srcs.pop()
+    if not trusted(ssh, src, dst):
+        return None
+    return [*ssh, "-o", "BatchMode=yes", "-o", "ForwardAgent=no", src, shlex.join(inner)]
+
+
+def trusted(ssh: list[str], src: str, dst: str) -> bool:
+    """Whether a BatchMode login from `src` to `dst` works, asked once per host pair and kept for an hour
+    (a failure for ten minutes) in the shared locks folder; a failed one is said once, when it is asked."""
+    from . import project, shared
+    path, key, now = shared.root() / "copy-trust.json", f"{src} {dst}", time.time()
+    seen = util.read_dict(path).get(key)
+    if isinstance(seen, list) and len(seen) == 2 and now - util.as_float(seen[0], 0) < (TRUST_OK_S if seen[1] else TRUST_FAIL_S):
+        return bool(seen[1])
+    hop = ["-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ConnectTimeout=10"]
+    try:
+        rc = subprocess.run([*ssh, *hop, src, shlex.join(["ssh", *hop, dst, "true"])], stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=TRUST_TIMEOUT_S).returncode
+    except (OSError, subprocess.SubprocessError):
+        rc = 255
+    if rc:
+        print(f"ttp copy: {src} cannot log in to {dst} without a new key (exit {rc}); copying through the lane",
+              file=sys.stderr, flush=True)
+    try:
+        project.write_json(path, {**util.read_dict(path), key: [now, rc == 0]})
+    except OSError:
+        pass
+    return rc == 0
 
 
 def local_mb(paths: list[str], over_mb: float, max_files: int = 200000) -> float:
@@ -244,6 +313,18 @@ def _wait_turn(who: str):
         locks.dequeue(ticket)
 
 
+def _retrying(argv: list[str], tries: int) -> int:
+    """Run `argv`; after a cut transport run it again (it resumes) up to `tries` times in all; the last exit code."""
+    for n in range(1, tries + 1):
+        rc = subprocess.call(argv, preexec_fn=_child_dies_with_us)
+        rc = 128 - rc if rc < 0 else rc   # killed by a signal: the shell's 128+signal
+        if rc not in RETRY_RC or n == tries or rc == 255 and n == 3:   # a login that fails is not worth 8 tries
+            return rc
+        print(f"ttp copy: {argv[0]} cut (exit {rc}); resuming, try {n + 1} of {tries}", file=sys.stderr, flush=True)
+        time.sleep(min(BACKOFF_S * n, 6 * BACKOFF_S))
+    return rc
+
+
 def run(tool: str, args: list[str]) -> int:
     """Run `tool args` as the module says; the real tool's exit code (the last try's, after retries)."""
     real = real_tool(tool)
@@ -264,6 +345,9 @@ def run(tool: str, args: list[str]) -> int:
         return plain()
     if tool == "scp" and {"-S", "-D"} & set(given) or not ssh or os.path.basename(ssh[0]) != "ssh":
         return plain()
+    direct = box_to_box(tool, args, ops, given, ssh)
+    if direct:
+        return _retrying(direct, TRIES)
     if not any(crosses_bridge(h, ssh) for h in dict.fromkeys(h for h in hosts if h)):
         return plain()
     upload = hosts[-1] is not None and not any(hosts[:-1]) and len(ops) > 1
@@ -274,15 +358,7 @@ def run(tool: str, args: list[str]) -> int:
     try:
         argv = [real, *capped(tool, args, given, _setting(ENV_RATE, RATE_KBPS))]
         stdin_list = "-" in (given.get("--files-from"), given.get("--exclude-from"), given.get("--include-from"))
-        tries = TRIES if tool == "rsync" and not stdin_list else 1
-        for n in range(1, tries + 1):
-            rc = subprocess.call(argv, preexec_fn=_child_dies_with_us)
-            rc = 128 - rc if rc < 0 else rc   # killed by a signal: the shell's 128+signal
-            if rc not in RETRY_RC or n == tries or rc == 255 and n == 3:   # a login that fails is not worth 8 tries
-                return rc
-            print(f"ttp copy: {tool} cut (exit {rc}); resuming, try {n + 1} of {tries}", file=sys.stderr, flush=True)
-            time.sleep(min(BACKOFF_S * n, 6 * BACKOFF_S))
-        return rc
+        return _retrying(argv, TRIES if tool == "rsync" and not stdin_list else 1)
     finally:
         if held is not None:
             held.close()
