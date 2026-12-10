@@ -1,6 +1,6 @@
 """A repeat high or critical event a coordinator turn already met and decided nothing on is folded, not a new turn.
 
-Each coordinator turn records, per high or critical event it met, the event's signature (turngate.event_key: kind,
+Each coordinator turn records, per high or critical event it met, the event's signature (turngate.material_key: kind,
 source, task, severity, its text with numbers masked, its task's status) and whether the turn decided anything. A later event with the same
 signature within `coordinator.high_fold_window_s` (default 6 h; 0 turns this off) after a turn that
 decided nothing on it is marked handled without a model run and counted in wake_decisions (gate `repeat`):
@@ -49,7 +49,7 @@ def record(db, cfg: dict, event_ids: list[int], decided: bool, run: int | None =
         return 0
     seen = {s: v for s, v in (db.kv(KEY) or {}).items() if isinstance(v, dict) and now - float(v.get("ts", 0)) < 86400}
     for r in rows:
-        seen[turngate.event_key(r)] = {"ts": now, "noop": not decided, "run": run}
+        seen[turngate.material_key(r)] = {"ts": now, "noop": not decided, "run": run}
     keep = sorted(seen.items(), key=lambda kv: float(kv[1].get("ts", 0)))[-MAX_SEEN:]
     db.set_kv(KEY, dict(keep))
     return len(rows)
@@ -91,7 +91,7 @@ def screen(db, cfg: dict, queued: list[dict], now: float) -> list[dict]:
         row = by_id.get(e["id"])
         if not row or eventhold.hot(db, [e], now):
             continue
-        prev = seen.get(turngate.event_key(row))
+        prev = seen.get(turngate.material_key(row))
         if prev and prev.get("noop") and now - float(prev.get("ts", 0)) < keep:
             folded.append(e)
         elif _self_waiting(db, row):

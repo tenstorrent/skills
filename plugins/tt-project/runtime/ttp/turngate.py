@@ -45,7 +45,7 @@ def event_rows(db, event_ids: list[int]) -> list[dict]:
         f"LEFT JOIN tasks t ON t.id=e.task WHERE e.id IN ({','.join('?' * len(event_ids))})", list(event_ids))]
 
 
-def event_key(r: dict) -> str:
+def material_key(r: dict) -> str:
     """An event's material signature: what it says, numbers masked (costs, counts, times), and
     the state of the task it names now."""
     return _h([r["kind"], r["source"], r["task"], r["severity"],
@@ -53,7 +53,7 @@ def event_key(r: dict) -> str:
 
 
 def event_keys(db, event_ids: list[int]) -> list[str]:
-    return sorted({event_key(r) for r in event_rows(db, event_ids)})
+    return sorted({material_key(r) for r in event_rows(db, event_ids)})
 
 
 def background(db, wake_fp: str) -> str:
