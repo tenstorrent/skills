@@ -143,7 +143,7 @@ def test_a_remote_checks_host_is_read_shown_and_alerted_on_never_this_hosts_load
     _overloaded_host(monkeypatch, load=(1.0, 1.0, 1.0), demand=1.0)
     monkeypatch.setenv("TTP_CHECKS_LOAD_GUARD", "1")
     reads = {"checkhost": (90.0, 64), "pushhost": (2.0, 16)}
-    monkeypatch.setattr(remoteload, "reading", lambda h: reads.get(h))
+    monkeypatch.setattr(remoteload, "reading", lambda h, **k: reads.get(h))
     cfg = {"delivery": {"checks_host": "checkhost",
                         "push_checks": [{"run": "pytest tests", "host": "pushhost"}, {"run": "true", "host": "local"},
                                         "git diff --check"]}}
@@ -169,5 +169,5 @@ def test_a_remote_checks_host_is_read_shown_and_alerted_on_never_this_hosts_load
     assert "checkhost" not in s["remote"] and not hostload.overloaded(s)
     assert w.step(s, hostload.HOLD_S + 60) == ("clear", None)
     # With no checks host set, nothing remote is read.
-    monkeypatch.setattr(remoteload, "reading", lambda h: pytest.fail("no remote read"))
+    monkeypatch.setattr(remoteload, "reading", lambda h, **k: pytest.fail("no remote read"))
     assert hostload.snapshot({})["remote"] == {}

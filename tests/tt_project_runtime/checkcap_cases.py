@@ -12775,7 +12775,7 @@ def test_local_push_checks_still_take_a_checks_slot_and_never_read_a_remote_host
     host-wide cap and test slots); no remote host is read."""
     from ttp import push, remoteload
     p = make(env)
-    monkeypatch.setattr(remoteload, "reading", lambda h: pytest.fail("no remote read"))
+    monkeypatch.setattr(remoteload, "reading", lambda h, **k: pytest.fail("no remote read"))
     calls = []
     monkeypatch.setattr(push, "check_slot", lambda head, say, priority="", proj=None, repo=None: calls.append(priority) or "slot")
     assert push.run_slot(push.check_list(["pytest tests", {"run": "true", "host": "local"}]), "abc", print,
