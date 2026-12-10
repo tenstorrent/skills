@@ -5472,7 +5472,7 @@ def _cmd_checks(a) -> None:
                 # A detached run gives each check a group of its own, so a stop ends it with ttp checks.
                 group = bool(getattr(a, "own_group", False))
                 env = {**push.check_env("checks", run_dir=getattr(a, "check_run_dir", None), lock=lock), **child_env,
-                       "PWD": cwd, **({checkreap.MARKER: reap_tok} if reap_tok else {}),
+                       "PWD": cwd, **({checkreap.MARKER: checkreap.carried(reap_tok)} if reap_tok else {}),
                        **({pooladmit.WALL_ENV: f"{ran_since:.0f}:{wall:.0f}"} if deadline else {})}
                 judge_env = dict(env)   # a rerun of the failing tests records no suite durations
                 # A plain local pytest run records the files it passed: a preempted run's rerun skips them.
@@ -5641,7 +5641,7 @@ def _cmd_checks(a) -> None:
                 py_cwds = {str(c): top if _in_place(c) else str(clean.path) for c in py_checks}
                 tmp_fd = bool(getattr(a, "own_group", False)) and getattr(a, "tmp_fd", None) is not None
                 env = {**push.check_env("checks", run_dir=getattr(a, "check_run_dir", None), lock=lock), **child_env,
-                       **({checkreap.MARKER: reap_tok} if reap_tok else {})}
+                       **({checkreap.MARKER: checkreap.carried(reap_tok)} if reap_tok else {})}
                 print(f"ttp checks: rerunning {len(new_tests)} added test(s) {addedtests.ROUNDS} times each "
                       f"with: {', '.join(map(str, py_checks))}", flush=True)
                 out.write(f"$ {', '.join(map(str, py_checks))} (rerun of the added tests: "
@@ -8116,7 +8116,7 @@ def _checks_reaped(out, tok: str, record, clean, rc) -> None:
 def _reap_check(proc: subprocess.Popen, group: bool, kw: dict) -> None:
     """End what the finished check `proc` left running (checkreap) and say so in its log."""
     from . import checkreap
-    tok = (kw.get("env") or {}).get(checkreap.MARKER, "")
+    tok = (kw.get("env") or {}).get(checkreap.MARKER, "").split(",")[0]   # this run's token; an outer run's follows it
     own = (proc.pid,) if group else ()   # the check's own group, with or without a token: _end_check leaves a member of it that ignored SIGTERM
     found, left = checkreap.reap(tok, own, str(kw.get("cwd") or ""), groups=own)
     _REAPED["procs"] += found

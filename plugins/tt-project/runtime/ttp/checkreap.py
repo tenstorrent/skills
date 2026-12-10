@@ -64,22 +64,37 @@ def _inside(path: str, root: str) -> bool:
     return bool(root) and (path == root or path.startswith(root.rstrip("/") + "/"))
 
 
+def carried(tok: str) -> str:
+    """The marker value a check of run `tok` gets: the run's token, then the marker this process already
+    carries (it runs inside an outer run), so the outer run finds the check even when this runner is gone."""
+    return ",".join(filter(None, (tok, os.environ.get(MARKER, ""))))
+
+
+def _carries(environ: bytes, tok: str) -> bool:
+    """Whether the environment block `environ` marks a check of run `tok`."""
+    prefix = f"{MARKER}=".encode()
+    return any(e.startswith(prefix) and tok.encode() in e[len(prefix):].split(b",") for e in environ.split(b"\0"))
+
+
+def _mine(pid: int) -> bool:
+    """Whether `pid` is a process of this user."""
+    try:
+        return (PROC / str(pid)).stat().st_uid == os.getuid()
+    except OSError:
+        return False
+
+
 def tied(pid: int, tok: str, pgids=(), root: str = "", tmp: str = "") -> bool:
     """Whether live process `pid` of this user belongs to the check run `tok`: its environment
-    carries the token, or it is in one of the run's check groups with its working directory in
+    carries the token (alone or beside an outer run's), or it is in one of the run's check groups with its working directory in
     `root`, or, in any group, its working directory or an argument is in `tmp`, the run's own managed
     scratch (a test that started it with an environment of its own and a session of its own).
     A zombie, another user's process or an unreadable one never is."""
     st = _stat(pid)
-    if not tok or st is None or st[0] in ("Z", "X"):
+    if not tok or st is None or st[0] in ("Z", "X") or not _mine(pid):
         return False
     try:
-        if (PROC / str(pid)).stat().st_uid != os.getuid():
-            return False
-    except OSError:
-        return False
-    try:
-        if f"{MARKER}={tok}".encode() in (PROC / str(pid) / "environ").read_bytes().split(b"\0"):
+        if _carries((PROC / str(pid) / "environ").read_bytes(), tok):
             return True
     except OSError:
         pass
@@ -104,7 +119,7 @@ def _inside_run(tok: str) -> bool:
     """Whether this process itself was started carrying run `tok` (its environment at exec, which a
     later os.environ change never alters): one of that run's checks, never its runner."""
     try:
-        return f"{MARKER}={tok}".encode() in (PROC / "self" / "environ").read_bytes().split(b"\0")
+        return _carries((PROC / "self" / "environ").read_bytes(), tok)
     except OSError:
         return False
 
@@ -127,7 +142,7 @@ def members(tok: str, pgids=(), root: str = "", tmp: str = "", groups=()) -> lis
         if not name.isdigit() or int(name) in mine:
             continue
         st = _stat(int(name))
-        if tied(int(name), tok, pgids, root, tmp) or st and st[0] not in ("Z", "X") and st[1] in groups:
+        if tied(int(name), tok, pgids, root, tmp) or st and st[0] not in ("Z", "X") and st[1] in groups and _mine(int(name)):
             out.append(int(name))
     return out
 

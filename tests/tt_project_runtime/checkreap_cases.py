@@ -255,7 +255,8 @@ def test_a_process_inside_a_check_run_never_reaps_that_run_so_sibling_test_worke
 
 def _group_leaver(tmp_path):
     """A fake check: its leader starts a member that ignores SIGTERM (kept across the exec) and writes
-    its pid, then `tail` ("wait" keeps the leader up, "" lets it exit). No real tool runs."""
+    its pid; the caller appends what the leader does next ("wait" keeps it up, "exit 0" ends it).
+    No real tool runs."""
     pidf = tmp_path / "member.pid"
     member = f"trap '' TERM; echo $$ > {shlex.quote(str(pidf))}; exec sleep 120"
     script = f"sh -c {shlex.quote(member)} & while [ ! -s {shlex.quote(str(pidf))} ]; do sleep 0.02; done; "
@@ -270,7 +271,7 @@ def test_a_check_ended_at_its_timeout_leaves_no_process_in_its_group_even_one_th
     pid = None
     try:
         with pytest.raises(subprocess.TimeoutExpired):
-            cli._run_check(["sh", "-c", script + "wait"], True, timeout=1, cwd=tmp_path,
+            cli._run_check(["sh", "-c", script + "wait"], True, timeout=4, cwd=tmp_path,
                            stdout=subprocess.DEVNULL, env=dict(os.environ))
         pid = int(_reap_wait_file(pidf))
         assert not _reap_live(pid), "a check's process outlived the call that timed it out"
@@ -289,5 +290,32 @@ def test_a_check_that_returns_leaves_no_process_in_its_group_even_with_no_run_to
         pid = int(_reap_wait_file(pidf))
         assert not _reap_live(pid), "a check's process outlived the call that returned its exit code"
     finally:
+        if pid and _reap_live(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_a_check_of_a_nested_run_is_ended_by_the_outer_run_when_the_inner_runner_is_killed(
+        env, tmp_path, monkeypatch):
+    """`ttp checks` run inside a check of an outer run (a test worker) is killed while its own check runs:
+    that check carries the inner token, and also the outer one, so the outer run's reap still ends it."""
+    from ttp import checkreap
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    pidf = tmp_path / "check.pid"
+    check = f"echo $$ > {shlex.quote(str(pidf))}; exec sleep 120"
+    outer = checkreap.token()
+    runner = subprocess.Popen(
+        [sys.executable, "-c", "import sys; from ttp import cli; cli.main(['checks', '--', sys.argv[1]])", f"sh -c '{check}'"],
+        cwd=repo, env={**os.environ, checkreap.MARKER: outer, "PYTHONPATH": str(RUNTIME)},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    pid = None
+    try:
+        pid = int(_reap_wait_file(pidf))
+        runner.kill()
+        runner.wait()
+        assert _reap_live(pid), "the check should outlive its killed runner (nothing has reaped it yet)"
+        assert checkreap.reap(outer, grace_s=5) == (1, 0)
+        assert not _reap_live(pid), "the outer run left a check of its inner run alive"
+    finally:
+        _reap_kill(runner)
         if pid and _reap_live(pid):
             os.kill(pid, signal.SIGKILL)

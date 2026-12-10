@@ -107,7 +107,7 @@ def test_ttp_checks_rerun_stopped_at_the_wall_cap_is_a_timeout_not_a_skip(env, t
     # The main run passes; the rerun of the added test hangs past the run's wall-time cap.
     from ttp import cli
     run, runs = _added_repo(env, tmp_path, monkeypatch,
-                            "\n\ndef test_new():\n    import time\n    if _bump():\n        time.sleep(300)\n")
+                            "\n\ndef test_new():\n    import time\n    if _bump():\n        time.sleep(10)\n")
     monkeypatch.setenv("TTP_CHECKS_WALL_CAP_S", "8")
     t0 = time.time()
     with pytest.raises(SystemExit) as e:
