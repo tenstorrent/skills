@@ -567,10 +567,8 @@ def _outlives(env: dict, base: Path) -> bool:
     """Whether env is this project's own work that outlives its run by design: a `ttp detach` job, detached
     checks or a detached push, and what they started."""
     from .leftoverchecks import OUTLIVES
-    from .push import RUN_LOCK_FD_ENV
     there = env.get("TTP_PROJECT") or ""
-    return (bool(there) and Path(there).resolve() == base
-            and any(env.get(k) for k in (*OUTLIVES, RUN_LOCK_FD_ENV)))
+    return bool(there) and Path(there).resolve() == base and any(env.get(k) for k in OUTLIVES)
 
 
 def end_scope(base: str | Path, cg: str | None, keep=frozenset(), term_s: float = TERM_S) -> list[dict]:

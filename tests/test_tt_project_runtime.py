@@ -46994,6 +46994,8 @@ def test_after_push_and_git_hooks_receive_no_managed_scratch(env, tmp_path, monk
         assert not any(prefix in value for value in recorded.values()), recorded
     assert 'TTP_CHECKS_TMP_FD' not in json.loads(seen.read_text())
     assert 'TTP_CHECK_OUTPUT_DIR' not in json.loads(seen.read_text())
+    if kind == 'detached':   # what a detached push starts outlives the run that asked for it
+        assert json.loads(hook_seen.read_text()).get('TTP_OUTLIVES_RUN') == '1'
 
 
 # ---- detached jobs: requested vs used (jobuse.py) ----

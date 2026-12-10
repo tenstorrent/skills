@@ -6047,9 +6047,10 @@ def _start(p: Project, marker: Path, m: dict, lock, env: dict, nice: int = 0, wa
         env = checkdirs.environment(output, env)
         # The guard is the check scratch's lifetime lock: the checks inherit it on purpose (checkdirs), so
         # their scratch outlives no process that uses it. The run lock is the push process's alone
-        # (keep_run_lock_here).
+        # (keep_run_lock_here). It and all it starts outlive the run that asked for it (OUTLIVES_RUN_ENV).
         env.update(PYTHONPATH=str(Path(__file__).resolve().parents[1]), TTP_PROJECT=str(p.base),
-                   TTP_CHECKS_TMP_FD=str(guard.fileno()), **{RUN_LOCK_FD_ENV: str(lock.fileno())})
+                   TTP_CHECKS_TMP_FD=str(guard.fileno()),
+                   **{RUN_LOCK_FD_ENV: str(lock.fileno()), locks.OUTLIVES_RUN_ENV: "1"})
         _log_line(log, f"starting the push process for marker {marker}")
         with open_append_or_null(log, "ab") as out:
             child = subprocess.Popen([sys.executable, "-m", "ttp", "push", "--marker", str(marker),
