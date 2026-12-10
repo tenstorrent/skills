@@ -88,6 +88,11 @@ def named_apart(title1: str, title2: str) -> bool:
     return False
 
 
+def digit_names(title: str) -> set[str]:
+    """The words of a title that contain a digit, whole: boxa04 and nodeb04, host-1a and host-1b are other names."""
+    return set(re.findall(r"[\w.-]*\d[\w.-]*", (title or "").lower()))
+
+
 def _stem(w: str) -> str:
     for suffix in ("ing", "ed", "s"):
         if w.endswith(suffix) and len(w) - len(suffix) >= 3:
@@ -172,6 +177,9 @@ def similar(title1: str, spec1: str, title2: str, spec2: str, usual: frozenset =
     shared parameters and title subject that the parameters rule needs."""
     if named_apart(title1, title2):
         return False
+    d1, d2 = digit_names(title1), digit_names(title2)
+    if d1 and d2 and d1 != d2:
+        return False   # the same words on other machines or numbers are other work
     spec1, spec2 = content(spec1), content(spec2)
     t1, t2 = release_targets(f"{title1} {spec1}"), release_targets(f"{title2} {spec2}")
     if t1 and t2 and not t1 & t2:
@@ -326,19 +334,20 @@ def same_day(entry: dict, where=None, now: float | None = None) -> bool:
         datetime.fromtimestamp(time.time() if now is None else now, tz).date()
 
 
-def matches(db, title: str, spec: str, where=None, skip=None, now: float | None = None) -> list[dict]:
-    """Every ledger entry new work (title, spec) repeats, newest first, leaving out `skip` (see match)."""
+def matches(db, title: str, spec: str, where=None, skip=None, now: float | None = None, keep=None) -> list[dict]:
+    """Every ledger entry new work (title, spec) repeats, newest first, leaving out `skip` (see match)
+    and the entries `keep`, when given, returns false for."""
     ledger = entries(db, where, now)
     usual = common(ledger)
     skips = {str(x) for x in skip} if isinstance(skip, (set, list, tuple)) else {str(skip)}
-    return [e for e in ledger if str(e["id"]) not in skips
+    return [e for e in ledger if str(e["id"]) not in skips and (keep is None or keep(e))
             and similar(title, spec or "", e["title"], e["spec"], usual)]
 
 
-def match(db, title: str, spec: str, where=None, skip=None, now: float | None = None) -> dict | None:
+def match(db, title: str, spec: str, where=None, skip=None, now: float | None = None, keep=None) -> dict | None:
     """The ledger entry new work repeats: today's settled results first, then the newest. `skip` is
-    the task the new one continues (or a set of ids: its lineage)."""
-    hits = matches(db, title, spec, where, skip, now)
+    the task the new one continues (or a set of ids: its lineage); `keep` filters entries (see matches)."""
+    hits = matches(db, title, spec, where, skip, now, keep)
     if not hits:
         return None
     today = [e for e in hits if e["outcome"] in SETTLED and same_day(e, where, now)]

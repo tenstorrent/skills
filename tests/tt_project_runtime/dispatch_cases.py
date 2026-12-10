@@ -2814,6 +2814,24 @@ def test_task_add_queues_the_same_words_on_other_resources_and_refuses_the_same_
     assert "near duplicate" in problem, problem
     assert coord.apply(p, [{**add, "title": "Roll out the new build now", "resources": ["nodeb04"]}]) == []
     assert p.db.q("SELECT COUNT(*) n FROM tasks")[0]["n"] == 2
+    # A lone string names one resource, not its letters.
+    one = {"type": "task_add", "title": "Audit the old cache files", "spec": spec, "resources": "zonec01"}
+    assert coord.apply(p, [one]) == []
+    assert "near duplicate" in coord.apply(p, [{**one, "title": "Audit the old cache files now"}])[0]
+
+
+def test_task_add_after_a_failed_task_on_another_machine_is_not_already_tried(env):
+    """The already-tried ledger reads titles' numbered names whole and weighs resources, so a rollout on
+    another box is new work, while the same box is still refused."""
+    from ttp import coordinator as coord
+    p = make(env)
+    spec = "Roll the new build out, check it and report."
+    first = p.db.add_task("Rollout boxa04: new build", spec, kind="work", labels=["resource:boxa04"])
+    p.db.update_task(first, status="failed")
+    other = {"type": "task_add", "title": "Rollout nodeb04: new build", "spec": spec, "resources": ["nodeb04"]}
+    assert coord.apply(p, [other]) == []
+    again = {"type": "task_add", "title": "Rollout boxa04: new build", "spec": spec, "resources": ["boxa04"]}
+    assert "already tried" in coord.apply(p, [again])[0]
 
 
 def test_dispatch_holds_daemon_reviews_of_one_unchanged_subject_but_not_a_re_review(env):

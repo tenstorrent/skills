@@ -3298,7 +3298,10 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                             f"add 'differs from #{fold[2]['id']}: <how>' to the spec and force: true")
                     notes.append(f"task_add {title[:80]!r}: forced past follow-up {fold[0]['id']} folded into "
                                  f"#{fold[2]['id']}")
-                hit = tried.match(db, title, a.get("spec") or "", p, skip=skip)
+                mine = set(_resource_names(a.get("resources") or [], t, [])
+                           + _resource_names(a.get("resources_read") or [], t, []))
+                hit = tried.match(db, title, a.get("spec") or "", p, skip=skip, keep=lambda e: not (
+                    mine and (theirs := task_resources(db.task(e["id"]) or {})) and mine != theirs))
                 if hit and hit["outcome"] in (*tried.REACHED, "done") and not a.get("force"):
                     notes.append(f"task_add {title[:80]!r}: not queued, already done: {tried.describe(hit, p)}; "
                                  f"that result stands (was: refused as already tried)")
@@ -3308,9 +3311,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if hit:
                     notes.append(f"task_add {title[:80]!r}: forced past {tried.describe(hit, p)}")
                 if not a.get("force"):
-                    same = similar_task(db, title, a.get("spec") or "", skip=skip,
-                                        resources=set(_resource_names([*(a.get("resources") or []),
-                                                                       *(a.get("resources_read") or [])], t, [])))
+                    same = similar_task(db, title, a.get("spec") or "", skip=skip, resources=mine)
                     if same and a.get("kind") == "review" and same["kind"] == "review" \
                             and _review_target(p, _draft_review(a.get("depends_on") or [], a.get("spec") or "")) \
                             != _review_target(p, same):
@@ -5152,7 +5153,7 @@ def looks_same(title1: str, spec1: str, title2: str, spec2: str) -> bool:
         return True
     if tried.named_apart(title1, title2):
         return False
-    n1, n2 = (set(re.findall(r"[\w.-]*\d[\w.-]*", t.lower())) for t in (title1, title2))   # whole names: boxa04 is not nodeb04
+    n1, n2 = tried.digit_names(title1), tried.digit_names(title2)   # whole names: boxa04 is not nodeb04
     if n1 and n2 and n1 != n2:
         return False
     tj = tried._jaccard(_words(title1), _words(title2))
