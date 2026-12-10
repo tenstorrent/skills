@@ -8278,7 +8278,7 @@ class Daemon:
             self.observe("daemon:push-audit", pushclaim.gap_text(g), "normal", key=pushclaim.gap_key(g), whole=True)
         stuck = pushclaim.stuck_waits(db, now)
         for w in stuck:
-            self.observe("daemon:push-audit", f"task {w['task']} ({w['title'][:80]}) has waited {w['hours']} h for a push "
+            self.observe("daemon:push-audit", f"task {w['task']} ({w['title']}) has waited {w['hours']} h for a push "
                          "record of its claimed push: this host cannot read the remote", "normal",
                          key=f"push-wait:{w['task']}", whole=True)
         if not missing and not stuck:

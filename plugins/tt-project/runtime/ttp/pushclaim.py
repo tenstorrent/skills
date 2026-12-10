@@ -832,9 +832,10 @@ def _check_marker(p, c: dict, cache: dict) -> tuple[str, str]:
         if state == UNKNOWN and no_credential(said):   # its failed record decides; the remote was never read
             unread = f"{c['source']} ended {status or 'without an outcome'} ({why[:200]}) and " \
                      f"{short_ref(*to)} could not be read here ({said})"
-            if row := next((q for q in queue_claims(p, int(m.get("task") or 0)) if q["head"] == head), None):   # landed another way
+            tid = int(m.get("task") or 0)
+            if row := next((q for q in queue_claims(p, tid) if q["head"] == head), None):   # landed another way
                 return CONFIRMED, f"{head[:12]} landed through the push queue ({row['queue_status']}) after {c['source']} ended {status} ({said})"
-            return _marker_local(p, c, UNVERIFIABLE, unread, int(m.get("task") or 0))
+            return _marker_local(p, c, UNVERIFIABLE, unread, tid)
         if state == UNKNOWN:
             return state, said
     return (MISSING if m.get("exit") is not None else UNVERIFIABLE), (
