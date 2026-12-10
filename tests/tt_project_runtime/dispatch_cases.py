@@ -2775,6 +2775,7 @@ def test_titles_naming_different_boxes_are_no_duplicates_but_the_same_box_is(env
     assert supersede.duplicate_of(p.db, p.db.task(other)) is None
     assert supersede.duplicate_of(p.db, p.db.task(same))["id"] == first
     assert not coord.looks_same("Check host-1a health", spec, "Check host-1b health", spec)
+    assert not coord.looks_same("Rollout box-04: new build", spec, "Rollout node-04: new build", spec)
     assert coord.looks_same("Check host-1a health now", spec, "Check host-1a health", spec)
     assert coord.similar_task(p.db, "Rollout nodeb04: new build", spec, skip=other) is None
     assert coord.similar_task(p.db, "Rollout boxa04: new build", spec, skip=first)["id"] == same
@@ -2796,9 +2797,23 @@ def test_tasks_naming_different_resources_are_no_duplicates(env):
     p.db.x("UPDATE tasks SET status='cancelled' WHERE id=?", (bare,))
     assert coord.similar_task(p.db, "Roll out the new build", spec, resources={"zonec01"}) is None
     assert coord.similar_task(p.db, "Roll out the new build", spec, resources={"nodeb04"})["id"] == other
-    cli.main(["task", "demo", "add", "cli job", "--resources", "boxa04,nodeb04"])
+    cli.main(["task", "demo", "add", "cli job", "--resources", "boxa04, nodeb04"])
     row = p.db.one("SELECT * FROM tasks WHERE title='cli job'")
     assert coord.task_resources(row) == {"boxa04", "nodeb04"}
+
+
+def test_task_add_queues_the_same_words_on_other_resources_and_refuses_the_same_resources(env):
+    """The task_add near-duplicate check weighs the resources the new task names, read ones included."""
+    from ttp import coordinator as coord
+    p = make(env)
+    spec = "Roll the new build out, check it and report."
+    add = {"type": "task_add", "title": "Roll out the new build", "spec": spec,
+           "resources": ["boxa04"], "resources_read": ["logsc01"]}
+    assert coord.apply(p, [add]) == []
+    problem = coord.apply(p, [{**add, "title": "Roll out the new build now"}])[0]
+    assert "near duplicate" in problem, problem
+    assert coord.apply(p, [{**add, "title": "Roll out the new build now", "resources": ["nodeb04"]}]) == []
+    assert p.db.q("SELECT COUNT(*) n FROM tasks")[0]["n"] == 2
 
 
 def test_dispatch_holds_daemon_reviews_of_one_unchanged_subject_but_not_a_re_review(env):

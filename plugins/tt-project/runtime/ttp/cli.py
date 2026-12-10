@@ -12880,7 +12880,7 @@ def add_task(p, a) -> tuple[int, str]:
     from .budget import task_default_usd
     from .coordinator import _resource_names
     problems: list = []
-    names = _resource_names([r for r in (a.resources or "").split(",") if r.strip()], "add", problems)
+    names = _resource_names([r.strip() for r in (a.resources or "").split(",") if r.strip()], "add", problems)
     if problems:
         raise ValueError("; ".join(problems))
     tid = p.db.add_task(a.title, a.spec or "", kind=a.kind or "work", tier=a.tier, priority=a.priority, origin="user",

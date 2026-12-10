@@ -3309,7 +3309,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     notes.append(f"task_add {title[:80]!r}: forced past {tried.describe(hit, p)}")
                 if not a.get("force"):
                     same = similar_task(db, title, a.get("spec") or "", skip=skip,
-                                        resources=set(_resource_names(a.get("resources") or [], t, [])))
+                                        resources=set(_resource_names([*(a.get("resources") or []),
+                                                                       *(a.get("resources_read") or [])], t, [])))
                     if same and a.get("kind") == "review" and same["kind"] == "review" \
                             and _review_target(p, _draft_review(a.get("depends_on") or [], a.get("spec") or "")) \
                             != _review_target(p, same):
@@ -5151,7 +5152,7 @@ def looks_same(title1: str, spec1: str, title2: str, spec2: str) -> bool:
         return True
     if tried.named_apart(title1, title2):
         return False
-    n1, n2 = (set(re.findall(r"\w*\d[\w.-]*", t.lower())) for t in (title1, title2))   # whole names: boxa04 is not nodeb04
+    n1, n2 = (set(re.findall(r"[\w.-]*\d[\w.-]*", t.lower())) for t in (title1, title2))   # whole names: boxa04 is not nodeb04
     if n1 and n2 and n1 != n2:
         return False
     tj = tried._jaccard(_words(title1), _words(title2))
