@@ -17073,7 +17073,7 @@ class Daemon:
         once per set with a new member."""
         db, now = self.p.db, time.time()
         for t in db.q("SELECT * FROM tasks WHERE status='blocked' AND labels NOT LIKE '%\"waits:%'"):
-            if held := anchors.adopt(t):   # a worker's blocked hand-off with a retry_when probe: held on it
+            if held := anchors.retry_anchor(t):   # a worker's blocked hand-off with a retry_when probe: held on it
                 db.update_task(t["id"], labels=held)
         rows = db.q("SELECT * FROM tasks WHERE status='blocked' AND labels LIKE '%\"waits:%'")
         self._sweep_setting_holds(rows, now)

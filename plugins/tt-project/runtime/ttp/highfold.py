@@ -86,7 +86,7 @@ def _self_waiting(db, e: dict) -> bool:
     if not t or t.get("status") != "blocked":
         return False
     a = anchors.anchor(t)
-    return bool(a[0] != "ask" if a else anchors.deferred(t) or anchors.adopt(t))
+    return bool(a[0] != "ask" if a else anchors.deferred(t) or anchors.retry_anchor(t))
 
 
 def screen(db, cfg: dict, queued: list[dict], now: float) -> list[dict]:
