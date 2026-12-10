@@ -36,16 +36,24 @@ def window(cfg: dict) -> float:
         return 86400.0
 
 
-def event_keys(db, event_ids: list[int]) -> list[str]:
-    """Each event's material signature: what it says, numbers masked (costs, counts, times), and
-    the state of the task it names now."""
+def event_rows(db, event_ids: list[int]) -> list[dict]:
+    """The events with the status of the task each names now (`status`)."""
     if not event_ids:
         return []
-    rows = db.q(f"SELECT e.kind, e.source, e.task, e.severity, e.text, t.status FROM events e "
-                f"LEFT JOIN tasks t ON t.id=e.task WHERE e.id IN ({','.join('?' * len(event_ids))})",
-                list(event_ids))
-    return sorted({_h([r["kind"], r["source"], r["task"], r["severity"],
-                       " ".join(_NUM.sub("#", r["text"] or "").split()), r["status"]]) for r in rows})
+    return [dict(r) for r in db.q(
+        f"SELECT e.id, e.kind, e.source, e.task, e.severity, e.text, t.status FROM events e "
+        f"LEFT JOIN tasks t ON t.id=e.task WHERE e.id IN ({','.join('?' * len(event_ids))})", list(event_ids))]
+
+
+def event_key(r: dict) -> str:
+    """An event's material signature: what it says, numbers masked (costs, counts, times), and
+    the state of the task it names now."""
+    return _h([r["kind"], r["source"], r["task"], r["severity"],
+               " ".join(_NUM.sub("#", r["text"] or "").split()), r["status"]])
+
+
+def event_keys(db, event_ids: list[int]) -> list[str]:
+    return sorted({event_key(r) for r in event_rows(db, event_ids)})
 
 
 def background(db, wake_fp: str) -> str:
