@@ -6878,15 +6878,15 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
                 slot = checkcap.Slot()
                 slot.spill = claim
                 return slot
-            line = next(filter(None, (checkspill.hold_here(c, spill_cfg, prio) for c in cmds)), "")
-            if line and line not in told:
-                told.add(line)
-                tell(line)
-            held_tries += 1
-            if not _spill_wait(run_dir, out, checkspill.held_backoff_s(spill_cfg, held_tries - 1), waiting, moved,
-                               yielder, start if foreground and p else None):
-                return None
-            continue
+            if line := next(filter(None, (checkspill.hold_here(c, spill_cfg, prio) for c in cmds)), ""):
+                if line not in told:
+                    told.add(line)
+                    tell(line)
+                held_tries += 1
+                if not _spill_wait(run_dir, out, checkspill.held_backoff_s(held_tries - 1), waiting, moved,
+                                   yielder, start if foreground and p else None):
+                    return None
+                continue   # else no spill host is up and busy: over the load limit it goes on here
         # A live realtime stream on this host (occupancy.py) holds new runs here: a run that may spill tries the
         # spill hosts (each asked the same, checkspill.pick); else, or with none free, it waits holding nothing
         # here and looks again about every 15 s, until the stream's quiet window passed.

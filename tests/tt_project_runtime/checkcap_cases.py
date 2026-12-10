@@ -14682,6 +14682,7 @@ def _max_load_project(env, monkeypatch, load, cap=4):
     monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
     monkeypatch.setattr(checkspill, "local_load", lambda: load)
     checkspill.LAST_SKIPPED[:] = ["spill-a (busy: its cores are full)"]
+    checkspill.LAST_BUSY[:] = ["spill-a"]
     return p
 
 
@@ -14736,23 +14737,46 @@ def test_an_urgent_run_may_run_only_its_smoke_checks_here_over_the_max_load(env,
     assert checkspill.held_here("pytest -q tests/smoke", p.config(), 1)
 
 
-def test_the_max_load_wait_ends_when_no_spill_host_is_usable(env, monkeypatch):
-    """All spill hosts held, down or backed off: the run goes on here instead of waiting for nothing."""
+def test_the_max_load_wait_ends_when_no_spill_host_is_up_and_busy(env, monkeypatch):
+    """Every spill host held, down or kept off (the last pick found none busy): the run goes on here instead of
+    waiting for nothing; with delivery.checks_local_fallback false it still waits."""
     from ttp import checkspill
     p = _max_load_project(env, monkeypatch, 9.0)
-    monkeypatch.setattr(checkspill, "_usable_host", lambda alias: False)
-    assert checkspill.held_here("pytest tests", p.config(), 3) == ""
-    monkeypatch.setattr(checkspill, "_usable_host", lambda alias: True)
-    assert checkspill.held_here("pytest tests", p.config(), 3)
+    assert checkspill.hold_here("pytest tests", p.config(), 3)
+    checkspill.LAST_BUSY.clear()
+    assert checkspill.hold_here("pytest tests", p.config(), 3) == ""
+    p.set_config("delivery.checks_local_fallback", False)
+    assert "delivery.checks_local_fallback is false" in checkspill.hold_here("pytest tests", p.config(), 3)
 
 
-def test_the_held_wait_backs_off_from_the_spill_delay_to_ten_minutes(env):
+def test_the_held_wait_backs_off_from_a_minute_to_ten_minutes():
     from ttp import checkspill
-    p = make(env)
-    p.set_config("delivery.checks_spill_after_s", 60)
-    waits = [checkspill.held_backoff_s(p.config(), n) for n in range(6)]
+    waits = [checkspill.held_backoff_s(n) for n in range(6)]
     assert waits[:4] == [60, 120, 240, 480] and waits[4:] == [600, 600]
-    assert checkspill.held_backoff_s(p.config(), 10 ** 6) == 600
+    assert checkspill.held_backoff_s(10 ** 6) == 600
+
+
+def test_ttp_checks_waits_for_a_spill_host_over_the_max_load_then_runs_here_once_none_is_busy(
+        env, tmp_path, monkeypatch):
+    """cli._checks_slot: over delivery.checks_local_max_load with a spill host up but busy it waits (60 s, then
+    120 s) for a spill host and takes no slot here; once the last pick found none busy it takes its slot here."""
+    import io
+    from ttp import checkspill, cli
+    p = _max_load_project(env, monkeypatch, 9.0)
+    waits, picks = [], []
+
+    def pick(*a, **k):
+        picks.append(1)
+        if len(picks) >= 3:
+            checkspill.LAST_BUSY.clear()   # the host went down: nothing busy to wait for
+        return None
+    monkeypatch.setattr(checkspill, "pick", pick)
+    monkeypatch.setattr(cli, "_spill_wait", lambda run_dir, out, secs, *a, **k: waits.append(secs) or True)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    slot = cli._checks_slot(p, run_dir, io.StringIO(), "f" * 40, True, cmds=["true"], top=str(p.base),
+                            spill=True)
+    assert waits == [60, 120] and len(picks) >= 3 and slot is not None and slot.spill is None, (waits, picks)
 
 
 def test_push_checks_wait_for_a_spill_host_over_the_max_load(env, tmp_path, monkeypatch):
@@ -14817,6 +14841,7 @@ def test_a_stalled_ssh_login_gets_widening_windows_and_no_failure_mark(env, monk
     free, why, note = checkspill.probe("spill-a")
     assert seen == [30 * (i + 1) for i in range(checkspill.PROBE_TIMEOUT_TRIES)], seen
     assert free == 0 and "not held against it" in why, why
+    assert not why.startswith(checkspill._OUT_OF_REACH), "pick counts it busy (up, slow), not out of reach"
     assert checkspill.host_state("spill-a") == {}, "a stalled login does not count toward the failure tally"
 
 

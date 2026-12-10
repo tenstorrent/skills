@@ -493,16 +493,18 @@ def _limits(p: Project) -> tuple[float | None, float, float | None]:
     return limit, wait, pool
 
 
-def _spill(p: Project, cmd, sha: str, say, off: str = "") -> tuple:
+def _spill(p: Project, cmd, sha: str, say, off: str = "", held: bool = False) -> tuple:
     """(claim, check) for a check's first full run on the landed sha: sent to a spill host checkspill.spill_run
     picks (the project's own spill hosts, as the push batch's first full runs go), else (None, `cmd`) here. Every
     rerun of its failing tests runs here on `cmd` itself, never spilled (as the push batch's reruns). The spill
     hosts are a speed-up: an error trying them keeps it here; a host that cannot run it is retried with that host off, then run here in a
     checks slot (_here_run).
-    `off`: the spill hosts that could not run it on an earlier try (checkspill.pick)."""
+    `off`: the spill hosts that could not run it on an earlier try (checkspill.pick). `held`: the load guard
+    holds it off this host (checkspill.spill_run)."""
     from . import checkspill
     try:
-        claim, out = checkspill.spill_run(p, p.config(), [cmd], say, f"post-landing checks on {sha[:10]}", off=off)
+        claim, out = checkspill.spill_run(p, p.config(), [cmd], say, f"post-landing checks on {sha[:10]}", off=off,
+                                           held=held)
     except Exception as e:   # noqa: BLE001
         say(f"spill hosts not tried ({e}): the checks run here")
         return None, cmd
@@ -533,7 +535,8 @@ def _spill_while_loaded(p: Project, cmd, sha: str, say, off: str):
     if not checkspill.hosts(p.config()):
         say(f"{why}; no spill host is configured, falling back locally")
         return None, cmd
-    if refused := checkspill.policy_why(p.config(), off):
+    held = bool(checkspill.load_hold(cmd, p.config()))
+    if refused := checkspill.policy_why(p.config(), off, held):
         say(f"{why}; {refused}, falling back locally")
         return None, cmd
     deadline = time.monotonic() + LOCAL_SPILL_WAIT_S
@@ -541,7 +544,7 @@ def _spill_while_loaded(p: Project, cmd, sha: str, say, off: str):
     while time.monotonic() < deadline:
         token = checkspill.PROBE_DEADLINE.set(deadline)
         try:
-            claim, sent = _spill(p, cmd, sha, say, off)
+            claim, sent = _spill(p, cmd, sha, say, off, held)
         finally:
             checkspill.PROBE_DEADLINE.reset(token)
         if claim is not None:
@@ -602,7 +605,8 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
             return rc
         finally:
             claim.close()
-    if spillable and (held := checkspill.hold_here(cmd, p.config())):
+    if spillable and (spill or not checkspill.local_fallback(p.config())) \
+            and (held := checkspill.hold_here(cmd, p.config())):
         say(f"{held}; re-queued to wait for a spill host")
         return gatejudge.BUSY
     say(f"no spill host could run {cmd}: running it here in a checks slot")

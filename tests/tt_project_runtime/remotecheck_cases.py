@@ -6935,7 +6935,7 @@ def test_spill_probe_retries_a_timeout_then_spills_and_closes_the_claim(env, tmp
     assert not checkspill.holders(p.name)
 
 
-def test_post_land_deadline_cut_probes_fall_back_but_full_timeouts_back_off(env, tmp_path, monkeypatch):
+def test_post_land_deadline_cut_probes_fall_back_and_full_timeouts_are_not_held_against_a_host(env, tmp_path, monkeypatch):
     from ttp import checkspill, postland, push
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
     cmd, calls, clock, said = push.check_list(["true"])[0], [], [0.0], []

@@ -1255,14 +1255,15 @@ def held_slot(cmds: list, head: str, say: Callable[[str], None], here: Callable[
     guard holds that wait (testslots.spill_now), the spill hosts are tried again at most once per
     testslots.LOAD_SPILL_S, through spill_slot's probe and its cache, and the run moves to the first that
     takes it; with none set, or all refusing, it waits here as before."""
-    slot, out = spill_slot(cmds, head, say, proj, what)
-    if slot is not None:
-        return slot, out
     if proj is None and (base := os.environ.get("TTP_PROJECT")):
         proj = Project(base)
+    prio = checkcap.task_priority(proj) if proj is not None else None
+    slot, out = spill_slot(cmds, head, say, proj, what, held=proj is not None and any(
+        checkspill.held_here(c, proj.config(), prio) for c in cmds))
+    if slot is not None:
+        return slot, out
     if proj is not None and not os.environ.get(checkcap.HELD_ENV) and (
-            line := next(filter(None, (checkspill.hold_here(c, proj.config(), checkcap.task_priority(proj))
-                                       for c in cmds)), "")):
+            line := next(filter(None, (checkspill.hold_here(c, proj.config(), prio) for c in cmds)), "")):
         say(f"{what} on {head[:10]}: {line}")
         raise SpillWait(line)
 
