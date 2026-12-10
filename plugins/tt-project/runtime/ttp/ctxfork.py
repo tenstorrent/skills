@@ -178,7 +178,9 @@ def disk_block(p, cfg: dict, now: float | None = None, chars: int | None = None)
 
 def disk_reserve(p, cfg: dict, task: int | None = None) -> int:
     """The bytes a run that starts from the disk block adds before its prompt: the block and its join, which
-    the prompt cap counts (prompts._fit's reserve). 0 where the run gets no block (mode off, a blind review)."""
+    the prompt cap counts (prompts._fit's reserve). 0 where the run gets no block (mode off, a blind review).
+    shortcut: fork mode reserves it too, as a fork that fails or whose model differs starts from the block; the
+    cost is a little unpinned memory trimmed near the cap on a run that forks."""
     if mode(cfg) == "off" or (task and _blind(p, task)):
         return 0
     return len(disk_block(p, cfg).encode()) + 2
