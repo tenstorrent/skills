@@ -10446,6 +10446,40 @@ def test_upgrade_leaves_a_running_harness_tasks_new_files_for_it_to_commit(env, 
         assert not _git_out(h, "status", "--porcelain") and "left " not in out
 
 
+def test_upgrade_refuses_with_its_own_exit_code_when_a_running_task_holds_files_the_release_changes(env, monkeypatch,
+                                                                                                 capsys):
+    """A running harness task's uncommitted edit to a file the release also changes made git abort the merge and
+    `ttp upgrade` exit 1, like a real failure. It now refuses before touching anything with exit UPGRADE_DIRTY, so a
+    caller can skip and retry that project; the daemon's own call records it held instead."""
+    p = make(env)
+    from ttp import cli, service
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
+    h = p.harness
+    mark = env["home"] / "lib" / "current" / "runtime" / "ttp" / "SOURCE_COMMIT"
+    _install_template(env)
+    mark.write_text("aaaa1111\n")
+    cli.main(["upgrade", "demo"])
+    tid = p.db.add_task("Add a check", "spec", kind="harness")
+    p.db.x("INSERT INTO runs(task,role,provider,started,status) VALUES(?,'worker','claude',?,'running')",
+           (tid, time.time() - 3600))
+    held = h / "runtime" / "ttp" / "SOURCE_COMMIT"
+    held.write_text("the worker's edit\n")
+    head = _git_out(h, "rev-parse", "HEAD")
+    mark.write_text("bbbb2222\n")
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as e:
+        cli.main(["upgrade", "demo"])
+    assert e.value.code == cli.UPGRADE_DIRTY == 77
+    assert "runtime/ttp/SOURCE_COMMIT" in capsys.readouterr().out
+    assert _git_out(h, "rev-parse", "HEAD") == head and held.read_text() == "the worker's edit\n"
+    with pytest.raises(SystemExit) as e:
+        cli.main(["upgrade", "demo", "--auto"])
+    assert e.value.code == cli.UPGRADE_BUSY and held.read_text() == "the worker's edit\n"
+    held.write_text(_git_out(h, "show", "HEAD:runtime/ttp/SOURCE_COMMIT") + "\n")
+    cli.main(["upgrade", "demo"])
+    assert held.read_text().strip() == "bbbb2222"
+
+
 def test_pre_upgrade_commit_lists_its_files_keeps_runtime_data_out_and_tells_the_owning_task(env, monkeypatch,
                                                                                             capsys):
     """A harness task's run ended mid-edit (an auth failure); the next template upgrade swept its edits and

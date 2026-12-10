@@ -15785,7 +15785,9 @@ def cmd_upgrade(a) -> None:
     nothing will retry (upgrade.auto off, or the same version from another commit). After main moved, the
     restart decides: exit RESTART_DEFERRED (76) = main is applied and the restart deferred (the old daemon
     runs on and restarts when it takes the request a sandboxed caller left it), exit 1 = it failed or the
-    runtime was rolled back. 75 never means main moved."""
+    runtime was rolled back. 75 never means main moved. Exit UPGRADE_DIRTY (77) = refused with nothing changed: a
+    running harness task's uncommitted files are among those the release changes (the daemon's own call
+    records it held instead and retries)."""
     from . import locks, release
     _line_buffered(sys.stdout)   # a caller's time limit kills this run: its progress must already be out
     p = _upgrade_project(a)
@@ -16014,6 +16016,14 @@ def _upgrade(p: Project, auto: bool = False, explicit: bool = False, took_over: 
         if auto:
             release.finish(p, "failed", why=moved[:300])
         die(f"upgrade not applied; the running harness is unchanged. {moved}", 1)
+    taken = sorted(set(left) & set(_git(h, "diff", "--name-only", "-z", "HEAD", merged).split("\0")))
+    if taken:       # a running harness task's uncommitted files are among those the merge writes: git would abort it
+        why = (f"a running harness task has uncommitted changes to files this release changes ({', '.join(taken[:5])}); "
+               f"the harness is unchanged and still on {old_v} ({old_c})")
+        if auto:
+            release.finish(p, "held", why=why[:300])
+        print(f"upgrade not applied: {why}; rerun `ttp upgrade {p.name}` once it has committed them")
+        sys.exit(UPGRADE_BUSY if auto else UPGRADE_DIRTY)
     genv = {**os.environ, release.GUARD_ENV: "1"}
     upjournal.step(p, "merging", base=base, merged=_git(h, "rev-parse", merged))
     with tree_writes(h), runtime_hold(h):
@@ -16683,6 +16693,7 @@ def _harness_to_main(p: Project, refused: str, rerun: str, env: dict | None = No
 
 
 UPGRADE_BUSY = 75       # `ttp upgrade` deferred or refused: nothing was changed (EX_TEMPFAIL, as for `ttp lock`)
+UPGRADE_DIRTY = 77      # `ttp upgrade` refused, nothing was changed: a running harness task holds uncommitted files the release changes; rerun once it commits
 RESTART_DEFERRED = 76   # main (or the runtime) is applied; the old daemon restarts when it takes restart.request
 
 
