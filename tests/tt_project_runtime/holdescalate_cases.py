@@ -350,3 +350,32 @@ def test_hold_escalate_leaves_a_task_whose_hand_off_waits_on_its_own_remote_deta
     assert he.run(p.db, {}, now) == []
     meta.write_text(json.dumps({"host": "box-a", "path": "/x/soak", "probe": {"state": "unreachable"}}))
     assert [x["task"] for x in he.run(p.db, {}, now + 1) if x["did"] == "escalated"] == [tid]
+
+
+def test_hold_escalate_a_wait_on_an_own_job_with_a_failed_step_or_an_old_remote_run(env, monkeypatch):
+    """A live own job with a failed step is no longer work in progress (as queuewait's _live_own_job reads it): the
+    hold escalates. A remote job counts over every run of the task, as onhost.live_jobs reads them, however old."""
+    from ttp import detach, jobstop
+    from ttp import holdescalate as he
+    p = make(env)
+    now = time.time()
+    own = _he_hold(p, now, 6, "waiting for the soak to finish", title="soak")
+    child, rc = _cc_detached_job(p, own)
+    p.db.x("UPDATE runs SET started=?", (now - 600,))
+    p.db.update_task(own, result=json.dumps({"status": "blocked", "next_step": f"ttp detach --check {rc.parent}/soak"}))
+    monkeypatch.setattr(detach, "step_failures", lambda rc: [{"reason": "row failed"}])
+    try:
+        assert [d["task"] for d in he.run(p.db, {}, now) if d["did"] == "escalated"] == [own]
+    finally:
+        child.kill()
+        child.wait()
+    old = _he_hold(p, now, 6, "waiting for the soak to finish", title="old soak")
+    d = p.runs / f"job-{old}"
+    d.mkdir(parents=True)
+    p.db.x("INSERT INTO runs(task, role, started, status, dir) VALUES(?,?,?,?,?)",
+           (old, "worker", now - (jobstop.SWEEP_DAYS + 6) * 86400, "done", str(d)))
+    (d / "soak.remote.json").write_text(json.dumps({"host": "box-a", "path": "/x/soak", "probe": {"state": "running"}}))
+    t = p.db.task(old)
+    assert jobstop.task_job_count(p, old, now) == 1
+    assert jobstop.waits_on_live_job(p, {**dict(t), "result": json.dumps(
+        {"status": "blocked", "retry_when": f"ttp detach --check --host box-a --mirror {d} /x/soak"})}, now)

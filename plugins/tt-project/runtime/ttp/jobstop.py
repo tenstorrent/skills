@@ -1203,29 +1203,23 @@ def _live_jobs(run_dir: Path) -> list[Path]:
     return [rc for rc in detach.open_jobs(run_dir) if running(rc)]
 
 
-def _task_run_dirs(p: Project, task: int, now: float) -> list[Path]:
-    """The folders of this task's runs of the last SWEEP_DAYS, oldest first."""
-    return [Path(row["dir"]) for row in p.db.q(
-        "SELECT DISTINCT dir FROM runs WHERE task=? AND dir IS NOT NULL AND COALESCE(started, 0)>? ORDER BY id",
-        (task, now - SWEEP_DAYS * 86400))]
-
-
 def task_live_jobs(p: Project, task: int, now: float | None = None) -> list[Path]:
     """The .rc of each live job (_live_jobs) across this task's runs of the last SWEEP_DAYS."""
     now = time.time() if now is None else now
     out: list[Path] = []
-    for d in _task_run_dirs(p, task, now):
-        out += [rc for rc in _live_jobs(d) if rc not in out]
+    for row in p.db.q("SELECT DISTINCT dir FROM runs WHERE task=? AND dir IS NOT NULL AND COALESCE(started, 0)>? "
+                      "ORDER BY id", (task, now - SWEEP_DAYS * 86400)):
+        out += [rc for rc in _live_jobs(Path(row["dir"])) if rc not in out]
     out += [rc for _, j in task_jobs(p, task, now) if j.get("adopted_from") and str(j.get("task")) == str(task)
             and j.get("status") not in detach.CLOSED and running(rc := Path(j["rc"])) and rc not in out]
     return out
 
 
-def _remote_live(p: Project, task: int, now: float) -> list[Path]:
+def _remote_live(p: Project, task: int) -> list[Path]:
     """The remote paths of this task's `ttp detach --remote` jobs not known to have ended whose host answered
-    the last probe (onhost.remote_jobs)."""
-    from .onhost import remote_jobs
-    return [Path(j["path"]) for d in _task_run_dirs(p, task, now) for j in remote_jobs(d)
+    the last probe, over the runs onhost.live_jobs reads (onhost.remote_jobs)."""
+    from .onhost import _run_dirs, remote_jobs
+    return [Path(j["path"]) for _, d in _run_dirs(p, task) for j in remote_jobs(d)
             if j["probe"].get("state") != "unreachable"]
 
 
@@ -1234,7 +1228,7 @@ def task_job_count(p: Project, task: int, now: float | None = None) -> int:
     `ttp detach --remote` ones not known to have ended whose host answered the last probe (onhost.remote_jobs).
     What a status reader counts as the task working on its own jobs."""
     now = time.time() if now is None else now
-    return len(task_live_jobs(p, task, now)) + len(_remote_live(p, task, now))
+    return len(task_live_jobs(p, task, now)) + len(_remote_live(p, task))
 
 
 PRECHECK_NAME = re.compile(r"t(\d+)-[0-9a-f]{7,40}")   # a review precheck's folder (Daemon._precheck)
@@ -1242,8 +1236,8 @@ PRECHECK_NAME = re.compile(r"t(\d+)-[0-9a-f]{7,40}")   # a review precheck's fol
 
 def waits_on_live_job(p: Project, t, now: float | None = None, probe: str = "") -> bool:
     """Whether task `t` waits on its own detached jobs that still run: its hand-off (names_job) or `probe`, its
-    start gate, names a job task_job_count counts: a live local one, or a remote one by its path on the host. A
-    wait on anything else is not one, even while a job of its own runs."""
+    start gate, names a job task_job_count counts: a live local one with no failed step (detach.step_failures), or
+    a remote one by its path on the host. A wait on anything else is not one, even while a job of its own runs."""
     try:
         res = json.loads(t["result"] or "{}")
     except (KeyError, IndexError, TypeError, ValueError):
@@ -1251,7 +1245,8 @@ def waits_on_live_job(p: Project, t, now: float | None = None, probe: str = "") 
     res = res if isinstance(res, dict) else {}
     res = {**res, "on_pass_cmd": f"{res.get('on_pass_cmd') or ''} {probe}"}
     now = time.time() if now is None else now
-    return any(names_job(res, rc) for rc in [*task_live_jobs(p, t["id"], now), *_remote_live(p, t["id"], now)])
+    local = [rc for rc in task_live_jobs(p, t["id"], now) if not detach.step_failures(rc)]
+    return any(names_job(res, rc) for rc in [*local, *_remote_live(p, t["id"])])
 
 
 def precheck_task(p: Project, d: Path) -> int | None:
