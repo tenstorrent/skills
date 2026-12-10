@@ -51,6 +51,10 @@ FULL_NAMES = {"conftest.py", "__init__.py", "plugin.json", "marketplace.json", "
 RUNNER = ("testpick.py", "push.py", "pushpass.py", "pytest_resume/")   # under runtime/ttp/
 RUNNER_DEFS = re.compile(r"cmd_checks\Z|_checks")
 GIT_TIMEOUT_S = 30
+ALSO_KEY, ALSO_MAX_KEY = "smoke_also", "smoke_also_max"   # delivery.<key>: false turns a landing's added tests off; the most it adds
+ALSO_MAX = 150      # tests a landing adds to its smoke run, beside the change's own (about +50 s at 3 tests a second)
+ALSO_ENV = "TTP_PYTEST_SELECT_ALSO"   # as FILES_ENV, tests the select plugin adds to a marker-selected run
+ALSO_Z_ENV = ALSO_ENV + "_Z"
 
 
 def full_refusal(cfg: dict | None) -> str:
@@ -89,8 +93,8 @@ def _git(top: Path, *args: str) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
-def test_files(cmd: str, top: Path) -> list[str]:
-    """The test files a plain one-run pytest check lists (repo-relative), or [] when it is not one."""
+def _args(cmd: str, top: Path) -> list[str]:
+    """The words from `pytest` on of a plain one-run local pytest check line, else []."""
     from . import push
     if push.pytest_runs(cmd) != 1 or push.remote_host(cmd) or re.search(r"[;&|<>`$(){}*?\[\]]|PYTHONPATH|ADDOPTS", cmd):
         return []
@@ -98,9 +102,24 @@ def test_files(cmd: str, top: Path) -> list[str]:
         words = shlex.split(cmd)
     except ValueError:
         return []
-    args = words[next((i for i, w in enumerate(words) if w.rsplit("/", 1)[-1] == "pytest"), 0):]
+    return words[next((i for i, w in enumerate(words) if w.rsplit("/", 1)[-1] == "pytest"), 0):]
+
+
+def test_files(cmd: str, top: Path) -> list[str]:
+    """The test files a plain one-run pytest check lists (repo-relative), or [] when it is not one."""
+    args = _args(cmd, top)
     files = [w for w in args if w.endswith(".py") and "::" not in w and (top / w).is_file()]
     return files if files and not any(w.startswith("-k") or w.startswith("-m") for w in args) else []
+
+
+def marker_files(cmd: str, top: Path) -> tuple[list[str], str]:
+    """(test files, marker) of a plain one-run `pytest -m <marker> <files>` check (a smoke suite), else ([], "")."""
+    args = _args(cmd, top)
+    files = [w for w in args if w.endswith(".py") and "::" not in w and (top / w).is_file()]
+    marks = [args[i + 1] for i, w in enumerate(args[:-1]) if w == "-m"]
+    if len(marks) != 1 or not marks[0].isidentifier() or any(w.startswith("-k") for w in args):
+        return [], ""
+    return (files, marks[0]) if files else ([], "")
 
 
 def _first(n) -> int:
@@ -381,13 +400,86 @@ def _select(entries: list[str]) -> dict[str, str]:
     return {FILES_ENV: text} if len(text) <= MAX_ENV else {FILES_Z_ENV: pack(text)}
 
 
+def _with_env(c, top: Path, env: dict[str, str]):
+    """A copy of check `c` that loads the select plugin and exports `env` (its settings)."""
+    from . import push, pushpass
+    c2 = push.Check(str(c))
+    if isinstance(c, push.Check):
+        c2.__dict__.update(c.__dict__)
+    c2.env = tuple(sorted({"PYTHONPATH": f"{pushpass.PLUGIN_DIR}${{PYTHONPATH:+:$PYTHONPATH}}",
+                           "PYTEST_ADDOPTS": pushpass.select_opts(str(pushpass.PLUGIN_DIR),
+                                                                    "${PYTEST_ADDOPTS}", str(top)),
+                           **env}.items()))
+    return c2
+
+
+def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX) -> tuple[list[str], str]:
+    """The tests a smoke run adds for the diff base...head: (entries, note). First the change's own: each
+    test function it adds or changes in a test or case file (the whole file would run hundreds). Then the
+    units its other files reach (pick, in its push-queue form: a manifest, `__init__.py` or conftest widens
+    nothing, where the whole check would run), the lightest first, up to `cap` tests in all. The rest runs
+    after landing."""
+    diff = _git(top, "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}")
+    paths = [x for x in (diff or "").split("\0") if x]
+    if not paths:
+        return [], "no changed files"
+    us = units(top, files)
+    own: set[str] = set()
+    whole: set[str] = set()   # changed test files whose helpers changed too: their tests come from pick
+    for p in paths:
+        if p in us or any(k.startswith(f"{p}::") for k in us):
+            touched = _touched(top, base, head, p)
+            own |= {f"{p}::{d}" for d in touched if d.startswith("test_")}
+            if not touched or any(not d.startswith("test_") for d in touched):
+                whole.add(p)
+    picked, _ = pick(top, base, head, files, (), [])
+    rest = [e for e in picked if e not in own and (e.partition("::")[0] not in paths or e.partition("::")[0] in whole)]
+    out, n, left = sorted(own), len(own), []
+    for e in sorted(rest, key=lambda e: (_weight(us, [e]), e)):
+        if n + (w := _weight(us, [e])) > cap:
+            left.append(e)
+            continue
+        out.append(e)
+        n += w
+    note = f"{n} tests added" + (f", {_weight(us, left)} more in {len(left)} units left to the run after landing" if left else "")
+    return out, note
+
+
+def smoke_checks(top: Path, todo: list, cfg: dict | None) -> list[tuple[int, list[str], str]]:
+    """(index in `todo`, test files, marker) of each plain `pytest -m <marker> <files>` smoke check a landing
+    may add tests to; none when delivery.smoke_also is false."""
+    if ((cfg or {}).get("delivery") or {}).get(ALSO_KEY, True) is False:
+        return []
+    out = []
+    for i, c in enumerate(todo):
+        files, mark = marker_files(str(c), top) if not getattr(c, "env", ()) and not getattr(c, "host", "") else ([], "")
+        if files:
+            out.append((i, files, mark))
+    return out
+
+
+def also_cap(cfg: dict | None) -> int:
+    v = ((cfg or {}).get("delivery") or {}).get(ALSO_MAX_KEY)
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else ALSO_MAX
+
+
+def widen(c, mark: str, entries: list[str], top: Path):
+    """A copy of smoke check `c` (a `pytest -m <mark>` run) that also runs `entries` (the select plugin
+    marks them `mark`)."""
+    from . import pushpass
+    text = "\n".join(entries)
+    env = {"TTP_PYTEST_SELECT_ALSO_MARK": mark}
+    env.update({ALSO_ENV: text} if len(text) <= MAX_ENV else {ALSO_Z_ENV: pack(text)})
+    return _with_env(c, top, env)
+
+
 def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | None,
            full: bool = False) -> tuple[list, list[str]]:
     """`todo` with each eligible project pytest check narrowed to its selection, and the scope lines
     ('<check>: targeted: ...' or '<check>: full: <reason>') to print and record. In a push-queue project
     a targeted line also names what it leaves to the push batch's full run ('; the push batch runs the
     rest: <reasons>')."""
-    from . import project, push, pushpass
+    from . import project, push
     out, lines = [], []
     own_s = {str(c) for c in own}
     always = tuple(((cfg or {}).get("delivery") or {}).get(ALWAYS_KEY, ALWAYS) or ())
@@ -406,13 +498,7 @@ def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | N
             out.append(c)
             lines.append(f"{c}: full: {why}")
             continue
-        c2 = push.Check(str(c))
-        if isinstance(c, push.Check):
-            c2.__dict__.update(c.__dict__)
-        c2.env = tuple(sorted({"PYTHONPATH": f"{pushpass.PLUGIN_DIR}${{PYTHONPATH:+:$PYTHONPATH}}",
-                               "PYTEST_ADDOPTS": pushpass.select_opts(str(pushpass.PLUGIN_DIR),
-                                                                        "${PYTEST_ADDOPTS}", str(top)),
-                               **_select(entries)}.items()))
+        c2 = _with_env(c, top, _select(entries))
         c2.targeted = True   # a part of the suite: never a verified-through marker
         c2.scope = sizes     # its size, and the full check it narrows, price its lane (checklane.cost)
         c2.full = c

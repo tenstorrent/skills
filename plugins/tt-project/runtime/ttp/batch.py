@@ -1854,7 +1854,8 @@ class Batch:
                 self._set(i, "scope_held", **d)
             self._prepare(tip)
             try:
-                outcome = self._round(tip, self._express_checks(tip, checks) if self.express else checks)
+                outcome = self._round(tip, self._express_checks(tip, checks) if self.express
+                                      else self._smoke_also(tip, checks))
             except envfault.Fault as e:
                 # The host, not an entry: every entry goes back to the queue untouched, which holds
                 # until the runner is back (pushq.due); the coordinator hears of it once.
@@ -1905,6 +1906,35 @@ class Batch:
         for line in lines:
             say(f"express: {line}")
         self._audit_override(checks, out, lines)
+        return out
+
+    def _smoke_also(self, tip: str, checks: list) -> list:
+        """The landing's smoke checks with the tests its entries' diffs reach added (testpick.also): a
+        change's own new tests and the units its files map to run before it lands, not only after, up to
+        delivery.smoke_also_max tests. The select plugin marks them for the smoke run's `-m`."""
+        cfg = self.p.config()
+        todo = testpick.smoke_checks(self.wt, checks, cfg)
+        heads = [str(e.get("head") or "") for e in self.entries if e.get("head")]
+        if not todo or not heads:
+            return checks
+        out, notes = list(checks), []
+        for i, files, mark in todo:
+            got: list[str] = []
+            try:
+                for head in heads:
+                    self._checkout(head)   # the tests are read from the entry's own tree
+                    got += testpick.also(self.wt, tip, head, files, testpick.also_cap(cfg))[0]
+            except Exception as e:   # an optional addition: the plain smoke check still runs
+                say(f"smoke: no added tests ({e})")
+                got = []
+            finally:
+                self._checkout(tip)
+            got = sorted(dict.fromkeys(got))
+            if got:
+                out[i] = testpick.widen(checks[i], mark, got, self.wt)
+                notes.append(f"{checks[i]}: + {len(got)} test units the change reaches")
+        for line in notes:
+            say(f"smoke: {line}")
         return out
 
     def _audit_override(self, configured: list, used: list, lines: list) -> None:

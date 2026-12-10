@@ -892,3 +892,70 @@ def test_a_select_rerun_under_another_ini_imports_that_inis_own_pythonpath(tmp_p
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", "other.ini", "tests"],
                        cwd=t, env=env, capture_output=True, text=True, timeout=300)
     assert r.returncode == 0 and "1 passed" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_landings_smoke_run_adds_the_changes_own_new_tests_and_what_its_files_reach(tmp_path):
+    # Five landings passed the smoke suite and failed after landing on tests the smoke list did not hold,
+    # tests testpick would have picked: the smoke run now adds them, the change's own new tests first.
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    head = _pick_change(repo, base, {
+        "plugins/x/runtime/ttp/bar.py": "X = 1\n\n\ndef bar_one():\n    return 2\n\n\ndef bar_two():\n    return 2\n",
+        "tests/r/foo_cases.py": ("from ttp import foo\n\n\ndef test_foo():\n    assert foo.foo_one()\n\n\n"
+                                 "def test_foo_new():\n    assert foo.foo_one()\n")})
+    got, note = testpick.also(repo, base, head, _PICK_FILES)
+    assert got[0] == "tests/r/foo_cases.py::test_foo_new" and "tests/r/foo_cases.py" not in got, got
+    assert "tests/r/bar_cases.py" in got and note == "3 tests added", (got, note)
+    # Over the cap the change's own test stays and the units its files reach are left to the run after landing.
+    got, note = testpick.also(repo, base, head, _PICK_FILES, cap=1)
+    assert got == ["tests/r/foo_cases.py::test_foo_new"] and "2 more in 1 units left" in note, (got, note)
+
+
+def test_a_changed_helper_of_a_test_file_adds_the_tests_that_use_it_not_only_its_own_tests(tmp_path):
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    head = _pick_change(repo, base, {"tests/test_r.py": (
+        "def _h():\n    return 'guide.md!'\n\n\ndef test_top():\n    assert _h()\n\n\ndef test_alone():\n    pass\n")})
+    got, _ = testpick.also(repo, base, head, _PICK_FILES)
+    assert got == ["tests/test_r.py::test_top"], got
+
+
+def test_the_select_plugin_runs_added_tests_beside_a_marker_selected_run(tmp_path):
+    from ttp import pushpass
+    proj = tmp_path / "proj"
+    (proj / "tests").mkdir(parents=True)
+    (proj / "pytest.ini").write_text("[pytest]\nmarkers =\n    tt_smoke\n")
+    (proj / "tests" / "test_a.py").write_text(
+        "import pytest\n\n\n@pytest.mark.tt_smoke\ndef test_smoke():\n    pass\n\n\ndef test_added():\n    pass\n\n\n"
+        "def test_left():\n    pass\n")
+
+    def run(env):
+        r = subprocess.run([sys.executable, "-m", "pytest", "-p", "ttp_pytest_select", "-m", "tt_smoke",
+                            "tests/test_a.py", "-v"], cwd=proj, capture_output=True, text=True,
+                           env={**os.environ, "PYTHONPATH": str(pushpass.PLUGIN_DIR), **env})
+        return {w for w in ("test_smoke", "test_added", "test_left") if f"::{w} PASSED" in r.stdout}, r.stdout
+    assert run({})[0] == {"test_smoke"}
+    ran, out = run({"TTP_PYTEST_SELECT_ALSO": "tests/test_a.py::test_added", "TTP_PYTEST_SELECT_ALSO_MARK": "tt_smoke"})
+    assert ran == {"test_smoke", "test_added"}, out
+
+
+def test_a_batch_widens_its_smoke_check_with_the_added_tests_unless_the_project_turns_it_off(tmp_path):
+    import types
+    from ttp import batch, push
+    repo, base = _pick_repo(tmp_path)
+    head = _pick_change(repo, base, {"tests/r/foo_cases.py": (
+        "from ttp import foo\n\n\ndef test_foo():\n    assert foo.foo_one()\n\n\ndef test_foo_new():\n    pass\n")})
+    cfg: dict = {}
+    me = types.SimpleNamespace(
+        wt=repo, entries=[{"head": head}], p=types.SimpleNamespace(config=lambda: cfg),
+        _checkout=lambda sha: _pick_git(repo, "checkout", "-q", "--detach", sha))
+    checks = [push.Check("python3 -m pytest -q -m tt_smoke tests/test_r.py tests/test_plugin_catalogue.py")]
+    out = batch.Batch._smoke_also(me, base, checks)
+    env = dict(out[0].env)
+    assert env["TTP_PYTEST_SELECT_ALSO"] == "tests/r/foo_cases.py::test_foo_new", env
+    assert env["TTP_PYTEST_SELECT_ALSO_MARK"] == "tt_smoke" and not getattr(out[0], "targeted", False)
+    assert _pick_git(repo, "rev-parse", "HEAD") == base   # left on the tip it was given
+    cfg["delivery"] = {"smoke_also": False}
+    assert batch.Batch._smoke_also(me, base, checks) == checks
+    assert batch.Batch._smoke_also(me, base, [push.Check("python3 -m pytest -q tests/test_r.py")]) \
+        == [push.Check("python3 -m pytest -q tests/test_r.py")]

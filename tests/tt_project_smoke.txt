@@ -10,6 +10,7 @@ tests/test_tt_project_runtime.py::test_an_unset_project_cap_uses_the_account_cap
 # test_smoke_list_lines_are_unique_ids_in_the_three_required_files. Each case file keeps at least one test here.
 # Left out (they fail on the base branch on the Mac too; they run after landing): test_the_sweep_leaves_a_running_sandbox_alone, test_kill_guard_allows_a_group_its_tasks_earlier_run_detached_and_nothing_forged, test_the_dry_run_can_be_switched_off. All of checkreap_cases fails on the Mac (needs /proc), so it has no entry here.
 # Left out as slow (over ~3 s each; they run after landing): test_runtime_has_no_walrus_python39_rejects_and_compiles_under_a_real_39, test_every_runtime_module_ending_in_an_import_ends_with_the_project_imports_marker, test_smoke_list_names_existing_tests_and_covers_each_area (area coverage only: the names are checked by the fast test). The leak scan stays.
+# Whole-tree scans stay here despite their cost (the standard-library and Python 3.9 scan takes ~11 s): a change to one runtime file can break them and testpick.also cannot map a file to them, so five landings failed them after landing.
 tests/test_plugin_catalogue.py::test_codex_manifests_have_complete_install_surfaces
 tests/test_plugin_catalogue.py::test_each_plugin_has_matching_host_manifests
 tests/test_plugin_catalogue.py::test_finder_catalogues_every_optional_plugin
@@ -622,3 +623,9 @@ tests/test_tt_project_runtime.py::test_sessionscan_claude_looks_only_in_the_cwd_
 tests/test_tt_project_runtime.py::test_sessionscan_pending_marks_are_resumed_after_a_restart
 tests/test_tt_project_runtime.py::test_a_mini_cell_command_that_times_out_ends_what_it_started_in_new_sessions
 tests/test_tt_project_runtime.py::test_tt_smi_r_0_by_name_is_refused
+tests/test_tt_project_plugin.py::test_runtime_is_standard_library_only_and_python39_compatible
+tests/test_tt_project_plugin.py::test_docs_and_prompts_name_only_real_ttp_subcommands
+tests/test_tt_project_runtime.py::test_a_push_process_loads_every_module_of_its_push_and_after_push_path_at_start
+tests/test_tt_project_runtime.py::test_pyproof_passes_the_own_runtime_and_judges_computed_paths_only_under_the_run_time_judge
+tests/test_tt_project_runtime.py::test_host_reboot_refuses_a_reboot_with_no_power_cycle_intent_on_the_ledger
+tests/test_tt_project_runtime.py::test_host_reboot_refuses_inside_the_lead_time_and_passes_an_announced_intent_for_that_host

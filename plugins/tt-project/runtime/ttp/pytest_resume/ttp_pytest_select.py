@@ -10,6 +10,9 @@ tests with one of those ids (as pytest's node id or relative to the current dire
 prints them; set but empty: none), so a same-named test in another file never runs. Each of those ids
 the collection does not have is named in a "ttp select: not collected: <id>" line of the terminal
 summary (gatejudge.not_collected; under xdist the workers' lists reach it), never dropped silently.
+TTP_PYTEST_SELECT_ALSO (compressed: _Z) with TTP_PYTEST_SELECT_ALSO_MARK adds tests to a run selected by a
+marker (`-m smoke`): the tests matching an entry, in FILES' form, get that marker, so the run keeps them beside
+the marked ones (testpick.widen: the tests a landing's diff reaches join the smoke run).
 TTP_PYTEST_SELECT_FILES, one entry per line (testpick, a task's targeted `ttp checks`), keeps only the
 tests matching an entry: a path keeps the tests defined in that file (a case file an aggregator test
 file executes, or a test file), `path::name` the test function `name` of test file `path` (or of the
@@ -40,6 +43,9 @@ ENV = "TTP_PYTEST_SELECT"
 IDS_ENV = "TTP_PYTEST_SELECT_IDS"
 FILES_ENV = "TTP_PYTEST_SELECT_FILES"
 FILES_Z_ENV = FILES_ENV + "_Z"   # the same list zlib-compressed and base64 (testpick.pack)
+ALSO_ENV = ENV + "_ALSO"         # entries (as FILES) a marker-selected run (-m <ALSO_MARK_ENV>) runs besides its own
+ALSO_MARK_ENV = ENV + "_ALSO_MARK"
+ALSO_Z_ENV = ALSO_ENV + "_Z"
 NAME = "ttp_pytest_select"
 MISSING = "ttp select: not collected:"
 _KEY = "ttp_select_missing"
@@ -167,19 +173,34 @@ def pytest_configure_node(node):
     node.workerinput[NAME] = getattr(node.config, "_ttp_select_env", {})
 
 
+def _entries(text: str | None) -> tuple[set, set]:
+    """(paths, (path, test name) pairs) of the entries in `text`, one per line."""
+    paths, tests = set(), set()
+    for e in (text or "").splitlines():
+        if e.strip():
+            p, _, name = e.strip().partition("::")
+            (tests.add((p, name)) if name else paths.add(p))
+    return paths, tests
+
+
+@pytest.hookimpl(tryfirst=True)   # before pytest's own -m filter, so the added tests count as marked
 def pytest_collection_modifyitems(config, items):
     env = getattr(config, "_ttp_select_env", None)
     env = {k: v for k, v in os.environ.items() if k.startswith(ENV)} if env is None else env
+    also = env.get(ALSO_ENV)
+    if also is None and env.get(ALSO_Z_ENV):
+        also = zlib.decompress(base64.b64decode(env[ALSO_Z_ENV])).decode()
+    if also and (mark := env.get(ALSO_MARK_ENV)):
+        a_paths, a_tests = _entries(also)
+        for item in items:
+            if _in_files(item, a_paths, a_tests):
+                item.add_marker(mark)
     pattern, ids, files = env.get(ENV), env.get(IDS_ENV), env.get(FILES_ENV)
     if files is None and env.get(FILES_Z_ENV):
         files = zlib.decompress(base64.b64decode(env[FILES_Z_ENV])).decode()
     if not pattern and ids is None and files is None:
         return
-    paths, tests = set(), set()
-    for e in (files or "").splitlines():
-        if e.strip():
-            p, _, name = e.strip().partition("::")
-            (tests.add((p, name)) if name else paths.add(p))
+    paths, tests = _entries(files)
     rx = re.compile(pattern) if pattern else None
     want = {i.strip() for i in (ids or "").splitlines() if i.strip()}
     have = {n for i in items for n in (i.nodeid, _cwd_relative(config, i.nodeid))}
