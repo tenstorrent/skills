@@ -280,7 +280,7 @@ def session_pid(t: dict, platform: str) -> str | None:
         r = bridge._run(["systemctl", "--user", "show", "-p", "MainPID", "--value", "--", _unit(t)])
         pid = re.fullmatch(r"\s*([1-9]\d*)\s*", r.stdout)
     ssh = pid and bridge._run(["pgrep", "-n", "-x", "-P", pid.group(1), "ssh"]).stdout.split()
-    if pid and not ssh and bridge._run(["ps", "-o", "comm=", "-p", pid.group(1)]).stdout.strip().endswith("ssh"):
+    if pid and not ssh and os.path.basename(bridge._run(["ps", "-o", "comm=", "-p", pid.group(1)]).stdout.strip()) == "ssh":
         return pid.group(1)   # a service that is the ssh itself, not a relay with an ssh child
     return ssh[0] if ssh else None
 

@@ -3985,13 +3985,13 @@ def test_bridge_cleanup_leaves_a_session_alone_whose_forwards_moved_bytes_lately
                             (flow.format(s=70000, r=90000), 60, False),     # silent for over a minute
                             (flow.format(s=500, r=900), 0, False),          # the guard is switched off
                             (flow.replace("bytes_acked:900000 ", "").format(s=5, r=5), 60, False),   # no byte count: a probe
-                            ("ESTAB 0 0 127.0.0.1:9 127.0.0.1:50000\n\t cubic lastsnd:5 lastrcv:5\n", 60, False),
+                            (flow.replace("127.0.0.1:PORT", "127.0.0.1:9").format(s=5, r=5), 60, False),   # another port's traffic
                             # a client retrying a dead forward: fresh, but a banner's worth of bytes
                             (flow.replace("bytes_acked:900000", "bytes_acked:90 bytes_received:60").format(s=5, r=5), 60, False),
                             (flow.format(s=5, r=5), 60, True),
-                            # a closing socket listed after an unrelated flow is not that flow's traffic
-                            ("ESTAB 0 0 127.0.0.1:9 127.0.0.1:50000\n\t cubic lastsnd:5 lastrcv:5\n"
-                             "CLOSE-WAIT 0 0 127.0.0.1:PORT 127.0.0.1:50001\n\t cubic lastsnd:5 lastrcv:5\n", 60, False)):
+                            # a closing socket listed after a quiet forwarded flow is neither that flow's traffic nor a live flow
+                            (flow.format(s=70000, r=90000)
+                             + flow.replace("ESTAB", "CLOSE-WAIT").replace(":50000", ":50001").format(s=5, r=5), 60, False)):
         holder, port = _port_holder("sshd: u@notty")
         try:
             r = run(port, rows, act)
@@ -4046,23 +4046,27 @@ def test_bridge_status_shows_the_restarts_of_the_last_hour(tmp_path, monkeypatch
 
 
 def test_bridge_watch_session_pid_is_the_ssh_child_else_the_service_when_it_is_an_ssh(monkeypatch):
-    # cells: ssh-child, service-is-ssh, service-is-relay-without-ssh, no-service
+    # cells: ssh-child, service-is-ssh, service-is-relay-without-ssh, no-service, ssh-wrapper-is-not-the-session, macos-full-path
     import subprocess
     from ttp import bridge, bridge_watch
 
-    def run_with(main, child, comm):
+    def run_with(main, child, comm, platform="linux"):
         def fake(argv, **kw):
             out = ""
             if argv[0] == "systemctl":
                 out = f"{main}\n"
+            elif argv[0] == "launchctl":
+                out = f"\tstate = running\n\tpid = {main}\n"
             elif argv[0] == "pgrep":
                 out = f"{child}\n" if child else ""
             elif argv[0] == "ps":
                 out = f"{comm}\n"
             return subprocess.CompletedProcess(argv, 0, out, "")
         monkeypatch.setattr(bridge, "_run", fake)
-        return bridge_watch.session_pid({"service": "svc", "unit": "svc.service"}, "linux")
+        return bridge_watch.session_pid({"service": "svc", "unit": "svc.service"}, platform)
     assert run_with(100, 200, "python3") == "200"
     assert run_with(100, "", "ssh") == "100"
     assert run_with(100, "", "python3") is None
     assert run_with(0, "", "ssh") is None
+    assert run_with(100, "", "autossh") is None   # a wrapper between its ssh children carries no session
+    assert run_with(100, "", "/usr/bin/ssh", "darwin") == "100"   # macOS ps prints the whole path
