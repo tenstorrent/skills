@@ -36,7 +36,8 @@ BACK_S = 7 * 86400
 SHOWN = 5
 REFUSALS = ("refusals.jsonl", "glm_refusals.jsonl")
 REDIRECT = "redirect"   # glmguard.REDIRECTED: the refusal told the allowed way and the run went on
-WORK = frozenset({"own job", "planned window"})   # work in progress or a planned start: no blocked time
+USER_HOLD = "user hold"   # a wait whose start_why or hand-off cites the user's word (_held_rule): theirs, not blocked time
+WORK = frozenset({"own job", "planned window", USER_HOLD})   # work in progress, a planned start or the user's own hold: no blocked time
 NOT_TOP = WORK | {"dependency", "outside fact"}
 LANDED = re.compile(r"\blanded:#?(\d+)|\bttp\s+landed\s+--task\s+(\d+)|\blanding of task #(\d+)")
 GUARD_KINDS = frozenset({"no_device", "worker_role", "provenance", "user_site", "pyaudit"})   # refusals of a safety guard
@@ -119,17 +120,17 @@ def probe_class(probe: str, cfg: dict | None = None, down: dict | None = None, w
     return "outside_fact" if unstarted.OUTSIDE.search(probe) else "other"
 
 
-def _own_run_wait(probe: str, runs, root: str = "") -> bool:
+def _own_run_wait(probe: str, runs, root: str = "", files=()) -> bool:
     """Whether every command of `probe` waits on the task's own work: its detached jobs, checks or push
-    (unblock.SELF_PROBES), or a script or `test` of a file in one of its run folders `runs` (`NAME=value;`
-    variables resolved: unblock.wait_commands). A relative path is read from the folder of its last `cd`, else
+    (unblock.SELF_PROBES), or a script or `test` of a file in one of its run folders `runs` or whose path starts
+    with one of `files` (`NAME=value;` variables resolved: unblock.wait_commands). A relative path is read from the folder of its last `cd`, else
     `root` (where probes run); `{ }` groups and `echo` wait on nothing. A probe that also waits on other work
     (unblock.OTHER_WORK_PROBE) or whose quoting does not parse is not."""
-    if not runs or unblock.OTHER_WORK_PROBE.search(probe):
+    if not (runs or files) or unblock.OTHER_WORK_PROBE.search(probe):
         return False
     homes = tuple(os.path.normpath(str(d)) + "/" for d in runs)
     here = str(root or "")
-    mine = lambda t: os.path.normpath(os.path.join(here, t)).startswith(homes)
+    mine = lambda t: os.path.normpath(os.path.join(here, t)).startswith((*homes, *files))
     seen = False
     for toks in unblock.wait_commands(probe) or []:
         while toks and (toks[0] in SHELLS or toks[0] in ("{", "}") or toks[0].startswith("-") or toks[0].isdigit()):
@@ -225,6 +226,15 @@ def _episode_wait(db: DB, e: dict, why: str) -> tuple[str, str] | None:
     return _held_rule({**data, "probe": probe}, why, db, tid, parked=bool(e.get("parked")))
 
 
+def own_files(db: DB, tid: int) -> tuple[list[str], tuple[str, ...]]:
+    """(folders, file prefixes) that are task `tid`'s own work, for _own_run_wait: its run folders, its worktree
+    and scratch folder (worktrees/t<N>, ~/t<N>) and the probe scripts its coordinator wrote for it
+    (state/runs/coord-<N>-*)."""
+    state = Path(db.path).parent
+    mine = [state.parent / "worktrees" / f"t{tid}", Path.home() / f"t{tid}"]
+    return [*blindreview.run_dirs(db, tid), *map(str, mine)], (str(state / "runs" / f"coord-{tid}-"),)
+
+
 def _held_rule(data: dict, why: str, db: DB, tid: int | None, parked: bool = False) -> tuple[str, str] | None:
     """(rule, reason) of a wait `data` (its hand-off's, with the probe in force) places beyond a queue fault:
     _wait_rule's, else a self-wait or one a live detached job parked (own job), a wait whose start_why or
@@ -236,9 +246,9 @@ def _held_rule(data: dict, why: str, db: DB, tid: int | None, parked: bool = Fal
     task = (db.task(tid) if tid is not None else None) or {}
     cite = " ".join(str(x) for x in (deferral(task).get("why"), data.get("waiting_for"), data.get("why")) if x)
     if convgate.user_word(cite) or rulecite.SAFETY.search(cite):
-        return "user hold" if convgate.user_word(cite) else "safety hold", cite[:200]
-    runs = blindreview.run_dirs(db, tid) if tid is not None else []
-    if _own_run_wait(str(data.get("probe") or ""), runs, str(Path(db.path).parent.parent.parent)):
+        return USER_HOLD if convgate.user_word(cite) else "safety hold", cite[:200]
+    runs, files = own_files(db, tid) if tid is not None else ([], ())
+    if _own_run_wait(str(data.get("probe") or ""), runs, str(Path(db.path).parent.parent.parent), files):
         return "own job", why
     return None
 

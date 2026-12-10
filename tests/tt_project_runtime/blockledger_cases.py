@@ -707,3 +707,51 @@ def test_a_dollar_cap_block_and_a_final_workspace_block_each_raise_one_queued_ev
     ev = p.db.q("SELECT * FROM events WHERE kind='task_blocked' AND task=?", (tid,))
     assert p.db.task(tid)["status"] == "blocked" and len(ev) == 1 and ev[0]["status"] == "queued", ev
     assert "workspace: gone" in ev[0]["text"]
+
+
+def _own_wait(p, now, probe, name, labels=(), data=None):
+    """A queued task with an open own-queue wait for an hour on `probe`; returns (task id, its ledger rule)."""
+    from ttp import blockledger as bl, queuewait
+    t = _bl_task(p, name, "queued", now, priority=1)
+    if labels:
+        p.db.update_task(t, labels=list(labels))
+    p.db.set_kv(queuewait.KV, {"open": {"k": {"task": t, "queue": "own", "since": now - 3600, "probe": probe,
+                                              **(data or {})}}})
+    return t, {r["task"]: r["rule"] for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue"}[t]
+
+
+def test_block_ledger_a_wait_on_the_tasks_own_worktree_scratch_folder_or_coordinator_script_is_own_job(env):
+    """A probe whose script or marker lives in the task's own worktree, scratch folder or a script its
+    coordinator wrote for it (runs/coord-<id>-*) is the task's own work, not blockage; the same probe under
+    another task's folder stays a queue wait."""
+    from ttp import blockledger as bl, queuewait
+    p = make(env)
+    now = time.time()
+    t, rule = _own_wait(p, now, "test -e /x/state/runs/99/a.rc || exit 1", "foreign")
+    assert rule == "queue:own"
+    own = _bl_task(p, "own folder", "queued", now, priority=1)
+    state = Path(p.db.path).parent
+    for probe in (f"test -e {state.parent}/worktrees/t{own}/soak.rc || exit 1",
+                  f"test -e {Path.home()}/t{own}/out/soak.rc || exit 1",
+                  f"bash {state}/runs/coord-{own}-probe.sh",
+                  f"test -e {state.parent}/worktrees/t{own + 1}/soak.rc || exit 1"):
+        p.db.set_kv(queuewait.KV, {"open": {"k": {"task": own, "queue": "own", "since": now - 3600, "probe": probe}}})
+        got = [r["rule"] for r in bl.rows(p.db, now - 7200, now) if r["source"] == "queue" and r["task"] == own]
+        assert got == (["queue:own"] if probe.endswith(f"t{own + 1}/soak.rc || exit 1") else ["own job"]), (probe, got)
+
+
+def test_block_ledger_a_wait_the_user_deferred_counts_no_blocked_time(env):
+    """A wait whose start_why cites a user message is the user's own hold: it is no blocked time (WORK); the same
+    probe held for a convenience reason, or for a safety rule, still counts."""
+    from ttp import blockledger as bl
+    p = make(env)
+    now = time.time()
+    probe = "ssh box true"
+    out = {}
+    for name, why in (("plain", "wait for the slot"), ("cited", "user msg #3499: wait for the model"),
+                      ("safety", "safety: a lock held by another task")):
+        t, rule = _own_wait(p, now, probe, name, labels=["start_when:" + probe, "start_why:" + why])
+        out[name] = (rule, bl.window_share(p.db, now - 7200, now, [r for r in bl.rows(p.db, now - 7200, now)
+                                           if r["source"] == "queue"])["blocked_min"])
+    assert out["plain"][0] == "queue:own" and out["cited"] == ("user hold", 0) and out["safety"][0] == "safety hold"
+    assert "user hold" in bl.WORK and "safety hold" not in bl.WORK

@@ -17072,6 +17072,9 @@ class Daemon:
         start_when; a broken one is raised once). Then raise the holds with no anchor that went stale,
         once per set with a new member."""
         db, now = self.p.db, time.time()
+        for t in db.q("SELECT * FROM tasks WHERE status='blocked' AND labels NOT LIKE '%\"waits:%'"):
+            if held := anchors.adopt(t):   # a worker's blocked hand-off with a retry_when probe: held on it
+                db.update_task(t["id"], labels=held)
         rows = db.q("SELECT * FROM tasks WHERE status='blocked' AND labels LIKE '%\"waits:%'")
         self._sweep_setting_holds(rows, now)
         for t in rows:

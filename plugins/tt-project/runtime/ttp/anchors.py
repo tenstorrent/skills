@@ -13,7 +13,7 @@ re-reads it. Any other is kept as the task label `waits:<kind>:<value>` (an unti
 anchored hold once its anchor is over, model-free (Daemon.sweep_holds). It lives only while the task is
 blocked: a trigger in db.py drops it from any write that leaves it on a task in another status.
 
-Blocks the daemon or a worker made carry no anchor, nor do holds from before anchors (one that also carries
+A worker's blocked hand-off that kept a `retry_when` probe is anchored on it (adopt, by the sweep). Blocks the daemon or a worker made carry no anchor, nor do holds from before anchors (one that also carries
 a start_when or start_after counts as anchored: the daemon requeues it when that is over). Each daemon block
 without an anchor raises a queued task_blocked event (alerts.raise_blocked), so the coordinator decides it. A hold with no
 anchor is stale once held past coordinator.hold_max_h, or once the user wrote after it was held (that
@@ -25,6 +25,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import timefmt
+from .db import load_result
 from .util import task_labels
 
 PREFIX = "waits:"
@@ -57,6 +58,17 @@ def deferred(task: dict) -> bool:
                 lb.partition(":")[2].strip().lower() not in ("", "now"):
             return True
     return False
+
+
+def adopt(task: dict) -> list | None:
+    """The labels of a blocked task whose hand-off set a `retry_when` probe (a worker handed off blocked and kept
+    the probe that ends its wait) with that probe recorded as a `when` anchor, so the sweep requeues it when the
+    probe passes. None when it already has an anchor or a deferral, or its hand-off has no probe (or "now")."""
+    if anchor(task) or deferred(task):
+        return None
+    probe = load_result(task.get("result")).get("retry_when")
+    probe = probe.strip() if isinstance(probe, str) else ""
+    return [*without(task_labels(task)), label("when", probe[:2000])] if probe and probe.lower() != "now" else None
 
 
 def without(labels: list) -> list:

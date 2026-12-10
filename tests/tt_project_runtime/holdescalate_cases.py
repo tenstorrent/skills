@@ -379,3 +379,24 @@ def test_hold_escalate_a_wait_on_an_own_job_with_a_failed_step_or_an_old_remote_
     assert jobstop.task_job_count(p, old, now) == 1
     assert jobstop.waits_on_live_job(p, {**dict(t), "result": json.dumps(
         {"status": "blocked", "retry_when": f"ttp detach --check --host box-a --mirror {d} /x/soak"})}, now)
+
+
+def test_a_blocked_hand_off_with_a_retry_when_probe_is_an_anchored_hold_the_sweep_requeues_when_it_passes(env):
+    """A worker's blocked hand-off with a retry_when probe records it as the task's `when` anchor (so it is no
+    hold with no anchor, and the model-free hold sweep requeues it once the probe passes); one with no probe or
+    `now` stays unanchored, a start_when hold keeps its own deferral."""
+    from ttp import anchors
+    from ttp.daemon import Daemon
+    p = make(env)
+    a, b, c = (p.db.add_task(n) for n in ("probe", "none", "start when"))
+    p.db.update_task(a, status="blocked", result=json.dumps({"status": "blocked", "retry_when": " test -e /x/ok || exit 1 "}))
+    p.db.update_task(b, status="blocked", result=json.dumps({"status": "blocked", "retry_when": "now"}))
+    p.db.update_task(c, status="blocked", labels=["start_when:test -e /y/ok || exit 1"],
+                     result=json.dumps({"status": "blocked", "retry_when": "true"}))
+    assert anchors.adopt(p.db.task(b)) is None and anchors.adopt(p.db.task(c)) is None
+    Daemon(p.base).sweep_holds()
+    assert anchors.anchor(p.db.task(a)) == ("when", "test -e /x/ok || exit 1")
+    assert anchors.anchor(p.db.task(b)) is None and anchors.anchor(p.db.task(c)) is None
+    assert anchors.adopt(p.db.task(a)) is None, "already anchored"
+    assert [r["task"] for r in anchors.stale(p.db, {"coordinator": {"hold_max_h": 0.0001}}, time.time() + 7200,
+                                              anchors.track(p.db, time.time()))] == [b]
