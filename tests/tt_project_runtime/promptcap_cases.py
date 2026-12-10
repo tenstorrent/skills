@@ -339,3 +339,6 @@ def test_an_over_size_prompt_gives_up_charter_before_memory_and_counts_the_text_
     memory += "".join(f"\nUNPINNED-{i} " + "u" * 200 for i in range(20))   # unpinned lines go, the pinned stay
     got = "\n\n".join(prompts._fit(p, task, ["# YOUR TASK #1\nx", memory], ["", memory]))
     assert all(x in got for x in pinned) and "UNPINNED-0" not in got and prompts.fit_cuts(p)["cut"][-1][0] == "memory"
+    monkeypatch.setattr(prompts, "worker_system", lambda p, task: "# SYSTEM WITHOUT A CHARTER DIGEST\n" + "s" * 500)
+    prompts._fit(p, task, ["# YOUR TASK #1\nx", memory], ["", memory])
+    assert prompts.fitted_system(p, "unchanged") == "unchanged", "no digest: the system prompt is never shortened"
