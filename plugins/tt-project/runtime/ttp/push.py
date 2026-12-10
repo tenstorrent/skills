@@ -248,7 +248,6 @@ def force_host(checks: list, alias: str, cfg: dict | None = None) -> list:
     spill host of `cfg` each one runs behind its spill wrapper (spill_wrap_of), as the automatic spill does.
     `local` keeps each one here with this machine's admission as a check with no host gets it (a
     `"host": "local"` check stays one); never `checks` itself changed."""
-    from . import checkspill
     spill_hosts = checkspill._own_hosts(cfg)
     out = []
     for c in checks:
