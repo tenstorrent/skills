@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import re
 import time
+import types
+from pathlib import Path
 
 from . import blockledger, convgate, runcap, unblock
 from .db import DB, deferral, without_deferral
@@ -65,11 +67,10 @@ def _on_open_task(db: DB, t: dict) -> bool:
 
 
 def _own_jobs_run(db: DB, t: dict, now: float) -> bool:
-    """Its own detached jobs still run (jobstop.task_job_count): it is working on them, not held."""
-    import types
-    from pathlib import Path
-    from .jobstop import task_job_count
-    return bool(task_job_count(types.SimpleNamespace(db=db, runs=Path(db.path).parent / "runs"), t["id"], now))
+    """Its hand-off waits on its own detached jobs that still run (jobstop.waits_on_live_job): it is working on
+    them, not held."""
+    from .jobstop import waits_on_live_job
+    return waits_on_live_job(types.SimpleNamespace(db=db, runs=Path(db.path).parent / "runs"), t, now)
 
 
 def _event(db: DB, now: float, task: dict, text: str, data: dict) -> None:

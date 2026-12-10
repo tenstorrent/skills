@@ -12024,8 +12024,8 @@ class Daemon:
         from . import jobstop
         for tid, (t, held) in other.items():
             waited = urgent.waited_s(db, t, now)
-            if waited < mins * 60 or jobstop.task_job_count(self.p, tid, now):
-                continue   # not long yet, or at work on its own detached jobs, not held
+            if waited < mins * 60 or jobstop.waits_on_live_job(self.p, t, now, convgate.stored(t)[1].get("when") or ""):
+                continue   # not long yet, or its gate waits on its own live detached jobs: at work, not held
             ran = db.one("SELECT MAX(id) id FROM runs WHERE task=?", (tid,))
             fp = f"slot_wait:{tid}:{(ran or {}).get('id') or 0}"
             if db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)) \

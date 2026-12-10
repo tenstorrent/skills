@@ -1353,30 +1353,34 @@ def test_a_code_hop_under_another_kind_takes_none_of_its_parents_tier_or_budget(
     assert kid["kind"] == "code" and kid["tier"] != "deep" and kid["budget_usd"] != 9.0, dict(kid)
 
 
-def test_an_urgent_task_held_by_its_start_gate_raises_no_wait_event_while_its_own_detached_job_runs(env, monkeypatch):
-    """A task whose wait is only on its own live detached job is at work, not held: no slot_wait event until
-    that job ends."""
+def test_an_urgent_task_whose_start_gate_waits_on_its_own_live_detached_job_raises_no_wait_event(env, monkeypatch):
+    """A start gate that waits on the task's own live detached job is work in progress, not a hold: no slot_wait
+    event until that job ends. A gate on anything else still raises, even while a job of its own runs."""
     from ttp.daemon import Daemon
     p = make(env)
     _no_events(p)
     p.db.x("UPDATE tasks SET status='done'")
-    tid = _parked(p, "held hot", 1, when="ttp lock --probe dev-x", why="a device lull for a restart")
-    child, _ = _cc_detached_job(p, tid)
+    own = _parked(p, "waits on its soak", 1, when="test -e soak.done", why="the soak ends")
+    child, rc = _cc_detached_job(p, own)
+    p.db.update_task(own, labels=json.dumps([f"start_when:test -e {rc.parent}/soak.rc", "start_why:the soak ends"]))
+    lull = _parked(p, "held hot", 1, when="ttp lock --probe dev-x", why="a device lull for a restart")
+    child2, _ = _cc_detached_job(p, lull)
     d = Daemon(p.base)
     d.cfg = p.config()
     d.update_gates()
     start = time.time()
-    raised = lambda: p.db.q("SELECT * FROM events WHERE fingerprint LIKE 'slot_wait:%'")   # noqa: E731
+    raised = lambda: sorted(e["task"] for e in p.db.q("SELECT * FROM events WHERE fingerprint LIKE 'slot_wait:%'"))   # noqa: E731
     try:
         for minutes in (0, 11, 20):
             d._slot_wait_checked = start + minutes * 60 - 60
             monkeypatch.setattr(time, "time", lambda: start + minutes * 60)
             d.check_slot_wait()
-        assert raised() == [], "its own detached job runs"
+        assert raised() == [lull], "only the gate that waits on something else"
     finally:
-        child.kill()
-        child.wait()
+        for c in (child, child2):
+            c.kill()
+            c.wait()
     d._slot_wait_checked = start + 39 * 60
     monkeypatch.setattr(time, "time", lambda: start + 40 * 60)
     d.check_slot_wait()
-    assert [e["task"] for e in raised()] == [tid], "held once its job ended"
+    assert raised() == sorted([own, lull]), "held once its job ended"

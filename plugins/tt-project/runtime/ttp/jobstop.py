@@ -1230,6 +1230,18 @@ def task_job_count(p: Project, task: int, now: float | None = None) -> int:
 PRECHECK_NAME = re.compile(r"t(\d+)-[0-9a-f]{7,40}")   # a review precheck's folder (Daemon._precheck)
 
 
+def waits_on_live_job(p: Project, t, now: float | None = None, probe: str = "") -> bool:
+    """Whether task `t` waits on its own detached jobs that still run: its hand-off (names_job) or `probe`, its
+    start gate, names a job task_live_jobs finds live. A wait on anything else is not one, even while a job of
+    its own runs."""
+    try:
+        res = json.loads(t["result"] or "{}")
+    except (KeyError, IndexError, TypeError, ValueError):
+        res = {}
+    res = {**(res if isinstance(res, dict) else {}), "on_pass_cmd": probe}
+    return any(names_job(res, rc) for rc in task_live_jobs(p, t["id"], now))
+
+
 def precheck_task(p: Project, d: Path) -> int | None:
     """The code task whose head the daemon's review precheck in folder `d` checks: state/prechecks/t<id>-<head>
     (Daemon._precheck: no runs row), else None."""

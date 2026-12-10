@@ -1241,23 +1241,34 @@ def test_queue_wait_a_fix_on_one_producer_does_not_hold_back_the_page_of_another
         assert (queuewait._cause_owner(p.db, st, w, now) == fixer) is owned, queue
 
 
-def test_queue_wait_an_urgent_own_wait_is_quiet_while_the_tasks_own_detached_job_runs(env):
-    """An urgent task waiting on a probe while its own detached job is alive is at work on that job: no
-    queue-wait event until the job ends."""
+def test_queue_wait_an_urgent_wait_on_its_own_live_detached_job_is_quiet(env):
+    """An urgent task whose probe waits on its own live detached job is at work on it: no queue-wait event until
+    the job ends. A probe on anything else still raises, even while a job of its own runs."""
     from ttp import progress, queuewait
     p = make(env)
     now = time.time()
-    tid = p.db.add_task("late", "urgent: user asked", kind="code")
-    p.db.update_task(tid, not_before=now + 300, blocked_reason="waiting for its smoke job" + NT,
-                     result=json.dumps({"status": "waiting", "retry_when": "sh probe.sh",
-                                        "waiting_since": now - 40 * 60}))
-    progress.note_probe(p.db, tid, "sh probe.sh", 1, "smoke job PENDING (Resources)", now=now - 60)
-    child, _ = _cc_detached_job(p, tid)
+
+    def waiting(title, probe):
+        tid = p.db.add_task(title, "urgent: user asked", kind="code")
+        p.db.update_task(tid, not_before=now + 300, blocked_reason="waiting for its smoke job" + NT,
+                         result=json.dumps({"status": "waiting", "retry_when": probe,
+                                            "waiting_since": now - 40 * 60}))
+        progress.note_probe(p.db, tid, probe, 1, "smoke job PENDING (Resources)", now=now - 60)
+        return tid
+
+    own, other = waiting("own", "sh probe.sh"), waiting("other", "sh probe.sh")
+    child, rc = _cc_detached_job(p, own)
+    child2, _ = _cc_detached_job(p, other)
+    probe = f"sh probe.sh {rc.parent}/soak.rc"
+    p.db.update_task(own, result=json.dumps({**json.loads(p.db.task(own)["result"]), "retry_when": probe}))
+    progress.note_probe(p.db, own, probe, 1, "smoke job PENDING (Resources)", now=now - 60)
     try:
         queuewait.scan(p, QW_CFG, now, {"limit": 0, "running": [], "queued": []})
-        assert _qw_events(p) == []
+        texts = [e["text"] for e in _qw_events(p)]
+        assert any(f"qwait-{other}-own" in x for x in texts) and not any(f"qwait-{own}-own" in x for x in texts)
     finally:
-        child.kill()
-        child.wait()
+        for c in (child, child2):
+            c.kill()
+            c.wait()
     queuewait.scan(p, QW_CFG, now + 1, {"limit": 0, "running": [], "queued": []})
-    assert [e for e in _qw_events(p) if f"qwait-{tid}-own" in e["text"]]
+    assert [e for e in _qw_events(p) if f"qwait-{own}-own" in e["text"]]

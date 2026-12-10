@@ -197,20 +197,20 @@ def remote_jobs(run_dir) -> list[dict]:
 
 def live_jobs(p, task: dict) -> tuple[int, list[str], int, list[str]]:
     """(count, resources, unsure count, unsure hosts) of the task's detached jobs that still run, across its
-    runs: local ones (jobstop._live_jobs) and remote ones not known to have ended. A remote job whose host
+    runs: local ones (jobstop.task_live_jobs) and remote ones not known to have ended. A remote job whose host
     did not answer the last probe is unsure: still possibly running, never counted as stopped."""
     from . import jobstop, locks
     n, res, u, ures = 0, [], 0, []
     cfg = None
+    for rc in jobstop.task_live_jobs(p, task["id"]):   # the local jobs every status reader counts
+        n += 1
+        try:
+            res += sorted(jobstop.job_resources(p, rc))
+        except Exception:
+            pass
     for _, d in _run_dirs(p, task["id"]):
         if not _time_left():
             raise TimeUp()
-        for rc in jobstop._live_jobs(d):
-            n += 1
-            try:
-                res += sorted(jobstop.job_resources(p, rc))
-            except Exception:
-                pass
         for j in remote_jobs(d):
             try:
                 cfg = p.config() if cfg is None else cfg

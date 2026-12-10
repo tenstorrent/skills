@@ -1058,18 +1058,21 @@ def _jobs_registry(p, rows):
          "owner": {"task": tid}} for n, s, st, e in rows]))
 
 
-_HELD_JOB_LOCKS = []
+_HELD_JOB_LOCKS = []   # (runs dir, fd)
 
 
 def _hold_job_locks(d, names):
-    """Hold each job's lock as its live `ttp detach` driver does, for the rest of the test session."""
+    """Hold each job's lock as its live `ttp detach` driver does, until a test of another project holds one."""
     import fcntl
     import os
     from ttp import locks
+    for root, fd in [x for x in _HELD_JOB_LOCKS if x[0] != d.parent]:
+        os.close(fd)
+        _HELD_JOB_LOCKS.remove((root, fd))
     for n in names:
         fd = os.open(locks.job_lock(d / f"{n}.rc"), os.O_RDWR | os.O_CREAT)
         fcntl.flock(fd, fcntl.LOCK_EX)
-        _HELD_JOB_LOCKS.append(fd)
+        _HELD_JOB_LOCKS.append((d.parent, fd))
 
 
 def _waiting_jobs_task(p, now, names, elapsed=300, probe="load", queued=False, qstarted=None, on_pass_cmd="true"):
@@ -1329,5 +1332,5 @@ def test_eta_counts_only_detached_jobs_whose_driver_lives_as_open(env):
     tid = _waiting_jobs_task(p, now, ["soak"])
     h = {"job": {"soak": [600.0, 700.0, 800.0]}}
     assert etajobs.job_finish(p.db, p.db.task(tid), h, now)["open"] == 1
-    os.close(_HELD_JOB_LOCKS.pop())   # its driver died
+    os.close(_HELD_JOB_LOCKS.pop()[1])   # its driver died
     assert etajobs.job_finish(p.db, p.db.task(tid), h, now)["open"] == 0

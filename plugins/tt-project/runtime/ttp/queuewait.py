@@ -228,7 +228,7 @@ def collect(p, cfg: dict, now: float, host: dict | None = None, device: set | No
             {"cap": None, "running": [], "queued": [], "probe": str(probe or "")[:300],
              "says": stalled or str(state.get("reason") or "")[:200],
              "own_job": not stalled and (_live_own_job(probe, state, started, p.root)
-                                         or bool(jobstop.task_job_count(p, t["id"], now)))})
+                                         or jobstop.waits_on_live_job(p, t, now))})
 
     for t in map(dict, db.q("SELECT * FROM tasks WHERE status='queued'")):
         prev = load_result(t["result"])

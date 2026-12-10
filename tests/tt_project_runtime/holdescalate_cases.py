@@ -312,18 +312,22 @@ def test_hold_escalate_counts_the_held_age_from_the_tasks_last_run(env):
     assert "held 8 min" in _he_events(p)[0]["text"]
 
 
-def test_hold_escalate_leaves_a_task_at_work_on_its_own_detached_job(env):
-    """A task handed off blocked while its own detached job runs is working, not held: no escalation until
-    that job ends."""
+def test_hold_escalate_leaves_a_task_whose_hand_off_waits_on_its_own_live_detached_job(env):
+    """A task handed off blocked on its own live detached job is working, not held: no escalation until that job
+    ends. A hold on anything else still escalates, even while a job of its own runs."""
     from ttp import holdescalate as he
     p = make(env)
     now = time.time()
-    t = _he_hold(p, now, 6, "waiting for the shipping window to open")
-    child, _ = _cc_detached_job(p, t)
-    p.db.x("UPDATE runs SET started=? WHERE task=?", (now - 600, t))   # the run that handed off blocked
+    own = _he_hold(p, now, 6, "waiting for the soak to finish", title="soak")
+    other = _he_hold(p, now, 6, "waiting for the shipping window to open")
+    child, rc = _cc_detached_job(p, own)
+    child2, _ = _cc_detached_job(p, other)
+    p.db.x("UPDATE runs SET started=?", (now - 600,))   # the runs that handed off blocked
+    p.db.update_task(own, result=json.dumps({"status": "blocked", "next_step": f"ttp detach --check {rc.parent}/soak"}))
     try:
-        assert he.run(p.db, {}, now) == [] and _he_events(p) == []
+        assert [d["task"] for d in he.run(p.db, {}, now)] == [other]
     finally:
-        child.kill()
-        child.wait()
-    assert [d["did"] for d in he.run(p.db, {}, now + 1)] == ["escalated"]
+        for c in (child, child2):
+            c.kill()
+            c.wait()
+    assert [d["task"] for d in he.run(p.db, {}, now + 1) if d["did"] == "escalated"] == [own]
