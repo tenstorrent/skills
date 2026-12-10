@@ -3433,6 +3433,12 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   for post-landing checks, push checks, landing checks and `ttp checks` alike. It is a wait, not a failure, and
   reverts nothing. Checks that cannot spill (plugin validate, agent CLI, `"host": "local"`) still run here, and
   with no spill hosts set nothing waits.
+  `delivery.checks_local_max_load` (unset: off; a positive number, or `off`) holds a check that can spill off
+  this host while its 1-minute load is above it, the same way, for `ttp checks` in a worktree, push-queue checks
+  and post-landing checks: it waits for a spill host, trying again after 60 s, doubling to 10 min. An urgent run
+  may still run its smoke checks here at nice 19 and idle IO. With no spill host set, or every one held,
+  excluded or down, the run goes on here. A spill host's slow ssh login (windows of 30, 60 and 90 s) or a cut link
+  (`Connection reset by` or `closed by`) is not held against it: it is not backed off and the next run asks it again.
   On a workstation or laptop, `delivery.checks_remote_only` (default `auto`: on there; `true`/`false` overrides) makes a heavy run wait
   for a busy spill host instead of taking a place here; it runs here, niced, only when every host is out of
   reach. Light checks (plugin validate, quick lints) stay here. A check that runs an agent CLI (`claude`, `codex`,

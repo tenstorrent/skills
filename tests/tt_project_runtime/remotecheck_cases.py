@@ -6961,9 +6961,9 @@ def test_post_land_deadline_cut_probes_fall_back_but_full_timeouts_back_off(env,
     assert any("falling back locally" in line for line in said), said
     calls.clear()
     free, why, note = checkspill.probe("check-host-a")
-    assert free == 0 and "timed out" in why
+    assert free == 0 and "not held against it" in why
     assert len(calls) == checkspill.PROBE_TIMEOUT_TRIES
-    assert checkspill.host_state("check-host-a")["fails"] == 1
+    assert checkspill.host_state("check-host-a") == {}, "a stalled login is no failure of the host"
 
 
 def test_post_land_loaded_host_bounds_always_failing_probes_then_stops_the_local_run(env, tmp_path, monkeypatch):

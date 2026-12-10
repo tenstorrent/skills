@@ -1244,7 +1244,8 @@ def spill_slot(cmds: list, head: str, say: Callable[[str], None], proj: Project 
 
 
 class SpillWait(Exception):
-    """delivery.checks_local_fallback is false and no spill host could take a check that can spill: the
+    """delivery.checks_local_fallback is false, or this host's load is over delivery.checks_local_max_load
+    (checkspill.held_here), and no spill host could take a check that can spill: the
     run waits (BUSY), a wait and never a failure; held_slot raises it and the push and landing paths return BUSY."""
 
 
@@ -1260,7 +1261,8 @@ def held_slot(cmds: list, head: str, say: Callable[[str], None], here: Callable[
     if proj is None and (base := os.environ.get("TTP_PROJECT")):
         proj = Project(base)
     if proj is not None and not os.environ.get(checkcap.HELD_ENV) and (
-            line := next(filter(None, (checkspill.hold_here(c, proj.config()) for c in cmds)), "")):
+            line := next(filter(None, (checkspill.hold_here(c, proj.config(), checkcap.task_priority(proj))
+                                       for c in cmds)), "")):
         say(f"{what} on {head[:10]}: {line}")
         raise SpillWait(line)
 
@@ -1296,8 +1298,9 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
     rc = _run_one(cmd, repo, env, say, seen)
     if rc != BUSY or (was := getattr(cmd, "was", None)) is None:
         return cmd, rc
-    if proj is not None and not checkspill.local_fallback(proj.config()):
-        here = None   # delivery.checks_local_fallback is false: a spilled check waits (BUSY), never runs here
+    if proj is not None and (not checkspill.local_fallback(proj.config())
+                             or checkspill.held_here(was, proj.config(), checkcap.task_priority(proj))):
+        here = None   # checks_local_fallback false or this host over checks_local_max_load: it waits (BUSY), never runs here
     off, busy, first = "", [], remote_host(cmd)   # first: the host whose claim (spill_slot's) stays held
     while getattr(cmd, "wrap_busy", ""):   # its spill wrapper declined the run: the next spill host with room
         busy.append(host := remote_host(cmd))

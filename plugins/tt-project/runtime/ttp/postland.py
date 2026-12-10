@@ -519,10 +519,15 @@ def _start_load_why(cfg: dict | None = None) -> str:
     load at the cores (testslots.start_hot)."""
     from . import testslots
     return testslots.start_hot(cfg) or _local_load_why()
-def _spill_while_loaded(p: Project, cmd, sha: str, say, off: str):
-    """For a bounded time, retry spill instead of starting a local check on an overloaded host."""
+def _load_why(p: Project, cmd) -> str:
+    """_start_load_why, or checkspill.load_hold: why `cmd` waits for a spill host instead of starting here."""
     from . import checkspill
-    why = _start_load_why(p.config())
+    return _start_load_why(p.config()) or checkspill.load_hold(cmd, p.config())
+def _spill_while_loaded(p: Project, cmd, sha: str, say, off: str):
+    """For a bounded time, retry spill instead of starting a local check on an overloaded host (its load too
+    high to start one, or over delivery.checks_local_max_load)."""
+    from . import checkspill
+    why = _load_why(p, cmd)
     if not why:
         return None, cmd
     if not checkspill.hosts(p.config()):
@@ -541,7 +546,7 @@ def _spill_while_loaded(p: Project, cmd, sha: str, say, off: str):
             checkspill.PROBE_DEADLINE.reset(token)
         if claim is not None:
             return claim, sent
-        why = _start_load_why(p.config())
+        why = _load_why(p, cmd)
         if not why:
             return None, cmd
         left = deadline - time.monotonic()

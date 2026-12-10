@@ -149,13 +149,15 @@ BESIDE_KEY = "spill_beside_device"   # checks.spill_beside_device: hosts a devic
 BESIDE_TAG = "cpu-beside-device"   # machines-list tag: a device hold there excludes no CPU work (beside_machine)
 NO_DEVICE_KEY = "wrap_needs_device"   # checks.wrap_needs_device false: a wrapped run needs no device and may spill
 PRE_KEY = "spill_pre_cmd"   # checks.spill_pre_cmd: the project's own go/skip command before a spill to a host (pre_check)
-PRE_TIMEOUT_S = 30
+PRE_TIMEOUT_S = 90   # the pre-run hook logs in over the same link as probe: as long as probe's widest window
 PRE_SKIP_RC = 75   # the pre-run hook's "not now": the host is skipped this time, no error
 AFTER_KEY = "checks_spill_after_s"
 INSTALL_KEY = "spill_install"   # checks.spill_install: a spill host may build the pinned checks env (install)
 FIRST_KEY = "checks_spill_first"   # delivery.checks_spill_first: a spillable run tries the spill hosts before a place here (first)
 REMOTE_ONLY_KEY = "checks_remote_only"   # delivery.checks_remote_only: on a workstation a busy pool is waited for (remote_only)
 LOCAL_FALLBACK_KEY = "checks_local_fallback"   # delivery.checks_local_fallback: false = a spillable check never runs here (local_fallback)
+MAX_LOAD_KEY = "checks_local_max_load"   # delivery.checks_local_max_load: above this 1-min load a spillable check waits (load_hold)
+HELD_BACKOFF_MAX_S = 600.0   # a run held off this host waits for a spill host at most this long between tries (held_backoff_s)
 REMOTE_ONLY_ENV = "TTP_TEST_REMOTE_ONLY"   # tests: "1"/"0" instead of this machine's kind when the setting is unset
 SPILL_AFTER_S = 60.0
 OFF_ENV = "TTP_CHECKS_NO_SPILL"   # "1": these checks never spill; else the hosts a rerun keeps off (spill_off_add)
@@ -815,14 +817,90 @@ def local_fallback(cfg: dict | None) -> bool:
         return True
 
 
-def hold_here(cmd: Any, cfg: dict | None) -> str:
-    """The line a spillable check `cmd` waits with instead of running here when delivery.checks_local_fallback
-    is false and spill hosts are set (each one and why the last pick skipped it), else "": it runs here."""
-    if local_fallback(cfg) or not hosts(cfg) or not check_spills(cmd, cfg):
+def max_load_of(v: Any) -> float | None:
+    """A `delivery.checks_local_max_load` value set by `ttp config`: a positive number, or off (none)."""
+    if v is None or (isinstance(v, str) and v.strip().lower() in ("", "off", "none", "null")):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        f = float("nan")
+    if isinstance(v, bool) or not f > 0 or f == float("inf"):
+        raise ValueError(f"delivery.{MAX_LOAD_KEY}: {v!r} is not a positive number or off; nothing was changed")
+    return f
+
+
+def max_load(cfg: dict | None) -> float | None:
+    """delivery.checks_local_max_load, or None (unset or invalid: no load limit)."""
+    try:
+        return max_load_of(((cfg or {}).get("delivery") or {}).get(MAX_LOAD_KEY))
+    except ValueError:
+        return None
+
+
+def host_load() -> float:
+    """This host's 1-min load average, NaN when unreadable."""
+    try:
+        return os.getloadavg()[0]
+    except (OSError, AttributeError):
+        return float("nan")
+
+
+def smoke_check(cmd: Any) -> bool:
+    """Whether check `cmd` is a smoke-tier run (its command names a smoke tier or marker)."""
+    return "smoke" in str(getattr(cmd, "run", None) or cmd).lower()
+
+
+def _usable_host(alias: str) -> bool:
+    """Whether spill host `alias` is up for a run to wait on: not held or out (no ssh at all), not marked
+    down, not backed off after failed probes. A stalled login (probe) is none of these."""
+    from . import machine_ledger as ml
+    machine, host = target(alias)
+    return not (ml.no_ssh([alias]) or down_why(host) or backed_off(host))
+
+
+def load_hold(cmd: Any, cfg: dict | None, rank: int | None = None) -> str:
+    """Why this host's load keeps spillable check `cmd` off it, else "": the 1-min load is above
+    delivery.checks_local_max_load. An urgent run (checkcap.is_urgent) still runs a smoke check
+    here, only while checks run at nice 19 and idle IO (testslots.priority_args' defaults); a full suite
+    always waits for a spill host. No usable spill host (_usable_host): the run goes on here."""
+    from . import checkcap, testslots
+    cap = max_load(cfg)
+    if cap is None or not any(_usable_host(h) for h in hosts(cfg)):
+        return ""
+    ld = host_load()
+    if ld != ld or ld <= cap:
+        return ""
+    if checkcap.is_urgent(rank) and smoke_check(cmd) \
+            and testslots.priority_args(cfg) == (["nice", "-n", "19"], ["ionice", "-c3"]):
+        return ""
+    return f"this host's 1-min load {ld:.1f} is above delivery.{MAX_LOAD_KEY} {cap:g}"
+
+
+def held_here(cmd: Any, cfg: dict | None, rank: int | None = None) -> str:
+    """Why spillable check `cmd` may not run here when no spill host takes it ("" = it may): delivery.
+    checks_local_fallback is false, or load_hold. Checks that cannot spill, or no spill hosts set: ""."""
+    if not hosts(cfg) or not check_spills(cmd, cfg):
+        return ""
+    if not local_fallback(cfg):
+        return f"delivery.{LOCAL_FALLBACK_KEY} is false"
+    return load_hold(cmd, cfg, rank)
+
+
+def hold_here(cmd: Any, cfg: dict | None, rank: int | None = None) -> str:
+    """The line a spillable check `cmd` waits with instead of running here (held_here: delivery.
+    checks_local_fallback false, or this host's load above delivery.checks_local_max_load for a run of
+    `rank`), naming each spill host and why the last pick skipped it, else "": it runs here."""
+    if not (reason := held_here(cmd, cfg, rank)):
         return ""
     why = "; ".join(LAST_SKIPPED) or "none could take it"
-    return (f"no spill host could run {cmd} and delivery.{LOCAL_FALLBACK_KEY} is false, so it waits and does "
-            f"not run on this host: {why}")
+    return f"no spill host could run {cmd} and {reason}, so it waits and does not run on this host: {why}"
+
+
+def held_backoff_s(cfg: dict | None, tries: int) -> float:
+    """The wait before held try `tries` (0 first) looks for a spill host again: after_s doubling, at most
+    HELD_BACKOFF_MAX_S."""
+    return min(HELD_BACKOFF_MAX_S, after_s(cfg) * 2 ** min(max(0, tries), 16))
 
 
 def install_of(v: Any) -> bool:
@@ -1248,17 +1326,18 @@ def probe(alias: str, beside_device: bool = False) -> tuple[int, str, str]:
         left = None if deadline is None else deadline - time.monotonic()
         if left is not None and left < PROBE_MIN_LEFT_S:
             return 0, "its spill re-probe window ended; not probed", ""
+        window = PROBE_TIMEOUT_S * (attempt + 1)   # each try waits longer (30, 60, 90 s): a slow link still logs in
         try:
             r = subprocess.run(remotecheck._ssh(alias, _probe_script()), stdin=subprocess.DEVNULL,
                                capture_output=True, text=True,
-                               timeout=PROBE_TIMEOUT_S if left is None else min(PROBE_TIMEOUT_S, left))
+                               timeout=window if left is None else min(window, left))
             break
         except subprocess.TimeoutExpired:
-            if left is not None and left < PROBE_TIMEOUT_S:
+            if left is not None and left < window:
                 return 0, "its spill re-probe window ended; not probed", ""
             if attempt + 1 == PROBE_TIMEOUT_TRIES:
-                return _failed(alias, f"ssh timed out after {PROBE_TIMEOUT_S} s "
-                                      f"on {PROBE_TIMEOUT_TRIES} probes")
+                # A stalled login is the link's, not the host's: not backed off (_failed), tried again next pick.
+                return 0, f"ssh login stalled past {window} s on {PROBE_TIMEOUT_TRIES} probes (not held against it)", ""
             delay = PROBE_RETRY_DELAY_S
             if deadline is not None:
                 delay = min(delay, max(0.0, deadline - time.monotonic()))
@@ -1269,7 +1348,10 @@ def probe(alias: str, beside_device: bool = False) -> tuple[int, str, str]:
         from . import sshagent
         if sshagent.locked(r.stderr or ""):
             return 0, f"ssh cannot reach it: {sshagent.WHY}", ""   # this machine's agent, not the host
-        return _failed(alias, f"ssh cannot reach it: {(r.stderr.strip().splitlines() or ['exit 255'])[-1][:200]}")
+        last = (r.stderr.strip().splitlines() or ["exit 255"])[-1][:200]
+        if re.search(r"Connection (reset|closed) by\b", last):   # a cut link, not a refusal by the host
+            return 0, f"ssh cannot reach it: {last} (a cut link, not held against it)", ""
+        return _failed(alias, f"ssh cannot reach it: {last}")
     if r.returncode == 3:
         return 0, "it lacks git or tar", ""
     m = re.search(r"^ttp-spill (\d+) (\d+) (\d+)(?: (\d+(?:\.\d+)?|-))?$", r.stdout, re.M)

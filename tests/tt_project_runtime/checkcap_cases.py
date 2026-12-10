@@ -14670,3 +14670,183 @@ def test_a_push_check_sent_back_by_its_spill_host_never_runs_here_when_the_local
     got = push._run_or_here(cmd, tmp_path, {}, lambda _l: None, {},
                             lambda: (_ for _ in ()).throw(AssertionError("took a slot here")), p)
     assert got == (cmd, push.BUSY) and ran == [cmd]
+
+
+def _max_load_project(env, monkeypatch, load, cap=4):
+    """A project with spill host spill-a and delivery.checks_local_max_load `cap` on a host whose 1-min load reads
+    `load`; every check spills and no spill host took the run (the last pick skipped spill-a as busy)."""
+    from ttp import checkspill
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["spill-a"])
+    cap is not None and p.set_config("delivery.checks_local_max_load", cap)
+    monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
+    monkeypatch.setattr(checkspill, "host_load", lambda: load)
+    checkspill.LAST_SKIPPED[:] = ["spill-a (busy: its cores are full)"]
+    return p
+
+
+def test_checks_local_max_load_takes_a_positive_number_or_off(env):
+    from ttp import checkspill
+    for good, want in ((4, 4.0), ("2.5", 2.5), (0.5, 0.5)):
+        assert checkspill.max_load_of(good) == want
+    for off in (None, "", "off", "none", "OFF"):
+        assert checkspill.max_load_of(off) is None
+    for bad in (0, -3, "many", True, float("nan")):
+        with pytest.raises(ValueError, match="nothing was changed"):
+            checkspill.max_load_of(bad)
+    p = make(env)
+    assert checkspill.max_load(p.config()) is None, "unset: off"
+    p.set_config("delivery.checks_local_max_load", 6)
+    assert checkspill.max_load(p.config()) == 6.0
+
+
+def test_a_spillable_run_waits_for_a_spill_host_while_this_host_is_over_the_max_load(env, monkeypatch):
+    """load_hold/held_here: over delivery.checks_local_max_load a full suite waits; at or under it, unset, an
+    unreadable load, a check that cannot spill, or no spill host set, it runs here."""
+    from ttp import checkspill
+    p = _max_load_project(env, monkeypatch, 9.0)
+    cfg = p.config()
+    why = checkspill.held_here("pytest tests", cfg, 3)
+    assert "load 9.0 is above delivery.checks_local_max_load 4" in why, why
+    line = checkspill.hold_here("pytest tests", cfg, 3)
+    assert "spill-a (busy: its cores are full)" in line and "does not run on this host" in line, line
+    monkeypatch.setattr(checkspill, "host_load", lambda: 4.0)
+    assert checkspill.held_here("pytest tests", cfg, 3) == "", "at the limit it runs here"
+    monkeypatch.setattr(checkspill, "host_load", lambda: float("nan"))
+    assert checkspill.held_here("pytest tests", cfg, 3) == "", "an unreadable load never holds"
+    monkeypatch.setattr(checkspill, "host_load", lambda: 9.0)
+    monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: False)
+    assert checkspill.held_here("validate", cfg, 3) == "", "a check that cannot spill runs here"
+    monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
+    p.set_config("delivery.checks_local_max_load", None)
+    assert checkspill.held_here("pytest tests", p.config(), 3) == "", "unset: off"
+    p.set_config("delivery.checks_local_max_load", 4)
+    p.set_config("delivery.checks_spill_hosts", [])
+    assert checkspill.held_here("pytest tests", p.config(), 3) == "", "no spill host set: nothing waits"
+
+
+def test_an_urgent_run_may_run_only_its_smoke_checks_here_over_the_max_load(env, monkeypatch):
+    from ttp import checkspill
+    p = _max_load_project(env, monkeypatch, 9.0)
+    cfg = p.config()
+    assert checkspill.held_here("pytest -q tests/smoke", cfg, 1) == "", "urgent smoke runs here at nice 19, idle IO"
+    assert checkspill.held_here("pytest -q tests", cfg, 1), "an urgent full suite still waits"
+    assert checkspill.held_here("pytest -q tests/smoke", cfg, 3), "a routine smoke check waits"
+    p.set_config("checks.nice", 5)   # not the lowest priority: the exception needs nice 19 and idle IO
+    assert checkspill.held_here("pytest -q tests/smoke", p.config(), 1)
+
+
+def test_the_max_load_wait_ends_when_no_spill_host_is_usable(env, monkeypatch):
+    """All spill hosts held, down or backed off: the run goes on here instead of waiting for nothing."""
+    from ttp import checkspill
+    p = _max_load_project(env, monkeypatch, 9.0)
+    monkeypatch.setattr(checkspill, "_usable_host", lambda alias: False)
+    assert checkspill.held_here("pytest tests", p.config(), 3) == ""
+    monkeypatch.setattr(checkspill, "_usable_host", lambda alias: True)
+    assert checkspill.held_here("pytest tests", p.config(), 3)
+
+
+def test_the_held_wait_backs_off_from_the_spill_delay_to_ten_minutes(env):
+    from ttp import checkspill
+    p = make(env)
+    p.set_config("delivery.checks_spill_after_s", 60)
+    waits = [checkspill.held_backoff_s(p.config(), n) for n in range(6)]
+    assert waits[:4] == [60, 120, 240, 480] and waits[4:] == [600, 600]
+    assert checkspill.held_backoff_s(p.config(), 10 ** 6) == 600
+
+
+def test_push_checks_wait_for_a_spill_host_over_the_max_load(env, tmp_path, monkeypatch):
+    """held_slot raises SpillWait and takes no slot here while this host is over the limit; under it the check
+    takes its slot here."""
+    from ttp import checkspill, push
+    p = _max_load_project(env, monkeypatch, 9.0)
+    monkeypatch.setattr(push, "spill_slot", lambda cmds, *a, **k: (None, cmds))
+    monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
+    told, here = [], []
+    take = lambda c: here.append(c) or "slot"   # noqa: E731
+    with pytest.raises(push.SpillWait):
+        push.held_slot(["pytest tests"], "a" * 40, told.append, take, p)
+    assert not here and any("checks_local_max_load" in x for x in told), (here, told)
+    monkeypatch.setattr(checkspill, "host_load", lambda: 1.0)
+    assert push.held_slot(["pytest tests"], "a" * 40, told.append, take, p) == ("slot", ["pytest tests"])
+
+
+def test_a_push_check_sent_back_by_its_spill_host_never_runs_here_over_the_max_load(env, tmp_path, monkeypatch):
+    from ttp import push
+    p = _max_load_project(env, monkeypatch, 9.0)
+    cmd, ran, calls = _sent_back(monkeypatch, tmp_path, set())
+    got = push._run_or_here(cmd, tmp_path, {}, lambda _l: None, {},
+                            lambda: (_ for _ in ()).throw(AssertionError("took a slot here")), p)
+    assert got == (cmd, push.BUSY) and ran == [cmd]
+
+
+def test_a_post_landing_check_waits_for_a_spill_host_over_the_max_load(env, tmp_path, monkeypatch):
+    """The one post-landing rule: over delivery.checks_local_max_load the check is re-queued as busy and never
+    takes a slot here; the load wait in _spill_while_loaded reads the same setting."""
+    from ttp import checkcap, checkspill, gatejudge, postland, push
+    p = _max_load_project(env, monkeypatch, 9.0)
+    here, said = [], []
+    monkeypatch.setattr(postland, "_spill_while_loaded", lambda p_, cmd, sha, say, off: (None, cmd))
+    monkeypatch.setattr(push, "check_slot", lambda *a, **k: here.append(1) or (_ for _ in ()).throw(
+        checkcap.Unavailable("no slot")))
+    assert postland._here_run(p, "true", "a" * 40, tmp_path, {}, said.append, {}, 1) == gatejudge.BUSY
+    assert not here and any("checks_local_max_load" in x for x in said), (here, said)
+    monkeypatch.setattr(postland, "_start_load_why", lambda cfg: "")   # this machine's real load is not the test's
+    assert "checks_local_max_load" in postland._load_why(p, "pytest tests")
+    monkeypatch.setattr(checkspill, "host_load", lambda: 1.0)
+    assert "checks_local_max_load" not in postland._load_why(p, "pytest tests")
+
+
+def _probe_with(monkeypatch, run):
+    """checkspill.probe with its ssh call replaced by `run` (called with the timeout) and no sleeping."""
+    from ttp import checkspill
+    monkeypatch.setattr(checkspill.subprocess, "run", lambda argv, **kw: run(kw.get("timeout")))
+    monkeypatch.setattr(checkspill.time, "sleep", lambda s: None)
+
+
+def test_a_stalled_ssh_login_gets_widening_windows_and_no_failure_mark(env, monkeypatch):
+    import subprocess
+    from ttp import checkspill
+    make(env)
+    seen = []
+
+    def stall(timeout):
+        seen.append(timeout)
+        raise subprocess.TimeoutExpired("ssh", timeout)
+    _probe_with(monkeypatch, stall)
+    free, why, note = checkspill.probe("spill-a")
+    assert seen == [30 * (i + 1) for i in range(checkspill.PROBE_TIMEOUT_TRIES)], seen
+    assert free == 0 and "not held against it" in why, why
+    assert checkspill.host_state("spill-a") == {}, "a stalled login does not count toward the failure tally"
+
+
+def test_a_cut_link_is_not_held_against_a_spill_host_but_a_refusal_is(env, monkeypatch):
+    import types
+    from ttp import checkspill
+    make(env)
+    err = {"text": "client_loop: send disconnect: Broken pipe\nConnection reset by 10.0.0.1 port 22"}
+    _probe_with(monkeypatch, lambda t: types.SimpleNamespace(returncode=255, stdout="", stderr=err["text"]))
+    free, why, _ = checkspill.probe("spill-a")
+    assert free == 0 and "not held against it" in why, why
+    assert checkspill.host_state("spill-a") == {}
+    err["text"] = "Connection closed by 10.0.0.1 port 22"
+    assert "not held against it" in checkspill.probe("spill-a")[1]
+    assert checkspill.host_state("spill-a") == {}
+    for refusal in ("user@spill-a: Permission denied (publickey).", "ssh: connect to host spill-a: No route to host"):
+        err["text"] = refusal
+        free, why, _ = checkspill.probe("spill-a")
+        assert free == 0 and "not held against it" not in why and refusal.split(": ", 1)[-1][:10] in why, why
+        assert checkspill.host_state("spill-a").get("fails", 0) >= 1, refusal
+
+
+def test_the_spill_pre_run_hook_gets_as_long_as_the_widest_probe_window(env, monkeypatch):
+    """A slow link logs in slowly: the pre-run hook (checks.spill_pre_cmd) is not cut short at 30 s."""
+    import types
+    from ttp import checkspill
+    p = make(env)
+    p.set_config("checks.spill_pre_cmd", "hook --check")
+    seen = []
+    monkeypatch.setattr(checkspill.subprocess, "run", lambda argv, **kw: seen.append(kw.get("timeout")) or
+                        types.SimpleNamespace(returncode=0, stdout="", stderr=""))
+    assert checkspill.pre_check(p, p.config(), "spill-a") == ""
+    assert seen == [checkspill.PROBE_TIMEOUT_S * checkspill.PROBE_TIMEOUT_TRIES] and seen[0] >= 90
