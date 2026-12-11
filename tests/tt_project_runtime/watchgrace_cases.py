@@ -355,7 +355,7 @@ def test_a_command_schedule_whose_ssh_route_is_down_waits_for_it_without_failing
     assert len([r for r in _raised(p) if "route" in r["text"]]) == 2
 
 
-def test_an_ssh_start_a_proxy_command_or_config_fence_refused_is_not_a_route_outage(env, monkeypatch):
+def test_an_ssh_start_a_proxy_command_or_config_fence_refused_reads_no_route_down(env, monkeypatch):
     from ttp import schedule as sched
     p, d, clock, out, run = _route_watcher(env, monkeypatch)
     out.update(stdout="", rc=255, stderr="Connection closed by UNKNOWN port 65535\nssh box-a: refused by a proxy "
