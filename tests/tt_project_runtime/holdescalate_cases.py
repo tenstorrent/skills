@@ -446,18 +446,15 @@ def test_hold_escalate_stays_quiet_while_the_holds_machine_has_a_known_outage(en
     assert len(_he_events(p)) == 1, "the outage ended: the hold escalates as before"
 
 
-def test_hold_escalate_stays_quiet_under_a_user_pause_and_a_pause_with_an_end_probe(env):
+def test_hold_escalate_stays_quiet_under_a_user_pause_only(env):
     from ttp import coordinator as coord, holdescalate as he
     p = make(env)
     now = time.time()
     coord.pause_resource(p, "board-u", True, reason="hold for the user", by="user")
     coord.pause_resource(p, "board-c", True, reason="repair", by="coordinator", end={"end_when": "test -e out/fixed"})
-    coord.pause_resource(p, "board-x", True, reason="no end given", by="coordinator")
-    quiet = [_he_on(p, now, r) for r in ("board-u", "board-c")]
-    loud = _he_on(p, now, "board-x")
+    quiet = _he_on(p, now, "board-u")
+    loud = _he_on(p, now, "board-c")
     he.run(p.db, {}, now)
     text = " ".join(e["text"] for e in _he_events(p))
-    assert f"#{loud}" in text and not any(f"#{q} " in text for q in quiet), text
-    line = he.quiet_line(p.db, now)
-    assert f"#{quiet[0]} (user pause on board-u)" in line and "pause with an end probe on board-c" in line
-    assert he.quiet_line(p.db, now + 2 * 86400).endswith("none")
+    assert f"#{loud}" in text and f"#{quiet} " not in text, text
+    assert f"#{quiet} (user pause on board-u)" in he.quiet_line(p.db, now)

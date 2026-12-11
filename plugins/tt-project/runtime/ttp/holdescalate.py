@@ -63,23 +63,18 @@ def _hold(db: DB, t: dict, now: float) -> dict | None:
 
 def known_cause(db: DB, t: dict, now: float) -> str | None:
     """Why the task's hold already has a known end, or None: its machine has an open `ttp machines outage`
-    (waitgate.outage_hold), or a resource of it is paused by the user or by a pause with an `end_when` probe."""
-    from . import effort, machine_ledger, waitgate
-    probe = anchors.probe_wait(t) or ""
-    if (down := waitgate.outage_hold(t, {"retry_when": probe}, now)):
+    (waitgate.outage_hold), or a resource it names is paused by the user (a pause lifts only on their word)."""
+    from . import coordinator as coord, waitgate
+    if (down := waitgate.outage_hold(t, {"retry_when": anchors.probe_wait(t) or ""}, now)):
         return f"known outage on {down[0]}"
-    names = effort._resource_names(t)
-    for res, v in sorted(db.paused_resources().items()):
-        if (v.get("by") == "user" or v.get("end_when")) and any(
-                n == res or machine_ledger.on_machine(res)(n) for n in names):
-            return f"{'user pause' if v.get('by') == 'user' else 'pause with an end probe'} on {res}"
-    return None
+    held = sorted(r for r, v in db.paused_resources().items() if v.get("by") == "user" and r in coord.task_resources(t))
+    return f"user pause on {held[0]}" if held else None
 
 
 def quiet_line(db: DB, now: float) -> str:
     """The daily review's one line: holds kept quiet in the last day because a recorded cause has a known end."""
     got = {k: v for k, v in (db.kv(QUIET_KEY, {}) or {}).items() if now - float(v.get("seen") or 0) < 86400}
-    return ("Holds quiet under a known outage or pause, 24 h: "
+    return ("Holds quiet under a known outage or user pause, 24 h: "
             + ("; ".join(f"#{k} ({v['why']})" for k, v in sorted(got.items(), key=lambda kv: int(kv[0]))) or "none"))
 
 

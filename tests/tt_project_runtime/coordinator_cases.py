@@ -25085,7 +25085,7 @@ def test_blocker_sweep_skips_a_stuck_task_on_a_known_outage_until_the_outage_end
     _hourly(d)
     eid, recs = run(t0 + 2 * 3600)
     assert eid is None and f"task:{ids['stuck']}" in dict(recs[0]["items"]), "the outage is the end: no turn"
-    assert dict(recs[0]["items"])[f"task:{ids['stuck']}"].startswith("known cause: known outage on box-a")
+    assert dict(recs[0]["items"])[f"task:{ids['stuck']}"].startswith("known outage on box-a")
     new = _stuck_task(db, "another stuck one", resource="")
     eid, _ = run(t0 + 4 * 3600)
     assert eid, "a new stuck item with no end starts a turn"

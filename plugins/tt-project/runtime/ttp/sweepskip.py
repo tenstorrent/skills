@@ -18,8 +18,7 @@ without a turn (end()):
 - an open user ask a blocked task's hold is anchored on (`waits_on ask`) or names (sweep's `ask`);
 - a free resource a hold waits on (`waits_on resource`, which the daemon lifts);
 - a review younger than coordinator.review_backlog_h whose review task is queued or running;
-- for a blocked task, what the records say (_soft_end): a cause with a known end on its resource (holdescalate.known_cause),
-  or the last model sweep recorded it still_blocked with a condition to re-check and its next check time still ahead.
+- for a blocked task, what the records say (_soft_end): an open `ttp machines outage` on its resource (waitgate.outage_hold), or the last model sweep recorded it still_blocked with a condition to re-check and its next check time still ahead.
   Such an end stands only while the last model sweep is under RECHECK_SKIP_H old. A fleet hold this project checks counts like
   its own pause, its probe kept under `machine:<alias>`.
 
@@ -138,19 +137,19 @@ def _pause_end(db: DB, cfg: dict, name: str, row: dict, now: float, project: str
     return None
 
 
-SOFT = ("known cause: ", "still blocked until ")   # ends the daemon's records give, not the item's own: out of _parts
+SOFT = ("known ", "still blocked until ")   # ends the daemon's records give, not the item's own: out of _parts
 
 
 def _soft_end(db: DB, cfg: dict, i: dict, now: float) -> str | None:
-    """What ends a blocked task item that has no probe-backed end: its resource has a recorded cause with a known end
-    (holdescalate.known_cause), or the last model sweep recorded it still_blocked with a condition to re-check, the
+    """What ends a blocked task item that has no probe-backed end: its machine has an open known outage
+    (waitgate.outage_hold), or the last model sweep recorded it still_blocked with a condition to re-check, the
     item as it was, and its next check time still ahead."""
     t = db.task(i["task"]) if i.get("task") else None
     if t is None or _dead_refs(db, t, deferral(t).get("when")):
         return None
-    from . import holdescalate
-    if why := holdescalate.known_cause(db, t, now):
-        return f"{SOFT[0]}{why}"
+    from . import waitgate
+    if down := waitgate.outage_hold(t, {"retry_when": anchors.probe_wait(t) or ""}, now):
+        return f"{SOFT[0]}outage on {down[0]}"
     o = sweep.outcomes(db).get(i["key"])
     tail = lambda x: {**x, "reason": NEXT_TRY.sub("", str(x.get("reason") or ""))}   # the daemon's own "; next try" text
     if o and sweep.carried({**o, "item": tail(o.get("item") or {})}, {**i, "reason": tail(sweep._snap(i))["reason"]}, now):
@@ -290,9 +289,8 @@ def _recheck(cfg: dict, model: dict, last: dict, stamps: dict, due: list[str], n
     lines = due + [x for x in held if x not in due]
     if not lines:
         return []
-    floor = _f((cfg.get("coordinator") or {}).get("blocker_sweep_recheck_skip_h"), RECHECK_SKIP_H)
-    if floor <= 0 or now - _f(model.get("ts"), 0) >= floor * 3600:
-        return [f"{lines[0]} (the last model sweep is {floor:g} h old)"]
+    if _model_old(cfg, model, now):
+        return [f"{lines[0]} (the last model sweep is {_skip_floor(cfg):g} h old)"]
     was = last.get("stamps")
     if not isinstance(was, dict):
         return [f"{lines[0]} (no item stamps on record)"]
@@ -300,11 +298,13 @@ def _recheck(cfg: dict, model: dict, last: dict, stamps: dict, due: list[str], n
     return [f"{lines[0]} (re-written since the last sweep: {', '.join(moved[:5])})"] if moved else []
 
 
-def _soft_old(cfg: dict, model: dict, now: float) -> bool:
-    """The last model sweep is blocker_sweep_recheck_skip_h (RECHECK_SKIP_H) old: ends the daemon's records give
-    stand in for a turn only that long."""
-    floor = _f((cfg.get("coordinator") or {}).get("blocker_sweep_recheck_skip_h"), RECHECK_SKIP_H)
-    return floor <= 0 or now - _f(model.get("ts"), 0) >= floor * 3600
+def _skip_floor(cfg: dict) -> float:
+    return _f((cfg.get("coordinator") or {}).get("blocker_sweep_recheck_skip_h"), RECHECK_SKIP_H)
+
+
+def _model_old(cfg: dict, model: dict, now: float) -> bool:
+    """The last model sweep is blocker_sweep_recheck_skip_h (RECHECK_SKIP_H) old: no receipt stands in for a turn."""
+    return _skip_floor(cfg) <= 0 or now - _f(model.get("ts"), 0) >= _skip_floor(cfg) * 3600
 
 
 def _changed(model: dict, fps: dict, parts: dict) -> list[str]:
@@ -344,7 +344,7 @@ def check(db: DB, cfg: dict, live: list[dict], now: float, probe_of: Probe | Non
         (lambda: [k for k, e in got.items() if not e], "no model-free end: {}"),
         (lambda: not isinstance(model, dict) or not model.get("fps"), "no model sweep on record"),
         (lambda: now - _f(model.get("ts"), 0) >= MAX_AGE_H * 3600, "the last model sweep is 24 h old"),
-        (lambda: [k for k, e in got.items() if str(e).startswith(SOFT)] if _soft_old(cfg, model, now) else [],
+        (lambda: [k for k, e in got.items() if str(e).startswith(SOFT)] if _model_old(cfg, model, now) else [],
          "the last model sweep is old and these rest on a record, not a probe: {}"),
         (lambda: _changed(model, fps, parts), "items changed: {}"),
         (lambda: bool(db.kv(sweep.SIGNAL_KEY, [])), "a signal is pending"),
