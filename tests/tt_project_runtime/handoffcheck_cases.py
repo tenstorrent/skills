@@ -2410,6 +2410,8 @@ def test_prereview_asks_for_the_sibling_branches_of_an_edited_if_chain_then_acce
             "callers: app.py:4 same"}
     got = handoffcheck.verdict(p, _PR_ON, task, done, tmp_path / "again")
     assert "siblings" not in str(got), got
+    bare = {"status": "done", "self_check": f"{_PR_RAN}\nsiblings: lib.py:2, lib.py:7\ncallers: app.py:4 same"}
+    assert "siblings" in str(handoffcheck.verdict(p, _PR_ON, task, bare, tmp_path / "bare")), "each sibling needs its test"
 
 
 def test_prereview_asks_nothing_about_siblings_when_every_branch_changes(env, tmp_path):
@@ -2433,6 +2435,8 @@ def test_prereview_asks_each_acceptance_item_for_a_test_or_unmet(env, tmp_path):
     assert "lists 2 acceptance item(s)" in out, out
     done = {"status": "done", "self_check": f"{_PR_RAN}\nacceptance: test_run_two; unmet\ncallers: app.py:4 ok"}
     assert "acceptance" not in str(handoffcheck.verdict(p, _PR_ON, task, done, tmp_path / "b")), "one entry per item"
+    from ttp import prereview
+    assert prereview._acceptance("x\n\nAcceptance: the suite passes") == 1 and prereview._acceptance("none") == 0
 
 
 def test_prereview_refuses_an_acceptance_test_that_patches_the_changed_function(env, tmp_path):
