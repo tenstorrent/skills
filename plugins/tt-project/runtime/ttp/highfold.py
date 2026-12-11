@@ -15,9 +15,9 @@ has anything to add; the digest still lists the task and its wait. An ask-anchor
 
 Also settled here (gate `prescreen`, the same window; `high` only, a critical event always wakes, so does one
 naming a user message): an event owned by an open task (the task's spec carries its fingerprint); an event about
-a machine or resource that is paused or under a known outage (the first of a kind too, outagefold's rule for
+a machine or resource that is paused or recorded as down (also the first of a kind; outagefold's rule for
 what an event names). An unchanged repeat is the `repeat` gate's. An observation of a watcher whose heal check
-is on a paused or known-outage machine or resource is stored muted and counted (gate `watcher`; covered_source,
+is on a paused or recorded-down machine or resource is stored muted and counted (gate `watcher`; covered_source,
 called by Daemon.observe). Nothing here lifts or moves a pause.
 
 Never folded: user and chat sources, must-act items about promises, orders, urgent messages and missing
@@ -88,7 +88,7 @@ def _self_waiting(db, e: dict) -> bool:
     return bool(a[0] != "ask" if a else anchors.deferred(t) or anchors.retry_anchor(t))
 
 
-def _data(e: dict) -> dict:
+def _payload(e: dict) -> dict:
     d = e.get("data")
     try:
         d = json.loads(d) if isinstance(d, str) else d
@@ -97,7 +97,7 @@ def _data(e: dict) -> dict:
     return d if isinstance(d, dict) else {}
 
 
-def _owner(db, e: dict, row: dict) -> int | None:
+def _owning_task(db, e: dict, row: dict) -> int | None:
     """The open task whose spec carries event `e`'s fingerprint, else None."""
     fp = str(row.get("fingerprint") or "")
     hit = db.one("SELECT id FROM tasks WHERE status NOT IN ('done','failed','cancelled') AND id IS NOT ? "
@@ -105,19 +105,19 @@ def _owner(db, e: dict, row: dict) -> int | None:
     return int(hit["id"]) if hit else None
 
 
-def _covered(db, e: dict, row: dict, now: float) -> str | None:
-    """The machine or resource event `e` is about that is paused or under a known outage (outagefold's rule
+def _quiet_machine(db, e: dict, row: dict, now: float) -> str | None:
+    """The machine or resource event `e` is about when it is paused or recorded as down (outagefold's rule
     for what an event names)."""
     from . import machines, outagefold
     names = set(outagefold._episodes(now)) | set(db.paused_resources())
     if not names:
         return None
-    hit = outagefold._about(row.get("fingerprint"), _data(e), names | set(machines.load()))
+    hit = outagefold._about(row.get("fingerprint"), _payload(e), names | set(machines.load()))
     return hit if hit in names else None
 
 
 def covered_source(db, source: str, now: float) -> str | None:
-    """The machine or resource a watcher's heal spec names when it is paused or under a known outage that
+    """The machine or resource a watcher's heal spec names when it is paused or recorded as down in a way that
     explains it (heal.known_outage, heal._paused_resource), else None: its observations are counted, not woken."""
     from . import heal
     row = db.one("SELECT payload FROM schedules WHERE name=?", (source.split(":", 1)[1],)) \
@@ -158,9 +158,9 @@ def screen(db, cfg: dict, queued: list[dict], now: float) -> list[dict]:
             owned.append(e)
         elif e.get("severity") != "high" or _USER_MSG.search(str(row.get("text") or "")):
             continue   # a critical event or one naming a user message always wakes
-        elif (t := _owner(db, e, row)) is not None:
+        elif (t := _owning_task(db, e, row)) is not None:
             pre[e["id"]] = (e, f"owned by open task #{t}")
-        elif (n := _covered(db, e, row, now)):
+        elif (n := _quiet_machine(db, e, row, now)):
             pre[e["id"]] = (e, f"about {n}, which is paused or under a known outage")
     for evs, gate, why in ((folded, GATE, "the same high event a no-op turn already met"),
                            (owned, ANCHORED_GATE, "a blocked hand-off that waits on its own probe")):

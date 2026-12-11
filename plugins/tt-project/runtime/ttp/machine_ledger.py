@@ -211,7 +211,7 @@ OUTAGE_COVERS = ("host", "power", "network", "tray", "chip", "fabric")
 COVER_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")   # a service a known outage names
 OUTAGE_ENTRIES = "outage_entries"   # routes-file key: {alias: {project: known outage entry}}
 QUIET_KEPT_S = 2 * 86400     # a quiet outage's daily-review record is kept this long after it was last seen
-OUTAGE_STEP_S = 7200       # an outage whose end-when probe still fails extends by this, near its end
+OUTAGE_STEP_S = 7200       # extension step for an end-when probe that still fails near the end
 OUTAGE_MAX_S = 7 * 86400   # ... to at most this long in all
 OUTAGE_RENEWED = "outage_renewed"   # routes-file key: {alias: {"by", "count", "at", "until"}} for the daily review
 REVIEW_S = 86400             # the daily review lists the quiet outages seen within this
@@ -2149,7 +2149,7 @@ class Probes:
         self._undo_waits: dict[int, str] = {}   # id -> why its auto-undo waits (a pause, an outage), logged once
         self._oprocs: dict[int, tuple[subprocess.Popen, float, str]] = {}   # order-end probes, as _procs
         self._oprobed: dict[int, float] = {}
-        self._xprocs: dict[str, tuple[subprocess.Popen, float, str]] = {}   # outage end-when probes, by alias
+        self._xprocs: dict[str, tuple[subprocess.Popen, float, str]] = {}   # end-when probes, by alias
         self._xprobed: dict[str, float] = {}
 
     def tick(self, now: float | None = None) -> None:

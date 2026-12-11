@@ -236,7 +236,7 @@ def test_a_high_event_about_a_machine_under_a_known_outage_is_pre_screened_the_f
 
 
 def test_a_watcher_observation_under_a_pause_or_known_outage_is_counted_not_woken(env, monkeypatch):
-    """The watcher's schedule names a machine or resource that is paused or under a known outage: the
+    """The watcher's schedule names a machine or resource that is paused or recorded as down: the
     observation is recorded muted and counted; another watcher still wakes. No observation_mute is needed."""
     from ttp import highfold, machine_ledger as ml
     from ttp import machines as mm

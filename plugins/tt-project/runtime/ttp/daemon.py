@@ -11467,7 +11467,7 @@ class Daemon:
         if v.jev_out_of_funds:
             self.alert("jev-funds", JEV_FUNDS_TEXT, "high")
         if v.wake:
-            try:   # a watcher whose machine or resource is paused or under a known outage is counted, not woken
+            try:   # a watcher whose machine or resource is paused or recorded as down is counted, not woken
                 under = highfold.covered_source(self.p.db, source, time.time())
             except Exception:   # a screen failure wakes as before
                 under = None
