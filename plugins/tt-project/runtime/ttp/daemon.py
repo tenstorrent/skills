@@ -11475,7 +11475,7 @@ class Daemon:
                         (time.time(), source, "observation", v.fingerprint, v.severity, text[:4000],
                          "muted" if under else "queued"))
             if under:
-                wakesettle.record(self.p.db, highfold.PRESCREEN_GATE, "skip", [{"id": 0, "kind": "observation"}],
+                wakesettle.record(self.p.db, highfold.OBSERVATION_GATE, "skip", [{"id": 0, "kind": "observation"}],
                                   why=f"a watcher observation about {under}, under a pause or known outage")
 
     def check_progress(self, every_s: float = 60) -> None:

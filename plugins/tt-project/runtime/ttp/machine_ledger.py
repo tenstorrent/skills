@@ -2518,6 +2518,7 @@ class Probes:
     def stop(self) -> None:
         ends.stop_probes(self._procs, self._errs)
         ends.stop_probes(self._oprocs, self._errs)
+        ends.stop_probes(self._xprocs, self._errs)
         for cid, (proc, _, out, claim) in list(self._undos.items()):   # nothing runs unobserved: paged as interrupted
             del self._undos[cid]
             _kill_group(proc)
@@ -2769,7 +2770,7 @@ def review_lines(p, now: float | None = None) -> list[str]:
     got = doc.get("quiet") or {}
     renewed = [f"{a} known outage kept open by its end-when probe: renewed {r.get('count')} time(s), now until "
                f"{ends.shown(float(r.get('until') or 0), p)}; not paged"
-               for a, r in sorted((doc.get(OUTAGE_RENEWED) or {}).items()) if a in mine and isinstance(r, dict)
+               for a, r in sorted((doc.get(OUTAGE_RENEWED) or {}).items()) if isinstance(r, dict) and r.get("by") == p.name
                and now - float(r.get("at") or 0) < REVIEW_S]
     return renewed + [f"{a} {q.get('condition')} since {ends.shown(float(q.get('first') or 0), p)} (seen by "
             f"{', '.join(q.get('seen_by') or []) or '?'}), last {ends.shown(float(q['at']), p)}: not paged: {q.get('why')}"
