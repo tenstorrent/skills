@@ -30,7 +30,7 @@ import json
 import re
 import time
 
-from . import turngate
+from . import turngate, util
 
 KEY = "high_fold_seen"   # kv: {signature: {"ts", "noop", "run"}} the last turn that met each high event
 GATE = "repeat"
@@ -88,15 +88,6 @@ def _self_waiting(db, e: dict) -> bool:
     return bool(a[0] != "ask" if a else anchors.deferred(t) or anchors.retry_anchor(t))
 
 
-def _payload(e: dict) -> dict:
-    d = e.get("data")
-    try:
-        d = json.loads(d) if isinstance(d, str) else d
-    except ValueError:
-        return {}
-    return d if isinstance(d, dict) else {}
-
-
 def _owning_task(db, e: dict, row: dict) -> int | None:
     """The open task whose spec carries event `e`'s fingerprint, else None."""
     fp = str(row.get("fingerprint") or "")
@@ -112,7 +103,7 @@ def _quiet_machine(db, e: dict, row: dict, now: float) -> str | None:
     names = set(outagefold._episodes(now)) | set(db.paused_resources())
     if not names:
         return None
-    hit = outagefold._about(row.get("fingerprint"), _payload(e), names | set(machines.load()))
+    hit = outagefold._about(row.get("fingerprint"), util.loads_dict(e.get("data")), names | set(machines.load()))
     return hit if hit in names else None
 
 
