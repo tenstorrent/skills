@@ -13,7 +13,7 @@ re-reads it. Any other is kept as the task label `waits:<kind>:<value>` (an unti
 anchored hold once its anchor is over, model-free (Daemon.sweep_holds). It lives only while the task is
 blocked: a trigger in db.py drops it from any write that leaves it on a task in another status.
 
-A worker's blocked hand-off that keeps a `retry_when` probe is anchored on it by the sweep (retry_anchor). A block with none whose reason or resources name a paused or busy resource, or a machine with a known outage, is anchored by the sweep (derive: `resource:<name>`, or `until:<the outage's end>`: an outage has an end time, no probe); one with nothing derivable raises one `unanchored_block` event after 30 minutes, and the blocker sweep and daily review list it. Other blocks carry no anchor, nor do holds from before anchors (one that also carries
+A worker's blocked hand-off that keeps a `retry_when` probe is anchored on it by the sweep (retry_anchor). A block with none whose reason or resources name a paused or busy resource, or a machine recorded as down, is anchored by the sweep (derive: `resource:<name>`, or `until:<the recorded end>`: a down record has an end time, no probe); one with nothing derivable raises one `unanchored_block` event after 30 minutes, and the blocker sweep and daily review list it. Other blocks carry no anchor, nor do holds from before anchors (one that also carries
 a start_when or start_after counts as anchored: the daemon requeues it when that is over). Each daemon block
 without an anchor raises a queued task_blocked event (alerts.raise_blocked), so the coordinator decides it. A hold with no
 anchor is stale once held past coordinator.hold_max_h, or once the user wrote after it was held (that
@@ -176,7 +176,7 @@ def resources_of(task: dict) -> list[str]:
 def derive(task: dict, names, outages: dict, ready, now: float) -> str | None:
     """The anchor label a block with none can be given, or None. `names`: the resources and machines known
     to the harness; the task's own resources and the ones its blocked reason names count. A named machine
-    with a known outage (an end time, no probe) gives
+    recorded as down (an end time, no probe) gives
     `until:<its end>`; else a named resource `ready(name)` says is busy or paused gives `resource:<name>`
     (a free one is no reason for the block, so it is not anchored). Only a worker's blocked hand-off is
     derived from: a daemon block (budget, cap) keeps its older hand-off and is the coordinator's to decide."""
