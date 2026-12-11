@@ -993,7 +993,9 @@ def test_newer_detached_checks_log_the_signal_that_replaced_the_older_ones(env, 
         log = (run / "checks.log").read_text()
         assert f"SIGTERM to group {first} of job checks from checks pid {os.getpid()}" in log, log
         assert "(ttp checks --detach (replaced))" in log
-        assert [(r["signal"], r["pid"], r["by"]) for r in _signal_rows(p)][:1] == [("SIGTERM", first, "checks")]
+        # The ended checks also log their own reap of their children (by checkreap), in either order.
+        assert [(r["signal"], r["pid"], r["by"]) for r in _signal_rows(p) if r["by"] != "checkreap"][:1] == [
+            ("SIGTERM", first, "checks")]
     finally:
         for x in (first, second):
             try:
@@ -1800,7 +1802,7 @@ def test_a_cancelled_tasks_detached_checks_from_an_earlier_run_are_stopped(env, 
         log = (run / "checks.log").read_text()
         assert f"SIGTERM to group {pid} of job checks (task #{tid}) from jobstop pid {os.getpid()}" in log, log
         assert "(jobstop.end_checks)" in log
-        rows = _signal_rows(p)
+        rows = [r for r in _signal_rows(p) if r["by"] != "checkreap"]
         assert [(r["signal"], r["reason"], r["pid"], r["by_pid"]) for r in rows][:1] == [
             ("SIGTERM", "jobstop.end_checks", pid, os.getpid())], rows
         assert f"SIGTERM to group {pid} from jobstop pid {os.getpid()}" in _stopped_events(p)[0]["text"]

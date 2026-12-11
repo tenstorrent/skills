@@ -29,6 +29,7 @@ import uuid
 from pathlib import Path
 
 from .leftoverprocs import _ancestors
+from .lockcycle import ancestors
 
 MARKER = "TTP_CHECK_SANDBOX"
 FOLDER = "check-sandboxes"
@@ -89,19 +90,13 @@ def _other_check(pid: int, tok: str) -> bool:
     environment carries a check marker carries one without `tok` (a check's child started with an
     environment of its own still has that check above it while the check runs; `tied` also asks this of
     its group's leader, for a child whose parent has gone)."""
-    for _ in range(64):
-        if pid <= 1:
-            return False
+    for p in ancestors(pid):
         try:
-            env = (PROC / str(pid) / "environ").read_bytes()
+            env = (PROC / str(p) / "environ").read_bytes()
         except OSError:
             env = b""
         if f"\0{MARKER}=".encode() in b"\0" + env:
             return not _has_token(env, tok)
-        try:
-            pid = int((PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[1])
-        except (OSError, IndexError, ValueError):
-            return False
     return False
 
 
@@ -148,10 +143,10 @@ def _inside_run(tok: str) -> bool:
 
 
 def members(tok: str, pgids=(), root: str = "", tmp: str = "", groups=()) -> list[int]:
-    return list(_members(tok, pgids, root, tmp, groups))
+    return list(_member_rules(tok, pgids, root, tmp, groups))
 
 
-def _members(tok: str, pgids=(), root: str = "", tmp: str = "", groups=()) -> dict[int, str]:
+def _member_rules(tok: str, pgids=(), root: str = "", tmp: str = "", groups=()) -> dict[int, str]:
     """The live processes tied to run `tok`, or in a process group of `groups` (the group of a check whose
     leader just ended: a group exists only while a member does, so its id is no other process's), never
     this process or its ancestors. None when this process is itself inside run `tok`: the runner never
@@ -204,7 +199,7 @@ def reap(tok: str, pgids=(), root: str = "", grace_s: float = GRACE_S, state=Non
     that is exiting no longer shows its environment, yet still runs. Each signal sent writes a
     job-signals.jsonl row naming the process and its rule (`why`: the caller's reason) under the project
     `state` (every caller in a project passes it)."""
-    rules = _members(tok, pgids, root, tmp, groups)
+    rules = _member_rules(tok, pgids, root, tmp, groups)
     found = {pid: _start(pid) for pid in rules}
     cmds = {pid: _cmdline(pid) for pid in found} if state is not None else {}
 

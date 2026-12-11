@@ -200,7 +200,7 @@ def test_a_reaped_process_counts_until_it_is_gone_not_until_it_stops_showing_its
     from ttp import checkreap
     proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
     try:
-        monkeypatch.setattr(checkreap, "_members", lambda *a, **k: {proc.pid: "token"})
+        monkeypatch.setattr(checkreap, "_member_rules", lambda *a, **k: {proc.pid: "token"})
         monkeypatch.setattr(checkreap, "tied", lambda *a, **k: False)
         assert checkreap.reap("tok", grace_s=0.2) == (1, 0)
         assert proc.wait(timeout=10) == -signal.SIGTERM
