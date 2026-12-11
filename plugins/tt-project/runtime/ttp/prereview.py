@@ -19,7 +19,7 @@ from . import drift, gitmemo, prsize
 PROMPT_LINE = ("\n\n## Three more `self_check` lines for a code hand-off\n"
                "- `acceptance:` one entry per acceptance item of the spec: the test that drives the real entry point "
                "(it loads config the way the daemon does and never monkeypatches the unit under test), or `unmet`.\n"
-               "- `siblings:` when you edit one branch of an if/elif chain or a predicate, each other branch (file:line) "
+               "- `siblings:` when you edit one branch of an if/elif chain, each other branch (file:line) "
                "and the test that drives it.\n"
                "- `rerun:` in a `Fix review` task, the reviewer's repro or finding, run at your head, with its output.\n")
 PATCH = re.compile(r"(?:setattr|patch(?:\.object|\.dict)?)\(([^)]*)")
@@ -85,7 +85,7 @@ def _acceptance(spec: str) -> int:
     """How many acceptance items the spec's `Acceptance:` block lists (bullets or numbers, else one); 0 without one."""
     m = re.search(r"(?im)^\W*acceptance\b[^\n:]*:(.*?)(?:\n\s*\n|\Z)", spec or "", re.S)
     body = m.group(1) if m else ""
-    return len(re.findall(r"(?m)^\s*(?:[-*]|\d+[.)])\s", body)) or bool(body.strip())
+    return len(re.findall(r"(?m)^\s*(?:[-*]|\d+[.)])\s", body)) or int(bool(body.strip()))
 
 
 def _branches(src: str, lines: set[int]) -> list[tuple[int, list[int]]]:
@@ -121,19 +121,26 @@ def _rule_gaps(diff: str, spec: str, handoff: dict, read, spans) -> list[str]:
     if items and len(re.findall(r"\btest_\w+|\bunmet\b", told)) < items:
         out.append(f"The spec lists {items} acceptance item(s): add an `acceptance:` line to your self_check with one entry per "
                    "item, the test that drives the real entry point, or `unmet`.")
-    units = {n for n in re.findall(r"(?m)^(?:@@[^\n]*@@\s*|[+-]\s*)(?:async\s+)?def\s+(\w+)", diff) if not n.startswith("test_")}
+    edits = changed_lines(diff)
+    units = {n for path, lines in edits.items() if path.endswith(".py") and "test" not in Path(path).name
+             for n, a, b in spans(path) if any(a <= x <= b for x in lines)}
     for path, t in _new_tests(diff):
         if not re.search(rf"\b{re.escape(t)}\b", told):
             continue
         for n, a, b in spans(path):
+            if n != t:
+                continue
             body = "\n".join(read(path).splitlines()[a - 1:b])
             hit = [u for m in PATCH.finditer(body) for u in sorted(units) if re.search(rf"\b{re.escape(u)}\b", m.group(1))]
-            if n == t and hit:
+            if hit:
                 out.append(f"`{t}`, named on your `acceptance:` line, patches `{hit[0]}`, which your diff changes: "
                            "drive the real entry point instead.")
     named = " ".join(_labelled(handoff.get("self_check"), "siblings"))
-    for path, lines in changed_lines(diff).items():
-        left = [f"{path}:{x}" for _, sib in _branches(read(path), lines) for x in sib if f"{Path(path).name}:{x}" not in named]
+    for path, lines in edits.items():
+        sibs = [x for _, sib in _branches(read(path), lines) for x in sib] if path.endswith(".py") else []
+        left = [f"{path}:{x}" for x in sibs if not re.search(rf"{re.escape(Path(path).name)}:{x}\b", named)]
+        if sibs and not left and not re.search(r"\btest_\w+", named):
+            left = [f"{path}:{x}" for x in sibs]
         if left:
             out.append("Your diff edits one branch of an if/elif chain; its other branches are unchanged: " + ", ".join(left[:8])
                        + ". Add a `siblings:` line naming each (file:line) and the test that drives it, or change it.")
