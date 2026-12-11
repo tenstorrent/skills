@@ -2553,9 +2553,9 @@ def test_stop_pids_escalates_to_sigkill_when_sigterm_is_ignored(env, tmp_path, m
 def test_stop_pids_takes_a_pid_left_by_an_ended_run_that_recorded_no_scope(env, tmp_path, monkeypatch):
     """A run that recorded no scope file is found by the runner pid its scope is named for: the latest run
     with that pid started before the process. Refused while that run runs, when the process started after
-    it ended or before any such run (the pid was reused), or when it carries another project's TTP_PROJECT.
-    A pid file in the caller's own running run dir ($TTP_RUN_DIR) is under its results dirs."""
-    from ttp import jobstop
+    it ended or before any such run (the pid was reused), when it carries another project's TTP_PROJECT, or
+    when it uses a device. A pid file in the caller's own running run dir ($TTP_RUN_DIR) is under its results dirs."""
+    from ttp import jobstop, leftoverstop
     p = make(env)
     tid = p.db.add_task("driver", "s", kind="work", tier="light", origin="user")
     other = p.db.add_task("ended", "s", kind="work", tier="light", origin="user")
@@ -2575,6 +2575,10 @@ def test_stop_pids_takes_a_pid_left_by_an_ended_run_that_recorded_no_scope(env, 
         assert why is None and [t[0] for t in targets] == [left.pid], why
         _, _, why = jobstop.plan_pids(p, _pidfile(mine / "foreign.pids", foreign.pid), str(tid))
         assert why and "not started by this project" in why, why
+        monkeypatch.setattr(leftoverstop, "_fds", lambda pid: [f"{leftoverstop.DEVICE_PREFIX}0"])
+        _, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why and "uses a device" in why, why
+        monkeypatch.setattr(leftoverstop, "_fds", lambda pid: [])
         for change in ("status='running'", f"ended={now - 30}", f"started={now + 30}"):
             p.db.x(f"UPDATE runs SET {change} WHERE id=?", (rid,))
             _, _, why = jobstop.plan_pids(p, f, str(tid))

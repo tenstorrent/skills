@@ -1746,7 +1746,8 @@ def serve_requests(p: Project) -> list[dict]:
 #   process the file recorded: its start= token matches, else it started no later than the file was
 #   last written (a later one reuses the pid); or, in place of TTP_TASK and TTP_PROJECT, it sits in the
 #   worker scope of an ended run of this project, any task's (ended_scope_run), and is no detached work
-#   that outlives its run (leftoverstop._outlives: `ttp detach --stop` ends that);
+#   that outlives its run (leftoverstop._outlives: `ttp detach --stop` ends that) and no device user
+#   (leftoverstop._device_why: its broker ends that);
 # - none is the caller, one of its ancestors or a running worker, and none holds a lock slot for another
 #   task or holder.
 # A pid that is gone is skipped; any other refusal refuses the whole file, so nothing is stopped in part.
@@ -1881,10 +1882,12 @@ def pid_refusal(p: Project, task: int, pid: int, token: str | None, written: flo
     env = _environ(pid)
     if env is None:
         return "its /proc/<pid>/environ cannot be read, so it cannot be told to be this task's"
-    from .leftoverstop import _outlives
+    from .leftoverstop import _device_why, _outlives
     if ended_scope_run(p, pid, env):
         if _outlives(env, p.base.resolve()):
             return "is a detached job's process (it outlives its run): stop it with `ttp detach --stop`"
+        if dev := _device_why(p, pid):
+            return dev
     elif not (there := env.get("TTP_PROJECT") or "") or Path(there).resolve() != p.base.resolve():
         return "was not started by this project" + (f" (TTP_PROJECT {there})" if there else "")
     elif (env.get("TTP_TASK") or env.get("TTP_TASK_ID") or "") != str(task):
