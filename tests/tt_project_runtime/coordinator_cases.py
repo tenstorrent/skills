@@ -25066,9 +25066,13 @@ def _stuck_task(db, title="waits on a mac bridge forward", resource="box-a", rea
     return t
 
 
+def _hourly(d):
+    d.cfg.setdefault("coordinator", {})["blocker_sweep_h"] = 1   # due every hour, as triggers make it in practice
+
+
 def test_blocker_sweep_skips_a_stuck_task_on_a_known_outage_until_the_outage_ends(env, monkeypatch):
-    """A stuck task whose machine has an open known outage ends without a turn; a model sweep still runs once
-    the outage is gone, and at 24 h; a new stuck item still starts a turn that names only it."""
+    """A stuck task whose machine has an open known outage ends without a turn; a new stuck item still starts a
+    turn, and a model sweep runs once the outage is gone."""
     from ttp import machine_ledger as ml, machines as mm
     p = make(env)
     mm.add("box-a", tags="device")
@@ -25078,47 +25082,79 @@ def test_blocker_sweep_skips_a_stuck_task_on_a_known_outage_until_the_outage_end
         ml.set_outage("box-a", "tray swap", "ops", "3d", now=t0)
         ids["stuck"] = _stuck_task(db)
     d, db, t0, at, run, got = _held_sweep(p, monkeypatch, before)
-    eid, recs = run(t0 + 6 * 3600 + 60)
+    _hourly(d)
+    eid, recs = run(t0 + 2 * 3600)
     assert eid is None and f"task:{ids['stuck']}" in dict(recs[0]["items"]), "the outage is the end: no turn"
     assert dict(recs[0]["items"])[f"task:{ids['stuck']}"].startswith("known cause: known outage on box-a")
     new = _stuck_task(db, "another stuck one", resource="")
-    eid, _ = run(t0 + 12 * 3600 + 120)
+    eid, _ = run(t0 + 4 * 3600)
     assert eid, "a new stuck item with no end starts a turn"
     db.update_task(new, status="cancelled")
-    ml.clear_outage("box-a", "ops", now=t0 + 13 * 3600)
-    eid, _ = run(t0 + 19 * 3600)
+    ml.clear_outage("box-a", "ops", now=t0 + 5 * 3600)
+    eid, _ = run(t0 + 6 * 3600)
     assert eid, "the outage is over: the item has no end and a turn judges it"
 
 
+def test_blocker_sweep_runs_the_model_again_once_a_record_only_end_is_6h_old(env, monkeypatch):
+    from ttp import machine_ledger as ml, machines as mm
+    p = make(env)
+    mm.add("box-a", tags="device")
+    d, db, t0, at, run, got = _held_sweep(p, monkeypatch, lambda db, t0, g: (
+        ml.set_outage("box-a", "tray swap", "ops", "3d", now=t0), _stuck_task(db)))
+    _hourly(d)
+    for h in (2, 4):
+        eid, _ = run(t0 + h * 3600)
+        assert eid is None, "the outage stands in for a turn while the model sweep is young"
+    eid, _ = run(t0 + 6 * 3600 + 60)
+    assert eid, "a model sweep runs once the last one is 6 h old, though nothing changed"
+
+
 def test_blocker_sweep_skips_a_still_blocked_outcome_until_its_next_check(env, monkeypatch):
-    """The last model sweep's still_blocked (condition, start_after ahead, item unchanged) is an end until that
-    start_after; a changed item or the start_after itself wakes the model."""
+    """The last model sweep's still_blocked (condition, next check ahead, item unchanged) is an end until that
+    time; a changed item or the next check itself wakes the model."""
     from ttp import sweep
     p = make(env)
     ids = {}
     d, db, t0, at, run, got = _held_sweep(p, monkeypatch, lambda db, t0, g: ids.update(stuck=_stuck_task(db, resource="")))
+    _hourly(d)
     sweep.record(db, {"id": ids["stuck"], "outcome": "still_blocked", "until": "the bridge forward is back",
-                      "until_probe": "test -e out/bridge"}, t0 + 20 * 3600, t0 + 60)
-    eid, recs = run(t0 + 6 * 3600 + 60)
+                      "until_probe": "test -e out/bridge"}, t0 + 5 * 3600, t0 + 60)
+    eid, recs = run(t0 + 2 * 3600)
     assert eid is None and dict(recs[0]["items"])[f"task:{ids['stuck']}"].startswith("still blocked until ")
     db.update_task(ids["stuck"], blocked_reason="after 4 tries: a different error")
-    eid, _ = run(t0 + 12 * 3600 + 120)
+    eid, _ = run(t0 + 4 * 3600)
     assert eid, "the item changed since the outcome: a turn judges it"
 
 
-def test_blocker_sweep_still_blocked_outcome_ends_at_its_start_after(env, monkeypatch):
+def test_blocker_sweep_still_blocked_outcome_ends_at_its_next_check(env, monkeypatch):
     from ttp import sweep
     p = make(env)
     ids = {}
     d, db, t0, at, run, got = _held_sweep(p, monkeypatch, lambda db, t0, g: ids.update(stuck=_stuck_task(db, resource="")))
+    _hourly(d)
     sweep.record(db, {"id": ids["stuck"], "outcome": "still_blocked", "until": "the bridge forward is back"},
-                 t0 + 7 * 3600, t0 + 60)
-    eid, _ = run(t0 + 6 * 3600 + 60)
+                 t0 + 3 * 3600, t0 + 60)
+    eid, _ = run(t0 + 2 * 3600)
     assert eid is None
-    eid, _ = run(t0 + 12 * 3600 + 120)
-    assert eid, "its start_after came: the model sweeps it again"
-    eid, _ = run(t0 + 40 * 3600)
-    assert eid, "a model sweep runs at least every 24 h"
+    eid, _ = run(t0 + 4 * 3600)
+    assert eid, "its next check came: the model sweeps it again"
+
+
+def test_blocker_sweep_soft_end_leaves_an_overdue_wait_to_a_turn(env, monkeypatch):
+    from ttp import machine_ledger as ml, machines as mm
+    p = make(env)
+    mm.add("box-a", tags="device")
+    ids = {}
+
+    def before(db, t0, got):
+        ml.set_outage("box-a", "tray swap", "ops", "3d", now=t0)
+        ids["w"] = db.add_task("waits on a build there", labels=["resource:box-a"])
+        db.update_task(ids["w"], status="waiting", result=json.dumps(
+            {"status": "waiting", "summary": "build", "retry_when": "", "waiting_since": t0 - 3 * 86400}))
+    d, db, t0, at, run, got = _held_sweep(p, monkeypatch, before)
+    _hourly(d)
+    eid, _ = run(t0 + 2 * 3600)
+    assert eid, "a wait past its own limit is for a turn, outage or not"
 
 
 def test_blocker_sweep_skips_a_fleet_hold_this_project_checks_while_its_probe_says_not_yet(env, monkeypatch):
