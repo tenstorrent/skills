@@ -13753,7 +13753,7 @@ def _machine_outage(a) -> None:
     was = by in (ml.outage_entries().get(a.alias) or {})   # this project's own earlier record
     try:
         rec = ml.set_outage(a.alias, a.why, by, a.expires, owner=a.owner or "", covers=a.covers, where=p,
-                            queue=queue)
+                            queue=queue, end_when=a.end_when or "")
     except ValueError as e:
         die(str(e))
     except OSError as e:
@@ -19243,6 +19243,9 @@ def ttp_parser():
                                      "(required to record one)")
     m.add_argument("--by", help="the project recording or clearing it (default: the project you are in); "
                                 "each project keeps its own entry per machine")
+    m.add_argument("--end-when", dest="end_when", help="a read-only probe (exit 0 = the cause is gone): while it "
+                   "still fails at --expires, the outage extends by 2 h (7 days at most, noted in the daily "
+                   "review, no page); it ends once the probe passes")
     m.add_argument("--covers", action="append",
                    help="what it explains, comma-separated: host, power, network, tray, chip, fabric or "
                         "a service's name (none: the whole machine). A heal check stays quiet only when "

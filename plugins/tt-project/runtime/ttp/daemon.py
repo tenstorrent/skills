@@ -11467,8 +11467,16 @@ class Daemon:
         if v.jev_out_of_funds:
             self.alert("jev-funds", JEV_FUNDS_TEXT, "high")
         if v.wake:
+            try:   # a watcher whose machine or resource is paused or under a known outage is counted, not woken
+                under = highfold.covered_source(self.p.db, source, time.time())
+            except Exception:   # a screen failure wakes as before
+                under = None
             self.p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
-                        (time.time(), source, "observation", v.fingerprint, v.severity, text[:4000], "queued"))
+                        (time.time(), source, "observation", v.fingerprint, v.severity, text[:4000],
+                         "muted" if under else "queued"))
+            if under:
+                wakesettle.record(self.p.db, highfold.PRESCREEN_GATE, "skip", [{"id": 0, "kind": "observation"}],
+                                  why=f"a watcher observation about {under}, under a pause or known outage")
 
     def check_progress(self, every_s: float = 60) -> None:
         """Model-free progress and stall check (progress.py): running work with no result past its

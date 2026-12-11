@@ -758,3 +758,64 @@ def test_a_renewed_outage_goes_on_while_named_boxes_user_sources_and_deadline_ta
         _settle_all(p)
         _outage_event(p, clock, "stale_gate", case.pop("fp"), **case)
         assert _turn_within(d, clock, starts, 120), f"{case} must still wake"
+
+
+def test_a_known_outage_with_an_end_when_probe_extends_by_two_hours_while_it_fails(env, monkeypatch):
+    """A failing end-when probe near the entry's end extends it by 2 h (not paged), noted for the daily review;
+    far from the end it changes nothing; a passing probe ends the entry."""
+    p, ml = _outage_box(env)
+    now = time.time()
+    ml.set_outage("box-a", "route down", p.name, "30m", now=now, end_when="test -e /nonexistent-route")
+    probes = ml.Probes(p, log=lambda m: None)
+    monkeypatch.setattr(ml.ends, "spawn_probe", lambda *a, **k: object())
+    rc = [1]
+    monkeypatch.setattr(ml.ends, "reap_probes", lambda procs, errs, t, pr: {
+        a: (rc[0], procs.pop(a)[2], "") for a in list(procs)})
+    until = ml.outage_entries(now)["box-a"][p.name]["until"]
+    probes.tick(now + 1)
+    probes.tick(now + 2)   # 30 min left: more than two probe rounds, so no extension yet
+    assert ml.outage_entries(now + 2)["box-a"][p.name]["until"] == until
+    late = until - 60
+    probes._xprobed.clear()
+    probes.tick(late)
+    probes.tick(late + 1)
+    assert ml.outage_entries(late + 1)["box-a"][p.name]["until"] == pytest.approx(until + ml.OUTAGE_STEP_S)
+    lines = ml.review_lines(p, late + 2)
+    assert any("box-a" in x and "end-when probe" in x and "renewed 1 time" in x and "not paged" in x for x in lines), lines
+    rc[0] = 0
+    probes._xprobed.clear()
+    probes.tick(late + 700)
+    probes.tick(late + 701)
+    assert "box-a" not in ml.outage_entries(late + 702), "a passing probe ends the outage"
+
+
+def test_a_known_outage_renewal_stops_at_seven_days_and_a_broken_probe_never_extends(env, monkeypatch):
+    p, ml = _outage_box(env)
+    now = time.time()
+    ml.set_outage("box-a", "route down", p.name, "30m", now=now, end_when="test -e /nonexistent-route")
+    probes = ml.Probes(p, log=lambda m: None)
+    monkeypatch.setattr(ml.ends, "spawn_probe", lambda *a, **k: object())
+    rc = [2]   # a broken probe
+    monkeypatch.setattr(ml.ends, "reap_probes", lambda procs, errs, t, pr: {
+        a: (rc[0], procs.pop(a)[2], "") for a in list(procs)})
+    until = ml.outage_entries(now)["box-a"][p.name]["until"]
+    probes.tick(until - 60)
+    probes.tick(until - 59)
+    assert ml.outage_entries(until - 58)["box-a"][p.name]["until"] == until
+    rc[0] = 1
+    at, since = until - 60, ml.outage_entries(until - 60)["box-a"][p.name]["since"]
+    for _ in range(100):   # far more rounds than 7 days of 2 h steps
+        cur = ml.outage_entries(at)["box-a"][p.name]["until"]
+        at = cur - 60
+        probes._xprobed.clear()
+        probes.tick(at)
+        probes.tick(at + 1)
+        if ml.outage_entries(at + 2)["box-a"][p.name]["until"] <= cur:
+            break
+    assert ml.outage_entries(at)["box-a"][p.name]["until"] == pytest.approx(since + ml.OUTAGE_MAX_S)
+
+
+def test_an_end_when_probe_that_always_succeeds_is_refused(env):
+    p, ml = _outage_box(env)
+    with pytest.raises(ValueError):
+        ml.set_outage("box-a", "route down", p.name, "2h", end_when="true")

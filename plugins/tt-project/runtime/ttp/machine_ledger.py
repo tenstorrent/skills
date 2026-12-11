@@ -211,6 +211,9 @@ OUTAGE_COVERS = ("host", "power", "network", "tray", "chip", "fabric")
 COVER_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")   # a service a known outage names
 OUTAGE_ENTRIES = "outage_entries"   # routes-file key: {alias: {project: known outage entry}}
 QUIET_KEPT_S = 2 * 86400     # a quiet outage's daily-review record is kept this long after it was last seen
+OUTAGE_STEP_S = 7200       # an outage whose end-when probe still fails extends by this, near its end
+OUTAGE_MAX_S = 7 * 86400   # ... to at most this long in all
+OUTAGE_RENEWED = "outage_renewed"   # routes-file key: {alias: {"by", "count", "at", "until"}} for the daily review
 REVIEW_S = 86400             # the daily review lists the quiet outages seen within this
 GAP_KV = "machine_owner_gap_named"
 POWER_CYCLE = "power_cycle"
@@ -1164,14 +1167,16 @@ def conditions() -> dict[str, dict]:
 # known outages ------------------------------------------------------------------------------------
 
 def set_outage(alias: str, why: str, by: str, expires: Any, owner: str = "", now: float | None = None,
-               covers: Any = None, where=None, queue: Path | None = None) -> dict:
+               covers: Any = None, where=None, queue: Path | None = None, end_when: str = "") -> dict:
     """Record that `alias` is out for a known reason (a hardware repair) until `expires`: nobody is paged
     about it meanwhile. `by`: the project recording it; each project keeps its own entry per machine (module
     doc: Known outages), so this replaces only `by`'s. `owner`: who has the repair, often a human or an
     external ticket. `covers`: the parts it explains (OUTAGE_COVERS, or a service by name), stored for
     co-tenant watchers and heal checks; none: the whole machine. `where`: the zone a zone-less `expires` is
-    read in (ends.parse_expires). Returns the entry. `queue`: as add_change's (op `outage`; the request is
-    returned, with `queued`)."""
+    read in (ends.parse_expires). `end_when`: a read-only probe (exit 0 = over): while it still fails near
+    the end, the entry extends by OUTAGE_STEP_S, at most OUTAGE_MAX_S in all (Probes._outages); it ends once
+    the probe passes. Returns the entry. `queue`: as add_change's (op `outage`; the request is returned, with
+    `queued`)."""
     now = time.time() if now is None else now
     if alias not in machines.load():
         raise ValueError(f"no machine {alias!r} in `ttp machines list`")
@@ -1186,6 +1191,10 @@ def set_outage(alias: str, why: str, by: str, expires: Any, owner: str = "", now
            "until": ends.parse_expires(expires, now, where=where)}
     if parts:
         rec["covers"] = parts
+    if end_when and end_when.strip():
+        if ends.always_succeeds(end_when):
+            raise ValueError("--end-when always exits 0, so it would end the outage at once")
+        rec["probe"] = end_when.strip()
     try:
         return _set_outage(alias, by, rec)
     except OSError as e:
@@ -2140,6 +2149,8 @@ class Probes:
         self._undo_waits: dict[int, str] = {}   # id -> why its auto-undo waits (a pause, an outage), logged once
         self._oprocs: dict[int, tuple[subprocess.Popen, float, str]] = {}   # order-end probes, as _procs
         self._oprobed: dict[int, float] = {}
+        self._xprocs: dict[str, tuple[subprocess.Popen, float, str]] = {}   # outage end-when probes, by alias
+        self._xprobed: dict[str, float] = {}
 
     def tick(self, now: float | None = None) -> None:
         now = time.time() if now is None else now
@@ -2177,6 +2188,7 @@ class Probes:
             self._mark(passed, unpassed, now)
         self._tasks(now)
         self._order_ends(now)
+        self._outages(now)
         self._renew(now)
         self._auto_undos(now)
         for c in changes():
@@ -2280,6 +2292,45 @@ class Probes:
                     c.update(order_ended_at=now, order_end_evidence=why)
                     self.log(f"machine change #{c['id']}: the user's order ended ({why}); its undo may run")
             _write(LEDGER, doc)
+
+    def _outages(self, now: float) -> None:
+        """This project's known outages with an end-when probe: run it every PROBE_EVERY_S. Exit 0 ends the
+        entry. Still failing within two probe rounds of the end, it extends by OUTAGE_STEP_S, never past
+        OUTAGE_MAX_S since it began, and notes the renewal for the daily review (OUTAGE_RENEWED): a route
+        still down does not page again by the clock alone."""
+        mine = {a: e[self.p.name] for a, e in outage_entries(now).items() if self.p.name in e}
+        for alias, (rc, probe, out) in ends.reap_probes(self._xprocs, self._errs, now, self.p).items():
+            rec = mine.get(alias)
+            if not rec or rec.get("probe") != probe:   # edited or ended meanwhile: says nothing of it
+                continue
+            if rc == 0:
+                _clear_outage(alias, self.p.name, now)
+                self.log(f"known outage on {alias}: its end-when probe passed; ended")
+            elif rc in ends.NOT_YET_RCS and float(rec["until"]) - now <= 2 * ends.PROBE_EVERY_S:
+                end = min(float(rec["until"]) + OUTAGE_STEP_S, float(rec.get("since") or now) + OUTAGE_MAX_S)
+                if end > float(rec["until"]):
+                    with _locked():
+                        doc = _read(ROUTES, {"conditions": {}})
+                        got = outage_entries(now, doc)
+                        cur = (got.get(alias) or {}).get(self.p.name)
+                        if cur and cur.get("probe") == probe:
+                            cur["until"] = end
+                            _store_outages(doc, got)
+                            n = int((doc.get(OUTAGE_RENEWED, {}).get(alias) or {}).get("count") or 0) + 1
+                            doc.setdefault(OUTAGE_RENEWED, {})[alias] = {"by": self.p.name, "count": n, "at": now,
+                                                                         "until": end}
+                            _write(ROUTES, doc)
+                    self.log(f"known outage on {alias}: its end-when probe still fails; extended to "
+                             f"{ends.shown(end, self.p)}")
+            elif rc not in ends.NOT_YET_RCS:
+                self.log(f"known outage on {alias}: its end-when probe exits {rc}: {(out or 'no output')[-200:]}")
+        for alias, rec in mine.items():
+            if rec.get("probe") and alias not in self._xprocs and now - self._xprobed.get(alias, 0) >= ends.PROBE_EVERY_S:
+                self._xprobed[alias] = now
+                try:
+                    self._xprocs[alias] = (ends.spawn_probe(self.p, rec["probe"], self._errs, stdout=True), now, rec["probe"])
+                except OSError as e:
+                    self.log(f"known outage on {alias}: end-when probe could not start: {e}")
 
     def _renew(self, now: float) -> None:
         """Routine default (routinedefault.py): renew this project's open entries about to expire (within
@@ -2714,8 +2765,13 @@ def review_lines(p, now: float | None = None) -> list[str]:
     known = machines.load()
     mine = set(resource_machines(p)) | {a for a, m in known.items()
                                         if p.name in (m.get("recovery_owner"), m.get("recovery_fallback"))}
-    got = _read(ROUTES, {"conditions": {}}).get("quiet") or {}
-    return [f"{a} {q.get('condition')} since {ends.shown(float(q.get('first') or 0), p)} (seen by "
+    doc = _read(ROUTES, {"conditions": {}})
+    got = doc.get("quiet") or {}
+    renewed = [f"{a} known outage kept open by its end-when probe: renewed {r.get('count')} time(s), now until "
+               f"{ends.shown(float(r.get('until') or 0), p)}; not paged"
+               for a, r in sorted((doc.get(OUTAGE_RENEWED) or {}).items()) if a in mine and isinstance(r, dict)
+               and now - float(r.get("at") or 0) < REVIEW_S]
+    return renewed + [f"{a} {q.get('condition')} since {ends.shown(float(q.get('first') or 0), p)} (seen by "
             f"{', '.join(q.get('seen_by') or []) or '?'}), last {ends.shown(float(q['at']), p)}: not paged: {q.get('why')}"
             for a, q in sorted(got.items()) if a in mine and isinstance(q, dict)
             and now - float(q.get("at") or 0) < REVIEW_S]

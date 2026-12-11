@@ -169,3 +169,99 @@ def test_a_stale_gate_whose_gate_changed_or_whose_window_passed_wakes_and_other_
     clock[0] += 7 * 3600
     _gate(p, clock, "box-a keeps failing", task=t)
     assert _turn_within(d, clock, starts, 120), "a stale_gate past the window must reach a turn again"
+
+
+def _skips(p, gate):
+    from ttp import wakesettle
+    return (wakesettle.summary(p.db, 0)["gates"].get(gate) or {}).get("skip", 0)
+
+
+def _pre_setup(env, monkeypatch):
+    p, d, clock, starts = _batch_setup(env, monkeypatch, busy=0)
+    p.set_config("coordinator.wake_gap_s", 0)
+    d.cfg = p.config()
+    return p, d, clock, starts
+
+
+def test_a_high_event_an_open_task_owns_is_pre_screened_and_counted(env, monkeypatch):
+    """Its data names an open owner task, or an open task's spec carries its fingerprint: no turn; the owner
+    gone (done) or the event critical, it wakes."""
+    from ttp import highfold
+    p, d, clock, starts = _pre_setup(env, monkeypatch)
+    owner = p.db.add_task("fix the route", "Fix it.")
+    ev = _high(p, clock, "the route is down for 31 min", kind="route_down", task=None)
+    p.db.x("UPDATE events SET data=? WHERE id=?", (json.dumps({"fix_task": owner}), ev))
+    assert not _turn_within(d, clock, starts, 120), "an owned high event woke a turn"
+    assert p.db.one("SELECT status FROM events WHERE id=?", (ev,))["status"] == "handled"
+    assert _skips(p, highfold.PRESCREEN_GATE) == 1
+    fp = "route_down:fingerprint-abcdef"
+    p.db.add_task("track it", f"Context: the condition {fp} is being worked.")
+    _high(p, clock, "the route is down for 40 min", kind="route_down", task=None, fp=fp)
+    assert not _turn_within(d, clock, starts, 120), "a fingerprint named in an open task's spec must pre-screen"
+    p.db.x("UPDATE tasks SET status='done'")
+    clock[0] += 60
+    _high(p, clock, "the route is down for 55 min", kind="route_down", task=None, fp=fp)
+    assert _turn_within(d, clock, starts, 120), "with no open owner the event wakes"
+
+
+def test_a_high_event_unchanged_since_it_was_handled_is_pre_screened_but_a_changed_one_wakes(env, monkeypatch):
+    from ttp import highfold
+    p, d, clock, starts = _pre_setup(env, monkeypatch)
+    p.db.add_task("unrelated work", "Do it.")
+    first = _high(p, clock, "disk fill at 91%", kind="disk_high", task=None, fp="disk_high:vol")
+    p.db.x("UPDATE events SET status='handled' WHERE id=?", (first,))
+    clock[0] += 10
+    two = _high(p, clock, "disk fill at 92%", kind="disk_high", task=None, fp="disk_high:vol")
+    assert not _turn_within(d, clock, starts, 120), "the same condition, numbers aside, woke a turn"
+    assert _skips(p, highfold.PRESCREEN_GATE) == 1
+    clock[0] += 10
+    _high(p, clock, "disk is now read-only", kind="disk_high", task=None, fp="disk_high:vol")
+    assert _turn_within(d, clock, starts, 120), "a changed text is new evidence and wakes"
+    p.db.x("UPDATE events SET status='handled' WHERE status='queued'")
+    clock[0] += 8 * 3600   # past the window
+    _high(p, clock, "disk fill at 92%", kind="disk_high", task=None, fp="disk_high:vol")
+    assert _turn_within(d, clock, starts, 120), "past the window it wakes again"
+
+
+def test_a_high_event_about_a_paused_resource_is_pre_screened_unless_critical_or_about_a_user_message(env, monkeypatch):
+    from ttp import highfold
+    p, d, clock, starts = _pre_setup(env, monkeypatch)
+    p.db.add_task("unrelated work", "Do it.")
+    p.db.set_kv("paused_resources", {"box-a": {"reason": "the user's hold", "since": clock[0], "by": "user"}})
+    _high(p, clock, "box-a lost its link", kind="box_down", task=None, fp="box_down:box-a")
+    assert not _turn_within(d, clock, starts, 120), "an event about a paused resource woke a turn"
+    assert _skips(p, highfold.PRESCREEN_GATE) == 1
+    from ttp import wakesettle
+    assert "prescreen 1" in wakesettle.line(p.db, 0), "the daily review counts the pre-screened high events"
+    assert "box-a" in p.db.paused_resources(), "a pause is never lifted or moved"
+    for sev, text in (("critical", "box-a lost its link"), ("high", "box-a is down; user msg #12 asked about it")):
+        clock[0] += 60
+        _high(p, clock, text, kind="box_down", task=None, fp="box_down:box-a", severity=sev)
+        assert _turn_within(d, clock, starts, 120), f"{sev} {text!r} must wake"
+        p.db.x("UPDATE events SET status='handled' WHERE status='queued'")
+
+
+def test_a_watcher_observation_under_a_pause_or_known_outage_is_counted_not_woken(env, monkeypatch):
+    """The watcher's schedule names a machine or resource that is paused or under a known outage: the
+    observation is recorded muted and counted; another watcher still wakes. No observation_mute is needed."""
+    from ttp import highfold, machine_ledger as ml
+    from ttp import machines as mm
+    p, d, clock, starts = _pre_setup(env, monkeypatch)
+    mm.add("box-a", tags="device")
+    now = time.time()
+    p.db.x("INSERT INTO schedules(name, kind, every_s, payload, enabled) VALUES(?,?,?,?,1)",
+           ("idle-runner", "command", 600, json.dumps({"command": "true", "heal": {"machine": "box-a"}})))
+    p.db.x("INSERT INTO schedules(name, kind, every_s, payload, enabled) VALUES(?,?,?,?,1)",
+           ("other", "command", 600, json.dumps({"command": "true", "resource": "box-b"})))
+    d.observe("watcher:idle-runner", "bench runner idle on box-a", "high")
+    assert p.db.one("SELECT status FROM events WHERE source='watcher:idle-runner'")["status"] == "queued"
+    p.db.x("UPDATE events SET status='handled'")
+    ml.set_outage("box-a", "route down", p.name, "6h", now=now)
+    d.observe("watcher:idle-runner", "bench runner stalled on box-a", "high", repeat=True)
+    assert p.db.one("SELECT status FROM events WHERE source='watcher:idle-runner' ORDER BY id DESC")["status"] == "muted"
+    assert _skips(p, highfold.PRESCREEN_GATE) == 1
+    d.observe("watcher:other", "something else broke", "high")
+    assert p.db.one("SELECT status FROM events WHERE source='watcher:other'")["status"] == "queued"
+    p.db.set_kv("paused_resources", {"box-b": {"reason": "hold", "since": now, "by": "user"}})
+    d.observe("watcher:other", "something else is still broken", "high", repeat=True)
+    assert p.db.one("SELECT status FROM events WHERE source='watcher:other' ORDER BY id DESC")["status"] == "muted"
