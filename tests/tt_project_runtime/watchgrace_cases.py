@@ -339,7 +339,7 @@ def test_a_command_schedule_whose_ssh_route_is_down_waits_for_it_without_failing
     said = [r for r in _raised(p) if "route" in r["text"]]
     assert len(said) == 1 and "box-a" in said[0]["text"] and "since" in said[0]["text"], said
     assert not p.db.kv("watch_grace:rt")
-    # The route answers: normal runs resume, and a later outage is said again.
+    # The route answers: normal runs resume, and the next time it goes down is said again.
     out.update(stdout="", rc=0, stderr="")
     assert run() == "ok (0 observations)" and not p.db.kv("watch_route_down:rt")
     out.update(rc=255, stderr=_ROUTE_LINE)

@@ -10977,7 +10977,7 @@ class Daemon:
     def _route_outage(self, name: str, errors: str, stderr: str, text: str, failed: bool) -> str:
         """A run that could not run (failed, or only "error": true lines) whose stderr or error lines carry
         ttp-ssh's route-down line (schedrun.ROUTE_DOWN) waits on its route, an access bridge or tunnel:
-        no error status, failure count, grace clock or fix task, however long. Said once per outage; it
+        no error status, failure count, grace clock or fix task, however long. Said once while it lasts; it
         ends at the next run without that line. Its status, or '' for any other run."""
         obs = [] if failed else _observations(text)
         down = (failed or bool(obs) and all(o.get("error") is True for o in obs)) and \
