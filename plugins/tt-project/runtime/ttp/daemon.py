@@ -10867,7 +10867,7 @@ class Daemon:
         if ok and not text and own and (out.returncode == 1 or "Traceback (most recent call last)" in own):
             ok = False
         failed = not ok and not text   # the daemon reports the failure itself
-        if down := self._route_outage(s["name"], errors, own, text, failed):
+        if down := self._route_outage(s["name"], source, own, text, ok, failed):
             return down
         if failed:
             text = f"watcher command failed rc={out.returncode}: {output_tail(out.stderr) or '(no stderr)'}"
@@ -10974,25 +10974,30 @@ class Daemon:
         extra += f", {held_errs} could-not-run lines held in their grace" if held_errs else ""
         return f"ok ({n - errs - sides} observations{extra})"
 
-    def _route_outage(self, name: str, errors: str, stderr: str, text: str, failed: bool) -> str:
-        """A run that could not run (failed, or only "error": true lines) whose stderr or error lines carry
-        ttp-ssh's route-down line (schedrun.ROUTE_DOWN) waits on its route, an access bridge or tunnel:
-        no error status, failure count, grace clock or fix task, however long. Said once while it lasts; it
-        ends at the next run without that line. Its status, or '' for any other run."""
-        obs = [] if failed else _observations(text)
-        down = (failed or bool(obs) and all(o.get("error") is True for o in obs)) and \
-            schedrun.route_down(stderr, *(str(o.get("text", "")) for o in obs))
-        was = self.p.db.kv(ROUTE_DOWN_KEY + name) or {}
+    def _route_outage(self, name: str, source: str, stderr: str, text: str, ok: bool, failed: bool) -> str:
+        """A run that could not run and only through its route, an access bridge or tunnel, waits on it:
+        a failed run whose stderr carries ttp-ssh's route-down line (schedrun.ROUTE_DOWN), or one whose
+        every line carries it, each an "error": true line or, at an exit outside 0 and 1, stderr merged
+        into stdout. No error status, failure count, grace clock or fix task, however long. Said once
+        while any route of it is down; it ends at the next run without that line. Its status, or ''."""
+        routes = [schedrun.route_down(str(o.get("text", ""))) if o.get("error") is True or not ok else ""
+                  for o in ([] if failed else _observations(text))]
+        down = schedrun.route_down(stderr) if failed else routes[0] if routes and all(routes) else ""
+        db, key = self.p.db, ROUTE_DOWN_KEY + name
+        was = db.kv(key) or {}
         if not down:
             if was:
-                self.p.db.set_kv(ROUTE_DOWN_KEY + name, {})
+                db.set_kv(key, {})
             return ""
-        if was.get("route") != down:
+        if not was:
             was = {"route": down, "since": time.time()}
-            self.p.db.set_kv(ROUTE_DOWN_KEY + name, was)
-            self.observe(errors, f"schedule {name}: its route to {down} (an access bridge or tunnel) is down since "
+            db.set_kv(key, was)
+            self.observe(source, f"schedule {name}: its route to {down} (an access bridge or tunnel) is down since "
                                  f"{timefmt.short(was['since'], self.p)}; its runs wait for the route, no fix needed",
-                         "normal", lifecycle=scr.ERROR, whole=True)
+                         "normal", whole=True)
+        graced = db.kv(watchgrace.KV + name) or {}
+        if watchgrace.ERROR_KEY in graced:   # a could-not-run clock from before it starts afresh after it
+            db.set_kv(watchgrace.KV + name, {k: v for k, v in graced.items() if k != watchgrace.ERROR_KEY})
         return f"route down ({down}, since {timefmt.short(was['since'], self.p)})"
 
     def _page_target(self, name: str, obs: dict) -> str | None:

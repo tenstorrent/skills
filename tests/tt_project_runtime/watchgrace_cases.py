@@ -325,20 +325,28 @@ def _route_watcher(env, monkeypatch):
 def test_a_command_schedule_whose_ssh_route_is_down_waits_for_it_without_failing_or_a_fix_task(env, monkeypatch):
     from ttp import schedule as sched
     p, d, clock, out, run = _route_watcher(env, monkeypatch)
+    out.update(stdout=_GRACE_CANT)
+    assert run().startswith("retrying")   # a could-not-run clock from before the route went down
     # ssh failed through the wrapper: no stdout, exit 255, the wrapper's route-down line on stderr.
     out.update(stdout="", rc=255, stderr="ssh: connect to host 127.0.0.1 port 2201: Connection refused\n" + _ROUTE_LINE)
     first = run()
     assert first.startswith("route down (box-a, since ") and not sched.failing(first)
-    # Hours past its grace, as stderr or as the script's own could-not-run line: never failed, no fix task.
-    for i in range(8):
+    assert "(check could not run)" not in (p.db.kv("watch_grace:rt") or {})
+    # Hours past its grace, as stderr, as the script's own could-not-run lines (another route of it down
+    # too) or as stderr merged into stdout: never failed, no fix task.
+    other = _ROUTE_LINE.replace("box-a", "box-b")
+    shapes = [dict(stdout=json.dumps({"text": f"probe failed: {_ROUTE_LINE}", "error": True}) + "\n"
+                   + json.dumps({"text": other, "error": True}), rc=0, stderr=""),
+              dict(stdout="ssh: connect to host 127.0.0.1 port 2201: Connection refused\n" + _ROUTE_LINE, rc=255),
+              dict(stdout="", rc=255, stderr=other)]
+    for i in range(9):
         clock["t"] += 1800
-        if i % 2:
-            out.update(stdout=json.dumps({"text": f"probe failed: {_ROUTE_LINE}", "error": True}), rc=0, stderr="")
+        out.update(shapes[i % 3])
         status = run()
-        assert status == first and _grace_ran(p, d, status) == []
+        assert status.startswith("route down (box-") and status.endswith(first[first.index(", since"):])
+        assert _grace_ran(p, d, status) == []
     said = [r for r in _raised(p) if "route" in r["text"]]
     assert len(said) == 1 and "box-a" in said[0]["text"] and "since" in said[0]["text"], said
-    assert not p.db.kv("watch_grace:rt")
     # The route answers: normal runs resume, and the next time it goes down is said again.
     out.update(stdout="", rc=0, stderr="")
     assert run() == "ok (0 observations)" and not p.db.kv("watch_route_down:rt")
@@ -354,6 +362,11 @@ def test_an_ssh_failure_that_is_not_a_route_outage_still_could_not_run(env, monk
     status = run()
     assert status.startswith("error: watcher command failed rc=255") and sched.failing(status)
     assert _grace_ran(p, d, status) == [] and _grace_ran(p, d, run()) != []
+    # One route down beside another host's auth failure: the auth failure still could not run.
+    clock["t"] += 1800
+    out.update(stdout=json.dumps({"text": _ROUTE_LINE, "error": True}) + "\n"
+               + json.dumps({"text": "box-b: Permission denied (publickey)", "error": True}), rc=0, stderr="")
+    assert "2 lines: check could not run" in run()
     # A route-down line beside a real report is not a check that could not run: the report stands.
     out.update(stdout=json.dumps({"text": "disk on box-b is full", "severity": "normal"}) + "\n"
                + json.dumps({"text": _ROUTE_LINE, "error": True}), rc=0, stderr="")
