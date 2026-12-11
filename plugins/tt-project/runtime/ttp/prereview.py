@@ -16,7 +16,7 @@ from pathlib import Path
 from . import drift, gitmemo, prsize
 
 
-PROMPT_LINE = ("\n\n## Three more `self_check` lines for a code hand-off\n"
+PROMPT_LINE = ("\n\n## Before you hand off: three more `self_check` lines\n"
                "- `acceptance:` one entry per acceptance item of the spec: the test that drives the real entry point "
                "(it loads config the way the daemon does and never monkeypatches the unit under test), or `unmet`.\n"
                "- `siblings:` when you edit one branch of a predicate or rule with several branches (an if/elif chain, "
