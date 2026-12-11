@@ -175,7 +175,7 @@ def judge(p, sentence: str, now: float) -> tuple[str, str]:
     seen from another host ('From X, ...') is unverified: the record holds probes from this host only, and
     X itself is the claim's source, never a target (upstream note eebc378fb8d5a9c6). 'A cannot reach B' or
     'A has no route to B' is judged by B alone: A is another host (unverified) or this one, whose own answer
-    says nothing of B."""
+    says nothing of B; so is 'B is unreachable from A' or 'no route from A to B'."""
     src = _source(sentence)
     act = _ACTIVE.search(sentence)
     if not src and act:
@@ -186,7 +186,7 @@ def judge(p, sentence: str, now: float) -> tuple[str, str]:
         return "unverified", f"reach from {src} is not probed here; the record holds this host's ssh probes only"
     fresh = _settings(p)[1]
     st = read()
-    names = [a for a, _ in _listed_machines_in(sentence[act.end():] if act else sentence)]
+    names = [a for a, _ in _listed_machines_in(_SOURCE.sub(" ", sentence[act.end():] if act else sentence))]
     seen = {a: st[a] for a in names if a in st and now - float(st[a]["ts"]) <= fresh}
     up = [a for a, r in seen.items() if r.get("ok")]
     if up:

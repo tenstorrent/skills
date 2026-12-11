@@ -368,9 +368,13 @@ def test_a_x_cannot_reach_y_claim_is_judged_by_the_target_never_by_the_source(en
     assert claimcheck.check(p, "host-c is unreachable.", now=now)[1], "the plain form still flags"
     # 'A has no route to B' is the same claim: this host's own answer never refutes it, B's does, and a
     # target that is not a listed machine (or no fresh probe of it) leaves it unverified.
-    assert claimcheck.check(p, "The bridge is down, so host-a has no route to host-b.", now=now)[1:] == ([], 0)
-    assert claimcheck.check(p, "host-a has no route to host-c.", now=now)[1]
-    for text in ("The bridge is down, so host-a has no route to the lab or the cluster.", "host-c has no route to host-b."):
+    for text in ("The bridge is down, so host-a has no route to host-b.", "host-b is unreachable from host-a.",
+                 "There is no route from host-a to host-b."):
+        assert claimcheck.check(p, text, now=now)[1:] == ([], 0), text
+    for text in ("host-a has no route to host-c.", "host-c is unreachable from host-a.", "No route from host-a to host-c."):
+        assert claimcheck.check(p, text, now=now)[1], text
+    for text in ("The bridge is down, so host-a has no route to the lab or the cluster.", "host-c has no route to host-b.",
+                 "No route from host-c to host-b."):
         _, false, unv = claimcheck.check(p, text, now=now)
         assert not false and unv == 1, text
 

@@ -19,7 +19,7 @@ check() judges each claim sentence, first backing that applies:
   that is ambiguous is unverified, never false): a task running for 'running'/'restarted', started for
   'started', not running for 'stopped', done for the rest; a run running, any run for 'started', ended for
   the rest. A worker notify's own task and run (relayed after its run ended) count as running then.
-A sentence saying a machine cannot be reached ('unreachable', "can't reach", 'no route to'; _reach, not
+A sentence saying a machine cannot be reached ('unreachable', "can't reach", 'no route to' or 'from'; _reach, not
 hedged before the phrase) is judged apart, by a matching `claims` probe that exited 0 or else by the
 machines' reach record (reach.judge): false when a machine it names answered ssh within
 ssh.reach_fresh_min, unverified when no probe of it is that fresh or the claim is seen from another
@@ -76,7 +76,7 @@ _IN_TOKEN_BEFORE = re.compile(r"[./_@=:~-]$")
 _IN_TOKEN_AFTER = re.compile(r"^(?:[/_(=@-]|[.:][\w/])")
 _NO_CLAIM_BEFORE = re.compile(r"(?i)(?:^\s*\$\s.*|\bttp\s+|\b(?:the|a|an|its|our|their|whose|each|every)\s+)$")
 _REACH = re.compile(r"(?i)\b(?:unreachable|not reachable|(?:can(?:no|['’])t|could(?: not|n['’]t)|unable to) (?:be )?reach(?:ed)?|"
-                    r"no route to)\b")
+                    r"no route (?:to|from))\b")
 
 
 def _verb(sentence: str) -> str | None:
