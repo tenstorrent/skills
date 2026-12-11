@@ -25071,8 +25071,8 @@ def _hourly(d):
 
 
 def test_blocker_sweep_skips_a_stuck_task_on_a_known_outage_until_the_outage_ends(env, monkeypatch):
-    """A stuck task whose machine has an open known outage ends without a turn; a new stuck item still starts a
-    turn, and a model sweep runs once the outage is gone."""
+    """A stuck task whose machine has an open `ttp machines outage` ends without a turn; a new stuck item still
+    starts a turn, and a model sweep runs once it is closed."""
     from ttp import machine_ledger as ml, machines as mm
     p = make(env)
     mm.add("box-a", tags="device")
@@ -25140,7 +25140,7 @@ def test_blocker_sweep_still_blocked_outcome_ends_at_its_next_check(env, monkeyp
     assert eid, "its next check came: the model sweeps it again"
 
 
-def test_blocker_sweep_soft_end_leaves_an_overdue_wait_to_a_turn(env, monkeypatch):
+def test_blocker_sweep_soft_end_leaves_a_waiting_task_to_a_turn(env, monkeypatch):
     from ttp import machine_ledger as ml, machines as mm
     p = make(env)
     mm.add("box-a", tags="device")
@@ -25154,7 +25154,7 @@ def test_blocker_sweep_soft_end_leaves_an_overdue_wait_to_a_turn(env, monkeypatc
     d, db, t0, at, run, got = _held_sweep(p, monkeypatch, before)
     _hourly(d)
     eid, _ = run(t0 + 2 * 3600)
-    assert eid, "a wait past its own limit is for a turn, outage or not"
+    assert eid, "a wait is judged by its own limit and probe, outage or not"
 
 
 def test_blocker_sweep_skips_a_fleet_hold_this_project_checks_while_its_probe_says_not_yet(env, monkeypatch):

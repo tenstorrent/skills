@@ -18,10 +18,9 @@ without a turn (end()):
 - an open user ask a blocked task's hold is anchored on (`waits_on ask`) or names (sweep's `ask`);
 - a free resource a hold waits on (`waits_on resource`, which the daemon lifts);
 - a review younger than coordinator.review_backlog_h whose review task is queued or running;
-- for a stuck task, what the records say (_soft_end): its resource is on an open known outage or under a pause with
-  an end probe or by the user (holdescalate.known_cause), or the last model sweep recorded it still_blocked with a
-  condition to re-check and its next check time still ahead: the end lasts until the outage or pause ends or that time
-  comes, and only while the last model sweep is under RECHECK_SKIP_H old. A fleet hold this project checks counts like
+- for a blocked task, what the records say (_soft_end): a cause with a known end on its resource (holdescalate.known_cause),
+  or the last model sweep recorded it still_blocked with a condition to re-check and its next check time still ahead.
+  Such an end stands only while the last model sweep is under RECHECK_SKIP_H old. A fleet hold this project checks counts like
   its own pause, its probe kept under `machine:<alias>`.
 
 The turn is skipped only when every item has such an end, the items and each one's status, spec,
@@ -143,47 +142,30 @@ SOFT = ("known cause: ", "still blocked until ")   # ends the daemon's records g
 
 
 def _soft_end(db: DB, cfg: dict, i: dict, now: float) -> str | None:
-    """What ends a stuck task item the model sweep left no probe-backed end for: its resource is on an open
-    known outage or a user pause (holdescalate.known_cause), or the last model sweep recorded it still_blocked
-    with a re-checkable condition, the item as it was, and its next check time still ahead. Not an item _end
-    left to a turn for being overdue or tied to a dead task."""
+    """What ends a blocked task item that has no probe-backed end: its resource has a recorded cause with a known end
+    (holdescalate.known_cause), or the last model sweep recorded it still_blocked with a condition to re-check, the
+    item as it was, and its next check time still ahead."""
     t = db.task(i["task"]) if i.get("task") else None
-    if t is None or _dead_refs(db, t, deferral(t).get("when")) or _overdue(db, cfg, i, t, now):
+    if t is None or _dead_refs(db, t, deferral(t).get("when")):
         return None
     from . import holdescalate
     if why := holdescalate.known_cause(db, t, now):
         return f"{SOFT[0]}{why}"
     o = sweep.outcomes(db).get(i["key"])
-    if o and sweep.carried({**o, "item": _norm(o.get("item"))}, {**i, "reason": _norm(sweep._snap(i))["reason"]}, now):
+    tail = lambda x: {**x, "reason": NEXT_TRY.sub("", str(x.get("reason") or ""))}   # the daemon's own "; next try" text
+    if o and sweep.carried({**o, "item": tail(o.get("item") or {})}, {**i, "reason": tail(sweep._snap(i))["reason"]}, now):
         return f"{SOFT[1]}{timefmt.long(_f(o.get('next'), now), cfg)}"
     return None
-
-
-def _overdue(db: DB, cfg: dict, i: dict, t: dict, now: float) -> bool:
-    """A wait past its own limit or on a dead retry_when, or a deferral past defer_max_days: _end sends these to a turn."""
-    if i["kind"] == "deferred":
-        since = _f(deferral(t).get("since") or t["created"], now)
-        return now - since >= _f((cfg.get("coordinator") or {}).get("defer_max_days"), DEFER_MAX_DAYS) * 86400
-    if i["kind"] == "waiting":
-        prev = load_result(t["result"])
-        return now - _f(prev.get("waiting_since"), now) > _f((cfg.get("waiting") or {}).get("max_hold_s"), MAX_HOLD_S) \
-            or bool(_dead_refs(db, t, prev.get("retry_when")))
-    return False
-
-
-def _norm(snap: Any) -> Any:
-    """A sweep item's snapshot less the daemon's own "; next try <time>" tail."""
-    return {**snap, "reason": NEXT_TRY.sub("", str(snap.get("reason") or ""))} if isinstance(snap, dict) else None
 
 
 def end(db: DB, cfg: dict, i: dict, now: float, probe_of: Probe | None = None, asks: dict | None = None,
         paused: dict | None = None, project: str | None = None) -> str | None:
     """What ends sweep item `i` without a turn (see the module doc), or None when a turn must judge it."""
-    got = _end(db, cfg, i, now, probe_of, asks, paused, project)
-    return got or (_soft_end(db, cfg, i, now) if i["kind"] in ("blocked", "waiting", "deferred") else None)
+    got = _hard_end(db, cfg, i, now, probe_of, asks, paused, project)
+    return got or (_soft_end(db, cfg, i, now) if i["kind"] == "blocked" else None)
 
 
-def _end(db: DB, cfg: dict, i: dict, now: float, probe_of: Probe | None = None, asks: dict | None = None,
+def _hard_end(db: DB, cfg: dict, i: dict, now: float, probe_of: Probe | None = None, asks: dict | None = None,
          paused: dict | None = None, project: str | None = None) -> str | None:
     c = cfg.get("coordinator") or {}
     where = cfg
@@ -256,7 +238,7 @@ def _parts(db: DB, i: dict, e: str | None, paused: dict | None = None) -> dict[s
     if isinstance(row, dict) and i.get("ends") != "user":   # a user pause keeps its end as before
         e = [row.get(k) for k in ("by", "since", "until", "end_when")]
     elif str(e or "").startswith(SOFT):
-        e = None   # a record the sweep itself makes (an outage, its own outcome): not a change to the item
+        e = None   # a record the sweep itself keeps (its own outcome, a recorded cause): not a change to the item
     reason = NEXT_TRY.sub("", str(i["reason"] or ""))
     if t and i.get("ends") == "time":
         e = ["time", deferral(t).get("after")]

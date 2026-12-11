@@ -62,9 +62,8 @@ def _hold(db: DB, t: dict, now: float) -> dict | None:
 
 
 def known_cause(db: DB, t: dict, now: float) -> str | None:
-    """Why the task's hold has a known end already, or None: a machine it sits on has an open known outage
-    (waitgate.outage_hold), or one of its resources is paused by the user or by a pause with an `end_when`
-    probe. It is quiet until the outage's end or the pause's probe passes."""
+    """Why the task's hold already has a known end, or None: its machine has an open `ttp machines outage`
+    (waitgate.outage_hold), or a resource of it is paused by the user or by a pause with an `end_when` probe."""
     from . import effort, machine_ledger, waitgate
     probe = anchors.probe_wait(t) or ""
     if (down := waitgate.outage_hold(t, {"retry_when": probe}, now)):
@@ -77,8 +76,8 @@ def known_cause(db: DB, t: dict, now: float) -> str | None:
     return None
 
 
-def daily_line(db: DB, now: float) -> str:
-    """The daily review's one line: the holds that raised no wake in the last day for a known outage or pause."""
+def quiet_line(db: DB, now: float) -> str:
+    """The daily review's one line: holds kept quiet in the last day because a recorded cause has a known end."""
     got = {k: v for k, v in (db.kv(QUIET_KEY, {}) or {}).items() if now - float(v.get("seen") or 0) < 86400}
     return ("Holds quiet under a known outage or pause, 24 h: "
             + ("; ".join(f"#{k} ({v['why']})" for k, v in sorted(got.items(), key=lambda kv: int(kv[0]))) or "none"))
@@ -171,7 +170,7 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
             continue
         if h["kind"] == "blocked" and (probe := anchors.probe_wait(t)) and not DETACH_CHECK.search(probe):
             continue   # it waits on its own probe (exit 1: not yet): the sweep requeues it when that passes
-        if why := known_cause(db, t, now):   # a known outage or pause ends it: no wake until that ends
+        if why := known_cause(db, t, now):   # a recorded cause with a known end: no wake before it
             if (was := quiet.get(str(t["id"]))) is None or was["why"] != why or now - float(was["seen"]) > 3600:
                 quiet[str(t["id"])] = {"why": why, "seen": now}   # seen moves hourly: no write per tick
             continue

@@ -997,6 +997,6 @@ def lines(db: DB, now: float | None = None, cfg: dict | None = None) -> list[str
     out.append(f"{reviewcap.TRIGGER}, 24 h: {reviewcap.daily_line(db, now - 86400)}")
     out.append(queuewait.daily_line(db, cfg, now))
     out.append(blockledger.daily_line(db, now))
-    out.append(holdescalate.daily_line(db, now))
+    out.append(holdescalate.quiet_line(db, now))
     out.append(rulematch.daily_line(db, now))
     return out

@@ -440,7 +440,7 @@ def test_hold_escalate_stays_quiet_while_the_holds_machine_has_a_known_outage(en
     for step in (0, 600, 3600):
         assert he.run(p.db, {}, now + step) == []
     assert _he_events(p) == [] and p.db.task(t)["status"] == "blocked"
-    assert "#%d (known outage on box-a)" % t in he.daily_line(p.db, now + 3600)
+    assert "#%d (known outage on box-a)" % t in he.quiet_line(p.db, now + 3600)
     ml.clear_outage("box-a", "ops", now=now + 7200)
     he.run(p.db, {}, now + 7300)
     assert len(_he_events(p)) == 1, "the outage ended: the hold escalates as before"
@@ -458,6 +458,6 @@ def test_hold_escalate_stays_quiet_under_a_user_pause_and_a_pause_with_an_end_pr
     he.run(p.db, {}, now)
     text = " ".join(e["text"] for e in _he_events(p))
     assert f"#{loud}" in text and not any(f"#{q} " in text for q in quiet), text
-    line = he.daily_line(p.db, now)
+    line = he.quiet_line(p.db, now)
     assert f"#{quiet[0]} (user pause on board-u)" in line and "pause with an end probe on board-c" in line
-    assert he.daily_line(p.db, now + 2 * 86400).endswith("none")
+    assert he.quiet_line(p.db, now + 2 * 86400).endswith("none")
