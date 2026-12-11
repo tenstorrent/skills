@@ -88,7 +88,7 @@ def _acceptance(spec: str) -> int:
     return len(re.findall(r"(?m)^\s*(?:[-*]|\d+[.)])\s", body)) or int(bool(body.strip()))
 
 
-def _branches(src: str, lines: set[int]) -> list[tuple[int, list[int]]]:
+def _untouched_sibling_branches(src: str, lines: set[int]) -> list[tuple[int, list[int]]]:
     """For each if/elif/else chain of `src` with a branch the diff's head `lines` touch and another it does not:
     (the chain's first line, the first line of each untouched branch). Raises SyntaxError on unparsable source."""
     tree, elifs, out = ast.parse(src), set(), []
@@ -143,7 +143,7 @@ def _rule_gaps(diff: str, spec: str, handoff: dict, read, spans) -> list[str]:
     named = " ".join(_labelled(handoff.get("self_check"), "siblings"))
     for path, lines in edits.items():
         try:
-            sibs = [x for _, sib in _branches(read(path), lines) for x in sib] if path.endswith(".py") else []
+            sibs = [x for _, sib in _untouched_sibling_branches(read(path), lines) for x in sib] if path.endswith(".py") else []
         except SyntaxError:
             continue
         left = [f"{path}:{x}" for x in sibs
