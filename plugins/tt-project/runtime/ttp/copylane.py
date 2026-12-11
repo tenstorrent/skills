@@ -13,14 +13,20 @@ flag copy_lane or the project turns it on:
   host-wide slots (default 1) in arrival order, for all projects; it never times out into running anyway.
 Downloads and small copies skip the queue. A copy whose route does not cross a forward, a local copy and
 copy.lane off run the real tool untouched.
-An rsync between two remote hosts that config copy.sites (site name -> host names) puts in one site runs on the
-source box as `ssh SRC rsync ... DST:PATH` (agent forwarding off, BatchMode): no bytes cross the bridge, so it takes
-no slot. A BatchMode login from the source box to the destination is tried first and its result kept per host pair;
-a failed one, an unknown site or a caller option that names a local file runs the copy here as before (plain rsync refuses two remote ends, so it needs a hop through a local directory).
+An rsync between two remote hosts that config copy.sites (site name -> host names as callers here write them,
+usually ssh aliases) puts in one site runs on the source box as `ssh SRC sh -c '... rsync ... DST:PATH'` (agent
+forwarding off, BatchMode), DST being the destination's own host name in `ttp machines` (else the name as written):
+no file data crosses the bridge, only the ssh control session does, so it takes no slot. On the box it holds a lock
+per destination (flock, where the box has it), so a retry after the bridge drops waits for an rsync still running
+there. A BatchMode login from the source box to the destination is tried first and its result kept per host pair;
+a failed one, an unknown site, a source path the box's shell would have to expand (empty, `~`, a wildcard) or a
+caller option or filter rule that names a local file runs the copy here as before (plain rsync refuses two remote
+ends, so it needs a hop through a local directory).
 """
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -53,7 +59,7 @@ SCP_VALUE_SHORT = "PilFcJoSD"
 
 def env(cfg: dict | None) -> dict[str, str]:
     """The variables a run's or command's environment carries for a copy (config copy.*): the lane
-    switch, the host-wide slots, the upload size (MB) over which a copy queues, and the rate cap (KB/s)."""
+    switch, the host-wide slots, the upload size (MB) over which a copy queues, the rate cap (KB/s) and the sites."""
     c = (cfg or {}).get("copy")
     c = c if isinstance(c, dict) else {}
     out = {ENV_LANE: "1" if str(c.get("lane", False)).strip().lower() in ("1", "true", "on", "yes") else "0",
@@ -86,10 +92,14 @@ def _setting(name: str, default: int) -> int:
 
 def parse(tool: str, args: list[str]) -> tuple[list[int], dict[str, str]]:
     """(the indexes in `args` of its operands, the options given with their values) for rsync or scp: a bare
-    `--` ends the options; an option that takes a value (a short one, or a long one without `=`) keeps the next word."""
+    `--` ends the options; an option that takes a value (a short one, or a long one without `=`) keeps the next word.
+    rsync's filter rules (-f, --filter) are all kept, one per line."""
     long_value = RSYNC_VALUE_LONG if tool == "rsync" else set()
     short_value = RSYNC_VALUE_SHORT if tool == "rsync" else SCP_VALUE_SHORT
     ops, given, i, ended = [], {}, 0, False
+
+    def put(k: str, v: str) -> None:
+        given[k] = f"{given[k]}\n{v}" if tool == "rsync" and k in FILTER_OPTS and k in given else v
     while i < len(args):
         a = args[i]
         if ended or a == "-" or not a.startswith("-"):
@@ -101,17 +111,18 @@ def parse(tool: str, args: list[str]) -> tuple[list[int], dict[str, str]]:
             if not eq and k in long_value and i + 1 < len(args):
                 i += 1
                 v = args[i]
-            given[k] = v
+            put(k, v)
         else:
             for n, ch in enumerate(a[1:], 1):
-                given["-" + ch] = ""
-                if ch in short_value:
-                    rest = a[n + 1:]
-                    if not rest and i + 1 < len(args):
-                        i += 1
-                        rest = args[i]
-                    given["-" + ch] = rest
-                    break
+                if ch not in short_value:
+                    given["-" + ch] = ""
+                    continue
+                rest = a[n + 1:]
+                if not rest and i + 1 < len(args):
+                    i += 1
+                    rest = args[i]
+                put("-" + ch, rest)
+                break
         i += 1
     return ops, given
 
@@ -155,7 +166,9 @@ def crosses_bridge(host: str, ssh_words: list[str] | None = None, depth: int = 3
 
 
 LOCAL_FILE_OPTS = {"-e", "--rsh", "--files-from", "--exclude-from", "--include-from", "--read-batch",
-                   "--write-batch", "--only-write-batch", "--log-file"}   # name a local command or file: not for the box
+                   "--write-batch", "--only-write-batch", "--log-file", "--password-file"}   # name a local command or file: not for the box
+FILTER_OPTS = ("-f", "--filter")
+MERGE_RULE = re.compile(r"\s*(merge[ ,_]|\.)")   # a filter rule that reads a file here (rsync's `merge FILE`, `. FILE`)
 
 
 def same_site(a: str, b: str) -> bool:
@@ -165,25 +178,33 @@ def same_site(a: str, b: str) -> bool:
 
 
 def box_to_box(tool: str, args: list[str], ops: list[int], given: dict[str, str], ssh: list[str]) -> list[str] | None:
-    """The command that runs this rsync on its source box (`ssh SRC rsync ... DST:PATH`), None when the copy is not
-    from one remote host to another of the same site, names a local file or command, or the source box cannot log in
-    to the destination."""
-    if tool != "rsync" or len(ops) < 2 or LOCAL_FILE_OPTS & set(given):
+    """The command that runs this rsync on its source box (`ssh SRC sh -c '... rsync ... DST:PATH'`), None when the
+    copy is not from one remote host to another of the same site, names a local file or command, has a source path
+    the box's shell would have to expand, or the source box cannot log in to the destination."""
+    if tool != "rsync" or len(ops) < 2 or LOCAL_FILE_OPTS & set(given) or \
+            any(MERGE_RULE.match(r) for k in FILTER_OPTS for r in given.get(k, "").split("\n")):
         return None
-    pre = [re.match(r"^([^/:]+):", args[i]) for i in ops]
+    pre = [re.match(r"^([^/:\[]+):", args[i]) for i in ops]   # [user@]host:, a bracketed address aside
     if not all(pre):
         return None
-    srcs, dst = {m.group(1) for m in pre[:-1]}, pre[-1].group(1)
-    if len(srcs) != 1 or not same_site(remote_host(args[ops[0]]) or "", remote_host(args[ops[-1]]) or ""):
+    srcs, to = {m.group(1) for m in pre[:-1]}, remote_host(args[ops[-1]]) or ""
+    paths = [args[i][m.end():] for i, m in zip(ops[:-1], pre)]
+    if len(srcs) != 1 or not same_site(remote_host(args[ops[0]]) or "", to) or \
+            any(not p or p[0] == "~" or set(p) & set("*?[") for p in paths):
         return None
+    from . import machines
+    dst = pre[-1].group(1)[:-len(to)] + str((machines.load().get(to) or {}).get("hostname") or to)   # [user@]its own name
+    into = dst + args[ops[-1]][pre[-1].end() - 1:]
     inner = list(args)
-    for i, m in zip(ops[:-1], pre):
-        inner[i] = args[i][m.end():]
+    for i, p in zip(ops, [*paths, into]):
+        inner[i] = p
     inner = ["rsync", "-e", "ssh -o BatchMode=yes -o ForwardAgent=no", *capped(tool, inner, given, _setting(ENV_RATE, RATE_KBPS))]
     src = srcs.pop()
     if not trusted(ssh, src, dst):
         return None
-    return [*ssh, "-o", "BatchMode=yes", "-o", "ForwardAgent=no", src, shlex.join(inner)]
+    lock = f'"${{TMPDIR:-/tmp}}/ttp-copy-$(id -u)-{hashlib.sha1(into.encode()).hexdigest()[:12]}.lock"'
+    box = f"command -v flock >/dev/null && set -- flock {lock}; exec \"$@\" {shlex.join(inner)}"
+    return [*ssh, "-o", "BatchMode=yes", "-o", "ForwardAgent=no", src, shlex.join(["sh", "-c", box])]
 
 
 def trusted(ssh: list[str], src: str, dst: str) -> bool:

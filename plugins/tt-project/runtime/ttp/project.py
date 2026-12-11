@@ -733,8 +733,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "ssh": {"reuse": True, "reach_probe_s": 1200, "reach_fresh_min": 30, "reach_cmd": {}, "slow_mux_s": 20},
     # The bridge copy lane (copylane.py, release flag copy_lane): lane on makes rsync and scp copies over an ssh
     # forward on the loopback address (or a ProxyJump through one) resumable and rate capped (rate_kbps, KB/s; 0: no
-    # cap), and an upload over bulk_mb (MB) wait for one of `slots` host-wide slots, in arrival order.
-    "copy": {"lane": False, "slots": 1, "bulk_mb": 50, "rate_kbps": 250},
+    # cap), and an upload over bulk_mb (MB) wait for one of `slots` host-wide slots, in arrival order. sites (site
+    # name -> host names as written here) sends an rsync between two hosts of one site box to box.
+    "copy": {"lane": False, "slots": 1, "bulk_mb": 50, "rate_kbps": 250, "sites": {}},
     # `ttp bench run` (benchrun.py): arms {name: {provider, model, effort}} (none shipped) and the
     # limits every cell gets alike.
     "bench": {"arms": {}, "reps": 1, "timeout_s": 3600, "stall_s": 900, "budget_usd": 8.0, "test_timeout_s": 900,
