@@ -75,6 +75,21 @@ def read(host: str, wrap: list[str], build: bool = True) -> dict:
         return {}
 
 
+def newest(host: str) -> dict:
+    """The latest health record of `host` under any wrapper tag ({} when none): a route is the host's, not a wrapper's."""
+    best: dict = {}
+    for f in checkspill.claim_dir().glob(f"{host}.*.health"):
+        if "." in f.name[len(host) + 1:-len(".health")]:
+            continue   # another host's file, whose name starts with this one's
+        try:
+            r = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(r, dict) and float(r.get("at") or 0) > float(best.get("at") or 0):
+            best = r
+    return best
+
+
 def script(wrap: list[str], build: bool = True) -> str:
     refused = f"{WHERE}/refused"
     # As a check run (remotecheck._run_script): the wrapper under the real HOME, what it runs under the scratch one,

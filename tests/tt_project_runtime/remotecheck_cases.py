@@ -2761,10 +2761,11 @@ def test_a_host_another_wrapper_found_unreachable_is_out_of_reach_though_its_own
             assert checkspill.LAST_BUSY == [], "out of reach: the checks may run here"
             assert checkspill.hold_here("pytest -q", p.config()) == "", "every host out of reach: it runs here"
     _health_result(p, "check-host-a", "ok", "", age=60, tag="0ddba11")
-    p.set_config("checks.spill_pre_cmd", "")
-    pick()
-    assert checkspill.LAST_BUSY == ["check-host-a"], "the newest record answers: the host is busy, not out of reach"
-    assert checkspill.hold_here("pytest -q", p.config())
+    for hooked in (False, True):
+        p.set_config("checks.spill_pre_cmd", str(hook) if hooked else "")
+        pick()
+        assert checkspill.LAST_BUSY == ["check-host-a"], "the newest record answers: the host is busy, not out of reach"
+        assert checkspill.hold_here("pytest -q", p.config())
 
 
 def test_a_wrapped_project_with_a_narrower_own_list_spills_to_the_rest_of_the_account_pool(

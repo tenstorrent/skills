@@ -1409,27 +1409,18 @@ def claim_dir() -> Path:
     return checkcap.slot_dir() / "spill"
 
 
-def route_down_why(cfg: dict, alias: str, now: float | None = None) -> str:
+def route_down_why(alias: str, now: float | None = None) -> str:
     """"ssh route down: ..." when the newest shared health check of spill host `alias` (spillhealth), under any
     wrapper tag, failed on ssh within ROUTE_FRESH_S, else "". The route belongs to the host, not to one wrapper,
     and a host its pre-run hook skips is not re-probed under this project's tag. The pick tests it before the
     host's lock: a held lock on a host that cannot be reached is no reason to wait for it."""
+    from . import spillhealth
     now = time.time() if now is None else now
-    newest: dict = {}
-    for f in claim_dir().glob(f"{alias}.*.health"):
-        if "." in f.name[len(alias) + 1:-len(".health")]:
-            continue
-        try:
-            r = json.loads(f.read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(r, dict) and float(r.get("at") or 0) > float(newest.get("at") or 0):
-            newest = r
-    age = now - float(newest.get("at") or 0)
-    if newest.get("state") != "fail" or not str(newest.get("why") or "").startswith("ssh failed") \
-            or age >= ROUTE_FRESH_S:
+    r = spillhealth.newest(alias)
+    age = now - float(r.get("at") or 0)
+    if r.get("state") != "fail" or not str(r.get("why") or "").startswith("ssh failed") or age >= ROUTE_FRESH_S:
         return ""
-    return f"ssh route down: its health check failed {max(0, int(age))} s ago ({str(newest['why'])[:160]})"
+    return f"ssh route down: its health check failed {max(0, int(age))} s ago ({str(r['why'])[:160]})"
 
 
 def lock_busy(p, cfg: dict, alias: str) -> str:
@@ -2177,7 +2168,7 @@ def _gate_hosts(p, cfg: dict, off: str, keep: set, mine: list, skipped: list[str
         beside = beside_device(cfg, alias) or beside_machine(alias)   # the project or the machine lets checks run beside a device job
         why = allowed(p, cfg, alias)
         usable = not why   # past `allowed`, a skip is the host being busy unless it is out of reach
-        why, dev = (why or backed_off(host, now) or route_down_why(cfg, alias, now) or busy_why(host, now)
+        why, dev = (why or backed_off(host, now) or route_down_why(alias, now) or busy_why(host, now)
                     or lock_busy(p, cfg, alias)), ""
         if not why:   # a live realtime stream on the box (occupancy.py): no check runs there, as on a busy host
             from . import occupancy
