@@ -150,8 +150,8 @@ def _why(r: dict) -> str:
 # 'From X, ... cannot reach Y' or '... unreachable from X': reach seen from X, not from this host.
 _SOURCE = re.compile(r"(?i)\bfrom\s+(?:the\s+)?([\w.-]*\w)")
 _HERE = {"here", "this", "localhost"}
-# 'A cannot reach B': A is the source, B the target; 'B cannot be reached' has no source.
-_ACTIVE = re.compile(r"(?i)\b(?:can(?:no|['’])t|could(?: not|n['’]t)|unable to) reach\b")
+# 'A cannot reach B' or 'A has no route to B': A is the source, B the target; 'B cannot be reached' has no source.
+_ACTIVE = re.compile(r"(?i)\b(?:(?:can(?:no|['’])t|could(?: not|n['’]t)|unable to) reach|ha(?:s|ve|d) no route to)\b")
 
 
 def _source(sentence: str) -> str | None:
@@ -173,8 +173,9 @@ def judge(p, sentence: str, now: float) -> tuple[str, str]:
     """('false' | 'ok' | 'unverified', why) for a sentence saying machines cannot be reached: false when one
     it names answered ssh within ssh.reach_fresh_min, ok when each it names failed one that fresh. A claim
     seen from another host ('From X, ...') is unverified: the record holds probes from this host only, and
-    X itself is the claim's source, never a target (upstream note eebc378fb8d5a9c6). 'A cannot reach B' is
-    judged by B alone: A is another host (unverified) or this one, whose own answer says nothing of B."""
+    X itself is the claim's source, never a target (upstream note eebc378fb8d5a9c6). 'A cannot reach B' or
+    'A has no route to B' is judged by B alone: A is another host (unverified) or this one, whose own answer
+    says nothing of B."""
     src = _source(sentence)
     act = _ACTIVE.search(sentence)
     if not src and act:

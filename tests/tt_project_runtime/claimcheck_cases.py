@@ -366,6 +366,13 @@ def test_a_x_cannot_reach_y_claim_is_judged_by_the_target_never_by_the_source(en
         _, false, unv = claimcheck.check(p, text, now=now)
         assert not false and unv == 1, text
     assert claimcheck.check(p, "host-c is unreachable.", now=now)[1], "the plain form still flags"
+    # 'A has no route to B' is the same claim: this host's own answer never refutes it, B's does, and a
+    # target that is not a listed machine (or no fresh probe of it) leaves it unverified.
+    assert claimcheck.check(p, "The bridge is down, so host-a has no route to host-b.", now=now)[1:] == ([], 0)
+    assert claimcheck.check(p, "host-a has no route to host-c.", now=now)[1]
+    for text in ("The bridge is down, so host-a has no route to the lab or the cluster.", "host-c has no route to host-b."):
+        _, false, unv = claimcheck.check(p, text, now=now)
+        assert not false and unv == 1, text
 
 
 def test_the_digest_shows_each_machines_reach_and_the_daemon_probes_due_machines(env, monkeypatch):
