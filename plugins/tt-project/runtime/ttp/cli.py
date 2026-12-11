@@ -13753,7 +13753,7 @@ def _machine_outage(a) -> None:
     was = by in (ml.outage_entries().get(a.alias) or {})   # this project's own earlier record
     try:
         rec = ml.set_outage(a.alias, a.why, by, a.expires, owner=a.owner or "", covers=a.covers, where=p,
-                            queue=queue, end_when=a.end_when or "")
+                            queue=queue, end_when=getattr(a, "end_when", "") or "")
     except ValueError as e:
         die(str(e))
     except OSError as e:

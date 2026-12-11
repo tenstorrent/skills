@@ -108,9 +108,12 @@ def _owner(db, e: dict, row: dict) -> int | None:
 def _covered(db, e: dict, row: dict, now: float) -> str | None:
     """The machine or resource event `e` is about that is paused or under a known outage (outagefold's rule
     for what an event names)."""
-    from . import outagefold
+    from . import machines, outagefold
     names = set(outagefold._episodes(now)) | set(db.paused_resources())
-    return outagefold._about(row.get("fingerprint"), _data(e), names) if names else None
+    if not names:
+        return None
+    hit = outagefold._about(row.get("fingerprint"), _data(e), names | set(machines.load()))
+    return hit if hit in names else None
 
 
 def covered_source(db, source: str, now: float) -> str | None:
