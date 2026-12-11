@@ -5042,6 +5042,8 @@ def test_heal_unknown_clock_stays_paused_through_many_short_dark_wakes(env, monk
 @pytest.mark.parametrize("route, severity", [
     ("ssh: connect to host 127.0.0.1 port 2247: Connection refused", "normal"),
     ("Connection to localhost port 2247 timed out", "normal"),
+    ("kex_exchange_identification: read: Connection reset by peer 127.0.0.1 port 2247", "normal"),
+    ("user@127.0.0.1: Permission denied (publickey).", "high"),
     ("ssh: connect to host box-a.example port 22: Connection refused", "high"),
     ("chip 0 missing", "high"),
 ])
@@ -5056,3 +5058,14 @@ def test_heal_unknown_behind_the_workstation_tunnel_goes_to_the_coordinator_at_n
     (event,) = [e for e in _heal_told(p)[1] if ":unknown:" in e["fingerprint"]]
     assert event["severity"] == severity
     assert ("workstation tunnel is down" in event["text"] and "reconnects by itself" in event["text"]) == (severity == "normal")
+
+
+def test_heal_unknown_service_refusing_on_localhost_stays_high(env):
+    """A non-ssh check failing against a local service is not the tunnel, even when its output names localhost."""
+    from ttp import heal
+    p, d, up = _heal_setup(env, fix=None, unknown_cap_s=600, escalate="coordinator")
+    spec, now = _heal_spec(p), time.time()
+    dark = dict(spec, check="echo 'Failed to connect to localhost port 9090: Connection refused'; exit 7")
+    heal.run(d, "svc", dark, now)
+    assert "coordinator told" in heal.run(d, "svc", dark, now + 601)[0]
+    assert [e["severity"] for e in _heal_told(p)[1] if ":unknown:" in e["fingerprint"]] == ["high"]

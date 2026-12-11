@@ -1557,17 +1557,20 @@ def _heal_observe(db: Any, fp: str, text: str, now: float, severity: str = "high
              (now, "daemon", "observation", fp, severity, text, "queued"))
 
 
-def _via_tunnel(spec: dict, out: str) -> bool:
-    """The route that failed is a loopback forward (the workstation's tunnel, which reconnects by itself)."""
+def _via_tunnel(spec: dict, rc: int, out: str) -> bool:
+    """An ssh connect failure (not a login or service one) through a loopback forward: the workstation's tunnel,
+    which reconnects by itself."""
     from . import spillhealth   # checkspill imports this module, so not at the top
-    return bool(spillhealth._LOOP.search(out or "")) or bool(spec.get("host")) and spillhealth._loopback(spec["host"], out or "")
+    out = out or ""
+    return rc == ROUTE_RC and spillhealth._CONNECT.search(out) is not None and (
+        spillhealth._LOOP.search(out) is not None or bool(spec.get("host")) and spillhealth._loopback(spec["host"], out))
 
 
 def _tell_unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str, now: float) -> str:
     """A check not watching a whole box that stayed unknown for unknown_cap_s: one message to escalate_to()
     with its last output and what blocks it. Returns who was told."""
     last = next((ln.strip() for ln in reversed((out or "").splitlines()) if ln.strip()), "")
-    tunnel = bool(st.get("route_only")) and _via_tunnel(spec, out)
+    tunnel = bool(st.get("route_only")) and _via_tunnel(spec, rc, out)
     blocker = (f"exit {rc}" + (", only its route failing" if st.get("route_only") else "")
                + (": the workstation tunnel is down" if tunnel else "") + (f": {last[:200]}" if last else ""))
     text = (f"Heal check {name} could not tell for {_dark_s(host.p.db, st, now) / MINUTE_S:.0f} min ({blocker}); "
