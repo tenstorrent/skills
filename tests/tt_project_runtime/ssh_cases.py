@@ -973,6 +973,32 @@ def test_a_refused_start_on_a_loopback_forward_reads_route_down_and_starts_no_ba
     assert "backing off" in out[0][1] and _backoff_rec(tmp_path)[1] == "60"
 
 
+_FENCED = "kex_exchange_identification: Connection closed by remote host\nConnection closed by UNKNOWN port 65535"
+
+
+def test_a_start_a_proxy_command_or_config_fence_refused_is_named_so_not_route_down(tmp_path, short_cm):
+    # A ProxyCommand that exits (an ssh config fence holding the box) leaves only ssh's own closure lines.
+    out, log = _spawn_wrappers(tmp_path, short_cm, 3, args=("127.0.0.1", "true"), FAKE_RC=255,
+                               FAKE_OPEN_ERR=_FENCED, FAKE_OPEN_DELAY=0.3)
+    assert [rc for rc, _ in out] == [255] * 3 and len(_opens(log)) == 1
+    assert all("refused by a proxy command or ssh config fence (not the forward)" in e
+               and "route (bridge or tunnel) down" not in e and "backing off" not in e for _, e in out), out
+    fail = next(short_cm.glob("*.fail")).read_text()
+    assert "ssh config fence" in fail and "route (bridge or tunnel) down" not in fail
+    assert not (tmp_path / "home" / ".tt-project" / "ssh-backoff").exists()
+    # A ProxyJump hop whose own loopback forward refused, reset or closed, or could not open the next hop: route down.
+    for hop in ("ssh: connect to host 127.0.0.1 port 2222: Connection refused",
+                "channel 0: open failed: connect failed: Connection refused\nstdio forwarding failed",
+                "kex_exchange_identification: read: Connection reset by peer\nConnection reset by 127.0.0.1 port 2222",
+                "kex_exchange_identification: Connection closed by remote host\nConnection closed by 127.0.0.1 port 2222"):
+        (tmp_path / "log").unlink()
+        for f in short_cm.glob("*.fail"):
+            f.unlink()
+        out, _ = _spawn_wrappers(tmp_path, short_cm, 1, args=("127.0.0.1", "true"), FAKE_RC=255,
+                                 FAKE_OPEN_ERR=f"{hop}\n{_FENCED}")
+        assert "route (bridge or tunnel) down" in out[0][1] and "fence" not in out[0][1], (hop, out)
+
+
 def test_aliases_resolving_to_loopback_forwards_are_keyed_apart_and_never_back_off(tmp_path, short_cm):
     # Two made-up aliases whose HostName is 127.0.0.1 on different ports are forwards to two different boxes:
     # a refusal on one reads as that route down, starts no host-limit backoff, and never holds the other.

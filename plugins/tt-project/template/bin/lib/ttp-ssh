@@ -37,7 +37,9 @@
 # ::1: a forward through a bridge or tunnel), by its own name or by the HostName an alias resolves to (`ssh -G`
 # with the caller's options before the destination, read once before a start), never backs off and keys its
 # lock and records by destination and port, so one forward never throttles another: a refused connection or kex reset there means the route is
-# down, so the call fails with 255 and a stderr line saying so, and queued callers fail the same way as after any start that fails. A start that fails with no refusal line
+# down, so the call fails with 255 and a stderr line saying so, and queued callers fail the same way as after any start that fails; one
+# that only a ProxyCommand ended ("Connection closed by UNKNOWN port 65535", no hop's connect, refusal or reset line)
+# says a proxy command or ssh config fence refused it instead. A start that fails with no refusal line
 # (host down, auth, host key) writes <dir>/<destination>.fail ("<epoch> <rc> <pid> <hash of the words up
 # to the destination>" then ssh's stderr, ssh's own message kept): callers with the same words queued
 # behind that start fail at once with its rc and stderr instead of each retrying the start; a call during
@@ -214,8 +216,15 @@ if [ -n "$dest" ]; then
         if [ $rc -eq 0 ]; then rm -f "$err" "$failf"; [ ! -e "$rec" ] || rm -f "$rec"; return 0; fi
         refusal='Exceeded MaxStartups|Connection reset|Connection closed by remote host|banner exchange|kex_exchange_identification'
         if [ $rc -eq 255 ] && [ -n "$loop" ] && grep -qiE "$refusal|Connection refused" "$err"; then
-            # Its wording is read by command schedules (runtime/ttp/schedrun.py ROUTE_DOWN): keep it.
-            msg="ssh $dest: route (bridge or tunnel) down: the loopback forward refused the connection; no host-limit backoff"
+            # ssh names a ProxyCommand's end "UNKNOWN port 65535": with no line from a connection a hop made, the
+            # command (or an ssh config fence running it) refused before any forward was reached.
+            if grep -q 'UNKNOWN port 65535' "$err" && ! grep -v 'UNKNOWN port 65535' "$err" |
+                grep -qiE 'Connection refused|connect to host|Connection reset|open failed|port [0-9]'; then
+                msg="ssh $dest: refused by a proxy command or ssh config fence (not the forward); no host-limit backoff"
+            else
+                # Its wording is read by command schedules (runtime/ttp/schedrun.py ROUTE_DOWN): keep it.
+                msg="ssh $dest: route (bridge or tunnel) down: the loopback forward refused the connection; no host-limit backoff"
+            fi
             echo "$msg" >&2
             { printf '%s %s %s %s\n' "$(date +%s)" "$rc" $$ "$sig"; cat "$err"; echo "$msg"; } >"$failf.$$" && mv -f "$failf.$$" "$failf"
         elif [ $rc -eq 255 ] && grep -qiE "$refusal" "$err"; then
