@@ -6409,6 +6409,53 @@ def test_every_spill_host_failing_to_connect_through_the_tunnel_is_one_low_bridg
     assert sev == "high" and "workstation tunnel" not in text
 
 
+def test_spill_hosts_behind_loopback_forwards_failing_with_a_bare_ssh_failure_or_a_reset_are_the_tunnel(
+        env, tmp_path, monkeypatch):
+    """cells: spill_bridge_bare. Every spill host behind a loopback forward failing with a bare `ssh failed` (no
+    connect text) or a connection reset is the tunnel dropping: one low bridge event, no config fault. The same
+    bare failure on hosts with direct routes stays the high config fault."""
+    from ttp import checkspill, machines, netwait, spillhealth
+    hosts = ["spill-a", "spill-b"]
+    p = _health_setup(env, tmp_path, monkeypatch, hosts)
+    for h in hosts:
+        machines.add(h)
+    loop = {h: "127.0.0.1" for h in hosts}
+    monkeypatch.setattr(netwait, "_ssh_config", lambda h: {"hostname": loop.get(h, h)})
+    res = {}
+    monkeypatch.setattr(spillhealth, "check", lambda h, w, *_: res.get(h, {"state": "ok", "why": ""}))
+    cfg = p.config()
+
+    def round_(t):
+        spillhealth.probe(spillhealth.targets(cfg), t)
+        return spillhealth.apply(p, cfg, t)
+
+    def events():
+        return {r["fingerprint"].split(":")[0]: (r["severity"], r["text"]) for r in p.db.q(
+            "SELECT fingerprint, severity, text FROM events WHERE fingerprint LIKE 'spill-health%'")}
+
+    now = time.time()
+    for i, why in enumerate(("ssh failed", "ssh failed: Read from socket failed: Connection reset by peer",
+                             "ssh failed: client_loop: send disconnect: Broken pipe")):
+        p.db.x("DELETE FROM events")
+        res.clear()
+        res.update({h: {"state": "fail", "why": why} for h in hosts})
+        t = now + i * 3 * (spillhealth.EVERY_S + 1)
+        round_(t)
+        ev = events()
+        assert "spill-health-config" not in ev, (why, ev)
+        assert ev["spill-health-bridge"][0] == "low" and "spill-a, spill-b" in ev["spill-health-bridge"][1]
+        assert all(checkspill.quarantined(p, h) for h in hosts)
+        res.clear()
+        round_(t + spillhealth.EVERY_S + 1)
+        assert not any(checkspill.quarantined(p, h) for h in hosts)
+    p.db.x("DELETE FROM events")
+    loop.update({h: h + ".example" for h in hosts})
+    res.update({h: {"state": "fail", "why": "ssh failed"} for h in hosts})
+    round_(now + 10 * (spillhealth.EVERY_S + 1))
+    ev = events()
+    assert ev["spill-health-config"][0] == "high" and "spill-health-bridge" not in ev
+
+
 def test_tunnel_down_spill_hosts_beside_one_other_failure_are_the_bridge_event_and_the_other_goes_out_alone(
         env, tmp_path, monkeypatch):
     """cells: spill_bridge_mixed. Every spill host failing at once, most of them failing to connect through the
