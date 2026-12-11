@@ -7749,9 +7749,9 @@ class Daemon:
         the agent made in it, and the wake's `session_note` (a compaction's summary) as
         state/coord-session/<session id>.md. True for a resumed wake that failed, or a new session's first
         wake that failed after doing work in its session (a dollar cap, a timeout): nothing of it is
-        applied, an event records it, and the next wake reruns its batch at once, with no backoff,
-        resuming the same session (a new one seeded with the hand-off only once the provider rejected
-        the session id, coordsession.fail); FAIL_ALERT failures within an hour raise an issue. A wake that asked
+        applied, an event records it, and the next wake reruns its batch at once (after a network failure,
+        coordsession.transport, once its backoff ends), resuming the same session (a new one seeded with
+        the hand-off only once the provider rejected the session id, coordsession.fail); FAIL_ALERT failures within an hour raise an issue. A wake that asked
         for the whole digest, or whose session compacted its history, leaves no digest acknowledged."""
         db, now = self.p.db, time.time()
         try:
@@ -7792,11 +7792,13 @@ class Daemon:
                     self.cfg, state, now, f"run {r['id']}: {err}",
                     idle=not _has_tokens(usage) and not getattr(usage, "cost_usd", 0), capped_usd=capped)
                 db.set_kv(coordsession.KEY, state)
+                wait = coordsession.rerun_wait(state, now)
                 text = (f"coordinator run {r['id']}: "
                         + ("the new session's first wake failed " if kept else "the session could not resume ")
                         + f"({state.get('fail_error') or 'no error recorded'}); its batch reruns "
                         + ("as the next session, seeded with the hand-off" if state.get("rejected") else
-                           f"at once in the same session {str(state.get('id') or '')[:8]}"
+                           (f"in {wait / 60:.0f} min" if wait else "at once")
+                           + f" in the same session {str(state.get('id') or '')[:8]}"
                            + (" with a compact window clear of the cold cap (its auto-compaction thrashed)"
                               if coordsession.THRASH.search(str(state.get("fail_error") or "")) else "")))[:1500]
                 log(self.p, text)
@@ -7806,7 +7808,7 @@ class Daemon:
                 if paused:
                     self.observe("daemon:coord-session",
                                  f"The persistent coordinator session failed {coordsession.FAIL_ALERT} resumes within "
-                                 f"an hour; each batch was rerun at once. Last: "
+                                 f"an hour; each batch was rerun in the same session. Last: "
                                  f"{state.get('fail_error') or 'no error recorded'}",
                                  "normal", whole=True, key="coord-session-resume-failing")
                 return True
@@ -13754,11 +13756,14 @@ class Daemon:
         except Exception:   # the ordering only speeds a reply: a failure runs the turn as before
             log(self.p, "urgent message ordering failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
             urgent_msgs = set()
-        # A failed resume or a note-only compaction's saved batch reruns at once: no hold or gate.
+        # A failed resume or a note-only compaction's saved batch reruns at once (a network failure's after its
+        # backoff): no other hold or gate.
         # One read of the kv keys the rest of this wake checks, not one per check (db.kv_many).
         snap = db.kv_many((coordsession.KEY, "last_coordinator_turn", looks.DONE_KEY, coordroute.KEY))
         session_state = snap.get(coordsession.KEY) or {}
         rerun = bool(session_state.get("rerun") or session_state.get("compact_note_requeued"))
+        if session_state.get("rerun") and coordsession.rerun_wait(session_state, now, msgs):
+            return   # the network failed the last resume: its rerun waits out the backoff unless a message came since
         if queued and not msgs and not rerun:
             try:   # a repeat high event about a machine under a known outage joins its episode (outagefold.py)
                 queued = outagefold.screen(db, queued, now)

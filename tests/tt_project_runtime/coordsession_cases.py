@@ -121,6 +121,63 @@ def test_coordsession_a_failed_resume_reruns_in_the_same_session_and_alerts_with
     assert cs.decide(cfg, _cs_state(), "k1", "m", "high", lambda s: False, 1700.0) == ("new", "session not saved")
 
 
+def test_coordsession_a_network_failure_never_counts_toward_a_new_session_and_its_rerun_backs_off():
+    from ttp import coordsession as cs
+    cfg, yes = _cs_cfg(), (lambda s: True)
+    # The connection failed before the model answered, on each provider: the session itself is intact.
+    for error in ("API Error: Connection error.", "API Error: Request timed out.", "TypeError: fetch failed",
+                  "getaddrinfo ENOTFOUND api.example.com",                                   # Claude Code
+                  "stream error: error sending request for url (https://api.example.com/v1/responses)",
+                  "Connection failed: tls handshake eof", "stream disconnected before completion",
+                  "failed to connect to websocket: IO error: Connection reset by peer",      # Codex
+                  "ConnectError: [unavailable] read ECONNRESET", "getaddrinfo EAI_AGAIN api.example.com",  # Cursor
+                  "httpx.ConnectError: [Errno -3] Temporary failure in name resolution",
+                  "urlopen error [Errno 111] Connection refused", "[Errno 101] Network is unreachable"):  # chat
+        assert cs.transport(f"run 7: {error}"), error
+    for error in ("boom", "exited 1", "timeout", "rate limit exceeded", "Credit balance is too low",
+                  "prompt is too long", "No conversation found with session ID: s1", "session s1 not found",
+                  "Connection failed: session s1 not found", "no rollout found for thread s1"):
+        assert not cs.transport(f"run 7: {error}"), error
+    # More network failures in a row than REJECT_AFTER, each with no work done: the same session resumes,
+    # its rerun waiting longer each time up to the last step.
+    st, waits = _cs_state(), []
+    for n in range(cs.REJECT_AFTER + 2):
+        now = 1000.0 + 1000 * n
+        st, _ = cs.fail(cfg, st, now, "run 7: Connection failed: error sending request", idle=True)
+        assert not st["rejected"] and st["idle_fails"] == 0, n
+        assert cs.decide(cfg, st, "k1", "m", "high", yes, now + 1) == ("resume", "rerun") and st["id"] == "s1"
+        waits.append(cs.rerun_wait(st, now))
+    assert waits == [*cs.RERUN_BACKOFF_S, cs.RERUN_BACKOFF_S[-1]], waits
+    assert cs.rerun_wait(st, now + cs.RERUN_BACKOFF_S[-1]) == 0, "the backoff ends"
+    assert cs.rerun_wait(st, now + 1, [{"ts": now - 5}]) > 0, "the failed batch's own message waits"
+    assert cs.rerun_wait(st, now + 1, [{"ts": now - 5}, {"ts": now + 1}]) == 0, "a newer message reruns at once"
+    # A wake that ends resets the backoff; the next network failure waits the first step again.
+    st = cs.record(st, None, "s1", {"mode": "resume", "why": "rerun", "key": "k1", "model": "m",
+                                    "effort": "high"}, True, now + 700)
+    assert not {"net_fails", "net_at", "rerun_after"} & set(st) and cs.rerun_wait(st, now + 700) == 0
+    st, _ = cs.fail(cfg, st, 9000.0, "run 8: ECONNREFUSED", idle=True)
+    assert cs.rerun_wait(st, 9000.0) == cs.RERUN_BACKOFF_S[0]
+    # Any other failure reruns at once, and a network failure between idle ones neither counts nor resets them.
+    st, _ = cs.fail(cfg, _cs_state(), 100.0, "run 9: exited 1", idle=True)
+    st, _ = cs.fail(cfg, st, 110.0, "run 9: Request timed out", idle=True)
+    assert st["idle_fails"] == 1 and cs.rerun_wait(st, 110.0) > 0
+    worked, _ = cs.fail(cfg, st, 115.0, "run 9: Request timed out")
+    assert worked["idle_fails"] == 0, "a network failure after work done resets the idle run like any other"
+    st, _ = cs.fail(cfg, st, 120.0, "run 9: exited 1", idle=True)
+    assert st["idle_fails"] == 2 and cs.rerun_wait(st, 120.0) == 0 and not {"net_fails", "rerun_after"} & set(st)
+    st, _ = cs.fail(cfg, st, 130.0, "run 9: exited 1", idle=True)
+    assert cs.decide(cfg, st, "k1", "m", "high", yes, 131.0) == ("new", "resume failed"), "idle failures count as before"
+    # A rejected session id starts the next session, network words beside it or not.
+    bad, _ = cs.fail(cfg, _cs_state(), 200.0, "run 9: Connection failed: session s1 not found")
+    assert bad["rejected"] and cs.decide(cfg, bad, "k1", "m", "high", yes, 201.0) == ("new", "resume failed")
+    # The alert still comes on the FAIL_ALERT-th failure within the hour.
+    st, alerts = _cs_state(), []
+    for n in range(cs.FAIL_ALERT):
+        st, alert = cs.fail(cfg, st, 300.0 + n, "run 9: Connection failed", idle=True)
+        alerts.append(alert)
+    assert alerts == [False] * (cs.FAIL_ALERT - 1) + [True]
+
+
 def test_a_stateless_wake_keeps_the_digest_ack_and_a_failed_session_wake_drops_it():
     from ttp import coordsession as cs
     turn = {"mode": "resume", "why": "continued", "key": "k1", "model": "m", "effort": "high", "provider": "fake"}
@@ -517,13 +574,47 @@ def test_coordsession_repeated_failed_resumes_raise_an_issue_and_never_pause(env
     st = p.db.kv(coordsession.KEY)
     assert "paused_until" not in st and len(seen) == 1, seen
     assert seen[0][0] == "daemon:coord-session" and seen[0][2] == "coord-session-resume-failing"
-    assert "boom" in seen[0][1] and "rerun at once" in seen[0][1]
+    assert "boom" in seen[0][1] and "rerun in the same session" in seen[0][1]
     # These wakes did no work at all (no tokens, no cost): REJECT_AFTER of them in a row start the next session.
     assert coordsession.decide(d.cfg, st, "k1", "m", "high", lambda s: True, time.time()) == ("new", "resume failed")
     assert len(p.db.q("SELECT id FROM events WHERE kind='coord_session_resume_failed'")) == coordsession.FAIL_ALERT
     # A new session that failed takes the usual backoff path, recorded, and is never a failed resume.
     assert not d._coord_session_end({"id": 9, "session_id": "s2"}, use, {"mode": "new"}, False)
     assert p.db.q("SELECT id FROM events WHERE kind='coord_session_start_failed'")
+
+
+def test_coordsession_a_network_failed_resume_waits_out_its_backoff_in_the_same_session(env, monkeypatch):
+    from types import SimpleNamespace
+    from ttp import coordsession
+    from ttp.daemon import Daemon
+    p = make(env)
+    _sessions(env, monkeypatch)
+    p.set_config("coordinator.debounce_s", 0)
+    p.db.x("INSERT INTO chats(id,created,label,last_active,last_read) VALUES('c1',?,?,?,0)",
+           (time.time(), "t", time.time()))
+    d = Daemon(p.base)
+    d.cfg = p.config()
+    monkeypatch.setattr(d, "observe", lambda *a, **k: None)
+    p.db.set_kv(coordsession.KEY, _cs_state())
+    use = SimpleNamespace(session_id="", input_tokens=0, cache_read_tokens=0, cache_write_tokens=0, output_tokens=0,
+                          error="Connection failed: error sending request")
+    for n in range(coordsession.REJECT_AFTER + 1):
+        assert d._coord_session_end({"id": n, "session_id": "s1"}, use, {"mode": "resume"}, False)
+    st = p.db.kv(coordsession.KEY)
+    assert coordsession.decide(d.cfg, st, "k1", "m", "high", lambda s: True, time.time()) == ("resume", "rerun")
+    text = p.db.q("SELECT text FROM events WHERE kind='coord_session_resume_failed' ORDER BY id")[-1]["text"]
+    assert "min in the same session s1" in text and "next session" not in text, text
+    # The rerun waits while its backoff runs, even with the failed batch's message still queued.
+    p.db.post("in", "status?", chat="c1")
+    p.db.set_kv(coordsession.KEY, {**st, "net_at": time.time() + 5})
+    assert _cs_wake(p, d) is None, "no turn before the backoff ends"
+    p.db.set_kv(coordsession.KEY, {**st, "net_at": time.time() + 5, "rerun_after": time.time() - 1})
+    assert _cs_wake(p, d), "the rerun starts once its backoff ends"
+    p.db.set_kv(coordsession.KEY, {**st, "rerun": True})
+    # A message that came after the failure reruns it at once.
+    p.db.set_kv(coordsession.KEY, {**st, "net_at": time.time() - 5})
+    p.db.post("in", "anything new?", chat="c1")
+    assert _cs_wake(p, d), "a newer message does not wait"
 
 
 def _cstat_run(p, started, cost, session=None, sid="", fc=None, tools=None, read=0, inp=0, write=0):

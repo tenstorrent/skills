@@ -29,7 +29,10 @@ compact_tokens above 0 sets a fixed size instead (the older rollover_* names are
 resumed wake that fails (provider down, a cap, a crash, its process lost) is rerun at once (rerun)
 on the same queued batch, resuming the same session; only a failure that says the provider rejected
 the session id (REJECTED), or REJECT_AFTER failed resumes of the same session in a row in which the
-agent did no work, reruns it as the next session seeded with the hand-off. A wake that failed with the
+agent did no work, reruns it as the next session seeded with the hand-off. A failure that says the
+connection or network failed before the model answered (TRANSPORT) keeps the session and never counts
+toward REJECT_AFTER: its rerun resumes the same session after RERUN_BACKOFF_S (rerun_wait), growing
+while the network stays down, at once for a user message that came after it. A wake that failed with the
 agent's auto-compaction thrashing (THRASH: the window sat at the wake's own size) never counts toward
 that: the same session resumes with the cold cap lifted, and no window is ever set under the session's
 floor plus COMPACT_HEADROOM_TOKENS. Each failed resume
@@ -121,6 +124,14 @@ REJECTED = re.compile(r"no conversation found|session (?:id )?(?:\S+ )?(?:not fo
 # A failed wake's error that says the agent's API refused its model id (Claude Code's answer to a 404 for it)
 # or the long context its "[1m]" form asks for.
 MODEL_GONE = re.compile(r"issue with the selected model|long context", re.I)
+# A failed resume's error that says the connection or network failed before the model answered (Claude Code
+# and the chat provider, Codex, Cursor): the session is intact, so it resumes after a backoff (transport()).
+TRANSPORT = re.compile(r"connection (?:failed|error|refused|reset|closed)|error sending request|tls handshake|"
+                       r"websocket\b[^.;]{0,40}?(?:connect|handshake|closed)|name resolution|could not resolve host|"
+                       r"getaddrinfo|\b(?:econnrefused|econnreset|enotfound|etimedout|eai_again|enetunreach|"
+                       r"ehostunreach)\b|network (?:is )?unreachable|request timed out|fetch failed|socket hang up|"
+                       r"stream disconnected", re.I)
+RERUN_BACKOFF_S = (60, 120, 300, 600)   # a transport failure's rerun waits these in turn, the last one after
 # A failed wake's error that says the agent's own auto-compaction kept refilling the context to its limit:
 # the compact window sat at or under the wake's own size. The same session resumes with room (thrash).
 THRASH = re.compile(r"autocompact is thrashing|context refilled to the limit", re.I)
@@ -540,6 +551,9 @@ def record(state, usage, session_id: str, turn: dict, ok: bool, now: float, summ
     ack = turn.get("digest") if ok and isinstance(turn.get("digest"), dict) else None
     pending = st.pop("pending", None)   # this wake's memory_view hashes: sent once it ended ok
     st.pop("rerun", None)   # the failed resume's batch has run
+    st.pop("net_fails", None)
+    st.pop("net_at", None)
+    st.pop("rerun_after", None)
     st.pop("fail_error", None)
     st.pop("capped_usd", None)
     st.pop("rejected", None)
@@ -610,12 +624,28 @@ def rejected(error: str) -> bool:
     return bool(REJECTED.search(str(error or "")))
 
 
+def transport(error: str) -> bool:
+    """Whether a failed resume's error says the network failed before the model answered (TRANSPORT) and
+    not that the provider rejected the session id."""
+    return bool(TRANSPORT.search(str(error or ""))) and not rejected(error)
+
+
+def rerun_wait(state, now: float, msgs=()) -> float:
+    """Seconds the rerun of a resume the network failed (fail()) still waits: 0 once its backoff ended or
+    once a user message in `msgs` (rows with "ts") came after the failure."""
+    st = state if isinstance(state, dict) else {}
+    if any(as_float(m["ts"], 0) > as_float(st.get("net_at"), now) for m in msgs):
+        return 0.0
+    return max(0.0, as_float(st.get("rerun_after"), 0) - now)
+
+
 def fail(cfg: dict, state, now: float, error: str = "", idle: bool = False,
          capped_usd: float = 0) -> tuple[dict, bool]:
     """kv KEY after a resumed wake failed (`error`, kept for the rerun's note; `idle`: the agent did no
     work in it; `capped_usd`: the per-wake cap it hit, which its rerun raises, seedcap.rerun_usd): the
     next wake reruns its batch at once, resuming the same session (decide: "resume",
-    "rerun"). Only when the provider rejected the session id (rejected()), or REJECT_AFTER idle failures
+    "rerun"); after a transport() failure, after RERUN_BACKOFF_S (rerun_wait), never counted toward
+    REJECT_AFTER. Only when the provider rejected the session id (rejected()), or REJECT_AFTER idle failures
     of the same session came in a row, does it rerun as the next session seeded with the hand-off
     (decide: "new", "resume failed"). True when this failure is the FAIL_ALERT-th within the hour (the
     count starts again): the caller raises an issue. Nothing here pauses the session or turns a wake
@@ -625,11 +655,20 @@ def fail(cfg: dict, state, now: float, error: str = "", idle: bool = False,
     # Auto-compaction thrashing is the compact window's fault, not the session's: the same session resumes
     # in place with a window clear of the cold cap (_compact_limit), never counted toward the next session.
     thrash = bool(THRASH.search(str(error or "")))
-    run = int(as_float(st.get("idle_fails"), 0)) + 1 if idle and not thrash else 0
+    net = transport(error)
+    run = int(as_float(st.get("idle_fails"), 0))
+    run = 0 if thrash or not idle else run if net else run + 1
     st.update({"failures": fails, "rerun": True, "last_why": "resume failed", "fail_error": error,
                "idle_fails": run, "rejected": rejected(error) or run >= REJECT_AFTER})
     if thrash:
         st["thrash"] = True
+    if net:
+        n = int(as_float(st.get("net_fails"), 0)) + 1
+        st.update({"net_fails": n, "net_at": now,
+                   "rerun_after": now + RERUN_BACKOFF_S[min(n, len(RERUN_BACKOFF_S)) - 1]})
+    else:
+        for k in ("net_fails", "net_at", "rerun_after"):
+            st.pop(k, None)
     st.pop("capped_usd", None)
     if capped_usd and float(capped_usd) > 0:
         st["capped_usd"] = round(float(capped_usd), 2)
