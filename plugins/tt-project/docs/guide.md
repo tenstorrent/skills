@@ -391,7 +391,10 @@ coordinator with that evidence.
   The pre-review lines (`worker.handoff_prereview`) are asked once with a code run's self-check lines, then
   accepted: the call sites outside the diff of each existing function whose signature or body it changes (a
   `callers:` line names each by file:line), an added test that calls such a caller, and the code files neither
-  the spec nor the hand-off names. Unset, they run for TT-arm runs only; true or false forces them on or off for
+  the spec nor the hand-off names. They also ask for an `acceptance:` line (the test that drives the real entry
+  point for each acceptance item, or `unmet`, and no such test may patch the function the change edits), a
+  `siblings:` line (each untouched branch of an edited if/elif chain, by file:line, with its test) and, in a
+  `Fix review` task, a `rerun:` line (the reviewer's repro run at the head, with its output). Unset, they run for TT-arm runs only; true or false forces them on or off for
   every code run (a GLM run's own callers line stays either way). A git call that fails or runs out of time skips them with a note.
   A harness task's checks also get the daemon's verdict on whether its commits land:
   `TTP_HARNESS_LANDING` is `merged` (in the harness HEAD), `lands` (on the task's branch
