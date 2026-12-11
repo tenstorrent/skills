@@ -361,7 +361,7 @@ def test_copy_lane_asks_again_when_the_source_box_did_not_answer(tmp_path, monke
     assert err.count("did not answer") == 2 and "cannot log in" not in err
 
 
-def test_copy_lane_env_carries_the_sites_only_when_configured():
+def test_copy_lane_env_always_carries_the_sites():
     import json
     from ttp import copylane
     assert copylane.env({"copy": {"lane": True, "sites": {"s": []}}})["TTP_COPY_SITES"] == "{}", "a reload empties it"
