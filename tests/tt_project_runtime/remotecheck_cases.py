@@ -6435,7 +6435,9 @@ def test_spill_hosts_behind_loopback_forwards_failing_with_a_bare_ssh_failure_or
 
     now = time.time()
     for i, why in enumerate(("ssh failed", "ssh failed: Read from socket failed: Connection reset by peer",
-                             "ssh failed: client_loop: send disconnect: Broken pipe")):
+                             "ssh failed: client_loop: send disconnect: Broken pipe",
+                             "ssh failed: Connection to 127.0.0.1 closed by remote host.",
+                             "ssh gave no answer within 120s")):
         p.db.x("DELETE FROM events")
         res.clear()
         res.update({h: {"state": "fail", "why": why} for h in hosts})
@@ -6451,7 +6453,7 @@ def test_spill_hosts_behind_loopback_forwards_failing_with_a_bare_ssh_failure_or
     p.db.x("DELETE FROM events")
     loop.update({h: h + ".example" for h in hosts})
     res.update({h: {"state": "fail", "why": "ssh failed"} for h in hosts})
-    round_(now + 10 * (spillhealth.EVERY_S + 1))
+    round_(now + 20 * (spillhealth.EVERY_S + 1))
     ev = events()
     assert ev["spill-health-config"][0] == "high" and "spill-health-bridge" not in ev
 

@@ -48,7 +48,7 @@ BRIDGE_NORMAL_S = 3600   # a tunnel still down this long is told again at normal
 DEDUPE_S = 6 * 3600
 # ssh never reached a shell: the route is down, not the host's setup (an auth failure is not one of these).
 _CONNECT = re.compile(r"timed out|connection refused|banner exchange|kex_exchange_identification|"
-                      r"connection closed by|connection reset|broken pipe|no route to host|network is unreachable", re.I)
+                      r"connection closed by|closed by remote host|connection reset|broken pipe|no route to host|network is unreachable", re.I)
 _LOOP = re.compile(r"(?<![\w.:])(?:127(?:\.\d{1,3}){3}|::1|localhost)(?: port \d+)?", re.I)
 
 
@@ -181,11 +181,12 @@ def _loopback(host: str, why: str) -> bool:
 
 
 def tunnel(host: str, why: str) -> bool:
-    """`host` failed to connect (a timeout, refusal, reset or banner wait, or a bare ssh failure with no text) through a
+    """`host` failed to connect (a timeout, refusal, reset or banner wait, a bare ssh failure or no answer) through a
     loopback route: the workstation tunnel dropped, which heals itself, so it goes out quietly (the one tunnel event
     covers it)."""
-    return (why.strip() == "ssh failed" or why.startswith("ssh failed") and bool(_CONNECT.search(why))) \
-        and _loopback(host, why)
+    down = why.strip() == "ssh failed" or why.startswith("ssh gave no answer") \
+        or why.startswith("ssh failed") and bool(_CONNECT.search(why))
+    return down and _loopback(host, why)
 
 
 def _told(db, fp: str, now: float) -> bool:
