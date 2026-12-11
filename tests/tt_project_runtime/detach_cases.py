@@ -2550,6 +2550,42 @@ def test_stop_pids_escalates_to_sigkill_when_sigterm_is_ignored(env, tmp_path, m
         stub.wait()
 
 
+def test_stop_pids_takes_a_pid_left_by_an_ended_run_that_recorded_no_scope(env, tmp_path, monkeypatch):
+    """A run that recorded no scope file is found by the runner pid its scope is named for: the latest run
+    with that pid started before the process. Refused while that run runs, when the process started after
+    it ended or before any such run (the pid was reused), or when it carries another project's TTP_PROJECT.
+    A pid file in the caller's own running run dir ($TTP_RUN_DIR) is under its results dirs."""
+    from ttp import jobstop
+    p = make(env)
+    tid = p.db.add_task("driver", "s", kind="work", tier="light", origin="user")
+    other = p.db.add_task("ended", "s", kind="work", tier="light", origin="user")
+    left, foreign = _task_proc(p, other), _task_proc(p, other, project=tmp_path / "elsewhere")
+    monkeypatch.setattr(jobstop, "_cgroup2", lambda pid: "0::/u.slice/ttp-worker-4242-7.scope")
+    now = time.time()
+    run, mine = p.runs / "old", p.runs / "mine"
+    run.mkdir(parents=True)
+    rid = p.db.x("INSERT INTO runs(task,role,provider,started,ended,status,dir,pid) VALUES(?,?,?,?,?,?,?,?)",
+                 (other, "worker", "fake", now - 60, now + 60, "ok", str(run), 4242))
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir,pid) VALUES(?,?,?,?,?,?,?)",
+           (tid, "worker", "fake", now - 5, "running", str(mine), 1))
+    try:
+        time.sleep(0.2)
+        f = _pidfile(mine / "left.pids", left.pid)
+        targets, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why is None and [t[0] for t in targets] == [left.pid], why
+        _, _, why = jobstop.plan_pids(p, _pidfile(mine / "foreign.pids", foreign.pid), str(tid))
+        assert why and "not started by this project" in why, why
+        for change in ("status='running'", f"ended={now - 30}", f"started={now + 30}"):
+            p.db.x(f"UPDATE runs SET {change} WHERE id=?", (rid,))
+            _, _, why = jobstop.plan_pids(p, f, str(tid))
+            assert why and f"belongs to task #{other}" in why, (change, why)
+            p.db.x("UPDATE runs SET status='ok', started=?, ended=? WHERE id=?", (now - 60, now + 60, rid))
+    finally:
+        for x in (left, foreign):
+            x.kill()
+            x.wait()
+
+
 def test_stop_pids_refuses_a_file_outside_the_tasks_results_dir_or_reached_by_a_symlink(env, tmp_path):
     from ttp import jobstop
     p = make(env)

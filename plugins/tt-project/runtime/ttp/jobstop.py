@@ -1842,19 +1842,30 @@ def _cgroup2(pid: int) -> str | None:
         return None
 
 
-def ended_scope_run(p: Project, pid: int) -> str | None:
-    """The run dir of this project's ended run whose worker scope (the one it recorded in
-    workercpu.SCOPE_FILE) pid sits in, else None (also while that run is running)."""
+def ended_scope_run(p: Project, pid: int, env: dict[str, str]) -> str | None:
+    """The run dir of this project's ended run whose worker scope pid sits in, else None (also while that
+    run is running). The scope is the one the run recorded in workercpu.SCOPE_FILE; for a run that
+    recorded none (it started before runs did), the run whose runner pid the scope is named for: the
+    latest of this project's runs with that pid started no later than pid, which started before that run
+    ended, and whose TTP_PROJECT, if set, is this project (else the runner pid was reused)."""
     from .workercpu import SCOPE_FILE
     if not (cg := _cgroup2(pid)) or not (m := re.fullmatch(r"ttp-worker-(\d+)-\d+\.scope", cg.rsplit("/", 1)[-1])):
         return None
-    for r in p.db.q("SELECT dir, status FROM runs WHERE pid=? AND COALESCE(dir,'')!=''", (int(m[1]),)):
+    rows = p.db.q("SELECT dir, status, started, ended FROM runs WHERE pid=? AND COALESCE(dir,'')!='' "
+                  "ORDER BY started DESC", (int(m[1]),))
+    for r in rows:
         try:
             if (Path(r["dir"]) / SCOPE_FILE).read_text().strip() == cg:
                 return None if r["status"] == "running" else r["dir"]
         except OSError:
             continue
-    return None
+    at = _started_at(pid)
+    r = next((r for r in rows if at is not None and (r["started"] or 0) <= at + 1), None)
+    if (r is None or r["status"] == "running" or (Path(r["dir"]) / SCOPE_FILE).exists()
+            or (r["ended"] and at > r["ended"] + 1)
+            or ((there := env.get("TTP_PROJECT")) and Path(there).resolve() != p.base.resolve())):
+        return None
+    return r["dir"]
 
 
 def pid_refusal(p: Project, task: int, pid: int, token: str | None, written: float, guarded: set[int]) -> str | None:
@@ -1871,7 +1882,7 @@ def pid_refusal(p: Project, task: int, pid: int, token: str | None, written: flo
     if env is None:
         return "its /proc/<pid>/environ cannot be read, so it cannot be told to be this task's"
     from .leftoverstop import _outlives
-    if ended_scope_run(p, pid):
+    if ended_scope_run(p, pid, env):
         if _outlives(env, p.base.resolve()):
             return "is a detached job's process (it outlives its run): stop it with `ttp detach --stop`"
     elif not (there := env.get("TTP_PROJECT") or "") or Path(there).resolve() != p.base.resolve():
