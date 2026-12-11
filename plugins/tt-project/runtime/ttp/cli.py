@@ -8006,7 +8006,7 @@ def _run_check(argv: list, group: bool, record=None, timeout: float | None = Non
             raise SystemExit(_CHECK_STOP["pending"])
         rc = checkwall.wait(proc, kw.get("stdout"), timeout, silent_s, stop=_checks_running_stop(proc, kw.get("stdout")),
                             extend=extend)
-        _reap_check(proc, group, kw)
+        _reap_check(proc, group, kw, record)
         changed, said = guard.end()
         for line in said:
             tell(line)
@@ -8015,11 +8015,11 @@ def _run_check(argv: list, group: bool, record=None, timeout: float | None = Non
         _CHECK_STOP["defer"] = True
         try:
             if group and proc is not None:
-                _end_check(proc)
+                _end_check(proc, state=_reap_state(record))
             elif proc is not None and proc.poll() is None:
-                _end_check(proc, group=False)
+                _end_check(proc, group=False, state=_reap_state(record))
             if proc is not None:
-                _reap_check(proc, group, kw)
+                _reap_check(proc, group, kw, record)
             if guard is not None:   # a change made before the stop: restored and reported, not the next baseline
                 guard.stopped(tell)
         finally:
@@ -8054,14 +8054,23 @@ def _sudo_report(watch, proc, group: bool, kw: dict) -> None:
         watch.close()
 
 
-def _end_check(proc: subprocess.Popen, group: bool = True) -> None:
+def _reap_state(record):
+    """The project state a check run's record (checkreap.Record) sits in, where its signals are logged."""
+    return record.dir.parent.parent if hasattr(record, "dir") else None
+
+
+def _end_check(proc: subprocess.Popen, group: bool = True, state=None) -> None:
     """End a check run in its own group (or, not in one, the command itself): TERM, then KILL if it
-    is still there after 5 s."""
+    is still there after 5 s, each logged in job-signals.jsonl under the project `state`."""
+    from . import checkreap
+    cmd = checkreap._cmdline(proc.pid) if state is not None else ""
     for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
         try:
             os.killpg(proc.pid, sig) if group else proc.send_signal(sig)
         except OSError:
             break
+        if state is not None:
+            checkreap._logged(state, "", proc.pid, sig, "its check timed out or was stopped", cmd, "check-end")
         try:
             proc.wait(timeout=wait)
             break
@@ -8127,12 +8136,14 @@ def _checks_reaped(out, tok: str, record, clean, rc) -> None:
             raise SystemExit(_CHECK_STOP["pending"])
 
 
-def _reap_check(proc: subprocess.Popen, group: bool, kw: dict) -> None:
+def _reap_check(proc: subprocess.Popen, group: bool, kw: dict, record=None) -> None:
     """End what the finished check `proc` left running (checkreap) and say so in its log."""
     from . import checkreap
     tok = (kw.get("env") or {}).get(checkreap.MARKER, "").split(",")[0]   # this run's token; an outer run's follows it
     own = (proc.pid,) if group else ()   # the check's own group, with or without a token: _end_check leaves a member of it that ignored SIGTERM
-    found, left = checkreap.reap(tok, own, str(kw.get("cwd") or ""), groups=own)
+    found, left = checkreap.reap(tok, own, str(kw.get("cwd") or ""), groups=own,
+                                 state=_reap_state(record),
+                                 why="what its finished check left running")
     _REAPED["procs"] += found
     out = kw.get("stdout")
     if found and hasattr(out, "write"):

@@ -84,35 +84,58 @@ def _mine(pid: int) -> bool:
         return False
 
 
-def tied(pid: int, tok: str, pgids=(), root: str = "", tmp: str = "") -> bool:
-    """Whether live process `pid` of this user belongs to the check run `tok`: its environment
-    carries the token (alone or beside an outer run's), or it is in one of the run's check groups with its working directory in
-    `root`, or, in any group, its working directory or an argument is in `tmp`, the run's own managed
-    scratch (a test that started it with an environment of its own and a session of its own).
-    A zombie, another user's process or an unreadable one never is."""
+def _other_check(pid: int, tok: str) -> bool:
+    """Whether `pid` runs under a live check of another run: the nearest of it and its ancestors whose
+    environment carries a check marker carries one without `tok` (a check's child started with an
+    environment of its own still has that check above it while the check runs; `tied` also asks this of
+    its group's leader, for a child whose parent has gone)."""
+    for _ in range(64):
+        if pid <= 1:
+            return False
+        try:
+            env = (PROC / str(pid) / "environ").read_bytes()
+        except OSError:
+            env = b""
+        if f"\0{MARKER}=".encode() in b"\0" + env:
+            return not _has_token(env, tok)
+        try:
+            pid = int((PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            return False
+    return False
+
+
+def tied(pid: int, tok: str, pgids=(), root: str = "", tmp: str = "") -> str:
+    """Which rule ties live process `pid` of this user to the check run `tok`, or "": "token" (its
+    environment carries the token, alone or beside an outer run's), "pgid+cwd" (it is in one of the run's
+    check groups with its working directory in `root`) or "tmp" (in any group, its working directory or an
+    argument is in `tmp`, the run's own managed scratch: a test that started it with an environment of its
+    own and a session of its own). The "tmp" rule never takes a process under a live check of another run:
+    a nested run inherits its outer run's scratch, which that run's running checks share.
+    A zombie, another user's process or an unreadable one is never tied."""
     st = _stat(pid)
     if not tok or st is None or st[0] in ("Z", "X") or not _mine(pid):
-        return False
+        return ""
     try:
         if _has_token((PROC / str(pid) / "environ").read_bytes(), tok):
-            return True
+            return "token"
     except OSError:
         pass
     try:
         cwd = os.path.realpath(os.readlink(PROC / str(pid) / "cwd"))
     except OSError:
-        return False
+        return ""
     if st[1] in set(pgids) and root and _inside(cwd, os.path.realpath(root)):
-        return True
+        return "pgid+cwd"
     if tmp and len(Path(tmp).parts) >= 4:   # never a shared folder such as /tmp itself
         tmp = os.path.realpath(tmp)
-        if _inside(cwd, tmp):
-            return True
         try:
-            return f"{tmp}/" in (PROC / str(pid) / "cmdline").read_bytes().replace(b"\0", b"/").decode(errors="replace")
+            hit = _inside(cwd, tmp) or f"{tmp}/" in (PROC / str(pid) / "cmdline").read_bytes().replace(
+                b"\0", b"/").decode(errors="replace")
         except OSError:
-            return False
-    return False
+            return ""
+        return "tmp" if hit and not (_other_check(pid, tok) or _other_check(st[1], tok)) else ""
+    return ""
 
 
 def _inside_run(tok: str) -> bool:
@@ -125,25 +148,30 @@ def _inside_run(tok: str) -> bool:
 
 
 def members(tok: str, pgids=(), root: str = "", tmp: str = "", groups=()) -> list[int]:
+    return list(_members(tok, pgids, root, tmp, groups))
+
+
+def _members(tok: str, pgids=(), root: str = "", tmp: str = "", groups=()) -> dict[int, str]:
     """The live processes tied to run `tok`, or in a process group of `groups` (the group of a check whose
     leader just ended: a group exists only while a member does, so its id is no other process's), never
     this process or its ancestors. None when this process is itself inside run `tok`: the runner never
     carries its own token, so a check (or a test worker under it) that reaps its own run would only end
-    its siblings, e.g. the other test workers."""
+    its siblings, e.g. the other test workers. Each pid maps to the rule that took it (tied, or "group")."""
     if not (tok or groups) or not PROC.is_dir() or tok and _inside_run(tok):
-        return []
+        return {}
     mine = _ancestors()
-    out = []
+    out = {}
     try:
         names = os.listdir(PROC)
     except OSError:
-        return []
+        return {}
     for name in names:
         if not name.isdigit() or int(name) in mine:
             continue
         st = _stat(int(name))
-        if tied(int(name), tok, pgids, root, tmp) or st and st[0] not in ("Z", "X") and st[1] in groups and _mine(int(name)):
-            out.append(int(name))
+        if rule := tied(int(name), tok, pgids, root, tmp) or (
+                st and st[0] not in ("Z", "X") and st[1] in groups and _mine(int(name)) and "group"):
+            out[int(name)] = rule
     return out
 
 
@@ -154,13 +182,14 @@ def _cmdline(pid: int) -> str:
         return ""
 
 
-def _logged(state, tok: str, pid: int, sig: int, why: str, cmd: str) -> None:
-    """One job-signals.jsonl row (detach.signals_file) for a signal sent to `pid`, so no reap is silent."""
+def _logged(state, tok: str, pid: int, sig: int, why: str, cmd: str, rule: str = "") -> None:
+    """One job-signals.jsonl row (detach.signals_file) for a signal sent to `pid`, with the rule that
+    took it and its argv (never its environment), so no reap is silent."""
     from .detach import SIGNALS, _me
     from .project import durable_append
     row = {"ts": time.time(), "job": "checkreap", "rc": "", "pid": pid, "group": False,
            "signal": signal.Signals(sig).name, "reason": "checkreap.reap", "why": why or f"tied to check run {tok}",
-           "by": "checkreap", "by_pid": os.getpid(), "by_cmd": _me(), "target_cmd": cmd, "task": None}
+           "by": "checkreap", "by_pid": os.getpid(), "by_cmd": _me(), "target_cmd": cmd, "rule": rule, "task": None}
     try:
         durable_append(Path(state) / SIGNALS, json.dumps(row) + "\n")
     except OSError:
@@ -172,9 +201,11 @@ def reap(tok: str, pgids=(), root: str = "", grace_s: float = GRACE_S, state=Non
     """End every process tied to run `tok` or in a process group of `groups`: SIGTERM, up to `grace_s` for
     them to go, then SIGKILL those still there. Returns (processes found, processes still there, e.g. stuck in D state).
     A found process counts as there until it is gone or a zombie, by its pid and start time: one
-    that is exiting no longer shows its environment, yet still runs. With a project `state`, each
-    signal sent writes a job-signals.jsonl row naming the process (`why`: the caller's reason)."""
-    found = {pid: _start(pid) for pid in members(tok, pgids, root, tmp, groups)}
+    that is exiting no longer shows its environment, yet still runs. Each signal sent writes a
+    job-signals.jsonl row naming the process and its rule (`why`: the caller's reason) under the project
+    `state` (every caller in a project passes it)."""
+    rules = _members(tok, pgids, root, tmp, groups)
+    found = {pid: _start(pid) for pid in rules}
     cmds = {pid: _cmdline(pid) for pid in found} if state is not None else {}
 
     def there(pid: int) -> bool:
@@ -190,7 +221,7 @@ def reap(tok: str, pgids=(), root: str = "", grace_s: float = GRACE_S, state=Non
             except OSError:
                 continue
             if state is not None:
-                _logged(state, tok, pid, sig, why, cmds.get(pid, ""))
+                _logged(state, tok, pid, sig, why, cmds.get(pid, ""), rules[pid])
         deadline = time.monotonic() + wait
         while left and time.monotonic() < deadline:
             # A zombie has ended: never reaped here, so whoever started it still gets its exit code.

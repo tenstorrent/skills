@@ -200,7 +200,7 @@ def test_a_reaped_process_counts_until_it_is_gone_not_until_it_stops_showing_its
     from ttp import checkreap
     proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
     try:
-        monkeypatch.setattr(checkreap, "members", lambda *a, **k: [proc.pid])
+        monkeypatch.setattr(checkreap, "_members", lambda *a, **k: {proc.pid: "token"})
         monkeypatch.setattr(checkreap, "tied", lambda *a, **k: False)
         assert checkreap.reap("tok", grace_s=0.2) == (1, 0)
         assert proc.wait(timeout=10) == -signal.SIGTERM
@@ -319,3 +319,94 @@ def test_a_check_of_a_nested_run_is_ended_by_the_outer_run_when_the_inner_runner
         _reap_kill(runner)
         if pid and _reap_live(pid):
             os.kill(pid, signal.SIGKILL)
+
+
+def _reap_scratch_child(tmp_path, marker: str, keep: str):
+    """A check's child started with an environment of its own (no run token), its working directory in a
+    checkout and an argument in a run's managed scratch, by a group leader that carries the check `marker`:
+    the leader waits on it ("wait"), exits at once ("", the child is orphaned) or stays up while the
+    subshell that started the child exits ("group"). (leader, child pid, scratch, state)."""
+    scratch = tmp_path / "scratch" / f"ttp-{os.getuid()}" / "0123abcd"
+    checkout, state = tmp_path / "checkout", tmp_path / "state"
+    for d in (scratch, checkout, state):
+        d.mkdir(parents=True, exist_ok=True)
+    pidf = tmp_path / "child.pid"
+    pidf.unlink(missing_ok=True)
+    sleeper = f"{shlex.quote(sys.executable)} -c 'import time; time.sleep(61)'"
+    start = f'env -i {sleeper} "$1" & echo $! > {shlex.quote(str(pidf))}'
+    script = {"wait": f"{start}; wait", "": start, "group": f"({start}); sleep 60; :"}[keep]
+    from ttp import checkreap
+    parent = subprocess.Popen(["sh", "-c", script, "sh", str(scratch / "x")], cwd=checkout, start_new_session=True,
+                              env={"PATH": os.environ["PATH"], checkreap.MARKER: marker} if marker else
+                              {"PATH": os.environ["PATH"]})
+    return parent, int(_reap_wait_file(pidf)), scratch, state
+
+
+def test_a_running_check_s_child_in_a_shared_scratch_survives_another_run_s_reap(tmp_path):
+    """A nested run inherits its outer run's scratch: its reap by that scratch must not end a child a still
+    running check of the outer run started there with an environment of its own."""
+    from ttp import checkreap, detach
+    if not checkreap.PROC.exists():
+        pytest.skip("needs /proc")
+    for keep in ("wait", "group"):
+        parent, child, scratch, state = _reap_scratch_child(tmp_path, checkreap.token(), keep=keep)
+        try:
+            assert checkreap.reap(checkreap.token(), tmp=str(scratch), grace_s=0.5, state=state) == (0, 0), keep
+            assert _reap_live(child), f"another run's reap ended a running check's child ({keep})"
+            assert not (state / detach.SIGNALS).exists()
+        finally:
+            if _reap_live(child):
+                os.kill(child, signal.SIGKILL)
+            with contextlib.suppress(OSError):
+                os.killpg(parent.pid, signal.SIGKILL)
+            parent.wait()
+
+
+def test_an_orphan_in_the_run_s_scratch_is_reaped_and_its_row_names_the_rule(tmp_path):
+    """The same child once nothing above it is a live check of another run: reaped by the scratch rule, and
+    its job-signals.jsonl row gives the rule and its argv."""
+    from ttp import checkreap, detach
+    if not checkreap.PROC.exists():
+        pytest.skip("needs /proc")
+    parent, child, scratch, state = _reap_scratch_child(tmp_path, "", keep="")
+    parent.wait(timeout=10)
+    try:
+        assert checkreap.reap(checkreap.token(), tmp=str(scratch), grace_s=5, state=state) == (1, 0)
+        assert not _reap_live(child)
+        rows = [json.loads(x) for x in (state / detach.SIGNALS).read_text().splitlines()]
+        assert [(r["pid"], r["signal"], r["rule"]) for r in rows] == [(child, "SIGTERM", "tmp")]
+        assert "time.sleep(61) /" in rows[0]["target_cmd"]   # argv only, cut to 200 characters
+    finally:
+        if _reap_live(child):
+            os.kill(child, signal.SIGKILL)
+
+
+def test_what_a_finished_check_left_running_is_logged_when_its_check_ends(env, tmp_path):
+    """The per-check reap after a check's exit code is known writes a job-signals.jsonl row too."""
+    from ttp import checkreap, cli, detach
+    if not checkreap.PROC.exists():
+        pytest.skip("needs /proc")
+    p = make(env)
+    tok = checkreap.token()
+    rec = checkreap.Record(p.state, tok, str(tmp_path))
+    left = subprocess.Popen(["sleep", "63"], env={**os.environ, checkreap.MARKER: tok}, start_new_session=True)
+    try:
+        cli._reap_check(subprocess.Popen(["true"]), False, {"env": {checkreap.MARKER: tok}}, rec)
+        assert left.wait(timeout=20) == -signal.SIGTERM
+        rows = [json.loads(x) for x in (p.state / detach.SIGNALS).read_text().splitlines()]
+        assert [(r["pid"], r["signal"], r["rule"], r["by"]) for r in rows] == [(left.pid, "SIGTERM", "token", "checkreap")]
+    finally:
+        _reap_kill(left)
+
+
+def test_a_check_ended_at_its_timeout_is_logged(env, tmp_path):
+    """Ending a check itself (its timeout or a stop) writes a job-signals.jsonl row per signal too."""
+    from ttp import checkreap, cli, detach
+    p = make(env)
+    rec = checkreap.Record(p.state, checkreap.token(), str(tmp_path))
+    with pytest.raises(subprocess.TimeoutExpired):
+        cli._run_check(["sleep", "62"], True, record=rec, timeout=1, cwd=tmp_path, stdout=subprocess.DEVNULL,
+                       env=dict(os.environ))
+    rows = [json.loads(x) for x in (p.state / detach.SIGNALS).read_text().splitlines()]
+    assert [(r["signal"], r["rule"]) for r in rows][:1] == [("SIGTERM", "check-end")]
+    assert "sleep 62" in rows[0]["target_cmd"]
