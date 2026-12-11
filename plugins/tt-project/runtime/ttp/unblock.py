@@ -550,27 +550,11 @@ def inventory(db: DB, now: float | None = None) -> list[dict]:
     return out
 
 
-def unanchored(db: DB, now: float | None = None) -> list[dict]:
-    """Blocked tasks with no anchor (anchors.py), oldest first: {task, title, age_s}, aged from when the
-    hold sweep first saw them blocked, else their last update. A start_when probe or a start_after time on a
-    blocked task (a deferral the daemon runs by itself) is an anchor: it ends the hold without a model."""
-    now = time.time() if now is None else now
-    since = db.kv(anchors.SINCE_KEY, {}) or {}
-    out = []
-    for t in db.q("SELECT * FROM tasks WHERE status='blocked' ORDER BY id"):
-        if anchors.anchor(t) or anchors.deferred(t):
-            continue
-        at = since.get(str(t["id"]))
-        at = float(at) if isinstance(at, (int, float)) else float(t["updated"] or now)
-        out.append({"task": t["id"], "title": t["title"], "age_s": max(0.0, now - at)})
-    return sorted(out, key=lambda r: -r["age_s"])
-
-
-def unanchored_line(rows: list[dict]) -> str:
-    """How many holds wait on nothing, and each one's age (the 10 oldest)."""
+def unanchored_line(rows: list[tuple[dict, float]]) -> str:
+    """How many holds wait on nothing (anchors.unanchored rows), and each one's age (the 10 oldest)."""
     if not rows:
         return "none"
-    shown = ", ".join(f"#{r['task']} {_dur(r['age_s'])}" for r in rows[:10])
+    shown = ", ".join(f"#{t['id']} {_dur(age)}" for t, age in rows[:10])
     return f"{len(rows)}: {shown}" + (f" and {len(rows) - 10} more" if len(rows) > 10 else "")
 
 
@@ -978,7 +962,7 @@ def lines(db: DB, now: float | None = None, cfg: dict | None = None) -> list[str
     from . import blockledger, holdescalate, queuewait, rulematch
     now = time.time() if now is None else now
     out = [f"stuck now (inventory, whenever it started): {inventory_line(inventory(db, now))}",
-           f"holds with no anchor (no ask, resource, until or when), by age: {unanchored_line(unanchored(db, now))}"]
+           f"holds with no anchor (no ask, resource, until or when), by age: {unanchored_line(anchors.unanchored(db, now))}"]
     for label, span in WINDOWS:
         eps = episodes(db, now - span, now)
         segs = intervals(db, now - span, now)

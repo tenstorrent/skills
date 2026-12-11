@@ -669,7 +669,7 @@ def test_a_wait_on_an_outside_fact_is_a_ledger_row_but_raises_no_own_queue_wait_
 
 def test_a_blocked_task_with_a_start_when_or_start_after_is_anchored_and_the_daemon_releases_it(env):
     import json as _json
-    from ttp import unblock
+    from ttp import anchors
     from ttp.daemon import Daemon
     p = make(env)
     d = Daemon(p.base)
@@ -679,7 +679,7 @@ def test_a_blocked_task_with_a_start_when_or_start_after_is_anchored_and_the_dae
     timed = _bl_task(p, "timed hold", "blocked", now)
     p.db.update_task(probe_t, labels=["start_when:test -e /nonexistent-ttp-probe", "start_why:waits on its probe"])
     p.db.update_task(timed, labels=[f"start_after:{now - 5}"])
-    assert [r["task"] for r in unblock.unanchored(p.db, now)] == [bare], "only the bare hold waits on nothing"
+    assert [t["id"] for t, _ in anchors.unanchored(p.db, now)] == [bare], "only the bare hold waits on nothing"
     # The time passes: requeued with its deferral cleared; the probe (no exit 0 yet) holds its task.
     d._release_deferred_holds(now)
     assert p.db.task(timed)["status"] == "queued" and "start_after" not in p.db.task(timed)["labels"]

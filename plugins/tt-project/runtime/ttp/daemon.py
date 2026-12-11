@@ -17138,7 +17138,7 @@ class Daemon:
                 self._release_hold(t, over, now)
         self._release_deferred_holds(now)
         anchors.track(db, now)
-        with db.tx():   # a block with no derivable anchor: one event per block, once it is 30 min old
+        with db.tx():   # a block still without an end after 30 min raises one event, once per block
             late = [(t, a) for t, a in anchors.unanchored(db, now) if a >= anchors.UNANCHORED_MIN * 60]
             seen = {int(x) for x in db.kv(anchors.UNANCHORED_KEY, []) or []}
             db.set_kv(anchors.UNANCHORED_KEY, sorted(t["id"] for t, _ in late))

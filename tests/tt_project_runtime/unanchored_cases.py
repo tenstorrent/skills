@@ -73,6 +73,10 @@ def test_a_block_with_no_derivable_anchor_raises_one_event_after_30_minutes(env)
     assert any(f"#{old} (" in x and f"#{young} (" in x for x in sweep.review_lines(p.db))
     eid = sweep.start(p.db, p.config(), "test", time.time())
     assert any(f"#{old} (" in x and f"#{young} (" in x for x in sweep.digest_lines(p.db, [eid], time.time()))
+    # The daily review's unblocking lines read the same rows: the older block is named first.
+    from ttp import unblock
+    (hold_line,) = [x for x in unblock.lines(p.db, time.time(), p.config()) if x.startswith("holds with no anchor")]
+    assert f"2: #{young} " in hold_line and f"#{old} " in hold_line
 
 
 def test_a_follow_up_sharing_only_a_test_aggregator_file_is_not_folded_but_a_source_file_is(env):
