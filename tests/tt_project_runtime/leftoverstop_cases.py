@@ -97,32 +97,38 @@ def test_the_sweep_leaves_a_running_a_just_ended_or_a_shared_holder_alone(env, t
         _ls_end(*procs)
 
 
-@pytest.mark.parametrize("group,command", [(4242, "ttp detach --stop"), (0, "ttp detach --stop-pids")])
+@pytest.mark.parametrize("group,command,readable", [
+    (4242, "ttp detach --stop", True),
+    (0, "ttp detach --stop-pids", True),
+    (0, "ttp detach --stop", False),
+])
 def test_stop_names_stop_pids_for_a_detached_process_whose_job_group_is_gone(
-        env, tmp_path, monkeypatch, capsys, group, command):
-    """An explicit pid whose detached job group is gone gets the pid-stop command; a live group keeps --stop."""
+        env, tmp_path, monkeypatch, capsys, group, command, readable):
+    """An explicit pid with no detached job group gets the pid-stop command; live or unreadable jobs keep --stop."""
     from ttp import cli, jobstop, leftoverstop
     p = make(env)
     monkeypatch.chdir(p.root)
     tid, _ = _ls_task(p)
     rc = tmp_path / "detached.rc"
+    refusal = leftoverstop._untouchable(p, 1234, {"TTP_DETACHED": "1"})
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: set())
-    monkeypatch.setattr(leftoverstop, "task_procs", lambda *_a: ([], [{
-        "pid": 1234, "why": "a `ttp detach` job's process: stop it with `ttp detach --stop`"}]))
+    monkeypatch.setattr(leftoverstop, "task_procs", lambda *_a: ([], [{"pid": 1234, "why": refusal}]))
     monkeypatch.setattr(leftoverstop, "_read_env", lambda _pid: {
-        "TTP_DETACHED": "1", jobstop.JOB_ENV: str(rc)})
+        "TTP_DETACHED": "1", jobstop.JOB_ENV: str(rc)} if readable else None)
     calls = []
     monkeypatch.setattr(jobstop, "group_of", lambda path: calls.append(path) or group)
     with pytest.raises(SystemExit) as e:
         cli.main(["leftover-procs", "--stop", str(tid), "--pid", "1234", "--dry-run"])
     err = capsys.readouterr().err
-    assert e.value.code == 2 and "refused pid 1234" in err
-    assert command in err
-    if group:
-        assert "ttp detach --stop-pids" not in err
-    else:
-        assert "`ttp detach --stop`" not in err
+    assert e.value.code == 2
+    if command == "ttp detach --stop-pids":
+        assert err == ("refused pid 1234: a `ttp detach` job's process whose job group is gone: "
+                       "stop it with `ttp detach --stop-pids 1234`\n")
         assert calls == [rc]
+    else:
+        assert err == f"refused pid 1234: {refusal}\n"
+        if not readable:
+            assert calls == []
 
 
 def test_stop_route_ends_an_ended_task_s_leftovers_and_refuses_what_it_cannot_attribute(env, tmp_path, capsys,

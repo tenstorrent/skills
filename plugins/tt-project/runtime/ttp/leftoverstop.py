@@ -383,7 +383,7 @@ def stop(p: Project, task: int, pids=None, by: str = "ttp leftover-procs --stop"
         for t in refused:
             if t["why"] != DETACHED_REFUSAL:
                 continue
-            env = _read_env(t["pid"])
+            env = _read_env(t["pid"]) or {}
             if (env.get("TTP_DETACHED")
                     and (rc := env.get(jobstop.JOB_ENV)) and not jobstop.group_of(Path(rc))):
                 t["why"] = (f"a `ttp detach` job's process whose job group is gone: "
