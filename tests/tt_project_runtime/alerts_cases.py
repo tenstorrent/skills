@@ -1637,9 +1637,39 @@ def test_pr_watch_stops_at_its_deadline_keeps_what_it_read_and_resumes_there(env
     assert [e["status"] for e in errors()] == ["fixed"]
 
 
+def test_a_blind_pr_watch_run_does_not_close_its_cut_short_error(env, monkeypatch):
+    """A run that read no PR (each answered with an error) is no whole run: an open cut-short error stays
+    open until a run reads them all."""
+    from ttp import screen as scr, watchers
+    from ttp.daemon import Daemon
+    p = make(env)
+    for n in (1, 2):
+        p.db.x("INSERT INTO tasks(title,kind,status,pr_url,created) VALUES(?,?,?,?,?)",
+               ("t", "code", "done", f"https://github.com/acme/widgets/pull/{n}", time.time()))
+    clock, step, blind = [1000.0], [30.0], [False]
+    monkeypatch.setattr(watchers, "_now", lambda: clock[0])
+
+    def slow_gh(args, cwd):
+        clock[0] += step[0]
+        if args[0] == "api" or blind[0]:
+            return None
+        return {"url": args[2], "state": "OPEN", "title": "t", "isDraft": True, "headRefOid": HEAD}
+    monkeypatch.setattr(watchers, "_gh", slow_gh)
+    d = Daemon(p.base)
+    errors = lambda: [e["status"] for e in p.db.q("SELECT status FROM issues WHERE source=?",
+                                                  (scr.error_source("watcher:prs"),))]
+    one = {"deadline_s": 50, "pr_workers": 1}
+    assert watchers.run_builtin(d, "prs", one).startswith("cut short (1 of 2") and errors() == ["open"]
+    step[0], blind[0] = 0.0, True
+    assert watchers.run_builtin(d, "prs", one).startswith("error: blind: none of 2 PRs read")
+    assert errors() == ["open"]
+    blind[0] = False
+    assert watchers.run_builtin(d, "prs", one).startswith("ok (2 PRs") and errors() == ["fixed"]
+
+
 def test_a_hanging_gh_call_is_killed_at_the_watchers_deadline(env, monkeypatch, tmp_path):
     """A gh that never answers holds a builtin run no longer than its deadline, whatever its per-call
-    timeout, and the run reports itself cut short."""
+    timeout, and a run that read none reports itself blind (an error), never ok."""
     from ttp import watchers
     from ttp.daemon import Daemon
     p = make(env)
@@ -1655,7 +1685,7 @@ def test_a_hanging_gh_call_is_killed_at_the_watchers_deadline(env, monkeypatch, 
     t0 = time.monotonic()
     status = watchers.run_builtin(d, "prs", {"deadline_s": 1.5, "gh_timeout_s": 20})
     assert time.monotonic() - t0 < 6, "the tick stays bounded by the deadline"
-    assert status.startswith("cut short (0 of 3 PRs read"), status
+    assert status.startswith("error: blind: none of 3 PRs read"), status
 
 
 def test_builtin_watcher_bounds_come_from_the_payload_then_the_config_and_are_capped(env):
@@ -2005,7 +2035,7 @@ def test_pr_watch_deadline_grows_with_the_pr_count_up_to_its_cap(env, monkeypatc
     assert watchers.bounds(dq, {"builtin": "prs"})[0] == 1.5
     t0 = time.monotonic()
     status = watchers.run_builtin(dq, "prs", {"builtin": "prs", "pr_timeout_s": 30})
-    assert time.monotonic() - t0 < 6 and status.startswith("cut short (0 of 3"), status
+    assert time.monotonic() - t0 < 6 and status.startswith("error: blind: none of 3"), status
     assert _all_gone(pids)
 
 
@@ -2018,7 +2048,7 @@ def test_pr_watch_leaves_no_gh_process_behind_at_its_deadline(env, monkeypatch, 
     t0 = time.monotonic()
     status = watchers.run_builtin(Daemon(p.base), "prs", {"deadline_s": 1.5, "pr_timeout_s": 30})
     assert time.monotonic() - t0 < 6
-    assert status.startswith("cut short (0 of 2 PRs read") and "#1 (deadline)" in status, status
+    assert status.startswith("error: blind: none of 2 PRs read") and "#1 (deadline)" in status, status
     assert len(pids.read_text().split()) == 4 and _all_gone(pids)
 
 
@@ -2118,10 +2148,12 @@ class _BatchGh:
     """A fake gh (boundedchild.run) over _gql_node PRs that records each invocation. It answers `gh pr view
     --json` as gh does (a null review decision as "", reviews without inline comments), BOT_QUERY, and the
     batched query, 100 nodes a page, a PR it lacks as NOT_FOUND. `fail` answers each GraphQL query: None, "hang",
-    or (rc, stderr); a `hidden` PR is null in the batched answer with a FORBIDDEN error, yet gh pr view reads it."""
+    or (rc, stderr); a `hidden` PR is null in the batched answer with a FORBIDDEN error, yet gh pr view reads it;
+    with `repo_gone` the batched answer says the repository is NOT_FOUND."""
 
     def __init__(self, prs: dict):
         self.prs, self.calls, self.fail, self.hidden, self.base_failing = prs, [], None, set(), []
+        self.repo_gone = False
 
     def reads(self) -> list:
         """The calls a poll makes, without the sweep's files and base-rules reads that sit beside them."""
@@ -2179,6 +2211,9 @@ class _BatchGh:
             only = re.search(r"(comments|reviews|contexts)\(first:100,after", q).group(1)
             return ok({"data": {"repository": {"pullRequest": self._gql(self.prs[int(vals["number"])],
                                                                          vals["after"], only)}}})
+        if self.repo_gone:
+            return boundedchild.Result(1, json.dumps({"data": {"repository": None},
+                                                      "errors": [{"type": "NOT_FOUND", "path": ["repository"]}]}), "")
         aliases = re.findall(r"p(\d+):pullRequest\(number:(\d+)\)", q)
         repo = {f"p{i}": self._gql(self.prs[int(n)]) if int(n) in self.prs and int(n) not in self.hidden else None
                 for i, n in aliases}
@@ -2419,9 +2454,9 @@ def test_pr_watch_batched_reads_find_what_per_pr_reads_find(env, monkeypatch):
                                            ((1, "HTTP 401: Bad credentials"), False), ((1, "gh: boom"), True)])
 def test_a_failed_batched_read_fails_its_prs_or_lets_each_ask_gh(env, monkeypatch, fail, per_pr):
     """A batched read that times out, or is refused (rate limit, auth), fails each of its PRs as per-PR
-    calls would, with no gh call per PR: a timeout reports them cut by the call timeout, a refusal reads
-    them as gh errors (an auth refusal reports an error, never ok). Any other failure lets each PR ask gh
-    itself, as before batching."""
+    calls would, with no gh call per PR: a timeout reports them cut by the call timeout, a refusal reports
+    them answered with an error; either way the run read none, so it reports blind (an error), never ok.
+    Any other failure lets each PR ask gh itself, as before batching."""
     from ttp import watchers
     from ttp.daemon import Daemon
     p, gh = _pr_batch_setup(env, monkeypatch, {i: _gql_node(i) for i in range(1, 6)})
@@ -2434,11 +2469,11 @@ def test_a_failed_batched_read_fails_its_prs_or_lets_each_ask_gh(env, monkeypatc
     assert len(gh.calls) == 1, gh.calls
     assert not p.db.kv("pr_signatures")
     if fail == "hang":
-        assert status.startswith("cut short (0 of 5") and "acme/widgets#1 (5 s gh call timeout)" in status, status
+        assert status.startswith("error: blind: none of 5") and "acme/widgets#1 (5 s gh call timeout)" in status, status
     elif "401" in fail[1]:   # a logged-out gh is an error, never ok
         assert status.startswith("error: degraded: gh has no login") and "delivery.gh_route" in status, status
     else:
-        assert status == "ok (5 PRs, 0 changed)", status
+        assert status.startswith("error: blind: none of 5 PRs read (5 answered with an error: acme/widgets#1 (view"), status
 
 
 def _slow_gh(monkeypatch, gh, step=3.0) -> list:
@@ -2577,11 +2612,41 @@ def test_a_batched_pr_null_for_a_reason_other_than_not_found_asks_gh_itself(env,
     p.db.x("INSERT INTO tasks(title,kind,status,pr_url,created) VALUES(?,?,?,?,?)",
            ("t", "code", "done", "https://github.com/acme/widgets/pull/9", time.time()))   # gone on GitHub
     gh.hidden = {2}
-    assert watchers.watch_prs(Daemon(p.base)).startswith("ok (4 PRs, 3 changed)")
+    assert watchers.watch_prs(Daemon(p.base)).startswith("ok (4 PRs, 3 changed)")   # gone is an answer, not an error
     assert set(p.db.kv("pr_signatures")) == {f"https://github.com/acme/widgets/pull/{i}" for i in range(1, 4)}
     reads = gh.reads()
     assert len(reads) == 3, gh.calls   # the query, then PR 2's view and findings; PR 9 asks nothing more
     assert "acme/widgets/pull/2" in reads[1][2] and "number=2" in reads[2]
+
+
+@pytest.mark.parametrize("errors, want", [
+    ({1, 2, 3}, "error: blind: none of 3 PRs read (3 answered with an error: acme/widgets#1 (view"),
+    ({2}, "partial (2 of 3 PRs read, 2 changed; 1 answered with an error: acme/widgets#2 (view"),
+    ("gone", "ok (3 PRs, 0 changed)"),   # every PR gone on GitHub: an answer, not blind
+    ("repo gone", "ok (3 PRs, 0 changed)"),
+    ("gone+error", "partial (2 of 3 PRs read, 1 changed; 1 answered with an error: acme/widgets#3 (view"),
+    (set(), "ok (3 PRs, 3 changed)")])
+def test_pr_watch_never_says_ok_when_its_reads_answered_with_errors(env, monkeypatch, errors, want):
+    """A PR read gh answers with an error (no timeout, no PR) learned nothing: a run whose every read
+    errored reports blind, a failing schedule run so its alerts fire; a mixed run says how many it read
+    and which errored, with each one's calls; a run that read them all, or was told they are gone, stays ok."""
+    from ttp import schedule, watchers
+    from ttp.daemon import Daemon
+    p, gh = _pr_batch_setup(env, monkeypatch, {i: _gql_node(i) for i in range(1, 4)})
+    if errors == "gone":
+        gh.prs = {}   # the batched answer says NOT_FOUND for each
+    elif errors == "repo gone":
+        gh.prs, gh.repo_gone = {}, True
+    elif errors == "gone+error":
+        gh.prs, gh.hidden = {1: gh.prs[1]}, {1, 3}   # 2 is gone; 1 and 3 ask gh, and 3's view errors
+    else:
+        gh.fail = (1, "gh: boom")   # the batch fails otherwise: each PR asks gh itself
+        gh.prs = {i: pr for i, pr in gh.prs.items() if i not in errors}   # its view answers with an error
+    status = watchers.run_builtin(Daemon(p.base), "prs", {"deadline_s": 60})
+    assert status.startswith(want), status
+    assert schedule.failing(status) == (errors == {1, 2, 3}), status
+    assert set(p.db.kv("pr_signatures")) == {f"https://github.com/acme/widgets/pull/{i}"
+                                             for i in gh.prs}
 
 
 def test_pr_watch_batches_per_repo_in_chunks(env, monkeypatch):

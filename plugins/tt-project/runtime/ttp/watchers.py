@@ -47,6 +47,7 @@ from pathlib import Path
 
 from . import ghauth, ghroute, prbabysit, prguard
 from . import screen as scr
+from . import schedule
 
 DAY = 86400.0
 GH_LOG_MARGIN_S = 3600.0   # runs' gh calls this long before a PR was last seen in draft still count
@@ -359,7 +360,7 @@ def run_builtin(daemon, name: str, payload: dict) -> str:
         daemon.observe(scr.error_source(source), f"builtin watcher {name} was cut short ({deadline:g} s "
                        f"deadline): {status}; the next run continues with what it did not check", "normal",
                        lifecycle=scr.ERROR, key=f"{source}:cut-short")
-    else:   # a whole run: an earlier cut-short error is over
+    elif not schedule.failing(status):   # a whole run: an earlier cut-short error is over
         scr.settle_receipts(daemon.p.db, source, started, ())
     return status
 
@@ -511,6 +512,7 @@ class PrCycle:
         self._lock = threading.Lock()
         self.where: dict[str, dict] = {}   # pr_key: its batch
         self.spawned = 0                   # gh processes the batches started
+        self.gone: set[str] = set()        # pr_keys the batched answer says do not exist (an answer, not a failure)
 
     def plan(self, urls) -> None:
         import threading
@@ -591,12 +593,16 @@ class PrCycle:
             return
         repo = (body or {}).get("data", {}).get("repository")
         if not isinstance(repo, dict):
+            if body is not None and _not_found(body, "repository"):   # the repo is gone: so are its PRs
+                self.gone.update(k for k, _ in batch["prs"])
             return
         for i, (key, _) in enumerate(batch["prs"]):
             node = repo.get(f"p{i}")
             if not isinstance(node, dict):
                 if not _not_found(body, f"p{i}"):   # no alias, or an error other than gone: ask gh per PR
                     batch["unknown"].add(key)
+                else:
+                    self.gone.add(key)
                 continue   # gone: gh pr view would fail too
             pages = {conn: _at(node, path) or {} for conn, (_, path) in _CONNS.items()}
             if any((page.get("pageInfo") or {}).get("hasNextPage") for page in pages.values()):
@@ -877,7 +883,7 @@ def watch_prs(daemon, payload: dict | None = None) -> str:
     order = sorted(watch, key=lambda t: tried.get(t["pr_url"], 0))
     t0 = _now()
     auth_token = _AUTH.set(auth := [])
-    results, spawned = {}, 0
+    results, spawned, gone = {}, 0, set()
     try:
         if not logged_out:
             with pr_cycle() as cycle:   # one batched read per repo; later asks in the cycle reuse it
@@ -885,12 +891,13 @@ def watch_prs(daemon, payload: dict | None = None) -> str:
                 cycle.plan(t["pr_url"] for t in order)
                 results = _read_prs(order, root, workers, pr_timeout)
                 spawned = cycle.spawned - spawned
+                gone = cycle.gone
     finally:
         _AUTH.reset(auth_token)
     from . import schedrun
     schedrun.check_stopped()   # a daemon stop (or the timeout's kill) killed its reads: no result to save
     anon = _read_anon(daemon, order, results) if logged_out or auth else None
-    read, missed, timings = 0, [], []
+    read, missed, failed, timings = 0, [], [], []
     for t in order:
         r = results.get(t["pr_url"])
         name = prguard.pr_key(t["pr_url"]) or t["pr_url"]
@@ -907,7 +914,10 @@ def watch_prs(daemon, payload: dict | None = None) -> str:
             continue   # cut off mid-read by the deadline: it goes first next time
         tried[t["pr_url"]] = stint   # a PR that timed out on its own waits behind the others
         if pr is None:
-            read += not r["cut"]   # gh answered with an error: read, nothing to report
+            if name in gone:   # GitHub says it does not exist: an answer
+                read += 1
+            elif not r["cut"]:   # gh answered with an error: asked, but nothing learned
+                failed.append(f"{name} ({', '.join(r['calls']) or 'no call'})")
             key = prguard.pr_key(t["pr_url"])
             if r.get("head") and key and (heads.get(key) or {}).get("sha") != r["head"]:
                 heads[key] = {"sha": r["head"], "seen": time.time()}   # the budget is spent: approvals still bind
@@ -988,7 +998,8 @@ def watch_prs(daemon, payload: dict | None = None) -> str:
     db.set_kv(PR_TRIED_KEY, tried)
     _log(daemon, f"pr-watch: {len(order)} PRs in {_now() - t0:.1f} s ({workers} at once, {spawned} batched "
          f"gh reads); gh calls: "
-         + ("; ".join(timings) or "none") + (f"; not checked: {'; '.join(missed)}" if missed else ""))
+         + ("; ".join(timings) or "none") + (f"; not checked: {'; '.join(missed)}" if missed else "")
+         + (f"; answered with an error: {'; '.join(failed)}" if failed else ""))
     unapproved = f", {len(flagged)} out of draft unapproved" if flagged else ""
     if anon is not None:   # the host-wide gh login check (ghauth) is asked to look now and alerts once
         if auth:
@@ -1008,10 +1019,15 @@ def watch_prs(daemon, payload: dict | None = None) -> str:
         return (f"error: degraded: gh has no login on this host ({ghroute.quiet(auth[0])}) and {ghroute.SETTING} "
                 f"{ghroute.how(cwd=str(daemon.p.base))}: {len(auth)} gh calls failed, "
                 f"{len(order)} PRs not read; {ghroute.SETTING} (an ssh alias where gh is logged in) routes them")
-    if missed:
-        shown = "; ".join(missed[:10]) + (f"; {len(missed) - 10} more" if len(missed) > 10 else "")
-        return (f"cut short ({read} of {len(order)} PRs read, {changed} changed{unapproved}; "
-                f"{len(missed)} not checked: {shown})")
+    def shown(xs: list) -> str:
+        return "; ".join(xs[:10]) + (f"; {len(xs) - 10} more" if len(xs) > 10 else "")
+    why = "; ".join([f"{len(failed)} answered with an error: {shown(failed)}"] * bool(failed)
+                    + [f"{len(missed)} not checked: {shown(missed)}"] * bool(missed))
+    if why and not read:   # nothing learned: never ok, so the schedule's failure alerts fire
+        return f"error: blind: none of {len(order)} PRs read ({why})"
+    if missed or failed:
+        return (f"{'cut short' if missed else 'partial'} ({read} of {len(order)} PRs read, {changed} changed"
+                f"{unapproved}; {why})")
     return f"ok ({len(order)} PRs, {changed} changed{unapproved})"
 
 
