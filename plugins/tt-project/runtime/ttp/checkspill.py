@@ -150,6 +150,7 @@ BESIDE_TAG = "cpu-beside-device"   # machines-list tag: a device hold there excl
 NO_DEVICE_KEY = "wrap_needs_device"   # checks.wrap_needs_device false: a wrapped run needs no device and may spill
 PRE_KEY = "spill_pre_cmd"   # checks.spill_pre_cmd: the project's own go/skip command before a spill to a host (pre_check)
 PRE_TIMEOUT_S = 90   # the pre-run hook logs in over the same link as probe: as long as probe's widest window
+ROUTE_FRESH_S = 420   # a failed ssh health check this recent keeps its host out of reach (route_down_why): past its re-probe wait (240 s at most) plus a tick and a probe
 PRE_SKIP_RC = 75   # the pre-run hook's "not now": the host is skipped this time, no error
 AFTER_KEY = "checks_spill_after_s"
 INSTALL_KEY = "spill_install"   # checks.spill_install: a spill host may build the pinned checks env (install)
@@ -1408,6 +1409,19 @@ def claim_dir() -> Path:
     return checkcap.slot_dir() / "spill"
 
 
+def route_down_why(cfg: dict, alias: str, now: float | None = None) -> str:
+    """"ssh route down: ..." when the latest shared health check of spill host `alias` (spillhealth) failed on
+    ssh within ROUTE_FRESH_S, else "". The pick tests it before the host's lock: a held lock on a host that
+    cannot be reached is no reason to wait for it."""
+    from . import spillhealth
+    now = time.time() if now is None else now
+    r = spillhealth.read(alias, spillhealth.wrap_words(cfg), may_install(cfg))
+    age = now - float(r.get("at") or 0)
+    if r.get("state") != "fail" or not str(r.get("why") or "").startswith("ssh failed") or age >= ROUTE_FRESH_S:
+        return ""
+    return f"ssh route down: its health check failed {max(0, int(age))} s ago ({str(r['why'])[:160]})"
+
+
 def lock_busy(p, cfg: dict, alias: str) -> str:
     """"" when the machine lock of spill host `alias` (and its host's, for one host of a machine: target) is
     free for a shared taker (as `ttp lock --probe --shared` answers), else why not: "busy (held by ...; N waiting)"."""
@@ -2153,7 +2167,8 @@ def _gate_hosts(p, cfg: dict, off: str, keep: set, mine: list, skipped: list[str
         beside = beside_device(cfg, alias) or beside_machine(alias)   # the project or the machine lets checks run beside a device job
         why = allowed(p, cfg, alias)
         usable = not why   # past `allowed`, a skip is the host being busy unless it is out of reach
-        why, dev = why or backed_off(host, now) or busy_why(host, now) or lock_busy(p, cfg, alias), ""
+        why, dev = (why or backed_off(host, now) or route_down_why(cfg, alias, now) or busy_why(host, now)
+                    or lock_busy(p, cfg, alias)), ""
         if not why:   # a live realtime stream on the box (occupancy.py): no check runs there, as on a busy host
             from . import occupancy
             why = occupancy.blocks_any([alias, machine or "", host or ""], "test", now)
