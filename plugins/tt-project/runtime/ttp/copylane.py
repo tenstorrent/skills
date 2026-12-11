@@ -18,10 +18,11 @@ usually ssh aliases) puts in one site runs on the source box as `ssh SRC sh -c '
 forwarding off, BatchMode), DST being the destination's own host name in `ttp machines` (else the name as written):
 no file data crosses the bridge, only the ssh control session does, so it takes no slot. On the box it holds a lock
 per destination (flock, where the box has it), so a retry after the bridge drops waits for an rsync still running
-there. A BatchMode login from the source box to the destination is tried first and its result kept per host pair;
-a failed one, an unknown site, a source path the box's shell would have to expand (empty, `~`, a wildcard) or a
-caller option or filter rule that names a local file runs the copy here as before (plain rsync refuses two remote
-ends, so it needs a hop through a local directory).
+there. A BatchMode login from the source box to the destination is tried first and its result kept per host pair.
+When the source box cannot log in, the copy cannot run: plain rsync refuses two remote ends. It says so in one line
+and exits NO_TRUST (7, a code rsync never uses), without creating a key or copying through this host. A source box
+that does not answer, an unknown site, a source path the box's shell would have to expand (empty, `~`, a wildcard)
+or a caller option or filter rule that names a local file runs the copy here as before.
 """
 from __future__ import annotations
 
@@ -45,6 +46,7 @@ TRUST_TIMEOUT_S = 35   # the whole check, both hops
 TRUST_CONNECT_S = 10   # each hop's ssh connect
 HOP_FAILED = 3   # the check's exit when the source box answered but could not log in to the destination
 SSH_FAILED = 255
+NO_TRUST = 7   # ttp copy's exit when two remote boxes of one site cannot copy because the source cannot log in to the destination
 FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings that have it
 MARK = "# tt-project rsync wrapper"
 RESOURCE = "bridge-copy"
@@ -183,7 +185,7 @@ def same_site(a: str, b: str) -> bool:
 def box_to_box(tool: str, args: list[str], ops: list[int], given: dict[str, str], ssh: list[str]) -> list[str] | None:
     """The command that runs this rsync on its source box (`ssh SRC sh -c '... rsync ... DST:PATH'`), None when the
     copy is not from one remote host to another of the same site, names a local file or command, has a source path
-    the box's shell would have to expand, or the source box cannot log in to the destination."""
+    the box's shell would have to expand, or the source box did not answer; [] when it cannot log in to the destination."""
     if tool != "rsync" or not ops[:-1] or LOCAL_FILE_OPTS & set(given) or \
             any(MERGE_RULE.match(r) for k in FILTER_OPTS for r in given.get(k, "").split("\n")):
         return None
@@ -204,22 +206,28 @@ def box_to_box(tool: str, args: list[str], ops: list[int], given: dict[str, str]
         inner[i] = p
     inner = ["rsync", "-e", "ssh -o BatchMode=yes -o ForwardAgent=no", *capped(tool, inner, given, _setting(ENV_RATE, RATE_KBPS))]
     src = srcs.pop()
-    if not trusted(ssh, src, dst):
+    rc = trusted(ssh, src, dst)
+    if rc == HOP_FAILED:
+        print(f"ttp copy: cannot copy from {src} to {dst}: {src} cannot log in to {dst}, and a copy between two remote "
+              f"boxes needs that box-to-box trust; no key is created and no hop through this host is offered "
+              f"(exit {NO_TRUST})", file=sys.stderr, flush=True)
+        return []
+    if rc:
         return None
     lock = f'"${{TMPDIR:-/tmp}}/ttp-copy-$(id -u)-{hashlib.sha1(into.encode()).hexdigest()[:12]}.lock"'
     box = f"command -v flock >/dev/null && set -- flock {lock}; exec \"$@\" {shlex.join(inner)}"
     return [*ssh, "-n", "-a", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", src, shlex.join(["sh", "-c", box])]
 
 
-def trusted(ssh: list[str], src: str, dst: str) -> bool:
-    """Whether a BatchMode login from `src` to `dst` works, asked once per host pair and kept for an hour
-    (a failure for ten minutes) in the shared locks folder; a failed one is said once, when it is asked. A source box
-    that does not answer at all is not kept."""
+def trusted(ssh: list[str], src: str, dst: str) -> int:
+    """0 when a BatchMode login from `src` to `dst` works, HOP_FAILED when it does not, asked once per host pair and
+    kept for an hour (a failure for ten minutes) in the shared locks folder. A source box that does not answer at all
+    returns the ssh exit and is not kept."""
     from . import project, shared
     path, key, now = shared.root() / "copy-trust.json", f"{src} {dst}", time.time()
     seen = util.read_dict(path).get(key)
     if isinstance(seen, dict) and now - util.as_float(seen.get("at"), 0) < (TRUST_OK_S if seen.get("ok") else TRUST_FAIL_S):
-        return bool(seen.get("ok"))
+        return 0 if seen.get("ok") else HOP_FAILED
     hop = ["-a", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", f"ConnectTimeout={TRUST_CONNECT_S}"]   # -a beats a caller's -A
     try:
         rc = subprocess.run([*ssh, *hop, src, shlex.join(["ssh", *hop, dst, "true"]) + f" || exit {HOP_FAILED}"],
@@ -228,16 +236,13 @@ def trusted(ssh: list[str], src: str, dst: str) -> bool:
         rc = SSH_FAILED
     if rc not in (0, HOP_FAILED):   # the source box itself did not answer: nothing learned, ask again next time
         print(f"ttp copy: {src} did not answer (exit {rc}); running the copy here as before", file=sys.stderr, flush=True)
-        return False
-    if rc:
-        print(f"ttp copy: {src} cannot log in to {dst} without a new key (exit {rc}); running the copy here as before",
-              file=sys.stderr, flush=True)
+        return rc
     try:
         with util.flocked(path.with_suffix(".lock")):   # the other checks' answers kept since we read
             project.write_json(path, {**util.read_dict(path), key: {"at": now, "ok": rc == 0}})
     except OSError:
         pass
-    return rc == 0
+    return rc
 
 
 def local_mb(paths: list[str], over_mb: float, max_files: int = 200000) -> float:
@@ -377,6 +382,8 @@ def run(tool: str, args: list[str]) -> int:
     if tool == "scp" and {"-S", "-D"} & set(given) or not ssh or os.path.basename(ssh[0]) != "ssh":
         return plain()
     direct = box_to_box(tool, args, ops, given, ssh)
+    if direct == []:
+        return NO_TRUST
     if direct:
         return _retrying(direct, TRIES)
     if not any(crosses_bridge(h, ssh) for h in dict.fromkeys(h for h in hosts if h)):

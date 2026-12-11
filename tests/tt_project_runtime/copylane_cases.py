@@ -372,19 +372,23 @@ def test_copy_lane_trust_file_keeps_every_checks_answer(tmp_path, monkeypatch):
     assert set(util.read_dict(shared.root() / "copy-trust.json")) == {"box-a box-b", "box-b box-a"}
 
 
-def test_copy_lane_falls_back_to_the_lane_once_when_the_source_box_cannot_log_in(tmp_path, monkeypatch, capsys):
-    from ttp import copylane
+def test_copy_lane_stops_with_its_own_exit_when_the_source_box_cannot_log_in(tmp_path, monkeypatch, capsys):
+    from ttp import copylane, shared, util
     log, ssh = _site_stubs(tmp_path, monkeypatch, trust_rc=3)
     for _ in range(2):
-        assert copylane.run("rsync", ["-a", "box-a:/x", "box-b:/y"]) == 0
+        assert copylane.run("rsync", ["-a", "box-a:/x", "box-b:/y"]) == copylane.NO_TRUST == 7
     assert len(_lane_calls(ssh)) == 1, "one login check; the failure is kept"
-    assert _lane_calls(log) == ["--bwlimit=250 --partial -a box-a:/x box-b:/y"] * 2
-    assert capsys.readouterr().err.count("cannot log in") == 1
-    from ttp import shared, util
+    assert not _lane_calls(log) and not _lane_calls(tmp_path / "box.log"), "no rsync here or on the box"
+    lines = capsys.readouterr().err.splitlines()
+    assert lines == ["ttp copy: cannot copy from box-a to box-b: box-a cannot log in to box-b, and a copy between two "
+                     "remote boxes needs that box-to-box trust; no key is created and no hop through this host is "
+                     "offered (exit 7)"] * 2, "said on every refused copy, a kept failure too"
     kept = shared.root() / "copy-trust.json"
     kept.write_text(json.dumps({k: {**v, "at": v["at"] - copylane.TRUST_FAIL_S - 1} for k, v in util.read_dict(kept).items()}))
-    assert copylane.run("rsync", ["-a", "box-a:/x", "box-b:/y"]) == 0
+    assert copylane.run("rsync", ["-a", "box-a:/x", "box-b:/y"]) == copylane.NO_TRUST
     assert len(_lane_calls(ssh)) == 2, "a kept failure older than TRUST_FAIL_S is asked again"
+    assert copylane.run("rsync", ["-a", "box-a:/x", "box-c:/y"]) == 0 and len(_lane_calls(log)) == 1, \
+        "another site's pair is never checked and runs as before"
 
 
 def test_copy_lane_asks_again_when_the_source_box_did_not_answer(tmp_path, monkeypatch, capsys):
