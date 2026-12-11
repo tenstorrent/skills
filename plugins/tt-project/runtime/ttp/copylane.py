@@ -191,8 +191,9 @@ def box_to_box(tool: str, args: list[str], ops: list[int], given: dict[str, str]
     if not all(pre):
         return None
     srcs, to = {m.group(1) for m in pre[:-1]}, remote_host(args[ops[-1]]) or ""
+    hosts = {remote_host(args[i]) for i in ops[:-1]}   # None: a `host::module` or rsync:// source
     paths = [args[i][m.end():] for i, m in zip(ops[:-1], pre)]
-    if len(srcs) != 1 or not same_site(remote_host(args[ops[0]]) or "", to) or \
+    if len(srcs) != 1 or len(hosts) != 1 or None in hosts or not same_site(next(iter(hosts)), to) or \
             any(not p or p[0] == "~" or set(p) & set("*?[") for p in paths):
         return None
     from . import machines
@@ -232,7 +233,8 @@ def trusted(ssh: list[str], src: str, dst: str) -> bool:
         print(f"ttp copy: {src} cannot log in to {dst} without a new key (exit {rc}); running the copy here as before",
               file=sys.stderr, flush=True)
     try:
-        project.write_json(path, {**util.read_dict(path), key: {"at": now, "ok": rc == 0}})
+        with util.flocked(path.with_suffix(".lock")):   # the other checks' answers kept since we read
+            project.write_json(path, {**util.read_dict(path), key: {"at": now, "ok": rc == 0}})
     except OSError:
         pass
     return rc == 0

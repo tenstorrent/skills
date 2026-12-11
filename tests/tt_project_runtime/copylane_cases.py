@@ -341,6 +341,37 @@ def test_copy_lane_keeps_other_copies_on_the_lane(tmp_path, monkeypatch):
     assert copylane.run("rsync", ["box-a:/x", "box-b:/y"]) == 0 and not _lane_calls(ssh)
 
 
+def test_copy_lane_runs_box_to_box_only_when_every_source_is_on_the_same_host(tmp_path, monkeypatch):
+    from ttp import copylane
+    log, ssh = _site_stubs(tmp_path, monkeypatch)
+    assert copylane.run("rsync", ["box-a:/x", "box-a::mod/y", "box-b:/z"]) == 0
+    assert copylane.run("rsync", ["box-a:/x", "box-a:/w", "box-a::mod", "box-b:/z"]) == 0
+    assert copylane.run("rsync", ["box-a::mod/y", "box-b:/z"]) == 0
+    assert copylane.run("rsync", ["box-a:/x", "rsync://box-a/mod/y", "box-b:/z"]) == 0
+    assert not _lane_calls(ssh), "a daemon source is never run on the box as a local path"
+    assert len(_lane_calls(log)) == 4
+    assert copylane.run("rsync", ["box-a:/x", "box-a:/w", "box-b:/z"]) == 0
+    assert _lane_calls(tmp_path / "box.log")[-1].endswith(" /x /w box-b:/z") and len(_lane_calls(log)) == 4
+
+
+def test_copy_lane_trust_file_keeps_every_checks_answer(tmp_path, monkeypatch):
+    import threading
+    import time
+    from ttp import copylane, project, shared, util
+    _site_stubs(tmp_path, monkeypatch)
+    real = project.write_json
+
+    def slow(path, data, *a):   # both checks have read the file before either writes it
+        time.sleep(0.3)
+        real(path, data, *a)
+    monkeypatch.setattr(project, "write_json", slow)
+    pairs = [("box-a", "box-b"), ("box-b", "box-a")]
+    threads = [threading.Thread(target=copylane.trusted, args=(["ssh"], *pair)) for pair in pairs]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert set(util.read_dict(shared.root() / "copy-trust.json")) == {"box-a box-b", "box-b box-a"}
+
+
 def test_copy_lane_falls_back_to_the_lane_once_when_the_source_box_cannot_log_in(tmp_path, monkeypatch, capsys):
     from ttp import copylane
     log, ssh = _site_stubs(tmp_path, monkeypatch, trust_rc=3)
