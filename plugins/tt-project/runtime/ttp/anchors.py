@@ -168,14 +168,21 @@ def event_text(rows: list[dict]) -> str:
             f"with waits_on until:<time>, when:<probe> or resource:<name>.")
 
 
+def resources_of(task: dict) -> list[str]:
+    return [lb.partition(":")[2] for lb in task_labels(task)
+            if isinstance(lb, str) and lb.partition(":")[0] in ("resource", "exclusive", "read")]
+
+
 def derive(task: dict, names, outages: dict, ready, now: float) -> str | None:
     """The anchor label a block with none can be given, or None. `names`: the resources and machines known
     to the harness; the task's own resources and the ones its blocked reason names count. A named machine
     with a known outage (machine_ledger.outage_entries: it records an end time, no probe) gives
     `until:<its end>`; else a named resource `ready(name)` says is busy or paused gives `resource:<name>`
-    (a free one is no reason for the block, so it is not anchored)."""
-    own = [lb.partition(":")[2] for lb in task_labels(task)
-           if isinstance(lb, str) and lb.partition(":")[0] in ("resource", "exclusive", "read")]
+    (a free one is no reason for the block, so it is not anchored). Only a worker's blocked hand-off is
+    derived from: a daemon block (budget, cap) keeps its older hand-off and is the coordinator's to decide."""
+    if load_result(task.get("result")).get("status") != "blocked":
+        return None
+    own = resources_of(task)
     reason = str(task.get("blocked_reason") or "")
     named = [n for n in dict.fromkeys([*own, *sorted(names, key=len, reverse=True)]) if n and (
         n in own or re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", reason, re.I))]

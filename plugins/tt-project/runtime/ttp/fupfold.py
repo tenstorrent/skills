@@ -111,7 +111,7 @@ def _targets(db, task: dict, rows: list[dict]) -> list[dict]:
     return [t for t in rows if urgent.is_urgent(t) or (mine & _owned(db, t["id"]))]
 
 
-def match(db, task: dict, fup: dict, open_rows: list[dict], root=None) -> tuple[dict, str] | None:
+def match(db, task: dict, fup: dict, open_rows: list[dict], repo=None) -> tuple[dict, str] | None:
     """(the open task `fup` folds into, why), or None."""
     kind = str(fup.get("kind") or task["kind"]).strip().lower()
     rows = _targets(db, task, [t for t in open_rows if t["kind"] == kind and t["id"] != task["id"]])
@@ -125,9 +125,9 @@ def match(db, task: dict, fup: dict, open_rows: list[dict], root=None) -> tuple[
     for t in rows:
         if both := sorted(want & _branches(t)):
             return t, f"same branch {both[0]}"
-    mine = _files(f"{fup.get('title') or ''}\n{spec}", root)
+    mine = _files(f"{fup.get('title') or ''}\n{spec}", repo)
     for t in rows if mine else []:
-        theirs = _files(str(t.get("spec") or ""), root)
+        theirs = _files(str(t.get("spec") or ""), repo)
         if hit := next((a for a in mine if any(overlap.same(a, b) for b in theirs)), None):
             return t, f"same file {hit}"
     root = _root(db, int(task["id"]))

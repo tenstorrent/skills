@@ -17109,7 +17109,9 @@ class Daemon:
                 db.update_task(t["id"], labels=held)
             elif not anchors.deferred(t):   # a resource or known outage its reason or resources name: held on it
                 outages = machine_ledger.outage_entries(now) if outages is None else outages
-                if got := anchors.derive(t, {*db.paused_resources(), *outages}, outages, self._resource_ready, now):
+                known = {*db.paused_resources(), *outages, *(r for o in db.q(
+                    "SELECT * FROM tasks WHERE status IN ('queued','running','waiting')") for r in anchors.resources_of(o))}
+                if got := anchors.derive(t, known, outages, self._resource_ready, now):
                     db.update_task(t["id"], labels=anchors.without(json.loads(t["labels"] or "[]")) + [got])
                     log(self.p, f"task {t['id']} blocked with no end: anchored on {got}")
         rows = db.q("SELECT * FROM tasks WHERE status='blocked' AND labels LIKE '%\"waits:%'")

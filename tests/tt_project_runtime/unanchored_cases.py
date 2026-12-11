@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 
-def _blocked(p, title, reason, labels=(), age_s=0.0):
+def _blocked(p, title, reason, labels=(), age_s=0.0, handoff=True):
     tid = p.db.add_task(title, "spec", kind="work", tier="light", origin="user", labels=list(labels))
-    p.db.update_task(tid, status="blocked", blocked_reason=reason)
+    p.db.update_task(tid, status="blocked", blocked_reason=reason,
+                     result=json.dumps({"status": "blocked", "summary": "stuck"}) if handoff else None)
     p.db.x("UPDATE tasks SET updated=? WHERE id=?", (time.time() - age_s, tid))
     return tid
 
@@ -17,14 +18,15 @@ def test_a_block_naming_a_busy_resource_is_anchored_on_it_and_a_free_one_is_not(
     p = make(env)
     d = Daemon(p.base)
     monkeypatch.setattr(d, "_resource_ready", lambda name: name != "rig-a")
-    p.db.set_kv("paused_resources", {"rig-a": {"reason": "repair", "since": time.time(), "by": "user"}})
+    p.db.add_task("holder", "spec", kind="work", tier="light", origin="user", labels=["resource:rig-a"])
     own = _blocked(p, "own resource", "waiting for the device", labels=["resource:rig-a"])
     named = _blocked(p, "named resource", "rig-a is in use by another run")
     free = _blocked(p, "free resource", "rig-b is in use", labels=["resource:rig-b"])
+    budget = _blocked(p, "budget block", "task budget exhausted", labels=["resource:rig-a"], handoff=False)
     none = _blocked(p, "nothing named", "needs a look")
     d.sweep_holds()
-    got = {t: anchors.anchor(p.db.task(t)) for t in (own, named, free, none)}
-    assert got == {own: ("resource", "rig-a"), named: ("resource", "rig-a"), free: None, none: None}, got
+    got = {t: anchors.anchor(p.db.task(t)) for t in (own, named, free, none, budget)}
+    assert got == {own: ("resource", "rig-a"), named: ("resource", "rig-a"), free: None, none: None, budget: None}, got
 
 
 def test_a_block_naming_a_machine_with_a_known_outage_is_anchored_on_its_end(env, monkeypatch):
@@ -69,6 +71,8 @@ def test_a_block_with_no_derivable_anchor_raises_one_event_after_30_minutes(env)
     assert len(events()) == 2 and f"#{young} young block" in events()[1]["text"]
     # Both lists name the blocks by id with their age.
     assert any(f"#{old} (" in x and f"#{young} (" in x for x in sweep.review_lines(p.db))
+    eid = sweep.start(p.db, p.config(), "test", time.time())
+    assert any(f"#{old} (" in x and f"#{young} (" in x for x in sweep.digest_lines(p.db, [eid], time.time()))
 
 
 def test_a_follow_up_sharing_only_a_test_aggregator_file_is_not_folded_but_a_source_file_is(env):
