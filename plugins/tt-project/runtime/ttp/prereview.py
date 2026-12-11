@@ -122,8 +122,13 @@ def _rule_gaps(diff: str, spec: str, handoff: dict, read, spans) -> list[str]:
         out.append(f"The spec lists {items} acceptance item(s): add an `acceptance:` line to your self_check with one entry per "
                    "item, the test that drives the real entry point, or `unmet`.")
     edits = changed_lines(diff)
-    units = {n for path, lines in edits.items() if path.endswith(".py")
-             for n, a, b in spans(path) if any(a <= x <= b for x in lines)}
+    units, edits = set(), {k: v for k, v in edits.items() if k.endswith(".py")}
+    for path, lines in list(edits.items()):
+        try:
+            for x in lines:   # the innermost def holding each changed line
+                units |= {n for n, a, b in [d for d in spans(path) if d[1] <= x <= d[2]][-1:]}
+        except SyntaxError:
+            del edits[path]
     for path, t in _new_tests(diff):
         if not re.search(rf"\b{re.escape(t)}\b", told):
             continue
@@ -137,7 +142,10 @@ def _rule_gaps(diff: str, spec: str, handoff: dict, read, spans) -> list[str]:
                            "drive the real entry point instead.")
     named = " ".join(_labelled(handoff.get("self_check"), "siblings"))
     for path, lines in edits.items():
-        sibs = [x for _, sib in _branches(read(path), lines) for x in sib] if path.endswith(".py") else []
+        try:
+            sibs = [x for _, sib in _branches(read(path), lines) for x in sib] if path.endswith(".py") else []
+        except SyntaxError:
+            continue
         left = [f"{path}:{x}" for x in sibs
                 if not any(re.search(rf"{re.escape(Path(path).name)}:{x}\b", e) and re.search(r"\btest_\w+", e)
                            for e in re.split(r"[,;\n]", named))]
