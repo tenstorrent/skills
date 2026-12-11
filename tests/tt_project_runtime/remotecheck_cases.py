@@ -2676,11 +2676,13 @@ def test_spill_pre_run_hook_decides_per_host_go_skip_or_error(env, tmp_path, mon
     assert got is None and "checks.spill_pre_cmd cannot run" in told, told
 
 
-def _health_result(p, alias, state, why, age=10):
+def _health_result(p, alias, state, why, age=10, tag=None):
+    """Write the health record of `alias` under the project's own wrapper tag, or under another wrapper's `tag`."""
     from ttp import checkspill, project, spillhealth
     cfg = p.config()
-    project.durable_write(spillhealth._file(alias, spillhealth.wrap_words(cfg), checkspill.may_install(cfg)),
-                          json.dumps({"state": state, "why": why, "at": time.time() - age, "fails": 1}))
+    f = (checkspill.claim_dir() / f"{alias}.{tag}.health" if tag else
+         spillhealth._file(alias, spillhealth.wrap_words(cfg), checkspill.may_install(cfg)))
+    project.durable_write(f, json.dumps({"state": state, "why": why, "at": time.time() - age, "fails": 1}))
 
 
 def test_a_locked_spill_host_with_a_failed_ssh_route_is_out_of_reach_not_busy(env, tmp_path, monkeypatch):
@@ -2728,6 +2730,41 @@ def test_a_pre_run_hook_failing_on_its_ssh_leaves_the_host_out_of_reach(env, tmp
     assert checkspill.pick(p, p.config(), told.append, "pytest -q") is None
     assert "its pre-run hook error: checks.spill_pre_cmd exited 255" in " ".join(told), told
     assert checkspill.LAST_BUSY == [], "out of reach: the checks may run here"
+
+
+def test_a_host_another_wrapper_found_unreachable_is_out_of_reach_though_its_own_record_is_stale(
+        env, tmp_path, monkeypatch):
+    """The route belongs to the host: the newest health record under any wrapper tag decides. A host the
+    pre-run hook skips keeps a stale record under this project's tag, so a fresh ssh failure under another tag
+    puts it out of reach, locked or skipped, and the checks run here; a newest record that says ok keeps it busy."""
+    from ttp import checkspill
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    monkeypatch.setattr(checkspill, "probe", lambda alias, beside=False: (1, "", ""))
+    monkeypatch.setattr(checkspill, "lock_busy", lambda _p, _c, _a: "busy (held by another run; 0 waiting)")
+    monkeypatch.setattr(checkspill, "load_hold", lambda _cmd, _cfg, _rank=None: "this host's load is above the limit")
+    route = "ssh failed: connect to host 127.0.0.1 port 2247: Connection refused"
+    hook = tmp_path / "hook.sh"
+    hook.write_text("#!/bin/sh\nexit 75\n")
+    hook.chmod(0o755)
+
+    def pick():
+        told = []
+        assert checkspill.pick(p, p.config(), told.append, "pytest -q") is None
+        return " ".join(told)
+    for own_state, own_why in (("busy", "load"), ("ok", "")):
+        _health_result(p, "check-host-a", own_state, own_why, age=21 * 3600)
+        _health_result(p, "check-host-a", "fail", route, age=200, tag="0badcafe")
+        for hooked in (False, True):
+            p.set_config("checks.spill_pre_cmd", str(hook) if hooked else "")
+            told = pick()
+            assert "check-host-a (ssh " in told, told
+            assert checkspill.LAST_BUSY == [], "out of reach: the checks may run here"
+            assert checkspill.hold_here("pytest -q", p.config()) == "", "every host out of reach: it runs here"
+    _health_result(p, "check-host-a", "ok", "", age=60, tag="0ddba11")
+    p.set_config("checks.spill_pre_cmd", "")
+    pick()
+    assert checkspill.LAST_BUSY == ["check-host-a"], "the newest record answers: the host is busy, not out of reach"
+    assert checkspill.hold_here("pytest -q", p.config())
 
 
 def test_a_wrapped_project_with_a_narrower_own_list_spills_to_the_rest_of_the_account_pool(

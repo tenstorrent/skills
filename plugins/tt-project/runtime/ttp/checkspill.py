@@ -1410,16 +1410,26 @@ def claim_dir() -> Path:
 
 
 def route_down_why(cfg: dict, alias: str, now: float | None = None) -> str:
-    """"ssh route down: ..." when the latest shared health check of spill host `alias` (spillhealth) failed on
-    ssh within ROUTE_FRESH_S, else "". The pick tests it before the host's lock: a held lock on a host that
-    cannot be reached is no reason to wait for it."""
-    from . import spillhealth
+    """"ssh route down: ..." when the newest shared health check of spill host `alias` (spillhealth), under any
+    wrapper tag, failed on ssh within ROUTE_FRESH_S, else "". The route belongs to the host, not to one wrapper,
+    and a host its pre-run hook skips is not re-probed under this project's tag. The pick tests it before the
+    host's lock: a held lock on a host that cannot be reached is no reason to wait for it."""
     now = time.time() if now is None else now
-    r = spillhealth.read(alias, spillhealth.wrap_words(cfg), may_install(cfg))
-    age = now - float(r.get("at") or 0)
-    if r.get("state") != "fail" or not str(r.get("why") or "").startswith("ssh failed") or age >= ROUTE_FRESH_S:
+    newest: dict = {}
+    for f in claim_dir().glob(f"{alias}.*.health"):
+        if "." in f.name[len(alias) + 1:-len(".health")]:
+            continue
+        try:
+            r = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(r, dict) and float(r.get("at") or 0) > float(newest.get("at") or 0):
+            newest = r
+    age = now - float(newest.get("at") or 0)
+    if newest.get("state") != "fail" or not str(newest.get("why") or "").startswith("ssh failed") \
+            or age >= ROUTE_FRESH_S:
         return ""
-    return f"ssh route down: its health check failed {max(0, int(age))} s ago ({str(r['why'])[:160]})"
+    return f"ssh route down: its health check failed {max(0, int(age))} s ago ({str(newest['why'])[:160]})"
 
 
 def lock_busy(p, cfg: dict, alias: str) -> str:
