@@ -39,7 +39,11 @@ from . import netwait, util
 
 ENV_LANE, ENV_SLOTS, ENV_BULK, ENV_RATE = "TTP_COPY_LANE", "TTP_COPY_SLOTS", "TTP_COPY_BULK_MB", "TTP_COPY_RATE_KBPS"
 ENV_SITES = "TTP_COPY_SITES"   # JSON {site: [host, ...]} from copy.sites, always set so a reload can empty it
-TRUST_OK_S, TRUST_FAIL_S, TRUST_TIMEOUT_S, TRUST_CONNECT_S = 3600, 600, 35, 10
+TRUST_OK_S = 3600   # a box-to-box login check that worked is kept this long
+TRUST_FAIL_S = 600   # one that failed, this long
+TRUST_TIMEOUT_S = 35   # the whole check, both hops
+TRUST_CONNECT_S = 10   # each hop's ssh connect
+HOP_FAILED = 3   # the check's exit when the source box answered but could not log in to the destination
 SSH_FAILED = 255
 FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings that have it
 MARK = "# tt-project rsync wrapper"
@@ -180,7 +184,7 @@ def box_to_box(tool: str, args: list[str], ops: list[int], given: dict[str, str]
     """The command that runs this rsync on its source box (`ssh SRC sh -c '... rsync ... DST:PATH'`), None when the
     copy is not from one remote host to another of the same site, names a local file or command, has a source path
     the box's shell would have to expand, or the source box cannot log in to the destination."""
-    if tool != "rsync" or len(ops) < 2 or LOCAL_FILE_OPTS & set(given) or \
+    if tool != "rsync" or not ops[:-1] or LOCAL_FILE_OPTS & set(given) or \
             any(MERGE_RULE.match(r) for k in FILTER_OPTS for r in given.get(k, "").split("\n")):
         return None
     pre = [re.match(r"^([^/:\[]+):", args[i]) for i in ops]   # [user@]host:, a bracketed address aside
@@ -213,22 +217,22 @@ def trusted(ssh: list[str], src: str, dst: str) -> bool:
     from . import project, shared
     path, key, now = shared.root() / "copy-trust.json", f"{src} {dst}", time.time()
     seen = util.read_dict(path).get(key)
-    if isinstance(seen, list) and len(seen) == 2 and now - util.as_float(seen[0], 0) < (TRUST_OK_S if seen[1] else TRUST_FAIL_S):
-        return bool(seen[1])
+    if isinstance(seen, dict) and now - util.as_float(seen.get("at"), 0) < (TRUST_OK_S if seen.get("ok") else TRUST_FAIL_S):
+        return bool(seen.get("ok"))
     hop = ["-a", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", f"ConnectTimeout={TRUST_CONNECT_S}"]   # -a beats a caller's -A
     try:
-        rc = subprocess.run([*ssh, *hop, src, shlex.join(["ssh", *hop, dst, "true"]) + " || exit 3"],
+        rc = subprocess.run([*ssh, *hop, src, shlex.join(["ssh", *hop, dst, "true"]) + f" || exit {HOP_FAILED}"],
                             stdin=subprocess.DEVNULL, capture_output=True, timeout=TRUST_TIMEOUT_S).returncode
     except (OSError, subprocess.SubprocessError):
         rc = SSH_FAILED
-    if rc not in (0, 3):   # the source box itself did not answer: nothing learned, ask again next time
+    if rc not in (0, HOP_FAILED):   # the source box itself did not answer: nothing learned, ask again next time
         print(f"ttp copy: {src} did not answer (exit {rc}); running the copy here as before", file=sys.stderr, flush=True)
         return False
     if rc:
         print(f"ttp copy: {src} cannot log in to {dst} without a new key (exit {rc}); running the copy here as before",
               file=sys.stderr, flush=True)
     try:
-        project.write_json(path, {**util.read_dict(path), key: [now, rc == 0]})
+        project.write_json(path, {**util.read_dict(path), key: {"at": now, "ok": rc == 0}})
     except OSError:
         pass
     return rc == 0
