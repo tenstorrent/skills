@@ -381,13 +381,11 @@ def stop(p: Project, task: int, pids=None, by: str = "ttp leftover-procs --stop"
     own, refused = task_procs(p, task, pids, guarded)
     if pids is not None:
         for t in refused:
-            if t["why"] != DETACHED_REFUSAL:
-                continue
-            env = _read_env(t["pid"]) or {}
-            if (env.get("TTP_DETACHED")
-                    and (rc := env.get(jobstop.JOB_ENV)) and not jobstop.group_of(Path(rc))):
-                t["why"] = (f"a `ttp detach` job's process whose job group is gone: "
-                            f"stop it with `ttp detach --stop-pids {t['pid']}`")
+            if (t["why"] == DETACHED_REFUSAL and (rc := (_read_env(t["pid"]) or {}).get(jobstop.JOB_ENV))
+                    and not jobstop.group_of(Path(rc))):
+                t["why"] = _device_why(p, t["pid"]) or (
+                    f"a `ttp detach` job's process whose job group is gone: stop it from a task run: write its "
+                    f"pid {t['pid']} to a file under that run's dir and run `ttp detach --stop-pids <file>`")
     own, kept = with_groups(p, task, own, guarded)
     if dry:
         return {"stopped": own, "refused": refused, "group_refused": kept, "dry": True}

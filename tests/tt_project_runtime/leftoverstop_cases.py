@@ -97,36 +97,57 @@ def test_the_sweep_leaves_a_running_a_just_ended_or_a_shared_holder_alone(env, t
         _ls_end(*procs)
 
 
-@pytest.mark.parametrize("group,command,readable", [
-    (4242, "ttp detach --stop", True),
-    (0, "ttp detach --stop-pids", True),
-    (0, "ttp detach --stop", False),
+@pytest.mark.parametrize("group,command,readable,device", [
+    (4242, "ttp detach --stop", True, False),
+    (0, "ttp detach --stop-pids", True, False),
+    (0, "ttp detach --stop", False, False),
+    (0, "broker", True, True),
 ])
 def test_stop_names_stop_pids_for_a_detached_process_whose_job_group_is_gone(
-        env, tmp_path, monkeypatch, capsys, group, command, readable):
-    """An explicit pid with no detached job group gets the pid-stop command; live or unreadable jobs keep --stop."""
+        env, tmp_path, monkeypatch, capsys, group, command, readable, device):
+    """An explicit pid with no detached job group gets the pid-file stop route (a device user its broker);
+    live or unreadable jobs keep --stop. The route's command, run as written from the task's run dir with
+    the pid in that file, is accepted by the real `ttp detach --stop-pids`."""
     from ttp import cli, jobstop, leftoverstop
     p = make(env)
     monkeypatch.chdir(p.root)
-    tid, _ = _ls_task(p)
+    tid, run_dir = _ls_task(p)
+    done = subprocess.Popen(["true"])
+    done.wait()
+    pid = done.pid   # an exited process: the stop route finds nothing left to stop
     rc = tmp_path / "detached.rc"
-    refusal = leftoverstop._untouchable(p, 1234, {"TTP_DETACHED": "1"})
+    refusal = leftoverstop._untouchable(p, pid, {"TTP_DETACHED": "1"})
+    dev = "uses a device or holds a device lock: end it through the device's broker"
+    monkeypatch.setattr(leftoverstop, "_device_why", lambda _p, _pid: dev if device else None)
     monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: set())
-    monkeypatch.setattr(leftoverstop, "task_procs", lambda *_a: ([], [{"pid": 1234, "why": refusal}]))
+    monkeypatch.setattr(leftoverstop, "task_procs", lambda *_a: ([], [{"pid": pid, "why": refusal}]))
     monkeypatch.setattr(leftoverstop, "_read_env", lambda _pid: {
         "TTP_DETACHED": "1", jobstop.JOB_ENV: str(rc)} if readable else None)
     calls = []
     monkeypatch.setattr(jobstop, "group_of", lambda path: calls.append(path) or group)
     with pytest.raises(SystemExit) as e:
-        cli.main(["leftover-procs", "--stop", str(tid), "--pid", "1234", "--dry-run"])
+        cli.main(["leftover-procs", "--stop", str(tid), "--pid", str(pid), "--dry-run"])
     err = capsys.readouterr().err
     assert e.value.code == 2
-    if command == "ttp detach --stop-pids":
-        assert err == ("refused pid 1234: a `ttp detach` job's process whose job group is gone: "
-                       "stop it with `ttp detach --stop-pids 1234`\n")
+    if device:
+        assert err == f"refused pid {pid}: {dev}\n"
+    elif command == "ttp detach --stop-pids":
+        assert err == (f"refused pid {pid}: a `ttp detach` job's process whose job group is gone: stop it from "
+                       f"a task run: write its pid {pid} to a file under that run's dir and run "
+                       "`ttp detach --stop-pids <file>`\n")
         assert calls == [rc]
+        argv = re.findall(r"`(ttp detach --stop-pids [^`]*)`", err)[0].split()[1:]
+        (run_dir / "pids").write_text(f"{pid}\n")
+        argv = [str(run_dir / "pids") if a == "<file>" else a for a in argv]
+        monkeypatch.setenv("TTP_PROJECT", str(p.base))
+        monkeypatch.setenv("TTP_TASK", str(tid))
+        with pytest.raises(SystemExit) as e:
+            cli.main(argv)
+        out = capsys.readouterr()
+        assert (e.value.code, out.err) == (0, "")
+        assert "none of its processes still runs" in out.out
     else:
-        assert err == f"refused pid 1234: {refusal}\n"
+        assert err == f"refused pid {pid}: {refusal}\n"
         if not readable:
             assert calls == []
 
