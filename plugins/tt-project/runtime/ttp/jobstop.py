@@ -1747,7 +1747,9 @@ def serve_requests(p: Project) -> list[dict]:
 #   last written (a later one reuses the pid); or, in place of TTP_TASK and TTP_PROJECT, it sits in the
 #   worker scope of an ended run of this project, any task's (ended_scope_run), and is no detached work
 #   that outlives its run (leftoverstop._outlives: `ttp detach --stop` ends that) and no device user
-#   (leftoverstop._device_why: its broker ends that);
+#   (leftoverstop._device_why: its broker ends that); or it is a `ttp detach` job's process (TTP_DETACHED
+#   and this project's TTP_PROJECT) of an ended task whose job group is gone (group_of: `ttp detach --stop`
+#   has nothing left to stop), in that ended run's scope or carrying the ended task's TTP_TASK, and no device user;
 # - none is the caller, one of its ancestors or a running worker, and none holds a lock slot for another
 #   task or holder.
 # A pid that is gone is skipped; any other refusal refuses the whole file, so nothing is stopped in part.
@@ -1882,16 +1884,23 @@ def pid_refusal(p: Project, task: int, pid: int, token: str | None, written: flo
     env = _environ(pid)
     if env is None:
         return "its /proc/<pid>/environ cannot be read, so it cannot be told to be this task's"
-    from .leftoverstop import _device_why, _outlives
+    from .leftoverstop import ENDED, _device_why, _outlives
+    # A `ttp detach` job's process whose job group is gone: `ttp detach --stop` finds nothing to stop.
+    lost = bool(env.get("TTP_DETACHED") and (rc := env.get(JOB_ENV)) and not group_of(Path(rc)))
+    owner = env.get("TTP_TASK") or env.get("TTP_TASK_ID") or ""
     if ended_scope_run(p, pid, env):
-        if _outlives(env, p.base.resolve()):
+        if _outlives(env, p.base.resolve()) and not lost:
             return "is a detached job's process (it outlives its run): stop it with `ttp detach --stop`"
         if dev := _device_why(p, pid):
             return dev
     elif not (there := env.get("TTP_PROJECT") or "") or Path(there).resolve() != p.base.resolve():
         return "was not started by this project" + (f" (TTP_PROJECT {there})" if there else "")
-    elif (env.get("TTP_TASK") or env.get("TTP_TASK_ID") or "") != str(task):
-        return f"belongs to task #{env.get('TTP_TASK') or '?'}, not #{task}"
+    elif owner != str(task):
+        t = p.db.task(int(owner)) if lost and owner.isdigit() else None
+        if not (t and t["status"] in ENDED):
+            return f"belongs to task #{owner or '?'}, not #{task}"
+        if dev := _device_why(p, pid):
+            return dev
     if token is not None:
         if proc_start(pid) != token:
             return f"is not the process the file recorded (start token {token}): the pid was reused"

@@ -2590,6 +2590,58 @@ def test_stop_pids_takes_a_pid_left_by_an_ended_run_that_recorded_no_scope(env, 
             x.wait()
 
 
+def test_stop_pids_takes_a_detached_job_s_process_of_an_ended_task_once_its_job_group_is_gone(
+        env, tmp_path, monkeypatch):
+    """A `ttp detach` job's process left by an ended task, whose job group is gone (`ttp detach --stop` finds
+    nothing to stop), may be listed by another task, by its TTP_TASK or from that task's ended run scope.
+    Refused while its job group lives, while its task is open, or when it uses a device."""
+    from ttp import jobstop, leftoverstop
+    p = make(env)
+    tid = p.db.add_task("driver", "s", kind="work", tier="light", origin="user")
+    other = p.db.add_task("ended", "s", kind="work", tier="light", origin="user")
+    rc = p.state / "jobs" / "loop.rc"
+    e = {**os.environ, "TTP_TASK": str(other), "TTP_PROJECT": str(p.base), "TTP_DETACHED": "1",
+         jobstop.JOB_ENV: str(rc)}
+    proc = subprocess.Popen(["sleep", "60"], env=e, start_new_session=True)
+    live = {"group": 0}
+    monkeypatch.setattr(jobstop, "group_of", lambda r: live["group"] if Path(r) == rc else 0)
+    monkeypatch.setattr(jobstop, "_cgroup2", lambda pid: None)
+    mine = p.runs / "mine"
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir,pid) VALUES(?,?,?,?,?,?,?)",
+           (tid, "worker", "fake", time.time() - 5, "running", str(mine), 1))
+    try:
+        time.sleep(0.2)
+        f = _pidfile(mine / "loop.pids", proc.pid)
+        _, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why and f"belongs to task #{other}" in why, why   # its task is still open
+        p.db.x("UPDATE tasks SET status='done' WHERE id=?", (other,))
+        live["group"] = proc.pid
+        _, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why and f"belongs to task #{other}" in why, why   # `ttp detach --stop` still has a group to end
+        monkeypatch.setattr(jobstop, "_cgroup2", lambda pid: "0::/u.slice/ttp-worker-4242-7.scope")
+        run = p.runs / "old"
+        run.mkdir(parents=True)
+        (run / "worker-scope.txt").write_text("0::/u.slice/ttp-worker-4242-7.scope\n")
+        p.db.x("INSERT INTO runs(task,role,provider,started,ended,status,dir,pid) VALUES(?,?,?,?,?,?,?,?)",
+               (other, "worker", "fake", time.time() - 60, time.time() - 30, "ok", str(run), 4242))
+        _, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why and "ttp detach --stop" in why, why
+        live["group"] = 0
+        monkeypatch.setattr(leftoverstop, "_fds", lambda pid: [f"{leftoverstop.DEVICE_PREFIX}0"])
+        _, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why and "uses a device" in why, why
+        monkeypatch.setattr(leftoverstop, "_fds", lambda pid: [])
+        for scope in ("0::/u.slice/ttp-worker-4242-7.scope", None):
+            monkeypatch.setattr(jobstop, "_cgroup2", lambda pid: scope)
+            targets, gone, why = jobstop.plan_pids(p, f, str(tid))
+            assert why is None and [t[0] for t in targets] == [proc.pid], (scope, why)
+        jobstop.stop_pids(p, f, tid, targets, gone, "left by an ended detach job")
+        assert proc.wait(5) == -signal.SIGTERM
+    finally:
+        proc.kill()
+        proc.wait()
+
+
 def test_stop_pids_refuses_a_file_outside_the_tasks_results_dir_or_reached_by_a_symlink(env, tmp_path):
     from ttp import jobstop
     p = make(env)
