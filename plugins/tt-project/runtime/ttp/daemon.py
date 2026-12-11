@@ -17244,7 +17244,7 @@ class Daemon:
         """A blocked task with a start_when probe or a start_after time and no `waits:` anchor (a hold the
         daemon or an older release made, then deferred): requeued once its probe passes or its time is
         over, the deferral labels cleared so it cannot be held and released again. This is why
-        unblock.unanchored counts such a hold as anchored: something model-free ends it."""
+        anchors.unanchored counts such a hold as anchored: something model-free ends it."""
         db = self.p.db
         for t in db.q("SELECT * FROM tasks WHERE status='blocked' AND labels LIKE '%\"start_%' "
                       "AND labels NOT LIKE '%\"waits:%'"):

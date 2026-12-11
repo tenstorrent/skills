@@ -550,7 +550,7 @@ def inventory(db: DB, now: float | None = None) -> list[dict]:
     return out
 
 
-def unanchored_line(rows: list[tuple[dict, float]]) -> str:
+def unanchored_count_line(rows: list[tuple[dict, float]]) -> str:
     """How many holds wait on nothing (anchors.unanchored rows), and each one's age (the 10 oldest)."""
     if not rows:
         return "none"
@@ -962,7 +962,7 @@ def lines(db: DB, now: float | None = None, cfg: dict | None = None) -> list[str
     from . import blockledger, holdescalate, queuewait, rulematch
     now = time.time() if now is None else now
     out = [f"stuck now (inventory, whenever it started): {inventory_line(inventory(db, now))}",
-           f"holds with no anchor (no ask, resource, until or when), by age: {unanchored_line(anchors.unanchored(db, now))}"]
+           f"holds with no anchor (no ask, resource, until or when), by age: {unanchored_count_line(anchors.unanchored(db, now))}"]
     for label, span in WINDOWS:
         eps = episodes(db, now - span, now)
         segs = intervals(db, now - span, now)
