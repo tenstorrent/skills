@@ -986,8 +986,10 @@ def test_a_start_a_proxy_command_or_config_fence_refused_is_named_so_not_route_d
     fail = next(short_cm.glob("*.fail")).read_text()
     assert "ssh config fence" in fail and "route (bridge or tunnel) down" not in fail
     assert not (tmp_path / "home" / ".tt-project" / "ssh-backoff").exists()
-    # A ProxyJump hop whose own loopback forward refused, reset or closed, or could not open the next hop: route down.
-    for hop in ("ssh: connect to host 127.0.0.1 port 2222: Connection refused",
+    # A ProxyJump hop whose own loopback forward refused, reset or closed, or could not open the next hop, or a
+    # proxy command that hung to ssh's timeout: route down.
+    for hop in ("Connection timed out during banner exchange\nConnection to UNKNOWN port 65535 timed out",
+                "ssh: connect to host 127.0.0.1 port 2222: Connection refused",
                 "channel 0: open failed: connect failed: Connection refused\nstdio forwarding failed",
                 "kex_exchange_identification: read: Connection reset by peer\nConnection reset by 127.0.0.1 port 2222",
                 "kex_exchange_identification: Connection closed by remote host\nConnection closed by 127.0.0.1 port 2222"):
@@ -995,7 +997,7 @@ def test_a_start_a_proxy_command_or_config_fence_refused_is_named_so_not_route_d
         for f in short_cm.glob("*.fail"):
             f.unlink()
         out, _ = _spawn_wrappers(tmp_path, short_cm, 1, args=("127.0.0.1", "true"), FAKE_RC=255,
-                                 FAKE_OPEN_ERR=f"{hop}\n{_FENCED}")
+                                 FAKE_OPEN_ERR=hop if "timed out" in hop else f"{hop}\n{_FENCED}")
         assert "route (bridge or tunnel) down" in out[0][1] and "fence" not in out[0][1], (hop, out)
 
 

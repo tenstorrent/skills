@@ -218,7 +218,7 @@ if [ -n "$dest" ]; then
         if [ $rc -eq 255 ] && [ -n "$loop" ] && grep -qiE "$refusal|Connection refused" "$err"; then
             # ssh names a ProxyCommand's end "UNKNOWN port 65535": with no line from a connection a hop made, the
             # command (or an ssh config fence running it) refused before any forward was reached.
-            if grep -q 'UNKNOWN port 65535' "$err" && ! grep -v 'UNKNOWN port 65535' "$err" |
+            if grep -q 'Connection closed by UNKNOWN port 65535' "$err" && ! grep -v 'UNKNOWN port 65535' "$err" |
                 grep -qiE 'Connection refused|connect to host|Connection reset|open failed|port [0-9]'; then
                 msg="ssh $dest: refused by a proxy command or ssh config fence (not the forward); no host-limit backoff"
             else
