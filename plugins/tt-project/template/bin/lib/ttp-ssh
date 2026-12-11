@@ -214,6 +214,7 @@ if [ -n "$dest" ]; then
         if [ $rc -eq 0 ]; then rm -f "$err" "$failf"; [ ! -e "$rec" ] || rm -f "$rec"; return 0; fi
         refusal='Exceeded MaxStartups|Connection reset|Connection closed by remote host|banner exchange|kex_exchange_identification'
         if [ $rc -eq 255 ] && [ -n "$loop" ] && grep -qiE "$refusal|Connection refused" "$err"; then
+            # Its wording is read by command schedules (runtime/ttp/schedrun.py ROUTE_DOWN): keep it.
             msg="ssh $dest: route (bridge or tunnel) down: the loopback forward refused the connection; no host-limit backoff"
             echo "$msg" >&2
             { printf '%s %s %s %s\n' "$(date +%s)" "$rc" $$ "$sig"; cat "$err"; echo "$msg"; } >"$failf.$$" && mv -f "$failf.$$" "$failf"

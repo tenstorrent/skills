@@ -31,6 +31,10 @@ from . import probespawn, schedjobs
 from .runner import proc_start
 
 GROUPS_KEY = "schedule_groups"   # kv: pgid -> {schedule, start}: live process groups of schedule runs
+# ttp-ssh's line when a loopback route (an access bridge or tunnel) refuses: "ssh <dest>: route (bridge or
+# tunnel) down: ..." (template/bin/lib/ttp-ssh). A command schedule whose run could not run and carries it
+# is down with its route, not broken (Daemon._command_watcher).
+ROUTE_DOWN = "route (bridge or tunnel) down"
 
 _local = threading.local()
 
@@ -195,6 +199,14 @@ def kill_all(db: Any) -> list[str]:
     if groups:
         _forget(db, [int(p) for p in groups])
     return lines
+
+
+def route_down(*texts: str) -> str:
+    """The route ttp-ssh's route-down line in `texts` names (its ssh destination), or ''."""
+    for line in "\n".join(texts).splitlines():
+        if (at := line.find(ROUTE_DOWN)) >= 0:
+            return line[:at].rstrip(": ").rsplit("ssh ", 1)[-1].strip() or "?"
+    return ""
 
 
 def run_group(cmd: str, *, cwd: str, timeout: float, env: dict | None) -> subprocess.CompletedProcess:
