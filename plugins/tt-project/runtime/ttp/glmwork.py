@@ -277,8 +277,7 @@ SELF_CHECK_LINE = ("\n\n## Before you hand off: three lines in `self_check`\n"
 
 def code_lines(advisor: bool = False) -> str:
     """The prompt blocks a TT-arm run on a code task gets after the task text."""
-    from .prereview import PROMPT_LINE
-    return size_check(advisor) + SELF_CHECK_LINE + PROMPT_LINE + NO_COMMIT_LINE + COMPARE_LINE + WORKTREE_LINE
+    return size_check(advisor) + SELF_CHECK_LINE + NO_COMMIT_LINE + COMPARE_LINE + WORKTREE_LINE
 
 
 def empty_done(res, kind: str, fork: str, head: str) -> str:
