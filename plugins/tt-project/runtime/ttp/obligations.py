@@ -23,7 +23,7 @@ while another owner is still live, and once every owner ended without a receipt 
 episode, "no live owner is left", when the newest owner's clock runs out. An owner blocked on an open user
 ask (a hold anchored on it, `waits:ask:<id>`, or an open ask naming it as #<id> while it is blocked or
 waiting) is covered by that ask: never late while the ask is open, and its clock restarts when the ask is
-resolved (`ask_end`). An owner asleep by design on a model-free wake (_asleep: a waiting hand-off's
+resolved (`ask_end`). An owner asleep by design on a model-free wake (_asleep_until: a waiting hand-off's
 retry_when while its not_before is ahead, a deferral's start_when or a start_after still ahead, with a
 recorded reason) is covered the same way while that wait lasts: its clock restarts from the wake
 (`sleep_end`: the start_after time, else the check that saw it wake). Not covered: a probe on its own `ttp detach` job or an owner with a live job
@@ -33,7 +33,7 @@ raise whatever the owners do. The harness records the evidence as given: checkin
 
 Inside a run the CLI cannot write the project's database, so `progress` and `receipt` append to the
 run's RUN_FILE, and the daemon files them (only for an obligation that run's task owns; one carrying an
-owner's work on, or whose spec names the obligation, is made an owner first: _adopt). Outside a run
+owner's work on, or whose spec names the obligation, is made an owner first: _adopt_owner). Outside a run
 (the user, the relay) they are filed at once.
 
 Daemon.check_obligations looks every CHECK_EVERY_S, model-free: it files new run records, and for each
@@ -80,7 +80,7 @@ once all its tasks finished and a reply went to its chat after that. Detection i
 (first-person future plus a delivery verb, or plus a time; never a question or an offer): a commitment
 worded otherwise is not caught, and the coordinator prompt asks for a task or obligation to back it.
 
-Delivery: a coordinator `reply` whose `delivers` names an obligation (`o1`) or an owner task (`#12`, every
+Delivery: a coordinator `reply` whose `delivers` names an obligation (`o1`) or an owner task (`#<id>`, every
 open obligation it owns) marks it delivered by that reply (deliver). It closes once every owner task finished
 as well, at once or on the check() after the last one finishes. A promise is delivered only by a reply to its
 own chat. The link is explicit: no reply text is matched.
@@ -222,7 +222,7 @@ def add(p, text: str, owners: list[int] = (), by: str = "user", now: float | Non
     return oid
 
 
-def _due(value) -> float:
+def _due_ts(value) -> float:
     """An absolute epoch or ISO timestamp with an explicit offset; never an ambiguous local time."""
     if isinstance(value, str):
         try:
@@ -254,7 +254,7 @@ def _milestones(o: dict, milestones) -> None:
         required = " ".join(str(m.get("evidence_required") or "").split())[:EVIDENCE_MAX]
         if not required:
             raise ValueError("milestone needs evidence_required")
-        due = _due(m.get("due"))
+        due = _due_ts(m.get("due"))
         if key in saved:
             if (saved[key]["due"], saved[key]["evidence_required"]) != (due, required):
                 raise ValueError(f"milestone {key} already exists with a different due time or required evidence")
@@ -342,7 +342,7 @@ def attach(p, oid: str, tids: list[int], now: float | None = None) -> list[int]:
         if why := unfit_owner(p.db, (o.get("promise") or {}).get("class"), tids):
             raise ValueError(f"order {oid}: {why}")
         new = _attach(p, o, tids, now)
-        if (o.get("promise") or {}).get("order") is not None:   # an order's owners are its tasks (_kept)
+        if (o.get("promise") or {}).get("order") is not None:   # an order's owners are its tasks (_kept_promise)
             o["promise"]["tasks"] = sorted(set(o["promise"]["tasks"]) | {int(t) for t in tids})
         p.db.set_kv(KV, st)
     return new
@@ -384,7 +384,7 @@ CARRY_LABELS = (("auto_review:", "reviews"), ("review_fix:", "fixes the review")
 HOP_TITLE = re.compile(r"\s*(Review|Fix review|Re-review) #(\d+)\b")
 
 
-def _carried(t) -> dict[str, str]:
+def _carried_tags(t) -> dict[str, str]:
     """Task id -> how open task `t` carries that task's work on: the daemon's review, fix and re-review
     hops (their labels and `Review #<id>` / `Fix review #<id>` / `Re-review #<id>` titles), a task_add
     `continues` (its `continues:` or `follows:` label) and a `continue:` follow-up of its parent."""
@@ -408,14 +408,14 @@ def _carried(t) -> dict[str, str]:
 
 def _descends(db, t: dict, owners: dict) -> str | None:
     """The task of `owners` (id -> its row) whose work task row `t` carries on, hop by hop: a hop
-    _carried names, a parent_copy hop of its parent, or a task on that task's branch (its own or its
+    _carried_tags names, a parent_copy hop of its parent, or a task on that task's branch (its own or its
     `pr_branch:`). None when it carries none of them on."""
     from .worktree import recorded_pr_branch
     branches = {r["branch"]: i for i, r in owners.items() if r and r.get("branch")}
     seen, todo = {str(t["id"])}, [t]
     while todo and len(seen) <= CLAIM_HOPS_MAX:
         t = todo.pop(0)
-        up = set(_carried(t)) | {branches[b] for b in (t.get("branch"), recorded_pr_branch(t)) if b in branches}
+        up = set(_carried_tags(t)) | {branches[b] for b in (t.get("branch"), recorded_pr_branch(t)) if b in branches}
         if t.get("tier_source") == "parent_copy" and t.get("parent"):
             up.add(str(t["parent"]))
         if hit := sorted(up & set(owners), key=int):
@@ -452,7 +452,7 @@ def _change_tasks(db, t: dict) -> list[int]:
 
 
 def _attach_carriers(p, st: dict, now: float, tids=None) -> list[tuple[str, int]]:
-    """Attach the open tasks (or only `tids`) that carry an owner's work on (_carried) to each open
+    """Attach the open tasks (or only `tids`) that carry an owner's work on (_carried_tags) to each open
     obligation it owns, inside the caller's transaction, and note each in the obligation's history. A
     carrier of a carrier is attached too. Promises and delivered obligations are left as they are: their
     closing waits on their owners finishing."""
@@ -468,7 +468,7 @@ def _attach_carriers(p, st: dict, now: float, tids=None) -> list[tuple[str, int]
             return []
         sql += f" AND id IN ({','.join('?' * len(ids))})"
         args += ids
-    carriers = {str(r["id"]): _carried(r) for r in p.db.q(sql, args)}
+    carriers = {str(r["id"]): _carried_tags(r) for r in p.db.q(sql, args)}
     carriers = {t: c for t, c in carriers.items() if c}
     out: list[tuple[str, int]] = []
     for o in obs:
@@ -568,7 +568,7 @@ def _receipt_landing(p, oid: str, kind: str, milestone: str | None,
     return ("not-landed", outs[0][1])
 
 
-def _adopt(p, oid: str, task: int, now: float) -> None:
+def _adopt_owner(p, oid: str, task: int, now: float) -> None:
     """Make task `task` an owner of open obligation `oid` when it carries an owner's work on (_descends)
     or its spec names `oid`, so the record its run wrote is filed, not refused by record()'s owner rule.
     A kind that cannot carry the order (unfit_owner) and a task with no such link are left out."""
@@ -595,6 +595,68 @@ def _adopt(p, oid: str, task: int, now: float) -> None:
     log(p, f"obligation owner added: #{task} ({why}) for {oid}")
 
 
+def _file_progress(o: dict, own: dict | None, evidence: str, now: float) -> None:
+    """`evidence` as progress on `o`: an owner's resets its clock; the coordinator's (no task) has none to reset."""
+    if own is not None:
+        _record_progress(own, evidence, now)
+    else:
+        o.setdefault("history", []).append({"at": now, "event": "progress", "evidence": evidence})
+
+
+def _record_milestone(p, o: dict, oid: str, own: dict | None, milestone: str, evidence: str,
+                      task: int | None, now: float) -> str:
+    """record's milestone branch (inside its transaction): the receipt of `milestone` on `o`; when `o`
+    has no milestones, the name labels progress, never a receipt."""
+    if not o.get("milestones"):
+        evidence = f"{milestone}: {evidence}"[:EVIDENCE_MAX]
+        _file_progress(o, own, evidence, now)
+        return f"{oid} has no milestones: '{evidence}' recorded as progress, not a receipt; {oid} stays owed"
+    m = o["milestones"].get(milestone)
+    if not m:
+        raise ValueError(f"no milestone {milestone} on {oid}; its milestones: {', '.join(sorted(o['milestones']))}")
+    if not m["receipt"]:
+        m["receipt"] = {"at": now, "task": task, "evidence": evidence}
+        if m["raised"] is not None:
+            _retire(p.db, now, "milestone receipt", f"obligation:{oid}:milestone:{milestone}:{m['episode']}")
+        m["raised"] = None
+        if own is not None:
+            _record_progress(own, evidence, now)
+    return f"milestone {milestone} on {oid} has its receipt"
+
+
+def _record_receipt(p, o: dict, oid: str, own: dict | None, evidence: str, task: int | None,
+                    landing: tuple[str, str] | None, now: float) -> tuple[str, str]:
+    """record's receipt branch (inside its transaction): (what was done, the note for the run's record, or
+    "" for none). Only a receipt that nothing leaves open closes `o`."""
+    if _accepts(o) and (why := _receipt_unmet(p.db, o, evidence, task)):
+        # Partial work is kept as progress; the obligation stays owed, never closed on work short of it.
+        _file_progress(o, own, evidence, now)
+        msg = (f"{oid}: receipt recorded as progress, not a receipt: {why}, so the acceptance is not met; "
+               f"{oid} stays owed. Record the receipt once an owner meets it, or give evidence that does "
+               f"(a commit, a file, a met hand-off)")
+        return msg, f"obligation receipt on {oid}: {msg}"
+    if landing:
+        if own is not None:
+            _record_progress(own, evidence, now)   # the receipt text is kept as progress
+        if landing[0] == "unverified":
+            o["unverified"] = {"at": now, "task": task, "evidence": evidence, "why": landing[1]}
+            msg = f"cannot check the landing ({landing[1]}); {oid} stays owed, marked unverified"
+        else:
+            o.pop("unverified", None)   # a decided check clears a stale unverified mark
+            msg = f"not landed: {landing[1]}; record the receipt after it lands"
+        return msg, f"obligation receipt on {oid}: {msg}"
+    if own is not None and (rest := _parts_open(p.db, o, str(task))):
+        own["receipt"] = {"at": now, "evidence": evidence}
+        _record_progress(own, evidence, now)
+        return (f"#{task}'s part of {oid} has its receipt; {oid} stays owed until "
+                f"{', '.join(rest)} have receipts or the coordinator files the receipt"), ""
+    o["receipt"] = {"at": now, "task": task, "evidence": evidence}
+    o.pop("unverified", None)
+    _retire(p.db, now, "obligation receipt", prefix=f"obligation:{oid}:milestone:")
+    _retire(p.db, now, "promise kept", prefix=f"obligation:{oid}:promise")
+    return f"{oid} has its receipt; it is no longer owed", ""
+
+
 def record(p, oid: str, kind: str, evidence: str, task: int | None, now: float | None = None,
            milestone: str | None = None, run_dir: str | None = None) -> str:
     """File durable progress or a receipt. Progress counts only from a required owner, and resets only
@@ -604,7 +666,7 @@ def record(p, oid: str, kind: str, evidence: str, task: int | None, now: float |
     unverified. A receipt citing owner work that leaves the acceptance unmet (_receipt_unmet: a partial
     or blocked hand-off) is kept as progress too, the order still owed, and the note says so.
     `run_dir`: the run whose record this is, told the reason a receipt was not filed. A task
-    carrying an owner's work on is made an owner first (_adopt). A milestone named on an obligation
+    carrying an owner's work on is made an owner first (_adopt_owner). A milestone named on an obligation
     that has none is filed as progress under that name, never a receipt."""
     if kind not in ("progress", "receipt"):
         raise ValueError(f"unknown record kind {kind!r}")
@@ -614,7 +676,7 @@ def record(p, oid: str, kind: str, evidence: str, task: int | None, now: float |
     now = time.time() if now is None else now
     run_note = ""
     if task is not None:
-        _adopt(p, oid, int(task), now)   # first: the landing check then judges its receipt as any owner's
+        _adopt_owner(p, oid, int(task), now)   # first: the landing check then judges its receipt as any owner's
     landing = _receipt_landing(p, oid, kind, milestone, task)   # before the transaction: its fetch is a network call
     with p.db.tx():
         st = _load(p.db)
@@ -631,65 +693,14 @@ def record(p, oid: str, kind: str, evidence: str, task: int | None, now: float |
         if milestone is not None:
             if kind != "receipt":
                 raise ValueError("a milestone requires a receipt, not general progress")
-            m = (o.get("milestones") or {}).get(milestone)
-            if not o.get("milestones"):   # none to satisfy: the name labels progress, never a receipt
-                evidence = f"{milestone}: {evidence}"[:EVIDENCE_MAX]
-                if own is not None:
-                    _record_progress(own, evidence, now)
-                else:   # the coordinator's (no task): no owner clock to reset
-                    o.setdefault("history", []).append({"at": now, "event": "progress", "evidence": evidence})
-                p.db.set_kv(KV, st)
-                return f"{oid} has no milestones: '{evidence}' recorded as progress, not a receipt; {oid} stays owed"
-            if not m:
-                raise ValueError(f"no milestone {milestone} on {oid}; its milestones: "
-                                 f"{', '.join(sorted(o.get('milestones') or {})) or 'none'}")
-            if not m["receipt"]:
-                m["receipt"] = {"at": now, "task": task, "evidence": evidence}
-                if m["raised"] is not None:
-                    _retire(p.db, now, "milestone receipt", f"obligation:{oid}:milestone:{milestone}:{m['episode']}")
-                m["raised"] = None
-                if own is not None:
-                    _record_progress(own, evidence, now)
-            p.db.set_kv(KV, st)
-            return f"milestone {milestone} on {oid} has its receipt"
-        if kind == "progress":
+            msg, run_note = _record_milestone(p, o, oid, own, milestone, evidence, task, now), ""
+        elif kind == "progress":
             if own is None:
                 raise ValueError("progress is recorded by an owner task, from its run")
             _record_progress(own, evidence, now)
-            msg = f"progress on {oid} recorded for #{task}"
+            msg, run_note = f"progress on {oid} recorded for #{task}", ""
         else:
-            if _accepts(o) and (why := _receipt_unmet(p.db, o, evidence, task)):
-                # Partial work is kept as progress; the obligation stays owed, never closed on work short of it.
-                if own is not None:
-                    _record_progress(own, evidence, now)
-                else:   # the coordinator's (no task): no owner clock to reset
-                    o.setdefault("history", []).append({"at": now, "event": "progress", "evidence": evidence})
-                msg = (f"{oid}: receipt recorded as progress, not a receipt: {why}, so the acceptance is not met; "
-                       f"{oid} stays owed. Record the receipt once an owner meets it, or give evidence that does "
-                       f"(a commit, a file, a met hand-off)")
-                run_note = f"obligation receipt on {oid}: {msg}"
-            elif landing:
-                if own is not None:
-                    _record_progress(own, evidence, now)   # the receipt text is kept as progress
-                if landing[0] == "unverified":
-                    o["unverified"] = {"at": now, "task": task, "evidence": evidence, "why": landing[1]}
-                    msg = f"cannot check the landing ({landing[1]}); {oid} stays owed, marked unverified"
-                else:
-                    o.pop("unverified", None)   # a decided check clears a stale unverified mark
-                    msg = f"not landed: {landing[1]}; record the receipt after it lands"
-                run_note = f"obligation receipt on {oid}: {msg}"
-            elif own is not None and (rest := _parts_open(p.db, o, str(task))):
-                own["receipt"] = {"at": now, "evidence": evidence}
-                _record_progress(own, evidence, now)
-                p.db.set_kv(KV, st)
-                return (f"#{task}'s part of {oid} has its receipt; {oid} stays owed until "
-                        f"{', '.join(rest)} have receipts or the coordinator files the receipt")
-            else:
-                o["receipt"] = {"at": now, "task": task, "evidence": evidence}
-                o.pop("unverified", None)
-                _retire(p.db, now, "obligation receipt", prefix=f"obligation:{oid}:milestone:")
-                _retire(p.db, now, "promise kept", prefix=f"obligation:{oid}:promise")
-                msg = f"{oid} has its receipt; it is no longer owed"
+            msg, run_note = _record_receipt(p, o, oid, own, evidence, task, landing, now)
         p.db.set_kv(KV, st)
     if run_note:
         _run_note(run_dir, run_note)   # outside the transaction: a file write holds no db lock
@@ -750,14 +761,14 @@ def append_run(run_dir: Path, oid: str, kind: str, evidence: str, task: str, mil
                                                           "evidence": evidence, "task": task, "milestone": milestone}) + "\n")
 
 
-def _refused(run_dir: Path) -> set[str]:
+def _refused_receipts(run_dir: Path) -> set[str]:
     try:
         return set((Path(run_dir) / REFUSED_FILE).read_text(encoding="utf-8").split())
     except OSError:
         return set()
 
 
-def _refuse(run_dir: Path, key: str, why: str) -> None:
+def _refuse_receipt(run_dir: Path, key: str, why: str) -> None:
     """Mark a run's record refused for good, with one note on the run's task saying so."""
     from .project import durable_append
     try:
@@ -806,7 +817,7 @@ def file_runs(p, now: float | None = None) -> list[str]:
             continue
         done = int(seen.get(str(r["id"]), 0))
         old = legacy and str(r["id"]) not in seen and r["status"] != "running" and float(r["started"] or 0) < cutoff
-        refused = _refused(r["dir"]) if done < len(lines) else set()
+        refused = _refused_receipts(r["dir"]) if done < len(lines) else set()
         seen[str(r["id"])] = len(lines)
         for n, line in enumerate(lines[done:], done):
             key = f"{n}:{hashlib.sha1(line.encode()).hexdigest()[:16]}"
@@ -821,7 +832,7 @@ def file_runs(p, now: float | None = None) -> list[str]:
                        run_dir=r["dir"])
             except (ValueError, KeyError, TypeError) as e:
                 out.append(f"run {r['id']}: {str(e)[:200]}")
-                _refuse(r["dir"], key, str(e)[:200])
+                _refuse_receipt(r["dir"], key, str(e)[:200])
             except (sqlite3.Error, OSError):
                 seen[str(r["id"])] = n   # may pass next time: retried from this line
                 break
@@ -849,7 +860,7 @@ def file_runs(p, now: float | None = None) -> list[str]:
     return out
 
 
-def _last(own: dict) -> float:
+def _last_progress(own: dict) -> float:
     """When an owner's clock last started: its attach time, its latest progress, or the end of the user
     ask it was blocked on (ask_end), whichever is latest."""
     return max(float(own["since"]), float(own.get("progress") or 0), float(own.get("ask_end") or 0),
@@ -863,7 +874,7 @@ def _max_sleep_s(cfg) -> float:
         return DEFER_MAX_DAYS * 86400
 
 
-def _asleep(db, t, now: float, max_s: float, gates: dict) -> tuple[str, float | None] | None:
+def _asleep_until(db, t, now: float, max_s: float, gates: dict) -> tuple[str, float | None] | None:
     """(what it sleeps on, its known wake or None) for an owner asleep by design on a model-free wake with a
     recorded reason, else None (module doc)."""
     from . import detach, ends
@@ -905,7 +916,7 @@ def _owner_cover(db, obs, now: float | None = None, cfg=None, jobs=()) -> dict[s
     """Per owner task id of these obligations that cannot act now: ("finished", its status, or "gone" for
     a task that no longer exists), ("ask", the id of the open user ask it is blocked on: a hold anchored
     on it, or an open ask naming it as #<id> while it is blocked or waiting), or ("asleep", what it sleeps
-    on, its known wake or None) (_asleep; never an owner in `jobs`, those with a live job). Database reads
+    on, its known wake or None) (_asleep_until; never an owner in `jobs`, those with a live job). Database reads
     only."""
     from . import startgate, waits
     ids = sorted({int(t) for o in obs for t in o["owners"]})
@@ -928,7 +939,7 @@ def _owner_cover(db, obs, now: float | None = None, cfg=None, jobs=()) -> dict[s
         if tid not in out and tid not in jobs and t["status"] == "queued":
             gates = (db.kv(startgate.KEY, {}) or {}) if gates is None else gates
             try:
-                sleep = _asleep(db, t, now, _max_sleep_s(cfg), gates)
+                sleep = _asleep_until(db, t, now, _max_sleep_s(cfg), gates)
             except Exception:   # an unreadable record covers nothing: the owner keeps its clock
                 sleep = None
             if sleep:
@@ -979,13 +990,13 @@ def overdue(o: dict, now: float, cover: dict[str, tuple] | None = None) -> list[
         return [("", age)] if age >= CLOCK_S else []
     cover = cover or {}
     if all((cover.get(t) or ("",))[0] == "finished" for t in o["owners"]):
-        age = now - max(_last(own) for own in o["owners"].values())
+        age = now - max(_last_progress(own) for own in o["owners"].values())
         return [("", age)] if age >= CLOCK_S else []
     out = []
     for tid, own in sorted(o["owners"].items(), key=lambda kv: int(kv[0])):
         if tid in cover or own.get("ask") is not None or own.get("sleep") is not None or own.get("receipt"):
             continue
-        age = now - _last(own)
+        age = now - _last_progress(own)
         if age >= CLOCK_S:
             out.append((tid, age))
     return out
@@ -1345,8 +1356,8 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
         cover = _owner_cover(db, [o for o in st["items"].values() if _open(o) and not o.get("promise")],
                              now, cfg, set(live))
         for o in st["items"].values():
-            if (ev := _delivered(db, o)) is not None:   # a reply delivered it and its last owner finished
-                _close(db, o, now, ev)
+            if (ev := _delivered_change(db, o)) is not None:   # a reply delivered it and its last owner finished
+                _close_order(db, o, now, ev)
                 changed = True
                 continue
             changed = _check_milestones(p, o, now, raised) or changed
@@ -1467,7 +1478,7 @@ def _owner_state(tid: str, own: dict, cover: tuple[str, str] | None, late: set, 
         return f"#{tid} asleep on {cover[1]}"
     if cover:
         return f"#{tid} waiting on ask {cover[1]}"
-    return (f"#{tid} {(now - _last(own)) / 3600:.1f} h"
+    return (f"#{tid} {(now - _last_progress(own)) / 3600:.1f} h"
             + (f" (job result {(now - own['job']['at']) / 3600:.1f} h ago)" if own.get("job") else "")
             + (" OVERDUE" if tid in late else ""))
 
@@ -1505,7 +1516,7 @@ PROMISE_DATE_MAX_D = 14   # a named date further ahead is a misread: only its cl
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
 
-def _sentences(text: str) -> list[str]:
+def _text_sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text or "") if s.strip()]
 
 
@@ -1534,7 +1545,7 @@ def commitments(text: str) -> list[str]:
     harness appended (authored): a runtime footer's ETA is no promise anyone made, and never a plan on a
     condition that names no time ("if the rerun passes, I'll post the numbers")."""
     out = []
-    for s in _sentences(authored(text)):
+    for s in _text_sentences(authored(text)):
         if s.endswith("?") or OFFER_RE.search(s):
             continue
         timed = _has_time(s)
@@ -1561,7 +1572,7 @@ def _conditional(s: str) -> bool:
 
 def promise_due(text: str, now: float, tz) -> float | None:
     """The first time `text` names, as an epoch: 'in 90 min', '15:00', '3pm', '15:00 UTC', with 'tomorrow'
-    or a 'Oct 15' date. A bare clock time is its next occurrence after `now`, in the zone `tz`. A date already
+    or a month-and-day date. A bare clock time is its next occurrence after `now`, in the zone `tz`. A date already
     past, or more than PROMISE_DATE_MAX_D days ahead (a misread), is ignored: the clock time the user was
     promised still holds, at its next occurrence. None only when no time is named."""
     from datetime import timedelta, timezone
@@ -1857,7 +1868,7 @@ def _auto_attach(p, o: dict, tid: int, mid: int, now: float) -> None:
                                                f"{o['promise']['chat']}"})
 
 
-def _kept(db, o: dict, st: dict) -> str | None:
+def _kept_promise(db, o: dict, st: dict) -> str | None:
     """Evidence that a promise's linked obligations all closed, or that its tasks all finished and a reply
     went to its chat after the last of them."""
     pr = o["promise"]
@@ -1887,10 +1898,10 @@ def _check_promise(p, o: dict, st: dict, now: float, raised: list[str]) -> bool:
     if pr.get("claim"):
         return _check_claim(p, o, now, raised)
     fp = f"obligation:{o['id']}:promise"
-    kept = _kept(p.db, o, st)
+    kept = _kept_promise(p.db, o, st)
     if kept:
         if pr.get("order") is not None and pr.get("started") is None:   # closed before the start was stamped
-            pr["started"] = first_run(p.db, _owner_ids(o), _order_ts(p.db, o))
+            pr["started"] = first_run_at(p.db, _owner_ids(o), _order_ts(p.db, o))
         o["receipt"] = {"at": now, "task": None, "evidence": kept}
         _retire(p.db, now, "promise kept", prefix=fp)
         return True
@@ -1911,7 +1922,7 @@ def _check_promise(p, o: dict, st: dict, now: float, raised: list[str]) -> bool:
               f"or `why` (no longer owed). A new promise in the update is tracked anew.")
     text += replan.REPLAN_TEXT.format(key=o["id"]) if twice else ""
     fp += f":{int(pr['due'])}"   # a promise given a new due time can fall due once more
-    if _raise(p.db, now, fp, PROMISE_KIND, text, pr["tasks"][0] if pr["tasks"] else None, _must(o, twice)):
+    if _raise(p.db, now, fp, PROMISE_KIND, text, pr["tasks"][0] if pr["tasks"] else None, _must_act_data(o, twice)):
         raised.append(fp)
     return True
 
@@ -1953,7 +1964,7 @@ def _slack(p, o: dict, now: float) -> tuple[str, str] | None:
     got = eta.due_made(o, "promise", pr, now)
     ids = live_owner_ids(p.db, o)
     if got is None or not ids or pr.get("started") is not None \
-            or first_run(p.db, ids, got[1]) is not None:
+            or first_run_at(p.db, ids, got[1]) is not None:
         return None
     due, made = got
     owners = ", ".join(f"#{t}" for t in ids)
@@ -1985,7 +1996,7 @@ def _check_promise_slack(p, o: dict, now: float, raised: list[str]) -> bool:
     if was:
         _retire(p.db, now, "started or justified", was)
     o["slack"] = got[0] if got else None
-    if got and _raise(p.db, now, got[0], PROMISE_SLACK_KIND, got[1], _owner_ids(o)[0], _must(o)):
+    if got and _raise(p.db, now, got[0], PROMISE_SLACK_KIND, got[1], _owner_ids(o)[0], _must_act_data(o)):
         raised.append(got[0])
     return True
 
@@ -2035,7 +2046,7 @@ def _check_landing_stuck(p, o: dict, now: float, raised: list[str]) -> bool:
     if was:
         _retire(p.db, now, "landing path back", was)
     o["landing_stuck"] = got[0] if got else None
-    if got and _raise(p.db, now, got[0], LANDING_STUCK_KIND, got[1], got[2], _must(o)):
+    if got and _raise(p.db, now, got[0], LANDING_STUCK_KIND, got[1], got[2], _must_act_data(o)):
         raised.append(got[0])
     return bool(got or was)
 
@@ -2161,7 +2172,7 @@ def _accepts(o: dict) -> bool:
 # finishing is no receipt (unmet_handoff). It counts for a task that ended (or is blocked) with a hand-off
 # whose status is one of UNMET_STATUSES, or whose summary starts with the cells mark (cells.marked:
 # 'partial:' or 'cells unreported:'), or that failed. One excused: another owner that ended met carries
-# its work on (_carried: a continue, fix or re-review hop). Prose is not read for it (no keyword list):
+# its work on (_carried_tags: a continue, fix or re-review hop). Prose is not read for it (no keyword list):
 # a worker says so by its hand-off's status or a 'partial:' start. Fails open: an extra overdue wake costs a
 # coordinator turn, a false close loses the order.
 UNMET_STATUSES = ("blocked", "failed", "waiting")
@@ -2192,7 +2203,7 @@ def unmet_handoff(db, ids, only=None) -> str | None:
                 f"WHERE id IN ({','.join('?' * len(ids))})", ids)
     why = {int(r["id"]): _handoff_unmet(r) for r in rows}
     carried = {c for r in rows if r["status"] == "done" and not why[int(r["id"])]
-               for c, how in _carried(r).items() if how != "reviews"}   # a review passing meets nothing
+               for c, how in _carried_tags(r).items() if how != "reviews"}   # a review passing meets nothing
     return next((why[t] for t in sorted(why) if why[t] and str(t) not in carried
                  and (only is None or t in only)), None)
 
@@ -2223,7 +2234,7 @@ def live_owner_ids(db, o: dict) -> list[int]:
     return sorted(out)
 
 
-def _delivered(db, o: dict) -> str | None:
+def _delivered_change(db, o: dict) -> str | None:
     """Evidence that a coordinator reply delivered `o` (its `delivers` named it) and every owner finished,
     none leaving the acceptance unmet (unmet_handoff; a plain promise's report is its deliverable)."""
     dv = o.get("delivered")
@@ -2239,7 +2250,7 @@ def _delivered(db, o: dict) -> str | None:
     return f"reply #{dv['message']} delivered it" + (f"; #{', #'.join(map(str, ids))} finished" if ids else "")
 
 
-def _close(db, o: dict, now: float, evidence: str) -> None:
+def _close_order(db, o: dict, now: float, evidence: str) -> None:
     o["receipt"] = {"at": now, "task": None, "evidence": evidence[:EVIDENCE_MAX]}
     _retire(db, now, "obligation delivered", prefix=f"obligation:{o['id']}:")
 
@@ -2281,9 +2292,9 @@ def deliver(p, sent: list[tuple[int, str | None, list]], now: float | None = Non
                     notes.append(f"delivers {str(ref)[:40]}: no open obligation")
                 for o in hits:
                     o["delivered"] = {"message": mid, "chat": chat, "at": now, **({"via": via} if via else {})}
-                    ev = _delivered(p.db, o)
+                    ev = _delivered_change(p.db, o)
                     if ev:
-                        _close(p.db, o, now, ev)
+                        _close_order(p.db, o, now, ev)
                         notes.append(f"{o['id']} delivered by reply #{mid}; it is no longer owed")
                     elif _accepts(o) and (why := unmet_handoff(p.db, _owner_ids(o))):
                         notes.append(f"{o['id']} not closed by reply #{mid}: {why}, so the acceptance is not met; "
@@ -2325,8 +2336,9 @@ def deliver_twins(p, twins: list[tuple], now: float | None = None) -> list[str]:
 # `obligation` action with `order` (the message id), `action_class` (read, change or device), optional
 # `due` (else promise_default_h after it is recorded) and `start_by` (else ORDER_START_S after its
 # reference time: the message, or for a follow-up order, its own record), and its owner tasks. It is
-# promise-shaped (the `promise` field with `order`), so it has no owner clocks and closes like a promise (_kept). check() raises one high `order_late` event when no
-# owner run has started by its start_by, and one high `order_overdue` event at its due time.
+# promise-shaped (the `promise` field with `order`), so it has no owner clocks and closes like a promise (_kept_promise).
+# check() raises one high `order_late` event when no owner run has started by its start_by, and one
+# high `order_overdue` event at its due time.
 # A claim (record_claims): a coordinator reply or notify saying something is done, live, running or
 # landed can carry `claims`, each `{text, task | action | expect, due}`. A `task` (or `action`: the index
 # of a task_add of the same batch) holds once it ends done; an `expect` probe (start_when rules:
@@ -2336,7 +2348,7 @@ def deliver_twins(p, twins: list[tuple], now: float | None = None) -> list[str]:
 # A miss raises one high `claim_failed` event. Overdue promises and orders, late orders and failed
 # claims carry `must_act` in their event data: the coordinator wake they start must act on each
 # (mustact.py).
-# A status claim ("#12 is queued", "#12 has started", `state` set or read from such a line, see
+# A status claim ("task <id> is queued", "task <id> has started", `state` set or read from such a line, see
 # claim_state) observes a task's status now: check_claims holds it against the task record at send
 # time and record_claims does not track it as a promise that the task ends done.
 ORDER_LATE_KIND = "order_late"
@@ -2377,7 +2389,7 @@ _OUTCOME = re.compile(r"\b(?:done|land(?:s|ed|ing)?|push(?:es|ed)?|finish(?:es|e
 ORDER_AUDIT_DAYS = 7
 
 
-def _must(o: dict, replan: bool = False) -> dict:
+def _must_act_data(o: dict, replan: bool = False) -> dict:
     """An overdue item's must-act data; `replan`: its second miss or later (replan.py)."""
     return {"must_act": {"key": o["id"], "chat": o["promise"]["chat"], "tasks": _owner_ids(o),
                          **({"replan": True} if replan else {})}}
@@ -2385,7 +2397,7 @@ def _must(o: dict, replan: bool = False) -> dict:
 
 def _when(value, what: str, p=None) -> float:
     try:
-        return _due(_home_time(value, p))
+        return _due_ts(_home_time(value, p))
     except ValueError as e:
         raise ValueError(f"{what}: {str(e).replace('milestone due', 'a time')}") from e
 
@@ -2395,7 +2407,7 @@ def _home_time(value, p):
     project `p`'s home zone, as the coordinator prompt says a time it sets without one is: a mechanical
     fill from the project's settings. A clock time is read as a start_after is (one passed under an hour
     ago: now). Any other value,
-    a date alone among them, comes back unchanged for _due to judge."""
+    a date alone among them, comes back unchanged for _due_ts to judge."""
     if p is None or not isinstance(value, str):
         return value
     s = value.strip()
@@ -2413,7 +2425,7 @@ def _home_time(value, p):
     return value
 
 
-def _hours(p) -> float:
+def _promise_hours(p) -> float:
     try:
         return default_h(p.config())
     except Exception:   # an unreadable config keeps the default
@@ -2553,7 +2565,7 @@ def add_order(p, text: str, message: int, owners=(), due=None, start_by=None, ac
                 "id": oid, "text": text, "by": "coordinator", "created": now, "owners": {}, "receipt": None,
                 "dropped": None, "episode": 0, "raised": None, "covered": [],
                 "promise": {"chat": _chat(chat or row["chat"]), "message": int(message),
-                            "due": due_at if due_at is not None else default_due(p.db, ids, now, _hours(p)),
+                            "due": due_at if due_at is not None else default_due(p.db, ids, now, _promise_hours(p)),
                             "timed": due_at is not None, "tasks": ids, "obligations": [], "raised": None,
                             "set_at": now, "order": int(message), "class": action_class, "start_by": start_at,
                             "started": None, "late": None, "reason": oldorders.one_line(reason),
@@ -2616,7 +2628,7 @@ def order_starts(db, since: float, until: float, now: float | None = None) -> tu
         if at is None or not since <= sent < until or (pr.get("started") is None and now - at <= ORDER_START_S):
             continue   # out of the window, or too new to say
         start = pr.get("started")
-        start = float(start) if start is not None else first_run(db, _owner_ids(o), at)
+        start = float(start) if start is not None else first_run_at(db, _owner_ids(o), at)
         if pr.get("deferred") or (start is None and _held_by_design(db, _owner_ids(o), at)):
             continue   # its owners waited by design (a deferral past the start limit, also once they ran), or were all dropped
         n += 1
@@ -2624,7 +2636,7 @@ def order_starts(db, since: float, until: float, now: float | None = None) -> tu
     return n, late
 
 
-def first_run(db, tids, at: float) -> float | None:
+def first_run_at(db, tids, at: float) -> float | None:
     """When the first run of tasks `tids` live at or after `at` began (no earlier than `at`), else None."""
     if not tids:
         return None
@@ -2639,7 +2651,7 @@ def run_begun(db, tids, at: float) -> bool:
     not begun, so an owner whose run started is read by the walk (the promotion rule's own check,
     read at a past time). A run row with no start time counts as begun only while it is unended or
     ended after `at`: its run is being set up, and the walk, never the history estimator, reads a task
-    then; a setup that ended before `at` never began, as first_run reads it."""
+    then; a setup that ended before `at` never began, as first_run_at reads it."""
     if not tids:
         return False
     q = ",".join("?" * len(tids))
@@ -2693,7 +2705,7 @@ def _order_ts(db, o: dict, every=None) -> float:
 
 
 def _check_order(p, o: dict, now: float, raised: list[str]) -> bool:
-    """An open order's start and due checks (after _kept found it not done). Returns whether `o` changed."""
+    """An open order's start and due checks (after _kept_promise found it not done). Returns whether `o` changed."""
     from . import batchrun, replan, timefmt
     pr, db, changed = o["promise"], p.db, False
     ids = _owner_ids(o)
@@ -2701,7 +2713,7 @@ def _check_order(p, o: dict, now: float, raised: list[str]) -> bool:
     if pr.get("started") is None and ids:
         q = ",".join("?" * len(ids))
         # A batch member has no run of its own: the live batch run it is in is its run.
-        if (run := first_run(db, ids, at)) is not None or batchrun.held(db) & set(map(int, ids)):
+        if (run := first_run_at(db, ids, at)) is not None or batchrun.held(db) & set(map(int, ids)):
             pr["started"], changed = (now if run is None else run), True   # the owner run's own start
             _retire(db, now, "order started", prefix=f"obligation:{o['id']}:order:late")
     if pr.get("started") is None and now >= pr["start_by"] and not pr.get("deferred") and \
@@ -2713,7 +2725,7 @@ def _check_order(p, o: dict, now: float, raised: list[str]) -> bool:
         text = (_order_line(o) + f"\nNo owner run started by {timefmt.long(pr['start_by'], p)}. Start it now "
                 f"(`task_update` with `wake_now` on its owner, or `task_add` naming {o['id']}; `obligation` with key "
                 f"{o['id']} and `owners` attaches it), or tell the user in that chat why it waits and until when.")
-        if _raise(db, now, fp, ORDER_LATE_KIND, text, ids[0] if ids else None, _must(o)):
+        if _raise(db, now, fp, ORDER_LATE_KIND, text, ids[0] if ids else None, _must_act_data(o)):
             raised.append(fp)
     if now >= pr["due"] and pr.get("raised") is None:
         pr["raised"], changed = now, True
@@ -2725,7 +2737,7 @@ def _check_order(p, o: dict, now: float, raised: list[str]) -> bool:
                   f"why), re-order it or escalate. Then close it: `obligation` with key {o['id']} and `evidence` "
                   f"(what was delivered) or `why` (no longer owed); `due` with key {o['id']} sets a new time.")
         text += replan.REPLAN_TEXT.format(key=o["id"]) if twice else ""
-        if _raise(db, now, fp, ORDER_KIND, text, ids[0] if ids else None, _must(o, twice)):
+        if _raise(db, now, fp, ORDER_KIND, text, ids[0] if ids else None, _must_act_data(o, twice)):
             raised.append(fp)
     return changed
 
@@ -2804,7 +2816,7 @@ def record_claims(p, sent: list[tuple[int, str | None, list]], new_tasks: dict[i
                     continue
             expect = str(c["expect"]) if c.get("expect") not in (None, "") else None
             due = _when(c["due"], "claim due", p) if c.get("due") not in (None, "") else \
-                now if expect else now + _hours(p) * 3600
+                now if expect else now + _promise_hours(p) * 3600
             todo.append((mid, _chat(chat), " ".join(str(c["text"]).split())[:TEXT_MAX], task, expect, due,
                          c.get("due") not in (None, "")))
     if not todo:
@@ -2913,7 +2925,7 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
             f"work. Then close it: `obligation` with key {o['id']} and `evidence` or `why`.")
     text += replan.REPLAN_TEXT.format(key=o["id"]) if twice else ""
     fp += f":{int(pr['due'])}"
-    if _raise(db, now, fp, CLAIM_KIND, text, int(c["task"]) if c.get("task") else None, _must(o, twice)):
+    if _raise(db, now, fp, CLAIM_KIND, text, int(c["task"]) if c.get("task") else None, _must_act_data(o, twice)):
         raised.append(fp)
     return True
 
