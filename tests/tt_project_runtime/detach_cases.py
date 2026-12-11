@@ -2579,7 +2579,11 @@ def test_stop_pids_takes_a_pid_left_by_an_ended_run_that_recorded_no_scope(env, 
         _, _, why = jobstop.plan_pids(p, f, str(tid))
         assert why and "uses a device" in why, why
         monkeypatch.setattr(leftoverstop, "_fds", lambda pid: [])
-        for change in ("status='running'", f"ended={now - 30}", f"started={now + 30}"):
+        (run / "worker-scope.txt").write_text("0::/u.slice/ttp-worker-4242-8.scope\n")
+        _, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why and f"belongs to task #{other}" in why, why   # it recorded another scope
+        (run / "worker-scope.txt").unlink()
+        for change in ("status='running'", f"ended={now - 30}", "ended=NULL", f"started={now + 30}"):
             p.db.x(f"UPDATE runs SET {change} WHERE id=?", (rid,))
             _, _, why = jobstop.plan_pids(p, f, str(tid))
             assert why and f"belongs to task #{other}" in why, (change, why)
@@ -2627,6 +2631,10 @@ def test_stop_pids_takes_a_detached_job_s_process_of_an_ended_task_once_its_job_
         _, _, why = jobstop.plan_pids(p, f, str(tid))
         assert why and "ttp detach --stop" in why, why
         live["group"] = 0
+        p.db.x("UPDATE tasks SET status='queued' WHERE id=?", (other,))
+        _, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why and "ttp detach --stop" in why, why   # its task is open again (a retry)
+        p.db.x("UPDATE tasks SET status='done' WHERE id=?", (other,))
         monkeypatch.setattr(leftoverstop, "_fds", lambda pid: [f"{leftoverstop.DEVICE_PREFIX}0"])
         _, _, why = jobstop.plan_pids(p, f, str(tid))
         assert why and "uses a device" in why, why

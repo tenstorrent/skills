@@ -1850,7 +1850,7 @@ def ended_scope_run(p: Project, pid: int, env: dict[str, str]) -> str | None:
     run is running). The scope is the one the run recorded in workercpu.SCOPE_FILE; for a run that
     recorded none (it started before runs did), the run whose runner pid the scope is named for: the
     latest of this project's runs with that pid started no later than pid, which started before that run
-    ended, and whose TTP_PROJECT, if set, is this project (else the runner pid was reused)."""
+    ended (an ended run with no end time is refused), and whose TTP_PROJECT, if set, is this project (else the runner pid was reused)."""
     from .workercpu import SCOPE_FILE
     if not (cg := _cgroup2(pid)) or not (m := re.fullmatch(r"ttp-worker-(\d+)-\d+\.scope", cg.rsplit("/", 1)[-1])):
         return None
@@ -1865,7 +1865,7 @@ def ended_scope_run(p: Project, pid: int, env: dict[str, str]) -> str | None:
     at = _started_at(pid)
     r = next((r for r in rows if at is not None and (r["started"] or 0) <= at + 1), None)
     if (r is None or r["status"] == "running" or (Path(r["dir"]) / SCOPE_FILE).exists()
-            or (r["ended"] and at > r["ended"] + 1)
+            or not r["ended"] or at > r["ended"] + 1
             or ((there := env.get("TTP_PROJECT")) and Path(there).resolve() != p.base.resolve())):
         return None
     return r["dir"]
@@ -1885,9 +1885,12 @@ def pid_refusal(p: Project, task: int, pid: int, token: str | None, written: flo
     if env is None:
         return "its /proc/<pid>/environ cannot be read, so it cannot be told to be this task's"
     from .leftoverstop import ENDED, _device_why, _outlives
-    # A `ttp detach` job's process whose job group is gone: `ttp detach --stop` finds nothing to stop.
-    lost = bool(env.get("TTP_DETACHED") and (rc := env.get(JOB_ENV)) and not group_of(Path(rc)))
     owner = env.get("TTP_TASK") or env.get("TTP_TASK_ID") or ""
+    t = p.db.task(int(owner)) if owner.isdigit() else None
+    # A `ttp detach` job's process of an ended task whose job group is gone: `ttp detach --stop` finds
+    # nothing to stop.
+    lost = bool(env.get("TTP_DETACHED") and (rc := env.get(JOB_ENV)) and t and t["status"] in ENDED
+                and not group_of(Path(rc)))
     if ended_scope_run(p, pid, env):
         if _outlives(env, p.base.resolve()) and not lost:
             return "is a detached job's process (it outlives its run): stop it with `ttp detach --stop`"
@@ -1896,8 +1899,7 @@ def pid_refusal(p: Project, task: int, pid: int, token: str | None, written: flo
     elif not (there := env.get("TTP_PROJECT") or "") or Path(there).resolve() != p.base.resolve():
         return "was not started by this project" + (f" (TTP_PROJECT {there})" if there else "")
     elif owner != str(task):
-        t = p.db.task(int(owner)) if lost and owner.isdigit() else None
-        if not (t and t["status"] in ENDED):
+        if not lost:
             return f"belongs to task #{owner or '?'}, not #{task}"
         if dev := _device_why(p, pid):
             return dev
