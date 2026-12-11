@@ -349,6 +349,11 @@ def test_copy_lane_falls_back_to_the_lane_once_when_the_source_box_cannot_log_in
     assert len(_lane_calls(ssh)) == 1, "one login check; the failure is kept"
     assert _lane_calls(log) == ["--bwlimit=250 --partial -a box-a:/x box-b:/y"] * 2
     assert capsys.readouterr().err.count("cannot log in") == 1
+    from ttp import shared, util
+    kept = shared.root() / "copy-trust.json"
+    kept.write_text(json.dumps({k: {**v, "at": v["at"] - copylane.TRUST_FAIL_S - 1} for k, v in util.read_dict(kept).items()}))
+    assert copylane.run("rsync", ["-a", "box-a:/x", "box-b:/y"]) == 0
+    assert len(_lane_calls(ssh)) == 2, "a kept failure older than TRUST_FAIL_S is asked again"
 
 
 def test_copy_lane_asks_again_when_the_source_box_did_not_answer(tmp_path, monkeypatch, capsys):
