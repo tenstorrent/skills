@@ -46,9 +46,10 @@ def _lane_calls(log):
 def test_copy_lane_settings_come_from_config_and_default_off():
     from ttp import copylane
     assert copylane.env(None) == {"TTP_COPY_LANE": "0", "TTP_COPY_SLOTS": "1", "TTP_COPY_BULK_MB": "50",
-                                  "TTP_COPY_RATE_KBPS": "250"}
+                                  "TTP_COPY_RATE_KBPS": "250", "TTP_COPY_SITES": "{}"}
     got = copylane.env({"copy": {"lane": True, "slots": 2, "bulk_mb": 10, "rate_kbps": 100}})
-    assert got == {"TTP_COPY_LANE": "1", "TTP_COPY_SLOTS": "2", "TTP_COPY_BULK_MB": "10", "TTP_COPY_RATE_KBPS": "100"}
+    assert got == {"TTP_COPY_LANE": "1", "TTP_COPY_SLOTS": "2", "TTP_COPY_BULK_MB": "10", "TTP_COPY_RATE_KBPS": "100",
+                   "TTP_COPY_SITES": "{}"}
     assert copylane.env({"copy": {"lane": True, "slots": "x", "rate_kbps": -5}})["TTP_COPY_SLOTS"] == "1"
     assert copylane.env({"copy": {"lane": True, "rate_kbps": -5}})["TTP_COPY_RATE_KBPS"] == "250"
 
@@ -250,10 +251,10 @@ def test_copy_lane_rsync_wrapper_on_path_routes_bridge_copies_and_leaves_others(
     assert rsync("-a", "bridge-box:/f", "/d").returncode == 23, "the real rsync's exit code comes back"
 
 
-def _site_stubs(tmp_path, monkeypatch, trust_ok=True, flock=True):
-    """The lane stubs with every box behind a forward, and an ssh that logs each call (`-G` aside), fails the
-    box-to-box login check (a command ending in `true`) unless `trust_ok`, and runs any other command as the box
-    would: with the box's rsync (logs to box.log) and, when `flock`, its flock (logs the lock it takes)."""
+def _site_stubs(tmp_path, monkeypatch, trust_rc=0, flock=True):
+    """The lane stubs with every box behind a forward, and an ssh that logs each call (`-G` aside), answers the
+    box-to-box login check with `trust_rc` (3: the source box cannot log in, 255: it did not answer) and runs any
+    other command as the box would: with the box's rsync (logs to box.log) and, when `flock`, its flock (logs the lock it takes)."""
     import os
     log = _lane_stubs(tmp_path, monkeypatch, crossing=("box-a", "box-b", "box-c"))
     box = tmp_path / "box"
@@ -266,8 +267,8 @@ def _site_stubs(tmp_path, monkeypatch, trust_ok=True, flock=True):
     (box / "sh").symlink_to("/bin/sh")
     ssh = tmp_path / "stubs" / "ssh"
     ssh.write_text('#!/bin/sh\ncase " $* " in *" -G "*) echo hostname 127.0.0.1; exit 0;; esac\n'
-                   f'echo "$@" >> {tmp_path}/ssh.log\n'
-                   f'case "$*" in *" true") exit {0 if trust_ok else 255};; esac\n'
+                   f'printf "%s\\n" "$*" >> {tmp_path}/ssh.log\n'
+                   f'case "$*" in *" true || exit 3") exit {trust_rc};; esac\n'
                    f'for cmd; do :; done\nPATH={box}' + (':$PATH' if flock else '') + f' TMPDIR={tmp_path} exec sh -c "$cmd"\n')
     monkeypatch.setenv("TTP_COPY_SITES", '{"s1": ["box-a", "box-b"], "s2": ["box-c"]}')
     assert os.access(ssh, os.X_OK)
@@ -288,8 +289,8 @@ def test_copy_lane_runs_a_same_site_copy_on_the_source_box_and_takes_no_slot(tmp
     assert not _lane_calls(log), "no local rsync, no file data through this host"
     calls = _lane_calls(ssh)
     opts = "-o BatchMode=yes -o ForwardAgent=no"
-    assert calls[0] == f"{opts} -o ConnectTimeout=10 box-a ssh {opts} -o ConnectTimeout=10 u@box-b true"
-    assert calls[1].startswith(f"{opts} box-a sh -c "), "one word for the box's login shell"
+    assert calls[0] == f"-a {opts} -o ConnectTimeout=10 box-a ssh -a {opts} -o ConnectTimeout=10 u@box-b true || exit 3"
+    assert calls[1].startswith(f"-n -a {opts} box-a sh -c "), "no agent, the caller's stdin kept, one word for the box"
     assert len(calls) == 5 and "box-b true" in calls[3], "the login is checked once per host pair"
     assert _lane_calls(tmp_path / "box.log") == [
         f"-e ssh {opts} --bwlimit=250 --partial -a /src/dir u@box-b:/dst/",
@@ -307,7 +308,7 @@ def test_copy_lane_names_the_destination_box_by_its_own_hostname(tmp_path, monke
     (project.HOME_DIR / "machines.json").parent.mkdir(parents=True, exist_ok=True)
     (project.HOME_DIR / "machines.json").write_text(json.dumps({"machines": {"box-b": {"hostname": "b.site"}}}))
     assert copylane.run("rsync", ["-a", "box-a:/src", "u@box-b:/dst/"]) == 0
-    assert _lane_calls(ssh)[0].endswith(" box-a ssh -o BatchMode=yes -o ForwardAgent=no -o ConnectTimeout=10 u@b.site true")
+    assert _lane_calls(ssh)[0].endswith(" box-a ssh -a -o BatchMode=yes -o ForwardAgent=no -o ConnectTimeout=10 u@b.site true || exit 3")
     assert _lane_calls(tmp_path / "box.log")[0].endswith(" -a /src u@b.site:/dst/"), "runs without flock too"
     assert not (tmp_path / "flock.log").exists() and not _lane_calls(log)
 
@@ -342,7 +343,7 @@ def test_copy_lane_keeps_other_copies_on_the_lane(tmp_path, monkeypatch):
 
 def test_copy_lane_falls_back_to_the_lane_once_when_the_source_box_cannot_log_in(tmp_path, monkeypatch, capsys):
     from ttp import copylane
-    log, ssh = _site_stubs(tmp_path, monkeypatch, trust_ok=False)
+    log, ssh = _site_stubs(tmp_path, monkeypatch, trust_rc=3)
     for _ in range(2):
         assert copylane.run("rsync", ["-a", "box-a:/x", "box-b:/y"]) == 0
     assert len(_lane_calls(ssh)) == 1, "one login check; the failure is kept"
@@ -350,10 +351,20 @@ def test_copy_lane_falls_back_to_the_lane_once_when_the_source_box_cannot_log_in
     assert capsys.readouterr().err.count("cannot log in") == 1
 
 
+def test_copy_lane_asks_again_when_the_source_box_did_not_answer(tmp_path, monkeypatch, capsys):
+    from ttp import copylane
+    log, ssh = _site_stubs(tmp_path, monkeypatch, trust_rc=255)
+    for _ in range(2):
+        assert copylane.run("rsync", ["box-a:/x", "box-b:/y"]) == 0
+    assert len(_lane_calls(ssh)) == 2 and len(_lane_calls(log)) == 2, "nothing kept; each copy asks and runs as before"
+    err = capsys.readouterr().err
+    assert err.count("did not answer") == 2 and "cannot log in" not in err
+
+
 def test_copy_lane_env_carries_the_sites_only_when_configured():
     import json
     from ttp import copylane
-    assert "TTP_COPY_SITES" not in copylane.env({"copy": {"lane": True, "sites": {"s": []}}})
+    assert copylane.env({"copy": {"lane": True, "sites": {"s": []}}})["TTP_COPY_SITES"] == "{}", "a reload empties it"
     got = copylane.env({"copy": {"sites": {"s": ["a", "b", 3], "bad": "x"}}})
     assert json.loads(got["TTP_COPY_SITES"]) == {"s": ["a", "b"]}
     from ttp import project

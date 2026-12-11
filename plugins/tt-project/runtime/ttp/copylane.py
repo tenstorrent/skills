@@ -38,7 +38,7 @@ import time
 from . import netwait, util
 
 ENV_LANE, ENV_SLOTS, ENV_BULK, ENV_RATE = "TTP_COPY_LANE", "TTP_COPY_SLOTS", "TTP_COPY_BULK_MB", "TTP_COPY_RATE_KBPS"
-ENV_SITES = "TTP_COPY_SITES"   # JSON {site: [host, ...]}: set only when copy.sites names some
+ENV_SITES = "TTP_COPY_SITES"   # JSON {site: [host, ...]} from copy.sites, always set so a reload can empty it
 TRUST_OK_S, TRUST_FAIL_S, TRUST_TIMEOUT_S, TRUST_CONNECT_S = 3600, 600, 35, 10
 SSH_FAILED = 255
 FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings that have it
@@ -69,8 +69,7 @@ def env(cfg: dict | None) -> dict[str, str]:
     sites = c.get("sites")
     sites = {str(k): [h for h in v if isinstance(h, str)] for k, v in sites.items() if isinstance(v, list)} \
         if isinstance(sites, dict) else {}
-    if any(sites.values()):
-        out[ENV_SITES] = json.dumps(sites, sort_keys=True)
+    out[ENV_SITES] = json.dumps({k: v for k, v in sites.items() if v}, sort_keys=True)
     return out
 
 
@@ -204,23 +203,27 @@ def box_to_box(tool: str, args: list[str], ops: list[int], given: dict[str, str]
         return None
     lock = f'"${{TMPDIR:-/tmp}}/ttp-copy-$(id -u)-{hashlib.sha1(into.encode()).hexdigest()[:12]}.lock"'
     box = f"command -v flock >/dev/null && set -- flock {lock}; exec \"$@\" {shlex.join(inner)}"
-    return [*ssh, "-o", "BatchMode=yes", "-o", "ForwardAgent=no", src, shlex.join(["sh", "-c", box])]
+    return [*ssh, "-n", "-a", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", src, shlex.join(["sh", "-c", box])]
 
 
 def trusted(ssh: list[str], src: str, dst: str) -> bool:
     """Whether a BatchMode login from `src` to `dst` works, asked once per host pair and kept for an hour
-    (a failure for ten minutes) in the shared locks folder; a failed one is said once, when it is asked."""
+    (a failure for ten minutes) in the shared locks folder; a failed one is said once, when it is asked. A source box
+    that does not answer at all is not kept."""
     from . import project, shared
     path, key, now = shared.root() / "copy-trust.json", f"{src} {dst}", time.time()
     seen = util.read_dict(path).get(key)
     if isinstance(seen, list) and len(seen) == 2 and now - util.as_float(seen[0], 0) < (TRUST_OK_S if seen[1] else TRUST_FAIL_S):
         return bool(seen[1])
-    hop = ["-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", f"ConnectTimeout={TRUST_CONNECT_S}"]
+    hop = ["-a", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", f"ConnectTimeout={TRUST_CONNECT_S}"]   # -a beats a caller's -A
     try:
-        rc = subprocess.run([*ssh, *hop, src, shlex.join(["ssh", *hop, dst, "true"])], stdin=subprocess.DEVNULL,
-                            capture_output=True, timeout=TRUST_TIMEOUT_S).returncode
+        rc = subprocess.run([*ssh, *hop, src, shlex.join(["ssh", *hop, dst, "true"]) + " || exit 3"],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=TRUST_TIMEOUT_S).returncode
     except (OSError, subprocess.SubprocessError):
         rc = SSH_FAILED
+    if rc not in (0, 3):   # the source box itself did not answer: nothing learned, ask again next time
+        print(f"ttp copy: {src} did not answer (exit {rc}); running the copy here as before", file=sys.stderr, flush=True)
+        return False
     if rc:
         print(f"ttp copy: {src} cannot log in to {dst} without a new key (exit {rc}); running the copy here as before",
               file=sys.stderr, flush=True)

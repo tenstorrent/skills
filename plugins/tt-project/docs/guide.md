@@ -2777,7 +2777,7 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   cannot resolve. No file data crosses the bridge; only the ssh control session does, and it takes no lane slot. On the box
   the rsync holds a lock per destination (`flock`, where the box has it), so a retry after the bridge drops waits for the
   first rsync to end. A BatchMode login from the source to the destination is tried first, with the result kept per host pair
-  (an hour; ten minutes after a failure). A failed login, an unknown site, an upload, a source path the box's shell would have to
+  (an hour; ten minutes after a failure; a source box that does not answer is asked again next time). A failed login, an unknown site, an upload, a source path the box's shell would have to
   expand (empty, `~`, `*`, `?`, `[`), `-e`, a caller option naming a local file (`--files-from`, `--exclude-from`, ...) or a
   filter rule reading one (`merge FILE`, `. FILE`) runs as before: through the lane for a bridge host, and rsync itself refuses
   two remote ends, so such a copy goes via a local directory.
