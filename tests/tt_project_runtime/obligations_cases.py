@@ -826,7 +826,7 @@ def _ob_handoff(p, tid, summary, status="done", handoff="done"):
 
 
 def test_an_order_is_not_kept_by_its_owner_ending_with_a_hand_off_that_leaves_acceptance_unmet(env, monkeypatch):
-    """_kept: the order's owner ended done but its checked hand-off is 'partial:', 'cells unreported:' or
+    """_kept_promise: the order's owner ended done but its checked hand-off is 'partial:', 'cells unreported:' or
     blocked, and a reply went to the chat: the order stays owed and lines() says why. A met continuation
     of that owner keeps it, as does a met hand-off."""
     import time as _t
@@ -864,7 +864,7 @@ def test_a_met_order_owner_still_keeps_the_order(env, monkeypatch):
 
 
 def test_a_delivered_obligation_is_not_closed_when_its_owner_hand_off_leaves_acceptance_unmet(env, monkeypatch):
-    """_delivered/deliver(): a reply's `delivers` names the obligation and its owner ended, but failed or
+    """_delivered_change/deliver(): a reply's `delivers` names the obligation and its owner ended, but failed or
     with a blocked hand-off: the obligation stays owed, the note says why, check() leaves it open."""
     import time as _t
     from ttp import obligations as ob
@@ -2126,7 +2126,7 @@ def test_a_default_due_never_lands_in_the_past_or_behind_an_estimator_error(env,
 
 def test_run_begun_reads_a_never_started_run_row_only_while_it_is_live_at_that_time(env):
     """A run row with no start time is a run being set up: begun while unended or ended after the
-    asked time, never begun once its setup ended before it (the walk's first_run reads it the same way)."""
+    asked time, never begun once its setup ended before it (the walk's first_run_at reads it the same way)."""
     import time
     from ttp import obligations as ob
     p = make(env)

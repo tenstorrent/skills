@@ -693,12 +693,12 @@ def record(p, oid: str, kind: str, evidence: str, task: int | None, now: float |
         if milestone is not None:
             if kind != "receipt":
                 raise ValueError("a milestone requires a receipt, not general progress")
-            msg, run_note = _record_milestone(p, o, oid, own, milestone, evidence, task, now), ""
+            msg = _record_milestone(p, o, oid, own, milestone, evidence, task, now)
         elif kind == "progress":
             if own is None:
                 raise ValueError("progress is recorded by an owner task, from its run")
             _record_progress(own, evidence, now)
-            msg, run_note = f"progress on {oid} recorded for #{task}", ""
+            msg = f"progress on {oid} recorded for #{task}"
         else:
             msg, run_note = _record_receipt(p, o, oid, own, evidence, task, landing, now)
         p.db.set_kv(KV, st)
@@ -1516,7 +1516,7 @@ PROMISE_DATE_MAX_D = 14   # a named date further ahead is a misread: only its cl
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
 
-def _text_sentences(text: str) -> list[str]:
+def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text or "") if s.strip()]
 
 
@@ -1545,7 +1545,7 @@ def commitments(text: str) -> list[str]:
     harness appended (authored): a runtime footer's ETA is no promise anyone made, and never a plan on a
     condition that names no time ("if the rerun passes, I'll post the numbers")."""
     out = []
-    for s in _text_sentences(authored(text)):
+    for s in _sentences(authored(text)):
         if s.endswith("?") or OFFER_RE.search(s):
             continue
         timed = _has_time(s)
