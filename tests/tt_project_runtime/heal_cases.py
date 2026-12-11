@@ -5037,3 +5037,22 @@ def test_heal_unknown_clock_stays_paused_through_many_short_dark_wakes(env, monk
         clock["mono"] += 2
     assert len(p.db.kv("host_sleeps")) == 1
     assert "could not tell" not in str(_heal_told(p))
+
+
+@pytest.mark.parametrize("route, severity", [
+    ("ssh: connect to host 127.0.0.1 port 2247: Connection refused", "normal"),
+    ("Connection to localhost port 2247 timed out", "normal"),
+    ("ssh: connect to host box-a.example port 22: Connection refused", "high"),
+    ("chip 0 missing", "high"),
+])
+def test_heal_unknown_behind_the_workstation_tunnel_goes_to_the_coordinator_at_normal(env, route, severity):
+    """Only a route-only failure through a loopback forward is quiet; a direct route or any other failure stays high."""
+    from ttp import heal
+    p, d, up = _heal_setup(env, fix=None, unknown_cap_s=600, escalate="coordinator")
+    spec, now = _heal_spec(p), time.time()
+    dark = dict(spec, check=f"echo '{route}'; exit 255")
+    heal.run(d, "svc", dark, now)
+    assert "coordinator told" in heal.run(d, "svc", dark, now + 601)[0]
+    (event,) = [e for e in _heal_told(p)[1] if ":unknown:" in e["fingerprint"]]
+    assert event["severity"] == severity
+    assert ("workstation tunnel is down" in event["text"] and "reconnects by itself" in event["text"]) == (severity == "normal")

@@ -1557,12 +1557,19 @@ def _heal_observe(db: Any, fp: str, text: str, now: float, severity: str = "high
              (now, "daemon", "observation", fp, severity, text, "queued"))
 
 
+def _via_tunnel(spec: dict, out: str) -> bool:
+    """The route that failed is a loopback forward (the workstation's tunnel, which reconnects by itself)."""
+    from . import spillhealth   # checkspill imports this module, so not at the top
+    return bool(spillhealth._LOOP.search(out or "")) or bool(spec.get("host")) and spillhealth._loopback(spec["host"], out or "")
+
+
 def _tell_unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str, now: float) -> str:
     """A check not watching a whole box that stayed unknown for unknown_cap_s: one message to escalate_to()
     with its last output and what blocks it. Returns who was told."""
     last = next((ln.strip() for ln in reversed((out or "").splitlines()) if ln.strip()), "")
+    tunnel = bool(st.get("route_only")) and _via_tunnel(spec, out)
     blocker = (f"exit {rc}" + (", only its route failing" if st.get("route_only") else "")
-               + (f": {last[:200]}" if last else ""))
+               + (": the workstation tunnel is down" if tunnel else "") + (f": {last[:200]}" if last else ""))
     text = (f"Heal check {name} could not tell for {_dark_s(host.p.db, st, now) / MINUTE_S:.0f} min ({blocker}); "
             f"nothing is fixed or escalated on it until it can. Last check: {(out or '(no output)')[-300:]}")
     paged = _heal_page(host, name, spec, st, "paged_unknown", text.replace(
@@ -1572,7 +1579,9 @@ def _tell_unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str,
         return f"{paged} told"
     if escalate_to(host, spec) == "coordinator":
         _heal_observe(host.p.db, f"{STATE_KEY}{name}:unknown:{float(st['unknown_since']):.0f}",
-                 text + " Repair the check or what blocks it within the charter.", now)
+                      text + (" The tunnel reconnects by itself and the check resumes when it does; nothing here can repair it."
+                              if tunnel else " Repair the check or what blocks it within the charter."),
+                      now, "normal" if tunnel else "high")
         return "coordinator told"
     host.alert(f"heal-unknown:{name}", text, "normal", every_s=0)
     return "user told"
