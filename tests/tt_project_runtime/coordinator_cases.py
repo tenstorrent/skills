@@ -25057,3 +25057,85 @@ def test_a_leading_stamp_across_midnight_is_read_as_the_nearest_clock_time():
     text, why = timefmt.send_stamped("00:01 PST rows in.", tz, before)
     assert text == "23:58 PST rows in." and "3m ahead of" in why, (text, why)
     assert timefmt.send_stamped("25:10 PST rows in.", tz, before) == ("25:10 PST rows in.", "")
+
+
+def _stuck_task(db, title="waits on a mac bridge forward", resource="box-a", reason="after 3 tries: no route"):
+    """A task blocked with no anchor (no ask, time, resource or probe): the kind a skip left to a turn."""
+    t = db.add_task(title, labels=[f"resource:{resource}"] if resource else [])
+    db.update_task(t, status="blocked", blocked_reason=reason)
+    return t
+
+
+def test_blocker_sweep_skips_a_stuck_task_on_a_known_outage_until_the_outage_ends(env, monkeypatch):
+    """A stuck task whose machine has an open known outage ends without a turn; a model sweep still runs once
+    the outage is gone, and at 24 h; a new stuck item still starts a turn that names only it."""
+    from ttp import machine_ledger as ml, machines as mm
+    p = make(env)
+    mm.add("box-a", tags="device")
+    ids = {}
+
+    def before(db, t0, got):
+        ml.set_outage("box-a", "tray swap", "ops", "3d", now=t0)
+        ids["stuck"] = _stuck_task(db)
+    d, db, t0, at, run, got = _held_sweep(p, monkeypatch, before)
+    eid, recs = run(t0 + 6 * 3600 + 60)
+    assert eid is None and f"task:{ids['stuck']}" in dict(recs[0]["items"]), "the outage is the end: no turn"
+    assert dict(recs[0]["items"])[f"task:{ids['stuck']}"].startswith("known cause: known outage on box-a")
+    new = _stuck_task(db, "another stuck one", resource="")
+    eid, _ = run(t0 + 12 * 3600 + 120)
+    assert eid, "a new stuck item with no end starts a turn"
+    db.update_task(new, status="cancelled")
+    ml.clear_outage("box-a", "ops", now=t0 + 13 * 3600)
+    eid, _ = run(t0 + 19 * 3600)
+    assert eid, "the outage is over: the item has no end and a turn judges it"
+
+
+def test_blocker_sweep_skips_a_still_blocked_outcome_until_its_next_check(env, monkeypatch):
+    """The last model sweep's still_blocked (condition, start_after ahead, item unchanged) is an end until that
+    start_after; a changed item or the start_after itself wakes the model."""
+    from ttp import sweep
+    p = make(env)
+    ids = {}
+    d, db, t0, at, run, got = _held_sweep(p, monkeypatch, lambda db, t0, g: ids.update(stuck=_stuck_task(db, resource="")))
+    sweep.record(db, {"id": ids["stuck"], "outcome": "still_blocked", "until": "the bridge forward is back",
+                      "until_probe": "test -e out/bridge"}, t0 + 20 * 3600, t0 + 60)
+    eid, recs = run(t0 + 6 * 3600 + 60)
+    assert eid is None and dict(recs[0]["items"])[f"task:{ids['stuck']}"].startswith("still blocked until ")
+    db.update_task(ids["stuck"], blocked_reason="after 4 tries: a different error")
+    eid, _ = run(t0 + 12 * 3600 + 120)
+    assert eid, "the item changed since the outcome: a turn judges it"
+
+
+def test_blocker_sweep_still_blocked_outcome_ends_at_its_start_after(env, monkeypatch):
+    from ttp import sweep
+    p = make(env)
+    ids = {}
+    d, db, t0, at, run, got = _held_sweep(p, monkeypatch, lambda db, t0, g: ids.update(stuck=_stuck_task(db, resource="")))
+    sweep.record(db, {"id": ids["stuck"], "outcome": "still_blocked", "until": "the bridge forward is back"},
+                 t0 + 7 * 3600, t0 + 60)
+    eid, _ = run(t0 + 6 * 3600 + 60)
+    assert eid is None
+    eid, _ = run(t0 + 12 * 3600 + 120)
+    assert eid, "its start_after came: the model sweeps it again"
+    eid, _ = run(t0 + 40 * 3600)
+    assert eid, "a model sweep runs at least every 24 h"
+
+
+def test_blocker_sweep_skips_a_fleet_hold_this_project_checks_while_its_probe_says_not_yet(env, monkeypatch):
+    from ttp import fleethold, machines as mm, pauseends, sweep
+    p = make(env)
+    mm.add("box-a", tags="device")
+
+    def before(db, t0, got):
+        fleethold.set_hold("box-a", "reserved for another team", "coordinator", p.name,
+                           {"end_when": "test -e out/handed-back"}, now=t0)
+    d, db, t0, at, run, got = _held_sweep(p, monkeypatch, before)
+    key = f"{pauseends.FLEET_PREFIX}box-a"
+    for ts in (t0 + 6 * 3600 + 60, t0 + 12 * 3600 + 120):
+        db.set_kv(sweep.PAUSE_PROBES_KEY, {key: {"probe": "test -e out/handed-back", "rc": 1, "at": ts - 60}})
+        eid, recs = run(ts)
+        assert eid is None, "the hold's probe answered not yet a minute ago: no turn"
+    assert any(k.startswith("resource:") and v.startswith("probe: end_when") for k, v in recs[-1]["items"])
+    db.set_kv(sweep.PAUSE_PROBES_KEY, {key: {"probe": "test -e out/handed-back", "rc": 2, "at": t0 + 18 * 3600}})
+    eid, _ = run(t0 + 18 * 3600 + 180)
+    assert eid, "a broken probe needs a turn"

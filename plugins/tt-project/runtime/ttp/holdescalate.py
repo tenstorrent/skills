@@ -28,6 +28,7 @@ from .util import task_labels
 
 KIND = "hold_escalate"
 KEY = "holdescalate:episodes"   # kv: {"<task>:<hold start>": {"at": escalated, "rule", "safe"}}
+QUIET_KEY = "holdescalate:quiet"   # kv: {"<task>": {"why", "seen"}} of holds kept quiet by known_cause
 KEEP_S = 7 * 86400
 DEFAULTS = {k: DEFAULT_CONFIG["coordinator"][k] for k in ("hold_escalate_min", "hold_proceed_min")}
 OUTSIDE = "an outside wait"   # a deferral on a start_when probe: it starts itself once the outside condition holds
@@ -58,6 +59,29 @@ def _hold(db: DB, t: dict, now: float) -> dict | None:
         return {"kind": "deferred", "start": d.get("since") or float(t["created"] or now), "reason": reason,
                 "probe": bool(d.get("when")), "cls": convgate.stored_class(t)}
     return None
+
+
+def known_cause(db: DB, t: dict, now: float) -> str | None:
+    """Why the task's hold has a known end already, or None: a machine it sits on has an open known outage
+    (waitgate.outage_hold), or one of its resources is paused by the user or by a pause with an `end_when`
+    probe. It is quiet until the outage's end or the pause's probe passes."""
+    from . import effort, machine_ledger, waitgate
+    probe = anchors.probe_wait(t) or ""
+    if (down := waitgate.outage_hold(t, {"retry_when": probe}, now)):
+        return f"known outage on {down[0]}"
+    names = effort._resource_names(t)
+    for res, v in sorted(db.paused_resources().items()):
+        if (v.get("by") == "user" or v.get("end_when")) and any(
+                n == res or machine_ledger.on_machine(res)(n) for n in names):
+            return f"{'user pause' if v.get('by') == 'user' else 'pause with an end probe'} on {res}"
+    return None
+
+
+def daily_line(db: DB, now: float) -> str:
+    """The daily review's one line: the holds that raised no wake in the last day for a known outage or pause."""
+    got = {k: v for k, v in (db.kv(QUIET_KEY, {}) or {}).items() if now - float(v.get("seen") or 0) < 86400}
+    return ("Holds quiet under a known outage or pause, 24 h: "
+            + ("; ".join(f"#{k} ({v['why']})" for k, v in sorted(got.items(), key=lambda kv: int(kv[0]))) or "none"))
 
 
 def _on_open_task(db: DB, t: dict) -> bool:
@@ -138,6 +162,7 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
     ordered = blockledger._ordered(db, held)
     state = {k: v for k, v in (db.kv(KEY, {}) or {}).items()
              if isinstance(v, dict) and now - float(v.get("at") or 0) < KEEP_S}
+    quiet = {k: v for k, v in (db.kv(QUIET_KEY, {}) or {}).items() if now - float(v.get("seen") or 0) < 86400}
     out = []
     for t in held:
         if t["id"] not in ordered or not (h := _hold(db, t, now)) or now - h["start"] < esc_s:
@@ -146,6 +171,10 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
             continue
         if h["kind"] == "blocked" and (probe := anchors.probe_wait(t)) and not DETACH_CHECK.search(probe):
             continue   # it waits on its own probe (exit 1: not yet): the sweep requeues it when that passes
+        if why := known_cause(db, t, now):   # a known outage or pause ends it: no wake until that ends
+            if (was := quiet.get(str(t["id"]))) is None or was["why"] != why or now - float(was["seen"]) > 3600:
+                quiet[str(t["id"])] = {"why": why, "seen": now}   # seen moves hourly: no write per tick
+            continue
         rule = blockledger.rule_of(h["reason"])
         safety = OUTSIDE if h.get("probe") or h.get("cls") else blockledger.safety_of(f"{rule} {h['reason']}", "")
         mins = int((now - h["start"]) / 60)
@@ -186,4 +215,6 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
                 out.append({"task": t["id"], "rule": rule, "minutes": mins, "safety": safety, "did": "proceeded"})
     if state != (db.kv(KEY, {}) or {}):
         db.set_kv(KEY, state)
+    if quiet != (db.kv(QUIET_KEY, {}) or {}):
+        db.set_kv(QUIET_KEY, quiet)
     return out

@@ -422,3 +422,42 @@ def test_hold_escalate_leaves_a_blocked_task_on_its_own_retry_when_probe_alone(e
     assert {p.db.task(t)["status"] for t in (anchored, unanchored)} == {"blocked"}
     assert [e["task"] for e in _he_events(p)] == [bare]
     assert p.db.task(bare)["status"] == "queued"
+
+
+def _he_on(p, now, resource, minutes=40, reason="waiting for the shipping window to open"):
+    t = _he_hold(p, now, minutes, reason)
+    p.db.update_task(t, labels=[f"resource:{resource}"])
+    return t
+
+
+def test_hold_escalate_stays_quiet_while_the_holds_machine_has_a_known_outage(env):
+    from ttp import holdescalate as he, machine_ledger as ml, machines as mm
+    p = make(env)
+    mm.add("box-a", tags="device")
+    now = time.time()
+    t = _he_on(p, now, "box-a")
+    ml.set_outage("box-a", "tray swap", "ops", "1d", now=now)
+    for step in (0, 600, 3600):
+        assert he.run(p.db, {}, now + step) == []
+    assert _he_events(p) == [] and p.db.task(t)["status"] == "blocked"
+    assert "#%d (known outage on box-a)" % t in he.daily_line(p.db, now + 3600)
+    ml.clear_outage("box-a", "ops", now=now + 7200)
+    he.run(p.db, {}, now + 7300)
+    assert len(_he_events(p)) == 1, "the outage ended: the hold escalates as before"
+
+
+def test_hold_escalate_stays_quiet_under_a_user_pause_and_a_pause_with_an_end_probe(env):
+    from ttp import coordinator as coord, holdescalate as he
+    p = make(env)
+    now = time.time()
+    coord.pause_resource(p, "board-u", True, reason="hold for the user", by="user")
+    coord.pause_resource(p, "board-c", True, reason="repair", by="coordinator", end={"end_when": "test -e out/fixed"})
+    coord.pause_resource(p, "board-x", True, reason="no end given", by="coordinator")
+    quiet = [_he_on(p, now, r) for r in ("board-u", "board-c")]
+    loud = _he_on(p, now, "board-x")
+    he.run(p.db, {}, now)
+    text = " ".join(e["text"] for e in _he_events(p))
+    assert f"#{loud}" in text and not any(f"#{q} " in text for q in quiet), text
+    line = he.daily_line(p.db, now)
+    assert f"#{quiet[0]} (user pause on board-u)" in line and "pause with an end probe on board-c" in line
+    assert he.daily_line(p.db, now + 2 * 86400).endswith("none")
