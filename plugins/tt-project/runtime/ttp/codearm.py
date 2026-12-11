@@ -7,7 +7,8 @@ Setting, under the code route it builds on (`route.code_sonnet`; off when that r
    "glm": {"provider": "chat", "model": "<chat model>", "effort": "max", "harness": "claude-code"},
    "glm_seed": "",                                     # the coin's seed: a new seed re-deals new tasks only
    "glm_cap": {"start": 4, "min": 1, "max": 8},        # concurrent runs on the arm, moved by refusals
-   "glm_guard_pts": 10, "glm_guard_min": 15}           # the switch-back guard
+   "glm_guard_pts": 10, "glm_guard_min": 15,           # the switch-back guard
+   "glm_fix_claude": true}                             # a review fix of TT-served work runs on Claude (false: stays)
 The arm has the shape of a `route.device_ab_shadow` arm. A live arm run needs a guarded harness (HARNESSES: one whose
 command layer enforces glmguard's side-effect guard); on any other harness `glm_share` is treated as 0 and tasks
 keep their normal route (refusal logs why once). Claude Code is not one: GLM there is untested live.
@@ -74,6 +75,7 @@ CONCLUSION = re.compile(r"(?mi)^\s*conclusion:")
 # deep thinking (user's rollout rule): kept off the arm model-free, since a dry-run GLM run decided one itself.
 JUDGMENT = re.compile(r"(?i)\bweigh(?:s|ing)?\b|\btrade-?offs?\b|\bno (?:measurements?|data|evidence)\b[^.\n]{0,40}"
                       r"\bsettles?\b|\b(?:decide|choose)\s+(?:between|which design|the (?:design|policy|default))\b")
+FIX_WHY = "fix round of GLM-served work"   # a review fix of a GLM-arm lineage given to Claude (glm_fix_claude)
 REVERT_TITLE = re.compile(r"^Revert #(\d+)\b")
 REVERT_S = 3 * 86400.0
 WINDOW_S = 7 * 86400.0              # the table's and the guard's window
@@ -113,6 +115,7 @@ def settings(cfg: dict, policy: list | None = None) -> dict | None:
             "effort": str(arm.get("effort") or "max"), "harness": str(arm.get("harness") or "claude-code"),
             "seed": str(arm.get("seed") or got.get("glm_seed") or ""), "glm_work": bool(glmwork.settings(cfg)),
             "cap": {"start": min(hi, max(lo, int(num_in(c.get("start"), 1, 64, CAP["start"])))), "min": lo, "max": hi},
+            "fix_claude": got.get("glm_fix_claude") is not False,
             "pts": num_in(got.get("glm_guard_pts"), 0, 100, GUARD_PTS),
             "min_tasks": int(num_in(got.get("glm_guard_min"), 1, 10000, GUARD_MIN))}
 
@@ -337,6 +340,15 @@ def lineage_why(db, root: int, parent: dict) -> str:
     return f"{got} (follows #{root})"[:300]
 
 
+def fix_to_claude(db, s: dict, task: dict, parent: dict, prev: int) -> bool:
+    """Whether `task`, a review fix (chaincap.is_review_fix) after task `prev`, runs on Claude: the setting
+    `glm_fix_claude` (default on) says so when `prev` was served by a TT model (its lineage's nearest recorded arm
+    `parent` is GLM) or `parent` is itself a Claude fix round of such work; a pin the user requires keeps the lineage arm."""
+    from . import chaincap, failover
+    on_tt = (parent["arm"] == "glm" and _served_arm(db, prev, "glm") == "glm") or str(parent.get("why") or "").startswith(FIX_WHY)
+    return bool(s.get("fix_claude") and on_tt and chaincap.is_review_fix(task) and not failover.required(db, task))
+
+
 def choose(db, cfg: dict, task: dict | None, tier: str, picked: dict | None = None, peek: bool = False,
            policy: list | None = None) -> dict | None:
     """This run's arm: {"arm" (recorded, stable), "run" ("glm", "sonnet", "opus" or "claude": what this run
@@ -358,6 +370,8 @@ def choose(db, cfg: dict, task: dict | None, tier: str, picked: dict | None = No
         mid, ignored = user_arm(db, task)
         if mid and not stays(db, cfg, task, tier, picked, policy):   # the user's order: no coin, no lineage
             got = {"arm": "glm", "why": f"user msg #{mid}", "seed": s["seed"], "ts": time.time()}
+        elif parent and fix_to_claude(db, s, task, parent, ch[-2]["id"]):   # the review fix of GLM-served work (a pin the user requires wins)
+            got = {"arm": "claude", "why": f"{FIX_WHY} (follows #{ch[0]['id']})", "seed": s["seed"], "ts": time.time()}
         elif parent and not (s.get("glm_work") and parent["arm"] == "claude" and not str(
                 (recorded(db, ch[0]["id"]) or {}).get("why") or "").startswith("holdout")):
             # a covered project's follow-up of a Claude-arm change is decided afresh (its own stays, then the coin):
@@ -576,10 +590,11 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
             if q and q["t"]:
                 land_t = float(q["t"])
                 a["land_s"].append(land_t - float(root.get("created") or land_t))
-        if got or settled:   # for the model that served its last landed (else last) change, as its reverts are
-            d = out[_served_arm(db, (lands or ids)[-1], arm)]
+        if got or settled:   # for the model that served its last landed (else last) change, as its reverts are; a Claude fix round of GLM work counts as the GLM arm's, never in one round
+            rescued = any(str((recorded(db, i) or {}).get("why") or "").startswith(FIX_WHY) for i in ids)
+            d = out["glm" if rescued else _served_arm(db, (lands or ids)[-1], arm)]   # Claude's rescue is the GLM work's miss
             d["decided"] += 1
-            d["one_round"] += got and fixes <= 1
+            d["one_round"] += got and fixes <= 1 and not rescued
         base = land_t or float(root.get("created") or 0)
         for i in ids:
             if i in reverts and reverts[i] - base <= REVERT_S:

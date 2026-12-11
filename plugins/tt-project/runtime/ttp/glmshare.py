@@ -454,7 +454,7 @@ KEEPERS = {"coordinator turn": True, "review": True, "plan": True, "deep": True,
            "person:conclusion": True, "holdout": True, "untrusted": True, "pin": True,
            "bounced": True, "device": True, "policy files": False, "lineage misses": False, "rerun after a fallback": False,
            "conclusion floor": False, "verdict wording": False, "retry": False, "urgent": False, "kind off the list": False,
-           "unrecorded": False, "quota split": False, CAPACITY_KEEPER: False}
+           "unrecorded": False, "quota split": False, "fix round": False, CAPACITY_KEEPER: False}
 SKIPS = ("wait_skipped_urgent", "wait_skipped_exempt")   # capacity causes where the start did not wait for GLM's window
 CAPACITY = ("quota", "paced", "busy_wait_expired")   # route fallbacks for GLM having no room, not a rule keeping it off
 LIMITED = ("rate_limit", "busy")   # the endpoint's own 429 or a held gate: GLM had no room for the run, read as capacity in the report only
@@ -462,7 +462,7 @@ _WHY = (("policy", "policy files"), ("lineage", "lineage misses"), ("needs opus"
         ("needs_opus", "needs_opus bounce"), ("person", "person"), ("untrusted", "untrusted"),
         ("conclusion", "conclusion floor"), ("design", "design or optimization"), ("optim", "design or optimization"),
         ("verdict", "verdict wording"), ("deep", "deep"), ("retry", "retry"), ("urgent", "urgent"), ("pin", "pin"),
-        ("device", "device"), ("bounced", "bounced"), ("holdout", "holdout"), ("user_ordered", "user-ordered"))
+        ("device", "device"), ("bounced", "bounced"), ("holdout", "holdout"), ("user_ordered", "user-ordered"), ("fix round", "fix round"))
 
 
 def _person(task: dict) -> str:

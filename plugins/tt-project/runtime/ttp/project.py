@@ -818,7 +818,7 @@ EXTRA_KEYS = {
     "model_bench": {"terminalbench"},
     # route: run-class routing (runclass.py). code_sonnet: {"share", "kinds", "guard", "guard_pts", "guard_clear_days", "alarm_p"} or false, the code
     # route and its daily guard (runclass.guard_run), plus its GLM arm (codearm.py: "glm_share", "glm" {"provider",
-    # "model", "effort", "harness"}, "glm_seed", "glm_cap" {"start", "min", "max"}, "glm_guard_pts", "glm_guard_min"); glm_work: the GLM work route (glmwork.py: "on", "model", "provider",
+    # "model", "effort", "harness"}, "glm_seed", "glm_cap" {"start", "min", "max"}, "glm_guard_pts", "glm_guard_min", "glm_fix_claude" (false: a review fix of GLM-served work stays on the GLM arm)); glm_work: the GLM work route (glmwork.py: "on", "model", "provider",
     # "effort", "harness", "holdout", "holdout_held", "seed", "kinds", "keep_urgent", "untrusted_ok", "scope" (single_defect: only one-defect code repairs go to the arm), "fallback" {"provider", "model", "effort"},
     # "min_tasks", "worse_pts", "bounce" (false: a GLM hand-off asking for Opus or deep stands, glmwork.bounce_reason)); core_cheap: {class: {"model", "effort"} | false} or false. Both
     # are account keys too (ACCOUNT_KEYS): the account's value first, the project's own over it. classes,

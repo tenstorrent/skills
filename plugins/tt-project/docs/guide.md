@@ -1388,7 +1388,9 @@ any kind, no protected class (urgent, device, optimization or performance, concl
 no user order and no `code_arm: claude` line takes the coin; anything else, or anything in doubt, stays on
 Claude. The coin is a hash of the seed and task id, recorded once per task (`ttp task show` prints `code route
 arm: ...`, the run note's route entry carries `code_arm`), and a follow-up (continue or review fix) keeps its
-lineage's arm. Reviews, plans, questions, verdicts, conclusions and coordinators never take it. A run on the
+lineage's arm, except that a review fix of GLM-served work runs on Claude (recorded as arm `claude`, why "fix round
+of GLM-served work", and so are the later rounds after it; the switch-back guard counts the lineage as a GLM task that did not land in one round) unless the user's pin on it is required or a TT model did not serve the work it fixes;
+`"glm_fix_claude": false` keeps the fix on the GLM arm. Reviews, plans, questions, verdicts, conclusions and coordinators never take it. A run on the
 arm that needs deep thinking or a person hands off `{"status": "blocked", "needs_opus": "<reason>"}` and pushes
 nothing: the daemon requeues the task on Opus with no attempt spent and no fault counted against the
 provider, and logs the reason. `mini-swe-agent` is the only live harness: its command layer is a model-free

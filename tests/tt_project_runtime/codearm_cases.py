@@ -117,7 +117,6 @@ def test_a_bounce_keeps_the_task_on_opus_after(env):
     assert runclass.code_route(cfg, t, None, codearm.code_state({}, got)) == (None, "needs_opus")
 
 
-
 def test_a_glm_guarded_run_that_fell_back_to_core_and_asks_for_opus_bounces_once_to_opus(env, tmp_path):
     """A run routed to GLM whose endpoint fell back to a cheaper core model before it started still runs under
     the GLM guard; its guard's `needs_opus` hand-back is a bounce (requeued on the core provider at Opus), not a
@@ -2326,7 +2325,6 @@ def test_a_project_the_glm_work_route_covers_has_no_policy_file_stay_or_refusal_
     assert codearm.settings(covered) is None   # an unguarded harness still turns it off
 
 
-
 def test_a_covered_follow_up_of_a_claude_arm_change_is_decided_afresh_except_in_the_holdout(env):
     from ttp import chaincap, codearm
     p = make(env)
@@ -3906,7 +3904,6 @@ def test_a_refusal_off_the_glm_arm_is_neither_recorded_nor_ends_the_run(tmp_path
     assert "goes back to Opus" in glmguard.refused(rd, "`ttp upstream` is not allowed", cfg=off) and glmguard.hit_reason(rd)
 
 
-
 def _glm_staged(monkeypatch, tmp_path, cmd, run=True):
     """The hook's verdict on `cmd` in a GLM run and, if `run` and it passes, the command it lets run, run in bash:
     (hook decision, exit code, output); a refusal is never run."""
@@ -4736,3 +4733,144 @@ def test_glm_guard_reads_a_slurm_field_list_as_no_remote_write(cmd, want, tmp_pa
     wt, rd = _gg_run(tmp_path)
     why = glmguard.shell_refusal(cmd, str(wt), str(rd), {**_GG_RUN_ENV, "TMPDIR": str(rd / "tmp")})
     assert (glmguard.REMOTE_WHY in (why or "")) == bool(want), (cmd, why)
+
+
+def _ca_fix(p, root, labels=(), title="Fix review #9: tidy"):
+    from ttp import chaincap
+    fix = p.db.add_task(title, "", kind="code", tier="standard", priority=3, budget_usd=1.0)
+    p.db.x("UPDATE tasks SET labels=? WHERE id=?",
+           (json.dumps([f"continues:{root['id']}", "review_fix:9", *labels]), fix))
+    assert chaincap.is_review_fix(p.db.task(fix))
+    return p.db.task(fix)
+
+
+def test_a_review_fix_of_glm_served_work_runs_on_claude_and_is_recorded_as_claude(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg()
+    root = _ca_task(p)
+    assert codearm.choose(p.db, cfg, root, "standard")["arm"] == "glm"
+    fix = _ca_fix(p, root)
+    got = codearm.choose(p.db, cfg, fix, "standard")
+    assert (got["arm"], got["run"]) == ("claude", "claude")
+    assert got["why"] == f"{codearm.FIX_WHY} (follows #{root['id']})"
+    assert codearm.recorded(p.db, fix["id"])["arm"] == "claude"   # what the share report reads
+    again = _ca_fix(p, p.db.task(fix["id"]))   # the next round keeps its Claude parent's arm
+    assert codearm.choose(p.db, cfg, again, "standard")["arm"] == "claude"
+
+
+def test_a_review_fix_of_claude_served_work_and_a_plain_continue_are_unchanged(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg()
+    root = _ca_task(p)
+    p.db.set_kv(f"{codearm.ARM_KV}{root['id']}", {"arm": "claude", "why": "policy: x", "seed": "", "ts": 1.0})
+    got = codearm.choose(p.db, cfg, _ca_fix(p, root), "standard")
+    assert got["arm"] == "claude" and got["why"] == f"policy: x (follows #{root['id']})"
+    g = _ca_task(p)
+    assert codearm.choose(p.db, cfg, g, "standard")["arm"] == "glm"
+    cont = p.db.add_task("continue: tidy", "", kind="code", tier="standard", priority=3, budget_usd=1.0)
+    p.db.x("UPDATE tasks SET labels=? WHERE id=?", (json.dumps([f"continues:{g['id']}"]), cont))
+    assert codearm.choose(p.db, cfg, p.db.task(cont), "standard")["arm"] == "glm"
+
+
+def test_glm_fix_claude_false_keeps_the_review_fix_on_the_glm_arm(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_fix_claude=False)
+    root = _ca_task(p)
+    codearm.choose(p.db, cfg, root, "standard")
+    got = codearm.choose(p.db, cfg, _ca_fix(p, root), "standard")
+    assert got["arm"] == "glm" and not got["why"].startswith(codearm.FIX_WHY)
+
+
+def test_a_required_pin_keeps_the_review_fix_on_its_lineage_arm(env):
+    from ttp import codearm, failover
+    p = make(env)
+    cfg = _ca_cfg()
+    root = _ca_task(p)
+    codearm.choose(p.db, cfg, root, "standard")
+    fix = _ca_fix(p, root, labels=(failover.REQUIRED_LABEL,))
+    assert codearm.choose(p.db, cfg, fix, "standard")["arm"] == "glm"
+
+
+def test_a_glm_arm_task_that_ran_on_claude_keeps_its_fix_on_the_lineage_arm(env):
+    from ttp import codearm
+    p = make(env)
+    root = _ca_task(p)
+    codearm.choose(p.db, _ca_cfg(), root, "standard")
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status) VALUES(?,?,?,?,?,?,?)",
+           (root["id"], "worker", "claude", "claude-opus-5-5", time.time() - 60, time.time(), "ok"))   # a bounce: Claude wrote it
+    assert codearm.choose(p.db, _ca_cfg(), _ca_fix(p, root), "standard")["arm"] == "glm"
+
+
+def test_every_fix_round_after_a_claude_fix_stays_on_claude_with_glm_work_on(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_work=True)
+    root = _ca_task(p)
+    assert codearm.choose(p.db, cfg, root, "standard")["arm"] == "glm"
+    prev = root
+    for _ in range(3):
+        prev = _ca_fix(p, prev)
+        assert codearm.choose(p.db, cfg, prev, "standard")["arm"] == "claude"
+
+
+def test_a_claude_fix_round_is_a_run_on_the_claude_arm_the_daemon_keeps_on_core_and_the_share_report_names(env):
+    from ttp import codearm, daemon, glmshare, policyfiles
+    p = make(env)
+    (p.harness / policyfiles.FILE).write_text("src/policy_module.py\n")
+    cfg = _ca_cfg(glm={**_CA_GLM, "harness": "mini-swe-agent"})
+    d = daemon.Daemon.__new__(daemon.Daemon)
+    d.p, d.cfg = p, cfg
+    d._model_pick = lambda *a, **k: None
+    root = _ca_task(p)
+    codearm.choose(p.db, cfg, root, "standard")
+    assert d._route(root, "standard", None, 1.0, cls="light")[codearm.KEY] == "glm"
+    fix = _ca_fix(p, root)
+    assert d._route(fix, "standard", None, 1.0, cls="light") is None   # not routed to the TT model: core, i.e. Claude
+    arm = d._code_arm(fix, "standard", None)
+    assert (arm["arm"], arm["run"]) == ("claude", "claude")
+    run = {"role": "worker", "provider": "claude", "model": "claude-opus-5-5",
+           "note": json.dumps({codearm.KEY: {"arm": arm["arm"], "why": arm["why"]}})}
+    assert glmshare.keeper(p, cfg, run, fix, {}) == "fix round" and glmshare.KEEPERS["fix round"] is False
+
+
+def test_a_glm_lineage_landed_by_a_claude_fix_round_counts_for_glm_but_not_in_one_round(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg()
+    now = time.time()
+    root = _ca_task(p)
+    codearm.choose(p.db, cfg, root, "standard")
+    fix = _ca_fix(p, root)
+    assert codearm.choose(p.db, cfg, fix, "standard")["arm"] == "claude"
+    p.db.x("UPDATE tasks SET status='failed' WHERE id=?", (root["id"],))
+    p.db.x("UPDATE tasks SET status='done' WHERE id=?", (fix["id"],))
+    p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated,landed_sha) VALUES(?,?,?,?,?,?,?,?)",
+           (fix["id"], "b", "h", "main", "landed", now, now, "abc"))
+    for t, arm in ((root, "glm"), (fix, "claude")):
+        p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?,?)",
+               (t["id"], "worker", *_ca_served(arm), now - 60, now - 30, "ok", 0.0, "{}"))
+    arms = codearm.day_table(p.db, cfg, now - 86400, now + 1)["arms"]
+    assert (arms["glm"]["decided"], arms["glm"]["landed"], arms["glm"]["one_round"]) == (1, 1, 0)
+    assert arms["claude"]["decided"] == 0
+
+
+def test_a_claude_rescue_of_a_glm_continue_in_a_claude_root_lineage_counts_for_glm(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg()
+    now = time.time()
+    root = _ca_task(p)
+    p.db.set_kv(f"{codearm.ARM_KV}{root['id']}", {"arm": "claude", "why": "person", "seed": "", "ts": now})
+    mid = p.db.add_task("continue: tidy", "", kind="code", tier="standard", priority=3, budget_usd=1.0)
+    p.db.x("UPDATE tasks SET labels=? WHERE id=?", (json.dumps([f"continues:{root['id']}"]), mid))
+    p.db.set_kv(f"{codearm.ARM_KV}{mid}", {"arm": "glm", "why": "coin", "seed": "", "ts": now})
+    fix = _ca_fix(p, p.db.task(mid))
+    assert codearm.choose(p.db, cfg, fix, "standard")["arm"] == "claude"
+    p.db.x("UPDATE tasks SET status='done' WHERE id IN (?,?,?)", (root["id"], mid, fix["id"]))
+    p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated,landed_sha) VALUES(?,?,?,?,?,?,?,?)",
+           (fix["id"], "b", "h", "main", "landed", now, now, "abc"))
+    arms = codearm.day_table(p.db, cfg, now - 86400, now + 1)["arms"]
+    assert (arms["glm"]["decided"], arms["glm"]["one_round"], arms["claude"]["decided"]) == (1, 0, 0)
