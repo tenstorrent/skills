@@ -44,6 +44,7 @@ import signal
 import time
 from pathlib import Path
 
+from . import jobstop
 from .db import load_result
 from .project import Project, write_json
 
@@ -203,6 +204,7 @@ def why_not(p: Project, task: int, pid: int, guarded: set[int] | None = None) ->
 
 
 GUARDED = "the caller, one of its ancestors, a running worker or the daemon"
+DETACHED_REFUSAL = "a `ttp detach` job's process: stop it with `ttp detach --stop`"
 
 
 def _device_why(p: Project, pid: int) -> str | None:
@@ -214,7 +216,7 @@ def _device_why(p: Project, pid: int) -> str | None:
 
 def _untouchable(p: Project, pid: int, env: dict) -> str | None:
     if env.get("TTP_DETACHED"):
-        return "a `ttp detach` job's process: stop it with `ttp detach --stop`"
+        return DETACHED_REFUSAL
     return _device_why(p, pid)
 
 
@@ -377,6 +379,15 @@ def stop(p: Project, task: int, pids=None, by: str = "ttp leftover-procs --stop"
                 + (" with a running run" if running else "") + ": a running task's processes are its own to stop"}
     guarded = _guarded(p)
     own, refused = task_procs(p, task, pids, guarded)
+    if pids is not None:
+        for t in refused:
+            if t["why"] != DETACHED_REFUSAL:
+                continue
+            env = _read_env(t["pid"])
+            if (env.get("TTP_DETACHED")
+                    and (rc := env.get(jobstop.JOB_ENV)) and not jobstop.group_of(Path(rc))):
+                t["why"] = (f"a `ttp detach` job's process whose job group is gone: "
+                            f"stop it with `ttp detach --stop-pids {t['pid']}`")
     own, kept = with_groups(p, task, own, guarded)
     if dry:
         return {"stopped": own, "refused": refused, "group_refused": kept, "dry": True}

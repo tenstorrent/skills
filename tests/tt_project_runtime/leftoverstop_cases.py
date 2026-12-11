@@ -97,6 +97,34 @@ def test_the_sweep_leaves_a_running_a_just_ended_or_a_shared_holder_alone(env, t
         _ls_end(*procs)
 
 
+@pytest.mark.parametrize("group,command", [(4242, "ttp detach --stop"), (0, "ttp detach --stop-pids")])
+def test_stop_names_stop_pids_for_a_detached_process_whose_job_group_is_gone(
+        env, tmp_path, monkeypatch, capsys, group, command):
+    """An explicit pid whose detached job group is gone gets the pid-stop command; a live group keeps --stop."""
+    from ttp import cli, jobstop, leftoverstop
+    p = make(env)
+    monkeypatch.chdir(p.root)
+    tid, _ = _ls_task(p)
+    rc = tmp_path / "detached.rc"
+    monkeypatch.setattr(leftoverstop, "_guarded", lambda _p: set())
+    monkeypatch.setattr(leftoverstop, "task_procs", lambda *_a: ([], [{
+        "pid": 1234, "why": "a `ttp detach` job's process: stop it with `ttp detach --stop`"}]))
+    monkeypatch.setattr(leftoverstop, "_read_env", lambda _pid: {
+        "TTP_DETACHED": "1", jobstop.JOB_ENV: str(rc)})
+    calls = []
+    monkeypatch.setattr(jobstop, "group_of", lambda path: calls.append(path) or group)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["leftover-procs", "--stop", str(tid), "--pid", "1234", "--dry-run"])
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "refused pid 1234" in err
+    assert command in err
+    if group:
+        assert "ttp detach --stop-pids" not in err
+    else:
+        assert "`ttp detach --stop`" not in err
+        assert calls == [rc]
+
+
 def test_stop_route_ends_an_ended_task_s_leftovers_and_refuses_what_it_cannot_attribute(env, tmp_path, capsys,
                                                                                         monkeypatch):
     """`ttp leftover-procs --stop <task>` stops a cancelled task's own lane holder and prints it; named pids
