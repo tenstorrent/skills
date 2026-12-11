@@ -1396,6 +1396,8 @@ def digest_lines(db: DB, event_ids: list[int], now: float | None = None, cfg: di
     out.extend(probe_stall_lines(db, now))
     if n := planned_deferrals(db, now):
         out.append(f"planned deferrals: {n}")
+    if line := anchors.unanchored_line(anchors.unanchored(db, now)):
+        out.append(line)
     return out
 
 
@@ -1409,6 +1411,7 @@ def review_lines(db: DB, now: float | None = None, hours: float = REVIEW_LONG_H,
     rows = [i for i in items(db, now, where) if i["age_s"] is not None and i["age_s"] >= hours * HOUR_S]
     plan = planned_deferrals(db, now)
     tail = [f"planned deferrals: {plan}"] if plan else []
+    tail += [x] if (x := anchors.unanchored_line(anchors.unanchored(db, now))) else []
     if not rows:
         return [f"nothing stuck longer than {hours:g}h", *tail]
     out = []

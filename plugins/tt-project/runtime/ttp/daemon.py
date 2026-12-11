@@ -17103,9 +17103,15 @@ class Daemon:
         start_when; a broken one is raised once). Then raise the holds with no anchor that went stale,
         once per set with a new member."""
         db, now = self.p.db, time.time()
+        outages = None
         for t in db.q("SELECT * FROM tasks WHERE status='blocked' AND labels NOT LIKE '%\"waits:%'"):
             if held := anchors.retry_anchor(t):   # a worker's blocked hand-off with a retry_when probe: held on it
                 db.update_task(t["id"], labels=held)
+            elif not anchors.deferred(t):   # a resource or known outage its reason or resources name: held on it
+                outages = machine_ledger.outage_entries(now) if outages is None else outages
+                if got := anchors.derive(t, {*db.paused_resources(), *outages}, outages, self._resource_ready, now):
+                    db.update_task(t["id"], labels=anchors.without(json.loads(t["labels"] or "[]")) + [got])
+                    log(self.p, f"task {t['id']} blocked with no end: anchored on {got}")
         rows = db.q("SELECT * FROM tasks WHERE status='blocked' AND labels LIKE '%\"waits:%'")
         self._sweep_setting_holds(rows, now)
         for t in rows:
@@ -17129,6 +17135,14 @@ class Daemon:
             if over:
                 self._release_hold(t, over, now)
         self._release_deferred_holds(now)
+        anchors.track(db, now)
+        with db.tx():   # a block with no derivable anchor: one event per block, once it is 30 min old
+            late = [(t, a) for t, a in anchors.unanchored(db, now) if a >= anchors.UNANCHORED_MIN * 60]
+            seen = {int(x) for x in db.kv(anchors.UNANCHORED_KEY, []) or []}
+            db.set_kv(anchors.UNANCHORED_KEY, sorted(t["id"] for t, _ in late))
+            if any(t["id"] not in seen for t, _ in late):
+                db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
+                     (now, "daemon", anchors.UNANCHORED_EVENT, "normal", anchors.unanchored_event_text(late), "queued"))
         with db.tx():
             rows = anchors.stale(db, self.cfg, now, anchors.track(db, now))
             ids = sorted(r["task"] for r in rows)

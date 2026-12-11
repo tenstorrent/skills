@@ -13,7 +13,7 @@ re-reads it. Any other is kept as the task label `waits:<kind>:<value>` (an unti
 anchored hold once its anchor is over, model-free (Daemon.sweep_holds). It lives only while the task is
 blocked: a trigger in db.py drops it from any write that leaves it on a task in another status.
 
-A worker's blocked hand-off that kept a `retry_when` probe is anchored on it (retry_anchor, by the sweep). Blocks the daemon or a worker made carry no anchor, nor do holds from before anchors (one that also carries
+A worker's blocked hand-off that kept a `retry_when` probe is anchored on it (retry_anchor, by the sweep). A block with none whose reason or resources name a paused or busy resource, or a machine with a known outage, is anchored by the sweep (derive: `resource:<name>`, or `until:<the outage's end>`, as the outage ledger records no probe); one with nothing derivable raises one `unanchored_block` event after 30 minutes, and the blocker sweep and daily review list it. Other blocks carry no anchor, nor do holds from before anchors (one that also carries
 a start_when or start_after counts as anchored: the daemon requeues it when that is over). Each daemon block
 without an anchor raises a queued task_blocked event (alerts.raise_blocked), so the coordinator decides it. A hold with no
 anchor is stale once held past coordinator.hold_max_h, or once the user wrote after it was held (that
@@ -22,6 +22,7 @@ message may be what it waited for). A stale set with a member not in the last on
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from . import timefmt
@@ -36,6 +37,9 @@ STALE_EVENT = "stale_holds"
 TRIGGER = "stale holds"
 SINCE_KEY = "holds_since"       # kv {task id: when the sweep first saw it blocked (or its last update)}
 STALE_KEY = "stale_holds_seen"  # kv: the stale set the last sweep saw
+UNANCHORED_EVENT = "unanchored_block"
+UNANCHORED_KEY = "unanchored_seen"   # kv: the ids already raised, so one block raises one event
+UNANCHORED_MIN = 30.0   # minutes a block may sit with no derivable anchor before the coordinator hears of it
 HOLD_MAX_H = 12.0
 LIST_MAX = 20
 
@@ -162,3 +166,55 @@ def event_text(rows: list[dict]) -> str:
             f"replaces an ask or a decision. For each: decide it yourself and requeue or cancel it; or ask_user "
             f"with a valid blocking category and task_update status blocked waits_on ask:new; or give it an end "
             f"with waits_on until:<time>, when:<probe> or resource:<name>.")
+
+
+def derive(task: dict, names, outages: dict, ready, now: float) -> str | None:
+    """The anchor label a block with none can be given, or None. `names`: the resources and machines known
+    to the harness; the task's own resources and the ones its blocked reason names count. A named machine
+    with a known outage (machine_ledger.outage_entries: it records an end time, no probe) gives
+    `until:<its end>`; else a named resource `ready(name)` says is busy or paused gives `resource:<name>`
+    (a free one is no reason for the block, so it is not anchored)."""
+    own = [lb.partition(":")[2] for lb in task_labels(task)
+           if isinstance(lb, str) and lb.partition(":")[0] in ("resource", "exclusive", "read")]
+    reason = str(task.get("blocked_reason") or "")
+    named = [n for n in dict.fromkeys([*own, *sorted(names, key=len, reverse=True)]) if n and (
+        n in own or re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", reason, re.I))]
+    for n in named:
+        ends = [float(e.get("until") or 0) for a, es in outages.items() if n == a or n.startswith((a + "-", a + ":"))
+                for e in es.values()]
+        if ends and max(ends) > now:
+            return label("until", f"{max(ends):.0f}")
+    for n in named:
+        if not ready(n):
+            return label("resource", n)
+    return None
+
+
+def unanchored(db: Any, now: float) -> list[tuple[dict, float]]:
+    """(task, seconds blocked) of each blocked task that waits on nothing (no anchor, no start_when or
+    start_after), longest first. The age is from SINCE_KEY, else the task's last update."""
+    since = db.kv(SINCE_KEY, {}) or {}
+    out = []
+    for t in db.q("SELECT * FROM tasks WHERE status='blocked' ORDER BY id"):
+        if anchor(t) or deferred(t):
+            continue
+        at = since.get(str(t["id"]))
+        out.append((t, now - (float(at) if isinstance(at, (int, float)) else float(t["updated"] or now))))
+    return sorted(out, key=lambda x: -x[1])
+
+
+def unanchored_line(rows: list[tuple[dict, float]]) -> str:
+    """The blocker sweep's and the daily review's list of blocks with no recorded end ('' when none)."""
+    if not rows:
+        return ""
+    shown = ", ".join(f"#{t['id']} ({age / 3600:.1f}h)" for t, age in rows[:LIST_MAX])
+    return f"unanchored blocks (no ask, resource, until or when; need an end or a decision): {shown}" + \
+        (f", and {len(rows) - LIST_MAX} more" if len(rows) > LIST_MAX else "")
+
+
+def unanchored_event_text(rows: list[tuple[dict, float]]) -> str:
+    shown = "; ".join(f"#{t['id']} {t['title'][:70]} (blocked {age / 60:.0f} min: "
+                      f"{str(t['blocked_reason'] or 'no reason given')[:120]})" for t, age in rows[:LIST_MAX])
+    return (f"{len(rows)} blocked task(s) have no recorded end and none could be derived from a resource or "
+            f"outage: {shown}. Give each an end with task_update status blocked waits_on ask:<id>, "
+            f"resource:<name>, until:<time> or when:<probe>, or requeue or cancel it.")

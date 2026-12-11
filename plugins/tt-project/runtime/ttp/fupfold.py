@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from pathlib import Path
 from . import chaincap, overlap, settled, upstream, urgent, urgentfup, worktree
 from .db import TERMINAL_TASK_STATES, deferral, load_result
 
@@ -65,8 +66,20 @@ def _branches(t: dict) -> set[str]:
     return {b for b in out if b}
 
 
-def _files(text: str) -> list[str]:
-    return [f for f in settled.files_in(text) if "/" in f]
+AGGREGATORS = ("tests/test_tt_project_runtime.py", "tests/test_tt_project_plugin.py", "tests/test_plugin_catalogue.py")
+
+
+def aggregator(path: str, root=None) -> bool:
+    """A shared test aggregator: the named suite files, or a tests/test_<dir>.py whose tests/<dir>/ holds
+    *_cases.py (every change to that area edits it, so it says nothing about a shared change)."""
+    if path.endswith(AGGREGATORS):
+        return True
+    m = re.search(r"(^|/)(tests)/test_(\w+)\.py$", path)
+    return bool(m and root and next((Path(root) / "tests" / m.group(3)).glob("*_cases.py"), None))
+
+
+def _files(text: str, root=None) -> list[str]:
+    return [f for f in settled.files_in(text) if "/" in f and not aggregator(f, root)]
 
 
 def _root(db, tid: int) -> int:
@@ -98,7 +111,7 @@ def _targets(db, task: dict, rows: list[dict]) -> list[dict]:
     return [t for t in rows if urgent.is_urgent(t) or (mine & _owned(db, t["id"]))]
 
 
-def match(db, task: dict, fup: dict, open_rows: list[dict]) -> tuple[dict, str] | None:
+def match(db, task: dict, fup: dict, open_rows: list[dict], root=None) -> tuple[dict, str] | None:
     """(the open task `fup` folds into, why), or None."""
     kind = str(fup.get("kind") or task["kind"]).strip().lower()
     rows = _targets(db, task, [t for t in open_rows if t["kind"] == kind and t["id"] != task["id"]])
@@ -112,9 +125,9 @@ def match(db, task: dict, fup: dict, open_rows: list[dict]) -> tuple[dict, str] 
     for t in rows:
         if both := sorted(want & _branches(t)):
             return t, f"same branch {both[0]}"
-    mine = _files(f"{fup.get('title') or ''}\n{spec}")
+    mine = _files(f"{fup.get('title') or ''}\n{spec}", root)
     for t in rows if mine else []:
-        theirs = _files(str(t.get("spec") or ""))
+        theirs = _files(str(t.get("spec") or ""), root)
         if hit := next((a for a in mine if any(overlap.same(a, b) for b in theirs)), None):
             return t, f"same file {hit}"
     root = _root(db, int(task["id"]))
@@ -142,7 +155,7 @@ def fold(p, cfg: dict, task: dict, fups: list[dict], skip: set[int], log=None) -
                                        f"ORDER BY id DESC LIMIT {MAX_OPEN}")]
     out: dict = {}
     for f in want:
-        hit = match(db, task, f, open_rows)
+        hit = match(db, task, f, open_rows, getattr(p, "root", None))
         if not hit:
             continue
         t, why = hit

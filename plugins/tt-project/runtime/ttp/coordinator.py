@@ -5595,7 +5595,7 @@ def effort_triggers(db, cfg: dict, event_ids: list[int], wake_due: str | None,
     if any(r["kind"] == chaincap.NO_COMMIT_EVENT for r in rows):
         add(chaincap.NO_COMMIT_TRIGGER)
     # Holds that wait on nothing anyone will act on (anchors.py): the daemon raises each new set once.
-    if any(r["kind"] == anchors.STALE_EVENT for r in rows):
+    if any(r["kind"] in (anchors.STALE_EVENT, anchors.UNANCHORED_EVENT) for r in rows):
         add(anchors.TRIGGER)
     # A muted condition that outlasted its mute's escalate_after_h: is its recovery happening?
     if any(r["kind"] == "observation" and scr.MUTE_PERSISTS in (r["text"] or "") for r in rows):
