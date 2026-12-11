@@ -1583,6 +1583,28 @@ def test_detach_records_its_owner_and_a_later_run_lists_and_stops_it_by_name(env
         _end_group(pgid)
 
 
+def test_a_later_run_stops_its_tasks_job_by_its_path_with_or_without_the_rc(env, tmp_path):
+    """A later run of the task stops a job an earlier run detached by the job's path as well as by its name,
+    the .rc left out or not; another task's run is refused either way."""
+    p = make(env)
+    tid = p.db.add_task("gate", "s", kind="work", tier="light", origin="user")
+    other = p.db.add_task("other", "s", kind="work", tier="light", origin="user")
+    for n, given in enumerate((lambda rc: str(rc.with_suffix("")), str)):
+        rc, pgid, _ = _task_job(p, tid, f"gate-{n}a", name=f"nap{n}")
+        try:
+            theirs = _add_run(p, other, f"other-{n}")
+            r = _ttp_run(p, "detach", "--stop", given(rc), env=_as(other, theirs))
+            assert r.returncode == 3 and "refused" in r.stderr and os.getpgid(pgid) == pgid, r.stdout + r.stderr
+            later = _add_run(p, tid, f"gate-{n}b")
+            r = _ttp_run(p, "detach", "--stop", given(rc), env={"TTP_RUN_DIR": str(p.runs / f"gate-{n}b"),
+                                                                 **_as(tid, later)})
+            assert r.returncode == 0 and f"stopped detached job nap{n}" in r.stdout, r.stdout + r.stderr
+            assert f"stopped by owning task #{tid} (run {later}) from an earlier run" in \
+                rc.with_suffix(".lost").read_text()
+        finally:
+            _end_group(pgid)
+
+
 def test_detach_stop_lets_the_owning_task_stop_a_job_of_its_current_run(env, tmp_path):
     """(b) The run that started the job stops it (by name, from $TTP_RUN_DIR)."""
     p = make(env)

@@ -11786,9 +11786,10 @@ def _detach_stop(what: str, given: str | None = None) -> int:
     (jobstop.end), recording `given` with why it was allowed: 0 once stopped or when it no longer runs, 2 when
     no record names it, 3 when refused (jobstop.may_stop).
     A sandboxed caller, which cannot signal it, queues the stop for the daemon. A bare name is a job of
-    $TTP_RUN_DIR, else the newest of that name an earlier run of the calling task detached (_task_job); with
-    no job recorded, a run's detached `ttp checks` (checks.rc beside a checks.pid:
-    _detach_stop_checks), else a driver a project's own launcher started (_launcher_stop)."""
+    $TTP_RUN_DIR, else the newest of that name an earlier run of the calling task detached (_task_job). A
+    path may leave out the .rc too (detach.job_rc). With no job recorded, a run's detached `ttp checks`
+    (checks.rc beside a checks.pid: _detach_stop_checks), else a driver a project's own launcher started
+    (_launcher_stop)."""
     from . import coordtools, detach, jobstop
     from .push import _boxed
     rc = Path(what).expanduser().resolve()
@@ -11798,6 +11799,9 @@ def _detach_stop(what: str, given: str | None = None) -> int:
     if (not detach._entry(rc) and "/" not in what and not (rc.name == CHECKS_RC and (rc.parent / CHECKS_PID).is_file())
             and (earlier := _task_job(what.removesuffix(".rc")))):
         rc = earlier   # a job of that name an earlier run of this task detached
+    if not detach._entry(rc) and "/" in what and (detach._entry(j := detach.job_rc(rc)) or (
+            j.name == CHECKS_RC and (j.parent / CHECKS_PID).is_file())):
+        rc = j   # a job's path given without its .rc, as the bare name may be
     if not detach._entry(rc) and rc.name == CHECKS_RC and (rc.parent / CHECKS_PID).is_file():
         return _detach_stop_checks(rc, given)
     if not detach._entry(rc) and rc.suffix == ".json" and rc.parent.name == "pushes":
