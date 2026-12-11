@@ -7797,7 +7797,7 @@ class Daemon:
                         + ("the new session's first wake failed " if kept else "the session could not resume ")
                         + f"({state.get('fail_error') or 'no error recorded'}); its batch reruns "
                         + ("as the next session, seeded with the hand-off" if state.get("rejected") else
-                           (f"in {wait / 60:.0f} min" if wait else "at once")
+                           (f"in {timefmt.dur(wait)}" if wait else "at once")
                            + f" in the same session {str(state.get('id') or '')[:8]}"
                            + (" with a compact window clear of the cold cap (its auto-compaction thrashed)"
                               if coordsession.THRASH.search(str(state.get("fail_error") or "")) else "")))[:1500]

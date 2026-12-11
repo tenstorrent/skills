@@ -132,6 +132,7 @@ TRANSPORT = re.compile(r"connection (?:failed|error|refused|reset|closed)|error 
                        r"ehostunreach)\b|network (?:is )?unreachable|request timed out|fetch failed|socket hang up|"
                        r"stream disconnected", re.I)
 RERUN_BACKOFF_S = (60, 120, 300, 600)   # a transport failure's rerun waits these in turn, the last one after
+NET_KEYS = ("net_fails", "net_at", "rerun_after")   # fail()'s transport backoff, cleared by any other outcome
 # A failed wake's error that says the agent's own auto-compaction kept refilling the context to its limit:
 # the compact window sat at or under the wake's own size. The same session resumes with room (thrash).
 THRASH = re.compile(r"autocompact is thrashing|context refilled to the limit", re.I)
@@ -550,13 +551,8 @@ def record(state, usage, session_id: str, turn: dict, ok: bool, now: float, summ
     st["last_why"] = str(turn.get("why") or "")
     ack = turn.get("digest") if ok and isinstance(turn.get("digest"), dict) else None
     pending = st.pop("pending", None)   # this wake's memory_view hashes: sent once it ended ok
-    st.pop("rerun", None)   # the failed resume's batch has run
-    st.pop("net_fails", None)
-    st.pop("net_at", None)
-    st.pop("rerun_after", None)
-    st.pop("fail_error", None)
-    st.pop("capped_usd", None)
-    st.pop("rejected", None)
+    for k in ("rerun", "fail_error", "capped_usd", "rejected") + NET_KEYS:   # the failed resume's batch has run
+        st.pop(k, None)
     if ok:
         st.pop("idle_fails", None)
         st.pop("thrash", None)   # the roomier window held: the cold cap applies again
@@ -667,7 +663,7 @@ def fail(cfg: dict, state, now: float, error: str = "", idle: bool = False,
         st.update({"net_fails": n, "net_at": now,
                    "rerun_after": now + RERUN_BACKOFF_S[min(n, len(RERUN_BACKOFF_S)) - 1]})
     else:
-        for k in ("net_fails", "net_at", "rerun_after"):
+        for k in NET_KEYS:
             st.pop(k, None)
     st.pop("capped_usd", None)
     if capped_usd and float(capped_usd) > 0:

@@ -603,7 +603,7 @@ def test_coordsession_a_network_failed_resume_waits_out_its_backoff_in_the_same_
     st = p.db.kv(coordsession.KEY)
     assert coordsession.decide(d.cfg, st, "k1", "m", "high", lambda s: True, time.time()) == ("resume", "rerun")
     text = p.db.q("SELECT text FROM events WHERE kind='coord_session_resume_failed' ORDER BY id")[-1]["text"]
-    assert "min in the same session s1" in text and "next session" not in text, text
+    assert re.search(r"reruns in \d+m in the same session s1", text) and "next session" not in text, text
     # The rerun waits while its backoff runs, even with the failed batch's message still queued.
     p.db.post("in", "status?", chat="c1")
     p.db.set_kv(coordsession.KEY, {**st, "net_at": time.time() + 5})
