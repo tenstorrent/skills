@@ -1176,12 +1176,14 @@ def prepare(db: DB, event_id: int, cfg: dict, now: float | None = None) -> None:
     flagged, loops = state.get("flags") or {}, state.get("loops") or {}
     live.sort(key=lambda i: (i["key"] not in flagged and i["key"] not in loops, -(i["age_s"] or 0)))
     batches, batch = [], []
-    size = len(_header(len(live))) + AGE_ROOM  # room for age counters changing before the digest is built
+    # Room for age counters changing before the digest is built, and for the unanchored-blocks line every batch ends with.
+    room = len(_header(len(live))) + AGE_ROOM + len(anchors.unanchored_line(anchors.unanchored(db, now))) + 1
+    size = room
     for i in live:
         cost = len(_line(i, state, outs, now)) + 1
         if batch and size + cost > budget:
             batches.append(batch)
-            batch, size = [], len(_header(len(live))) + AGE_ROOM
+            batch, size = [], room
         batch.append(i)
         size += cost
     batches.append(batch)

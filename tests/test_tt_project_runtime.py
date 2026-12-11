@@ -44755,7 +44755,7 @@ def test_sweep_upgrade_keeps_items_resolved_before_prepare(env):
         assert p.db.one("SELECT COUNT(*) n FROM events WHERE kind=?", (sweep.SWEEP_KIND,))["n"] == 1
     text = "\n".join(sweep.digest_lines(p.db, [eid], now))
     assert f"#{tid} stuck one | resolved" in text and "no longer stuck (now running)" in text
-    assert "resource box-a | resumed" in text and f"#{later} " not in text
+    assert "resource box-a | resumed" in text and f"- #{later} " not in text
     # The turn can record how each ended.
     assert sweep.record(p.db, {"id": tid, "outcome": "closed"}, None, now) == f"task:{tid}"
     assert sweep.record(p.db, {"resource": "box-a", "outcome": "unblocked"}, None, now) == "resource:box-a"

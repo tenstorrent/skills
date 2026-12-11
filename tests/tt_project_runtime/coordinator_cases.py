@@ -15358,7 +15358,9 @@ def test_the_daily_review_lists_items_stuck_over_6h_with_their_sweep_outcome(env
     assert coord.apply(p, [{"type": "sweep", "id": old, "outcome": "human_indispensable",
                             "why": "only the vendor can issue it"}]) == []
     lines = sweep.review_lines(db, now)
-    assert lines == [f"#{old} old block: blocked 10.0h: needs the vendor's key; sweep: human_indispensable 0.0h ago"]
+    assert lines[:1] == [f"#{old} old block: blocked 10.0h: needs the vendor's key; sweep: human_indispensable 0.0h ago"]
+    # Both blocks name no ask, resource, until or when, so the review also lists them as unanchored.
+    assert len(lines) == 2 and lines[1].startswith("unanchored blocks") and f"#{old} (10.0h)" in lines[1]
     d = dm.Daemon(p.base)
     d.cfg = p.config()
     s = {"name": "daily-review", "budget_usd_day": None, "last_run": None, "description": "review"}
