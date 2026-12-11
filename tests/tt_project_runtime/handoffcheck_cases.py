@@ -2412,6 +2412,8 @@ def test_prereview_asks_for_the_sibling_branches_of_an_edited_if_chain_then_acce
     assert "siblings" not in str(got), got
     bare = {"status": "done", "self_check": f"{_PR_RAN}\nsiblings: lib.py:2, lib.py:7\ncallers: app.py:4 same"}
     assert "siblings" in str(handoffcheck.verdict(p, _PR_ON, task, bare, tmp_path / "bare")), "each sibling needs its test"
+    half = {"status": "done", "self_check": f"{_PR_RAN}\nsiblings: lib.py:2 test_neg, lib.py:7\ncallers: app.py:4 same"}
+    assert "siblings" in str(handoffcheck.verdict(p, _PR_ON, task, half, tmp_path / "half")), "lib.py:7 has no test"
 
 
 def test_prereview_asks_nothing_about_siblings_when_every_branch_changes(env, tmp_path):

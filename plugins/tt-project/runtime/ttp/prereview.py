@@ -19,8 +19,8 @@ from . import drift, gitmemo, prsize
 PROMPT_LINE = ("\n\n## Three more `self_check` lines for a code hand-off\n"
                "- `acceptance:` one entry per acceptance item of the spec: the test that drives the real entry point "
                "(it loads config the way the daemon does and never monkeypatches the unit under test), or `unmet`.\n"
-               "- `siblings:` when you edit one branch of an if/elif chain, each other branch (file:line) "
-               "and the test that drives it.\n"
+               "- `siblings:` when you edit one branch of a predicate or rule with several branches (an if/elif chain, "
+               "and/or clauses, a rule table), each other branch (file:line) and the test that drives it.\n"
                "- `rerun:` in a `Fix review` task, the reviewer's repro or finding, run at your head, with its output.\n")
 PATCH = re.compile(r"(?:setattr|patch(?:\.object|\.dict)?)\(([^)]*)")
 
@@ -122,7 +122,7 @@ def _rule_gaps(diff: str, spec: str, handoff: dict, read, spans) -> list[str]:
         out.append(f"The spec lists {items} acceptance item(s): add an `acceptance:` line to your self_check with one entry per "
                    "item, the test that drives the real entry point, or `unmet`.")
     edits = changed_lines(diff)
-    units = {n for path, lines in edits.items() if path.endswith(".py") and "test" not in Path(path).name
+    units = {n for path, lines in edits.items() if path.endswith(".py")
              for n, a, b in spans(path) if any(a <= x <= b for x in lines)}
     for path, t in _new_tests(diff):
         if not re.search(rf"\b{re.escape(t)}\b", told):
@@ -138,9 +138,9 @@ def _rule_gaps(diff: str, spec: str, handoff: dict, read, spans) -> list[str]:
     named = " ".join(_labelled(handoff.get("self_check"), "siblings"))
     for path, lines in edits.items():
         sibs = [x for _, sib in _branches(read(path), lines) for x in sib] if path.endswith(".py") else []
-        left = [f"{path}:{x}" for x in sibs if not re.search(rf"{re.escape(Path(path).name)}:{x}\b", named)]
-        if sibs and not left and not re.search(r"\btest_\w+", named):
-            left = [f"{path}:{x}" for x in sibs]
+        left = [f"{path}:{x}" for x in sibs
+                if not any(re.search(rf"{re.escape(Path(path).name)}:{x}\b", e) and re.search(r"\btest_\w+", e)
+                           for e in re.split(r"[,;\n]", named))]
         if left:
             out.append("Your diff edits one branch of an if/elif chain; its other branches are unchanged: " + ", ".join(left[:8])
                        + ". Add a `siblings:` line naming each (file:line) and the test that drives it, or change it.")
