@@ -522,17 +522,9 @@ def literals_gap(root: Path, fork: str, diff_text: str, deadline: float | None =
             "diff.")
 
 
-def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict, deadline: float | None = None,
-                shown: dict | None = None, found: list | None = None, git=None) -> str | None:
-    """The line a code hand-off owes for the call sites, outside its diff, of each module- or class-level function
-    whose signature or body its diff changes and the base (at `fork`) already defines: `git grep` over the head's
-    Python files, tests and `def` lines aside. A site named on a hand-off `callers:` line (its file name and
-    line) counts as checked. `shown` caches each file read at `head`, `found` gets each site's (path, line), `git`
-    reads (default: _head_git by `deadline`)."""
-    import ast
-    git = git or (lambda r, *a: _head_git(r, *a, deadline=deadline))
-    shown = {} if shown is None else shown
-    changed, path, at, hunk, cut = {}, "", 0, False, False   # changed: path -> head lines the diff adds, or sits after a deletion-only hunk
+def changed_lines(diff_text: str) -> dict[str, set[int]]:
+    """Path -> the head lines the diff adds, or that sit after a deletion-only hunk, in each non-test Python file."""
+    changed, path, at, hunk, cut = {}, "", 0, False, False
     for line in (diff_text or "").splitlines():
         if line.startswith("diff --git"):
             path, hunk = "", False
@@ -544,6 +536,20 @@ def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict,
             path = line[4:].strip().removeprefix("b/")
         elif m := re.match(r"@@ -\S+ \+(\d+)(,0)?", line):
             at, hunk, cut = int(m.group(1)) - (not m.group(2)), True, bool(m.group(2))
+    return changed
+
+
+def callers_gap(root: Path, fork: str, head: str, diff_text: str, handoff: dict, deadline: float | None = None,
+                shown: dict | None = None, found: list | None = None, git=None) -> str | None:
+    """The line a code hand-off owes for the call sites, outside its diff, of each module- or class-level function
+    whose signature or body its diff changes and the base (at `fork`) already defines: `git grep` over the head's
+    Python files, tests and `def` lines aside. A site named on a hand-off `callers:` line (its file name and
+    line) counts as checked. `shown` caches each file read at `head`, `found` gets each site's (path, line), `git`
+    reads (default: _head_git by `deadline`)."""
+    import ast
+    git = git or (lambda r, *a: _head_git(r, *a, deadline=deadline))
+    shown = {} if shown is None else shown
+    changed = changed_lines(diff_text)
     names, defs = set(), {}   # defs: name -> [(path, is a method)]
     for path, lines in changed.items():
         try:
@@ -941,7 +947,7 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
     notes = [n for n in (note, size_note, cover_note) if n]
     def pre() -> list:   # the pre-review lines; past the deadline or when git fails, none and a note
         try:
-            return prereview.gaps(root, fork, head, diff, task.get("spec") or "", handoff, deadline)
+            return prereview.gaps(root, fork, head, diff, task.get("spec") or "", handoff, deadline, task.get("title") or "")
         except (OSError, RuntimeError, SyntaxError, ValueError, subprocess.SubprocessError) as e:
             notes.append(f"pre-review lines skipped: {e}")
         return []
