@@ -2453,6 +2453,17 @@ def test_prereview_refuses_an_acceptance_test_that_patches_the_changed_function(
     assert "`test_run_two`, named on your `acceptance:` line, patches `decide`" in out, out
 
 
+def test_prereview_patch_check_names_the_innermost_changed_def_only(env, tmp_path):
+    from ttp import handoffcheck
+    base = "class D:\n    def a(self):\n        return 1\n\n    def b(self):\n        return 2\n"
+    test = ("def test_b(monkeypatch):\n    monkeypatch.setattr(D, 'b', lambda s: 3)\n    assert D().a() == 2\n")
+    p, task, fork = _pr_change(env, base, base.replace("return 1", "return 2"),
+                               "from lib import D\n\ndef run():\n    return D().a()\n", test)
+    p.db.update_task(task["id"], spec="fix src/lib.py\n\nAcceptance: a returns 2\n")
+    done = {"status": "done", "self_check": f"{_PR_RAN}\nacceptance: test_b\ncallers: app.py:4 ok"}
+    assert "patches" not in str(handoffcheck.verdict(p, _PR_ON, p.db.task(task["id"]), done, tmp_path)), "D.b is not changed"
+
+
 def test_prereview_asks_a_fix_review_task_for_a_rerun_line(env, tmp_path):
     from ttp import handoffcheck
     p, task, fork = _pr_change(env, "def decide(x):\n    return x\n", "def decide(x):\n    return x + 1\n",
