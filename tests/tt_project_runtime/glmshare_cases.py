@@ -1162,6 +1162,21 @@ def test_an_alternate_served_task_is_judged_by_the_alternate_judge_never_on_the_
     assert (q["model"], q["n"], q["state"]) == ("alt-a", 4, "worse"), q
 
 
+def test_a_glm_arm_task_a_non_glm_stand_in_served_without_a_quota_record_is_left_out_of_the_glm_side(env, monkeypatch):
+    from ttp import glmshare, project
+    monkeypatch.setattr(project, "HOME_DIR", env["tmp"] / "gs-standin-home")
+    p = make(env)
+    now = 1_000_000_000.0 + 60 * 86400
+    t0, glm = _gs_waved(p, now)
+    for i in range(4):
+        tid = _gs_task(p, status="failed")
+        p.db.set_kv(f"glm_work_arm:{tid}", {"arm": "glm", "why": "x", "ts": t0 + 3600 * (i + 5)})
+        _gs_run(p, tid, t0 + 3600 * (i + 5), 1, model="stand-in-b")
+        _gs_review(p, tid, "failed")
+    v = glmshare.judge(p, _GS_CFG, now)
+    assert (v["state"], v["n"]) == ("ok", 4), v
+
+
 def test_a_task_a_quota_alternate_served_is_never_counted_in_the_claude_baseline(env):
     from ttp import glmshare
     p = make(env)
