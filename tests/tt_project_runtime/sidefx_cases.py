@@ -618,6 +618,34 @@ def test_outside_writes_reads_a_heredoc_body_as_data_and_the_claim_check_names_n
     assert any("tt-project-peer" in x for x in sidefx.peer_effects(rd, p.base, "demo"))
 
 
+def test_a_greater_than_inside_quotes_is_no_redirect_and_names_no_write(tmp_path, scratch_home):
+    """A `>` in a quoted awk or sed program, also inside an ssh remote string or an unbalanced command, writes
+    nothing; real `>`, `>>`, `2>` and `&>` redirects, tee and cp targets are still found."""
+    from ttp import sidefx
+    wt, rd, o = tmp_path / "wt", tmp_path / "run", tmp_path / "elsewhere"
+    wt.mkdir(), rd.mkdir()
+
+    def writes(*cmds):
+        (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(
+            *[("Bash", {"command": c}) for c in cmds])))
+        return {f["path"] for f in sidefx.scan(rd, str(wt)) if f["class"] == "write"}
+
+    for c in (f"ssh h 'cat {o}/x/installed.sha; m=$(stat -c %Y {o}/x/installed.sha); "
+              f"awk -v m=$m -F\"[:,]\" \"\\$2+0>m\" $H | sort'",
+              f"cat {o}/a; awk '$2>m' {o}/b", f"awk \"$2 > 5\" {o}/c | sort",
+              f"cat {o}/a; awk '$2>m' {o}/b; ssh h 'cat {o}/c",   # unbalanced: read as one unsplit string
+              f"sed -n '/a>b/p' {o}/d; ssh h \"echo '>' {o}/e"):
+        assert writes(c) == set(), c
+    # the redirect's own target is the only path it writes, not another path the command names
+    assert writes(f"cat {o}/in; awk '$2>m' {o}/b > {o}/out") == {f"{o}/out"}
+    assert writes(f"echo x > {o}/f1", f"echo x >> {o}/f2", f"cmd 2> {o}/f3", f"cmd &> {o}/f4",
+                  f"echo y | tee {o}/f5", f"cp a.txt {o}/") \
+        == {f"{o}/f1", f"{o}/f2", f"{o}/f3", f"{o}/f4", f"{o}/f5", str(o)}
+    # an unbalanced command with a real redirect still reports it; an ssh remote redirect stays remote
+    assert f"{o}/g" in writes(f"echo x > {o}/g 'unbalanced")
+    assert writes(f"ssh h 'echo x > {o}/h'") == set()
+
+
 def test_a_quoted_heredoc_operator_hides_no_real_command_after_it(env, tmp_path, scratch_home):
     """`<<X` inside quotes, an escape or a comment opens no heredoc: the writes and unit stops after it are found."""
     from ttp import sidefx

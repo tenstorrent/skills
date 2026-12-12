@@ -47,6 +47,7 @@ SHELL_PATH_RE = re.compile(r"""(?:^|(?<=[\s'"=<>(]))(?:(?:~|\$\{?HOME\}?|\$\{?TT
 CLOSING_TAG_RE = re.compile(r"</[A-Za-z][\w:-]*>")   # `</pre>`: its `/pre` matches SHELL_PATH_RE after the `<`
 # `+ '` before a quoted literal (its quotes re-quoted when a heredoc body is read as shell text): joined onto a value
 JOINED_RE = re.compile(r"\+\s*['\"]+$")
+QUOTED_RE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")   # a balanced quoted span; an unmatched quote stays
 REDIRECT_RE = re.compile(r"(?<![0-9&<>=-])(?:[0-9]?>>?|&>>?)(?![=&])\s*(?!&)([^\s;|&<>()'\"]+|'[^']+'|\"[^\"]+\")")
 TEE_RE = re.compile(r"\btee\s+(?:-a\s+)?([^\s;|&<>()]+)")
 CD_RE = re.compile(r"(?:^|[;&|(]\s*|\n\s*)cd\s+([^\s;|&<>()]+)")
@@ -842,6 +843,12 @@ def _jsonl(path: Path):
         return
 
 
+def _unquoted(text: str) -> str:
+    """`text` with each balanced quoted span emptied, but a redirect's quoted target: a `>` inside quotes is program
+    text, not a redirect."""
+    return QUOTED_RE.sub(lambda m: m.group(0) if re.search(r">\s*$", text[:m.start()]) else "''", text)
+
+
 def _classes(it: dict, home: str, cwd: str, rd: str) -> dict[str, tuple[str, str]]:
     """{path: (class, why)} of one items() call, for the paths scan() lists."""
     if it["kind"] == "file":
@@ -849,7 +856,7 @@ def _classes(it: dict, home: str, cwd: str, rd: str) -> dict[str, tuple[str, str
     what = _local_text(it["what"])
     named = _shell_paths(what, home, cwd, rd)
     if _tokens(what) is None:   # unsplit: any write-like text makes each path it names a probable write
-        writes = bool(WRITE_RE.search(what) or REDIRECT_RE.search(what))
+        writes = bool(WRITE_RE.search(what) or REDIRECT_RE.search(_unquoted(what)))
         return {p: ("write", "redirect or tee target") if writes else ("mentioned", "named")
                 for p in named if writes or sensitive(p, home)}
     cls = classify_paths(what, home, cwd, rd)
