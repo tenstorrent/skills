@@ -23,7 +23,7 @@ called by Daemon.observe). Nothing here lifts or moves a pause.
 Three repeat classes are folded by what the event is about, not its exact text (gate `wait-own`, high only):
 a `qwait-<task>-own` queue wait, or a `hold_escalate`, of a task that waits model-free on its own start probe,
 when a no-op turn already met that kind for that task in the same task state (and, for the queue wait, with the
-same options); and a blocked hand-off's `task_blocked` event when a `reply_due` event for the same
+same options and a probe that does not name the task's own detached jobs, whose raise means they ended); and a blocked hand-off's `task_blocked` event when a `reply_due` event for the same
 task, raised at the same time, already carries the hand-off to the coordinator. The first queue wait or escalate
 of a task, and any change of task state, still wakes.
 
@@ -96,14 +96,15 @@ def _class_key(row: dict) -> str | None:
 def _waits_on_own_probe(db, row: dict, now: float) -> bool:
     """Whether the task of a `qwait-<task>-own` or hold_escalate event still waits model-free on its own probe
     (a start gate, a retry_when). The queue wait scan raises a high own wait only once no live detached job of
-    the task is running, so a task that still has its probe is waiting on its own gate, not stuck on a queue."""
-    from . import anchors
+    the task is running, so a task that still has its probe is waiting on its own gate, not stuck on a queue.
+    A queue wait whose probe names the task's own detached jobs is not one: its raise means those jobs ended."""
+    from . import anchors, queuewait
     from .db import deferral
     t = db.task(int(row["task"])) if row.get("task") else None
     if not t or t["status"] not in ("queued", "blocked", "waiting"):
         return False
     probe = deferral(t).get("when") or anchors.probe_wait(t) or str(util.loads_dict(t["result"]).get("retry_when") or "")
-    return bool(probe)
+    return bool(probe) and not (row["kind"] == "queue_wait" and queuewait.own_job(probe))
 
 
 def _paired_reply(db, e: dict, row: dict) -> bool:

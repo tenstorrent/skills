@@ -282,7 +282,7 @@ def _wait_event(p, now, task, kind, text, severity="high"):
     return {"id": i, "kind": kind, "severity": severity, "source": "daemon", "task": task, "ts": now}
 
 
-def _own_wait_task(p, title="soak", probe="ttp detach --check x.rc"):
+def _own_wait_task(p, title="soak", probe="test -e x.done"):
     t = p.db.add_task(title, "s")
     p.db.update_task(t, status="queued", labels=[f"start_when:{probe}"])
     return t
@@ -332,6 +332,18 @@ def test_a_repeat_own_queue_wait_with_changed_options_wakes(env):
     assert highfold.screen(p.db, p.config(), [same], now + 60) == [], "the same options: folded"
     changed = wait(["raise the cap"])
     assert highfold.screen(p.db, p.config(), [changed], now + 120) == [changed], "new options are a new fact"
+
+
+def test_an_own_queue_wait_on_the_tasks_detached_jobs_always_wakes(env):
+    """The scan raises such a wait once its jobs ended or failed, which is a new fact."""
+    from ttp import highfold
+    p = make(env)
+    now = time.time()
+    t = _own_wait_task(p, probe="ttp detach --check x.rc")
+    first = _wait_event(p, now, t, "queue_wait", f"qwait-{t}-own: waited 40 min")
+    _after_turn_at(p, [first["id"]], decided=False, now=now)
+    again = _wait_event(p, now + 60, t, "queue_wait", f"qwait-{t}-own: waited 41 min, probe said: step failed")
+    assert highfold.screen(p.db, p.config(), [again], now + 60) == [again]
 
 
 def _after_turn_at(p, ids, decided, now):
