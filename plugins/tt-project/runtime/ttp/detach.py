@@ -221,27 +221,24 @@ def parse_check(words: list[str], start: int = 0) -> tuple[dict[str, str], list[
     of the check (shortcut: a job named `2` written just before `>` reads as that fd)."""
     opts: dict[str, str] = {}
     paths: list[str] = []
-    i = 0
-    while i < len(words):
-        w = words[i]
+    it = iter(enumerate(words))
+    for i, w in it:
         key, eq, val = w.partition("=")
         if _REDIRECT.fullmatch(w):
             if paths and i > start and words[i - 1] == paths[-1] and paths[-1].isdigit():
                 paths.pop()
-            i += 2   # the operator and its target: no words of the check
-            continue
-        if key in ("--rows", "--after", "--host", "--mirror"):
+            next(it, None)   # its target: no word of the check
+        elif key in ("--rows", "--after", "--host", "--mirror"):
             if not eq:
-                if i + 1 >= len(words):
+                nxt = next(it, None)
+                if nxt is None:
                     return opts, paths, f"{key} needs a value"
-                i += 1
-                val = words[i]
+                val = nxt[1]
             opts[key] = val
         elif i >= start and w.startswith("-"):
             return opts, paths, f"ttp detach --check: unknown option {w}"
         elif i >= start:
             paths.append(w)
-        i += 1
     return opts, paths, None
 
 
