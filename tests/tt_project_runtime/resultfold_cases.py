@@ -41,11 +41,11 @@ def _probe_passed(d, tid, probe):
     d.probe_waiting()
 
 
-def _runs(p, tid):
+def _fold_runs(p, tid):
     return len(p.db.q("SELECT id FROM runs WHERE task=?", (tid,)))
 
 
-def _results(p, tid):
+def _fold_results(p, tid):
     from ttp import progress
     return [r for r in progress.entries(p.state) if r["kind"] == "result" and r.get("task") == str(tid)]
 
@@ -54,19 +54,19 @@ def test_new_result_rows_of_a_live_own_job_fold_into_the_record_and_wake_no_work
     p = make(env)
     tid, probe, rows, rc = _fold_wait(p, tmp_path, reap_tmp_processes, request, rows_n=3)
     d = _fold_daemon(p)
-    runs = _runs(p, tid)
+    runs = _fold_runs(p, tid)
     _probe_passed(d, tid, probe)
     assert (p.db.task(tid)["not_before"] or 0) > time.time() + 600, "a new row woke the task"
     assert "woke" not in json.loads(p.db.task(tid)["result"])
-    assert _runs(p, tid) == runs, "folding a result is no run"
-    got = _results(p, tid)
+    assert _fold_runs(p, tid) == runs, "folding a result is no run"
+    got = _fold_results(p, tid)
     assert len(got) == 1 and "3 new rows" in got[0]["reason"] and "row 2" in got[0]["reason"], got
     rows.write_text(rows.read_text() + "row 3\nrow 4\n")
     _probe_passed(d, tid, probe)
-    got = _results(p, tid)
+    got = _fold_results(p, tid)
     assert len(got) == 2 and "2 new rows" in got[1]["reason"] and "5 in all" in got[1]["reason"], got
     _probe_passed(d, tid, probe)   # the same rows again: nothing new to record
-    assert len(_results(p, tid)) == 2
+    assert len(_fold_results(p, tid)) == 2
     assert (p.db.task(tid)["not_before"] or 0) > time.time() + 600
 
 
@@ -76,7 +76,7 @@ def test_a_task_wakes_when_its_own_job_ended_even_with_new_rows(env, tmp_path, r
     d = _fold_daemon(p)
     _probe_passed(d, tid, probe)
     assert (p.db.task(tid)["not_before"] or 0) <= time.time() + 600, "the ended job's pass must wake the task"
-    assert _results(p, tid) == [], "an ended job is for the worker to read, not folded"
+    assert _fold_results(p, tid) == [], "an ended job is for the worker to read, not folded"
 
 
 def test_the_fold_ignores_rows_at_or_below_after_and_a_changed_probe_counts_again(env, tmp_path, reap_tmp_processes, request):
@@ -89,7 +89,7 @@ def test_the_fold_ignores_rows_at_or_below_after_and_a_changed_probe_counts_agai
     assert resultfold.fold(p, task, probe, time.time()) is True
     again = probe.replace("--after 2", "--after 1")
     assert resultfold.fold(p, task, again, time.time()) is True   # a new probe: counted from its own --after
-    assert [r["reason"].split(" new row")[0] for r in _results(p, tid)] == ["1", "2"]
+    assert [r["reason"].split(" new row")[0] for r in _fold_results(p, tid)] == ["1", "2"]
     assert resultfold.fold(p, task, "ttp detach --check x --after 0", time.time()) is False, "no --rows: nothing to fold"
 
 
