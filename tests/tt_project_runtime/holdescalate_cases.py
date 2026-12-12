@@ -561,14 +561,13 @@ def test_hold_escalate_waits_for_the_first_check_of_an_own_probe_while_its_own_j
     probe = "test -e /y/ok || exit 1"
     tid, child = _own_probe_hold(p, now, probe)
     try:
-        assert he.probe_on_own_jobs(p.db, p.db.task(tid), now, now - 400), "no verdict yet, own job alive: not held"
-        assert [d["did"] for d in he.run(p.db, {}, now)] == ["shown"]   # the own-wait notice, never a hold notice
+        assert [d["did"] for d in he.run(p.db, {}, now)] == ["shown"]   # no verdict yet, own job alive: the own-wait notice, never a hold notice
         assert [json.loads(e["data"])["stage"] for e in _he_events(p)] == ["own-wait"]
         assert p.db.task(tid)["status"] == "waiting"
         progress.note_probe(p.db, tid, probe, 1, "not yet", now + 10)   # first check: not yet, as before
-        assert he.probe_on_own_jobs(p.db, p.db.task(tid), now + 20, now - 400)
+        assert he.run(p.db, {}, now + 20) == []   # settled: shown once, no event again
         progress.note_probe(p.db, tid, probe, 255, "ssh: unreachable", now + 30)   # a broken probe is no own-wait
-        assert not he.probe_on_own_jobs(p.db, p.db.task(tid), now + 40, now - 400)
+        assert [d["did"] for d in he.run(p.db, {}, now + 40)] == ["escalated"]
     finally:
         child.kill()
         child.wait()
@@ -581,7 +580,7 @@ def test_hold_escalate_stops_waiting_for_a_first_check_that_never_comes(env):
     tid, child = _own_probe_hold(p, now, "test -e /y/ok || exit 1")
     try:
         later = now + 7200   # no record for the probe long after the hold began: it never ran or it broke
-        assert not he.probe_on_own_jobs(p.db, p.db.task(tid), later, now - 400)
+        assert [d["did"] for d in he.run(p.db, {}, later)] == ["escalated"]
     finally:
         child.kill()
         child.wait()
@@ -591,6 +590,5 @@ def test_hold_escalate_still_escalates_an_unchecked_own_probe_with_no_own_job_al
     from ttp import holdescalate as he
     p = make(env)
     now = time.time()
-    tid, _ = _own_probe_hold(p, now, "test -e /y/ok || exit 1", with_job=False)
-    assert not he.probe_on_own_jobs(p.db, p.db.task(tid), now, now - 400)
+    _own_probe_hold(p, now, "test -e /y/ok || exit 1", with_job=False)
     assert [d["did"] for d in he.run(p.db, {}, now)] == ["escalated"]
