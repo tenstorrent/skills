@@ -41,7 +41,7 @@ from .db import (CHANGES_NEEDED, OPEN_TASKS, REPLIES_ONLY, SUPERSEDED, TERMINAL_
 from . import links, outbox, redact
 from .devq import unmask_devices
 from .detach import VERDICT_SH as _DETACH_VERDICT_SH
-from . import chatgone, checksqueue, checkwait, hoststate, remotecheck, runnerenv, setupfault, sshcmd, syntaxfault, timefmt, workerloss
+from . import chatgone, checksqueue, checkwait, devstub, hoststate, remotecheck, runnerenv, setupfault, sshcmd, syntaxfault, timefmt, workerloss
 from . import schedule as sched
 from .project import here, run_tmp_refusal
 from .project import (NAME_RE, Project, hostname, load_registry, load_secrets, register, save_secret,
@@ -4978,7 +4978,7 @@ def _cmd_checks(a) -> None:
         # the venv on, behind the pinned env's bin (push.check_env with a venv base): a batch's checks
         # then resolve the same python3 as this run's
         on = worktree.venv_env(pv, os.environ.get("PATH", ""))
-        venv_vars = {**on, "PATH": runnerenv.apply({**os.environ, **on}, lock)["PATH"]}
+        venv_vars = {**on, "PATH": devstub.front(runnerenv.apply({**os.environ, **on}, lock))["PATH"]}
     # The python a bare pytest runs with (push.venv_cmd): an extra spelled with it runs the same tests.
     vpy = str(push.venv_python(top, {**os.environ, **venv_vars}) or "")
     mine, dropped = _extra_checks(a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd, own, vpy, top)

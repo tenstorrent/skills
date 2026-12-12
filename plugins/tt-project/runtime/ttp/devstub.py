@@ -6,7 +6,7 @@ Every check run (push.check_env: `ttp checks`, the push queue, post-land checks,
 every bench, replay, grade and A/B cell (cellenv.env, benchrun.isolate) puts a folder of stubs ahead of
 everything else: tt-device-mcp, tt-smi and ipmitool. Each exits 97 and says on stderr that a harness stub
 refused it. A run that really needs the device says so explicitly: TTP_DEVICE_TOOLS=real (a check's own
-`env` setting, a cell option `device_tools`) makes the stub hand the call to the next real tool on PATH.
+`env` setting, a bench or replay run's own env, a cell option `device_tools`) makes the stub hand the call to the next real tool on PATH.
 Stubbed is the default. Standard library only: remote_lines puts the same scripts on a spill host."""
 from __future__ import annotations
 

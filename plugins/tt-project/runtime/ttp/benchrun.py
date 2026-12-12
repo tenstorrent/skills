@@ -790,11 +790,11 @@ def grade(ws: Path, bench_dir: Path, task: dict, test_cmd: str, timeout_s: float
 def _clean_env() -> dict:
     # The runner lays the cell's env over its own: nothing of this project's or run's own TTP_ state
     # (the fake agent's scripted knobs, TTP_FAKE_*, pass for dry runs) and no PYTHONPATH, which would
-    # hand the agent this (later) runtime: the runner and the fake agent find it through _boot. Nor a
-    # GIT_CONFIG_COUNT set (a worker's credential helper, its fsync settings): a cell unsets a value naming a host
+    # hand the agent this (later) runtime: the runner and the fake agent find it through _boot. TTP_DEVICE_TOOLS
+    # (devstub) stays: a run set to `real` says so on purpose. Nor a GIT_CONFIG_COUNT set (a worker's credential helper, its fsync settings): a cell unsets a value naming a host
     # path, and a count with a value missing stops every git in the cell.
     return {k: v for k, v in os.environ.items()
-            if k != "PYTHONPATH" and (not k.startswith("TTP_") or k.startswith("TTP_FAKE_"))
+            if k != "PYTHONPATH" and (not k.startswith("TTP_") or k.startswith("TTP_FAKE_") or k == devstub.ENV)
             and not re.match(r"GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$", k)}
 
 

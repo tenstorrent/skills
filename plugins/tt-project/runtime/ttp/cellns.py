@@ -313,10 +313,10 @@ def build(tmp: Path, ws: Path, hidden: list[Path], *, python: str, cli: str = ""
     (tmp / "bin").mkdir(exist_ok=True)
     (home / ".gitconfig").write_text(GITCONFIG)
     gh = tmp / "bin" / "gh"
-    if not standins:
+    if "gh" not in (standins or {}):   # the default gh stand-in stays beside any other stand-ins
         gh.write_text(GH_STANDIN)
         gh.chmod(0o755)
-    covers = dict(standins) if standins else {"gh": gh}
+    covers = {"gh": gh, **(standins or {})}
     avoid = [Path(h) for h in hidden]
     ro: list[Path] = []
     for exe in (python, cli):

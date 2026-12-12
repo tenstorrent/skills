@@ -91,3 +91,46 @@ def test_a_namespaced_cell_gets_the_device_stubs_unless_it_says_it_needs_the_dev
                            text=True, timeout=60, env={**os.environ, **cell.sets()})
         got[label] = r.stdout
     assert f"rc={devstub.EXIT}" in got["stub"] and f"rc={devstub.EXIT}" not in got["device"], got
+
+
+def test_ttp_checks_with_the_project_venv_on_still_runs_with_the_device_stubs_first(env, tmp_path, monkeypatch):
+    from ttp import cli, devstub
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    runnerenv, _ = _fake_base(tmp_path, monkeypatch)
+    real, log = _real_tools(tmp_path)
+    venv = p.root / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    for name in ("python", "python3"):
+        (venv / "bin" / name).symlink_to(sys.executable)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setenv("PATH", f"{real}{os.pathsep}{os.environ['PATH']}")
+    out = tmp_path / "seen"
+    cli.main(["checks", "--", "sh", "-c", f"tt-smi -s 2> {out}; echo rc=$? >> {out}"])
+    seen = out.read_text()
+    assert "refused by a harness stub" in seen and f"rc={devstub.EXIT}" in seen and not log.exists(), seen
+
+
+def test_a_namespaced_cell_with_other_stand_ins_keeps_the_default_gh_one(tmp_path):
+    from ttp import cellns
+    _any_namespace()
+    ws = tmp_path / "cell" / "work"
+    ws.mkdir(parents=True)
+    stub = tmp_path / "stubs" / "tt-smi"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/sh\nexit 97\n")
+    cell = cellns.build(ws.parent, ws, [], python=sys.executable, standins={"tt-smi": stub})
+    assert (ws.parent / "bin" / "gh").read_text() == cellns.GH_STANDIN and cell.gh == ""
+    own = tmp_path / "stubs" / "gh"
+    own.write_text("#!/bin/sh\nexit 0\n")
+    cellns.build(tmp_path / "cell2", ws, [], python=sys.executable, standins={"gh": own})
+    assert not (tmp_path / "cell2" / "bin" / "gh").exists(), "a stand-in gh of its own replaces the default"
+
+
+def test_a_bench_runs_own_device_tools_setting_reaches_its_cell_env(monkeypatch, tmp_path):
+    from ttp import benchrun, cellenv, devstub
+    monkeypatch.setenv(devstub.ENV, "real")
+    monkeypatch.setenv("TTP_RUN_ID", "9")
+    base = benchrun._clean_env()
+    assert base[devstub.ENV] == "real" and "TTP_RUN_ID" not in base
+    assert cellenv.env(tmp_path / "venv", base)[devstub.ENV] == "real"
