@@ -10,3 +10,4 @@
 - root watch: harness task branches count, the base branch comes before a learned home, a run's move off a task branch is judged against home
 - root watch: a run that leaves the root on the task branch it found is not judged against home
 - ttp copy: a copy that ended as its slice did keeps its own exit code; root-home docs name the base branch before a learned one
+- ttp copy: the lane's status and one-rsync-run helpers get names no other module uses
