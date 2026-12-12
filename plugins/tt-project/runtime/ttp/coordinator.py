@@ -5573,6 +5573,56 @@ def effort_triggers(db, cfg: dict, event_ids: list[int], wake_due: str | None,
             out.append(label)
     rows = db.q("SELECT id, ts, kind, fingerprint, severity, text, data, task FROM events "
                 f"WHERE id IN ({','.join('?' * len(event_ids))})", list(event_ids)) if event_ids else []
+    _event_triggers(db, cfg, rows, last, now, add, low)
+    if msg_ids:
+        add("user message")
+        texts = db.q(f"SELECT text FROM messages WHERE id IN ({','.join('?' * len(msg_ids))})", list(msg_ids))
+        if any(CONFLICT_RE.search(m["text"] or "") for m in texts):
+            add("change of plan")
+    # Information-only refusals ride along with the next wake: they raise no turn (InfoRejection).
+    rejected = [str(x) for x in db.kv(REJECTED_KEY, []) or [] if not informational_rejection(str(x))]
+    if any(x.startswith("ask_user:") for x in rejected):
+        add("retry after a rejected ask_user")
+    elif rejected and (wake_due == REJECTION_DUE or db.kv(REJECTED_BACKED_KEY, False) or rejection_due(db, now)):
+        add("rejected action")
+    elif rejected:   # it rides along: this turn's digest shows it, if one starts
+        carried.append("rejected action")
+    if db.one("SELECT 1 FROM messages WHERE direction='out' AND kind='alert' AND ts>? AND severity IN (%s)"
+              % ",".join("?" * len(EFFORT_SEVERITIES)), (last, *EFFORT_SEVERITIES)):
+        add("high severity alert")
+    _repeat_triggers(db, cfg, last, now, seen_before, seen, harness, add)
+    _idle_slots_trigger(db, cfg, now, seen_before, seen, add)
+    keys = sorted(x["key"] for x in conflicts or [])
+    seen["charter_conflicts"] = keys
+    if set(keys) - set(seen_before.get("charter_conflicts") or []):
+        add("charter conflict")
+    # Dispatch enforces the budget gate: a red gate raises the turn only once it holds something that
+    # needs a decision (gatewake.held: a user-ordered, urgent or promise-owning task, or funds only the
+    # user can add). A change with nothing new held is counted as carried, not raised.
+    red = sorted(k for k, g in (gates or {}).items() if (g or {}).get("level") == "red")
+    seen["red"] = red
+    if gates is not None:
+        try:
+            held = gatewake.held(db, gates, cfg.get("core_provider"))
+        except Exception:   # an unreadable hold set raises the change as before
+            held = [f"{k}:?" for k in red]
+        seen["gate_held"] = held
+        if set(held) - set(seen_before.get("gate_held") or []):
+            add("budget gate change")
+        elif red != (seen_before.get("red") or []):
+            carried.append("budget gate change")
+    if wake_due == "idle":
+        if db.one("SELECT id FROM tasks WHERE status='blocked'"):
+            add("stalled on blocked tasks")
+        if db.one("SELECT id FROM messages WHERE kind='ask' AND handled=0"):
+            add("stalled on open asks")
+    skip = c.get("effort_skip_triggers") or []
+    skip = {str(x) for x in skip} if isinstance(skip, list) else set()
+    return [x for x in out if x not in skip], seen
+
+
+def _event_triggers(db, cfg: dict, rows: list, last: float, now: float, add, low: list[str]) -> None:
+    """The triggers the wake's own events raise: `add` takes a label, `low` a line per event a lowering rule kept routine."""
     for r in sorted(rows, key=lambda r: r["kind"]):
         if r["kind"] == "resource_trouble" and RESOURCE_WAITS_ONLY in (r["text"] or ""):
             continue
@@ -5616,22 +5666,11 @@ def effort_triggers(db, cfg: dict, event_ids: list[int], wake_due: str | None,
             low.append(f"{LOWERED_KNOWN}: event {r['id']} ({why})")
         else:
             add("high severity event")
-    if msg_ids:
-        add("user message")
-        texts = db.q(f"SELECT text FROM messages WHERE id IN ({','.join('?' * len(msg_ids))})", list(msg_ids))
-        if any(CONFLICT_RE.search(m["text"] or "") for m in texts):
-            add("change of plan")
-    # Information-only refusals ride along with the next wake: they raise no turn (InfoRejection).
-    rejected = [str(x) for x in db.kv(REJECTED_KEY, []) or [] if not informational_rejection(str(x))]
-    if any(x.startswith("ask_user:") for x in rejected):
-        add("retry after a rejected ask_user")
-    elif rejected and (wake_due == REJECTION_DUE or db.kv(REJECTED_BACKED_KEY, False) or rejection_due(db, now)):
-        add("rejected action")
-    elif rejected:   # it rides along: this turn's digest shows it, if one starts
-        carried.append("rejected action")
-    if db.one("SELECT 1 FROM messages WHERE direction='out' AND kind='alert' AND ts>? AND severity IN (%s)"
-              % ",".join("?" * len(EFFORT_SEVERITIES)), (last, *EFFORT_SEVERITIES)):
-        add("high severity alert")
+
+
+def _repeat_triggers(db, cfg: dict, last: float, now: float, seen_before: dict, seen: dict, harness, add) -> None:
+    """The repeated-failure and repeated-wait triggers over the tasks heard from since `last`; `seen` keeps their wait state."""
+    c = cfg.get("coordinator") or {}
     # A task that keeps failing or coming back waiting, counted over 24 h for the tasks heard from
     # since the last turn. Waits: only external ones (unblock.counted_wait), and not routine waits on
     # live jobs or locks (more than live_waits_max on the same ones in 24 h, or a stalled job log, count).
@@ -5658,6 +5697,10 @@ def effort_triggers(db, cfg: dict, event_ids: list[int], wake_due: str | None,
             add("repeated waits")
     seen["waits"] = {k: v for k, v in waits_seen.items()   # a finished task's waits are over
                      if (db.task(int(k)) or {}).get("status") not in TERMINAL_TASK_STATES}
+
+
+def _idle_slots_trigger(db, cfg: dict, now: float, seen_before: dict, seen: dict, add) -> None:
+    """Raises when free worker slots sit beside queued work that is all held, and an id not held before joined the set."""
     # Free worker slots while every queued task is held (a dependency, a paused resource) or
     # deferred on purpose, at least one of them held: a queue of planned deferrals alone is routine
     # (deferral_expired, deferral_probe_broken and dead_dependency catch the ones that go wrong).
@@ -5686,33 +5729,6 @@ def effort_triggers(db, cfg: dict, event_ids: list[int], wake_due: str | None,
             seen["held"] = held
         elif before & set(held):   # still held while the slots were busy: not new when they free up
             seen["held"] = [x for x in held if x in before]
-    keys = sorted(x["key"] for x in conflicts or [])
-    seen["charter_conflicts"] = keys
-    if set(keys) - set(seen_before.get("charter_conflicts") or []):
-        add("charter conflict")
-    # Dispatch enforces the budget gate: a red gate raises the turn only once it holds something that
-    # needs a decision (gatewake.held: a user-ordered, urgent or promise-owning task, or funds only the
-    # user can add). A change with nothing new held is counted as carried, not raised.
-    red = sorted(k for k, g in (gates or {}).items() if (g or {}).get("level") == "red")
-    seen["red"] = red
-    if gates is not None:
-        try:
-            held = gatewake.held(db, gates, cfg.get("core_provider"))
-        except Exception:   # an unreadable hold set raises the change as before
-            held = [f"{k}:?" for k in red]
-        seen["gate_held"] = held
-        if set(held) - set(seen_before.get("gate_held") or []):
-            add("budget gate change")
-        elif red != (seen_before.get("red") or []):
-            carried.append("budget gate change")
-    if wake_due == "idle":
-        if db.one("SELECT id FROM tasks WHERE status='blocked'"):
-            add("stalled on blocked tasks")
-        if db.one("SELECT id FROM messages WHERE kind='ask' AND handled=0"):
-            add("stalled on open asks")
-    skip = c.get("effort_skip_triggers") or []
-    skip = {str(x) for x in skip} if isinstance(skip, list) else set()
-    return [x for x in out if x not in skip], seen
 
 
 def _routine_review(db, cfg: dict, r) -> str:
@@ -5950,24 +5966,19 @@ def expire_asks(p: Project, *, hold: bool = False, now: float | None = None) -> 
     hours = askauto.hours(cfg)
     wait = f"{hours * 60:g} min" if 0 < hours < 1 else f"{hours:g}h"
 
-    def resolves(v) -> tuple[str, str]:
-        if v is None:
-            return "open", "the user wrote after it"
-        return askauto.outcome(v.get("blocking"), v.get("rec")) if isinstance(v, dict) else ("apply", str(v))
-
     decided = []   # (ask id, question, resolved to): a decision memory each, written after the tx
     with db.tx():   # re-read inside: a resolve or a new ask may land between ticks
         pending = db.kv(ASK_DEFAULTS_KEY, {}) or {}
         open_asks = {str(r["id"]): r for r in db.q("SELECT * FROM messages WHERE kind='ask' AND handled=0")}
         live = {k: pending[k] if k in pending else _ask_default(a) for k, a in open_asks.items()}
         due = [k for k, v in live.items()
-               if hours > 0 and resolves(v)[0] != "open" and open_asks[k]["ts"] + hours * HOUR_S <= now]
+               if hours > 0 and _ask_timeout_outcome(v)[0] != "open" and open_asks[k]["ts"] + hours * HOUR_S <= now]
         if hold or (due and db.one("SELECT id FROM messages WHERE direction='in' AND handled=0")):
             due = []
         lines = []
         for k in [k for k in due if db.one("SELECT id FROM messages WHERE direction='in' AND id>?", (int(k),))]:
             due.remove(k)
-            kind, to = resolves(live[k])
+            kind, to = _ask_timeout_outcome(live[k])
             live[k] = None
             lines.append(f"Ask #{k} reached its {wait} timeout, but the user wrote after it was asked, so "
                          f"its default was NOT applied. If the user answered it, act on the answer and "
@@ -5977,7 +5988,7 @@ def expire_asks(p: Project, *, hold: bool = False, now: float | None = None) -> 
         floor = max(("low", cfg["notify"].get("chat_min_severity")), key=lambda n: SEVERITY_RANK.get(n, -1))
         for k in due:
             ask, v = open_asks[k], live.pop(k)
-            to = resolves(v)[1]
+            to = _ask_timeout_outcome(v)[1]
             db.x("UPDATE messages SET handled=1 WHERE id=?", (ask["id"],))
             unblock.record_resolve(db, int(k), [], auto=to)
             question = _ask_question(ask["text"]).strip()   # whole: the user may reply to change it
@@ -6005,7 +6016,19 @@ def expire_asks(p: Project, *, hold: bool = False, now: float | None = None) -> 
                  (now, "daemon", "ask_timeout", "normal", "\n".join(lines), "queued"))
         if live != pending:
             db.set_kv(ASK_DEFAULTS_KEY, live)
-    for k, question, to in decided:   # outside the tx: add_memory commits the harness
+    _record_ask_decisions(p, decided, wait)   # outside the tx: add_memory commits the harness
+    return [int(k) for k in due]
+
+
+def _ask_timeout_outcome(v) -> tuple[str, str]:
+    """What the ask timer does with an ask's stored default `v`: (`open` or `apply`, the choice or why it waits)."""
+    if v is None:
+        return "open", "the user wrote after it"
+    return askauto.outcome(v.get("blocking"), v.get("rec")) if isinstance(v, dict) else ("apply", str(v))
+
+
+def _record_ask_decisions(p: Project, decided: list[tuple[str, str, str]], wait: str) -> None:
+    for k, question, to in decided:
         try:
             p.add_memory(f"Ask #{k} got no answer in {wait}, so it auto-resolved to its default: {to}. "
                          f"The question was: {question}", kind="decision", title=f"Ask {k} auto-resolved",
@@ -6013,7 +6036,6 @@ def expire_asks(p: Project, *, hold: bool = False, now: float | None = None) -> 
         except Exception as e:   # the ask is resolved and the chat told; a lost memory is only logged
             from .daemon import log   # daemon imports this module
             log(p, f"ask {k}: decision memory not written: {e}")
-    return [int(k) for k in due]
 
 
 RESOURCE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@+-]{0,79}")
