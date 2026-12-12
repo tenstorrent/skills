@@ -3168,7 +3168,8 @@ class Daemon:
         seen = db.kv(ROOT_CHECKOUT_KEY, {}) or {}
         if seen:
             self._root_checked = 0.0   # the next sweep sees at once whether this run put it back
-        if worktree.is_task_branch(before.get("branch")):   # not where the root belongs: judge by its home
+        if worktree.is_task_branch(before.get("branch")) and (now_at["branch"] or now_at["head"]) != before["branch"]:
+            # the run moved it off a task's branch, which is not where the root belongs: judge by its home
             before = {**before, "branch": worktree.root_branch(self.p), "head": ""}
         was, now = before.get("branch") or before.get("head"), now_at["branch"] or now_at["head"]
         # Moving the root back to the base branch, or to where an open alert wants it, is no fault.

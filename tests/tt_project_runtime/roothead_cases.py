@@ -248,3 +248,22 @@ def test_the_root_home_is_the_base_branch_before_a_learned_one_and_never_a_task_
     assert worktree.root_branch(p) == home, "the base branch comes before a learned one"
     p.set_config("delivery.base_ref", "origin/not-a-local-branch")
     assert worktree.root_branch(p) == "learned", "a base branch that does not exist here is skipped"
+
+
+def test_a_run_that_leaves_a_root_where_it_found_it_on_a_task_branch_raises_no_alert(env, monkeypatch):
+    p, d, dm, worktree, repo, home = _roothead_setup(env)
+
+    class Proc:
+        pid = 4245
+    real = subprocess.Popen
+    monkeypatch.setattr(dm.subprocess, "Popen",
+                        lambda argv, *a, **k: Proc() if "ttp.runner" in argv else real(argv, *a, **k))
+    p.set_config("worktree.root_branch", home)
+    _git_out(repo, "checkout", "-q", "-b", "ttp/t4242-some-task")
+    t = p.db.add_task("works elsewhere", "s", kind="work", tier="light", origin="user")
+    row = _root_run(p, d, t)
+    other = p.db.add_task("in the root", "s", kind="work", tier="light", origin="user")
+    _root_run(p, d, other)
+    _end_run(p, d, row)
+    assert _git_out(repo, "symbolic-ref", "--short", "HEAD") == "ttp/t4242-some-task"
+    assert not p.db.q("SELECT * FROM messages WHERE kind='alert' AND ref LIKE 'root-%'")
