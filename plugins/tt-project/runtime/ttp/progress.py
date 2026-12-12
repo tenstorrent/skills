@@ -446,28 +446,32 @@ def _wait_probe(t: dict) -> str:
     return deferral(t).get("when") or anchors.probe_wait(t) or str(loads_dict(t["result"]).get("retry_when") or "")
 
 
+def _fresh_s(t: dict) -> float:
+    """How long a probe's verdict counts as recent (more for a slow retry_when, which runs once per retry_after_s)."""
+    from .daemon import _retry_s   # daemon imports this module
+    from .util import loads_dict
+    res = loads_dict(t["result"])
+    return max(PROBE_FINE_S, _retry_s(res) * RETRY_FRESH if res.get("retry_after_s") else 0.0)
+
+
 def probe_fine(db: DB, t: dict, now: float | None = None) -> bool:
     """Whether the probe a task waits on (its start_when, a `when` anchor or its hand-off's retry_when) ran fine
     at its last verdict: a plain not-yet (exit 1) within PROBE_FINE_S, counted by note_probe for that same probe.
     A probe that timed out, found its host unreachable (255), was busy (75) or broke (any other exit), or
     never ran, is not fine; a pass leaves no record, the task starts."""
-    from .util import loads_dict
     now = time.time() if now is None else now
     probe = _wait_probe(t)
-    from .daemon import _retry_s   # daemon imports this module
     rec = load(db)["probes"].get(str(t["id"])) if probe else None
-    res = loads_dict(t["result"])
-    gap = _retry_s(res) * RETRY_FRESH if res.get("retry_after_s") else 0.0   # a slow retry_when runs once per retry_after_s
     return bool(rec and rec.get("probe") == probe and rec.get("rc") == 1
-                and now - float(rec.get("last") or 0) <= max(PROBE_FINE_S, gap))
+                and now - float(rec.get("last") or 0) <= _fresh_s(t))
 
 
-def probe_unchecked(db: DB, t: dict) -> bool:
-    """The task waits on a probe (its start_when, a `when` anchor or its hand-off's retry_when) that has no
-    verdict yet: it was just set, so its first check has not run."""
+def probe_unchecked(db: DB, t: dict, since: float, now: float) -> bool:
+    """The probe the task waits on (as probe_fine reads it) was set at `since` and has no verdict yet, within the
+    time a verdict counts as recent: its first check has not run. Later, no record means it never ran or broke."""
     probe = _wait_probe(t)
     rec = load(db)["probes"].get(str(t["id"]))
-    return bool(probe) and not (rec and rec.get("probe") == probe)
+    return bool(probe) and not (rec and rec.get("probe") == probe) and now - since <= _fresh_s(t)
 
 
 def forget_probe(db: DB, tid: int) -> None:

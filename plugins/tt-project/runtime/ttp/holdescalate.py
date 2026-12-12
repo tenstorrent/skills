@@ -96,14 +96,14 @@ def own_jobs_run(db: DB, t: dict, now: float) -> bool:
     return waits_on_live_job(types.SimpleNamespace(db=db, runs=Path(db.path).parent / "runs"), t, now)
 
 
-def probe_on_own_jobs(db: DB, t: dict, now: float) -> bool:
+def probe_on_own_jobs(db: DB, t: dict, now: float, since: float) -> bool:
     """The task waits on its own start_when or retry_when probe, which runs fine (progress.probe_fine: not yet,
-    exit 1) or has not had its first check yet (progress.probe_unchecked), while a detached job of its own
+    exit 1) or has not had its first check since the hold began at `since` (progress.probe_unchecked), while a detached job of its own
     still runs: it is working on its jobs, not held."""
     from . import detach
     from .jobstop import task_live_jobs
     ns = types.SimpleNamespace(db=db, runs=Path(db.path).parent / "runs")
-    return (progress.probe_fine(db, t, now) or progress.probe_unchecked(db, t)) and any(
+    return (progress.probe_fine(db, t, now) or progress.probe_unchecked(db, t, since, now)) and any(
         not detach.step_failures(rc) for rc in task_live_jobs(ns, t["id"], now))   # a failed step is no work going on
 
 
@@ -168,7 +168,7 @@ def _prior(db: DB, state: dict, t: dict, rule: str) -> str | None:
 def _say_own_wait(db: DB, raw: dict, t, h: dict, rule: str, safety: str, first: bool, mins: int, now: float) -> dict:
     """A hold that would wake says once why it will not; a quiet, left-out or already raised one stays quiet."""
     if first and safety not in QUIET and not _left_out(db, raw, t, rule, safety, True):
-        _event(db, now, t, f"#{t['id']} {t['title'][:80]} waits on its own detached jobs; its probe runs fine "
+        _event(db, now, t, f"#{t['id']} {t['title'][:80]} waits on its own detached jobs; its probe has not failed "
                f"(no action; not raised again while that holds)",
                {"task": t["id"], "rule": "own jobs", "safety": OUTSIDE, "start": h["start"], "stage": "own-wait"})
     return {"task": t["id"], "rule": "own jobs", "minutes": mins, "safety": OUTSIDE, "did": "shown"}
@@ -209,7 +209,7 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
         if ep not in state and (prior := _prior(db, state, t, rule)):
             ep = prior
         seen = state.get(ep)
-        if probe_on_own_jobs(db, t, now):   # a wait on its own jobs and a probe that runs fine: shown once, then no wake
+        if probe_on_own_jobs(db, t, now, h["start"]):   # a wait on its own jobs and a probe that runs fine: shown once, then no wake
             own[k] = shown.get(k) or now
             if k not in shown:
                 out.append(_say_own_wait(db, raw, t, h, rule, safety, seen is None, mins, now))
