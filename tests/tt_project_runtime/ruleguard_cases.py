@@ -244,6 +244,7 @@ def test_slurm_nodes_reads_every_srun_value_option_before_jobid(rule_home):
                 "--export ALL", "--cpu-bind none", "--time-min 5", "--tmp 10G"):
         assert _rg_deny(f"srun {opt} --jobid 4412 -p mine hostname", rule_home.work) is None, opt
     assert "node3" in _rg_deny("srun --ntasks-per-node 4 -p mine hostname", rule_home.work)   # no --jobid: a new job
+    assert "node3" in _rg_deny("srun -p mine --bcast ./train --jobid 4412", rule_home.work)   # --bcast's value is optional: the program's own option
 
 
 def test_slurm_nodes_counts_only_an_env_reset_as_a_cleared_env(rule_home, monkeypatch):
@@ -254,7 +255,8 @@ def test_slurm_nodes_counts_only_an_env_reset_as_a_cleared_env(rule_home, monkey
                 "timeout 60 srun -p mine hostname"):   # a wrapper's own option keeps the allocation's env
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     for cmd in ("env -uSLURM_JOB_ID srun -p mine hostname", "env -i srun -p mine hostname",
-                "env --ignore-environment srun -p mine hostname", "nice env -u SLURM_JOB_ID srun -p mine hostname"):
+                "env --ignore-environment srun -p mine hostname", "nice env -u SLURM_JOB_ID srun -p mine hostname",
+                "env - srun -p mine hostname", "env --ignore-env srun -p mine hostname", "env -0i srun -p mine hostname"):
         assert "node3" in _rg_deny(cmd, rule_home.work), cmd
 
 
