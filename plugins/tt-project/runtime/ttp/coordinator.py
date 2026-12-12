@@ -408,7 +408,7 @@ def _checks_slots(v):
     return n
 
 
-def _count(key: str, v, top: int) -> int:
+def _bounded_count(key: str, v, top: int) -> int:
     """A whole number from 0 to `top` (seconds or a count)."""
     try:
         n = float(v) if not isinstance(v, bool) else None
@@ -421,7 +421,7 @@ def _count(key: str, v, top: int) -> int:
 
 def _connect_timeout(key: str, v) -> int:
     """providers.<p>.connect_timeout_ms: a whole number of milliseconds from 1000 to 600000."""
-    n = _count(key, v, 600000)
+    n = _bounded_count(key, v, 600000)
     if n < 1000:
         raise ValueError(f"{key}: give a whole number of milliseconds from 1000 to 600000")
     return n
@@ -556,9 +556,9 @@ USER_SETTABLE = {
     "review.auto_notes": str,
     # Throughput levers (throughput.py): how soon a finished task's review is queued and how many per
     # sweep, and how long a waiting review goes before it is raised. Whole seconds or counts, 0 off.
-    "review.sweep_after_s": lambda v: _count("review.sweep_after_s", v, 7 * 86400),
-    "review.unreviewed_per_pass": lambda v: _count("review.unreviewed_per_pass", v, 100),
-    "coordinator.review_stall_s": lambda v: _count("coordinator.review_stall_s", v, 7 * 86400),
+    "review.sweep_after_s": lambda v: _bounded_count("review.sweep_after_s", v, 7 * 86400),
+    "review.unreviewed_per_pass": lambda v: _bounded_count("review.unreviewed_per_pass", v, 100),
+    "coordinator.review_stall_s": lambda v: _bounded_count("coordinator.review_stall_s", v, 7 * 86400),
     # Skill plugins loaded for this project's workers only (a plan may recommend them).
     "providers.claude.plugin_dirs": lambda v: existing_dirs(dir_list(v)),
     # Workers load none of the user's own MCP servers, plugins, hooks or settings.
@@ -3414,7 +3414,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                      f"drop or replace depends_on")
                 # A review of work the daemon already queued a review for replaces it while it has not
                 # started; one already under way makes this a duplicate.
-                covered = _covered(db, deps, a.get("spec") or "") if review else set()
+                covered = _covered_by_deps(db, deps, a.get("spec") or "") if review else set()
                 if quoted := _quote_heads(p, db, covered, a.get("spec") or ""):
                     a = dict(a, spec=f"{(a.get('spec') or '').rstrip()}\n{quoted}")
                 autos = _auto_reviews(db, covered)
@@ -3556,7 +3556,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                                       .get("class"), [], kind=kind):
                         owes.remove(oid)
                         notes.append(f"task_add: its spec names order {oid}, but it is not attached as an owner: {why}")
-                pin = _task_pin(cfg, a, pin_of(old or followup))
+                pin = _pinned_task_fields(cfg, a, pin_of(old or followup))
                 labels += _pin_mark(db, a.get("pin_required"), pin, old or followup)
                 if a.get("untrusted_input") is True or untrusted.spec_sources(a.get("spec") or ""):
                     labels.append(untrusted.LABEL)   # untrusted.py: its run's narrowed policy, no routing
@@ -3893,7 +3893,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     if task["status"] == "running":
                         raise InfoRejection(f"task #{task['id']} is running: its provider, model, effort and pin verification change only "
                                          f"while it is not; cancel it and re-add it with `continues` to change them now")
-                    pin = _task_pin(cfg, a, {k: task.get(k) for k in ("provider", "model", "effort", "pin_verify")})
+                    pin = _pinned_task_fields(cfg, a, {k: task.get(k) for k in ("provider", "model", "effort", "pin_verify")})
                     upd.update({k: v for k, v in pin.items() if v != task.get(k)})
                     notes.extend(_relay_pin_note(p, cfg, a, task["id"], messages))
                 if a.get("pin_required") is not None:
@@ -4314,7 +4314,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                         if stem in live and stem != added.stem:
                             gone = _withdrawn(db, live[stem]["body"], user_turn, a.get("why"), a["text"], messages,
                                               since=_stamp_ts(live[stem]["created"]),
-                                              inferred=not _own_decision(live[stem]))
+                                              inferred=not _is_own_decision(live[stem]))
                             echoes.record(db, f"memory [{stem}] superseded by [{added.stem}]", live[stem]["body"],
                                           a["text"], skip=[f"memory:{added.stem}"],
                                           kind=_echo_kind(live[stem], gone), explicit=gone)
@@ -4397,7 +4397,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                             cite = ((f" (user msg #{ok['messages'][0]})" if ok.get("messages") else "")
                                     if ok is not None and not a.get("source") else
                                     restriction_source.check(db, p.charter_path.read_text(), text, a.get("source"),
-                                                             agent, _owners(p, cfg, a.get("source"))))
+                                                             agent, _source_owners(p, cfg, a.get("source"))))
                             text = restriction_source.cite_items(text, cite)
                             if (companion or kept) and cite.strip() and cite.strip() not in text:
                                 text = text.rstrip() + cite
@@ -4829,7 +4829,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if a.get("machine"):
                     # One hold every project on this host honours (fleethold.py). Only a turn with the
                     # user's own words makes it theirs or lifts theirs.
-                    mine = a["paused"] and _users_pause(db, a, user_turn, messages)
+                    mine = a["paused"] and _is_users_pause(db, a, user_turn, messages)
                     end = _own_end(pauseends.from_action(a, where=p), mine) if a["paused"] else None
                     pause_machine(p, str(a["machine"]).strip(), a["paused"], reason=a.get("reason") or a.get("text") or "",
                                   by="user" if mine else "coordinator",
@@ -4847,7 +4847,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                      f"their go-ahead")
                 # The user's own request makes it their pause before any default end is chosen:
                 # a health end then only reports, it never lifts it.
-                by = "user" if a["paused"] and _users_pause(db, a, user_turn, messages) else "coordinator"
+                by = "user" if a["paused"] and _is_users_pause(db, a, user_turn, messages) else "coordinator"
                 if a["paused"] and by == "coordinator":
                     refusal = projpause.repause_refusal(db, "coordinator", resource=name)
                     if refusal:
@@ -5285,7 +5285,7 @@ def _relay_pin_note(p: Project, cfg: dict, a: dict, tid, messages: list[int] | N
             f"words or the charter: clear it unless one of them names it"] if why else []
 
 
-def _task_pin(cfg: dict, a: dict, base: dict) -> dict:
+def _pinned_task_fields(cfg: dict, a: dict, base: dict) -> dict:
     """A task's provider, model and effort (add_task keywords) from a task_add or task_update action
     over `base`: the task's own (an update) or the pin of the task it continues (inherited unless the
     action names another provider: a model or effort is one provider's). "" clears a field."""
@@ -5416,7 +5416,7 @@ def _open_dependents(db, task_id: int) -> list[dict]:
                             "AND depends_on NOT IN ('', '[]')") if task_id in dependency_ids(t)]
 
 
-def _covered(db, deps: list, spec: str) -> set[int]:
+def _covered_by_deps(db, deps: list, spec: str) -> set[int]:
     """The code tasks a review covers: those it depends on and those whose branch its spec names."""
     ids = {d for d in deps if isinstance(d, int)}
     for r in db.q("SELECT id, branch FROM tasks WHERE kind='code' AND branch IS NOT NULL AND branch!=''"):
@@ -7737,7 +7737,7 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
     return stored, note
 
 
-def _owners(p: Project, cfg: dict, src) -> list[str] | None:
+def _source_owners(p: Project, cfg: dict, src) -> list[str] | None:
     """The owner's identities for a record `source` (restriction_source.owner_identities), else None."""
     return (restriction_source.owner_identities(cfg, p.root)
             if _parse_origin(src) == restriction_source.RECORD else None)
@@ -8887,7 +8887,7 @@ def _user_msg_ids(text: str) -> set[str]:
     return {i for m in _USER_MSG_ID.finditer(text) for i in re.findall(r"\d+", m.group())}
 
 
-def _own_decision(entry: dict) -> bool:
+def _is_own_decision(entry: dict) -> bool:
     """Whether memory `entry` is one of the coordinator's own decisions: a decision citing no user words."""
     from .project import USER_CITE
     return entry.get("kind") == "decision" and not USER_CITE.search(entry.get("body") or "")
@@ -8903,7 +8903,7 @@ def _withdrawn(db, old: str, user_turn: bool, why: str | None, new: str = "",
     written): a cite naming only user messages posted before it is where a rule came from (such as a
     current Restrictions item's source), not the user retiring `old`: one coordinator entry replacing
     another. A cite naming no message, or one not in the chat log, still counts. `inferred` False (the
-    coordinator's own decision, _own_decision): only a cite or a quote of the user's words counts, never their
+    coordinator's own decision, _is_own_decision): only a cite or a quote of the user's words counts, never their
     message merely holding a phrase of `old` (a unit or script name they mentioned retires no decision)."""
     from .project import USER_CITE
     why, new = why or "", new or ""
@@ -8948,7 +8948,7 @@ def _duplicate_refile(p: Project, entry: dict, why: str | None, user_turn: bool,
     if not (_REFILE_WHY.search(why) or USER_CITE.search(why)) or _withdrawn(
             p.db, entry["body"], user_turn, why, messages=messages, since=born, inferred=False):
         return False
-    if not _own_decision(entry) and messages:   # a user rule: their later message naming it still withdraws it
+    if not _is_own_decision(entry) and messages:   # a user rule: their later message naming it still withdraws it
         later = [r["id"] for r in p.db.q(f"SELECT id FROM messages WHERE ts>=? AND id IN ({','.join('?' * len(messages))})",
                                          [born, *messages])]
         if later and _withdrawn(p.db, entry["body"], user_turn, why, messages=later, since=born):
@@ -8966,7 +8966,7 @@ def _users_withdrawal(p: Project, name: str, user_turn: bool, why: str | None,
     stem = Path(name.strip().strip("[]")).stem
     entry = next((e for e in p._memory_entries() if e["name"] == stem), None) if stem else None
     return entry if entry and _withdrawn(p.db, entry["body"], user_turn, why, messages=messages,
-                                         inferred=not _own_decision(entry)) else None
+                                         inferred=not _is_own_decision(entry)) else None
 
 
 def _apply_due_moves(p: Project, actions: list, moves: list, failed: set, problems: list, notes: list,
@@ -9095,12 +9095,12 @@ _PAUSE_ASK_RE = re.compile(r"\b(?:paus\w*|hold\w*|halt\w*|stop\w*|freez\w*|block
 
 
 def _own_end(end: dict, users: bool) -> dict:
-    """A pause's end, keeping `user_end` only when this pause is the user's own request (_users_pause):
+    """A pause's end, keeping `user_end` only when this pause is the user's own request (_is_users_pause):
     without their words in the turn its `until` is the coordinator's, reported when it passes."""
     return end if users else {k: v for k, v in end.items() if k != "user_end"}
 
 
-def _users_pause(db, a: dict, user_turn: bool, messages: list[int] | None) -> bool:
+def _is_users_pause(db, a: dict, user_turn: bool, messages: list[int] | None) -> bool:
     """Whether a resource_pause is the user's own request. Only a turn with their own message counts
     (a relayer's context and messages outside the turn never do). There the action's `user_asked`
     decides; unset, it fails safe: words that ask to pause or stop anything make it theirs, as users
@@ -9601,7 +9601,7 @@ def _charter_update(p: Project, section: str, text: str, quote: str, replaces: s
                    + (f"\nNow: {text}" if text else "") + (f"\nOver: {over}" if over and not user_turn else ""))
         # Text going into a bullet keeps that bullet's marker, not one of its own ("- - ...").
         new = re.sub(r"^\s*" + _BULLET, "", text, count=1) if text and _in_bullet(body, s) else text
-        sections[t] = (sections[t][0], _cut(body, s, e, new).split("\n"))
+        sections[t] = (sections[t][0], _splice_text(body, s, e, new).split("\n"))
     elif text and end:
         name = _DATED.sub("", section)
         name = name[:1].upper() + name[1:]
@@ -9918,7 +9918,7 @@ def _closest_items(sections: list[tuple[str, list[str]]], quote: str, n: int = 2
     return sorted(scored, key=lambda k: -scored[k])[:n]
 
 
-def _cut(body: str, s: int, e: int, text: str) -> str:
+def _splice_text(body: str, s: int, e: int, text: str) -> str:
     """`body` with body[s:e] replaced by `text`. A removal that empties its lines (a bullet
     marker aside) takes the lines with it; one inside a line keeps a single space."""
     if text:
