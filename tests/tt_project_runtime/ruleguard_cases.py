@@ -11,7 +11,7 @@ RG_FAKE_SQUEUE = ('#!/bin/sh\ncase "$*" in *" -j "*)\n'
                   '  [ -e "$FAKE_SLURM/jobs-broken" ] && { echo "slurm_load_jobs error: Unable to contact slurm controller" >&2; exit 1; }\n'
                   '  cat "$FAKE_SLURM/job" ;; *"%N|%u|%P"*) cat "$FAKE_SLURM/running" ;; *) cat "$FAKE_SLURM/nodes" ;; esac\n')
 RG_FAKE_SCONTROL = ('#!/bin/sh\n[ -e "$FAKE_SLURM/scontrol-broken" ] && exit 1\n'
-                    'case "$*" in *"show partition"*) cat "$FAKE_SLURM/partitions" ;; "show job"*) cat "$FAKE_SLURM/jobinfo" ;; esac\n')
+                    'case "$*" in *"show partition"*) cat "$FAKE_SLURM/partitions" ;; *"show job"*) cat "$FAKE_SLURM/jobinfo" ;; esac\n')
 RG_PARTITIONS = ("PartitionName=shared Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL Default=YES\n"
                  "PartitionName=other Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL\n"
                  "PartitionName=mine Nodes=node[1-9] PriorityTier=2 PreemptMode=CANCEL\n")
@@ -197,7 +197,11 @@ def test_slurm_nodes_reads_the_batch_scripts_own_sbatch_lines_and_an_all_partiti
     assert _rg_deny(f"sbatch {script}", rule_home.work) is None
     assert _rg_deny(f"sbatch -p other {script}", rule_home.work) is None   # the command line wins over the script
     (rule_home.fake / "partitions").write_text(RG_PARTITIONS.replace("mine Nodes=node[1-9]", "mine Nodes=ALL"))
+    script.write_text("#!/bin/sh\n#SBATCH -p mine\n")
     assert "node3" in _rg_deny("sbatch -p mine job.sh", rule_home.work)
+    assert "node3" in _rg_deny("sbatch job.sh", rule_home.work)   # a script path relative to the call's folder
+    (rule_home.fake / "partitions").write_text(RG_PARTITIONS.replace("Nodes=node[1-9]", "Nodes=ALL"))
+    assert "could not be read" in _rg_deny("sbatch -p mine job.sh", rule_home.work)   # no list to expand ALL from
 
 
 def test_slurm_nodes_ignores_a_lower_tier_job_whose_partition_is_not_preempted(rule_home):
@@ -221,6 +225,8 @@ def test_slurm_nodes_refuses_a_job_update_that_widens_onto_a_preemptable_node(ru
     assert _rg_deny("scontrol update jobid=77 TimeLimit=10", rule_home.work) is None   # sets none of the fields
     assert _rg_deny("scontrol update jobid=77 Partition=other ExcNodeList=", rule_home.work) is None   # a same-tier partition
     assert _rg_deny("scontrol show job 77", rule_home.work) is None
+    (rule_home.fake / "jobinfo").write_text("")
+    assert "could not be read" in _rg_deny("scontrol update jobid=77 ExcNodeList=node1", rule_home.work)   # an unknown job
 
 
 def test_slurm_nodes_refuses_a_preemption_check_the_cluster_cannot_answer(rule_home):

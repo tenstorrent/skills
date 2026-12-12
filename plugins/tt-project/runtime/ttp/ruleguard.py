@@ -182,9 +182,10 @@ def _slurm_calls(segments: list[list[str]]):
                     yield prefix, r
 
 
-def _query(prefix: list[str], script: str, env) -> str:
+def _query(prefix: list[str], script: str, env, cwd: str | None = None) -> str:
     argv = [*prefix, script] if prefix else ["sh", "-c", script]
-    got = subprocess.run(argv, capture_output=True, text=True, timeout=QUERY_TIMEOUT_S, env=dict(env))
+    got = subprocess.run(argv, capture_output=True, text=True, timeout=QUERY_TIMEOUT_S, env=dict(env),
+                         cwd=None if prefix else cwd)
     if got.returncode:
         raise RuntimeError("query failed")
     return got.stdout
@@ -234,22 +235,26 @@ def _preempt_spec(prog: str, args: list[str]) -> dict | None:
     return None
 
 
-def _preempts(prefix: list[str], spec: dict, env) -> str | None:
+def _preempts(prefix: list[str], spec: dict, env, cwd: str | None = None) -> str | None:
     """The nodes where the job could start by stopping another user's lower-tier job, or None. A query
     or a table that cannot be read refuses: the rule never guesses."""
     q = shlex.quote
     script = "id -un && echo @@ && scontrol -a show partition -o && echo @@ && squeue -a -h -t R -o '%N|%u|%P'"
     if spec.get("job"):
-        script += f" && echo @@ && scontrol show job {q(spec['job'])} -o"
+        script += f" && echo @@ && scontrol -a show job {q(spec['job'])} -o"
     elif spec.get("script"):   # the batch script's own #SBATCH lines, where the command line leaves a choice open
         script += f" && echo @@ && {{ grep -hs '^#SBATCH' {' '.join(map(q, spec['script']))}; true; }}"
     try:
-        me, table, running, *job = (p.strip() for p in _query(prefix, script, env).split("@@"))
+        me, table, running, *job = (p.strip() for p in _query(prefix, script, env, cwd).split("@@"))
         parts = {f["PartitionName"]: f for f in map(_fields, table.splitlines()) if "PartitionName" in f}
-        every = {n for f in parts.values() for n in _hostlist(f.get("Nodes", ""))}
+        every = {n for f in parts.values() for n in _hostlist(f.get("Nodes", "")) if n != "ALL"}
         for f in parts.values():   # Nodes=ALL is every node of the cluster
             f["Nodes"] = ",".join(sorted(every)) if f.get("Nodes") == "ALL" else f.get("Nodes", "")
+            if not f["Nodes"]:
+                raise ValueError("a partition's nodes are unknown")
         cur = _fields(job[0]) if job and spec.get("job") else {}
+        if spec.get("job") and "JobId" not in cur:
+            raise ValueError("job unknown")
         words = [w for line in (job[0].splitlines() if job and not spec.get("job") else []) for w in line.split()[1:]]
         for key, (short, long) in {"partition": ("-p", "--partition"), "nodes": ("-w", "--nodelist"),
                                    "exclude": ("-x", "--exclude")}.items():
@@ -306,10 +311,10 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
             if low[:1] == ["update"] and any(a.startswith("nodename=") for a in low) and any(a.startswith("state=") for a in low):
                 return ("slurm_nodes (guards.slurm): scontrol update of a node's state changes it for every user; "
                         "leave node states to the cluster's admins")
-            if (spec := _preempt_spec(prog, args)) and (why := _preempts(prefix, spec, env)):
+            if (spec := _preempt_spec(prog, args)) and (why := _preempts(prefix, spec, env, cwd)):
                 return why
             continue
-        if (spec := _preempt_spec(prog, args)) and (why := _preempts(prefix, spec, env)):
+        if (spec := _preempt_spec(prog, args)) and (why := _preempts(prefix, spec, env, cwd)):
             return why
         queued = prog == "sbatch" and not any(a == "-I" or a.startswith("--immediate") for a in args)
         nodes = "" if queued and g.get("slurm_queue_pinned") else ",".join(_opt(args, "-w", "--nodelist"))
@@ -332,7 +337,7 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
             script += (f" && echo @@ && {{ squeue -h -j {q(j)} -o '%u %i' 2>/dev/null"
                        f" || squeue -h -j {q(j)} 2>&1 | grep -q 'Invalid job id'; }}")
         try:
-            parts = _query(prefix, script, env).split("@@")
+            parts = _query(prefix, script, env, cwd).split("@@")
         except (OSError, RuntimeError, subprocess.SubprocessError):
             return (f"slurm_nodes (guards.slurm): squeue or sinfo could not tell who holds {nodes or ', '.join(jobs or users)}, "
                     "so the call is refused; name free nodes the queue can confirm, or let the scheduler pick")
