@@ -8869,7 +8869,8 @@ class Daemon:
             from . import jobstop
             if lost := jobstop.unclaimed_jobs(self.p, task["id"], result):
                 probe = locks.job_probe(lost, push._own_ttp(self.p))
-                result = {**result, "status": "waiting", "retry_when": probe, "done_held_for_jobs": True,
+                result = {**{k: v for k, v in result.items() if k not in WAIT_KEYS + ("on_pass", "then")},
+                          "status": "waiting", "retry_when": probe, "done_held_for_jobs": True,
                           "wake_tier": "standard", "waiting_for": f"its {len(lost)} detached job(s) to end"}
                 rstatus = "waiting"
                 jobstop.hold_done(self.p, task["id"], lost)
