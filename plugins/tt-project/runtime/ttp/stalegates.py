@@ -376,7 +376,7 @@ def _raise(db, f: dict, now: float, chat: str) -> bool:
 
 
 def _outage_of(db, pr: dict, held: dict[int, dict]) -> str | None:
-    """The one machine whose outage record holds a promise's owners (`held`: task -> finding), if every owner is
+    """The one machine whose down-record holds a promise's owners (`held`: task -> finding), if every owner is
     held by it or can never run."""
     by = [held[i] for i in pr["owners"] if i in held]
     if by and len({f["machine"] for f in by}) == 1 and all(
@@ -516,7 +516,7 @@ def tick(daemon, every_s: float = 60) -> None:
 def course_lines(db, cfg: dict, now: float) -> list[tuple[str, str]]:
     """(Course check line, identity) per task or promise that has sat over the threshold behind a held, lent
     or down machine, a dead dependency or a gate with no reason: the check that fails when it happens. Tasks and
-    promises held by one machine's outage record share one line, as they share one event."""
+    promises held by one machine's down-record share one line, as they share one event."""
     found = [f for f in findings(db, cfg, now) if now - f["since"] >= threshold_s(cfg)]
     held = {f["task"]: f for f in found if f.get("machine")}
     prom = promises(db, cfg, found, now)

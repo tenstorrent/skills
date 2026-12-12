@@ -722,8 +722,8 @@ def test_stalegate_a_reason_change_while_the_item_is_still_queued_raises_one_new
 
 
 def test_stalegate_course_check_has_one_line_per_outage_record(env, monkeypatch):
-    """Three tasks and a promise held by one outage record make one Course check line naming all of them, not
-    one line per task; a gate that is not an outage record keeps its own line."""
+    """Tasks and a promise held by one machine down-record make one Course check line naming all of them, not
+    one line per task; a gate that is not a down-record keeps its own line."""
     from ttp import stalegates
     _sg_env(monkeypatch)
     p = make(env)
@@ -736,7 +736,7 @@ def test_stalegate_course_check_has_one_line_per_outage_record(env, monkeypatch)
 
 
 def test_stalegate_outage_item_still_queued_leaves_out_holders_muted_since(env, monkeypatch):
-    """A queued outage item whose every holder is muted afterwards is swept away (not kept live and listing
+    """A queued machine item whose every holder is muted afterwards is swept away (not kept live and listing
     the muted holders); a holder muted while others remain drops out of the still-queued item's text."""
     from ttp import screen, stalegates
     _sg_env(monkeypatch)
