@@ -22,8 +22,8 @@ called by Daemon.observe). Nothing here lifts or moves a pause.
 
 Three repeat classes are folded by what the event is about, not its exact text (gate `wait-own`, high only):
 a `qwait-<task>-own` queue wait, or a `hold_escalate`, of a task that waits model-free on its own start probe,
-when a no-op turn already met that kind for that
-task in the same task state; and a blocked hand-off's `task_blocked` event when a `reply_due` event for the same
+when a no-op turn already met that kind for that task in the same task state (and, for the queue wait, with the
+same options); and a blocked hand-off's `task_blocked` event when a `reply_due` event for the same
 task, raised at the same time, already carries the hand-off to the coordinator. The first queue wait or escalate
 of a task, and any change of task state, still wakes.
 
@@ -82,17 +82,21 @@ def record(db, cfg: dict, event_ids: list[int], decided: bool, run: int | None =
 
 
 def _class_key(row: dict) -> str | None:
-    """The signature of a repeat-prone wait event by kind, task and task state, not its text (a queue wait
-    quotes its probe's last words, which change): an own-wait queue wait or a hold_escalate."""
-    if row["kind"] == "hold_escalate" or row["kind"] == "queue_wait" and _OWN_QWAIT.match(str(row.get("text") or "")):
+    """The signature of a repeat-prone wait event by kind, task, task state and, for a queue wait, the options it
+    offers, not its text (a queue wait quotes its probe's last words, which change): an own-wait queue wait or
+    a hold_escalate. A queue wait whose options changed is a new fact and a new signature."""
+    if row["kind"] == "hold_escalate":
         return turngate._h([WAIT_GATE, row["kind"], row["task"], row["severity"], row["status"]])
+    if row["kind"] == "queue_wait" and _OWN_QWAIT.match(str(row.get("text") or "")):
+        opts = (util.loads_dict(row.get("data")).get("fold") or {}).get("opts")
+        return turngate._h([WAIT_GATE, row["kind"], row["task"], row["severity"], row["status"], opts])
     return None
 
 
 def _waits_on_own_probe(db, row: dict, now: float) -> bool:
     """Whether the task of a `qwait-<task>-own` or hold_escalate event still waits model-free on its own probe
-    (a start gate, a retry_when). The queue wait scan raised it as an own wait only while that probe tracked
-    the task's live detached jobs, so the probe is all that is checked here."""
+    (a start gate, a retry_when). The queue wait scan raises a high own wait only once no live detached job of
+    the task is running, so a task that still has its probe is waiting on its own gate, not stuck on a queue."""
     from . import anchors
     from .db import deferral
     t = db.task(int(row["task"])) if row.get("task") else None

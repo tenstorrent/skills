@@ -41,7 +41,7 @@ def event_rows(db, event_ids: list[int]) -> list[dict]:
     if not event_ids:
         return []
     return [dict(r) for r in db.q(
-        f"SELECT e.id, e.kind, e.source, e.task, e.severity, e.text, e.fingerprint, t.status, t.labels FROM events e "
+        f"SELECT e.id, e.kind, e.source, e.task, e.severity, e.text, e.fingerprint, e.data, t.status, t.labels FROM events e "
         f"LEFT JOIN tasks t ON t.id=e.task WHERE e.id IN ({','.join('?' * len(event_ids))})", list(event_ids))]
 
 

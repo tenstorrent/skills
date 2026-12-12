@@ -315,6 +315,25 @@ def test_a_repeat_own_job_queue_wait_with_new_probe_words_is_folded_after_a_no_o
     assert highfold.screen(p.db, p.config(), [after_act], now + 140) == [after_act], "a turn that acted clears it"
 
 
+def test_a_repeat_own_queue_wait_with_changed_options_wakes(env):
+    from ttp import highfold, queuewait
+    p = make(env)
+    now = time.time()
+    t = _own_wait_task(p)
+
+    def wait(opts):
+        e = _wait_event(p, now, t, "queue_wait", f"qwait-{t}-own: waited 40 min. Options: {opts}")
+        p.db.x("UPDATE events SET data=? WHERE id=?", (json.dumps({queuewait.FOLD: {"opts": opts}}), e["id"]))
+        return e
+
+    first = wait([queuewait.NO_OPTION])
+    _after_turn_at(p, [first["id"]], decided=False, now=now)
+    same = wait([queuewait.NO_OPTION])
+    assert highfold.screen(p.db, p.config(), [same], now + 60) == [], "the same options: folded"
+    changed = wait(["raise the cap"])
+    assert highfold.screen(p.db, p.config(), [changed], now + 120) == [changed], "new options are a new fact"
+
+
 def _after_turn_at(p, ids, decided, now):
     from ttp import highfold
     p.db.x(f"UPDATE events SET status='handled' WHERE id IN ({','.join('?' * len(ids))})", ids)
