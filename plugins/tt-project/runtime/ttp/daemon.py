@@ -53,6 +53,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     prbabysit,
     precheckbind,
     rereap,
+    resultfold,
 )
 from . import landkeep
 from . import userwords
@@ -17584,6 +17585,9 @@ class Daemon:
                     and probematch.verdict(load_result(task["result"]), raws.get(id(proc), "")) == "wait":
                 rc = 1   # its probe_match says the wait goes on: "not yet", no wake
                 self._match_waited(task, raws.get(id(proc), ""))
+            if rc == 0 and task and task["status"] == "queued" and (task["not_before"] or 0) > now \
+                    and resultfold.fold(self.p, task, probe, now):
+                rc = 1   # only new result rows of its own running jobs: folded into its record, no wake
             self._probe_rc[tid] = ("timeout" if rc is None else rc, now, probe)
             if task and task["status"] == "queued":
                 self._flag_never_passes(task, probe, rc, outs[id(proc)])

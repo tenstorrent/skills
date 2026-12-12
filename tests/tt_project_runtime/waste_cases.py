@@ -165,7 +165,10 @@ def test_waste_ledger_counts_each_run_once_in_its_first_bucket(env):
     assert "over the 10% target" in head
     lines = waste.lines(rep)
     assert lines[0].startswith("duplicate tasks: $4.00 (") and f"#{dup}" in lines[0]
-    assert len(lines) == 8
+    assert len(lines) == 9
+    assert lines[-1].startswith("spend past the run cap (4 per task): $1.00 over 2 run(s) of 1 long task(s)") \
+        and f"#{many} (6 runs, $1.00)" in lines[-1], lines[-1]   # runs per long task and the spend past the cap
+    assert list(rep["past_cap"]) == [many]
     # A project move: every run started after it is the stand-in's, whatever else it was.
     p.db.set_kv("project_moved_at", now - 700)
     rep = waste.report(p.db, now - 86400, now, p.config())

@@ -2946,7 +2946,7 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   boot) or unknown (no boot id readable); a local job's check says the same. Long device runs append
   and fsync each step's result as the step ends, not only in an end-of-run summary file; with `--rows <file> --after <n>` it
   exits 0 also once that file (on that host) has more than n lines, and 0 once the job ended or its driver
-  is gone, else 1. A retry_when that tests only an end marker over ssh is flagged. `ttp ssh-preflight <host>` exits 0 once the host answers over ssh
+  is gone, else 1. While every job such a probe checks still runs, the daemon folds each new row into the task's progress record (counted as its progress for the stall checks) and wakes no worker; the task wakes when a job ends or is gone or stalls. A retry_when that tests only an end marker over ssh is flagged. `ttp ssh-preflight <host>` exits 0 once the host answers over ssh
   and 255 while not (12 with `--classified`), 10 when its host key does not verify, 11 when
   authentication fails and 13 when this process cannot gain privileges (no_new_privs)
   and the host's ProxyCommand runs sudo, which ssh reports as `kex_exchange_identification` (ssh runs

@@ -2391,3 +2391,23 @@ def test_a_probe_stall_is_raised_when_the_tasks_job_has_ended(env, monkeypatch):
     os.utime(log, (now - 60, now - 60))
     live[0] = False
     assert _raised_probe_stall(p, tid, now)
+
+
+def test_a_probe_stall_counts_a_result_row_the_daemon_folded_for_the_task(env, monkeypatch):
+    """A probe that keeps saying not yet is no stall while result rows folded for its task (resultfold) keep
+    arriving, even with the job's log old; a result older than the limit leaves it a stall."""
+    from ttp import progress
+    from ttp.daemon import Daemon
+    p = make(env)
+    d, now = Daemon(p.base), time.time()
+    tid, log, _ = _probe_with_own_job(p, d, monkeypatch, now)
+    os.utime(log, (now - 3 * 3600, now - 3 * 3600))
+    note = lambda ts: progress.append(p.state, progress.record("result", "rows:out.txt", "1 new row",
+                                                               env={"TTP_TASK": str(tid)}, now=ts))
+    note(now - 3 * 3600)
+    assert _raised_probe_stall(p, tid, now), "the last result is older than the limit: a stall"
+    st = progress.load(p.db)
+    st["raised"] = {}   # the stall clears: nothing raised, the probe's count kept
+    progress._save(p.db, st)
+    note(now - 60)
+    assert not _raised_probe_stall(p, tid, now), "a folded result a minute ago is the wait's progress"

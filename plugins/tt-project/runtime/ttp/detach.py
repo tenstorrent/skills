@@ -167,9 +167,46 @@ def last_progress(probe: str, cwd=None) -> float | None:
     if "--host" in (probe or ""):
         return _remote_progress(probe, cwd)
     try:
-        return rcs_progress(_checked_rc_paths(probe, cwd))
+        best = rcs_progress(_checked_rc_paths(probe, cwd))
+        if (rows := rows_args(probe)) and best is not None:   # a growing rows file is the live job's progress too
+            try:
+                best = max(best, (Path(cwd or ".") / rows[0]).stat().st_mtime)
+            except OSError:
+                pass
+        return best
     except ValueError:   # unbalanced quotes: no job to read, the wait counts as before
         return None
+
+
+def count_rows(path: Path) -> int | None:
+    """The lines in a rows file (a last line without a newline counts), None when it does not exist."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return 0
+    return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+
+
+def rows_args(probe: str) -> tuple[str, int] | None:
+    """(rows file, after) of a local `detach --check --rows <file> [--after <n>]` probe, None without a
+    rows file, for a --host one (its file is on that host) or one whose --after is not a number."""
+    try:
+        words = shlex.split(probe or "")
+    except ValueError:
+        return None
+    vals: dict[str, str] = {}
+    for i, w in enumerate(words):
+        key, eq, val = w.partition("=")
+        if key in ("--rows", "--after", "--host") and (eq or i + 1 < len(words)):
+            vals.setdefault(key, val if eq else words[i + 1])
+    try:
+        after = int(vals.get("--after", 0))
+    except ValueError:
+        return None
+    return (vals["--rows"], after) if vals.get("--rows") and "--host" not in vals else None
 
 
 def rcs_progress(rcs: list[Path]) -> float | None:

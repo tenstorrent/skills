@@ -11283,7 +11283,7 @@ def cmd_detach(a) -> None:
     the hand-off's on_pass_cmd model-free to decide, or wakes the task with the job's exit code. With
     `--rows <file> --after <n>` it exits 0 also once that file has more than n lines, and 0 (never 4)
     once a job ended or is gone, else 1: one probe that wakes on a new result row, the end or a dead
-    driver; a path no `ttp detach` recorded is never gone then, only a new row wakes it. A series
+    driver; while every checked job still runs the daemon folds the new rows into the task's progress record and does not wake it (resultfold.py); a path no `ttp detach` recorded is never gone then, only a new row wakes it. A series
     driver's own dir (<dir>/pid or <dir>/lock, optional <dir>/EXIT) runs while the flock it holds on <dir>/lock
     is taken (else while its pid lives) and ends at EXIT, a free lock or a dead pid. From a command a sandbox would end with everything it started,
     the daemon starts the job (detach.py).
@@ -11422,7 +11422,7 @@ def cmd_detach(a) -> None:
                       + (f"; {detach.step_line(steps)} (a waiting task wakes on it)" if steps else ""))
             one_ended = one_ended or st in ("ended", "lost")
         if rows is not None:
-            sys.exit(_rows_verdict(_count_rows(Path(rows)), rows, after or 0, one_ended))
+            sys.exit(_rows_verdict(detach.count_rows(Path(rows)), rows, after or 0, one_ended))
         sys.exit(2 if unknown else 1 if not ended else detach.FAILED_RC if failed else 0)
     cmd = list(a.command or [])
     if cmd and cmd[0] == "--":
@@ -12206,18 +12206,6 @@ _REMOTE_ROWS = r'''f=$2
 case $f in "~"|"~/"*) f=$HOME${f#\~} ;; esac
 if [ -e "$f" ]; then echo "rows $(awk 'END{print NR}' "$f" 2>/dev/null)"; else echo "rows none"; fi
 '''
-
-
-def _count_rows(path: Path) -> int | None:
-    """The lines in a rows file (a last line without a newline counts), None when it does not exist."""
-    try:
-        with open(path, "rb") as fh:
-            data = fh.read()
-    except FileNotFoundError:
-        return None
-    except OSError:
-        return 0
-    return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
 
 
 def _rows_verdict(n: int | None, rows: str, after: int, one_ended: bool, where: str = "") -> int:
@@ -18867,7 +18855,7 @@ def ttp_parser():
     s.add_argument("--rows", metavar="FILE",
                    help="with --check (and --host: a file on that host): also exit 0 once this file has more "
                    "than --after lines; with it, 0 also once a job ended or its driver is gone (killed, a "
-                   "reboot or power cycle), else 1, so one probe wakes on a new result row, the end or a dead driver. A long "
+                   "reboot or power cycle), else 1, so one probe collects each new result row (the daemon records it for the task without a worker run) and wakes on the end or a dead driver. A long "
                    "device run appends each step's result to it and fsyncs it as the step ends, not only an "
                    "end-of-run summary, so a reboot or crash keeps the steps already done")
     s.add_argument("--after", type=int, metavar="N", help="with --rows: the line count already seen (default 0)")

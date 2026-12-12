@@ -247,10 +247,14 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
                for b in BUCKETS}
     evidence: dict[int, list[str]] = {}   # failed task -> what it kept
     continued = {"usd": 0.0, "runs": [], "limit": max_runs}
+    past: dict[int, dict] = {}   # long task -> {runs: its runs so far, usd: spend past the cap in the window, n: those runs}
     total = 0.0
     for r in runs:
         cost, task = float(r["cost_usd"] or 0), r["task"]
         total += cost
+        if max_runs and task is not None and r["role"] != "coordinator" and rank.get(r["id"], 0) > max_runs and cost > 0:
+            row = past.setdefault(task, {"runs": 0, "usd": 0.0, "n": 0})   # every run past the cap, whatever bucket it lands in
+            row["runs"], row["usd"], row["n"] = max(row["runs"], rank[r["id"]]), row["usd"] + cost, row["n"] + 1
         usd, got = cost, None
         if moved and float(r["started"] or 0) >= moved:
             got = "stand_in"
@@ -300,6 +304,7 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
     return {"total": total, "avoidable": avoidable, "retained": retained,
             "share": max(avoidable - retained, 0.0) / total if total else 0.0,
             "target": float(cfg.get("target_share") or 0), "buckets": buckets, "continued": continued,
+            "past_cap": dict(sorted(past.items(), key=lambda kv: -kv[1]["usd"])),
             "kept": {t: evidence[t] for t in buckets["failed_owner"]["tasks"]}}
 
 
@@ -322,6 +327,11 @@ def lines(rep: dict) -> list[str]:
         named = ", ".join(f"run {x['run']} (#{x['task']}, run {x['rank']})" for x in c["runs"][:5])
         out.append(f"runs past the per-task limit ({c['limit']}) that brought a new result: ${c['usd']:.2f}, "
                    f"{len(c['runs'])} run(s), not avoidable; {named}")
+    if past := rep.get("past_cap"):   # the run cap's own figure: every run past it, avoidable or not
+        top = ", ".join(f"#{t} ({v['runs']} runs, ${v['usd']:.2f})" for t, v in list(past.items())[:5])
+        out.append(f"spend past the run cap ({rep['continued']['limit']} per task): "
+                   f"${sum(v['usd'] for v in past.values()):.2f} over {sum(v['n'] for v in past.values())} run(s) of "
+                   f"{len(past)} long task(s); runs per task: {top}")
     return out
 
 

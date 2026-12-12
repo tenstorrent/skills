@@ -726,8 +726,9 @@ def probe_stalls(db: DB, s: dict, st: dict, now: float, current_probe: Callable[
                 or int(rec["n"]) < s["probe_n"] \
                 or now - float(rec["first"]) < probe_threshold_s(rec, s["probe_h"]):
             continue
-        if _own_job_progress(db, t["id"], now) >= now - probe_threshold_s(rec, s["probe_h"]):
-            continue   # its own detached job showed progress within the window: the wait is moving
+        if max(_own_job_progress(db, t["id"], now), float(st["results"].get(f"task:{t['id']}") or 0)) \
+                >= now - probe_threshold_s(rec, s["probe_h"]):
+            continue   # its own detached job showed progress, or a result row was folded for it (resultfold), within the window: the wait is moving
         out.append({"kind": "stall", "key": f"probe:#{t['id']}", "task": t["id"],
                     "what": f"task #{t['id']} {_clip(t['title'], 60)}: its probe said not yet {rec['n']} times",
                     "since": float(rec["first"]), "last": float(rec["last"]), "n": int(rec["n"]),
