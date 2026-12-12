@@ -93,7 +93,7 @@ def _class_key(row: dict) -> str | None:
     return None
 
 
-def _waits_on_own_probe(db, row: dict, now: float) -> bool:
+def _waits_on_own_probe(db, row: dict) -> bool:
     """Whether the task of a `qwait-<task>-own` or hold_escalate event still waits model-free on its own probe
     (a start gate, a retry_when). The queue wait scan raises a high own wait only once no live detached job of
     the task is running, so a task that still has its probe is waiting on its own gate, not stuck on a queue.
@@ -193,7 +193,7 @@ def screen(db, cfg: dict, queued: list[dict], now: float) -> list[dict]:
             folded.append(e)
         elif e.get("severity") == "high" and not _USER_MSG.search(str(row.get("text") or "")) and (
                 (c := _class_key(row)) and (p := seen.get(c)) and p.get("noop") and now - float(p.get("ts", 0)) < keep
-                and _waits_on_own_probe(db, row, now) or _paired_reply(db, e, row)):
+                and _waits_on_own_probe(db, row) or _paired_reply(db, e, row)):
             waits.append(e)
         elif _self_waiting(db, row):
             owned.append(e)
