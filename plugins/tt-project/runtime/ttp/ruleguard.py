@@ -57,9 +57,18 @@ SLURM_KEY = "guards.slurm"
 FIRES = "ruleguard.jsonl"
 SLURM_PROGS = {"srun", "sbatch", "salloc", "scancel", "scontrol"}
 SUBMIT_PROGS = ("srun", "sbatch", "salloc")
-SRUN_VALUE_OPTS = {"-p", "--partition", "-N", "--nodes", "-n", "--ntasks", "-c", "--cpus-per-task", "-t", "--time", "-w",
-                   "--nodelist", "-x", "--exclude", "-J", "--job-name", "-A", "--account", "-q", "--qos", "-D", "--chdir",
-                   "-o", "--output", "-e", "--error", "-i", "--input", "--jobid", "--mem", "--gres", "--reservation"}
+SRUN_VALUE_OPTS = set(
+    "-A -B -c -C -d -D -e -F -G -i -J -L -m -M -N -n -o -p -q -r -S -t -T -w -x "
+    "--account --acctg-freq --bb --bbf --begin --bcast --bcast-exclude --chdir --clusters --comment --constraint --container "
+    "--container-id --core-spec --cores-per-socket --cpu-bind --cpu-freq --cpus-per-gpu --cpus-per-task --deadline "
+    "--delay-boot --dependency --distribution --epilog --error --exclude --export --export-file --extra-node-info --gid "
+    "--gpu-bind --gpu-freq --gpus --gpus-per-node --gpus-per-socket --gpus-per-task --gres --gres-flags --hint --input "
+    "--job-name --jobid --licenses --mail-type --mail-user --mcs-label --mem --mem-bind --mem-per-cpu --mem-per-gpu "
+    "--mincpus --mpi --msg-timeout --network --nodefile --nodelist --nodes --ntasks --ntasks-per-core --ntasks-per-gpu "
+    "--ntasks-per-node --ntasks-per-socket --open-mode --output --partition --power --priority --profile --prolog --qos "
+    "--relative --reservation --signal --slurmd-debug --sockets-per-node --task-epilog --task-prolog --thread-spec "
+    "--threads --threads-per-core --time --time-min --tmp --tres-per-task --uid --wait --wckey".split())
+ENV_CLEARING = re.compile(r"-[a-z]*[iu].*|--unset(=.*)?|--ignore-environment")   # env -u NAME, -i, and their long forms
 PREEMPT_MODES = ("cancel", "requeue", "suspend")
 JOB_UPDATE_KEYS = {"excnodelist": "exclude", "nodelist": "nodes", "reqnodelist": "nodes", "partition": "partition"}
 SCANCEL_VALUE_OPTS = {"-A", "-M", "-n", "-p", "-q", "-R", "-s", "-t", "-u", "-w"}
@@ -337,7 +346,7 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
     for raw in raws:
         words = hook._strip_prefix(raw)
         lead = raw[:len(raw) - len(words)]
-        cleared = any(w.startswith("-") or os.path.basename(w) in ("sudo", "doas", "su") for w in lead)   # env -u / -i, sudo's env reset
+        cleared = any(ENV_CLEARING.fullmatch(w) or os.path.basename(w) in ("sudo", "doas", "su") for w in lead)   # env -u / -i, sudo's env reset
         assigned.setdefault(tuple(words), []).append({} if cleared else pathguard._assigned(raw, base))
     for prefix, words in calls:
         extra = sum(w == words for _, w in calls) > len(assigned.get(tuple(words), []))   # a nested call: its env is unknown

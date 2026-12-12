@@ -236,6 +236,28 @@ def test_slurm_nodes_lets_an_srun_job_step_pass_the_preemption_check(rule_home, 
     assert "5150" in _rg_deny("srun --jobid 5150 -p mine hostname", rule_home.work)   # the held-job check stays
 
 
+def test_slurm_nodes_reads_every_srun_value_option_before_jobid(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    (rule_home.fake / "job").write_text(f"{rule_home.me} 4412\n")
+    for opt in ("--ntasks-per-node 4", "--mem-per-cpu 2G", "-C gpu", "--constraint gpu", "-G 2", "--gpus 2",
+                "--export ALL", "--cpu-bind none", "--time-min 5", "--tmp 10G"):
+        assert _rg_deny(f"srun {opt} --jobid 4412 -p mine hostname", rule_home.work) is None, opt
+    assert "node3" in _rg_deny("srun --ntasks-per-node 4 -p mine hostname", rule_home.work)   # no --jobid: a new job
+
+
+def test_slurm_nodes_counts_only_an_env_reset_as_a_cleared_env(rule_home, monkeypatch):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    monkeypatch.setenv("SLURM_JOB_ID", "4412")
+    for cmd in ("nice -n 5 srun -p mine hostname", "timeout -s KILL 60 srun -p mine hostname",
+                "timeout 60 srun -p mine hostname"):   # a wrapper's own option keeps the allocation's env
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    for cmd in ("env -uSLURM_JOB_ID srun -p mine hostname", "env -i srun -p mine hostname",
+                "env --ignore-environment srun -p mine hostname", "nice env -u SLURM_JOB_ID srun -p mine hostname"):
+        assert "node3" in _rg_deny(cmd, rule_home.work), cmd
+
+
 def test_slurm_nodes_names_an_unknown_partition_and_lets_an_idle_all_partition_pass(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "running").write_text("node3|someone-else|other\n")
