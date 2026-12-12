@@ -456,7 +456,7 @@ def _probe_fresh_s(t: dict) -> float:
 
 def probe_fine(db: DB, t: dict, now: float | None = None) -> bool:
     """Whether the probe a task waits on (its start_when, a `when` anchor or its hand-off's retry_when) ran fine
-    at its last verdict: a plain not-yet (exit 1) within PROBE_FINE_S, counted by note_probe for that same probe.
+    at its last verdict: a plain not-yet (exit 1) within PROBE_FINE_S (or 1.5 retry periods for a slower retry_when), counted by note_probe for that same probe.
     A probe that timed out, found its host unreachable (255), was busy (75) or broke (any other exit), or
     never ran, is not fine; a pass leaves no record, the task starts."""
     now = time.time() if now is None else now
@@ -471,7 +471,8 @@ def probe_unchecked(db: DB, t: dict, since: float, now: float) -> bool:
     time a verdict counts as recent: its first check has not run. Later, no record means it never ran or broke."""
     probe = _wait_probe(t)
     rec = load(db)["probes"].get(str(t["id"]))
-    return bool(probe) and not (rec and rec.get("probe") == probe) and now - since <= _probe_fresh_s(t)
+    checked = bool(rec and rec.get("probe") == probe and float(rec.get("last") or 0) >= since)   # an older hold's record is no check
+    return bool(probe) and not checked and now - since <= _probe_fresh_s(t)
 
 
 def forget_probe(db: DB, tid: int) -> None:

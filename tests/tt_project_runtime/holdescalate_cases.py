@@ -586,6 +586,21 @@ def test_hold_escalate_waits_a_default_retry_period_for_the_first_check_of_an_ow
         child.wait()
 
 
+def test_hold_escalate_ignores_a_not_yet_record_of_an_older_hold_for_the_same_probe(env):
+    from ttp import holdescalate as he
+    from ttp import progress
+    p = make(env)
+    now = time.time()
+    probe = "test -e /y/ok || exit 1"
+    tid, child = _own_probe_hold(p, now, probe)
+    try:
+        progress.note_probe(p.db, tid, probe, 255, "ssh: unreachable", now - 5000)   # left by an earlier wait on the same probe text
+        assert [d["did"] for d in he.run(p.db, {}, now)] == ["shown"]
+    finally:
+        child.kill()
+        child.wait()
+
+
 def test_hold_escalate_stops_waiting_for_a_first_check_that_never_comes(env):
     from ttp import holdescalate as he
     p = make(env)
