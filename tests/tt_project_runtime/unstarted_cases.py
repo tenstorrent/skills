@@ -339,11 +339,11 @@ def test_urgent_slot_and_cap_waits_are_counted_not_woken_under_an_observation_mu
     [ev] = wait()
     assert ev["status"] == "muted" and ev["severity"] == "normal"
     assert p.db.kv(screen.MUTES_KEY)[0]["count"] == 1
-    screen.mute(p.db, "daemon", "Cap wait: #9", 4, why="known")
+    screen.mute(p.db, "daemon", "Cap wait: #9 ", 4, why="known")
     d._raise_wait(loadcaps.CAP_WAIT, "cap_wait:9:1", "normal", "Cap wait: #9 is ready", tid, time.time())
-    d._raise_wait(loadcaps.CAP_WAIT, "cap_wait:10:1", "normal", "Cap wait: #10 is ready", tid, time.time())
+    d._raise_wait(loadcaps.CAP_WAIT, "cap_wait:8:1", "normal", "Cap wait: #8 is ready", tid, time.time())
     got = {e["fingerprint"]: e["status"] for e in p.db.q("SELECT * FROM events WHERE kind=?", (loadcaps.CAP_WAIT,))}
-    assert got == {"cap_wait:9:1": "muted", "cap_wait:10:1": "queued"}
+    assert got == {"cap_wait:9:1": "muted", "cap_wait:8:1": "queued"}
 
 
 def _promise(p, chat="c1", text="I'll post the bench numbers by 15:00."):

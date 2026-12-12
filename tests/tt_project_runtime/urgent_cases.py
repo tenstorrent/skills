@@ -1355,7 +1355,7 @@ def test_a_code_hop_under_another_kind_takes_none_of_its_parents_tier_or_budget(
 
 def test_an_urgent_task_whose_start_gate_waits_on_its_own_live_detached_job_raises_no_wait_event(env, monkeypatch):
     """A start gate that waits on the task's own live detached job is work in progress, not a hold: no slot_wait
-    event until that job ends. A gate on anything else still raises, even while a job of its own runs."""
+    event until that job ends, and so is any other gate while a job of its own runs. A gate with no job of its own still raises."""
     from ttp.daemon import Daemon
     p = make(env)
     _no_events(p)
@@ -1364,7 +1364,8 @@ def test_an_urgent_task_whose_start_gate_waits_on_its_own_live_detached_job_rais
     child, rc = _cc_detached_job(p, own)
     p.db.update_task(own, labels=json.dumps([f"start_when:test -e {rc.parent}/soak.rc", "start_why:the soak ends"]))
     lull = _parked(p, "held hot", 1, when="ttp lock --probe dev-x", why="a device lull for a restart")
-    child2, _ = _cc_detached_job(p, lull)
+    custom = _parked(p, "custom probe", 1, when="test -e other.done", why="something else")
+    child2, _ = _cc_detached_job(p, custom)
     d = Daemon(p.base)
     d.cfg = p.config()
     d.update_gates()
@@ -1375,7 +1376,7 @@ def test_an_urgent_task_whose_start_gate_waits_on_its_own_live_detached_job_rais
             d._slot_wait_checked = start + minutes * 60 - 60
             monkeypatch.setattr(time, "time", lambda: start + minutes * 60)
             d.check_slot_wait()
-        assert raised() == [lull], "only the gate that waits on something else"
+        assert raised() == [lull], "only the gate with no live job of its own"
     finally:
         for c in (child, child2):
             c.kill()
@@ -1383,4 +1384,4 @@ def test_an_urgent_task_whose_start_gate_waits_on_its_own_live_detached_job_rais
     d._slot_wait_checked = start + 39 * 60
     monkeypatch.setattr(time, "time", lambda: start + 40 * 60)
     d.check_slot_wait()
-    assert raised() == sorted([own, lull]), "held once its job ended"
+    assert raised() == sorted([own, lull, custom]), "held once its job ended"
