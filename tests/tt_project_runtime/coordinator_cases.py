@@ -546,6 +546,78 @@ def test_observation_mute_counts_without_waking_and_ends_with_one_summary(env, m
     assert len(wakes()) == 5
 
 
+_ROUTE = "Heal check heal-box-a could not tell for 60 min (exit 255, only its route failing: the tunnel is down)"
+
+
+def _heal_obs(p, fp, text=_ROUTE, severity="normal"):
+    from ttp import heal
+    heal._heal_observe(p.db, fp, text, time.time(), severity)
+    return p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,))["id"]
+
+
+def _queued_rows(p):
+    return p.db.q("SELECT id, ts, kind, severity, task, source, data FROM events WHERE status='queued' ORDER BY id")
+
+
+def test_mute_covers_a_heal_observation_written_by_a_direct_insert(env):
+    from ttp import screen as scr
+    p = make(env)
+    scr.mute(p.db, "daemon", "only its route failing", 4, why="known")
+    eid = _heal_obs(p, "heal:box-a:unknown:1")
+    assert scr.screen_queued(p.db, _queued_rows(p)) == []
+    assert p.db.one("SELECT status FROM events WHERE id=?", (eid,))["status"] == "muted"
+    assert scr.mutes(p.db)[0]["count"] == 1
+
+
+def test_heal_observation_without_a_covering_mute_still_wakes(env):
+    from ttp import screen as scr
+    p = make(env)
+    scr.mute(p.db, "daemon", "another condition entirely", 4, why="known")
+    eid = _heal_obs(p, "heal:box-a:unknown:1")
+    assert [e["id"] for e in scr.screen_queued(p.db, _queued_rows(p))] == [eid]
+    assert p.db.one("SELECT status FROM events WHERE id=?", (eid,))["status"] == "queued"
+    assert scr.mutes(p.db)[0]["count"] == 0
+
+
+def test_mute_never_hides_an_observation_at_or_above_its_below_severity(env):
+    from ttp import screen as scr
+    p = make(env)
+    scr.mute(p.db, "daemon", "only its route failing", 4, why="known")
+    eid = _heal_obs(p, "heal:box-a:unknown:2", severity="critical")
+    assert [e["id"] for e in scr.screen_queued(p.db, _queued_rows(p))] == [eid]
+    assert p.db.one("SELECT status FROM events WHERE id=?", (eid,))["status"] == "queued"
+    assert scr.mutes(p.db)[0]["count"] == 0
+
+
+def test_mute_never_hides_other_kinds_nor_its_own_events(env):
+    from ttp import screen as scr
+    p = make(env)
+    scr.mute(p.db, "daemon", "only its route failing", 4, why="known")
+    ids = []
+    for kind, text in (("task_done", _ROUTE), ("stale_gate", _ROUTE),
+                       ("observation", f"{scr.MUTE_ENDED}muted daemon 'only its route failing': 3 observations"),
+                       ("observation", f"only its route failing; {scr.MUTE_PERSISTS} 3 h")):
+        ids.append(p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
+                          (time.time(), "daemon", kind, "normal", text, "queued")))
+    assert [e["id"] for e in scr.screen_queued(p.db, _queued_rows(p))] == ids
+    assert {r["status"] for r in p.db.q("SELECT status FROM events")} == {"queued"}
+    assert scr.mutes(p.db)[0]["count"] == 0
+
+
+def test_mute_screen_runs_at_the_coordinator_pickup(env, monkeypatch):
+    from ttp import screen as scr
+    p, d, clock, starts = _batch_setup(env, monkeypatch, busy=0)
+    p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', ?, ?, 'ok')", (clock[0] - 60, clock[0]))
+    p.db.set_kv("last_coordinator_turn", clock[0] - 60)
+    assert not _turn_within(d, clock, starts, 300)   # nothing queued: no turn
+    scr.mute(p.db, "daemon", "only its route failing", 4, why="known")
+    _heal_obs(p, "heal:box-a:unknown:3")
+    assert not _turn_within(d, clock, starts, 300)
+    assert scr.mutes(p.db)[0]["count"] == 1
+    _heal_obs(p, "heal:box-a:unknown:4", _ROUTE.replace("box-a", "box-b"), severity="critical")
+    assert _turn_within(d, clock, starts, 300)
+
+
 def test_observation_mute_rejects_bad_input(env):
     p = make(env)
     from ttp import coordinator as coord

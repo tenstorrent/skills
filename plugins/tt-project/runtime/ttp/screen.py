@@ -597,6 +597,7 @@ MUTE_CAP_S = 7 * 86400   # the longest any mute lasts, from its first `since`
 MUTE_PROBE_CHARS = 1000
 MUTE_CONDS_MAX = 50   # conditions tracked per mute; the longest unseen go first
 MUTE_PERSISTS = "under mute: is the expected recovery happening?"   # the escalation's text; effort trigger
+MUTE_ENDED = "mute ended: "   # the start of a mute's summary event
 
 
 def mute(db: DB, source: Any, match: Any, hours: Any, below: Any = None, why: Any = "",
@@ -861,6 +862,26 @@ def count_muted(db: DB, source: str, text: str, severity: str, now: float | None
     return None
 
 
+def screen_queued(db: DB, queued: list[dict], now: float | None = None) -> list[dict]:
+    """`queued` (event rows) without the queued observations an active mute covers: each is counted there
+    and set `muted`, whichever code wrote it. A mute's own escalation and summary events stay."""
+    if not queued or not db.kv(MUTES_KEY) or not any(e["kind"] == "observation" for e in queued):
+        return queued
+    now = time.time() if now is None else now
+    obs = [e["id"] for e in queued if e["kind"] == "observation"]
+    rows = db.q(f"SELECT id, source, severity, text FROM events WHERE status='queued' "
+                f"AND id IN ({','.join('?' * len(obs))})", obs)
+    hidden = set()
+    for r in rows:
+        text = str(r["text"] or "")
+        if MUTE_PERSISTS in text or text.startswith(MUTE_ENDED):
+            continue
+        if count_muted(db, r["source"], text, r["severity"], now):
+            db.x("UPDATE events SET status='muted' WHERE id=? AND status='queued'", (r["id"],))
+            hidden.add(r["id"])
+    return [e for e in queued if e["id"] not in hidden]
+
+
 def _mute_conditions(m: dict, source: str, text: str, whole: bool = False,
                      key: str | None = None) -> list[tuple[str, str, bool]]:
     """(key, text, cleared) for each condition of an observation `m` covers: the items of a command-watcher
@@ -1090,7 +1111,7 @@ def _ended(db: DB, m: dict, end: float, now: float, why: str, where: Any, settle
             else "no observations")
     db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
          (now, m["source"], "observation", "info",
-          f"mute ended: muted {m['source']} {m['match']!r} below {m['below']} for "
+          f"{MUTE_ENDED}muted {m['source']} {m['match']!r} below {m['below']} for "
           f"{_h(end - float(m['since']))} h" + (f" ({why})" if why else "") + f": {seen}"
           + (f". Muted because: {m['why']}" if m.get("why") else ""), "handled" if settled or not n else "queued"))
 
