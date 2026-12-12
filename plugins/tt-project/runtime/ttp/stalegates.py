@@ -398,6 +398,17 @@ def _episodes(db, now: float, groups: dict[str, str]) -> dict[str, int]:
     return {a: int(kept[a]["ep"]) for a in groups}
 
 
+def _forget_episode(db, fp: str) -> None:
+    """An outage item swept away unanswered (its holders all left) ends its episode: a task gated later under
+    the same record is a new one, not settled by an answer nobody gave."""
+    pre = f"{KIND}:outage:"
+    if not fp.startswith(pre):
+        return
+    kept = dict(db.kv(OUTAGES_KEY) or {})
+    if kept.pop(fp[len(pre):].rsplit(":", 1)[0], None) is not None:
+        db.set_kv(OUTAGES_KEY, kept)
+
+
 def _raise_outage(db, alias: str, ep: int, held: list[dict], oids: list[dict], reason: str, now: float,
                   chat: str) -> bool:
     """The one item for a machine's outage record: every held task (`held`: {task, title}) and promise."""
@@ -478,6 +489,7 @@ def sweep(p, cfg: dict, now: float | None = None) -> list[str]:
     for ev in db.q("SELECT id, fingerprint FROM events WHERE kind=? AND status='queued'", (KIND,)):
         if ev["fingerprint"] not in live:
             db.x("UPDATE events SET status='handled' WHERE id=?", (ev["id"],))
+            _forget_episode(db, ev["fingerprint"])
     return done
 
 

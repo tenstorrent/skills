@@ -668,3 +668,39 @@ def test_stalegate_a_muted_holder_is_left_out_of_the_outage_item_and_a_muted_ite
     assert _sg_events(p, "queued") == [] and len(_sg_events(p, "muted")) == 1
     stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 2 * 3600)
     assert len(_sg_events(p, "queued")) == 1
+
+
+def test_stalegate_an_outage_item_swept_unanswered_does_not_settle_a_task_gated_later(env, monkeypatch):
+    """When every holder of a still-queued outage item has left, the item is handled with no answer; a task
+    gated on the same record afterwards raises a new event (it is not settled by an answer nobody gave)."""
+    from ttp import stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    tids, oid, now = _sg_outage_world(p)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    for t in tids:
+        p.db.update_task(t, status="cancelled")
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 60)
+    assert _sg_events(p, "queued") == []
+    late = _sg_task(p, title="late job", labels=["resource:box-c"])
+    stalegates.sweep(p, _SG_CFG, now + 2 * _SG_OLD)
+    queued = _sg_events(p, "queued")
+    assert len(queued) == 1 and f"task #{late} " in queued[0]["text"]
+
+
+def test_stalegate_the_outage_item_is_settled_by_a_real_turn_answer_with_no_rewake(env, monkeypatch):
+    """A turn whose noop names the outage key settles the item through mustact.settle (no rewake); a turn that
+    touches nothing leaves it to be raised once more."""
+    from ttp import mustact, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    tids, oid, now = _sg_outage_world(p)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    ev = _sg_events(p, "queued")[0]
+    p.db.x("UPDATE events SET status='handled' WHERE id=?", (ev["id"],))
+    before = len(p.db.q("SELECT id FROM events"))
+    assert mustact.settle(p, [ev["id"]], [{"type": "noop", "why": "stale_gate-outage-box-c: route outage"}], {0},
+                          now + _SG_OLD + 10) == []
+    assert len(p.db.q("SELECT id FROM events")) == before
+    mustact.settle(p, [ev["id"]], [{"type": "noop", "why": "all quiet"}], {0}, now + _SG_OLD + 20)
+    assert len(p.db.q("SELECT id FROM events")) == before + 1
