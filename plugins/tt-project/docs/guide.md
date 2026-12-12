@@ -1431,7 +1431,10 @@ fails, fix rounds and median time to land, bounces, reverts within 3 days, serve
 in (uncached and cached apart) and out, and $. A model-free guard runs daily over the last 7 days: when the
 arm's landed-within-one-fix-round rate is more than `glm_guard_pts` points below Sonnet's (each with
 `glm_guard_min` decided tasks) or it has more reverts, its share is held at 0 until `route.code_sonnet`
-changes, the reason is recorded and one normal event goes out. Concurrent runs on the arm start at
+changes, the reason is recorded and one normal event goes out. The guard counts a task for the model that
+served it: a task a quota alternate served counts for neither side (the `glm_quota_alt` judge weighs it) and the
+guard text says how many it left out; a hold recorded under an older guard rule is judged again at the next check
+and clears when it no longer trips. Concurrent runs on the arm start at
 `glm_cap.start`; each hour with no refusals and low server waits raises the cap by one, an hour with
 refusals lowers it by one. `pricing.<provider>` rows `[$/M input, cached input, output]` price its tokens,
 cached ones at the cache-read rate.
