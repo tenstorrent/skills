@@ -401,3 +401,28 @@ def test_the_daily_audit_shows_an_ask_closed_by_a_done_user_step_as_resolved_wit
     resolved[str(step)]["step"] = "not a task"   # a broken record reads as no step, never a crash
     p.db.set_kv(unblock.RESOLVED_KEY, resolved)
     assert {r["id"]: r for r in unblock.asks(p.db, now - 86400, now)}[step]["step"] is None
+
+
+NAMED_LOGIN = ("the route through the user's workstation answered: demo-cluster-login, user@demo-cluster-login, "
+               "head-login.example and the login node rc 0")
+
+
+def test_a_login_word_inside_a_host_or_alias_is_not_a_sign_in_step():
+    from ttp import userstep
+    assert userstep.kind_of({"text": NAMED_LOGIN}) is None
+    for text in ("ssh demo-login", "demo_login ok", "login@demo", "login.example is up", "demo-login2 rc 0"):
+        assert userstep.kind_of({"text": text}) is None, text
+    for text in ("needs the user to log in to the provider", "needs your sign-in", "login required",
+                 "waits for a sign in.", "the user's login."):
+        assert userstep.kind_of({"text": text}) == "sign-in", text
+
+
+def test_a_deferral_naming_a_login_alias_and_the_users_workstation_opens_no_item(env):
+    from ttp import userstep
+    p = make(env)
+    why = "needs its own lanes; " + NAMED_LOGIN
+    tid = _add_deferred(p, title="measure the login alias", why=why)
+    assert userstep.deferral_kind(p.db.one("SELECT * FROM tasks WHERE id=?", (tid,))) is None
+    assert _step_posts(p) == [] and _open_steps(p) == []
+    tid = _add_deferred(p, title="measure after provider login", why="waits for the user to log in to the provider")
+    assert [i["key"] for i in _open_steps(p)] == [f"user-step:{tid}:sign-in"]

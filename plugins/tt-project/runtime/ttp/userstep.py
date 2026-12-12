@@ -37,9 +37,10 @@ from .db import DB, TERMINAL_TASK_STATES, deferral
 STEPS = "user_steps"   # kv: "<task>:<kind>" -> the open step's record
 KEY = "user-step"      # alert condition kind
 KINDS = ("sign-in", "device-code", "credential")
-# A notify naming a step only the user can take, when the worker gave no --step.
+# A notify naming a step only the user can take, when the worker gave no --step. A login word inside a host,
+# alias or path (`<name>-login`, `user@login`, `login.example`) is a name, not a sign-in.
 STEP_RE = (("device-code", re.compile(r"\bdevice[- ]code\b", re.I)),
-           ("sign-in", re.compile(r"\b(sign|log)[- ]?in\b(?!\s+(?:node|host|shell|server|page|(?:is|was)\s+(?:done|ok|back)))", re.I)),
+           ("sign-in", re.compile(r"(?<![-_.@/\w])(sign|log)[- ]?in\b(?![-_@]|\.\w)(?!\s+(?:node|host|shell|server|page|(?:is|was)\s+(?:done|ok|back)))", re.I)),
            ("credential", re.compile(r"\b(credential|api[- ]key|access token)s?\b", re.I)))
 # A retry_when that is prose for "when the user answers", not a model-free check.
 NEXT_MSG_RE = re.compile(r"\b(next|user(?:'s|’s)?|their)\s+(message|reply|answer|response)\b|\buser (?:replies|answers|signs)\b", re.I)
