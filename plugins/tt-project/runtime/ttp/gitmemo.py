@@ -379,11 +379,13 @@ def on_audit(event: str, args: tuple) -> None:
 # pass(): the reads one dispatch pass answers once per repository, by their arguments from the verb
 # on. Nothing a pass does between two of them changes their answer: a worktree add, a fork-point ref
 # or a lock leaves the repository's own checkout as it was. A call that may move a checkout (MOVES)
-# drops that repository's memo; `fetch` drops it too and then counts as done for the pass.
+# drops that repository's memo; `fetch` drops it too, except origin's default branch (a fetch leaves
+# that ref alone), and then counts as done for the pass.
+_ORIGIN_HEAD = ("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
 _PASS_READS = frozenset({
     ("rev-parse", "--verify", "--quiet", "HEAD"),
     ("symbolic-ref", "--quiet", "--short", "HEAD"),
-    ("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"),
+    _ORIGIN_HEAD,
     ("status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=dirty"),
 })
 _PASS_FETCH = ("fetch", "--quiet", "origin")
@@ -494,7 +496,7 @@ def _pass_run(memo: dict, argv, kw: dict, timeout: float | None, read: bool | No
         raise
     finally:
         if _moves(args):
-            for k in [k for k in memo if k[0] == repo]:
+            for k in [k for k in memo if k[0] == repo and not (fetch and k[1] == _ORIGIN_HEAD)]:
                 del memo[k]
         if fetch and outcome is not None:   # failed or timed out too: one more try in this pass would do the same
             memo[("fetched", repo)] = outcome
