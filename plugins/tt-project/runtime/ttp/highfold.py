@@ -103,7 +103,7 @@ def _waits_on_own_probe(db, row: dict, now: float) -> bool:
     return row["kind"] != "queue_wait" or holdescalate.own_jobs_run(db, t, now, probe)
 
 
-def _carried(db, e: dict, row: dict) -> bool:
+def _paired_reply(db, e: dict, row: dict) -> bool:
     """Whether `e` is a blocked hand-off's task_blocked event whose reply_due, raised for the same task at the
     same time, already hands that hand-off to the coordinator."""
     return row["kind"] == "task_blocked" and bool(row.get("task")) and db.one(
@@ -189,7 +189,7 @@ def screen(db, cfg: dict, queued: list[dict], now: float) -> list[dict]:
             folded.append(e)
         elif e.get("severity") == "high" and not _USER_MSG.search(str(row.get("text") or "")) and (
                 (c := _class_key(row)) and (p := seen.get(c)) and p.get("noop") and now - float(p.get("ts", 0)) < keep
-                and _waits_on_own_probe(db, row, now) or _carried(db, e, row)):
+                and _waits_on_own_probe(db, row, now) or _paired_reply(db, e, row)):
             waits.append(e)
         elif _self_waiting(db, row):
             owned.append(e)

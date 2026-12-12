@@ -32,7 +32,7 @@ def _jobs_live(probe: str, root: Path) -> bool:
     return True
 
 
-def fold(p, task: dict, probe: str, now: float) -> bool:
+def fold_own_rows(p, task: dict, probe: str, now: float) -> bool:
     """True when `probe`, which just passed, passed only on result rows of jobs that all still run: the rows
     past what was folded before are recorded as a progress report and the task is not woken."""
     got = detach.rows_args(probe)

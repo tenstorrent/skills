@@ -84,13 +84,13 @@ def test_the_fold_ignores_rows_at_or_below_after_and_a_changed_probe_counts_agai
     p = make(env)
     tid, probe, rows, rc = _fold_wait(p, tmp_path, reap_tmp_processes, request, rows_n=2, after=2)
     task = p.db.task(tid)
-    assert resultfold.fold(p, task, probe, time.time()) is False, "no rows past --after: not the rows that passed it"
+    assert resultfold.fold_own_rows(p, task, probe, time.time()) is False, "no rows past --after: not the rows that passed it"
     rows.write_text("a\nb\nc\n")
-    assert resultfold.fold(p, task, probe, time.time()) is True
+    assert resultfold.fold_own_rows(p, task, probe, time.time()) is True
     again = probe.replace("--after 2", "--after 1")
-    assert resultfold.fold(p, task, again, time.time()) is True   # a new probe: counted from its own --after
+    assert resultfold.fold_own_rows(p, task, again, time.time()) is True   # a new probe: counted from its own --after
     assert [r["reason"].split(" new row")[0] for r in _fold_results(p, tid)] == ["1", "2"]
-    assert resultfold.fold(p, task, "ttp detach --check x --after 0", time.time()) is False, "no --rows: nothing to fold"
+    assert resultfold.fold_own_rows(p, task, "ttp detach --check x --after 0", time.time()) is False, "no --rows: nothing to fold"
 
 
 def test_the_fold_needs_every_checked_job_to_run(env, tmp_path, reap_tmp_processes, request):
@@ -99,8 +99,8 @@ def test_the_fold_needs_every_checked_job_to_run(env, tmp_path, reap_tmp_process
     tid, probe, rows, rc = _fold_wait(p, tmp_path, reap_tmp_processes, request, rows_n=2)
     task = p.db.task(tid)
     both = probe.replace("--rows", f"{shlex.quote(str(tmp_path / 'nojob.rc'))} --rows")
-    assert resultfold.fold(p, task, both, time.time()) is False, "a job nobody recorded is not a running one"
-    assert resultfold.fold(p, task, probe, time.time()) is True
+    assert resultfold.fold_own_rows(p, task, both, time.time()) is False, "a job nobody recorded is not a running one"
+    assert resultfold.fold_own_rows(p, task, probe, time.time()) is True
 
 
 def test_rows_args_reads_the_rows_file_and_after_in_either_form(env):
