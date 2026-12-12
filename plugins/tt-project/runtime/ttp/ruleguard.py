@@ -235,13 +235,18 @@ def _preempt_spec(prog: str, args: list[str]) -> dict | None:
     return None
 
 
-def _starts_a_step(prog: str, args: list[str], prefix: list[str], command, env) -> bool:
-    """Whether the call is an srun that adds a step to a job that already runs (--jobid, or run inside an
-    allocation here) rather than starting a job: a step takes no new nodes, so nothing is preempted."""
+def _starts_a_step(prog: str, args: list[str], prefix: list[str], call_env) -> bool:
+    """Whether the call is an srun that adds a step to a job that already runs (--jobid among srun's own
+    options, or run inside an allocation here: `call_env` is the env with the call's own assignments)
+    rather than starting a job: a step takes no new nodes, so nothing is preempted."""
     if prog != "srun":
         return False
-    inside = not prefix and (env.get("SLURM_JOB_ID") or re.search(r"(?<![\w-])SLURM_JOB_ID=[^\s;&|]", str(command)))
-    return bool(_opt(args, "", "--jobid") or inside)
+    own = []   # srun's options, up to the program it runs (a non-dash word after a bare option is that option's value)
+    for i, a in enumerate(args):
+        if not a.startswith("-") and not (i and args[i - 1].startswith("-") and "=" not in args[i - 1]):
+            break
+        own.append(a)
+    return bool(_opt(own, "", "--jobid") or (not prefix and call_env.get("SLURM_JOB_ID")))
 
 
 def _preempts(prefix: list[str], spec: dict, env, cwd: str | None = None) -> str | None:
@@ -314,10 +319,12 @@ def _scancel_callers(command) -> bool | None:
 
 
 def _slurm(command, segments, cfg, cwd, env) -> str | None:
+    from . import hook, pathguard
     g = cfg.get("guards") or {}
     if not g.get("slurm"):
         return None
     own = _scancel_callers(command)
+    assigned = {tuple(hook._strip_prefix(raw)): pathguard._assigned(raw, env) for raw in hook._segments(str(command), strip=False)}
     for prefix, words in _slurm_calls(segments):
         prog, args = os.path.basename(words[0]), words[1:]
         if prog == "scontrol":
@@ -325,7 +332,7 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
             if low[:1] == ["update"] and any(a.startswith("nodename=") for a in low) and any(a.startswith("state=") for a in low):
                 return ("slurm_nodes (guards.slurm): scontrol update of a node's state changes it for every user; "
                         "leave node states to the cluster's admins")
-        if not _starts_a_step(prog, args, prefix, command, env) and (spec := _preempt_spec(prog, args)) \
+        if not _starts_a_step(prog, args, prefix, assigned.get(tuple(words), env)) and (spec := _preempt_spec(prog, args)) \
                 and (why := _preempts(prefix, spec, env, cwd)):
             return why
         if prog == "scontrol":
