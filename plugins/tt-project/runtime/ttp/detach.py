@@ -211,21 +211,15 @@ class CheckArgs(NamedTuple):
 
 
 def parse_check(words: list[str], start: int = 0) -> tuple[dict[str, str], list[str], str | None]:
-    """The one parse of a `detach --check` argument list, for the CLI and every reader of a probe: (options,
-    checked paths, the first fault in the CLI's words or None). Options count anywhere; paths only from
-    `start` on; reading stops at a fault. A shell redirect, its target and the fd digit just before it (`2>`) are
-    no words of the check."""
-    from .onpassdry import REDIRECTS
+    """The one parse of a `detach --check` argument list, for the CLI and `check_args`: (options, checked
+    paths, the first fault in the CLI's words or None). Options count anywhere; paths only from `start` on;
+    reading stops at a fault."""
     opts: dict[str, str] = {}
     paths: list[str] = []
     it = iter(enumerate(words))
     for i, w in it:
         key, eq, val = w.partition("=")
-        if w.isdigit() and i + 1 < len(words) and words[i + 1] in REDIRECTS:
-            continue
-        if w in REDIRECTS:
-            next(it, None)   # its target: no word of the check
-        elif key in ("--rows", "--after", "--host", "--mirror"):
+        if key in ("--rows", "--after", "--host", "--mirror"):
             if not eq:
                 nxt = next(it, None)
                 if nxt is None:
@@ -247,6 +241,8 @@ def check_args(probe: str) -> CheckArgs:
         words = next((seg for seg in envfault._segments(probe or "") if "--check" in seg), [])
     except ValueError:
         words = []
+    from .onpassdry import unredirect
+    words, _ = unredirect(words)   # the shell's, not the check's: `ttp detach` never sees them
     opts, paths, _ = parse_check(words, words.index("--check") + 1 if words else 0)
     try:
         after, rows = int(opts.get("--after") or 0), opts.get("--rows") or None

@@ -120,9 +120,9 @@ def _commands(cmd: str) -> list[list[str]] | None:
     return out + [cur] if cur else out
 
 
-def _strip(words: list[str]) -> tuple[list[str], list[str]]:
-    """A simple command's words without redirections, leading assignments, keywords and wrappers
-    (env, timeout, ...), and the files it redirects in."""
+def unredirect(words: list[str]) -> tuple[list[str], list[str]]:
+    """A command's words without its redirections (the operator, its target and an fd digit just before it),
+    and the files it redirects in."""
     ins, clean, i = [], [], 0
     while i < len(words):
         w = words[i]
@@ -136,6 +136,13 @@ def _strip(words: list[str]) -> tuple[list[str], list[str]]:
             continue
         clean.append(w)
         i += 1
+    return clean, ins
+
+
+def _strip(words: list[str]) -> tuple[list[str], list[str]]:
+    """A simple command's words without redirections, leading assignments, keywords and wrappers
+    (env, timeout, ...), and the files it redirects in."""
+    clean, ins = unredirect(words)
     while clean and (clean[0] in KEYWORDS or re.match(r"[A-Za-z_]\w*=", clean[0])):
         clean.pop(0)
     while clean and clean[0] in WRAPPERS:

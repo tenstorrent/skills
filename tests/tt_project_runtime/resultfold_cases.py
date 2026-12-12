@@ -125,13 +125,13 @@ def test_check_args_reads_rows_and_after_of_the_check_command_only(env, tmp_path
 
 def test_check_parse_skips_a_shell_redirect_and_the_cli_reads_the_same_paths(env, tmp_path):
     """A probe's redirect (`2>/dev/null`, `1>/tmp/x`), its target and fd digit are no paths and options after it
-    still count; the CLI's option parse is the same parse, so both read the same paths."""
+    still count; the CLI parses the words the shell leaves it the same way, so both read the same paths."""
     import argparse
-    from ttp import cli, detach, envfault
+    from ttp import cli, detach, envfault, onpassdry
     for probe in ("ttp detach --check j --rows r 2>/dev/null", "ttp detach --check j 1>/tmp/x",
                   "ttp detach --check j &>/dev/null", "ttp detach --check j >>log 2>&1", "ttp detach --check j <in"):
         assert detach.check_args(probe).paths == ["j"], probe
-        words = envfault._segments(probe)[0]
+        words, _ = onpassdry.unredirect(envfault._segments(probe)[0])   # the shell takes the redirects
         a = argparse.Namespace(check=words[words.index("--check") + 1:])
         cli._check_options(a)
         assert a.check == detach.check_args(probe).paths, probe
