@@ -328,7 +328,7 @@ def _child_dies_with_us() -> None:   # PR_SET_PDEATHSIG: a killed ttp copy takes
         pass
 
 
-def lane_status() -> str:
+def slot_status() -> str:
     """The lane's state in one line: each holder with how long it has held its slot, and how many copies wait."""
     from . import locks, shared
     paths = locks.slot_paths(shared.root(), RESOURCE, _setting(ENV_SLOTS, SLOTS))
@@ -358,7 +358,7 @@ def _wait_turn(who: str):
             if not told:
                 told = True
                 ahead = len(locks.queued(locks_dir, RESOURCE)) - 1 if ticket else 0
-                print(f"ttp copy: waiting for the bridge copy lane ({ahead} ahead; {lane_status()})",
+                print(f"ttp copy: waiting for the bridge copy lane ({ahead} ahead; {slot_status()})",
                       file=sys.stderr, flush=True)
             time.sleep(POLL_S)
     finally:
@@ -366,7 +366,7 @@ def _wait_turn(who: str):
 
 
 def _slice_over(who: str, slice_s: float):
-    """A test for `_call`: whether the copy `who`, taking its slot now, has held it past `slice_s` seconds with
+    """A test for `_rsync_once`: whether the copy `who`, taking its slot now, has held it past `slice_s` seconds with
     a copy waiting and no other holder older (with several slots only the longest holder gives way)."""
     from . import locks, shared
     end = time.time() + slice_s
@@ -380,7 +380,7 @@ def _slice_over(who: str, slice_s: float):
     return over
 
 
-def _call(argv: list[str], over=None) -> int:
+def _rsync_once(argv: list[str], over=None) -> int:
     """Run `argv` to its end. Once `over()` holds, stop it (SIGTERM, then SIGKILL after YIELD_GRACE_S) and
     return YIELDED; else its exit code."""
     proc = subprocess.Popen(argv, preexec_fn=_child_dies_with_us)
@@ -393,7 +393,7 @@ def _call(argv: list[str], over=None) -> int:
             continue
         if proc.poll() is not None:   # it ended on its own meanwhile: its own code stands
             return proc.returncode
-        print(f"ttp copy: yielding the bridge copy lane ({lane_status()}); it resumes in turn",
+        print(f"ttp copy: yielding the bridge copy lane ({slot_status()}); it resumes in turn",
               file=sys.stderr, flush=True)
         proc.terminate()
         try:
@@ -406,9 +406,9 @@ def _call(argv: list[str], over=None) -> int:
 
 def _retrying(argv: list[str], tries: int, over=None) -> int:
     """Run `argv`; after a cut transport run it again (it resumes) up to `tries` times in all; the last exit code.
-    YIELDED when `over()` stopped it (_call)."""
+    YIELDED when `over()` stopped it (_rsync_once)."""
     for n in range(1, tries + 1):
-        rc = _call(argv, over)
+        rc = _rsync_once(argv, over)
         if rc == YIELDED:
             return rc
         rc = 128 - rc if rc < 0 else rc   # killed by a signal: the shell's 128+signal

@@ -253,7 +253,7 @@ def test_copy_lane_status_names_the_holder_how_long_it_held_and_how_many_wait(tm
     held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "another copy")
     waiter = locks.enqueue(shared.root(), copylane.RESOURCE, "waiting copy")
     try:
-        assert copylane.lane_status() == "held by another copy for 0 min; 1 waiting"
+        assert copylane.slot_status() == "held by another copy for 0 min; 1 waiting"
     finally:
         locks.dequeue(waiter)
         held.close()
@@ -522,5 +522,5 @@ def test_copy_lane_keeps_the_exit_code_of_a_copy_that_ended_as_its_slice_did(mon
         calls.append(1)
         time.sleep(0.5)   # the copy (exit 23) is gone by the time the slice is judged over
         return True
-    assert copylane._call(["sh", "-c", "sleep 0.3; exit 23"], over) == 23
+    assert copylane._rsync_once(["sh", "-c", "sleep 0.3; exit 23"], over) == 23
     assert calls
