@@ -828,6 +828,12 @@ def open_task(db: DB, name: str, label: str | None = None) -> dict | None:
     return None
 
 
+def recovery_owner(db: DB, name: str) -> dict | None:
+    """The open task that owns recovery of schedule or check `name`: its heal self-fix task or its
+    schedule_fix task, whichever stint queued it. A new incident of `name` goes to it, never to a second task."""
+    return open_task(db, name) or open_task(db, name, f"schedule_fix:{name}")
+
+
 def has_open_task(db: DB, name: str) -> bool:
     """A self-fix task of the check is open (its own, or the schedule_fix task it adopted)."""
     if open_task(db, name):
@@ -1421,7 +1427,7 @@ def _escalate(host: Any, name: str, spec: dict, st: dict, now: float, why: str) 
     db = host.p.db
     # The daemon may have queued a schedule_fix task for the same failure (a check exiting an error
     # code): adopt it, one task per failing check.
-    t = open_task(db, name) or open_task(db, name, f"schedule_fix:{name}")
+    t = recovery_owner(db, name)
     if t is None:
         fix = spec.get("fix") or "(none)"
         spec_text = (

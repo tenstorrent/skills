@@ -6810,3 +6810,57 @@ def test_schedule_fix_task_says_whether_a_twice_failed_schedule_still_runs(env):
         else:
             assert "switched off" in spec, spec
         assert "does nothing until fixed" not in spec, spec
+
+
+def _broken_schedule(p, d, name):
+    import json
+    payload = json.dumps({"command": "run-check"})
+    if not p.db.one("SELECT name FROM schedules WHERE name=?", (name,)):
+        p.db.x("INSERT INTO schedules(name, kind, every_s, enabled, payload) VALUES(?,?,?,?,?)",
+               (name, "command", 300, 1, payload))
+    d._schedule_broken({"name": name, "kind": "command", "every_s": 300, "enabled": 1, "payload": payload,
+                        "last_status": "error: previous"}, "error: exit 2")
+    return [t["id"] for t in p.db.q("SELECT id FROM tasks WHERE title=? ORDER BY id",
+                                    (f"Fix schedule {name}: it failed twice in a row",))]
+
+
+def test_a_new_failure_stint_attaches_to_the_schedules_open_recovery_task(env):
+    from ttp import daemon as dm
+    p = make(env)
+    d = dm.Daemon(p.base)
+    [owner] = _broken_schedule(p, d, "probe-a")
+    d._schedule_mended("probe-a")                    # an ok run ends the stint; its repair is still open
+    assert _broken_schedule(p, d, "probe-a") == [owner]
+    spec = p.db.task(owner)["spec"]
+    assert "failed twice in a row again" in spec and "no other fix task was queued" in spec, spec
+    assert p.db.kv(d.SCHEDULE_FIXES_KEY)["probe-a"]["task"] == owner
+    d._schedule_mended("probe-a")
+    _broken_schedule(p, d, "probe-a")
+    assert p.db.task(owner)["spec"].count("failed twice in a row again") == 1   # one note, not one per stint
+    assert len(_broken_schedule(p, d, "probe-b")) == 1   # another schedule is its own incident
+
+
+def test_a_failure_after_the_recovery_task_closed_queues_a_new_one(env):
+    from ttp import daemon as dm
+    p = make(env)
+    d = dm.Daemon(p.base)
+    [owner] = _broken_schedule(p, d, "probe-a")
+    d._schedule_mended("probe-a")
+    p.db.update_task(owner, status="done")
+    assert len(_broken_schedule(p, d, "probe-a")) == 2
+
+
+def test_a_dispatched_schedule_fix_names_blocked_work_and_open_asks_on_that_schedule(env):
+    import time
+    from ttp import daemon as dm
+    p = make(env)
+    d = dm.Daemon(p.base)
+    held = p.db.add_task("Rework probe-a's retry", "x", kind="harness", status="blocked")
+    p.db.update_task(held, blocked_reason="waits on ask 7")
+    other = p.db.add_task("Rework probe-ab's retry", "x", kind="harness", status="blocked")
+    p.db.x("INSERT INTO messages(ts, direction, kind, text, handled) VALUES(?,?,?,?,0)",
+           (time.time(), "out", "ask", "May probe-a run on the spare host?"))
+    [tid] = _broken_schedule(p, d, "probe-a")
+    spec = p.db.task(tid)["spec"]
+    assert f"task #{held} (blocked)" in spec and "waits on ask 7" in spec, spec
+    assert "May probe-a run on the spare host?" in spec and f"task #{other}" not in spec, spec

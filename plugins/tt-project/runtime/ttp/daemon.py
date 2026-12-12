@@ -10810,6 +10810,11 @@ class Daemon:
         if not fix:
             payload = json.loads(s["payload"] or "{}")
             errors = [x for x in (s["last_status"], status) if x]
+            if owner := heal.recovery_owner(db, name):   # an earlier stint's repair is still on it
+                self._schedule_attach(owner, name, errors)
+                db.set_kv(self.SCHEDULE_FIXES_KEY, {**fixes, name: {"task": owner["id"], "since": time.time(),
+                                                                    "errors": errors}})
+                return
             took = schedrun.timeout_note(self.p.state, name, payload.get("command") or "", errors) \
                 if s["kind"] == "command" else ""
             spec = (f"Schedule `{name}` ({s['kind']}, every {s['every_s']} s) failed twice in a row and is "
@@ -10818,7 +10823,7 @@ class Daemon:
                     + f"\nFind out why and fix it: the schedule's definition "
                     f"is in harness/schedules.json (the daemon applies it), the command's own script or config, "
                     f"or what it needs. Run the command once by hand to show it now passes. If it cannot be "
-                    f"fixed here, say exactly what is missing.")
+                    f"fixed here, say exactly what is missing." + self._schedule_related(name))
             since = time.time()   # the failure stint: a repair of the next one, after it mends, is new work
             tid = db.add_task(f"Fix schedule {name}: it failed twice in a row"[:200], spec, kind="harness",
                               tier="standard", priority=2, origin="daemon",
@@ -10835,6 +10840,37 @@ class Daemon:
         after = (f"; its fix task #{t['id']} ended {t['status']} and it still fails" if t
                  else "; its fix task is gone")
         self.alert(key, f"Schedule {name} failed twice in a row and is {state.split(';')[0]}: {why}{after}", "high")
+
+    def _schedule_attach(self, owner: dict, name: str, errors: list[str]) -> None:
+        """A new failure stint of schedule `name` goes to `owner`, the open task already repairing it: a
+        spec note (and a steer to its running run) instead of a parallel fix task."""
+        db = self.p.db
+        note = (f"Schedule `{name}` failed twice in a row again ({' | '.join(errors)}) while this task still "
+                f"owns its recovery: no other fix task was queued. Cover this failure in this task's work.")
+        if note not in (owner["spec"] or ""):
+            db.update_task(owner["id"], spec=f"{owner['spec'] or ''}\n\n{note}".lstrip())
+            for r in db.q("SELECT dir FROM runs WHERE task=? AND status='running'", (owner["id"],)):
+                if r["dir"]:
+                    coord._append_update(Path(r["dir"], "steer.md"), note, f"schedule-attach-{name}-{r['dir']}")
+        log(self.p, f"schedule {name} failed twice in a row: attached to its open recovery task {owner['id']}")
+
+    def _schedule_related(self, name: str) -> str:
+        """Spec lines naming the other unfinished work on schedule `name` (tasks that carry its label or name
+        it in their title, blocked ones with their reason, and open asks naming it), '' when there is none."""
+        db, said = self.p.db, re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])")
+        tags = {f"schedule_fix:{name}", heal.LABEL + name}
+        lines = [f"- task #{t['id']} ({t['status']}): {t['title']}"
+                 + (f"; blocked: {t['blocked_reason']}" if t["status"] == "blocked" and t["blocked_reason"] else "")
+                 for t in db.q("SELECT id, title, status, labels, blocked_reason FROM tasks WHERE status NOT IN "
+                               "('done','failed','cancelled') AND (instr(title, ?) > 0 OR instr(labels, ?) > 0) "
+                               "ORDER BY id", (name, name))
+                 if said.search(t["title"] or "") or tags & set(task_labels(t))]
+        lines += [f"- open ask {a['id']}: {coord.clip(a['text'] or '', 300)}"
+                  for a in db.q("SELECT id, text FROM messages WHERE direction='out' AND kind='ask' AND handled=0 "
+                              "ORDER BY id") if said.search(a["text"] or "")]
+        return ("\n\nOther unfinished work on this schedule (an earlier owner or a pending request): build on "
+                "it and never undo it; hand off naming it if it already covers this failure.\n"
+                + "\n".join(lines)) if lines else ""
 
     def _schedule_mended(self, name: str) -> None:
         fixes = self.p.db.kv(self.SCHEDULE_FIXES_KEY, {}) or {}
