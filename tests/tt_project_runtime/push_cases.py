@@ -17121,9 +17121,6 @@ def _channel_setup(env, monkeypatch):
     push branch proj: B, then A and a sibling S of A (both children of B) merged as M. `feature` on
     origin holds N, a child of A that is not on proj. The wrapper git comes first on PATH."""
     p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
-    monkeypatch.setenv("TTP_TASK", str(p.db.add_task("Release cut", "s", kind="work")))
-    monkeypatch.setenv("TTP_PYTHON", sys.executable)
-    monkeypatch.setenv("PATH", f"{RUNTIME.parent / 'template' / 'bin'}:{os.environ['PATH']}")
     _commit(repo, "b.txt", "b\n")
     b = _git_out(repo, "rev-parse", "HEAD")
     _commit(repo, "a.txt", "a\n")
@@ -17141,12 +17138,22 @@ def _channel_setup(env, monkeypatch):
     _git_out(repo, "push", "-q", "origin", "HEAD:refs/heads/feature")
     _git_out(repo, "checkout", "-q", "work")
     p.set_config("delivery.never_force", True)
+    monkeypatch.setenv("TTP_TASK", str(p.db.add_task("Release cut", "s", kind="work")))
+    monkeypatch.setenv("TTP_PYTHON", sys.executable)
+    monkeypatch.setenv("PATH", f"{RUNTIME.parent / 'template' / 'bin'}:{os.environ['PATH']}")
     # Creating a tag needs no force: unchanged under never_force, through the run's git.
     for tag in ("chan", "other"):
         out = subprocess.run(["git", "push", "-q", "origin", f"{a}:refs/tags/{tag}"], cwd=repo,
                              capture_output=True, text=True, timeout=60)
         assert out.returncode == 0, out.stderr
     return p, repo, origin, {"A": a, "B": b, "S": s, "M": m, "N": n}
+
+
+def _commit_outside_the_run(monkeypatch, repo, name, text):
+    """A commit the test makes itself in the project root: a task run's own git refuses one there."""
+    with monkeypatch.context() as m:
+        m.delenv("TTP_TASK")
+        _commit(repo, name, text)
 
 
 def _wrapper_push(repo, *args):
@@ -17177,7 +17184,7 @@ def test_channel_tag_moves_forward_under_never_force_with_a_fresh_lease(env, mon
     assert all(r["tag"] == "chan" and r["old"] == c["A"] and r["new"] == c["M"] and r["ts"] >= t0 for r in rows)
     assert _ttp("push", "--move-tag", "chan", c["M"]) == 0 and "already at" in capsys.readouterr().err
     # The raw move form through the wrapper, onto a newer commit of the push branch.
-    _commit(repo, "c.txt", "c\n")
+    _commit_outside_the_run(monkeypatch, repo, "c.txt", "c\n")
     new = _git_out(repo, "rev-parse", "HEAD")
     _git_out(repo, "push", "-q", "origin", "HEAD:refs/heads/proj")
     out = _wrapper_push(repo, *channeltag.argv("origin", "chan", c["M"], new)[1:])
@@ -17250,12 +17257,16 @@ def test_channel_tag_move_refusals_under_never_force(env, monkeypatch, capsys):
     assert "moves only forward" in hook.git_push_bypass([[real, *channeltag.argv("origin", "chan", a, c["B"])]])
     # (6) the new commit only by full sha: a name (HEAD, a branch, a short sha) resolves when the hook
     # checks it, in its own cwd, not where and when the command later runs.
-    _git_out(repo, "checkout", "-q", "--detach", m)
+    with monkeypatch.context() as ctx:   # the test's own checkout in the project root, outside the run
+        ctx.delenv("TTP_TASK")
+        _git_out(repo, "checkout", "-q", "--detach", m)
     for src in ("HEAD", "proj", "origin/proj", m[:12], m.upper(), f"{m}^0"):
         args = channeltag.argv("origin", "chan", a, src)[1:]
         refused(args, "never force-pushes")
         assert "never force-pushes" in (hook.git_push_bypass([[real, "push", *args]]) or ""), src
-    _git_out(repo, "checkout", "-q", "work")
+    with monkeypatch.context() as ctx:
+        ctx.delenv("TTP_TASK")
+        _git_out(repo, "checkout", "-q", "work")
     assert _git_out(origin, "rev-parse", "chan") == a and _git_out(origin, "rev-parse", "other") == a
     assert not (p.state / channeltag.LOG).exists()
     # A check that fails (a git call timing out) refuses rather than letting the forced push run.
