@@ -98,12 +98,11 @@ def _waits_on_own_probe(db, row: dict) -> bool:
     (a start gate, a retry_when). The queue wait scan raises a high own wait only once no live detached job of
     the task is running, so a task that still has its probe is waiting on its own gate, not stuck on a queue.
     A queue wait whose probe names the task's own detached jobs is not one: its raise means those jobs ended."""
-    from . import anchors, queuewait
-    from .db import deferral
+    from . import progress, queuewait
     t = db.task(int(row["task"])) if row.get("task") else None
     if not t or t["status"] not in ("queued", "blocked", "waiting"):
         return False
-    probe = deferral(t).get("when") or anchors.probe_wait(t) or str(util.loads_dict(t["result"]).get("retry_when") or "")
+    probe = progress.waited_probe(t)
     return bool(probe) and not (row["kind"] == "queue_wait" and queuewait.own_job(probe))
 
 

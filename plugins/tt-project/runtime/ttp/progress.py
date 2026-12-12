@@ -439,7 +439,8 @@ def drop_probe(db: DB, tid: int, now: float | None = None) -> None:
          (tid,))
 
 
-def _wait_probe(t: dict) -> str:
+def waited_probe(t: dict) -> str:
+    """The probe a task waits on: its start_when, a `when` anchor or its hand-off's retry_when."""
     from . import anchors
     from .db import deferral
     from .util import loads_dict
@@ -463,7 +464,7 @@ def probe_fine(db: DB, t: dict, now: float | None = None) -> bool:
     A probe that timed out, found its host unreachable (255), was busy (75) or broke (any other exit), or
     never ran, is not fine; a pass leaves no record, the task starts."""
     now = time.time() if now is None else now
-    probe = _wait_probe(t)
+    probe = waited_probe(t)
     rec = load(db)["probes"].get(str(t["id"])) if probe else None
     return bool(rec and rec.get("probe") == probe and rec.get("rc") == 1
                 and now - float(rec.get("last") or 0) <= _probe_fresh_s(t))
@@ -472,7 +473,7 @@ def probe_fine(db: DB, t: dict, now: float | None = None) -> bool:
 def probe_unchecked(db: DB, t: dict, since: float, now: float) -> bool:
     """The probe the task waits on (as probe_fine reads it) was set at `since` and has no verdict yet, within 1.5
     retry periods (the default one included): its first check has not run. Later, no record means it never ran or broke."""
-    probe = _wait_probe(t)
+    probe = waited_probe(t)
     rec = load(db)["probes"].get(str(t["id"]))
     checked = bool(rec and rec.get("probe") == probe and float(rec.get("last") or 0) >= since)   # an older hold's record is no check
     return bool(probe) and not checked and now - since <= _probe_fresh_s(t, first_check=True)
