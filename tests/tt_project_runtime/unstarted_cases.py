@@ -305,6 +305,47 @@ def test_check_slot_wait_skips_a_task_the_ready_check_already_raised(env, monkey
     assert len(p.db.q("SELECT * FROM events WHERE fingerprint LIKE 'slot_wait:%'")) == 1, "without it, slot_wait raises"
 
 
+def _held_urgent_wait(env, monkeypatch):
+    """An urgent task held by the spend gate for an hour, with a custom start_when probe; returns (p, d, tid,
+    wait) where wait() runs one slot-wait check and returns the Urgent wait events."""
+    p, d, _ = _ready_setup(env, monkeypatch)
+    tid = p.db.add_task("opt bench rows", "s", kind="work", tier="light", origin="coordinator", priority=1)
+    p.db.x("UPDATE tasks SET created=? WHERE id=?", (time.time() - 3600, tid))
+    monkeypatch.setattr(d, "_start_hold", lambda t, prov, ctx: "budget")
+
+    def wait():
+        d._slot_wait_checked = time.time() - 60
+        d.check_slot_wait()
+        return p.db.q("SELECT * FROM events WHERE fingerprint LIKE 'slot_wait:%' ORDER BY id")
+    return p, d, tid, wait
+
+
+def test_urgent_wait_skips_a_task_with_a_live_detached_job_of_its_own_whatever_its_gate(env, monkeypatch):
+    p, d, tid, wait = _held_urgent_wait(env, monkeypatch)
+    child, _ = _cc_detached_job(p, tid)   # its start_when is a custom probe, which names no job
+    try:
+        assert wait() == [], "a task at work on its own running job is not held"
+    finally:
+        child.kill()
+        child.wait()
+    [ev] = wait()
+    assert ev["task"] == tid and ev["status"] == "queued" and ev["text"].startswith(f"Urgent wait: #{tid} ")
+
+
+def test_urgent_slot_and_cap_waits_are_counted_not_woken_under_an_observation_mute_on_daemon(env, monkeypatch):
+    from ttp import loadcaps, screen
+    p, d, tid, wait = _held_urgent_wait(env, monkeypatch)
+    screen.mute(p.db, "daemon", f"Urgent wait: #{tid} ", 4, why="known")
+    [ev] = wait()
+    assert ev["status"] == "muted" and ev["severity"] == "normal"
+    assert p.db.kv(screen.MUTES_KEY)[0]["count"] == 1
+    screen.mute(p.db, "daemon", "Cap wait: #9", 4, why="known")
+    d._raise_wait(loadcaps.CAP_WAIT, "cap_wait:9:1", "normal", "Cap wait: #9 is ready", tid, time.time())
+    d._raise_wait(loadcaps.CAP_WAIT, "cap_wait:10:1", "normal", "Cap wait: #10 is ready", tid, time.time())
+    got = {e["fingerprint"]: e["status"] for e in p.db.q("SELECT * FROM events WHERE kind=?", (loadcaps.CAP_WAIT,))}
+    assert got == {"cap_wait:9:1": "muted", "cap_wait:10:1": "queued"}
+
+
 def _promise(p, chat="c1", text="I'll post the bench numbers by 15:00."):
     from ttp import coordinator as coord
     from ttp import obligations as ob

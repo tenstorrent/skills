@@ -12087,8 +12087,8 @@ class Daemon:
         from . import jobstop
         for tid, (t, held) in other.items():
             waited = urgent.waited_s(db, t, now)
-            if waited < mins * 60 or jobstop.waits_on_live_job(self.p, t, now, convgate.stored(t)[1].get("when") or ""):
-                continue   # not long yet, or its gate waits on its own live detached jobs: at work, not held
+            if waited < mins * 60 or jobstop.task_job_count(self.p, tid, now):
+                continue   # not long yet, or it runs detached jobs of its own, whatever its gate: at work, not held
             ran = db.one("SELECT MAX(id) id FROM runs WHERE task=?", (tid,))
             fp = f"slot_wait:{tid}:{(ran or {}).get('id') or 0}"
             if db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)) \
@@ -12097,8 +12097,7 @@ class Daemon:
             text = (f"Urgent wait: #{tid} {t['title'][:80]} (urgent: {urgent.why(t)}) is ready but has waited "
                     f"{waited / 60:.0f} min; held by {held}. It starts first once that clears: clear the hold "
                     f"if it is ours to clear, else say why it must wait.")
-            db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
-                 (now, "daemon", "observation", fp, "normal", text[:4000], "queued", tid))
+            self._raise_wait("observation", fp, "normal", text, tid, now)
             log(self.p, f"urgent wait: task {tid} waited {waited / 60:.0f} min, held by {held[:200]}")
         for tid, t in full.items():
             # An urgent task's clock runs from when it was queued, whatever held it; any other's from now.
@@ -12125,9 +12124,15 @@ class Daemon:
                     f"{ctx['full'][tid]} are taken" + (f" ({w})" if (w := ctx.get("full_why", {}).get(tid)) else "")
                     + ". It starts first when one frees. To start it sooner, end or "
                     f"pause lower-priority work holding a slot:\n" + "\n".join(f"- {x}" for x in lines[:STALL_LIST_MAX]))
-            db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
-                 (now, "daemon", "observation", fp, "high" if owns else "normal", text[:4000], "queued", tid))
+            self._raise_wait("observation", fp, "high" if owns else "normal", text, tid, now)
             log(self.p, f"slot wait: task {tid} ({why}) waited {mins:g} min or more for a {provider} worker slot")
+
+    def _raise_wait(self, kind: str, fp: str, severity: str, text: str, tid: int, now: float) -> None:
+        """Record a queue-wait event about task `tid`: 'muted' (counted there, no coordinator wake) while an
+        active observation_mute on source `daemon` covers its text, else 'queued'."""
+        status = "muted" if scr.count_muted(self.p.db, "daemon", text, severity, now) else "queued"
+        self.p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
+                    (now, "daemon", kind, fp, severity, text[:4000], status, tid))
 
     def _own_wait(self, t: dict, now: float) -> str:
         """The short form of the wait a queued task sleeps on by its own hand-off ("" for none): its
@@ -12955,8 +12960,7 @@ class Daemon:
                 continue
             text = loadcaps.cap_wait_text(t, "device", waited, cap, "the device lock is free and "
                                           f"{running} of {loadcaps.workers(self.cfg)} worker slots are in use")
-            db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
-                 (now, "daemon", loadcaps.CAP_WAIT, fp, "normal", text[:4000], "queued", tid))
+            self._raise_wait(loadcaps.CAP_WAIT, fp, "normal", text, tid, now)
             log(self.p, f"cap wait: task {tid} held {waited / 60:.0f} min by device.max_tasks ({cap}) with the device free")
 
     def _hold_words(self, task: dict, why: str, ctx: dict) -> str:
