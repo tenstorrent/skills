@@ -843,7 +843,7 @@ def recovery_owner(db: DB, name: str) -> dict | None:
 def related_work(db: DB, name: str) -> str:
     """Spec lines naming the other unfinished work on schedule or check `name` (tasks that carry its label
     or name it in their title, blocked ones with their reason, and open asks naming it), '' when none."""
-    said = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])")
+    said = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)")
     tags = {f"schedule_fix:{name}", LABEL + name}
     lines = [f"- task #{t['id']} ({t['status']}): {t['title']}"
              + (f"; blocked: {t['blocked_reason']}" if t["status"] == "blocked" and t["blocked_reason"] else "")

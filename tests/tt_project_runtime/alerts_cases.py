@@ -6859,9 +6859,9 @@ def test_a_blocked_recovery_task_keeps_the_schedule_but_one_handed_off_for_revie
     p.db.update_task(owner, status="blocked", blocked_reason="waits on ask 7")   # a request is pending
     assert _broken_schedule(p, d, "probe-a") == [owner]
     d._schedule_mended("probe-a")
-    p.db.update_task(owner, status="needs_review")   # its work is handed off: a new failure is new work
+    p.db.update_task(owner, status="review")   # its work is handed off: a new failure is new work
     [_, fresh] = _broken_schedule(p, d, "probe-a")
-    assert f"task #{owner} (needs_review)" in p.db.task(fresh)["spec"]
+    assert f"task #{owner} (review)" in p.db.task(fresh)["spec"]
 
 
 def test_a_dispatched_schedule_fix_names_blocked_work_and_open_asks_on_that_schedule(env):
@@ -6873,8 +6873,8 @@ def test_a_dispatched_schedule_fix_names_blocked_work_and_open_asks_on_that_sche
     p.db.update_task(held, blocked_reason="waits on ask 7")
     other = p.db.add_task("Rework probe-ab's retry", "x", kind="harness", status="blocked")
     p.db.x("INSERT INTO messages(ts, direction, kind, text, handled) VALUES(?,?,?,?,0)",
-           (time.time(), "out", "ask", "May probe-a run on the spare host?"))
+           (time.time(), "out", "ask", "Let the spare host run probe-a."))
     [tid] = _broken_schedule(p, d, "probe-a")
     spec = p.db.task(tid)["spec"]
     assert f"task #{held} (blocked)" in spec and "waits on ask 7" in spec, spec
-    assert "May probe-a run on the spare host?" in spec and f"task #{other}" not in spec, spec
+    assert "Let the spare host run probe-a." in spec and f"task #{other}" not in spec, spec
