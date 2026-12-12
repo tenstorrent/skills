@@ -19,8 +19,10 @@ def _lane_stubs(tmp_path, monkeypatch, crossing=("bridge-box",), rcs=(0,), **set
         + 'via-alias) echo hostname far; echo proxyjump bridge-box;; '
         + 'cmd-alias) echo hostname far; echo proxycommand ssh -W %h:%p bridge-box;; '
         + '*) echo hostname far; echo proxyjump none;; esac; fi\n')
-    (stubs / "rsync").write_text(
-        f'#!/bin/sh\necho "$@" >> {tmp_path}/rsync.log\nn=$(wc -l < {tmp_path}/rsync.log)\n'
+    (stubs / "rsync").write_text(   # a --dry-run call is logged apart and answers from dry.out / dry.rc
+        f'#!/bin/sh\ncase " $* " in *" --dry-run "*) echo "$@" >> {tmp_path}/dry.log; [ -e {tmp_path}/dry.slow ] && sleep 5; cat {tmp_path}/dry.out 2>/dev/null;'
+        f' exit $(cat {tmp_path}/dry.rc 2>/dev/null || echo 1);; esac\n'
+        f'echo "$@" >> {tmp_path}/rsync.log\nn=$(wc -l < {tmp_path}/rsync.log)\n'
         f'set -- {" ".join(str(r) for r in rcs)}\neval "rc=\\${{$n:-\\${{$#}}}}"\nexit "$rc"\n')
     for f in stubs.iterdir():
         f.chmod(f.stat().st_mode | stat.S_IXUSR)
@@ -160,7 +162,8 @@ def _slice_stub(tmp_path, partial):
     """A rsync stub that appends to `partial` while it runs and, on SIGTERM, stops with rsync's exit 20; a later
     run resumes (exits 0) once the partial file holds 10 chunks. `events.log` gets each run's start and end."""
     (tmp_path / "stubs" / "rsync").write_text(
-        f'#!/bin/sh\necho "$$ $@" >> {tmp_path}/rsync.log\necho start >> {tmp_path}/events.log\n'
+        f'#!/bin/sh\ncase " $* " in *" --dry-run "*) exit 1;; esac\n'   # the size check fails: the copy is bulk
+        f'echo "$$ $@" >> {tmp_path}/rsync.log\necho start >> {tmp_path}/events.log\n'
         f'trap "echo end >> {tmp_path}/events.log; exit 20" TERM\n'
         f'while [ "$(wc -l < {partial} 2>/dev/null || echo 0)" -lt 10 ]; do echo chunk >> {partial}; sleep 0.3; done\n'
         f'echo end >> {tmp_path}/events.log\nexit 0\n')
@@ -524,3 +527,96 @@ def test_copy_lane_keeps_the_exit_code_of_a_copy_that_ended_as_its_slice_did(mon
         return True
     assert copylane._rsync_once(["sh", "-c", "sleep 0.3; exit 23"], over) == 23
     assert calls
+
+
+def _dry_run(tmp_path, sent=None, rc=0):
+    """What the stub rsync's dry run reports: `sent` bytes to send (None: no total printed) and exit code `rc`."""
+    (tmp_path / "dry.out").write_text(
+        "" if sent is None else f"Number of files: 2\nTotal transferred file size: {sent:,} bytes\n")
+    (tmp_path / "dry.rc").write_text(str(rc))
+
+
+def _copy_in_background(args):
+    import threading
+    import time
+    from ttp import copylane, locks, shared
+    done = []
+    t = threading.Thread(target=lambda: done.append(copylane.run("rsync", args)))
+    t.start()
+    for _ in range(100):   # until it ended or is in line
+        if done or locks.queued(shared.root(), copylane.RESOURCE):
+            break
+        time.sleep(0.05)
+    return t, done
+
+
+def test_copy_lane_sends_a_small_delta_of_a_big_tree_capped_without_waiting_for_the_slot(tmp_path, monkeypatch):
+    from ttp import copylane, locks, shared
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1)
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 2 * 1048576)
+    _dry_run(tmp_path, sent=4096)
+    held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "a stalled copy")
+    try:
+        assert copylane.run("rsync", ["-a", str(big), "bridge-box:/y"]) == 0
+    finally:
+        held.close()
+    assert _lane_calls(log) == [f"--bwlimit=250 --partial -a {big} bridge-box:/y"], "capped, and no wait for the slot"
+    assert (tmp_path / "dry.log").read_text().strip() == f"--bwlimit=250 --partial -a {big} bridge-box:/y --dry-run --stats"
+
+
+def test_copy_lane_makes_a_big_delta_wait_and_treats_a_failed_dry_run_as_bulk(tmp_path, monkeypatch):
+    from ttp import copylane, locks, shared
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1)
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 2 * 1048576)
+    paths = locks.slot_paths(shared.root(), copylane.RESOURCE, 1)
+    for n, (sent, rc) in enumerate(((3 * 1048576, 0), (None, 0), (4096, 23))):   # big delta, no total, failed dry run
+        _dry_run(tmp_path, sent=sent, rc=rc)
+        held = locks.try_take(paths, "another project's copy")
+        t, done = _copy_in_background(["-a", str(big), "bridge-box:/y"])
+        try:
+            assert locks.queued(shared.root(), copylane.RESOURCE) and not done and len(_lane_calls(log)) == n
+        finally:
+            held.close()
+        t.join(30)
+        assert done == [0]
+    assert len(_lane_calls(log)) == 3 and all("--bwlimit=250" in c for c in _lane_calls(log))
+
+
+def test_copy_lane_treats_a_dry_run_that_times_out_as_bulk(tmp_path, monkeypatch):
+    from ttp import copylane, locks, shared
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1)
+    (tmp_path / "dry.slow").write_text("")
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 2 * 1048576)
+    monkeypatch.setattr(copylane, "SIZE_TIMEOUT_S", 0.3)
+    _dry_run(tmp_path, sent=4096)
+    held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "another project's copy")
+    t, done = _copy_in_background(["-a", str(big), "bridge-box:/y"])
+    try:
+        assert locks.queued(shared.root(), copylane.RESOURCE) and not done, "never an uncapped or unqueued copy"
+    finally:
+        held.close()
+    t.join(30)
+    assert done == [0]
+
+
+def test_copy_lane_wrapper_sizes_a_delta_the_same_way(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import subprocess
+    import sys
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1)
+    harness = tmp_path / "harness"
+    (harness / "bin").mkdir(parents=True)
+    shutil.copy(RUNTIME.parent / "template" / "bin" / "rsync", harness / "bin" / "rsync")
+    os.symlink(RUNTIME.parent / "runtime", harness / "runtime")
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 2 * 1048576)
+    _dry_run(tmp_path, sent=10)   # a small delta takes no slot, so the host's real lock folder is never touched
+    env = {**os.environ, "PATH": f"{harness / 'bin'}:{os.environ['PATH']}", "TTP_PYTHON": sys.executable}
+    got = subprocess.run(["rsync", "-a", str(big), "bridge-box:/y"], env=env, capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0, got.stderr
+    assert _lane_calls(log) == [f"--bwlimit=250 --partial -a {big} bridge-box:/y"]
+    assert "--dry-run --stats" in (tmp_path / "dry.log").read_text()

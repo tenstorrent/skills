@@ -2766,8 +2766,9 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   forward, or a ProxyJump through one (read from `ssh -G`), runs over one slow link every project on the host shares.
   With the lane on (`copy.lane`, default off), each `ttp copy rsync ARGS...` with a remote operand on such a route
   gets `--bwlimit=<copy.rate_kbps>` (default 250 KB/s; a lower limit the caller set stays) and `--partial` (unless the caller chose `--partial`, `--partial-dir` or `-P`), and a cut transport
-  (exit 10, 12, 30, 35 or 255) is tried up to 8 times in all (3 for exit 255). An upload over `copy.bulk_mb` (default 50, measured on the local
-  files, so excludes make it an upper bound) also takes one of `copy.slots` (default 1) host-wide slots, shared by all
+  (exit 10, 12, 30, 35 or 255) is tried up to 8 times in all (3 for exit 255). An upload over `copy.bulk_mb` (default 50; a tree over it on the local
+  files is sized again by an rsync `--dry-run --stats` under the same rate cap, so only the bytes that differ count, and a dry run that fails or
+  times out counts as bulk) also takes one of `copy.slots` (default 1) host-wide slots, shared by all
   projects under `~/.tt-project/locks`: waiters queue in order and never run anyway after a time; a slot is released
   when its copy ends or its process dies. An rsync that has held its slot over `copy.slice_s` (default 600 s; 0 never) while
   another copy waits is stopped, gives the slot up and lines up again behind the waiters, then resumes from its partial files,

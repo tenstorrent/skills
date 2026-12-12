@@ -9,8 +9,10 @@ flag copy_lane or the project turns it on:
 - every such copy gets a rate cap (copy.rate_kbps, default 250 KB/s: rsync --bwlimit unless the caller set
   a lower one; scp -l) so logins keep working, and rsync --partial, with a retry loop that resumes after
   a cut (rsync exit 10, 12, 30, 35, 255);
-- an upload over copy.bulk_mb (default 50 MB, measured on the local files) also takes one of copy.slots
-  host-wide slots (default 1) in arrival order, for all projects; it never times out into running anyway.
+- an upload that would send over copy.bulk_mb (default 50 MB) also takes one of copy.slots host-wide slots
+  (default 1) in arrival order, for all projects; it never times out into running anyway. A tree over that size
+  on the local files is sized again by an rsync dry run (the bytes that differ, under the same rate cap): a small
+  delta skips the queue, a dry run that fails or times out counts as bulk;
   An rsync that has held its slot over copy.slice_s (default 600 s; 0 never) while another copy waits is stopped,
   gives the slot up and lines up again behind the waiters, then resumes from its partial files: one long copy never
   keeps every other project's copies, small ones included, waiting for hours.
@@ -54,6 +56,7 @@ NO_TRUST = 7   # ttp copy's exit when two remote boxes of one site cannot copy b
 FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings that have it
 MARK = "# tt-project rsync wrapper"
 RESOURCE = "bridge-copy"
+SIZE_TIMEOUT_S = 90   # the dry run that sizes a copy's delta
 BULK_MB, RATE_KBPS, SLOTS, SLICE_S = 50, 250, 1, 600
 YIELDED = -1000   # _retrying: the copy stopped at the end of its slice and resumes in turn (no exit code is this)
 YIELD_GRACE_S = 30   # an rsync told to stop gets this long to write its partial file before it is killed
@@ -273,6 +276,18 @@ def local_mb(paths: list[str], over_mb: float, max_files: int = 200000) -> float
     return total / 1048576
 
 
+def delta_mb(argv: list[str]) -> float | None:
+    """The MB an rsync `argv` (already rate capped) would send, from its dry run's stats; None when the dry run
+    fails, times out or prints no total (the caller then treats the copy as bulk)."""
+    try:
+        done = subprocess.run([*argv, "--dry-run", "--stats"], capture_output=True, text=True, timeout=SIZE_TIMEOUT_S,
+                              stdin=subprocess.DEVNULL, preexec_fn=_child_dies_with_us)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"^Total transferred file size: ([\d,]+)", done.stdout, re.M)
+    return int(m.group(1).replace(",", "")) / 1048576 if done.returncode == 0 and m else None
+
+
 def _kbps(v: str) -> float | None:
     """rsync's --bwlimit value in KB/s: a number with an optional K, M or G (default K)."""
     m = re.match(r"^(\d+(?:\.\d+)?)([KMGkmg]?)(?:i?[Bb])?$", v.strip())
@@ -451,6 +466,9 @@ def run(tool: str, args: list[str]) -> int:
                         local_mb([args[i] for i in ops[:-1]], bulk) > bulk)
     argv = [real, *capped(tool, args, given, _setting(ENV_RATE, RATE_KBPS))]
     stdin_list = "-" in (given.get("--files-from"), given.get("--exclude-from"), given.get("--include-from"))
+    if queue and bulk and tool == "rsync" and not stdin_list:   # a big tree may still carry a small delta
+        delta = delta_mb(argv)
+        queue = delta is None or delta > bulk
     tries = TRIES if tool == "rsync" and not stdin_list else 1
     if not queue:
         return _retrying(argv, tries)
