@@ -37,7 +37,8 @@ def rule_home(tmp_path, monkeypatch):
     for var, val in (("HOME", home), ("XDG_CONFIG_HOME", home / ".config"), ("GH_CONFIG_DIR", home / ".config" / "gh"),
                      ("TTP_RUN_DIR", run), ("FAKE_SLURM", fake), ("PATH", f"{fake / 'bin'}:{os.environ['PATH']}")):
         monkeypatch.setenv(var, str(val))
-    monkeypatch.delenv("TTP_PROJECT", raising=False)
+    for var in ("TTP_PROJECT", "SLURM_JOB_ID"):   # a run inside a Slurm allocation must not make every srun a job step
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(project, "HOME_DIR", acct)
     cfg: dict = {}
     monkeypatch.setattr(aitag, "project_config", lambda: cfg)
