@@ -472,11 +472,13 @@ def probe_fine(db: DB, t: dict, now: float | None = None) -> bool:
 
 def probe_unchecked(db: DB, t: dict, since: float, now: float) -> bool:
     """The probe the task waits on (as probe_fine reads it) was set at `since` and has no verdict yet, within 1.5
-    retry periods (the default one included): its first check has not run. Later, no record means it never ran or broke."""
+    retry periods (the default one included) or, when the task's next check is due later (not_before), within
+    PROBE_FINE_S of that: its first check has not run. Later, no record means it never ran or broke."""
     probe = waited_probe(t)
     rec = load(db)["probes"].get(str(t["id"]))
     checked = bool(rec and rec.get("probe") == probe and float(rec.get("last") or 0) >= since)   # an older hold's record is no check
-    return bool(probe) and not checked and now - since <= _probe_fresh_s(t, first_check=True)
+    due = max(since + _probe_fresh_s(t, first_check=True), float(t["not_before"] or 0) + PROBE_FINE_S)
+    return bool(probe) and not checked and now <= due
 
 
 def forget_probe(db: DB, tid: int) -> None:

@@ -1830,3 +1830,24 @@ def test_schedules_run_says_it_waits_for_the_daemon_before_the_wait(env, monkeyp
                         or {"rc": 0, "stdout": "fine", "status": "ok"})
     assert cli._schedule_run(p, "chk") == 0
     assert "asked the daemon to run chk" in seen[0], seen
+
+
+def test_schedule_alert_says_a_blocked_fix_task_is_open_not_ended(env):
+    """A still-failing schedule whose fix task is blocked says it is open and blocked; a finished one ended."""
+    from ttp import daemon as dm
+    p = make(env)
+    d = dm.Daemon(p.base)
+    s = {"name": "drain", "kind": "command", "every_s": 600, "enabled": 1, "payload": '{"command": "false"}',
+         "last_status": "error: exit 1"}
+    d._schedule_broken(s, "error: exit 1")
+    tid = p.db.one("SELECT id FROM tasks WHERE labels LIKE '%schedule_fix:drain%'")["id"]
+    p.db.update_task(tid, status="blocked", blocked_reason="needs a credential")
+    d._schedule_broken(s, "error: exit 1")
+    msg = p.db.one("SELECT text FROM alerts WHERE key='schedule:drain' AND cleared IS NULL")["text"]
+    assert f"its fix task #{tid} is open and blocked" in msg and "ended" not in msg, msg
+    p.db.x("UPDATE alerts SET cleared=1 WHERE key='schedule:drain'")
+    p.db.update_task(tid, status="failed")
+    d._schedule_broken(s, "error: exit 1")
+    assert f"its fix task #{tid} ended failed" in p.db.one(
+        "SELECT text FROM alerts WHERE key='schedule:drain' AND cleared IS NULL")["text"]
+

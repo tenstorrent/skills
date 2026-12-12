@@ -2428,3 +2428,18 @@ def test_probe_fine_counts_a_not_yet_recent_for_probe_fine_s_unless_retry_after_
     p.db.update_task(tid, result=json.dumps({"status": "waiting", "retry_when": probe, "retry_after_s": 3600}))
     assert progress.probe_fine(p.db, p.db.task(tid), now + 5000)
     assert not progress.probe_fine(p.db, p.db.task(tid), now + 5500)
+
+
+def test_probe_unchecked_window_follows_the_tasks_own_not_before(env):
+    """A task whose first check is due at not_before is unchecked until a margin past it, not only for 1.5 default
+    retry periods from the hold."""
+    from ttp import progress
+    p = make(env)
+    now = time.time()
+    tid = _prog_waiting(p, "soak", "test -e /x/ok || exit 1")
+    late = now + 2 * 3600 + 100   # past the 1.5 x default retry period
+    assert not progress.probe_unchecked(p.db, p.db.task(tid), now, late)
+    p.db.update_task(tid, not_before=now + 3 * 3600)
+    assert progress.probe_unchecked(p.db, p.db.task(tid), now, late)
+    assert not progress.probe_unchecked(p.db, p.db.task(tid), now, now + 3 * 3600 + progress.PROBE_FINE_S + 60)
+

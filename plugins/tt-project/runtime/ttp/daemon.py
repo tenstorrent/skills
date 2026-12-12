@@ -10837,8 +10837,8 @@ class Daemon:
         key = f"schedule:{name}"
         if db.one("SELECT id FROM alerts WHERE key=? AND cleared IS NULL", (key,)):
             return
-        after = (f"; its fix task #{t['id']} ended {t['status']} and it still fails" if t
-                 else "; its fix task is gone")
+        after = ("; its fix task is gone" if not t else f"; its fix task #{t['id']} is open and blocked, and it still fails"
+                 if t["status"] == "blocked" else f"; its fix task #{t['id']} ended {t['status']} and it still fails")
         self.alert(key, f"Schedule {name} failed twice in a row and is {state.split(';')[0]}: {why}{after}", "high")
 
     def _schedule_attach(self, owner: dict, name: str, errors: list[str]) -> None:
