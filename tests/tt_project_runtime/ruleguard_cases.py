@@ -224,6 +224,10 @@ def test_slurm_nodes_lets_an_srun_job_step_pass_the_preemption_check(rule_home, 
     monkeypatch.setenv("SLURM_JOB_ID", "4412")
     assert _rg_deny("srun -p mine hostname", rule_home.work) is None
     assert "node3" in _rg_deny("SLURM_JOB_ID= srun -p mine hostname", rule_home.work)
+    for cmd in ("env -u SLURM_JOB_ID srun -p mine hostname", "env --unset=SLURM_JOB_ID srun -p mine hostname",
+                "env -i PATH=/bin srun -p mine hostname", "unset SLURM_JOB_ID; srun -p mine hostname",
+                'SLURM_JOB_ID=4412 srun -p mine hostname; bash -c "srun -p mine hostname"'):   # a cleared env or a nested call starts a job
+        assert "node3" in _rg_deny(cmd, rule_home.work), cmd
     (rule_home.fake / "job").write_text("someone-else 5150\n")
     assert "5150" in _rg_deny("srun --jobid 5150 -p mine hostname", rule_home.work)   # the held-job check stays
 

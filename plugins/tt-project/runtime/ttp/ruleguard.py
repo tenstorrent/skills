@@ -328,17 +328,24 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
     if not g.get("slurm"):
         return None
     own = _scancel_callers(command)
-    assigned: dict[tuple, list] = {}
-    for raw in hook._segments(str(command), strip=False):
-        assigned.setdefault(tuple(hook._strip_prefix(raw)), []).append(pathguard._assigned(raw, env))
-    for prefix, words in _slurm_calls(segments):
+    calls = list(_slurm_calls(segments))
+    raws = [r for r in hook._segments(str(command), strip=False) if r]
+    base = {} if any(os.path.basename(r[0]) == "unset" for r in raws) else env   # an unset may have dropped SLURM_JOB_ID
+    assigned: dict[tuple, list] = {}   # per call of these words: its env ({}: it may have cleared it, so a job step is not known)
+    for raw in raws:
+        words = hook._strip_prefix(raw)
+        cleared = any(w.startswith("-") for w in raw[:len(raw) - len(words)])   # env -u / -i / --unset ...
+        assigned.setdefault(tuple(words), []).append({} if cleared else pathguard._assigned(raw, base))
+    for prefix, words in calls:
+        extra = sum(w == words for _, w in calls) > len(assigned.get(tuple(words), []))   # a nested call: its env is unknown
         prog, args = os.path.basename(words[0]), words[1:]
         if prog == "scontrol":
             low = [a.lower() for a in args]
             if low[:1] == ["update"] and any(a.startswith("nodename=") for a in low) and any(a.startswith("state=") for a in low):
                 return ("slurm_nodes (guards.slurm): scontrol update of a node's state changes it for every user; "
                         "leave node states to the cluster's admins")
-        if not _starts_a_step(prog, args, prefix, assigned.get(tuple(words), [env])) and (spec := _preempt_spec(prog, args)) \
+        envs = [*assigned.get(tuple(words), [env]), *([{}] * extra)]
+        if not _starts_a_step(prog, args, prefix, envs) and (spec := _preempt_spec(prog, args)) \
                 and (why := _preempts(prefix, spec, env, cwd)):
             return why
         if prog == "scontrol":
