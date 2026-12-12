@@ -344,6 +344,9 @@ def test_glm_share_judge_rolls_back_a_clearly_worse_glm_arm(env):
     v = glmshare.judge(p, _GS_CFG, now)
     assert v["state"] == "worse", v
     assert _gs_verdict(v, "first review pass rate") == _gs_verdict(v, "failed or reopened rate") == "worse"
+    first = glmshare._says(glmshare._failing_first(v["signals"])[0])
+    nums = first.split(", worse by")[0]   # rollout stores a rollback's why cut to 300 chars: keep the numbers
+    assert nums in v["why"][:300], v["why"]
 
 
 def test_glm_share_judge_says_not_enough_data_below_the_minimum_sample_in_either_arm(env):
@@ -1155,11 +1158,18 @@ def test_an_alternate_served_task_is_judged_by_the_alternate_judge_never_on_the_
         _gs_run(p, tid, t0 + 3600 * (i + 5), 1, model="alt-a", note=note)
         _gs_review(p, tid, "failed")
         alt.append(tid)
+    bounced = _gs_task(p, status="done")   # an alternate run that handed its task back to Opus
+    p.db.set_kv(f"glm_work_arm:{bounced}", {"arm": "glm", "why": "x", "ts": t0 + 3600 * 9})
+    note = {route.KEY: {"to": "chat", "model": "alt-a", "fallback": route.BOUNCE,
+                        modelquota.KEY: {"from": _GS_GLM, "to": "alt-a", "n": 1, "why": "empty", "until": now}}}
+    _gs_run(p, bounced, t0 + 3600 * 9, 1, model="alt-a", note=note)
     v = glmshare.judge(p, _GS_CFG, now)
     assert (v["state"], v["n"]) == ("ok", 4), v
-    assert v["why"].startswith("within every advance margin") and "GLM-served tasks only, alternate-served ones are judged apart: GLM 4 tasks" in v["why"], v
+    assert v["why"].startswith("within every advance margin") and "GLM-served only: GLM 4 tasks" in v["why"], v
+    assert "bounce rate GLM 0 vs" in v["why"], v   # the alternate's bounce is never GLM's
     q = glmshare.judge_quota(p, _GS_CFG, now)
-    assert (q["model"], q["n"], q["state"]) == ("alt-a", 4, "worse"), q
+    assert (q["model"], q["n"], q["state"]) == ("alt-a", 5, "worse"), q
+    assert "bounce rate GLM 20 vs" in q["why"], q   # 1 of its 5 tasks bounced
 
 
 def test_a_glm_arm_task_a_non_glm_stand_in_served_without_a_quota_record_is_left_out_of_the_glm_side(env, monkeypatch):
