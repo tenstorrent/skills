@@ -2699,22 +2699,40 @@ def test_dispatch_pass_memo_keeps_root_reads_until_a_move(tmp_path, monkeypatch)
     assert n("symbolic-ref --quiet --short HEAD") == 5, "outside a pass every read runs"
 
 
-def test_dispatch_pass_fetch_keeps_the_origin_default_branch_read_and_drops_the_rest(tmp_path, monkeypatch):
-    """A fetch leaves origin's default-branch ref alone, so a read of it before the fetch is not repeated
-    after it; the checkout's own head read is dropped, as every move drops it."""
+def test_dispatch_pass_fetch_keeps_the_origin_default_branch_read_unless_a_fetch_may_have_created_it(tmp_path, monkeypatch):
+    """A fetch leaves origin's default-branch ref alone, so a found read of it before the fetch is not
+    repeated after it, nor any read before a fetch that failed; a missing one is read again after a fetch
+    that worked, which may have created it. The checkout's own head read is dropped, as every move drops it."""
     from ttp import gitmemo
+    origin = tmp_path / "o"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                    "--allow-empty", "-m", "a"], check=True)
     repo = tmp_path / "r"
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     calls = _slow_git(tmp_path, monkeypatch, 0)
     n = lambda s: sum(s in line for line in calls.read_text().splitlines()) if calls.exists() else 0
     git = lambda *a: gitmemo.run(["git", "-C", str(repo), *a], capture_output=True, text=True)
-    with gitmemo.dispatch_pass():
+    read = ("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    with gitmemo.dispatch_pass():   # no origin: the fetch fails and changes nothing
         for _ in range(2):
-            git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+            git(*read)
             git("symbolic-ref", "--quiet", "--short", "HEAD")
             git("fetch", "--quiet", "origin")
     assert n("refs/remotes/origin/HEAD") == 1
     assert n("symbolic-ref --quiet --short HEAD") == 2
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
+    with gitmemo.dispatch_pass():   # a missing ref and a working fetch: read again
+        git(*read)
+        git("fetch", "--quiet", "origin")
+        git(*read)
+    assert n("refs/remotes/origin/HEAD") == 3
+    subprocess.run(["git", "-C", str(repo), "remote", "set-head", "origin", "main"], check=True)
+    with gitmemo.dispatch_pass():   # a found ref: kept across the fetch
+        assert git(*read).stdout.strip() == "origin/main"
+        git("fetch", "--quiet", "origin")
+        git(*read)
+    assert n("refs/remotes/origin/HEAD") == 4
 
 
 def test_cli_git_read_is_kept_by_the_dispatch_pass_unless_it_has_stdin(tmp_path, monkeypatch):

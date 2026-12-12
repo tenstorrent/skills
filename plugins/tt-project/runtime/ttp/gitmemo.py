@@ -379,8 +379,8 @@ def on_audit(event: str, args: tuple) -> None:
 # pass(): the reads one dispatch pass answers once per repository, by their arguments from the verb
 # on. Nothing a pass does between two of them changes their answer: a worktree add, a fork-point ref
 # or a lock leaves the repository's own checkout as it was. A call that may move a checkout (MOVES)
-# drops that repository's memo; `fetch` drops it too, except origin's default branch (a fetch leaves
-# that ref alone), and then counts as done for the pass.
+# drops that repository's memo; `fetch` drops it too and then counts as done for the pass, except the
+# origin default branch read: a fetch leaves a found one alone and creates a missing one only when it works.
 _ORIGIN_HEAD = ("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
 _PASS_READS = frozenset({
     ("rev-parse", "--verify", "--quiet", "HEAD"),
@@ -496,7 +496,9 @@ def _pass_run(memo: dict, argv, kw: dict, timeout: float | None, read: bool | No
         raise
     finally:
         if _moves(args):
-            for k in [k for k in memo if k[0] == repo and not (fetch and k[1] == _ORIGIN_HEAD)]:
+            ok = fetch and getattr(outcome, "returncode", 1) == 0   # a failed fetch changed no ref
+            for k in [k for k in memo if k[0] == repo and not (fetch and k[1] == _ORIGIN_HEAD
+                                                               and (not ok or memo[k].returncode == 0))]:
                 del memo[k]
         if fetch and outcome is not None:   # failed or timed out too: one more try in this pass would do the same
             memo[("fetched", repo)] = outcome
