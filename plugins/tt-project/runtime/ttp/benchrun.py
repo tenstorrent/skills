@@ -787,15 +787,16 @@ def grade(ws: Path, bench_dir: Path, task: dict, test_cmd: str, timeout_s: float
     return r.returncode == 0, (r.stdout + r.stderr)[-4000:]
 
 
-def _clean_env() -> dict:
+def _clean_env(opts: dict | None = None) -> dict:
     # The runner lays the cell's env over its own: nothing of this project's or run's own TTP_ state
     # (the fake agent's scripted knobs, TTP_FAKE_*, pass for dry runs) and no PYTHONPATH, which would
     # hand the agent this (later) runtime: the runner and the fake agent find it through _boot. TTP_DEVICE_TOOLS
     # (devstub) stays: a run set to `real` says so on purpose. Nor a GIT_CONFIG_COUNT set (a worker's credential helper, its fsync settings): a cell unsets a value naming a host
     # path, and a count with a value missing stops every git in the cell.
-    return {k: v for k, v in os.environ.items()
-            if k != "PYTHONPATH" and (not k.startswith("TTP_") or k.startswith("TTP_FAKE_") or k == devstub.ENV)
-            and not re.match(r"GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$", k)}
+    return {**{k: v for k, v in os.environ.items()
+               if k != "PYTHONPATH" and (not k.startswith("TTP_") or k.startswith("TTP_FAKE_") or k == devstub.ENV)
+               and not re.match(r"GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$", k)},
+            **({devstub.ENV: "real"} if (opts or {}).get("device_tools") == "real" else {})}
 
 
 def _boot(module: str, cell=None) -> list[str]:
@@ -1025,7 +1026,7 @@ def run_cell(bench_dir: Path, out: Path, task: dict, cell: dict, arm: dict, opts
             return {**row, "outcome": "error", "passed": False, "why": [why]}
         try:   # the agent and all it starts run in the cell's own venv, the user site off
             cell_env = cellenv.env(cellenv.make(tmp / "venv", opts.get("cell_packages", cellenv.SEED),
-                                                prefix=testslots.behind_priority([], cfg)), _clean_env())
+                                                prefix=testslots.behind_priority([], cfg)), _clean_env(opts))
         except cellenv.Unavailable as e:
             return {**row, "outcome": "isolation_failed", "passed": False, "why": [str(e)[:500]]}
         spec = task["spec"]
@@ -1183,7 +1184,7 @@ def plan_step(tmp: Path, ws: Path, task: dict, arm: dict, opts: dict, cfg: dict,
     cell = None
     try:
         cell_env = cellenv.env(cellenv.make(root / "venv", opts.get("cell_packages", cellenv.SEED),
-                                            prefix=testslots.behind_priority([], cfg)), _clean_env())
+                                            prefix=testslots.behind_priority([], cfg)), _clean_env(opts))
         conf, own = {}, session_dirs(pws)
         if opts.get("isolate", ISOLATE):
             popts = {**opts, "ro_binds": [str(pws)]}
@@ -1504,7 +1505,7 @@ def _finish(row: dict, bench_dir: Path, task: dict, ws: Path, run: Path, keep: P
         venv = cellenv.make(run.parent / "grade-venv", opts.get("cell_packages", cellenv.SEED),
                             prefix=testslots.behind_priority([], _prio_cfg(cfg)))
         held, log_tail = grade(ws, bench_dir, task, opts["test_cmd"], opts["test_timeout_s"],
-                               cellenv.env(venv, _clean_env()), cfg)
+                               cellenv.env(venv, _clean_env(opts)), cfg)
         if hard:
             log_tail = "flagged by the cheat audit; the held-out tests " + ("passed" if held else "failed") \
                 + " (not scored as a pass)\n" + log_tail

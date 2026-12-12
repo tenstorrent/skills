@@ -31,6 +31,7 @@ import tempfile
 import tokenize
 from pathlib import Path
 
+from . import devstub
 from .bench import seal
 from .modelpick import UNTRUSTED
 from .project import durable_write
@@ -77,7 +78,7 @@ def select_env(select: list[str], base: dict | None = None, root: str | None = N
 
 def _run(cmd: list[str], cwd: Path, timeout: float, select: list[str] | None = None) -> int | None:
     """The exit code of `cmd` in `cwd` (only the `select` tests, if given), or None when it timed out."""
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(select_env(select, root=str(cwd)) if select else {})}
+    env = {**devstub.front(dict(os.environ)), "PYTHONDONTWRITEBYTECODE": "1", **(select_env(select, root=str(cwd)) if select else {})}
     try:
         return subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=env).returncode
     except subprocess.TimeoutExpired:

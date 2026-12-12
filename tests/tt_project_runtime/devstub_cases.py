@@ -134,3 +134,41 @@ def test_a_bench_runs_own_device_tools_setting_reaches_its_cell_env(monkeypatch,
     base = benchrun._clean_env()
     assert base[devstub.ENV] == "real" and "TTP_RUN_ID" not in base
     assert cellenv.env(tmp_path / "venv", base)[devstub.ENV] == "real"
+
+
+def test_a_bench_runs_device_tools_option_reaches_the_grade_and_agent_env(monkeypatch, tmp_path):
+    from ttp import benchrun, cellenv, devstub
+    monkeypatch.delenv(devstub.ENV, raising=False)
+    assert devstub.ENV not in benchrun._clean_env({"device_tools": "stub"})
+    base = benchrun._clean_env({"device_tools": "real"})
+    assert cellenv.env(tmp_path / "venv", base)[devstub.ENV] == "real"
+
+
+def test_the_runners_of_an_old_commits_tests_run_with_the_device_stubs_first(monkeypatch, tmp_path):
+    from ttp import bench, benchcells, benchf2p, devstub
+    real, log = _real_tools(tmp_path)
+    monkeypatch.setenv("PATH", f"{real}{os.pathsep}{os.environ['PATH']}")
+    seen = []
+
+    def fake_run(*a, **kw):
+        seen.append(kw.get("env"))
+        raise subprocess.TimeoutExpired("x", 1)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    benchcells._run(["true"], tmp_path, 1)
+    benchf2p._run("pytest", tmp_path, 1)
+    monkeypatch.setattr(bench.addedtests, "env", lambda tests, out, base, rounds: seen.append(base) or (_ for _ in ()).throw(KeyError))
+    with pytest.raises(KeyError):
+        bench._passes(tmp_path / "w", [("t.py", "n")], 1, "pytest", 1)
+    assert len(seen) == 3
+    for e in seen:
+        assert e["PATH"].split(os.pathsep)[0] == e[devstub.BIN_ENV], e["PATH"]
+    assert not log.exists()
+
+
+def test_the_stub_folder_falls_back_to_a_private_one_rather_than_no_stubs(tmp_path):
+    from ttp import devstub
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    e = devstub.front({"PATH": "/usr/bin"}, blocker / "stubs")
+    first = e["PATH"].split(os.pathsep)[0]
+    assert first == e[devstub.BIN_ENV] and (Path(first) / "tt-smi").exists() and first != str(blocker / "stubs")

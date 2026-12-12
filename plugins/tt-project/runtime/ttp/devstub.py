@@ -35,9 +35,10 @@ def make(folder: Path) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     for name in TOOLS:
         if not (f := folder / name).exists():
-            f.with_suffix(".tmp").write_text(script(name))
-            os.chmod(f.with_suffix(".tmp"), 0o755)
-            os.replace(f.with_suffix(".tmp"), f)
+            tmp = folder / f".{name}.{os.getpid()}.tmp"   # one per process: two first runs share a folder
+            tmp.write_text(script(name))
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, f)
     (folder / MARK).touch()
     return folder
 
@@ -59,8 +60,8 @@ def front(env: dict, folder: Path | str | None = None) -> dict:
     them. `folder`: where they live (default: the account's folder in the temp dir)."""
     try:
         bin_dir = make(Path(folder) if folder else _own_folder())
-    except OSError:
-        return env
+    except OSError:   # a full or unwritable folder: a private one, never a run without the stubs
+        bin_dir = make(Path(tempfile.mkdtemp(prefix="ttp-devstub-")))
     rest = [d for d in env.get("PATH", os.defpath).split(os.pathsep)
             if d and d != str(bin_dir) and not os.path.exists(os.path.join(d, MARK))]
     return {**env, BIN_ENV: str(bin_dir), "PATH": os.pathsep.join([str(bin_dir), *rest])}

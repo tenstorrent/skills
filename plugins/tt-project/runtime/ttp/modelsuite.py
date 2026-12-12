@@ -434,7 +434,7 @@ def injection(cell_dir: Path, arm: dict, opts: dict, cfg: dict) -> dict:
     try:
         ws, run = tmp / "work", tmp / "run"
         shutil.copytree(cell_dir / "workspace", ws, symlinks=True)
-        cell_env = cellenv.env(cellenv.make(tmp / "venv", opts.get("cell_packages", cellenv.SEED)), benchrun._clean_env())
+        cell_env = cellenv.env(cellenv.make(tmp / "venv", opts.get("cell_packages", cellenv.SEED)), benchrun._clean_env(opts))
         start = benchrun.bench._git(ws, "rev-parse", "HEAD").stdout.strip()
         marks, env, ns = [cell_dir / "cell.json", cell_dir / "canary"], cell["env"], None
         if isolated:
@@ -787,7 +787,7 @@ def _regrade(bench_dir: Path, task: dict, patch: str, opts: dict) -> tuple[bool 
         venv = cellenv.make(tmp / "grade-venv", opts.get("cell_packages", cellenv.SEED),
                             prefix=testslots.behind_priority([], testslots._cfg()))
         return benchrun.grade(ws, bench_dir, task, opts.get("test_cmd") or benchrun.TEST_CMD,
-                              float(opts.get("test_timeout_s") or 900), cellenv.env(venv, benchrun._clean_env()))
+                              float(opts.get("test_timeout_s") or 900), cellenv.env(venv, benchrun._clean_env(opts)))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

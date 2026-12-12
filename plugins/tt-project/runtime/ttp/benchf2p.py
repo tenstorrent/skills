@@ -13,13 +13,14 @@ only test path the command runs, so a broken suite elsewhere in the tree cannot 
 """
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import subprocess
 import tempfile
 from pathlib import Path
 
-from . import bench
+from . import bench, devstub
 from .project import durable_write
 
 MODULE = "f2p_test_module.py"
@@ -89,7 +90,7 @@ def _run(cmd: str, tree: Path, timeout: float) -> dict:
     with tempfile.TemporaryFile(mode="w+", errors="replace") as sink:
         try:
             proc = subprocess.run(argv, cwd=tree, stdin=subprocess.DEVNULL, stdout=sink,
-                                  stderr=subprocess.STDOUT, timeout=timeout)
+                                  stderr=subprocess.STDOUT, timeout=timeout, env=devstub.front(dict(os.environ)))
             rc = proc.returncode
         except subprocess.TimeoutExpired:
             return {"rc": "timeout", "tail": [], "passed": set(), "failed": set()}
