@@ -764,9 +764,9 @@ def _sg_held_owners(p, tid, monkeypatch, jobless=False):
 
 
 def test_stalegate_an_obligation_whose_owners_all_wait_on_one_outage_raises_no_overdue_and_joins_its_item(env, monkeypatch):
-    """Case 1. One owner gated on box-c, one waiting on its own live jobs that hold box-c, box-c in a recorded
-    outage: three overdue intervals raise no obligation_overdue (base: one at the first), and the obligation is
-    listed in the one stale_gate-outage item."""
+    """One owner gated on box-c, one waiting on its own live jobs that hold box-c, box-c under a recorded
+    outage: three overdue intervals raise no obligation_overdue, and the obligation is listed in the one
+    stale_gate-outage item."""
     from ttp import machine_ledger, mustact, obligations as ob, stalegates
     _sg_env(monkeypatch)
     p, d, now, tid, check = _ob_setup(env, monkeypatch)
@@ -781,7 +781,7 @@ def test_stalegate_an_obligation_whose_owners_all_wait_on_one_outage_raises_no_o
 
 
 def test_stalegate_an_obligation_with_an_owner_not_held_by_the_outage_still_raises_overdue(env, monkeypatch):
-    """Case 2. The same outage, but the second owner is free to run: the obligation goes overdue as before."""
+    """With the second owner free to run, the obligation goes overdue as without a recorded outage."""
     from ttp import machine_ledger, obligations as ob, onhost
     _sg_env(monkeypatch)
     p, d, now, tid, check = _ob_setup(env, monkeypatch)
@@ -807,8 +807,8 @@ def test_stalegate_overdue_resumes_a_full_interval_after_the_outage_record_ends(
 
 
 def test_stalegate_a_renewal_rewording_only_clock_times_or_the_expiry_raises_nothing_a_new_cause_does(env, monkeypatch):
-    """Case 4. The same outage renewed with a later expiry, and again with its embedded time in another
-    zone, raises no new item; a different cause raises exactly one."""
+    """A renewal with a later expiry, or with the embedded time in another zone, raises no new item; a
+    different cause raises exactly one."""
     from ttp import machine_ledger, stalegates
     _sg_env(monkeypatch)
     p = make(env)

@@ -861,9 +861,8 @@ def file_runs(p, now: float | None = None) -> list[str]:
 
 
 def _last_progress(own: dict) -> float:
-    """When an owner's clock last started: its attach time, its latest progress, or the end of the user
-    ask it was blocked on (ask_end), the wake it slept on (sleep_end) or the end of the machine outage that held
-    it (outage_end), whichever is latest."""
+    """When an owner's clock last started: its attach time, its latest progress, or the end of the hold it was
+    under (ask_end: a user ask; sleep_end: a wake; outage_end: a machine's recorded outage), whichever is latest."""
     return max(float(own["since"]), float(own.get("progress") or 0), float(own.get("ask_end") or 0),
                float(own.get("sleep_end") or 0), float(own.get("outage_end") or 0))
 
@@ -964,9 +963,9 @@ def _sleep_clocks(o: dict, cover: dict[str, tuple], now: float) -> bool:
 
 
 def _ask_clocks(o: dict, cover: dict[str, tuple], now: float, kind: str = "ask") -> bool:
-    """Record on each owner the open ask it is blocked on (`ask`), or with kind "outage" the machine whose recorded
-    outage holds it (`outage`); once that is over, its clock restarts then (`ask_end`, `outage_end`). Returns
-    whether a record changed."""
+    """Record on each owner the hold it is under: the open ask it is blocked on (`ask`), or with kind "outage" the
+    machine whose recorded outage holds it (`outage`). When the hold is over its clock restarts then (`<kind>_end`).
+    Returns whether a record changed."""
     changed = False
     for tid, own in o["owners"].items():
         c = cover.get(tid)
@@ -983,7 +982,7 @@ def overdue(o: dict, now: float, cover: dict[str, tuple] | None = None) -> list[
     """(owner task id, or "" for no owner or no live owner left; seconds since its last durable progress)
     for each clock run out. `cover` (_owner_cover) leaves out owners that finished or wait on an open ask
     (and one whose recorded ask just ended, until check restarts its clock) or are held by a machine's recorded
-    outage (`outage`, as check adds it: stalegates.outage_owners); once every owner finished, the
+    outage (`outage`: stalegates.outage_owners); once every owner finished, the
     newest owner's clock stands for them all. A promise has no owner clocks: only its due time counts
     (promise_late)."""
     if o["receipt"] or o.get("dropped") or o.get("promise"):

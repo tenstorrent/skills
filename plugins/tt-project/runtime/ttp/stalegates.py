@@ -10,8 +10,8 @@ once as a must-act item `stale_gate-<task>` (mustact.STALE_GATE_KIND):
   not name the machine itself, else it is raised. A hold is never lifted or bypassed;
   repeated trouble does not count against a task whose own detached job still shows progress (its log
   moved within `coordinator.stale_gate_progress_s`, default 5400 s; a job alive but idle longer does);
-- a task waiting on its own live detached jobs (onhost.live_jobs) that need a machine in a recorded outage:
-  raised like a task gated on it, once the threshold passes;
+- a task waiting on its own live detached jobs (onhost.live_jobs) that need a machine in a recorded outage
+  is raised like a task gated on it, once the threshold passes;
 - a gate older than `coordinator.stale_gate_min` (default 30, 0 = off) that states no reason (a why,
   a rule id, `needs #id` or `safety:`): cleared;
 - a cancelled, failed or gone dependency, once that threshold passes: dropped and the task requeued,
@@ -176,8 +176,8 @@ def _swap(labels: list, old: str, new: str) -> list:
 
 
 def _job_outage(db, t: dict, bad: list[dict]) -> dict | None:
-    """The recorded outage a waiting task's own live detached jobs need: its machine is one of the machines
-    those jobs hold (onhost.live_jobs), else None."""
+    """The raised cause whose machine one of the waiting task's own live detached jobs holds (onhost.live_jobs),
+    else None."""
     outs = [b for b in bad if b["cause"] == "outage"]
     if not outs or t["status"] not in ("queued", "blocked", "waiting"):
         return None
@@ -275,8 +275,8 @@ def findings(db, cfg: dict, now: float | None = None) -> list[dict]:
 
 
 def outage_owners(db, cfg: dict, now: float) -> dict[str, str]:
-    """{task id: machine} of the tasks held by a machine's recorded outage (a raised finding of findings): the
-    owners whose obligation raises no obligation_overdue while the record stands (obligations.check)."""
+    """{task id: machine} for each task findings raises on a machine's recorded outage; obligations.check
+    leaves those owners out of obligation_overdue while the record stands."""
     if not machine_ledger.outages(now):
         return {}
     return {str(f["task"]): f["machine"] for f in findings(db, cfg, now) if f["action"] == "raise" and f.get("machine")}
