@@ -30,9 +30,14 @@ STEP_LIMIT = 0            # no step cap: the run's own timeout, stall and budget
 # a step-by-step workflow with a reproduce script and an edge-case pass, one short command per example). On
 # that template GLM code runs took a median 94.5 tool calls against Opus's 49 at about the same seconds per call,
 # most of them one search or one short read each. `{{task}}` is the run's prompt (worker rules, hand-off and
-# spec); mini renders the template with jinja, so it holds no other `{{`.
+# spec); mini renders the template with jinja, so it holds no other `{{`. `@WORKTREE@` is the run's folder
+# (files() fills it in).
 SUBMIT = "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
-INSTANCE_TEMPLATE = """{{task}}
+WORKTREE_TOKEN = "@WORKTREE@"
+INSTANCE_TEMPLATE = """Your worktree is @WORKTREE@. Every write stays under it. Never read secrets files or the
+environment (no `env`, `printenv`, `.env` or credential files).
+
+{{task}}
 
 ## Working through the bash tool
 
@@ -47,8 +52,9 @@ each one count:
 - Edit in one go: make related edits with one script (a heredoc python or a patch), then check them with one
   focused test run.
 - Run the narrowest tests that cover the change while you work, and the task's required checks once at the end.
-- Write no separate reproduce script and no extra edge-case pass unless the task asks for one: its own rules
-  say what done means and what to test.
+- Before the hand-off, grep every caller of each function you changed, and add or run one test for each new
+  branch or edge case (an empty or missing value, a failed read, each state the code can really hold).
+- In the hand-off, list each item of the task's spec, then the file:line or test that meets it.
 
 Finish only as the task above says (its hand-off). Then run `%s` as a command of its own, combined with
 nothing else; after it you cannot continue.
@@ -103,16 +109,18 @@ CLIENT_GRACE_S = 180   # past the bridge's call limit and one idle limit (a tric
 
 
 def files(run_dir: Path, inst: dict, model: str, runtime_dir: str, digest: bool = False,
-          batch: bool = True, call_s: float = 0.0) -> list[str]:
+          batch: bool = True, call_s: float = 0.0, cwd: str = "") -> list[str]:
     """Write the launch script and the guarded config into `run_dir`; returns the argv. The prompt is read from
     stdin (the `-t` task), the trajectory goes to trajectory.json. `batch` sets INSTANCE_TEMPLATE as the run's
     task message (a JSON string is a YAML double-quoted scalar, so it needs no block indenting). `call_s`: the
-    bridge's call limit, 0 for none: mini's own call timeout is then just past it."""
+    bridge's call limit, 0 for none: mini's own call timeout is then just past it. `cwd`: the run's worktree,
+    named in the template's preamble."""
     q = shlex.quote
     from . import glmenv
+    where = cwd if cwd and not any(c in cwd for c in "{}%#\n") else "the folder this run starts in"
     conf = ("agent:\n  mode: yolo\n  cost_limit: 0\n"
             f"  step_limit: {STEP_LIMIT}\n"
-            + (f"  instance_template: {json.dumps(INSTANCE_TEMPLATE)}\n" if batch else "") +
+            + (f"  instance_template: {json.dumps(INSTANCE_TEMPLATE.replace(WORKTREE_TOKEN, where))}\n" if batch else "") +
             "model:\n  cost_tracking: ignore_errors\n  model_kwargs:\n    drop_params: true\n"
             + (f"    timeout: {call_s + CLIENT_GRACE_S:g}\n" if call_s > 0 else "") +
             f"environment:\n  environment_class: {glmenv.CLASS_PATH}\n  timeout: {COMMAND_TIMEOUT_S}\n")
@@ -161,7 +169,8 @@ def apply(spec: dict, run_dir: Path, cfg: dict, runtime_dir: str, budget_usd=Non
         durable_write(run_dir / "prompt.md", lead + "\n\n" + prompt)
     from .chatbridge import CALL_TIMEOUT_S
     call_s = float((spec.get("bridge") or {}).get("call_timeout_s", CALL_TIMEOUT_S) or 0)
-    spec["argv"] = files(run_dir, inst, str(spec.get("model") or ""), runtime_dir, digest_on(cfg), batch_on(cfg), call_s)
+    spec["argv"] = files(run_dir, inst, str(spec.get("model") or ""), runtime_dir, digest_on(cfg), batch_on(cfg), call_s,
+                         str(spec.get("cwd") or ""))
     spec.pop("stdin", None)   # mini reads plain text, not Claude Code's stream-json
     spec["openai_env"] = True
     spec["harness"] = {"kind": HARNESS, "version": inst.get("version")}
