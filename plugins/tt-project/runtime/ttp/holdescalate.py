@@ -8,7 +8,7 @@ the rule and the minutes, and, `coordinator.hold_proceed_min` (default 5; 0 esca
 cleared unless a safety cite was added meanwhile. A deferral is an outside wait when it starts
 itself: a `start_when` probe, or a start_after whose why or probe names a safety class by the same
 classifier the deferral check uses (convgate.stored_class). It is shown, never raised. A hold escalates once, though it is recorded again. A hold on an open task, an ask, a resource or the task's own `retry_when` or `when` probe (not a `detach --check` one, whose job liveness
-own_jobs_run reads) is left
+_own_jobs_run reads) is left
 alone: the root blocker is the thing to name. A check's self-fix task held at dispatch is released on a check result newer than its hold that still fails
 (or after HEAL_WAIT_S with none), and cancelled once that passes (_healed). A task a hard run cap would refuse (runcap.why) is neither
 escalated nor proceeded: its run_cap event is the one signal. A blocked or waiting hold starts no earlier than
@@ -34,7 +34,7 @@ DEFAULTS = {k: DEFAULT_CONFIG["coordinator"][k] for k in ("hold_escalate_min", "
 OUTSIDE = "an outside wait"   # a deferral on a start_when probe: it starts itself once the outside condition holds
 QUIET = ("held resource", "a pause or hold the user set", OUTSIDE)   # shown in the ledger, no wake
 HEAL_WAIT_S = 3600   # how long a held self-fix waits for its heal check's next result before it is released
-DETACH_CHECK = dict(unblock.SELF_PROBES)["detached jobs"]   # a probe on the task's own detached job: own_jobs_run reads its liveness
+DETACH_CHECK = dict(unblock.SELF_PROBES)["detached jobs"]   # a probe on the task's own detached job: _own_jobs_run reads its liveness
 OPEN = re.compile(r"\bask:\d+|\blanded\b", re.I)   # waits on a user answer or another task's landing
 
 
@@ -86,11 +86,11 @@ def _on_open_task(db: DB, t: dict) -> bool:
     return any((d := db.task(int(i))) and d["status"] not in unblock.ENDED for i in deps if str(i).isdigit())
 
 
-def own_jobs_run(db: DB, t: dict, now: float, probe: str = "") -> bool:
-    """Its hand-off, or `probe` (its start gate), waits on its own detached jobs that still run
-    (jobstop.waits_on_live_job): it is working on them, not held."""
+def _own_jobs_run(db: DB, t: dict, now: float) -> bool:
+    """Its hand-off waits on its own detached jobs that still run (jobstop.waits_on_live_job): it is working on
+    them, not held."""
     from .jobstop import waits_on_live_job
-    return waits_on_live_job(types.SimpleNamespace(db=db, runs=Path(db.path).parent / "runs"), t, now, probe)
+    return waits_on_live_job(types.SimpleNamespace(db=db, runs=Path(db.path).parent / "runs"), t, now)
 
 
 def _event(db: DB, now: float, task: dict, text: str, data: dict) -> None:
@@ -161,7 +161,7 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
     for t in held:
         if t["id"] not in ordered or not (h := _hold(db, t, now)) or now - h["start"] < esc_s:
             continue
-        if OPEN.search(h["reason"]) or _on_open_task(db, t) or own_jobs_run(db, t, now):
+        if OPEN.search(h["reason"]) or _on_open_task(db, t) or _own_jobs_run(db, t, now):
             continue
         if h["kind"] == "blocked" and (probe := anchors.probe_wait(t)) and not DETACH_CHECK.search(probe):
             continue   # it waits on its own probe (exit 1: not yet): the sweep requeues it when that passes

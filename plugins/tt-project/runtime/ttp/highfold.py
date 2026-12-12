@@ -21,8 +21,8 @@ is on a paused or recorded-down machine or resource is stored muted and counted 
 called by Daemon.observe). Nothing here lifts or moves a pause.
 
 Three repeat classes are folded by what the event is about, not its exact text (gate `wait-own`, high only):
-a `qwait-<task>-own` queue wait, or a `hold_escalate`, of a task that waits model-free on its own start probe
-(for a queue wait, one that names its own live detached jobs), when a no-op turn already met that kind for that
+a `qwait-<task>-own` queue wait, or a `hold_escalate`, of a task that waits model-free on its own start probe,
+when a no-op turn already met that kind for that
 task in the same task state; and a blocked hand-off's `task_blocked` event when a `reply_due` event for the same
 task, raised at the same time, already carries the hand-off to the coordinator. The first queue wait or escalate
 of a task, and any change of task state, still wakes.
@@ -91,16 +91,15 @@ def _class_key(row: dict) -> str | None:
 
 def _waits_on_own_probe(db, row: dict, now: float) -> bool:
     """Whether the task of a `qwait-<task>-own` or hold_escalate event still waits model-free on its own probe
-    (a start gate, a retry_when) and, for the queue wait, that probe tracks its own live detached jobs."""
-    from . import anchors, holdescalate
+    (a start gate, a retry_when). The queue wait scan raised it as an own wait only while that probe tracked
+    the task's live detached jobs, so the probe is all that is checked here."""
+    from . import anchors
     from .db import deferral
     t = db.task(int(row["task"])) if row.get("task") else None
     if not t or t["status"] not in ("queued", "blocked", "waiting"):
         return False
     probe = deferral(t).get("when") or anchors.probe_wait(t) or str(util.loads_dict(t["result"]).get("retry_when") or "")
-    if not probe:
-        return False
-    return row["kind"] != "queue_wait" or holdescalate.own_jobs_run(db, t, now, probe)
+    return bool(probe)
 
 
 def _paired_reply(db, e: dict, row: dict) -> bool:

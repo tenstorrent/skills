@@ -288,17 +288,13 @@ def _own_wait_task(p, title="soak", probe="ttp detach --check x.rc"):
     return t
 
 
-def test_a_repeat_own_job_queue_wait_with_new_probe_words_is_folded_after_a_no_op_turn(env, monkeypatch):
+def test_a_repeat_own_job_queue_wait_with_new_probe_words_is_folded_after_a_no_op_turn(env):
     """A `qwait-<task>-own` event quotes its probe's last words, so its text changes; it is folded by task and
-    state (gate wait-own) once a no-op turn met one, while its task's own detached jobs still run. The first
-    one, one after a turn that acted, one whose jobs ended and one of another task still wake."""
-    from ttp import highfold, holdescalate, wakesettle
+    state (gate wait-own) once a no-op turn met one, while its task waits on its own start probe. The first
+    one, one after a turn that acted, one whose task state changed and one of another task still wake."""
+    from ttp import highfold, wakesettle
     p = make(env)
     now = time.time()
-    live = {"on": True}
-    probes = []
-    monkeypatch.setattr(holdescalate, "own_jobs_run",
-                        lambda db, t, at, probe="": probes.append(probe) or live["on"])
     t, other = _own_wait_task(p), _own_wait_task(p, "other")
 
     def wait(task, says):
@@ -310,12 +306,10 @@ def test_a_repeat_own_job_queue_wait_with_new_probe_words_is_folded_after_a_no_o
     again, elsewhere = wait(t, "second part done"), wait(other, "second part done")
     left = highfold.screen(p.db, p.config(), [again, elsewhere], now + 60)
     assert [e["id"] for e in left] == [elsewhere["id"]], "another task's first wait still wakes"
-    assert probes and probes[-1] == "ttp detach --check x.rc", "the start probe is what tracks the jobs"
     assert wakesettle.summary(p.db, 0, now + 3600)["gates"][highfold.WAIT_GATE]["skip"] == 1
-    live["on"] = False
+    p.db.update_task(t, status="blocked")
     later = wait(t, "all done")
-    assert highfold.screen(p.db, p.config(), [later], now + 120) == [later], "jobs no longer running: it wakes"
-    live["on"] = True
+    assert highfold.screen(p.db, p.config(), [later], now + 120) == [later], "a changed task state wakes"
     _after_turn_at(p, [later["id"]], decided=True, now=now + 130)
     after_act = wait(t, "third part done")
     assert highfold.screen(p.db, p.config(), [after_act], now + 140) == [after_act], "a turn that acted clears it"
@@ -371,11 +365,10 @@ def test_a_repeat_high_hold_escalate_of_a_task_on_its_own_probe_is_folded_after_
         assert highfold.screen(p.db, p.config(), [e], now + 180) == [e]
 
 
-def test_a_repeat_own_wait_event_citing_a_user_message_still_wakes(env, monkeypatch):
-    from ttp import highfold, holdescalate
+def test_a_repeat_own_wait_event_citing_a_user_message_still_wakes(env):
+    from ttp import highfold
     p = make(env)
     now = time.time()
-    monkeypatch.setattr(holdescalate, "own_jobs_run", lambda *a, **k: True)
     t = _own_wait_task(p)
     first = _wait_event(p, now, t, "queue_wait", f"qwait-{t}-own: waited 40 min")
     _after_turn_at(p, [first["id"]], decided=False, now=now)
