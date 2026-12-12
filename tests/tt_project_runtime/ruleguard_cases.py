@@ -203,7 +203,36 @@ def test_slurm_nodes_reads_the_batch_scripts_own_sbatch_lines_and_an_all_partiti
     (rule_home.fake / "partitions").write_text(RG_PARTITIONS.replace("Nodes=node[1-9]", "Nodes=ALL"))
     assert "node3" in _rg_deny("sbatch -p mine job.sh", rule_home.work)   # the running jobs name the nodes ALL covers
     (rule_home.fake / "running").write_text("")
-    assert "could not be read" in _rg_deny("sbatch -p mine job.sh", rule_home.work)   # no list to expand ALL from
+    assert _rg_deny("sbatch -p mine job.sh", rule_home.work) is None   # nothing runs anywhere: nothing to preempt
+
+
+def test_slurm_nodes_lets_an_srun_job_step_pass_the_preemption_check(rule_home, monkeypatch):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    (rule_home.fake / "job").write_text(f"{rule_home.me} 4412\n")
+    assert "node3" in _rg_deny("srun -p mine hostname", rule_home.work)   # a new job is still checked
+    assert _rg_deny("srun --jobid 4412 -p mine hostname", rule_home.work) is None
+    assert _rg_deny("srun --jobid=4412 -p mine hostname", rule_home.work) is None
+    assert _rg_deny("SLURM_JOB_ID=4412 srun -p mine hostname", rule_home.work) is None
+    assert "node3" in _rg_deny("SLURM_JOB_ID=4412 sbatch -p mine job.sh", rule_home.work)   # sbatch always starts a job
+    assert "node3" in _rg_deny("ssh login 'srun -p mine hostname'", rule_home.work)   # a local allocation says nothing of login
+    monkeypatch.setenv("SLURM_JOB_ID", "4412")
+    assert _rg_deny("srun -p mine hostname", rule_home.work) is None
+    (rule_home.fake / "job").write_text("someone-else 5150\n")
+    assert "5150" in _rg_deny("srun --jobid 5150 -p mine hostname", rule_home.work)   # the held-job check stays
+
+
+def test_slurm_nodes_names_an_unknown_partition_and_lets_an_idle_all_partition_pass(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    why = _rg_deny("sbatch -p nosuch job.sh", rule_home.work)
+    assert why and "unknown partition nosuch" in why and "could not be read" not in why
+    assert "unknown partition nosuch" in _rg_deny("srun --partition=mine,nosuch hostname", rule_home.work)
+    (rule_home.fake / "partitions").write_text(RG_PARTITIONS.replace("Nodes=node[1-9]", "Nodes=ALL"))
+    (rule_home.fake / "running").write_text(f"node3|{rule_home.me}|other\nnode4|someone-else|mine\n")   # ours, or not lower
+    assert _rg_deny("sbatch -p mine job.sh", rule_home.work) is None
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    assert "node3" in _rg_deny("sbatch -p mine job.sh", rule_home.work)
 
 
 def test_slurm_nodes_ignores_a_lower_tier_job_whose_partition_is_not_preempted(rule_home):

@@ -235,6 +235,15 @@ def _preempt_spec(prog: str, args: list[str]) -> dict | None:
     return None
 
 
+def _starts_a_step(prog: str, args: list[str], prefix: list[str], command, env) -> bool:
+    """Whether the call is an srun that adds a step to a job that already runs (--jobid, or run inside an
+    allocation here) rather than starting a job: a step takes no new nodes, so nothing is preempted."""
+    if prog != "srun":
+        return False
+    inside = not prefix and (env.get("SLURM_JOB_ID") or re.search(r"(?<![\w-])SLURM_JOB_ID=[^\s;&|]", str(command)))
+    return bool(_opt(args, "", "--jobid") or inside)
+
+
 def _preempts(prefix: list[str], spec: dict, env, cwd: str | None = None) -> str | None:
     """The nodes where the job could start by stopping another user's lower-tier job, or None. A query
     or a table that cannot be read refuses: the rule never guesses."""
@@ -249,9 +258,10 @@ def _preempts(prefix: list[str], spec: dict, env, cwd: str | None = None) -> str
         parts = {f["PartitionName"]: f for f in map(_fields, table.splitlines()) if "PartitionName" in f}
         every = {n for f in parts.values() for n in _hostlist(f.get("Nodes", "")) if n != "ALL"}
         every |= {n for row in running.splitlines() for n in _hostlist(row.split("|")[0])}
-        for f in parts.values():   # Nodes=ALL is every node of the cluster
-            f["Nodes"] = ",".join(sorted(every)) if f.get("Nodes") == "ALL" else f.get("Nodes", "")
-            if not f["Nodes"]:
+        for f in parts.values():   # Nodes=ALL is every node the table and the running jobs name (none: nothing to preempt)
+            if f.get("Nodes") == "ALL":
+                f["Nodes"] = ",".join(sorted(every))
+            elif not f.get("Nodes"):
                 raise ValueError("a partition's nodes are unknown")
         cur = _fields(job[0]) if job and spec.get("job") else {}
         if spec.get("job") and "JobId" not in cur:
@@ -267,6 +277,9 @@ def _preempts(prefix: list[str], spec: dict, env, cwd: str | None = None) -> str
         names = [p for p in names if p] or [n for n, f in parts.items() if f.get("Default") == "YES"]
         if not names:
             raise ValueError("no partition")
+        if unknown := [p for p in names if p not in parts]:
+            return (f"slurm_nodes (guards.slurm): unknown partition {', '.join(unknown)}: `scontrol show partition` does not "
+                    "list it, so the call is refused; name a partition the cluster lists")
         hit: dict[str, set[str]] = {}
         for name in names:
             tier = int(parts[name]["PriorityTier"])
@@ -312,11 +325,11 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
             if low[:1] == ["update"] and any(a.startswith("nodename=") for a in low) and any(a.startswith("state=") for a in low):
                 return ("slurm_nodes (guards.slurm): scontrol update of a node's state changes it for every user; "
                         "leave node states to the cluster's admins")
-            if (spec := _preempt_spec(prog, args)) and (why := _preempts(prefix, spec, env, cwd)):
-                return why
-            continue
-        if (spec := _preempt_spec(prog, args)) and (why := _preempts(prefix, spec, env, cwd)):
+        if not _starts_a_step(prog, args, prefix, command, env) and (spec := _preempt_spec(prog, args)) \
+                and (why := _preempts(prefix, spec, env, cwd)):
             return why
+        if prog == "scontrol":
+            continue
         queued = prog == "sbatch" and not any(a == "-I" or a.startswith("--immediate") for a in args)
         nodes = "" if queued and g.get("slurm_queue_pinned") else ",".join(_opt(args, "-w", "--nodelist"))
         if prog == "scancel":
