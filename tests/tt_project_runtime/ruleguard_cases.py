@@ -201,6 +201,8 @@ def test_slurm_nodes_reads_the_batch_scripts_own_sbatch_lines_and_an_all_partiti
     assert "node3" in _rg_deny("sbatch -p mine job.sh", rule_home.work)
     assert "node3" in _rg_deny("sbatch job.sh", rule_home.work)   # a script path relative to the call's folder
     (rule_home.fake / "partitions").write_text(RG_PARTITIONS.replace("Nodes=node[1-9]", "Nodes=ALL"))
+    assert "node3" in _rg_deny("sbatch -p mine job.sh", rule_home.work)   # the running jobs name the nodes ALL covers
+    (rule_home.fake / "running").write_text("")
     assert "could not be read" in _rg_deny("sbatch -p mine job.sh", rule_home.work)   # no list to expand ALL from
 
 
