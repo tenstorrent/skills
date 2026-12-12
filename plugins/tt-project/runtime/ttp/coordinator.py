@@ -7406,10 +7406,10 @@ def _reject_contradicting_append(p: Project, section: str, text: str, user_turn:
     if not hits:
         return ""
     said = list(messages or []) if user_turn else list((ok or {}).get("messages") or [])
-    named = "; ".join(f"\"{clip(i, PROBE_CHARS)}\"" for i, _ in hits)
+    named = "; ".join(f"\"{clip(i, 160)}\"" for i, _ in hits)
     if _NO_LOOSEN_RE.search(text) and not _append_conflicts(charter, section, text, quote, True, True):
         # It says it loosens nothing and no sentence takes the same action on what an item bans.
-        return (f"charter_update: {clip(text, SNIPPET_CHARS)!r} went in, taken as holding alongside the Restrictions item "
+        return (f"charter_update: {clip(text, 120)!r} went in, taken as holding alongside the Restrictions item "
                 f"{named} (it says it loosens no restriction; workers obey both)")
     # Only a sentence that may lift what an item bans is refused, on any turn: text that adds a duty,
     # a ban, a goal or a resource (a host list) next to an item it only shares words with loosens
@@ -7422,7 +7422,7 @@ def _reject_contradicting_append(p: Project, section: str, text: str, user_turn:
         lifts += [h for h in _orders_banned(charter, section, text, quote, _delivery_names(p.config()))
                   if h not in lifts]
     if not lifts:
-        return (f"charter_update: {clip(text, SNIPPET_CHARS)!r} went in"
+        return (f"charter_update: {clip(text, 120)!r} went in"
                 + (" on the user's word" if user_turn or ok is not None else "")
                 + f", taken as holding alongside the Restrictions item {named} (it only shares words with them "
                 "and permits or loosens nothing; workers obey both). If the user changed one of them, "
@@ -7435,8 +7435,8 @@ def _reject_contradicting_append(p: Project, section: str, text: str, user_turn:
             _record_charter_approval(p, said, name, item, "", text, None, GUARD_REJECTED)
     first = hits[0]
     raise ValueError(
-        f"charter_update: {clip(text, QUOTE_CHARS)!r} contradicts the Restrictions item "
-        + "; ".join(f"\"{clip(i, QUOTE_CHARS)}\" (section {s!r}): {_conflict_reason(i, text, quote)}" for i, s in hits)
+        f"charter_update: {clip(text, 200)!r} contradicts the Restrictions item "
+        + "; ".join(f"\"{clip(i, 200)}\" (section {s!r}): {_conflict_reason(i, text, quote)}" for i, s in hits)
         + ". Each named item, which would stay standing, binds workers as written. Pick by what the user meant, "
           "three fixes: if this text replaces that item, resend with section "
           f"{first[1]!r}, `quote` \"{first[0]}\" and this `text`"
@@ -7556,7 +7556,7 @@ SCOPED_EXCEPTION = ("Exception to \"{clause}\" ({section}), which holds everywhe
 def _scope_names(text: str) -> set[str]:
     """The named things a rule lists (its scope): `backticked` names, and words with a digit, an
     underscore, a slash, a file suffix or a one-letter hyphen part (host-a, node3, run_cycles.sh, a
-    date). Source cites and message or ask ids ("#N") name nothing."""
+    date). Source cites and message or ask ids ("#12") name nothing."""
     bare = re.sub(r"#\d+", " ", restriction_source.bare(text))
     out = {" ".join(m[1].lower().split()) for m in re.finditer(r"`([^`\n]+)`", bare)}
     for w in re.findall(r"[A-Za-z0-9](?:[\w./-]*[A-Za-z0-9])?", re.sub(r"`[^`\n]*`", " ", bare)):
@@ -7695,18 +7695,18 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
     lists them). The stored text names the clause and its precedence
     (SCOPED_EXCEPTION); the clause's own item is never edited."""
     found = _excepted_item(charter, clause)
-    head = f"scoped exception {clip(text, PROBE_CHARS)!r} refused: "
+    head = f"scoped exception {clip(text, 160)!r} refused: "
     if found is None:
-        raise ValueError(head + f"`excepts` \"{clip(clause, PROBE_CHARS)}\" is no clause of a standing Restrictions "
+        raise ValueError(head + f"`excepts` \"{clip(clause, 160)}\" is no clause of a standing Restrictions "
                          "item that bans something; resend with `excepts` set to that clause word for word")
     item, sec = found
-    named = f"\"{clip(restriction_source.bare(item).strip(), QUOTE_CHARS)}\" (section {sec!r})"
+    named = f"\"{clip(restriction_source.bare(item).strip(), 200)}\" (section {sec!r})"
     bullet = re.match(r"\s*(?:[-*+]|\d+[.)])\s+", text.strip())
     text = text.strip()[bullet.end() if bullet else 0:]   # stored as an item of its own, bulleted
     if "\n" in text:
         raise ValueError(head + f"{named}: send one exception as one item (one line)")
     if sourced:
-        raise ValueError(head + f"{named}: no verbatim user source ({clip(sourced, LONG_QUOTE_CHARS)}). Only the user's own "
+        raise ValueError(head + f"{named}: no verbatim user source ({clip(sourced, 300)}). Only the user's own "
                          "words (`source` {msg, quote}) make an exception, never a relayer's, worker's or "
                          "project's note")
     if not _may_lift(text):
@@ -7738,7 +7738,7 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
     wider = [w for w in wider if w not in also]   # the newest ordered word wins over a ban that guards no person
     if wider:
         raise ValueError(head + "it is wider than a ban another item keeps: " + "; ".join(
-            f"\"{clip(restriction_source.bare(s).strip(), QUOTE_CHARS)}\" (section {sc!r}): it still bans "
+            f"\"{clip(restriction_source.bare(s).strip(), 200)}\" (section {sc!r}): it still bans "
             f"{', '.join(n)}, which the exception covers" for s, sc, n in wider)
             + f". Narrow it to what only {named} bans, or the user changes those items too")
     rest = [s for s, _ in _append_conflicts(charter, section, text, lifts_only=True)
@@ -7749,8 +7749,8 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
         f" as ordered work with no new risk class (the order names {', '.join(sorted(names - set(unsaid)))}; the "
         f"charter or the project's own resources name the rest, or it names no one's machine)" if unsaid else "") + (
         "; the same exception went in beside the other bans on its scope the order lifts: " + "; ".join(
-            f"\"{clip(restriction_source.bare(w[0]).strip(), SNIPPET_CHARS)}\"" for w in also) if also else "") + (
-        "; these items name none of its scope and still hold: " + "; ".join(f"\"{clip(s, SNIPPET_CHARS)}\"" for s in rest)
+            f"\"{clip(restriction_source.bare(w[0]).strip(), 120)}\"" for w in also) if also else "") + (
+        "; these items name none of its scope and still hold: " + "; ".join(f"\"{clip(s, 120)}\"" for s in rest)
         if rest else "") + ("; `excepts` spans sentences of that item, read word for word but for case, spaces and "
                             "punctuation" if len(parts) > 2 else ""))
     if accepted is not None:
@@ -9271,7 +9271,7 @@ def _ask_charter_approval(p: Project, section: str, quote: str, replaces: str, t
         by_agent = agent and not words and not _held_ask(row, text)   # the owner's own words, any, outrank it
         if by_agent:   # the owner's agent's yes: the owner's (relay.agent_orders)
             words = " ".join(relay.split(m["text"], m["context"])[1] for m in rows).strip()
-        if not words or not prguard.clear_yes(words) or time.time() - max(m["ts"] for m in rows) > days * DAY_S:
+        if not words or not prguard.clear_yes(words) or time.time() - max(m["ts"] for m in rows) > days * 86400:
             continue
         rec = {"section": _ws(section).lower(), "quote": _ws(quote), "replaces": _ws(replaces.lstrip("#")),
                "text": restriction_source.bare(text), "sha": _approval_sha(text),
@@ -9332,7 +9332,7 @@ def _charter_approval(p: Project, section: str, quote: str, replaces: str, text:
                               + f": {rec['text']!r}; {RESEND_MARK}, or ask again for this one")
         elif rec.get("used"):
             found = found or f"The user's yes in message #{ids} was already used once"
-        elif time.time() - rec["ts"] > days * DAY_S:
+        elif time.time() - rec["ts"] > days * 86400:
             found = found or f"The user's yes in message #{ids} expired after {days:g} days; ask again"
         else:
             return rec, ""
@@ -9348,7 +9348,7 @@ def _charter_approval(p: Project, section: str, quote: str, replaces: str, text:
         # (it reconciles the item with the exception; it lifts nothing the exception does not). Only
         # the sentence the exception is about may change: the one the guard named when it refused the
         # exception (the record's quote), or one about the same action on the same object (strict _overlaps).
-        if (rec is not None and time.time() - rec["ts"] <= days * DAY_S and _may_lift(rec["text"])
+        if (rec is not None and time.time() - rec["ts"] <= days * 86400 and _may_lift(rec["text"])
                 and _DATED.sub("", rec["section"]).startswith("restriction")
                 and all(_loose(s) == _loose(rec["quote"]) or _overlaps(s, exc, strict=True) for s in changed)):
             return {**rec, "text": text, "companion": True}, ""
