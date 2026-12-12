@@ -811,7 +811,8 @@ EXTRA_KEYS = {
     # in seconds (45; 0 off) and the interpreter they run under (default: the repository's venv, else the daemon's).
     # handoff_failfirst_cap_s (handoffcheck.failfirst_gap): a GLM run's new tests run with its fix reverted (60; 0 off).
     # handoff_prereview (prereview.applies): the pre-review hand-off lines, on for TT-arm runs when unset; true or false forces them.
-    "worker": {"handoff_covering_cap_s", "handoff_python", "handoff_failfirst_cap_s", "handoff_prereview"},
+    # handoff_tt_gate (handoffcheck._tt_run): a TT-served run's covering tests get a 180 s box and a failure goes back once (on unless false).
+    "worker": {"handoff_covering_cap_s", "handoff_tt_gate", "handoff_python", "handoff_failfirst_cap_s", "handoff_prereview"},
     "waste": {"moved_at"},
     "chat": {"max_inflight"},   # account-level only (HOST_WIDE_KEYS): the host's chat calls in flight (inflight.py)
     "machine": {"max_workers"},   # account-level only (HOST_WIDE_KEYS): the machine's worker ceiling (machinecap.ceiling)

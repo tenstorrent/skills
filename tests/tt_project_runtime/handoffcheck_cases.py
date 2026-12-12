@@ -1854,6 +1854,57 @@ def test_the_hand_off_covering_settings_are_known_config_keys():
     from ttp import project
     assert project.unknown_key_hint("worker.handoff_python") is None
     assert project.unknown_key_hint("worker.handoff_covering_cap_s") is None
+    assert project.unknown_key_hint("worker.handoff_tt_gate") is None
+
+
+_BROKEN_RULES = "def test_rules_decide():\n    assert False, 'broken by the change'\n"
+
+
+def _tt_branch(env, provider, model):
+    from ttp import route
+    p, task, head = _cover_branch(env, _BROKEN_RULES)
+    p.db.x("INSERT INTO runs(task, role, provider, model, status) VALUES(?, 'worker', ?, ?, 'done')",
+           (task["id"], route.TO if provider == "tt" else provider, model))
+    return p, task
+
+
+def test_a_tt_served_runs_covering_failure_goes_back_once_then_is_left_for_the_reviewer(env):
+    from ttp import handoffcheck
+    p, task = _tt_branch(env, "tt", "glm-5.3")
+    done = {"status": "done", "summary": "x"}
+    first = handoffcheck.verdict(p, {}, task, done, None)
+    assert "tests/test_rules.py::test_rules_decide" in first["failed"]["output"], first
+    p.db.update_task(task["id"], result=json.dumps({handoffcheck.KEY: 1}))
+    again = handoffcheck.verdict(p, {}, p.db.task(task["id"]), done, None)
+    assert again["failed"] is None and any(n.startswith("covering test failures left for the reviewer: ") and
+                                           "test_rules_decide" in n for n in again["notes"]), again
+
+
+def test_a_claude_runs_covering_failure_keeps_going_back(env):
+    from ttp import handoffcheck
+    p, task = _tt_branch(env, "claude", "opus")
+    p.db.update_task(task["id"], result=json.dumps({handoffcheck.KEY: 1}))
+    got = handoffcheck.verdict(p, {}, p.db.task(task["id"]), {"status": "done", "summary": "x"}, None)
+    assert "test_rules_decide" in got["failed"]["output"], "a Claude run is sent back as before"
+
+
+def test_a_tt_run_gets_the_larger_covering_cap(env, monkeypatch):
+    from ttp import handoffcheck
+    seen = []
+    real = handoffcheck.scan_budget
+    monkeypatch.setattr(handoffcheck, "scan_budget", lambda cap, deadline: seen.append(cap) or real(cap, deadline))
+    p, task = _tt_branch(env, "tt", "glm-5.3")
+    handoffcheck.verdict(p, {}, task, {"status": "done", "summary": "x"}, None)
+    assert handoffcheck.TT_COVER_CAP_S in seen, seen
+
+
+def test_the_tt_gate_switch_turns_the_tt_rules_off(env):
+    from ttp import handoffcheck
+    p, task = _tt_branch(env, "tt", "glm-5.3")
+    p.db.update_task(task["id"], result=json.dumps({handoffcheck.KEY: 1}))
+    got = handoffcheck.verdict(p, {"worker": {"handoff_tt_gate": False}}, p.db.task(task["id"]),
+                               {"status": "done", "summary": "x"}, None)
+    assert "test_rules_decide" in got["failed"]["output"], got
 
 
 def test_a_bare_handoff_python_name_is_looked_up_on_path_and_the_covering_tests_run_under_it(env, monkeypatch):

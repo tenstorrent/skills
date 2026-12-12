@@ -92,6 +92,7 @@ SLOP_BUDGET_S = 60                  # the slop scan's own time box at a hand-off
 SLOP_STEP_SHARE = 0.5               # inside a daemon tick step, the share of the step's time left the scan may use
 SLOP_SHOW = 20                      # the findings a send-back lists
 COVER_CAP_S = 45                    # the covering tests' time box at a hand-off (worker.handoff_covering_cap_s)
+TT_COVER_CAP_S = 180                # the same box for a TT-served run (worker.handoff_tt_gate): its tests are not run in its session
 COVER_FIRST = 0.8                   # the share of the time the first run gets: the rest reruns what failed
 COVER_FLOOR_S = 1                   # the least a pytest run is given
 COVER_MIN_S = 15                    # less time than this left: they are skipped, a pytest start alone takes seconds
@@ -781,7 +782,7 @@ def _pytest(root: Path, nodes: list[str], seconds: float,
 
 
 def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run_dir: Path | None = None,
-                 deadline: float | None = None, fork: str | None = None) -> tuple[str | None, str]:
+                 deadline: float | None = None, fork: str | None = None, tt: bool = False) -> tuple[str | None, str]:
     """The run of the tests that cover the modules the diff touches (covering_nodes), beyond the smoke
     set, as a done hand-off's gate: (a send-back line naming the ones that fail at the head twice, or None;
     a note for the log saying what was skipped). It runs only where the checkout is at `head`, for at most
@@ -792,6 +793,7 @@ def covering_gap(cfg: dict, root: Path, head: str, diff: str, handoff: dict, run
     cap = (cfg.get("worker") or {}).get("handoff_covering_cap_s", COVER_CAP_S)
     if isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap < 0:
         cap = COVER_CAP_S
+    cap = max(cap, TT_COVER_CAP_S) if tt and cap else cap   # `tt`: the larger box, unless the gate is off (0)
     marker = None if run_dir is None else run_dir / COVER_FILE
     try:
         revs = ["HEAD", head]
@@ -870,6 +872,17 @@ def _glm_run(p: Project, task: dict) -> bool:
     return bool(r) and glmshare.on_glm(r["provider"], r["model"], r["note"])
 
 
+def _tt_run(p: Project, cfg: dict, task: dict) -> bool:
+    """Whether the TT-served gate (`worker.handoff_tt_gate`, on unless false) applies: a code task whose last
+    worker run was served by a TT model (glmshare.row_on_tt). Claude and other core runs never are."""
+    if (cfg.get("worker") or {}).get("handoff_tt_gate") is False or task.get("kind") != "code" or not task.get("id"):
+        return False
+    from . import glmshare
+    r = p.db.one("SELECT provider, model, note, dir FROM runs WHERE task=? AND role='worker' ORDER BY id DESC LIMIT 1",
+                 (task["id"],))
+    return bool(r) and glmshare.row_on_tt(dict(r))
+
+
 def builtin_applies(task: dict, handoff) -> bool:
     """Whether the built-in check looks at this hand-off: a finished one (STATUSES) of a code task."""
     return task.get("kind") == "code" and isinstance(handoff, dict) and handoff.get("status") in STATUSES
@@ -943,7 +956,10 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
     no_push = bool(push._no_push_of({**task, "result": json.dumps(handoff)}, "its")) if done else False
     line, note, listed = slop_gate(p, cfg, root, fork, head, _sendbacks(task, run_dir), deadline, no_push) if done else (None, "", set())
     size, size_note = size_gap(p, task, handoff, diff, size_told(task, run_dir)) if done else (None, "")
-    cover, cover_note = covering_gap(cfg, root, head, diff, handoff, run_dir, deadline, fork) if done else (None, "")
+    tt = done and _tt_run(p, cfg, task)
+    cover, cover_note = covering_gap(cfg, root, head, diff, handoff, run_dir, deadline, fork, tt) if done else (None, "")
+    if tt and cover and _sendbacks(task, run_dir):   # a TT run's covering failure goes back once; then the reviewer gets it
+        cover, cover_note = None, "covering test failures left for the reviewer: " + cover[:SLOP_NOTE_CHARS]
     notes = [n for n in (note, size_note, cover_note) if n]
     def pre() -> list:   # the pre-review lines; past the deadline or when git fails, none and a note
         try:

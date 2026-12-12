@@ -387,7 +387,9 @@ coordinator with that evidence.
   name such as `python3` is looked up on PATH; a setting naming no executable is ignored, and the note says so), else
   the repository's venv python, else the daemon's; a collection or setup error (a package the interpreter lacks) is a
   broken check, noted and never a failed test. A head where no covering test passed is not marked as passed, so a fix
-  at the same head runs them again. The full required suite still runs once, after landing.
+  at the same head runs them again. For a run a TT model served (`worker.handoff_tt_gate`, on unless false)
+  the covering tests get 180 s, and their failure goes back once (as the de-slop scan's does); a later hand-off
+  goes through with it left for the reviewer. Claude runs keep the cap above. The full required suite still runs once, after landing.
   The pre-review lines (`worker.handoff_prereview`) are asked once with a code run's self-check lines, then
   accepted: the call sites outside the diff of each existing function whose signature or body it changes (a
   `callers:` line names each by file:line), an added test that calls such a caller, and the code files neither
