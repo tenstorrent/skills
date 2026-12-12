@@ -642,7 +642,7 @@ def test_a_greater_than_inside_quotes_is_no_redirect_and_names_no_write(tmp_path
                   f"echo y | tee {o}/f5", f"cp a.txt {o}/") \
         == {f"{o}/f1", f"{o}/f2", f"{o}/f3", f"{o}/f4", f"{o}/f5", str(o)}
     # an unbalanced command with a real redirect still reports it; an ssh remote redirect stays remote
-    assert f"{o}/g" in writes(f"echo x > {o}/g 'unbalanced")
+    assert writes(f"cat {o}/a; echo x > {o}/g 'unbalanced") == {f"{o}/g"}
     assert writes(f"ssh h 'echo x > {o}/h'") == set()
 
 

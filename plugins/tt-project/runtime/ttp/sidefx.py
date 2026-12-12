@@ -855,10 +855,11 @@ def _classes(it: dict, home: str, cwd: str, rd: str) -> dict[str, tuple[str, str
         return {_expand(it["what"], home, cwd, rd): ("write", f"{it['tool']} edit")}
     what = _local_text(it["what"])
     named = _shell_paths(what, home, cwd, rd)
-    if _tokens(what) is None:   # unsplit: any write-like text makes each path it names a probable write
-        writes = bool(WRITE_RE.search(what) or REDIRECT_RE.search(_blank_quoted(what)))
-        return {p: ("write", "redirect or tee target") if writes else ("mentioned", "named")
-                for p in named if writes or sensitive(p, home)}
+    if _tokens(what) is None:   # unsplit: a writing verb makes each path named a probable write, a redirect only its own target
+        hit = {t for m in REDIRECT_RE.finditer(_blank_quoted(what)) for t in _shell_paths(m[1], home, cwd, rd)}
+        writes = bool(WRITE_RE.search(what))
+        return {p: ("write", "redirect or tee target") if writes or p in hit else ("mentioned", "named")
+                for p in named if writes or hit or sensitive(p, home)}
     cls = classify_paths(what, home, cwd, rd)
     for c in commands(what):   # a writing verb classify_paths does not model (git clone, unzip) writes what it names
         c = " ".join(w for w in c.split() if not ASSIGN_RE.fullmatch(w))
