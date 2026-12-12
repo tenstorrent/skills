@@ -73,7 +73,8 @@ def test_stalegate_lent_machine_rehomes_a_blocked_task(env, monkeypatch):
 
 def test_stalegate_outage_rehomes_and_machine_specific_or_no_alternative_raises(env, monkeypatch):
     """A machine marked out of service moves a task off it; a task naming the machine itself, or one whose machine
-    has no allowed alternative, is raised as stale_gate-<task> once it is over 30 min old, never moved."""
+    has no allowed alternative, is raised once it is over 30 min old, never moved: one item per outage record
+    (stale_gate-outage-<machine>) listing its tasks."""
     from ttp import machine_ledger, stalegates
     _sg_env(monkeypatch)
     p = make(env)
@@ -89,8 +90,10 @@ def test_stalegate_outage_rehomes_and_machine_specific_or_no_alternative_raises(
     assert _sg_events(p) == []   # under 30 min: not yet raised
     stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
     ev = _sg_events(p, "queued")
-    assert {json.loads(e["data"])["must_act"]["key"] for e in ev} == {f"stale_gate-{named}", f"stale_gate-{alone}"}
-    assert any("names the machine itself" in e["text"] for e in ev) and any("no other machine" in e["text"].lower() for e in ev)
+    assert {json.loads(e["data"])["must_act"]["key"] for e in ev} == {"stale_gate-outage-box-a", "stale_gate-outage-box-c"}
+    by_key = {json.loads(e["data"])["must_act"]["key"]: e for e in ev}
+    assert f"task #{named} " in by_key["stale_gate-outage-box-a"]["text"]
+    assert f"task #{alone} " in by_key["stale_gate-outage-box-c"]["text"]
     assert len(stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 60)) == 0   # raised once
 
 
@@ -513,3 +516,92 @@ def test_stalegate_a_job_with_a_declared_progress_file_is_progressing_while_that
     os.utime(beat, (now - 3 * 3600, now - 3 * 3600))
     found = stalegates.findings(p.db, _SG_CFG, now + _SG_OLD)
     assert [(f["task"], f["action"]) for f in found] == [(tid, "raise")]
+
+
+def _sg_outage_world(p, reason="route down"):
+    """box-c (no allowed alternative) in a recorded outage, with three tasks on it and a promise owned by one."""
+    from ttp import machine_ledger, obligations
+    machine_ledger.set_outage("box-c", reason, "demo", "6h", covers="network")
+    tids = [_sg_task(p, title=f"job {i}", labels=["resource:box-c"]) for i in range(3)]
+    now = time.time()
+    oid = obligations.add(p, "ship the promised work", [tids[0]], now=now)
+    return tids, oid, now
+
+
+def test_stalegate_one_outage_record_raises_one_event_for_its_tasks_and_promise(env, monkeypatch):
+    """One outage record holding 3 tasks and 1 promise raises exactly one stale_gate event (4 before the
+    grouping), keyed stale_gate-outage-<machine>, listing every holder; repeated sweeps and a renewed expiry
+    raise nothing more."""
+    from ttp import machine_ledger, mustact, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    tids, oid, now = _sg_outage_world(p)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    ev = _sg_events(p, "queued")
+    assert len(ev) == 1
+    it = mustact.item(ev[0])
+    assert it["key"] == "stale_gate-outage-box-c" and it["tasks"] == sorted(tids) and it["promises"] == [oid]
+    assert all(f"task #{t} " in ev[0]["text"] for t in tids) and f"promise {oid}" in ev[0]["text"]
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 60)
+    machine_ledger.set_outage("box-c", "route down", "demo", "6h", covers="network", now=now + _SG_OLD + 120)   # renewal
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 180)
+    assert len(_sg_events(p)) == 1
+
+
+def test_stalegate_one_answer_settles_every_holder_of_the_outage_and_a_new_holder_joins_it(env, monkeypatch):
+    """A noop naming the key, a task_update of any listed task or an obligation on the listed promise each
+    settle the item; once answered, a renewed expiry and a task gated later raise no new event, while a
+    still-queued item lists the later task."""
+    from ttp import mustact, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    tids, oid, now = _sg_outage_world(p)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    it = mustact.item(_sg_events(p, "queued")[0])
+    for acts in ([{"type": "noop", "why": "stale_gate-outage-box-c: the route outage blocks every alternative"}],
+                 [{"type": "task_update", "id": tids[2], "text": "x"}],
+                 [{"type": "obligation", "key": oid, "evidence": "x"}]):
+        assert mustact.acted(it, acts, {0}), acts
+    late = _sg_task(p, title="late job", labels=["resource:box-c"])
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 60)
+    queued = _sg_events(p, "queued")
+    assert len(queued) == 1 and f"task #{late} " in queued[0]["text"] and late in mustact.item(queued[0])["tasks"]
+    p.db.x("UPDATE events SET status='handled' WHERE id=?", (queued[0]["id"],))   # the turn answered it
+    _sg_task(p, title="later job", labels=["resource:box-c"])
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 120)
+    assert _sg_events(p, "queued") == [] and len(_sg_events(p)) == 1
+
+
+def test_stalegate_outage_item_comes_back_once_for_a_new_reason_or_a_reopened_record(env, monkeypatch):
+    """A changed reason text, or a record that ended and returned, is a new episode: exactly one new event
+    each; the old item, if still queued, is handled."""
+    from ttp import machine_ledger, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    tids, oid, now = _sg_outage_world(p)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    p.db.x("UPDATE events SET status='handled' WHERE kind='stale_gate'")
+    machine_ledger.set_outage("box-c", "switch replaced, still down", "demo", "6h", covers="network",
+                              now=now + _SG_OLD + 60)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 120)
+    assert len(_sg_events(p)) == 2 and len(_sg_events(p, "queued")) == 1
+    p.db.x("UPDATE events SET status='handled' WHERE kind='stale_gate'")
+    machine_ledger.clear_outage("box-c")
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 180)   # the record ended: its episode is forgotten
+    assert _sg_events(p, "queued") == [] and stalegates._episodes(p.db, now, {}) == {}
+    machine_ledger.set_outage("box-c", "switch replaced, still down", "demo", "6h", covers="network",
+                              now=now + _SG_OLD + 240)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 300)
+    assert len(_sg_events(p)) == 3 and len(_sg_events(p, "queued")) == 1
+
+
+def test_stalegate_gates_not_on_an_outage_record_keep_one_event_each(env, monkeypatch):
+    """Gates that are not a machine's outage record (here a hold on the machine) are not folded: one event
+    per task."""
+    from ttp import mustact, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    _sg_hold(p, "box-c")
+    held = [_sg_task(p, labels=["resource:box-c"]) for _ in range(2)]
+    stalegates.sweep(p, _SG_CFG, time.time() + _SG_OLD)
+    assert {mustact.item(e)["key"] for e in _sg_events(p, "queued")} == {f"stale_gate-{t}" for t in held}

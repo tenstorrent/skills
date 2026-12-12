@@ -217,7 +217,7 @@ def acted(it: dict, actions: list, applied) -> str | None:
                 return f"task_update of owner #{a['id']}"
             if t == "task_add" and as_int(a.get("continues")) in owners:
                 return f"task_add continues owner #{a['continues']}"
-        elif t == "obligation" and str(a.get("key") or "").strip() == key:
+        elif t == "obligation" and str(a.get("key") or "").strip() in {key, *(it.get("promises") or ())}:
             return f"obligation action on {key}"
         elif t == "noop" and any(_names(v, key) for v in a.values() if isinstance(v, str)):
             return f"noop names {key}"
