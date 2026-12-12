@@ -27765,7 +27765,7 @@ DURABLE_EXEMPT = {
     ("slop.py", 'with open(tmp, "w") as f:'): "the scan's cache of per-blob numbers, rebuilt by the next scan if cut or lost; never state",
     ("slop.py", "os.replace(tmp, cache)"): "the scan's cache of per-blob numbers, rebuilt by the next scan if cut or lost; never state",
     ("devguard.py", '(root / "fake" / name).write_text(FAKE)'): "a fake tool in the self-test's own temp folder, gone when the self-test ends; never state",
-    ("devstub.py", 'tmp.write_text(script(name))'): "a refusing stub script in the stub folder of a check or cell run, rewritten when missing and published whole by the replace below; never state",
+    ("devstub.py", 'tmp.write_text(stub_script(name))'): "a refusing stub script in the stub folder of a check or cell run, rewritten when missing and published whole by the replace below; never state",
     ("devstub.py", 'os.replace(tmp, f)'): "publishes a refusing stub script whole in the stub folder of a check or cell run; never state",
     ("devguard.py", '(root / "child.py").write_text(CHILD)'): "a probe script in the self-test's own temp folder, gone when the self-test ends; never state",
     ("devguard.py", '(root / "opener.py").write_text(OPENER)'): "a probe script in the self-test's own temp folder, gone when the self-test ends; never state",
