@@ -59,7 +59,7 @@ def test_a_cell_env_puts_the_device_stubs_before_its_venv(tmp_path):
 def test_a_spill_hosts_lines_put_the_device_stubs_first(tmp_path):
     from ttp import devstub, remotecheck
     real, log = _real_tools(tmp_path)
-    script = devstub.remote_lines("work/stubs") + "tt-device-mcp --x; echo rc=$?; command -v ipmitool\n"
+    script = devstub.remote_stub_lines("work/stubs") + "tt-device-mcp --x; echo rc=$?; command -v ipmitool\n"
     r = subprocess.run(["sh", "-c", script], cwd=str(tmp_path), capture_output=True, text=True,
                        env={"PATH": f"{real}{os.pathsep}/usr/bin{os.pathsep}/bin"})
     assert f"rc={devstub.EXIT}" in r.stdout and str(tmp_path / "work/stubs/devstub/ipmitool") in r.stdout, r.stdout + r.stderr

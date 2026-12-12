@@ -415,7 +415,7 @@ def remote_lines(lock: Path | str | None, where: str, fail: str, build: bool = T
     return (out + f'ttp_env=$({pip}python3 -I {w}/runnerenv.py {"" if build else "--no-install "}"$PWD"/{w}/checks-python.lock) || {{ '
             f"echo 'ttp: the checks pinned Python env {'could not be made' if build else 'is not ready'} on this host; the check did not run' >&2; {fail}; }}\n"
             'export PATH="$ttp_env/bin${PATH:+:$PATH}" PYTHONNOUSERSITE=1 TTP_CHECKS_ENV_BIN="$ttp_env/bin"\n'
-            'unset PIP_USER\n' + scratchhome.remote_lines(where, fail) + devstub.remote_lines(where))
+            'unset PIP_USER\n' + scratchhome.remote_lines(where, fail) + devstub.remote_stub_lines(where))
 
 
 def _name(s: str) -> str:

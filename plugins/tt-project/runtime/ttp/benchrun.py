@@ -898,7 +898,7 @@ def isolate(tmp: Path, ws: Path, arm: dict, opts: dict, hidden: list[Path], repo
     # a folder of refusing stand-ins: each covers its tool, also a system copy. Without deny_tools, the device-tool
     # stubs (devstub), unless the arm says device_tools "real" (a cell that really needs the device)
     if opts.get("deny_tools") or opts.get("device_tools") != "real":
-        deny = Path(opts["deny_tools"]) if opts.get("deny_tools") else devstub.make(tmp / "devstub")
+        deny = Path(opts["deny_tools"]) if opts.get("deny_tools") else devstub.write_stubs(tmp / "devstub")
         extra["standins"] = {**extra.get("standins", {}), **{t.name: t for t in sorted(deny.glob("*")) if t.name[:1] != "."}}
         extra["binds"] = [*extra.get("binds", []), ("ro", deny)]
         extra["path_dirs"] = [str(deny), *(extra.get("path_dirs") or [str(tmp / "venv" / "bin")])]
