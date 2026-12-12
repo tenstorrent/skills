@@ -66,7 +66,7 @@ COPY_RETRY_S = 5                          # the wait before an empty code copy i
 STATE_TASKS, STATE_EVENTS, STATE_RUNS, STATE_LOGS, LOG_TAIL = 150, 400, 60, 30, 200_000
 DENIED = ("ssh", "scp", "sftp", "rsync", "ttp", "sudo", "su", "doas", "gh", "curl", "wget", "nc", "ncat",
           "netcat", "socat", "telnet", "ftp", "docker", "podman", "kubectl", "systemctl", "reboot", "shutdown",
-          "poweroff", "ipmitool", "tt-smi", "tt-flash", "tt-topology", "tt-burnin", "tt-triage", "tt-metal-run",
+          "poweroff", "ipmitool", "tt-smi", "tt-device-mcp", "tt-flash", "tt-topology", "tt-burnin", "tt-triage", "tt-metal-run",
           "ssh-add")   # last: a guard test greps for a denied-list entry followed by more
 LIMITS = ("the cell has a network namespace of its own (loopback only): the model calls are made outside it and "
           "reach it by a socket", "logs that exist only on a remote box are out of reach")

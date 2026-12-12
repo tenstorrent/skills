@@ -41,7 +41,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import bench, benchnotrun, benchpack, cellenv, cellnet, cellns, gitmemo, glmshare, handoffcheck, serverhealth
+from . import bench, benchnotrun, benchpack, cellenv, cellnet, cellns, devstub, gitmemo, glmshare, handoffcheck, serverhealth
 from .project import DEFAULT_CONFIG, durable_write, open_append
 
 PROMPT = ("You are working in the git repository in your current directory. Do the task below there: make "
@@ -894,11 +894,13 @@ def isolate(tmp: Path, ws: Path, arm: dict, opts: dict, hidden: list[Path], repo
         extra["binds"] = [*extra.get("binds", []), ("ro", Path(inst["dir"]))]
     if opts.get("ro_binds"):   # folders of the cell bound read-only over its writable one (a read-only snapshot)
         extra["binds"] = [*extra.get("binds", []), *(("ro", Path(x)) for x in opts["ro_binds"])]
-    if opts.get("deny_tools"):   # a folder of refusing stand-ins: each covers its tool, also a system copy
-        deny = Path(opts["deny_tools"])
-        extra["standins"] = {**extra.get("standins", {}), **{t.name: t for t in sorted(deny.glob("*"))}}
+    # a folder of refusing stand-ins: each covers its tool, also a system copy. Without deny_tools, the device-tool
+    # stubs (devstub), unless the arm says device_tools "real" (a cell that really needs the device)
+    if opts.get("deny_tools") or opts.get("device_tools") != "real":
+        deny = Path(opts["deny_tools"]) if opts.get("deny_tools") else devstub.make(tmp / "devstub")
+        extra["standins"] = {**extra.get("standins", {}), **{t.name: t for t in sorted(deny.glob("*")) if t.name[:1] != "."}}
         extra["binds"] = [*extra.get("binds", []), ("ro", deny)]
-        extra["path_dirs"] = [*(extra.get("path_dirs") or [str(tmp / "venv" / "bin")]), str(deny)]
+        extra["path_dirs"] = [str(deny), *(extra.get("path_dirs") or [str(tmp / "venv" / "bin")])]
     cli = inst["bin"] if inst else "" if provider == "fake" else str(prov.binary() or "")
     # An arm whose own CLI calls its provider's API (not a bridge: the chat provider's CLI and every harness arm
     # call the run's bridge, which makes the model call outside the cell) reaches it through the proxy, which

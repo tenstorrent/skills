@@ -82,7 +82,8 @@ WRAP_STARTED = "wrap-started"   # the marker's form the command prints first beh
 REAL_HOME = "ttp_real_home"   # the remote shell variable scratchhome.remote_lines keeps the real HOME in
 # Behind a spill wrapper: the pinned checks env first on PATH again and the user site off (runnerenv.remote_lines)
 REFRONT = ('if [ -n "${TTP_CHECKS_ENV_BIN:-}" ]; then PATH="$TTP_CHECKS_ENV_BIN${PATH:+:$PATH}"; '
-           'PYTHONNOUSERSITE=1; export PATH PYTHONNOUSERSITE; unset PIP_USER; fi\n')
+           'PYTHONNOUSERSITE=1; export PATH PYTHONNOUSERSITE; unset PIP_USER; fi\n'
+           'if [ -n "${TTP_DEVSTUB_BIN:-}" ]; then PATH="$TTP_DEVSTUB_BIN${PATH:+:$PATH}"; export PATH; fi\n')
 LOCAL = "local"      # a check's `host` that keeps it here when delivery.checks_host is set
 HOST_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@+:-]{0,252}")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")

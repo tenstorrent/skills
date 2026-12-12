@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, unquote
 
-from . import (checkcap, checkdirs, checkspill, checkwait, checkwall, checklane, cleantree, coordtools, envfault, gatejudge, gatetime, gitcache, ghqueue, ghroute, gitmemo, hoststate, landed, landgate, landmark, leakfile, locks, machines, outscan, ponytail, pooladmit, prbabysit, prguard, prhead, prsize, remotecheck, remoteload, repoid, runner, runnerenv, scratchhome,
+from . import (checkcap, checkdirs, checkspill, checkwait, checkwall, checklane, cleantree, coordtools, devstub, envfault, gatejudge, gatetime, gitcache, ghqueue, ghroute, gitmemo, hoststate, landed, landgate, landmark, leakfile, locks, machines, outscan, ponytail, pooladmit, prbabysit, prguard, prhead, prsize, remotecheck, remoteload, repoid, runner, runnerenv, scratchhome,
                service, settinghold, setupfault, sharedchecks, shorttmp, statcache, syntaxfault, testslots, timefmt, verified, workercpu, workerloss, worktree)
 from . import __version__
 from .budget import DOC_SUFFIXES, task_default_usd
@@ -1449,7 +1449,8 @@ def check_env(mode: str, tip: str = "", run_dir: str | None = None, branch: str 
         # managed scratch, whose HOME is the one it runs under: its own checks get a HOME of their own.
         inside = os.environ.get(scratchhome.FILES_ENV) is not None
         env = scratchhome.apply(env, (None if inside else checkdirs.scratch(env)) or scratchhome.own_folder(), files)
-    return runnerenv.apply(env, lock or check_lock)
+    # the device-tool stubs ahead of everything, the pinned env included: no commit's tests reach a real broker
+    return devstub.front(runnerenv.apply(env, lock or check_lock), Path(output) / "devstub" if output else None)
 
 
 def short_branch(ref: str) -> str:

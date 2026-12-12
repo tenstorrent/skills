@@ -23,6 +23,8 @@ import sys
 from importlib import metadata
 from pathlib import Path
 
+from . import devstub
+
 # pytest-xdist rides along where the host interpreter has it (_copy skips a missing one), so the cell's
 # agent and its grade can run tests in parallel (benchrun.grade_workers) without a package index.
 SEED = ("pytest", "pytest-xdist")
@@ -108,9 +110,11 @@ def _copy(names, site: Path) -> None:
 
 
 def env(path: Path, base: dict, userbase: Path | None = None) -> dict:
-    """`base` as a process of the cell whose venv is `path` runs with."""
+    """`base` as a process of the cell whose venv is `path` runs with: the device-tool stubs first on PATH
+    (devstub; TTP_DEVICE_TOOLS=real in `base` lifts them), then the venv's bin."""
     path = Path(path)
-    out = {k: v for k, v in base.items() if k not in DROP}
-    return {**out, "PATH": os.pathsep.join(p for p in (str(path / "bin"), base.get("PATH", "")) if p),
+    out = devstub.front({k: v for k, v in base.items() if k not in DROP}, path.parent / f"{path.name}-devstub")
+    stub, _, rest = out.get("PATH", "").partition(os.pathsep) if devstub.BIN_ENV in out else ("", "", out.get("PATH", ""))
+    return {**out, "PATH": os.pathsep.join(p for p in (stub, str(path / "bin"), rest) if p),
             "VIRTUAL_ENV": str(path), "PYTHONNOUSERSITE": "1", "PIP_REQUIRE_VIRTUALENV": "1",
             "PYTHONUSERBASE": str(userbase or path.parent / f"{path.name}-userbase")}

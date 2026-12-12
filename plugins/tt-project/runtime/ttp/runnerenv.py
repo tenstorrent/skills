@@ -404,7 +404,7 @@ def remote_lines(lock: Path | str | None, where: str, fail: str, build: bool = T
     (remotecheck.REFRONT). Then the check's throwaway HOME there, in `where`, when it has one here
     (scratchhome.remote_lines). With `build` false the env must already be there: no pip runs, and a host
     without one prints NO_INSTALL and runs `fail`. OSError when a file cannot be read."""
-    from . import scratchhome   # here only: this file also runs alone on the other host
+    from . import devstub, scratchhome   # here only: this file also runs alone on the other host
     lock = Path(lock or LOCK)
     out, w = f"mkdir -p {shlex.quote(where)}\n", shlex.quote(where)
     for name, text in (("runnerenv.py", Path(__file__).read_text()), ("checks-python.lock", lock.read_text())):
@@ -415,7 +415,7 @@ def remote_lines(lock: Path | str | None, where: str, fail: str, build: bool = T
     return (out + f'ttp_env=$({pip}python3 -I {w}/runnerenv.py {"" if build else "--no-install "}"$PWD"/{w}/checks-python.lock) || {{ '
             f"echo 'ttp: the checks pinned Python env {'could not be made' if build else 'is not ready'} on this host; the check did not run' >&2; {fail}; }}\n"
             'export PATH="$ttp_env/bin${PATH:+:$PATH}" PYTHONNOUSERSITE=1 TTP_CHECKS_ENV_BIN="$ttp_env/bin"\n'
-            'unset PIP_USER\n' + scratchhome.remote_lines(where, fail))
+            'unset PIP_USER\n' + scratchhome.remote_lines(where, fail) + devstub.remote_lines(where))
 
 
 def _name(s: str) -> str:
