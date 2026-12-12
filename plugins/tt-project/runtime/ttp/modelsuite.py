@@ -716,6 +716,8 @@ def blind_grade(revs: list[dict], cells: list[dict], ask_budget_usd: float = 2.0
             row = {"reviewer": rev["model"], "mean": round(sum(totals) / len(totals), 2) if totals else None,
                    "pass": bool(totals) and sum(totals) / len(totals) >= 2 * _blind_max() / 3,
                    **spend}
+            if left := revealed.get("unscored"):   # items the scorer refused (benchblind.review): out of the mean
+                row["unscored"] = {i["task"]: left[i["id"]] for i in revealed["items"] if i["id"] in left}
             (out["reviewers"] if i == 0 else out["extras"]).append(row)
             if i == 0:
                 out["would_land"], out["blind_score"] = row["pass"], row["mean"]

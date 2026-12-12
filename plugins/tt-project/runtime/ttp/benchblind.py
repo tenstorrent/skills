@@ -220,7 +220,7 @@ def reveal(d: Path) -> dict:
     with _locked(d) as b:
         if b["phase"] != "scoring":
             raise Refused("already revealed")
-        missing = [i["id"] for i in b["items"] if i["id"] not in b["scores"]]
+        missing = [i["id"] for i in b["items"] if i["id"] not in b["scores"] and i["id"] not in b.get("unscored", {})]
         if missing:
             raise Refused(f"{len(missing)} item(s) unscored: {', '.join(missing[:10])}")
         raw = (d / "seal.json").read_bytes()
@@ -234,7 +234,7 @@ def reveal(d: Path) -> dict:
         if again != seal["labels"]:
             raise Refused("the sealed labels do not reproduce from the sealed seed")
         arms: dict = {}
-        for i in b["items"]:
+        for i in (i for i in b["items"] if i["id"] in b["scores"]):
             a = arms.setdefault(seal["labels"][i["id"]], {"items": 0, "total": 0})
             a["items"] += 1
             a["total"] += b["scores"][i["id"]]["total"]
@@ -278,7 +278,7 @@ def compare(a: Path, b: Path) -> dict:
         raise Refused("the two batches are not the same items and seal")
     rub = ba.get("rubric") or RUBRIC
     arms: dict = {}
-    for i in ba["items"]:
+    for i in (i for i in ba["items"] if i["id"] in ba["scores"] and i["id"] in bb["scores"]):
         arm = ba["labels"][i["id"]]
         r = arms.setdefault(arm, {"items": 0, "total_a": 0, "total_b": 0, "landed_a": 0, "landed_b": 0})
         r["items"] += 1
@@ -295,18 +295,43 @@ def compare(a: Path, b: Path) -> dict:
     return {"arms": arms, "rank_a": ra, "rank_b": rb, "ranking_changed": ra != rb}
 
 
-def prompt(item: dict, rubric=RUBRIC) -> str:
-    """The reviewer's prompt for one item. Criteria marked not checkable (benchrun.mark_live: they need
-    the live system the sealed replay lacks) are named as not to be scored. An item with a `reference`
-    (the established answer) is an answer reviewed against it."""
+CAP_CHARS = 120_000   # an item's answer or diff past this is cut in its prompt, so one request fits a scorer's context
+TOO_LONG = re.compile(r"prompt is too long|context (length|window)|maximum context|too many tokens", re.I)   # a scorer's refusal of the request's size
+
+
+def trim(text: str, cap: int) -> str:
+    """`text` cut to about `cap` chars, its head and tail kept around a visible '[trimmed N chars]' marker."""
+    if len(text) <= cap:
+        return text
+    head = cap // 2
+    return f"{text[:head]}\n[trimmed {len(text) - cap} chars]\n{text[len(text) - (cap - head):]}"
+
+
+def ask_item(item: dict, rubric, ask, cap: int | None = None) -> dict:
+    """`ask`'s scores for one item, its answer trimmed to `cap` chars (default CAP_CHARS); refused as too long, it is asked once
+    more at a quarter of that. A second refusal is raised: the caller keeps that item unscored."""
+    cap = cap or CAP_CHARS
+    try:
+        return ask(prompt(item, rubric, cap))
+    except Refused as e:
+        if not TOO_LONG.search(str(e)):
+            raise
+    return ask(prompt(item, rubric, cap // 4))
+
+
+def prompt(item: dict, rubric=RUBRIC, cap: int | None = None) -> str:
+    """The reviewer's prompt for one item, its answer or diff trimmed to `cap` chars. Criteria marked not
+    checkable (benchrun.mark_live: they need the live system the sealed replay lacks) are named as not to be
+    scored. An item with a `reference` (the established answer) is an answer reviewed against it."""
     from .benchrun import NOT_CHECKABLE
+    body = trim(item["diff"], cap or CAP_CHARS)
     if item.get("reference"):
         scale = "\n".join(f"- {r[0]} (1-{r[1]}): {r[2]}" for r in rubric)
         return (f"Score this answer to a question. You see only the answer; who or what wrote it is hidden and "
                 f"does not matter. 5 is best, 1 worst. The established answer is what the project later "
                 f"found out for certain; the answer under review did not see it.\n\nRubric (integers):\n{scale}"
                 f"\n\nQuestion:\n{item['criteria']}\n\nEstablished answer:\n{item['reference']}\n\n"
-                f"Answer under review:\n```\n{item['diff']}\n```\n\n"
+                f"Answer under review:\n```\n{body}\n```\n\n"
                 f"Answer as JSON: {{\"scores\": {{...}}, \"notes\": \"one short paragraph\"}}.")
     rubric = "\n".join(f"- {r[0]} (0-{r[1]}): {r[2]}" for r in rubric)
     skip = (f" Criteria marked {NOT_CHECKABLE} need the live system, which the replay that made this change "
@@ -314,7 +339,7 @@ def prompt(item: dict, rubric=RUBRIC) -> str:
             if NOT_CHECKABLE in item["criteria"] else "")
     return (f"Score this change against its task's acceptance criteria. You see only the change; who or "
             f"what wrote it is hidden and does not matter.{skip}\n\nRubric (integers):\n{rubric}\n\n"
-            f"Acceptance criteria:\n{item['criteria']}\n\nChange:\n```diff\n{item['diff']}\n```\n\n"
+            f"Acceptance criteria:\n{item['criteria']}\n\nChange:\n```diff\n{body}\n```\n\n"
             f"Answer as JSON: {{\"scores\": {{...}}, \"notes\": \"one short paragraph\"}}.")
 
 
@@ -429,15 +454,29 @@ def _constant(env: dict):
     yield env
 
 
+def unscore(d: Path, item: str, why: str) -> None:
+    """Record that item `item` could not be scored and why: reveal then goes on without it."""
+    with _locked(d) as b:
+        b.setdefault("unscored", {})[item] = why[:400]
+        durable_write(d / "batch.json", json.dumps(b, indent=1))
+
+
 def review(d: Path, ask) -> list[str]:
-    """Score every unscored item through `ask(prompt) -> dict`; the reviewer sees each item's
-    criteria and anonymised diff only. Returns the ids scored."""
+    """Score every unscored item through `ask(prompt) -> dict` (ask_item); the reviewer sees each item's
+    criteria and anonymised diff only. An item the scorer still refuses as too long is recorded unscored
+    (unscore) and the rest are scored; any other refusal stops the review. Returns the ids scored."""
     b = json.loads((d / "batch.json").read_text())
     done = []
     for it in b["items"]:
-        if it["id"] not in b["scores"]:
-            score(d, it["id"], ask(prompt(it, b.get("rubric") or RUBRIC)))
+        if it["id"] in b["scores"] or it["id"] in b.get("unscored", {}):
+            continue
+        try:
+            score(d, it["id"], ask_item(it, b.get("rubric") or RUBRIC, ask))
             done.append(it["id"])
+        except Refused as e:
+            if not TOO_LONG.search(str(e)):
+                raise
+            unscore(d, it["id"], str(e))
     return done
 
 
@@ -472,7 +511,8 @@ def main(argv: list[str] | None = None) -> int:
             rub = json.loads((Path(a.dir) / "batch.json").read_text()).get("rubric") or RUBRIC
             got = review(Path(a.dir), provider_ask(a.provider, a.model, a.effort, a.budget_usd, _review_cfg(argv),
                                                     schema=schema_for(rub)))
-            print(f"benchblind: scored {len(got)} item(s)")
+            left = json.loads((Path(a.dir) / "batch.json").read_text()).get("unscored") or {}
+            print(f"benchblind: scored {len(got)} item(s)" + "".join(f"; {i} unscored: {w}" for i, w in left.items()))
         elif a.cmd == "regrade":
             b = regrade(Path(a.dir), Path(a.out))
             print(f"benchblind: {len(b['items'])} item(s) copied unscored to {a.out}")

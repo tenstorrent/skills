@@ -873,3 +873,23 @@ def test_terminalbench_reference_frees_the_chat_server_lock_during_a_stay_off_wa
     assert h.proc is None
     assert tbcycle.EndpointLock("chat-server").argv()[2:6] == ["ttp", "lock", "chat-server", "--"], \
         "taken through `ttp lock`, waiting in line like any other user"
+
+
+def test_a_bench_cycle_streak_event_carries_a_key_that_stays_the_same_across_runs_and_streaks(env, monkeypatch):
+    # The bench owner mutes a known failing cycle by its key: the key names the schedule and the cause's class,
+    # not the count or the cause's changing detail, so every streak of that cause carries the same one.
+    from ttp import modelbench
+    _tb_setup(env, monkeypatch)
+    p = make(env)
+    for n, run in enumerate(("item 4f1", "item 9c2")):
+        for i in range(3):
+            modelbench.streak(p, "model-suite", f"Refused: no scored answer (invalid_request: Prompt is too long) {run}",
+                              now=1_800_000_000.0 + 1000 * n + i)
+        modelbench.streak(p, "model-suite", "")
+    modelbench.streak(p, "model-suite", "ValueError: bad row 7", now=1_800_009_000.0)
+    for i in range(2):
+        modelbench.streak(p, "model-suite", f"ValueError: bad row {i}", now=1_800_009_001.0 + i)
+    ev = [r["text"] for r in p.db.q("SELECT text FROM events WHERE source = 'model-bench' ORDER BY id")]
+    assert len(ev) == 3, ev
+    assert ev[0].endswith("(key bench-streak:model-suite:too-long)") and ev[1].endswith("(key bench-streak:model-suite:too-long)")
+    assert ev[2].endswith("(key bench-streak:model-suite:valueerror)"), ev[2]

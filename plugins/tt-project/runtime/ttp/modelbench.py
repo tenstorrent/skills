@@ -282,8 +282,9 @@ def ensure_tb(p, db, owner: bool, on: bool, hold: str = "") -> str:
 def streak(p, schedule: str, cause: str = "", now: float | None = None, *, what: str = "") -> int:
     """Count one run of the scheduled cycle `schedule`: a failure (`cause`, one line) adds one, a pass (empty
     cause) resets the count. The STREAK_FAILS-th failure in a row queues one observation event naming the
-    schedule (`what`, default "The scheduled bench cycle <schedule> failed") and the cause; one per streak. The count is
-    kept in streak-<schedule>.json in the bench folder. Returns the streak length."""
+    schedule (`what`, default "The scheduled bench cycle <schedule> failed") and the cause; one per streak. Its text
+    ends with a key (streak_key) that stays the same across runs while the cause's class does, for a mute. The
+    count is kept in streak-<schedule>.json in the bench folder. Returns the streak length."""
     import time
     from .project import durable_write
     now = time.time() if now is None else now
@@ -306,8 +307,16 @@ def streak(p, schedule: str, cause: str = "", now: float | None = None, *, what:
             p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
                    (now, "model-bench", "observation", fp, "normal",
                     f"{what or f'The scheduled bench cycle {schedule} failed'} {st['fails']} times in a row: "
-                    f"{st['cause']}", "queued"))
+                    f"{st['cause']} (key {streak_key(schedule, st['cause'])})", "queued"))
     return st["fails"]
+
+
+def streak_key(schedule: str, cause: str) -> str:
+    """bench-streak:<schedule>:<class>: the class is too-long for a scorer's refusal of a request's size,
+    else the cause's leading word (its exception type), lower-cased."""
+    from .benchblind import TOO_LONG
+    word = re.match(r"[A-Za-z][\w.]*", cause.strip())
+    return f"bench-streak:{schedule}:" + ("too-long" if TOO_LONG.search(cause) else (word[0].lower() if word else "failed"))
 
 DIR, LOCK, OWNER, MODELS = "model-bench", "bench.lock", "owner.json", "models.json"   # under project.HOME_DIR
 OWNER_LOCK = "owner.lock"       # every change to OWNER is made under it (owner_update)

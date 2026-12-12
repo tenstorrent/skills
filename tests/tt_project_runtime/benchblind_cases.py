@@ -516,3 +516,63 @@ def test_daily_second_grader_regrades_the_same_batch_and_the_day_record_and_tabl
     assert "second" not in plain and not (out2 / "blind2").exists()
     assert benchdaily.second_reviewer({"bench": {"second_reviewer": {"model": "x"}}}) == {"model": "x", "effort": "high", "provider": "chat"}
     assert benchdaily.second_reviewer({}) is None and benchdaily.second_reviewer({"bench": {"second_reviewer": {"effort": "max"}}}) is None
+
+
+def test_benchblind_trims_an_oversized_answer_and_retries_a_too_long_refusal_once_smaller(tmp_path, monkeypatch):
+    # One answer past the scorer's context never aborts the cycle: the prompt carries it trimmed (head and tail
+    # around a visible marker); refused as too long it is asked once more smaller; refused again it is recorded
+    # unscored with the reason, the other items are scored and the labels still reveal.
+    from ttp import benchblind
+    assert benchblind.trim("x" * 10, 20) == "x" * 10
+    cut = benchblind.trim("H" * 60 + "M" * 900 + "T" * 40, 100)
+    assert cut.startswith("H" * 50) and cut.endswith("M" * 10 + "T" * 40) and "[trimmed 900 chars]" in cut
+    cells = [{"task": str(t), "criteria": f"c{t}", "arms": {"a": {"diff": "+ fix line\n" * n}}}
+             for t, n in ((1, 1), (2, 4_500), (3, 36_000))]
+    benchblind.prep(cells, tmp_path / "b", seed=1)
+    monkeypatch.setattr(benchblind, "CAP_CHARS", 40_000)
+    asked = []
+    ok = {"scores": {"criteria": 3, "correctness": 3, "tests": 1, "scope": 1}, "notes": "ok"}
+
+    def ask(text):
+        asked.append(len(text))
+        if len(text) > 30_000 or "c3" in text:
+            raise benchblind.Refused("no scored answer (invalid_request: Prompt is too long)")
+        return ok
+
+    got = benchblind.review(tmp_path / "b", ask)
+    b = json.loads((tmp_path / "b" / "batch.json").read_text())
+    by_task = {i["task"]: i["id"] for i in b["items"]}
+    assert sorted(got) == sorted([by_task["1"], by_task["2"]]), "the item that fits at the smaller cap is scored"
+    assert b["unscored"] == {by_task["3"]: "no scored answer (invalid_request: Prompt is too long)"}
+    assert max(asked) < 45_000, "no prompt carries an answer past the cap"
+    assert len(asked) == 5, "items 2 and 3 are each asked twice: once at the cap, once at a quarter of it"
+    revealed = benchblind.reveal(tmp_path / "b")
+    assert sum(a["items"] for a in revealed["arms"].values()) == 2
+    with pytest.raises(benchblind.Refused, match="denied"):   # any other refusal is not retried
+        benchblind.ask_item(b["items"][0], benchblind.RUBRIC,
+                            lambda t: (_ for _ in ()).throw(benchblind.Refused("denied")))
+    # a batch whose every item is too long reveals with none scored; any other refusal stops the review
+    benchblind.prep(cells[2:], tmp_path / "c", seed=1)
+    assert benchblind.review(tmp_path / "c", ask) == [] and benchblind.reveal(tmp_path / "c")["arms"] == {}
+    benchblind.prep(cells[:1], tmp_path / "e", seed=1)
+    with pytest.raises(benchblind.Refused, match="empty"):
+        benchblind.review(tmp_path / "e", lambda t: (_ for _ in ()).throw(benchblind.Refused("no scored answer (empty)")))
+    assert "unscored" not in json.loads((tmp_path / "e" / "batch.json").read_text()), "a rerun asks it again"
+
+
+def test_model_suite_blind_grade_reports_the_items_its_scorer_refused_and_grades_the_rest(tmp_path, monkeypatch):
+    from ttp import benchblind, modelsuite
+
+    def scorer(provider, model, effort, budget_usd, cfg=None, spend=None):
+        def ask(text):
+            if "huge" in text:
+                raise benchblind.Refused("no scored answer (invalid_request: Prompt is too long)")
+            return {"scores": {"criteria": 4, "correctness": 4, "tests": 2, "scope": 2}, "notes": "x"}
+        return ask
+
+    monkeypatch.setattr(benchblind, "provider_ask", scorer)
+    got = modelsuite.blind_grade([{"provider": "claude", "model": "r", "effort": "high"}],
+                                 [{"task": "1", "criteria": "c", "diff": "+ fix"},
+                                  {"task": "2", "criteria": "c", "diff": "+ huge"}])
+    assert got["blind_score"] == 12.0 and got["would_land"] is True
+    assert got["reviewers"][0]["unscored"] == {"2": "no scored answer (invalid_request: Prompt is too long)"}

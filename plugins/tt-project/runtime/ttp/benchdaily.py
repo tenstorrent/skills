@@ -534,7 +534,7 @@ def second_grade(out: Path, cfg: dict, ask2=None, rubric=benchblind.RUBRIC, fold
         if it["id"] in b["scores"]:
             continue
         try:
-            benchblind.score(blind2, it["id"], ask2(benchblind.prompt(it, b.get("rubric") or benchblind.RUBRIC)))
+            benchblind.score(blind2, it["id"], benchblind.ask_item(it, b.get("rubric") or benchblind.RUBRIC, ask2))
         except (benchblind.Refused, OSError, ValueError, subprocess.SubprocessError) as e:
             unscored.append({"item": it["id"], "why": str(e)[:200]})
     b = json.loads((blind2 / "batch.json").read_text())
@@ -563,7 +563,7 @@ def _grade_batch(blfolder: Path, ask) -> dict:
         if it["id"] in b["scores"]:
             continue
         try:
-            benchblind.score(blfolder, it["id"], ask(benchblind.prompt(it, b.get("rubric") or benchblind.RUBRIC)))
+            benchblind.score(blfolder, it["id"], benchblind.ask_item(it, b.get("rubric") or benchblind.RUBRIC, ask))
         except (benchblind.Refused, OSError, ValueError, subprocess.SubprocessError) as e:
             unscored.append({"item": it["id"], "why": str(e)[:200]})
     b = json.loads((blfolder / "batch.json").read_text())
@@ -598,7 +598,7 @@ def blind_review(out: Path, tasks: dict, arms: dict, cfg: dict, ask=None, seed: 
         if it["id"] in b["scores"]:
             continue
         try:
-            benchblind.score(blind, it["id"], ask(benchblind.prompt(it, b.get("rubric") or benchblind.RUBRIC)))
+            benchblind.score(blind, it["id"], benchblind.ask_item(it, b.get("rubric") or benchblind.RUBRIC, ask))
         except (benchblind.Refused, OSError, ValueError, subprocess.SubprocessError) as e:
             unscored.append({"item": it["id"], "why": str(e)[:200]})
     reg = {}   # extra gradings: {item: (task, arm, score)} per copy, for grade-to-grade noise (v2)
