@@ -68,7 +68,11 @@ RSYNC_VALUE_LONG = {"--rsh", "--bwlimit", "--partial-dir", "--exclude", "--inclu
                     "--compare-dest", "--copy-dest", "--link-dest", "--backup-dir", "--suffix", "--temp-dir",
                     "--max-size", "--min-size", "--chmod", "--chown", "--usermap", "--groupmap", "--out-format",
                     "--contimeout", "--address", "--sockopts", "--info", "--debug", "--read-batch",
-                    "--write-batch", "--only-write-batch", "--block-size", "--modify-window", "--skip-compress"}
+                    "--write-batch", "--only-write-batch", "--block-size", "--modify-window", "--skip-compress",
+                    "--remote-option", "--password-file", "--max-delete", "--log-file-format", "--checksum-choice",
+                    "--cc", "--compress-choice", "--zc", "--compress-level", "--zl", "--outbuf", "--protocol",
+                    "--iconv", "--checksum-seed", "--max-alloc", "--stop-after", "--stop-at", "--copy-as",
+                    "--early-input"}
 RSYNC_VALUE_SHORT = "efBMT@"   # these short rsync options take a value
 SCP_VALUE_SHORT = "PilFcJoSD"
 

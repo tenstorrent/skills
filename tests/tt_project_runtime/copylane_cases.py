@@ -593,6 +593,7 @@ def test_unquiet_keeps_option_values_and_paths_after_a_double_dash():
     u = copylane._unquiet
     assert u(["-qe", "ssh -q", "-avq", "--", "-q", "--quiet"]) == ["-e", "ssh -q", "-av", "--", "-q", "--quiet"]
     assert u(["-essh -q", "-q"]) == ["-essh -q"]
+    assert u(["--remote-option", "-q", "-r", "a", "b"]) == ["--remote-option", "-q", "-r", "a", "b"]
     assert u(["-f", "- *.qcow2", "--exclude", "-q*", "--filter=- q*", "-q", "a", "b"]) == [
         "-f", "- *.qcow2", "--exclude", "-q*", "--filter=- q*", "a", "b"]
 
