@@ -1392,7 +1392,7 @@ Claude. The coin is a hash of the seed and task id, recorded once per task (`ttp
 arm: ...`, the run note's route entry carries `code_arm`), and a follow-up (continue or review fix) keeps its
 lineage's arm, except that a review fix of GLM-served work runs on Claude (recorded as arm `claude`, why "fix round
 of GLM-served work", and so are the later rounds after it; the switch-back guard counts the lineage as a GLM task that did not land in one round) unless the user's pin on it is required or a TT model did not serve the work it fixes;
-`"glm_fix_claude": false` keeps the fix on the GLM arm. Reviews, plans, questions, verdicts, conclusions and coordinators never take it. A run on the
+`"glm_fix_claude": false` keeps the fix on the GLM arm. A daemon review fix or explain-or-split task whose only outside text is this project's own review findings (no `[note <fp>]` tag, `pr_fix` label, labelled non-fix ancestor or run that read untrusted text) keeps its `untrusted_input` label but not the code-arm stay, with the lift in the arm's why; `"glm_untrusted_review": false` restores the old stay. Reviews, plans, questions, verdicts, conclusions and coordinators never take it. A run on the
 arm that needs deep thinking or a person hands off `{"status": "blocked", "needs_opus": "<reason>"}` and pushes
 nothing: the daemon requeues the task on Opus with no attempt spent and no fault counted against the
 provider, and logs the reason. `mini-swe-agent` is the only live harness: its command layer is a model-free

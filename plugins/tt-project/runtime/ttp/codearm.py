@@ -8,7 +8,9 @@ Setting, under the code route it builds on (`route.code_sonnet`; off when that r
    "glm_seed": "",                                     # the coin's seed: a new seed re-deals new tasks only
    "glm_cap": {"start": 4, "min": 1, "max": 8},        # concurrent runs on the arm, moved by refusals
    "glm_guard_pts": 10, "glm_guard_min": 15,           # the switch-back guard
-   "glm_fix_claude": true}                             # a review fix of TT-served work runs on Claude (false: stays)
+   "glm_fix_claude": true,                              # a review fix of TT-served work runs on Claude (false: stays)
+   "glm_untrusted_review": true}                       # a daemon review fix or explain-or-split task keeps no untrusted_input
+                                                       # stay when its only outside text is our own review findings; false: it stays
 The arm has the shape of a `route.device_ab_shadow` arm. A live arm run needs a guarded harness (HARNESSES: one whose
 command layer enforces glmguard's side-effect guard); on any other harness `glm_share` is treated as 0 and tasks
 keep their normal route (refusal logs why once). Claude Code is not one: GLM there is untested live.
@@ -277,6 +279,34 @@ def policy_stay(policy: list | None, task: dict, ordered: bool = False) -> str:
     return f"policy: {why}" if why else ""
 
 
+REVIEW_ONLY = "glm_untrusted_review"   # route.code_sonnet: false restores the old stay
+
+
+def review_only(db, cfg: dict, task: dict) -> str:
+    """Why the untrusted_input stay of `task` is lifted ('' keeps it): a daemon review fix, or explain-or-split
+    task (landgate), whose lineage holds no outside text but this project's own review findings: no hop with a
+    `[note <fp>]` tag or a `pr_fix` label, none labelled untrusted_input that is not itself a daemon review fix
+    (a coordinator-set or carried label), and no run that read outside text (untrusted.marked). The label stays
+    on the task, so every guard still sees it; only the code arm's stay is lifted. A fix's own label is its
+    ancestors' (untrusted.inherit): a root the coordinator cleared leaves the hops' stale label."""
+    from . import chaincap, landgate, untrusted
+    got = (cfg.get("route") or {}).get("code_sonnet")
+    if task.get("origin") != "daemon" or (isinstance(got, dict) and got.get(REVIEW_ONLY) is False):
+        return ""
+    mark = next((lb for lb in task_labels(task) if lb.startswith(f"{landgate.KIND}:")), "")
+    if not (mark or chaincap.is_review_fix(task)):
+        return ""
+    cid = mark.rsplit(":", 1)[-1]   # an explain-or-split task answers change #cid: its lineage is the change's
+    hops = chaincap.chain(db, int(cid) if cid.isdigit() else int(task["id"])) + ([task] if mark else [])
+    for t in hops:
+        fix = t.get("origin") == "daemon" and chaincap.is_review_fix(t)
+        if (untrusted.spec_sources(t.get("spec")) or any(lb.startswith("pr_fix") for lb in task_labels(t))
+                or (untrusted.labelled(t) and not fix)
+                or any(untrusted.marked(r["dir"]) for r in db.q("SELECT dir FROM runs WHERE task=?", (t["id"],)))):
+            return ""
+    return "untrusted_input stay lifted: its only outside text is this project's own review findings"
+
+
 def stays(db, cfg: dict, task: dict, tier: str, picked: dict | None = None, policy: list | None = None) -> str:
     """Why `task` stays on Claude now ('' when the arm may take it): the Sonnet route's own stays
     (runclass.code_route), a resource (not on device work the glm_device route takes), a protected class (a `conclusion:` line alone is
@@ -284,11 +314,14 @@ def stays(db, cfg: dict, task: dict, tier: str, picked: dict | None = None, poli
     what the GLM work route keeps from the task's own words (glmwork.spec_keeps),
     a policy-class spec (policyfiles.task_reason against the project's list `policy`, model-free), an unsupported
     harness. A task the user ordered onto the arm (user_arm) skips the user-order and policy-class checks. A project
-    the GLM work route covers has no policy-class stay: GLM writes those files too and the review checks them."""
+    the GLM work route covers has no policy-class stay: GLM writes those files too and the review checks them. A daemon review fix whose only outside text is
+    our own findings leaves the untrusted_input stay (review_only); its label stays, so its guards still apply."""
     from . import deviceplan, glmwork, route, runclass, tierfloor, urgent
     ordered = user_arm(db, task)[0]
     if (task.get("kind") or "") != "code":
         return "not_code"
+    if review_only(db, cfg, task):   # the label stays on the task: only this check reads it without
+        task = {**task, "origin": "review", "labels": json.dumps([lb for lb in task_labels(task) if lb != "untrusted_input"])}
     if glmwork.settings(cfg):   # covered: the GLM work route's keep-core checks, not the Sonnet route's stays
         if why := glmwork.keeps_core(db, cfg, task, tier, None, picked):
             return why
@@ -389,6 +422,8 @@ def choose(db, cfg: dict, task: dict | None, tier: str, picked: dict | None = No
             got = {"arm": arm, "why": why or f"coin at share {s['share']:g}", "seed": s["seed"], "ts": time.time()}
         if ignored:
             got["why"] = f"{got['why']}; {ignored}"
+        if got["arm"] != "claude" and (lifted := review_only(db, cfg, task)):
+            got["why"] = f"{got['why']}; {lifted}"
         if not peek:
             db.set_kv(f"{ARM_KV}{tid}", got)
     arm, run, why = got["arm"], got["arm"], ""

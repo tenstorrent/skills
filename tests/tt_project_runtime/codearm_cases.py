@@ -4987,3 +4987,87 @@ def test_a_claude_rescue_of_a_glm_continue_in_a_claude_root_lineage_counts_for_g
            (fix["id"], "b", "h", "main", "landed", now, now, "abc"))
     arms = codearm.day_table(p.db, cfg, now - 86400, now + 1)["arms"]
     assert (arms["glm"]["decided"], arms["glm"]["one_round"], arms["claude"]["decided"]) == (1, 0, 0)
+
+
+def _ca_lift_fix(p, root_spec, root_labels=("untrusted_input",), fix_spec="", fix_labels=("untrusted_input",)):
+    """A root and a daemon review fix hop on it, its label inherited as the daemon's fix path does."""
+    root = p.db.add_task("tidy the helper", root_spec, kind="code", tier="standard", priority=3, budget_usd=1.0,
+                         labels=list(root_labels))
+    fix = p.db.add_task("Fix review #9: tidy the helper", fix_spec, kind="code", tier="standard", priority=3,
+                        budget_usd=1.0, origin="daemon", labels=[*fix_labels, "review_fix:9", f"continues:{root}"])
+    return root, p.db.task(fix)
+
+
+def test_code_arm_lifts_the_untrusted_stay_only_for_a_fix_whose_outside_text_is_our_own_review_findings(env):
+    from ttp import codearm, untrusted
+    p = make(env)
+    cfg = _ca_cfg()
+    # The root's label was cleared (the coordinator vouched): its fix hop keeps a stale inherited label, only review
+    # findings are outside text. The stay is lifted, the label stays, and the arm's reason says why.
+    root, fix = _ca_lift_fix(p, "tidy the helper and add a test", root_labels=())
+    assert codearm.stays(p.db, cfg, fix, "standard") == ""
+    assert "untrusted_input" in json.loads(p.db.task(fix["id"])["labels"])
+    got = codearm.choose(p.db, cfg, fix, "standard")
+    assert got["arm"] == "glm" and "untrusted_input stay lifted" in got["why"]
+    assert "stay lifted" in codearm.show_line(codearm.recorded(p.db, fix["id"]))
+    # A coordinator-set label on the root keeps the stay for it and for its fix (a labelled non-fix ancestor).
+    root, fix = _ca_lift_fix(p, "tidy the helper and add a test")
+    assert codearm.stays(p.db, cfg, p.db.task(root), "standard") != ""
+    assert codearm.stays(p.db, cfg, fix, "standard") != ""
+    assert codearm.stays(p.db, cfg, _ca_task(p, origin="coordinator", labels=["untrusted_input"]), "standard") != ""
+    # A spec with a note tag keeps it: on the fix itself and on an ancestor.
+    assert codearm.stays(p.db, cfg, _ca_lift_fix(p, "tidy it", (), "[note 0a1b2c3d4e]")[1], "standard") != ""
+    assert codearm.stays(p.db, cfg, _ca_lift_fix(p, "act on the peer's ask [note 0a1b2c3d4e]", ())[1], "standard") != ""
+    # A fix whose ancestor quoted a PR comment keeps it.
+    assert codearm.stays(p.db, cfg, _ca_lift_fix(p, "answer the PR comments", ("pr_fix:7",))[1], "standard") != ""
+    # A run that read outside text (its run dir is marked) keeps it, though no label says so.
+    root, fix = _ca_lift_fix(p, "tidy the helper and add a test", root_labels=())
+    d = p.root / "marked-run"
+    d.mkdir()
+    (d / untrusted.RUN_MARK).write_text("web\n")
+    p.db.x("INSERT INTO runs(task, role, dir) VALUES(?,?,?)", (root, "worker", str(d)))
+    assert codearm.stays(p.db, cfg, fix, "standard") != ""
+
+
+def test_code_arm_untrusted_review_switch_restores_the_old_stay_and_explain_or_split_follows_its_change(env):
+    from ttp import codearm, landgate
+    p = make(env)
+    _, fix = _ca_lift_fix(p, "tidy the helper and add a test", root_labels=())
+    assert codearm.stays(p.db, _ca_cfg(), fix, "standard") == ""
+    assert codearm.stays(p.db, _ca_cfg(glm_untrusted_review=False), fix, "standard") != ""   # the old stay
+    # An explain-or-split task (landgate.defer: daemon origin, no label) takes the lineage of the change it answers.
+    why = "it adds 400 lines, over review.ponytail_land_lines (150)"
+    for labels, lifted in ((None, True), (["untrusted_input"], False)):
+        tid = p.db.add_task("code", "tidy the helper", kind="code", tier="light", origin="coordinator", labels=labels)
+        _lg_checks(p, tid, "abc123def4567")
+        ex = p.db.task(landgate.defer(p, tid, "abc123def4567", why, land=False))
+        assert ex["title"].startswith("Explain or split #") and "untrusted_input" not in ex["labels"]
+        assert (codearm.stays(p.db, _ca_cfg(), ex, "standard") == "") is lifted
+        assert codearm.stays(p.db, _ca_cfg(glm_untrusted_review=False), ex, "standard") != ""
+
+
+def test_code_arm_untrusted_review_lift_applies_on_the_covered_glm_work_route(env):
+    from ttp import codearm, glmwork
+    p = make(env)
+    cfg = _ca_cfg()
+    cfg["route"]["glm_work"] = {"on": True}
+    assert glmwork.settings(cfg)   # covered: keeps_core decides, which keeps a labelled task
+    root, fix = _ca_lift_fix(p, "tidy the helper and add a test", root_labels=())
+    assert glmwork.keeps_core(p.db, cfg, fix, "standard", None, None) == "untrusted"
+    assert codearm.stays(p.db, cfg, fix, "standard") == ""
+    off = {**cfg, "route": {**cfg["route"], "code_sonnet": {**cfg["route"]["code_sonnet"], "glm_untrusted_review": False}}}
+    assert codearm.stays(p.db, off, fix, "standard") == "untrusted"
+    assert codearm.stays(p.db, cfg, _ca_lift_fix(p, "act on [note 0a1b2c3d4e]", ())[1], "standard") == "untrusted"
+    # A fix whose root already holds a Claude arm (it was labelled then) is decided afresh on a covered project.
+    root, fix = _ca_lift_fix(p, "tidy the helper and add a test", root_labels=())
+    p.db.set_kv(f"{codearm.ARM_KV}{root}", {"arm": "claude", "why": "untrusted", "seed": "", "ts": 1.0})
+    got = codearm.choose(p.db, cfg, fix, "standard")
+    assert got["arm"] == "glm" and "untrusted_input stay lifted" in got["why"], got
+
+
+def test_code_arm_untrusted_review_lift_tolerates_a_code_route_that_is_not_an_object(env):
+    from ttp import codearm
+    p = make(env)
+    _, fix = _ca_lift_fix(p, "tidy the helper and add a test", root_labels=())
+    cfg = {"route": {"code_sonnet": True}}
+    assert isinstance(codearm.review_only(p.db, cfg, fix), str)   # the route is on without an object: no raise
