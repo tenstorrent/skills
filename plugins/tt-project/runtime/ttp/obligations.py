@@ -862,9 +862,10 @@ def file_runs(p, now: float | None = None) -> list[str]:
 
 def _last_progress(own: dict) -> float:
     """When an owner's clock last started: its attach time, its latest progress, or the end of the user
-    ask it was blocked on (ask_end), whichever is latest."""
+    ask it was blocked on (ask_end), the wake it slept on (sleep_end) or the end of the machine outage that held
+    it (outage_end), whichever is latest."""
     return max(float(own["since"]), float(own.get("progress") or 0), float(own.get("ask_end") or 0),
-               float(own.get("sleep_end") or 0))
+               float(own.get("sleep_end") or 0), float(own.get("outage_end") or 0))
 
 
 def _max_sleep_s(cfg) -> float:
@@ -962,25 +963,27 @@ def _sleep_clocks(o: dict, cover: dict[str, tuple], now: float) -> bool:
     return changed
 
 
-def _ask_clocks(o: dict, cover: dict[str, tuple], now: float) -> bool:
-    """Record on each owner the open ask it is blocked on (`ask`); once that ask is no longer open, its clock
-    restarts then (`ask_end`). Returns whether a record changed."""
+def _ask_clocks(o: dict, cover: dict[str, tuple], now: float, kind: str = "ask") -> bool:
+    """Record on each owner the open ask it is blocked on (`ask`), or with kind "outage" the machine whose recorded
+    outage holds it (`outage`); once that is over, its clock restarts then (`ask_end`, `outage_end`). Returns
+    whether a record changed."""
     changed = False
     for tid, own in o["owners"].items():
         c = cover.get(tid)
-        ask = c[1] if c and c[0] == "ask" else None
-        if ask is not None and own.get("ask") != ask:
-            own["ask"], changed = ask, True
-        elif ask is None and own.get("ask") is not None:
-            own.pop("ask")
-            own["ask_end"], changed = now, True
+        what = c[1] if c and c[0] == kind else None
+        if what is not None and own.get(kind) != what:
+            own[kind], changed = what, True
+        elif what is None and own.get(kind) is not None:
+            own.pop(kind)
+            own[f"{kind}_end"], changed = now, True
     return changed
 
 
 def overdue(o: dict, now: float, cover: dict[str, tuple] | None = None) -> list[tuple[str, float]]:
     """(owner task id, or "" for no owner or no live owner left; seconds since its last durable progress)
     for each clock run out. `cover` (_owner_cover) leaves out owners that finished or wait on an open ask
-    (and one whose recorded ask just ended, until check restarts its clock); once every owner finished, the
+    (and one whose recorded ask just ended, until check restarts its clock) or are held by a machine's recorded
+    outage (`outage`, as check adds it: stalegates.outage_owners); once every owner finished, the
     newest owner's clock stands for them all. A promise has no owner clocks: only its due time counts
     (promise_late)."""
     if o["receipt"] or o.get("dropped") or o.get("promise"):
@@ -994,7 +997,8 @@ def overdue(o: dict, now: float, cover: dict[str, tuple] | None = None) -> list[
         return [("", age)] if age >= CLOCK_S else []
     out = []
     for tid, own in sorted(o["owners"].items(), key=lambda kv: int(kv[0])):
-        if tid in cover or own.get("ask") is not None or own.get("sleep") is not None or own.get("receipt"):
+        if tid in cover or own.get("ask") is not None or own.get("outage") is not None \
+                or own.get("sleep") is not None or own.get("receipt"):
             continue
         age = now - _last_progress(own)
         if age >= CLOCK_S:
@@ -1355,6 +1359,8 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
         changed = bool(_attach_carriers(p, st, now))   # a chain carrying an owner's work on owns it too
         cover = _owner_cover(db, [o for o in st["items"].values() if _open(o) and not o.get("promise")],
                              now, cfg, set(live))
+        from .stalegates import outage_owners
+        cover |= {t: ("outage", m) for t, m in outage_owners(db, cfg, now).items() if t not in cover}
         for o in st["items"].values():
             if (ev := _delivered_change(db, o)) is not None:   # a reply delivered it and its last owner finished
                 _close_order(db, o, now, ev)
@@ -1365,7 +1371,7 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
             kept, job_changed = _job_progress(o, jobs)
             changed = job_changed or changed
             if _open(o) and not o.get("promise"):
-                changed = _ask_clocks(o, cover, now) or changed
+                changed = _ask_clocks(o, cover, now) | _ask_clocks(o, cover, now, "outage") | changed   # both run
                 changed = _sleep_clocks(o, cover, now) or changed
             late = [x for x in overdue(o, now, cover) if x[0] not in kept]   # a live job of its own still producing
             late_ids = [t for t, _ in late]

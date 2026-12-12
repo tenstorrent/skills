@@ -751,3 +751,76 @@ def test_stalegate_outage_item_still_queued_leaves_out_holders_muted_since(env, 
         screen.mute(p.db, "daemon:stale_gate", name, 12, why="known", now=now + _SG_OLD + 60)
     stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 120)
     assert _sg_events(p, "queued") == []
+
+
+def _sg_held_owners(p, tid, monkeypatch, jobless=False):
+    """Two owners of one obligation: `tid` gated on box-c by its resource, and a second task with no resource
+    whose own live detached jobs hold box-c. Returns (job task, obligation id)."""
+    from ttp import obligations, onhost
+    p.db.update_task(tid, labels=["resource:box-c"])
+    jt = _sg_task(p, title="soak on the far box")
+    monkeypatch.setattr(onhost, "live_jobs", lambda pr, t: (1, ["box-c"], 0, []) if t["id"] == jt else (0, [], 0, []))
+    return jt, obligations.add(p, "ship the promised work", [tid, jt], now=time.time())
+
+
+def test_stalegate_an_obligation_whose_owners_all_wait_on_one_outage_raises_no_overdue_and_joins_its_item(env, monkeypatch):
+    """Case 1. One owner gated on box-c, one waiting on its own live jobs that hold box-c, box-c in a recorded
+    outage: three overdue intervals raise no obligation_overdue (base: one at the first), and the obligation is
+    listed in the one stale_gate-outage item."""
+    from ttp import machine_ledger, mustact, obligations as ob, stalegates
+    _sg_env(monkeypatch)
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    machine_ledger.set_outage("box-c", "route down", "demo", "48h", covers="network")
+    jt, oid = _sg_held_owners(p, tid, monkeypatch)
+    for k in (1, 2, 3):
+        at = now + k * (ob.CLOCK_S + 60)
+        assert check(at) == []
+        stalegates.sweep(p, _SG_CFG, at)
+    ev = _sg_events(p, "queued")
+    assert len(ev) == 1 and mustact.item(ev[0])["promises"] == [oid] and f"promise {oid}" in ev[0]["text"]
+
+
+def test_stalegate_an_obligation_with_an_owner_not_held_by_the_outage_still_raises_overdue(env, monkeypatch):
+    """Case 2. The same outage, but the second owner is free to run: the obligation goes overdue as before."""
+    from ttp import machine_ledger, obligations as ob, onhost
+    _sg_env(monkeypatch)
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    machine_ledger.set_outage("box-c", "route down", "demo", "48h", covers="network")
+    jt, oid = _sg_held_owners(p, tid, monkeypatch)
+    monkeypatch.setattr(onhost, "live_jobs", lambda pr, t: (0, [], 0, []))   # the second owner holds nothing on box-c
+    assert len(check(now + ob.CLOCK_S + 60)) == 1
+
+
+def test_stalegate_overdue_resumes_a_full_interval_after_the_outage_record_ends(env, monkeypatch):
+    """Case 3. While the record stands nothing is raised; once it ends the owners' clocks restart from that
+    moment: no overdue at once, one a full interval later."""
+    from ttp import machine_ledger, obligations as ob
+    _sg_env(monkeypatch)
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    machine_ledger.set_outage("box-c", "route down", "demo", "48h", covers="network")
+    jt, oid = _sg_held_owners(p, tid, monkeypatch)
+    assert check(now + ob.CLOCK_S + 60) == []
+    end = now + 3 * ob.CLOCK_S
+    machine_ledger.clear_outage("box-c")
+    assert check(end) == [] and check(end + ob.CLOCK_S - 60) == []
+    assert len(check(end + ob.CLOCK_S + 60)) == 1
+
+
+def test_stalegate_a_renewal_rewording_only_clock_times_or_the_expiry_raises_nothing_a_new_cause_does(env, monkeypatch):
+    """Case 4. The same outage renewed with a later expiry, and again with its embedded time in another
+    zone, raises no new item; a different cause raises exactly one."""
+    from ttp import machine_ledger, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    tids, oid, now = _sg_outage_world(p, reason="route down since 09:30 PST")
+    at = now + _SG_OLD
+    stalegates.sweep(p, _SG_CFG, at)
+    assert len(_sg_events(p)) == 1
+    machine_ledger.set_outage("box-c", "route down since 09:30 PST", "demo", "12h", covers="network", now=at + 60)
+    stalegates.sweep(p, _SG_CFG, at + 120)
+    machine_ledger.set_outage("box-c", "route down since 17:30 UTC", "demo", "12h", covers="network", now=at + 180)
+    stalegates.sweep(p, _SG_CFG, at + 240)
+    assert len(_sg_events(p)) == 1
+    machine_ledger.set_outage("box-c", "switch replaced, still down", "demo", "12h", covers="network", now=at + 300)
+    stalegates.sweep(p, _SG_CFG, at + 360)
+    assert len(_sg_events(p)) == 2

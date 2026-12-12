@@ -10,6 +10,8 @@ once as a must-act item `stale_gate-<task>` (mustact.STALE_GATE_KIND):
   not name the machine itself, else it is raised. A hold is never lifted or bypassed;
   repeated trouble does not count against a task whose own detached job still shows progress (its log
   moved within `coordinator.stale_gate_progress_s`, default 5400 s; a job alive but idle longer does);
+- a task waiting on its own live detached jobs (onhost.live_jobs) that need a machine in a recorded outage:
+  raised like a task gated on it, once the threshold passes;
 - a gate older than `coordinator.stale_gate_min` (default 30, 0 = off) that states no reason (a why,
   a rule id, `needs #id` or `safety:`): cleared;
 - a cancelled, failed or gone dependency, once that threshold passes: dropped and the task requeued,
@@ -22,7 +24,8 @@ once as a must-act item `stale_gate-<task>` (mustact.STALE_GATE_KIND):
 Raised gates on one machine's recorded outage are one item for the record, not one per task or promise:
 `stale_gate-outage-<machine>` lists every held task and promise, and any answer to it (a noop naming the key,
 a task_update of a listed task, an obligation on a listed promise) settles them all. It stays settled
-until the record ends or its reason text changes (a renewed expiry is neither); a task gated later joins
+until the record ends or its reason changes (a renewed expiry, or the same text with its clock times or zone
+names rewritten, is neither); a task gated later joins
 the item without a new wake. Gates not on an outage record keep one item each.
 
 Every fix leaves a handled observation on the task. A raised finding is handled once it is gone."""
@@ -42,6 +45,8 @@ DEFAULT_PROGRESS_S = 5400.0
 GATE_KEYS = ("resource", "exclusive", "read")
 OUTAGES_KEY = "stale_gate_outages"   # kv: {machine: {reason, ep}}: the open item per machine, by episode
 MAX_LISTED = 20
+# A date, or a clock time with its am/pm and zone: what a renewed record may rewrite in the same reason.
+CLOCK = re.compile(r"\b\d{4}-\d{2}-\d{2}T?|(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AaPp][Mm])?(?:\s?(?:[A-Z]{1,4}\b|[+-]\d{2}:?\d{2}))?")
 # What states why a gate holds: a rule or order id, a needed task's output, or a safety class.
 CITE = re.compile(r"(?<![\w-])(?:[RPMH]-[\w.-]+|o\d+)(?![\w-])|needs #\d+|safety:")
 IDENT = re.compile(r"\b[a-z]+(?:_[a-z0-9]+)+\b|\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+\b")
@@ -170,6 +175,21 @@ def _swap(labels: list, old: str, new: str) -> list:
             and lb.split(":", 1)[-1] == old else lb for lb in labels]
 
 
+def _job_outage(db, t: dict, bad: list[dict]) -> dict | None:
+    """The recorded outage a waiting task's own live detached jobs need: its machine is one of the machines
+    those jobs hold (onhost.live_jobs), else None."""
+    outs = [b for b in bad if b["cause"] == "outage"]
+    if not outs or t["status"] not in ("queued", "blocked", "waiting"):
+        return None
+    from .onhost import live_jobs
+    from .project import of_db
+    try:
+        n, res, _, _ = live_jobs(of_db(db), t)
+    except Exception:   # an unreadable job record or a spent reading budget holds nothing
+        return None
+    return next((b for b in outs if n and any(b["match"](r) for r in res)), None)
+
+
 def findings(db, cfg: dict, now: float | None = None) -> list[dict]:
     """Every stale gate now, no writes: {task, ident, cause, gate, since, action, ...}. `action` is what the
     sweep does: rehome (swap `old` for `new` in the task's resources), drop_dep (`dep`), clear (the
@@ -220,6 +240,11 @@ def findings(db, cfg: dict, now: float | None = None) -> list[dict]:
                         "gate": f"its probe waits on {b['alias']}: {b['why']}",
                         "fix": "re-point the probe to a usable machine or drop the gate", **_outage_fields(b)})
             continue
+        if old and (b := _job_outage(db, t, tb)):
+            out.append({**base, "ident": f"{b['cause']}:jobs", "cause": b["cause"], "action": "raise",
+                        "gate": f"its detached jobs need {b['alias']}: {b['why']}",
+                        "fix": "wait for the machine's outage to end, or re-point the jobs", **_outage_fields(b)})
+            continue
         # A dependency that is dead, or open and unneeded.
         deps = [x for x in dependency_ids(t) if x is not None]
         cont = {lb[10:] for lb in _labels(t) if isinstance(lb, str) and lb.startswith("continues:")}
@@ -247,6 +272,14 @@ def findings(db, cfg: dict, now: float | None = None) -> list[dict]:
                         "gate": "its start_after/start_when states no reason (a why, rule id, needs #id or safety:)",
                         "fix": "gate cleared"})
     return out
+
+
+def outage_owners(db, cfg: dict, now: float) -> dict[str, str]:
+    """{task id: machine} of the tasks held by a machine's recorded outage (a raised finding of findings): the
+    owners whose obligation raises no obligation_overdue while the record stands (obligations.check)."""
+    if not machine_ledger.outages(now):
+        return {}
+    return {str(f["task"]): f["machine"] for f in findings(db, cfg, now) if f["action"] == "raise" and f.get("machine")}
 
 
 def _owner_gated(db, tid: int, gated: dict[int, dict]) -> str | None:
@@ -388,14 +421,14 @@ def _outage_of(db, pr: dict, held: dict[int, dict]) -> str | None:
 
 def _open_episodes(db, now: float, groups: dict[str, str]) -> dict[str, int]:
     """{machine: episode} for each machine in `groups` ({machine: reason}). An episode lasts while the outage
-    record stays open with the same reason text: a renewed end is the same one; a record that ended and came
+    record stays open with the same reason text (clock times and zones aside): a renewed end is the same one; a record that ended and came
     back, or one whose reason changed, is a new one. shortcut: a record that ends and returns between two sweeps
     (under a minute), or whose reason changes and changes back while no task is gated on it, stays the same episode."""
     open_now = machine_ledger.outages(now)
     kept = {a: e for a, e in (db.kv(OUTAGES_KEY) or {}).items() if isinstance(e, dict) and a in open_now}
     for alias, reason in groups.items():
         e = kept.get(alias)
-        if not e or e.get("reason") != reason:
+        if not e or CLOCK.sub("", e.get("reason") or "") != CLOCK.sub("", reason):
             kept[alias] = {"reason": reason, "ep": max(int(now), int((e or {}).get("ep", 0)) + 1)}
     if kept != (db.kv(OUTAGES_KEY) or {}):
         db.set_kv(OUTAGES_KEY, kept)
