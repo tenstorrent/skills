@@ -55,7 +55,7 @@ FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings
 MARK = "# tt-project rsync wrapper"
 RESOURCE = "bridge-copy"
 BULK_MB, RATE_KBPS, SLOTS, SLICE_S = 50, 250, 1, 600
-YIELDED = -1   # _retrying: the copy stopped at the end of its slice; it resumes from its partial files in turn
+YIELDED = -1000   # _retrying: the copy stopped at the end of its slice and resumes in turn (no exit code is this)
 YIELD_GRACE_S = 30   # an rsync told to stop gets this long to write its partial file before it is killed
 RETRY_RC = (10, 12, 30, 35, 255)   # rsync: socket I/O, protocol stream, timeout, connection and ssh errors
 TRIES, POLL_S, BACKOFF_S = 8, 2.0, 5.0
@@ -365,17 +365,31 @@ def _wait_turn(who: str):
         locks.dequeue(ticket)
 
 
-def _call(argv: list[str], slice_end: float | None) -> int:
-    """Run `argv` to its end. Past `slice_end` (a time.time()) with a copy waiting for the lane, stop it (SIGTERM,
-    then SIGKILL after YIELD_GRACE_S) and return YIELDED; else its exit code."""
+def _slice_over(who: str, slice_s: float):
+    """A test for `_call`: whether the copy `who`, taking its slot now, has held it past `slice_s` seconds with
+    a copy waiting and no other holder older (with several slots only the longest holder gives way)."""
     from . import locks, shared
+    end = time.time() + slice_s
+
+    def over() -> bool:
+        if time.time() < end or not locks.queued(shared.root(), RESOURCE):
+            return False
+        recs = locks.holder_records(locks.slot_paths(shared.root(), RESOURCE, _setting(ENV_SLOTS, SLOTS)))
+        mine = next((r for r in recs if r.get("holder") == who), None)
+        return not mine or all(float(r.get("since") or 0) >= float(mine.get("since") or 0) for r in recs)
+    return over
+
+
+def _call(argv: list[str], over=None) -> int:
+    """Run `argv` to its end. Once `over()` holds, stop it (SIGTERM, then SIGKILL after YIELD_GRACE_S) and
+    return YIELDED; else its exit code."""
     proc = subprocess.Popen(argv, preexec_fn=_child_dies_with_us)
     while True:
         try:
             return proc.wait(timeout=POLL_S)
         except subprocess.TimeoutExpired:
             pass
-        if slice_end is None or time.time() < slice_end or not locks.queued(shared.root(), RESOURCE):
+        if over is None or not over():
             continue
         print(f"ttp copy: yielding the bridge copy lane ({lane_status()}); it resumes in turn",
               file=sys.stderr, flush=True)
@@ -388,11 +402,11 @@ def _call(argv: list[str], slice_end: float | None) -> int:
         return YIELDED
 
 
-def _retrying(argv: list[str], tries: int, slice_end: float | None = None) -> int:
+def _retrying(argv: list[str], tries: int, over=None) -> int:
     """Run `argv`; after a cut transport run it again (it resumes) up to `tries` times in all; the last exit code.
-    YIELDED when `slice_end` passed with another copy waiting (_call)."""
+    YIELDED when `over()` stopped it (_call)."""
     for n in range(1, tries + 1):
-        rc = _call(argv, slice_end)
+        rc = _call(argv, over)
         if rc == YIELDED:
             return rc
         rc = 128 - rc if rc < 0 else rc   # killed by a signal: the shell's 128+signal
@@ -439,10 +453,12 @@ def run(tool: str, args: list[str]) -> int:
     if not queue:
         return _retrying(argv, tries)
     slice_s = _setting(ENV_SLICE, SLICE_S)
+    sliced = slice_s and tool == "rsync" and not stdin_list and "--no-partial" not in given   # else it could not resume
     while True:   # one turn per pass: a copy that used up its slice gives the slot up and lines up again
-        held = _wait_turn(f"pid {os.getpid()} (ttp copy {tool})")
+        who = f"pid {os.getpid()} (ttp copy {tool})"
+        held = _wait_turn(who)
         try:
-            rc = _retrying(argv, tries, time.time() + slice_s if slice_s and tool == "rsync" else None)
+            rc = _retrying(argv, tries, _slice_over(who, slice_s) if sliced else None)
         finally:
             held.close()
         if rc != YIELDED:

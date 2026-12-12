@@ -158,10 +158,12 @@ def test_copy_lane_makes_a_bulk_upload_wait_for_the_slot_in_turn(tmp_path, monke
 
 def _slice_stub(tmp_path, partial):
     """A rsync stub that appends to `partial` while it runs and, on SIGTERM, stops with rsync's exit 20; a later
-    run resumes (exits 0) once the partial file holds 10 chunks."""
+    run resumes (exits 0) once the partial file holds 10 chunks. `events.log` gets each run's start and end."""
     (tmp_path / "stubs" / "rsync").write_text(
-        f'#!/bin/sh\necho "$$ $@" >> {tmp_path}/rsync.log\ntrap "exit 20" TERM\n'
-        f'while [ "$(wc -l < {partial} 2>/dev/null || echo 0)" -lt 10 ]; do echo chunk >> {partial}; sleep 0.3; done\nexit 0\n')
+        f'#!/bin/sh\necho "$$ $@" >> {tmp_path}/rsync.log\necho start >> {tmp_path}/events.log\n'
+        f'trap "echo end >> {tmp_path}/events.log; exit 20" TERM\n'
+        f'while [ "$(wc -l < {partial} 2>/dev/null || echo 0)" -lt 10 ]; do echo chunk >> {partial}; sleep 0.3; done\n'
+        f'echo end >> {tmp_path}/events.log\nexit 0\n')
 
 
 def test_copy_lane_makes_a_long_copy_yield_to_a_waiter_and_resume_from_its_partial_file(tmp_path, monkeypatch):
@@ -171,21 +173,13 @@ def test_copy_lane_makes_a_long_copy_yield_to_a_waiter_and_resume_from_its_parti
     log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1, TTP_COPY_SLICE_S=1)
     big = tmp_path / "big"
     big.write_bytes(b"x" * 2 * 1048576)
-    partial = tmp_path / "partial"
+    partial, events = tmp_path / "partial", tmp_path / "events.log"
     _slice_stub(tmp_path, partial)
-    spans = []   # (start, end) of each copy's time in the slot
-    real_wait = copylane._wait_turn
-
-    def waiting_turn(who):
-        f = real_wait(who)
-        spans.append([time.time(), None])
-        return f
-    monkeypatch.setattr(copylane, "_wait_turn", waiting_turn)
     done = []
     t = threading.Thread(target=lambda: done.append(copylane.run("rsync", ["-a", str(big), "bridge-box:/y"])))
     t.start()
     for _ in range(100):   # the long copy holds the slot
-        if spans:
+        if events.exists():
             break
         time.sleep(0.05)
     waiter = locks.enqueue(shared.root(), copylane.RESOURCE, "a small copy")   # another project's copy waits
@@ -197,13 +191,49 @@ def test_copy_lane_makes_a_long_copy_yield_to_a_waiter_and_resume_from_its_parti
             break
         time.sleep(0.05)
     assert got is not None and not done, "the waiter got the slot while the long copy was cut short"
+    assert events.read_text().split() == ["start", "end"], "the first copy had ended before the waiter held the slot"
     assert len(_lane_calls(log)) == 1
     got.close()
     locks.dequeue(waiter)
     t.join(30)
     assert done == [0] and len(_lane_calls(log)) == 2, "the yielded copy lined up again and resumed"
+    assert events.read_text().split() == ["start", "end", "start", "end"], "never two copies at once"
+    assert all("--bwlimit=250" in c and "--partial" in c for c in _lane_calls(log)), "the rate cap and resume hold"
     assert partial.read_text().count("chunk") == 10, "the second run continued from the partial file"
     assert locks.try_take(paths, "after") is not None
+
+
+def test_copy_lane_makes_only_its_longest_holder_yield_when_it_has_several_slots(tmp_path, monkeypatch):
+    import time
+    from ttp import copylane, locks, shared
+    _lane_stubs(tmp_path, monkeypatch, TTP_COPY_SLOTS=2)
+    paths = locks.slot_paths(shared.root(), copylane.RESOURCE, 2)
+    older = locks.try_take(paths, "older copy")
+    time.sleep(0.05)
+    newer = locks.try_take(paths, "newer copy")
+    over_older, over_newer = copylane._slice_over("older copy", 0), copylane._slice_over("newer copy", 0)
+    try:
+        assert not over_older() and not over_newer(), "nobody waits: nobody yields"
+        waiter = locks.enqueue(shared.root(), copylane.RESOURCE, "a small copy")
+        try:
+            assert over_older() and not over_newer(), "one waiter stops one copy, the longest holder"
+        finally:
+            locks.dequeue(waiter)
+    finally:
+        older.close()
+        newer.close()
+
+
+def test_copy_lane_never_slices_a_copy_that_cannot_resume(tmp_path, monkeypatch):
+    from ttp import copylane
+    _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1, TTP_COPY_SLICE_S=1)
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 2 * 1048576)
+    seen = []
+    monkeypatch.setattr(copylane, "_retrying", lambda argv, tries, over=None: seen.append(over) or 0)
+    for args in (["-a"], ["-a", "--no-partial"], ["-a", "--files-from=-"]):
+        assert copylane.run("rsync", [*args, str(big), "bridge-box:/y"]) == 0
+    assert [o is not None for o in seen] == [True, False, False], "only a copy that resumes from partial files is sliced"
 
 
 def test_copy_lane_lets_a_long_copy_with_no_waiter_run_on_and_never_slices_a_download(tmp_path, monkeypatch):
