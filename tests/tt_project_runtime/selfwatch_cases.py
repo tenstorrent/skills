@@ -367,7 +367,7 @@ def test_selfaudit_holdings_count_only_this_projects_held_locks_its_keeper_holds
     rd = tmp_path / "run7"
     rd.mkdir()
     (rd / "detached.json").write_text(_json.dumps([{"rc": str(rd / "a.rc")}, {"rc": str(rd / "done.rc")}]))
-    monkeypatch.setattr(locks, "job_ended", lambda rc: "done" in str(rc))
+    monkeypatch.setattr(locks, "job_ended", lambda rc: pathlib.Path(rc).name == "done.rc")   # by name, never a substring of the temp path
     try:
         assert [x["lock"] for x in selfaudit.run_locks([d], p.base, "7")] == ["dev"]
         got = selfaudit.holdings([d], p.base, tmp_path / "holds", [rd])

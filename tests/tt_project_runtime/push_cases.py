@@ -1176,7 +1176,7 @@ def test_an_after_push_whose_process_died_is_run_again_once_and_alerts_only_when
 
 
 def test_a_killed_after_push_a_newer_deploy_replaced_is_recorded_superseded_without_an_alert(env, monkeypatch):
-    from ttp import pushq
+    from ttp import batch, pushq
     p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
     folder = p.state / "after_push"
     folder.mkdir(parents=True)
@@ -1188,7 +1188,7 @@ def test_a_killed_after_push_a_newer_deploy_replaced_is_recorded_superseded_with
     spawned, raised = [], []
     monkeypatch.setattr(pushq, "subprocess", types.SimpleNamespace(DEVNULL=subprocess.DEVNULL,
                                                                     Popen=lambda argv, **k: spawned.append(argv)))
-    monkeypatch.setattr(pushq.locks, "any_free", lambda paths: "p2" not in str(paths[0]))
+    monkeypatch.setattr(pushq.locks, "any_free", lambda paths: paths[0] != batch._after_lock(p, "p2"))   # by lock, never a substring of the temp path
     assert pushq.tend_receipts(p, lambda key, text, **k: raised.append(text)) == ["p1"]
     m = json.loads((folder / "p1.json").read_text())
     assert m["after_push"]["status"] == "superseded" and m["after_push"]["by"] == "push bbbbbbb"
