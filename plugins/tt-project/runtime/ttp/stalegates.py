@@ -40,7 +40,7 @@ KIND = "stale_gate"
 DEFAULT_MIN = 30.0
 DEFAULT_PROGRESS_S = 5400.0
 GATE_KEYS = ("resource", "exclusive", "read")
-OUTAGES_KEY = "stale_gate_outages"   # kv: {machine: {reason, ep}}: the outage record's open item, by episode
+OUTAGES_KEY = "stale_gate_outages"   # kv: {machine: {reason, ep}}: the open item per machine, by episode
 MAX_LISTED = 20
 # What states why a gate holds: a rule or order id, a needed task's output, or a safety class.
 CITE = re.compile(r"(?<![\w-])(?:[RPMH]-[\w.-]+|o\d+)(?![\w-])|needs #\d+|safety:")
@@ -67,8 +67,8 @@ def _labels(t: dict) -> list:
     return v if isinstance(v, list) else []
 
 
-def _outage(b: dict) -> dict:
-    """What marks a finding as held by a machine's recorded outage (grouped by machine and reason)."""
+def _outage_fields(b: dict) -> dict:
+    """The machine and reason a finding is grouped under when its gate is a machine's recorded outage."""
     return {"machine": b["alias"], "reason": b.get("reason", "")} if b["cause"] == "outage" and b["alias"] else {}
 
 
@@ -213,12 +213,12 @@ def findings(db, cfg: dict, now: float | None = None) -> list[dict]:
             elif old:
                 why = "it names the machine itself" if named else "no other machine the config allows"
                 out.append({**base, "ident": f"{b['cause']}:{r}", "cause": b["cause"], "gate": b["why"], "action": "raise",
-                            "fix": f"{why}: re-home it by hand, wait for the machine or cancel", **_outage(b)})
+                            "fix": f"{why}: re-home it by hand, wait for the machine or cancel", **_outage_fields(b)})
             continue
         if old and (b := next((b for b in tb if b["alias"] and _word(b["alias"], probes)), None)):
             out.append({**base, "ident": f"{b['cause']}:probe", "cause": b["cause"], "action": "raise",
                         "gate": f"its probe waits on {b['alias']}: {b['why']}",
-                        "fix": "re-point the probe to a usable machine or drop the gate", **_outage(b)})
+                        "fix": "re-point the probe to a usable machine or drop the gate", **_outage_fields(b)})
             continue
         # A dependency that is dead, or open and unneeded.
         deps = [x for x in dependency_ids(t) if x is not None]
@@ -344,7 +344,7 @@ def _apply_gate(db, f: dict, now: float) -> None:
     startgate.forget(db, tid=f["task"])
 
 
-def _post(db, now: float, fp: str, text: str, data: dict, task: int) -> bool:
+def _post_item(db, now: float, fp: str, text: str, data: dict, task: int) -> bool:
     """Raise one stale_gate event once per fingerprint. An active mute naming it (source daemon:stale_gate, a
     match such as the task id or the key) holds it, counted each pass; once no mute does, a held event is
     queued. True when it was newly raised or released."""
@@ -372,7 +372,7 @@ def _raise(db, f: dict, now: float, chat: str) -> bool:
     ev = db.one("SELECT id, status FROM events WHERE fingerprint=?", (fp,))
     if ev and ev["status"] == "queued":   # the per-item text never changes: leave a queued one as it is
         return False
-    return _post(db, now, fp, text, data, int(tasks[0]))
+    return _post_item(db, now, fp, text, data, int(tasks[0]))
 
 
 def _muted(db, text: str, now: float) -> bool:
@@ -382,7 +382,7 @@ def _muted(db, text: str, now: float) -> bool:
     return bool(count_muted(db, f"daemon:{KIND}", text, "high", now))
 
 
-def _episodes(db, now: float, groups: dict[str, str]) -> dict[str, int]:
+def _open_episodes(db, now: float, groups: dict[str, str]) -> dict[str, int]:
     """{machine: episode} for each machine in `groups` ({machine: reason}). An episode lasts while the outage
     record stays open with the same reason text: a renewed end is the same one; a record that ended and came
     back, or one whose reason changed, is a new one. shortcut: a record that ends and returns between two sweeps
@@ -427,7 +427,7 @@ def _raise_outage(db, alias: str, ep: int, held: list[dict], oids: list[dict], r
             f"hold or pause.")
     data = {"must_act": {"key": k, "chat": chat, "tasks": ids, "kind": KIND,
                          "promises": [o["oid"] for o in oids]}}
-    return _post(db, now, f"{KIND}:outage:{alias}:{ep}", text, data, ids[0])
+    return _post_item(db, now, f"{KIND}:outage:{alias}:{ep}", text, data, ids[0])
 
 
 def sweep(p, cfg: dict, now: float | None = None) -> list[str]:
@@ -479,7 +479,7 @@ def sweep(p, cfg: dict, now: float | None = None) -> list[str]:
         live.add(f"{KIND}:{pr['oid']}:promise:owners:{int(f['since'])}")
         if _raise(db, f, now, "all"):
             done.append(f"{pr['oid']}:promise")
-    eps = _episodes(db, now, {a: g["reason"] for a, g in groups.items()})
+    eps = _open_episodes(db, now, {a: g["reason"] for a, g in groups.items()})
     for alias, g in groups.items():
         live.add(f"{KIND}:outage:{alias}:{eps[alias]}")
         tasks = [{"task": f["task"], "fix": f["fix"], "title": (db.task(f["task"]) or {}).get("title") or ""}

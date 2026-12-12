@@ -588,7 +588,7 @@ def test_stalegate_outage_item_comes_back_once_for_a_new_reason_or_a_reopened_re
     p.db.x("UPDATE events SET status='handled' WHERE kind='stale_gate'")
     machine_ledger.clear_outage("box-c")
     stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 180)   # the record ended: its episode is forgotten
-    assert _sg_events(p, "queued") == [] and stalegates._episodes(p.db, now, {}) == {}
+    assert _sg_events(p, "queued") == [] and stalegates._open_episodes(p.db, now, {}) == {}
     machine_ledger.set_outage("box-c", "switch replaced, still down", "demo", "6h", covers="network",
                               now=now + _SG_OLD + 240)
     stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 300)
