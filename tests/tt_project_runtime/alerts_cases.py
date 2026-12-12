@@ -6836,7 +6836,7 @@ def test_a_new_failure_stint_attaches_to_the_schedules_open_recovery_task(env):
     assert p.db.kv(d.SCHEDULE_FIXES_KEY)["probe-a"]["task"] == owner
     d._schedule_mended("probe-a")
     _broken_schedule(p, d, "probe-a")
-    assert p.db.task(owner)["spec"].count("failed twice in a row again") == 1   # one note, not one per stint
+    assert p.db.task(owner)["spec"].count("failed twice in a row again") == 1   # the same failure: one note
     assert len(_broken_schedule(p, d, "probe-b")) == 1   # another schedule is its own incident
 
 
@@ -6848,6 +6848,20 @@ def test_a_failure_after_the_recovery_task_closed_queues_a_new_one(env):
     d._schedule_mended("probe-a")
     p.db.update_task(owner, status="done")
     assert len(_broken_schedule(p, d, "probe-a")) == 2
+
+
+def test_a_blocked_recovery_task_keeps_the_schedule_but_one_handed_off_for_review_does_not(env):
+    from ttp import daemon as dm
+    p = make(env)
+    d = dm.Daemon(p.base)
+    [owner] = _broken_schedule(p, d, "probe-a")
+    d._schedule_mended("probe-a")
+    p.db.update_task(owner, status="blocked", blocked_reason="waits on ask 7")   # a request is pending
+    assert _broken_schedule(p, d, "probe-a") == [owner]
+    d._schedule_mended("probe-a")
+    p.db.update_task(owner, status="needs_review")   # its work is handed off: a new failure is new work
+    [_, fresh] = _broken_schedule(p, d, "probe-a")
+    assert f"task #{owner} (needs_review)" in p.db.task(fresh)["spec"]
 
 
 def test_a_dispatched_schedule_fix_names_blocked_work_and_open_asks_on_that_schedule(env):

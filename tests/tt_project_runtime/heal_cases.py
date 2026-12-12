@@ -5069,3 +5069,16 @@ def test_heal_unknown_service_refusing_on_localhost_stays_high(env):
     heal.run(d, "svc", dark, now)
     assert "coordinator told" in heal.run(d, "svc", dark, now + 601)[0]
     assert [e["severity"] for e in _heal_told(p)[1] if ":unknown:" in e["fingerprint"]] == ["high"]
+
+
+def test_a_heal_self_fix_task_names_open_asks_on_its_check(env):
+    from types import SimpleNamespace
+    from ttp import heal
+    p = make(env)
+    now = time.time()
+    p.db.x("INSERT INTO messages(ts, direction, kind, text, handled) VALUES(?,?,?,?,0)",
+           (now, "out", "ask", "May svc restart during the day?"))
+    heal._escalate(SimpleNamespace(p=p), "svc", heal.validate({"check": "false", "fix": "true"}),
+                   {"since": now - 7200, "last_rc": 1}, now, "the fix exited 1")
+    spec = p.db.one("SELECT spec FROM tasks WHERE title LIKE 'Self-fix: heal check svc%'")["spec"]
+    assert "May svc restart during the day?" in spec, spec

@@ -207,6 +207,7 @@ from typing import Any, Callable
 from . import outagemsg, pageto, schedrun, schedule, screen, sshagent, sshfail, timefmt
 from .db import DB
 from .project import command_env, durable_write
+from .util import task_labels
 
 MINUTE_S = 60
 HOUR_S = 3600
@@ -829,9 +830,32 @@ def open_task(db: DB, name: str, label: str | None = None) -> dict | None:
 
 
 def recovery_owner(db: DB, name: str) -> dict | None:
-    """The open task that owns recovery of schedule or check `name`: its heal self-fix task or its
-    schedule_fix task, whichever stint queued it. A new incident of `name` goes to it, never to a second task."""
-    return open_task(db, name) or open_task(db, name, f"schedule_fix:{name}")
+    """The unfinished task that owns recovery of schedule or check `name` (its heal self-fix or schedule_fix
+    task, blocked on a request included; one handed off for review is not): a new incident of `name` goes
+    to it, never to a second task."""
+    tags = {LABEL + name, f"schedule_fix:{name}"}
+    return next((t for t in db.q("SELECT * FROM tasks WHERE status IN ('queued','running','waiting','blocked') AND "
+                                 "(instr(labels, ?) > 0 OR instr(labels, ?) > 0) ORDER BY id DESC",
+                                 tuple(json.dumps(x) for x in tags))
+                 if tags & set(task_labels(t))), None)
+
+
+def related_work(db: DB, name: str) -> str:
+    """Spec lines naming the other unfinished work on schedule or check `name` (tasks that carry its label
+    or name it in their title, blocked ones with their reason, and open asks naming it), '' when none."""
+    said = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])")
+    tags = {f"schedule_fix:{name}", LABEL + name}
+    lines = [f"- task #{t['id']} ({t['status']}): {t['title']}"
+             + (f"; blocked: {t['blocked_reason']}" if t["status"] == "blocked" and t["blocked_reason"] else "")
+             for t in db.q("SELECT id, title, status, labels, blocked_reason FROM tasks WHERE status NOT IN "
+                           "('done','failed','cancelled') AND (instr(title, ?) > 0 OR instr(labels, ?) > 0) "
+                           "ORDER BY id", (name, name))
+             if said.search(t["title"] or "") or tags & set(task_labels(t))]
+    lines += [f"- open ask {a['id']}: {(a['text'] or '')[:300]}"
+              for a in db.q("SELECT id, text FROM messages WHERE direction='out' AND kind='ask' AND handled=0 "
+                            "ORDER BY id") if said.search(a["text"] or "")]
+    return ("\n\nOther unfinished work on this (an earlier owner or a pending request): build on it and never "
+            "undo it; hand off naming it if it already covers this failure.\n" + "\n".join(lines)) if lines else ""
 
 
 def has_open_task(db: DB, name: str) -> bool:
@@ -1427,7 +1451,7 @@ def _escalate(host: Any, name: str, spec: dict, st: dict, now: float, why: str) 
     db = host.p.db
     # The daemon may have queued a schedule_fix task for the same failure (a check exiting an error
     # code): adopt it, one task per failing check.
-    t = recovery_owner(db, name)
+    t = open_task(db, name) or open_task(db, name, f"schedule_fix:{name}")
     if t is None:
         fix = spec.get("fix") or "(none)"
         spec_text = (
@@ -1450,6 +1474,7 @@ def _escalate(host: Any, name: str, spec: dict, st: dict, now: float, why: str) 
             "hand off once the check reports the known outage.")
         if spec.get("self_fix_note"):
             spec_text += f"\n\nProject note for this check:\n{spec['self_fix_note']}"
+        spec_text += related_work(db, name)
         tid = db.add_task(f"Self-fix: heal check {name} failing", spec_text, kind="work", priority=1,
                           origin="daemon", labels=[LABEL + name])
     else:
