@@ -6796,7 +6796,10 @@ def test_the_spill_health_probe_imports_without_the_user_site_even_behind_a_wrap
     (tmp_path / "python3").chmod(0o755)
     drop = ["sh", "-c", 'PYTHONNOUSERSITE=; export PYTHONNOUSERSITE; exec "$@"', "wrap"]
     for wrap in ([], drop):
-        line = next(ln for ln in spillhealth.script(wrap).splitlines() if ln.startswith("out=$("))
+        lines = spillhealth.script(wrap).splitlines()
+        start = next(i for i, ln in enumerate(lines) if ln.startswith("out=$("))
+        line = "\n".join(lines[start:next(i for i in range(start, len(lines)) if lines[i].endswith("rc=$?")) + 1])
+        line = line.rsplit("; rc=$?", 1)[0]   # the probe's command substitution, which may span lines
         # Without the pinned checks env a check on a spill host runs under: its bin would go first on PATH.
         run_env = {k: v for k, v in os.environ.items() if k != "TTP_CHECKS_ENV_BIN"}
         r = subprocess.run(["sh", "-c", line + '; echo "$out"'], capture_output=True, text=True,
