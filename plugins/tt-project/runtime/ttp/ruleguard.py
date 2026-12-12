@@ -12,7 +12,10 @@ alike) and the GLM shell (glmenv.refusal) ask it. RULES, with the setting each r
   another user's job; scancel of another user's job (by id or -u); and scontrol update of a node's
   state are refused, also inside ssh to a login host (the same ssh runs the query there). -u $USER
   (or ${USER}, $LOGNAME, $(whoami)) is the caller; a job id squeue no longer knows has no live
-  holder. Any other query that fails or times out refuses: the rule never guesses. Set guards.slurm to true on a project that
+  holder. A submit (or an scontrol update of a job's ExcNodeList, NodeList, ReqNodeList or Partition) that may
+  start on a node running another user's job in a partition of lower PriorityTier whose PreemptMode is
+  cancel, requeue or suspend is refused too: Slurm would stop that job to start this one (the nodes
+  are the -w list, else the partition's, minus --exclude). Any other query that fails or times out refuses: the rule never guesses. Set guards.slurm to true on a project that
   uses Slurm; guards.slurm_queue_pinned true also lets an sbatch without --immediate name busy or
   drained nodes, since it only queues. Calls inside wrapper scripts are not seen.
 - landing_push (delivery.push_branch, delivery.fast_forward_also, delivery.mirror_remotes and
@@ -51,6 +54,9 @@ OFF_KEY = "guards.off"
 SLURM_KEY = "guards.slurm"
 FIRES = "ruleguard.jsonl"
 SLURM_PROGS = {"srun", "sbatch", "salloc", "scancel", "scontrol"}
+SUBMIT_PROGS = ("srun", "sbatch", "salloc")
+PREEMPT_MODES = ("cancel", "requeue", "suspend")
+JOB_UPDATE_KEYS = {"excnodelist": "exclude", "nodelist": "nodes", "reqnodelist": "nodes", "partition": "partition"}
 SCANCEL_VALUE_OPTS = {"-A", "-M", "-n", "-p", "-q", "-R", "-s", "-t", "-u", "-w"}
 QUERY_TIMEOUT_S = 15
 CALLER = {"$USER", "${USER}", "$LOGNAME", "${LOGNAME}", "$(whoami)", "`whoami`", "$(id -un)", "`id -un`"}   # -u forms naming the caller
@@ -182,6 +188,88 @@ def _query(prefix: list[str], script: str, env) -> str:
     return got.stdout
 
 
+def _hostlist(spec: str) -> list[str]:
+    """Slurm host names of a list such as `n[01-03,7],m2` (empty or (null): none)."""
+    out, depth, cur = [], 0, ""
+    for ch in spec.strip() + ",":
+        depth += (ch == "[") - (ch == "]")
+        if ch == "," and not depth:
+            if m := re.fullmatch(r"(.*?)\[([^\]]*)\](.*)", cur):
+                for part in m.group(2).split(","):
+                    lo, _, hi = part.partition("-")
+                    width = len(lo)
+                    for n in range(int(lo), int(hi or lo) + 1):
+                        out += _hostlist(f"{m.group(1)}{str(n).zfill(width)}{m.group(3)}")
+            elif cur and cur != "(null)":
+                out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return out
+
+
+def _fields(text: str) -> dict[str, str]:
+    """The first of each KEY=value word of one `scontrol ... -o` line."""
+    out: dict[str, str] = {}
+    for w in text.split():
+        if "=" in w:
+            out.setdefault(*w.split("=", 1))
+    return out
+
+
+def _preempt_spec(prog: str, args: list[str]) -> dict | None:
+    """What a submit or a job update lets a job run on: partitions, -w nodes, excluded nodes and (for an
+    update) the job id and the fields it sets; None when the call decides none of that."""
+    if prog in SUBMIT_PROGS:
+        csv = lambda short, long: [x for v in _opt(args, short, long) for x in v.split(",")]   # noqa: E731
+        return {"partition": csv("-p", "--partition"), "nodes": csv("-w", "--nodelist"), "exclude": csv("-x", "--exclude")}
+    pairs = [(a.split("=", 1)[0].lower(), a.split("=", 1)[1]) for a in args if "=" in a]
+    sets = {JOB_UPDATE_KEYS[k]: v for k, v in pairs if k in JOB_UPDATE_KEYS}
+    job = next((v for k, v in pairs if k in ("job", "jobid")), "")
+    if args[:1] == ["update"] and job and sets:
+        return {"job": job, **{k: v.split(",") for k, v in sets.items()}}
+    return None
+
+
+def _preempts(prefix: list[str], spec: dict, env) -> str | None:
+    """The nodes where the job could start by stopping another user's lower-tier job, or None. A query
+    or a table that cannot be read refuses: the rule never guesses."""
+    q = shlex.quote
+    script = "id -un && echo @@ && scontrol show partition -o && echo @@ && squeue -h -t R -o '%N|%u|%P'"
+    if spec.get("job"):
+        script += f" && echo @@ && scontrol show job {q(spec['job'])} -o"
+    try:
+        me, table, running, *job = (p.strip() for p in _query(prefix, script, env).split("@@"))
+        parts = {f["PartitionName"]: f for f in map(_fields, table.splitlines()) if "PartitionName" in f}
+        cur = _fields(job[0]) if job else {}
+        want = {k: _hostlist(",".join(spec[k])) if k in spec else _hostlist(cur.get(field, ""))
+                for k, field in (("nodes", "ReqNodeList"), ("exclude", "ExcNodeList"))}
+        names = [p for p in spec["partition"] if p] if "partition" in spec else cur.get("Partition", "").split(",")
+        names = [p for p in names if p] or [n for n, f in parts.items() if f.get("Default") == "YES"]
+        if not names:
+            raise ValueError("no partition")
+        hit: dict[str, set[str]] = {}
+        for name in names:
+            tier = int(parts[name]["PriorityTier"])
+            nodes = set(_hostlist(parts[name]["Nodes"]))
+            eligible = (set(want["nodes"]) & nodes if want["nodes"] and nodes else set(want["nodes"]) or nodes) - set(want["exclude"])
+            for row in running.splitlines():
+                held, user, part = row.split("|")
+                here = eligible & set(_hostlist(held))
+                if here and user != me and int(parts[part]["PriorityTier"]) < tier \
+                        and any(m in parts[part]["PreemptMode"].lower() for m in PREEMPT_MODES):
+                    hit.setdefault(part, set()).update(here)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError):
+        return ("slurm_nodes (guards.slurm): the partitions and running jobs could not be read, so whether this call would "
+                "preempt another user's job is unknown and it is refused; retry, or name nodes the queue can confirm")
+    if hit:
+        nodes = sorted(set().union(*hit.values()))
+        return (f"slurm_nodes (guards.slurm): this job may start on nodes {', '.join(nodes)} where another user runs jobs in "
+                f"partition {', '.join(sorted(hit))} of lower priority that Slurm would stop to start it; add those nodes "
+                "to --exclude (ExcNodeList) before submitting or widening")
+    return None
+
+
 def _scancel_callers(command) -> bool | None:
     """Whether every unquoted `-u $(...)` inside a scancel's own text (a command's text ends at
     ; && || | or a line break) is the caller's own name; None when there is none. Read over the whole
@@ -205,7 +293,11 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
             if low[:1] == ["update"] and any(a.startswith("nodename=") for a in low) and any(a.startswith("state=") for a in low):
                 return ("slurm_nodes (guards.slurm): scontrol update of a node's state changes it for every user; "
                         "leave node states to the cluster's admins")
+            if (spec := _preempt_spec(prog, args)) and (why := _preempts(prefix, spec, env)):
+                return why
             continue
+        if (spec := _preempt_spec(prog, args)) and (why := _preempts(prefix, spec, env)):
+            return why
         queued = prog == "sbatch" and not any(a == "-I" or a.startswith("--immediate") for a in args)
         nodes = "" if queued and g.get("slurm_queue_pinned") else ",".join(_opt(args, "-w", "--nodelist"))
         if prog == "scancel":

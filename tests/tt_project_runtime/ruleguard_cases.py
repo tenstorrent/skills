@@ -9,7 +9,12 @@ RG_FAKE_SSH = '#!/bin/bash\necho "$@" >> "$FAKE_SLURM/ssh.log"\neval "${@: -1}"\
 RG_FAKE_SQUEUE = ('#!/bin/sh\ncase "$*" in *" -j "*)\n'
                   '  [ -e "$FAKE_SLURM/gone" ] && { echo "slurm_load_jobs error: Invalid job id specified" >&2; exit 1; }\n'
                   '  [ -e "$FAKE_SLURM/jobs-broken" ] && { echo "slurm_load_jobs error: Unable to contact slurm controller" >&2; exit 1; }\n'
-                  '  cat "$FAKE_SLURM/job" ;; *) cat "$FAKE_SLURM/nodes" ;; esac\n')
+                  '  cat "$FAKE_SLURM/job" ;; *"%N|%u|%P"*) cat "$FAKE_SLURM/running" ;; *) cat "$FAKE_SLURM/nodes" ;; esac\n')
+RG_FAKE_SCONTROL = ('#!/bin/sh\n[ -e "$FAKE_SLURM/scontrol-broken" ] && exit 1\n'
+                    'case "$*" in "show partition"*) cat "$FAKE_SLURM/partitions" ;; "show job"*) cat "$FAKE_SLURM/jobinfo" ;; esac\n')
+RG_PARTITIONS = ("PartitionName=shared Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL Default=YES\n"
+                 "PartitionName=other Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL\n"
+                 "PartitionName=mine Nodes=node[1-9] PriorityTier=2 PreemptMode=CANCEL\n")
 RG_FAKE_SINFO = '#!/bin/sh\n[ -e "$FAKE_SLURM/broken" ] && exit 1\ncat "$FAKE_SLURM/sinfo"\n'
 
 
@@ -23,11 +28,12 @@ def rule_home(tmp_path, monkeypatch):
     home, work, run, fake, acct = (tmp_path / n for n in ("h", "w", "run", "fake", "acct"))
     for d in (home / ".config" / "gh", work, run, fake / "bin", acct):
         d.mkdir(parents=True)
-    for name, text in (("ssh", RG_FAKE_SSH), ("squeue", RG_FAKE_SQUEUE), ("sinfo", RG_FAKE_SINFO)):
+    for name, text in (("ssh", RG_FAKE_SSH), ("squeue", RG_FAKE_SQUEUE), ("sinfo", RG_FAKE_SINFO), ("scontrol", RG_FAKE_SCONTROL)):
         (fake / "bin" / name).write_text(text)
         (fake / "bin" / name).chmod(0o755)
-    for name in ("nodes", "job", "sinfo"):
+    for name in ("nodes", "job", "sinfo", "running", "jobinfo"):
         (fake / name).write_text("")
+    (fake / "partitions").write_text(RG_PARTITIONS)
     for var, val in (("HOME", home), ("XDG_CONFIG_HOME", home / ".config"), ("GH_CONFIG_DIR", home / ".config" / "gh"),
                      ("TTP_RUN_DIR", run), ("FAKE_SLURM", fake), ("PATH", f"{fake / 'bin'}:{os.environ['PATH']}")):
         monkeypatch.setenv(var, str(val))
@@ -161,6 +167,63 @@ def test_slurm_nodes_refuses_when_the_queue_cannot_be_read(rule_home):
     (rule_home.fake / "broken").write_text("")
     why = _rg_deny("srun -w node7 hostname", rule_home.work)
     assert why and "could not tell who holds node7" in why
+
+
+def test_slurm_nodes_refuses_a_submit_that_may_preempt_another_users_lower_tier_job(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "running").write_text(f"node[3-4]|someone-else|other\nnode5|{rule_home.me}|other\n")
+    for cmd in ("sbatch -p mine job.sh", "srun --partition=mine -N1 hostname", "ssh login 'salloc -p mine -w node[3,6]'"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "node3" in why and "partition other" in why and "--exclude" in why, (cmd, why)
+    assert "node4" in _rg_deny("sbatch -p mine job.sh", rule_home.work) and "node5" not in _rg_deny("sbatch -p mine job.sh", rule_home.work)
+    # the same tier, our own job, an excluded node, a node the -w list leaves out and a lower-tier submit all pass
+    assert _rg_deny("sbatch -p other job.sh", rule_home.work) is None
+    assert _rg_deny("sbatch -p mine -x node[3-4] job.sh", rule_home.work) is None
+    assert _rg_deny("sbatch -p mine --exclude=node3 --exclude=node4 job.sh", rule_home.work) is None
+    assert _rg_deny("srun -p mine -w node5 hostname", rule_home.work) is None
+    assert _rg_deny("sbatch job.sh", rule_home.work) is None   # the default partition is the lower tier
+    (rule_home.fake / "running").write_text(f"node5|{rule_home.me}|other\n")
+    assert _rg_deny("sbatch -p mine job.sh", rule_home.work) is None
+
+
+def test_slurm_nodes_ignores_a_lower_tier_job_whose_partition_is_not_preempted(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "partitions").write_text(RG_PARTITIONS.replace("other Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL",
+                                                                     "other Nodes=node[1-9] PriorityTier=1 PreemptMode=OFF"))
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    assert _rg_deny("sbatch -p mine job.sh", rule_home.work) is None
+
+
+def test_slurm_nodes_refuses_a_job_update_that_widens_onto_a_preemptable_node(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    (rule_home.fake / "jobinfo").write_text(f"JobId=77 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) "
+                                            "ExcNodeList=node[1-4] Command=/bin/job.sh a=b\n")
+    why = _rg_deny("scontrol update jobid=77 ExcNodeList=node[1-2]", rule_home.work)
+    assert why and "node3" in why and "--exclude" in why
+    assert "node3" in _rg_deny("ssh login 'scontrol update JobId=77 ExcNodeList=node1,node2,node4'", rule_home.work)
+    assert "node3" in _rg_deny("scontrol update job=77 Partition=mine ExcNodeList=", rule_home.work)
+    assert _rg_deny("scontrol update jobid=77 ExcNodeList=node[1-4]", rule_home.work) is None   # narrowing keeps node3 out
+    assert _rg_deny("scontrol update jobid=77 TimeLimit=10", rule_home.work) is None   # sets none of the fields
+    assert _rg_deny("scontrol update jobid=77 Partition=other ExcNodeList=", rule_home.work) is None   # a same-tier partition
+    assert _rg_deny("scontrol show job 77", rule_home.work) is None
+
+
+def test_slurm_nodes_refuses_a_preemption_check_the_cluster_cannot_answer(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "scontrol-broken").write_text("")
+    for cmd in ("sbatch -p mine job.sh", "scontrol update jobid=77 ExcNodeList=node1"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "could not be read" in why, (cmd, why)
+    (rule_home.fake / "scontrol-broken").unlink()
+    (rule_home.fake / "running").write_text("node3|someone-else|gone\n")   # a partition the table lacks
+    assert "could not be read" in _rg_deny("sbatch -p mine job.sh", rule_home.work)
+
+
+def test_slurm_hostlist_expands_ranges():
+    from ttp import ruleguard
+    assert ruleguard._hostlist("n[01-03,7],m2,(null)") == ["n01", "n02", "n03", "n7", "m2"]
+    assert ruleguard._hostlist("a0[6-9]u[02,08]") == ["a06u02", "a06u08", "a07u02", "a07u08", "a08u02", "a08u08", "a09u02", "a09u08"]
 
 
 def test_slurm_nodes_stays_off_until_the_project_turns_it_on(rule_home):

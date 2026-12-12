@@ -7,7 +7,9 @@ Other people share the cluster's nodes. Hold a node only while work runs on it.
 - Get nodes only through the scheduler (`sbatch`, or `srun` for one command). Never ssh into a
   node you hold no allocation for, and never start work on one that way.
 - Never take a node that is allocated, drained, reserved for others or down, and never cancel,
-  preempt, join or share another user's allocation.
+  preempt, join or share another user's allocation. A pending job in a higher-priority partition
+  preempts lower-priority jobs on every node it may use, so exclude (`--exclude`, `ExcNodeList`) the
+  nodes running other teams' jobs before submitting or widening a job's node list.
 - Submit the whole run as one batch job that ends itself, with `--time` set to the expected run
   time plus a small margin, never the partition maximum. No interactive or no-shell allocation
   (`salloc --no-shell`) kept for later steps, and no job that waits on another task, a review, a
