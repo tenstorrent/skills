@@ -126,7 +126,7 @@ def test_check_env_turns_the_user_site_off_and_fronts_the_pinned_env(tmp_path, m
     env = push.check_env("task", "", str(tmp_path), lock=lock)
     info = runnerenv.ensure(lock)
     assert env["PYTHONNOUSERSITE"] == "1" and "PIP_USER" not in env and env["TTP_CHECKS_PYTHON_ENV"] == info["key"]
-    assert env["PATH"].split(os.pathsep)[0] == str(Path(info["path"]) / "bin")
+    assert env["PATH"].split(os.pathsep)[1] == str(Path(info["path"]) / "bin"), "after the device stubs"
 
 
 @pytest.mark.parametrize("inside", [False, True])

@@ -72,10 +72,12 @@ def _ledger(monkeypatch):
 
 def test_shimmed_crontab_systemctl_and_reboot_under_ttp_checks_leave_the_host_untouched_and_are_reported(
         tmp_path, monkeypatch):
-    from ttp import hoststate, push
+    from ttp import devstub, hoststate, push
     _, tabf, units = _fake_host(tmp_path, monkeypatch, "0 1 * * * keep\n")
     env = push.check_env("checks", run_dir=str(tmp_path / "run"))
-    assert env.get(hoststate.MARKER) and env["PATH"].split(os.pathsep)[0].endswith("bin")
+    first, shims = env["PATH"].split(os.pathsep)[:2]
+    assert first == env[devstub.BIN_ENV] and shims.endswith("bin"), "the device stubs, then the host shims"
+    assert env.get(hoststate.MARKER)
     assert env[hoststate.MARKER].startswith(str(tmp_path)), "its own store, not the session's shared one"
     log = tmp_path / "checks.log"
     script = ("echo '@reboot evil' | crontab - && crontab -l | grep -q evil && "
