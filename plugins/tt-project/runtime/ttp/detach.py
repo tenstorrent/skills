@@ -210,14 +210,15 @@ class CheckArgs(NamedTuple):
     after: int
 
 
-# A shell redirect operator, alone or with its fd (`>`, `>>`, `<`, `2>`, `&>`, `>&`): the command's own words end there.
+# A shell redirect operator, alone or with its fd (`>`, `>>`, `<`, `2>`, `&>`, `>&`), as the probe's tokenizer splits it.
 _REDIRECT = re.compile(r"\d*&?[<>][<>&|]*")
 
 
 def parse_check(words: list[str], start: int = 0) -> tuple[dict[str, str], list[str], str | None]:
     """The one parse of a `detach --check` argument list, for the CLI and every reader of a probe: (options,
     checked paths, the first fault in the CLI's words or None). Options count anywhere; paths only from
-    `start` on; reading stops at a fault or a shell redirect, whose lone fd digit (`2>`) is no path."""
+    `start` on; reading stops at a fault. A shell redirect, its target and its lone fd digit (`2>`) are no words
+    of the check (shortcut: a job named `2` written just before `>` reads as that fd)."""
     opts: dict[str, str] = {}
     paths: list[str] = []
     i = 0
@@ -227,7 +228,8 @@ def parse_check(words: list[str], start: int = 0) -> tuple[dict[str, str], list[
         if _REDIRECT.fullmatch(w):
             if paths and i > start and words[i - 1] == paths[-1] and paths[-1].isdigit():
                 paths.pop()
-            break
+            i += 2   # the operator and its target: no words of the check
+            continue
         if key in ("--rows", "--after", "--host", "--mirror"):
             if not eq:
                 if i + 1 >= len(words):
