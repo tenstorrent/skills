@@ -8863,6 +8863,18 @@ class Daemon:
             if fb and fb.get("fallback") in (*route.FAULTS, *route.RUN_CAUSES, route.BOUNCE) \
                     and r.get("provider") == fb.get("to"):
                 summary = route.fallback_line(r["id"], fb)
+        if status == "ok" and rstatus == "done" and isinstance(result, dict):
+            # Its own detached jobs still run and the hand-off names none: a done task's jobs are stopped,
+            # so the hand-off is held as a wait on them, and the coordinator told, never losing them silently.
+            from . import jobstop
+            if lost := jobstop.unclaimed_jobs(self.p, task["id"], result):
+                probe = locks.job_probe(lost, push._own_ttp(self.p))
+                result = {**result, "status": "waiting", "retry_when": probe, "done_held_for_jobs": True,
+                          "wake_tier": "standard", "waiting_for": f"its {len(lost)} detached job(s) to end"}
+                rstatus = "waiting"
+                jobstop.hold_done(self.p, task["id"], lost)
+                log(self.p, f"task {task['id']} hand-off: done with {len(lost)} live detached job(s) it does not "
+                            f"name; held as waiting on {probe[:300]}")
         if status == "ok" and rstatus == "blocked" and isinstance(result, dict):
             # Its own detached jobs still run: the task is not blocked but waiting on them, and they keep
             # running (jobstop reaps only a done or ended task's jobs). It keeps its own retry_when, else

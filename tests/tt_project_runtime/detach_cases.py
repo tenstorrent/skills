@@ -1361,6 +1361,45 @@ def test_handed_off_6_a_blocked_hand_off_with_live_jobs_is_recorded_waiting(env,
         _end_group(pgid)
 
 
+def test_handed_off_6b_a_done_hand_off_with_unnamed_live_jobs_is_held_waiting_and_the_coordinator_told(env, tmp_path):
+    """A done hand-off while its own detached jobs run and none is named is recorded as waiting on them (the
+    sweep leaves them) with one queued event per job; a job it names keeps it done; once the jobs ended, done is done."""
+    from ttp import jobstop, locks as lk
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage
+    p = make(env)
+    broker = _stub_broker(tmp_path)
+    tid = p.db.add_task("done", "s", kind="work", tier="standard", origin="user")
+    rc, pgid = _locked_job(p, tid, broker, status="running")
+    try:
+        d = Daemon(p.base)
+        def hand_off(res):
+            p.db.update_task(tid, status="running")
+            (rc.parent / "result.json").write_text(json.dumps(res))
+            d._finish_worker({"task": tid, "note": None, "dir": str(rc.parent)}, RunUsage(final_text="bye"), "ok", rc.parent)
+            return p.db.task(tid), json.loads(p.db.task(tid)["result"])
+        t, got = hand_off({"status": "done", "summary": "finished; the lane runs on"})
+        assert t["status"] == "queued" and got["status"] == "waiting" and got["done_held_for_jobs"], (t["status"], got)
+        assert got["retry_when"] == lk.job_probe([rc], got["retry_when"].split(" detach")[0])
+        assert got["summary"] == "finished; the lane runs on" and got["wake_tier"] == "standard"
+        (e,) = p.db.q("SELECT * FROM events WHERE kind=?", (jobstop.HELD_EVENT,))
+        assert e["status"] == "queued" and e["task"] == tid and str(rc) in e["text"]
+        assert jobstop.sweep(p) == []
+        _no_signal_and_alive(p, pgid, rc)
+        # The same hand-off again adds no second event; one that names the job is plain done.
+        hand_off({"status": "done", "summary": "again"})
+        assert len(p.db.q("SELECT id FROM events WHERE kind=?", (jobstop.HELD_EVENT,))) == 1
+        t, got = hand_off({"status": "done", "summary": "x", "retry_when": f"ls {rc.parent.name}/{rc.name}"})
+        assert t["status"] == "done" and got["status"] == "done", (t["status"], got)
+        # Once the job ended, a done hand-off is done.
+        _end_group(pgid)
+        assert _wait_for(lambda: not jobstop.running(rc))
+        t, got = hand_off({"status": "done", "summary": "finished"})
+        assert t["status"] == "done" and "done_held_for_jobs" not in got
+    finally:
+        _end_group(pgid)
+
+
 def test_handed_off_7_a_waiting_queued_or_running_task_keeps_its_jobs(env, tmp_path):
     """A task still alive keeps its jobs whatever its stored hand-off text says (even a stale done)."""
     from ttp import jobstop

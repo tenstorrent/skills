@@ -271,8 +271,8 @@ def handoff_warning(path: Path) -> str | None:
 
 def live_job_warning(run_dir: Path) -> tuple[str | None, Callable[[], None] | None]:
     """Before a `done` hand-off is taken: the live detached jobs of this run it does not name
-    (jobstop.names_job), which the daemon stops once it is done, with how to keep or stop each; and a
-    callback recording that this set was told, so the same set is told once. (None, None) when none."""
+    (jobstop.names_job), which the daemon holds the task open for once it is done, with how to name or
+    stop each; and a callback recording that this set was told, so the same set is told once. (None, None) when none."""
     from . import jobstop
     try:
         data = json.loads((run_dir / RESULT_FILE).read_text())
@@ -287,11 +287,12 @@ def live_job_warning(run_dir: Path) -> tuple[str | None, Callable[[], None] | No
     except OSError:
         pass
     jobs = "; ".join(f"{Path(rc).stem} ({Path(rc).parent.name}/{Path(rc).stem})" for rc in left)
-    return (f"tt-project: your hand-off is `done` while {len(left)} detached job(s) of this run still run and "
+    msg = (f"tt-project: your hand-off is `done` while {len(left)} detached job(s) of this run still run and "
             f"no retry_when, on_pass_cmd or next_step names them: {jobs[:800]}. Once a done hand-off is taken "
-            f"the daemon stops each such job. To keep one, hand off `waiting` with a retry_when naming "
-            f"<run>/<name> (or name it in next_step); to end one, `ttp detach --stop <name> --why ...`. If they "
-            f"may be stopped, stop again as you are."), lambda: (run_dir / STOP_JOBS_FILE).write_text("\n".join(left))
+            f"the daemon keeps the task open waiting on them, never stops them. To wait on one yourself, hand off "
+            f"`waiting` with a retry_when naming <run>/<name> (or name it in next_step); to end one, "
+            f"`ttp detach --stop <name> --why ...`. If they should keep running, hand off as you are.")
+    return msg, lambda: (run_dir / STOP_JOBS_FILE).write_text("\n".join(left))
 
 
 def _result_change(run_dir: Path) -> tuple[str | None, Callable[[], None] | None]:

@@ -1424,9 +1424,8 @@ def _sweep_handed_off(p: Project, now: float) -> list[dict]:
         if live := _live_jobs(Path(row["dir"])):
             tasks.setdefault(row["id"], (row["status"], load_result(row["result"]), []))[2].extend(live)
     for tid, (status, result, jobs) in tasks.items():
-        kept = [rc for rc in jobs if names_job(result, rc)]
         for rc in jobs:
-            if rc in kept or waited_on(p, rc) is not None:
+            if names_job(result, rc) or waited_on(p, rc) is not None:
                 continue
             if said := mentions_job(result, rc):
                 _kept_mentioned(p, tid, rc, said)
@@ -1434,6 +1433,34 @@ def _sweep_handed_off(p: Project, now: float) -> list[dict]:
             if r := end(p, rc, f"task #{tid} handed off {status}", tid, "jobstop.sweep_handed_off"):
                 out.append(r)
     return out
+
+
+HELD_EVENT = "done_held_jobs"
+
+
+def unclaimed_jobs(p: Project, task: int, result: dict) -> list[Path]:
+    """The live detached jobs of this task a done hand-off `result` leaves to the sweep: none of its
+    retry_when, on_pass_cmd, on_pass or next_step names it (names_job), no open task waits on it and the
+    hand-off's prose does not mention it (mentions_job: those are kept, with an event, by the sweep)."""
+    return [rc for rc in task_live_jobs(p, task)
+            if not names_job(result, rc) and waited_on(p, rc) is None and mentions_job(result, rc) is None]
+
+
+def hold_done(p: Project, task: int, rcs: list[Path]) -> None:
+    """Queue one event per job: task `task` handed off done while the detached job still runs and unnamed,
+    so the daemon kept the task open waiting on it (a done task's jobs are stopped, silently to the worker)."""
+    for rc in rcs:
+        fp = f"{HELD_EVENT}:{rc}"
+        if p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
+            continue
+        text = (f"task #{task} handed off done while its detached job {rc.stem} still runs ({rc}) and its "
+                f"hand-off names it in no retry_when or next_step, so the task was kept waiting on it instead "
+                f"of the job being stopped. Let it finish, or stop it with `ttp detach --stop {rc} --why ...` "
+                f"(the task then finishes on its own).")
+        p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status,task) "
+               "VALUES(?,?,?,?,?,?,?,?,?)",
+               (time.time(), f"task:{task}", HELD_EVENT, fp, "normal", text,
+                json.dumps({"task": task, "rc": str(rc)}), "queued", task))
 
 
 def _kept_mentioned(p: Project, tid: int, rc: Path, said: str) -> None:
