@@ -719,3 +719,35 @@ def test_stalegate_a_reason_change_while_the_item_is_still_queued_raises_one_new
     for i in range(5):
         stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 60 * (i + 1))
     assert len(_sg_events(p)) == 2 and len(_sg_events(p, "queued")) == 1
+
+
+def test_stalegate_course_check_has_one_line_per_outage_record(env, monkeypatch):
+    """Three tasks and a promise held by one outage record make one Course check line naming all of them, not
+    one line per task; a gate that is not an outage record keeps its own line."""
+    from ttp import stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    tids, oid, now = _sg_outage_world(p)
+    lines = [x for x, _ in stalegates.course_lines(p.db, _SG_CFG, now + _SG_OLD)]
+    assert len(lines) == 1, lines
+    assert all(f"#{t}" in lines[0] for t in tids) and f"promise {oid}" in lines[0]
+    assert "stale_gate-outage-box-c" in lines[0]
+    assert len({i for _, i in stalegates.course_lines(p.db, _SG_CFG, now + _SG_OLD)}) == 1
+
+
+def test_stalegate_outage_item_still_queued_leaves_out_holders_muted_since(env, monkeypatch):
+    """A queued outage item whose every holder is muted afterwards is swept away (not kept live and listing
+    the muted holders); a holder muted while others remain drops out of the still-queued item's text."""
+    from ttp import screen, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    tids, oid, now = _sg_outage_world(p)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    assert all(f"task #{t} " in _sg_events(p, "queued")[0]["text"] for t in tids)
+    screen.mute(p.db, "daemon:stale_gate", f"task #{tids[1]} ", 12, why="known", now=now + _SG_OLD)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 60)
+    assert f"task #{tids[1]} " not in _sg_events(p, "queued")[0]["text"]
+    for name in ("task #", f"promise {oid}"):
+        screen.mute(p.db, "daemon:stale_gate", name, 12, why="known", now=now + _SG_OLD + 60)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 120)
+    assert _sg_events(p, "queued") == []

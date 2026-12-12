@@ -375,11 +375,15 @@ def _raise(db, f: dict, now: float, chat: str) -> bool:
     return _post_item(db, now, fp, text, data, int(tasks[0]))
 
 
-def _muted(db, text: str, now: float) -> bool:
-    """Whether an active mute on daemon:stale_gate names this holder: its id as `task #<id> ` or `promise <id> `, or its
-    per-item key (what a mute set before the grouping matched)."""
-    from .screen import count_muted
-    return bool(count_muted(db, f"daemon:{KIND}", text, "high", now))
+def _outage_of(db, pr: dict, held: dict[int, dict]) -> str | None:
+    """The one machine whose outage record holds a promise's owners (`held`: task -> finding), if every owner is
+    held by it or can never run."""
+    by = [held[i] for i in pr["owners"] if i in held]
+    if by and len({f["machine"] for f in by}) == 1 and all(
+            i in held or (db.task(i) or {}).get("status", "gone") in ("failed", "cancelled", "gone")
+            for i in pr["owners"]):
+        return by[0]["machine"]
+    return None
 
 
 def _open_episodes(db, now: float, groups: dict[str, str]) -> dict[str, int]:
@@ -433,6 +437,7 @@ def _raise_outage(db, alias: str, ep: int, held: list[dict], oids: list[dict], r
 def sweep(p, cfg: dict, now: float | None = None) -> list[str]:
     """One pass: fix what is safe, raise the rest once, settle raised events whose gate is gone. Returns the
     fingerprints of the items raised or fixed."""
+    from .screen import count_muted
     now = time.time() if now is None else now
     db, done = p.db, []
     found = findings(db, cfg, now)
@@ -467,11 +472,8 @@ def sweep(p, cfg: dict, now: float | None = None) -> list[str]:
                 continue
             except ValueError:
                 pass
-        by = [held[i] for i in pr["owners"] if i in held]
-        if by and len({f["machine"] for f in by}) == 1 and all(
-                i in held or (db.task(i) or {}).get("status", "gone") in ("failed", "cancelled", "gone")
-                for i in pr["owners"]):
-            groups[by[0]["machine"]]["oids"].append(pr)   # its owners wait on one outage: part of that item
+        if machine := _outage_of(db, pr, held):
+            groups[machine]["oids"].append(pr)   # its owners wait on one outage: part of that item
             continue
         f = {"oid": pr["oid"], "task": pr["owners"][0], "owners": pr["owners"], "cause": "promise", "ident": "owners",
              "since": pr["since"], "gate": f"all its owners cannot run ({pr['why']})",
@@ -481,12 +483,15 @@ def sweep(p, cfg: dict, now: float | None = None) -> list[str]:
             done.append(f"{pr['oid']}:promise")
     eps = _open_episodes(db, now, {a: g["reason"] for a, g in groups.items()})
     for alias, g in groups.items():
-        live.add(f"{KIND}:outage:{alias}:{eps[alias]}")
+        # a mute on daemon:stale_gate names a holder by its id (`task #<id> `, `promise <id> `) or its per-item key
         tasks = [{"task": f["task"], "fix": f["fix"], "title": (db.task(f["task"]) or {}).get("title") or ""}
-                 for f in g["held"] if not _muted(db, f"task #{f['task']} {key(f['task'])} {f['gate']}", now)]
-        g["oids"] = [o for o in g["oids"] if not _muted(db, f"promise {o['oid']} {key(o['oid'])} {o['why']}", now)]
+                 for f in g["held"]
+                 if not count_muted(db, f"daemon:{KIND}", f"task #{f['task']} {key(f['task'])} {f['gate']}", "high", now)]
+        g["oids"] = [o for o in g["oids"]
+                     if not count_muted(db, f"daemon:{KIND}", f"promise {o['oid']} {key(o['oid'])} {o['why']}", "high", now)]
         if not tasks and not g["oids"]:
             continue
+        live.add(f"{KIND}:outage:{alias}:{eps[alias]}")
         if _raise_outage(db, alias, eps[alias], tasks, g["oids"], g["reason"], now, "all"):
             done.append(f"outage:{alias}")
     for ev in db.q("SELECT id, fingerprint FROM events WHERE kind=? AND status='queued'", (KIND,)):
@@ -510,11 +515,34 @@ def tick(daemon, every_s: float = 60) -> None:
 
 def course_lines(db, cfg: dict, now: float) -> list[tuple[str, str]]:
     """(Course check line, identity) per task or promise that has sat over the threshold behind a held, lent
-    or down machine, a dead dependency or a gate with no reason: the check that fails when it happens."""
+    or down machine, a dead dependency or a gate with no reason: the check that fails when it happens. Tasks and
+    promises held by one machine's outage record share one line, as they share one event."""
     found = [f for f in findings(db, cfg, now) if now - f["since"] >= threshold_s(cfg)]
-    out = [(f"- stale gate: #{f['task']} {f['gate']} for {int((now - f['since']) / 60)} min | {f['fix']}; "
-            f"a gate that no longer blocks is dropped, never waited out", f"stale_gate:{f['task']}:{f['ident']}")
-           for f in found]
-    out += [(f"- stale gate: promise {pr['oid']} has no owner that can run ({pr['why']}) | give it a new owner this turn",
-             f"stale_gate:{pr['oid']}") for pr in promises(db, cfg, found, now)]
-    return out
+    held = {f["task"]: f for f in found if f.get("machine")}
+    prom = promises(db, cfg, found, now)
+    groups: dict[str, dict] = {}
+    for f in found:
+        if f.get("machine"):
+            groups.setdefault(f["machine"], {"reason": f["reason"], "since": f["since"], "ids": []})
+    out = []
+    for f in found:
+        if g := groups.get(f.get("machine")):
+            g["ids"].append(f"#{f['task']}")
+            g["since"] = min(g["since"], f["since"])
+            continue
+        out.append((f"- stale gate: #{f['task']} {f['gate']} for {int((now - f['since']) / 60)} min | {f['fix']}; "
+                    f"a gate that no longer blocks is dropped, never waited out", f"stale_gate:{f['task']}:{f['ident']}"))
+    for pr in prom:
+        if machine := _outage_of(db, pr, held):
+            groups[machine]["ids"].insert(0, f"promise {pr['oid']}")
+            continue
+        out.append((f"- stale gate: promise {pr['oid']} has no owner that can run ({pr['why']}) | give it a new owner "
+                    f"this turn", f"stale_gate:{pr['oid']}"))
+    lines = []
+    for alias, g in groups.items():
+        ids, more = g["ids"], len(g["ids"]) - MAX_LISTED
+        lines.append((f"- stale gate: {len(ids)} items wait on {alias}, in a recorded outage ({g['reason'][:120]}) for "
+                      f"{int((now - g['since']) / 60)} min: {'; '.join(ids[:MAX_LISTED])}{f', and {more} more' if more > 0 else ''}"
+                      f" | one answer settles them all: a noop whose `why` names {key(f'outage-{alias}')} and the rule "
+                      f"that holds them", f"stale_gate:outage:{alias}"))
+    return lines + out
