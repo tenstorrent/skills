@@ -306,8 +306,8 @@ def test_check_slot_wait_skips_a_task_the_ready_check_already_raised(env, monkey
 
 
 def _held_urgent_wait(env, monkeypatch):
-    """An urgent task held by the spend gate for an hour, with a custom start_when probe; returns (p, d, tid,
-    wait) where wait() runs one slot-wait check and returns the Urgent wait events."""
+    """An urgent task held by a start hold (stubbed: a gate the live-job check does not know) for an hour;
+    returns (p, d, tid, wait) where wait() runs one slot-wait check and returns the Urgent wait events."""
     p, d, _ = _ready_setup(env, monkeypatch)
     tid = p.db.add_task("opt bench rows", "s", kind="work", tier="light", origin="coordinator", priority=1)
     p.db.x("UPDATE tasks SET created=? WHERE id=?", (time.time() - 3600, tid))
@@ -322,7 +322,7 @@ def _held_urgent_wait(env, monkeypatch):
 
 def test_urgent_wait_skips_a_task_with_a_live_detached_job_of_its_own_whatever_its_gate(env, monkeypatch):
     p, d, tid, wait = _held_urgent_wait(env, monkeypatch)
-    child, _ = _cc_detached_job(p, tid)   # its start_when is a custom probe, which names no job
+    child, _ = _cc_detached_job(p, tid)   # its hold names no job; the real custom-probe gate is in urgent_cases
     try:
         assert wait() == [], "a task at work on its own running job is not held"
     finally:
@@ -332,7 +332,7 @@ def test_urgent_wait_skips_a_task_with_a_live_detached_job_of_its_own_whatever_i
     assert ev["task"] == tid and ev["status"] == "queued" and ev["text"].startswith(f"Urgent wait: #{tid} ")
 
 
-def test_urgent_slot_and_cap_waits_are_counted_not_woken_under_an_observation_mute_on_daemon(env, monkeypatch):
+def test_urgent_and_cap_waits_are_counted_not_woken_under_an_observation_mute_on_daemon(env, monkeypatch):
     from ttp import loadcaps, screen
     p, d, tid, wait = _held_urgent_wait(env, monkeypatch)
     screen.mute(p.db, "daemon", f"Urgent wait: #{tid} ", 4, why="known")

@@ -147,10 +147,13 @@ def test_slot_wait_fires_once_per_urgent_task_only_while_every_slot_is_taken(env
             return _slot_wait_events(p)
 
         assert check(0) == [] and check(5) == [] and check(9) == []
+        from ttp import screen
+        screen.mute(p.db, "daemon", f"Slot wait: #{owner} ", 4, why="known")
         events = check(10)
         assert sorted(e["task"] for e in events) == [owner, urgent], "only obligation owners and priority 1"
         by_task = {e["task"]: e for e in events}
         assert by_task[owner]["severity"] == "high" and by_task[urgent]["severity"] == "normal"
+        assert (by_task[owner]["status"], by_task[urgent]["status"]) == ("muted", "queued"), "a daemon mute counts it"
         text = by_task[owner]["text"]
         assert f"#{owner} " in text and oid in text and "all 1 are taken" in text
         assert f"#{holder} routine work holding the slot (p3, run " in text, "the slot holders with priorities"
