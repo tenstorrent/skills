@@ -12,7 +12,7 @@ own_jobs_run reads) is left
 alone: the root blocker is the thing to name. A check's self-fix task held at dispatch is released on a check result newer than its hold that still fails
 (or after HEAL_WAIT_S with none), and cancelled once that passes (_healed). A task a hard run cap would refuse (runcap.why) is neither
 escalated nor proceeded: its run_cap event is the one signal. A blocked or waiting hold starts no earlier than
-the task's last run ended, so its age is this hold's. selfblock.raise_due runs this once a minute. A task on its own start_when or retry_when probe that runs fine (progress.probe_fine) while a
+the task's last run ended, so its age is this hold's. selfblock.raise_due runs this once a minute. A task on its own start_when or retry_when probe that runs fine (progress.probe_fine) or has had no check yet while a
 detached job of its own runs is shown once as an own-wait (an event only where the hold would otherwise wake) and then settled with
 no event (OWN_WAIT_KEY), until the probe or the job stops being fine."""
 from __future__ import annotations
@@ -98,11 +98,12 @@ def own_jobs_run(db: DB, t: dict, now: float) -> bool:
 
 def probe_on_own_jobs(db: DB, t: dict, now: float) -> bool:
     """The task waits on its own start_when or retry_when probe, which runs fine (progress.probe_fine: not yet,
-    exit 1), while a detached job of its own still runs: it is working on its jobs, not held."""
+    exit 1) or has not had its first check yet (progress.probe_unchecked), while a detached job of its own
+    still runs: it is working on its jobs, not held."""
     from . import detach
     from .jobstop import task_live_jobs
     ns = types.SimpleNamespace(db=db, runs=Path(db.path).parent / "runs")
-    return progress.probe_fine(db, t, now) and any(
+    return (progress.probe_fine(db, t, now) or progress.probe_unchecked(db, t)) and any(
         not detach.step_failures(rc) for rc in task_live_jobs(ns, t["id"], now))   # a failed step is no work going on
 
 

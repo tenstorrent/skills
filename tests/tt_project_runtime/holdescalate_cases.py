@@ -540,3 +540,43 @@ def test_hold_escalate_keeps_a_start_when_deferral_on_its_own_jobs_quiet(env):
     finally:
         child.kill()
         child.wait()
+
+
+def _own_probe_hold(p, now, probe, with_job=True):
+    tid = _he_hold(p, now, 40, "waiting for the soak to finish", title="soak")
+    p.db.update_task(tid, result=json.dumps({"status": "waiting", "retry_when": probe}))
+    p.db.x("UPDATE tasks SET status='waiting', updated=? WHERE id=?", (now - 2400, tid))
+    child = None
+    if with_job:
+        child, rc = _cc_detached_job(p, tid)
+        p.db.x("UPDATE runs SET started=?", (now - 600,))
+    return tid, child
+
+
+def test_hold_escalate_waits_for_the_first_check_of_an_own_probe_while_its_own_job_runs(env):
+    from ttp import holdescalate as he
+    from ttp import progress
+    p = make(env)
+    now = time.time()
+    probe = "test -e /y/ok || exit 1"
+    tid, child = _own_probe_hold(p, now, probe)
+    try:
+        assert he.probe_on_own_jobs(p.db, p.db.task(tid), now), "no verdict yet, own job alive: not held"
+        assert [d["did"] for d in he.run(p.db, {}, now)] == ["shown"]   # the own-wait notice, never a hold notice
+        assert [json.loads(e["data"])["stage"] for e in _he_events(p)] == ["own-wait"]
+        assert p.db.task(tid)["status"] == "waiting"
+        progress.note_probe(p.db, tid, probe, 1, "not yet", now + 10)   # first check: not yet, as before
+        assert he.probe_on_own_jobs(p.db, p.db.task(tid), now + 20)
+        progress.note_probe(p.db, tid, probe, 255, "ssh: unreachable", now + 30)   # a broken probe is no own-wait
+        assert not he.probe_on_own_jobs(p.db, p.db.task(tid), now + 40)
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_hold_escalate_still_escalates_an_unchecked_own_probe_with_no_own_job_alive(env):
+    from ttp import holdescalate as he
+    p = make(env)
+    now = time.time()
+    tid, _ = _own_probe_hold(p, now, "test -e /y/ok || exit 1", with_job=False)
+    assert not he.probe_on_own_jobs(p.db, p.db.task(tid), now)
