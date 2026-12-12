@@ -223,7 +223,14 @@ START_AFTER_RE = (r"^(now|[0-9]+ ?[smhdw]|[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2
                   r"(Z|[+-][0-9]{2}:?[0-9]{2}| [A-Za-z]{2,5})?)$")
 START_WHEN_CHARS = 1000
 START_WHY_CHARS = 200     # the plain words for a start_when probe, shown to the user instead
-MAX_DEFER_S = 365 * 86400
+DAY_S = 86400
+HOUR_S = 3600.0
+MAX_DEFER_S = 365 * DAY_S
+# Clip lengths for text quoted back into a digest, a reason or a probe line.
+QUOTE_CHARS = 200
+LONG_QUOTE_CHARS = 300
+PROBE_CHARS = 160
+SNIPPET_CHARS = 120
 
 # Why an ask cannot be decided by the coordinator itself. Anything else is a judgment call.
 BLOCKING_REASONS = ("access", "funds", "spend", "review", "merge", "irreversible", "restriction", "human")
@@ -754,7 +761,8 @@ RECENT_OUT = 5                       # outbound messages the digest repeats, so 
 # Digest row lengths. Background rows are cut; new events, asks and open-task notes carry decisions.
 NOTE_CHARS = 140
 WAIT_NOTE_CHARS = 320   # a waiting hand-off's note, led by what it waits for
-FINISHED_ROWS, FINISHED_CHARS = 10, 120
+FINISHED_ROWS = 10
+FINISHED_CHARS = 120
 FINISHED_DETAIL = 3                  # newest finished tasks shown with a summary; older ones by title
 TITLE_CHARS = 120
 SENT_CHARS = 100
@@ -943,7 +951,7 @@ def cache_ttl_s(c: dict) -> float:
     """How long the provider keeps the coordinator's prompt cache between turns (coordinator.cache_ttl):
     "auto" (also unset or "") and "1h" write 1h entries; "5m", "off" (the agent's own default) and anything
     else 5 min."""
-    return 3600.0 if cachettl.setting(c) in ("auto", "1h") else 300.0
+    return HOUR_S if cachettl.setting(c) in ("auto", "1h") else 300.0
 
 
 def _last_turn(p: Project) -> float:
@@ -1110,7 +1118,7 @@ def standing_lines(p: Project) -> list[str]:
         lines += [f"## {restriction_source.ADVISORY_HEAD} (they cite no user message, the Brief or a harness gate, so "
                   f"they bind nothing and are never asked about: remove each with charter_update section Restrictions, "
                   f"`quote` it, empty `text`; no user word or `over` needed. Keep one only by resending it with "
-                  f"`source` naming the user's message and quoting their own words)"] + [f"- {clip(x, 300)}" for x in loose]
+                  f"`source` naming the user's message and quoting their own words)"] + [f"- {clip(x, LONG_QUOTE_CHARS)}" for x in loose]
     if code_tasks_may_push(cfg):
         lines.append(f"## Delivery: code tasks may land on {cfg['delivery']['push_branch']} with `ttp push` "
                      f"(delivery.code_tasks_may_push): put the landing in the code task's spec, no separate task")
@@ -1535,14 +1543,14 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
     lines += task_cap_lines(db, p.config(), now, p)
     section("budget", lines)
     lines = []
-    boots = db.boots(now - 86400)
+    boots = db.boots(now - DAY_S)
     if boots:
         at_each = held_at_reboots(boots, p)
         lines.append(f"## Host: {host_line(boots, p)[len('host: '):]}; held at each: {clip(at_each, 600)}")
     disk = db.kv("disk")
     if disk:
         low = db.kv("disk_low")
-        guard = (f"LOW since {(now - float(low.get('since') or now)) / 3600:.1f}h: only question and plan tasks start "
+        guard = (f"LOW since {(now - float(low.get('since') or now)) / HOUR_S:.1f}h: only question and plan tasks start "
                  f"until {disk.get('resume_gb')} GB are free; free space before queueing code work"
                  + (f". {clip(low['usage'], 600)}" if low.get("usage") else "")
                  if low else f"ok (guard below {disk.get('threshold_gb')} GB)")
@@ -1550,7 +1558,7 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
         # Why each is kept matters only when space runs low.
         held = ("; finished tasks' worktrees kept: " + clip(", ".join(f"#{t} ({why})" for t, why in kept.items()), 400)
                 if kept and low else f"; {len(kept)} finished tasks' worktrees kept (hand-off artifacts or open "
-                f"tasks): " + clip(", ".join(f"#{t}" for t in kept), 200) if kept else "")
+                f"tasks): " + clip(", ".join(f"#{t}" for t in kept), QUOTE_CHARS) if kept else "")
         lines.append(f"## Disk: {disk.get('free_gb')} GB free of {disk.get('total_gb')} GB; {guard}{held}")
     from . import selfwatch
     if sw := selfwatch.line(db.kv(selfwatch.KV), now):
@@ -1597,7 +1605,7 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
             if machines.decommissioned_user_pause(name, v, known):
                 lines.append(f"- {name}: the user's pause stays as set (machine decommissioned)")
                 continue
-            lines.append(f"- {name}: paused {(now - float(v.get('since') or now)) / 3600:.1f}h ago by "
+            lines.append(f"- {name}: paused {(now - float(v.get('since') or now)) / HOUR_S:.1f}h ago by "
                          f"{v.get('by') or 'user'}" + (f" in project {v.get('project')} (shared by all projects)"
                                                       if v.get("shared") else "") + (f": {clip(v['reason'], NOTE_CHARS)}" if v.get("reason") else "")
                          + (f" ({end})" if (end := pauseends.describe(v, p, pauseends.passed_at(db, name, v), now))
@@ -1724,11 +1732,11 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
                  + (f" (owns {', '.join(owns[t['id']])})" if owns.get(t["id"]) else ""))
         starts = (starts_text(t, now, where=p, db=db) or handoff_wait(t, now)
                   if t["status"] == "queued" else
-                  f"{(now - in_review[t['id']]) / 3600:.1f}h in review" if t["id"] in in_review else "")
+                  f"{(now - in_review[t['id']]) / HOUR_S:.1f}h in review" if t["id"] in in_review else "")
         if t["status"] in onhost.OPEN_IDLE and (n := jobstop.task_job_count(p, t["id"], now)):
             starts = jobstop.working_text(n) + (f"; {starts}" if starts else "")
         lines.append(f"- #{t['id']} | {t['status']}{f' ({starts})' if starts else ''} | {t['tier']} | p{t['priority']} | "
-                     f"{(now - t['created']) / 3600:.1f}h | {title} | {note}")
+                     f"{(now - t['created']) / HOUR_S:.1f}h | {title} | {note}")
     if advice:
         lines[0] = lines[0][:-1] + f"; {file_overlap.ADVICE})"
     lines += setting_held
@@ -1794,7 +1802,7 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
             f"## Muted observations (as last turn; never wake you{slots}): "
             + "; ".join(f"{m['source']} {m['match']!r}: {int(m['count'])} muted, "
                         + (f"persisting {', '.join(scr.mute_ages(m, now))}, " if scr.mute_ages(m, now) else "")
-                        + f"ends in {max(0.0, (float(m['until']) - now) / 3600):.1f} h" + scr.mute_probe(m)
+                        + f"ends in {max(0.0, (float(m['until']) - now) / HOUR_S):.1f} h" + scr.mute_probe(m)
                         + throughmute.rate_text(m, now) for m in muted))
     # Open asks of any age: one still waits on the user however long ago it was sent.
     lines = []
@@ -1808,7 +1816,7 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
             if isinstance(v, dict) and (at := askauto.due(b["ts"], p.config())):
                 when = f"non-blocking; {askauto.note(v, timefmt.short(at, p, now))}"
             elif v is not None and not isinstance(v, dict) and hours > 0:
-                left = max(0.0, (b["ts"] + hours * 3600 - now) / 3600)
+                left = max(0.0, (b["ts"] + hours * HOUR_S - now) / HOUR_S)
                 when = f"reversible; defaults to its recommendation in {left:.1f}h"
             else:
                 when = "waits for the user"
@@ -1832,7 +1840,7 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
     if sent:
         lines.append("## Recently sent to the user (do not repeat these)")
         for m in reversed(sent):
-            lines.append(f"- {m['kind']} #{m['id']}, {(now - m['ts']) / 3600:.1f}h ago: {clip(m['text'], SENT_CHARS)}")
+            lines.append(f"- {m['kind']} #{m['id']}, {(now - m['ts']) / HOUR_S:.1f}h ago: {clip(m['text'], SENT_CHARS)}")
     section("sent", lines)
     lines = []
     chats = db.q("SELECT id, label, last_active FROM chats ORDER BY last_active DESC LIMIT ?",
@@ -1845,7 +1853,7 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
     for c in chats:   # a chat's own status pace (chatdigest.status_gap_s) shows beside it
         gap = chatdigest.status_gap_s(p.config(), c["id"]) if isinstance(own_gap, dict) and c["id"] in own_gap else 0
         lines.append(f"- {c['id']} ({c['label'] or 'chat'}), active {(now - (c['last_active'] or now)) / 60:.0f} min ago"
-                     + (f", status at most every {gap / 3600:g} h" if gap else ""))
+                     + (f", status at most every {gap / HOUR_S:g} h" if gap else ""))
     lines += [f"- relay: {c}" for c in clash]
     section("chats", lines)
     lines = []
@@ -2176,7 +2184,7 @@ def task_cap_lines(db, cfg: dict, now: float, where=None) -> list[str]:
         if cap <= 0:
             out.append(f"- 24 h cap on {what} ({key}): 0, none can be added until it is raised")
             continue
-        used = len(tasks_made(db, now - 86400, review))
+        used = len(tasks_made(db, now - DAY_S, review))
         if used < cap * CAP_NEAR:
             continue
         line = f"- 24 h cap on {what} ({key}): {min(used, cap)} of {cap} used"
@@ -2196,11 +2204,11 @@ def next_task_slot(db, cap: int, now: float | None = None, review: bool = False)
     now = time.time() if now is None else now
     if cap <= 0:
         return now + NO_SLOT_S
-    made = tasks_made(db, now - 86400, review)
+    made = tasks_made(db, now - DAY_S, review)
     if len(made) < cap:
         return None
     # The cap allows a task again once enough of the oldest ones leave the window.
-    return made[len(made) - cap] + 86400
+    return made[len(made) - cap] + DAY_S
 
 
 def parse_start_after(raw: Any, now: float | None = None, tz: str | None = None) -> float | None:
@@ -2250,10 +2258,10 @@ def parse_start_after(raw: Any, now: float | None = None, tz: str | None = None)
             at = at_dt.timestamp()
         except ValueError as e:
             raise ValueError(f"start_after {raw!r}: {e}") from None
-        if clock and at <= now - 3600:   # passed over an hour ago: tomorrow's; within the hour: now
-            at += 86400
+        if clock and at <= now - HOUR_S:   # passed over an hour ago: tomorrow's; within the hour: now
+            at += DAY_S
     if at > now + MAX_DEFER_S:
-        raise ValueError(f"start_after {raw!r} is more than {MAX_DEFER_S // 86400} days away")
+        raise ValueError(f"start_after {raw!r} is more than {MAX_DEFER_S // DAY_S} days away")
     return at if at > now else None
 
 
@@ -2361,7 +2369,7 @@ def check_task_refs(db, probe: str, what: str = "start_when") -> None:
     handling's, not this check's."""
     missing = landed.missing_task_refs(db, probe)
     if missing:
-        raise MissingTaskRef(f"{what} {clip(probe.strip(), 160)} names no task in this project (no task "
+        raise MissingTaskRef(f"{what} {clip(probe.strip(), PROBE_CHARS)} names no task in this project (no task "
                              f"{landed.missing_words(missing)}); use an existing task id or drop the condition")
 
 
@@ -2379,13 +2387,13 @@ def check_start_when(probe: str, p: Project | None = None) -> None:
         check_task_refs(p.db, probe)
         from . import upstream
         if unfiled := upstream.unfiled_waits(probe, p.state):
-            raise ValueError(f"start_when {clip(probe, 160)!r} refused: {upstream.unfiled_words(unfiled)}")
+            raise ValueError(f"start_when {clip(probe, PROBE_CHARS)!r} refused: {upstream.unfiled_words(unfiled)}")
     if landed.LANDED_PROBE.fullmatch(probe):
         if p and not landed.can_check(p):   # it would only ever exit 2: refused now, not broken later
-            raise ValueError(f"start_when {clip(probe, 160)!r} refused: {landed.NO_CHECK}")
+            raise ValueError(f"start_when {clip(probe, PROBE_CHARS)!r} refused: {landed.NO_CHECK}")
         return
     if re.match(r"\s*landed:", probe, re.I):
-        raise ValueError(f"start_when {clip(probe, 160)!r}: write exactly `landed:#<id>` (one task id); to "
+        raise ValueError(f"start_when {clip(probe, PROBE_CHARS)!r}: write exactly `landed:#<id>` (one task id); to "
                          f"combine it with another check, use `ttp landed --task <id> && ...`")
     branch = str((p.config().get("delivery") or {}).get("push_branch") or "").strip() if p else ""
     if not branch:
@@ -2393,7 +2401,7 @@ def check_start_when(probe: str, p: Project | None = None) -> None:
     named = re.compile(rf"(?<![\w.-]){re.escape(branch)}(?![\w/-])")   # also as origin/<branch>
     for m in _GIT_LOG.finditer(probe):
         if named.search(m["args"]) and ("--grep" in m["args"] or re.search(r"\b[ef]?grep\b", m["piped"])):
-            raise ValueError(f"start_when {clip(probe, 160)!r} greps the push branch's log, which never matches: "
+            raise ValueError(f"start_when {clip(probe, PROBE_CHARS)!r} greps the push branch's log, which never matches: "
                              f"the push queue writes its own commit subjects. Wait for a task's change with "
                              f"start_when `landed:#<id>`, or for a commit with `ttp landed <sha>`")
 
@@ -2453,7 +2461,7 @@ def missing_file_probe(probe: str | None, root: Path | str | None, what: str = "
             if w.startswith("-") or not _REL_FILE.fullmatch(w) or "/" not in w.lstrip("./"):
                 continue
             if not Path(root, w).exists():
-                return (f"{what} {clip(probe, 120)!r} reads {w}, which does not exist under the project root (the "
+                return (f"{what} {clip(probe, SNIPPET_CHARS)!r} reads {w}, which does not exist under the project root (the "
                         f"folder probes run in): it never passes, and `|| exit 1` would hide grep's exit 2 "
                         f"(broken) as 1 (not yet). Fix the path (relative to the project root) or use an "
                         f"absolute one")
@@ -2469,18 +2477,18 @@ def marker_only_probe(probe: str | None, root: Path | str | None = None) -> str 
     from .waitheal import probe_flag
     end = probe_flag(probe)
     if end:
-        return f"start_when {clip(probe, 120)!r} {end}"
+        return f"start_when {clip(probe, SNIPPET_CHARS)!r} {end}"
     from .landed import literal_sha
     sha = literal_sha(probe)
     if sha:
-        return (f"start_when {clip(probe, 120)!r} greps a literal sha ({sha}), likely stale after a rebase or "
+        return (f"start_when {clip(probe, SNIPPET_CHARS)!r} greps a literal sha ({sha}), likely stale after a rebase or "
                 f"redeploy: wait with `landed:#<id>`, or for a commit with `ttp landed <sha>`")
     missing = missing_file_probe(probe, root)
     if missing:
         return missing
     if not probe or not _MARKER_ONLY.fullmatch(probe) or not re.search(r"ready", probe, re.I):
         return None
-    return (f"start_when {clip(probe, 120)!r} only checks a readiness marker file, which can outlive the "
+    return (f"start_when {clip(probe, SNIPPET_CHARS)!r} only checks a readiness marker file, which can outlive the "
             f"resource going down: prefer a live read-only probe (e.g. the device broker's status), or "
             f"make sure whatever writes the marker removes it when the resource is paused or fails")
 
@@ -2747,7 +2755,7 @@ def _landed_as_deps(p: Project, a: dict, deps: list | None = None) -> tuple[dict
     if not rest:
         a.pop("why", None)   # it explained the probe, now gone
     keep = f"; start_when {rest}" if rest else ""
-    return a, (f"start_when {clip(when.strip(), 160)} became depends_on [{', '.join(map(str, ids))}]{keep}: this "
+    return a, (f"start_when {clip(when.strip(), PROBE_CHARS)} became depends_on [{', '.join(map(str, ids))}]{keep}: this "
                f"project sets neither delivery.push_branch nor delivery.landed_probe, so a landing cannot be "
                f"checked here and it starts once {', '.join(f'#{i}' for i in ids)} is done")
 
@@ -2860,7 +2868,7 @@ def review_holds(task: dict, db, now: float) -> str:
     unmet = db.unmet_dependencies([task]).get(task["id"]) or []
     since = db.review_since() if unmet else {}
     held = [x for x in dict.fromkeys(unmet) if x in since]
-    return ("waits on " + ", ".join(f"#{x} (in review {(now - float(since[x] or now)) / 3600:.1f}h)" for x in held)
+    return ("waits on " + ", ".join(f"#{x} (in review {(now - float(since[x] or now)) / HOUR_S:.1f}h)" for x in held)
             if held else "")
 
 
@@ -2897,10 +2905,10 @@ def _internal_fault(p: Project, t: str | None, a: Any, e: Exception, applied: st
         where = f" at {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
         fields = ", ".join(sorted(str(k) for k in a)) if isinstance(a, dict) else type(a).__name__
         err = (f"{'an internal harness error' if internal else 'an error'} "
-               f"({type(e).__name__}: {clip(str(e), 160)}{where})")
+               f"({type(e).__name__}: {clip(str(e), PROBE_CHARS)}{where})")
         why = (f"{applied}, but a later step hit {err}; it is reported as a harness fault and is not resent"
                if applied else
-               f"not applied: {err}, not a refusal of a field you wrote (fields: {clip(fields, 200)}); it is "
+               f"not applied: {err}, not a refusal of a field you wrote (fields: {clip(fields, QUOTE_CHARS)}); it is "
                f"reported as a harness fault. Resend it unchanged once that is fixed, or apply the change another way")
         p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
                (time.time(), "harness", "action_fault", "normal", f"{t or 'action'} {why}", "handled"))
@@ -2935,7 +2943,7 @@ def _onhost_checked(p: Project, text: str, chat: str | None, a: dict, rest: list
         notes.append(why)
         try:   # a harness fault: the coordinator must not read the message as checked
             p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
-                   (time.time(), "harness", "onhost_fault", "normal", f"{why}: {clip(text, 200)}", "queued"))
+                   (time.time(), "harness", "onhost_fault", "normal", f"{why}: {clip(text, QUOTE_CHARS)}", "queued"))
         except Exception:
             pass
     return text
@@ -3332,7 +3340,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                         same = None   # another head, repository or packet: not the same review
                     if same and same["status"] == "done":
                         notes.append(f"task_add {title[:80]!r}: not queued, already done as #{same['id']} "
-                                     f"'{same['title'][:120]}': its result stands: {clip(same.get('result'), 300)} "
+                                     f"'{same['title'][:120]}': its result stands: {clip(same.get('result'), LONG_QUOTE_CHARS)} "
                                      f"(was: refused as a near duplicate)")
                         continue
                     if same:
@@ -3435,7 +3443,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if prior:
                     labels.append(reviewreuse.FORCED_LABEL)
                     notes.append(f"task_add {title[:80]!r}: forced past review #{prior['id']}, which "
-                                 f"{'failed' if prior['status'] == 'failed' else 'accepted'} {head[:12]}: {clip(a.get('reason'), 200)}")
+                                 f"{'failed' if prior['status'] == 'failed' else 'accepted'} {head[:12]}: {clip(a.get('reason'), QUOTE_CHARS)}")
                 old = _continued(db, a["continues"], deps) if a.get("continues") is not None else None
                 # A split code task's hop takes its branch over (chaincap.split_head): one hop at a time.
                 split = bool(old and old["status"] == "done" and chaincap.split_head(old))
@@ -4059,7 +4067,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                             p.charter_path.read_text() if p.charter_path.exists() else "",
                             f"{text} {least} {a.get('recommendation') or ''}")):
                     _count_refusal(db, key, "unsourced restriction", text)
-                    raise ValueError(f"ask_user rejected: the restriction \"{clip(item, 200)}\" cites no user message, "
+                    raise ValueError(f"ask_user rejected: the restriction \"{clip(item, QUOTE_CHARS)}\" cites no user message, "
                                      f"the Brief or a harness gate: it is advisory and binds nothing. Drop it with "
                                      f"charter_update (section Restrictions, `quote` it, empty `text`; no user word "
                                      f"or `over` needed) and go on")
@@ -4549,7 +4557,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     if retired:
                         db.post("out", f"Retired the charter restriction {retired}: "
                                        f"{over or 'it cited no user message, the Brief or a harness gate'}."
-                                       + (f" Still in force: {clip(text, 300)}" if text else ""),
+                                       + (f" Still in force: {clip(text, LONG_QUOTE_CHARS)}" if text else ""),
                                 chat=None, kind="alert", severity="low")
                     if target.lower().startswith("restriction"):
                         if text:
@@ -5065,7 +5073,7 @@ def _unapplied_config_note(text: str, refused: dict[str, str]) -> str:
     for key, why in refused.items():
         if re.search(rf"(?<!\w){re.escape(key.rpartition('.')[2])}(?!\w)", text):
             text = (f"{text.rstrip()}\n\n(Not in effect: config_set {key} was rejected in the same turn, so the "
-                    f"setting is unchanged: {clip(' '.join(why.split()), 200)})")
+                    f"setting is unchanged: {clip(' '.join(why.split()), QUOTE_CHARS)})")
     return text
 
 
@@ -5142,7 +5150,7 @@ def _prior_approval(p: Project, text: str, now: float | None = None) -> str | No
     for key in sorted(keys):
         r, head = recs.get(key), heads.get(key)
         if not (isinstance(r, dict) and isinstance(head, dict)) or r.get("spent") or not r.get("head") \
-                or r["head"] != head.get("sha") or float(r.get("ts") or 0) < now - days * 86400:
+                or r["head"] != head.get("sha") or float(r.get("ts") or 0) < now - days * DAY_S:
             return None
         found.append(f"the pr_approve record for {key} (ask #{r.get('source')}, user msg #{r.get('answer')}, "
                      f"{timefmt.long(float(r['ts']), p)})")
@@ -5188,7 +5196,7 @@ def similar_task(db, title: str, spec: str, skip: Any = None, resources: set[str
     """An open task, or one done in the last SIMILAR_DONE_DAYS, that a new task_add would repeat.
     Failed and cancelled ones may be redone; `skip` is the task the new one continues (or its lineage).
     Tasks that both name resources, and not the same ones, are different work."""
-    since = time.time() - SIMILAR_DONE_DAYS * 86400
+    since = time.time() - SIMILAR_DONE_DAYS * DAY_S
     for t in db.q("SELECT id, title, spec, status, labels FROM tasks WHERE status NOT IN ('done','failed','cancelled') "
                   "OR (status='done' AND COALESCE(updated, created, 0) >= ?) ORDER BY id DESC", (since,)):
         if str(t["id"]) not in _skips(skip) and looks_same(title, spec, t["title"] or "", t["spec"] or "") \
@@ -5631,7 +5639,7 @@ def effort_triggers(db, cfg: dict, event_ids: list[int], wake_due: str | None,
     # current stint of waits passes 24 h, and at each repeat_waits_24h waits in 24 h as a backstop
     # for real loops (kept across stints, so a requeue on the same wait is no news).
     fails_at, waits_at = int(c.get("repeat_fails_24h", 2) or 0), int(c.get("repeat_waits_24h", 8) or 0)
-    since = now - 86400
+    since = now - DAY_S
     waits_seen = dict(seen_before.get("waits") or {})
     # While the run-start breaker is open, runs that never started fold into its one alert.
     never_started = " AND COALESCE(note,'') NOT LIKE '%\"never_started\": true%'" if startbreaker.is_open(db) else ""
@@ -5813,7 +5821,7 @@ def wait_raises(db, tid: int, waits_seen: dict, waits_at: int, now: float,
     key = str(tid)
     before = waits_seen.get(key) or {}
     at = float(before.get("counted_at") or 0)
-    at = at if at > now - 86400 else 0
+    at = at if at > now - DAY_S else 0
     if not stint:
         if at:
             waits_seen[key] = {"counted_at": at}
@@ -5828,8 +5836,8 @@ def wait_raises(db, tid: int, waits_seen: dict, waits_at: int, now: float,
     for k, now_v in marks.items():
         prev = before[k] if k in before else older[k]
         changed = changed or (now_v is not None and prev is not None and now_v != prev)
-    aged = now - start > 86400
-    count = sum(1 for i, e in enumerate(rows) if e["ts"] > max(now - 86400, at) and e["kind"] == "task_waiting"
+    aged = now - start > DAY_S
+    count = sum(1 for i, e in enumerate(rows) if e["ts"] > max(now - DAY_S, at) and e["kind"] == "task_waiting"
                 and unblock.counted_wait(e, rows[i + 1:], live))
     counted = bool(waits_at and count >= waits_at)
     at = stint[0]["ts"] if counted else at
@@ -5953,7 +5961,7 @@ def expire_asks(p: Project, *, hold: bool = False, now: float | None = None) -> 
         open_asks = {str(r["id"]): r for r in db.q("SELECT * FROM messages WHERE kind='ask' AND handled=0")}
         live = {k: pending[k] if k in pending else _ask_default(a) for k, a in open_asks.items()}
         due = [k for k, v in live.items()
-               if hours > 0 and resolves(v)[0] != "open" and open_asks[k]["ts"] + hours * 3600 <= now]
+               if hours > 0 and resolves(v)[0] != "open" and open_asks[k]["ts"] + hours * HOUR_S <= now]
         if hold or (due and db.one("SELECT id FROM messages WHERE direction='in' AND handled=0")):
             due = []
         lines = []
@@ -6694,8 +6702,8 @@ def _restriction_conflicts(p: Project, before: str, added: list[tuple[str, str]]
         words = _rule_words(text)
         for old in olds:
             if _widens(old, words) and " ".join(old.split()) in now:
-                out.append(f"The user's turn added to {target!r}: \"{clip(text, 200)}\", but the Restrictions "
-                           f"item \"{clip(old, 200)}\" still stands unchanged, and workers obey it as binding. "
+                out.append(f"The user's turn added to {target!r}: \"{clip(text, QUOTE_CHARS)}\", but the Restrictions "
+                           f"item \"{clip(old, QUOTE_CHARS)}\" still stands unchanged, and workers obey it as binding. "
                            f"If the user changed that restriction, charter_update section Restrictions with "
                            f"`quote` set to that item, `text` the new wording and `over` naming the user's message "
                            f"that changed it. If both truly hold, leave them.")
@@ -6913,8 +6921,8 @@ def charter_lint(p: Project) -> list[str]:
                 if key in seen:
                     continue
                 seen.add(key)
-                out.append(f"The charter section {name!r} says \"{clip(sentence, 200)}\", but the Restrictions "
-                           f"item \"{clip(item, 200)}\" still stands unchanged, and workers obey it as binding. "
+                out.append(f"The charter section {name!r} says \"{clip(sentence, QUOTE_CHARS)}\", but the Restrictions "
+                           f"item \"{clip(item, QUOTE_CHARS)}\" still stands unchanged, and workers obey it as binding. "
                            f"If the user changed that restriction, charter_update section Restrictions with "
                            f"`quote` set to that item and `text` the new wording (it may point at the dated "
                            f"section for the exception). If both truly hold, leave them.")
@@ -7176,7 +7184,7 @@ def charter_conflict_lines(pairs: list[dict]) -> list[str]:
              "no ask). Only if the user's newer word replaced one side, charter_update its section with `quote` "
              "set to it, `text` what still holds (empty to drop it) and `over` naming that word. Never drop a "
              "restriction the user did not change."]
-            + [f"- [{x['key']}] \"{clip(x['forbid'], 200)}\" ({x['forbid_section']}) vs \"{clip(x['allow'], 200)}\" "
+            + [f"- [{x['key']}] \"{clip(x['forbid'], QUOTE_CHARS)}\" ({x['forbid_section']}) vs \"{clip(x['allow'], QUOTE_CHARS)}\" "
                f"({x['allow_section']})" for x in pairs])
 
 
@@ -7376,10 +7384,10 @@ def _reject_contradicting_append(p: Project, section: str, text: str, user_turn:
     if not hits:
         return ""
     said = list(messages or []) if user_turn else list((ok or {}).get("messages") or [])
-    named = "; ".join(f"\"{clip(i, 160)}\"" for i, _ in hits)
+    named = "; ".join(f"\"{clip(i, PROBE_CHARS)}\"" for i, _ in hits)
     if _NO_LOOSEN_RE.search(text) and not _append_conflicts(charter, section, text, quote, True, True):
         # It says it loosens nothing and no sentence takes the same action on what an item bans.
-        return (f"charter_update: {clip(text, 120)!r} went in, taken as holding alongside the Restrictions item "
+        return (f"charter_update: {clip(text, SNIPPET_CHARS)!r} went in, taken as holding alongside the Restrictions item "
                 f"{named} (it says it loosens no restriction; workers obey both)")
     # Only a sentence that may lift what an item bans is refused, on any turn: text that adds a duty,
     # a ban, a goal or a resource (a host list) next to an item it only shares words with loosens
@@ -7392,7 +7400,7 @@ def _reject_contradicting_append(p: Project, section: str, text: str, user_turn:
         lifts += [h for h in _orders_banned(charter, section, text, quote, _delivery_names(p.config()))
                   if h not in lifts]
     if not lifts:
-        return (f"charter_update: {clip(text, 120)!r} went in"
+        return (f"charter_update: {clip(text, SNIPPET_CHARS)!r} went in"
                 + (" on the user's word" if user_turn or ok is not None else "")
                 + f", taken as holding alongside the Restrictions item {named} (it only shares words with them "
                 "and permits or loosens nothing; workers obey both). If the user changed one of them, "
@@ -7405,8 +7413,8 @@ def _reject_contradicting_append(p: Project, section: str, text: str, user_turn:
             _record_charter_approval(p, said, name, item, "", text, None, GUARD_REJECTED)
     first = hits[0]
     raise ValueError(
-        f"charter_update: {clip(text, 200)!r} contradicts the Restrictions item "
-        + "; ".join(f"\"{clip(i, 200)}\" (section {s!r}): {_conflict_reason(i, text, quote)}" for i, s in hits)
+        f"charter_update: {clip(text, QUOTE_CHARS)!r} contradicts the Restrictions item "
+        + "; ".join(f"\"{clip(i, QUOTE_CHARS)}\" (section {s!r}): {_conflict_reason(i, text, quote)}" for i, s in hits)
         + ". Each named item, which would stay standing, binds workers as written. Pick by what the user meant, "
           "three fixes: if this text replaces that item, resend with section "
           f"{first[1]!r}, `quote` \"{first[0]}\" and this `text`"
@@ -7665,18 +7673,18 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
     lists them). The stored text names the clause and its precedence
     (SCOPED_EXCEPTION); the clause's own item is never edited."""
     found = _excepted_item(charter, clause)
-    head = f"scoped exception {clip(text, 160)!r} refused: "
+    head = f"scoped exception {clip(text, PROBE_CHARS)!r} refused: "
     if found is None:
-        raise ValueError(head + f"`excepts` \"{clip(clause, 160)}\" is no clause of a standing Restrictions "
+        raise ValueError(head + f"`excepts` \"{clip(clause, PROBE_CHARS)}\" is no clause of a standing Restrictions "
                          "item that bans something; resend with `excepts` set to that clause word for word")
     item, sec = found
-    named = f"\"{clip(restriction_source.bare(item).strip(), 200)}\" (section {sec!r})"
+    named = f"\"{clip(restriction_source.bare(item).strip(), QUOTE_CHARS)}\" (section {sec!r})"
     bullet = re.match(r"\s*(?:[-*+]|\d+[.)])\s+", text.strip())
     text = text.strip()[bullet.end() if bullet else 0:]   # stored as an item of its own, bulleted
     if "\n" in text:
         raise ValueError(head + f"{named}: send one exception as one item (one line)")
     if sourced:
-        raise ValueError(head + f"{named}: no verbatim user source ({clip(sourced, 300)}). Only the user's own "
+        raise ValueError(head + f"{named}: no verbatim user source ({clip(sourced, LONG_QUOTE_CHARS)}). Only the user's own "
                          "words (`source` {msg, quote}) make an exception, never a relayer's, worker's or "
                          "project's note")
     if not _may_lift(text):
@@ -7708,7 +7716,7 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
     wider = [w for w in wider if w not in also]   # the newest ordered word wins over a ban that guards no person
     if wider:
         raise ValueError(head + "it is wider than a ban another item keeps: " + "; ".join(
-            f"\"{clip(restriction_source.bare(s).strip(), 200)}\" (section {sc!r}): it still bans "
+            f"\"{clip(restriction_source.bare(s).strip(), QUOTE_CHARS)}\" (section {sc!r}): it still bans "
             f"{', '.join(n)}, which the exception covers" for s, sc, n in wider)
             + f". Narrow it to what only {named} bans, or the user changes those items too")
     rest = [s for s, _ in _append_conflicts(charter, section, text, lifts_only=True)
@@ -7719,8 +7727,8 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
         f" as ordered work with no new risk class (the order names {', '.join(sorted(names - set(unsaid)))}; the "
         f"charter or the project's own resources name the rest, or it names no one's machine)" if unsaid else "") + (
         "; the same exception went in beside the other bans on its scope the order lifts: " + "; ".join(
-            f"\"{clip(restriction_source.bare(w[0]).strip(), 120)}\"" for w in also) if also else "") + (
-        "; these items name none of its scope and still hold: " + "; ".join(f"\"{clip(s, 120)}\"" for s in rest)
+            f"\"{clip(restriction_source.bare(w[0]).strip(), SNIPPET_CHARS)}\"" for w in also) if also else "") + (
+        "; these items name none of its scope and still hold: " + "; ".join(f"\"{clip(s, SNIPPET_CHARS)}\"" for s in rest)
         if rest else "") + ("; `excepts` spans sentences of that item, read word for word but for case, spaces and "
                             "punctuation" if len(parts) > 2 else ""))
     if accepted is not None:
@@ -7804,7 +7812,7 @@ def _repair_lift(p: Project, section: str, text: str, end: dict | None, said: st
     except ValueError as e:
         return "", str(e)
     return (stored, f"charter_update repaired: the source's words allow it within its scope, so it went in as a "
-                    f"scoped exception (`excepts` \"{clip(clause, 160)}\") instead of being refused. " + note), ""
+                    f"scoped exception (`excepts` \"{clip(clause, PROBE_CHARS)}\") instead of being refused. " + note), ""
 
 
 # task_update `replace` {old, new}: one step of a task's spec, its exact text found once, becomes `new`
@@ -8803,7 +8811,7 @@ def _count_refusal(db, key: str | None, label: str, text: str, kind: str = ASK_R
     if fp and db.one("SELECT 1 FROM events WHERE kind=? AND fingerprint=?", (kind, fp)):
         return
     db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
-         (time.time(), "coordinator", kind, fp, "low", f"{label}: {clip(text, 300)}", "handled"))
+         (time.time(), "coordinator", kind, fp, "low", f"{label}: {clip(text, LONG_QUOTE_CHARS)}", "handled"))
 
 
 def _calls_undoable(text: str) -> bool:
@@ -9170,8 +9178,8 @@ def _queue_cited_restriction(p: Project, cited: list[int], agent: bool, section:
     except (KeyError, TypeError, ValueError):
         days = CHARTER_APPROVAL_DAYS
     row = p.db.one("SELECT ts FROM messages WHERE id=?", (cited[0],))
-    why = clip(_ws(err), 300)
-    if end or not row or time.time() - float(row["ts"]) > days * 86400:
+    why = clip(_ws(err), LONG_QUOTE_CHARS)
+    if end or not row or time.time() - float(row["ts"]) > days * DAY_S:
         return (f"charter_update: this Restrictions change cites message #{cited[0]}, not of this turn, so it is "
                 "not applied in it, and it is not queued "
                 + ("(it has an end, relative to its turn)" if end else
@@ -9241,7 +9249,7 @@ def _ask_charter_approval(p: Project, section: str, quote: str, replaces: str, t
         by_agent = agent and not words and not _held_ask(row, text)   # the owner's own words, any, outrank it
         if by_agent:   # the owner's agent's yes: the owner's (relay.agent_orders)
             words = " ".join(relay.split(m["text"], m["context"])[1] for m in rows).strip()
-        if not words or not prguard.clear_yes(words) or time.time() - max(m["ts"] for m in rows) > days * 86400:
+        if not words or not prguard.clear_yes(words) or time.time() - max(m["ts"] for m in rows) > days * DAY_S:
             continue
         rec = {"section": _ws(section).lower(), "quote": _ws(quote), "replaces": _ws(replaces.lstrip("#")),
                "text": restriction_source.bare(text), "sha": _approval_sha(text),
@@ -9302,7 +9310,7 @@ def _charter_approval(p: Project, section: str, quote: str, replaces: str, text:
                               + f": {rec['text']!r}; {RESEND_MARK}, or ask again for this one")
         elif rec.get("used"):
             found = found or f"The user's yes in message #{ids} was already used once"
-        elif time.time() - rec["ts"] > days * 86400:
+        elif time.time() - rec["ts"] > days * DAY_S:
             found = found or f"The user's yes in message #{ids} expired after {days:g} days; ask again"
         else:
             return rec, ""
@@ -9318,7 +9326,7 @@ def _charter_approval(p: Project, section: str, quote: str, replaces: str, text:
         # (it reconciles the item with the exception; it lifts nothing the exception does not). Only
         # the sentence the exception is about may change: the one the guard named when it refused the
         # exception (the record's quote), or one about the same action on the same object (strict _overlaps).
-        if (rec is not None and time.time() - rec["ts"] <= days * 86400 and _may_lift(rec["text"])
+        if (rec is not None and time.time() - rec["ts"] <= days * DAY_S and _may_lift(rec["text"])
                 and _DATED.sub("", rec["section"]).startswith("restriction")
                 and all(_loose(s) == _loose(rec["quote"]) or _overlaps(s, exc, strict=True) for s in changed)):
             return {**rec, "text": text, "companion": True}, ""
@@ -9417,7 +9425,7 @@ def _charter_retry_now(p: Project, a: dict, err: str, key: str | None,
         have[cid] = mine
         db.set_kv(CHARTER_RETRY_NOW_KEY, dict(sorted(have.items(), key=lambda x: x[1].get("ts", 0))[-50:]))
         sent = (f"section {_ws(str(a.get('section') or ''))!r}"
-                + (f", `quote` {clip(_ws(str(a['quote'])), 300)!r}" if a.get("quote") else "")
+                + (f", `quote` {clip(_ws(str(a['quote'])), LONG_QUOTE_CHARS)!r}" if a.get("quote") else "")
                 + (f", `replaces` {_ws(str(a['replaces']))!r}" if a.get("replaces") else "")
                 + (f", `text` {clip(_ws(str(a['text'])), 400)!r}" if a.get("text") else ""))
         msg = ((f"Resend this charter_update now, in this turn (immediate retry {mine['n']} of "
@@ -9451,7 +9459,7 @@ def reraise_charter_changes(p: Project, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     db = p.db
     state = db.kv(CHARTER_RERAISE_KEY) or {}
-    if state.get("version") == CHARTER_GUARD_VERSION and now - float(state.get("ts") or 0) < 86400:
+    if state.get("version") == CHARTER_GUARD_VERSION and now - float(state.get("ts") or 0) < DAY_S:
         return []
     db.set_kv(CHARTER_RERAISE_KEY, {"version": CHARTER_GUARD_VERSION, "ts": now})
     try:
@@ -9472,8 +9480,8 @@ def reraise_charter_changes(p: Project, now: float | None = None) -> list[str]:
         for rec in newest.values():
             age = now - float(rec.get("ts") or 0)
             older_guard = int(rec.get("guard") or 0) < CHARTER_GUARD_VERSION
-            if (rec.get("raised") or GUARD_REJECTED in rec["failed"] or age > days * 86400
-                    or age < 86400 and not older_guard):
+            if (rec.get("raised") or GUARD_REJECTED in rec["failed"] or age > days * DAY_S
+                    or age < DAY_S and not older_guard):
                 continue
             rec["raised"] = now
             text = _ws(rec["text"])
@@ -9484,7 +9492,7 @@ def reraise_charter_changes(p: Project, now: float | None = None) -> list[str]:
                     + f", `text` {rec['text'].strip()!r}")
             msg = (f"Pending charter change from the user's message #{', #'.join(map(str, rec['messages']))}, "
                    f"refused on {datetime.fromtimestamp(float(rec['ts'])).strftime('%Y-%m-%d')} "
-                   f"({clip(rec['failed'], 300)}). It was sent as: {sent}. "
+                   f"({clip(rec['failed'], LONG_QUOTE_CHARS)}). It was sent as: {sent}. "
                    + ("The charter guard changed since, so it may go through as sent; else fix"
                       if older_guard else "Fix")
                    + " what that error names and send it again (no ask: the user's yes on record covers the "
@@ -9587,7 +9595,7 @@ def _charter_update(p: Project, section: str, text: str, quote: str, replaces: s
         if names[t].lower().startswith("restriction"):
             s, e = restriction_source.whole_item(body, s, e, _items(body))
         if names[t].lower().startswith("restriction") and not user_turn:
-            retired = f"\"{clip(' '.join(body[s:e].split()), 200)}\""
+            retired = f"\"{clip(' '.join(body[s:e].split()), QUOTE_CHARS)}\""
         lifted = user_turn and names[t].lower().startswith("restriction")
         log.append(f"### {'Replaced in' if text else 'Removed from'} {names[t]} ({logged})\n{body[s:e]}"
                    + (f"\nNow: {text}" if text else "") + (f"\nOver: {over}" if over and not user_turn else ""))
