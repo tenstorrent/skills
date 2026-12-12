@@ -114,7 +114,7 @@ def env(path: Path, base: dict, userbase: Path | None = None) -> dict:
     (devstub; TTP_DEVICE_TOOLS=real in `base` lifts them), then the venv's bin."""
     path = Path(path)
     out = devstub.front({k: v for k, v in base.items() if k not in DROP}, path.parent / f"{path.name}-devstub")
-    stub, _, rest = out.get("PATH", "").partition(os.pathsep) if devstub.BIN_ENV in out else ("", "", out.get("PATH", ""))
+    stub, _, rest = out["PATH"].partition(os.pathsep)
     return {**out, "PATH": os.pathsep.join(p for p in (stub, str(path / "bin"), rest) if p),
             "VIRTUAL_ENV": str(path), "PYTHONNOUSERSITE": "1", "PIP_REQUIRE_VIRTUALENV": "1",
             "PYTHONUSERBASE": str(userbase or path.parent / f"{path.name}-userbase")}
