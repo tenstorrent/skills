@@ -14822,7 +14822,7 @@ class Daemon:
                 # a task the code arm took with its stay lifted (codearm.review_only) records the lift instead
                 if untrusted.labelled(task) and not glmwork.untrusted_ok(self.cfg):
                     to = route.target(self.cfg, tier)
-                    lifted = codearm.LIFT_WHY if arm and arm.get("arm") != "claude" and codearm.LIFT_WHY in str(arm.get("why")) else ""
+                    lifted = codearm.LIFT_WHY if arm and arm.get("run") == "glm" and codearm.LIFT_WHY in str(arm.get("why")) else ""
                     note[untrusted.KEY] = {"set": True, **({"lifted": lifted} if lifted else {"kept_core": f"{to[0]}:{to[1]}"} if to else {})}
                 # A cheap class on the Claude core provider (no tt model serves it): a cheap Claude model.
                 # The code route (runclass.code_route) applies whatever a model pick chose; other classes keep it.

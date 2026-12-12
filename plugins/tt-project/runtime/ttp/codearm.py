@@ -425,7 +425,7 @@ def choose(db, cfg: dict, task: dict | None, tier: str, picked: dict | None = No
             got = {"arm": arm, "why": why or f"coin at share {s['share']:g}", "seed": s["seed"], "ts": time.time()}
         if ignored:
             got["why"] = f"{got['why']}; {ignored}"
-        if got["arm"] != "claude" and (lifted := review_only(db, cfg, task)):
+        if got["arm"] == "glm" and (lifted := review_only(db, cfg, task)):
             got["why"] = f"{got['why']}; {lifted}"
         if not peek:
             db.set_kv(f"{ARM_KV}{tid}", got)
