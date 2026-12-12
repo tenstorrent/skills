@@ -573,17 +573,19 @@ def test_copy_lane_makes_a_big_delta_wait_and_treats_a_failed_dry_run_as_bulk(tm
     big = tmp_path / "big"
     big.write_bytes(b"x" * 2 * 1048576)
     paths = locks.slot_paths(shared.root(), copylane.RESOURCE, 1)
-    for n, (sent, rc) in enumerate(((3 * 1048576, 0), (None, 0), (4096, 23))):   # big delta, no total, failed dry run
+    for n, (sent, rc, args) in enumerate(((3 * 1048576, 0, ["-a"]), (None, 0, ["-a"]), (4096, 23, ["-a"]),
+                                          (10, 0, ["-a", "--files-from=-"]))):   # big, no total, failed, a list on stdin
         _dry_run(tmp_path, sent=sent, rc=rc)
         held = locks.try_take(paths, "another project's copy")
-        t, done = _copy_in_background(["-a", str(big), "bridge-box:/y"])
+        t, done = _copy_in_background([*args, str(big), "bridge-box:/y"])
         try:
             assert locks.queued(shared.root(), copylane.RESOURCE) and not done and len(_lane_calls(log)) == n
         finally:
             held.close()
         t.join(30)
         assert done == [0]
-    assert len(_lane_calls(log)) == 3 and all("--bwlimit=250" in c for c in _lane_calls(log))
+    assert len(_lane_calls(log)) == 4 and all("--bwlimit=250" in c for c in _lane_calls(log))
+    assert not (tmp_path / "dry.log").exists() or "--files-from=-" not in (tmp_path / "dry.log").read_text(), "a list on stdin is never sized"
 
 
 def test_copy_lane_treats_a_dry_run_that_times_out_as_bulk(tmp_path, monkeypatch):
@@ -617,7 +619,8 @@ def test_copy_lane_wrapper_sizes_a_delta_the_same_way(tmp_path, monkeypatch):
     big = tmp_path / "big"
     big.write_bytes(b"x" * 2 * 1048576)
     _dry_run(tmp_path, sent=10)   # a small delta takes no slot, so the host's real lock folder is never touched
-    env = {**os.environ, "PATH": f"{harness / 'bin'}:{os.environ['PATH']}", "TTP_PYTHON": sys.executable}
+    env = {**os.environ, "PATH": f"{harness / 'bin'}:{os.environ['PATH']}", "TTP_PYTHON": sys.executable,
+           "TTP_HOME": str(tmp_path / "home")}
     got = subprocess.run(["rsync", "-a", str(big), "bridge-box:/y"], env=env, capture_output=True, text=True, timeout=60)
     assert got.returncode == 0, got.stderr
     assert _lane_calls(log) == [f"--bwlimit=250 --partial -a {big} bridge-box:/y"]

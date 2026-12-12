@@ -11,7 +11,7 @@ flag copy_lane or the project turns it on:
   a cut (rsync exit 10, 12, 30, 35, 255);
 - an upload that would send over copy.bulk_mb (default 50 MB) also takes one of copy.slots host-wide slots
   (default 1) in arrival order, for all projects; it never times out into running anyway. A tree over that size
-  on the local files is sized again by an rsync dry run (the bytes that differ, under the same rate cap): a small
+  on the local files is sized again by an rsync dry run (the size of the files that differ, a changed big file counting whole, under the same rate cap): a small
   delta skips the queue, a dry run that fails or times out counts as bulk;
   An rsync that has held its slot over copy.slice_s (default 600 s; 0 never) while another copy waits is stopped,
   gives the slot up and lines up again behind the waiters, then resumes from its partial files: one long copy never
@@ -277,8 +277,9 @@ def local_mb(paths: list[str], over_mb: float, max_files: int = 200000) -> float
 
 
 def delta_mb(argv: list[str]) -> float | None:
-    """The MB an rsync `argv` (already rate capped) would send, from its dry run's stats; None when the dry run
-    fails, times out or prints no total (the caller then treats the copy as bulk)."""
+    """The MB of changed files an rsync `argv` (already rate capped) would send, from its dry run's stats; None when
+    the dry run fails, times out or prints no byte total (an rsync that lacks `--no-human-readable`; the caller
+    then treats the copy as bulk)."""
     try:
         done = subprocess.run([*argv, "--dry-run", "--stats", "--no-human-readable"], capture_output=True, text=True, timeout=SIZE_TIMEOUT_S,
                               stdin=subprocess.DEVNULL, preexec_fn=_child_dies_with_us)
