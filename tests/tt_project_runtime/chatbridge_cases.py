@@ -6244,9 +6244,11 @@ def test_detached_chat_job_answers_after_its_parent_and_non_chat_is_unchanged(tm
     run_dir, seen, run_env = _chat_run(tmp_path, up)
     _detach_from_ended_parent(run_dir, run_env, tmp_path / "agent.py", seen, slow=2)
     rc = run_dir / "job.rc"
-    # The wrapper writes the .rc, then removes the job's temp record under the run dir and frees the job
-    # lock: the free lock is the end of the job, so the scan below never meets a dir being removed.
-    assert _wait_for(lambda: rc.exists() and locks.any_free([locks.job_lock(rc)]), _load_scaled(60)) \
+    # The wrapper writes the .rc, then its cleaner takes the job lock, removes the job's temp record under the
+    # run dir and exits: the record gone and the lock free is the end of the job, so the scan below never meets
+    # a dir being removed.
+    assert _wait_for(lambda: rc.exists() and not detach.scratch(rc).exists() and locks.any_free([locks.job_lock(rc)]),
+                     _load_scaled(60)) \
         and rc.read_text().strip() == "0", (run_dir / "job.log").read_text()
     got = json.loads(seen.read_text())
     blocks = got["reply"]["content"]

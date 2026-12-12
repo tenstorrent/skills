@@ -136,6 +136,7 @@ def test_check_parse_skips_a_shell_redirect_and_the_cli_reads_the_same_paths(env
         cli._check_options(a)
         assert a.check == detach.check_args(probe).paths, probe
     assert detach.check_args("ttp detach --check j 2 k 2>/dev/null").paths == ["j", "2", "k"]
+    assert detach.check_args("ttp detach --check 2 --rows 2 >log").paths == ["2"]
     late = detach.check_args("ttp detach --check j 2>/dev/null --rows r k")
     assert (late.paths, late.rows) == (["j", "k"], "r")
     assert detach.check_args("ttp detach 2>/dev/null --check j").paths == ["j"]
