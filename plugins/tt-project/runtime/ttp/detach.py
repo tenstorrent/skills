@@ -238,11 +238,12 @@ def check_args(probe: str) -> CheckArgs:
     one command (as `ttp detach` reads them), never in another command the probe chains; unbalanced quotes
     read as no check."""
     try:
-        words = next((seg for seg in envfault._segments(probe or "") if "--check" in seg), [])
+        segs = envfault._segments(probe or "")
     except ValueError:
-        words = []
+        segs = []
     from .onpassdry import unredirect
-    words, _ = unredirect(words)   # the shell's, not the check's: `ttp detach` never sees them
+    # a redirect is the shell's, not the check's: `ttp detach` never sees it
+    words = next((w for w in (unredirect(seg)[0] for seg in segs) if "--check" in w), [])
     opts, paths, _ = parse_check(words, words.index("--check") + 1 if words else 0)
     try:
         after, rows = int(opts.get("--after") or 0), opts.get("--rows") or None

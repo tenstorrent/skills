@@ -140,6 +140,7 @@ def test_check_parse_skips_a_shell_redirect_and_the_cli_reads_the_same_paths(env
     late = detach.check_args("ttp detach --check j 2>/dev/null --rows r k")
     assert (late.paths, late.rows) == (["j", "k"], "r")
     assert detach.check_args("ttp detach 2>/dev/null --check j").paths == ["j"]
+    assert detach.check_args("echo hi >--check").paths == [], "a redirect's target is no --check"
 
 
 def test_a_fold_drops_the_records_of_tasks_no_longer_waiting(env, tmp_path, reap_tmp_processes, request):
