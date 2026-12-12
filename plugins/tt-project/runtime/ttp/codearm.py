@@ -280,6 +280,7 @@ def policy_stay(policy: list | None, task: dict, ordered: bool = False) -> str:
 
 
 REVIEW_ONLY = "glm_untrusted_review"   # route.code_sonnet: false restores the old stay
+LIFT_WHY = "untrusted_input stay lifted: its only outside text is this project's own review findings"
 
 
 def review_only(db, cfg: dict, task: dict) -> str:
@@ -288,8 +289,10 @@ def review_only(db, cfg: dict, task: dict) -> str:
     `[note <fp>]` tag or a `pr_fix` label, none labelled untrusted_input that is not itself a daemon review fix
     (a coordinator-set or carried label), and no run that read outside text (untrusted.marked). The label stays
     on the task, so every guard still sees it; only the code arm's stay is lifted. A fix's own label is its
-    ancestors' (untrusted.inherit): a root the coordinator cleared leaves the hops' stale label."""
-    from . import chaincap, landgate, untrusted
+    ancestors' (untrusted.inherit): a root the coordinator cleared leaves the hops' stale label. It answers
+    only for a task that held the stay: a labelled one, or an explain-or-split task of a project the GLM work
+    route does not cover (runclass.untrusted holds it there)."""
+    from . import chaincap, glmwork, landgate, untrusted
     got = (cfg.get("route") or {}).get("code_sonnet")
     if task.get("origin") != "daemon" or (isinstance(got, dict) and got.get(REVIEW_ONLY) is False):
         return ""
@@ -304,7 +307,7 @@ def review_only(db, cfg: dict, task: dict) -> str:
                 or (untrusted.labelled(t) and not fix)
                 or any(untrusted.marked(r["dir"]) for r in db.q("SELECT dir FROM runs WHERE task=?", (t["id"],)))):
             return ""
-    return "untrusted_input stay lifted: its only outside text is this project's own review findings"
+    return LIFT_WHY if untrusted.labelled(task) or (mark and not glmwork.settings(cfg)) else ""
 
 
 def stays(db, cfg: dict, task: dict, tier: str, picked: dict | None = None, policy: list | None = None) -> str:

@@ -5010,6 +5010,10 @@ def test_code_arm_lifts_the_untrusted_stay_only_for_a_fix_whose_outside_text_is_
     got = codearm.choose(p.db, cfg, fix, "standard")
     assert got["arm"] == "glm" and "untrusted_input stay lifted" in got["why"]
     assert "stay lifted" in codearm.show_line(codearm.recorded(p.db, fix["id"]))
+    # A clean review fix that never carried the label had no stay to lift: its arm's reason says nothing of one.
+    _, bare = _ca_lift_fix(p, "tidy the helper and add a test", root_labels=(), fix_labels=())
+    got = codearm.choose(p.db, cfg, bare, "standard")
+    assert got["arm"] == "glm" and "stay lifted" not in got["why"], got
     # A coordinator-set label on the root keeps the stay for it and for its fix (a labelled non-fix ancestor).
     root, fix = _ca_lift_fix(p, "tidy the helper and add a test")
     assert codearm.stays(p.db, cfg, p.db.task(root), "standard") != ""
@@ -5035,6 +5039,8 @@ def test_code_arm_untrusted_review_switch_restores_the_old_stay_and_explain_or_s
     _, fix = _ca_lift_fix(p, "tidy the helper and add a test", root_labels=())
     assert codearm.stays(p.db, _ca_cfg(), fix, "standard") == ""
     assert codearm.stays(p.db, _ca_cfg(glm_untrusted_review=False), fix, "standard") != ""   # the old stay
+    for route in (True, False):   # a code route that is on or off without an object: nothing to read, no raise
+        assert codearm.review_only(p.db, {"route": {"code_sonnet": route}}, fix) in ("", codearm.LIFT_WHY)
     # An explain-or-split task (landgate.defer: daemon origin, no label) takes the lineage of the change it answers.
     why = "it adds 400 lines, over review.ponytail_land_lines (150)"
     for labels, lifted in ((None, True), (["untrusted_input"], False)):
@@ -5065,9 +5071,21 @@ def test_code_arm_untrusted_review_lift_applies_on_the_covered_glm_work_route(en
     assert got["arm"] == "glm" and "untrusted_input stay lifted" in got["why"], got
 
 
-def test_code_arm_untrusted_review_lift_tolerates_a_code_route_that_is_not_an_object(env):
-    from ttp import codearm
+def test_the_run_note_records_a_lifted_untrusted_task_as_lifted_and_an_unlifted_one_as_kept_core(env, monkeypatch):
+    from ttp import codearm, untrusted
+    from ttp.daemon import Daemon
     p = make(env)
-    _, fix = _ca_lift_fix(p, "tidy the helper and add a test", root_labels=())
-    cfg = {"route": {"code_sonnet": True}}
-    assert isinstance(codearm.review_only(p.db, cfg, fix), str)   # the route is on without an object: no raise
+    p.db.x("UPDATE tasks SET status='done'")
+    d = Daemon(p.base)
+    d.cfg = dict(d.cfg, core_provider="claude", providers={**d.cfg["providers"], "chat": {"tiers": {"light": {"route": True, "model": "glm-x"}}}})
+    monkeypatch.setattr(d, "_workdir_for", lambda t: (str(p.base), None))
+    started = []
+    monkeypatch.setattr(d, "start_run", lambda *a, **k: started.append(k["note"]) or 0)
+    for arm, lifted in (({"arm": "glm", "run": "claude", "why": f"coin at share 1; {codearm.LIFT_WHY}"}, True),
+                        ({"arm": "claude", "run": "claude", "why": "untrusted"}, False)):
+        tid = p.db.add_task(f"Fix {lifted}", f"tidy it {lifted}", tier="light", origin="coordinator", labels=[untrusted.LABEL])
+        monkeypatch.setattr(d, "_code_arm", lambda *a, _arm=arm, **k: _arm)
+        d.dispatch()
+        note = started.pop()[untrusted.KEY]
+        assert note["set"] is True and note == ({"set": True, "lifted": codearm.LIFT_WHY} if lifted else {"set": True, "kept_core": "chat:glm-x"}), note
+        p.db.update_task(tid, status="done")

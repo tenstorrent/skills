@@ -14818,10 +14818,12 @@ class Daemon:
                              else f"route {routed['fallback']}") if routed else "no route")}
                 if dp := self._model_pick(task, tier, peek=True):
                     note[modelpick.KEY] = {k: dp.get(k) for k in ("by", "pick", "p", "why", "tier") if k in dp}
-                # never routed (route.eligible, unless route.glm_work.untrusted_ok): the model it skipped, if any
+                # never routed (route.eligible, unless route.glm_work.untrusted_ok): the model it skipped, if any;
+                # a task the code arm took with its stay lifted (codearm.review_only) records the lift instead
                 if untrusted.labelled(task) and not glmwork.untrusted_ok(self.cfg):
                     to = route.target(self.cfg, tier)
-                    note[untrusted.KEY] = {"set": True, **({"kept_core": f"{to[0]}:{to[1]}"} if to else {})}
+                    lifted = codearm.LIFT_WHY if arm and arm.get("arm") != "claude" and codearm.LIFT_WHY in str(arm.get("why")) else ""
+                    note[untrusted.KEY] = {"set": True, **({"lifted": lifted} if lifted else {"kept_core": f"{to[0]}:{to[1]}"} if to else {})}
                 # A cheap class on the Claude core provider (no tt model serves it): a cheap Claude model.
                 # The code route (runclass.code_route) applies whatever a model pick chose; other classes keep it.
                 code_state = codearm.code_state(self._code_state(), arm)
