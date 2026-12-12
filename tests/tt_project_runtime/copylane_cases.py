@@ -550,7 +550,7 @@ def _copy_in_background(args):
     return t, done
 
 
-def test_copy_lane_sends_a_small_delta_of_a_big_tree_capped_without_waiting_for_the_slot(tmp_path, monkeypatch):
+def test_copy_lane_sends_a_small_delta_of_a_big_tree_capped_without_waiting_for_the_slot(tmp_path, monkeypatch, capsys):
     from ttp import copylane, locks, shared
     log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1)
     big = tmp_path / "big"
@@ -558,11 +558,13 @@ def test_copy_lane_sends_a_small_delta_of_a_big_tree_capped_without_waiting_for_
     _dry_run(tmp_path, sent=4096)
     held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "a stalled copy")
     try:
-        assert copylane.run("rsync", ["-a", str(big), "bridge-box:/y"]) == 0
+        assert copylane.run("rsync", ["-avh", str(big), "bridge-box:/y"]) == 0
     finally:
         held.close()
-    assert _lane_calls(log) == [f"--bwlimit=250 --partial -a {big} bridge-box:/y"], "capped, and no wait for the slot"
-    assert (tmp_path / "dry.log").read_text().strip() == f"--bwlimit=250 --partial -a {big} bridge-box:/y --dry-run --stats"
+    assert _lane_calls(log) == [f"--bwlimit=250 --partial -avh {big} bridge-box:/y"], "capped, and no wait for the slot"
+    assert (tmp_path / "dry.log").read_text().strip() == (
+        f"--bwlimit=250 --partial -avh {big} bridge-box:/y --dry-run --stats --no-human-readable")
+    assert "sending 0.0 MB of a larger tree" in capsys.readouterr().err, "the lane says it let the delta through"
 
 
 def test_copy_lane_makes_a_big_delta_wait_and_treats_a_failed_dry_run_as_bulk(tmp_path, monkeypatch):
@@ -620,3 +622,36 @@ def test_copy_lane_wrapper_sizes_a_delta_the_same_way(tmp_path, monkeypatch):
     assert got.returncode == 0, got.stderr
     assert _lane_calls(log) == [f"--bwlimit=250 --partial -a {big} bridge-box:/y"]
     assert "--dry-run --stats" in (tmp_path / "dry.log").read_text()
+
+
+def test_copy_lane_makes_a_holder_that_moves_no_bytes_yield_after_its_slice(tmp_path, monkeypatch):
+    import threading
+    import time
+    from ttp import copylane, locks, shared
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1, TTP_COPY_SLICE_S=1)
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 2 * 1048576)
+    (tmp_path / "stubs" / "rsync").write_text(   # stalled: it never writes a byte; a later run finishes
+        f'#!/bin/sh\ncase " $* " in *" --dry-run "*) exit 1;; esac\n'
+        f'echo "$$ $@" >> {tmp_path}/rsync.log\n[ "$(wc -l < {tmp_path}/rsync.log)" -gt 1 ] && exit 0\n'
+        f'trap "exit 20" TERM\nwhile :; do sleep 0.2; done\n')
+    done = []
+    t = threading.Thread(target=lambda: done.append(copylane.run("rsync", ["-a", str(big), "bridge-box:/y"])))
+    t.start()
+    for _ in range(100):
+        if _lane_calls(log):
+            break
+        time.sleep(0.05)
+    waiter = locks.enqueue(shared.root(), copylane.RESOURCE, "a small copy")
+    paths = locks.slot_paths(shared.root(), copylane.RESOURCE, 1)
+    got = None
+    for _ in range(200):
+        got = locks.take_in_turn(shared.root(), copylane.RESOURCE, waiter, paths, "a small copy")
+        if got:
+            break
+        time.sleep(0.05)
+    assert got is not None and not done, "the stalled holder gave the slot to the waiter"
+    got.close()
+    locks.dequeue(waiter)
+    t.join(30)
+    assert done == [0] and len(_lane_calls(log)) == 2

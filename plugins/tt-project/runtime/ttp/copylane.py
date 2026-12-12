@@ -280,11 +280,11 @@ def delta_mb(argv: list[str]) -> float | None:
     """The MB an rsync `argv` (already rate capped) would send, from its dry run's stats; None when the dry run
     fails, times out or prints no total (the caller then treats the copy as bulk)."""
     try:
-        done = subprocess.run([*argv, "--dry-run", "--stats"], capture_output=True, text=True, timeout=SIZE_TIMEOUT_S,
+        done = subprocess.run([*argv, "--dry-run", "--stats", "--no-human-readable"], capture_output=True, text=True, timeout=SIZE_TIMEOUT_S,
                               stdin=subprocess.DEVNULL, preexec_fn=_child_dies_with_us)
     except (OSError, subprocess.SubprocessError):
         return None
-    m = re.search(r"^Total transferred file size: ([\d,]+)", done.stdout, re.M)
+    m = re.search(r"^Total transferred file size: ([\d,]+) bytes", done.stdout, re.M)
     return int(m.group(1).replace(",", "")) / 1048576 if done.returncode == 0 and m else None
 
 
@@ -469,6 +469,9 @@ def run(tool: str, args: list[str]) -> int:
     if queue and bulk and tool == "rsync" and not stdin_list:   # a big tree may still carry a small delta
         delta = delta_mb(argv)
         queue = delta is None or delta > bulk
+        if not queue:
+            print(f"ttp copy: sending {delta:.1f} MB of a larger tree rate capped, without the bridge copy lane's slot",
+                  file=sys.stderr, flush=True)
     tries = TRIES if tool == "rsync" and not stdin_list else 1
     if not queue:
         return _retrying(argv, tries)
