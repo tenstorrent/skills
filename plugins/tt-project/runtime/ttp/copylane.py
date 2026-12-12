@@ -56,6 +56,7 @@ NO_TRUST = 7   # ttp copy's exit when two remote boxes of one site cannot copy b
 FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings that have it
 MARK = "# tt-project rsync wrapper"
 RESOURCE = "bridge-copy"
+MB = 1 << 20
 SIZE_TIMEOUT_S = 90   # the dry run that sizes a copy's delta
 BULK_MB, RATE_KBPS, SLOTS, SLICE_S = 50, 250, 1, 600
 YIELDED = -1000   # _retrying: the copy stopped at the end of its slice and resumes in turn (no exit code is this)
@@ -258,7 +259,7 @@ def trusted(ssh: list[str], src: str, dst: str) -> int:
 def local_mb(paths: list[str], over_mb: float, max_files: int = 200000) -> float:
     """The size in MB of local files and trees, counted until it passes `over_mb` (or `max_files` entries,
     counted as over): enough to say bulk or not."""
-    total, seen, limit = 0, 0, over_mb * 1048576
+    total, seen, limit = 0, 0, over_mb * MB
     for p in paths:
         if os.path.isdir(p):
             walk = ((d, fs) for d, _, fs in os.walk(p))
@@ -273,7 +274,7 @@ def local_mb(paths: list[str], over_mb: float, max_files: int = 200000) -> float
                     pass
                 if total > limit or seen > max_files:
                     return over_mb + 1
-    return total / 1048576
+    return total / MB
 
 
 def delta_mb(argv: list[str]) -> float | None:
@@ -286,7 +287,7 @@ def delta_mb(argv: list[str]) -> float | None:
     except (OSError, subprocess.SubprocessError):
         return None
     m = re.search(r"^Total transferred file size: ([\d,]+) bytes", done.stdout, re.M)
-    return int(m.group(1).replace(",", "")) / 1048576 if done.returncode == 0 and m else None
+    return int(m.group(1).replace(",", "")) / MB if done.returncode == 0 and m else None
 
 
 def _kbps(v: str) -> float | None:
