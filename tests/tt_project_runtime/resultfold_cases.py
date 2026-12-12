@@ -123,6 +123,21 @@ def test_check_args_reads_rows_and_after_of_the_check_command_only(env, tmp_path
     assert detach._checked_rc_paths("ttp detach --check a --host h", tmp_path) == []
 
 
+def test_check_parse_stops_at_a_shell_redirect_and_the_cli_reads_the_same_paths(env, tmp_path):
+    """A probe's redirect (`2>/dev/null`, `1>/tmp/x`) ends the check's words, its fd digit included; the CLI's
+    option parse is the same parse, so both read the same paths."""
+    import argparse
+    from ttp import cli, detach, envfault
+    for probe in ("ttp detach --check j --rows r 2>/dev/null", "ttp detach --check j 1>/tmp/x",
+                  "ttp detach --check j &>/dev/null", "ttp detach --check j >>log 2>&1", "ttp detach --check j <in"):
+        assert detach.check_args(probe).paths == ["j"], probe
+        words = envfault._segments(probe)[0]
+        a = argparse.Namespace(check=words[words.index("--check") + 1:])
+        cli._check_options(a)
+        assert a.check == detach.check_args(probe).paths, probe
+    assert detach.check_args("ttp detach --check j 2 k 2>/dev/null").paths == ["j", "2", "k"]
+
+
 def test_a_fold_drops_the_records_of_tasks_no_longer_waiting(env, tmp_path, reap_tmp_processes, request):
     from ttp import resultfold
     p = make(env)

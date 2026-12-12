@@ -12179,25 +12179,17 @@ def _start_options(a) -> None:
 def _check_options(a) -> None:
     """`ttp detach --check`: argparse leaves the options given after the first path (`--rows`,
     `--after`, `--host`, `--mirror`) among the paths; take them back out, so they count wherever they appear."""
-    paths, words = [], list(a.check)
-    while words:
-        w = words.pop(0)
-        key, eq, val = w.partition("=")
-        if key in ("--rows", "--after", "--host", "--mirror"):
-            if not eq:
-                if not words:
-                    die(f"{key} needs a value")
-                val = words.pop(0)
-            if key == "--after":
-                try:
-                    val = int(val)
-                except ValueError:
-                    die(f"--after needs a whole number, not {val!r}")
-            setattr(a, key[2:], val)
-        elif w.startswith("-"):
-            die(f"ttp detach --check: unknown option {w}")
-        else:
-            paths.append(w)
+    from . import detach
+    opts, paths, fault = detach.parse_check(list(a.check))
+    if fault:
+        die(fault)
+    for key, val in opts.items():
+        if key == "--after":
+            try:
+                val = int(val)
+            except ValueError:
+                die(f"--after needs a whole number, not {val!r}")
+        setattr(a, key[2:], val)
     a.check = paths
 
 

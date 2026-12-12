@@ -210,30 +210,48 @@ class CheckArgs(NamedTuple):
     after: int
 
 
+# A shell redirect operator, alone or with its fd (`>`, `>>`, `<`, `2>`, `&>`, `>&`): the command's own words end there.
+_REDIRECT = re.compile(r"\d*&?[<>][<>&|]*")
+
+
+def parse_check(words: list[str], start: int = 0) -> tuple[dict[str, str], list[str], str | None]:
+    """The one parse of a `detach --check` argument list, for the CLI and every reader of a probe: (options,
+    checked paths, the first fault in the CLI's words or None). Options count anywhere; paths only from
+    `start` on; reading stops at a fault or a shell redirect, whose lone fd digit (`2>`) is no path."""
+    opts: dict[str, str] = {}
+    paths: list[str] = []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        key, eq, val = w.partition("=")
+        if _REDIRECT.fullmatch(w):
+            if paths and i > start and words[i - 1] == paths[-1] and paths[-1].isdigit():
+                paths.pop()
+            break
+        if key in ("--rows", "--after", "--host", "--mirror"):
+            if not eq:
+                if i + 1 >= len(words):
+                    return opts, paths, f"{key} needs a value"
+                i += 1
+                val = words[i]
+            opts[key] = val
+        elif i >= start and w.startswith("-"):
+            return opts, paths, f"ttp detach --check: unknown option {w}"
+        elif i >= start:
+            paths.append(w)
+        i += 1
+    return opts, paths, None
+
+
 def check_args(probe: str) -> CheckArgs:
-    """A `detach --check` probe's options and checked paths: the one parse of its argument list, shared by
-    every reader of such a probe. Options count anywhere in that one command (as `ttp detach` reads them),
-    never in another command the probe chains; unbalanced quotes read as no check."""
+    """A `detach --check` probe's options and checked paths, by `parse_check`. Options count anywhere in that
+    one command (as `ttp detach` reads them), never in another command the probe chains; unbalanced quotes
+    read as no check."""
     try:
         words = next((seg for seg in envfault._segments(probe or "") if "--check" in seg), [])
     except ValueError:
         words = []
-    opts: dict[str, str] = {}
-    paths: list[str] = []
-    at = words.index("--check") if words else 0
-    i = 0
-    while i < len(words):
-        key, eq, val = words[i].partition("=")
-        if key in ("--rows", "--after", "--host", "--mirror"):
-            if not eq:
-                i += 1
-                val = words[i] if i < len(words) else ""
-            opts[key] = val
-        elif i > at and words[i].startswith("-"):
-            break   # an option `detach --check` does not take: the check refuses it, read no further
-        elif i > at:
-            paths.append(words[i])
-        i += 1
+    opts, paths, _ = parse_check(words, words.index("--check") + 1 if words else 0)
     try:
         after, rows = int(opts.get("--after") or 0), opts.get("--rows") or None
     except ValueError:
