@@ -417,8 +417,8 @@ def _raise_outage(db, alias: str, ep: int, held: list[dict], oids: list[dict], r
     """The one item for a machine's outage record: every held task (`held`: {task, title}) and promise."""
     k = key(f"outage-{alias}")
     ids = sorted({int(h["task"]) for h in held} | {int(i) for o in oids for i in o["owners"]})
-    lines = [f"task #{h['task']} {str(h['title'])[:60]} ({h['fix']})" for h in sorted(held, key=lambda h: h["task"])]
-    lines += [f"promise {o['oid']}" for o in oids]
+    lines = [f"promise {o['oid']}" for o in oids]   # first: a cut list never hides the promises
+    lines += [f"task #{h['task']} {str(h['title'])[:60]} ({h['fix']})" for h in sorted(held, key=lambda h: h["task"])]
     more = f", and {len(lines) - MAX_LISTED} more" if len(lines) > MAX_LISTED else ""
     text = (f"Stale gate: {len(lines)} items wait on {alias}, which is in a recorded outage ({reason[:200]}): "
             f"{'; '.join(lines[:MAX_LISTED])}{more}. One answer settles all of them: "
