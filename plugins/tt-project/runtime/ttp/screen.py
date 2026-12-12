@@ -862,7 +862,7 @@ def count_muted(db: DB, source: str, text: str, severity: str, now: float | None
     return None
 
 
-def screen_queued(db: DB, queued: list[dict], now: float | None = None) -> list[dict]:
+def mute_queued(db: DB, queued: list[dict], now: float | None = None) -> list[dict]:
     """`queued` (event rows) without the queued observations an active mute covers: each is counted there
     and set `muted`, whichever code wrote it. A mute's own escalation and summary events stay."""
     if not queued or not db.kv(MUTES_KEY) or not any(e["kind"] == "observation" for e in queued):

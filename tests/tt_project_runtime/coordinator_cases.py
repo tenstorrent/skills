@@ -564,7 +564,7 @@ def test_mute_covers_a_heal_observation_written_by_a_direct_insert(env):
     p = make(env)
     scr.mute(p.db, "daemon", "only its route failing", 4, why="known")
     eid = _heal_obs(p, "heal:box-a:unknown:1")
-    assert scr.screen_queued(p.db, _queued_rows(p)) == []
+    assert scr.mute_queued(p.db, _queued_rows(p)) == []
     assert p.db.one("SELECT status FROM events WHERE id=?", (eid,))["status"] == "muted"
     assert scr.mutes(p.db)[0]["count"] == 1
 
@@ -574,7 +574,7 @@ def test_heal_observation_without_a_covering_mute_still_wakes(env):
     p = make(env)
     scr.mute(p.db, "daemon", "another condition entirely", 4, why="known")
     eid = _heal_obs(p, "heal:box-a:unknown:1")
-    assert [e["id"] for e in scr.screen_queued(p.db, _queued_rows(p))] == [eid]
+    assert [e["id"] for e in scr.mute_queued(p.db, _queued_rows(p))] == [eid]
     assert p.db.one("SELECT status FROM events WHERE id=?", (eid,))["status"] == "queued"
     assert scr.mutes(p.db)[0]["count"] == 0
 
@@ -584,7 +584,7 @@ def test_mute_never_hides_an_observation_at_or_above_its_below_severity(env):
     p = make(env)
     scr.mute(p.db, "daemon", "only its route failing", 4, why="known")
     eid = _heal_obs(p, "heal:box-a:unknown:2", severity="critical")
-    assert [e["id"] for e in scr.screen_queued(p.db, _queued_rows(p))] == [eid]
+    assert [e["id"] for e in scr.mute_queued(p.db, _queued_rows(p))] == [eid]
     assert p.db.one("SELECT status FROM events WHERE id=?", (eid,))["status"] == "queued"
     assert scr.mutes(p.db)[0]["count"] == 0
 
@@ -599,7 +599,7 @@ def test_mute_never_hides_other_kinds_nor_its_own_events(env):
                        ("observation", f"only its route failing; {scr.MUTE_PERSISTS} 3 h")):
         ids.append(p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
                           (time.time(), "daemon", kind, "normal", text, "queued")))
-    assert [e["id"] for e in scr.screen_queued(p.db, _queued_rows(p))] == ids
+    assert [e["id"] for e in scr.mute_queued(p.db, _queued_rows(p))] == ids
     assert {r["status"] for r in p.db.q("SELECT status FROM events")} == {"queued"}
     assert scr.mutes(p.db)[0]["count"] == 0
 

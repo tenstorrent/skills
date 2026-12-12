@@ -13755,7 +13755,7 @@ class Daemon:
             log(self.p, "outage fold end failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
         queued = db.q("SELECT id, ts, kind, severity, task, source, data FROM events WHERE status='queued' ORDER BY id")
         try:   # an observation an active mute covers is counted, not woken, whichever code wrote it
-            queued = scr.screen_queued(db, queued, now)
+            queued = scr.mute_queued(db, queued, now)
         except Exception:   # the mute only saves turns: a failure wakes as before
             log(self.p, "observation mute screen failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
         try:
