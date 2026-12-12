@@ -446,17 +446,20 @@ def _wait_probe(t: dict) -> str:
     return deferral(t).get("when") or anchors.probe_wait(t) or str(loads_dict(t["result"]).get("retry_when") or "")
 
 
-def _probe_fresh_s(t: dict) -> float:
-    """How long a probe's verdict counts as recent (more for a slow retry_when, which runs once per retry period,
-    retry_after_s or its default)."""
+def _probe_fresh_s(t: dict, first_check: bool = False) -> float:
+    """How long a probe's verdict counts as recent: PROBE_FINE_S, or 1.5 retry periods for a slow retry_when (one
+    with retry_after_s). A wait for its first check (first_check) also counts the default period, after which a
+    retry_when without retry_after_s first runs."""
     from .daemon import _retry_s   # daemon imports this module
     from .util import loads_dict
-    return max(PROBE_FINE_S, _retry_s(loads_dict(t["result"])) * RETRY_FRESH)
+    res = loads_dict(t["result"])
+    return max(PROBE_FINE_S, _retry_s(res) * RETRY_FRESH if first_check or res.get("retry_after_s") else 0.0)
 
 
 def probe_fine(db: DB, t: dict, now: float | None = None) -> bool:
     """Whether the probe a task waits on (its start_when, a `when` anchor or its hand-off's retry_when) ran fine
-    at its last verdict: a plain not-yet (exit 1) within PROBE_FINE_S (or 1.5 retry periods for a slower retry_when), counted by note_probe for that same probe.
+    at its last verdict: a plain not-yet (exit 1) within PROBE_FINE_S (or 1.5 retry_after_s periods for a slower
+    retry_when), counted by note_probe for that same probe.
     A probe that timed out, found its host unreachable (255), was busy (75) or broke (any other exit), or
     never ran, is not fine; a pass leaves no record, the task starts."""
     now = time.time() if now is None else now
@@ -467,12 +470,12 @@ def probe_fine(db: DB, t: dict, now: float | None = None) -> bool:
 
 
 def probe_unchecked(db: DB, t: dict, since: float, now: float) -> bool:
-    """The probe the task waits on (as probe_fine reads it) was set at `since` and has no verdict yet, within the
-    time a verdict counts as recent: its first check has not run. Later, no record means it never ran or broke."""
+    """The probe the task waits on (as probe_fine reads it) was set at `since` and has no verdict yet, within 1.5
+    retry periods (the default one included): its first check has not run. Later, no record means it never ran or broke."""
     probe = _wait_probe(t)
     rec = load(db)["probes"].get(str(t["id"]))
     checked = bool(rec and rec.get("probe") == probe and float(rec.get("last") or 0) >= since)   # an older hold's record is no check
-    return bool(probe) and not checked and now - since <= _probe_fresh_s(t)
+    return bool(probe) and not checked and now - since <= _probe_fresh_s(t, first_check=True)
 
 
 def forget_probe(db: DB, tid: int) -> None:

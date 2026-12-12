@@ -2411,3 +2411,20 @@ def test_a_probe_stall_counts_a_result_row_the_daemon_folded_for_the_task(env, m
     progress._save(p.db, st)
     note(now - 60)
     assert not _raised_probe_stall(p, tid, now), "a folded result a minute ago is the wait's progress"
+
+
+def test_probe_fine_counts_a_not_yet_recent_for_probe_fine_s_unless_retry_after_s_is_slower(env):
+    """probe_fine: a retry_when's last not-yet stays recent for PROBE_FINE_S, or 1.5 periods of a slower retry_after_s;
+    the default retry period counts only for the wait on a first check (probe_unchecked)."""
+    from ttp import progress
+    p = make(env)
+    now = time.time()
+    probe = "test -e /x/ok || exit 1"
+    tid = _prog_waiting(p, "soak", probe)
+    progress.note_probe(p.db, tid, probe, 1, "not yet", now)
+    assert progress.probe_fine(p.db, p.db.task(tid), now + progress.PROBE_FINE_S - 60)
+    assert not progress.probe_fine(p.db, p.db.task(tid), now + progress.PROBE_FINE_S + 60)
+    assert progress.probe_unchecked(p.db, p.db.task(tid), now + 1, now + progress.PROBE_FINE_S + 60)
+    p.db.update_task(tid, result=json.dumps({"status": "waiting", "retry_when": probe, "retry_after_s": 3600}))
+    assert progress.probe_fine(p.db, p.db.task(tid), now + 5000)
+    assert not progress.probe_fine(p.db, p.db.task(tid), now + 5500)
