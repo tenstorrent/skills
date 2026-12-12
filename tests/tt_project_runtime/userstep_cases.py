@@ -426,3 +426,5 @@ def test_a_deferral_naming_a_login_alias_and_the_users_workstation_opens_no_item
     assert _step_posts(p) == [] and _open_steps(p) == []
     tid = _add_deferred(p, title="measure after provider login", why="waits for the user to log in to the provider")
     assert [i["key"] for i in _open_steps(p)] == [f"user-step:{tid}:sign-in"]
+    tid = _add_deferred(p, title="measure after your sign-in", why="needs your sign-in")
+    assert f"user-step:{tid}:sign-in" in [i["key"] for i in _open_steps(p)]
