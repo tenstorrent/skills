@@ -142,18 +142,29 @@ def base_ref(p: Project) -> str:
 
 
 ROOT_HOME_KEY = "root_home"   # kv: the branch the daemon last saw the project root's checkout on, no alert open
+TASK_BRANCH = re.compile(r"ttp/t\d+-")   # a task's own branch, as ensure() names it
+
+
+def is_task_branch(name: str) -> bool:
+    """Whether `name` is a task's own branch (ttp/t<id>-...): never where the project root belongs."""
+    return bool(TASK_BRANCH.match(str(name or "")))
 
 
 def root_branch(p: Project) -> str:
-    """The branch the project root's checkout belongs on: `worktree.root_branch` as set, else the one
-    the daemon last saw it on with no root alert open (ROOT_HOME_KEY); "" when neither is known."""
+    """The branch the project root's checkout belongs on, the first of: `worktree.root_branch` as set;
+    the one the daemon last saw it on with no root alert open (ROOT_HOME_KEY), never a task's branch;
+    the branch of the named base (`delivery.base_ref`, else the push branch); "" when none is known."""
     w = p.config().get("worktree") or {}
     if str(w.get("root_branch") or "").strip():
         return str(w["root_branch"]).strip()
     try:
-        return str(p.db.kv(ROOT_HOME_KEY, "") or "")
+        seen = str(p.db.kv(ROOT_HOME_KEY, "") or "")
     except Exception:
-        return ""
+        seen = ""
+    if seen and not is_task_branch(seen):
+        return seen
+    base = named_base(p).removeprefix("origin/")
+    return "" if is_task_branch(base) else base
 
 
 def root_base(p: Project) -> str:

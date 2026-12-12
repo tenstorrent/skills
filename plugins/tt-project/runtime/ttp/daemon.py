@@ -3171,11 +3171,11 @@ class Daemon:
         was, now = before.get("branch") or before.get("head"), now_at["branch"] or now_at["head"]
         # Moving the root back to the base branch, or to where an open alert wants it, is no fault.
         try:
-            home = {worktree.named_base(self.p).removeprefix("origin/")} - {""}
+            home = {worktree.named_base(self.p).removeprefix("origin/"), worktree.root_branch(self.p)} - {""}
         except Exception:
             home = set()
         home |= {i.get("branch") for i in seen.values() if i.get("branch")}
-        off = bool(was) and now != was and now not in home and not any(i.get("at") == now for i in seen.values())
+        off = bool(was) and not worktree.is_task_branch(was) and now != was and now not in home and not any(i.get("at") == now for i in seen.values())
         known = {x for i in seen.values() for x in i.get("new") or []}
         new = (sorted(set(now_at["dirty"]) - set(before["dirty"]) - known)
                if before.get("dirty") is not None and now_at["dirty"] is not None else [])
@@ -3338,10 +3338,10 @@ class Daemon:
     def _root_home(self, branch: str) -> None:
         """Record `branch`, where the project root's checkout is seen, as the branch it belongs on
         (worktree.root_branch), unless a root alert is open or a run works there: a move a task made
-        is never adopted, a user's own switch is."""
+        is never adopted, a user's own switch is, and a task's own branch never is."""
         db = self.p.db
-        if not branch or branch == db.kv(worktree.ROOT_HOME_KEY) or db.kv(ROOT_HEAD_KEY) \
-                or any(i.get("branch") for i in (db.kv(ROOT_CHECKOUT_KEY, {}) or {}).values()) or self._run_in_root():
+        if not branch or worktree.is_task_branch(branch) or branch == db.kv(worktree.ROOT_HOME_KEY) \
+                or db.kv(ROOT_HEAD_KEY) or any(i.get("branch") for i in (db.kv(ROOT_CHECKOUT_KEY, {}) or {}).values()) or self._run_in_root():
             return
         db.set_kv(worktree.ROOT_HOME_KEY, branch)
 

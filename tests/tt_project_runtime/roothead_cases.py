@@ -167,3 +167,45 @@ def test_a_code_task_that_left_the_root_detached_gets_its_rescue_branch_on_recor
         rescue = f"rescue/root-run{row['id']}-{made[:12]}"
         assert _git_out(repo, "rev-parse", rescue) == made
         assert p.db.task(t)["branch"] == (kept or rescue)
+
+
+def test_a_root_seen_on_a_task_branch_is_never_learned_as_its_home(env):
+    p, d, dm, worktree, repo, home = _roothead_setup(env)
+    p.db.set_kv(worktree.ROOT_HOME_KEY, None)
+    _git_out(repo, "checkout", "-q", "-b", "ttp/t4242-some-task")
+    d._root_home("ttp/t4242-some-task")
+    d.guard_root_head()
+    assert not p.db.kv(worktree.ROOT_HOME_KEY), "a task's branch is not recorded as home"
+    # Nothing else names a home: the base branch is it, and the root is put back there, not adopted.
+    p.set_config("delivery.base_ref", f"origin/{home}")
+    assert worktree.root_branch(p) == home
+    d._root_head_checked = 0.0
+    d.guard_root_head()
+    assert _git_out(repo, "symbolic-ref", "--short", "HEAD") == home
+    # A value learned before this rule is ignored too.
+    p.db.set_kv(worktree.ROOT_HOME_KEY, "ttp/t4242-some-task")
+    assert worktree.root_branch(p) == home
+    p.set_config("worktree.root_branch", "pinned")
+    assert worktree.root_branch(p) == "pinned", "worktree.root_branch still wins"
+
+
+def test_a_root_put_back_on_its_base_branch_after_a_task_left_it_raises_no_alert(env, monkeypatch):
+    p, d, dm, worktree, repo, home = _roothead_setup(env)
+
+    class Proc:
+        pid = 4243
+    real = subprocess.Popen
+    monkeypatch.setattr(dm.subprocess, "Popen",
+                        lambda argv, *a, **k: Proc() if "ttp.runner" in argv else real(argv, *a, **k))
+    p.db.set_kv(worktree.ROOT_HOME_KEY, "ttp/t4242-some-task")   # as an older daemon learned it
+    p.set_config("worktree.root_branch", home)   # the root's own branch, not the one tasks branch from
+    p.set_config("delivery.base_ref", "origin/elsewhere")
+    _git_out(repo, "checkout", "-q", "-b", "ttp/t4242-some-task")
+    t = p.db.add_task("restores the root", "s", kind="work", tier="light", origin="user")
+    row = _root_run(p, d, t)
+    assert json.loads(row["note"])["root"]["branch"] == "ttp/t4242-some-task"
+    _git_out(repo, "checkout", "-q", home)
+    _end_run(p, d, row)
+    assert _git_out(repo, "symbolic-ref", "--short", "HEAD") == home, "never moved back onto a task's branch"
+    assert not p.db.q("SELECT * FROM messages WHERE kind='alert' AND ref LIKE 'root-%'")
+    assert not p.db.kv(dm.ROOT_CHECKOUT_KEY)
