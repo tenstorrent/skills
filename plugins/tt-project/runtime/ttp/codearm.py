@@ -738,8 +738,7 @@ def guard_report_lines(row: dict) -> list[str]:
             out.append(f"  - {name}: first-review fails {fr}, {a['bounces'] / a['tasks']:.2g} bounces per task, "
                        f"${a['usd'] / a['tasks']:.2f} per task")
     if (alt := (row.get("table") or {}).get("alt_tasks")):
-        out.append(f"  - {alt} decided tasks served by a quota alternate model are left out of both sides (the glm_quota_alt "
-                   "judge weighs them)")
+        out.append(f"  - {alt} decided tasks served by a quota alternate model are left out of both sides")
     for name in ("glm", "sonnet"):   # the arms the guard compares
         if (n := (arms.get(name) or {}).get("decided", 0)) < row["min_tasks"]:
             out.append(f"  - small sample: {name} has {n} decided tasks, under the guard's {row['min_tasks']}, so "

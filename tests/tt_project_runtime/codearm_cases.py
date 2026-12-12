@@ -4564,8 +4564,8 @@ def test_the_served_arm_sets_a_quota_alternate_apart_from_glm_and_sonnet(env):
     assert codearm._served_arm(p.db, own["id"], "sonnet") == "glm"
 
 
-def _ca_alt(p, now, ok, bad, served=("chat", "moonshotai/Kimi-K3.1-Pro")):
-    """`ok` landed and `bad` failed glm-arm tasks whose worker run a quota alternate served."""
+def _ca_alt(p, now, ok, bad):
+    """`ok` landed and `bad` failed glm-arm tasks whose worker run asked for GLM and a quota alternate served."""
     from ttp import codearm
     for i in range(ok + bad):
         t = _ca_task(p)
@@ -4574,8 +4574,9 @@ def _ca_alt(p, now, ok, bad, served=("chat", "moonshotai/Kimi-K3.1-Pro")):
         if i < ok:
             p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated,landed_sha) "
                    "VALUES(?,?,?,?,?,?,?,?)", (t["id"], f"b{t['id']}", "h", "main", "landed", now, now, "abc"))
-        p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status) VALUES(?,?,?,?,?,?,?)",
-               (t["id"], "worker", *served, now - 60, now - 30, "ok"))
+        p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,note) VALUES(?,?,?,?,?,?,?,?)",
+               (t["id"], "worker", *_CA_ON_GLM, now - 60, now - 30, "ok",
+                json.dumps({"route": {"quota_alt": {"to": "moonshotai/Kimi-K3.1-Pro"}}})))
 
 
 def test_code_arm_the_guard_leaves_alternate_served_tasks_out_of_both_sides(env):
