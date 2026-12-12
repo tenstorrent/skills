@@ -213,10 +213,12 @@ def test_slurm_nodes_lets_an_srun_job_step_pass_the_preemption_check(rule_home, 
     assert "node3" in _rg_deny("srun -p mine hostname", rule_home.work)   # a new job is still checked
     assert _rg_deny("srun --jobid 4412 -p mine hostname", rule_home.work) is None
     assert _rg_deny("srun --jobid=4412 -p mine hostname", rule_home.work) is None
+    assert _rg_deny("srun --exclusive --jobid 4412 -N 1 hostname", rule_home.work) is None
     assert _rg_deny("SLURM_JOB_ID=4412 srun -p mine hostname", rule_home.work) is None
     assert "node3" in _rg_deny("SLURM_JOB_ID=4412 sbatch -p mine job.sh", rule_home.work)   # sbatch always starts a job
     for cmd in ("echo SLURM_JOB_ID=4412; srun -p mine hostname", "SLURM_JOB_ID= srun -p mine hostname",
-                "srun -p mine ./train --jobid=4412"):   # a word of another command, an empty value, the program's own option
+                "srun -p mine ./train --jobid=4412", "srun -p mine --exclusive ./train --jobid=4412",
+                "srun -p mine hostname; SLURM_JOB_ID=4412 srun -p mine hostname"):   # a word of another command, an empty value, the program's own option
         assert "node3" in _rg_deny(cmd, rule_home.work), cmd
     assert "node3" in _rg_deny("ssh login 'srun -p mine hostname'", rule_home.work)   # a local allocation says nothing of login
     monkeypatch.setenv("SLURM_JOB_ID", "4412")
