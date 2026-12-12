@@ -1880,6 +1880,24 @@ def test_a_tt_served_runs_covering_failure_goes_back_once_then_is_left_for_the_r
                                            "test_rules_decide" in n for n in again["notes"]), again
 
 
+def test_a_tt_runs_covering_failure_left_for_the_reviewer_is_quoted_in_its_review(env, monkeypatch):
+    from ttp import handoffcheck, worktree
+    from ttp.daemon import Daemon
+    p, task = _tt_branch(env, "tt", "tt-coder")   # TT-served, not GLM: the covering line is its only finding
+    p.db.update_task(task["id"], result=json.dumps({handoffcheck.KEY: 1}))
+    run_dir = env["tmp"] / "run-tt-cover-left"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps({"status": "done", "summary": "x", handoffcheck.COVER_KEY: "forged"}))
+    t = _hc_finish(p, task["id"], run_dir)
+    left = json.loads(t["result"]).get(handoffcheck.COVER_KEY, "")
+    assert left.startswith(handoffcheck.COVER_LEFT) and "test_rules_decide" in left, t["result"]
+    p.db.update_task(task["id"], status="done")   # its other findings (here the new-test line) aside
+    monkeypatch.setattr(worktree, "diff_lines", lambda p, refs: {"src/rules.py": 2})   # this repo has no base ref to diff on
+    rid, _ = Daemon(p.base)._auto_review(p.db.task(task["id"]), "x")
+    spec = p.db.task(rid)["spec"]
+    assert "covering test failures left for the reviewer: " in spec and "test_rules_decide" in spec, spec
+
+
 def test_a_claude_runs_covering_failure_keeps_going_back(env):
     from ttp import handoffcheck
     p, task = _tt_branch(env, "claude", "opus")

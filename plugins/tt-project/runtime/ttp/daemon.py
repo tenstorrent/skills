@@ -9383,6 +9383,8 @@ class Daemon:
                 log(self.p, "hand-off checks failed: " + traceback.format_exc().replace("\n", " | ")[:1500])
         for note in checked.get("notes") or []:
             log(self.p, f"task {task['id']}: hand-off note: {note}")
+        if (left := handoffcheck.cover_left(checked)):
+            extra[handoffcheck.COVER_KEY] = left   # the review quotes it (_auto_review); the log alone never reaches it
         for b in checked.get("broken") or []:
             fp = handoffcheck.broken_fingerprint(b)
             log(self.p, f"task {task['id']}: hand-off check '{b['name']}' is broken ({b['why']}); accepted")
@@ -9520,7 +9522,8 @@ class Daemon:
                  if k not in ("summary", "waits", "waiting_since", "woke", "reboot_wakes", "escalated_wake",
                               "stale_wakes", "wait_key", SPEC_SEEN_KEY, SPEC_WAKES_KEY, SPEC_WAKE_NOW_KEY,
                               SPEC_WOKE_KEY, SPEC_HOLD_KEY, SPEC_URGENT_KEY, SPEC_URGENT_WOKE_KEY,
-                              handoffcheck.KEY, handoffcheck.SIZE_KEY, ROOT_WAKE_KEY, carryback.KEY)}
+                              handoffcheck.KEY, handoffcheck.SIZE_KEY, handoffcheck.COVER_KEY, ROOT_WAKE_KEY,
+                              carryback.KEY)}
                 if isinstance(result, dict) else {})})}
         if reason:
             upd["blocked_reason"] = reason[:500]
@@ -22617,6 +22620,9 @@ class Daemon:
         tag = spans.new_tag()   # this spec's delimiter: the worker's own text is enclosed with it as data
         lines += [f"Its spec: {coord.clip(task.get('spec'), AUTO_REVIEW_SPEC_CHARS)}",
                   f"Its hand-off: {spans.wrap(coord.clip(summary, AUTO_REVIEW_SUMMARY_CHARS), _handoff_of(task), tag)}"]
+        if (left := load_result(task.get("result")).get(handoffcheck.COVER_KEY)):
+            lines.append("Its hand-off check, after sending the run back: "
+                         + spans.wrap(str(left), f"hand-off check of #{task['id']}", tag))
         if not ext and not published and branch and self._code_change(task) \
                 and (note := policyfiles.review_line(self.p, task, branch)):
             lines.append(note)

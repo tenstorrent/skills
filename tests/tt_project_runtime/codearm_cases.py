@@ -1490,11 +1490,17 @@ def test_a_glm_run_gets_a_batched_task_message_in_place_of_minis_step_by_step_on
     assert t is not None and t.count("{{") == 1 and t.index("{{task}}") > t.index("Your worktree is /work/wt.")
     assert "Batch" in t and glmharness.SUBMIT in t and glmharness.WORKTREE_TOKEN not in t   # mini renders it with jinja
     assert "Every write stays under it" in t and "Never read secrets files or the" in t
+    assert f"run folder {rd} (your" in t and glmharness.RUNDIR_TOKEN not in t   # result.json and TMPDIR live there
     assert "grep every caller of each function you changed" in t and "one test for each new" in t
     assert "file:line or test that meets it" in t
     assert "reproduce script" not in t and "no extra edge-case pass" not in t
     glmharness.apply({"model": "m", "bridge": {"endpoint": "e"}, "cwd": "/w/{{x}}"}, rd, {}, "/opt/rt", install_fn=lambda v: inst)
     assert template(rd).count("{{") == 1 and "/w/" not in template(rd)   # a path jinja would read is not named
+    odd = tmp_path / "run{%x"
+    odd.mkdir()
+    (odd / "prompt.md").write_text("do the task")
+    glmharness.apply({"model": "m", "bridge": {"endpoint": "e"}, "cwd": "/work/wt"}, odd, {}, "/opt/rt", install_fn=lambda v: inst)
+    assert "run folder $TTP_RUN_DIR" in template(odd) and "{%" not in template(odd)
     off = {"route": {"code_sonnet": {"glm": {"batch_steps": False}}}}
     glmharness.apply({"model": "m", "bridge": {"endpoint": "e"}}, rd, off, "/opt/rt", install_fn=lambda v: inst)
     assert template(rd) is None and "step_limit: 0" in (rd / "mini.yaml").read_text()

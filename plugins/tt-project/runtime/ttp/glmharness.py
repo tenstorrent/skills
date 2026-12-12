@@ -30,12 +30,14 @@ STEP_LIMIT = 0            # no step cap: the run's own timeout, stall and budget
 # a step-by-step workflow with a reproduce script and an edge-case pass, one short command per example). On
 # that template GLM code runs took a median 94.5 tool calls against Opus's 49 at about the same seconds per call,
 # most of them one search or one short read each. `{{task}}` is the run's prompt (worker rules, hand-off and
-# spec); mini renders the template with jinja, so it holds no other `{{`. `@WORKTREE@` is the run's folder
-# (files() fills it in).
+# spec); mini renders the template with jinja, so it holds no other `{{`. `@WORKTREE@` is the run's worktree and
+# `@RUNDIR@` its run folder, where result.json and the temporary files go (files() fills both in).
 SUBMIT = "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
 WORKTREE_TOKEN = "@WORKTREE@"
-INSTANCE_TEMPLATE = """Your worktree is @WORKTREE@. Every write stays under it. Never read secrets files or the
-environment (no `env`, `printenv`, `.env` or credential files).
+RUNDIR_TOKEN = "@RUNDIR@"
+INSTANCE_TEMPLATE = """Your worktree is @WORKTREE@. Every write stays under it or the run folder @RUNDIR@ (your
+result.json and temporary files). Never read secrets files or the environment (no `env`, `printenv`, `.env` or
+credential files).
 
 {{task}}
 
@@ -114,13 +116,16 @@ def files(run_dir: Path, inst: dict, model: str, runtime_dir: str, digest: bool 
     stdin (the `-t` task), the trajectory goes to trajectory.json. `batch` sets INSTANCE_TEMPLATE as the run's
     task message (a JSON string is a YAML double-quoted scalar, so it needs no block indenting). `call_s`: the
     bridge's call limit, 0 for none: mini's own call timeout is then just past it. `cwd`: the run's worktree,
-    named in the template's preamble."""
+    named with `run_dir` in the template's preamble."""
     q = shlex.quote
     from . import glmenv
-    where = cwd if cwd and not any(c in cwd for c in "{}%#\n") else "the folder this run starts in"
+    def named(path: str, fallback: str) -> str:   # a path jinja or YAML would misread is not named
+        return path if path and not any(c in path for c in "{}%#\n") else fallback
+    task_msg = INSTANCE_TEMPLATE.replace(WORKTREE_TOKEN, named(cwd, "the folder this run starts in")) \
+        .replace(RUNDIR_TOKEN, named(str(run_dir), "$TTP_RUN_DIR"))
     conf = ("agent:\n  mode: yolo\n  cost_limit: 0\n"
             f"  step_limit: {STEP_LIMIT}\n"
-            + (f"  instance_template: {json.dumps(INSTANCE_TEMPLATE.replace(WORKTREE_TOKEN, where))}\n" if batch else "") +
+            + (f"  instance_template: {json.dumps(task_msg)}\n" if batch else "") +
             "model:\n  cost_tracking: ignore_errors\n  model_kwargs:\n    drop_params: true\n"
             + (f"    timeout: {call_s + CLIENT_GRACE_S:g}\n" if call_s > 0 else "") +
             f"environment:\n  environment_class: {glmenv.CLASS_PATH}\n  timeout: {COMMAND_TIMEOUT_S}\n")

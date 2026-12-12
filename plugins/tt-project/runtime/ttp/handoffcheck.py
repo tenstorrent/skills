@@ -78,6 +78,8 @@ SELF_FILE = "handoff_check.self"   # in the run dir: its hand-off was sent back 
 SELF_KEY = "handoff_check_self_told"   # on the task's result: the same, once a daemon send-back made a new run dir
 SELF_FAILED = "self_check_lines"   # in a built-in failure: it asks for the GLM self-check lines
 SIZE_FAILED = "size_split"   # in a built-in failure: its size gap, not text another check happens to quote
+COVER_LEFT = "covering test failures left for the reviewer: "   # a TT run's covering note, past its send-back
+COVER_KEY = "handoff_check_cover_left"   # on the task's result: that note, which its daemon-queued review quotes
 AT_ENV = "TTP_HANDOFF_CHECK_AT"   # "stop" when the Stop hook runs the check in the worker's session
 STOP_BUDGET_S = 120               # all checks at a stop; one cut short is a timeout and never blocks
 RUN_VARS = ("TTP_RUN_DIR", "TTP_TASK", "TTP_TASK_ID", "TTP_RUN_ID", "TTP_PROJECT", "TTP_PIDNS", "TTP_CGROUP",
@@ -959,7 +961,7 @@ def builtin_check(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | No
     tt = done and _tt_run(p, cfg, task)
     cover, cover_note = covering_gap(cfg, root, head, diff, handoff, run_dir, deadline, fork, tt) if done else (None, "")
     if tt and cover and _sendbacks(task, run_dir):   # a TT run's covering failure goes back once; then the reviewer gets it
-        cover, cover_note = None, "covering test failures left for the reviewer: " + cover[:SLOP_NOTE_CHARS]
+        cover, cover_note = None, COVER_LEFT + cover[:SLOP_NOTE_CHARS]
     notes = [n for n in (note, size_note, cover_note) if n]
     def pre() -> list:   # the pre-review lines; past the deadline or when git fails, none and a note
         try:
@@ -1103,6 +1105,11 @@ def verdict(p: Project, cfg: dict, task: dict, handoff, run_dir: Path | None) ->
     if hit and hit[0] > time.time():
         return hit[1]
     return run(p, cfg, task, handoff, run_dir)
+
+
+def cover_left(checked: dict) -> str:
+    """The covering-failure note among a verdict's notes, which the task's review must see; "" when none."""
+    return next((n for n in checked.get("notes") or [] if n.startswith(COVER_LEFT)), "")
 
 
 def stop_sendbacks(run_dir: Path | None) -> int:
