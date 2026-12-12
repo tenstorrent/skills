@@ -376,7 +376,8 @@ def _raise(db, f: dict, now: float, chat: str) -> bool:
 
 
 def _muted(db, text: str, now: float) -> bool:
-    """Whether an active mute on daemon:stale_gate names this holder (`task #<id> ` or `promise <id> `)."""
+    """Whether an active mute on daemon:stale_gate names this holder: its id as `task #<id> ` or `promise <id> `, or its
+    per-item key (what a mute set before the grouping matched)."""
     from .screen import count_muted
     return bool(count_muted(db, f"daemon:{KIND}", text, "high", now))
 
@@ -385,7 +386,7 @@ def _episodes(db, now: float, groups: dict[str, str]) -> dict[str, int]:
     """{machine: episode} for each machine in `groups` ({machine: reason}). An episode lasts while the outage
     record stays open with the same reason text: a renewed end is the same one; a record that ended and came
     back, or one whose reason changed, is a new one. shortcut: a record that ends and returns between two sweeps
-    (under a minute) is never seen as ended, so it stays the same episode."""
+    (under a minute), or whose reason changes and changes back while no task is gated on it, stays the same episode."""
     open_now = machine_ledger.outages(now)
     kept = {a: e for a, e in (db.kv(OUTAGES_KEY) or {}).items() if isinstance(e, dict) and a in open_now}
     for alias, reason in groups.items():
@@ -468,8 +469,8 @@ def sweep(p, cfg: dict, now: float | None = None) -> list[str]:
     for alias, g in groups.items():
         live.add(f"{KIND}:outage:{alias}:{eps[alias]}")
         tasks = [{"task": f["task"], "fix": f["fix"], "title": (db.task(f["task"]) or {}).get("title") or ""}
-                 for f in g["held"] if not _muted(db, f"task #{f['task']} ", now)]
-        g["oids"] = [o for o in g["oids"] if not _muted(db, f"promise {o['oid']} ", now)]
+                 for f in g["held"] if not _muted(db, f"task #{f['task']} {key(f['task'])} {f['gate']}", now)]
+        g["oids"] = [o for o in g["oids"] if not _muted(db, f"promise {o['oid']} {key(o['oid'])} {o['why']}", now)]
         if not tasks and not g["oids"]:
             continue
         if _raise_outage(db, alias, eps[alias], tasks, g["oids"], g["reason"], now, "all"):

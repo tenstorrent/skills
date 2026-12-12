@@ -650,16 +650,17 @@ def test_stalegate_two_projects_renewing_one_outage_alternately_raise_no_new_eve
 
 
 def test_stalegate_a_muted_holder_is_left_out_of_the_outage_item_and_a_muted_item_is_held(env, monkeypatch):
-    """A mute naming one task keeps it out of the outage item (counted); a mute naming the item's key holds
+    """A mute naming one task, by id or by its old per-task key, keeps it out of the outage item (counted); a mute naming the item's key holds
     the whole item, which wakes once the mute ends."""
     from ttp import machine_ledger, mustact, screen, stalegates
     _sg_env(monkeypatch)
     p = make(env)
     tids, oid, now = _sg_outage_world(p)
     screen.mute(p.db, "daemon:stale_gate", f"task #{tids[1]} ", 12, why="known", now=now)
+    screen.mute(p.db, "daemon:stale_gate", f"stale_gate-{tids[2]}", 12, why="set before the grouping", now=now)
     stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
     it = mustact.item(_sg_events(p, "queued")[0])
-    assert tids[1] not in it["tasks"] and tids[0] in it["tasks"] and tids[2] in it["tasks"]
+    assert it["tasks"] == [tids[0]]
     p.db.x("UPDATE events SET status='handled' WHERE kind='stale_gate'")
     machine_ledger.set_outage("box-c", "switch swap", "demo", "6h", covers="network", now=now + _SG_OLD + 60)
     screen.mute(p.db, "daemon:stale_gate", "stale_gate-outage-box-c", 1, why="known", now=now + _SG_OLD + 60)
