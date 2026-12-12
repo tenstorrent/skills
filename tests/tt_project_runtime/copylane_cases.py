@@ -46,10 +46,10 @@ def _lane_calls(log):
 def test_copy_lane_settings_come_from_config_and_default_off():
     from ttp import copylane
     assert copylane.env(None) == {"TTP_COPY_LANE": "0", "TTP_COPY_SLOTS": "1", "TTP_COPY_BULK_MB": "50",
-                                  "TTP_COPY_RATE_KBPS": "250", "TTP_COPY_SITES": "{}"}
-    got = copylane.env({"copy": {"lane": True, "slots": 2, "bulk_mb": 10, "rate_kbps": 100}})
+                                  "TTP_COPY_RATE_KBPS": "250", "TTP_COPY_SLICE_S": "600", "TTP_COPY_SITES": "{}"}
+    got = copylane.env({"copy": {"lane": True, "slots": 2, "bulk_mb": 10, "rate_kbps": 100, "slice_s": 30}})
     assert got == {"TTP_COPY_LANE": "1", "TTP_COPY_SLOTS": "2", "TTP_COPY_BULK_MB": "10", "TTP_COPY_RATE_KBPS": "100",
-                   "TTP_COPY_SITES": "{}"}
+                   "TTP_COPY_SLICE_S": "30", "TTP_COPY_SITES": "{}"}
     assert copylane.env({"copy": {"lane": True, "slots": "x", "rate_kbps": -5}})["TTP_COPY_SLOTS"] == "1"
     assert copylane.env({"copy": {"lane": True, "rate_kbps": -5}})["TTP_COPY_RATE_KBPS"] == "250"
 
@@ -155,6 +155,78 @@ def test_copy_lane_makes_a_bulk_upload_wait_for_the_slot_in_turn(tmp_path, monke
     assert done == [0] and len(_lane_calls(log)) == 1
     assert locks.try_take(paths, "after") is not None, "the slot is free again once the copy ends"
 
+
+def _slice_stub(tmp_path, partial):
+    """A rsync stub that appends to `partial` while it runs and, on SIGTERM, stops with rsync's exit 20; a later
+    run resumes (exits 0) once the partial file holds 10 chunks."""
+    (tmp_path / "stubs" / "rsync").write_text(
+        f'#!/bin/sh\necho "$$ $@" >> {tmp_path}/rsync.log\ntrap "exit 20" TERM\n'
+        f'while [ "$(wc -l < {partial} 2>/dev/null || echo 0)" -lt 10 ]; do echo chunk >> {partial}; sleep 0.3; done\nexit 0\n')
+
+
+def test_copy_lane_makes_a_long_copy_yield_to_a_waiter_and_resume_from_its_partial_file(tmp_path, monkeypatch):
+    import threading
+    import time
+    from ttp import copylane, locks, shared
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1, TTP_COPY_SLICE_S=1)
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 2 * 1048576)
+    partial = tmp_path / "partial"
+    _slice_stub(tmp_path, partial)
+    spans = []   # (start, end) of each copy's time in the slot
+    real_wait = copylane._wait_turn
+
+    def waiting_turn(who):
+        f = real_wait(who)
+        spans.append([time.time(), None])
+        return f
+    monkeypatch.setattr(copylane, "_wait_turn", waiting_turn)
+    done = []
+    t = threading.Thread(target=lambda: done.append(copylane.run("rsync", ["-a", str(big), "bridge-box:/y"])))
+    t.start()
+    for _ in range(100):   # the long copy holds the slot
+        if spans:
+            break
+        time.sleep(0.05)
+    waiter = locks.enqueue(shared.root(), copylane.RESOURCE, "a small copy")   # another project's copy waits
+    paths = locks.slot_paths(shared.root(), copylane.RESOURCE, 1)
+    got = None
+    for _ in range(200):   # the long copy yields within its slice, so the waiter takes the slot in turn
+        got = locks.take_in_turn(shared.root(), copylane.RESOURCE, waiter, paths, "a small copy")
+        if got:
+            break
+        time.sleep(0.05)
+    assert got is not None and not done, "the waiter got the slot while the long copy was cut short"
+    assert len(_lane_calls(log)) == 1
+    got.close()
+    locks.dequeue(waiter)
+    t.join(30)
+    assert done == [0] and len(_lane_calls(log)) == 2, "the yielded copy lined up again and resumed"
+    assert partial.read_text().count("chunk") == 10, "the second run continued from the partial file"
+    assert locks.try_take(paths, "after") is not None
+
+
+def test_copy_lane_lets_a_long_copy_with_no_waiter_run_on_and_never_slices_a_download(tmp_path, monkeypatch):
+    from ttp import copylane
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1, TTP_COPY_SLICE_S=1)
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 2 * 1048576)
+    _slice_stub(tmp_path, tmp_path / "partial")
+    assert copylane.run("rsync", ["-a", str(big), "bridge-box:/y"]) == 0
+    assert len(_lane_calls(log)) == 1, "past its slice with nobody waiting it was not stopped"
+    assert "--bwlimit=250" in _lane_calls(log)[0]
+
+
+def test_copy_lane_status_names_the_holder_how_long_it_held_and_how_many_wait(tmp_path, monkeypatch):
+    from ttp import copylane, locks, shared
+    _lane_stubs(tmp_path, monkeypatch)
+    held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "another copy")
+    waiter = locks.enqueue(shared.root(), copylane.RESOURCE, "waiting copy")
+    try:
+        assert copylane.lane_status() == "held by another copy for 0 min; 1 waiting"
+    finally:
+        locks.dequeue(waiter)
+        held.close()
 
 
 def test_copy_lane_is_off_when_the_environment_does_not_say_so(tmp_path, monkeypatch):

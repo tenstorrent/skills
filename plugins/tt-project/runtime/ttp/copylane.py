@@ -11,6 +11,9 @@ flag copy_lane or the project turns it on:
   a cut (rsync exit 10, 12, 30, 35, 255);
 - an upload over copy.bulk_mb (default 50 MB, measured on the local files) also takes one of copy.slots
   host-wide slots (default 1) in arrival order, for all projects; it never times out into running anyway.
+  An rsync that has held its slot over copy.slice_s (default 600 s; 0 never) while another copy waits is stopped,
+  gives the slot up and lines up again behind the waiters, then resumes from its partial files: one long copy never
+  keeps every other project's copies, small ones included, waiting for hours.
 Downloads and small copies skip the queue. A copy whose route does not cross a forward, a local copy and
 copy.lane off run the real tool untouched.
 An rsync between two remote hosts that config copy.sites (site name -> host names as callers here write them,
@@ -39,6 +42,7 @@ import time
 from . import netwait, util
 
 ENV_LANE, ENV_SLOTS, ENV_BULK, ENV_RATE = "TTP_COPY_LANE", "TTP_COPY_SLOTS", "TTP_COPY_BULK_MB", "TTP_COPY_RATE_KBPS"
+ENV_SLICE = "TTP_COPY_SLICE_S"   # copy.slice_s: how long a copy may hold a slot while another waits
 ENV_SITES = "TTP_COPY_SITES"   # JSON {site: [host, ...]} from copy.sites, always set so a reload can empty it
 TRUST_OK_S = 3600   # a box-to-box login check that worked is kept this long
 TRUST_FAIL_S = 600   # one that failed, this long
@@ -50,7 +54,9 @@ NO_TRUST = 7   # ttp copy's exit when two remote boxes of one site cannot copy b
 FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings that have it
 MARK = "# tt-project rsync wrapper"
 RESOURCE = "bridge-copy"
-BULK_MB, RATE_KBPS, SLOTS = 50, 250, 1
+BULK_MB, RATE_KBPS, SLOTS, SLICE_S = 50, 250, 1, 600
+YIELDED = -1   # _retrying: the copy stopped at the end of its slice; it resumes from its partial files in turn
+YIELD_GRACE_S = 30   # an rsync told to stop gets this long to write its partial file before it is killed
 RETRY_RC = (10, 12, 30, 35, 255)   # rsync: socket I/O, protocol stream, timeout, connection and ssh errors
 TRIES, POLL_S, BACKOFF_S = 8, 2.0, 5.0
 RSYNC_VALUE_LONG = {"--rsh", "--bwlimit", "--partial-dir", "--exclude", "--include", "--filter", "--files-from",
@@ -65,13 +71,14 @@ SCP_VALUE_SHORT = "PilFcJoSD"
 
 def env(cfg: dict | None) -> dict[str, str]:
     """The variables a run's or command's environment carries for a copy (config copy.*): the lane
-    switch, the host-wide slots, the upload size (MB) over which a copy queues, the rate cap (KB/s) and the sites."""
+    switch, the host-wide slots, the upload size (MB) over which a copy queues, the rate cap (KB/s), the slice (s) and the sites."""
     c = (cfg or {}).get("copy")
     c = c if isinstance(c, dict) else {}
     out = {ENV_LANE: "1" if str(c.get("lane", False)).strip().lower() in ("1", "true", "on", "yes") else "0",
            ENV_SLOTS: str(int(util.num_in(c.get("slots", SLOTS), 1, 64, SLOTS))),
            ENV_BULK: str(int(util.num_in(c.get("bulk_mb", BULK_MB), 0, 10 ** 7, BULK_MB))),
-           ENV_RATE: str(int(util.num_in(c.get("rate_kbps", RATE_KBPS), 0, 10 ** 7, RATE_KBPS)))}
+           ENV_RATE: str(int(util.num_in(c.get("rate_kbps", RATE_KBPS), 0, 10 ** 7, RATE_KBPS))),
+           ENV_SLICE: str(int(util.num_in(c.get("slice_s", SLICE_S), 0, 10 ** 7, SLICE_S)))}
     sites = c.get("sites")
     sites = {str(k): [h for h in v if isinstance(h, str)] for k, v in sites.items() if isinstance(v, list)} \
         if isinstance(sites, dict) else {}
@@ -321,6 +328,15 @@ def _child_dies_with_us() -> None:   # PR_SET_PDEATHSIG: a killed ttp copy takes
         pass
 
 
+def lane_status() -> str:
+    """The lane's state in one line: each holder with how long it has held its slot, and how many copies wait."""
+    from . import locks, shared
+    paths = locks.slot_paths(shared.root(), RESOURCE, _setting(ENV_SLOTS, SLOTS))
+    held = [f"{r.get('holder')} for {int(max(0, time.time() - float(r.get('since') or 0)) // 60)} min"
+            for r in locks.holder_records(paths)]
+    return f"held by {', '.join(held) or 'another copy'}; {len(locks.queued(shared.root(), RESOURCE))} waiting"
+
+
 def _wait_turn(who: str):
     """The open slot file once it is this process's turn in arrival order; no time limit."""
     from . import locks, shared
@@ -342,17 +358,43 @@ def _wait_turn(who: str):
             if not told:
                 told = True
                 ahead = len(locks.queued(locks_dir, RESOURCE)) - 1 if ticket else 0
-                print(f"ttp copy: waiting for the bridge copy lane ({ahead} ahead; held by "
-                      f"{', '.join(locks.holders_now(paths)) or 'another copy'})", file=sys.stderr, flush=True)
+                print(f"ttp copy: waiting for the bridge copy lane ({ahead} ahead; {lane_status()})",
+                      file=sys.stderr, flush=True)
             time.sleep(POLL_S)
     finally:
         locks.dequeue(ticket)
 
 
-def _retrying(argv: list[str], tries: int) -> int:
-    """Run `argv`; after a cut transport run it again (it resumes) up to `tries` times in all; the last exit code."""
+def _call(argv: list[str], slice_end: float | None) -> int:
+    """Run `argv` to its end. Past `slice_end` (a time.time()) with a copy waiting for the lane, stop it (SIGTERM,
+    then SIGKILL after YIELD_GRACE_S) and return YIELDED; else its exit code."""
+    from . import locks, shared
+    proc = subprocess.Popen(argv, preexec_fn=_child_dies_with_us)
+    while True:
+        try:
+            return proc.wait(timeout=POLL_S)
+        except subprocess.TimeoutExpired:
+            pass
+        if slice_end is None or time.time() < slice_end or not locks.queued(shared.root(), RESOURCE):
+            continue
+        print(f"ttp copy: yielding the bridge copy lane ({lane_status()}); it resumes in turn",
+              file=sys.stderr, flush=True)
+        proc.terminate()
+        try:
+            proc.wait(timeout=YIELD_GRACE_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        return YIELDED
+
+
+def _retrying(argv: list[str], tries: int, slice_end: float | None = None) -> int:
+    """Run `argv`; after a cut transport run it again (it resumes) up to `tries` times in all; the last exit code.
+    YIELDED when `slice_end` passed with another copy waiting (_call)."""
     for n in range(1, tries + 1):
-        rc = subprocess.call(argv, preexec_fn=_child_dies_with_us)
+        rc = _call(argv, slice_end)
+        if rc == YIELDED:
+            return rc
         rc = 128 - rc if rc < 0 else rc   # killed by a signal: the shell's 128+signal
         if rc not in RETRY_RC or n == tries or rc == 255 and n == 3:   # a login that fails is not worth 8 tries
             return rc
@@ -389,14 +431,19 @@ def run(tool: str, args: list[str]) -> int:
     if not any(crosses_bridge(h, ssh) for h in dict.fromkeys(h for h in hosts if h)):
         return plain()
     upload = hosts[-1] is not None and not any(hosts[:-1]) and len(ops) > 1
-    held = None
-    if upload and (not (bulk := _setting(ENV_BULK, BULK_MB)) or
-                   local_mb([args[i] for i in ops[:-1]], bulk) > bulk):
+    queue = upload and (not (bulk := _setting(ENV_BULK, BULK_MB)) or
+                        local_mb([args[i] for i in ops[:-1]], bulk) > bulk)
+    argv = [real, *capped(tool, args, given, _setting(ENV_RATE, RATE_KBPS))]
+    stdin_list = "-" in (given.get("--files-from"), given.get("--exclude-from"), given.get("--include-from"))
+    tries = TRIES if tool == "rsync" and not stdin_list else 1
+    if not queue:
+        return _retrying(argv, tries)
+    slice_s = _setting(ENV_SLICE, SLICE_S)
+    while True:   # one turn per pass: a copy that used up its slice gives the slot up and lines up again
         held = _wait_turn(f"pid {os.getpid()} (ttp copy {tool})")
-    try:
-        argv = [real, *capped(tool, args, given, _setting(ENV_RATE, RATE_KBPS))]
-        stdin_list = "-" in (given.get("--files-from"), given.get("--exclude-from"), given.get("--include-from"))
-        return _retrying(argv, TRIES if tool == "rsync" and not stdin_list else 1)
-    finally:
-        if held is not None:
+        try:
+            rc = _retrying(argv, tries, time.time() + slice_s if slice_s and tool == "rsync" else None)
+        finally:
             held.close()
+        if rc != YIELDED:
+            return rc

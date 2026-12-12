@@ -2769,7 +2769,9 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   (exit 10, 12, 30, 35 or 255) is tried up to 8 times in all (3 for exit 255). An upload over `copy.bulk_mb` (default 50, measured on the local
   files, so excludes make it an upper bound) also takes one of `copy.slots` (default 1) host-wide slots, shared by all
   projects under `~/.tt-project/locks`: waiters queue in order and never run anyway after a time; a slot is released
-  when its copy ends or its process dies. Downloads and small uploads are capped and resumable but skip the queue.
+  when its copy ends or its process dies. An rsync that has held its slot over `copy.slice_s` (default 600 s; 0 never) while
+  another copy waits is stopped, gives the slot up and lines up again behind the waiters, then resumes from its partial files,
+  so one long copy never keeps small ones waiting for hours; the wait line names the holder, how long it has held the slot and how many wait. Downloads and small uploads are capped and resumable but skip the queue.
   Local copies, other routes, `-e` commands other than ssh and `TTP_COPY_LANE=0` run the real tool as given. `ttp copy scp ARGS...` does the same (`-l` and the queue, no resume).
   A `timeout N` around the copy also counts the wait in the queue. The release flag `copy_lane` (`ttp rollout`) turns `copy.lane` on per ring; a
   project's own `copy.lane` wins. `ttp config <name> copy.lane false` turns it off for one project.
