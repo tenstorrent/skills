@@ -447,11 +447,11 @@ def _wait_probe(t: dict) -> str:
 
 
 def _probe_fresh_s(t: dict) -> float:
-    """How long a probe's verdict counts as recent (more for a slow retry_when, which runs once per retry_after_s)."""
+    """How long a probe's verdict counts as recent (more for a slow retry_when, which runs once per retry period,
+    retry_after_s or its default)."""
     from .daemon import _retry_s   # daemon imports this module
     from .util import loads_dict
-    res = loads_dict(t["result"])
-    return max(PROBE_FINE_S, _retry_s(res) * RETRY_FRESH if res.get("retry_after_s") else 0.0)
+    return max(PROBE_FINE_S, _retry_s(loads_dict(t["result"])) * RETRY_FRESH)
 
 
 def probe_fine(db: DB, t: dict, now: float | None = None) -> bool:

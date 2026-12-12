@@ -573,6 +573,19 @@ def test_hold_escalate_waits_for_the_first_check_of_an_own_probe_while_its_own_j
         child.wait()
 
 
+def test_hold_escalate_waits_a_default_retry_period_for_the_first_check_of_an_own_probe(env):
+    from ttp import holdescalate as he
+    p = make(env)
+    now = time.time()
+    tid, child = _own_probe_hold(p, now, "test -e /y/ok || exit 1")   # no retry_after_s: the first check comes after the default 1800 s
+    try:
+        assert [d["did"] for d in he.run(p.db, {}, now)] == ["shown"]
+        assert he.run(p.db, {}, now + 1860) == []   # past one default period, the check not yet recorded: still not held
+    finally:
+        child.kill()
+        child.wait()
+
+
 def test_hold_escalate_stops_waiting_for_a_first_check_that_never_comes(env):
     from ttp import holdescalate as he
     p = make(env)
