@@ -605,3 +605,65 @@ def test_stalegate_gates_not_on_an_outage_record_keep_one_event_each(env, monkey
     held = [_sg_task(p, labels=["resource:box-c"]) for _ in range(2)]
     stalegates.sweep(p, _SG_CFG, time.time() + _SG_OLD)
     assert {mustact.item(e)["key"] for e in _sg_events(p, "queued")} == {f"stale_gate-{t}" for t in held}
+
+
+def test_stalegate_a_probe_gated_task_and_a_promise_across_two_holds_are_not_folded_wrongly(env, monkeypatch):
+    """A task whose start_when probe names the outage machine folds into its item; a promise whose owners sit
+    on two different outage machines, or on an outage and a hold, is raised on its own."""
+    from ttp import machine_ledger, machines, mustact, obligations, stalegates
+    _sg_env(monkeypatch)
+    monkeypatch.setattr(machines, "load", lambda: {**_SG_MACHINES, "box-d": {"tags": ["tpu"]}})
+    cfg = {**_SG_CFG, "machines": {"allowed": ["box-a", "box-b", "box-c", "box-d"]}}
+    p = make(env)
+    machine_ledger.set_outage("box-c", "route down", "demo", "6h", covers="network")
+    machine_ledger.set_outage("box-d", "power work", "demo", "6h")
+    a = _sg_task(p, title="on c", labels=["resource:box-c"])
+    probe = _sg_task(p, title="probe c", labels=["start_when:ssh box-c true || exit 1"])
+    b = _sg_task(p, title="on d", labels=["resource:box-d"])
+    now = time.time()
+    both = obligations.add(p, "spans two outages", [a, b], now=now)
+    stalegates.sweep(p, cfg, now + _SG_OLD)
+    keys = {mustact.item(e)["key"]: mustact.item(e) for e in _sg_events(p, "queued")}
+    assert f"stale_gate-{both}" in keys, keys
+    c_item = keys["stale_gate-outage-box-c"]
+    assert probe in c_item["tasks"] and a in c_item["tasks"]
+    assert both not in c_item.get("promises", [])
+
+
+def test_stalegate_two_projects_renewing_one_outage_alternately_raise_no_new_event(env, monkeypatch):
+    """Each project's entry on a machine renews on its own, and the merged record's order follows each
+    entry's start: the reason the episode keys on does not change, so no new event comes."""
+    from ttp import machine_ledger, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    machine_ledger.set_outage("box-c", "route down", "proj-a", "6h", covers="network")
+    machine_ledger.set_outage("box-c", "switch swap", "proj-b", "6h", covers="network")
+    _sg_task(p, labels=["resource:box-c"])
+    now = time.time()
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    p.db.x("UPDATE events SET status='handled' WHERE kind='stale_gate'")
+    for i, by in enumerate(["proj-a", "proj-b", "proj-a"]):
+        machine_ledger.set_outage("box-c", "route down" if by == "proj-a" else "switch swap", by, "6h",
+                                  covers="network", now=now + _SG_OLD + 60 * (i + 1))
+        stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 60 * (i + 1) + 30)
+    assert len(_sg_events(p)) == 1 and _sg_events(p, "queued") == []
+
+
+def test_stalegate_a_muted_holder_is_left_out_of_the_outage_item_and_a_muted_item_is_held(env, monkeypatch):
+    """A mute naming one task keeps it out of the outage item (counted); a mute naming the item's key holds
+    the whole item, which wakes once the mute ends."""
+    from ttp import machine_ledger, mustact, screen, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    tids, oid, now = _sg_outage_world(p)
+    screen.mute(p.db, "daemon:stale_gate", f"task #{tids[1]} ", 12, why="known", now=now)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    it = mustact.item(_sg_events(p, "queued")[0])
+    assert tids[1] not in it["tasks"] and tids[0] in it["tasks"] and tids[2] in it["tasks"]
+    p.db.x("UPDATE events SET status='handled' WHERE kind='stale_gate'")
+    machine_ledger.set_outage("box-c", "switch swap", "demo", "6h", covers="network", now=now + _SG_OLD + 60)
+    screen.mute(p.db, "daemon:stale_gate", "stale_gate-outage-box-c", 1, why="known", now=now + _SG_OLD + 60)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 120)
+    assert _sg_events(p, "queued") == [] and len(_sg_events(p, "muted")) == 1
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 2 * 3600)
+    assert len(_sg_events(p, "queued")) == 1

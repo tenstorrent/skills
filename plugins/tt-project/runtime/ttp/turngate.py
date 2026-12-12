@@ -61,10 +61,12 @@ def material_key(r: dict) -> str:
     """An event's material signature: what it says, numbers masked (costs, counts, times), and
     the state of the task it names now. A stale_gate event is the gate itself (its task, cause and machine or
     probe, from its fingerprint without the time the gate began) plus the task's gate labels, never its
-    reason text, which names the detached jobs and the fix and changes while the gate does not."""
+    reason text, which names the detached jobs and the fix and changes while the gate does not. An outage
+    record's item is the exception: its fingerprint ends in the record's episode, which a new reason or a
+    reopened record changes, so a later episode is a new signature."""
     if r["kind"] == "stale_gate" and r.get("fingerprint"):
-        return _h([r["kind"], r["source"], r["task"], r["severity"], r["fingerprint"].rsplit(":", 1)[0],
-                   r["status"], _gate_state(r)])
+        fp = r["fingerprint"] if r["fingerprint"].startswith("stale_gate:outage:") else r["fingerprint"].rsplit(":", 1)[0]
+        return _h([r["kind"], r["source"], r["task"], r["severity"], fp, r["status"], _gate_state(r)])
     return _h([r["kind"], r["source"], r["task"], r["severity"],
                " ".join(_NUM.sub("#", r["text"] or "").split()), r["status"]])
 

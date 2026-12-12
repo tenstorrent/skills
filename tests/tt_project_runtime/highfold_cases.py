@@ -129,6 +129,21 @@ def test_a_repeat_stale_gate_with_only_its_reason_changed_is_folded_after_any_tu
     assert wakesettle.summary(p.db, 0)["gates"][highfold.GATE]["skip"] == 1
 
 
+def test_a_new_episode_of_an_outage_item_is_not_folded_into_the_one_a_turn_already_met(env, monkeypatch):
+    """An outage record's stale_gate event ends its fingerprint in the record's episode, which material_key
+    keeps: a later episode (a changed reason, a reopened record) is a new signature and wakes, where an
+    ordinary stale_gate event of the same task and text would be folded."""
+    p, d, clock, starts = _batch_setup(env, monkeypatch, busy=0)
+    p.set_config("coordinator.wake_gap_s", 0)
+    d.cfg = p.config()
+    first = _high(p, clock, "3 items wait on box-a", task=7, fp="stale_gate:outage:box-a:1000")
+    assert _turn_within(d, clock, starts, 120), "a first outage item must wake"
+    _after_turn(p, d, [first], decided=False)
+    clock[0] += 600
+    _high(p, clock, "3 items wait on box-a", task=7, fp="stale_gate:outage:box-a:2000")
+    assert _turn_within(d, clock, starts, 1800), "a new episode of the outage was folded"
+
+
 def test_a_stale_gate_whose_gate_changed_or_whose_window_passed_wakes_and_other_high_events_are_unaffected(env, monkeypatch):
     """A new machine, a new probe on the task, a changed task status, another task or the window passing wakes
     again; a non-stale_gate high event of a turn that decided on it still wakes, and one it left alone still folds

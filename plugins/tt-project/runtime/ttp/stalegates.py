@@ -87,7 +87,10 @@ def _bad(db, now: float) -> list[dict]:
                     "why": f"{name} is held ({who}: {str(rec.get('reason') or '')[:80]})",
                     "match": lambda r, n=name: r == n or rs._names(n, r)})
     for alias, rec in machine_ledger.outages(now).items():
-        out.append({"name": alias, "alias": alias, "cause": "outage", "reason": str(rec.get("why") or ""),
+        # The reason is the entries' texts in a fixed order: the merged record's order follows each entry's start,
+        # which every renewal moves.
+        out.append({"name": alias, "alias": alias, "cause": "outage",
+                    "reason": "; ".join(sorted(str(e.get("why") or "") for e in rec.get("entries") or [rec])),
                     "why": f"{alias} is in a recorded outage ({str((rec.get('entries') or [rec])[0].get('why') or '')[:80]})",
                     "match": machine_ledger.on_machine(alias)})
     for name, rec in machines.trouble(db, now).items():
@@ -372,10 +375,17 @@ def _raise(db, f: dict, now: float, chat: str) -> bool:
     return _post(db, now, fp, text, data, int(tasks[0]))
 
 
+def _muted(db, text: str, now: float) -> bool:
+    """Whether an active mute on daemon:stale_gate names this holder (`task #<id> ` or `promise <id> `)."""
+    from .screen import count_muted
+    return bool(count_muted(db, f"daemon:{KIND}", text, "high", now))
+
+
 def _episodes(db, now: float, groups: dict[str, str]) -> dict[str, int]:
     """{machine: episode} for each machine in `groups` ({machine: reason}). An episode lasts while the outage
     record stays open with the same reason text: a renewed end is the same one; a record that ended and came
-    back, or one whose reason changed, is a new one."""
+    back, or one whose reason changed, is a new one. shortcut: a record that ends and returns between two sweeps
+    (under a minute) is never seen as ended, so it stays the same episode."""
     open_now = machine_ledger.outages(now)
     kept = {a: e for a, e in (db.kv(OUTAGES_KEY) or {}).items() if isinstance(e, dict) and a in open_now}
     for alias, reason in groups.items():
@@ -387,17 +397,16 @@ def _episodes(db, now: float, groups: dict[str, str]) -> dict[str, int]:
     return {a: int(kept[a]["ep"]) for a in groups}
 
 
-def _raise_outage(db, alias: str, ep: int, held: list[dict], oids: list[str], reason: str, now: float,
+def _raise_outage(db, alias: str, ep: int, held: list[dict], oids: list[dict], reason: str, now: float,
                   chat: str) -> bool:
     """The one item for a machine's outage record: every held task (`held`: {task, title}) and promise."""
     k = key(f"outage-{alias}")
     ids = sorted({int(h["task"]) for h in held} | {int(i) for o in oids for i in o["owners"]})
-    lines = [f"task #{h['task']} {str(h['title'])[:60]}" for h in sorted(held, key=lambda h: h["task"])]
+    lines = [f"task #{h['task']} {str(h['title'])[:60]} ({h['fix']})" for h in sorted(held, key=lambda h: h["task"])]
     lines += [f"promise {o['oid']}" for o in oids]
     more = f", and {len(lines) - MAX_LISTED} more" if len(lines) > MAX_LISTED else ""
     text = (f"Stale gate: {len(lines)} items wait on {alias}, which is in a recorded outage ({reason[:200]}): "
-            f"{'; '.join(lines[:MAX_LISTED])}{more}. Each names the machine itself or has no other machine the "
-            f"config allows: re-home it by hand, wait for the machine or cancel. One answer settles all of them: "
+            f"{'; '.join(lines[:MAX_LISTED])}{more}. One answer settles all of them: "
             f"act on any one, or a noop whose `why` names {k} and the rule that truly holds "
             f"them. It stays settled until the outage record ends or its reason changes. Never lift a user's "
             f"hold or pause.")
@@ -458,7 +467,11 @@ def sweep(p, cfg: dict, now: float | None = None) -> list[str]:
     eps = _episodes(db, now, {a: g["reason"] for a, g in groups.items()})
     for alias, g in groups.items():
         live.add(f"{KIND}:outage:{alias}:{eps[alias]}")
-        tasks = [{"task": f["task"], "title": (db.task(f["task"]) or {}).get("title") or ""} for f in g["held"]]
+        tasks = [{"task": f["task"], "fix": f["fix"], "title": (db.task(f["task"]) or {}).get("title") or ""}
+                 for f in g["held"] if not _muted(db, f"task #{f['task']} ", now)]
+        g["oids"] = [o for o in g["oids"] if not _muted(db, f"promise {o['oid']} ", now)]
+        if not tasks and not g["oids"]:
+            continue
         if _raise_outage(db, alias, eps[alias], tasks, g["oids"], g["reason"], now, "all"):
             done.append(f"outage:{alias}")
     for ev in db.q("SELECT id, fingerprint FROM events WHERE kind=? AND status='queued'", (KIND,)):
