@@ -38,6 +38,8 @@ A task run (the coordinator's excepted) also never changes branches or commits i
 checkout belongs to no run: a `checkout`/`switch` that moves HEAD, or a COMMITS command, whose repository
 top level (the real cwd, `-C` and `--work-tree` included) is the root is refused (root_refusal); a worktree
 under the root is another top level and passes. A change that needs a branch is a code task's, which gets a worktree.
+One commit passes there: `git commit --only` of paths inside the project's tt-project folder, outside its
+harness/, state/ and worktrees/ (its tracked notes; notes_commit).
 
 With delivery.never_force on, a run's push that forces in any form (--force, -f, --force-with-lease,
 --force-if-includes, a `+refspec`) is refused before git runs (forced, never_force_refusal), except a
@@ -460,6 +462,54 @@ def _moves_branch(real: str, globals_: list[str], sub: str, rest: list[str]) -> 
         [real, *globals_, "rev-parse", "-q", "--verify", paths[0] + "^{commit}"], capture_output=True).returncode == 0
 
 
+COMMIT_FLAGS = "oqns"           # --only, --quiet, --no-verify, --signoff and their short forms
+COMMIT_LONG = ("--only", "--quiet", "--no-verify", "--signoff", "--allow-empty", "--allow-empty-message")
+COMMIT_VALUED = ("-m", "-F", "--message", "--file")
+NOTES_SKIP = ("harness", "state", "worktrees")
+
+
+def notes_commit(globals_: list[str], rest: list[str], base: str) -> bool:
+    """`git commit --only <paths>` with nothing else that widens it (-a, --amend, -p, --pathspec-from-file and
+    every option not listed here refuse), every path a literal one inside the project's tt-project folder
+    and outside the folders in NOTES_SKIP."""
+    cwd, it = os.getcwd(), iter(globals_)
+    for g in it:   # only -C moves the cwd the paths are read from; any other global option refuses
+        if g != "-C":
+            return False
+        cwd = os.path.join(cwd, next(it, ""))
+    only, paths, i = False, [], 0
+    while i < len(rest):
+        a = rest[i]
+        i += 1
+        if a == "--":
+            paths += rest[i:]
+            break
+        if a in COMMIT_VALUED:
+            i += 1
+        elif a.startswith(("--message=", "--file=")):
+            continue
+        elif a.startswith("--"):
+            if a not in COMMIT_LONG:
+                return False
+            only = only or a == "--only"
+        elif a.startswith("-") and len(a) > 1:
+            letters = a[1:].rstrip("mF")   # a trailing m or F takes the next word
+            if any(c not in COMMIT_FLAGS for c in letters):
+                return False
+            only = only or "o" in letters
+            i += a[-1] in "mF"
+        else:
+            paths.append(a)
+    notes = os.path.realpath(base)
+    for path in paths:
+        if path.startswith(":") or any(c in path for c in "*?[\\"):
+            return False
+        rel = os.path.relpath(os.path.realpath(os.path.join(cwd, path)), notes)
+        if rel.split(os.sep)[0] in ("..", ".", *NOTES_SKIP):
+            return False
+    return only and bool(paths)
+
+
 def root_refusal(real: str, args: list[str], env: dict) -> str:
     """Why a task run (not the coordinator's) may not run this git command: it would change branches or commit
     in the project root, whose checkout belongs to no run. The real cwd decides (`git rev-parse
@@ -474,6 +524,8 @@ def root_refusal(real: str, args: list[str], env: dict) -> str:
     if top.returncode != 0 or not top.stdout.strip():
         return ""
     if os.path.realpath(top.stdout.strip()) != os.path.realpath(str(Path(base).parent)):
+        return ""
+    if sub == "commit" and notes_commit(globals_, rest, base):
         return ""
     return f"git {sub} refused: {ROOT_REFUSAL}"
 

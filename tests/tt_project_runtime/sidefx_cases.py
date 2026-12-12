@@ -837,6 +837,21 @@ def test_a_markup_closing_tag_in_quoted_heredoc_or_inline_code_text_is_no_writte
     assert sidefx.classify_paths("cat </srv/in/x", "/srv/u", wt, "")["/srv/in/x"][0] == "read"
 
 
+def test_a_spec_path_the_worker_cannot_stat_is_skipped_and_the_other_roots_still_count(tmp_path, scratch_home):
+    from ttp import sidefx
+    out, locked = scratch_home / "bench" / "output", scratch_home / "locked"
+    (locked / "inner").mkdir(parents=True)
+    out.mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        if os.access(locked / "inner", os.R_OK | os.X_OK):
+            pytest.skip("permissions are not enforced for this user")
+        spec = f"read {locked}/inner/x.txt then write {out}/result.txt"
+        assert sidefx.spec_roots(spec, str(scratch_home)) == [os.path.realpath(out)]
+    finally:
+        locked.chmod(0o700)
+
+
 def test_run_and_spec_output_folders_are_own_for_the_scan_and_no_effects_claim(tmp_path, scratch_home, monkeypatch):
     """The run folder and the folders in home the task's spec names are not outside effects, on any model; an
     unnamed folder still is, and so is a credential folder or a folder outside home the spec names."""

@@ -41,6 +41,44 @@ def test_a_task_run_never_switches_branches_or_commits_in_the_project_root(env, 
     assert _root_git(p, tmp_path, "add", "note.txt", cwd=sub).returncode == 1
 
 
+def test_a_root_run_commits_only_its_own_tt_project_notes_with_commit_only(env, tmp_path):
+    p = make(env)
+    notes = p.base / "t123"
+    notes.mkdir(parents=True)
+    (notes / "NOTES.md").write_text("n\n")
+    for sub in ("harness", "state", "worktrees"):
+        (p.base / sub).mkdir(exist_ok=True)
+        (p.base / sub / "f.md").write_text("x\n")
+    (p.root / "outside.md").write_text("x\n")
+    for sub in ("harness", "state", "worktrees"):
+        _git_out(p.root, "add", "-f", str(p.base / sub / "f.md"))
+    _git_out(p.root, "add", "-f", str(notes / "NOTES.md"), "outside.md")
+    head = _git_out(p.root, "rev-parse", "HEAD").strip()
+    for args in (("commit", "-a", "-m", "x"), ("commit", "--amend", "-m", "x"), ("commit", "-p", "-m", "x"),
+                 ("commit", "-m", "x", "--only", str(notes / "NOTES.md"), "--pathspec-from-file=f"),
+                 ("commit", "-m", "x"), ("commit", "--only", "-m", "x"),
+                 ("commit", "--only", "-m", "x", str(p.root / "outside.md")),
+                 ("commit", "--only", "-m", "x", str(p.base)),
+                 ("commit", "--only", "-m", "x", str(notes / ".." / ".." / "outside.md")),
+                 ("commit", "--only", "-m", "x", str(p.base / "*")),
+                 ("commit", "--only", "-m", "x", ":(top)outside.md"),
+                 ("-c", "core.editor=true", "commit", "--only", "-m", "x", str(notes / "NOTES.md")),
+                 *(("commit", "--only", "-m", "x", str(p.base / sub / "f.md")) for sub in ("harness", "state", "worktrees")),
+                 ("checkout", "-b", "ttp/t7-x"), ("add", str(notes / "NOTES.md"))):
+        r = _root_git(p, tmp_path, *args)
+        assert r.returncode == 1 and "project root" in r.stderr, (args, r.stderr)
+    assert _git_out(p.root, "rev-parse", "HEAD").strip() == head
+    (notes / "NOTES.md").write_text("changed\n")
+    r = _root_git(p, tmp_path, "commit", "--only", "-m", "notes", str(notes / "NOTES.md"))
+    assert r.returncode == 0, r.stderr
+    assert _git_out(p.root, "show", "--name-only", "--format=", "HEAD").split() == [
+        os.path.relpath(notes / "NOTES.md", p.root)]
+    (notes / "NOTES.md").write_text("again\n")
+    r = _root_git(p, tmp_path, "-C", str(p.root), "commit", "-qo", "-m", "notes", "--",
+                  os.path.relpath(notes / "NOTES.md", p.root))
+    assert r.returncode == 0, r.stderr
+
+
 def test_the_same_git_commands_pass_in_a_worktree_for_a_coordinator_run_and_as_reads(env, tmp_path):
     p = make(env)
     wt = p.base / "worktrees" / "t7"

@@ -879,10 +879,14 @@ def spec_roots(spec: str, home: str) -> list[str]:
     rts, out, inner = pathguard.roots(), [], os.path.realpath(home).rstrip("/") + "/"
     for m in dict.fromkeys(SPEC_DIR.findall(spec or "")):
         q = Path(os.path.expanduser(m))
-        d = os.path.realpath(q if q.is_dir() else q.parent)
-        if (".." in m.split("/") or d in out or not d.startswith(inner) or not os.path.isdir(d)
-                or pathguard._holds(d, rts)
-                or glmguard.holds_project(Path(d), Path(home).resolve())):
+        try:   # a path the worker cannot stat is no folder of its own
+            d = os.path.realpath(q if q.is_dir() else q.parent)
+            skip = (".." in m.split("/") or d in out or not d.startswith(inner) or not os.path.isdir(d)
+                    or pathguard._holds(d, rts)
+                    or glmguard.holds_project(Path(d), Path(home).resolve()))
+        except OSError:
+            continue
+        if skip:
             continue
         out.append(d)
     return out[:10]
