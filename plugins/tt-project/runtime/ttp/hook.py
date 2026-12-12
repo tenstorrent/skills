@@ -289,7 +289,7 @@ def live_job_warning(run_dir: Path) -> tuple[str | None, Callable[[], None] | No
     jobs = "; ".join(f"{Path(rc).stem} ({Path(rc).parent.name}/{Path(rc).stem})" for rc in left)
     msg = (f"tt-project: your hand-off is `done` while {len(left)} detached job(s) of this run still run and "
             f"no retry_when, on_pass_cmd or next_step names them: {jobs[:800]}. Once a done hand-off is taken "
-            f"the daemon keeps the task open waiting on them, never stops them. To wait on one yourself, hand off "
+            f"the daemon keeps the task open waiting on them, never stops them (a job only the prose mentions is kept too). To wait on one yourself, hand off "
             f"`waiting` with a retry_when naming <run>/<name> (or name it in next_step); to end one, "
             f"`ttp detach --stop <name> --why ...`. If they should keep running, hand off as you are.")
     return msg, lambda: (run_dir / STOP_JOBS_FILE).write_text("\n".join(left))

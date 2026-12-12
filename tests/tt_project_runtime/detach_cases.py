@@ -1387,7 +1387,8 @@ def test_handed_off_6b_a_done_hand_off_with_unnamed_live_jobs_is_held_waiting_an
         assert jobstop.sweep(p) == []
         _no_signal_and_alive(p, pgid, rc)
         # The same hand-off again adds no second event; one that names the job is plain done.
-        hand_off({"status": "done", "summary": "again"})
+        t, got = hand_off({"status": "done", "summary": "again"})
+        assert t["status"] == "queued" and got["done_held_for_jobs"], (t["status"], got)
         assert len(p.db.q("SELECT id FROM events WHERE kind=?", (jobstop.HELD_EVENT,))) == 1
         t, got = hand_off({"status": "done", "summary": "x", "retry_when": f"ls {rc.parent.name}/{rc.name}"})
         assert t["status"] == "done" and got["status"] == "done", (t["status"], got)

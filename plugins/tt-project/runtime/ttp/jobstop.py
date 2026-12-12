@@ -1187,13 +1187,13 @@ def mentions_job(result: dict, rc: Path) -> str | None:
     return None
 
 
-def waited_on(p: Project, rc: Path) -> int | None:
-    """An open task whose hand-off names this job (names_job), else None."""
+def waited_on(p: Project, rc: Path, skip: int | None = None) -> int | None:
+    """An open task (not `skip`) whose hand-off names this job (names_job), else None."""
     rc = Path(rc)
     marks = ",".join("?" * len(OPEN_WAITER_SKIP))
     for t in p.db.q(f"SELECT id, result FROM tasks WHERE status NOT IN ({marks}) AND result LIKE ?",
                     (*OPEN_WAITER_SKIP, f"%{rc.parent.name}/{rc.stem}%")):
-        if names_job(load_result(t["result"]), rc):
+        if t["id"] != skip and names_job(load_result(t["result"]), rc):
             return t["id"]
     return None
 
@@ -1440,10 +1440,11 @@ HELD_EVENT = "done_held_jobs"
 
 def unclaimed_jobs(p: Project, task: int, result: dict) -> list[Path]:
     """The live detached jobs of this task a done hand-off `result` leaves to the sweep: none of its
-    retry_when, on_pass_cmd, on_pass or next_step names it (names_job), no open task waits on it and the
+    retry_when, on_pass_cmd, on_pass or next_step names it (names_job), no other open task waits on it (this
+    task's own earlier held wait does not count) and the
     hand-off's prose does not mention it (mentions_job: those are kept, with an event, by the sweep)."""
     return [rc for rc in task_live_jobs(p, task)
-            if not names_job(result, rc) and waited_on(p, rc) is None and mentions_job(result, rc) is None]
+            if not names_job(result, rc) and waited_on(p, rc, skip=task) is None and mentions_job(result, rc) is None]
 
 
 def hold_done(p: Project, task: int, rcs: list[Path]) -> None:
@@ -1456,7 +1457,7 @@ def hold_done(p: Project, task: int, rcs: list[Path]) -> None:
         text = (f"task #{task} handed off done while its detached job {rc.stem} still runs ({rc}) and its "
                 f"hand-off names it in no retry_when or next_step, so the task was kept waiting on it instead "
                 f"of the job being stopped. Let it finish, or stop it with `ttp detach --stop {rc} --why ...` "
-                f"(the task then finishes on its own).")
+                f"(either way the task wakes for a new run, which hands off done again).")
         p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status,task) "
                "VALUES(?,?,?,?,?,?,?,?,?)",
                (time.time(), f"task:{task}", HELD_EVENT, fp, "normal", text,
