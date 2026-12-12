@@ -3414,7 +3414,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                      f"drop or replace depends_on")
                 # A review of work the daemon already queued a review for replaces it while it has not
                 # started; one already under way makes this a duplicate.
-                covered = _covered_by_deps(db, deps, a.get("spec") or "") if review else set()
+                covered = _covered(db, deps, a.get("spec") or "") if review else set()
                 if quoted := _quote_heads(p, db, covered, a.get("spec") or ""):
                     a = dict(a, spec=f"{(a.get('spec') or '').rstrip()}\n{quoted}")
                 autos = _auto_reviews(db, covered)
@@ -5416,7 +5416,7 @@ def _open_dependents(db, task_id: int) -> list[dict]:
                             "AND depends_on NOT IN ('', '[]')") if task_id in dependency_ids(t)]
 
 
-def _covered_by_deps(db, deps: list, spec: str) -> set[int]:
+def _covered(db, deps: list, spec: str) -> set[int]:
     """The code tasks a review covers: those it depends on and those whose branch its spec names."""
     ids = {d for d in deps if isinstance(d, int)}
     for r in db.q("SELECT id, branch FROM tasks WHERE kind='code' AND branch IS NOT NULL AND branch!=''"):
@@ -5984,7 +5984,7 @@ def expire_asks(p: Project, *, hold: bool = False, now: float | None = None) -> 
                          f"its default was NOT applied. If the user answered it, act on the answer and "
                          f"`resolve` it; otherwise decide it yourself (its default: {to}), `resolve` it, "
                          f"memory_add the decision and notify at severity low. The question was: "
-                         f"{_ask_question(open_asks[k]['text'])[:300]}")
+                         f"{_ask_question(open_asks[k]['text'])[:LONG_QUOTE_CHARS]}")
         floor = max(("low", cfg["notify"].get("chat_min_severity")), key=lambda n: SEVERITY_RANK.get(n, -1))
         for k in due:
             ask, v = open_asks[k], live.pop(k)
