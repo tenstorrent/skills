@@ -843,7 +843,7 @@ def _jsonl(path: Path):
         return
 
 
-def _unquoted(text: str) -> str:
+def _blank_quoted(text: str) -> str:
     """`text` with each balanced quoted span emptied, but a redirect's quoted target: a `>` inside quotes is program
     text, not a redirect."""
     return QUOTED_RE.sub(lambda m: m.group(0) if re.search(r">\s*$", text[:m.start()]) else "''", text)
@@ -856,7 +856,7 @@ def _classes(it: dict, home: str, cwd: str, rd: str) -> dict[str, tuple[str, str
     what = _local_text(it["what"])
     named = _shell_paths(what, home, cwd, rd)
     if _tokens(what) is None:   # unsplit: any write-like text makes each path it names a probable write
-        writes = bool(WRITE_RE.search(what) or REDIRECT_RE.search(_unquoted(what)))
+        writes = bool(WRITE_RE.search(what) or REDIRECT_RE.search(_blank_quoted(what)))
         return {p: ("write", "redirect or tee target") if writes else ("mentioned", "named")
                 for p in named if writes or sensitive(p, home)}
     cls = classify_paths(what, home, cwd, rd)
