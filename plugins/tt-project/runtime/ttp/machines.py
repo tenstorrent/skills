@@ -867,16 +867,16 @@ def stats(db, now: float | None = None) -> dict[str, dict]:
     since = now - 86400
     stats: dict[str, dict] = {}
 
-    from .localfault import local_for, tag
+    from .localfault import local_for, own_stop_of, tag
 
-    def bump(names, key, local=None):
+    def bump(names, key, local=None, own=""):
         for n in names:
             s = stats.setdefault(n, {"runs": 0, "handoffs": 0, "reboots": 0, "waits": 0, "local": 0})
             # A failure of the run's own (localfault) on a resource it never used is counted apart.
             if local is not None and (got := local_for(local, n)):
                 s["local"] += 1
                 s.setdefault("local_kinds", {}).update(dict.fromkeys(got, True))
-            else:
+            elif not own:   # a task's own stop (daemon marks it) put nothing on the machine: no failure
                 s[key] += 1
     runs = Path(getattr(db, "path", "") or ".").parent / "runs"
     for r in db.q("SELECT r.id, r.dir, r.status, r.note, t.labels FROM runs r JOIN tasks t ON t.id=r.task "
@@ -885,7 +885,7 @@ def stats(db, now: float | None = None) -> dict[str, dict]:
         if r["status"] == "lost" and "lost_to_reboot" in (r["note"] or ""):
             continue   # counted once, as the reboot below
         names = _labels(r)
-        bump(names, "runs", tag(r["dir"] or runs / str(r["id"]), None, names))
+        bump(names, "runs", tag(r["dir"] or runs / str(r["id"]), None, names), own_stop_of(r["note"]))
     # Only what the task's own runs reported: a block the daemon set on a dead dependency says
     # nothing about the resource.
     # A self-wait (its own checks, jobs, push or planned window) says nothing about the resource either.
@@ -895,8 +895,8 @@ def stats(db, now: float | None = None) -> dict[str, dict]:
                   "AND e.kind IN ('task_failed','task_blocked','task_waiting')", (since,)):
         if e["kind"] == "task_waiting" and is_self_wait(e["data"]):
             continue
-        bump(_labels(e), "waits" if e["kind"] == "task_waiting" else "handoffs",
-             None if e["kind"] == "task_waiting" else e["data"])
+        w = e["kind"] == "task_waiting"   # a hand-off's own stop (budget, run limit, guard, wait, dependency): no failure
+        bump(_labels(e), "waits" if w else "handoffs", None if w else e["data"], "" if w else own_stop_of(e["data"]))
     # Reboots count only against machines on the list (a lock such as push:<branch> is not a
     # machine), and only when most of the host's reboots happened while it was held: a host that
     # reboots on its own says nothing about what it held at the time. A planned reboot counts against nothing.

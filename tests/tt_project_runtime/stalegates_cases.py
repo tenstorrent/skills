@@ -824,3 +824,115 @@ def test_stalegate_a_renewal_rewording_only_clock_times_or_the_expiry_raises_not
     machine_ledger.set_outage("box-c", "switch replaced, still down", "demo", "12h", covers="network", now=at + 300)
     stalegates.sweep(p, _SG_CFG, at + 360)
     assert len(_sg_events(p)) == 2
+
+
+def _sg_probe_task(p, probe):
+    """A deferred task on box-c gated on start_when `probe`."""
+    return _sg_task(p, labels=["resource:box-c", f"start_when:{probe}", "start_why:waits for the lane's results", f"deferred_since:{time.time() - 4 * 3600}"])
+
+
+def _sg_aged_log(p, tid, idle):
+    """Make the job's log `idle` seconds old as of the sweep time of these tests, now + _SG_OLD."""
+    import os
+    log = p.runs / f"run-{tid}" / "job.log"
+    t = time.time() + _SG_OLD - idle
+    os.utime(log, (t, t))
+
+
+def test_stalegate_a_planned_long_session_with_a_probe_that_runs_fine_and_a_live_lane_is_not_stale(env, monkeypatch):
+    """A planned long detached session (its log 2 h old, past stale_gate_progress_s), its start_when
+    probe answering a plain exit 1 (not yet), its machine with recent failures: no finding. A probe that is not
+    fine (never ran, unreachable 255, or an old verdict), or a log past the default expected duration, raises."""
+    from ttp import machines, progress, stalegates
+    _sg_env(monkeypatch)
+    monkeypatch.setattr(machines, "trouble", lambda db, now=None, seen=None: {"box-c": {"failures": 3}})
+    p = make(env)
+    probe = "test -e /x/ok || exit 1"
+    tid = _sg_probe_task(p, probe)
+    _sg_job(p, tid, monkeypatch, {tid: True})
+    now = time.time() + _SG_OLD
+    _sg_aged_log(p, tid, 2 * 3600)
+    raised = lambda: [(f["task"], f["action"]) for f in stalegates.findings(p.db, _SG_CFG, now)]
+    assert raised() == [(tid, "raise")]   # no probe verdict kept: not known to run fine
+    progress.note_probe(p.db, tid, probe, 255, "ssh: unreachable", now - 60)
+    assert raised() == [(tid, "raise")]
+    progress.note_probe(p.db, tid, probe, 1, "not yet", now - 30)
+    assert raised() == []
+    stalegates.sweep(p, _SG_CFG, now)
+    assert _sg_events(p) == []
+    _sg_aged_log(p, tid, 4 * 3600)   # idle past the expected duration: stalled
+    found = stalegates.findings(p.db, _SG_CFG, now)
+    assert [(f["task"], f["action"]) for f in found] == [(tid, "raise")] and "no progress since" in found[0]["gate"]
+    _sg_aged_log(p, tid, 2 * 3600)
+    assert raised() == []
+    assert progress.probe_fine(p.db, p.db.task(tid), now + 3600) is False   # the verdict is old by then
+
+
+def test_stalegate_a_declared_expected_duration_extends_the_idle_window_of_a_probe_that_runs_fine(env, monkeypatch):
+    """A job whose `ttp progress report` line declared expected_wait_s is not idle until that time has passed,
+    though its log is older than the default window; past it, it is named as idle."""
+    from ttp import machines, progress, stalegates
+    _sg_env(monkeypatch)
+    monkeypatch.setattr(machines, "trouble", lambda db, now=None, seen=None: {"box-c": {"failures": 3}})
+    p = make(env)
+    probe = "test -e /x/ok || exit 1"
+    tid = _sg_probe_task(p, probe)
+    _sg_job(p, tid, monkeypatch, {tid: True})
+    now = time.time() + _SG_OLD
+    _sg_aged_log(p, tid, 4 * 3600)
+    progress.note_probe(p.db, tid, probe, 1, "not yet", now - 30)
+    assert [f["action"] for f in stalegates.findings(p.db, _SG_CFG, now)] == ["raise"]
+    rc = p.runs / f"run-{tid}" / "job.rc"
+    rec = progress.record("result", "box/job", "session running", env={"TTP_TASK": str(tid), "TTP_DETACH_RC": str(rc)},
+                          now=now - 3600, expected_wait_s=3 * 3600)
+    progress.append(p.state, rec)
+    assert stalegates.findings(p.db, _SG_CFG, now) == []
+    assert [f["action"] for f in stalegates.findings(p.db, _SG_CFG, now + 3 * 3600)] == ["raise"]
+
+
+def test_stalegate_a_machine_that_is_unreachable_with_dead_jobs_still_raises(env, monkeypatch):
+    """The true positive: the machine keeps failing and the task's jobs are dead, even with a probe that ran fine."""
+    from ttp import machines, progress, stalegates
+    _sg_env(monkeypatch)
+    monkeypatch.setattr(machines, "trouble", lambda db, now=None, seen=None: {"box-c": {"failures": 3}})
+    p = make(env)
+    probe = "test -e /x/ok || exit 1"
+    tid = _sg_probe_task(p, probe)
+    _sg_job(p, tid, monkeypatch, {tid: False})
+    now = time.time() + _SG_OLD
+    progress.note_probe(p.db, tid, probe, 1, "not yet", now - 30)
+    found = stalegates.findings(p.db, _SG_CFG, now)
+    assert [(f["task"], f["action"]) for f in found] == [(tid, "raise")]
+    stalegates.sweep(p, _SG_CFG, now)
+    assert any("box-c keeps failing its tasks" in e["text"] for e in _sg_events(p))
+
+
+def test_machine_failures_leave_out_a_tasks_own_stops_and_count_a_real_failure(env):
+    """machines.stats counts a task_failed or task_blocked event as a machine failure unless it carries the
+    own-stop marker the daemon sets (a wait on a probe, a dependency or its live jobs; a budget or run-limit
+    stop; a guard refusal); a failure with no marker, and an older event with none, still count."""
+    from ttp import localfault, machines
+    p = make(env)
+    now = time.time()
+    t = p.db.add_task("soak")
+    p.db.update_task(t, labels=["resource:box-c"])
+    for i, (kind, data) in enumerate((
+            ("task_blocked", {"own": "wait"}), ("task_blocked", {"own": "dependency"}), ("task_failed", {"own": "budget"}),
+            ("task_blocked", {"own": "run limit"}), ("task_failed", {"own": "guard"}), ("task_blocked", {"own": "own jobs"}))):
+        p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?,?)",
+               (now - 60 * i, f"task:{t}", kind, f"{kind}:{i}", "normal", "x", json.dumps(data), "new", t))
+    assert machines.stats(p.db, now).get("box-c", {}).get("failures", 0) == 0, machines.stats(p.db, now)
+    p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?,?)",
+           (now - 5, f"task:{t}", "task_failed", "task_failed:real", "normal", "x", json.dumps({"summary": "ssh failed"}), "new", t))
+    assert machines.stats(p.db, now)["box-c"]["failures"] == 1
+    # A wait or a guard stop whose hand-off reports an unreachable host or timeout is still the machine's failure.
+    for kind, own in (("wait", {"retry_when": "test -e /x", "summary": "ssh 255, host unreachable"}),
+                      ("guard", {"summary": "command timed out on the host"}), ("jobs", {"reason": "broker refused the job"})):
+        assert localfault.own_stop(own, local=["guard"] if kind == "guard" else (), jobs=kind == "jobs") == "", kind
+    assert localfault.own_stop({"summary": "its job runs on"}, jobs=True) == "own jobs"
+    assert localfault.own_stop({"retry_when": "test -e /x"}) == "wait" and localfault.own_stop({}) == ""
+    p.db.x("INSERT INTO runs(task, role, status, dir, started, ended, note) VALUES(?,?,?,?,?,?,?)",
+                 (t, "worker", "failed", str(p.base / "none"), now - 70, now - 60, json.dumps({"own": "budget"})))
+    assert machines.stats(p.db, now)["box-c"]["failures"] == 1 and machines.stats(p.db, now)["box-c"]["runs"] == 0   # an own-stop run row
+    assert localfault.own_stop({}, budget=True) == "budget" and localfault.own_stop({}, local=["guard"]) == "guard"
+    assert localfault.own_stop_of(json.dumps({"own": "wait"})) == "wait" and localfault.own_stop_of("{}") == ""

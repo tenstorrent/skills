@@ -11,10 +11,12 @@ A run failed or blocked by one of these says nothing about the machine or device
 machines.stats counts such a failure apart, as local, for every resource the run never used (onhost.FILE:
 no `ttp lock` grant, no `exclusive:` hold, no `ttp detach --remote`, no ssh, scp or rsync there): resource trouble and its migrate
 or pause advice count only failures of commands that ran on the resource. Guards stay enforced; only the
-count moves."""
+count moves. A stop that is the task's own (own_stop: its budget, run limit, a guard refusal, a wait on its own
+probe, a dependency or its live jobs) is not counted against a resource at all."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 KINDS = {"guard": "guard refusals", "credential": "credential alerts", "check_bootstrap": "check bootstrap faults"}
@@ -76,6 +78,39 @@ def tag(run_dir, result, names, cfg: dict | None = None) -> dict:
     held = used(run_dir)
     held |= {canonical(cfg or {}, h) for h in held}
     return {"local_fault": found, "used": sorted(n for n in names if n in held or canonical(cfg or {}, n) in held)}
+
+
+# What a hand-off says when the run itself hit its machine: an unreachable host (ssh 255), a timeout, a device
+# fault or a broker refusal. A wait or a guard refusal that reports one is still the machine's failure.
+MACHINE_FAULT = re.compile(r"\b255\b|unreachable|timed? ?out|connection (?:refused|reset)|no route to host|"
+                           r"device (?:fault|hang|hung|error)|broker (?:refus|reject|denied)", re.I)
+
+
+def own_stop(result, *, budget: bool = False, run_limit: bool = False, dependency: bool = False,
+             jobs: bool = False, local: list | tuple = ()) -> str:
+    """Why a failed or blocked hand-off is the task's own stop, not its machine's failure ('' when it may be):
+    a dollar-budget or run-limit stop, a guard refusal, or a wait on something the task owns (a `retry_when`
+    probe, an open dependency, its own live detached jobs). machines.stats leaves such an event out of a
+    resource's failures: only a run's unreachable host, device fault or broker refusal counts there (a wait, guard,
+    dependency or jobs stop whose hand-off reports one, MACHINE_FAULT, stays counted)."""
+    res = result if isinstance(result, dict) else {}
+    fault = bool(MACHINE_FAULT.search(" ".join(str(res.get(k) or "") for k in ("summary", "reason", "blocked_reason"))))
+    for why, hit in (("budget", budget), ("run limit", run_limit), ("guard", "guard" in local and not fault),
+                     ("wait", str(res.get("retry_when") or "").strip() and not fault), ("dependency", dependency and not fault),
+                     ("own jobs", jobs and not fault)):
+        if hit:
+            return why
+    return ""
+
+
+def own_stop_of(data) -> str:
+    """The own-stop reason (own_stop) an event's `data` carries; '' for none (older events carry none)."""
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            return ""
+    return str(data.get("own") or "") if isinstance(data, dict) else ""
 
 
 def local_for(data, name: str) -> list[str]:

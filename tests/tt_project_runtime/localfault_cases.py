@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 
-def _lf_handoff(p, tid, status="failed", marker=None, used=(), **res):
+def _lf_handoff(p, tid, status="failed", marker=None, used=(), run_note=None, usage=None, **res):
     """A hand-off of `status` through the daemon's hand-off path, its run dir holding `marker` (a file
-    name, or (name, text)) and an onhost record of the resources in `used`."""
+    name, or (name, text)) and an onhost record of the resources in `used`. `run_note`: the run's stored
+    note (a runs row), saved before the run ends as the daemon's other saves are."""
     from ttp.daemon import Daemon
     from ttp.providers.base import RunUsage
     p.db.update_task(tid, status="running")
@@ -19,8 +20,14 @@ def _lf_handoff(p, tid, status="failed", marker=None, used=(), **res):
         from ttp import onhost
         onhost.record(run_dir, list(used))
     (run_dir / "result.json").write_text(json.dumps({"status": status, "summary": "could not go on", **res}))
-    Daemon(p.base)._finish_worker({"task": tid, "note": "{}"}, RunUsage(cost_usd=0.1), "ok", run_dir)
-    return p.db.q("SELECT * FROM events WHERE task=? AND kind=? ORDER BY id", (tid, f"task_{status}"))[-1]
+    row = {"task": tid, "note": "{}"}
+    if run_note is not None:   # the row the daemon read at the start holds no note; the saves since are in the db
+        row["id"] = p.db.x("INSERT INTO runs(task, role, started, status, note) VALUES(?, 'worker', ?, 'running', ?)",
+                           (tid, time.time(), json.dumps(run_note)))
+    Daemon(p.base)._finish_worker(row, usage or RunUsage(cost_usd=0.1), "ok", run_dir)
+    if run_note is not None:
+        p.last_run_note = json.loads(p.db.one("SELECT note FROM runs WHERE id=?", (row["id"],))["note"])
+    return p.db.q("SELECT * FROM events WHERE task=? AND kind LIKE 'task_%' ORDER BY id", (tid,))[-1]   # a wait past its limit ends blocked
 
 
 def test_local_faults_on_a_resource_the_run_never_used_are_counted_apart_and_raise_no_trouble(env):
@@ -42,7 +49,8 @@ def test_local_faults_on_a_resource_the_run_never_used_are_counted_apart_and_rai
              ("credential", {"cred_changed": [["/h/.config/gh/hosts.yml", "changed"]]})]
     for kind, kw in cases:
         ev = _lf_handoff(p, tid, "blocked" if kind == "guard" else "failed", **kw)
-        assert json.loads(ev["data"]) == {"local_fault": [kind], "used": []}, (kind, ev["data"])
+        want = {"local_fault": [kind], "used": [], **({"own": "guard"} if kind == "guard" else {})}   # a guard stop is the task's own
+        assert json.loads(ev["data"]) == want, (kind, ev["data"])
     s = mm.stats(p.db)["box-a"]
     assert s["handoffs"] == 0 and s["failures"] == 0 and s["local"] == 4, s
     p.db.add_task("next soak", "s", kind="work", tier="light", origin="user", labels=["resource:box-a"])
@@ -109,13 +117,14 @@ def test_ssh_to_the_resource_counts_its_failures_and_only_role_or_provenance_ref
     for k in ("full_suite", "no_device", "user_site"):
         (run_dir / REFUSALS_FILE).write_text(json.dumps({"kind": k}) + "\n")
         assert localfault.kinds(run_dir) == [], k
-    # A provenance refusal on a run that ssh'd to the resource: tagged, but the resource was used.
+    # A provenance refusal on a run that ssh'd to the resource: tagged and used, but a guard stop is the task's own.
     assert json.loads(_lf_handoff(p, tid, marker=prov, used=["box-a"])["data"]) == \
-        {"local_fault": ["guard"], "used": ["box-a"]}
+        {"local_fault": ["guard"], "used": ["box-a"], "own": "guard"}
     # A provenance refusal only, the resource never used: counted apart.
-    assert json.loads(_lf_handoff(p, tid, "blocked", marker=prov)["data"]) == {"local_fault": ["guard"], "used": []}
+    assert json.loads(_lf_handoff(p, tid, "blocked", marker=prov)["data"]) == \
+        {"local_fault": ["guard"], "used": [], "own": "guard"}
     s = mm.stats(p.db)["box-a"]
-    assert s["failures"] == 2 and s["local"] == 1, s
+    assert s["failures"] == 1 and s["local"] == 1, s
 
 
 def test_worker_role_and_provenance_denials_of_the_real_hook_are_logged_and_tag_the_run_local(env, monkeypatch):
@@ -152,3 +161,59 @@ def test_worker_role_and_provenance_denials_of_the_real_hook_are_logged_and_tag_
     out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": "tt-smi -r 0"}, "cwd": str(p.base)})
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert [r["kind"] for r in refusals(run_dir)] == ["no_device"] and localfault.kinds(run_dir) == []
+
+
+def test_hand_off_marks_a_tasks_own_stop_but_not_one_that_reports_the_machine_failing(env):
+    """Through the daemon's hand-off path: a blocked hand-off waiting on its retry_when probe, or on an open
+    dependency, carries the own-stop marker; one whose summary reports an unreachable host or a timeout does not."""
+    p = make(env)
+    from ttp import machines as mm
+    mm.add("box-w", tags="cpu")
+    tid = p.db.add_task("soak", "s", kind="work", tier="light", origin="user", labels=["resource:box-w"])
+    dep = p.db.add_task("first", "s", kind="work", tier="light", origin="user")
+    ev = _lf_handoff(p, tid, "blocked", retry_when="test -e /soak/done", summary="waiting for the soak to finish")
+    assert json.loads(ev["data"]) == {"own": "wait"}
+    ev = _lf_handoff(p, tid, "blocked", retry_when="test -e /soak/done", summary="ssh 255: host unreachable")
+    assert ev["data"] is None
+    assert mm.stats(p.db)["box-w"]["failures"] == 1
+    p.db.update_task(tid, depends_on=[dep])
+    ev = _lf_handoff(p, tid, "failed", summary="could not go on")
+    assert json.loads(ev["data"]) == {"own": "dependency"}
+    assert mm.stats(p.db)["box-w"]["failures"] == 1
+    ev = _lf_handoff(p, tid, "failed", summary="box-w timed out mid-run")   # the machine failed: counted though a dependency is open
+    assert ev["data"] is None and mm.stats(p.db)["box-w"]["failures"] == 2
+
+
+def test_a_budget_stop_and_a_spent_wait_limit_are_the_tasks_own_stop(env):
+    """Through the daemon's hand-off path: a run that ended on its dollar budget, and a waiting hand-off past
+    budget.max_waits, carry the own-stop marker, so machines.stats counts no failure of the machine."""
+    p = make(env)
+    from ttp import machines as mm, turnsize
+    from ttp.providers.base import RunUsage
+    mm.add("box-w", tags="cpu")
+    tid = p.db.add_task("soak", "s", kind="work", tier="light", origin="user", labels=["resource:box-w"])
+    ev = _lf_handoff(p, tid, "failed", usage=RunUsage(cost_usd=0.1, extra={"subtype": turnsize.OVER}))
+    assert json.loads(ev["data"]) == {"own": "budget"}
+    p.db.update_task(tid, result=json.dumps({"waits": 10 ** 6}))
+    ev = _lf_handoff(p, tid, "waiting", retry_when="false", summary="waiting for the soak")
+    assert json.loads(ev["data"]) == {"own": "run limit"}, (ev["kind"], ev["data"])
+    assert mm.stats(p.db)["box-w"]["failures"] == 0
+
+
+def test_own_stop_marker_keeps_the_notes_saved_on_the_run_and_judges_the_jobs_of_this_hand_off(env, monkeypatch):
+    """The marker is added to the run note now in the db (its other keys stay), and the own-jobs stop reads the
+    task as this hand-off stored it, not as the previous hand-off left it."""
+    p = make(env)
+    from ttp import holdescalate
+    tid = p.db.add_task("soak", "s", kind="work", tier="light", origin="user")
+    saved = {"not_waste": "its checks ran", "route": {"arm": "claude"}, "session_id": "s-1"}
+    ev = _lf_handoff(p, tid, "blocked", run_note=saved, retry_when="test -e /soak/done", summary="waiting")
+    assert json.loads(ev["data"]) == {"own": "wait"}
+    assert p.last_run_note == {**saved, "own": "wait"}
+    seen = []
+    monkeypatch.setattr(holdescalate, "own_jobs_run", lambda db, t, now: seen.append(t["result"]) or "live job" in t["result"])
+    p.db.update_task(tid, result=json.dumps({"summary": "waits on its live job"}))
+    ev = _lf_handoff(p, tid, "failed", summary="gave up", retry_when="")
+    assert ev["data"] is None and "live job" not in seen[-1]
+    ev = _lf_handoff(p, tid, "failed", summary="its live job still runs")
+    assert json.loads(ev["data"]) == {"own": "own jobs"}

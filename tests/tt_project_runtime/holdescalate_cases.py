@@ -458,3 +458,85 @@ def test_hold_escalate_stays_quiet_under_a_user_pause_only(env):
     text = " ".join(e["text"] for e in _he_events(p))
     assert f"#{loud}" in text and f"#{quiet} " not in text, text
     assert f"#{quiet} (user pause on board-u)" in he.quiet_line(p.db, now)
+
+
+def test_hold_escalate_settles_a_wait_on_its_own_probe_and_live_jobs_after_showing_it_once(env):
+    """A waiting task on its own retry_when probe that runs fine (exit 1) while its detached job runs is shown
+    once as an own-wait (no proceed), then settled with no event, also across a tick that skips it (a silent
+    blocked-probe hold keeps its mark); once the probe or the job stops being fine the next showing is a fresh one, with no event for a hold already raised."""
+    from ttp import holdescalate as he
+    from ttp import progress
+    p = make(env)
+    now = time.time()
+    probe = "test -e /y/ok || exit 1"
+    tid = _he_hold(p, now, 40, "waiting for the soak to finish", title="soak")
+    p.db.update_task(tid, result=json.dumps({"status": "waiting", "retry_when": probe}))
+    p.db.x("UPDATE tasks SET status='waiting', updated=? WHERE id=?", (now - 2400, tid))
+    child, rc = _cc_detached_job(p, tid)
+    p.db.x("UPDATE runs SET started=?", (now - 600,))
+    try:
+        progress.note_probe(p.db, tid, probe, 1, "not yet", now - 10)
+        first = he.run(p.db, {}, now)
+        assert [(d["task"], d["did"]) for d in first] == [(tid, "shown")] and [e["task"] for e in _he_events(p)] == [tid]
+        assert "own detached jobs" in _he_events(p)[0]["text"]
+        assert he.run(p.db, {}, now + 60) == [] and len(_he_events(p)) == 1
+        assert p.db.task(tid)["status"] == "waiting"
+        p.db.update_task(tid, result=json.dumps({"status": "blocked", "retry_when": probe}))
+        p.db.x("UPDATE tasks SET status='blocked' WHERE id=?", (tid,))   # blocked on its probe: silent, its mark stays
+        assert he.run(p.db, {}, now + 90) == [] and len(_he_events(p)) == 1
+        p.db.x("UPDATE tasks SET status='waiting', updated=? WHERE id=?", (now - 2400, tid))
+        assert he.run(p.db, {}, now + 100) == [] and len(_he_events(p)) == 1
+        progress.note_probe(p.db, tid, probe, 255, "ssh: unreachable", now + 100)   # the probe broke: no longer settled
+        assert [d for d in he.run(p.db, {}, now + 120) if d["did"] == "shown"] == []
+        progress.note_probe(p.db, tid, probe, 1, "not yet", now + 200)
+        again = he.run(p.db, {}, now + 220)
+        assert [(d["task"], d["did"]) for d in again] == [(tid, "shown")] and len(_he_events(p)) == 2   # the broken probe raised one; the hold it raised adds none
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_hold_escalate_shows_an_own_wait_its_run_cap_would_refuse_with_no_event(env):
+    """An own-wait whose run cap dispatch would refuse at once is left to the run_cap event: shown, no event."""
+    from ttp import holdescalate as he
+    from ttp import progress
+    p = make(env)
+    now = time.time()
+    probe = "test -e /y/ok || exit 1"
+    tid = _he_hold(p, now, 40, "waiting for the soak to finish", title="soak")
+    p.db.update_task(tid, result=json.dumps({"status": "waiting", "retry_when": probe}))
+    p.db.x("UPDATE tasks SET status='waiting', updated=? WHERE id=?", (now - 2400, tid))
+    child, rc = _cc_detached_job(p, tid)
+    p.db.x("UPDATE runs SET started=?", (now - 600,))
+    _he_ran(p, tid, now - 7200, n=4)   # chains.max_task_runs 4: dispatch would refuse it at once
+    try:
+        progress.note_probe(p.db, tid, probe, 1, "not yet", now - 10)
+        assert [(d["task"], d["did"]) for d in he.run(p.db, {}, now)] == [(tid, "shown")] and not _he_events(p)
+        assert he.run(p.db, {}, now + 60) == [] and not _he_events(p)
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_hold_escalate_keeps_a_start_when_deferral_on_its_own_jobs_quiet(env):
+    """A deferral on its start_when probe never woke anyone; running its own detached job while the probe runs
+    fine (exit 1) settles it as an own-wait without adding an event."""
+    from ttp import holdescalate as he
+    from ttp import progress
+    p = make(env)
+    now = time.time()
+    probe = f"test -e {p.base}/soaked || exit 1"
+    tid = p.db.add_task("report the soak")
+    labels = [f"start_when:{probe}", "start_why:reports once the soak has finished", f"deferred_since:{now - 3600}"]
+    p.db.x("UPDATE tasks SET priority=1, labels=? WHERE id=?", (json.dumps(labels), tid))
+    child, rc = _cc_detached_job(p, tid)
+    p.db.x("UPDATE runs SET started=?", (now - 600,))
+    try:
+        progress.note_probe(p.db, tid, probe, 1, "not yet", now - 10)
+        first = he.run(p.db, {}, now)
+        assert [(d["task"], d["did"], d["rule"]) for d in first] == [(tid, "shown", "own jobs")] and not _he_events(p)
+        assert he.run(p.db, {}, now + 60) == [] and not _he_events(p)
+        assert p.db.task(tid)["status"] == "queued"
+    finally:
+        child.kill()
+        child.wait()

@@ -86,6 +86,7 @@ from . import reviewnow
 from . import untrusted
 from . import branchcap
 from . import rollout, rollout_health
+from . import holdescalate
 from . import localfault
 from . import copylane, sshmux
 from . import wakecost
@@ -364,7 +365,7 @@ from .providers.base import (
 from .providers.claude import as_windows
 from .providers.jev import Jev, JevOutOfFunds, Pause as JevPause
 from .prompts import RUN_DIR_MARK
-from .util import as_float, read_dict, task_labels
+from .util import as_float, loads_dict, read_dict, task_labels
 from .liveness import pid_alive
 
 TICK_S = 3.0
@@ -9157,6 +9158,7 @@ class Daemon:
                 # every other run on it) down again. The coordinator decides, not a timer.
                 new, reason = "blocked", held_at_reboot_reason(held)
                 extra["reboot"]["held"] = held
+        run_limit = False   # its wait try or wake limit stopped it: a task stop, not a machine failure
         if waiting:
             # A cheap wake that found real work asks to go on at a higher tier: once per wake, at
             # once, and not as another wait, so the escalated run cannot escalate again.
@@ -9196,9 +9198,11 @@ class Daemon:
                 reason = f"woke at {wake['tier']} and found work; runs again now at {up}"
             elif waits > int(self.cfg["budget"].get("max_waits", 24)):
                 new, reason = "blocked", f"{WAITS_SPENT_NOTE} {waits} tries: {what}"
+                run_limit = True
             elif max_stale and stale >= max_stale:
                 new, reason = "blocked", (f"{STALE_WAIT_NOTE} {stale} wakes waiting for {what}: needs a "
                                           f"re-plan (a probe that tells when the wait is over, or another route)")
+                run_limit = True
             elif rebooted and not orderly and result.get("survives_reboot") is not True and (
                     n := self._reboot_losses(task["id"]) + wakes) >= int(
                     self.cfg["budget"].get("max_reboot_losses", 3)):
@@ -9914,6 +9918,16 @@ class Daemon:
                 # A failure of the run's own (a guard refusal, a credential alert, a check bootstrap fault)
                 # is counted apart from its resources' trouble unless the run used them (localfault).
                 data.update(localfault.tag(run_dir, result, coord.task_resources(task), self.cfg))
+                # A stop that is the task's own (budget, run limit, guard, a wait on its probe, dependency or
+                # jobs) is no failure of its machine: machines.stats leaves it out.
+                if own := localfault.own_stop(
+                        result, budget=turnsize.over_budget(status, usage), run_limit=run_limit,
+                        dependency=holdescalate.on_open_task(db, task),
+                        jobs=holdescalate.own_jobs_run(db, db.task(task["id"]) or task, time.time()),
+                        local=data.get("local_fault") or ()):
+                    data["own"] = own
+                    saved = (db.one("SELECT note FROM runs WHERE id=?", (r.get("id"),)) or {}).get("note")
+                    db.x("UPDATE runs SET note=? WHERE id=?", (json.dumps({**loads_dict(saved), "own": own}), r.get("id")))
             data = json.dumps(data) if data else None
             db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",
                  (time.time(), f"task:{task['id']}", f"task_{outcome}", sev, text, data,

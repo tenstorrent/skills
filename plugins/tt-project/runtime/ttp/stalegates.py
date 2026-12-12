@@ -9,7 +9,11 @@ once as a must-act item `stale_gate-<task>` (mustact.STALE_GATE_KIND):
   repeated trouble: the task moves to another machine the project's config allows when the task does
   not name the machine itself, else it is raised. A hold is never lifted or bypassed;
   repeated trouble does not count against a task whose own detached job still shows progress (its log
-  moved within `coordinator.stale_gate_progress_s`, default 5400 s; a job alive but idle longer does);
+  moved within `coordinator.stale_gate_progress_s`, default 5400 s; a job alive but idle longer does, unless the
+  task's gate probe runs fine (progress.probe_fine: a recent plain exit 1), when it stays quiet until
+  the job's declared `expected_wait_s` or about 3 h after its last progress mark). A task's own stops (a wait on
+  its probe, a dependency or its jobs; a budget or run-limit stop; a guard refusal) are no machine failures
+  (localfault.own_stop, left out in machines.stats), so they never name a machine;
 - a task waiting on its own live detached jobs (onhost.live_jobs) that need a machine in a recorded outage
   is raised like a task gated on it, once the threshold passes;
 - a gate older than `coordinator.stale_gate_min` (default 30, 0 = off) that states no reason (a why,
@@ -34,14 +38,16 @@ from __future__ import annotations
 import json
 import re
 import time
+from pathlib import Path
 
-from . import machine_ledger, machines, obligations
+from . import machine_ledger, machines, obligations, progress
 from .db import _first_dead, deferral, dependency_ids, load_result, review_subject, waiting_handoff, \
     without_deferral
 
 KIND = "stale_gate"
 DEFAULT_MIN = 30.0
 DEFAULT_PROGRESS_S = 5400.0
+DEFAULT_EXPECTED_S = 10800.0   # a job's expected duration when it declared none (about 3 h)
 GATE_KEYS = ("resource", "exclusive", "read")
 OUTAGES_KEY = "stale_gate_outages"   # kv: {machine: {reason, ep}}: the open item per machine, by episode
 MAX_LISTED = 20
@@ -115,10 +121,23 @@ def progress_s(cfg: dict) -> float:
         return DEFAULT_PROGRESS_S
 
 
-def _job_stall(db, cfg: dict, tid: int, now: float) -> str | None:
+def _expected(db, rc) -> float:
+    """When job `rc` is due by its own word: the latest `ttp progress report` line of the job that gave an
+    `expected_wait_s`, that many seconds on from the line; else 0.0 (the caller then falls back to DEFAULT_EXPECTED_S
+    after its last progress mark)."""
+    from .project import of_db
+    got = [float(r.get("ts") or 0) + float(r["expected_wait_s"]) for r in progress.entries(of_db(db).state)
+           if r.get("job") and Path(r["job"]) == rc and isinstance(r.get("expected_wait_s"), (int, float))]
+    return max(got, default=0.0)
+
+
+def _job_stall(db, cfg: dict, tid: int, now: float, probe_ok: bool = False) -> str | None:
     """None when no job this task detached (or took over from a task it continues) still runs; "" while one
-    shows progress (detach.rcs_progress: its log, .started, .queued or declared progress file moved within progress_s); else
-    what the event says about the idle job."""
+    shows progress (detach.rcs_progress: its log, .started, .queued or declared progress file moved, or a result of the task folded in
+    (progress.load), within progress_s); else
+    what the event says about the idle job. `probe_ok` (progress.probe_fine): the task's gate probe runs fine, so a job
+    is also not idle within its declared expected duration (a `ttp progress report` line's expected_wait_s,
+    else DEFAULT_EXPECTED_S since its last mark): a planned long session is not a stall."""
     from .detach import rcs_progress
     from .jobstop import task_live_jobs
     from .project import of_db
@@ -127,7 +146,10 @@ def _job_stall(db, cfg: dict, tid: int, now: float) -> str | None:
     if not rcs:
         return None
     last, rc = max(((rcs_progress([r]) or 0.0, r) for r in rcs), key=lambda x: x[0])
+    last = max(last, float(progress.load(db)["results"].get(f"task:{tid}") or 0))   # a folded result of the task counts as progress
     if not last or now - last < progress_s(cfg):   # no mark at all: it ended as we looked
+        return ""
+    if probe_ok and now < max(_expected(db, r) or (rcs_progress([r]) or 0.0) + DEFAULT_EXPECTED_S for r in rcs):
         return ""
     return f"detached job {rc.stem} alive, no progress since {short(last, cfg, now)}"
 
@@ -216,7 +238,7 @@ def findings(db, cfg: dict, now: float | None = None) -> list[dict]:
         probes = " ".join(str(x) for x in (d.get("when"), waiting_handoff(t).get("retry_when")) if x)
         # A machine's past failures say nothing about a task whose own detached jobs still make progress there.
         down = [b for b in bad if b["cause"] == "down" and (any(b["match"](r) for r in res) or _word(b["alias"], probes))]
-        stall = _job_stall(db, cfg, tid, now) if down else None
+        stall = _job_stall(db, cfg, tid, now, progress.probe_fine(db, t, now)) if down else None
         tb = [b for b in bad if b not in down] if stall == "" else \
             [{**b, "why": f"{b['why']}; {stall}"} if stall and b in down else b for b in bad]
         hit = [(r, b) for r in sorted(res) for b in tb if b["match"](r)]

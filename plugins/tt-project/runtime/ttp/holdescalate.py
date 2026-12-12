@@ -8,11 +8,13 @@ the rule and the minutes, and, `coordinator.hold_proceed_min` (default 5; 0 esca
 cleared unless a safety cite was added meanwhile. A deferral is an outside wait when it starts
 itself: a `start_when` probe, or a start_after whose why or probe names a safety class by the same
 classifier the deferral check uses (convgate.stored_class). It is shown, never raised. A hold escalates once, though it is recorded again. A hold on an open task, an ask, a resource or the task's own `retry_when` or `when` probe (not a `detach --check` one, whose job liveness
-_own_jobs_run reads) is left
+own_jobs_run reads) is left
 alone: the root blocker is the thing to name. A check's self-fix task held at dispatch is released on a check result newer than its hold that still fails
 (or after HEAL_WAIT_S with none), and cancelled once that passes (_healed). A task a hard run cap would refuse (runcap.why) is neither
 escalated nor proceeded: its run_cap event is the one signal. A blocked or waiting hold starts no earlier than
-the task's last run ended, so its age is this hold's. selfblock.raise_due runs this once a minute."""
+the task's last run ended, so its age is this hold's. selfblock.raise_due runs this once a minute. A task on its own start_when or retry_when probe that runs fine (progress.probe_fine) while a
+detached job of its own runs is shown once as an own-wait (an event only where the hold would otherwise wake) and then settled with
+no event (OWN_WAIT_KEY), until the probe or the job stops being fine."""
 from __future__ import annotations
 
 import json
@@ -21,7 +23,7 @@ import time
 import types
 from pathlib import Path
 
-from . import anchors, blockledger, convgate, runcap, unblock
+from . import anchors, blockledger, convgate, progress, runcap, unblock
 from .db import DB, deferral, without_deferral
 from .project import DEFAULT_CONFIG
 from .util import task_labels
@@ -29,12 +31,13 @@ from .util import task_labels
 KIND = "hold_escalate"
 KEY = "holdescalate:episodes"   # kv: {"<task>:<hold start>": {"at": escalated, "rule", "safe"}}
 QUIET_KEY = "holdescalate:quiet"   # kv: {"<task>": {"why", "seen"}} of holds kept quiet by known_cause
+OWN_WAIT_KEY = "holdescalate:own_wait"   # kv: {"<task>": when} the own-wait holds already shown once
 KEEP_S = 7 * 86400
 DEFAULTS = {k: DEFAULT_CONFIG["coordinator"][k] for k in ("hold_escalate_min", "hold_proceed_min")}
 OUTSIDE = "an outside wait"   # a deferral on a start_when probe: it starts itself once the outside condition holds
 QUIET = ("held resource", "a pause or hold the user set", OUTSIDE)   # shown in the ledger, no wake
 HEAL_WAIT_S = 3600   # how long a held self-fix waits for its heal check's next result before it is released
-DETACH_CHECK = dict(unblock.SELF_PROBES)["detached jobs"]   # a probe on the task's own detached job: _own_jobs_run reads its liveness
+DETACH_CHECK = dict(unblock.SELF_PROBES)["detached jobs"]   # a probe on the task's own detached job: own_jobs_run reads its liveness
 OPEN = re.compile(r"\bask:\d+|\blanded\b", re.I)   # waits on a user answer or another task's landing
 
 
@@ -78,7 +81,7 @@ def quiet_line(db: DB, now: float) -> str:
             + ("; ".join(f"#{k} ({v['why']})" for k, v in sorted(got.items(), key=lambda kv: int(kv[0]))) or "none"))
 
 
-def _on_open_task(db: DB, t: dict) -> bool:
+def on_open_task(db: DB, t: dict) -> bool:
     try:
         deps = json.loads(t["depends_on"] or "[]")
     except (TypeError, ValueError):
@@ -86,11 +89,21 @@ def _on_open_task(db: DB, t: dict) -> bool:
     return any((d := db.task(int(i))) and d["status"] not in unblock.ENDED for i in deps if str(i).isdigit())
 
 
-def _own_jobs_run(db: DB, t: dict, now: float) -> bool:
+def own_jobs_run(db: DB, t: dict, now: float) -> bool:
     """Its hand-off waits on its own detached jobs that still run (jobstop.waits_on_live_job): it is working on
     them, not held."""
     from .jobstop import waits_on_live_job
     return waits_on_live_job(types.SimpleNamespace(db=db, runs=Path(db.path).parent / "runs"), t, now)
+
+
+def probe_on_own_jobs(db: DB, t: dict, now: float) -> bool:
+    """The task waits on its own start_when or retry_when probe, which runs fine (progress.probe_fine: not yet,
+    exit 1), while a detached job of its own still runs: it is working on its jobs, not held."""
+    from . import detach
+    from .jobstop import task_live_jobs
+    ns = types.SimpleNamespace(db=db, runs=Path(db.path).parent / "runs")
+    return progress.probe_fine(db, t, now) and any(
+        not detach.step_failures(rc) for rc in task_live_jobs(ns, t["id"], now))   # a failed step is no work going on
 
 
 def _event(db: DB, now: float, task: dict, text: str, data: dict) -> None:
@@ -134,6 +147,13 @@ def _again(db: DB, t: dict, rule: str) -> bool:
         "SELECT 1 FROM runs WHERE task=? AND started>?", (t["id"], float(prev.get("ts") or 0))))
 
 
+def _left_out(db: DB, raw: dict, t: dict, rule: str, safety: str, fresh: bool) -> bool:
+    """A convenience hold that raises nothing: a fresh one this rule let proceed and put straight back (one try
+    per run, no loop), or one dispatch would refuse at once (its run_cap event already asks the coordinator)."""
+    return safety == "convenience" and (fresh and _again(db, t, rule)
+                                        or bool(runcap.why(None, raw, t, runcap.runs(db, t["id"])[0])))
+
+
 def _prior(db: DB, state: dict, t: dict, rule: str) -> str | None:
     """The key of an earlier episode of this task under the same rule that no run has followed: a hold that
     is re-recorded (its start moves) is still the one hold and escalates once."""
@@ -142,6 +162,15 @@ def _prior(db: DB, state: dict, t: dict, rule: str) -> str | None:
                 "SELECT 1 FROM runs WHERE task=? AND started>?", (t["id"], float(v.get("at") or 0))):
             return key
     return None
+
+
+def _say_own_wait(db: DB, raw: dict, t, h: dict, rule: str, safety: str, first: bool, mins: int, now: float) -> dict:
+    """A hold that would wake says once why it will not; a quiet, left-out or already raised one stays quiet."""
+    if first and safety not in QUIET and not _left_out(db, raw, t, rule, safety, True):
+        _event(db, now, t, f"#{t['id']} {t['title'][:80]} waits on its own detached jobs; its probe runs fine "
+               f"(no action; not raised again while that holds)",
+               {"task": t["id"], "rule": "own jobs", "safety": OUTSIDE, "start": h["start"], "stage": "own-wait"})
+    return {"task": t["id"], "rule": "own jobs", "minutes": mins, "safety": OUTSIDE, "did": "shown"}
 
 
 def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
@@ -157,11 +186,13 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
     state = {k: v for k, v in (db.kv(KEY, {}) or {}).items()
              if isinstance(v, dict) and now - float(v.get("at") or 0) < KEEP_S}
     quiet = {k: v for k, v in (db.kv(QUIET_KEY, {}) or {}).items() if now - float(v.get("seen") or 0) < 86400}
+    shown = {k: v for k, v in (db.kv(OWN_WAIT_KEY, {}) or {}).items() if now - float(v or 0) < KEEP_S}
+    own = dict(shown)   # a task skipped this tick keeps its key; one checked and no longer settled drops it
     out = []
     for t in held:
         if t["id"] not in ordered or not (h := _hold(db, t, now)) or now - h["start"] < esc_s:
             continue
-        if OPEN.search(h["reason"]) or _on_open_task(db, t) or _own_jobs_run(db, t, now):
+        if OPEN.search(h["reason"]) or on_open_task(db, t) or own_jobs_run(db, t, now):
             continue
         if h["kind"] == "blocked" and (probe := anchors.probe_wait(t)) and not DETACH_CHECK.search(probe):
             continue   # it waits on its own probe (exit 1: not yet): the sweep requeues it when that passes
@@ -169,6 +200,7 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
             if (was := quiet.get(str(t["id"]))) is None or was["why"] != why or now - float(was["seen"]) > 3600:
                 quiet[str(t["id"])] = {"why": why, "seen": now}   # seen moves hourly: no write per tick
             continue
+        k = str(t["id"])
         rule = blockledger.rule_of(h["reason"])
         safety = OUTSIDE if h.get("probe") or h.get("cls") else blockledger.safety_of(f"{rule} {h['reason']}", "")
         mins = int((now - h["start"]) / 60)
@@ -176,10 +208,14 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
         if ep not in state and (prior := _prior(db, state, t, rule)):
             ep = prior
         seen = state.get(ep)
-        if safety == "convenience" and seen is None and _again(db, t, rule):
-            continue   # it proceeded past this rule and the rule put it straight back: one try per run, no loop
-        if safety == "convenience" and runcap.why(None, raw, t, runcap.runs(db, t["id"])[0]):
-            continue   # dispatch would refuse it at once: its run_cap event already asks the coordinator
+        if probe_on_own_jobs(db, t, now):   # a wait on its own jobs and a probe that runs fine: shown once, then no wake
+            own[k] = shown.get(k) or now
+            if k not in shown:
+                out.append(_say_own_wait(db, raw, t, h, rule, safety, seen is None, mins, now))
+            continue
+        own.pop(k, None)
+        if _left_out(db, raw, t, rule, safety, seen is None):
+            continue
         if safety != "convenience":
             if seen is None and safety not in QUIET:
                 _event(db, now, t, f"#{t['id']} {t['title'][:80]} held {mins} min by {rule} (safety: {safety})",
@@ -211,4 +247,8 @@ def run(db: DB, cfg: dict | None, now: float) -> list[dict]:
         db.set_kv(KEY, state)
     if quiet != (db.kv(QUIET_KEY, {}) or {}):
         db.set_kv(QUIET_KEY, quiet)
+    ids = {t["id"] for t in held}
+    own = {k: v for k, v in own.items() if int(k) in ids}   # a task no longer held: raised afresh next time
+    if own != (db.kv(OWN_WAIT_KEY, {}) or {}):
+        db.set_kv(OWN_WAIT_KEY, own)
     return out

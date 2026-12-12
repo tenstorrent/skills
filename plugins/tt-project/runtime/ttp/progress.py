@@ -265,6 +265,8 @@ def stalled(state: Path, cfg: dict | None, now: float | None = None) -> list[dic
 # ---- progress and stall check (the daemon's check_progress) ----
 
 KEY = "progress_check"          # coordinator.progress_check: thresholds
+PROBE_FINE_S = 1800.0   # how recent a probe's last not-yet verdict must be for probe_fine (more for a slow retry_when)
+RETRY_FRESH = 1.5       # a retry_when verdict stays fresh this many of its retry_after_s periods
 STATE_KEY = "progress_state"    # kv: results seen, counters, raised keys, cleared history
 SOURCE = "daemon:progress"      # the events' source, for observation mutes
 # Each key kind's event kind: no_progress, stall and change-probe (event change_probe).
@@ -435,6 +437,24 @@ def drop_probe(db: DB, tid: int, now: float | None = None) -> None:
     _save(db, st)
     db.x("UPDATE events SET status='handled' WHERE status='queued' AND kind='deferral_probe_broken' AND task=?",
          (tid,))
+
+
+def probe_fine(db: DB, t: dict, now: float | None = None) -> bool:
+    """Whether the probe a task waits on (its start_when, a `when` anchor or its hand-off's retry_when) ran fine
+    at its last verdict: a plain not-yet (exit 1) within PROBE_FINE_S, counted by note_probe for that same probe.
+    A probe that timed out, found its host unreachable (255), was busy (75) or broke (any other exit), or
+    never ran, is not fine; a pass leaves no record, the task starts."""
+    from . import anchors
+    from .db import deferral
+    from .util import loads_dict
+    now = time.time() if now is None else now
+    probe = deferral(t).get("when") or anchors.probe_wait(t) or str(loads_dict(t["result"]).get("retry_when") or "")
+    from .daemon import _retry_s   # daemon imports this module
+    rec = load(db)["probes"].get(str(t["id"])) if probe else None
+    res = loads_dict(t["result"])
+    gap = _retry_s(res) * RETRY_FRESH if res.get("retry_after_s") else 0.0   # a slow retry_when runs once per retry_after_s
+    return bool(rec and rec.get("probe") == probe and rec.get("rc") == 1
+                and now - float(rec.get("last") or 0) <= max(PROBE_FINE_S, gap))
 
 
 def forget_probe(db: DB, tid: int) -> None:
