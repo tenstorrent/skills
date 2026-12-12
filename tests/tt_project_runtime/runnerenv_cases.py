@@ -315,7 +315,8 @@ def test_a_remote_check_runs_in_the_hosts_pinned_env_and_never_without_it(tmp_pa
     from ttp import remotecheck
     repo = _rc_repo(tmp_path)
     seen = tmp_path / "seen"
-    cmd = f'printf "%s|%s|%s" "$PYTHONNOUSERSITE" "${{PIP_USER-unset}}" "${{PATH%%:*}}" > {seen}'
+    # the second entry: the first is the device stubs
+    cmd = f'printf "%s|%s|%s" "$PYTHONNOUSERSITE" "${{PIP_USER-unset}}" "$(echo $PATH | cut -d: -f2)" > {seen}'
     rc, said = _rc_run(tmp_path, repo, cmd, PIP_USER="1")
     assert rc == 0, said
     nsite, pip_user, first = seen.read_text().split("|")

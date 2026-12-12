@@ -4150,8 +4150,8 @@ def test_a_spill_wrapper_that_puts_its_own_venv_first_never_hides_the_pinned_che
     wrap.chmod(0o755)
     bin_, remote = _rc_fake_ssh(tmp_path)
     penv = _rc_env(bin_, remote)
-    for w in ((str(wrap),), (str(wrap), "env", "X=1")):
-        r = subprocess.run(remotecheck.argv('echo "first=${PATH%%:*} nousersite=$PYTHONNOUSERSITE"', "box1", {}, "", w),
+    for w in ((str(wrap),), (str(wrap), "env", "X=1")):   # "first" is the entry after the device stubs
+        r = subprocess.run(remotecheck.argv('echo "first=$(echo $PATH | cut -d: -f2) nousersite=$PYTHONNOUSERSITE"', "box1", {}, "", w),
                            cwd=repo, env=penv, capture_output=True, text=True, timeout=120)
         assert r.returncode == 0, r.stdout + r.stderr
         first = r.stdout.split("first=", 1)[1].split()[0]

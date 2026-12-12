@@ -795,7 +795,7 @@ def test_bench_cells_get_venvs_of_their_own_with_the_user_site_off_and_pip_user_
         cellenv.make(one)
     for venv in (one, two):
         env = cellenv.env(venv, dict(os.environ))
-        assert env["PATH"].split(os.pathsep)[0] == str(venv / "bin") and env["VIRTUAL_ENV"] == str(venv)
+        assert env["PATH"].split(os.pathsep)[1] == str(venv / "bin") and env["VIRTUAL_ENV"] == str(venv)
         assert env["PYTHONNOUSERSITE"] == "1" and env["PIP_REQUIRE_VIRTUALENV"] == "1" and "PIP_USER" not in env
         assert "PYTEST_ADDOPTS" not in env and "PYTEST_PLUGINS" not in env
         assert pathlib.Path(env["PYTHONUSERBASE"]).parent == venv.parent
@@ -977,7 +977,7 @@ def test_bench_run_agent_and_grade_of_each_cell_run_in_venvs_of_their_own(env, t
         cell = tmp_path / "h2h" / "cells" / f"{tid}-r1-{arm}"
         seen = dict(line[1:].split("=", 1) for line in (cell / "diff.patch").read_text().splitlines()
                     if re.match(r"\+(PREFIX|VIRTUAL_ENV|PYTHONNOUSERSITE|PIP_REQUIRE_VIRTUALENV|PIP_USER|PATH)=", line))
-        assert seen["PREFIX"] == seen["VIRTUAL_ENV"] and seen["PATH"].split(os.pathsep)[0] == seen["VIRTUAL_ENV"] + "/bin"
+        assert seen["PREFIX"] == seen["VIRTUAL_ENV"] and seen["PATH"].split(os.pathsep)[1] == seen["VIRTUAL_ENV"] + "/bin"
         assert seen["PYTHONNOUSERSITE"] == "1" and seen["PIP_REQUIRE_VIRTUALENV"] == "1" and "PIP_USER" not in seen
         agents.add(seen["VIRTUAL_ENV"])
         shown = re.search(r"VENV=(\S+) NUS=1 REQ=1 USER=unset", (cell / "tests.log").read_text())
@@ -1253,7 +1253,7 @@ def test_model_suite_harbor_slice_is_off_by_default_and_installs_only_into_its_o
     assert mk[1:] == ["-m", "venv", str(venv)] and pip[:4] == [str(venv / "bin" / "python"), "-m", "pip", "install"]
     assert "--user" not in pip and pip_env["PIP_REQUIRE_VIRTUALENV"] == "1" and pip_env["PYTHONNOUSERSITE"] == "1"
     assert "PIP_USER" not in pip_env and pip_env["VIRTUAL_ENV"] == str(venv)
-    assert all(e["PATH"].startswith(str(venv / "bin")) for c, e in calls[2:]), "harbor runs from the run's own venv"
+    assert all(e["PATH"].split(os.pathsep)[1] == str(venv / "bin") for c, e in calls[2:]), "harbor runs from the run's own venv"
     assert modelsuite.verdict(rows, "m-a", "daily") == (round(1 / 3, 3), False, "daily"), "the TB row decides the verdict"
     calls.clear()
     go("2026-11-10", {"harbor_tasks": 3})
