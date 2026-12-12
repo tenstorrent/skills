@@ -776,7 +776,7 @@ DIGEST_SEEN_KEY = "digest_seen"   # kv: {section: hash of what the previous turn
 COLLAPSIBLE = ("recurring", "muted", "memory_budget", "memory_pinned", "tried", "settled_areas", "course_check",
                "progress", "user_words", "machine_reach", "rollout", "paused")
 # The shared machine ledger collapses per line: its lines are reworded often ('seen by', 'page
-# held', outage ends), so a turn with no machine_* event shows only the new or reworded ones, and the
+# held', down time ends), so a turn with no machine_* event shows only the new or reworded ones, and the
 # whole ledger again after a machine event (ledger_section). The seen lines are keyed on the ledger
 # alone: a prompt-snapshot refresh changes nothing in it, so it still shows only the diff.
 LEDGER_SEEN_KEY = "machine_ledger_lines"   # in digest_seen: {"lines": {key: hash}}
@@ -834,7 +834,7 @@ def _fold_of(e) -> dict | None:
 def fold_events(events: list, tag: str) -> dict:
     """{event id: its NEW EVENTS line, or None when an earlier line already carries it} for the events
     folded (FOLD_KINDS with `fold` data, several of a kind and group; several checks_slot_wait wakes of one
-    queue incident). An event not in it is shown on its own line."""
+    queue wait). An event not in it is shown on its own line."""
     groups: dict = {}
     for e in events:
         if e["kind"] in FOLD_KINDS and (f := _fold_of(e)):
@@ -1214,7 +1214,7 @@ def _held_entry(times: list[float], shown: str, where) -> str:
 def machine_events(db, event_ids: list[int]) -> bool:
     """Whether any of the events is a machine event (machine_condition, machine_change_overdue, ...).
     An event that only names a machine does not count: on a fleet nearly every event names one, and
-    an outage or a recovery reaches the ledger itself, whose new or reworded lines show anyway."""
+    a machine going down or recovering reaches the ledger itself, whose new or reworded lines show anyway."""
     if not event_ids:
         return False
     return bool(db.one(f"SELECT 1 FROM events WHERE id IN ({','.join('?' * len(event_ids))}) "
@@ -5758,7 +5758,7 @@ def _routine_review(db, cfg: dict, r) -> str:
 def _owned_check_failure(db, review: dict) -> str:
     """Why a failed review is routine ("" when it is not): the push queue failed it on its batch
     checks alone (review_failure check_only, with every failing test id known), and a shared-check
-    incident or a live fix task already owns each of those tests."""
+    failure or a live fix task already owns each of those tests."""
     res = load_result(review.get("result"))
     ids = res.get(sharedchecks.FAILING_KEY)
     if res.get("review_failure") != "check_only" or not isinstance(ids, list) or not ids \
