@@ -11,7 +11,7 @@ RG_FAKE_SQUEUE = ('#!/bin/sh\ncase "$*" in *" -j "*)\n'
                   '  [ -e "$FAKE_SLURM/jobs-broken" ] && { echo "slurm_load_jobs error: Unable to contact slurm controller" >&2; exit 1; }\n'
                   '  cat "$FAKE_SLURM/job" ;; *"%N|%u|%P"*) cat "$FAKE_SLURM/running" ;; *) cat "$FAKE_SLURM/nodes" ;; esac\n')
 RG_FAKE_SCONTROL = ('#!/bin/sh\n[ -e "$FAKE_SLURM/scontrol-broken" ] && exit 1\n'
-                    'case "$*" in "show partition"*) cat "$FAKE_SLURM/partitions" ;; "show job"*) cat "$FAKE_SLURM/jobinfo" ;; esac\n')
+                    'case "$*" in *"show partition"*) cat "$FAKE_SLURM/partitions" ;; "show job"*) cat "$FAKE_SLURM/jobinfo" ;; esac\n')
 RG_PARTITIONS = ("PartitionName=shared Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL Default=YES\n"
                  "PartitionName=other Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL\n"
                  "PartitionName=mine Nodes=node[1-9] PriorityTier=2 PreemptMode=CANCEL\n")
@@ -186,6 +186,20 @@ def test_slurm_nodes_refuses_a_submit_that_may_preempt_another_users_lower_tier_
     assert _rg_deny("sbatch -p mine job.sh", rule_home.work) is None
 
 
+def test_slurm_nodes_reads_the_batch_scripts_own_sbatch_lines_and_an_all_partition(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    script = rule_home.work / "job.sh"
+    script.write_text("#!/bin/sh\n#SBATCH --partition=mine\n#SBATCH -N1\nhostname\n")
+    why = _rg_deny(f"sbatch {script}", rule_home.work)
+    assert why and "node3" in why and "partition other" in why
+    script.write_text("#!/bin/sh\n#SBATCH -p mine\n#SBATCH -x node3\nhostname\n")
+    assert _rg_deny(f"sbatch {script}", rule_home.work) is None
+    assert _rg_deny(f"sbatch -p other {script}", rule_home.work) is None   # the command line wins over the script
+    (rule_home.fake / "partitions").write_text(RG_PARTITIONS.replace("mine Nodes=node[1-9]", "mine Nodes=ALL"))
+    assert "node3" in _rg_deny("sbatch -p mine job.sh", rule_home.work)
+
+
 def test_slurm_nodes_ignores_a_lower_tier_job_whose_partition_is_not_preempted(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "partitions").write_text(RG_PARTITIONS.replace("other Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL",
@@ -228,7 +242,9 @@ def test_slurm_hostlist_expands_ranges():
 
 def test_slurm_nodes_stays_off_until_the_project_turns_it_on(rule_home):
     (rule_home.fake / "nodes").write_text("someone-else 4411\n")
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
     assert _rg_deny("srun -w node7 hostname", rule_home.work) is None
+    assert _rg_deny("ssh login 'sbatch -p mine job.sh'", rule_home.work) is None
     assert not (rule_home.fake / "ssh.log").exists()
 
 

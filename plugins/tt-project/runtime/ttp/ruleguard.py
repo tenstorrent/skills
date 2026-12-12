@@ -15,7 +15,9 @@ alike) and the GLM shell (glmenv.refusal) ask it. RULES, with the setting each r
   holder. A submit (or an scontrol update of a job's ExcNodeList, NodeList, ReqNodeList or Partition) that may
   start on a node running another user's job in a partition of lower PriorityTier whose PreemptMode is
   cancel, requeue or suspend is refused too: Slurm would stop that job to start this one (the nodes
-  are the -w list, else the partition's, minus --exclude). Any other query that fails or times out refuses: the rule never guesses. Set guards.slurm to true on a project that
+  are the -w list, else the partition's, minus --exclude; an sbatch script's #SBATCH -p/-w/-x lines
+  count where the command line leaves them open, SBATCH_* environment variables are not read). Any other
+  query that fails or times out refuses: the rule never guesses. Set guards.slurm to true on a project that
   uses Slurm; guards.slurm_queue_pinned true also lets an sbatch without --immediate name busy or
   drained nodes, since it only queues. Calls inside wrapper scripts are not seen.
 - landing_push (delivery.push_branch, delivery.fast_forward_also, delivery.mirror_remotes and
@@ -222,7 +224,8 @@ def _preempt_spec(prog: str, args: list[str]) -> dict | None:
     update) the job id and the fields it sets; None when the call decides none of that."""
     if prog in SUBMIT_PROGS:
         csv = lambda short, long: [x for v in _opt(args, short, long) for x in v.split(",")]   # noqa: E731
-        return {"partition": csv("-p", "--partition"), "nodes": csv("-w", "--nodelist"), "exclude": csv("-x", "--exclude")}
+        return {"partition": csv("-p", "--partition"), "nodes": csv("-w", "--nodelist"), "exclude": csv("-x", "--exclude"),
+                "script": [a for a in args if prog == "sbatch" and not a.startswith("-")]}
     pairs = [(a.split("=", 1)[0].lower(), a.split("=", 1)[1]) for a in args if "=" in a]
     sets = {JOB_UPDATE_KEYS[k]: v for k, v in pairs if k in JOB_UPDATE_KEYS}
     job = next((v for k, v in pairs if k in ("job", "jobid")), "")
@@ -235,13 +238,23 @@ def _preempts(prefix: list[str], spec: dict, env) -> str | None:
     """The nodes where the job could start by stopping another user's lower-tier job, or None. A query
     or a table that cannot be read refuses: the rule never guesses."""
     q = shlex.quote
-    script = "id -un && echo @@ && scontrol show partition -o && echo @@ && squeue -h -t R -o '%N|%u|%P'"
+    script = "id -un && echo @@ && scontrol -a show partition -o && echo @@ && squeue -a -h -t R -o '%N|%u|%P'"
     if spec.get("job"):
         script += f" && echo @@ && scontrol show job {q(spec['job'])} -o"
+    elif spec.get("script"):   # the batch script's own #SBATCH lines, where the command line leaves a choice open
+        script += f" && echo @@ && {{ grep -hs '^#SBATCH' {' '.join(map(q, spec['script']))}; true; }}"
     try:
         me, table, running, *job = (p.strip() for p in _query(prefix, script, env).split("@@"))
         parts = {f["PartitionName"]: f for f in map(_fields, table.splitlines()) if "PartitionName" in f}
-        cur = _fields(job[0]) if job else {}
+        every = {n for f in parts.values() for n in _hostlist(f.get("Nodes", ""))}
+        for f in parts.values():   # Nodes=ALL is every node of the cluster
+            f["Nodes"] = ",".join(sorted(every)) if f.get("Nodes") == "ALL" else f.get("Nodes", "")
+        cur = _fields(job[0]) if job and spec.get("job") else {}
+        words = [w for line in (job[0].splitlines() if job and not spec.get("job") else []) for w in line.split()[1:]]
+        for key, (short, long) in {"partition": ("-p", "--partition"), "nodes": ("-w", "--nodelist"),
+                                   "exclude": ("-x", "--exclude")}.items():
+            if words and not spec.get(key):
+                spec[key] = [x for v in _opt(words, short, long) for x in v.split(",")]
         want = {k: _hostlist(",".join(spec[k])) if k in spec else _hostlist(cur.get(field, ""))
                 for k, field in (("nodes", "ReqNodeList"), ("exclude", "ExcNodeList"))}
         names = [p for p in spec["partition"] if p] if "partition" in spec else cur.get("Partition", "").split(",")
