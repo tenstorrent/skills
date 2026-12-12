@@ -1223,6 +1223,8 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
         rollout.armed_at(getattr(p, "name", ""), "glm_work", "glm_code")   # a re-arm starts a new window
     device = lambda t: deviceplan.device(tasks.get(t) or {}, cfg)   # noqa: E731
     glm = [t for t, r in recs.items() if r.get("arm") == "glm" and float(r.get("ts") or now) >= armed]
+    if not alt:   # a task a quota alternate served is that alternate's (judge_quota), never GLM's
+        glm = [t for t in glm if not any(modelquota.served_by(r["note"]) for r in runs.get(t, []))]
     dev_glm = [t for t in glm if device(t)]   # device runs are judged by glm_device's own judge: only incidents count here
     glm = [t for t in glm if t not in dev_glm]
     cand = [t for t, r in recs.items() if r.get("arm") != "glm" and not device(t)] + [
@@ -1235,9 +1237,8 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     base, lo = base_window(cand, tasks, runs, ctx[0], w0, since, st["min_window"])
     days = max((now - t0) / 86400, 1e-9)
     fixed = rollout.fixed_stops(getattr(p, "name", ""), "glm_work", "glm_code")
-    mine = (lambda r: modelrank.ran(r["model"], r["note"])[0] == alt[0]) if alt else None   # noqa: E731
+    mine = (lambda r: modelrank.ran(r["model"], r["note"])[0] == alt[0]) if alt else row_on_glm   # noqa: E731
     g = quality(db, cfg, glm, tasks, runs, *ctx, days, now, fixed, mine=mine, keeps=_policy_keeps(p) if code else None)
-    mine = mine or row_on_tt   # noqa: E731
     g["incidents"] += _incidents(db, cfg, [r for t in dev_glm for r in runs.get(t, []) if mine(r)], tasks, now)
     b = quality(db, cfg, base, tasks, runs, *ctx, days, now, arm="claude")
     before = quality(db, cfg, work(pre), tasks, runs, *ctx, BASE_DAYS, t0, arm="claude")
@@ -1252,7 +1253,8 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     n = g["decided"]
     frm = datetime.datetime.fromtimestamp(lo, datetime.timezone.utc)
     who = f"alternate {alt[0]}" if alt else "GLM"
-    nums = (f"{who} {n} tasks with an outcome; Claude baseline {b['decided']} with an outcome since "
+    nums = (("" if alt else "GLM-served tasks only, alternate-served ones are judged apart: ")
+            + f"{who} {n} tasks with an outcome; Claude baseline {b['decided']} with an outcome since "
             f"{frm:%Y-%m-%d %H:%M} UTC; " + "; ".join(_says(s) for s in _failing_first(sig))
             + (f"; {rollout.not_counted_line(g['not_counted'], p)}" if g["not_counted"] else ""))
     out = lambda state, why: {"state": state, "why": f"{why}; {nums}", "n": n, "signals": sig,   # noqa: E731

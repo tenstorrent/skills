@@ -1140,6 +1140,28 @@ def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_bas
     assert (v["state"], v["model"]) == ("ok", "alt-b"), v
 
 
+def test_an_alternate_served_task_is_judged_by_the_alternate_judge_never_on_the_glm_side(env, monkeypatch):
+    from ttp import glmshare, modelquota, project, route
+    monkeypatch.setattr(project, "HOME_DIR", env["tmp"] / "gs-alt-side-home")
+    p = make(env)
+    now = 1_000_000_000.0 + 60 * 86400
+    t0, glm = _gs_waved(p, now)
+    alt = []
+    for i in range(4):   # glm-arm tasks a listed alternate served, all failing their first review
+        tid = _gs_task(p, status="failed")
+        p.db.set_kv(f"glm_work_arm:{tid}", {"arm": "glm", "why": "x", "ts": t0 + 3600 * (i + 5)})
+        note = {route.KEY: {"to": "chat", "model": "alt-a", modelquota.KEY: {"from": _GS_GLM, "to": "alt-a", "n": 1,
+                                                                            "why": "empty", "until": now}}}
+        _gs_run(p, tid, t0 + 3600 * (i + 5), 1, model="alt-a", note=note)
+        _gs_review(p, tid, "failed")
+        alt.append(tid)
+    v = glmshare.judge(p, _GS_CFG, now)
+    assert (v["state"], v["n"]) == ("ok", 4), v
+    assert v["why"].startswith("within every advance margin") and "GLM-served tasks only, alternate-served ones are judged apart: GLM 4 tasks" in v["why"], v
+    q = glmshare.judge_quota(p, _GS_CFG, now)
+    assert (q["model"], q["n"], q["state"]) == ("alt-a", 4, "worse"), q
+
+
 def test_a_task_a_quota_alternate_served_is_never_counted_in_the_claude_baseline(env):
     from ttp import glmshare
     p = make(env)
