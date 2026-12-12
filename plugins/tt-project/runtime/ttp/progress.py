@@ -446,7 +446,7 @@ def _wait_probe(t: dict) -> str:
     return deferral(t).get("when") or anchors.probe_wait(t) or str(loads_dict(t["result"]).get("retry_when") or "")
 
 
-def _fresh_s(t: dict) -> float:
+def _probe_fresh_s(t: dict) -> float:
     """How long a probe's verdict counts as recent (more for a slow retry_when, which runs once per retry_after_s)."""
     from .daemon import _retry_s   # daemon imports this module
     from .util import loads_dict
@@ -463,7 +463,7 @@ def probe_fine(db: DB, t: dict, now: float | None = None) -> bool:
     probe = _wait_probe(t)
     rec = load(db)["probes"].get(str(t["id"])) if probe else None
     return bool(rec and rec.get("probe") == probe and rec.get("rc") == 1
-                and now - float(rec.get("last") or 0) <= _fresh_s(t))
+                and now - float(rec.get("last") or 0) <= _probe_fresh_s(t))
 
 
 def probe_unchecked(db: DB, t: dict, since: float, now: float) -> bool:
@@ -471,7 +471,7 @@ def probe_unchecked(db: DB, t: dict, since: float, now: float) -> bool:
     time a verdict counts as recent: its first check has not run. Later, no record means it never ran or broke."""
     probe = _wait_probe(t)
     rec = load(db)["probes"].get(str(t["id"]))
-    return bool(probe) and not (rec and rec.get("probe") == probe) and now - since <= _fresh_s(t)
+    return bool(probe) and not (rec and rec.get("probe") == probe) and now - since <= _probe_fresh_s(t)
 
 
 def forget_probe(db: DB, tid: int) -> None:
