@@ -13,7 +13,9 @@ its own runs. Each run that ended in the window counts once, in the first bucket
   rejected       failed reviews that returned a verdict (changes_needed, superseded, or a failed hand-off with
                  review_failure or followups): rework of the change they reviewed, listed by that change,
                  not a broken run
-  duplicate      a task whose title an earlier task of the last 7 days already had (schedules aside)
+  duplicate      a task whose title an earlier task of the last 7 days already had (schedules aside). A heal
+                 check's self-fix task queued after the last one closed done with progress (chaincap.progress:
+                 a commit or new evidence) is that check's next fix round instead: listed apart, not avoidable
   rereview       a review of a head an earlier review already checked (same review_head label and
                  same hand-off body: review_payload label; a review without one is unknown, not waste)
   review_rounds  reviews past the `waste.review_rounds`th round of one change's chain
@@ -40,8 +42,9 @@ import json
 import re
 from pathlib import Path
 
-from . import budget, chainprio, runcap, supersede, waitgate
+from . import budget, chainprio, chaincap, runcap, supersede, waitgate
 from .db import CHANGES_NEEDED, load_result
+from .heal import LABEL as HEAL_LABEL
 from .reviewreuse import FORCED_LABEL, HEAD_LABEL, PAYLOAD_LABEL
 from .util import task_labels
 
@@ -96,7 +99,7 @@ def _verdict(task: dict) -> bool:
 
 
 def _task_sets(db, cfg: dict) -> dict:
-    tasks = {t["id"]: t for t in db.q("SELECT id, created, title, kind, status, origin, labels FROM tasks")}
+    tasks = {t["id"]: t for t in db.q("SELECT id, created, updated, title, kind, status, origin, labels FROM tasks")}
     gone = {r["task"] for r in db.q("SELECT task FROM task_superseded UNION SELECT task FROM task_abandoned")}
     rejected = {r["id"]: (chainprio.covered(r) or [r["id"]])[0]           # the review -> the change it reviewed
                 for r in db.q("SELECT id, kind, status, result, labels FROM tasks WHERE status='failed' AND kind='review'")
@@ -107,10 +110,10 @@ def _task_sets(db, cfg: dict) -> dict:
         "rejected_of": rejected,
         "done": {i for i, t in tasks.items() if t["status"] == "done"},
         "duplicate": set(), "rereview": set(), "review_rounds": set(), "retained": set(),
-        "continued_by": {}, "accepted_by": {}}
+        "continued_by": {}, "accepted_by": {}, "round_of": {}}
     kept = {r["task"] for r in db.q("SELECT task FROM task_superseded UNION "
                                     "SELECT task FROM task_class_fix WHERE fix_task IS NOT NULL OR sha != ''")}
-    seen: dict[str, tuple[float, str]] = {}
+    seen: dict[str, tuple[float, str, int]] = {}
     heads: set[tuple[str, str]] = set()
     reviews: dict[int, list[str]] = {}
     for i in sorted(tasks):
@@ -123,10 +126,13 @@ def _task_sets(db, cfg: dict) -> dict:
             out["continued_by"].setdefault(prior, []).append(i)
         if t["origin"] != "schedule" and t["kind"] != "review" and _num(labels, "continues:") is None:
             key, at, stint = _norm(t["title"]), float(t["created"] or 0), supersede.stint(labels)
-            before, was = seen.get(key, (0.0, ""))
+            before, was, first = seen.get(key, (0.0, "", 0))
             if key and key in seen and at - before <= DUP_WINDOW_S and not (stint and was and stint != was):
                 out["duplicate"].add(i)
-            seen[key] = (at, stint)
+                if any(v.startswith(HEAL_LABEL) for v in labels) and tasks[first]["status"] == "done" \
+                        and float(tasks[first]["updated"] or 0) <= at:
+                    out["round_of"][i] = first   # a heal check's next fix round, if the last one made progress
+            seen[key] = (at, stint, i)
         if t["kind"] == "review":
             reviews[i] = labels
             if t["status"] == "done":
@@ -210,7 +216,8 @@ def _no_op_planned(db, p, r: dict, prev: dict | None) -> bool:
 
 def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dict:
     """{total, avoidable, retained, share, buckets: {name: {usd, runs, run_ids, tasks, retained_usd,
-    retained_tasks}}, continued: {usd, runs: [{run, task, rank}], limit}} for runs that ended in [since, now).
+    retained_tasks}}, continued: {usd, runs: [{run, task, rank}], limit},
+    repeat_escalation: {usd, runs: [{run, task, after, why}]}} for runs that ended in [since, now).
     `p` lets over_runs read a code run's commits; without it a run with no done or waiting hand-off stays
     avoidable."""
     cfg = settings(cfg)
@@ -247,6 +254,8 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
                for b in BUCKETS}
     evidence: dict[int, list[str]] = {}   # failed task -> what it kept
     continued = {"usd": 0.0, "runs": [], "limit": max_runs}
+    rounds = {"usd": 0.0, "runs": []}   # a heal check's fix rounds after one that made progress
+    fixed: dict[int, str] = {}           # that earlier round -> its progress (chaincap.progress), '' for none
     past: dict[int, dict] = {}   # long task -> {runs: its runs so far, usd: spend past the cap in the window, n: those runs}
     total = 0.0
     for r in runs:
@@ -270,7 +279,14 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
         elif task in sets["rejected"]:
             got = "rejected"
         elif task in sets["duplicate"]:
-            got = "duplicate"
+            prior = sets["round_of"].get(task)
+            if prior is not None and prior not in fixed:
+                fixed[prior] = chaincap.progress(p, [db.one("SELECT * FROM tasks WHERE id=?", (prior,))], 0)
+            if prior is not None and fixed[prior]:
+                rounds["usd"] += cost
+                rounds["runs"].append({"run": r["id"], "task": task, "after": prior, "why": fixed[prior]})
+            else:
+                got = "duplicate"
         elif task in sets["rereview"]:
             got = "rereview"
         elif task in sets["review_rounds"]:
@@ -304,6 +320,7 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
     return {"total": total, "avoidable": avoidable, "retained": retained,
             "share": max(avoidable - retained, 0.0) / total if total else 0.0,
             "target": float(cfg.get("target_share") or 0), "buckets": buckets, "continued": continued,
+            "repeat_escalation": rounds,
             "past_cap": dict(sorted(past.items(), key=lambda kv: -kv[1]["usd"])),
             "kept": {t: evidence[t] for t in buckets["failed_owner"]["tasks"]}}
 
@@ -327,6 +344,10 @@ def lines(rep: dict) -> list[str]:
         named = ", ".join(f"run {x['run']} (#{x['task']}, run {x['rank']})" for x in c["runs"][:5])
         out.append(f"runs past the per-task limit ({c['limit']}) that brought a new result: ${c['usd']:.2f}, "
                    f"{len(c['runs'])} run(s), not avoidable; {named}")
+    if (e := rep.get("repeat_escalation") or {}).get("runs"):
+        named = ", ".join(f"#{x['task']} after #{x['after']} ({x['why']})" for x in e["runs"][:5])
+        out.append(f"repeat fix rounds of a heal check, each after one that made progress: ${e['usd']:.2f}, "
+                   f"{len(e['runs'])} run(s), not avoidable; {named}")
     if past := rep.get("past_cap"):   # the run cap's own figure: every run past it, avoidable or not
         top = ", ".join(f"#{t} ({v['runs']} runs, ${v['usd']:.2f})" for t, v in list(past.items())[:5])
         out.append(f"spend past the run cap ({rep['continued']['limit']} per task): "

@@ -522,3 +522,60 @@ def test_the_waste_fix_task_spec_carries_the_kept_work_of_failed_tasks(env):
     d._waste_ledger(p.db)
     spec = p.db.one("SELECT spec FROM tasks WHERE labels LIKE '%waste_fix:failed_task%'")["spec"]
     assert f"tasks #{gone}" in spec and f"#{cont} (continued by #{nxt})" in spec and "Not waste: $3.00" in spec
+
+
+def _heal_round(p, now, created, status="done", updated=None, result=None, branch=None):
+    """A daemon heal self-fix task of check `demo`, as heal._escalate files one."""
+    tid = _waste_task(p, "Self-fix: heal check demo failing", status=status, kind="work", origin="daemon",
+                      labels=["heal:demo"], created=created)
+    p.db.x("UPDATE tasks SET updated=?, result=?, branch=? WHERE id=?",
+           (created + 60 if updated is None else updated, result, branch, tid))
+    _waste_run(p, tid, 1.0, now)
+    return tid
+
+
+def test_a_heal_checks_next_fix_round_after_one_that_made_progress_is_no_duplicate(env):
+    from ttp import waste
+    p = make(env)
+    now = time.time()
+    first = _heal_round(p, now, now - 7200, result=json.dumps({"status": "done", "metrics": {"passed": 1}}))
+    subprocess.run(["git", "-C", str(p.root), "checkout", "-qb", "heal-fix"], check=True)
+    (p.root / "fix.txt").write_text("fix\n")
+    subprocess.run(["git", "-C", str(p.root), "add", "fix.txt"], check=True)
+    subprocess.run(["git", "-C", str(p.root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fix"],
+                   check=True)
+    subprocess.run(["git", "-C", str(p.root), "checkout", "-q", "-"], check=True)
+    second = _heal_round(p, now, now - 3600, branch="heal-fix")   # it landed a commit on its branch
+    third = _heal_round(p, now, now - 1800)
+    rep = waste.report(p.db, now - 86400, now, p.config())
+    assert {second, third}.isdisjoint(rep["buckets"]["duplicate"]["tasks"])
+    assert [(x["task"], x["after"], x["why"]) for x in rep["repeat_escalation"]["runs"]] == [
+        (second, first, "new evidence: passed"), (third, second, "1 new commit")]
+    assert any("repeat fix rounds of a heal check" in x for x in waste.lines(rep))
+
+
+def test_a_heal_fix_round_queued_while_the_last_was_open_or_after_one_without_progress_is_a_duplicate(env):
+    from ttp import waste
+    p = make(env)
+    now = time.time()
+    _heal_round(p, now, now - 7200, status="running", updated=now - 100)
+    open_dup = _heal_round(p, now, now - 3600)              # the first was still open when it was queued
+    idle_dup = _heal_round(p, now, now - 1800)              # its predecessor closed done with nothing to show
+    rep = waste.report(p.db, now - 86400, now, p.config())
+    assert rep["buckets"]["duplicate"]["tasks"] == [open_dup, idle_dup]
+    assert rep["repeat_escalation"]["runs"] == []
+
+
+def test_ordinary_same_title_tasks_after_one_that_made_progress_stay_duplicates(env):
+    from ttp import waste
+    p = make(env)
+    now = time.time()
+    first = _waste_task(p, "tidy the docs", kind="work", created=now - 7200)
+    p.db.x("UPDATE tasks SET updated=?, result=? WHERE id=?",
+           (now - 7000, json.dumps({"status": "done", "metrics": {"passed": 1}}), first))
+    again = _waste_task(p, "tidy the docs", kind="work", created=now - 3600)
+    for t in (first, again):
+        _waste_run(p, t, 1.0, now)
+    rep = waste.report(p.db, now - 86400, now, p.config())
+    assert rep["buckets"]["duplicate"]["tasks"] == [again]
+    assert rep["repeat_escalation"]["runs"] == []
