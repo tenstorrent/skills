@@ -277,13 +277,32 @@ def local_mb(paths: list[str], over_mb: float, max_files: int = 200000) -> float
     return total / MB
 
 
+def _unquiet(args: list[str]) -> list[str]:
+    """`args` without rsync's quiet flag (-q, --quiet, q in a short cluster): it hides the stats the dry run needs.
+    Paths after `--` and the value of a short option that takes one (-e, -B, -T, -f, -M, -@) stay."""
+    out: list[str] = []
+    for i, a in enumerate(args):
+        if a == "--":
+            return out + args[i:]
+        if a == "--quiet":
+            continue
+        if re.fullmatch(r"-[^-].*", a):
+            head, value = re.match(r"([^eBTfM@]*)(.*)", a[1:]).groups()
+            a = "-" + head.replace("q", "") + value
+            if a == "-":
+                continue
+        out.append(a)
+    return out
+
+
 def delta_mb(argv: list[str]) -> float | None:
     """The MB of changed files an rsync `argv` (already rate capped) would send, from its dry run's stats; None when
     the dry run fails, times out or prints no byte total (an rsync that lacks `--no-human-readable`; the caller
     then treats the copy as bulk)."""
     try:
-        done = subprocess.run([*argv, "--dry-run", "--stats", "--no-human-readable"], capture_output=True, text=True, timeout=SIZE_TIMEOUT_S,
-                              stdin=subprocess.DEVNULL, preexec_fn=_child_dies_with_us)
+        done = subprocess.run([argv[0], "--dry-run", "--stats", "--no-human-readable", "--info=stats2", *_unquiet(argv[1:])],
+                              capture_output=True, text=True, timeout=SIZE_TIMEOUT_S, stdin=subprocess.DEVNULL,
+                              preexec_fn=_child_dies_with_us)
     except (OSError, subprocess.SubprocessError):
         return None
     m = re.search(r"^Total transferred file size: ([\d,]+) bytes", done.stdout, re.M)

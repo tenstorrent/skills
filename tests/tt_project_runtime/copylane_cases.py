@@ -563,8 +563,50 @@ def test_copy_lane_sends_a_small_delta_of_a_big_tree_capped_without_waiting_for_
         held.close()
     assert _lane_calls(log) == [f"--bwlimit=250 --partial -avh {big} bridge-box:/y"], "capped, and no wait for the slot"
     assert (tmp_path / "dry.log").read_text().strip() == (
-        f"--bwlimit=250 --partial -avh {big} bridge-box:/y --dry-run --stats --no-human-readable")
+        f"--dry-run --stats --no-human-readable --info=stats2 --bwlimit=250 --partial -avh {big} bridge-box:/y")
     assert "sending 0.0 MB of a larger tree" in capsys.readouterr().err, "the lane says it let the delta through"
+
+
+@pytest.mark.parametrize("args, dry", [
+    (["-a", "--", "BIG", "bridge-box:/y"], "--bwlimit=250 --partial -a -- BIG bridge-box:/y"),
+    (["-aq", "BIG", "bridge-box:/y"], "--bwlimit=250 --partial -a BIG bridge-box:/y"),
+    (["--quiet", "-a", "BIG", "bridge-box:/y"], "--bwlimit=250 --partial -a BIG bridge-box:/y"),
+])
+def test_copy_lane_dry_run_puts_its_flags_first_and_drops_the_callers_quiet(tmp_path, monkeypatch, args, dry):
+    from ttp import copylane, locks, shared
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1)
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 2 * 1048576)
+    _dry_run(tmp_path, sent=4096)
+    held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "a stalled copy")
+    try:
+        assert copylane.run("rsync", [str(big) if a == "BIG" else a for a in args]) == 0
+    finally:
+        held.close()
+    assert (tmp_path / "dry.log").read_text().strip() == (
+        "--dry-run --stats --no-human-readable --info=stats2 " + dry.replace("BIG", str(big)))
+    assert len(_lane_calls(log)) == 1, "sized as a small delta: sent without waiting for the slot"
+
+
+def test_unquiet_keeps_option_values_and_paths_after_a_double_dash():
+    from ttp import copylane
+    assert copylane._unquiet(["-qe", "ssh -q", "-avq", "--", "-q", "--quiet"]) == ["-e", "ssh -q", "-av", "--", "-q", "--quiet"]
+    assert copylane._unquiet(["-essh -q", "-q"]) == ["-essh -q"]
+
+
+def test_delta_mb_sizes_with_a_real_rsync_whatever_the_caller_passes(tmp_path):
+    import shutil
+    from ttp import copylane
+    real = shutil.which("rsync")
+    if not real:
+        pytest.skip("no rsync")
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    (src / "f").write_bytes(b"x" * 1048576)
+    for extra in ([], ["-q"], ["--quiet"]):
+        got = copylane.delta_mb([real, "-a", *extra, "--", f"{src}/", f"{dst}/"])
+        assert got == 1.0, extra
 
 
 def test_copy_lane_makes_a_big_delta_wait_and_treats_a_failed_dry_run_as_bulk(tmp_path, monkeypatch):
