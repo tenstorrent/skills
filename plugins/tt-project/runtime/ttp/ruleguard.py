@@ -345,8 +345,10 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
     for raw in raws:
         words = hook._strip_prefix(raw)
         lead = raw[:len(raw) - len(words)]
-        env_at = next((i for i, w in enumerate(lead) if os.path.basename(w) == "env"), len(lead))
-        cleared = any(w.startswith("-") for w in lead[env_at:]) or any(os.path.basename(w) in ("sudo", "doas", "su") for w in lead)   # any env option (-u, -i, -, --unset), sudo's env reset
+        after = lambda name: lead[next((i for i, w in enumerate(lead) if os.path.basename(w) == name), len(lead)):]
+        cleared = (any(w.startswith("-") for w in after("env"))   # any env option (-u, -i, -, --unset)
+                   or any(re.fullmatch(r"-\w*c\w*", w) for w in after("exec"))   # bash's exec -c: an empty env
+                   or any(os.path.basename(w) in ("sudo", "doas", "su") for w in lead))   # sudo's env reset
         assigned.setdefault(tuple(words), []).append({} if cleared else pathguard._assigned(raw, base))
     for prefix, words in calls:
         extra = sum(w == words for _, w in calls) > len(assigned.get(tuple(words), []))   # a nested call: its env is unknown

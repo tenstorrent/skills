@@ -252,11 +252,12 @@ def test_slurm_nodes_counts_only_an_env_reset_as_a_cleared_env(rule_home, monkey
     (rule_home.fake / "running").write_text("node3|someone-else|other\n")
     monkeypatch.setenv("SLURM_JOB_ID", "4412")
     for cmd in ("nice -n 5 srun -p mine hostname", "timeout -s KILL 60 srun -p mine hostname",
-                "timeout 60 srun -p mine hostname"):   # a wrapper's own option keeps the allocation's env
+                "timeout 60 srun -p mine hostname", "exec srun -p mine hostname"):   # a wrapper's own option keeps the allocation's env
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     for cmd in ("env -uSLURM_JOB_ID srun -p mine hostname", "env -i srun -p mine hostname",
                 "env --ignore-environment srun -p mine hostname", "nice env -u SLURM_JOB_ID srun -p mine hostname",
-                "env - srun -p mine hostname", "env --ignore-env srun -p mine hostname", "env -0i srun -p mine hostname"):
+                "env - srun -p mine hostname", "env --ignore-env srun -p mine hostname", "env -0i srun -p mine hostname",
+                "exec -c srun -p mine hostname", "exec -lc srun -p mine hostname"):
         assert "node3" in _rg_deny(cmd, rule_home.work), cmd
 
 
