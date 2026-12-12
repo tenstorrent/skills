@@ -53,8 +53,12 @@ def test_a_root_run_commits_only_its_own_tt_project_notes_with_commit_only(env, 
     for sub in ("harness", "state", "worktrees"):
         _git_out(p.root, "add", "-f", str(p.base / sub / "f.md"))
     _git_out(p.root, "add", "-f", str(notes / "NOTES.md"), "outside.md")
+    (p.root / "link.md").symlink_to(notes / "NOTES.md")
+    _git_out(p.root, "add", "-f", "link.md")
     head = _git_out(p.root, "rev-parse", "HEAD").strip()
-    for args in (("commit", "-a", "-m", "x"), ("commit", "--amend", "-m", "x"), ("commit", "-p", "-m", "x"),
+    for args in (("commit", "--only", "-m", "x", "link.md"),
+                 ("commit", "--only", "-m", "x", str(p.base / "State" / "f.md")),
+                 ("commit", "-a", "-m", "x"), ("commit", "--amend", "-m", "x"), ("commit", "-p", "-m", "x"),
                  ("commit", "-m", "x", "--only", str(notes / "NOTES.md"), "--pathspec-from-file=f"),
                  ("commit", "-m", "x"), ("commit", "--only", "-m", "x"),
                  ("commit", "-o", "-mm", str(p.root / "outside.md"), str(notes / "NOTES.md")),

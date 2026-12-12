@@ -505,8 +505,9 @@ def notes_commit(globals_: list[str], rest: list[str], base: str) -> bool:
     for path in paths:
         if path.startswith(":") or any(c in path for c in "*?[\\"):
             return False
-        rel = os.path.relpath(os.path.realpath(os.path.join(cwd, path)), notes)
-        if rel.split(os.sep)[0].removesuffix(noindex.SUFFIX) in ("..", ".", *NOTES_SKIP):
+        at = os.path.normpath(os.path.join(cwd, path))   # git commits a link itself: only its folder is resolved
+        rel = os.path.relpath(os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at)), notes)
+        if rel.split(os.sep)[0].casefold().removesuffix(noindex.SUFFIX) in ("..", ".", *NOTES_SKIP):
             return False
     return only and bool(paths)
 
