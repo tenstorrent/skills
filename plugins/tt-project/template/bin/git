@@ -59,15 +59,18 @@ if [ -n "${TTP_TASK:-}" ] || [ -n "$coord" ]; then
     symbolic-ref|tag|update-index|update-ref|var|verify-commit|verify-tag|version|worktree|write-tree) ;;
     *) sub=" push " ;;
     esac
-    # A task run's HEAD-moving and index-writing commands in a harness checkout: gitguard.COMMITS logs the
-    # protected files they change. Elsewhere they go straight to git; after global options, gitguard decides.
+    # A task run's HEAD-moving and index-writing commands, and its branch switches, in a harness checkout
+    # (gitguard.COMMITS logs the protected files they change) or the project root (gitguard.root_refusal):
+    # elsewhere they go straight to git; after global options, gitguard decides.
     case $sub in
-    commit|merge|cherry-pick|revert|am|pull|rebase|reset|add|rm|mv|update-index)
+    commit|merge|cherry-pick|revert|am|pull|rebase|reset|add|rm|mv|update-index|checkout|switch)
         if [ -z "$coord" ]; then
             if [ "$1" != "$sub" ]; then
                 sub=" push "
             else
-                case $("$real" rev-parse --show-toplevel 2>/dev/null) in */tt-project/harness) sub=" push " ;; esac
+                top=$("$real" rev-parse --show-toplevel 2>/dev/null)
+                case $top in */tt-project/harness) sub=" push " ;; esac
+                [ -z "${TTP_PROJECT:-}" ] || [ "$top" != "${TTP_PROJECT%/*}" ] || sub=" push "
             fi
         fi ;;
     esac

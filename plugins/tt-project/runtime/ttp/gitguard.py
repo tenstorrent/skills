@@ -34,6 +34,11 @@ alias is expanded the way git does (resolve), so `git -c alias.p=push p` is guar
 In a run, `git send-pack` and `git http-push` (which run no pre-push hook) and a shell alias naming
 either or push (its git is git's own, past the wrapper) are refused (bypass_refusal).
 
+A task run (the coordinator's excepted) also never changes branches or commits in the project root, whose
+checkout belongs to no run: a `checkout`/`switch` that moves HEAD, or a COMMITS command, whose repository
+top level (the real cwd, `-C` and `--work-tree` included) is the root is refused (root_refusal); a worktree
+under the root is another top level and passes. A change that needs a branch is a code task's, which gets a worktree.
+
 With delivery.never_force on, a run's push that forces in any form (--force, -f, --force-with-lease,
 --force-if-includes, a `+refspec`) is refused before git runs (forced, never_force_refusal), except a
 forward move of a delivery.channel_tags tag under a fresh lease (channeltag.py, `ttp push --move-tag`).
@@ -437,6 +442,42 @@ COMMITS = ("commit", "merge", "cherry-pick", "revert", "am", "pull", "rebase", "
            "update-index")
 
 
+ROOT_REFUSAL = ("a run without its own worktree never changes branches or commits in the project root: "
+                "hand off for a code task, which gets a worktree and a branch")
+BRANCH_OPTS = ("-b", "-B", "-d", "-t", "--orphan", "--detach", "--track")
+
+
+def _moves_branch(real: str, globals_: list[str], sub: str, rest: list[str]) -> bool:
+    """`checkout`/`switch` changes the checked-out branch or HEAD; a path restore does not."""
+    if sub == "switch":
+        return True
+    dashes = "--" in rest
+    opts = rest[:rest.index("--")] if dashes else rest
+    if any(a.startswith(BRANCH_OPTS) for a in opts if a.startswith("-")):
+        return True
+    paths = [a for a in opts if not a.startswith("-")]
+    return not dashes and bool(paths) and subprocess.run(
+        [real, *globals_, "rev-parse", "-q", "--verify", paths[0] + "^{commit}"], capture_output=True).returncode == 0
+
+
+def root_refusal(real: str, args: list[str], env: dict) -> str:
+    """Why a task run (not the coordinator's) may not run this git command: it would change branches or commit
+    in the project root, whose checkout belongs to no run. The real cwd decides (`git rev-parse
+    --show-toplevel`, so a worktree under the root passes), `-C` and `cd` included."""
+    task, base = env.get("TTP_TASK", ""), env.get("TTP_PROJECT", "")
+    globals_, sub, rest = split(args)
+    if not task or not base or not (sub in COMMITS or sub in ("checkout", "switch")):
+        return ""
+    if sub in ("checkout", "switch") and not _moves_branch(real, globals_, sub, rest):
+        return ""
+    top = subprocess.run([real, *globals_, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode != 0 or not top.stdout.strip():
+        return ""
+    if os.path.realpath(top.stdout.strip()) != os.path.realpath(str(Path(base).parent)):
+        return ""
+    return f"git {sub} refused: {ROOT_REFUSAL}"
+
+
 def noting_commits(real: str, cmd: list[str], env: dict) -> int:
     """Run `cmd`, a task run's index-writing or HEAD-moving git command (COMMITS). In a project's harness
     checkout, log each protected file it staged, removed or committed (project.note_protected, with its staged
@@ -501,6 +542,14 @@ def main(argv: list[str]) -> int:
         return 1
     if split(resolved)[1] == "push":
         args = resolved
+    try:
+        from . import coordtools
+        why = "" if coordtools.coordinator_run() else root_refusal(real, resolved, dict(os.environ))
+    except Exception:   # a fault reading the project never stops git
+        why = ""
+    if why:
+        print(f"tt-project: {why}", file=sys.stderr)
+        return 1
     try:
         why = never_force_refusal(args, dict(os.environ), real)
     except Exception:   # a fault reading the project never stops git
