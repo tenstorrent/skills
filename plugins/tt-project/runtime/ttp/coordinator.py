@@ -775,7 +775,7 @@ MUTE_CHARS = 200
 DIGEST_SEEN_KEY = "digest_seen"   # kv: {section: hash of what the previous turn's digest showed}
 COLLAPSIBLE = ("recurring", "muted", "memory_budget", "memory_pinned", "tried", "settled_areas", "course_check",
                "progress", "user_words", "machine_reach", "rollout", "paused")
-# The shared machine ledger collapses per line: co-tenants reword its lines often ('seen by', 'page
+# The shared machine ledger collapses per line: its lines are reworded often ('seen by', 'page
 # held', outage ends), so a turn with no machine_* event shows only the new or reworded ones, and the
 # whole ledger again after a machine event (ledger_section). The seen lines are keyed on the ledger
 # alone: a prompt-snapshot refresh changes nothing in it, so it still shows only the diff.
@@ -820,7 +820,7 @@ EVENT_CHARS_BY_KIND = {"followup_proposed": 4300, "task_notes": 6000, "upstream_
 # checkcap.urgent_wait_fold, the daemon's wait_stale) into one line per kind and group, when a wake has
 # several: the group's newest state (ctx) once, then each item with its own key and options.
 FOLD_KINDS = ("queue_wait", "urgent_check_wait", "wait_stale")
-SLOT_WAIT = "checks_slot_wait"   # several wakes of one queue incident in a batch: the newest is shown whole
+SLOT_WAIT = "checks_slot_wait"   # several wakes of one queue wait in a batch: the newest is shown whole
 
 
 def _fold_of(e) -> dict | None:
@@ -846,7 +846,7 @@ def fold_events(events: list, tag: str) -> dict:
         if len(got) < 2:
             continue
         sev = "high" if any(e["severity"] == "high" for e, _ in got) else got[-1][0]["severity"]
-        if kind == SLOT_WAIT:   # the newest wake of the incident says its state now and why it woke
+        if kind == SLOT_WAIT:   # the newest wake of the wait says its state now and why it woke
             e = got[-1][0]
             text = e["text"] if len(e["text"]) <= EVENT_CHARS else e["text"][:EVENT_CHARS] + " … [cut]"
             out[e["id"]] = (f"- [{kind} from {e['source']}, severity {sev}; the newest of {len(got)} wakes of this "
@@ -4058,7 +4058,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 least = str(a.get("least_disruptive") or "").strip()
                 text = a["text"].strip()
                 # Gates that judge only the form or a likely overlap send the ask with a flag (a note and
-                # the daily audit), never a refusal: the coordinator decides on what they found (#2116).
+                # the daily audit), never a refusal: the coordinator decides on what they found.
                 flags: list[tuple[str, str]] = []
                 if fixed := _classify_fixed(a):
                     flags.append(("classify corrected", fixed))
@@ -4247,7 +4247,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                              f"({', '.join(rec['files']) or 'no file named: it reaches no task prompt'})")
             elif t == "memory_add":
                 a["text"], forged = coordsession.as_data(db, a["text"], relay.agent_orders(cfg), strict=False)
-                if forged:   # the entry stands; only the label goes: never stored as the user's words (#2116)
+                if forged:   # the entry stands; only the label goes: never stored as the user's words
                     coordsession.log_dropped(db, "memory_add", forged)
                     binding = (a.get("memory_kind") or "") in ("preference", "restriction") or a.get("standing") is True
                     if binding:   # an unverified quote binds nothing: a user rule needs their own words
@@ -5651,7 +5651,7 @@ def effort_triggers(db, cfg: dict, event_ids: list[int], wake_due: str | None,
             db.one("SELECT COUNT(*) n FROM events WHERE task=? AND kind='task_failed' AND ts>?", (t["task"], since))["n"]
         if fails_at and fails >= fails_at:
             add("repeated failures")
-        # A wait held elsewhere (the user, a recovering or listed peer, another project's known outage) is
+        # A wait held elsewhere (the user, a recovering or listed peer, another project's known down time) is
         # not judged until it is held here again: no turn can move it (heldwait.py).
         if not heldwait.why(db, cfg, db.task(t["task"]), harness, now, held_paused, held_outages) \
                 and wait_raises(db, t["task"], waits_seen, waits_at, now, live_max(cfg)):
@@ -5980,7 +5980,7 @@ def expire_asks(p: Project, *, hold: bool = False, now: float | None = None) -> 
             to = resolves(v)[1]
             db.x("UPDATE messages SET handled=1 WHERE id=?", (ask["id"],))
             unblock.record_resolve(db, int(k), [], auto=to)
-            question = _ask_question(ask["text"]).strip()   # whole: the user may reply to change it (#2424)
+            question = _ask_question(ask["text"]).strip()   # whole: the user may reply to change it
             if not isinstance(v, dict):
                 # at least high, and never under the chat floor: the user must see what was decided for them
                 severity = max((ask["severity"], "high", floor), key=lambda n: SEVERITY_RANK.get(n, -1))
@@ -6871,7 +6871,7 @@ def _restates_limit(item: str, sentence: str) -> bool:
 
 def charter_lint(p: Project) -> list[str]:
     """Whole-charter check, run on the daemon tick whenever the charter's hash changes: a dated
-    `## ...` section (heading with a date, e.g. "(user, 2026-01-02)") that allows or narrows what an
+    `## ...` section (heading with a date, e.g. "(user, YYYY-MM-DD)") that allows or narrows what an
     earlier Restrictions item is about, while that item still stands. Workers obey the item as
     binding, so the later section does nothing. _restriction_conflicts catches this only when a
     coordinator charter_update adds the text in a user turn; a section edited in by hand, or added
@@ -7534,7 +7534,7 @@ SCOPED_EXCEPTION = ("Exception to \"{clause}\" ({section}), which holds everywhe
 def _scope_names(text: str) -> set[str]:
     """The named things a rule lists (its scope): `backticked` names, and words with a digit, an
     underscore, a slash, a file suffix or a one-letter hyphen part (host-a, node3, run_cycles.sh, a
-    date). Source cites and message or ask ids ("#12") name nothing."""
+    date). Source cites and message or ask ids ("#N") name nothing."""
     bare = re.sub(r"#\d+", " ", restriction_source.bare(text))
     out = {" ".join(m[1].lower().split()) for m in re.finditer(r"`([^`\n]+)`", bare)}
     for w in re.findall(r"[A-Za-z0-9](?:[\w./-]*[A-Za-z0-9])?", re.sub(r"`[^`\n]*`", " ", bare)):
@@ -8043,7 +8043,7 @@ def _untried_host_ask(p: Project, a: dict, text: str) -> str:
     if _TRIED_RE.search(said) and _RESULT_RE.search(said):
         return ""
     words = {w.lower().rstrip(".-") for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", said)}
-    words |= {w.split(".", 1)[0] for w in words}   # host-a.example.com names host-a too
+    words |= {w.split(".", 1)[0] for w in words}   # a dotted host name names its short form too
     named = {h: w for h, w in _known_hosts(p).items() if h in words}
     if not named:
         return ""
@@ -8883,7 +8883,7 @@ def _batch_owners(p, msg: int, tids: list[int], batch_obls: list) -> list[str]:
 
 def _user_msg_ids(text: str) -> set[str]:
     """Every user message id `text` cites, a cite list included ('user msgs #A, #B and #C'). A later
-    list item needs its '#', so a date after a cite ('user msg #N, 2026-10-13') is no id."""
+    list item needs its '#', so a date after a cite ('user msg #N, YYYY-MM-DD') is no id."""
     return {i for m in _USER_MSG_ID.finditer(text) for i in re.findall(r"\d+", m.group())}
 
 
@@ -9505,7 +9505,7 @@ def reraise_charter_changes(p: Project, now: float | None = None) -> list[str]:
     return out
 
 
-_DATED = re.compile(r"\s*\(added [^)]*\)$", re.I)   # legacy "## Policies (added 2026-09-30, turn 4.0)"
+_DATED = re.compile(r"\s*\(added [^)]*\)$", re.I)   # legacy "## Policies (added <date>, turn N)"
 
 
 def _charter_update(p: Project, section: str, text: str, quote: str, replaces: str, key: str | None,
