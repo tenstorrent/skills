@@ -453,7 +453,7 @@ def _moves_branch(real: str, globals_: list[str], sub: str, rest: list[str]) -> 
         return True
     dashes = "--" in rest
     opts = rest[:rest.index("--")] if dashes else rest
-    if any(a.startswith(BRANCH_OPTS) for a in opts if a.startswith("-")):
+    if "-" in opts or any(a.startswith(BRANCH_OPTS) for a in opts if a.startswith("-")):
         return True
     paths = [a for a in opts if not a.startswith("-")]
     return not dashes and bool(paths) and subprocess.run(

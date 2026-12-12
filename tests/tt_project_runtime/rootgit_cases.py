@@ -25,7 +25,7 @@ def test_a_task_run_never_switches_branches_or_commits_in_the_project_root(env, 
     _git_out(p.root, "config", "user.email", "t@t")
     head = _git_out(p.root, "rev-parse", "HEAD").strip()
     (p.root / "note.txt").write_text("x\n")
-    for args in (("checkout", "-b", "ttp/t7-x"), ("switch", "-c", "ttp/t7-y"), ("switch", "-"),
+    for args in (("checkout", "-b", "ttp/t7-x"), ("switch", "-c", "ttp/t7-y"), ("switch", "-"), ("checkout", "-"),
                  ("checkout", "--detach", head), ("add", "note.txt"), ("commit", "-m", "x", "--allow-empty"),
                  ("rebase", "HEAD"), ("reset", "--hard"), ("-C", str(p.root), "checkout", "-b", "ttp/t7-z"),
                  ("-c", "alias.co=checkout", "co", "-b", "ttp/t7-w")):
