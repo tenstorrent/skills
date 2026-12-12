@@ -20,6 +20,13 @@ what an event names). An unchanged repeat is the `repeat` gate's. An observation
 is on a paused or recorded-down machine or resource is stored muted and counted (gate `watcher`; covered_source,
 called by Daemon.observe). Nothing here lifts or moves a pause.
 
+Three repeat classes are folded by what the event is about, not its exact text (gate `wait-own`, high only):
+a `qwait-<task>-own` queue wait, or a `hold_escalate`, of a task that waits model-free on its own start probe
+(for a queue wait, one that names its own live detached jobs), when a no-op turn already met that kind for that
+task in the same task state; and a blocked hand-off's `task_blocked` event when a `reply_due` event for the same
+task, raised at the same time, already carries the hand-off to the coordinator. The first queue wait or escalate
+of a task, and any change of task state, still wakes.
+
 Never folded: user and chat sources, must-act items about promises, orders, urgent messages and missing
 entries, a blocker sweep, an event of a task a deadline hangs on (eventhold.hot), and any event whose
 signature no turn has met (a raised severity or a changed task status is a new signature), so a new or
@@ -41,6 +48,9 @@ MAX_SEEN = 400
 PRESCREEN_GATE = "prescreen"
 _USER_MSG = re.compile(r"\buser msg\b|\bmsg #\d|\bmessage #\d", re.I)
 OBSERVATION_GATE = "watcher"
+WAIT_GATE = "wait-own"
+_OWN_QWAIT = re.compile(r"^qwait-\d+-own\b")
+_PAIR_S = 300.0   # a task_blocked event and the reply_due of the same hand-off are raised within this many seconds
 
 
 def window(cfg: dict) -> float:
@@ -61,12 +71,44 @@ def record(db, cfg: dict, event_ids: list[int], decided: bool, run: int | None =
         return 0
     seen = {s: v for s, v in (db.kv(KEY) or {}).items() if isinstance(v, dict) and now - float(v.get("ts", 0)) < 86400}
     for r in rows:
+        if c := _class_key(r):
+            seen[c] = {"ts": now, "noop": not decided, "run": run}
         # A stale_gate event a turn met is answered whatever it did: a task_update or sweep that left the gate
         # as it was changes nothing in its key, and one that changed it makes a new key.
         seen[turngate.material_key(r)] = {"ts": now, "noop": not decided or r["kind"] == "stale_gate", "run": run}
     keep = sorted(seen.items(), key=lambda kv: float(kv[1].get("ts", 0)))[-MAX_SEEN:]
     db.set_kv(KEY, dict(keep))
     return len(rows)
+
+
+def _class_key(row: dict) -> str | None:
+    """The signature of a repeat-prone wait event by kind, task and task state, not its text (a queue wait
+    quotes its probe's last words, which change): an own-wait queue wait or a hold_escalate."""
+    if row["kind"] == "hold_escalate" or row["kind"] == "queue_wait" and _OWN_QWAIT.match(str(row.get("text") or "")):
+        return turngate._h([WAIT_GATE, row["kind"], row["task"], row["severity"], row["status"]])
+    return None
+
+
+def _waits_on_own_probe(db, row: dict, now: float) -> bool:
+    """Whether the task of a `qwait-<task>-own` or hold_escalate event still waits model-free on its own probe
+    (a start gate, a retry_when) and, for the queue wait, that probe tracks its own live detached jobs."""
+    from . import anchors, holdescalate
+    from .db import deferral
+    t = db.task(int(row["task"])) if row.get("task") else None
+    if not t or t["status"] not in ("queued", "blocked", "waiting"):
+        return False
+    probe = deferral(t).get("when") or anchors.probe_wait(t) or str(util.loads_dict(t["result"]).get("retry_when") or "")
+    if not probe:
+        return False
+    return row["kind"] != "queue_wait" or holdescalate.own_jobs_run(db, t, now, probe)
+
+
+def _carried(db, e: dict, row: dict) -> bool:
+    """Whether `e` is a blocked hand-off's task_blocked event whose reply_due, raised for the same task at the
+    same time, already hands that hand-off to the coordinator."""
+    return row["kind"] == "task_blocked" and bool(row.get("task")) and db.one(
+        "SELECT 1 FROM events WHERE kind='reply_due' AND task=? AND ABS(ts-?) <= ? LIMIT 1",
+        (row["task"], float(e.get("ts") or 0), _PAIR_S)) is not None
 
 
 def _never(e: dict) -> bool:
@@ -137,7 +179,7 @@ def screen(db, cfg: dict, queued: list[dict], now: float) -> list[dict]:
         return queued
     seen = db.kv(KEY) or {}
     by_id = {r["id"]: r for r in turngate.event_rows(db, [e["id"] for e in severe])}
-    folded, owned, pre = [], [], {}
+    folded, owned, pre, waits = [], [], {}, []
     for e in severe:
         row = by_id.get(e["id"])
         if not row or eventhold.hot(db, [e], now):
@@ -145,6 +187,10 @@ def screen(db, cfg: dict, queued: list[dict], now: float) -> list[dict]:
         prev = seen.get(turngate.material_key(row))
         if prev and prev.get("noop") and now - float(prev.get("ts", 0)) < keep:
             folded.append(e)
+        elif e.get("severity") == "high" and not _USER_MSG.search(str(row.get("text") or "")) and (
+                (c := _class_key(row)) and (p := seen.get(c)) and p.get("noop") and now - float(p.get("ts", 0)) < keep
+                and _waits_on_own_probe(db, row, now) or _carried(db, e, row)):
+            waits.append(e)
         elif _self_waiting(db, row):
             owned.append(e)
         elif e.get("severity") != "high" or _USER_MSG.search(str(row.get("text") or "")):
@@ -154,7 +200,8 @@ def screen(db, cfg: dict, queued: list[dict], now: float) -> list[dict]:
         elif (n := _quiet_machine(db, e, row, now)):
             pre[e["id"]] = (e, f"about {n}, which is paused or under a known outage")
     for evs, gate, why in ((folded, GATE, "the same high event a no-op turn already met"),
-                           (owned, ANCHORED_GATE, "a blocked hand-off that waits on its own probe")):
+                           (owned, ANCHORED_GATE, "a blocked hand-off that waits on its own probe"),
+                           (waits, WAIT_GATE, "a wait on its own probe a no-op turn already met, or a hand-off its reply_due carries")):
         if evs:
             ids = [e["id"] for e in evs]
             db.x(f"UPDATE events SET status='handled' WHERE id IN ({','.join('?' * len(ids))})", ids)
@@ -164,5 +211,5 @@ def screen(db, cfg: dict, queued: list[dict], now: float) -> list[dict]:
         ids = [e["id"] for e in evs]
         db.x(f"UPDATE events SET status='handled' WHERE id IN ({','.join('?' * len(ids))})", ids)
         wakesettle.record(db, PRESCREEN_GATE, "skip", evs, now, why=why)
-    gone = {e["id"] for e in folded + owned} | set(pre)
+    gone = {e["id"] for e in folded + owned + waits} | set(pre)
     return [e for e in queued if e["id"] not in gone]

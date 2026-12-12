@@ -274,3 +274,110 @@ def test_a_watcher_observation_under_a_pause_or_known_outage_is_counted_not_woke
     p.db.set_kv("paused_resources", {"box-b": {"reason": "hold", "since": now, "by": "user"}})
     d.observe("watcher:other", "something else is still broken", "high", repeat=True)
     assert p.db.one("SELECT status FROM events WHERE source='watcher:other' ORDER BY id DESC")["status"] == "muted"
+
+
+def _wait_event(p, now, task, kind, text, severity="high"):
+    i = p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
+               (now, "daemon", kind, f"{kind}:{task}:{now:.0f}:{text[:8]}", severity, text, "queued", task))
+    return {"id": i, "kind": kind, "severity": severity, "source": "daemon", "task": task, "ts": now}
+
+
+def _own_wait_task(p, title="soak", probe="ttp detach --check x.rc"):
+    t = p.db.add_task(title, "s")
+    p.db.update_task(t, status="queued", labels=[f"start_when:{probe}"])
+    return t
+
+
+def test_a_repeat_own_job_queue_wait_with_new_probe_words_is_folded_after_a_no_op_turn(env, monkeypatch):
+    """A `qwait-<task>-own` event quotes its probe's last words, so its text changes; it is folded by task and
+    state (gate wait-own) once a no-op turn met one, while its task's own detached jobs still run. The first
+    one, one after a turn that acted, one whose jobs ended and one of another task still wake."""
+    from ttp import highfold, holdescalate, wakesettle
+    p = make(env)
+    now = time.time()
+    live = {"on": True}
+    probes = []
+    monkeypatch.setattr(holdescalate, "own_jobs_run",
+                        lambda db, t, at, probe="": probes.append(probe) or live["on"])
+    t, other = _own_wait_task(p), _own_wait_task(p, "other")
+
+    def wait(task, says):
+        return _wait_event(p, now, task, "queue_wait", f"qwait-{task}-own: urgent #{task} has waited 41 min. Its probe last said: {says}")
+
+    first = wait(t, "first part done")
+    assert [e["id"] for e in highfold.screen(p.db, p.config(), [first], now)] == [first["id"]], "the first one wakes"
+    _after_turn_at(p, [first["id"]], decided=False, now=now)
+    again, elsewhere = wait(t, "second part done"), wait(other, "second part done")
+    left = highfold.screen(p.db, p.config(), [again, elsewhere], now + 60)
+    assert [e["id"] for e in left] == [elsewhere["id"]], "another task's first wait still wakes"
+    assert probes and probes[-1] == "ttp detach --check x.rc", "the start probe is what tracks the jobs"
+    assert wakesettle.summary(p.db, 0, now + 3600)["gates"][highfold.WAIT_GATE]["skip"] == 1
+    live["on"] = False
+    later = wait(t, "all done")
+    assert highfold.screen(p.db, p.config(), [later], now + 120) == [later], "jobs no longer running: it wakes"
+    live["on"] = True
+    _after_turn_at(p, [later["id"]], decided=True, now=now + 130)
+    after_act = wait(t, "third part done")
+    assert highfold.screen(p.db, p.config(), [after_act], now + 140) == [after_act], "a turn that acted clears it"
+
+
+def _after_turn_at(p, ids, decided, now):
+    from ttp import highfold
+    p.db.x(f"UPDATE events SET status='handled' WHERE id IN ({','.join('?' * len(ids))})", ids)
+    highfold.record(p.db, p.config(), ids, decided, 1, now=now)
+
+
+def test_a_high_task_blocked_that_its_reply_due_already_carries_is_folded_and_others_wake(env):
+    from ttp import highfold, wakesettle
+    p = make(env)
+    now = time.time()
+
+    def blocked(title):
+        t = p.db.add_task(title, "s")
+        p.db.update_task(t, status="blocked")
+        return t, _wait_event(p, now, t, "task_blocked", f"#{t} is blocked: needs a decision")
+
+    def reply_due(t, at):
+        p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
+               (at, f"task:{t}", "reply_due", "normal", f"#{t} finished", "queued", t))
+
+    (a, paired), (b, alone), (c, stale) = blocked("a"), blocked("b"), blocked("c")
+    reply_due(a, now + 20)
+    reply_due(c, now - 3600)
+    left = highfold.screen(p.db, p.config(), [paired, alone, stale], now)
+    assert [e["id"] for e in left] == [alone["id"], stale["id"]]
+    assert wakesettle.summary(p.db, 0)["gates"][highfold.WAIT_GATE]["skip"] == 1
+
+
+def test_a_repeat_high_hold_escalate_of_a_task_on_its_own_probe_is_folded_after_a_no_op_turn(env):
+    """Only while the task still waits model-free on a probe, in the same state, after a turn that decided nothing."""
+    from ttp import highfold
+    p = make(env)
+    now = time.time()
+    waiting, bare = _own_wait_task(p), p.db.add_task("bare", "s")
+    p.db.update_task(bare, status="queued")
+    ev = lambda t, at: _wait_event(p, at, t, "hold_escalate", f"#{t} held 20 min: gate {chr(97 + int(at - now) // 60)}", "high")   # noqa: E731
+    seeds = [ev(waiting, now), ev(bare, now)]
+    assert highfold.screen(p.db, p.config(), seeds, now) == seeds, "the first of each wakes"
+    _after_turn_at(p, [e["id"] for e in seeds], decided=False, now=now)
+    repeats = [ev(waiting, now + 60), ev(bare, now + 60)]
+    left = highfold.screen(p.db, p.config(), repeats, now + 60)
+    assert [e["id"] for e in left] == [repeats[1]["id"]], "no probe to wait on: it wakes"
+    p.db.update_task(waiting, status="blocked")
+    moved = ev(waiting, now + 120)
+    assert highfold.screen(p.db, p.config(), [moved], now + 120) == [moved], "a changed task state wakes"
+    for sev in ("critical", "normal"):
+        e = _wait_event(p, now + 180, waiting, "hold_escalate", f"#{waiting} held", sev)
+        assert highfold.screen(p.db, p.config(), [e], now + 180) == [e]
+
+
+def test_a_repeat_own_wait_event_citing_a_user_message_still_wakes(env, monkeypatch):
+    from ttp import highfold, holdescalate
+    p = make(env)
+    now = time.time()
+    monkeypatch.setattr(holdescalate, "own_jobs_run", lambda *a, **k: True)
+    t = _own_wait_task(p)
+    first = _wait_event(p, now, t, "queue_wait", f"qwait-{t}-own: waited 40 min")
+    _after_turn_at(p, [first["id"]], decided=False, now=now)
+    again = _wait_event(p, now + 60, t, "queue_wait", f"qwait-{t}-own: waited 41 min, per the user msg asked")
+    assert highfold.screen(p.db, p.config(), [again], now + 60) == [again]
