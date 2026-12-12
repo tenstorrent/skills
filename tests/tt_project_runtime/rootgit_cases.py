@@ -84,6 +84,11 @@ def test_a_root_run_commits_only_its_own_tt_project_notes_with_commit_only(env, 
     r = _root_git(p, tmp_path, "-C", str(p.root), "commit", "-qo", "-m", "notes", "--",
                   os.path.relpath(notes / "NOTES.md", p.root))
     assert r.returncode == 0, r.stderr
+    # A message attached to its flag is the value, not a path (git reads -mX and -omX that way).
+    for flag in ("-mnotes", "-omnotes"):
+        (notes / "NOTES.md").write_text(flag + "\n")
+        r = _root_git(p, tmp_path, "commit", "-o", flag, str(notes / "NOTES.md"))
+        assert r.returncode == 0, (flag, r.stderr)
 
 
 def test_the_same_git_commands_pass_in_a_worktree_for_a_coordinator_run_and_as_reads(env, tmp_path):

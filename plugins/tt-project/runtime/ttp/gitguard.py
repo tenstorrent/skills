@@ -494,11 +494,12 @@ def notes_commit(globals_: list[str], rest: list[str], base: str) -> bool:
                 return False
             only = only or a == "--only"
         elif a.startswith("-") and len(a) > 1:
-            letters = a[1:-1] if a[-1] in "mF" else a[1:]   # a last m or F takes the next word
+            cut = next((n for n, c in enumerate(a) if n and c in "mF"), len(a))   # the first m or F takes the rest of the word, else the next word
+            letters = a[1:cut]
             if any(c not in COMMIT_FLAGS for c in letters):
                 return False
             only = only or "o" in letters
-            i += a[-1] in "mF"
+            i += cut == len(a) - 1
         else:
             paths.append(a)
     notes = os.path.realpath(base)
