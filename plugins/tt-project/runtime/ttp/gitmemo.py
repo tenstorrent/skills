@@ -380,7 +380,8 @@ def on_audit(event: str, args: tuple) -> None:
 # on. Nothing a pass does between two of them changes their answer: a worktree add, a fork-point ref
 # or a lock leaves the repository's own checkout as it was. A call that may move a checkout (MOVES)
 # drops that repository's memo; `fetch` drops it too and then counts as done for the pass, except the
-# origin default branch read: a fetch leaves a found one alone and creates a missing one only when it works.
+# origin default branch read: a fetch leaves a found one alone and creates a missing one only when it works
+# (git's default followRemoteHEAD; `always` could repoint a found one, which a later pass then reads).
 _ORIGIN_HEAD = ("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
 _PASS_READS = frozenset({
     ("rev-parse", "--verify", "--quiet", "HEAD"),
