@@ -590,8 +590,11 @@ def test_copy_lane_dry_run_puts_its_flags_first_and_drops_the_callers_quiet(tmp_
 
 def test_unquiet_keeps_option_values_and_paths_after_a_double_dash():
     from ttp import copylane
-    assert copylane._unquiet(["-qe", "ssh -q", "-avq", "--", "-q", "--quiet"]) == ["-e", "ssh -q", "-av", "--", "-q", "--quiet"]
-    assert copylane._unquiet(["-essh -q", "-q"]) == ["-essh -q"]
+    u = copylane._unquiet
+    assert u(["-qe", "ssh -q", "-avq", "--", "-q", "--quiet"]) == ["-e", "ssh -q", "-av", "--", "-q", "--quiet"]
+    assert u(["-essh -q", "-q"]) == ["-essh -q"]
+    assert u(["-f", "- *.qcow2", "--exclude", "-q*", "--filter=- q*", "-q", "a", "b"]) == [
+        "-f", "- *.qcow2", "--exclude", "-q*", "--filter=- q*", "a", "b"]
 
 
 def test_delta_mb_sizes_with_a_real_rsync_whatever_the_caller_passes(tmp_path):

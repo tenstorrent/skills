@@ -279,19 +279,27 @@ def local_mb(paths: list[str], over_mb: float, max_files: int = 200000) -> float
 
 def _unquiet(args: list[str]) -> list[str]:
     """`args` without rsync's quiet flag (-q, --quiet, q in a short cluster): it hides the stats the dry run needs.
-    Paths after `--` and the value of a short option that takes one (-e, -B, -T, -f, -M, -@) stay."""
-    out: list[str] = []
-    for i, a in enumerate(args):
+    Operands, paths after `--` and the value of an option that takes one (as `parse` reads them) stay as given."""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        i += 1
         if a == "--":
-            return out + args[i:]
+            return out + [a, *args[i:]]
         if a == "--quiet":
             continue
-        if re.fullmatch(r"-[^-].*", a):
-            head, value = re.match(r"([^eBTfM@]*)(.*)", a[1:]).groups()
-            a = "-" + head.replace("q", "") + value
-            if a == "-":
-                continue
-        out.append(a)
+        if a.startswith("--") or a == "-" or not a.startswith("-"):
+            out.append(a)
+            takes = a.startswith("--") and "=" not in a and a in RSYNC_VALUE_LONG
+        else:
+            head = re.match(f"[^{RSYNC_VALUE_SHORT}]*", a[1:]).group()
+            rest = a[1 + len(head):]
+            takes = len(rest) == 1
+            if cluster := head.replace("q", "") + rest:
+                out.append("-" + cluster)
+        if takes and i < len(args):
+            out.append(args[i])
+            i += 1
     return out
 
 
