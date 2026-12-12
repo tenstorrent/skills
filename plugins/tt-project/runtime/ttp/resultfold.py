@@ -33,7 +33,7 @@ def _jobs_live(probe: str, root: Path) -> bool:
     return True
 
 
-def _waits_on(task: dict | None, probe) -> bool:
+def _still_waits_on(task: dict | None, probe) -> bool:
     """True when `task` still waits on `probe`: queued, with it as its start_when or its hand-off's retry_when."""
     return bool(task) and task["status"] == "queued" and probe == (
         deferral(task).get("when") or load_result(task["result"]).get("retry_when"))
@@ -62,7 +62,7 @@ def fold_own_rows(p, task: dict, probe: str, now: float) -> bool:
         progress.append(p.state, progress.record("result", f"rows:{rows}", text,
                                                  env={"TTP_TASK": str(task["id"])}, now=now))
         state = {tid: v for tid, v in (p.db.kv(KEY) or {}).items()   # nor a task no longer waiting on that probe
-                 if isinstance(v, dict) and _waits_on(p.db.task(int(tid)) if tid.isdigit() else None, v.get("probe"))}
+                 if isinstance(v, dict) and _still_waits_on(p.db.task(int(tid)) if tid.isdigit() else None, v.get("probe"))}
         state[str(task["id"])] = {"probe": probe, "n": n}
         p.db.set_kv(KEY, state)
     return True
