@@ -523,9 +523,10 @@ def test_benchblind_trims_an_oversized_answer_and_retries_a_too_long_refusal_onc
     # around a visible marker); refused as too long it is asked once more smaller; refused again it is recorded
     # unscored with the reason, the other items are scored and the labels still reveal.
     from ttp import benchblind
-    assert benchblind.trim("x" * 10, 20) == "x" * 10
-    cut = benchblind.trim("H" * 60 + "M" * 900 + "T" * 40, 100)
-    assert cut.startswith("H" * 50) and cut.endswith("M" * 10 + "T" * 40) and "[trimmed 900 chars]" in cut
+    short = {"id": "s", "criteria": "q", "diff": "x" * 10}
+    assert "x" * 10 in benchblind.prompt(short, cap=20)
+    cut = benchblind.prompt({"id": "c", "criteria": "q", "diff": "H" * 60 + "M" * 900 + "T" * 40}, cap=100)
+    assert "H" * 60 + "M" * 6 + "\n[... 900 characters cut ...]\n" + "T" * 34 in cut and "M" * 7 not in cut
     cells = [{"task": str(t), "criteria": f"c{t}", "arms": {"a": {"diff": "+ fix line\n" * n}}}
              for t, n in ((1, 1), (2, 4_500), (3, 36_000))]
     benchblind.prep(cells, tmp_path / "b", seed=1)

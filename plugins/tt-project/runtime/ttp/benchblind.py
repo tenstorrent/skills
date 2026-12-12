@@ -299,12 +299,8 @@ CAP_CHARS = 120_000   # an item's answer or diff past this is cut in its prompt,
 TOO_LONG = re.compile(r"prompt is too long|context (length|window)|maximum context|too many tokens", re.I)   # a scorer's refusal of the request's size
 
 
-def trim(text: str, cap: int) -> str:
-    """`text` cut to about `cap` chars, its head and tail kept around a visible '[trimmed N chars]' marker."""
-    if len(text) <= cap:
-        return text
-    head = cap // 2
-    return f"{text[:head]}\n[trimmed {len(text) - cap} chars]\n{text[len(text) - (cap - head):]}"
+RETRY_SHRINK = 4   # a too-long refusal is asked once more with the cap divided by this
+REASON_CHARS = 400   # an unscored item's reason is kept to this many chars
 
 
 def ask_item(item: dict, rubric, ask, cap: int | None = None) -> dict:
@@ -316,7 +312,7 @@ def ask_item(item: dict, rubric, ask, cap: int | None = None) -> dict:
     except Refused as e:
         if not TOO_LONG.search(str(e)):
             raise
-    return ask(prompt(item, rubric, cap // 4))
+    return ask(prompt(item, rubric, cap // RETRY_SHRINK))
 
 
 def prompt(item: dict, rubric=RUBRIC, cap: int | None = None) -> str:
@@ -324,7 +320,8 @@ def prompt(item: dict, rubric=RUBRIC, cap: int | None = None) -> str:
     checkable (benchrun.mark_live: they need the live system the sealed replay lacks) are named as not to be
     scored. An item with a `reference` (the established answer) is an answer reviewed against it."""
     from .benchrun import NOT_CHECKABLE
-    body = trim(item["diff"], cap or CAP_CHARS)
+    from .benchreplay import clip
+    body = clip(item["diff"], cap or CAP_CHARS)
     if item.get("reference"):
         scale = "\n".join(f"- {r[0]} (1-{r[1]}): {r[2]}" for r in rubric)
         return (f"Score this answer to a question. You see only the answer; who or what wrote it is hidden and "
@@ -457,7 +454,7 @@ def _constant(env: dict):
 def unscore(d: Path, item: str, why: str) -> None:
     """Record that item `item` could not be scored and why: reveal then goes on without it."""
     with _locked(d) as b:
-        b.setdefault("unscored", {})[item] = why[:400]
+        b.setdefault("unscored", {})[item] = why[:REASON_CHARS]
         durable_write(d / "batch.json", json.dumps(b, indent=1))
 
 
