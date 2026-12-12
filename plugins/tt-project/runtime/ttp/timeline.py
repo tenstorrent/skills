@@ -73,7 +73,7 @@ def remote_waits(probe: str) -> list[dict]:
     """The remote jobs a `detach --check --host <alias> [--mirror <dir>] <path>...` probe polls, one
     {"host", "name", "mirror", "path"} per path; [] for any other probe. The probe is the job's local
     record: its mirror folder holds the job's exit code and log tail (detach.mirror_save)."""
-    host, mirror, paths = detach.check_args(probe)
+    host, mirror, paths, *_ = detach.check_args(probe)
     return [{"host": host, "mirror": mirror, "path": path, "name": detach.mirror_name(path)}
             for path in paths] if host else []
 

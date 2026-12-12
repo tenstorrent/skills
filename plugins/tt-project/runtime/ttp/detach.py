@@ -66,9 +66,10 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
+from typing import NamedTuple
 from pathlib import Path
 
-from . import locks, machines, shorttmp
+from . import envfault, locks, machines, shorttmp
 from .project import FOLDER, Project, durable_append, durable_write, nice_level, renice, write_json
 
 QUEUE = "detach-queue"   # under the project's state: <run>-<name>.json per job a sandboxed command or a check queued
@@ -146,16 +147,8 @@ def guard_or(probe: str) -> str:
 
 def _checked_rc_paths(probe: str, cwd=None) -> list[Path]:
     """The local .rc paths a probe's `detach --check` names, relative to `cwd` (none for a --host one)."""
-    words = shlex.split(probe or "")
-    for i, w in enumerate(words):
-        if w == "--check":
-            out = []
-            for a in words[i + 1:]:
-                if a.startswith("-") or a in ("&&", "||", ";", "|"):
-                    break
-                out.append(Path(cwd or ".") / a)
-            return out
-    return []
+    c = check_args(probe)
+    return [] if c.host else [Path(cwd or ".") / a for a in c.paths]
 
 
 def last_progress(probe: str, cwd=None) -> float | None:
@@ -164,18 +157,16 @@ def last_progress(probe: str, cwd=None) -> float | None:
     with `--progress-file`, else None (no such job,
     or all ended). A wait on a job is stale only once this is old, never by the time since the wait
     began (daemon._hold_waiting). A job on another host (--host) reads its mirror instead (_remote_progress)."""
-    if "--host" in (probe or ""):
+    c = check_args(probe)
+    if c.host:
         return _remote_progress(probe, cwd)
-    try:
-        best = rcs_progress(_checked_rc_paths(probe, cwd))
-        if (rows := rows_args(probe)) and best is not None:   # a growing rows file is the live job's progress too
-            try:
-                best = max(best, (Path(cwd or ".") / rows[0]).stat().st_mtime)
-            except OSError:
-                pass
-        return best
-    except ValueError:   # unbalanced quotes: no job to read, the wait counts as before
-        return None
+    best = rcs_progress(_checked_rc_paths(probe, cwd))
+    if c.rows and best is not None:   # a growing rows file is the live job's progress too
+        try:
+            best = max(best, (Path(cwd or ".") / c.rows).stat().st_mtime)
+        except OSError:
+            pass
+    return best
 
 
 def count_rows(path: Path) -> int | None:
@@ -188,25 +179,6 @@ def count_rows(path: Path) -> int | None:
     except OSError:
         return 0
     return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
-
-
-def rows_args(probe: str) -> tuple[str, int] | None:
-    """(rows file, after) of a local `detach --check --rows <file> [--after <n>]` probe, None without a
-    rows file, for a --host one (its file is on that host) or one whose --after is not a number."""
-    try:
-        words = shlex.split(probe or "")
-    except ValueError:
-        return None
-    vals: dict[str, str] = {}
-    for i, w in enumerate(words):
-        key, eq, val = w.partition("=")
-        if key in ("--rows", "--after", "--host") and (eq or i + 1 < len(words)):
-            vals.setdefault(key, val if eq else words[i + 1])
-    try:
-        after = int(vals.get("--after", 0))
-    except ValueError:
-        return None
-    return (vals["--rows"], after) if vals.get("--rows") and "--host" not in vals else None
 
 
 def rcs_progress(rcs: list[Path]) -> float | None:
@@ -230,32 +202,43 @@ def rcs_progress(rcs: list[Path]) -> float | None:
     return best
 
 
-def check_args(probe: str) -> tuple[str | None, str | None, list[str]]:
-    """A `detach --check` probe's (host, mirror, checked paths): the one parse of its argument
-    list, shared by every reader of such a probe (_remote_progress, the timeline)."""
+class CheckArgs(NamedTuple):
+    host: str | None
+    mirror: str | None
+    paths: list[str]
+    rows: str | None    # None too when --after is not a whole number (the check itself refuses it)
+    after: int
+
+
+def check_args(probe: str) -> CheckArgs:
+    """A `detach --check` probe's options and checked paths: the one parse of its argument list, shared by
+    every reader of such a probe. Options count anywhere in that one command (as `ttp detach` reads them),
+    never in another command the probe chains; unbalanced quotes read as no check."""
     try:
-        words = shlex.split(probe or "")
+        words = next((seg for seg in envfault._segments(probe or "") if "--check" in seg), [])
     except ValueError:
-        return None, None, []
-    host = mirror = None
+        words = []
+    opts: dict[str, str] = {}
     paths: list[str] = []
-    for i, w in enumerate(words):
-        if w != "--check":
-            continue
-        rest = words[i + 1:]
-        while rest:
-            w = rest.pop(0)
-            key, eq, val = w.partition("=")
-            if key in ("--rows", "--after", "--host", "--mirror"):
-                if not eq:
-                    val = rest.pop(0) if rest else ""
-                host, mirror = (val, mirror) if key == "--host" else (host, val if key == "--mirror" else mirror)
-            elif w.startswith("-") or w in ("&&", "||", ";", "|"):
-                break
-            else:
-                paths.append(w)
-        break
-    return host, mirror, paths
+    at = words.index("--check") if words else 0
+    i = 0
+    while i < len(words):
+        key, eq, val = words[i].partition("=")
+        if key in ("--rows", "--after", "--host", "--mirror"):
+            if not eq:
+                i += 1
+                val = words[i] if i < len(words) else ""
+            opts[key] = val
+        elif i > at and words[i].startswith("-"):
+            break   # an option `detach --check` does not take: the check refuses it, read no further
+        elif i > at:
+            paths.append(words[i])
+        i += 1
+    try:
+        after, rows = int(opts.get("--after") or 0), opts.get("--rows") or None
+    except ValueError:
+        after, rows = 0, None
+    return CheckArgs(opts.get("--host") or None, opts.get("--mirror") or None, paths, rows, after)
 
 
 def _remote_progress(probe: str, cwd=None) -> float | None:
@@ -263,7 +246,7 @@ def _remote_progress(probe: str, cwd=None) -> float | None:
     a mirrored job not known to have ended last moved (its log grew, or it started: mirror_save's
     "moved"; a mirror written before that key, its .remote.log's mtime). None without a mirror folder,
     or when no named job has a live mirror: the wait counts as before."""
-    host, mirror, paths = check_args(probe)
+    host, mirror, paths, *_ = check_args(probe)
     if not host or not mirror:
         return None
     d = Path(cwd or ".") / mirror
