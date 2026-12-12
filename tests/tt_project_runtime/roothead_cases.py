@@ -209,3 +209,42 @@ def test_a_root_put_back_on_its_base_branch_after_a_task_left_it_raises_no_alert
     assert _git_out(repo, "symbolic-ref", "--short", "HEAD") == home, "never moved back onto a task's branch"
     assert not p.db.q("SELECT * FROM messages WHERE kind='alert' AND ref LIKE 'root-%'")
     assert not p.db.kv(dm.ROOT_CHECKOUT_KEY)
+
+
+def test_a_run_that_moves_a_root_from_a_task_branch_to_another_branch_puts_it_back_on_its_home(env, monkeypatch):
+    p, d, dm, worktree, repo, home = _roothead_setup(env)
+
+    class Proc:
+        pid = 4244
+    real = subprocess.Popen
+    monkeypatch.setattr(dm.subprocess, "Popen",
+                        lambda argv, *a, **k: Proc() if "ttp.runner" in argv else real(argv, *a, **k))
+    p.set_config("worktree.root_branch", home)
+    _git_out(repo, "checkout", "-q", "-b", "ttp/harness-t4242")
+    t = p.db.add_task("moves the root", "s", kind="work", tier="light", origin="user")
+    row = _root_run(p, d, t)
+    _git_out(repo, "checkout", "-q", "-b", "elsewhere")
+    _end_run(p, d, row)
+    assert _git_out(repo, "symbolic-ref", "--short", "HEAD") == home, "judged against its home, not the task branch"
+    assert p.db.one("SELECT 1 FROM events WHERE kind='observation' AND task=? AND text LIKE '%put it back on '||?||'%'", (t, home))
+    # With another run in the root the move cannot be undone: it is flagged against the home.
+    other = p.db.add_task("other", "s", kind="work", tier="light", origin="user")
+    _root_run(p, d, other)
+    _git_out(repo, "checkout", "-q", "ttp/harness-t4242")
+    t2 = p.db.add_task("moves it again", "s", kind="work", tier="light", origin="user")
+    row = _root_run(p, d, t2)
+    _git_out(repo, "checkout", "-q", "elsewhere")
+    _end_run(p, d, row)
+    got = p.db.q("SELECT * FROM messages WHERE kind='alert' AND ref=?", (f"root-checkout:{t2}",))
+    assert len(got) == 1 and "branch elsewhere" in got[0]["text"] and f"instead of branch {home}" in got[0]["text"]
+
+
+def test_the_root_home_is_the_base_branch_before_a_learned_one_and_never_a_task_branch(env):
+    p, d, dm, worktree, repo, home = _roothead_setup(env)
+    assert worktree.is_task_branch("ttp/t12-x") and worktree.is_task_branch("ttp/harness-t12")
+    assert not worktree.is_task_branch("main") and not worktree.is_task_branch("feature/ttp/t12-x")
+    p.db.set_kv(worktree.ROOT_HOME_KEY, "learned")
+    p.set_config("delivery.base_ref", f"origin/{home}")
+    assert worktree.root_branch(p) == home, "the base branch comes before a learned one"
+    p.set_config("delivery.base_ref", "origin/not-a-local-branch")
+    assert worktree.root_branch(p) == "learned", "a base branch that does not exist here is skipped"

@@ -35,6 +35,7 @@ from pathlib import Path
 from .project import MEMORY_PATHS, Project, durable_write, git_fsync_args, runtime_hold, tree_writes
 from . import gitmemo
 from .gitlocks import git_dir
+from .worktree import CHECKOUT_TASK_RE   # a task's branch the checkout may be left on
 
 DIR = "harness-worktrees"
 IDENT = ["-c", "user.name=tt-project", "-c", "user.email=tt-project@localhost"]
@@ -524,7 +525,6 @@ def handoff_landing(p: Project, task: dict) -> tuple[str, str]:
     return "merged", f"{', '.join(found)} in the harness HEAD"
 
 
-CHECKOUT_TASK_RE = re.compile(r"ttp/(?:harness-)?t(\d+)(?:-.*)?")   # a task's branch the checkout may be left on
 OFF_MAIN = "harness_checkout_off_main"          # event: the checkout sits on an ended task's branch, not movable
 OFF_MAIN_KEY = "harness_checkout_off_main_seen"  # kv: [branch, head, why] last reported (one event each)
 _IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
