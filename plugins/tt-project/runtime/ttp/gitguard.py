@@ -472,6 +472,7 @@ def notes_commit(globals_: list[str], rest: list[str], base: str) -> bool:
     """`git commit --only <paths>` with nothing else that widens it (-a, --amend, -p, --pathspec-from-file and
     every option not listed here refuse), every path a literal one inside the project's tt-project folder
     and outside the folders in NOTES_SKIP."""
+    from . import noindex
     cwd, it = os.getcwd(), iter(globals_)
     for g in it:   # only -C moves the cwd the paths are read from; any other global option refuses
         if g != "-C":
@@ -493,7 +494,7 @@ def notes_commit(globals_: list[str], rest: list[str], base: str) -> bool:
                 return False
             only = only or a == "--only"
         elif a.startswith("-") and len(a) > 1:
-            letters = a[1:].rstrip("mF")   # a trailing m or F takes the next word
+            letters = a[1:-1] if a[-1] in "mF" else a[1:]   # a last m or F takes the next word
             if any(c not in COMMIT_FLAGS for c in letters):
                 return False
             only = only or "o" in letters
@@ -505,7 +506,7 @@ def notes_commit(globals_: list[str], rest: list[str], base: str) -> bool:
         if path.startswith(":") or any(c in path for c in "*?[\\"):
             return False
         rel = os.path.relpath(os.path.realpath(os.path.join(cwd, path)), notes)
-        if rel.split(os.sep)[0] in ("..", ".", *NOTES_SKIP):
+        if rel.split(os.sep)[0].removesuffix(noindex.SUFFIX) in ("..", ".", *NOTES_SKIP):
             return False
     return only and bool(paths)
 
