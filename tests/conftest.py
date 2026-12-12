@@ -342,9 +342,42 @@ def _sudo_fence() -> str:
     return fence
 
 
+TOOL_STUBS = ("tt-device-mcp", "tt-smi", "ipmitool")   # tools that reach a real device or a host's power state
+
+
+def _tool_stubs() -> str:
+    """No test, and no process a test starts, reaches a real device broker, card tool or BMC tool: a folder
+    of stubs for TOOL_STUBS goes first on PATH for the whole session (and is put back before every test), each
+    refusing on stderr with exit 97. A test of code that calls one puts its own stub first, as it does for sudo."""
+    import atexit
+    import shutil
+    import tempfile
+    root = tempfile.mkdtemp(prefix="ttp-test-tools-")
+    for name in TOOL_STUBS:
+        with open(os.path.join(root, name), "w") as f:
+            f.write(f"#!/bin/sh\necho \"{name}: refused: the tt-project test suite never runs the real tool "
+                    "(tests/conftest.py); put a stub first on PATH\" >&2\nexit 97\n")
+        os.chmod(os.path.join(root, name), 0o755)
+    atexit.register(shutil.rmtree, root, True)
+    return root
+
+
+def _assert_tools_stubbed(stub_dir: str) -> None:
+    """Each tool in TOOL_STUBS resolves into the stub folder (the broker's must; card and BMC tools may be the
+    host-state stand-ins that sit beside it), else the run fails before a test can reach the real one."""
+    import shutil
+    own = os.path.realpath(stub_dir)
+    beside = {own, os.path.realpath(os.path.join(_HOST_STORE, "bin"))} if _HOST_STORE else {own}
+    for name in TOOL_STUBS:
+        found = shutil.which(name)
+        if not found or os.path.realpath(os.path.dirname(found)) not in ({own} if name == "tt-device-mcp" else beside):
+            pytest.exit(f"tests/conftest.py: {name} resolves to {found}, not a stub of this session: no test may reach it", 2)
+
 _SUDO_FENCE = _sudo_fence()
 _HOSTSTATE = _host_guard()
 _HOST_STORE = os.environ.get(_HOSTSTATE.MARKER) if _HOSTSTATE else None
+_TOOL_STUBS_DIR = _tool_stubs()
+os.environ["PATH"] = os.pathsep.join([_TOOL_STUBS_DIR, os.environ.get("PATH", "")])
 os.environ.setdefault("TTP_NO_HAIKU", "1")   # no test asks Claude Haiku for a decision (cheapdecide)
 
 _CRED_SCRIPT = ("import json, sys\nsys.path.insert(0, sys.argv[1])\nfrom ttp import credwatch\n"
@@ -433,9 +466,11 @@ def _sudo_fenced():
     if _SUDO_FENCE:
         os.environ[SUDO_FENCE_ENV] = _SUDO_FENCE
         first.append(_SUDO_FENCE)
+    first.append(_TOOL_STUBS_DIR)
     path = [d for d in os.environ.get("PATH", "").split(os.pathsep)
             if os.path.basename(d) != "ttp-sudowatch" and d not in first]
     os.environ["PATH"] = os.pathsep.join([*first, *path])
+    _assert_tools_stubbed(_TOOL_STUBS_DIR)
     yield
 
 

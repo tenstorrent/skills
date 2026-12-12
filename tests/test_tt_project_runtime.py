@@ -37181,7 +37181,7 @@ def test_ci_probe_targets_the_newest_commit_per_workflow(env):
 
 # Serial device-job runner (`ttp devq`, devq.py): fake jobs, health gates and drop checks only.
 DEVQ = RUNTIME / "ttp" / "devq.py"
-DEVQ_FAST = {"poll_s": 0.05, "health_poll_s": 0.05, "idle_exit_s": 30, "health_timeout_s": 10}
+DEVQ_FAST = {"poll_s": 0.05, "health_poll_s": 0.05, "idle_exit_s": 30, "health_timeout_s": 10, "broker": "off"}
 
 
 @pytest.fixture

@@ -31,7 +31,7 @@ def test_devq_on_a_broker_host_runs_preemptable_and_reruns_a_preempted_job_witho
                                                                                          monkeypatch):
     fake = _fake_broker(tmp_path, monkeypatch)
     (fake / "preempt").touch()
-    _devq_submit(devq_dir, {"max_drops": 1}, "j1", 'echo "preempts=$TTP_DEVQ_PREEMPTS limit=$TTP_DEVQ_TIMEOUT_S"')
+    _devq_submit(devq_dir, {"broker": "auto", "max_drops": 1}, "j1", 'echo "preempts=$TTP_DEVQ_PREEMPTS limit=$TTP_DEVQ_TIMEOUT_S"')
     m = _devq_marker(devq_dir, "j1")
     assert m["status"] == "done" and m["preempts"] == 1 and m["drops"] == [] and m["attempts"] == 2, m
     calls = (fake / "calls").read_text().splitlines()
@@ -44,11 +44,11 @@ def test_devq_on_a_broker_host_runs_preemptable_and_reruns_a_preempted_job_witho
 def test_devq_on_a_broker_host_refuses_a_timeout_over_the_broker_cap_and_warns_on_unpreemptable_calls(
         devq_dir, tmp_path, monkeypatch):
     _fake_broker(tmp_path, monkeypatch)
-    r = _devq("submit", devq_dir, json.dumps(DEVQ_FAST), json.dumps({"id": "long", "cmd": "true", "timeout_s": 1600}))
+    r = _devq("submit", devq_dir, json.dumps({**DEVQ_FAST, "broker": "auto"}), json.dumps({"id": "long", "cmd": "true", "timeout_s": 1600}))
     assert r.returncode == 2 and "split the run into shorter jobs" in r.stderr, r.stderr
-    bad = _devq_submit(devq_dir, {}, "own1", "tt-device-mcp run-bg -t $LIMIT python3 x.py")
+    bad = _devq_submit(devq_dir, {"broker": "auto"}, "own1", "tt-device-mcp run-bg -t $LIMIT python3 x.py")
     assert "lacks --preemptable" in bad.stderr and "needs -t 1500 or less" in bad.stderr, bad.stderr
-    good = _devq_submit(devq_dir, {}, "own2", "tt-device-mcp run-bg --preemptable -t 1200 python3 x.py")
+    good = _devq_submit(devq_dir, {"broker": "auto"}, "own2", "tt-device-mcp run-bg --preemptable -t 1200 python3 x.py")
     assert "preemptable" not in good.stderr, good.stderr
 
 
@@ -62,3 +62,19 @@ def test_devq_reruns_a_job_that_yielded_and_fails_it_past_max_preempts(devq_dir,
     m = _devq_marker(devq_dir, "y2")
     assert m["status"] == "failed" and m["preempts"] == 3 and "preempted 3 times" in m["reason"], m
     assert not list((devq_dir / "running").glob("*.yielded"))
+
+
+def test_devq_submit_in_the_suite_never_reaches_a_broker_behind_the_session_stubs(devq_dir, tmp_path, monkeypatch):
+    stub = os.path.dirname(shutil.which("tt-device-mcp"))
+    canary = tmp_path / "canary"
+    canary.mkdir()
+    for name in ("tt-device-mcp", "tt-smi", "ipmitool"):
+        (canary / name).write_text(f"#!/bin/sh\necho \"{name} $*\" >>{shlex.quote(str(canary / 'calls.log'))}\nexit 97\n")
+        (canary / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub}:{canary}:{os.environ['PATH']}")
+    assert all(os.path.dirname(shutil.which(n)) == stub for n in ("tt-device-mcp", "tt-smi", "ipmitool"))
+    _devq_submit(devq_dir, {}, "c1", "echo ran")
+    assert _devq_marker(devq_dir, "c1")["status"] == "done"
+    _devq_submit(devq_dir, {"broker": "auto"}, "c2", "echo ran")   # the broker path itself reaches only the stub
+    assert _devq_marker(devq_dir, "c2")["status"] != "done"
+    assert not (canary / "calls.log").exists()
