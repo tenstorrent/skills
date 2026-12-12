@@ -83,7 +83,7 @@ GUARD_PTS = 10.0
 GUARD_MIN = 15
 GUARD_EVERY_S = 23 * 3600.0
 GUARD_KEEP = 90
-GUARD_RULE = 3                      # the guard's verdict rule: a trip recorded under another one is judged again
+GUARD_RULE = 4                      # the guard's verdict rule: a trip recorded under another one is judged again
 CAP = {"start": 4, "min": 1, "max": 16}   # glm_cap {"start", "min", "max"} sets them (1-64)
 CAP_EVERY_S = 3600.0
 HUNG_MAX = 0.05                    # hung calls (cut at the idle limit) over all calls that lower the cap, as refusals do
@@ -345,7 +345,7 @@ def fix_to_claude(db, s: dict, task: dict, parent: dict, prev: int) -> bool:
     `glm_fix_claude` (default on) says so when `prev` was served by a TT model (its lineage's nearest recorded arm
     `parent` is GLM) or `parent` is itself a Claude fix round of such work; a pin the user requires keeps the lineage arm."""
     from . import chaincap, failover
-    on_tt = (parent["arm"] == "glm" and _served_arm(db, prev, "glm") == "glm") or str(parent.get("why") or "").startswith(FIX_WHY)
+    on_tt = (parent["arm"] == "glm" and _served_arm(db, prev, "glm") in ("glm", ALT)) or str(parent.get("why") or "").startswith(FIX_WHY)
     return bool(s.get("fix_claude") and on_tt and chaincap.is_review_fix(task) and not failover.required(db, task))
 
 
@@ -504,17 +504,22 @@ def _note(raw) -> dict:
     return got if isinstance(got, dict) else {}
 
 
+ALT = "alt"   # _served_arm: a quota alternate served the change; the guard weighs neither side (glmshare.judge_quota does)
+
+
 def _served_arm(db, tid: int, arm: str) -> str:
-    """The arm of the model that wrote task `tid`'s change: its last finished worker run, glm for a TT model, sonnet
-    for Sonnet, else claude (a GLM-arm task that fell back counts for the model that served it); `arm` when it
-    has no run."""
-    from . import glmshare
+    """The arm of the model that wrote task `tid`'s change: its last finished worker run, glm for a GLM model, ALT
+    for another TT model (a quota alternate, recorded on its route entry or named by the run), sonnet for Sonnet,
+    else claude (a GLM-arm task that fell back counts for the model that served it); `arm` when it has no run."""
+    from . import glmshare, modelquota
     run = db.one("SELECT provider, model, note, dir FROM runs WHERE role='worker' AND task=? "
                  "ORDER BY (status='ok') DESC, id DESC LIMIT 1", (tid,))
     if not run:
         return arm
     run = dict(run)
-    return "glm" if glmshare.row_on_tt(run) else "sonnet" if "sonnet" in str(run["model"] or "").lower() else "claude"
+    if glmshare.row_on_tt(run):
+        return ALT if modelquota.served_by(run["note"]) or not glmshare.row_on_glm(run) else "glm"
+    return "sonnet" if "sonnet" in str(run["model"] or "").lower() else "claude"
 
 
 def _account_run(a: dict, run, cfg: dict) -> None:
@@ -561,6 +566,7 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
         if tail.isdigit() and isinstance(rec, dict) and rec.get("arm") in ARMS:
             roots[int(tail)] = rec["arm"]
     lines: dict[int, list[dict]] = {}
+    alt_tasks = 0
     for k in db.q("SELECT id FROM tasks WHERE kind='code' AND created>=?", (since,)):
         c = chaincap.chain(db, int(k["id"]))
         if c and c[0]["id"] in roots and len(c) > len(lines.get(c[0]["id"]) or []):
@@ -592,13 +598,16 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
                 a["land_s"].append(land_t - float(root.get("created") or land_t))
         if got or settled:   # for the model that served its last landed (else last) change, as its reverts are; a Claude fix round of GLM work counts as the GLM arm's, never in one round
             rescued = any(str((recorded(db, i) or {}).get("why") or "").startswith(FIX_WHY) for i in ids)
-            d = out["glm" if rescued else _served_arm(db, (lands or ids)[-1], arm)]   # Claude's rescue is the GLM work's miss
-            d["decided"] += 1
-            d["one_round"] += got and fixes <= 1 and not rescued
+            served = "glm" if rescued else _served_arm(db, (lands or ids)[-1], arm)   # Claude's rescue is the GLM work's miss
+            if ALT in (served, _served_arm(db, ids[0], arm)):
+                alt_tasks += 1
+            else:
+                out[served]["decided"] += 1
+                out[served]["one_round"] += got and fixes <= 1 and not rescued
         base = land_t or float(root.get("created") or 0)
         for i in ids:
-            if i in reverts and reverts[i] - base <= REVERT_S:
-                out[_served_arm(db, i, arm)]["reverts"] += 1
+            if i in reverts and reverts[i] - base <= REVERT_S and (who := _served_arm(db, i, arm)) != ALT:
+                out[who]["reverts"] += 1
         for run in db.q(f"SELECT cost_usd, note, provider, model, dir FROM runs WHERE role='worker' AND task IN "
                         f"({','.join('?' * len(ids))})", tuple(ids)):
             _account_run(a, run, cfg)
@@ -608,7 +617,7 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
         a["rounds_per_landed"] = round(a["rounds"] / a["landed"], 2) if a["landed"] else None
         a["fail_rate"] = round(a["review_fails"] / a["reviewed"], 4) if a["reviewed"] else None
         a["one_round_rate"] = round(a["one_round"] / a["decided"], 4) if a["decided"] else None
-    return {"since": since, "until": until, "arms": out}
+    return {"since": since, "until": until, "arms": out, "alt_tasks": alt_tasks}
 
 
 def _revert_base(arms: dict, min_tasks: int) -> str:
@@ -660,11 +669,11 @@ def guard_check(db, cfg: dict, now: float | None = None, full: bool = False) -> 
     vs = _revert_base(tab["arms"], s["min_tasks"])
     why = ""
     if enough and gap > s["pts"] and p <= worse_p:
-        why = (f"GLM landed within one fix round {g['one_round_rate']:.0%} of {g['decided']} tasks against Sonnet's "
+        why = (f"GLM-served work landed within one fix round {g['one_round_rate']:.0%} of {g['decided']} tasks against Sonnet's "
                f"{so['one_round_rate']:.0%} of {so['decided']}: {gap:g} points below (limit {s['pts']:g}), p = {p:.3f}")
     elif vs and _reverts_worse(g, tab["arms"][vs], s["pts"], worse_p):
         b = tab["arms"][vs]
-        why = (f"GLM had {g['reverts']} reverts in {g['decided']} decided tasks within 3 days against "
+        why = (f"GLM-served work had {g['reverts']} reverts in {g['decided']} decided tasks within 3 days against "
                f"{vs.capitalize()}'s {b['reverts']} in {b['decided']}")
     return {"ts": now, "table": tab, "enough": enough, "gap_pts": gap, "p": None if p is None else round(p, 4), "pts": s["pts"], "min_tasks": s["min_tasks"],
             "reverts_vs": vs, "tripped": bool(why), "why": why}
@@ -728,6 +737,9 @@ def guard_report_lines(row: dict) -> list[str]:
             fr = f"{a['fail_rate']:.0%} of {a['reviewed']}" if a.get("fail_rate") is not None else "n/a"
             out.append(f"  - {name}: first-review fails {fr}, {a['bounces'] / a['tasks']:.2g} bounces per task, "
                        f"${a['usd'] / a['tasks']:.2f} per task")
+    if (alt := (row.get("table") or {}).get("alt_tasks")):
+        out.append(f"  - {alt} decided tasks served by a quota alternate model are left out of both sides (the glm_quota_alt "
+                   "judge weighs them)")
     for name in ("glm", "sonnet"):   # the arms the guard compares
         if (n := (arms.get(name) or {}).get("decided", 0)) < row["min_tasks"]:
             out.append(f"  - small sample: {name} has {n} decided tasks, under the guard's {row['min_tasks']}, so "

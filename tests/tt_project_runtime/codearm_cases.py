@@ -4540,7 +4540,7 @@ _CA_ON_GLM, _CA_ON_SONNET, _CA_ON_OPUS = ("chat", "glm-test"), ("claude", "sonne
 _ca_served = lambda arm: {"glm": _CA_ON_GLM, "sonnet": _CA_ON_SONNET}.get(arm, _CA_ON_OPUS)   # its own model
 
 
-def test_the_served_arm_counts_a_quota_alternate_as_glm(env):
+def test_the_served_arm_sets_a_quota_alternate_apart_from_glm_and_sonnet(env):
     from ttp import codearm, glmshare
     p = make(env)
     t = _ca_task(p)
@@ -4548,11 +4548,110 @@ def test_the_served_arm_counts_a_quota_alternate_as_glm(env):
            (t["id"], "worker", "chat", "moonshotai/Kimi-K3.1-Pro", 100.0, 200.0, "ok"))
     run = p.db.one("SELECT provider,model,note,dir FROM runs WHERE task=?", (t["id"],))
     assert not glmshare.row_on_glm(run) and glmshare.row_on_tt(run)
-    assert codearm._served_arm(p.db, t["id"], "sonnet") == "glm"
+    assert codearm._served_arm(p.db, t["id"], "sonnet") == codearm.ALT
+    quota = _ca_task(p)   # asked GLM, served by the recorded alternate
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,note) VALUES(?,?,?,?,?,?,?,?)",
+           (quota["id"], "worker", "chat", "glm-test", 100.0, 200.0, "ok",
+            json.dumps({"route": {"quota_alt": {"to": "moonshotai/Kimi-K3.1-Pro"}}})))
+    assert codearm._served_arm(p.db, quota["id"], "glm") == codearm.ALT
     fallback = _ca_task(p)
     p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,note) VALUES(?,?,?,?,?,?,?,?)",
            (fallback["id"], "worker", "chat", "glm-test", 100.0, 200.0, "ok", json.dumps({"model_used": "haiku"})))
     assert codearm._served_arm(p.db, fallback["id"], "glm") == "claude"
+    own = _ca_task(p)
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status) VALUES(?,?,?,?,?,?,?)",
+           (own["id"], "worker", "chat", "glm-test", 100.0, 200.0, "ok"))
+    assert codearm._served_arm(p.db, own["id"], "sonnet") == "glm"
+
+
+def _ca_alt(p, now, ok, bad, served=("chat", "moonshotai/Kimi-K3.1-Pro")):
+    """`ok` landed and `bad` failed glm-arm tasks whose worker run a quota alternate served."""
+    from ttp import codearm
+    for i in range(ok + bad):
+        t = _ca_task(p)
+        p.db.set_kv(f"{codearm.ARM_KV}{t['id']}", {"arm": "glm", "why": "coin", "seed": "", "ts": now})
+        p.db.x("UPDATE tasks SET status=? WHERE id=?", ("done" if i < ok else "failed", t["id"]))
+        if i < ok:
+            p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated,landed_sha) "
+                   "VALUES(?,?,?,?,?,?,?,?)", (t["id"], f"b{t['id']}", "h", "main", "landed", now, now, "abc"))
+        p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status) VALUES(?,?,?,?,?,?,?)",
+               (t["id"], "worker", *served, now - 60, now - 30, "ok"))
+
+
+def test_code_arm_the_guard_leaves_alternate_served_tasks_out_of_both_sides(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5, glm_guard_min=2)
+    now = time.time()
+    _ca_rates(p, now, (9, 10), (9, 10))
+    before = codearm.guard_check(p.db, cfg, now + 1)
+    _ca_alt(p, now, 1, 20)   # 20 misses Kimi served: the old guard read them as GLM's
+    row = codearm.guard_check(p.db, cfg, now + 1)
+    arms = row["table"]["arms"]
+    assert (arms["glm"]["decided"], arms["sonnet"]["decided"]) == (10, 10) and row["table"]["alt_tasks"] == 21
+    assert arms["glm"]["one_round"] == before["table"]["arms"]["glm"]["one_round"] == 9 and not row["tripped"]
+    assert any("21 decided tasks served by a quota alternate" in ln for ln in codearm.guard_report_lines(row))
+    assert not any("quota alternate" in ln for ln in codearm.guard_report_lines(before))
+
+
+def test_code_arm_a_revert_of_alternate_served_work_counts_for_neither_arm(env):
+    from ttp import codearm
+    p = make(env)
+    now = time.time()
+    _ca_reverted(p, "glm", ("chat", "moonshotai/Kimi-K3.1-Pro"), True, now)
+    _ca_reverted(p, "glm", _CA_ON_GLM, True, now)
+    arms = codearm.day_table(p.db, _ca_cfg(), now - 3600, now + 60)["arms"]
+    assert (arms["glm"]["reverts"], arms["sonnet"]["reverts"], arms["claude"]["reverts"]) == (1, 0, 0)
+
+
+def test_code_arm_a_hold_under_an_older_rule_is_judged_again_on_what_glm_served_and_clears(env):
+    """Rule 3 read Kimi's 20 misses as GLM's and held the share at 0. GLM-5.3 served 3 tasks, under the guard's
+    minimum, so the hold clears and the share resumes."""
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5, glm_guard_min=5)
+    now = time.time()
+    _ca_rates(p, now - 7200, (3, 3), (49, 49))
+    _ca_alt(p, now - 7200, 1, 20)
+    p.db.set_kv(codearm.OFF_KV, {"ts": now - 3600, "setting": codearm.setting_mark(cfg), "rule": codearm.GUARD_RULE - 1,
+                                 "why": "GLM landed within one fix round 14% of 21 tasks against Sonnet's 100% of 49"})
+    assert codearm.held(p.db, cfg)
+    row = codearm.guard_run(p.db, cfg, now + 120)
+    assert row["released"] and not row["tripped"] and not codearm.held(p.db, cfg)
+    assert row["table"]["arms"]["glm"]["decided"] == 3 and row["table"]["alt_tasks"] == 21
+    assert any("small sample: glm has 3 decided" in ln for ln in codearm.guard_report_lines(row))
+    assert p.db.kv(codearm.OFF_KV)["rule"] == codearm.GUARD_RULE
+    t = _ca_task(p)
+    assert codearm.choose(p.db, cfg, t, "standard", peek=True)["why"] != "switched back"
+
+
+def test_code_arm_a_trip_under_the_current_rule_holds_until_the_route_setting_changes(env):
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5, glm_guard_min=5)
+    now = time.time()
+    _ca_rates(p, now - 7200, (8, 16), (49, 49))
+    _ca_alt(p, now - 7200, 20, 0)   # alternate-served wins do not rescue it
+    row = codearm.guard_run(p.db, cfg, now + 120)
+    assert row["new_trip"] and row["held"] and "GLM-served work landed within one fix round 50% of 16" in row["why"]
+    assert p.db.kv(codearm.OFF_KV)["rule"] == codearm.GUARD_RULE
+    later = codearm.guard_run(p.db, cfg, now + 120 + codearm.GUARD_EVERY_S)
+    assert later["held"] and not later.get("new_trip") and codearm.held(p.db, cfg), "the tasks that tripped it never count again, the hold stays"
+    changed = _ca_cfg(glm_share=0.4, glm_guard_min=5)
+    assert not codearm.held(p.db, changed), "a new route.code_sonnet re-arms the share"
+
+
+def test_code_routes_names_the_model_a_quota_alternate_served(env):
+    from ttp import runclass
+    p = make(env)
+    now = time.time()
+    t = _ca_task(p)
+    for model, note in (("glm-test", {"route": {"quota_alt": {"to": "moonshotai/Kimi-K3.1-Pro"}}}),
+                        ("glm-test", {}), ("moonshotai/Kimi-K3.1-Pro", {})):
+        p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,note) VALUES(?,?,?,?,?,?,?,?)",
+               (t["id"], "worker", "chat", model, now - 60, now - 30, "ok", json.dumps(note)))
+    got = runclass.code_routes(p.db, now - 3600, now + 60)
+    assert got["models"] == {"moonshotai/Kimi-K3.1-Pro": 2, "glm-test": 1}
 
 
 def test_code_arm_reverts_count_once_landed_for_the_model_that_served_the_change(env):
@@ -4607,7 +4706,7 @@ def test_code_arm_revert_verdict_needs_enough_decided_tasks_and_a_significant_ra
     for _ in range(3):
         _ca_reverted(p, "glm", _CA_ON_GLM, True, now)
     row = codearm.guard_check(p.db, cfg, now + 1)
-    assert row["tripped"] and row["why"] == ("GLM had 5 reverts in 18 decided tasks within 3 days against "
+    assert row["tripped"] and row["why"] == ("GLM-served work had 5 reverts in 18 decided tasks within 3 days against "
                                              "Claude's 0 in 15"), row
     strict = dict(cfg, route=dict(cfg["route"], glm_work={"worse_p": 0.01}))   # p = 0.042 is past a stricter level
     assert not codearm.guard_check(p.db, strict, now + 1)["tripped"], "the configured worse_p sets the revert level too"

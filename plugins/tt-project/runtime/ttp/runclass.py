@@ -1109,6 +1109,7 @@ def code_routes(db, since: float, until: float | None = None) -> dict:
     """Code worker runs in [since, until) per model and per code-route decision (the run note's CODE_ROUTE_KEY;
     "unrecorded" for runs from before it): {"runs", "models": {model: n}, "sonnet", "why": {why: n}, "base"
     (runs with a recorded decision the route should take: all but code_kept ones), "base_sonnet"}."""
+    from . import modelquota
     until = time.time() if until is None else until
     out: dict = {"runs": 0, "models": {}, "sonnet": 0, "why": {}, "base": 0, "base_sonnet": 0}
     for r in db.q("SELECT r.model, r.note FROM runs r JOIN tasks t ON t.id=r.task WHERE r.role='worker' AND "
@@ -1117,7 +1118,7 @@ def code_routes(db, since: float, until: float | None = None) -> dict:
         cr = note.get(CODE_ROUTE_KEY)
         cr = cr if isinstance(cr, dict) else {}
         c = note.get(CHEAP_KEY)
-        model = str(r.get("model") or "?")
+        model = modelquota.served_by(r.get("note")) or str(r.get("model") or "?")   # a quota alternate's runs name it
         on = cr.get("to") == "sonnet" or (not cr and isinstance(c, dict) and bool(c.get(CODE_KEY)))
         why = "sonnet" if on else str(cr.get("why") or "unrecorded")
         out["runs"] += 1
