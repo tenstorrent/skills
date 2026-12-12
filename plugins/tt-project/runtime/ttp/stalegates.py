@@ -400,12 +400,15 @@ def _episodes(db, now: float, groups: dict[str, str]) -> dict[str, int]:
 
 def _forget_episode(db, fp: str) -> None:
     """An outage item swept away unanswered (its holders all left) ends its episode: a task gated later under
-    the same record is a new one, not settled by an answer nobody gave."""
+    the same record is a new one, not settled by an answer nobody gave. Only the item's own episode ends: a
+    newer one (its reason changed meanwhile) stays."""
     pre = f"{KIND}:outage:"
     if not fp.startswith(pre):
         return
+    alias, _, ep = fp[len(pre):].rpartition(":")
     kept = dict(db.kv(OUTAGES_KEY) or {})
-    if kept.pop(fp[len(pre):].rsplit(":", 1)[0], None) is not None:
+    if str((kept.get(alias) or {}).get("ep")) == ep:
+        del kept[alias]
         db.set_kv(OUTAGES_KEY, kept)
 
 

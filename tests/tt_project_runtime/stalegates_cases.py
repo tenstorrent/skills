@@ -704,3 +704,18 @@ def test_stalegate_the_outage_item_is_settled_by_a_real_turn_answer_with_no_rewa
     assert len(p.db.q("SELECT id FROM events")) == before
     mustact.settle(p, [ev["id"]], [{"type": "noop", "why": "all quiet"}], {0}, now + _SG_OLD + 20)
     assert len(p.db.q("SELECT id FROM events")) == before + 1
+
+
+def test_stalegate_a_reason_change_while_the_item_is_still_queued_raises_one_new_event_not_one_per_sweep(env, monkeypatch):
+    """The reason changes while the first item is unanswered: the old item is handled and exactly one new one
+    is raised, however many sweeps follow."""
+    from ttp import machine_ledger, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    tids, oid, now = _sg_outage_world(p)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    machine_ledger.set_outage("box-c", "switch replaced, still down", "demo", "6h", covers="network",
+                              now=now + _SG_OLD + 30)
+    for i in range(5):
+        stalegates.sweep(p, _SG_CFG, now + _SG_OLD + 60 * (i + 1))
+    assert len(_sg_events(p)) == 2 and len(_sg_events(p, "queued")) == 1
