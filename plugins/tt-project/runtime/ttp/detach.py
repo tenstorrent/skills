@@ -319,11 +319,7 @@ def take_step_failures(probe: str, cwd=None) -> list[tuple[Path, list[dict]]]:
     renamed to <name>.stepfail.seen (appended to an earlier one) so the same failures wake its task once.
     A job that ended is left out: its own exit code, not a step, is then the check's verdict."""
     taken = []
-    try:
-        jobs = _checked_rc_paths(probe, cwd)
-    except ValueError:
-        return []
-    for rc in jobs:
+    for rc in _checked_rc_paths(probe, cwd):
         f = step_failed(rc)
         if not f.exists() or state(rc)[0] != "running":
             continue

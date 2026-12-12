@@ -13,7 +13,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import detach, progress
-from .db import deferral, load_result
 
 KEY = "result_fold"   # kv: {task id: {"probe", "n"}} the rows already folded for a task's current probe
 KEEP_LINES = 3
@@ -31,12 +30,6 @@ def _jobs_live(probe: str, root: Path) -> bool:
         if not detach.recorded(rc) or detach.state(rc)[0] not in ("running", "queued"):
             return False
     return True
-
-
-def _still_waits_on(task: dict | None, probe) -> bool:
-    """True when `task` still waits on `probe`: queued, with it as its start_when or its hand-off's retry_when."""
-    return bool(task) and task["status"] == "queued" and probe == (
-        deferral(task).get("when") or load_result(task["result"]).get("retry_when"))
 
 
 def fold_own_rows(p, task: dict, probe: str, now: float) -> bool:
@@ -61,8 +54,10 @@ def fold_own_rows(p, task: dict, probe: str, now: float) -> bool:
         text = f"{n - done} new row{'s' if n - done != 1 else ''} in {rows} ({n} in all): {tail}"
         progress.append(p.state, progress.record("result", f"rows:{rows}", text,
                                                  env={"TTP_TASK": str(task["id"])}, now=now))
+        from .daemon import _current_probe
         state = {tid: v for tid, v in (p.db.kv(KEY) or {}).items()   # nor a task no longer waiting on that probe
-                 if isinstance(v, dict) and _still_waits_on(p.db.task(int(tid)) if tid.isdigit() else None, v.get("probe"))}
+                 if isinstance(v, dict) and tid.isdigit() and (t := p.db.task(int(tid)))
+                 and t["status"] == "queued" and _current_probe(t) == v.get("probe")}
         state[str(task["id"])] = {"probe": probe, "n": n}
         p.db.set_kv(KEY, state)
     return True

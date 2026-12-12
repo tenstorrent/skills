@@ -130,7 +130,7 @@ def test_a_fold_drops_the_records_of_tasks_no_longer_waiting(env, tmp_path, reap
     gone = p.db.add_task("finished", "s", kind="work", tier="standard", origin="user")
     p.db.update_task(gone, status="done")
     p.db.set_kv(resultfold.KEY, {str(gone): {"probe": "x", "n": 1}, "999999": {"probe": "y", "n": 2}})
-    assert resultfold.fold(p, p.db.task(tid), probe, time.time()) is True
+    assert resultfold.fold_own_rows(p, p.db.task(tid), probe, time.time()) is True
     assert set(p.db.kv(resultfold.KEY)) == {str(tid)}
 
 
@@ -140,11 +140,11 @@ def test_a_fold_drops_the_records_of_probes_a_task_no_longer_waits_on(env, tmp_p
     tid, probe, rows, rc = _fold_wait(p, tmp_path, reap_tmp_processes, request, rows_n=1)
     other, other_probe, _, _ = _fold_wait(p, tmp_path, reap_tmp_processes, request, rows_n=1)
     p.db.set_kv(resultfold.KEY, {str(other): {"probe": other_probe + " --after 5", "n": 1}})
-    assert resultfold.fold(p, p.db.task(tid), probe, time.time()) is True
+    assert resultfold.fold_own_rows(p, p.db.task(tid), probe, time.time()) is True
     assert set(p.db.kv(resultfold.KEY)) == {str(tid)}
     p.db.set_kv(resultfold.KEY, {str(other): {"probe": other_probe, "n": 1}})
     rows.write_text("row 0\nrow 1\n")
-    assert resultfold.fold(p, p.db.task(tid), probe, time.time()) is True
+    assert resultfold.fold_own_rows(p, p.db.task(tid), probe, time.time()) is True
     assert set(p.db.kv(resultfold.KEY)) == {str(tid), str(other)}
 
 
