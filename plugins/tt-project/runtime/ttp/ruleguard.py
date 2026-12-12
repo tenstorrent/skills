@@ -330,11 +330,14 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
     own = _scancel_callers(command)
     calls = list(_slurm_calls(segments))
     raws = [r for r in hook._segments(str(command), strip=False) if r]
-    base = {} if any(os.path.basename(r[0]) == "unset" for r in raws) else env   # an unset may have dropped SLURM_JOB_ID
+    # another command that names SLURM_JOB_ID (unset, export, declare, a bare assignment) may have dropped it
+    base = {} if any("SLURM_JOB_ID" in " ".join(r) and os.path.basename((hook._strip_prefix(r) or [""])[0]) not in SLURM_PROGS
+                     for r in raws) else env
     assigned: dict[tuple, list] = {}   # per call of these words: its env ({}: it may have cleared it, so a job step is not known)
     for raw in raws:
         words = hook._strip_prefix(raw)
-        cleared = any(w.startswith("-") for w in raw[:len(raw) - len(words)])   # env -u / -i / --unset ...
+        lead = raw[:len(raw) - len(words)]
+        cleared = any(w.startswith("-") or os.path.basename(w) in ("sudo", "doas", "su") for w in lead)   # env -u / -i, sudo's env reset
         assigned.setdefault(tuple(words), []).append({} if cleared else pathguard._assigned(raw, base))
     for prefix, words in calls:
         extra = sum(w == words for _, w in calls) > len(assigned.get(tuple(words), []))   # a nested call: its env is unknown

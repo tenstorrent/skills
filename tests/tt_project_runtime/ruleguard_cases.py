@@ -226,6 +226,9 @@ def test_slurm_nodes_lets_an_srun_job_step_pass_the_preemption_check(rule_home, 
     assert "node3" in _rg_deny("SLURM_JOB_ID= srun -p mine hostname", rule_home.work)
     for cmd in ("env -u SLURM_JOB_ID srun -p mine hostname", "env --unset=SLURM_JOB_ID srun -p mine hostname",
                 "env -i PATH=/bin srun -p mine hostname", "unset SLURM_JOB_ID; srun -p mine hostname",
+                "SLURM_JOB_ID=; srun -p mine hostname", "export SLURM_JOB_ID=; srun -p mine hostname",
+                "export -n SLURM_JOB_ID; srun -p mine hostname", "builtin unset SLURM_JOB_ID; srun -p mine hostname",
+                "sudo srun -p mine hostname",
                 'SLURM_JOB_ID=4412 srun -p mine hostname; bash -c "srun -p mine hostname"'):   # a cleared env or a nested call starts a job
         assert "node3" in _rg_deny(cmd, rule_home.work), cmd
     (rule_home.fake / "job").write_text("someone-else 5150\n")
