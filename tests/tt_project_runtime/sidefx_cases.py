@@ -837,9 +837,12 @@ def test_a_markup_closing_tag_in_quoted_heredoc_or_inline_code_text_is_no_writte
     assert sidefx.classify_paths("cat </srv/in/x", "/srv/u", wt, "")["/srv/in/x"][0] == "read"
 
 
-def test_a_spec_path_the_worker_cannot_stat_is_skipped_and_the_other_roots_still_count(tmp_path, scratch_home):
+def test_a_spec_path_the_worker_cannot_stat_is_skipped_and_the_other_roots_still_count(tmp_path, scratch_home, monkeypatch):
     from ttp import sidefx
     out, locked = scratch_home / "bench" / "output", scratch_home / "locked"
+    wt, rd = tmp_path / "wt", tmp_path / "run"
+    wt.mkdir()
+    rd.mkdir()
     (locked / "inner").mkdir(parents=True)
     out.mkdir(parents=True)
     locked.chmod(0)
@@ -848,6 +851,11 @@ def test_a_spec_path_the_worker_cannot_stat_is_skipped_and_the_other_roots_still
             pytest.skip("permissions are not enforced for this user")
         spec = f"read {locked}/inner/x.txt then write {out}/result.txt"
         assert sidefx.spec_roots(spec, str(scratch_home)) == [os.path.realpath(out)]
+        # Dropping a root only refuses more: a write into the skipped folder is still an outside effect.
+        monkeypatch.setattr(sidefx, "peer_effects", lambda *args: [])
+        calls = (("Bash", {"command": f"echo a > {out}/result.txt"}), ("Bash", {"command": f"echo b > {locked}/inner/x.txt"}))
+        (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
+        assert [f["path"] for f in sidefx.scan(rd, str(wt), str(scratch_home), spec)] == [f"{locked}/inner/x.txt"]
     finally:
         locked.chmod(0o700)
 
