@@ -80,6 +80,28 @@ def _norm(title: str) -> str:
     return re.sub(r"\s+", " ", (title or "").strip().lower())
 
 
+def _closed(db, task: dict) -> float:
+    """When `task` closed: its last run's end (a later edit of the row moves `updated`), else `updated`."""
+    r = db.one("SELECT MAX(ended) e FROM runs WHERE task=?", (task["id"],))
+    return float((r and r["e"]) or task["updated"] or 0)
+
+
+def _round_progress(db, p, last: int, prior: int) -> str:
+    """What heal fix round `prior` achieved: chaincap.progress against the round `last` before it (its
+    metrics are no new evidence), else the commits it made in its runs (code_commits: its branch, its
+    trees and the shas its hand-off names); '' for nothing."""
+    one = lambda i: db.one("SELECT * FROM tasks WHERE id=?", (i,))  # noqa: E731
+    ch = [t for t in (one(last) if last else None, one(prior)) if t]
+    why = chaincap.progress(p, ch, len(ch) - 1)
+    if not why:
+        try:
+            n = chaincap.code_commits(p, ch[-1])
+        except Exception:
+            n = 0
+        why = f"{n} new commit{'' if n == 1 else 's'}" if n else ""
+    return why
+
+
 def _moved_at(db, cfg: dict) -> float:
     for v in (db.kv("project_moved_at", None), cfg.get("moved_at")):
         try:
@@ -113,7 +135,7 @@ def _task_sets(db, cfg: dict) -> dict:
         "continued_by": {}, "accepted_by": {}, "round_of": {}}
     kept = {r["task"] for r in db.q("SELECT task FROM task_superseded UNION "
                                     "SELECT task FROM task_class_fix WHERE fix_task IS NOT NULL OR sha != ''")}
-    seen: dict[str, tuple[float, str, int]] = {}
+    seen: dict[str, tuple[float, str, int, int]] = {}   # title -> created, stint, task, the task before it
     heads: set[tuple[str, str]] = set()
     reviews: dict[int, list[str]] = {}
     for i in sorted(tasks):
@@ -126,13 +148,13 @@ def _task_sets(db, cfg: dict) -> dict:
             out["continued_by"].setdefault(prior, []).append(i)
         if t["origin"] != "schedule" and t["kind"] != "review" and _num(labels, "continues:") is None:
             key, at, stint = _norm(t["title"]), float(t["created"] or 0), supersede.stint(labels)
-            before, was, first = seen.get(key, (0.0, "", 0))
+            before, was, first, last = seen.get(key, (0.0, "", 0, 0))
             if key and key in seen and at - before <= DUP_WINDOW_S and not (stint and was and stint != was):
                 out["duplicate"].add(i)
                 if any(v.startswith(HEAL_LABEL) for v in labels) and tasks[first]["status"] == "done" \
-                        and float(tasks[first]["updated"] or 0) <= at:
-                    out["round_of"][i] = first   # a heal check's next fix round, if the last one made progress
-            seen[key] = (at, stint, i)
+                        and _closed(db, tasks[first]) <= at:
+                    out["round_of"][i] = (last, first)   # a heal check's next fix round, if the last made progress
+            seen[key] = (at, stint, i, first if key in seen else 0)
         if t["kind"] == "review":
             reviews[i] = labels
             if t["status"] == "done":
@@ -279,9 +301,9 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
         elif task in sets["rejected"]:
             got = "rejected"
         elif task in sets["duplicate"]:
-            prior = sets["round_of"].get(task)
+            last, prior = sets["round_of"].get(task, (0, None))
             if prior is not None and prior not in fixed:
-                fixed[prior] = chaincap.progress(p, [db.one("SELECT * FROM tasks WHERE id=?", (prior,))], 0)
+                fixed[prior] = _round_progress(db, p, last, prior)
             if prior is not None and fixed[prior]:
                 rounds["usd"] += cost
                 rounds["runs"].append({"run": r["id"], "task": task, "after": prior, "why": fixed[prior]})
