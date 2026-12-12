@@ -1170,8 +1170,8 @@ def _failing_first(sig: list[dict]) -> list[dict]:
 
 def judge(p, cfg: dict, now: float) -> dict:
     """{"state": "ok" | "worse" | "wait", "why", "n", "signals"}: the project's GLM arm against its own Claude
-    baseline (the module doc); n is the GLM tasks with an outcome. Only GLM-served tasks count: a quota
-    alternate's are judge_quota's, and a stand-in model's are left out."""
+    baseline (the module doc); n is the GLM tasks with an outcome. Only GLM-served tasks count, plus those the
+    GLM route bounced to Claude; a quota alternate's are judge_quota's, other Claude fallbacks are left out."""
     return _judge_arms(p, cfg, now, False)
 
 
