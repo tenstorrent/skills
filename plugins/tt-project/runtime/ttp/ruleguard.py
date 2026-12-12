@@ -248,6 +248,7 @@ def _preempts(prefix: list[str], spec: dict, env, cwd: str | None = None) -> str
         me, table, running, *job = (p.strip() for p in _query(prefix, script, env, cwd).split("@@"))
         parts = {f["PartitionName"]: f for f in map(_fields, table.splitlines()) if "PartitionName" in f}
         every = {n for f in parts.values() for n in _hostlist(f.get("Nodes", "")) if n != "ALL"}
+        every |= {n for row in running.splitlines() for n in _hostlist(row.split("|")[0])}
         for f in parts.values():   # Nodes=ALL is every node of the cluster
             f["Nodes"] = ",".join(sorted(every)) if f.get("Nodes") == "ALL" else f.get("Nodes", "")
             if not f["Nodes"]:
