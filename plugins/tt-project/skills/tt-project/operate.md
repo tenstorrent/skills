@@ -424,8 +424,8 @@ Every project cuts its queue times with the resources its charter allows (the te
   off `done` with no other root run alongside, is first sent back once to commit or revert them
   (no attempt spent, no alert); its next hand-off is accepted, with the alert if they are still dirty.
   Before a worktree is branched from the root, the daemon checks its HEAD the same way against
-  `worktree.root_branch` (unset: the branch it was last seen on with no root alert open; a user's
-  own switch is adopted): put back when safe and reported low, else one `root-head` alert that
+  `worktree.root_branch` (unset: the base branch when it exists here, else the branch it was last seen
+  on with no root alert open; never a task's branch): put back when safe and reported low, else one `root-head` alert that
   clears once it is back. Meanwhile new worktrees start from the base or that branch, never the
   detached HEAD; with neither known they wait with that reason.
   Code tasks always get their own worktree (a project root that is no git repo: the worker makes

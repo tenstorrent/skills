@@ -579,7 +579,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # git_timeout_max_s); create_attempts tries in one go (a whole worktree a timed-out one left is
     # reused, a half-made one remade); then the task is queued again create_retries times, after
     # retry_backoff_s (doubling), before it is blocked for the coordinator. root_branch: the branch the
-    # project root's checkout belongs on (unset: the one the daemon last saw it on); a root left
+    # project root's checkout belongs on (unset: the base branch when it exists here, else the one the daemon last saw it on; never a task's branch); a root left
     # detached or off it is put back when clean, else alerted, and never branched from. shared_branches:
     # more branches many tasks start from (beside main, master, the push branch and delivery.base_ref),
     # which no task claims as its own.

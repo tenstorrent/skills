@@ -511,3 +511,16 @@ def test_copy_lane_env_always_carries_the_sites():
     assert json.loads(got["TTP_COPY_SITES"]) == {"s": ["a", "b"]}
     from ttp import project
     assert project.unknown_key_hint("copy.sites") is None, "ttp config takes copy.sites"
+
+
+def test_copy_lane_keeps_the_exit_code_of_a_copy_that_ended_as_its_slice_did(monkeypatch):
+    from ttp import copylane
+    monkeypatch.setattr(copylane, "POLL_S", 0.2)
+    calls = []
+
+    def over():
+        calls.append(1)
+        time.sleep(0.5)   # the copy (exit 23) is gone by the time the slice is judged over
+        return True
+    assert copylane._call(["sh", "-c", "sleep 0.3; exit 23"], over) == 23
+    assert calls

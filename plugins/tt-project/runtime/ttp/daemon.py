@@ -3341,7 +3341,8 @@ class Daemon:
     def _root_home(self, branch: str) -> None:
         """Record `branch`, where the project root's checkout is seen, as the branch it belongs on
         (worktree.root_branch), unless a root alert is open or a run works there: a move a task made
-        is never adopted, a user's own switch is, and a task's own branch never is."""
+        is never adopted and a task's own branch never is. It is only the fallback: the base branch, when it
+        exists here, comes before it."""
         db = self.p.db
         if not branch or worktree.is_task_branch(branch) or branch == db.kv(worktree.ROOT_HOME_KEY) \
                 or db.kv(ROOT_HEAD_KEY) or any(i.get("branch") for i in (db.kv(ROOT_CHECKOUT_KEY, {}) or {}).values()) or self._run_in_root():
@@ -3374,7 +3375,7 @@ class Daemon:
             if home:
                 ok, why = worktree.restore_root(self.p.root, home, 0, tag="guard")
             else:
-                ok, why = False, "no branch is known for it (worktree.root_branch is unset and it was never seen on one)"
+                ok, why = False, "no branch is known for it (worktree.root_branch is unset, the base branch is not here and it was never seen on one)"
             if ok:
                 text = (f"The project root's checkout was on {where}; before branching a worktree the daemon put it "
                         f"back on {home}" + (f" and kept the detached commits on branch {why}" if why else "")

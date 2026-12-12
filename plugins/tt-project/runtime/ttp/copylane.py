@@ -391,6 +391,8 @@ def _call(argv: list[str], over=None) -> int:
             pass
         if over is None or not over():
             continue
+        if proc.poll() is not None:   # it ended on its own meanwhile: its own code stands
+            return proc.returncode
         print(f"ttp copy: yielding the bridge copy lane ({lane_status()}); it resumes in turn",
               file=sys.stderr, flush=True)
         proc.terminate()
@@ -399,7 +401,7 @@ def _call(argv: list[str], over=None) -> int:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-        return YIELDED
+        return 0 if proc.returncode == 0 else YIELDED
 
 
 def _retrying(argv: list[str], tries: int, over=None) -> int:

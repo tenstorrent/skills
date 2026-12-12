@@ -3055,7 +3055,7 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   dispatching.
   Other kinds run in the project root; they must not move its HEAD. A run that leaves the root on another branch or with new uncommitted
   changes raises an alert naming it. Before a worktree is made, a root left detached or off its
-  branch (`worktree.root_branch`, else the one it was last seen on) is put back when it has no
+  branch (`worktree.root_branch`, else the base branch when it exists here, else the one it was last seen on; never a task's branch) is put back when it has no
   uncommitted changes, else alerted; worktrees never start from such a HEAD.
 - Smoke before landing: `delivery.push_checks` gate every landing, so keep them under 10 min on
   their host (aim 5). Slower tests belong in `delivery.post_land_checks`, which run after landing:
