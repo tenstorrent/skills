@@ -11502,8 +11502,9 @@ class Daemon:
                 under = highfold.covered_source(self.p.db, source, time.time())
             except Exception:   # a screen failure wakes as before
                 under = None
-            self.p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
+            self.p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status) VALUES(?,?,?,?,?,?,?,?)",
                         (time.time(), source, "observation", v.fingerprint, v.severity, text[:4000],
+                         json.dumps({"pinned": True}) if pin and hint in SEVERITY_RANK else None,
                          "muted" if under else "queued"))
             if under:
                 wakesettle.record(self.p.db, highfold.OBSERVATION_GATE, "skip", [{"id": 0, "kind": "observation"}],

@@ -604,6 +604,18 @@ def test_mute_never_hides_other_kinds_nor_its_own_events(env):
     assert scr.mutes(p.db)[0]["count"] == 0
 
 
+def test_mute_screen_leaves_a_pinned_watcher_line_alone(env):
+    from ttp import daemon as dm
+    from ttp import screen as scr
+    p = make(env)
+    d = dm.Daemon(p.base)
+    scr.mute(p.db, "watcher:hw", "tray one", 4, why="known")
+    d.observe("watcher:hw", "box-a: tray one dropped", hint="high", pin=True)
+    [e] = _queued_rows(p)
+    assert [x["id"] for x in scr.mute_queued(p.db, [e])] == [e["id"]]
+    assert p.db.one("SELECT status FROM events")["status"] == "queued" and scr.mutes(p.db)[0]["count"] == 0
+
+
 def test_mute_screen_runs_at_the_coordinator_pickup(env, monkeypatch):
     from ttp import screen as scr
     p, d, clock, starts = _batch_setup(env, monkeypatch, busy=0)

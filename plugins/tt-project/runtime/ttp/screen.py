@@ -864,17 +864,18 @@ def count_muted(db: DB, source: str, text: str, severity: str, now: float | None
 
 def mute_queued(db: DB, queued: list[dict], now: float | None = None) -> list[dict]:
     """`queued` (event rows) without the queued observations an active mute covers: each is counted there
-    and set `muted`, whichever code wrote it. A mute's own escalation and summary events stay."""
+    and set `muted`, whichever code wrote it. A mute's own escalation and summary events, and a pinned-severity
+    line (`screen.screen`: no mute covers it), stay."""
     if not queued or not db.kv(MUTES_KEY) or not any(e["kind"] == "observation" for e in queued):
         return queued
     now = time.time() if now is None else now
     obs = [e["id"] for e in queued if e["kind"] == "observation"]
-    rows = db.q(f"SELECT id, source, severity, text FROM events WHERE status='queued' "
+    rows = db.q(f"SELECT id, source, severity, text, data FROM events WHERE status='queued' "
                 f"AND id IN ({','.join('?' * len(obs))})", obs)
     hidden = set()
     for r in rows:
         text = str(r["text"] or "")
-        if MUTE_PERSISTS in text or text.startswith(MUTE_ENDED):
+        if MUTE_PERSISTS in text or text.startswith(MUTE_ENDED) or '"pinned"' in str(r["data"] or ""):
             continue
         if count_muted(db, r["source"], text, r["severity"], now):
             db.x("UPDATE events SET status='muted' WHERE id=? AND status='queued'", (r["id"],))
