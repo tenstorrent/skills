@@ -1035,7 +1035,11 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self._send(409, {"error": str(e)})
                 if "enabled" in body:
-                    sched.set_enabled(db, name, bool(body["enabled"]), home=timefmt.home(own))
+                    with db.tx():   # judged against the row as the file sync (before_change) left it
+                        row = db.one("SELECT * FROM schedules WHERE name=?", (name,))
+                        sched.set_enabled(db, name, bool(body["enabled"]), home=timefmt.home(own))
+                        if row and heal.tries(row, row["kind"], json.loads(row["payload"] or "{}"), bool(body["enabled"])):
+                            heal.mark_try(db, name)
                     selfreview.record_off(db, name, bool(body["enabled"]), "the web app", True)
                 if "budget_usd_day" in body:
                     v = body["budget_usd_day"]

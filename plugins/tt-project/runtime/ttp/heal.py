@@ -618,7 +618,7 @@ def check(spec: dict, state: dict, cwd: str, env: dict | None = None) -> tuple[i
     return _cap_fix_result(spec, _shell(spec["check"], cwd, max(end - time.monotonic(), 1), env))
 
 
-TRY_KEY = "heal-try"   # in a check's state: its next run is its first, judged by _judge_try
+TRY_KEY = "heal-try"   # kv TRY_KEY:<name> (in the check's state in older releases): its next run is its first (_judge_try)
 
 
 def probe_fields(spec: dict) -> dict:
@@ -627,12 +627,26 @@ def probe_fields(spec: dict) -> dict:
     return {k: spec.get(k) for k in keys}
 
 
+def tries(old: Any, kind: str, payload: dict, enabled: bool) -> bool:
+    """A schedule saved over row `old` (None: new) with `kind`, `payload` and `enabled` adds, changes (probe_fields)
+    or turns on a command's heal check: its next run is its try (mark_try)."""
+    spec = of(payload)
+    return bool(kind == "command" and enabled and spec) and (not old or not old["enabled"]
+                                       or probe_fields(spec) != _row_probe(old))
+
+
+def _row_probe(row: Any) -> dict:
+    return probe_fields(of(json.loads(row["payload"] or "{}")) or {})
+
+
+def _try_key(name: str) -> str:   # its own key: no save of a run's state (an older check's, a long fix) drops it
+    return f"{TRY_KEY}:{name}"
+
+
 def mark_try(db: DB, name: str) -> None:
-    """schedule_set added, changed or turned on this check: its next run, due now and off the daemon's loop like
-    every schedule run, is its try (_judge_try)."""
-    st = state(db, name)
-    st[TRY_KEY] = True
-    _save(db, name, st)
+    """A schedule change added, changed or turned on this check (tries): its next run, due now and off the daemon's
+    loop like every schedule run, is its try (_judge_try)."""
+    db.set_kv(_try_key(name), True)
     db.x("UPDATE schedules SET next_run=? WHERE name=?", (time.time(), name))
 
 
@@ -641,33 +655,40 @@ def broke_try(name: str, status: str) -> bool:
     return status.startswith(f"error: schedule {name!r} saved disabled")
 
 
-def _judge_try(p: Any, name: str, st: dict, rc: int, out: str) -> str:
+def _judge_try(p: Any, name: str, spec: dict, st: dict, rc: int, out: str) -> tuple[str, float | None] | None:
     """The first run of a new or changed check (mark_try). A normal exit is a low observation for the coordinator
-    (a queued event riding along with the next turn, so a turn in flight cannot drop it); any other (a missing command, a timeout) turns the
-    schedule off and raises a high one with the exit code and the check's last output line, then returns the
-    run's status ("" for a normal exit)."""
+    (a queued event riding along with the next turn, so a turn in flight cannot drop it) and None: the run goes on;
+    any other (a missing command, a timeout) turns the schedule off and raises a high one with the exit code and
+    the check's last output line, and returns the run's (status, next run). A check changed while this run of
+    `spec` went on is neither judged nor turned off: the new one runs next."""
     db, last, now = p.db, ((out or "").strip().splitlines()[-1:] or ["no output"])[0][:200], time.time()
 
     def observe(text: str, severity: str) -> None:   # each try is its own event, a repeat of the same text too
         _heal_observe(db, f"{TRY_KEY}:{name}:{hashlib.sha1(f'{text}{now}'.encode()).hexdigest()[:12]}", text, now,
                       severity, data={alerts.RIDE_ALONG: True} if severity == "low" else None)
-    _save(db, name, st)   # the try is spent, whatever it found
-    if rc in (0, 1, *UNKNOWN_RCS) or finding(rc, out):   # a user-only or recovery-off line already read as 1
-        observe(f"schedule {name!r}: its new heal check, tried once: {classify(rc, out)} (exit {rc}: {last})", "low")
-        return ""
+    normal = rc in (0, 1, *UNKNOWN_RCS) or finding(rc, out)   # a user-only or recovery-off line already read as 1
     why = (f"schedule {name!r} saved disabled: its heal check exited {rc} ({last}); a check exits 0 healthy, "
            f"1 unhealthy, 75 or 255 unknown; fix the check and schedule_set it on again")
-    try:
-        schedule.before_change(p)   # a hand edit of the file not applied yet is kept, not overwritten
-        keep_file = True
-    except ValueError:   # a broken file: the row is turned off, the file waits for its fix
-        keep_file = False
+    keep_file = True
+    if not normal:
+        try:
+            schedule.before_change(p)   # a hand edit of the file not applied yet is kept, not overwritten
+        except ValueError:   # a broken file: the row is turned off, the file waits for its fix
+            keep_file = False
     with db.tx():
+        row = db.one("SELECT payload FROM schedules WHERE name=?", (name,))
+        if not row or _row_probe(row) != probe_fields(spec):
+            return "held: its heal check changed while this run of the old one went on; the new one runs next", now
+        db.x("DELETE FROM kv WHERE key=?", (_try_key(name),))   # the try is spent, whatever it found
+        _save(db, name, st)
+        if normal:
+            observe(f"schedule {name!r}: its new heal check, tried once: {classify(rc, out)} (exit {rc}: {last})", "low")
+            return None
         schedule.set_enabled(db, name, False, home=timefmt.home(p))   # also ends its mutes
         if keep_file:
             schedule.write_file(p, f"schedule {name}: off, its heal check is broken")
         observe(why, "high")
-    return f"error: {why}"
+    return f"error: {why}", None
 
 
 def finding(rc: int, out: str) -> bool:
@@ -1115,8 +1136,8 @@ def _run(host: Any, name: str, spec: dict, now: float) -> tuple[str, float | Non
         return f"held: {held}", now + _occupancy_wait()
     rc, out = check(spec, st, cwd, env)
     rc, off, only = _flag_result(st, rc, out)
-    if st.pop(TRY_KEY, None) and (broken := _judge_try(p, name, st, rc, out)):   # a hold or running fix: kept
-        return broken, None
+    if (st.pop(TRY_KEY, None) or db.kv(_try_key(name))) and (judged := _judge_try(p, name, spec, st, rc, out)):
+        return judged
     pauseends.health_result(p, name, rc, now, pauses)
     if callable(ping := getattr(host, "_progress", None)):
         ping()

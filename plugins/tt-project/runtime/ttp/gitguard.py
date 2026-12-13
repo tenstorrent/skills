@@ -502,19 +502,21 @@ def notes_commit(globals_: list[str], rest: list[str], base: str) -> bool:
     return only and _notes_paths(paths, cwd, base)
 
 
-def notes_add(globals_: list[str], rest: list[str], base: str) -> bool:
-    """`git add [-f] [--] <paths>`, the staging step of a new notes file that `commit --only` then commits: no
-    other option (-A, -u, -p, --pathspec-from-file ...), every path a literal file (never a folder, which would
-    stage all under it) under notes_commit's rules."""
+def notes_add(globals_: list[str], rest: list[str], base: str) -> str | None:
+    """`git add [-f] [--] <paths>`, the staging step of a new notes file that `commit --only` then commits, with no
+    other option (-A, -u, -p, --pathspec-from-file ...) and every path under notes_commit's rules: "" when each is a
+    literal file, else the first folder (it would stage all under it); None for any other add."""
     cwd = _git_cwd(globals_)
     if cwd is None:
-        return False
+        return None
     dashes = rest.index("--") if "--" in rest else len(rest)
     opts = rest[:dashes]
     if any(a not in ("-f", "--force") and a.startswith("-") for a in opts):
-        return False
+        return None
     paths = [a for a in opts if not a.startswith("-")] + rest[dashes + 1:]
-    return not any(os.path.isdir(os.path.join(cwd, a)) for a in paths) and _notes_paths(paths, cwd, base)
+    if not _notes_paths(paths, cwd, base):
+        return None
+    return next((a for a in paths if os.path.isdir(os.path.join(cwd, a))), "")
 
 
 def _git_cwd(globals_: list[str]) -> str | None:
@@ -557,8 +559,10 @@ def root_refusal(real: str, args: list[str], env: dict) -> str:
         return ""
     if os.path.realpath(top.stdout.strip()) != os.path.realpath(str(Path(base).parent)):
         return ""
-    if (sub == "commit" and notes_commit(globals_, rest, base)) or (sub == "add" and notes_add(globals_, rest, base)):
+    if sub == "commit" and notes_commit(globals_, rest, base):
         return ""
+    if sub == "add" and (folder := notes_add(globals_, rest, base)) is not None:
+        return folder and f"git add refused: give file paths, not a directory: {folder}"
     return f"git {sub} refused: {ROOT_REFUSAL}"
 
 

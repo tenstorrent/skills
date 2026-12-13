@@ -109,8 +109,12 @@ def test_a_root_run_stages_and_commits_a_new_tt_project_notes_file(env, tmp_path
     (notes / "run.sh").write_text("x\n")
     assert _root_git(p, tmp_path, "add", "-f", "t123/run.sh", cwd=p.base).returncode == 0
     assert _root_git(p, tmp_path, "-C", str(p.base), "add", "--force", "--", "t123/NOTES.md").returncode == 0
-    assert _root_git(p, tmp_path, "add", "-f", "t123", cwd=p.base).returncode == 1
-    assert _root_git(p, tmp_path, "add", "-f", str(notes)).returncode == 1
+    # A folder of notes is refused by name, not as a branch change in the project root.
+    for args, cwd in ((("add", "-f", "t123"), p.base), (("add", "-f", str(notes)), None),
+                      (("add", "-f", "--", str(new), str(notes)), None)):
+        r = _root_git(p, tmp_path, *args, cwd=cwd)
+        assert r.returncode == 1 and "give file paths, not a directory:" in r.stderr, (args, r.stderr)
+        assert "project root" not in r.stderr
 
 
 def test_a_root_run_add_outside_tt_project_notes_stays_refused(env, tmp_path):
@@ -128,7 +132,7 @@ def test_a_root_run_add_outside_tt_project_notes_stays_refused(env, tmp_path):
     for args in (("add", "-A"), ("add", "."), ("add", "-u"), ("add", "-p"), ("add", "--all", "--", ok),
                  ("add", "-f", "-fA", ok), ("add", "-f"), ("add", "-f", "--"), ("add", "--pathspec-from-file=f"),
                  ("add", "-f", "--", ok, "outside.md"), ("add", "-f", str(p.root / "outside.md")),
-                 ("add", "-f", str(p.base)), ("add", "-f", str(notes)), ("add", "-f", "--", str(notes / "*")), ("add", "-f", ":(top)outside.md"),
+                 ("add", "-f", str(p.base)), ("add", "-f", "--", str(notes / "*")), ("add", "-f", ":(top)outside.md"),
                  ("add", "-f", str(notes / ".." / ".." / "outside.md")), ("add", "-f", "link.md"),
                  ("-c", "core.hooksPath=x", "add", "-f", ok),
                  *(("add", "-f", str(p.base / sub / "f.md")) for sub in ("harness", "state", "worktrees")),

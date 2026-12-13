@@ -667,3 +667,31 @@ def test_task_job_count_counts_remote_jobs_whose_host_answered(env):
     assert claimcheck.check(p, f"Task #{tid} is running on the box.")[1] == []
     meta.write_text(json.dumps({"host": "box-a", "path": "/x/soak.rc", "probe": {"state": "unreachable"}}))
     assert jobstop.task_job_count(p, tid) == 0
+
+
+@pytest.mark.parametrize("text_only", [False, True])
+def test_a_coordinator_runs_claim_probes_run_before_its_finish_transaction(env, tmp_path, monkeypatch, text_only):
+    from ttp import claimcheck
+    from ttp import daemon as dm
+    from ttp.providers import fake
+    p = make(env)
+    run_dir = tmp_path / "coord-run"
+    run_dir.mkdir()
+    acts = [{"type": "reply", "text": "The smoke test is running on the box.", "chat": "c1",
+             "claims": [{"text": "smoke test is running", "expect": "false"}]}]
+    (run_dir / "output.jsonl").write_text(json.dumps({"actions": acts, "_cost": 0.25}))
+    (run_dir / "exit.json").write_text(json.dumps({"rc": 0, "ended": time.time()}))
+    p.db.x("INSERT INTO runs(role,provider,started,status,dir,boot_id,note) VALUES(?,?,?,?,?,?,?)",
+           ("coordinator", "fake", time.time(), "running", str(run_dir), "x", "{}"))
+    real, locked = claimcheck._probe, []
+
+    def probe(p_, *a, **kw):
+        locked.append(p_.db.conn.in_transaction)
+        return real(p_, *a, **kw)
+    monkeypatch.setattr(claimcheck, "_probe", probe)
+    if text_only:   # a provider with no structured output: the answer is parsed from its final text
+        parse = fake.Fake.parse
+        monkeypatch.setattr(fake.Fake, "parse", lambda self, *a: setattr(u := parse(self, *a), "structured", None) or u)
+    dm.Daemon(p.base).reap_runs()
+    assert locked == [False]
+    assert _cc_sent(p)[-1] == "The smoke test is running on the box.\n\nUnverified: 1 status claim did not hold"

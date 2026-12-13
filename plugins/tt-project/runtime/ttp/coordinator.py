@@ -4641,11 +4641,9 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 else:
                     raise ValueError(f"schedule_set {a.get('name')!r} rejected: `kind` must be llm or command")
                 every_s = sched.parse_every(a.get("every") or (old["every_s"] if old else "1d"))
-                try_heal = False   # a new, changed or turned-on check: its next run, due now, is its try
                 if kind == "command" and payload.get("heal"):   # a kept block too: `healthy_every` >= `every`
-                    spec = heal.validate(payload["heal"], f"schedule_set {a.get('name')!r} rejected: `heal`", every_s)
-                    try_heal = enabled and (not old or not old["enabled"]
-                                            or heal.probe_fields(spec) != heal.probe_fields(heal.of(kept) or {}))
+                    heal.validate(payload["heal"], f"schedule_set {a.get('name')!r} rejected: `heal`", every_s)
+                try_heal = heal.tries(old, kind, payload, enabled)
                 if str(a.get("every") or "").strip().isdigit():   # bare seconds: echo what was understood
                     notes.append(f"schedule_set {a['name']!r}: every {every_s} s")
                 sched.upsert(db, a["name"], kind, every_s,

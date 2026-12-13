@@ -7417,6 +7417,13 @@ class Daemon:
             left_head = self._branch_head(dict(t_row))
         if r["role"] == "worker" and status == "ok":
             self._prewrite(r, run_dir)
+        answer = _coord_answer(usage, note) if r["role"] == "coordinator" else None
+        if answer and isinstance(answer[0], dict) and (status == "ok" or answer[1] == "answer") \
+                and not coordroute.lane_of(note):   # a routine lane turn sends no reply of its own
+            try:   # before the finish transaction: a claim's probe never holds the write lock
+                claimcheck.prerun(p, answer[0].get("actions"), self._probe_env())
+            except Exception:
+                log(p, "claimcheck: claim probes not run\n" + traceback.format_exc())
         # The run's end, its spend and what it did to its task commit together: a daemon stopped
         # half way leaves the run "running", and the next tick processes it again from disk.
         for rnd in self._finish_rounds(r["task"] or 0):
@@ -7460,7 +7467,7 @@ class Daemon:
                                f"Log in once on that machine ({prov.login_hint}). Nothing starts on it until then; "
                                f"work resumes by itself once a login check passes, and queued work is kept.")
                 if r["role"] == "coordinator":
-                    self._finish_coordinator(r, usage, status, note)
+                    self._finish_coordinator(r, usage, status, note, answer)
                 else:
                     # Before the hand-off, so its note on the root's dirty paths (_note_dirty_main) skips
                     # what this alert already reported.
@@ -7576,27 +7583,23 @@ class Daemon:
         except Exception:
             log(self.p, f"run {r['id']}: coordinator write check failed\n" + traceback.format_exc())
 
-    def _finish_coordinator(self, r: dict, usage, status: str, note: dict) -> None:
+    def _finish_coordinator(self, r: dict, usage, status: str, note: dict,
+                            answer: tuple[Any, str] | None = None) -> None:
         db = self.p.db
         if status == "timeout":
             details = note.get("turn") or {}
             log(self.p, f"coordinator run {r['id']} timed out: " + json.dumps(details, sort_keys=True))
             db.set_kv("last_coordinator_timeout", {"run": r["id"], "at": time.time(), **details})
-        out = usage.structured if isinstance(usage.structured, dict) else last_json_object(usage.final_text or "")
-        if note.get("not_waste") == "answer":
-            # Its budget ran out on its whole final answer: apply it (validated like any), not rerun the batch.
+        out, came = answer or _coord_answer(usage, note)   # the copy prerun checked (a text answer parses anew)
+        if came == "answer":   # applied (validated like any), not rerun the batch
             log(self.p, f"coordinator run {r.get('id')}: over its budget on its final answer; applying its "
-                        f"{len(usage.answer['actions'])} actions")
-            out, status = usage.answer, "ok"
+                        f"{len(out['actions'])} actions")
+            status = "ok"
             if isinstance((note.get("turn") or {}).get("session"), dict):   # its session resumes, told it was applied
                 note["turn"]["session"] = {**note["turn"]["session"], "salvaged": len(out["actions"])}
-        if not isinstance((out or {}).get("actions"), list) \
-                and isinstance((early := last_json_object(getattr(usage, "actions_text", "") or "")), dict) \
-                and isinstance(early.get("actions"), list):
-            # Its actions were in an earlier message and it ended on prose: apply them, not lose the batch.
+        elif came == "early":
             log(self.p, f"coordinator run {r.get('id')}: no actions in its output; applying the "
-                        f"{len(early['actions'])} in its newest earlier message that held them")
-            out = early
+                        f"{len(out['actions'])} in its newest earlier message that held them")
         actions = (out or {}).get("actions")
         lane = coordroute.lane_of(note)
         try:
@@ -7648,10 +7651,6 @@ class Daemon:
         default_chat = note.get("default_chat")
         applied: list = []
         held: list = []   # replies the chat digest held: applied, yet they answer no order
-        try:   # before the batch's transaction: a claim's probe never holds the write lock
-            claimcheck.prerun(self.p, actions, self._probe_env())
-        except Exception:
-            log(self.p, "claimcheck: claim probes not run\n" + traceback.format_exc())
         skip, on_action = self._coord_journal(r)
         try:
             problems = coord.apply(self.p, actions, default_chat=default_chat,
@@ -25872,6 +25871,19 @@ class _Ended:
     @staticmethod
     def poll() -> int:
         return 0
+
+
+def _coord_answer(usage, note: dict) -> tuple[Any, str]:
+    """A coordinator run's answer and where it came from: 'answer' (its budget ran out on its whole final answer),
+    'early' (it ended on prose: its newest earlier message holding actions) or 'final' (its output)."""
+    if note.get("not_waste") == "answer":
+        return usage.answer, "answer"
+    out = usage.structured if isinstance(usage.structured, dict) else last_json_object(usage.final_text or "")
+    if not isinstance((out or {}).get("actions"), list) \
+            and isinstance((early := last_json_object(getattr(usage, "actions_text", "") or "")), dict) \
+            and isinstance(early.get("actions"), list):
+        return early, "early"
+    return out, "final"
 
 
 def _read_result(path: Path) -> dict | None:

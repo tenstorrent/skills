@@ -153,7 +153,7 @@ def test_schedule_set_tries_a_new_changed_or_turned_on_heal_check_once_and_disab
     def put(name, block=None, **kw):
         assert coord.apply(p, [{"type": "schedule_set", "name": name, "kind": "command", "every": "10m",
                                 **({"heal": block} if block else {}), **kw}]) == []
-        return heal.TRY_KEY in heal.state(p.db, name)
+        return bool(p.db.kv(heal._try_key(name)))
 
     def tick():   # the daemon's own schedule run, off its loop: the try is the check's next run, due now
         seen = p.db.one("SELECT COALESCE(MAX(id), 0) n FROM events")["n"]
@@ -181,7 +181,7 @@ def test_schedule_set_tries_a_new_changed_or_turned_on_heal_check_once_and_disab
     assert coord.apply(p, [{"type": "noop", "why": "unrelated"}]) == []
     held = p.db.q("SELECT * FROM events WHERE status='queued' AND text LIKE '%tried once%'")
     assert len(held) == 4 and all(alerts.rides_along(e) for e in held)   # and starts no turn of its own
-    assert tries() == 1 and on("u75") and on("u255") and not heal.state(p.db, "svc").get(heal.TRY_KEY)
+    assert tries() == 1 and on("u75") and on("u255") and not p.db.kv(heal._try_key("svc"))
     assert put("token", {"check": "echo 'ttp-heal: user-only token expired'; exit 2"})
     assert tick() == ["schedule 'token': its new heal check, tried once: unhealthy, only the user can act (token "
                       "expired) (exit 1: ttp-heal: user-only token expired)"] and on("token")
@@ -209,7 +209,7 @@ def test_schedule_set_tries_a_new_changed_or_turned_on_heal_check_once_and_disab
     assert tried == ["http://localhost:1/a", "http://localhost:1/b"]
     monkeypatch.setattr(heal, "_occupied", lambda *_: "a live stream holds it")
     assert put("web", dict(web, url="http://localhost:1/c")) and tick() == []
-    assert heal.state(p.db, "web").get(heal.TRY_KEY) and tried[-1] == "http://localhost:1/b"
+    assert p.db.kv(heal._try_key("web")) and tried[-1] == "http://localhost:1/b"
     monkeypatch.setattr(heal, "_occupied", real[1])
     p.db.x("UPDATE schedules SET next_run=0 WHERE name='web'")
     assert tick() == ["schedule 'web': its new heal check, tried once: healthy (exit 0: 200)"]
@@ -232,7 +232,8 @@ def test_a_broken_heal_try_keeps_a_pending_hand_edit_of_schedules_json(env):
     rows = json.loads(path.read_text())
     next(r for r in rows if r["name"] == "other")["description"] = "edited by hand"
     path.write_text(json.dumps(rows, indent=2) + "\n")
-    status = heal._judge_try(p, "broken", {}, 127, "starting\nno-such-probe-cmd: not found")
+    spec = heal.validate({"check": "no-such-probe-cmd"})
+    status, _ = heal._judge_try(p, "broken", spec, {}, 127, "starting\nno-such-probe-cmd: not found")
     assert status.startswith("error: schedule 'broken' saved disabled: its heal check exited 127 (no-such-probe-cmd")
     kept = {r["name"]: r for r in json.loads(path.read_text())}
     assert kept["other"]["description"] == "edited by hand" and kept["broken"]["enabled"] is False
@@ -240,10 +241,162 @@ def test_a_broken_heal_try_keeps_a_pending_hand_edit_of_schedules_json(env):
     # A broken file is left for its fix; the row is still turned off and the observation still raised.
     sched.upsert(p.db, "broken2", "command", "10m", payload={"heal": {"check": "no-such-probe-cmd"}})
     path.write_text("{not json")
-    assert heal._judge_try(p, "broken2", {}, 124, "timed out after 1 s").startswith("error:")
+    assert heal._judge_try(p, "broken2", spec, {}, 124, "timed out after 1 s")[0].startswith("error:")
     assert path.read_text() == "{not json"
     assert not p.db.one("SELECT enabled FROM schedules WHERE name='broken2'")["enabled"]
     assert p.db.one("SELECT COUNT(*) n FROM events WHERE fingerprint LIKE ?", (f"{heal.TRY_KEY}:%",))["n"] == 2
+
+
+def test_a_heal_try_an_older_release_kept_in_the_checks_state_is_still_judged(env):
+    from ttp import daemon as dm
+    from ttp import heal
+    from ttp import schedule as sched
+    p = make(env)
+    sched.upsert(p.db, "broken", "command", "10m", payload={"heal": {"check": "no-such-probe-cmd"}})
+    heal._save(p.db, "broken", {heal.TRY_KEY: True})   # pending at upgrade, in the check's state
+    p.db.x("UPDATE schedules SET next_run=? WHERE name='broken'", (time.time() - 1,))
+    dm.Daemon(p.base).run_schedules()
+    assert not p.db.one("SELECT enabled FROM schedules WHERE name='broken'")["enabled"]
+    assert heal.TRY_KEY not in heal.state(p.db, "broken")
+
+
+@pytest.mark.parametrize("rc,spent", [(127, False), (0, False), (0, True)])
+def test_a_heal_try_of_a_check_changed_while_it_ran_keeps_the_new_try_and_the_schedule_on(env, monkeypatch, rc, spent):
+    from ttp import coordinator as coord
+    from ttp import daemon as dm
+    from ttp import heal
+    from ttp.project import Project
+    p = make(env)
+    d = dm.Daemon(p.base)
+
+    def put(check, q=p):
+        assert coord.apply(q, [{"type": "schedule_set", "name": "svc", "kind": "command", "every": "10m",
+                                "heal": {"check": check}}]) == []
+
+    put("old-check")
+    if spent:   # the old check's try is spent: this is a normal run of it
+        p.db.x("DELETE FROM kv WHERE key=?", (heal._try_key("svc"),))
+    ran, real = [], heal.check
+
+    def check(spec, *a):   # the old check is still running when schedule_set saves a new one
+        ran.append(spec["check"])
+        if spec["check"] == "old-check":
+            put("new-check", Project(p.base))   # the check runs off the tick, in its own thread
+            return rc, "old-check: not found" if rc else "fine"
+        return 0, "fine"
+    monkeypatch.setattr(heal, "check", check)
+    d.run_schedules()
+    assert ran == ["old-check"]
+    assert p.db.one("SELECT enabled FROM schedules WHERE name='svc'")["enabled"]
+    assert p.db.kv(heal._try_key("svc"))
+    assert not p.db.q("SELECT 1 FROM events WHERE fingerprint LIKE ?", (f"{heal.TRY_KEY}:svc:%",))
+    assert p.db.one("SELECT next_run FROM schedules WHERE name='svc'")["next_run"] <= time.time()
+    d.run_schedules()
+    assert ran == ["old-check", "new-check"] and not p.db.kv(heal._try_key("svc"))
+    texts = [e["text"] for e in p.db.q("SELECT text FROM events WHERE fingerprint LIKE ?", (f"{heal.TRY_KEY}:svc:%",))]
+    assert texts == ["schedule 'svc': its new heal check, tried once: healthy (exit 0: fine)"]
+    monkeypatch.setattr(heal, "check", real)
+
+
+def test_a_heal_try_of_a_schedule_removed_while_it_ran_raises_nothing(env, monkeypatch):
+    from ttp import coordinator as coord
+    from ttp import daemon as dm
+    from ttp import heal
+    from ttp.project import Project
+    p = make(env)
+    assert coord.apply(p, [{"type": "schedule_set", "name": "svc", "kind": "command", "every": "10m",
+                            "heal": {"check": "old-check"}}]) == []
+
+    def check(spec, *a):   # the schedule is removed while its first (broken) run goes on
+        Project(p.base).db.x("DELETE FROM schedules WHERE name='svc'")
+        return 127, "old-check: not found"
+    monkeypatch.setattr(heal, "check", check)
+    dm.Daemon(p.base).run_schedules()
+    assert not p.db.q("SELECT 1 FROM events WHERE fingerprint LIKE ?", (f"{heal.TRY_KEY}:svc:%",))
+    assert not p.db.q("SELECT 1 FROM schedules WHERE name='svc'")
+
+
+def test_a_heal_check_changed_while_its_fix_ran_keeps_its_try(env, monkeypatch):
+    from ttp import coordinator as coord
+    from ttp import daemon as dm
+    from ttp import heal
+    from ttp.project import Project
+    p = make(env)
+    d = dm.Daemon(p.base)
+
+    def put(check, q=p):
+        assert coord.apply(q, [{"type": "schedule_set", "name": "svc", "kind": "command", "every": "10m",
+                                "heal": {"check": check, "fix": "true", "grace_s": 0}}]) == []
+
+    put("exit 1")
+    p.db.x("DELETE FROM kv WHERE key=?", (heal._try_key("svc"),))   # its try spent: a normal run that fixes
+    real, fixed = heal.run_fix, []
+
+    def run_fix(*a):   # the fix runs off the tick, in its own thread, when the new check is saved
+        fixed.append(1)
+        put("echo new", Project(p.base))
+        return real(*a)
+    monkeypatch.setattr(heal, "run_fix", run_fix)
+    d.run_schedules()
+    assert fixed and p.db.kv(heal._try_key("svc"))
+
+
+def test_a_hand_edit_of_schedules_json_tries_a_new_changed_or_turned_on_heal_check(env):
+    from ttp import heal
+    from ttp import schedule as sched
+    p = make(env)
+    sched.upsert(p.db, "svc", "command", "10m", payload={"command": "true"})
+    assert sched.write_file(p, "schedules: test", create=True)
+    path = sched.file_path(p)
+
+    def edit(**kw):
+        rows = json.loads(path.read_text())
+        row = next(r for r in rows if r["name"] == "svc")
+        for k, v in kw.items():
+            if k == "heal":
+                row.setdefault("payload", {})["heal"] = v
+            else:
+                row[k] = v
+        path.write_text(json.dumps(rows, indent=2) + "\n")
+        sched.sync_file(p)
+        tried = bool(p.db.kv(heal._try_key("svc")))
+        p.db.x("DELETE FROM kv WHERE key=?", (heal._try_key("svc"),))
+        return tried
+
+    assert edit(heal={"check": "echo a"})   # a new heal block
+    assert not edit(heal={"check": "echo a", "grace_s": 60}) and not edit(description="unrelated")
+    assert edit(heal={"check": "echo b", "grace_s": 60})   # a changed check
+    assert not edit(enabled=False) and edit(enabled=True)   # turned back on
+
+
+@needs_sockets
+def test_the_web_apps_enable_tries_a_heal_check(env):
+    from ttp import heal
+    from ttp import schedule as sched
+    from ttp import web
+    p = make(env)
+    sched.upsert(p.db, "svc", "command", "10m", payload={"heal": {"check": "echo a"}}, enabled=False)
+    sched.upsert(p.db, "plain", "command", "10m", payload={"command": "true"}, enabled=False)
+    port = _start_web(p)
+
+    def call(name, enabled):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/schedule/{name}", method="POST",
+                                     data=json.dumps({"enabled": enabled}).encode(),
+                                     headers={"X-TTP-Token": web.token(p), "Content-Type": "application/json"})
+        for _ in range(50):
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status
+            except urllib.error.HTTPError:
+                raise
+            except OSError:
+                time.sleep(0.1)
+
+    assert call("svc", True) == 200 and p.db.kv(heal._try_key("svc"))
+    assert p.db.one("SELECT next_run FROM schedules WHERE name='svc'")["next_run"] <= time.time()
+    assert call("plain", True) == 200 and not p.db.kv(heal._try_key("plain"))
+    p.db.x("DELETE FROM kv WHERE key=?", (heal._try_key("svc"),))
+    assert call("svc", True) == 200 and not p.db.kv(heal._try_key("svc"))   # already on: no try
 
 
 def test_heal_dead_service_is_fixed_without_coordinator_turns_or_asks(env):

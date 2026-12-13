@@ -193,7 +193,7 @@ def _opt(args: list[str], short: str, long: str) -> list[str]:
 
 def _slurm_calls(segments: list[list[str]]):
     """(ssh prefix or [], the slurm call's words) for each SLURM_PROGS call, also inside ssh's command."""
-    from . import devq, hook, pathguard
+    from . import hook, pathguard
     for s in segments:
         name = os.path.basename(s[0]) if s else ""
         if name in SLURM_PROGS:
@@ -343,7 +343,7 @@ def _scancel_callers(command) -> bool | None:
 
 
 def _slurm(command, segments, cfg, cwd, env) -> str | None:
-    from . import devq, hook, pathguard
+    from . import hook, pathguard
     g = cfg.get("guards") or {}
     if not g.get("slurm"):
         return None
@@ -520,7 +520,7 @@ def undo_steps(undo: str) -> tuple:
     `< file` redirects (_stdin_files), which the segments drop; feed is that of the undo's part holding the
     step's words (_undo_parts). () when no step names an operand, a stdin file or a program by
     path: nothing distinctive is left to match, so the rule does not match the entry at all (it fails open)."""
-    from . import devq, hook, pathguard
+    from . import hook, pathguard
     stdin = tuple(_norm(f) for f in _stdin_files(undo))
     parts = _undo_parts(undo)
     steps = tuple((w, stdin if not n else (), next((k for ws, _, k in parts if set(w) <= set(ws)), ""))

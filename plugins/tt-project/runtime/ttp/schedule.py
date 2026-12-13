@@ -573,7 +573,7 @@ def sync_file(p: Any, force: bool = False) -> tuple[bool, str | None]:
         entries = parse_file(raw, {r["name"] for r in db.q("SELECT name FROM schedules")})
     except ValueError as e:
         return False, f"{FILE}: {e}"
-    from . import selfreview
+    from . import heal, selfreview
     with db.tx():
         # A file edit that changes daily-review's state is the user's record of the switch: the daemon
         # cannot tell who committed it, and the coordinator, web app and self-review check record their
@@ -582,8 +582,11 @@ def sync_file(p: Any, force: bool = False) -> tuple[bool, str | None]:
         # of the file counts as the user's word.
         row = db.one("SELECT enabled FROM schedules WHERE name=?", (selfreview.NAME,))
         for e in entries:
+            old = db.one("SELECT * FROM schedules WHERE name=?", (e["name"],))
             upsert(db, e["name"], e["kind"], e["every"], e.get("at") or None, e.get("enabled", True),
                    e.get("budget_usd_day"), e.get("description", ""), e.get("payload", {}), timefmt.home(p))
+            if heal.tries(old, e["kind"], e.get("payload", {}), e.get("enabled", True)):
+                heal.mark_try(db, e["name"])
         names = [e["name"] for e in entries]
         mine = [bool(e.get("enabled", True)) for e in entries if e["name"] == selfreview.NAME]
         if row and not mine:
