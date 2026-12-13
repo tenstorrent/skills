@@ -352,7 +352,7 @@ def setting_ok(key: str, v) -> bool:
             and (key != "keep_releases" or v == int(v)))
 
 
-def _setting(key: str, default: float) -> float:
+def _release_setting(key: str, default: float) -> float:
     from .project import load_account_settings
     v = load_account_settings().get("setup", {}).get(key)
     return v if setting_ok(key, v) else default
@@ -371,7 +371,7 @@ def prunable_releases(keep_n: int | None = None) -> tuple[list[tuple[Path, str]]
     from . import uninstall
     lib = HOME_DIR / "lib"
     if keep_n is None:
-        keep_n = int(_setting("keep_releases", KEEP_RELEASES))
+        keep_n = int(_release_setting("keep_releases", KEEP_RELEASES))
     rels = sorted((d for d in (lib.iterdir() if lib.is_dir() else ())
                    if _num(d.name) and d.name[0].isdigit() and d.is_dir() and not d.is_symlink() and _plugin_root(d)),
                   key=lambda d: _num(d.name), reverse=True)
@@ -387,7 +387,7 @@ def prunable_releases(keep_n: int | None = None) -> tuple[list[tuple[Path, str]]
         why.setdefault(runtime_version(root / FOLDER / "harness" / "runtime"), f"harness of {name}")
     for v in _unit_versions():
         why.setdefault(v, "run by a service")
-    hours, live = _setting("keep_releases_hours", KEEP_RELEASES_HOURS), _live_pids()
+    hours, live = _release_setting("keep_releases_hours", KEEP_RELEASES_HOURS), _live_pids()
     kept, gone = [], []
     for i, d in enumerate(rels):
         try:
