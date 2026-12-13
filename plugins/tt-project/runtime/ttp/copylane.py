@@ -8,7 +8,12 @@ like this (config copy.*, handed to the copy as TTP_COPY_* by env()); config cop
 flag copy_lane or the project turns it on:
 - every such copy gets a rate cap (copy.rate_kbps, default 250 KB/s: rsync --bwlimit unless the caller set
   a lower one; scp -l) so logins keep working, and rsync --partial, with a retry loop that resumes after
-  a cut (rsync exit 10, 12, 30, 35, 255);
+  a cut (rsync exit 10, 12, 30, 35, 255). A try that ran past the login (CUT_S seconds or more) was cut mid-copy:
+  before the next try the copy waits for the route to answer again (a BatchMode ssh `true` every POLL_ROUTE_S, up to
+  copy.reconnect_s, default 300 s; 0 keeps the fixed backoff), so a bridge drop of a minute no longer ends it, and
+  prints one line per resume (the try, and the MB on the far side of an upload). Such waits and cuts do not use up the
+  tries a failing login gets (3 for exit 255, 8 in all); after copy.reconnect_s with no answer the copy ends with the
+  last exit code;
 - an upload that would send over copy.bulk_mb (default 50 MB) also takes one of copy.slots host-wide slots
   (default 1) in arrival order, for all projects; it never times out into running anyway. A tree over that size
   on the local files is sized again by an rsync dry run (the size of the files that differ, a changed big file counting whole, under the same rate cap): a small
@@ -60,6 +65,7 @@ from . import netwait, timefmt, util
 ENV_LANE, ENV_SLOTS, ENV_BULK, ENV_RATE = "TTP_COPY_LANE", "TTP_COPY_SLOTS", "TTP_COPY_BULK_MB", "TTP_COPY_RATE_KBPS"
 ENV_SMALL = "TTP_COPY_SMALL_MB"   # copy.small_mb: the largest copy that takes the small turn
 ENV_SLICE = "TTP_COPY_SLICE_S"   # copy.slice_s: how long a copy may hold a slot while another waits
+ENV_RECONNECT = "TTP_COPY_RECONNECT_S"   # copy.reconnect_s: how long a cut copy waits for its route to answer again
 ENV_PUBLIC = "TTP_COPY_PUBLIC_FETCH"   # copy.public_fetch: let the target box download a public file itself
 ENV_SITES = "TTP_COPY_SITES"   # JSON {site: [host, ...]} from copy.sites, always set so a reload can empty it
 TRUST_OK_S = 3600   # a box-to-box login check that worked is kept this long
@@ -85,6 +91,7 @@ YIELDED = -1000   # _retrying: the copy stopped at the end of its slice and resu
 YIELD_GRACE_S = 30   # an rsync told to stop gets this long to write its partial file before it is killed
 RETRY_RC = (10, 12, 30, 35, 255)   # rsync: socket I/O, protocol stream, timeout, connection and ssh errors
 TRIES, POLL_S, BACKOFF_S = 8, 2.0, 5.0
+RECONNECT_S, CUT_S, POLL_ROUTE_S, MAX_CUTS = 300, 5.0, 10.0, 40   # a try shorter than CUT_S never got past its login
 RSYNC_VALUE_LONG = {"--rsh", "--bwlimit", "--partial-dir", "--exclude", "--include", "--filter", "--files-from",
                     "--exclude-from", "--include-from", "--log-file", "--rsync-path", "--timeout", "--port",
                     "--compare-dest", "--copy-dest", "--link-dest", "--backup-dir", "--suffix", "--temp-dir",
@@ -102,7 +109,7 @@ SCP_VALUE_SHORT = "PilFcJoSD"
 def env(cfg: dict | None) -> dict[str, str]:
     """The variables a run's or command's environment carries for a copy (config copy.*): the lane
     switch, the host-wide slots, the upload size (MB) over which a copy queues, the largest one (MB) the small turn takes,
-    the rate cap (KB/s), the slice (s) and the sites."""
+    the rate cap (KB/s), the slice (s), the reconnect wait (s) and the sites."""
     c = (cfg or {}).get("copy")
     c = c if isinstance(c, dict) else {}
     out = {ENV_LANE: "1" if str(c.get("lane", False)).strip().lower() in ("1", "true", "on", "yes") else "0",
@@ -111,6 +118,7 @@ def env(cfg: dict | None) -> dict[str, str]:
            ENV_SMALL: str(int(util.num_in(c.get("small_mb", SMALL_MB), 0, 10 ** 7, SMALL_MB))),
            ENV_RATE: str(int(util.num_in(c.get("rate_kbps", RATE_KBPS), 0, 10 ** 7, RATE_KBPS))),
            ENV_SLICE: str(int(util.num_in(c.get("slice_s", SLICE_S), 0, 10 ** 7, SLICE_S))),
+           ENV_RECONNECT: str(int(util.num_in(c.get("reconnect_s", RECONNECT_S), 0, 10 ** 7, RECONNECT_S))),
            ENV_PUBLIC: "1" if str(c.get("public_fetch", True)).strip().lower() in ("1", "true", "on", "yes") else "0"}
     sites = c.get("sites")
     sites = {str(k): [h for h in v if isinstance(h, str)] for k, v in sites.items() if isinstance(v, list)} \
@@ -689,18 +697,56 @@ def _rsync_once(argv: list[str], over=None) -> int:
         return 0 if proc.returncode == 0 else YIELDED
 
 
-def _retrying(argv: list[str], tries: int, over=None) -> int:
+def _await_route(ssh: list[str], host: str, limit_s: float) -> float | None:
+    """Wait until `host` answers a BatchMode ssh `true`, probing every POLL_ROUTE_S for at most `limit_s`; the seconds
+    waited, None when it never answered."""
+    start = time.monotonic()
+    while True:
+        r = _ssh_run(ssh, host, ["true"], 2 * TRUST_CONNECT_S)
+        if r is not None and r.returncode == 0:
+            return time.monotonic() - start
+        if time.monotonic() - start >= limit_s:
+            return None
+        time.sleep(POLL_ROUTE_S)
+
+
+def _far_mb(ssh: list[str], host: str, path: str) -> str:
+    """` (N MB already there)` from the size of the upload's target on its host, empty when unknown."""
+    r = _ssh_run(ssh, host, ["du", "-sk", "--", path], 2 * TRUST_CONNECT_S)
+    kb = r.stdout.split()[:1] if r is not None and r.returncode == 0 else []
+    return f" ({int(kb[0]) / 1024:.0f} MB already there)" if kb and kb[0].isdigit() else ""
+
+
+def _retrying(argv: list[str], tries: int, over=None, route: tuple[list[str], str, str | None] | None = None) -> int:
     """Run `argv`; after a cut transport run it again (it resumes) up to `tries` times in all; the last exit code.
-    YIELDED when `over()` stopped it (_rsync_once)."""
-    for n in range(1, tries + 1):
+    YIELDED when `over()` stopped it (_rsync_once). A try that ran CUT_S or longer was cut mid-copy, not refused at
+    the login: with copy.reconnect_s set and a `route` (ssh words, host, an upload's target path on it), the next try
+    waits for the host to answer again (a drop of the bridge lasts a minute, a login that fails does not come back).
+    A cut then counts toward MAX_CUTS, not `tries`; `tries` (3 for exit 255) counts the tries that failed at once."""
+    reconnect_s, quick, tool = _setting(ENV_RECONNECT, RECONNECT_S), 0, os.path.basename(argv[0])
+    for n in range(1, tries + MAX_CUTS + 1):
+        start = time.monotonic()
         rc = _rsync_once(argv, over)
         if rc == YIELDED:
             return rc
         rc = 128 - rc if rc < 0 else rc   # killed by a signal: the shell's 128+signal
-        if rc not in RETRY_RC or n == tries or rc == 255 and n == 3:   # a login that fails is not worth 8 tries
+        if rc not in RETRY_RC:
             return rc
-        print(f"ttp copy: {argv[0]} cut (exit {rc}); resuming, try {n + 1} of {tries}", file=sys.stderr, flush=True)
-        time.sleep(min(BACKOFF_S * n, 6 * BACKOFF_S))
+        cut = bool(reconnect_s and route) and time.monotonic() - start >= CUT_S
+        quick = 0 if cut else quick + 1
+        if quick == tries or rc == 255 and quick == 3 or n == tries + MAX_CUTS:   # a login that fails is not worth 8 tries
+            return rc
+        if not cut:
+            print(f"ttp copy: {tool} cut (exit {rc}); resuming, try {n + 1}", file=sys.stderr, flush=True)
+            time.sleep(min(BACKOFF_S * quick, 6 * BACKOFF_S))
+            continue
+        ssh, host, target = route
+        if (waited := _await_route(ssh, host, reconnect_s)) is None:
+            print(f"ttp copy: {tool} cut (exit {rc}) and {host} did not answer for {reconnect_s} s; giving up",
+                  file=sys.stderr, flush=True)
+            return rc
+        print(f"ttp copy: {tool} cut (exit {rc}); {host} answers again after {waited:.0f} s; resuming, try {n + 1}"
+              f"{_far_mb(ssh, host, target) if target else ''}", file=sys.stderr, flush=True)
     return rc
 
 
@@ -728,8 +774,9 @@ def run(tool: str, args: list[str]) -> int:
     direct = box_to_box(tool, args, ops, given, ssh)
     if direct == []:
         return NO_TRUST
+    route = (ssh, next(h for h in hosts if h), None)   # a cut copy waits for this host (the source box, when direct)
     if direct:
-        return _retrying(direct, TRIES)
+        return _retrying(direct, TRIES, route=route)
     if not any(crosses_bridge(h, ssh) for h in dict.fromkeys(h for h in hosts if h)):
         return plain()
     upload = hosts[-1] is not None and not any(hosts[:-1]) and len(ops) > 1
@@ -753,8 +800,10 @@ def run(tool: str, args: list[str]) -> int:
             print(f"ttp copy: sending {delta:.1f} MB of a larger tree rate capped, without the bridge copy lane's slot",
                   file=sys.stderr, flush=True)
     tries = TRIES if tool == "rsync" and not stdin_list else 1
+    if upload:
+        route = (ssh, route[1], args[ops[-1]].split(":", 1)[1] or ".")
     if not queue:
-        return _retrying(argv, tries)
+        return _retrying(argv, tries, route=route)
     slice_s = _setting(ENV_SLICE, SLICE_S)
     resource = SMALL_RESOURCE if small and mb <= small else RESOURCE   # a long copy never holds the small turn
     sliced = slice_s and tool == "rsync" and not stdin_list and "--no-partial" not in given   # else it could not resume
@@ -763,7 +812,7 @@ def run(tool: str, args: list[str]) -> int:
         held = _wait_turn(who, resource, {"rate_kbps": rate, "sent_s": round(sent_s), "mb": round(mb, 1), "exact": exact})
         start = time.time()
         try:
-            rc = _retrying(argv, tries, _slice_over(who, slice_s, resource) if sliced else None)
+            rc = _retrying(argv, tries, _slice_over(who, slice_s, resource) if sliced else None, route=route)
         finally:
             held.close()
             sent_s += time.time() - start

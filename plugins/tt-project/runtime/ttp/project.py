@@ -729,11 +729,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # forward on the loopback address (or a ProxyJump through one) resumable and rate capped (rate_kbps, KB/s; 0: no
     # cap), and an upload over bulk_mb (MB) wait for one of `slots` host-wide slots, in arrival order; an rsync that
     # held its slot over slice_s seconds (0: never) while another copy waits gives it up and resumes in turn; one of at
-    # most small_mb (MB; 0: none) takes a separate one-slot small turn that no longer copy holds. sites (site
+    # most small_mb (MB; 0: none) takes a separate one-slot small turn that no longer copy holds. reconnect_s: a copy
+    # cut mid-transfer waits up to this long for its host to answer again before it resumes (0: fixed backoff). sites (site
     # name -> host names as written here) sends an rsync between two hosts of one site box to box. public_fetch: a big
     # file with a public origin is downloaded by the destination box (checked by sha256) instead of crossing the forward.
-    "copy": {"lane": False, "slots": 1, "bulk_mb": 50, "small_mb": 256, "rate_kbps": 250, "slice_s": 600, "sites": {},
-             "public_fetch": True},
+    "copy": {"lane": False, "slots": 1, "bulk_mb": 50, "small_mb": 256, "rate_kbps": 250, "slice_s": 600, "reconnect_s": 300,
+             "sites": {}, "public_fetch": True},
     # `ttp bench run` (benchrun.py): arms {name: {provider, model, effort}} (none shipped) and the
     # limits every cell gets alike.
     "bench": {"arms": {}, "reps": 1, "timeout_s": 3600, "stall_s": 900, "budget_usd": 8.0, "test_timeout_s": 900,

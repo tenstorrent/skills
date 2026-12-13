@@ -49,11 +49,12 @@ def test_copy_lane_settings_come_from_config_and_default_off():
     from ttp import copylane
     assert copylane.env(None) == {"TTP_COPY_LANE": "0", "TTP_COPY_SLOTS": "1", "TTP_COPY_BULK_MB": "50",
                                   "TTP_COPY_SMALL_MB": "256", "TTP_COPY_RATE_KBPS": "250", "TTP_COPY_SLICE_S": "600",
-                                  "TTP_COPY_SITES": "{}", "TTP_COPY_PUBLIC_FETCH": "1"}
+                                  "TTP_COPY_RECONNECT_S": "300", "TTP_COPY_SITES": "{}", "TTP_COPY_PUBLIC_FETCH": "1"}
     got = copylane.env({"copy": {"lane": True, "slots": 2, "bulk_mb": 10, "small_mb": 0, "rate_kbps": 100, "slice_s": 30}})
     assert got == {"TTP_COPY_LANE": "1", "TTP_COPY_SLOTS": "2", "TTP_COPY_BULK_MB": "10", "TTP_COPY_SMALL_MB": "0",
-                   "TTP_COPY_RATE_KBPS": "100", "TTP_COPY_SLICE_S": "30", "TTP_COPY_SITES": "{}",
-                   "TTP_COPY_PUBLIC_FETCH": "1"}
+                   "TTP_COPY_RATE_KBPS": "100", "TTP_COPY_SLICE_S": "30", "TTP_COPY_RECONNECT_S": "300",
+                   "TTP_COPY_SITES": "{}", "TTP_COPY_PUBLIC_FETCH": "1"}
+    assert copylane.env({"copy": {"reconnect_s": 0}})["TTP_COPY_RECONNECT_S"] == "0"
     assert copylane.env({"copy": {"lane": True, "slots": "x", "rate_kbps": -5}})["TTP_COPY_SLOTS"] == "1"
     assert copylane.env({"copy": {"lane": True, "rate_kbps": -5}})["TTP_COPY_RATE_KBPS"] == "250"
 
@@ -250,7 +251,7 @@ def test_copy_lane_picks_the_turn_by_the_dry_run_delta_and_labels_an_uncounted_s
     big.write_bytes(b"x" * 8 * 1048576)
     seen = []
     monkeypatch.setattr(copylane, "_wait_turn", lambda who, res, extra: seen.append((who, res, extra)) or open(big))
-    monkeypatch.setattr(copylane, "_retrying", lambda argv, tries, over=None: 0)
+    monkeypatch.setattr(copylane, "_retrying", lambda argv, tries, over=None, route=None: 0)
     _dry_run(tmp_path, sent=3 * 1048576)   # 3 MB of the 8 MB tree differ: the small turn
     assert copylane.run("rsync", ["-a", str(big), "bridge-box:/y"]) == 0
     _dry_run(tmp_path, rc=1)   # no dry run: the whole tree, counted only up to the cap, takes the bulk turn
@@ -353,7 +354,7 @@ def test_copy_lane_never_slices_a_copy_that_cannot_resume(tmp_path, monkeypatch)
     big = tmp_path / "big"
     big.write_bytes(b"x" * 2 * 1048576)
     seen = []
-    monkeypatch.setattr(copylane, "_retrying", lambda argv, tries, over=None: seen.append(over) or 0)
+    monkeypatch.setattr(copylane, "_retrying", lambda argv, tries, over=None, route=None: seen.append(over) or 0)
     for args in (["-a"], ["-a", "--no-partial"], ["-a", "--files-from=-"]):
         assert copylane.run("rsync", [*args, str(big), "bridge-box:/y"]) == 0
     assert [o is not None for o in seen] == [True, False, False], "only a copy that resumes from partial files is sliced"
@@ -426,6 +427,76 @@ def test_copy_lane_gives_up_a_failing_login_sooner_than_a_cut_transfer(tmp_path,
     from ttp import copylane
     log = _lane_stubs(tmp_path, monkeypatch, rcs=(255,))
     assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 255 and len(_lane_calls(log)) == 3
+
+
+def _cut_stubs(tmp_path, monkeypatch, rcs, probe_fails, cut_s=0.0, **setting):
+    """_lane_stubs plus an ssh that answers the route probe (`true`) only after `probe_fails` probes (logged to
+    probes.log) and `du` with 40 MB, and a virtual clock: sleeps advance it and nothing really waits. Every try
+    counts as run past its login unless `cut_s` says otherwise. Returns (rsync log, the clock's sleeps)."""
+    from ttp import copylane
+    log = _lane_stubs(tmp_path, monkeypatch, rcs=rcs, **setting)
+    ssh = tmp_path / "stubs" / "ssh"
+    ssh.write_text(ssh.read_text() + f'''case "$*" in
+*" true") echo p >> {tmp_path}/probes.log; [ "$(wc -l < {tmp_path}/probes.log)" -gt {probe_fails} ]; exit;;
+*" du -sk "*) printf '40960\\tx\\n'; exit 0;;
+esac
+''')
+    sleeps: list[float] = []
+
+    class Clock:
+        now = 0.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, s):
+            sleeps.append(s)
+            self.now += s
+    monkeypatch.setattr(copylane, "time", Clock())
+    monkeypatch.setattr(copylane, "CUT_S", cut_s)
+    return log, sleeps
+
+
+def test_copy_lane_waits_for_the_route_after_cuts_and_resumes_with_a_line_each(tmp_path, monkeypatch, capsys):
+    from ttp import copylane
+    log, sleeps = _cut_stubs(tmp_path, monkeypatch, rcs=(255, 255, 0), probe_fails=4)
+    (tmp_path / "f").write_text("x")
+    assert copylane.run("rsync", ["-a", str(tmp_path / "f"), "bridge-box:/dst/f"]) == 0
+    assert len(_lane_calls(log)) == 3 and all("--partial" in c for c in _lane_calls(log))
+    assert sum(sleeps) == 40 and (tmp_path / "probes.log").read_text().count("p") == 6   # 4 refused, then both cuts answered
+    err = capsys.readouterr().err.splitlines()
+    assert [ln for ln in err if "resuming" in ln] == [
+        "ttp copy: rsync cut (exit 255); bridge-box answers again after 40 s; resuming, try 2 (40 MB already there)",
+        "ttp copy: rsync cut (exit 255); bridge-box answers again after 0 s; resuming, try 3 (40 MB already there)"]
+
+
+def test_copy_lane_cuts_do_not_use_up_the_tries_a_failing_login_gets(tmp_path, monkeypatch):
+    from ttp import copylane
+    log, _ = _cut_stubs(tmp_path, monkeypatch, rcs=(255, 12, 255, 255, 30, 0), probe_fails=0)
+    assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 0 and len(_lane_calls(log)) == 6
+
+
+def test_copy_lane_a_login_that_fails_at_once_stops_after_three_tries_without_waiting(tmp_path, monkeypatch):
+    from ttp import copylane
+    log, sleeps = _cut_stubs(tmp_path, monkeypatch, rcs=(255,), probe_fails=0, cut_s=5.0)   # each try ends in no time
+    monkeypatch.setattr(copylane, "BACKOFF_S", 5.0)
+    assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 255 and len(_lane_calls(log)) == 3
+    assert sleeps == [5.0, 10.0] and not (tmp_path / "probes.log").exists()
+
+
+def test_copy_lane_reconnect_s_zero_keeps_the_fixed_backoff(tmp_path, monkeypatch):
+    from ttp import copylane
+    log, sleeps = _cut_stubs(tmp_path, monkeypatch, rcs=(255,), probe_fails=0, TTP_COPY_RECONNECT_S=0)
+    monkeypatch.setattr(copylane, "BACKOFF_S", 5.0)
+    assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 255 and len(_lane_calls(log)) == 3
+    assert sleeps == [5.0, 10.0] and not (tmp_path / "probes.log").exists()
+
+
+def test_copy_lane_the_route_wait_ends_at_reconnect_s_with_the_last_exit_code(tmp_path, monkeypatch, capsys):
+    from ttp import copylane
+    log, sleeps = _cut_stubs(tmp_path, monkeypatch, rcs=(12, 0), probe_fails=10 ** 6, TTP_COPY_RECONNECT_S=30)
+    assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 12 and len(_lane_calls(log)) == 1
+    assert sum(sleeps) == 30 and "did not answer for 30 s; giving up" in capsys.readouterr().err
 
 
 def test_copy_lane_command_runs_the_copy_and_its_exit_code(tmp_path, monkeypatch):
