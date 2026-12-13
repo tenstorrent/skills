@@ -330,7 +330,7 @@ def note_limits(source: str) -> tuple[int, int, int]:
             ok(got.get("high_per_hour"), HIGH_NOTES_PER_HOUR))
 
 
-def is_urgent(severity: str, text: str) -> bool:
+def files_at_once(severity: str, text: str) -> bool:
     """A reply (`reply_of`) or a high-severity note: filed at once, never queued behind the normal limit."""
     return severity == "high" or bool(reply_of(text))
 
@@ -373,7 +373,7 @@ def send(source: str, task: int | None, to: str, text: str, severity: str = "nor
         # A daemon's page (bounded by its routing, once per step) is neither limited nor counted.
         # A reply or high-severity note has an allowance of its own (the urgent limit, the record's `lane`) beside the
         # normal limit of the others, so an answer, a hold or a stop is filed at once while the others wait.
-        high = sender != "daemon" and is_urgent(severity, text)
+        high = sender != "daemon" and files_at_once(severity, text)
         if sender != "daemon":
             lane = [n for n in notes if n.get("to") and n.get("project") == source and n.get("from") != "daemon"
                     and (n.get("lane") == "high") == high and now - float(n.get("ts") or 0) < HOUR_S]
@@ -453,7 +453,7 @@ def high_used(source: str, now: float | None = None) -> int:
 def _filing_order(waiting: list[dict]) -> list[dict]:
     """The outbox in the order `drain_outbox` files it: replies and high-severity notes first, each group in the
     order the notes came (a stable sort)."""
-    return sorted(waiting, key=lambda n: not is_urgent(str(n.get("severity")), str(n.get("text"))))
+    return sorted(waiting, key=lambda n: not files_at_once(str(n.get("severity")), str(n.get("text"))))
 
 
 def _filing_place(waiting: list[dict], i: int) -> int:
@@ -482,7 +482,7 @@ def send_or_queue(state: Path, source: str, task: int | None, to: str, text: str
                     n["severity"] = severity
                     _rewrite_notes(Path(state) / OUTBOX_FILE, waiting)
                 return "queued", _filing_place(waiting, i)
-        if not waiting or _filed(fp) or is_urgent(severity, text):   # a reply or high note does not wait behind the others
+        if not waiting or _filed(fp) or files_at_once(severity, text):   # a reply or high note does not wait behind the others
             got = send(source, task, to, text, severity, now, at=at, back=back, confirms=confirms, reply_to=reply_to)
             if got != "limited":
                 return got, 0
@@ -575,7 +575,7 @@ def drain_outbox(state: Path, source: str, now: float | None = None) -> tuple[in
         filed, stuck, limited, left = 0, [], set(), []
         # Replies and high-severity notes first, then the rest in order; each group stops at its own hourly limit.
         for n in _filing_order(waiting):
-            high = is_urgent(str(n.get("severity")), str(n.get("text")))
+            high = files_at_once(str(n.get("severity")), str(n.get("text")))
             if high in limited:
                 left.append(n)
             elif send(source, n.get("task"), n["to"], n["text"], str(n.get("severity") or "normal"), now,
@@ -2502,7 +2502,7 @@ def note_state(fp: str) -> dict:
 def _queued_text(fp: str, state: Path | None, run_dir: Path | None) -> str:
     """Where note `fp` waits before it is filed: this project's outbox or this run's directory, or ''."""
     if state and any(n.get("fp") == fp for n in _outbox(state)):
-        high = any(n.get("fp") == fp and is_urgent(str(n.get("severity")), str(n.get("text"))) for n in _outbox(state))
+        high = any(n.get("fp") == fp and files_at_once(str(n.get("severity")), str(n.get("text"))) for n in _outbox(state))
         return ("in this project's outbox, ahead of the normal notes: the urgent allowance "
                 "(`notes.urgent_per_hour`) is spent; its daemon files it as soon as that allows" if high else
                 "in this project's outbox (the hourly limit); its daemon files it when the limit allows")

@@ -3648,7 +3648,7 @@ def _note_queued_line(a, place, text: str, sent: str, me_name: str) -> None:
     """What `ttp note --to` prints for a note that waits in this project's outbox."""
     from . import upstream
     normal, urgent, top = upstream.note_limits(me_name)
-    if upstream.is_urgent(a.severity, text):
+    if upstream.files_at_once(a.severity, text):
         print(f"note for {a.to} queued: number {place} in this project's outbox, ahead of the normal notes: this "
               f"project's allowance of replies and high-severity notes is spent (`notes.urgent_per_hour` {urgent} "
               f"an hour, of which `notes.high_per_hour` {top} high-severity; apart from the {normal} others); its daemon files it as "
@@ -3667,7 +3667,7 @@ def _note_filed_line(a, me: Project, far: dict | None, at: str | None, back: str
           + f" as {upstream.note_id(a.to, text)}" + sent
           + (f"; urgent: filed at once on its own allowance ({upstream.high_used(me.name)} of "
              f"{upstream.note_limits(me.name)[1]} an hour), apart from the normal limit"
-             if got == "sent" and upstream.is_urgent(a.severity, text) else "")
+             if got == "sent" and upstream.files_at_once(a.severity, text) else "")
           + (f"; this machine cannot reach {back}, so it waits here until {back}'s daemon takes it on its next "
              f"call (it asks at least hourly for a week after sending notes here)" if back else "")
           + (f"; this machine's daemon sends it on to {(far.get('ssh') or far['host']) if far else at}" if far or at else "")
