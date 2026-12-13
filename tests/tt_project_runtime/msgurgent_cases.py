@@ -567,6 +567,24 @@ def test_urgent_the_escalated_alert_names_a_session_compaction_turn_that_has_no_
     assert "No coordinator turn is running" not in text, text
 
 
+def test_urgent_every_caller_treats_a_session_turn_with_no_run_row_as_a_running_turn(env):
+    """The shared check, not only the alert text: no next turn is due and a reached record is not reached
+    again while a session compaction or refresh runs."""
+    from ttp import cacherefresh, msgurgent
+    p = _urgent_project(env)
+    now = time.time()
+    _urg_inbound(p, "urgent: the stream is down", ts=now)
+    msgurgent.tick(p, p.config(), now=now + 2)
+    assert msgurgent.next_turn_due(p.db, p.config()) and not msgurgent.turn_running(p.db)
+    cacherefresh._inflight["a-run-dir"] = now
+    try:
+        assert msgurgent.turn_running(p.db)
+        assert not msgurgent.next_turn_due(p.db, p.config())
+    finally:
+        cacherefresh._inflight.pop("a-run-dir", None)
+    assert msgurgent.next_turn_due(p.db, p.config())
+
+
 def test_urgent_the_alert_prefers_the_running_runs_start_over_a_session_turn(env):
     from ttp import cacherefresh, msgurgent, timefmt
     p = _urgent_project(env)

@@ -285,7 +285,7 @@ def _tick(p, cfg: dict | None, now: float | None, steer) -> list[str]:
             out.append(f"ack {key}")
         # A turn that had it and ended with no reply (cut, failed, lost): reached again, so the next turn
         # is started for it at once (next_turn_due).
-        if rec.get("reached") in (None, "steer") or rec.get("reached") in ("in_turn", "cut") and not _running(db):
+        if rec.get("reached") in (None, "steer") or rec.get("reached") in ("in_turn", "cut") and not turn_running(db):
             how = reach(p, rec, c, now)
             if how != rec.get("reached"):
                 rec["reached"] = how
@@ -427,13 +427,18 @@ def next_turn_due(db, cfg: dict | None) -> bool:
     """An open urgent message no turn has yet and no coordinator turn running: the daemon starts the next
     turn now, in the same pass and past its failure backoff, not at the end of a full daemon pass. A paused
     project starts none."""
-    if not config(cfg).get("enabled", True) or db.kv("paused", False) or _running(db):
+    if not config(cfg).get("enabled", True) or db.kv("paused", False) or turn_running(db):
         return False
     for rec in pending(db):
         row = db.one("SELECT handled FROM messages WHERE id=?", (rec["mid"],))
         if row and not row["handled"]:
             return True
     return False
+
+
+def turn_running(db) -> bool:
+    """Whether a coordinator turn runs now: a run row, or a session refresh or compaction (it has no row)."""
+    return bool(_running(db)) or cacherefresh.in_flight()
 
 
 def _running(db):
