@@ -642,17 +642,19 @@ def broke_try(name: str, status: str) -> bool:
 
 
 def _judge_try(p: Any, name: str, st: dict, rc: int, out: str) -> str:
-    """The first run of a new or changed check (mark_try). A normal exit is a note for the coordinator's next
-    digest; any other (a missing command, a timeout) turns the schedule off and raises an observation with the
-    exit code and the check's last output line, then returns the run's status ("" for a normal exit)."""
-    from . import coordinator as coord
+    """The first run of a new or changed check (mark_try). A normal exit is a low observation for the coordinator
+    (a queued event, so a turn in flight cannot drop it); any other (a missing command, a timeout) turns the
+    schedule off and raises a high one with the exit code and the check's last output line, then returns the
+    run's status ("" for a normal exit)."""
     from . import schedule as sched
-    db, last = p.db, ((out or "").strip().splitlines()[-1:] or ["no output"])[0][:200]
+    db, last, now = p.db, ((out or "").strip().splitlines()[-1:] or ["no output"])[0][:200], time.time()
+
+    def observe(text: str, severity: str) -> None:   # each try is its own event, a repeat of the same text too
+        _heal_observe(db, f"{TRY_KEY}:{name}:{hashlib.sha1(f'{text}{now}'.encode()).hexdigest()[:12]}", text, now,
+                      severity)
     _save(db, name, st)   # the try is spent, whatever it found
     if rc in (0, 1, *UNKNOWN_RCS) or finding(rc, out):   # a user-only or recovery-off line already read as 1
-        with db.tx():
-            db.set_kv(coord.NOTES_KEY, (db.kv(coord.NOTES_KEY, []) or []) + [
-                f"schedule {name!r}: its new heal check, tried once: {classify(rc, out)} (exit {rc}: {last})"])
+        observe(f"schedule {name!r}: its new heal check, tried once: {classify(rc, out)} (exit {rc}: {last})", "low")
         return ""
     why = (f"schedule {name!r} saved disabled: its heal check exited {rc} ({last}); a check exits 0 healthy, "
            f"1 unhealthy, 75 or 255 unknown; fix the check and schedule_set it on again")
@@ -662,10 +664,10 @@ def _judge_try(p: Any, name: str, st: dict, rc: int, out: str) -> str:
     except ValueError:   # a broken file: the row is turned off, the file waits for its fix
         keep_file = False
     with db.tx():
-        db.x("UPDATE schedules SET enabled=0 WHERE name=?", (name,))
+        sched.set_enabled(db, name, False, home=timefmt.home(p))   # also ends its mutes
         if keep_file:
             sched.write_file(p, f"schedule {name}: off, its heal check is broken")
-        _heal_observe(db, f"{TRY_KEY}:{name}:{hashlib.sha1(why.encode()).hexdigest()[:12]}", why, time.time())
+        observe(why, "high")
     return f"error: {why}"
 
 
