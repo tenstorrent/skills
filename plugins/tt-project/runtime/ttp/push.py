@@ -4418,7 +4418,7 @@ class LastRun:
         self.pushed: str | None = None    # the commit the last push() pushed; HEAD may be back on its branch
         self.carried: list[str] = []      # verdictcarry.line of each check pass the last push() carried across a rebase
         self.reach: dict | None = None    # reach() of the last run(): whether it is on the branch it is meant to reach
-        self.ff: list[str] = []           # the fast_forward outcome of the last run(): `ff`/`not ff` and `mirror`/`not mirrored` lines
+        self.ff: list[str] = []           # fast_forward of the last run(): `ff`/`not ff`, `mirror`/`not mirrored` lines
         self.after: dict | None = None    # the after_push outcome of the last run() (batch.after_ordinary_push)
         self.pending_after: tuple[str, str, str] | None = None   # (sha, target, tip) whose after_push run() left to run
 
