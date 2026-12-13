@@ -583,7 +583,7 @@ def undo_refusal(command: str) -> str | None:
     """Why the ledger's --auto-undo checks refuse `command` as an unattended undo: _undo's answer, over the live
     ledger. It follows PAUSED (a rule shipped off refuses nothing) but not guards.off, which is a project's
     setting for its own commands."""
-    return None if "user_undo" in PAUSED else _undo(command, [], {}, "", {})
+    return _undo(command, [], {}, "", {}) if enforced("user_undo", {}) else None
 
 
 # Everyday commands no user-ordered undo may refuse: `ttp guards --selftest user_undo` runs them against the live ledger.
