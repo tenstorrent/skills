@@ -511,6 +511,42 @@ def test_copy_lane_cuts_do_not_use_up_the_tries_a_failing_login_gets(tmp_path, m
     assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 0 and len(_lane_calls(log)) == 6
 
 
+def test_copy_lane_pauses_before_resuming_a_cut_whose_route_answers_at_once(tmp_path, monkeypatch):
+    from ttp import copylane
+    log, sleeps = _cut_stubs(tmp_path, monkeypatch, rcs=(12,), probe_fails=0)
+    monkeypatch.setattr(copylane, "BACKOFF_S", 5.0)
+    monkeypatch.setattr(copylane, "MAX_CUTS", 3)
+    assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 12 and len(_lane_calls(log)) == 3
+    assert sleeps == [5.0, 5.0]
+
+
+def test_copy_lane_counts_cuts_apart_from_quick_failures_and_ends_at_max_cuts(tmp_path, monkeypatch):
+    from ttp import copylane
+    _cut_stubs(tmp_path, monkeypatch, rcs=(12,), probe_fails=0, cut_s=5.0)
+    monkeypatch.setattr(copylane, "MAX_CUTS", 3)
+    lengths = iter([6.0, 1.0] * 20)   # a cut, a quick failure, and so on
+    runs = []
+
+    def once(argv, over):
+        runs.append(1)
+        copylane.time.now += next(lengths)
+        return 12
+    monkeypatch.setattr(copylane, "_rsync_once", once)
+    assert copylane._retrying(["rsync"], 8, route=(["ssh"], "bridge-box", None)) == 12 and len(runs) == 5
+
+
+@pytest.mark.parametrize("operand, path", [("host:/a/b", "/a/b"), ("me@host:rel", "rel"), ("[::1]:/a:b", "/a:b"),
+                                           ("me@[fe80::1]:/x/", "/x/"), ("/local/a:b", "/local/a:b")])
+def test_far_path_splits_where_remote_host_does(operand, path):
+    from ttp import copylane
+    assert copylane.far_path(operand) == path
+
+
+def test_copy_lane_names_the_far_file_of_an_ipv6_upload(tmp_path, monkeypatch):
+    from ttp import copylane
+    assert copylane._far_file(["f", "[::1]:/dst/"], [0, 1], {}) == "/dst/f"
+
+
 def test_copy_lane_never_reruns_a_cut_copy_that_cannot_resume(tmp_path, monkeypatch):
     from ttp import copylane
     for tool, args in (("rsync", ["-a", "--files-from=-", "bridge-box:/f", "/d"]), ("scp", ["-i", "key", "bridge-box:/f", "/d"])):   # scp with an option rsync has no plain form for

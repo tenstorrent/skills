@@ -10,7 +10,7 @@ flag copy_lane or the project turns it on:
   a lower one; scp -l) so logins keep working, and rsync --partial, with a retry loop that resumes after
   a cut (rsync exit 10, 12, 30, 35, 255). A try that ran past the login (CUT_S seconds or more) was cut mid-copy:
   before the next try the copy waits for the route to answer again (a BatchMode ssh `true` every POLL_ROUTE_S, up to
-  copy.reconnect_s, default 300 s; 0 keeps the fixed backoff), so a bridge drop of a minute no longer ends it, and
+  copy.reconnect_s, default 300 s; 0 keeps the fixed backoff) and then pauses BACKOFF_S, so a bridge drop of a minute no longer ends it, and
   prints one line per resume (the try, and the MB already on the far side when one file goes into a folder `dst/`). Such
   waits and cuts do not use up the tries a failing login gets (3 for exit 255, 8 in all, counted in a row since the last cut; MAX_CUTS cuts end the copy); after copy.reconnect_s with no answer the copy ends with the
   last exit code;
@@ -93,6 +93,7 @@ YIELDED = -1000   # _retrying: the copy stopped at the end of its slice and resu
 YIELD_GRACE_S = 30   # an rsync told to stop gets this long to write its partial file before it is killed
 RETRY_RC = (10, 12, 30, 35, 255)   # rsync: socket I/O, protocol stream, timeout, connection and ssh errors
 TRIES, POLL_S, BACKOFF_S = 8, 2.0, 5.0
+FAR_OPERAND = re.compile(r"^((?:[^@/:]+@)?)(\[[0-9a-fA-F:]+\]|[^@/:]+):")
 MAX_SETTING, PROBE_S = 10 ** 7, 2 * TRUST_CONNECT_S   # the largest value a copy.* setting takes; one route probe
 RECONNECT_S, CUT_S, POLL_ROUTE_S, MAX_CUTS = 300, 5.0, 10.0, 40   # a try shorter than CUT_S never got past its login
 RSYNC_VALUE_LONG = {"--rsh", "--bwlimit", "--partial-dir", "--exclude", "--include", "--filter", "--files-from",
@@ -205,8 +206,14 @@ def remote_host(operand: str, user: bool = False) -> str | None:
     host::module."""
     if operand.startswith(("/", "./", "../", "rsync://")) or "::" in operand:
         return None
-    m = re.match(r"^((?:[^@/:]+@)?)(\[[0-9a-fA-F:]+\]|[^@/:]+):", operand)
+    m = FAR_OPERAND.match(operand)
     return (m.group(1) if user else "") + m.group(2) if m else None
+
+
+def far_path(operand: str) -> str:
+    """The path of a `[user@]host:path` operand, split where remote_host splits it (an IPv6 host sits in brackets)."""
+    m = FAR_OPERAND.match(operand)
+    return operand[m.end():] if m else operand
 
 
 def crosses_bridge(host: str, ssh_words: list[str] | None = None, depth: int = 3) -> bool:
@@ -717,19 +724,18 @@ def scp_as_rsync(args: list[str], ops: list[int], given: dict[str, str], hosts: 
     if len(ops) < 2 or not (up or down) or set(given) - {"-r", "-p", "-P", "-q"} or port and not port.isdigit() or \
             not real_tool("rsync"):
         return None
-    far = lambda x: x.split(":", 1)[1]   # noqa: E731 (the path of a `host:path` operand)
     check = ["command -v rsync >/dev/null"]
     if "-r" in given:
         if any(x.endswith("/") for x in srcs) or down and not os.path.isdir(dst) or up and not dst.endswith("/"):
             return None
-        check += [f"test -d {shlex.quote(far(dst))}"] if up else []
+        check += [f"test -d {shlex.quote(far_path(dst))}"] if up else []
     elif up:
         if any(os.path.isdir(x) for x in srcs):
             return None
-    elif any(_far_shell_expands(far(x)) for x in srcs):
+    elif any(_far_shell_expands(far_path(x)) for x in srcs):
         return None
     else:
-        check += [f"! test -d {shlex.quote(far(x))}" for x in srcs]
+        check += [f"! test -d {shlex.quote(far_path(x))}" for x in srcs]
     ssh = ["ssh", *(["-p", port] if port else [])]
     r = _ssh_run(ssh, next(h for h in hosts if h), ["sh", "-c", " && ".join(check)], PROBE_S)
     if r is None or r.returncode:
@@ -754,18 +760,20 @@ def _await_route(ssh: list[str], host: str, limit_s: float) -> float | None:
 def _far_mb(ssh: list[str], host: str, path: str) -> str:
     """` (N MB already there)` from the size of the upload's target on its host, empty when unknown."""
     r = _ssh_run(ssh, host, ["du", "-sb", "--", path], PROBE_S)
-    kb = r.stdout.split()[:1] if r is not None and r.returncode == 0 else []
-    return f" ({int(kb[0]) / MB:.0f} MB already there)" if kb and kb[0].isdigit() else ""
+    size = r.stdout.split()[:1] if r is not None and r.returncode == 0 else []
+    return f" ({int(size[0]) / MB:.0f} MB already there)" if size and size[0].isdigit() else ""
 
 
 def _retrying(argv: list[str], tries: int, over=None, route: tuple[list[str], str, str | None] | None = None) -> int:
-    """Run `argv`; after a cut transport run it again (it resumes) up to `tries` times in all; the last exit code.
-    YIELDED when `over()` stopped it (_rsync_once). A try that ran CUT_S or longer was cut mid-copy, not refused at
-    the login: with copy.reconnect_s set and a `route` (ssh words, host, an upload's target path on it), the next try
-    waits for the host to answer again (a drop of the bridge lasts a minute, a login that fails does not come back).
-    A cut then counts toward MAX_CUTS, not `tries`; `tries` (3 for exit 255) counts the tries that failed at once."""
-    reconnect_s, quick, tool = _setting(ENV_RECONNECT, RECONNECT_S), 0, os.path.basename(argv[0])
-    for n in range(1, tries + MAX_CUTS + 1):
+    """Run `argv`; after a cut transport run it again (it resumes); the last exit code. YIELDED when `over()` stopped
+    it (_rsync_once). A try that ran CUT_S or longer was cut mid-copy, not refused at the login: with copy.reconnect_s
+    set and a `route` (ssh words, host, an upload's target path on it), the next try waits for the host to answer
+    again (a drop of the bridge lasts a minute, a login that fails does not come back), then BACKOFF_S more, so a far
+    side that fails after seconds is not rerun back to back. Cuts count apart: MAX_CUTS of them end the copy, and
+    `tries` (3 for exit 255) counts the tries that failed at once in a row since the last cut."""
+    reconnect_s, quick, cuts, n = _setting(ENV_RECONNECT, RECONNECT_S), 0, 0, 1
+    tool = os.path.basename(argv[0])
+    while True:
         start = time.monotonic()
         rc = _rsync_once(argv, over)
         if rc == YIELDED:
@@ -774,11 +782,11 @@ def _retrying(argv: list[str], tries: int, over=None, route: tuple[list[str], st
         if rc not in RETRY_RC:
             return rc
         cut = bool(reconnect_s and route) and time.monotonic() - start >= CUT_S
-        quick = 0 if cut else quick + 1
-        if quick == tries or rc == 255 and quick == 3 or n == tries + MAX_CUTS:   # a login that fails is not worth 8 tries
+        quick, cuts, n = 0 if cut else quick + 1, cuts + cut, n + 1
+        if quick == tries or rc == 255 and quick == 3 or cuts == MAX_CUTS:   # a login that fails is not worth 8 tries
             return rc
         if not cut:
-            print(f"ttp copy: {tool} cut (exit {rc}); resuming, try {n + 1}", file=sys.stderr, flush=True)
+            print(f"ttp copy: {tool} cut (exit {rc}); resuming, try {n}", file=sys.stderr, flush=True)
             time.sleep(min(BACKOFF_S * quick, 6 * BACKOFF_S))
             continue
         ssh, host, target = route
@@ -786,16 +794,16 @@ def _retrying(argv: list[str], tries: int, over=None, route: tuple[list[str], st
             print(f"ttp copy: {tool} cut (exit {rc}) and {host} did not answer for {reconnect_s} s; giving up",
                   file=sys.stderr, flush=True)
             return rc
-        print(f"ttp copy: {tool} cut (exit {rc}); {host} answers again after {waited:.0f} s; resuming, try {n + 1}"
+        print(f"ttp copy: {tool} cut (exit {rc}); {host} answers again after {waited:.0f} s; resuming, try {n}"
               f"{_far_mb(ssh, host, target) if target else ''}", file=sys.stderr, flush=True)
-    return rc
+        time.sleep(BACKOFF_S)
 
 
 def _far_file(args: list[str], ops: list[int], given: dict) -> str | None:
     """Where one source sent into a far folder leaves its partial file, else None (not known)."""
     if len(ops) != 2:
         return None
-    dst, src = args[ops[-1]].split(":", 1)[1], os.path.basename(args[ops[0]])
+    dst, src = far_path(args[ops[-1]]), os.path.basename(args[ops[0]])
     return dst + src if dst.endswith("/") and src and not {"--partial-dir", "-R", "--relative"} & set(given) else None
 
 

@@ -2774,7 +2774,7 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   (exit 10, 12, 30, 35 or 255) is tried up to 8 times in all (3 for exit 255). A try that ran 5 s or more was cut mid-copy, not
   refused at the login: the copy then waits up to `copy.reconnect_s` (default 300 s; 0 keeps the fixed 5 s, 10 s backoff) for the host to answer a BatchMode
   `ssh HOST true` again (probed every 10 s), prints one line per resume (the try and, when one file goes into a `dst/` folder, the MB already on the far side) and
-  resumes from its partial file; those cuts do not use up the 3 or 8 tries, which count only tries that fail at once in a row since the last cut (40 cuts end the copy), and a host that stays silent for
+  resumes from its partial file after a further 5 s pause; those cuts do not use up the 3 or 8 tries, which count only tries that fail at once in a row since the last cut (40 cuts end the copy), and a host that stays silent for
   `copy.reconnect_s` ends the copy with its last exit code. An upload over `copy.bulk_mb` (default 50; a tree over it on the local
   files is sized again by an rsync `--dry-run --stats` under the same rate cap, so only the files that differ count (a changed big file counts whole), and a dry run that fails, times out or
   runs on an rsync without `--no-human-readable` counts as bulk) also takes one of `copy.slots` (default 1) host-wide slots, shared by all
