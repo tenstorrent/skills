@@ -604,8 +604,8 @@ def _sg_at(day_offset, hhmm):
 
 def test_stalegate_restamps_moving_the_end_and_the_still_note_keep_the_outage_item_settled(env, monkeypatch):
     """Re-stamps of one outage that move its end back and forth (18:30, 17:22, 18:30, 17:41), rewrite its
-    '(still refused at HH:MM)' note, and let a second project's entry lapse and come back raise nothing new
-    once the item is answered."""
+    '(still refused at HH:MM)' note (past midnight, with its date), and let a second project's entry lapse and
+    come back raise nothing new once the item is answered."""
     from ttp import machine_ledger, stalegates
     _sg_env(monkeypatch)
     p = make(env)
@@ -616,10 +616,11 @@ def test_stalegate_restamps_moving_the_end_and_the_still_note_keep_the_outage_it
     stalegates.sweep(p, _SG_CFG, t0)
     assert len(_sg_events(p)) == 1
     p.db.x("UPDATE events SET status='handled' WHERE kind='stale_gate'")   # the turn answered it
-    for i, (end, at) in enumerate([("18:30", "16:58"), ("17:22", "17:10"), ("18:30", "17:22"), ("17:41", "17:35")]):
-        machine_ledger.set_outage("box-c", f"route down since 16:15 PST 12-12 (still refused at {at} PST)", "demo",
+    for i, (end, at) in enumerate([("18:30", "16:58 PST"), ("17:22", "17:10 PST"), ("18:30", "23:55 PST 12-12"),
+                                    ("17:41", "00:10 PST 12-13")]):
+        machine_ledger.set_outage("box-c", f"route down since 16:15 PST 12-12 (still refused at {at})", "demo",
                                   _sg_at(1, end), covers="network", now=t0 + i * 600 + 60)
-        if i == 2:   # the second project's entry lapsed at the last sweep; it is re-stamped unchanged
+        if i == 2:   # the second project's entry lapsed at the last sweep; re-stamped, only its time differs
             machine_ledger.set_outage("box-c", "route down since 16:20 PST: box unreachable", "peer", "1h",
                                       covers="network", now=t0 + i * 600 + 60)
         stalegates.sweep(p, _SG_CFG, t0 + i * 600 + 120)
@@ -657,7 +658,7 @@ def test_stalegate_an_outage_that_ends_and_a_new_one_with_the_same_cause_raises_
     stalegates.sweep(p, _SG_CFG, t0)
     p.db.x("UPDATE events SET status='handled' WHERE kind='stale_gate'")
     stalegates.sweep(p, _SG_CFG, now + 7 * 3600)   # its 6 h end passed
-    assert stalegates._open_episodes(p.db, now + 7 * 3600, {}) == {}
+    assert "box-c" not in (p.db.kv(stalegates.OUTAGES_KEY) or {})
     machine_ledger.set_outage("box-c", "route down", "demo", "6h", covers="network", now=now + 7 * 3600 + 60)
     stalegates.sweep(p, _SG_CFG, now + 7 * 3600 + 120)
     assert len(_sg_events(p)) == 2 and len(_sg_events(p, "queued")) == 1

@@ -451,7 +451,7 @@ def _outage_of(db, pr: dict, held: dict[int, dict]) -> str | None:
 def _cause(text: str) -> str:
     """An outage entry's cause: its text without the dates, clock times and 'still ... at HH:MM' notes a re-stamp
     rewrites."""
-    text = CLOCK.sub("", DAY.sub(lambda m: m.group(1) or "", STILL.sub("", text)))
+    text = CLOCK.sub("", STILL.sub("", DAY.sub(lambda m: m.group(1) or "", text)))
     return " ".join(text.split())
 
 
