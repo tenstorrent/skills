@@ -491,8 +491,9 @@ def _runs_undo(argv: list[str], step: list[str]) -> bool:
 
 
 def _undo(command, segments, cfg, cwd, env) -> str | None:
-    """Refuses a command that runs every step of a guarded entry's undo: a run of the command's words, read
-    as hook._split scans them, is the step's program with each of its operands (_runs_undo). Text that only
+    """Refuses a command that runs every step of a guarded entry's undo: a run of words in one of the
+    command's simple commands, read as hook._split scans them, is the step's program with each of its
+    operands (_runs_undo). Text that only
     records or quotes it runs nothing and passes: what _data_only drops (a heredoc of notes, echoed or
     printed text, a commit message) and the `--undo` value of `ttp machines change`. Text a program runs
     (inline code, a stdin script, `sbatch --wrap`, a launcher's argv) stays in and counts.
@@ -506,12 +507,17 @@ def _undo(command, segments, cfg, cwd, env) -> str | None:
         undo = str(c.get("undo") or "")
         if words is None:
             text = hook._split(command)[1]
-            for v in {v for a in hook._all_segments(text) if a[:3] == ["ttp", "machines", "change"]
-                      for v in _opt(a, "", "--undo")}:
-                text = re.sub(r"--undo(?:=|\s+)([\"']?)" + re.escape(v) + r"\1", " ", text)
-            words = [w for w in re.split(r"[\s;&|,()\[\]{}`$<>]+|\\n", _norm(text)) if w]
+            for b, e, _ in reversed(hook._pieces(text)):   # a recorded value, unless it runs a $(...) of its own
+                if (argv := list(hook._first_argv(text[b:e])))[:3] == ["ttp", "machines", "change"]:
+                    piece = text[b:e]
+                    for v in _opt(argv, "", "--undo"):
+                        if not hook._runs_inside(v):
+                            piece = re.sub(r"--undo(?:=|\s+)([\"']?)" + re.escape(v) + r"\1", " ", piece)
+                    text = text[:b] + piece + text[e:]
+            words = [[w for w in re.split(r"[\s,()\[\]{}`$<>]+", chunk) if w]
+                     for chunk in re.split(r"[;&|\n]+|\\n", _norm(text))]
         steps = [argv for _, argv in _commands_run(undo, hook._all_segments(hook._split(undo)[0]))]
-        if steps and all(any(_runs_undo(words[i:], s) for i, w in enumerate(words)
+        if steps and all(any(_runs_undo(ws[i:], s) for ws in words for i, w in enumerate(ws)
                              if os.path.basename(w) == os.path.basename(s[0])) for s in steps):
             return (f"user_undo (the machine-change ledger): this runs the undo of user-ordered change "
                     f"#{c.get('id')} on {c.get('alias')} ({c.get('what')}), `{undo}`, which reverts what the user ordered; only the user's word "
