@@ -827,7 +827,8 @@ def _fetch_stubs(tmp_path, monkeypatch, origin=b"same", head="size", sidecar="ht
     if sidecar:
         open(big + ".url", "w").write(sidecar + "\n")
     from ttp import copylane
-    monkeypatch.setattr(copylane, "_head", lambda url: len(content) if head == "size" else head)
+    answer = (len(content), None) if head == "size" else (head, None) if isinstance(head, int) else head
+    monkeypatch.setattr(copylane, "_head", lambda url: answer)
     dst = tmp_path / "dst"
     dst.mkdir()
     return big, log, tmp_path / "curl.log", dst
@@ -881,14 +882,15 @@ def test_public_origin_ignores_a_sidecar_that_is_no_plain_public_url(tmp_path, l
 @pytest.mark.parametrize("origin,head", ((b"other bytes", "size"),   # the box downloads a different file: the sha256 check refuses it
                                          (None, "size"),   # the download fails
                                          (b"same", None),   # the origin is private, gated or unreachable
-                                         (b"same", 12345)))   # the origin's size is not the file's
+                                         (b"same", 12345),   # the origin's size is not the file's
+                                         (b"same", (2 * 1024 * 1024, "f" * 64))))   # the origin's own sha256 is not the file's
 def test_copy_lane_copies_normally_when_a_public_fetch_cannot_be_trusted(tmp_path, monkeypatch, capsys, origin, head):
     from ttp import copylane
     big, log, curl, dst = _fetch_stubs(tmp_path, monkeypatch, origin=origin, head=head)
     assert copylane.run("rsync", ["-a", big, f"box-b:{dst}/"]) == 0
     assert len(_lane_calls(log)) == 1 and "--bwlimit=250" in _lane_calls(log)[0], "the capped copy ran"
     assert not (dst / "big.bin").exists() and _no_temp_files(dst), "nothing wrong left on the box"
-    assert head is None or head == 12345 or "could not fetch" in capsys.readouterr().err
+    assert head in (None, 12345) or isinstance(head, tuple) or "could not fetch" in capsys.readouterr().err
 
 
 def test_public_head_sends_no_credential_and_stays_a_head_across_a_redirect(tmp_path, monkeypatch):
@@ -907,6 +909,7 @@ def test_public_head_sends_no_credential_and_stays_a_head_across_a_redirect(tmp_
             else:
                 self.send_response(200)
                 self.send_header("Content-Length", "42")
+                self.send_header("X-Linked-Etag", '"' + "ab" * 32 + '"')
                 self.end_headers()
 
         do_GET = do_HEAD
@@ -919,7 +922,7 @@ def test_public_head_sends_no_credential_and_stays_a_head_across_a_redirect(tmp_
     for var in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "GH_TOKEN"):
         monkeypatch.setenv(var, "secret-token-value")
     try:
-        assert copylane._head(f"http://127.0.0.1:{srv.server_port}/start") == 42
+        assert copylane._head(f"http://127.0.0.1:{srv.server_port}/start") == (42, "ab" * 32)
     finally:
         srv.shutdown()
     assert [(m, p) for m, p, _ in seen] == [("HEAD", "/start"), ("HEAD", "/final")]
@@ -950,3 +953,60 @@ def test_copy_lane_never_fetches_for_a_copy_the_lane_does_not_reroute(tmp_path, 
     big, log, curl, dst = _fetch_stubs(tmp_path, monkeypatch)
     copylane.run("rsync", [opt, "-a", big, f"box-b:{dst}/"])
     assert not curl.exists() and not (dst / "big.bin").exists()
+
+
+def test_public_origin_and_head_treat_a_malformed_origin_as_none(monkeypatch, tmp_path):
+    from ttp import copylane
+    (tmp_path / "f.bin.url").write_text("https://[x/f\n")
+    assert copylane.public_origin(str(tmp_path / "f.bin")) is None
+    import http.client
+    monkeypatch.setattr(copylane.urllib.request.OpenerDirector, "open",
+                        lambda *a, **k: (_ for _ in ()).throw(http.client.BadStatusLine("x")))
+    assert copylane._head("http://127.0.0.1:1/f") is None
+
+
+def test_copy_lane_fetches_into_a_directory_when_several_files_are_sent(tmp_path, monkeypatch):
+    from ttp import copylane
+    big, log, curl, dst = _fetch_stubs(tmp_path, monkeypatch)
+    small = tmp_path / "small.txt"
+    small.write_text("x")
+    assert copylane.run("rsync", ["-a", big, str(small), f"box-b:{dst}/"]) == 0
+    assert (dst / "big.bin").exists() and curl.exists() and len(_lane_calls(log)) == 1 and "small.txt" in _lane_calls(log)[0]
+    curl.unlink()
+    (dst / "big.bin").unlink()
+    copylane.run("rsync", ["-a", big, str(small), f"box-b:{dst}/new"])   # no trailing slash: rsync makes the directory
+    assert not curl.exists() and len(_lane_calls(log)) == 2
+
+
+def test_public_fetch_script_uses_wget_without_curl_and_leaves_nothing_without_a_downloader(tmp_path):
+    import hashlib
+    import shutil
+    import subprocess
+    from ttp import copylane
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    for tool in ("sh", "cp", "mv", "rm", "sha256sum"):
+        os.symlink(shutil.which(tool), bin_ / tool)
+    (tmp_path / "origin.bin").write_bytes(b"payload")
+    sha = hashlib.sha256(b"payload").hexdigest()
+    (bin_ / "timeout").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    (bin_ / "wget").write_text(f'#!/bin/sh\nwhile [ $# -gt 1 ]; do [ "$1" = -O ] && out=$2; shift; done\ncp {tmp_path}/origin.bin "$out"\n')
+    for tool in ("timeout", "wget"):
+        (bin_ / tool).chmod(0o755)
+    dst = tmp_path / "dst"
+    dst.mkdir()
+
+    def fetch():
+        return subprocess.run(["sh", "-c", copylane.FETCH_SCRIPT, "sh", f"{dst}/", "https://example.test/f", sha, "f.bin", "5"],
+                              env={"PATH": str(bin_)}, capture_output=True).returncode
+    assert fetch() == 0 and (dst / "f.bin").read_bytes() == b"payload"
+    (bin_ / "wget").unlink()
+    (dst / "f.bin").unlink()
+    assert fetch() == 127 and list(dst.iterdir()) == []
+
+
+def test_copy_lane_never_public_fetches_to_a_home_relative_path(tmp_path, monkeypatch):
+    from ttp import copylane
+    big, log, curl, dst = _fetch_stubs(tmp_path, monkeypatch)
+    copylane.run("rsync", ["-a", big, "box-b:~/models/"])
+    assert not curl.exists()

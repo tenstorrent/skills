@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -354,8 +355,12 @@ def public_origin(path: str) -> str | None:
                             repo.replace("--", "/"), "resolve", rev, urllib.parse.quote(rest)])
     if not url:
         return None
-    u = urllib.parse.urlsplit(url)
-    return url if u.scheme in ("http", "https") and u.hostname and not (u.username or u.password or u.query or u.fragment) else None
+    try:
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname
+    except ValueError:
+        return None
+    return url if u.scheme in ("http", "https") and host and not (u.username or u.password or u.query or u.fragment) else None
 
 
 class _KeepHead(urllib.request.HTTPRedirectHandler):
@@ -366,13 +371,17 @@ class _KeepHead(urllib.request.HTTPRedirectHandler):
         return new
 
 
-def _head(url: str) -> int | None:
-    """The size in bytes of the file at `url` from an unauthenticated HEAD request (redirects followed; no token,
-    cookie or auth header is ever sent); None unless the answer is a plain 200 with a length."""
+def _head(url: str) -> tuple[int, str | None] | None:
+    """(size in bytes, sha256 or None) of the file at `url` from an unauthenticated HEAD request (redirects followed; no
+    token, cookie or auth header is ever sent). The sha256 is the origin's own (a Hugging Face X-Linked-Etag), when it
+    gives one. None unless the answer is a plain 200 with a length."""
     try:
         with urllib.request.build_opener(_KeepHead).open(urllib.request.Request(url, method="HEAD"), timeout=HEAD_TIMEOUT_S) as r:
-            return int(r.headers["Content-Length"]) if r.status == 200 and r.headers.get("Content-Length") else None
-    except (OSError, ValueError, urllib.error.URLError):
+            if r.status != 200 or not r.headers.get("Content-Length"):
+                return None
+            etag = (r.headers.get("X-Linked-Etag") or "").removeprefix("W/").strip('"').lower()
+            return int(r.headers["Content-Length"]), etag if re.fullmatch("[0-9a-f]{64}", etag) else None
+    except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
         return None
 
 
@@ -380,16 +389,18 @@ def _head(url: str) -> int | None:
 FETCH_SCRIPT = (
     'dst=$1; case "$dst" in */) f=$dst$4;; *) if [ -d "$dst" ]; then f=$dst/$4; else f=$dst; fi;; esac; '
     't=$f.ttp-fetch.$$; trap \'rm -f "$t"\' EXIT; trap \'exit 1\' HUP TERM; '
-    'if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 20 -m "$5" -o "$t" "$2"; '
-    'elif command -v wget >/dev/null 2>&1; then wget -q -T 60 --tries=1 -O "$t" "$2"; else exit 127; fi && '
+    'if command -v curl >/dev/null 2>&1; then curl -q -fsSL --connect-timeout 20 -m "$5" -o "$t" "$2"; '
+    'elif command -v wget >/dev/null 2>&1; then timeout "$5" wget -q -T 60 --tries=1 -O "$t" "$2"; else exit 127; fi && '
     'echo "$3  $t" | sha256sum -c - >/dev/null 2>&1 && mv -f "$t" "$f"')
 
 
 def fetch_public(ssh: list[str], target: str, path: str, p: str, sha: str) -> bool:
     """Whether the box `target` now holds local file `p` at `path`, downloaded there from its public origin
-    (see `public_origin`; the origin's size must match the file's) and checked against its sha256 `sha`; the bridge
+    (see `public_origin`; the origin's size, and its sha256 when it gives one, must match the file's) and checked against its sha256 `sha`; the bridge
     carries only the ssh session. False when the file has no public origin or any step fails, and nothing is left on the box."""
-    if not (url := public_origin(p)) or _head(url) != os.path.getsize(p) or path.startswith("~"):
+    if not (url := public_origin(p)) or path.startswith("~") or not (head := _head(url)):
+        return False
+    if head[0] != os.path.getsize(p) or head[1] not in (None, sha):   # the origin's size, and its sha256 when it gives one
         return False
     done = _ssh_run(ssh, target, ["sh", "-c", FETCH_SCRIPT, "sh", path or "./", url, sha, os.path.basename(p), str(FETCH_TIMEOUT_S)],
                     FETCH_TIMEOUT_S + 120)
@@ -433,7 +444,8 @@ def already_there(tool: str, args: list[str], ops: list[int], ssh: list[str], bu
                       file=sys.stderr, flush=True)
                 done.add(i)
                 break
-        if i not in done and _setting(ENV_PUBLIC, 1) and fetch_public(ssh, target, path, p, sha):
+        if (i not in done and _setting(ENV_PUBLIC, 1) and (len(ops) == 2 or not path or path.endswith("/"))   # several sources: a directory
+                and fetch_public(ssh, target, path, p, sha)):
             print(f"ttp copy: {target} fetched {p} from its public origin (same sha256); not copying it", file=sys.stderr, flush=True)
             done.add(i)
     return None if done.issuperset(ops[:-1]) else [a for k, a in enumerate(args) if k not in done]
