@@ -1735,7 +1735,7 @@ def test_no_worker_or_reviewer_run_of_any_provider_gets_the_coordinators_answer_
     p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 50000})
     tid = p.db.add_task(f"t {uuid.uuid4().hex[:6]}", "do the one thing", kind="code", origin="user")
     flags = ("--json-schema", "--output-schema")
-    for provider in ("claude", "codex", "fake"):   # the providers whose build() takes a schema flag
+    for provider in ("claude", "codex", "fake"):   # the providers whose build_copy() takes a schema flag
         rid = d.start_run("worker", "TASK PROMPT", provider, "standard", str(p.root), task=p.db.task(tid),
                           append_system="# WORKER RULES")
         argv = json.loads((p.runs / str(rid) / "run.json").read_text())["argv"]
@@ -1934,7 +1934,7 @@ def _copy_state(p, cfg_dir, cwd, src_id, **extra):
     _copy_transcript(cfg_dir, cwd, copy)
     st = {"src": src_id, "src_size": get("claude").session_size(src_id, str(cwd)), "copy": copy, "tokens": 9000,
           "built": time.time(), **extra}
-    forkcopy._save(p, st)
+    forkcopy._write_copy_state(p, st)
     return st
 
 
@@ -1984,26 +1984,26 @@ def test_one_build_runs_at_a_time_a_failure_waits_and_a_good_one_replaces_the_ol
     queued.clear()
     _stub_compaction(monkeypatch, cl, fail=True)
     queued_fn = []
-    forkcopy._save(p, {})
+    forkcopy._write_copy_state(p, {})
     assert forkcopy.start_build(p, prov, None, sid, now, spawn=queued_fn.append)
     queued_fn[0]()   # the build thread's body: it fails and clears its marker
-    st = forkcopy.load(p)
+    st = forkcopy.read_copy_state(p)
     assert "building" not in st and st["error"] and not st.get("copy")
     assert _booked(p) > 0   # a failed compaction that ran is still spend, in the ledger the caps read
     # A build that raises is recorded too, and backs off like a failed one.
-    forkcopy._save(p, {})
+    forkcopy._write_copy_state(p, {})
     with monkeypatch.context() as m:
         m.setattr(prov, "compact_copy", lambda *a, **k: 1 / 0)
-        assert "ZeroDivisionError" in forkcopy.build(p, prov, None, sid)["error"] and forkcopy.load(p)["error_at"]
+        assert "ZeroDivisionError" in forkcopy.build_copy(p, prov, None, sid)["error"] and forkcopy.read_copy_state(p)["error_at"]
     assert not forkcopy.start_build(p, prov, None, sid, time.time() + 5, spawn=queued.append)   # backed off
     assert forkcopy.start_build(p, prov, None, sid, time.time() + forkcopy.RETRY_S + 5, spawn=queued.append)
     # A good build keeps the copy and its cost, then a rebuild drops the older copy's file.
-    forkcopy._save(p, {})
+    forkcopy._write_copy_state(p, {})
     _stub_compaction(monkeypatch, cl, post=7000, total=2.9)
-    first = forkcopy.build(p, prov, None, sid)
+    first = forkcopy.build_copy(p, prov, None, sid)
     assert first["tokens"] == 7000 and first["src"] == sid and first["src_size"] > 0
     assert prov.session_size(first["copy"], str(p.base)) > 0
-    second = forkcopy.build(p, prov, None, sid)
+    second = forkcopy.build_copy(p, prov, None, sid)
     assert prov.session_size(first["copy"], str(p.base)) == 0 and prov.session_size(second["copy"], str(p.base)) > 0
     # Each of the three runs that compacted booked its own tokens at list price, never the session's running total.
     rows = p.db.q("SELECT usd FROM ledger WHERE source=?", (forkcopy.SOURCE,))

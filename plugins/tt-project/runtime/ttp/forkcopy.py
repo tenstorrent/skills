@@ -31,47 +31,50 @@ BUILD_STALE_S = 900     # a build marker older than this died with its process
 INSTRUCTIONS = ("Summarize this session for workers that continue from it: keep the user's orders and exact "
                 "words, every open order and promise, the decisions and why, the restrictions, the findings and "
                 "the failed attempts, and the state of each open task. Drop tool output and resolved chatter.")
+ERROR_CHARS = 300       # the longest failure text kept in the state file
+DEFAULT_BYTES = 200_000   # worker_fork_copy_bytes: how far the session may grow past the copy
+DEFAULT_AGE_S = 3600      # worker_fork_copy_age_s: how old a copy may be
 RETRY_S = 600           # after a failed build, the next one starts no sooner
 
 
-def _spawn(fn) -> None:
+def _in_thread(fn) -> None:
     threading.Thread(target=fn, name="forkcopy", daemon=True).start()
 
 
-def settings(cfg: dict) -> dict:
+def copy_limits(cfg: dict) -> dict:
     s = coordsession.settings(cfg)
     return {"on": s.get("worker_fork_copy") is not False,
-            "bytes": max(int(as_float(s.get("worker_fork_copy_bytes"), 200_000)), 1),
-            "age_s": max(as_float(s.get("worker_fork_copy_age_s"), 3600), 1.0)}
+            "bytes": max(int(as_float(s.get("worker_fork_copy_bytes"), DEFAULT_BYTES)), 1),
+            "age_s": max(as_float(s.get("worker_fork_copy_age_s"), DEFAULT_AGE_S), 1.0)}
 
 
-def _path(p) -> Path:
+def _forkcopy_file(p) -> Path:
     return p.state.joinpath(*FILE)
 
 
-def load(p) -> dict:
-    return read_dict(_path(p))
+def read_copy_state(p) -> dict:
+    return read_dict(_forkcopy_file(p))
 
 
-def _save(p, st: dict) -> None:
-    path = _path(p)
+def _write_copy_state(p, st: dict) -> None:
+    path = _forkcopy_file(p)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_json(path, st)
 
 
-def _size(prov, sid: str, env: dict | None, p) -> int:
+def _session_bytes(prov, sid: str, env: dict | None, p) -> int:
     return prov.session_size(sid, str(p.base), env)
 
 
 def usable(p, cfg: dict, prov, env: dict | None, src_id: str, now: float) -> tuple[dict | None, bool]:
     """(the copy a fork may start from, whether to rebuild it now): None when there is none, it was made
     from another session, its file is gone or the session has outgrown it."""
-    st = load(p)
-    lim = settings(cfg)
+    st = read_copy_state(p)
+    lim = copy_limits(cfg)
     copy = st.get("copy")
-    if not copy or st.get("src") != src_id or not st.get("tokens") or not _size(prov, str(copy), env, p):
+    if not copy or st.get("src") != src_id or not st.get("tokens") or not _session_bytes(prov, str(copy), env, p):
         return None, True
-    grown = _size(prov, src_id, env, p) - int(st.get("src_size") or 0)
+    grown = _session_bytes(prov, src_id, env, p) - int(st.get("src_size") or 0)
     age = now - as_float(st.get("built"), 0)
     if grown < 0 or grown > lim["bytes"] or age > lim["age_s"]:
         return None, True
@@ -79,61 +82,61 @@ def usable(p, cfg: dict, prov, env: dict | None, src_id: str, now: float) -> tup
 
 
 def building(p, now: float) -> bool:
-    started = as_float(load(p).get("building"), 0)
+    started = as_float(read_copy_state(p).get("building"), 0)
     return bool(started) and now - started < BUILD_STALE_S
 
 
 def start_build(p, prov, env: dict | None, src_id: str, now: float, model: str = "", spawn=None) -> bool:
     """Start a background build of the copy unless one runs; whether one was started. `spawn(fn)` runs the
-    build (default _spawn: a daemon thread)."""
-    st = load(p)
+    build (default _in_thread: a daemon thread)."""
+    st = read_copy_state(p)
     if building(p, now) or now - as_float(st.get("error_at"), 0) < RETRY_S:
         return False
-    _save(p, {**st, "building": now})
+    _write_copy_state(p, {**st, "building": now})
 
     def run() -> None:
         try:
-            build(p, prov, env, src_id, model)
+            build_copy(p, prov, env, src_id, model)
         finally:
-            done = load(p)
+            done = read_copy_state(p)
             done.pop("building", None)
-            _save(p, done)
+            _write_copy_state(p, done)
 
-    (spawn or _spawn)(run)
+    (spawn or _in_thread)(run)
     return True
 
 
-def build(p, prov, env: dict | None, src_id: str, model: str = "") -> dict:
+def build_copy(p, prov, env: dict | None, src_id: str, model: str = "") -> dict:
     """Make the copy now (the build thread's work): fork `src_id`, compact the fork, keep it and drop the
     one it replaces, and book what the run cost. Records the result in the state file; {"error": why} when
     it failed."""
     t0 = time.time()
-    size = _size(prov, src_id, env, p)
+    size = _session_bytes(prov, src_id, env, p)
     new = new_session_id()
     try:
         got = prov.compact_copy(src_id, str(p.base), env, new, INSTRUCTIONS, src_cwd=str(p.base), model=model)
     except Exception as e:   # a thread's failure is recorded, never lost: the next build waits RETRY_S
         got = {"error": f"{type(e).__name__}: {e}"}
     try:
-        _book(p, prov, model, got.get("usage"))
+        _book_ledger(p, prov, model, got.get("usage"))
     except Exception:   # a cost that cannot be booked never loses the copy
         pass
-    st = load(p)
+    st = read_copy_state(p)
     if got.get("error"):
-        _save(p, {**st, "error": str(got["error"])[:300], "error_at": time.time()})
+        _write_copy_state(p, {**st, "error": str(got["error"])[:ERROR_CHARS], "error_at": time.time()})
         prov.drop_session(new, str(p.base), env)
         return got
     old = st.get("copy")
     entry = {"src": src_id, "src_size": size, "copy": new, "tokens": got["tokens"], "built": time.time(),
              "took_s": round(time.time() - t0, 1),
              **({"building": st["building"]} if st.get("building") else {})}   # the caller clears its own marker
-    _save(p, entry)
+    _write_copy_state(p, entry)
     if old and old != new:
         prov.drop_session(str(old), str(p.base), env)
     return entry
 
 
-def _book(p, prov, model: str, usage) -> None:
+def _book_ledger(p, prov, model: str, usage) -> None:
     """The compaction run's own tokens at list price, in the ledger so the project's caps count them
     (through a connection of its own: this runs in the build thread)."""
     if usage is None:

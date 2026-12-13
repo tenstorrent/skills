@@ -580,7 +580,7 @@ def _copy_start(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, n
     the session itself. A start with no usable copy starts one's build in the background. Any model of a
     Claude family takes the copy: it holds a few thousand tokens, so its cache is no reason to hold another
     model back."""
-    if not (getattr(prov, "fork_compact", False) and forkcopy.settings(cfg)["on"]) or _fork_rejected(p, task, "fork"):
+    if not (getattr(prov, "fork_compact", False) and forkcopy.copy_limits(cfg)["on"]) or _fork_rejected(p, task, "fork"):
         return None
     if model and not _claude_model(model):
         return None
