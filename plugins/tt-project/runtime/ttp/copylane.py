@@ -12,7 +12,7 @@ flag copy_lane or the project turns it on:
   before the next try the copy waits for the route to answer again (a BatchMode ssh `true` every POLL_ROUTE_S, up to
   copy.reconnect_s, default 300 s; 0 keeps the fixed backoff), so a bridge drop of a minute no longer ends it, and
   prints one line per resume (the try, and the MB already on the far side when one file goes into a folder `dst/`). Such
-  waits and cuts do not use up the tries a failing login gets (3 for exit 255, 8 in all); after copy.reconnect_s with no answer the copy ends with the
+  waits and cuts do not use up the tries a failing login gets (3 for exit 255, 8 in all, counted in a row since the last cut; MAX_CUTS cuts end the copy); after copy.reconnect_s with no answer the copy ends with the
   last exit code;
 - a plain scp (files, -r, -p, -P port, -q; local to one remote box or back) runs as rsync with the same cap and
   resume when rsync is on both ends (scp_as_rsync); any other scp stays scp and prints that a cut copy starts over;
@@ -256,6 +256,11 @@ def same_site(a: str, b: str) -> bool:
     return b in site_mates(a)
 
 
+def _far_shell_expands(path: str) -> bool:
+    """True for a far path the far shell would have to expand (empty, `~`, a glob): never passed on as it is."""
+    return not path or path[0] == "~" or bool(set(path) & set("*?["))
+
+
 def box_to_box(tool: str, args: list[str], ops: list[int], given: dict[str, str], ssh: list[str]) -> list[str] | None:
     """The command that runs this rsync on its source box (`ssh SRC sh -c '... rsync ... DST:PATH'`), None when the
     copy is not from one remote host to another of the same site, names a local file or command, has a source path
@@ -270,7 +275,7 @@ def box_to_box(tool: str, args: list[str], ops: list[int], given: dict[str, str]
     hosts = {remote_host(args[i]) for i in ops[:-1]}   # None: a `host::module` or rsync:// source
     paths = [args[i][m.end():] for i, m in zip(ops[:-1], pre)]
     if len(srcs) != 1 or len(hosts) != 1 or None in hosts or not same_site(next(iter(hosts)), to) or \
-            any(not p or p[0] == "~" or set(p) & set("*?[") for p in paths):
+            any(_far_shell_expands(p) for p in paths):
         return None
     from . import machines
     dst = pre[-1].group(1)[:-len(to)] + str((machines.load().get(to) or {}).get("hostname") or to)   # [user@]its own name
@@ -721,7 +726,7 @@ def scp_as_rsync(args: list[str], ops: list[int], given: dict[str, str], hosts: 
     elif up:
         if any(os.path.isdir(x) for x in srcs):
             return None
-    elif any(not far(x) or far(x)[0] == "~" or set(far(x)) & set("*?[") for x in srcs):
+    elif any(_far_shell_expands(far(x)) for x in srcs):
         return None
     else:
         check += [f"! test -d {shlex.quote(far(x))}" for x in srcs]
