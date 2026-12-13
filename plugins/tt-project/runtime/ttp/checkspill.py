@@ -654,7 +654,8 @@ def holds_late(cfg: dict | None, alias: str) -> bool:
     return cfg is not None and not beside_device(cfg, alias) and _device_tagged(machines.load(), alias)
 
 
-HOLD_WAIT_S, HOLD_POLL_S = 600, 5   # box_run_hold waits this long, polling this often, for another spill's run to end
+HOLD_WAIT_S = 600   # box_run_hold waits this long for another spill's run on the box to end
+HOLD_POLL_S = 5   # and polls this often
 
 
 def box_run_hold(project_dir: str, alias: str, what: str = "") -> tuple[bool, Any]:
