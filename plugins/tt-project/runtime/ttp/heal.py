@@ -204,7 +204,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from . import outagemsg, pageto, schedrun, schedule, screen, sshagent, sshfail, timefmt
+from . import alerts, outagemsg, pageto, schedrun, schedule, screen, sshagent, sshfail, timefmt
 from .db import DB
 from .project import command_env, durable_write
 from .util import task_labels
@@ -643,15 +643,14 @@ def broke_try(name: str, status: str) -> bool:
 
 def _judge_try(p: Any, name: str, st: dict, rc: int, out: str) -> str:
     """The first run of a new or changed check (mark_try). A normal exit is a low observation for the coordinator
-    (a queued event, so a turn in flight cannot drop it); any other (a missing command, a timeout) turns the
+    (a queued event riding along with the next turn, so a turn in flight cannot drop it); any other (a missing command, a timeout) turns the
     schedule off and raises a high one with the exit code and the check's last output line, then returns the
     run's status ("" for a normal exit)."""
-    from . import schedule as sched
     db, last, now = p.db, ((out or "").strip().splitlines()[-1:] or ["no output"])[0][:200], time.time()
 
     def observe(text: str, severity: str) -> None:   # each try is its own event, a repeat of the same text too
         _heal_observe(db, f"{TRY_KEY}:{name}:{hashlib.sha1(f'{text}{now}'.encode()).hexdigest()[:12]}", text, now,
-                      severity)
+                      severity, data={alerts.RIDE_ALONG: True} if severity == "low" else None)
     _save(db, name, st)   # the try is spent, whatever it found
     if rc in (0, 1, *UNKNOWN_RCS) or finding(rc, out):   # a user-only or recovery-off line already read as 1
         observe(f"schedule {name!r}: its new heal check, tried once: {classify(rc, out)} (exit {rc}: {last})", "low")
@@ -659,14 +658,14 @@ def _judge_try(p: Any, name: str, st: dict, rc: int, out: str) -> str:
     why = (f"schedule {name!r} saved disabled: its heal check exited {rc} ({last}); a check exits 0 healthy, "
            f"1 unhealthy, 75 or 255 unknown; fix the check and schedule_set it on again")
     try:
-        sched.before_change(p)   # a hand edit of the file not applied yet is kept, not overwritten
+        schedule.before_change(p)   # a hand edit of the file not applied yet is kept, not overwritten
         keep_file = True
     except ValueError:   # a broken file: the row is turned off, the file waits for its fix
         keep_file = False
     with db.tx():
-        sched.set_enabled(db, name, False, home=timefmt.home(p))   # also ends its mutes
+        schedule.set_enabled(db, name, False, home=timefmt.home(p))   # also ends its mutes
         if keep_file:
-            sched.write_file(p, f"schedule {name}: off, its heal check is broken")
+            schedule.write_file(p, f"schedule {name}: off, its heal check is broken")
         observe(why, "high")
     return f"error: {why}"
 
@@ -1634,11 +1633,11 @@ def _heal_log(host: Any, msg: str) -> None:
         pass
 
 
-def _heal_observe(db: Any, fp: str, text: str, now: float, severity: str = "high") -> None:
+def _heal_observe(db: Any, fp: str, text: str, now: float, severity: str = "high", data: dict | None = None) -> None:
     """Queue one observation for the coordinator under `fp`, unless one is already there."""
     if not db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
-        db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
-             (now, "daemon", "observation", fp, severity, text, "queued"))
+        db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,data) VALUES(?,?,?,?,?,?,?,?)",
+             (now, "daemon", "observation", fp, severity, text, "queued", json.dumps(data) if data else None))
 
 
 def _via_tunnel(spec: dict, rc: int, out: str) -> bool:

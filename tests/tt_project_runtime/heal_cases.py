@@ -142,6 +142,7 @@ def test_heal_block_is_validated_in_the_file_and_schedule_set(env):
 
 
 def test_schedule_set_tries_a_new_changed_or_turned_on_heal_check_once_and_disables_a_broken_one(env, monkeypatch):
+    from ttp import alerts
     from ttp import coordinator as coord
     from ttp import daemon as dm
     from ttp import heal
@@ -178,7 +179,8 @@ def test_schedule_set_tries_a_new_changed_or_turned_on_heal_check_once_and_disab
     assert notes[0] == "schedule 'sick': its new heal check, tried once: unhealthy (exit 1: down)"
     # A queued event, not a per-turn note: a coordinator turn applied after the try keeps it for the next digest.
     assert coord.apply(p, [{"type": "noop", "why": "unrelated"}]) == []
-    assert len(p.db.q("SELECT id FROM events WHERE status='queued' AND text LIKE '%tried once%'")) == 4
+    held = p.db.q("SELECT * FROM events WHERE status='queued' AND text LIKE '%tried once%'")
+    assert len(held) == 4 and all(alerts.rides_along(e) for e in held)   # and starts no turn of its own
     assert tries() == 1 and on("u75") and on("u255") and not heal.state(p.db, "svc").get(heal.TRY_KEY)
     assert put("token", {"check": "echo 'ttp-heal: user-only token expired'; exit 2"})
     assert tick() == ["schedule 'token': its new heal check, tried once: unhealthy, only the user can act (token "
@@ -220,8 +222,8 @@ def test_schedule_set_tries_a_new_changed_or_turned_on_heal_check_once_and_disab
 def test_a_broken_heal_try_keeps_a_pending_hand_edit_of_schedules_json(env):
     from ttp import heal
     from ttp import schedule as sched
-    p = make(env)
     from ttp import screen
+    p = make(env)
     sched.upsert(p.db, "broken", "command", "10m", payload={"heal": {"check": "no-such-probe-cmd"}})
     sched.upsert(p.db, "other", "command", "10m", payload={"command": "true"})
     screen.mute(p.db, "watcher:broken", "could not run", 48, why="known")
