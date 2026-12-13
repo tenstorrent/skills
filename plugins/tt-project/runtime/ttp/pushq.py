@@ -2582,7 +2582,7 @@ def _detail(r: dict) -> dict:
 
 def _tail_of(m: dict, detail: dict | None = None, n: int = TAIL_LINES) -> str:
     tail = str((detail or {}).get("tail") or "")
-    return "\n".join((tail or push._tail(m.get("log"), n)).splitlines()[-n:])
+    return "\n".join((tail or push._detach_log_tail(m.get("log"), n)).splitlines()[-n:])
 
 
 def _reboot_in(p: Project, started: float, now: float) -> float | None:

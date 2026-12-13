@@ -423,7 +423,7 @@ def _push_turns(p, out: dict, now: float) -> None:
             continue
         if m.get("id") and any(str(m["id"]) in x for x in labels):   # a batch's run lock: the holder's own
             continue
-        last = next((x for x in reversed(push._tail(m.get("log"), 40).splitlines()) if x.startswith("ttp push:")), "")
+        last = next((x for x in reversed(push._detach_log_tail(m.get("log"), 40).splitlines()) if x.startswith("ttp push:")), "")
         out["queued"].append(f"{p.name} {'task #' + str(m['task']) if m.get('task') else 'push'} "
                              f"(push {m.get('id')}{': ' + last[:160] if last else ''})")
 

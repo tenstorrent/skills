@@ -2618,13 +2618,13 @@ def test_checks_watchdog_stops_a_silent_command_at_its_limit_on_a_test_clock(tmp
             checkwall.wait(late, out, None, 600)
         assert late.polls >= 30, late.polls
         # The per-check limit, and 0 turns it off.
-        own = push._check({"run": "make slow", "silent_s": 1800})
+        own = push._as_check({"run": "make slow", "silent_s": 1800})
         assert checkwall.silent_limit(own) == 1800 and own.config() == {"run": "make slow", "silent_s": 1800}
         now[0] = 0.0
         with pytest.raises(checkwall.Silent):
             checkwall.wait(_SilenceProc(out), out, None, checkwall.silent_limit(own))
         assert now[0] - 60 >= 1800, "the check's own longer limit holds"
-        off = push._check({"run": "make slow", "silent_s": 0})
+        off = push._as_check({"run": "make slow", "silent_s": 0})
         assert checkwall.silent_limit(off) == 0
         assert checkwall.wait(_SilenceProc(out, exit_at=100), out, None, 0) == 0, "0: never stopped for silence"
         # The wall-time cap still ends it as before (plain TimeoutExpired, not a silence stop).

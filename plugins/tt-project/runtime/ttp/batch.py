@@ -1204,7 +1204,7 @@ def release_kind(path: str, cfg: dict | None) -> str | None:
     cs = cfg.get("changeset_dir") or ""
     if path == cfg.get("changeset_file") or (cs and path.startswith(cs + "/") and path.endswith(".md")):
         return "changeset"
-    if os.path.basename(path) == "CHANGELOG.md" and push._under(path, cfg.get("paths") or []):
+    if os.path.basename(path) == "CHANGELOG.md" and push._in_dirs(path, cfg.get("paths") or []):
         return "changelog"
     return None
 
@@ -3924,7 +3924,7 @@ def after_push(p: Project, marker: Path, m: dict) -> dict:
             env.pop(key, None)
         for cmd in cmds:
             try:
-                why = push.skip_reason(wt, sha, cmd, str(m.get("tip") or ""))
+                why = push.check_skip_reason(wt, sha, cmd, str(m.get("tip") or ""))
             except push.ScopeError as e:
                 say(f"after_push: {e}")
                 out.update(status="failed", exit=None, cmd=cmd, tail=str(e))
@@ -4379,7 +4379,7 @@ def summary(marker: Path, pushed_only: bool = False) -> int:
                                                      if a.get("status") != "ok" else ""))
     print(f"  log: {m.get('log')}")
     if outcome not in ("pushed", "landed", "nothing") or a.get("status") in ("failed", "timeout"):
-        tail = push._tail(m.get("log"))
+        tail = push._detach_log_tail(m.get("log"))
         if tail:
             print(tail)
     return push.NOT_PUSHED if pushed_only and outcome not in ("pushed", "landed") else 0

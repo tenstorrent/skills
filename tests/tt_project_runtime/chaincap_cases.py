@@ -905,7 +905,7 @@ def test_a_harness_parents_continue_hop_that_publishes_a_code_branch_runs_as_cod
     _git_out(repo, "checkout", "-q", branch)
     monkeypatch.setenv("TTP_TASK", str(hop["id"]))
     assert push.own_target(p, repo) == ("origin", branch)
-    assert push._carries(p, str(hop["id"]), str(owner), branch)
+    assert push._carries_branch(p, str(hop["id"]), str(owner), branch)
     # A `ttp push --own` step onto the code task's branch it names (no pr_branch: line) is the same.
     fup = {"title": "continue: push the widget head", "spec": f"Run `ttp push --own --detach` from {branch}."}
     parent2 = _harness_done(env, p, "Recheck the widget PR", fup)

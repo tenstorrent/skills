@@ -1107,7 +1107,7 @@ def end_push(p: Project, marker: Path, why: str, task: int | None = None) -> dic
         pid = 0
     else:
         if locks.any_free([run_lock]):
-            return None   # it ended: push._settle records the outcome
+            return None   # it ended: push._settle_marker records the outcome
         if not (isinstance(pid, int) and pid > 1) or str(marker) not in _argv(pid):
             return None
         for sig, wait in ((signal.SIGTERM, PUSH_TERM_S), (signal.SIGKILL, FREE_WAIT_S)):
@@ -1123,7 +1123,7 @@ def end_push(p: Project, marker: Path, why: str, task: int | None = None) -> dic
                 break
         for sig in sent:
             detach.signalled(marker, sig, pid, "jobstop.end_push", why, by=BY, state=p.state, task=task)
-        m = push._settle(marker)
+        m = push._settle_marker(marker)
         if m.get("status") == "failed":
             m["reason"] = f"stopped: {why}" + (f" ({m['reason']})" if m.get("reason") else "")
             write_json(marker, m)

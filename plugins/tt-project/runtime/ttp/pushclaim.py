@@ -521,7 +521,7 @@ def queue_claims(p, tid: int) -> list[dict]:
 
 
 def _self_stopped(p, c: dict) -> bool:
-    """A detached push that ended on a stop signal (push._stop wrote its reason) before pushing."""
+    """A detached push that ended on a stop signal (push._stop_detached wrote its reason) before pushing."""
     m = _read_marker(p, c["marker"])
     return m.get("status") == "failed" and str(m.get("reason") or "").startswith("stopped by SIG")
 

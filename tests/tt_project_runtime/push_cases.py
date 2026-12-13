@@ -969,7 +969,7 @@ def test_push_fast_forwards_an_extra_branch_and_reads_it_back_from_the_remote(en
     assert push.run(p, repo) == 0
     sha = _git_out(origin, "rev-parse", "proj")
     assert _git_out(origin, "rev-parse", "main") == sha
-    assert push.last_ff == [f"ff main {sha}"]
+    assert push.lastrun.ff == [f"ff main {sha}"]
     # The detached marker records it, and the probe reports the remote's state.
     marker = p.state / "pushes" / "x.json"
     marker.parent.mkdir(parents=True, exist_ok=True)
@@ -991,9 +991,9 @@ def test_push_leaves_a_diverged_extra_branch_alone_and_says_not_ff(env, monkeypa
     assert push.run(p, repo) == 0, "a not-ff never fails the main push"
     sha = _git_out(origin, "rev-parse", "proj")
     assert sha != main and _git_out(origin, "rev-parse", "main") == main, "the remote branch stays as it was"
-    assert len(push.last_ff) == 1 and push.last_ff[0].startswith("not ff main: ") \
-        and "not an ancestor" in push.last_ff[0], push.last_ff
-    assert push.ff_warnings(push.last_ff) == push.last_ff
+    assert len(push.lastrun.ff) == 1 and push.lastrun.ff[0].startswith("not ff main: ") \
+        and "not an ancestor" in push.lastrun.ff[0], push.lastrun.ff
+    assert push.ff_warnings(push.lastrun.ff) == push.lastrun.ff
 
 
 def test_push_without_fast_forward_also_moves_nothing_else(env, monkeypatch):
@@ -1005,7 +1005,7 @@ def test_push_without_fast_forward_also_moves_nothing_else(env, monkeypatch):
             p.set_config("delivery.fast_forward_also", also)
         _commit(repo, "mine.txt", f"{also!r}\n")
         assert push.run(p, repo) == 0
-        assert _git_out(origin, "rev-parse", "main") == main and push.last_ff == []
+        assert _git_out(origin, "rev-parse", "main") == main and push.lastrun.ff == []
 
 
 def test_fast_forward_also_scalar_is_reported_and_never_raises_after_a_push(env, monkeypatch):
@@ -1023,7 +1023,7 @@ def test_fast_forward_also_scalar_is_reported_and_never_raises_after_a_push(env,
         p.set_config("delivery.fast_forward_also", bad)
         _commit(repo, "mine.txt", f"{bad!r}\n")
         assert push.run(p, repo) == 0
-        assert _git_out(origin, "rev-parse", "main") == main and push.last_ff == []
+        assert _git_out(origin, "rev-parse", "main") == main and push.lastrun.ff == []
 
 
 def test_scalar_push_checks_after_push_and_exclude_paths_are_reported_and_refused(env, monkeypatch, capsys):
@@ -1076,7 +1076,7 @@ def test_an_ordinary_push_runs_after_push_at_the_pushed_commit_and_the_daemon_re
     (r,) = _receipts(p)
     assert f"TTP_PUSH_RECEIPT={p.state / 'after_push' / (r['id'] + '.json')}" in lines, lines
     assert r["status"] == "finished" and r["after_push"]["status"] == "ok" and r["pushed_sha"] == sha
-    assert push.last_after["status"] == "ok" and not any(p.worktrees.glob("after_push-*"))
+    assert push.lastrun.after["status"] == "ok" and not any(p.worktrees.glob("after_push-*"))
     assert not list((p.state / "locks").glob("after_push:*")), "a finished after_push leaves no lock"
     alerts = []
     assert pushq.tend_receipts(p, lambda *a, **k: alerts.append(a)) == [r["id"]] and alerts == []
@@ -1093,7 +1093,7 @@ def test_after_push_does_not_run_on_a_refused_push_an_own_branch_push_or_when_un
     p.set_config("delivery.after_push", [f"touch {ran}"])
     _commit(repo, "bad.txt", "bad\n")
     assert push.run(p, repo) == push.CHECKS_FAILED
-    assert not ran.exists() and _receipts(p) == [] and push.last_after is None
+    assert not ran.exists() and _receipts(p) == [] and push.lastrun.after is None
     _git_out(repo, "rm", "-q", "bad.txt")
     _git_out(repo, "commit", "-qm", "fix")
     monkeypatch.setenv("TTP_TASK", "40")
@@ -1106,7 +1106,7 @@ def test_after_push_does_not_run_on_a_refused_push_an_own_branch_push_or_when_un
         p.set_config("delivery.after_push", unset)
         _commit(repo, "b.txt", f"{unset!r}\n")
         assert push.run(p, repo) == 0
-        assert not ran.exists() and _receipts(p) == [] and push.last_after is None
+        assert not ran.exists() and _receipts(p) == [] and push.lastrun.after is None
 
 
 def test_a_failed_or_timed_out_after_push_keeps_the_push_and_alerts_once(env, monkeypatch, capsys):
@@ -1139,13 +1139,13 @@ def test_a_failed_or_timed_out_after_push_keeps_the_push_and_alerts_once(env, mo
     t0 = time.time()
     assert push.run(p, repo) == 0 and time.time() - t0 < 30
     assert _git_out(origin, "rev-parse", "proj") == _git_out(repo, "rev-parse", "HEAD")
-    assert push.last_after["status"] == "timeout"
+    assert push.lastrun.after["status"] == "timeout"
     pushq.tend_receipts(p, lambda key, text, **k: raised.append((key, text, k)))
     assert len(raised) == 2 and "timed out" in raised[1][1]
     p.set_config("delivery.after_push", ["true"])
     p.set_config("delivery.after_push_timeout_s", 120)   # 1 s is too short for `true` on a loaded host
     _commit(repo, "three.txt", "three\n")
-    assert push.run(p, repo) == 0 and push.last_after["status"] == "ok"
+    assert push.run(p, repo) == 0 and push.lastrun.after["status"] == "ok"
     pushq.tend_receipts(p)
     assert not alerts_mod.holds(p.db, "after_push_failed", since, time.time()), "a success clears it"
 
@@ -1250,7 +1250,7 @@ def test_an_ordinary_push_gives_after_push_the_version_at_the_pushed_commit(env,
     p, repo, origin, other = _bump_setup(env, monkeypatch, ["true"])
     p.set_config("delivery.after_push", [f"echo \"v=$TTP_PUSHED_VERSION\" > {seen}"])
     _commit(repo, "mine.txt", "mine\n")
-    assert push.run(p, repo) == 0 and push.last_after["status"] == "ok"
+    assert push.run(p, repo) == 0 and push.lastrun.after["status"] == "ok"
     assert seen.read_text().strip() == "v=0.1.0"
     assert _receipts(p)[0]["version"] == "0.1.0"
     p.set_config("delivery.version_bump", None)   # no version_bump: no version to give
@@ -1266,7 +1266,7 @@ def test_a_malformed_after_push_is_recorded_as_a_failure_that_alerts(env, monkey
     _commit(repo, "mine.txt", "mine\n")
     assert push.run(p, repo) == 0, "the push stands"
     assert _git_out(origin, "rev-parse", "proj") == _git_out(repo, "rev-parse", "HEAD")
-    assert push.last_after["status"] == "failed" and "not a list" in push.last_after["tail"]
+    assert push.lastrun.after["status"] == "failed" and "not a list" in push.lastrun.after["tail"]
     (r,) = _receipts(p)
     assert r["status"] == "finished" and r["after_push"]["status"] == "failed"
     raised = []
@@ -1284,7 +1284,7 @@ def test_a_malformed_after_push_is_recorded_as_a_failure_that_alerts(env, monkey
     monkeypatch.setattr(push, "check_list", check_list)
     monkeypatch.setattr(batch, "_run_detached", lambda *a: None)   # in this process, where the patch holds
     _commit(repo, "two.txt", "two\n")
-    assert push.run(p, repo) == 0 and push.last_after["status"] == "failed"
+    assert push.run(p, repo) == 0 and push.lastrun.after["status"] == "failed"
     pushq.tend_receipts(p, lambda key, text, **k: raised.append(key))
     assert raised == ["after_push_failed"] * 2 and "bad entry" in max(_receipts(p), key=lambda r: r["started"])["after_push"]["tail"]
 
@@ -1297,7 +1297,7 @@ def test_fast_forward_also_refuses_the_push_branch_and_bad_names(env, monkeypatc
     _commit(repo, "mine.txt", "mine\n")
     assert push.run(p, repo) == 0
     sha = _git_out(origin, "rev-parse", "proj")
-    assert push.last_ff == ["not ff proj: it is the push branch itself (delivery.push_branch)",
+    assert push.lastrun.ff == ["not ff proj: it is the push branch itself (delivery.push_branch)",
                             "not ff a..b: not a valid branch name", f"ff main {sha}"]
     for bad in ("proj", "origin/proj", "a..b", "-x"):
         with pytest.raises(ValueError):
@@ -1343,7 +1343,7 @@ def test_push_mirrors_the_pushed_head_to_another_remote_fast_forward_only(env, m
     sha = _git_out(origin, "rev-parse", "proj")
     assert _git_out(mirror, "rev-parse", "dev") == sha and _git_out(mirror, "rev-parse", "new") == sha, \
         "the same commit goes to the mirror; a branch it lacks is created"
-    assert push.last_ff == [f"mirror mirror/dev {sha}", f"mirror mirror/new {sha}"]
+    assert push.lastrun.ff == [f"mirror mirror/dev {sha}", f"mirror mirror/new {sha}"]
     assert any(a[0] == "fetch" for a in calls), "each mirror is fetched first"
     assert [a for a in calls if a[0] == "push"] and forced() == [], calls
     assert f"ttp push: mirror mirror/dev {sha}" in capsys.readouterr().err
@@ -1370,9 +1370,9 @@ def test_push_skips_a_diverged_mirror_names_both_commits_and_notes_it(env, monke
     sha = _git_out(origin, "rev-parse", "proj")
     assert _git_out(mirror, "rev-parse", "dev") == theirs, "the mirror stays as it was"
     assert not [a for a in calls if a[0] == "push"] and forced() == [], "nothing is pushed to a diverged mirror"
-    [line] = push.last_ff
+    [line] = push.lastrun.ff
     assert line.startswith("not mirrored mirror/dev: ") and theirs in line and sha in line, line
-    assert push.ff_warnings(push.last_ff) == push.last_ff
+    assert push.ff_warnings(push.lastrun.ff) == push.lastrun.ff
     note = (run_dir / "progress.md").read_text()
     assert "not mirrored mirror/dev" in note and theirs in note and sha in note, note
 
@@ -1386,18 +1386,18 @@ def test_a_mirror_that_fails_never_fails_the_main_push(env, monkeypatch):
     _commit(repo, "mine.txt", "mine\n")
     assert push.run(p, repo) == 0
     sha = _git_out(origin, "rev-parse", "proj")
-    assert push.last_ff[0].startswith("not mirrored gone/dev: gone cannot be read"), push.last_ff
-    assert push.last_ff[1:] == [f"mirror mirror/dev {sha}", "not mirrored nowhere/dev: there is no git remote named nowhere"]
+    assert push.lastrun.ff[0].startswith("not mirrored gone/dev: gone cannot be read"), push.lastrun.ff
+    assert push.lastrun.ff[1:] == [f"mirror mirror/dev {sha}", "not mirrored nowhere/dev: there is no git remote named nowhere"]
     # mirror() itself raising: the push stands and each mirror says why.
     monkeypatch.setattr(push, "mirror", lambda *a, **k: 1 / 0)
     _commit(repo, "more.txt", "more\n")
     assert push.run(p, repo) == 0 and _git_out(origin, "rev-parse", "proj") == _git_out(repo, "rev-parse", "HEAD")
-    assert push.last_ff[0] == "not mirrored gone/dev: ZeroDivisionError: division by zero", push.last_ff
+    assert push.lastrun.ff[0] == "not mirrored gone/dev: ZeroDivisionError: division by zero", push.lastrun.ff
     # Off by default and when emptied: nothing else moves.
     for off in ([], ""):
         p.set_config("delivery.mirror_remotes", off)
         _commit(repo, f"off{off!r}.txt", "x\n")
-        assert push.run(p, repo) == 0 and push.last_ff == []
+        assert push.run(p, repo) == 0 and push.lastrun.ff == []
 
 
 def test_mirror_remotes_refuses_the_push_branch_and_bad_entries(env, monkeypatch):
@@ -4072,7 +4072,7 @@ def test_the_daemon_leaves_a_push_batch_marker_to_the_batch(env, monkeypatch):
     try:
         assert locks.any_free([push._run_lock(marker)]), "the run lock is free, as in the after_push"
         push.tend(p)
-        assert marker.read_bytes() == before and push._settle(marker) == read_dict(marker)
+        assert marker.read_bytes() == before and push._settle_marker(marker) == read_dict(marker)
     finally:
         held.close()
     push.tend(p)          # the batch died: the push queue judges it (pushq.finalize), not tend
@@ -4823,7 +4823,7 @@ def test_a_push_notice_names_the_branch_and_sha_and_says_when_the_work_is_not_ye
     head = _git_out(origin, "rev-parse", "proj")
     err = capsys.readouterr().err
     assert f"pushed {head[:7]} to origin/proj, not yet on origin/main (origin/main is 2 commits behind)" in err, err
-    assert push.last_reach == {"ref": "origin/main", "on": False, "behind": 2}
+    assert push.lastrun.reach == {"ref": "origin/main", "on": False, "behind": 2}
     # --own publishes another branch: the push branch is what the work is meant to reach.
     assert push.intended(p, repo, "origin/ttp/t7-exp") == "origin/proj"
     # The target catches up: the same push is on it too.
@@ -4889,7 +4889,7 @@ def test_a_reach_check_that_times_out_or_raises_never_changes_a_push_that_landed
     _commit(repo, "a.txt", "a\n")
     capsys.readouterr()
     assert _ttp_push() == 0
-    assert push.last_reach == {"ref": "origin/main", "on": None, "behind": None}
+    assert push.lastrun.reach == {"ref": "origin/main", "on": None, "behind": None}
     assert "not yet seen on origin/main (it could not be read)" in capsys.readouterr().err
     kw = seen[0]
     assert kw["timeout"] == push.REACH_FETCH_S <= 60 and kw["stdin"] == subprocess.DEVNULL, kw
@@ -4903,7 +4903,7 @@ def test_a_reach_check_that_times_out_or_raises_never_changes_a_push_that_landed
     monkeypatch.setattr(push, "reach", broken)
     _commit(repo, "b.txt", "b\n")
     capsys.readouterr()
-    assert _ttp_push() == 0 and push.last_reach is None
+    assert _ttp_push() == 0 and push.lastrun.reach is None
     assert "cannot tell whether it is on the branch it is meant to reach: RuntimeError" in capsys.readouterr().err
     rc, m = _run_batch(p, _batch_marker(p, [_entry(repo, "e2", {"two.txt": "2\n"})], bid="b2"), monkeypatch)
     assert rc == 0 and m["outcome"] == "pushed" and m["reach"] is None, m
@@ -6996,7 +6996,7 @@ def test_if_exists_with_a_trailing_slash_or_leading_dot_slash_still_matches(env,
         subprocess.run(["git", *cmd], cwd=repo, check=True)
     checks = push.check_list([{"run": "true", "if_exists": "tests/"}, {"run": "true", "if_exists": "./tests/a.sh"}])
     assert [c.if_exists for c in checks] == ["tests", "tests/a.sh"]
-    assert [push.skip_reason(repo, "HEAD", c) for c in checks] == [None, None]
+    assert [push.check_skip_reason(repo, "HEAD", c) for c in checks] == [None, None]
 
 
 @pytest.mark.away_from_tmp
@@ -7273,7 +7273,7 @@ def test_push_runs_an_if_changed_check_only_when_the_diff_touches_its_paths(env,
     _git_out(repo, "commit", "-qm", "move")
     check = push.check_list([SCOPED])
     assert push.applicable(repo, "HEAD", check, print, base)[0] == check
-    assert push.skip_reason(repo, "HEAD", check[0], base) is None   # after_push scopes the same way
+    assert push.check_skip_reason(repo, "HEAD", check[0], base) is None   # after_push scopes the same way
 
 
 def test_checks_base_is_the_local_push_branch_only_in_a_repo_with_no_remote(env, monkeypatch, capsys):
@@ -10420,7 +10420,7 @@ def test_run_notes_memory_ends_sweep_spend_and_deploy_times_use_the_home_zone_on
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
     cli.cmd_note(SimpleNamespace(text="milestone", to=None))
     cli.cmd_notify(SimpleNamespace(text="please review", severity="low"))
-    push.run_note("pushed")
+    push.post_run_note("pushed")
     notes = (run / "progress.md").read_text().splitlines()
     assert len(notes) == 3 and all(re.match(r"\d\d:\d\d:\d\d P[DS]T ", ln) for ln in notes), notes
     # A temporary memory's end, as the prompts show it; the file keeps its UTC stamp.
@@ -10701,7 +10701,7 @@ def test_after_push_uses_the_push_module_the_process_started_with(monkeypatch):
     calls = []
     monkeypatch.setattr(ttp.batch, "after_ordinary_push", lambda *a: calls.append(a) or {"status": "ok"})
     monkeypatch.delitem(sys.modules, "ttp.batch")   # as if the file on disk were new: a re-import would differ
-    monkeypatch.setattr(push, "pending_after", ("a" * 40, "origin/b", "b" * 40))
+    monkeypatch.setattr(push.lastrun, "pending_after", ("a" * 40, "origin/b", "b" * 40))
     assert push.run_after(None, pathlib.Path(".")) == {"status": "ok"}
     assert calls and "ttp.batch" not in sys.modules
 
@@ -10836,7 +10836,7 @@ def test_scoped_check_cannot_skip_a_missing_target_on_related_changes(env):
     with pytest.raises(push.ScopeError, match="inside the check's scope"):
         push.applicable(p.root, "HEAD", checks, lambda _: None, base)
     with pytest.raises(push.ScopeError):
-        push.skip_reason(p.root, "HEAD", checks[0], base)
+        push.check_skip_reason(p.root, "HEAD", checks[0], base)
 
 
 @pytest.mark.parametrize("finding,related", [("check_only", True), ("mixed", False), ("substantive", False)])
@@ -17995,7 +17995,7 @@ def test_an_if_changed_check_runs_on_a_commit_checked_against_itself_or_an_ances
     head = _git_out(repo, "rev-parse", "HEAD")
     for base in (head, "HEAD"):
         assert push.applicable(repo, head, check, print, base) == (check, []), base
-        assert push.skip_reason(repo, head, check[0], base) is None
+        assert push.check_skip_reason(repo, head, check[0], base) is None
     assert push.applicable(repo, "HEAD~1", check, print, head) == (check, []), "an ancestor of the base adds nothing"
     todo, skipped = push.applicable(repo, head, check, print, "HEAD~1")
     assert todo == [] and push.outside_scope(check, skipped), "a real out-of-scope change still skips"
@@ -20440,9 +20440,9 @@ def test_ttp_push_carries_a_pass_onto_a_tip_that_moved_only_in_ignored_paths(env
     if ignored:
         assert runs == [first], "the pass carried: the check did not run again"
         line = f"verdict carried from {first[:10]}; upstream delta touched only: docs/late.md: {check['run']}"
-        assert line in err and push.last_carried == [line]
+        assert line in err and push.lastrun.carried == [line]
     else:
-        assert len(runs) == 2 and "verdict carried" not in err and push.last_carried == []
+        assert len(runs) == 2 and "verdict carried" not in err and push.lastrun.carried == []
 
 
 @pytest.mark.parametrize("ignored", [True, False])
@@ -22588,8 +22588,8 @@ def test_own_push_from_another_repository_compares_with_its_own_default_branch(e
     _git_out(lib, "checkout", "-q", "-b", "ttp/t40-feature")
     _commit(lib, "code.py", "x = 1\n")
     monkeypatch.chdir(lib)
-    assert push.own_base(p, lib, "origin") == trunk
-    assert push.own_base(p, repo, "origin") == _git_out(origin, "rev-parse", "proj")
+    assert push.own_branch_base(p, lib, "origin") == trunk
+    assert push.own_branch_base(p, repo, "origin") == _git_out(origin, "rev-parse", "proj")
     heads = lambda r: _git_out(r, "for-each-ref", "--format=%(refname:short)", "refs/heads").split()
     p.set_config("delivery.push_checks", [])
     assert _ttp("push", "--own") == 2
@@ -22706,9 +22706,9 @@ def test_a_detached_push_ignores_a_stop_signal_once_its_git_push_began(monkeypat
     from ttp import push
     monkeypatch.setattr(push, "_git_pushed", False)
     with pytest.raises(push._Stopped):
-        push._stop(signal.SIGTERM, None)
+        push._stop_detached(signal.SIGTERM, None)
     monkeypatch.setattr(push, "_git_pushed", True)
-    assert push._stop(signal.SIGTERM, None) is None
+    assert push._stop_detached(signal.SIGTERM, None) is None
 
 
 def test_detach_stop_on_a_push_marker_stops_the_own_push(env, monkeypatch):
@@ -25382,7 +25382,7 @@ def test_a_detached_push_whose_worktree_vanished_gets_it_back_and_is_queued_agai
     marker.write_text(json.dumps({**m, "retry_max": 3, "on_branch": "feature"}))
     assert not push._requeue_gone(marker, wt) and not wt.exists(), "a branch tree is never made again detached"
     marker.write_text(json.dumps({**m, "retry_max": 3}))
-    assert push._settle(marker)["status"] == "queued" and wt.is_dir(), "a push dead in its removed worktree"
+    assert push._settle_marker(marker)["status"] == "queued" and wt.is_dir(), "a push dead in its removed worktree"
 
 
 def test_the_daemon_remakes_a_gone_worktree_when_starting_a_queued_push_fails(env, monkeypatch):
@@ -25459,7 +25459,7 @@ def test_two_settlers_cannot_fail_a_push_another_requeued_after_its_worktree_wen
     results = {}
 
     def settle():
-        results[threading.current_thread().name] = push._settle(marker)["status"]
+        results[threading.current_thread().name] = push._settle_marker(marker)["status"]
 
     threads = [threading.Thread(target=settle, name=name) for name in ("first", "second")]
     for thread in threads:
@@ -25469,7 +25469,7 @@ def test_two_settlers_cannot_fail_a_push_another_requeued_after_its_worktree_wen
     assert not any(thread.is_alive() for thread in threads)
     assert results == {"first": "queued", "second": "queued"}
     assert json.loads(marker.read_text())["status"] == "queued" and wt.is_dir()
-    assert push._settle(marker)["status"] == "queued"
+    assert push._settle_marker(marker)["status"] == "queued"
 
 
 def test_a_push_whose_worktree_went_exits_gone_with_its_reason_and_claims_no_remote_write(env, capsys, monkeypatch):

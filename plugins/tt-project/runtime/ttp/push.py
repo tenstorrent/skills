@@ -198,7 +198,7 @@ def _check_entries(v: Any) -> list:
     return [c for c in (v or []) if isinstance(c, dict) or str(c).strip()]
 
 
-def _check(c: Any) -> Check | None:
+def _as_check(c: Any) -> Check | None:
     if not isinstance(c, dict):
         return Check(str(c).strip())
     cmd = str(c.get("run") or "").strip()
@@ -565,7 +565,7 @@ def scalar_problem(v: Any) -> str:
 
 def check_list(v: Any) -> list[Check]:
     """Check commands from a config value (`_check_entries`), as `Check`s."""
-    return [c for c in map(_check, _check_entries(v)) if c]
+    return [c for c in map(_as_check, _check_entries(v)) if c]
 
 
 def path_matches(files: list[str], pattern: str) -> bool:
@@ -588,7 +588,7 @@ class Skipped(str):
     scoped = harness_only = False
 
 
-def skip_reason(repo: Path, head: str, check: Check, base: str = "") -> str | None:
+def check_skip_reason(repo: Path, head: str, check: Check, base: str = "") -> str | None:
     """Why `check` does not apply to `head`, or None: it runs. `if_changed` is looked up in the diff
     from `base` (the push target) to `head`; without a base it is not applied, and a diff git cannot
     give raises ScopeError. `if_exists` is looked up in `head`'s files."""
@@ -610,7 +610,7 @@ def _changed_reason(repo: Path, head: str, check: Check, base: str) -> str | Non
     diff = _git(repo, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", f"{base}...{head}")
     if diff.returncode != 0:
         raise ScopeError(check, f"cannot tell what {head[:10]} changes since {base[:10]} "
-                                f"({_tail(diff.stderr) or f'git diff exit {diff.returncode}'})")
+                                f"({_detach_log_tail(diff.stderr) or f'git diff exit {diff.returncode}'})")
     files = [f for f in diff.stdout.splitlines() if f]
     if any(path_matches(files, g) for g in globs):
         return None
@@ -1662,7 +1662,7 @@ def _tail_line(text: str) -> str:
     return " / ".join((text or "").strip().splitlines()[-3:])[-300:]
 
 
-def run_note(text: str) -> None:
+def post_run_note(text: str) -> None:
     """A line in the run's notes (progress.md), the feed people read live; nothing outside a run."""
     run_dir = os.environ.get("TTP_RUN_DIR")
     if run_dir:
@@ -2391,7 +2391,7 @@ def local_harness(p: Project, repo: Path) -> bool:
 def own_target(p: Project, repo: Path) -> tuple[str, str]:
     """(remote, branch) for `ttp push --own`: the checked-out branch, published under the same name
     on the remote of `delivery.push_branch` (else origin). A `ttp/t<id>-...` branch must be this
-    task's (inside a run), or one the task carries as its branch or continues (_carries: a fix on a
+    task's (inside a run), or one the task carries as its branch or continues (_carries_branch: a fix on a
     finished task's PR); any other named branch (one a spec names, e.g. <user>/feature-x) may go
     too. Both only as a fast-forward (publish, ff_only: own_ff_only). A task labelled
     `pr_branch:<branch>` on its own ttp/t<id>-... branch (the PR's branch was held by another
@@ -2444,7 +2444,7 @@ def own_target(p: Project, repo: Path) -> tuple[str, str]:
             raise ValueError(f"this task's pr_branch label ({onto!r}) is not one valid branch name; "
                              f"not publishing")
         branch = onto
-    elif m and task and m.group(1) != task and not _carries(p, task, m.group(1), branch):
+    elif m and task and m.group(1) != task and not _carries_branch(p, task, m.group(1), branch):
         raise ValueError(f"--own publishes only this task's own branch (ttp/t{task}-...), not {branch}, task "
                          f"#{m.group(1)}'s branch, which this task does not carry: not pushing. If the work "
                          f"must go onto {branch}, {pr_branch_route(branch)}")
@@ -2944,7 +2944,7 @@ def _move_local(repo: Path, branch: str, head: str, say: Callable[[str], None]) 
     return 0
 
 
-def own_base(p: Project, repo: Path, remote: str) -> str | None:
+def own_branch_base(p: Project, repo: Path, remote: str) -> str | None:
     """The tip of the shared branch work leaves from (delivery.push_branch) that `ttp push --own`
     compares with: fetched, or the local branch of that name in a repo with no git remote. A worktree
     of another repository, whose remote has no such branch, compares with that remote's own default
@@ -3046,7 +3046,7 @@ def _fresh_own_branch(p: Project, task: str, branch: str) -> bool:
         and not any(x.startswith("pr_fix:") for x in task_labels(t))
 
 
-def _carries(p: Project, task: str, owner: str, branch: str) -> bool:
+def _carries_branch(p: Project, task: str, owner: str, branch: str) -> bool:
     """Whether task `task` may publish task `owner`'s ttp/t<id>-... `branch` with --own: it carries
     it as its branch or `pr_branch:` label, or continues `owner` (a fix on a finished task's PR)."""
     t = _task_row(p, task)
@@ -3264,14 +3264,14 @@ def _resolve_target(p: Project, repo: Path, own: bool = False) -> tuple[str, str
             say = (f"ttp push: task #{task} lands its own branch {branch} on {remote}/{push_to}: an independent "
                    f"review approved its head {approved[:10]}")
             print(say, file=sys.stderr)
-            run_note(say)
+            post_run_note(say)
         elif os.environ.get(LAND_ENV):
             if why := unreviewed_landing(p, repo, task, d):
                 raise ValueError(why)
             say = (f"ttp push: --land: task #{task} lands its own branch {branch} on {remote}/{push_to} "
                    f"(explicit override of the landing guard)")
             print(say, file=sys.stderr)
-            run_note(say)
+            post_run_note(say)
         elif not _told_to_land(p, task, d):
             raise ValueError(f"task #{task}'s spec does not ask it to land on {remote}/{push_to}, and a plain "
                              f"`ttp push` from its own branch {branch} would. Publish {branch} under its own name "
@@ -4040,7 +4040,7 @@ def bump_problems(v: Any) -> list[str]:
     return []
 
 
-def _under(path: str, dirs: list[str]) -> bool:
+def _in_dirs(path: str, dirs: list[str]) -> bool:
     return any(not d or path == d or path.startswith(d + "/") for d in dirs)
 
 
@@ -4062,7 +4062,7 @@ def needs_bump(repo: Path, tip: str, cfg: dict, head: str = "HEAD") -> bool:
     files and changesets themselves."""
     files, csdir = cfg["files"], cfg["changeset_dir"]
     changed = _git(repo, "diff", "--name-only", "--no-renames", tip, head).stdout.split()
-    return any(_under(f, cfg["paths"]) and f not in files and not (csdir and _under(f, [csdir]))
+    return any(_in_dirs(f, cfg["paths"]) and f not in files and not (csdir and _in_dirs(f, [csdir]))
                for f in changed)
 
 
@@ -4390,9 +4390,8 @@ def push(repo: Path, remote: str, branch: str, checks: list[str], rounds: int = 
     lock = hold() if hold else None
     if hold and lock is None:
         return BUSY
-    global last_pushed
-    last_pushed = None
-    last_carried.clear()
+    lastrun.pushed = None
+    lastrun.carried.clear()
     keep = published(repo, remote, branch)
     if keep:
         # The rebase would rewrite a branch the remote already has, and a later `ttp push --own` of
@@ -4412,9 +4411,19 @@ def push(repo: Path, remote: str, branch: str, checks: list[str], rounds: int = 
             lock.close()
 
 
-last_pushed: str | None = None   # the commit the last push() pushed; HEAD may be back on its branch
-last_carried: list[str] = []     # verdictcarry.line of each check pass the last push() carried across a rebase
-last_reach: dict | None = None   # reach() of the last run(): whether it is on the branch it is meant to reach
+class LastRun:
+    """What the last push() and run() of this process left for their callers."""
+
+    def __init__(self) -> None:
+        self.pushed: str | None = None    # the commit the last push() pushed; HEAD may be back on its branch
+        self.carried: list[str] = []      # verdictcarry.line of each check pass the last push() carried across a rebase
+        self.reach: dict | None = None    # reach() of the last run(): whether it is on the branch it is meant to reach
+        self.ff: list[str] = []           # the fast_forward outcome of the last run(): `ff`/`not ff` and `mirror`/`not mirrored` lines
+        self.after: dict | None = None    # the after_push outcome of the last run() (batch.after_ordinary_push)
+        self.pending_after: tuple[str, str, str] | None = None   # (sha, target, tip) whose after_push run() left to run
+
+
+lastrun = LastRun()
 
 
 def published(repo: Path, remote: str, target_branch: str) -> str:
@@ -4904,7 +4913,6 @@ def _rounds(repo: Path, remote: str, branch: str, checks: list[str], rounds: int
             timed: Callable[[float], None] | None = None, keep: str = "",
             exclude: list[str] | None = None, check_run_dir: str | None = None, guard: bool = False,
             landed: dict[str, str] | None = None, steps: Steps | None = None) -> int:
-    global last_pushed
     upstream = f"{remote}/{branch}"
     passes: dict[str, tuple[str, str]] = {}   # check -> (tip, head) it last passed on in this push
     steps = steps or Steps(None)
@@ -4965,8 +4973,8 @@ def _rounds(repo: Path, remote: str, branch: str, checks: list[str], rounds: int
             continue
         # Without --force the remote refuses anything that is not a fast-forward of what we tested on.
         if _git(repo, "push", remote, f"{head}:refs/heads/{branch}", quiet=False).returncode == 0:
-            last_pushed = head
-            last_carried[:] = carried
+            lastrun.pushed = head
+            lastrun.carried[:] = carried
             say(f"pushed {head[:10]} to {upstream}")
             return 0
         if _fetch(repo, remote, branch) == tip:
@@ -5670,7 +5678,7 @@ def _run(p: Project, repo: Path, own: bool = False, recorded: dict | None = None
     publishes the task's own branch instead (own_target, publish), with the checks `recorded` (by
     default those of the run's `ttp checks`) for when every project check is skipped. A push to the
     push branch then runs `delivery.after_push` (run_after); with `after` False it is left in
-    `pending_after` for the caller (run_detached runs it once its outcome is written)."""
+    `lastrun.pending_after` for the caller (run_detached runs it once its outcome is written)."""
     d = p.config().get("delivery") or {}
     allowed = True if d.get("push_allowed") is None else d.get("push_allowed")
     if not (allowed is True or str(allowed).strip().lower() in ("1", "true", "yes", "on")):
@@ -5698,9 +5706,9 @@ def _run(p: Project, repo: Path, own: bool = False, recorded: dict | None = None
     except ValueError as e:
         print(f"ttp push: {e}", file=sys.stderr)
         return REFUSED
-    global last_reach, last_after, pending_after, check_limit_s, check_queue_s, pool_wait_s
-    last_ff.clear()
-    last_reach, last_after, pending_after = None, None, None
+    global check_limit_s, check_queue_s, pool_wait_s
+    lastrun.ff.clear()
+    lastrun.reach, lastrun.after, lastrun.pending_after = None, None, None
     check_limit_s, check_queue_s, pool_wait_s = limit_s, wait_s, pool_s
     global check_lock
     check_lock = runnerenv.lock_of(p.config(), repo)
@@ -5724,21 +5732,21 @@ def _run(p: Project, repo: Path, own: bool = False, recorded: dict | None = None
                   version_bump=version_bump, timed=lambda s, w=0.0: record_check_s(p, s, w),
                   exclude=exclude_list(d.get("push_exclude_paths")), allow=allow_protected(d), check_run_dir=output,
                   guard=version_guard(d), landed=landed_heads(p.db))
-        if rc == 0 and last_pushed:
+        if rc == 0 and lastrun.pushed:
             _spread(repo, remote, branch, d)
-        if rc == 0 and last_pushed:   # a push queue batch runs its own (batch.run_batch), never this
-            pending_after = (last_pushed, f"{remote}/{branch}", "")
+        if rc == 0 and lastrun.pushed:   # a push queue batch runs its own (batch.run_batch), never this
+            lastrun.pending_after = (lastrun.pushed, f"{remote}/{branch}", "")
     if rc == 0 and remote != LOCAL:   # no remote: nothing to fetch the intended branch from
-        sha = (None if own else last_pushed) or _git(repo, "rev-parse", "HEAD").stdout.strip()
+        sha = (None if own else lastrun.pushed) or _git(repo, "rev-parse", "HEAD").stdout.strip()
         try:
-            last_reach = reach(p, repo, f"{remote}/{branch}", sha)
+            lastrun.reach = reach(p, repo, f"{remote}/{branch}", sha)
         except Exception as e:      # a fact for the notice; never changes what the push did
             print(f"ttp push: cannot tell whether it is on the branch it is meant to reach: "
                   f"{type(e).__name__}: {e}", file=sys.stderr)
-        if last_reach:
-            print(f"ttp push: {landing(sha, f'{remote}/{branch}', last_reach)}", file=sys.stderr)
-    if after and pending_after:
-        last_after = run_after(p, repo)
+        if lastrun.reach:
+            print(f"ttp push: {landing(sha, f'{remote}/{branch}', lastrun.reach)}", file=sys.stderr)
+    if after and lastrun.pending_after:
+        lastrun.after = run_after(p, repo)
     return rc
 
 
@@ -5747,7 +5755,7 @@ def _own_args(p: Project, repo: Path, remote: str, branch: str) -> dict:
     say_target(repo, remote, branch)
     # The docs-only test, if_changed scopes and the project's own checks may all compare with the
     # shared branch this work leaves from: always fetch it (cheap), so none sees a stale base.
-    base = own_base(p, repo, remote)
+    base = own_branch_base(p, repo, remote)
     # A rebase replaces the branch it rebases, keeping what it gained since the rebase started.
     rebase = own_rebase(p, branch)
     lease, start = rebase is not None, worktree.rebase_start(repo, rebase["id"]) if rebase else ""
@@ -5757,25 +5765,24 @@ def _own_args(p: Project, repo: Path, remote: str, branch: str) -> dict:
 
 
 def _spread(repo: Path, remote: str, branch: str, d: dict) -> None:
-    """After a push of last_pushed to remote/branch (_run): fast-forward delivery.fast_forward_also and mirror
-    delivery.mirror_remotes, into last_ff; a branch not mirrored gets a run note."""
+    """After a push of lastrun.pushed to remote/branch (_run): fast-forward delivery.fast_forward_also and mirror
+    delivery.mirror_remotes, into lastrun.ff; a branch not mirrored gets a run note."""
     if also := fast_forward_list(d.get("fast_forward_also")):
-        last_ff[:] = fast_forward(repo, remote, last_pushed, also, branch)
+        lastrun.ff[:] = fast_forward(repo, remote, lastrun.pushed, also, branch)
     if mirrors := mirror_list(d.get("mirror_remotes")):
-        last_ff.extend(mirror_safely(repo, last_pushed, mirrors, f"{remote}/{branch}"))
-        for line in ff_warnings(last_ff):
+        lastrun.ff.extend(mirror_safely(repo, lastrun.pushed, mirrors, f"{remote}/{branch}"))
+        for line in ff_warnings(lastrun.ff):
             if line.startswith("not mirrored "):
-                run_note(f"ttp push: pushed {last_pushed[:10]} to {remote}/{branch}, but {line}")
+                post_run_note(f"ttp push: pushed {lastrun.pushed[:10]} to {remote}/{branch}, but {line}")
 
 
 def run_after(p: Project, repo: Path) -> dict | None:
-    """`delivery.after_push` for the push run() left in `pending_after` (batch.after_ordinary_push):
+    """`delivery.after_push` for the push run() left in `lastrun.pending_after` (batch.after_ordinary_push):
     its outcome, or None when after_push is not set. Its failure is a warning; the push stands."""
-    global pending_after
-    if not pending_after:
+    if not lastrun.pending_after:
         return None
-    sha, target, tip = pending_after
-    pending_after = None
+    sha, target, tip = lastrun.pending_after
+    lastrun.pending_after = None
     try:
         out = batch.after_ordinary_push(p, repo, sha, target, tip)
     except Exception as e:   # never changes what the push did
@@ -5792,9 +5799,6 @@ check_limit_s: float | None = None   # the time limit of each check of the curre
 check_queue_s: float = 0.0   # how much longer than check_limit_s a check may wait for a grant (the run()'s push wait)
 pool_wait_s: float | None = None   # how long a check may wait for test-pool slots in all (pool_wait_of)
 pool_status: Path | None = None    # a detached push's file for its check's live test-pool wait (_pool_status)
-last_ff: list[str] = []   # the fast_forward outcome of the last run(): `ff`/`not ff` and `mirror`/`not mirrored` lines
-last_after: dict | None = None   # the after_push outcome of the last run() (batch.after_ordinary_push)
-pending_after: tuple[str, str, str] | None = None   # (sha, target, tip) whose after_push run() left to run
 
 
 def after_words(a: dict) -> str:
@@ -5958,7 +5962,7 @@ def _prune(folder: Path, now: float) -> int:
     return n
 
 
-def _tail(path: str | None, n: int = LOG_TAIL) -> str:
+def _detach_log_tail(path: str | None, n: int = LOG_TAIL) -> str:
     try:
         return "\n".join(Path(path).read_text(errors="replace").splitlines()[-n:]) if path else ""
     except OSError:
@@ -6117,7 +6121,7 @@ def detach(p: Project, repo: Path, own: bool = False) -> int:
         print("ttp push: uncommitted changes; commit first", file=sys.stderr)
         return REFUSED
     if not check_list(repo_checks(d, top, p)[0]):   # refuse now, not after the task handed off waiting
-        base = own_base(p, top, remote)
+        base = own_branch_base(p, top, remote)
         if code := code_paths(top, base) if base else ["(no push target to compare with)"]:
             more = f" and {len(code) - 3} more" if len(code) > 3 else ""
             print(f"ttp push: no checks configured, and this change touches more than docs "
@@ -6264,7 +6268,7 @@ _git_pushed = False   # this process began a `git push`: from here on a stop sig
 
 
 def _git_push_began() -> None:
-    """Mark that this process begins a `git push`, first in itself (so _stop no longer raises) and then
+    """Mark that this process begins a `git push`, first in itself (so _stop_detached no longer raises) and then
     beside its marker (so `ttp push --stop` refuses it): a push to a remote is never interrupted, and once
     one began the rest of the run (its outcome, a retry after a rejection) is short."""
     global _git_pushed
@@ -6276,7 +6280,7 @@ def _git_push_began() -> None:
             pass
 
 
-def _stop(sig, _frame) -> None:
+def _stop_detached(sig, _frame) -> None:
     if _git_pushed:   # os.write: a print here could re-enter a write the signal interrupted
         os.write(2, f"ttp push: {signal.Signals(sig).name} after a git push began; not interrupting it\n".encode())
         return
@@ -6351,7 +6355,7 @@ def _write_outcome(p: Project, repo: Path, marker: Path, own: bool, rc: int, rea
     top = Path(_git(repo, "rev-parse", "--show-toplevel").stdout.strip() or repo)
     sha = version = None
     if rc == 0:
-        sha = (None if own else last_pushed) or _git(top, "rev-parse", "HEAD").stdout.strip() or None
+        sha = (None if own else lastrun.pushed) or _git(top, "rev-parse", "HEAD").stdout.strip() or None
     if rc == 0 and not own:
         version = pushed_version(p, top, sha or "HEAD")
     sys.stdout.flush()
@@ -6362,15 +6366,15 @@ def _write_outcome(p: Project, repo: Path, marker: Path, own: bool, rc: int, rea
         pass
     m = read_dict(marker) or {"id": marker.stem, "pid": os.getpid(), "log": str(marker.with_suffix(".log"))}
     m.update(status="pushed" if rc == 0 else "failed", exit=rc, sha=sha, version=version, ended=time.time())
-    if rc == 0 and not own and last_ff:
-        m["fast_forward"] = last_ff
-    if rc == 0 and not own and last_carried:
-        m["carried"] = last_carried
-    after = rc == 0 and not own and pending_after and after_set(p)
+    if rc == 0 and not own and lastrun.ff:
+        m["fast_forward"] = lastrun.ff
+    if rc == 0 and not own and lastrun.carried:
+        m["carried"] = lastrun.carried
+    after = rc == 0 and not own and lastrun.pending_after and after_set(p)
     if after:
         m["after_push"] = {"status": "running", "pid": os.getpid(), "started": time.time()}
-    if rc == 0 and last_reach:
-        m["reach"] = last_reach
+    if rc == 0 and lastrun.reach:
+        m["reach"] = lastrun.reach
     if reason:
         m["reason"] = reason
     write_json(marker, m)
@@ -6409,7 +6413,7 @@ def run_detached(p: Project, repo: Path, marker: Path, own: bool = False) -> int
     output = None
     fault = ""
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(sig, _stop)
+        signal.signal(sig, _stop_detached)
     try:
         output = checkdirs.restore(p.state, m.get("check_run_dir"))
         if os.environ.get("TTP_RUN_DIR") != str(checkdirs.reports(output)):
@@ -6556,7 +6560,7 @@ def _gone_requeued(marker: Path, m: dict, *, held: bool = False,
     return bool(m.get("repo")) and _requeue_gone(marker, Path(m["repo"]), held=held, expected=expected)
 
 
-def _settle(marker: Path) -> dict:
+def _settle_marker(marker: Path) -> dict:
     """The marker of a push that cannot run any more recorded as failed: one that runs with its run
     lock free died; one queued longer than QUEUED_S was never started. Others come back as read, and
     so does a push queue batch's (batch.py): it lets go of its run lock before its after_push and
@@ -6619,7 +6623,7 @@ def tend(p: Project) -> list[str]:
 
 
 def _tend_one(p: Project, marker: Path) -> dict:
-    m = _settle(marker)
+    m = _settle_marker(marker)
     landed.record_push(p, marker, m)
     if m.get("status") != "queued" or m.get("kind") == "batch":
         return m
@@ -6679,7 +6683,7 @@ def result(marker: Path, pushed_only: bool = False) -> int:
     if read_dict(marker).get("kind") == "batch":     # the push queue's batch process (batch.py)
         return batch.summary(marker, pushed_only)
     try:
-        m = _settle(marker)
+        m = _settle_marker(marker)
         since = {"queued": "queued", "running": "started"}.get(m.get("status"))
         took = time.time() - float(m.get(since) or time.time()) if since else 0
     except (TypeError, ValueError) as e:   # a malformed marker: a clear verdict, not a traceback
@@ -6718,7 +6722,7 @@ def result(marker: Path, pushed_only: bool = False) -> int:
         if m.get("exit") == BUSY and not m.get("reason"):
             why += ": it ended still waiting (a lock, or the workstation's answer) and published nothing"
         print(f"ttp push: failed, not pushed ({why}); log: {m.get('log')}")
-        tail = _tail(m.get("log"))
+        tail = _detach_log_tail(m.get("log"))
         if tail:   # earlier log lines ('queued for the workstation') say how far it got, not where it stands
             print("ttp push: last lines of its log:")
             print(tail)
@@ -6856,7 +6860,7 @@ def cancel(p: Project, marker: Path) -> int:
             _log_line(Path(m["log"]), text)
         except (KeyError, OSError):
             pass
-        run_note(text)
+        post_run_note(text)
     print(text)
     return 0
 
@@ -6963,7 +6967,7 @@ def stop_own(p: Project, marker: Path, why: str = "") -> int:
         return REFUSED
     why = why or f"task #{me} withdrew its own push"
     side = marker.with_suffix(GIT_PUSH_SUFFIX)
-    m = _settle(marker)
+    m = _settle_marker(marker)
     if m.get("status") not in ("queued", "running"):
         say(f"the push {marker.stem} already ended ({m.get('status') or 'no status'}); nothing to stop")
         return 0
