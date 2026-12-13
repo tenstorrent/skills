@@ -492,7 +492,8 @@ def _runs_undo(argv: list[str], step: list[str]) -> bool:
 
 def _undo(command, segments, cfg, cwd, env) -> str | None:
     """Refuses a command that runs every step of a guarded entry's undo: a run of words in one of the
-    command's simple commands, read as hook._split scans them, is the step's program with each of its
+    command's simple commands, read as hook._split scans them (split at ; & | and newlines, comments
+    included, backslash escapes and line continuations resolved), is the step's program with each of its
     operands (_runs_undo). Text that only
     records or quotes it runs nothing and passes: what _data_only drops (a heredoc of notes, echoed or
     printed text, a commit message) and the `--undo` value of `ttp machines change`. Text a program runs
@@ -508,14 +509,15 @@ def _undo(command, segments, cfg, cwd, env) -> str | None:
         if words is None:
             text = hook._split(command)[1]
             for b, e, _ in reversed(hook._pieces(text)):   # a recorded value, unless it runs a $(...) of its own
-                if (argv := list(hook._first_argv(text[b:e])))[:3] == ["ttp", "machines", "change"]:
+                if (argv := list(hook._first_argv(text[b:e])))[:1] and os.path.basename(argv[0]) == "ttp" \
+                        and argv[1:3] == ["machines", "change"]:
                     piece = text[b:e]
                     for v in _opt(argv, "", "--undo"):
                         if not hook._runs_inside(v):
                             piece = re.sub(r"--undo(?:=|\s+)([\"']?)" + re.escape(v) + r"\1", " ", piece)
                     text = text[:b] + piece + text[e:]
-            words = [[w for w in re.split(r"[\s,()\[\]{}`$<>]+", _norm(chunk)) if w]
-                     for chunk in re.split(r"[;&|\n]+|\\n", text)]
+            words = [[w for w in re.split(r"[\s,()\[\]{}`$<>]+", _norm(re.sub(r"\\(.)", r"\1", chunk))) if w]
+                     for chunk in re.split(r"[;&|\n]+|\\n", text.replace("\\\n", ""))]
         steps = [argv for _, argv in _commands_run(undo, hook._all_segments(hook._split(undo)[0]))]
         if steps and all(any(_runs_undo(ws[i:], s) for ws in words for i, w in enumerate(ws)
                              if os.path.basename(w) == os.path.basename(s[0])) for s in steps):

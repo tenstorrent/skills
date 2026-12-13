@@ -368,6 +368,12 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
     monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
     for cmd in ("ssh box-a rm -rf /srv/work/soak",
                 "ssh box-a 'sudo rm -rf /srv/work/soak/'",
+                # a shell drops backslash escapes and joins a continued line
+                "ssh box-a \\rm -rf /srv/work/soak",
+                'ssh box-a "\\rm -rf /srv/work/soak"',
+                "ssh box-a r\\m -rf /srv/work/soak",
+                "ssh box-a rm -rf \\\n/srv/work/soak",
+                "/opt/bin/ttp machines change add box-a x; ssh box-a rm -rf /srv/work/soak",
                 "ssh box-a rm -r -f /srv/work",
                 "ssh box-a rm -rf --no-preserve-root /",
                 "ssh box-a rm -rf //srv/work",
@@ -411,7 +417,9 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
                 "cat >> notes.md <<'EOF'\nundo of the sibling: ssh box-a rm -rf /srv/work/soak-2\nEOF",
                 # an rm and a parent path in different commands run no undo
                 "rm -f /tmp/a.txt; ls /", "rm -f /tmp/a.txt\nls /", "bash <<'E'\nrm -f /tmp/a\nls /srv\nE", "git rm -q old.py && ls /srv/work", "ssh box-a 'rm -f /tmp/x.log; df -h /'",
+                "/opt/bin/ttp machines change add box-a x --undo 'ssh box-a rm -rf /srv/work/soak'",
                 "ssh box-a rm -rf /srv/work/soak/run-2",
+                "ssh box-a rm -rf \\\n/srv/work/soak/run-2",
                 "ssh box-a rm -rf /srv/work/soak-old",
                 "ssh box-a ls /srv/work/soak"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
