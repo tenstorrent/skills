@@ -75,6 +75,23 @@ def test_host_run_action_applied_twice_queues_one_request(env, monkeypatch):
     assert len(list((p.state / hostrun.QUEUE).glob("*.json"))) == 1
 
 
+def test_host_run_receipt_says_lost_when_a_request_left_no_answer(env, monkeypatch):
+    from ttp import coordinator as coord, hostrun
+    cmd = [sys.executable, "-c", "print(1)"]
+    p = _hostrun_setup(env, monkeypatch, [shlex.join(cmd)], by="coordinator")
+    assert coord.apply(p, [{"type": "host_run", "argv": cmd}], turn=5) == []
+    rid, = _hra_rids(p)
+    assert hostrun.collect(p) == 0   # queued and recent: still waiting
+    (p.state / hostrun.QUEUE / f"{rid}.json").unlink()
+    pending = p.db.kv(hostrun.PENDING_KV, {})
+    pending[rid]["ts"] -= hostrun.QUEUE_WAIT_S + 5
+    p.db.set_kv(hostrun.PENDING_KV, pending)
+    assert hostrun.collect(p) == 1
+    ev = p.db.one("SELECT text FROM events WHERE kind='host_run_done'")
+    assert f"exit {hostrun.UNKNOWN}" in ev["text"] and "lost" in ev["text"]
+    assert not p.db.kv(hostrun.PENDING_KV, {})
+
+
 def test_host_run_remove_entry_drops_only_the_exact_entry_as_a_coordinator_config_write(env, monkeypatch):
     from ttp import configwho, coordinator as coord, hostrun
     cmd = [sys.executable, "-c", "print('gone')"]

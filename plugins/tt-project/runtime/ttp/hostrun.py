@@ -438,15 +438,14 @@ def collect(p: Project) -> int:
     done = 0
     for rid, row in list(pending.items()):
         ans = folder / f"{rid}.out.json"
-        try:
-            out = json.loads(ans.read_text())
-        except (OSError, ValueError):
-            out = None
+        out = _read(ans)
         if not isinstance(out, dict):
             gone = not any((folder / f"{rid}{x}").exists() for x in (".json", ".running", ".rc"))
-            if not (gone and time.time() - row.get("ts", 0) > QUEUE_WAIT_S):
-                continue
-            out = {"rc": UNKNOWN, "stderr": "ttp host-run: it left no answer (lost)\n"}
+            out = _read(ans) if gone else None   # an answer written as the claim dropped is not lost
+            if not isinstance(out, dict):
+                if not (gone and time.time() - row.get("ts", 0) > QUEUE_WAIT_S):
+                    continue
+                out = {"rc": UNKNOWN, "stderr": "ttp host-run: it left no answer (lost)\n"}
         rc = out.get("rc")
         tail = ((out.get("stdout") or "") + (out.get("stderr") or "")).strip()[-600:]
         text = (f"host_run {rid} ({shlex.join(row['argv'])}) "
@@ -463,6 +462,13 @@ def collect(p: Project) -> int:
         db.set_kv(PENDING_KV, pending)
         done += 1
     return done
+
+
+def _read(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
 
 
 def _remove_entry(p: Project, argv: list[str], configwho) -> str:
