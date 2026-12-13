@@ -519,6 +519,12 @@ What each supported CLI offers, with doc links: [providers.md](providers.md).
   back that way. A sender's machine that cannot be reached from here (a laptop behind NAT) takes
   the replies held for it in the answer to its next `ttp upstream --receive` call. With no route
   the reply is refused, never dropped.
+- Addressed notes to other projects are limited per sender an hour. A normal note past
+  `notes.per_hour` (default 30) waits in the sender's outbox and is filed by its daemon. A reply
+  (`--reply`), `--urgent` or `--severity high` note is never held by that limit: it is filed at
+  once, up to `notes.urgent_per_hour` (default 60) an hour, the loop guard; past it, it waits and
+  goes first in the outbox. Both settings are per project, with the account-level value
+  (`ttp config --account notes.per_hour <n>`) as the default for every project.
 
 ## Maintainer notes
 

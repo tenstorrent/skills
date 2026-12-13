@@ -24,7 +24,9 @@ files it in the same inbox with a `to` field, its source project, host and task,
 "worker"`. Only the named project reads it, whether or not it ingests the rest, and its coordinator
 gets it as an `upstream_note` event marked as another project's worker's data, never as the user's
 message, an approval or an answer. Identical text to the same project is filed once, and a project
-files at most NOTES_PER_HOUR addressed notes an hour, so a looping worker cannot flood the inbox.
+files at most `notes.per_hour` addressed notes an hour (NOTES_PER_HOUR unset), so a looping worker cannot flood the inbox.
+A reply (`--reply`) or a high-severity note is never held by that limit: it is filed at once on an allowance of its own,
+`notes.urgent_per_hour` an hour (URGENT_NOTES_PER_HOUR unset), the loop guard.
 A note past that limit is not refused: it waits in the project's outbox (state/OUTBOX_FILE) and the
 project's daemon files it, in order, as the limit allows; one that waits OUTBOX_STUCK_S is reported
 to its coordinator once, and only a full outbox (OUTBOX_MAX notes) refuses a note.
@@ -94,8 +96,8 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
 REMOTE = "~/.tt-project/upstream.jsonl"
 LOCAL = "@here"             # the cursor's key for this machine's inbox (never a host name)
 LOCAL_TO = "@here-to"       # and for a project that reads only the notes addressed to it
-NOTES_PER_HOUR = 10         # addressed notes one project may file an hour
-HIGH_NOTES_PER_HOUR = 5     # high-severity ones it may file an hour on top of that (a hold or a stop must not queue)
+NOTES_PER_HOUR = 30         # addressed notes one project may file an hour (`notes.per_hour`)
+URGENT_NOTES_PER_HOUR = 60  # replies and high-severity ones it may file an hour on top of that (`notes.urgent_per_hour`): they never queue
 REPEAT_S = 86400            # a task's note naming the same note ids as one it sent this recently is a repeat
 NOTE_SEVERITIES = ("low", "normal", "high")
 FORWARD_EVERY_S = 60        # how often a daemon looks for notes to send on to other machines
@@ -314,14 +316,29 @@ def reply_of(text) -> str | None:
     return m.group(1) if m else None
 
 
+def note_limits(source: str) -> tuple[int, int]:
+    """(normal, urgent) notes an hour project `source` may file: its `notes.per_hour` and `notes.urgent_per_hour`
+    (its own value, else the account's), each a whole number from 1, else NOTES_PER_HOUR and URGENT_NOTES_PER_HOUR."""
+    e = project.load_registry().get("projects", {}).get(source)
+    cfg = project.settings_at(project.Project(e["dir"]).base) if isinstance(e, dict) and e.get("dir") else project.layered({})
+    got = cfg.get("notes") if isinstance(cfg.get("notes"), dict) else {}
+    ok = lambda v, d: v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else d
+    return ok(got.get("per_hour"), NOTES_PER_HOUR), ok(got.get("urgent_per_hour"), URGENT_NOTES_PER_HOUR)
+
+
+def is_urgent(severity: str, text: str) -> bool:
+    """A reply (`reply_of`) or a high-severity note: filed at once, never queued behind the normal limit."""
+    return severity == "high" or bool(reply_of(text))
+
+
 def send(source: str, task: int | None, to: str, text: str, severity: str = "normal",
          now: float | None = None, sender: str = "worker", at: str | None = None,
          extra: dict | None = None, back: str | None = None, confirms: str | None = None,
          reply_to: str | None = None) -> str:
     """File a worker's note for project `to` in this machine's inbox. Returns "sent", "duplicate" (the
     same text to the same project is already there at the same or a higher severity, or this task's note
-    naming the same note ids, `_repeat`) or "limited" (`source` filed NOTES_PER_HOUR
-    addressed notes in the last hour). `at`: the forward target that runs `to` when this machine's
+    naming the same note ids, `_repeat`) or "limited" (`source` filed its
+    `note_limits` addressed notes in the last hour). `at`: the forward target that runs `to` when this machine's
     registry does not know it (`find_peer`); the forwarder sends the note there. `back`: the machine a
     reply goes back to on its own next call here (`reply_route`), never sent from here. `sender` "daemon": the source project's daemon routed it, model-free
     (machine_ledger.py); such a page is not limited and does not count against the workers' notes, and
@@ -350,13 +367,12 @@ def send(source: str, task: int | None, to: str, text: str, severity: str = "nor
         if had is not None or (sender != "daemon" and _repeat(notes, source, task, to, text, confirms, now, severity)):
             return "duplicate"
         # A daemon's page (bounded by its routing, once per step) is neither limited nor counted.
-        # A high-severity note has an allowance of its own (HIGH_NOTES_PER_HOUR, the record's `lane`) beside the
-        # NOTES_PER_HOUR of the others, so a hold or a stop is filed at once while the others wait.
-        high = sender != "daemon" and severity == "high"
+        # A reply or high-severity note has an allowance of its own (the urgent limit, the record's `lane`) beside the
+        # normal limit of the others, so an answer, a hold or a stop is filed at once while the others wait.
+        high = sender != "daemon" and is_urgent(severity, text)
         if sender != "daemon" and sum(1 for n in notes if n.get("to") and n.get("project") == source
                                       and n.get("from") != "daemon" and (n.get("lane") == "high") == high
-                                      and now - float(n.get("ts") or 0) < HOUR_S) >= (
-                                          HIGH_NOTES_PER_HOUR if high else NOTES_PER_HOUR):
+                                      and now - float(n.get("ts") or 0) < HOUR_S) >= note_limits(source)[high]:
             return "limited"
         f.write((json.dumps({"ts": now, "project": source, "host": project.hostname(), "task": task,
                              "from": "daemon" if sender == "daemon" else "worker", "to": to, "severity": severity if severity in NOTE_SEVERITIES
@@ -415,7 +431,7 @@ def outbox_pending(state: Path) -> int:
 
 
 def high_used(source: str, now: float | None = None) -> int:
-    """How many high-severity notes (the `lane` of `send`) `source` filed in the last hour."""
+    """How many urgent notes (replies and high-severity ones, the `lane` of `send`) `source` filed in the last hour."""
     now = now or time.time()
     try:
         with open(path(), "rb") as f:
@@ -428,9 +444,9 @@ def high_used(source: str, now: float | None = None) -> int:
 
 
 def _filing_order(waiting: list[dict]) -> list[dict]:
-    """The outbox in the order `drain_outbox` files it: high-severity notes first, each group in the order
-    the notes came (a stable sort)."""
-    return sorted(waiting, key=lambda n: str(n.get("severity")) != "high")
+    """The outbox in the order `drain_outbox` files it: replies and high-severity notes first, each group in the
+    order the notes came (a stable sort)."""
+    return sorted(waiting, key=lambda n: not is_urgent(str(n.get("severity")), str(n.get("text"))))
 
 
 def _filing_place(waiting: list[dict], i: int) -> int:
@@ -459,7 +475,7 @@ def send_or_queue(state: Path, source: str, task: int | None, to: str, text: str
                     n["severity"] = severity
                     _rewrite_notes(Path(state) / OUTBOX_FILE, waiting)
                 return "queued", _filing_place(waiting, i)
-        if not waiting or _filed(fp) or severity == "high":   # a high note does not wait behind the others
+        if not waiting or _filed(fp) or is_urgent(severity, text):   # a reply or high note does not wait behind the others
             got = send(source, task, to, text, severity, now, at=at, back=back, confirms=confirms, reply_to=reply_to)
             if got != "limited":
                 return got, 0
@@ -550,9 +566,9 @@ def drain_outbox(state: Path, source: str, now: float | None = None) -> tuple[in
     with _outbox_lock(state):
         waiting = _outbox(state)
         filed, stuck, limited, left = 0, [], set(), []
-        # High-severity notes first, then the rest in order; each group stops at its own hourly limit.
+        # Replies and high-severity notes first, then the rest in order; each group stops at its own hourly limit.
         for n in _filing_order(waiting):
-            high = str(n.get("severity")) == "high"
+            high = is_urgent(str(n.get("severity")), str(n.get("text")))
             if high in limited:
                 left.append(n)
             elif send(source, n.get("task"), n["to"], n["text"], str(n.get("severity") or "normal"), now,
@@ -2479,9 +2495,9 @@ def note_state(fp: str) -> dict:
 def _queued_text(fp: str, state: Path | None, run_dir: Path | None) -> str:
     """Where note `fp` waits before it is filed: this project's outbox or this run's directory, or ''."""
     if state and any(n.get("fp") == fp for n in _outbox(state)):
-        high = any(n.get("fp") == fp and n.get("severity") == "high" for n in _outbox(state))
-        return ("in this project's outbox, ahead of the normal notes: the high-severity allowance "
-                f"({HIGH_NOTES_PER_HOUR} an hour) is spent; its daemon files it as soon as that allows" if high else
+        high = any(n.get("fp") == fp and is_urgent(str(n.get("severity")), str(n.get("text"))) for n in _outbox(state))
+        return ("in this project's outbox, ahead of the normal notes: the urgent allowance "
+                "(`notes.urgent_per_hour`) is spent; its daemon files it as soon as that allows" if high else
                 "in this project's outbox (the hourly limit); its daemon files it when the limit allows")
     try:
         lines = (Path(run_dir) / QUEUED_FILE).read_text().splitlines() if run_dir else []
@@ -2499,11 +2515,12 @@ def _queued_text(fp: str, state: Path | None, run_dir: Path | None) -> str:
 
 def note_status(fp: str, state: Path | None = None, run_dir: Path | None = None) -> tuple[int, str]:
     """`_note_status`, plus which hourly allowance a filed note went through: a high-severity note is filed
-    on its own (`HIGH_NOTES_PER_HOUR`), apart from the normal limit."""
+    on its own (`notes.urgent_per_hour`), apart from the normal limit."""
     rc, line = _note_status(fp, state, run_dir)
     n = _find_note(_check_fp(fp))[0]
     if n is not None and n.get("lane") == "high":
-        line += f" (filed on the high-severity allowance of {HIGH_NOTES_PER_HOUR} an hour, apart from the normal limit)"
+        line += (f" (filed on the urgent allowance of {note_limits(str(n.get('project')))[1]} an hour, "
+                 f"apart from the normal limit)")
     return rc, line
 
 

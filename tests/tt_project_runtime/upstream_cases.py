@@ -1492,10 +1492,10 @@ def test_replies_with_the_same_words_to_two_notes_are_two_linked_notes_on_every_
     filed = {n["fp"]: n for n in _upstream_inbox(env)}
     assert [filed[fp].get("reply_to") for fp in printed] == [fa, fb, fb]
     assert filed[upstream.fingerprint("to:second", "an old queued note")]["spec"] == "an old queued note"
-    # The outbox keeps the target past the hourly limit, and draining it files each reply linked.
+    # The outbox keeps the target past the urgent limit, and draining it files each reply linked.
     now = time.time()
-    for i in range(upstream.NOTES_PER_HOUR):
-        upstream.send(src.name, 200 + i, "second", f"filler {i}", now=now)
+    for i in range(upstream.URGENT_NOTES_PER_HOUR):
+        upstream.send(src.name, 200 + i, "second", f"filler {i}", "high", now=now)
     for fp in (fa, fb, fa):
         assert upstream.send_or_queue(src.state, src.name, 300, "second", "one more thing", now=now, reply_to=fp)[0] == "queued"
     assert [n["reply_to"] for n in upstream._outbox(src.state)] == [fa, fb]
@@ -1801,9 +1801,9 @@ def test_high_severity_notes_file_at_once_ahead_of_the_queue_on_their_own_allowa
     (n,) = [n for n in upstream._lines(upstream.path().read_bytes())[0] if n["fp"] == hold]
     assert n["severity"] == "high" and n["lane"] == "high"
     assert upstream.high_used(src.name, now) == 1
-    assert "high-severity allowance" in upstream.note_status(hold)[1]
+    assert "urgent allowance" in upstream.note_status(hold)[1]
     # Its allowance is limited too: the rest wait, ahead of the normal ones, and keep their order.
-    for i in range(1, upstream.HIGH_NOTES_PER_HOUR):
+    for i in range(1, upstream.URGENT_NOTES_PER_HOUR):
         assert upstream.send_or_queue(src.state, src.name, 3, "second", f"hold {i}", "high", now=now)[0] == "sent"
     assert upstream.send_or_queue(src.state, src.name, 3, "second", "hold late 1", "high", now=now) == ("queued", 1)
     assert upstream.send_or_queue(src.state, src.name, 3, "second", "hold late 2", "high", now=now) == ("queued", 2)
@@ -1811,7 +1811,7 @@ def test_high_severity_notes_file_at_once_ahead_of_the_queue_on_their_own_allowa
     assert upstream.send_or_queue(src.state, src.name, 2, "second", "normal a", "high", now=now) == ("queued", 1)   # raised in place: first in, so first out of the high ones
     late = upstream.note_id("second", "hold late 1")
     assert "ahead of the normal notes" in upstream._queued_text(late, src.state, None)
-    # An hour on, the high ones file first, then the normal ones in their order (the limit is 10).
+    # An hour on, the high ones file first, then the normal ones in their order (the normal limit).
     upstream.drain_outbox(src.state, src.name, now + 3700)
     texts = [n["spec"] for n in upstream._lines(upstream.path().read_bytes())[0] if n["to"] == "second"
              and n["ts"] > now + 3000]
@@ -1824,7 +1824,7 @@ def test_a_full_high_allowance_does_not_hold_normal_notes_and_normal_limits_are_
     from ttp import upstream
     src, dst, fp = _confirm_pair(env)
     now = time.time()
-    for i in range(upstream.HIGH_NOTES_PER_HOUR):
+    for i in range(upstream.URGENT_NOTES_PER_HOUR):
         assert upstream.send(src.name, 1, "second", f"hold {i}", "high", now=now) == "sent"
     assert upstream.send(src.name, 1, "second", "hold more", "high", now=now) == "limited"
     # The high notes do not use the normal limit.
@@ -1853,13 +1853,91 @@ def test_note_to_says_which_allowance_a_high_note_used(env, monkeypatch, capsys)
     assert "filed in its inbox" in out and "filed at once on its own allowance (1 of" in out
     assert _note(cli, "--to", "second", "ordinary") == 0
     assert "queued: number 1 in this project's outbox (other projects get at most" in capsys.readouterr().out
-    for i in range(upstream.HIGH_NOTES_PER_HOUR - 1):
+    for i in range(upstream.URGENT_NOTES_PER_HOUR - 1):
         assert _note(cli, "--to", "second", "--severity", "high", f"stop {i}") == 0
     capsys.readouterr()
     assert _note(cli, "--to", "second", "--severity", "high", "stop again") == 0
     assert "ahead of the normal notes" in capsys.readouterr().out
     assert _note(cli, "--status", upstream.note_id("second", "stop again")) == 1
-    assert "high-severity allowance" in capsys.readouterr().out
+    assert "urgent allowance" in capsys.readouterr().out
+
+
+def test_replies_and_urgent_notes_file_at_once_while_the_normal_limit_is_full(env):
+    """A reply, `--urgent` or high-severity note is filed with 30 normal notes queued behind a full limit."""
+    from ttp import upstream
+    src, dst, fp = _confirm_pair(env)
+    now = time.time()
+    for i in range(upstream.NOTES_PER_HOUR):
+        upstream.send(src.name, 1, "second", f"filler {i}", now=now)
+    for i in range(30):
+        assert upstream.send_or_queue(src.state, src.name, 2, "second", f"normal {i}", now=now)[0] == "queued"
+    assert upstream.outbox_pending(src.state) == 30
+    assert upstream.send_or_queue(src.state, src.name, 3, "second", "an answer", now=now, reply_to=fp) == ("sent", 0)
+    assert upstream.send_or_queue(src.state, src.name, 3, "second", "stop now", "high", now=now) == ("sent", 0)
+    assert upstream.outbox_pending(src.state) == 30
+    assert upstream.high_used(src.name, now) == 2
+
+
+def test_the_urgent_loop_guard_refuses_past_notes_urgent_per_hour(env):
+    from ttp import upstream
+    src, dst, fp = _confirm_pair(env)
+    assert upstream.note_limits(src.name) == (30, 60)
+    now = time.time()
+    for i in range(60):
+        assert upstream.send(src.name, 1, "second", f"stop {i}", "high", now=now) == "sent"
+    assert upstream.send(src.name, 1, "second", "stop 61", "high", now=now) == "limited"
+    assert upstream.send(src.name, 1, "second", "an answer", now=now, reply_to=fp) == "limited"
+    assert upstream.send(src.name, 1, "second", "ordinary", now=now) == "sent"
+    assert upstream.send(src.name, 1, "second", "stop 61", "high", now=now + 3700) == "sent"
+
+
+def test_notes_per_hour_sets_the_normal_limit_for_the_project_and_the_account_value_is_its_default(env):
+    from ttp import project, upstream
+    src, dst, fp = _confirm_pair(env)
+    now = time.time()
+    project.set_account_setting("notes.per_hour", 2)
+    assert upstream.note_limits(src.name)[0] == 2 and upstream.note_limits("second")[0] == 2
+    assert [upstream.send(src.name, 1, "second", f"n {i}", now=now) for i in range(3)] == ["sent", "sent", "limited"]
+    src.set_config("notes.per_hour", 3)   # the project's own value wins over the account's
+    assert upstream.note_limits(src.name)[0] == 3 and upstream.note_limits("second")[0] == 2
+    assert upstream.send(src.name, 1, "second", "n 3", now=now) == "sent"
+    assert upstream.send_or_queue(src.state, src.name, 1, "second", "n 4", now=now) == ("queued", 1)
+    src.set_config("notes.urgent_per_hour", 1)
+    assert upstream.note_limits(src.name) == (3, 1)
+
+
+def test_the_outbox_files_replies_and_high_notes_first_then_the_oldest(env):
+    from ttp import upstream
+    src, dst, fp = _confirm_pair(env)
+    now = time.time()
+    for i in range(upstream.NOTES_PER_HOUR):
+        upstream.send(src.name, 1, "second", f"filler {i}", now=now)
+    for i in range(upstream.URGENT_NOTES_PER_HOUR):
+        upstream.send(src.name, 1, "second", f"stop {i}", "high", now=now)
+    for text, sev, reply in (("normal a", "normal", None), ("an answer", "normal", fp), ("normal b", "normal", None),
+                             ("stop late", "high", None)):
+        assert upstream.send_or_queue(src.state, src.name, 2, "second", text, sev, now=now, reply_to=reply)[0] == "queued"
+    assert [upstream.note_text(n["text"]) for n in upstream._filing_order(upstream._outbox(src.state))] == [
+        f"[reply to note {fp}] an answer", "stop late", "normal a", "normal b"]
+    upstream.drain_outbox(src.state, src.name, now + 3700)
+    texts = [n["spec"] for n in upstream._lines(upstream.path().read_bytes())[0] if n["ts"] > now + 3000]
+    assert texts == [f"[reply to note {fp}] an answer", "stop late", "normal a", "normal b"]
+
+
+def test_the_queued_and_filed_lines_print_the_live_setting(env, monkeypatch, capsys):
+    from ttp import cli, upstream
+    src, dst, fp = _confirm_pair(env)
+    _note_run(env, monkeypatch, src)
+    src.set_config("notes.per_hour", 2)
+    now = time.time()
+    for i in range(2):
+        upstream.send(src.name, 1, "second", f"filler {i}", now=now)
+    capsys.readouterr()
+    assert _note(cli, "--to", "second", "ordinary") == 0
+    assert "at most 2 of its notes an hour, `notes.per_hour`" in capsys.readouterr().out
+    src.set_config("notes.urgent_per_hour", 7)
+    assert _note(cli, "--to", "second", "--urgent", "stop it") == 0
+    assert "filed at once on its own allowance (1 of 7 an hour)" in capsys.readouterr().out
 
 
 def _second(env, name="other"):

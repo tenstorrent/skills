@@ -817,6 +817,9 @@ EXTRA_KEYS = {
     # handoff_tt_gate (handoffcheck._tt_run): a TT-served run's covering tests get a 180 s box and a failure goes back once (on unless false).
     "worker": {"handoff_covering_cap_s", "handoff_tt_gate", "handoff_python", "handoff_failfirst_cap_s", "handoff_prereview"},
     "waste": {"moved_at"},
+    # notes (upstream.note_limits): per_hour, how many normal addressed notes to other projects one project files an hour (more
+    # wait in its outbox; default 30); urgent_per_hour, the loop guard of its replies and high-severity notes (default 60).
+    "notes": {"per_hour", "urgent_per_hour"},
     "chat": {"max_inflight"},   # account-level only (HOST_WIDE_KEYS): the host's chat calls in flight (inflight.py)
     "machine": {"max_workers"},   # account-level only (HOST_WIDE_KEYS): the machine's worker ceiling (machinecap.ceiling)
     # model_bench.terminalbench: the Terminal-Bench settings (harborslice.settings, tbcycle.settings), set as one object.
@@ -3609,6 +3612,7 @@ CPU_GROUP_KEYS = {"cpu_quota", "busy_cpu_quota", "busy_probe", "busy_probe_s", "
 # Account-level settings: one file per user and machine that every project reads, below the
 # project's own project.json, so the projects on a machine agree unless one overrides a key.
 ACCOUNT_KEYS = {"budget": {"global_daily_usd", "day_start", "timezone", "push_spend_to"}, "pricing": {"claude", "codex", "chat"},
+                "notes": {"per_hour", "urgent_per_hour"},   # upstream.note_limits
                 "guards": {"protected_paths"},   # paths no run on the host writes (pathguard)
                 "route": {"host_max", "classes", "review_small_lines", "code_sonnet", "core_cheap", "device_ab", "device_ab_shadow", "glm_work", "glm_refusals"},   # route.host_limit; run-class routing (runclass.py); route.device_ab (deviceab.py)
                 "checks": {"host_max", "bare_slots", "idle_hold_s", "load_extra", "live_cores", "nice", "ionice", "priority_turns", "urgent_slots", "preempt_after_s", "test_pool", "test_run_max",
