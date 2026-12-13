@@ -14,6 +14,8 @@ flag copy_lane or the project turns it on:
   prints one line per resume (the try, and the MB already on the far side when one file goes into a folder `dst/`). Such
   waits and cuts do not use up the tries a failing login gets (3 for exit 255, 8 in all); after copy.reconnect_s with no answer the copy ends with the
   last exit code;
+- a plain scp (files, -r, -p, -P port, -q; local to one remote box or back) runs as rsync with the same cap and
+  resume when rsync is on both ends (scp_as_rsync); any other scp stays scp and prints that a cut copy starts over;
 - an upload that would send over copy.bulk_mb (default 50 MB) also takes one of copy.slots host-wide slots
   (default 1) in arrival order, for all projects; it never times out into running anyway. A tree over that size
   on the local files is sized again by an rsync dry run (the size of the files that differ, a changed big file counting whole, under the same rate cap): a small
@@ -698,6 +700,29 @@ def _rsync_once(argv: list[str], over=None) -> int:
         return 0 if proc.returncode == 0 else YIELDED
 
 
+def scp_as_rsync(args: list[str], ops: list[int], given: dict[str, str], hosts: list[str | None]) -> list[str] | None:
+    """The rsync words for a plain scp (files, -r, -p, -P port, -q; local to one remote box or back, rsync on both
+    ends), else None. -r needs what puts a folder in the same place with both tools: an upload to a folder given with
+    a trailing slash, a download into an existing local folder, and no source with a trailing slash."""
+    up = bool(hosts[-1]) and not any(hosts[:-1])
+    down = not hosts[-1] and all(hosts[:-1]) and len(set(hosts[:-1])) == 1
+    srcs, dst, port = [args[i] for i in ops[:-1]], args[ops[-1]], given.get("-P", "")
+    if len(ops) < 2 or not (up or down) or set(given) - {"-r", "-p", "-P", "-q"} or port and not port.isdigit() or \
+            not real_tool("rsync"):
+        return None
+    if "-r" in given:
+        if any(x.endswith("/") for x in srcs) or not (dst.endswith("/") if up else os.path.isdir(dst)):
+            return None
+    elif up and any(os.path.isdir(x) for x in srcs):   # scp refuses a folder without -r; rsync would skip it
+        return None
+    ssh = ["ssh", *(["-p", port] if port else [])]
+    r = _ssh_run(ssh, next(h for h in hosts if h), ["command", "-v", "rsync"], PROBE_S)
+    if r is None or r.returncode:
+        return None
+    return [*(["-r"] if "-r" in given else []), *(["-tp"] if "-p" in given else []), *(["-q"] if "-q" in given else []),
+            "-e", shlex.join(ssh), *(args[i] for i in ops)]
+
+
 def _await_route(ssh: list[str], host: str, limit_s: float) -> float | None:
     """Wait until `host` answers a BatchMode ssh `true`, probing every POLL_ROUTE_S for at most `limit_s`; the seconds
     waited, None when it never answered."""
@@ -780,6 +805,14 @@ def run(tool: str, args: list[str]) -> int:
         return _retrying(direct, TRIES, route=route)
     if not any(crosses_bridge(h, ssh) for h in dict.fromkeys(h for h in hosts if h)):
         return plain()
+    if tool == "scp":
+        if conv := scp_as_rsync(args, ops, given, hosts):
+            tool, real, args = "rsync", real_tool("rsync"), conv
+            ops, given = parse(tool, args)
+            ssh = shlex.split(given["-e"])
+        else:
+            print("ttp copy: this scp copy runs as scp, not rsync (rsync needs plain scp options and rsync on both ends): "
+                  "a cut copy starts over", file=sys.stderr, flush=True)
     upload = hosts[-1] is not None and not any(hosts[:-1]) and len(ops) > 1
     bulk, small = _setting(ENV_BULK, BULK_MB), _setting(ENV_SMALL, SMALL_MB)
     cap, rate = max(bulk, small), _setting(ENV_RATE, RATE_KBPS)

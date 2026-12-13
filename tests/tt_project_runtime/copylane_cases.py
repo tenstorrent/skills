@@ -513,7 +513,7 @@ def test_copy_lane_cuts_do_not_use_up_the_tries_a_failing_login_gets(tmp_path, m
 
 def test_copy_lane_never_reruns_a_cut_copy_that_cannot_resume(tmp_path, monkeypatch):
     from ttp import copylane
-    for tool, args in (("rsync", ["-a", "--files-from=-", "bridge-box:/f", "/d"]), ("scp", ["bridge-box:/f", "/d"])):
+    for tool, args in (("rsync", ["-a", "--files-from=-", "bridge-box:/f", "/d"]), ("scp", ["-i", "key", "bridge-box:/f", "/d"])):   # scp with an option rsync has no plain form for
         log, _ = _cut_stubs(tmp_path, monkeypatch, rcs=(255, 0), probe_fails=0)
         if tool == "scp":
             (tmp_path / "stubs" / "scp").write_text((tmp_path / "stubs" / "rsync").read_text())
@@ -1045,7 +1045,7 @@ def test_copy_lane_never_reroutes_a_big_scp_upload_box_to_box(tmp_path, monkeypa
     scp = tmp_path / "stubs" / "scp"
     scp.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/scp.log\nexit 0\n')
     scp.chmod(0o755)
-    copylane.run("scp", [big, "box-b:/dst/"])
+    copylane.run("scp", ["-i", "key", big, "box-b:/dst/"])   # a form rsync has no plain version of
     assert len((tmp_path / "scp.log").read_text().splitlines()) == 1 and not _lane_calls(box)
 
 
@@ -1284,3 +1284,50 @@ def test_copy_lane_keeps_the_run_start_values_when_the_config_cannot_be_read(tmp
     assert fresh.config_status == "unavailable"
     assert copylane.run("rsync", ["-a", "bridge-box:/big", str(tmp_path / "dl")]) == 0
     assert _lane_calls(log) == [f"--bwlimit=500 --partial -a bridge-box:/big {tmp_path}/dl"]
+
+
+def _scp_stubs(tmp_path, monkeypatch, remote_rsync=True, **kw):
+    """_cut_stubs plus a stub scp (logs its arguments) and a remote `command -v rsync` that answers `remote_rsync`."""
+    log, sleeps = _cut_stubs(tmp_path, monkeypatch, **kw)
+    ssh, scp = tmp_path / "stubs" / "ssh", tmp_path / "stubs" / "scp"
+    ssh.write_text(ssh.read_text() + f'case "$*" in *" command -v rsync") exit {0 if remote_rsync else 1};; esac\n')
+    scp.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/scp.log\nexit 0\n')
+    scp.chmod(0o755)
+    return log, sleeps
+
+
+def test_copy_lane_runs_a_plain_scp_as_rsync_that_resumes_after_cuts(tmp_path, monkeypatch, capsys):
+    from ttp import copylane
+    log, sleeps = _scp_stubs(tmp_path, monkeypatch, rcs=(255, 255, 0), probe_fails=4)
+    (tmp_path / "d").mkdir()
+    assert copylane.run("scp", ["-r", "-p", "-P", "2222", "-q", str(tmp_path / "d"), "bridge-box:/dst/"]) == 0
+    calls = _lane_calls(log)
+    assert len(calls) == 3 and not (tmp_path / "scp.log").exists() and sum(sleeps) == 40
+    assert calls[0] == f"--bwlimit=250 --partial -r -tp -q -e ssh -p 2222 {tmp_path}/d bridge-box:/dst/"
+    assert "resuming, try 3" in capsys.readouterr().err
+
+
+def test_copy_lane_runs_a_plain_scp_download_into_a_local_folder_as_rsync(tmp_path, monkeypatch):
+    from ttp import copylane
+    log, _ = _scp_stubs(tmp_path, monkeypatch, rcs=(0,), probe_fails=0)
+    assert copylane.run("scp", ["-r", "bridge-box:/a", "bridge-box:/b", str(tmp_path)]) == 0
+    assert _lane_calls(log) == [f"--bwlimit=250 --partial -r -e ssh bridge-box:/a bridge-box:/b {tmp_path}"]
+
+
+@pytest.mark.parametrize("args, rsync_there", [
+    (["f", "bridge-box:/dst/"], False),                  # no rsync on the far end
+    (["-r", "d", "bridge-box:/dst"], True),              # -r into a name that may not be a folder yet
+    (["-r", "d/", "bridge-box:/dst/"], True),            # a trailing slash puts the contents elsewhere in rsync
+    (["-i", "key", "f", "bridge-box:/dst/"], True),      # an option rsync has no plain form for
+    (["bridge-box:/a", "other-box:/b"], True),           # no local side
+    (["d", "bridge-box:/dst/"], True),                   # a folder without -r: scp refuses it, rsync would skip it
+])
+def test_copy_lane_keeps_scp_and_says_a_cut_copy_starts_over(tmp_path, monkeypatch, capsys, args, rsync_there):
+    from ttp import copylane
+    log, _ = _scp_stubs(tmp_path, monkeypatch, remote_rsync=rsync_there, rcs=(0,), probe_fails=0)
+    for name in ("f", "d"):
+        (tmp_path / name).mkdir() if name == "d" else (tmp_path / name).write_text("x")
+    monkeypatch.chdir(tmp_path)
+    assert copylane.run("scp", args) == 0
+    assert not _lane_calls(log) and len((tmp_path / "scp.log").read_text().splitlines()) == 1
+    assert "a cut copy starts over" in capsys.readouterr().err
