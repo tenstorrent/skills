@@ -3158,6 +3158,28 @@ def _application_order(actions: list) -> list[tuple[int, dict]]:
     return sorted(enumerate(actions), key=priority)
 
 
+def _try_heal(p: Project, name: str, spec: dict) -> None:
+    """Run a schedule's new or changed heal check once, after its schedule_set committed. A good verdict is a note
+    for the next digest; a broken exit (not 0, 1, 75 or 255, a timeout too) saves the schedule disabled and
+    queues an observation naming the exit code and the check's last output line."""
+    db = p.db
+    row = db.one("SELECT enabled, payload FROM schedules WHERE name=?", (name,))
+    if not row or not row["enabled"] or heal.probe_fields(heal.of(json.loads(row["payload"] or "{}")) or {}) \
+            != heal.probe_fields(spec):
+        return   # rolled back, turned off or changed since: nothing of this batch to try
+    try:
+        verdict = heal.try_once(p, name, spec, f"schedule {name!r} saved disabled")
+    except ValueError as e:
+        db.x("UPDATE schedules SET enabled=0 WHERE name=?", (name,))
+        sched.write_file(p, f"schedule {name}: off, its heal check is broken")
+        heal._heal_observe(db, f"heal-try:{name}:{hashlib.sha1(str(e).encode()).hexdigest()[:12]}",
+                           f"{e}; fix the check and schedule_set it on again", time.time())
+        return
+    except Exception as e:   # after the commit: a fault here must not fail the batch that already applied
+        verdict = f"not run ({type(e).__name__}: {str(e)[:200]})"
+    db.set_kv(NOTES_KEY, (db.kv(NOTES_KEY, []) or []) + [f"schedule_set {name!r}: its heal check, tried once: {verdict}"])
+
+
 def apply(p: Project, actions: list[dict], default_chat: str | None = None, user_turn: bool = False,
           turn: int | None = None, messages: list[int] | None = None, lean: bool = False,
           applied: list | None = None, skip_actions: frozenset | set = frozenset(),
@@ -3220,6 +3242,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
         except (TypeError, ValueError):
             pass   # the action itself is refused with its reason when it is applied
     failed: set[int] = set()   # indexes of refused actions (causefix: a refused fix is no fix)
+    heal_tries: list[tuple[str, dict]] = []   # (schedule, heal block) whose new or changed check runs once
     due_moves: list[tuple[int, dict, str, str | None]] = []   # (index, action, key, plan) of `obligation` due moves
     started = time.time()   # an obligation owner attached from now on is this batch's (replan)
     plan_before = replan.snapshot(db, [a for _, a in order])   # owners' plan fields before the batch
@@ -4644,8 +4667,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if kind == "command" and payload.get("heal"):   # a kept block too: `healthy_every` >= `every`
                     spec = heal.validate(payload["heal"], f"schedule_set {a.get('name')!r} rejected: `heal`", every_s)
                     if enabled and a.get("heal") and heal.probe_fields(spec) != heal.probe_fields(heal.of(kept) or {}):
-                        verdict = heal.try_once(p, a["name"], spec, f"schedule_set {a['name']!r} rejected")
-                        notes.append(f"schedule_set {a['name']!r}: its heal check ran once: {verdict}")
+                        heal_tries.append((a["name"], spec))   # run once the batch commits (_try_heal)
                 if str(a.get("every") or "").strip().isdigit():   # bare seconds: echo what was understood
                     notes.append(f"schedule_set {a['name']!r}: every {every_s} s")
                 sched.upsert(db, a["name"], kind, every_s,
@@ -5049,6 +5071,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
     except Exception as e:
         notes.append(f"normalised forms not tallied: {type(e).__name__}: {str(e)[:200]}")
     db.set_kv(NOTES_KEY, notes)
+    for name, spec in heal_tries:   # after the notes are stored, and outside the write lock in a transaction
+        db.after_commit(lambda name=name, spec=spec: _try_heal(p, name, spec))
     # Rejections go back to the coordinator in its next digest, never into the user's chat: a reply
     # already sent is corrected there by the coordinator itself, only when it told the user otherwise.
     db.set_kv(REJECTED_REPLY_KEY, bool(problems and replies))

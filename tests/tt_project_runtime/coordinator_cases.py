@@ -15004,7 +15004,7 @@ def test_heal_list_and_schedule_set_show_what_a_heal_check_covers(env, capsys, m
     (p.root / "bin" / "check_all.sh").chmod(0o755)
 
     def inventory_notes():
-        return [n for n in p.db.kv(coord.NOTES_KEY, []) if "heal check ran once" not in n]
+        return [n for n in p.db.kv(coord.NOTES_KEY, []) if "heal check, tried once" not in n]
 
     # A new heal check whose text names no inventory machine is set, with a note naming the gaps.
     assert coord.apply(p, [{"type": "schedule_set", "name": "mystery", "kind": "command", "every": "10m",
