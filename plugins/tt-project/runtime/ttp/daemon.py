@@ -17991,10 +17991,8 @@ class Daemon:
         """Asks ssh about each host not asked in the last minute, all in one parallel pass."""
         stale = [h for h in dict.fromkeys(hosts) if now - self._host_up.get(h, (False, -1e18))[1] >= 60]
         if stale:
-            env = self._probe_env()
-            got = netwait.reach(stale, env, details := {})
+            got = reach.probe(stale, self._probe_env(), reach.cmds(self.p), now)
             self._host_up.update((h, (ok, now)) for h, ok in got.items())
-            reach.record(got, now, details)
 
     def _drop_stale_probe(self, tid: int, probe: str) -> None:
         """The task's probe was re-pointed (`ttp task set-when`): kill a run of the old one and forget

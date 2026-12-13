@@ -528,6 +528,13 @@ def test_a_machine_with_a_reach_cmd_is_probed_by_that_command_and_never_by_ssh(e
     monkeypatch.chdir(tmp_path)
     reach.probe(["box-a"], None, reach.cmds(p))
     assert reach.read()["box-a"]["ok"] is True
+    # The daemon's own check of a waiting task's host honours the command too, and records its answer.
+    from ttp import daemon as dm, netwait
+    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None: {n: True for n in names})
+    p.set_config("ssh.reach_cmd", {"box-a": "exit 3"})
+    d = dm.Daemon(p.base)
+    d._check_hosts(["box-a"], time.time() + 1)
+    assert d._host_up["box-a"][0] is False and reach.read()["box-a"]["ok"] is False
 
 
 def test_a_machine_backing_off_after_a_refused_start_is_not_probed_and_reads_as_backing_off(env, tmp_path, monkeypatch):

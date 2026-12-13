@@ -108,12 +108,14 @@ def _run(cmd: str, env: dict | None, detail: dict) -> bool:
     return r.returncode == 0
 
 
-def probe(aliases: list[str], env: dict | None = None, via: dict[str, str] | None = None) -> None:
-    """Probe each alias and record the answers: `via[alias]` (ssh.reach_cmd) in place of ssh when set."""
+def probe(aliases: list[str], env: dict | None = None, via: dict[str, str] | None = None,
+          now: float | None = None) -> dict:
+    """Probe each alias, record and return the answers: `via[alias]` (ssh.reach_cmd) in place of ssh when set."""
     via, details = via or {}, {}
     got = netwait.reach([a for a in aliases if a not in via], env, details)
     got.update({a: _run(via[a], env, details.setdefault(a, {})) for a in aliases if a in via})
-    record(got, details=details)
+    record(got, now, details)
+    return got
 
 
 def _settings(p) -> tuple[float, float]:
