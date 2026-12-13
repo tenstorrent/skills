@@ -497,7 +497,7 @@ def _scan_words(text: str) -> list[str]:
 PART_SEP = r"[;&|\n]+"   # where a command is cut into the parts _undo reads
 
 
-def _parts(text: str) -> list[tuple]:
+def _undo_parts(text: str) -> list[tuple]:
     """(words, stdin files, feed) of each part of `text` between `;`, `&`, `|` and newlines: its feed is "pipe"
     after a single `|`, "heredoc" with a `<<`, else ""."""
     cut = re.split(f"({PART_SEP})", text)
@@ -518,11 +518,11 @@ def undo_steps(undo: str) -> tuple:
     splits a command's (`sh -c 'rm x'` is sh, -c, rm, x) and cut where a command is cut into parts (PART_SEP: a
     `sed` script or inline code holding `;` is a step per piece, as a replay is cut); the stdin files are the undo's
     `< file` redirects (_stdin_files), which the segments drop; feed is that of the undo's part holding the
-    step's words (_parts). () when no step names an operand, a stdin file or a program by
+    step's words (_undo_parts). () when no step names an operand, a stdin file or a program by
     path: nothing distinctive is left to match, so the rule does not match the entry at all (it fails open)."""
     from . import hook, pathguard
     stdin = tuple(_norm(f) for f in _stdin_files(undo))
-    parts = _parts(undo)
+    parts = _undo_parts(undo)
     steps = tuple((w, stdin if not n else (), next((k for ws, _, k in parts if set(w) <= set(ws)), ""))
                   for _, argv in _commands_run(undo, hook._all_segments(hook._split(undo)[0]))
                   for n, w in enumerate(tuple(_scan_words(p)) for p in re.split(PART_SEP, " ".join(argv))) if w)
@@ -530,7 +530,7 @@ def undo_steps(undo: str) -> tuple:
 
 
 def _runs_undo(argv: list[str], step: tuple, part: tuple = ((), ""), ran=frozenset()) -> bool:
-    """Whether simple command `argv`, in a part with stdin files and feed `part` (_parts), runs undo step `step`
+    """Whether simple command `argv`, in a part with stdin files and feed `part` (_undo_parts), runs undo step `step`
     (undo_steps): the same program, the step's verb chain (its leading words of plain letters, whatever options
     sit between: `machines change add`) as a run of `argv`'s words (`machines add` is not it), and each of its operands one of `argv`'s
     words or inside an absolute folder one names (pathguard._inside: `/a/b` holds `/a/b/c`, not `/a/bc`). A step
@@ -581,7 +581,7 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
                             piece = re.sub(r"--undo(?:=|\s+)([\"']?)" + re.escape(v) + r"\1", " ", piece)
                     text = text[:b] + piece + text[e:]
             flat = text.replace("\\\n", "")   # a literal `\n` counts as a line break and as an escaped `n`
-            words = [p for chunk in (*re.split(r"\\n", flat), flat) for p in _parts(re.sub(r"\\(.)", r"\1", chunk))]
+            words = [p for chunk in (*re.split(r"\\n", flat), flat) for p in _undo_parts(re.sub(r"\\(.)", r"\1", chunk))]
             # the programs it runs, and the script a shell runs: a program named by path matches only these
             ran = {posixpath.normpath("//" + _norm(w)) for _, a in _commands_run(text, hook._all_segments(hook._split(text)[0]))
                    if a for w in [a[0]] + (devq._interpreter_operands(a[1:], "sh")[0][:1] if os.path.basename(a[0]) in hook.SHELLS
