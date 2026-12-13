@@ -490,8 +490,8 @@ def test_an_order_head_and_quote_hold_a_long_text_whole_up_to_the_cap_and_a_cut_
     assert f"(user msg #{msg}): {summary}\n" in steer and "[cut at" not in steer, steer
     assert "user's words (verbatim):\n> " + said + "\n" in steer
     huge = "x" * (userorder.WORDS_MAX + 50)
-    assert userorder.capped(huge) == "x" * userorder.WORDS_MAX + f" [cut at {userorder.WORDS_MAX} chars]"
-    assert userorder.capped(said) == said
+    assert userorder.words_cut(huge) == "x" * userorder.WORDS_MAX + f" [cut at {userorder.WORDS_MAX} chars]"
+    assert userorder.words_cut(said) == said
 
 
 def test_an_order_with_no_message_row_quotes_its_recorded_text_and_says_so(env, tmp_path):

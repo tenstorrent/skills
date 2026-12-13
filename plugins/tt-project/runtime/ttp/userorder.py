@@ -211,7 +211,7 @@ def digest_lines(p) -> list[str]:
             "them and dispatch keeps them back. This turn, cancel each or re-spec it to fit the order)"] + out
 
 
-def capped(text: str) -> str:
+def words_cut(text: str) -> str:
     """`text` whole up to WORDS_MAX chars; a longer one is cut there and says so."""
     return text if len(text) <= WORDS_MAX else text[:WORDS_MAX].rstrip() + f" [cut at {WORDS_MAX} chars]"
 
@@ -221,7 +221,7 @@ def _words(db, msgs) -> tuple[str, str | None, float | None]:
     rows = [r for m in dict.fromkeys(int(x) for x in msgs or []) if (r := db.one(
         "SELECT text, chat, ts FROM messages WHERE id=? AND direction='in'", (m,)))]
     words = "\n".join(str(r["text"] or "").strip() for r in rows).strip()
-    words = capped(words)
+    words = words_cut(words)
     return words, rows[0]["chat"] if rows else None, max((float(r["ts"] or 0) for r in rows), default=None)
 
 
@@ -260,7 +260,7 @@ def fan_out(p, head: str, *, msgs=(), owners=(), chat: str | None = None, text: 
     runs = db.q("SELECT id, task, dir FROM runs WHERE status='running' AND role!='coordinator' "
                 "AND dir IS NOT NULL ORDER BY id")
     recorded = bool(order and not words and text.strip())   # no message row: quote the order's own recorded text
-    quoted, label = (capped(text.strip()), "recorded text of the order (its message row was not found)") \
+    quoted, label = (words_cut(text.strip()), "recorded text of the order (its message row was not found)") \
         if recorded else (words, "user's words (verbatim)")
     text = "\n".join(x for x in (text, words) if x)   # what it names: the order's summary and the user's words
     paths = overlap.spec_paths(text, p.root) if text and runs and not everyone else []
