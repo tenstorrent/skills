@@ -9611,7 +9611,7 @@ class Daemon:
                   f"#{task['id']} {task['title']}: {reason}", json.dumps(data), "handled", task["id"]))
             if (now_t := db.task(task["id"])) and isinstance(result, dict):
                 self._wait_started(now_t, result)
-                self._waiting_continues(task, result)
+                self._waiting_followups(task, result)
             return
         outcome = CHANGES_NEEDED if rejects else new
         if task["kind"] == "review" and new in ("done", "failed", "pushing", "blocked", "review"):
@@ -9976,18 +9976,19 @@ class Daemon:
              (_with_id(db.one("SELECT text FROM events WHERE id=?", (eid,))["text"], eid), eid))
         return eid
 
-    def _waiting_continues(self, task: dict, result: dict) -> None:
-        """A waiting hand-off's `continue:` follow-ups of a task serving a live order (unstarted.live_continue), each
-        recorded once (by title) with its id, quietly: a later run overwrites the hand-off."""
-        if not unstarted.serves(obligations.open_keys_by_task(self.p.db), task):
-            return
+    def _waiting_followups(self, task: dict, result: dict) -> None:
+        """A waiting hand-off's follow-ups, each recorded once (by title) with its id, quietly: a later run overwrites
+        the hand-off. A `continue:` one is recorded only for a task serving a live order (unstarted.live_continue)."""
+        serves = unstarted.serves(obligations.open_keys_by_task(self.p.db), task)
         fups = result.get("followups") if isinstance(result.get("followups"), list) else []
-        conts = [(str(f["title"]).strip(), f) for f in fups
-                 if isinstance(f, dict) and chaincap.CONT_TITLE.match(str(f.get("title") or "").strip())]
-        for (t, f), eid in zip(conts, unstarted.event_ids(self.p.db, task["id"], [t for t, _ in conts])):
+        listed = [(str(f["title"]).strip(), f) for f in fups
+                  if isinstance(f, dict) and str(f.get("title") or "").strip()
+                  and (serves or not chaincap.CONT_TITLE.match(str(f["title"]).strip()))]
+        for (t, f), eid in zip(listed, unstarted.event_ids(self.p.db, task["id"], [t for t, _ in listed])):
             if eid is None:
-                self._followup_event(task, f, f"proposed follow-up ({UNQUEUED_TAG}: add it with continues "
-                                              f"#{task['id']} or drop it): {t[:200]} — ", "handled",
+                tag = f" ({UNQUEUED_TAG}: add it with continues #{task['id']} or drop it)" \
+                    if chaincap.CONT_TITLE.match(t) else ""
+                self._followup_event(task, f, f"proposed follow-up{tag}: {t[:200]} — ", "handled",
                                       f"`ttp task {self.p.name} show {task['id']}`")
 
     # money ----------------------------------------------------------------------------------------

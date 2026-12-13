@@ -237,22 +237,29 @@ def _names(text: str, title) -> bool:
 
 def event_ids(db, task_id: int, titles: list[str]) -> list[int | None]:
     """The followup_proposed event id of each of `titles` (a task's hand-off follow-ups, in order): the newest of
-    the task's events naming it; None for one with no event (one filed as an upstream note)."""
+    the task's events naming it; None for one with no event."""
     rows = db.q("SELECT id, text FROM events WHERE kind='followup_proposed' AND task=? ORDER BY id DESC", (task_id,))
     return [next((r["id"] for r in rows if _names(r["text"] or "", t)), None) for t in titles]
 
 
-def show_lines(db, task: dict) -> list[str]:
+def show_lines(db, task: dict, name: str = "") -> list[str]:
     """`ttp task show`'s follow-up lines: each proposed follow-up of the task's hand-off with the id that
-    `drop-followup` takes, or the note that it has none."""
+    `drop-followup` takes, or the note that it has none: filed as an upstream note when it is one and the inbox
+    holds it, else unrecorded."""
+    from . import upstream
     fups = load_result(task.get("result")).get("followups")
-    titles = [str(f["title"]).strip() for f in fups if isinstance(f, dict) and f.get("title")] \
-        if isinstance(fups, list) else []
-    if not titles:
+    fups = [f for f in fups if isinstance(f, dict) and f.get("title")] if isinstance(fups, list) else []
+    if not fups:
         return []
+    titles = [str(f["title"]).strip() for f in fups]
+
+    def none(f) -> str:
+        if upstream.is_note(f) and any(upstream._filed(fp) for fp in upstream.filed_fps(name, task["id"], [f])):
+            return "no id: it was filed as an upstream note"
+        return f"no id: not recorded; see `ttp task {name} show {task['id']}`" if name else "no id: not recorded"
     return ["proposed follow-ups (id: title):"] + [
-        f"- {eid}: {t[:200]}" if eid else f"- (no id: it was filed as an upstream note): {t[:200]}"
-        for eid, t in zip(event_ids(db, task["id"], titles), titles)]
+        f"- {eid}: {t[:200]}" if eid else f"- ({none(f)}): {t[:200]}"
+        for eid, t, f in zip(event_ids(db, task["id"], titles), titles, fups)]
 
 
 def followup_lines(p, now: float) -> list[str]:

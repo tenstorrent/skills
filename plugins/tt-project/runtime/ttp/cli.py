@@ -12750,7 +12750,7 @@ def cmd_task(a) -> None:
                 lines.append(f"abandoned {timefmt.long(gone[1], p)}: {gone[0]}")
             lines += sweep.task_lines(swept, p)
             from . import unstarted
-            lines += unstarted.show_lines(p.db, t)
+            lines += unstarted.show_lines(p.db, t, p.name)
             if carry_line := carry.show_line(p.db, t["id"]):
                 lines.append(carry_line)
             if arm:

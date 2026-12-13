@@ -1367,9 +1367,11 @@ def test_a_live_orders_continue_follow_up_from_a_waiting_hand_off_is_raised_once
         "status": "waiting", "summary": "first rows done", "waiting_for": "a free board", "retry_after_s": 900,
         "followups": _LIVE_FUPS})
     assert p.db.task(tid)["status"] == "queued"
-    [fup] = p.db.q("SELECT id, text, status, data FROM events WHERE task=? AND kind='followup_proposed'", (tid,))
+    fup, plain = p.db.q("SELECT id, text, status, data FROM events WHERE task=? AND kind='followup_proposed' "
+                        "ORDER BY id", (tid,))
     assert fup["status"] == "handled" and f"(id {fup['id']})" in fup["text"] \
-        and json.loads(fup["data"])["title"] == _LIVE_FUPS[0]["title"], "only the continue: one, with its id"
+        and json.loads(fup["data"])["title"] == _LIVE_FUPS[0]["title"], "the continue: one, with its id"
+    assert plain["status"] == "handled" and json.loads(plain["data"])["title"] == _LIVE_FUPS[1]["title"]
     p.db.update_task(tid, result=json.dumps({"status": "done", "summary": "later run, no follow-ups"}))
     assert check(unstarted.LIVE_CONT_AFTER_S - 120) == [], "raised before 15 min"
     [ev] = check(unstarted.LIVE_CONT_AFTER_S + 60)
@@ -1388,8 +1390,78 @@ def test_a_live_orders_continue_follow_up_from_a_waiting_hand_off_is_raised_once
     from ttp.providers.base import RunUsage as Usage
     p.db.update_task(tid, status="running")
     Daemon(p.base)._finish_worker({"task": tid, "note": None}, Usage(cost_usd=1.0), "ok", run_dir)
-    assert len(p.db.q("SELECT id FROM events WHERE task=? AND kind='followup_proposed'", (tid,))) == 1
+    assert len(p.db.q("SELECT id FROM events WHERE task=? AND kind='followup_proposed'", (tid,))) == 2
     assert mustact.acted(it, [{"type": "task_add", "title": _LIVE_FUPS[0]["title"], "continues": tid}], [0])
+
+
+def _waiting_handoff(env, followups, order=False):
+    """A task whose run hands off `waiting` with `followups`; returns (project, task id, daemon, finish())."""
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p = make(env)
+    tid = p.db.add_task("soak the gate", "s", kind="work", tier="standard", origin="coordinator")
+    if order:
+        from ttp import obligations
+        obligations.add(p, "report the gate numbers (user msg #1)", owners=[tid])
+    run_dir = env["tmp"] / f"run-{tid}"
+    run_dir.mkdir()
+    d = Daemon(p.base)
+
+    def finish():
+        p.db.update_task(tid, status="running")
+        (run_dir / "result.json").write_text(json.dumps({"status": "waiting", "summary": "rows", "retry_after_s": 900,
+                                                         "waiting_for": "a free board", "followups": followups}))
+        d._finish_worker({"task": tid, "note": None}, Usage(cost_usd=1.0), "ok", run_dir)
+    finish()
+    return p, tid, finish
+
+
+def test_a_waiting_hand_off_records_every_follow_up_once_across_repeated_hand_offs(env):
+    """Each follow-up of a waiting hand-off, `continue:` or not and of a task with no live order, gets one
+    followup_proposed event; the task's next waiting hand-offs with the same titles record none."""
+    fups = [{"title": "fix the gate's retry", "spec": "Retry once."}, {"title": "fix the gate's retry cache", "spec": "s"},
+            {"title": "continue: soak part 2", "spec": "More rows."}]
+    p, tid, finish = _waiting_handoff(env, fups)
+    rows = p.db.q("SELECT id, text, status FROM events WHERE task=? AND kind='followup_proposed' ORDER BY id", (tid,))
+    assert [r["status"] for r in rows] == ["handled"] * 2 and all(f"(id {r['id']})" in r["text"] for r in rows)
+    assert [json.loads(r["data"])["title"] for r in p.db.q(
+        "SELECT data FROM events WHERE task=? AND kind='followup_proposed' ORDER BY id", (tid,))] \
+        == ["fix the gate's retry", "fix the gate's retry cache"], "a continue: of a task with no live order is skipped"
+    finish()
+    finish()
+    assert len(p.db.q("SELECT id FROM events WHERE task=? AND kind='followup_proposed'", (tid,))) == 2
+
+
+def test_a_waiting_hand_off_that_adds_a_follow_up_later_records_only_the_new_one(env):
+    p, tid, finish = _waiting_handoff(env, [{"title": "tidy the notes", "spec": "s"}])
+    run_dir = env["tmp"] / f"run-{tid}"
+    r = json.loads((run_dir / "result.json").read_text())
+    r["followups"].append({"title": "fix the gate's retry", "spec": "s"})
+    (run_dir / "result.json").write_text(json.dumps(r))
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p.db.update_task(tid, status="running")
+    Daemon(p.base)._finish_worker({"task": tid, "note": None}, Usage(cost_usd=1.0), "ok", run_dir)
+    assert len(p.db.q("SELECT id FROM events WHERE task=? AND kind='followup_proposed'", (tid,))) == 2
+
+
+def test_task_show_says_filed_as_an_upstream_note_only_for_a_note_the_inbox_holds(env, capsys):
+    """An id-less follow-up reads 'filed as an upstream note' only when it is an `upstream:` one the inbox holds;
+    any other is unrecorded, with the command that shows the task."""
+    from ttp import unstarted, upstream
+    p = make(env)
+    tid = p.db.add_task("soak the gate", "s", kind="work", tier="standard")
+    note = {"title": "upstream: the daemon drops a follow-up", "spec": "The daemon drops it."}
+    plain = {"title": "tidy the notes", "spec": "s"}
+    p.db.update_task(tid, result=json.dumps({"status": "done", "summary": "x", "followups": [note, plain]}))
+    task = p.db.task(tid)
+    unfiled, other = unstarted.show_lines(p.db, task, p.name)[1:]
+    assert "filed as an upstream note" not in unfiled, unfiled
+    assert other == f"- (no id: not recorded; see `ttp task {p.name} show {tid}`): tidy the notes", other
+    upstream.append(p.name, tid, [note])
+    filed, other = unstarted.show_lines(p.db, task, p.name)[1:]
+    assert filed == "- (no id: it was filed as an upstream note): upstream: the daemon drops a follow-up", filed
+    assert "filed as an upstream note" not in other
 
 
 def test_a_live_orders_continue_follow_up_the_coordinator_dropped_is_not_raised(env):
