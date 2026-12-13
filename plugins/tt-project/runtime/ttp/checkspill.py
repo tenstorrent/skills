@@ -80,10 +80,12 @@ are account settings, as every project here shares the claims. A dead run's clai
 A run's folder that no process uses and whose run script is gone (its host or link died before it could
 clean up) does not count, and is removed once stale (_PROBE).
 An entry of either list may be a table instead of an alias, `{"host": "<alias>", "max_runs": 1, "jobs": 16}`
-(limits; both optional): max_runs caps this machine's checks running there at once (its claim files, which every
+(limits; all optional): max_runs caps this machine's checks running there at once (its claim files, which every
 project here shares) below what its idle cores allow, and jobs gives each run there that many test workers
 (the xdist -n its grant sets) instead of sizing them from the host's idle cores; a smaller box, or one whose
-tests time out under load, gets a lower jobs.
+tests time out under load, gets a lower jobs. max_load (a positive number) is that host's own load line: no
+check starts there while its 1-minute load, with this machine's runs just started, is above it; the lower of it
+and checks.spill_load_near x its cores applies.
 A host whose pinned checks env cannot be made (remotecheck's NO_ENV, as with no package index there) is
 down for every project here (down_add): pick skips it, and `ttp status` says why (skip_lines), until a
 run there passes its env step (down_clear) or, after DOWN_RETRY_S, the one run that tries it again.
@@ -302,13 +304,15 @@ def _device_holders(out: str) -> tuple[str, str]:
     return "", f"its device holder scan did not finish (exit {rc.group(1) if rc else 'unknown'})"
 
 
-LIMIT_KEYS = ("max_runs", "jobs")   # a host entry's own limits (entries_of): runs at once, test workers per run
+LIMIT_KEYS = ("max_runs", "jobs")   # a host entry's own whole-number limits (entries_of): runs at once, test workers per run
+LOAD_LINE_KEY = "max_load"   # a host entry's own 1-minute load line (a number, not a count): _near's `line`
 
 
 def entries_of(v: Any) -> list:
     """A `delivery.checks_spill_hosts` (or checks.spill_hosts) value set by `ttp config`, normalized: a list (or
     a JSON-encoded list) of ssh aliases, each either a string or a table `{"host": "<alias>", "max_runs": N,
-    "jobs": N}` giving that host its own limits (both optional, positive integers; limits). ValueError for
+    "jobs": N, "max_load": L}` giving that host its own limits (all optional; positive integers, and a positive
+    number for max_load; limits). ValueError for
     anything else: a scalar or a table is refused, never read as one host; so is an unknown key in an entry."""
     if isinstance(v, str) and v.strip().startswith("["):
         try:
@@ -322,17 +326,23 @@ def entries_of(v: Any) -> list:
     for x in v:
         if isinstance(x, dict):
             alias = x.get("host").strip() if isinstance(x.get("host"), str) else x.get("host")
-            extra = sorted(set(x) - {"host", *LIMIT_KEYS})
+            extra = sorted(set(x) - {"host", *LIMIT_KEYS, LOAD_LINE_KEY})
             nums = [k for k in LIMIT_KEYS if k in x
                     and (isinstance(x[k], bool) or not isinstance(x[k], int) or x[k] < 1)]
+            if LOAD_LINE_KEY in x:
+                try:
+                    if max_load_of(x[LOAD_LINE_KEY]) is None:
+                        raise ValueError
+                except ValueError:
+                    nums.append(LOAD_LINE_KEY)
             if why := _host_problem(alias):
                 bad.append(why)
             elif extra:
                 bad.append(f"{alias!r}: unknown key(s) {', '.join(map(repr, extra))} (allowed: host, "
-                           + ", ".join(LIMIT_KEYS) + ")")
+                           + ", ".join((*LIMIT_KEYS, LOAD_LINE_KEY)) + ")")
             elif nums:
-                bad.append(f"{alias!r}: {', '.join(nums)} must be a positive whole number")
-            entry = {"host": alias, **{k: x[k] for k in LIMIT_KEYS if k in x}}
+                bad.append(f"{alias!r}: {', '.join(nums)} must be a positive number (a whole number but max_load)")
+            entry = {"host": alias, **{k: x[k] for k in (*LIMIT_KEYS, LOAD_LINE_KEY) if k in x}}
             entry = alias if len(entry) == 1 else entry
         else:
             alias = entry = x.strip() if isinstance(x, str) else x
@@ -352,10 +362,10 @@ def hosts_of(v: Any) -> list[str]:
 
 
 def limits(cfg: dict | None, alias: str) -> dict:
-    """A spill host's own limits, `{"max_runs": N, "jobs": N}` or part of it, from the first entry naming it in
+    """A spill host's own limits, `{"max_runs": N, "jobs": N, "max_load": L}` or part of it, from the first entry naming it in
     the project's list, else the account's pool; {} for a plain alias or a malformed list. max_runs: this
     machine's checks running there at once, at most (pick: its claims, which every project here shares);
-    jobs: a run's test workers there, instead of the host's idle cores (workers)."""
+    jobs: a run's test workers there, instead of the host's idle cores (workers); max_load: its load line (_near)."""
     from . import project
     lists = [((cfg or {}).get("delivery") or {}).get(KEY) or [],
              (project.load_account_settings().get("checks") or {}).get("spill_hosts") or []]
@@ -363,7 +373,7 @@ def limits(cfg: dict | None, alias: str) -> dict:
         try:
             for e in entries_of(v):
                 if isinstance(e, dict) and e["host"] == alias:
-                    return {k: e[k] for k in LIMIT_KEYS if k in e}
+                    return {k: e[k] for k in (*LIMIT_KEYS, LOAD_LINE_KEY) if k in e}
                 if e == alias:
                     return {}
         except ValueError:
@@ -1480,14 +1490,20 @@ def probe(alias: str, beside_device: bool = False) -> tuple[int, str, str]:
                     f"{running} check(s) running)"), note
 
 
-def _near(cores: int, load: float | None, seen: float | None, running: int | None = None) -> str:
+def _near(cores: int, load: float | None, seen: float | None, running: int | None = None,
+          line: float | None = None) -> str:
     """Why no check starts on a host of `cores` whose 1-minute `load` is `seen` with this machine's runs granted
-    there and not in it yet: at or above load_near() x its cores (0: the gate off); else ""."""
+    there and not in it yet: at or above load_near() x its cores (0: the gate off), or above the host entry's
+    own `line` (max_load); else ""."""
     f = load_near()
-    if not f or load is None or seen is None or cores <= 0 or seen < f * cores:
+    if load is None or seen is None or cores <= 0:
         return ""
-    return (f"its load is near its cores (load {load:g}"
-            + (f", {seen - load:g} more for this machine's runs just started" if seen > load else "")
+    more = f", {seen - load:g} more for this machine's runs just started" if seen > load else ""
+    if line and seen > line:
+        return f"its load is above its own line (load {load:g}{more}; no check starts above {line:g}, its max_load)"
+    if not f or seen < f * cores:
+        return ""
+    return (f"its load is near its cores (load {load:g}{more}"
             + f", of {cores} cores; no check starts at {f:g} x or above (checks.spill_load_near)"
             + (f", {running} check(s) running)" if running is not None else ")"))
 
@@ -2371,10 +2387,12 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
             # leave and writes them in its claim (_pending_cores reads it), so runs starting together add up.
             with util.flocked(claim_dir() / f"{host}.reserve"):   # shared by every project here
                 cores, load = _READ.get(host, (0, None))
-                why = _near(cores, load, None if load is None else load + _pending_cores(host, cores))
+                lim = limits(cfg, alias)
+                why = _near(cores, load, None if load is None else load + _pending_cores(host, cores),
+                            line=lim.get(LOAD_LINE_KEY))
                 if not why:
                     size = _size(cfg, host)
-                    if jobs := limits(cfg, alias).get("jobs"):   # the host entry's own test workers, not its idle cores
+                    if jobs := lim.get("jobs"):   # the host entry's own test workers, not its idle cores
                         size = jobs, f"{jobs} test worker(s), its jobs setting"
                     got = _claim(host, free, {**rec, "host": host, "since": time.time(),
                                               **({"beside": dev[:300]} if dev else {}),

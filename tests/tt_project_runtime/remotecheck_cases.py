@@ -4353,6 +4353,48 @@ def test_spill_host_entries_take_their_own_max_runs_and_jobs_and_plain_aliases_s
     assert checkspill.limits({}, "pool-a") == {"max_runs": 1, "jobs": 8}
 
 
+def test_spill_host_entries_take_a_max_load_line_and_refuse_a_bad_one(env, capsys):
+    """max_load is a positive number (checkspill.max_load_of): kept in the entry and in limits, from either list;
+    zero, negative, off, a bool or text is refused whole."""
+    from ttp import checkspill, cli
+    v = [{"host": "check-host-a", "max_runs": 1, "jobs": 8, "max_load": 32}, {"host": "check-host-b", "max_load": 2.5}]
+    assert checkspill.entries_of(v) == v
+    assert checkspill.limits({"delivery": {"checks_spill_hosts": v}}, "check-host-b") == {"max_load": 2.5}
+    for bad in (0, -1, "off", None, True, "x", float("inf")):
+        with pytest.raises(ValueError, match="max_load"):
+            checkspill.entries_of([{"host": "check-host-a", "max_load": bad}])
+    cli.main(["config", "--account", "checks.spill_hosts", json.dumps(v)])
+    assert checkspill.limits({}, "check-host-a") == {"max_runs": 1, "jobs": 8, "max_load": 32}
+    with pytest.raises(SystemExit):
+        cli.main(["config", "--account", "checks.spill_hosts", '[{"host": "check-host-a", "max_load": 0}]'])
+    assert "max_load" in capsys.readouterr().err
+    assert checkspill.limits({}, "check-host-a") == {"max_runs": 1, "jobs": 8, "max_load": 32}
+
+
+def test_a_spill_hosts_max_load_line_keeps_runs_off_above_it_and_the_lower_line_wins(env, tmp_path, monkeypatch):
+    """A host entry's max_load: no check starts there while its 1-minute load is above it, though the account's
+    0.75 x cores line is not reached; at or below it a run starts; with the higher max_load the cores line still
+    holds; an entry without max_load is as before."""
+    from ttp import checkspill
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    line = lambda n: [{"host": "check-host-a", "max_load": n, "jobs": 1}]   # noqa: E731
+    for load, hosts, want, said in (
+            (20, line(16), None, "above its own line (load 20; no check starts above 16, its max_load)"),
+            (10, line(16), "check-host-a", ""),
+            (52, line(60), None, "its load is near its cores (load 52"),
+            (20, ["check-host-a"], "check-host-a", "")):
+        p.set_config("delivery.checks_spill_hosts", hosts)
+        _spill_hosts_read(monkeypatch, {"check-host-a": load})
+        told: list[str] = []
+        got = checkspill.pick(p, p.config(), told.append, "pytest -q")
+        try:
+            assert (got.host if got else None) == want, (load, hosts, told)
+        finally:
+            if got:
+                got.close()
+        assert said in (told[-1] if want is None else ""), told
+
+
 def test_a_spill_host_capped_by_max_runs_refuses_a_second_run_and_takes_one_again_once_freed(env, tmp_path, monkeypatch):
     """max_runs 1: the host takes one of this machine's checks at once though its idle cores fit more; a second
     run is told why and waits; freed, the host takes one again."""
