@@ -471,9 +471,8 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[\"']", "", text)).strip()
 
 
-def guarded(c: dict) -> bool:
-    """Whether running ledger entry `c`'s undo is refused: user-ordered, its order end not stamped as
-    passed (open or closed), with an undo that does something."""
+def undo_guarded(c: dict) -> bool:
+    """Whether running entry `c`'s undo is refused: user-ordered, order end not passed, an undo that acts."""
     from . import machine_ledger
     undo = str(c.get("undo") or "")
     return bool(c.get("user_msg")) and not c.get("order_ended_at") and not machine_ledger.noop_undo(undo) \
@@ -499,8 +498,7 @@ def _runs_undo(argv: list[str], step: list[str]) -> bool:
 
 
 def _stdin_shell(segments: list[list[str]]) -> bool:
-    """Whether a shell reads its commands from stdin (`... | ssh host`, `... | bash`), which no parse
-    follows."""
+    """Whether a shell reads its commands from stdin (`... | ssh host`, `... | bash`): no parse follows it."""
     from . import hook
     return any((hop := _ssh_to(s)) is not None and not hop[1]
                or s and os.path.basename(s[0]) in hook.SHELLS and hook._reads_stdin_script(s) for s in segments)
@@ -514,20 +512,18 @@ def _undo(command, segments, cfg, cwd, env) -> str | None:
     from . import hook, machine_ledger
     ran = flat = None
     for c in machine_ledger.changes(open_only=False):
-        if not guarded(c):
+        if not undo_guarded(c):
             continue
         undo = str(c.get("undo") or "")
         if ran is None:
-            ran = [argv for _, argv in _runs(command, hook._all_segments(hook._split(command)[0]))]
+            ran = [argv for _, argv in _commands_run(command, hook._all_segments(hook._split(command)[0]))]
             flat = [w for w in re.split(r"\s+|\\n|;|&&|\|\|?", _norm(command)) if w] if _stdin_shell(ran) else []
-        steps = [argv for _, argv in _runs(undo, hook._all_segments(hook._split(undo)[0]))]
+        steps = [argv for _, argv in _commands_run(undo, hook._all_segments(hook._split(undo)[0]))]
         if steps and all(any(_runs_undo(a, s) for a in ran) or any(
                 _runs_undo(flat[i:], s) for i, w in enumerate(flat) if os.path.basename(w) == os.path.basename(s[0]))
                 for s in steps):
-            on = f" on {c['alias']}" if c.get("alias") else ""
-            what = f" ({c['what']})" if c.get("what") else ""
             return (f"user_undo (the machine-change ledger): this runs the undo of user-ordered change "
-                    f"#{c.get('id')}{on}{what}, `{undo}`, which reverts what the user ordered; only the user's word "
+                    f"#{c.get('id')} on {c.get('alias')} ({c.get('what')}), `{undo}`, which reverts what the user ordered; only the user's word "
                     f"undoes it, or the end their order named once it passed: record it with `ttp machines change "
                     f"edit <id> --order-ends \"<their words>\" (--order-end-at <time> | --order-end-probe "
                     f"\"<read-only cmd>\")`")
@@ -577,7 +573,7 @@ def _ssh_to(argv: list[str]) -> tuple[str, list[str]] | None:
     return argv[len(argv) - len(remote) - 1].rsplit("@", 1)[-1], remote
 
 
-def _runs(command: str, segments: list[list[str]], host: str | None = None, depth: int = 0,
+def _commands_run(command: str, segments: list[list[str]], host: str | None = None, depth: int = 0,
           texts: list | None = None):
     """(host, argv) for each simple command `command` runs (its simple commands `segments`); host None is
     this one. Text ssh runs on another host, its command or a heredoc fed to it, is read as run there, and
@@ -589,7 +585,7 @@ def _runs(command: str, segments: list[list[str]], host: str | None = None, dept
     for s in segments:
         if (hop := _ssh_to(s)) and hop[1] and depth < 3:
             text = " ".join(hop[1])
-            yield from _runs(text, hook._all_segments(text), hop[0], depth + 1, texts)
+            yield from _commands_run(text, hook._all_segments(text), hop[0], depth + 1, texts)
         else:
             yield host, s
     for argv, body in hook._heredoc_readers(command):
@@ -598,17 +594,17 @@ def _runs(command: str, segments: list[list[str]], host: str | None = None, dept
             on, hop = hop[0], _ssh_to(list(hook._first_argv(" ".join(hop[1]))))
         if depth < 3 and (_ssh_to(argv) or os.path.basename(argv[0]) in hook.SHELLS):
             text = "\n".join(body)
-            yield from _runs(text, hook._all_segments(hook._split(text)[0]), on, depth + 1, texts)
+            yield from _commands_run(text, hook._all_segments(hook._split(text)[0]), on, depth + 1, texts)
 
 
 def _halts(command: str, segments: list[list[str]], host: str | None = None, depth: int = 0):
     """(host, the command) for each part of `command` (its simple commands `segments`) that reboots or
-    powers off a host, read where it runs (_runs). Not read (accepted gaps): ssh chains over 3 hops, a `sed`
+    powers off a host, read where it runs (_commands_run). Not read (accepted gaps): ssh chains over 3 hops, a `sed`
     program that writes to sysrq; a heredoc that only holds data and is read by a shell or ssh is refused
     (fails safe)."""
     from . import sidefx
     texts: list = []
-    for on, s in _runs(command, segments, host, depth, texts):
+    for on, s in _commands_run(command, segments, host, depth, texts):
         if _halt(s):
             yield _named_host(s) or _url_host(s) or on, " ".join(s)
     # sidefx._local_text drops a heredoc fed to ssh or piped on: each level is read where it runs
@@ -668,7 +664,7 @@ def listing(cfg: dict) -> list[str]:
     extra = [x for x in pathguard.paths(cfg) if x not in pathguard.DEFAULT_PATHS]
     branches, tags = targets(cfg)
     try:
-        ordered = [str(c.get("id")) for c in machine_ledger.changes(open_only=False) if guarded(c)]
+        ordered = [str(c.get("id")) for c in machine_ledger.changes(open_only=False) if undo_guarded(c)]
     except Exception:
         ordered = []
     src = {"protected_paths": f"guards.protected_paths: {', '.join(extra) or 'none'} (credential folders always)",

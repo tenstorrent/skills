@@ -13884,7 +13884,7 @@ def _machine_change_list(a, ml) -> None:
     guard still refuses, with their auto-undo tries, then the requests still queued for this project's daemon."""
     from . import ruleguard
     got = [c for c in ml.changes([a.alias] if a.alias else None, open_only=False)
-           if a.all or not c.get("closed") or ruleguard.guarded(c)]
+           if a.all or not c.get("closed") or ruleguard.undo_guarded(c)]
     if a.json:
         print(json.dumps(got, indent=2, sort_keys=True))
         return
@@ -13894,7 +13894,7 @@ def _machine_change_list(a, ml) -> None:
     for c in got:
         print(ml.change_line(c, where=p) + (f" (closed {ml.ends.shown(c['closed'], p)}: {c.get('closed_why')})"
                                             if c.get("closed") else "")
-              + (" [user-ordered: running its undo is refused until the order's end passes]" if ruleguard.guarded(c) else ""))
+              + (" [user-ordered: running its undo is refused until the order's end passes]" if ruleguard.undo_guarded(c) else ""))
         for r in c.get("auto_undo_runs") or []:
             tail = " ".join(str(r.get("tail") or "").split())[-200:]
             print(f"  auto-undo try {r.get('try')} at {ml.ends.shown(float(r.get('at') or 0), p)}: "
