@@ -594,8 +594,6 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
             flat = text.replace("\\\n", "")   # a literal `\n` counts as a line break and as an escaped `n`
             words = [p for chunk in (*re.split(r"\\n", flat), flat) for p in _undo_parts(re.sub(r"\\(.)", r"\1", chunk))]
             runs = list(_commands_run(text, hook._all_segments(hook._split(text)[0])))
-            # where it runs: a Slurm submit runs on a node no word names
-            hosts = {"" if a and os.path.basename(a[0]) in SUBMIT_PROGS else h for h, a in runs} or {None}
             # the programs it runs, and the script a shell runs: a program named by path matches only these
             ran = {posixpath.normpath("//" + _norm(w)) for _, a in runs
                    if a for w in [a[0]] + (devq._interpreter_operands(a[1:], "sh")[0][:1] if os.path.basename(a[0]) in hook.SHELLS
@@ -603,7 +601,7 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
                                                        for o in itertools.takewhile(lambda o: o[:1] == "-", a[1:])) else [])}
         if all(any(_runs_undo(ws[i:], st, (fed, kind), ran) for ws, fed, kind in words for i, w in enumerate(ws)
                    if os.path.basename(w) == os.path.basename(st[0][0])) for st in undo_steps(undo)) \
-                and not _other_machine(c, hosts, text):
+                and not _other_machine(c, _hosts(runs, undo), text):
             return (f"user_undo (the machine-change ledger): this runs the undo of user-ordered change "
                     f"#{c.get('id')} on {c.get('alias')} ({c.get('what')}), `{undo}`, which reverts what the user ordered; only the user's word "
                     f"undoes it, or the end their order named once it passed: record it with `ttp machines change "
@@ -612,9 +610,20 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
     return None
 
 
+def _hosts(runs: list, undo: str) -> set:
+    """Where `runs` (_commands_run) run, for an entry whose undo is `undo`: None this machine, "" one no word
+    names: a Slurm submit's node, or the target of another launcher (pdsh, a cluster shell) that runs the undo's
+    program from its arguments."""
+    from . import hook
+    progs = {os.path.basename(st[0][0]) for st in undo_steps(undo)}
+    local = progs | hook.WRAPPERS | set(hook.SHELLS) | {"sudo"}
+    return {"" if a and (os.path.basename(a[0]) in SUBMIT_PROGS or os.path.basename(a[0]) not in local
+                         and any(os.path.basename(w) in progs for w in a[1:])) else h for h, a in runs} or {None}
+
+
 def _other_machine(c: dict, hosts: set, text: str) -> bool:
     """Whether a command that runs on `hosts` (None: this machine; "": one it cannot name), its text `text`, runs
-    nothing on entry `c`'s machine: the entry's alias and each host name machines-list entries (machines.named),
+    nothing on entry `c`'s machine: the entry's alias and each host name machines-list entries (machines.aliases_named),
     none of them the entry's, and no word of the text names the entry's machine (a launcher such as `ttp detach
     --remote` or `srun -w` runs there). A host or alias the list does not name keeps the entry's guard."""
     from . import machines, project

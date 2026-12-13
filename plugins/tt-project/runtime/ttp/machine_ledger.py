@@ -303,8 +303,8 @@ def add_change(alias: str, what: str, undo: str, by: str, expires: Any = None, u
               **({"test": True} if test else {}), **({"since": float(since)} if since is not None else {}),
               **({"auto_undo": True} if auto_undo else {}), **(extra or {})}
     if order_end:
-        fields["order_end"] = check_order_end(project, fields.get("user_msg"), now=now, where=where, made=now,
-                                              **order_end)
+        fields["order_end"] = check_order_end(project, fields.get("user_msg"), now=now, where=where,
+                                              made=fields.get("since", now), **order_end)
     from . import ruleguard
     # check_auto_undo cannot see an entry not yet recorded
     if auto_undo and ruleguard.enforced("user_undo", {}) and ruleguard.undo_guarded(fields):
@@ -2300,8 +2300,7 @@ class Probes:
             if c.get("by") != self.p.name or not oe or c.get("order_ended_at"):
                 continue
             if oe.get("at") and now >= float(oe["at"]):
-                done[(cid, oe["at"])] = f"its time {ends.shown(float(oe['at']), self.p)} passed" + \
-                    (f" (ended by message #{oe['msg']})" if oe.get("msg") else "")
+                done[(cid, oe["at"])] = f"its time {ends.shown(float(oe['at']), self.p)} passed"
             elif oe.get("probe") and cid not in self._oprocs and now - self._oprobed.get(cid, 0) >= ends.PROBE_EVERY_S:
                 self._oprobed[cid] = now
                 try:
@@ -2316,7 +2315,8 @@ class Probes:
                 oe = c.get("order_end") or {}
                 why = done.get((c.get("id"), oe.get("probe") or oe.get("at")))
                 if why and not c.get("order_ended_at"):
-                    c.update(order_ended_at=now, order_end_evidence=why)
+                    c.update(order_ended_at=now, order_end_evidence=why + (f" (ended by message #{oe['msg']})"
+                                                                                  if oe.get("msg") else ""))
                     self.log(f"machine change #{c['id']}: the user's order ended ({why}); its undo may run")
             _write(LEDGER, doc)
 

@@ -523,12 +523,14 @@ def test_user_undo_guards_only_the_entrys_own_machine_and_refuses_when_it_cannot
     _ledger_of(monkeypatch, {61: "sudo sysctl -w vm.swappiness=60", 62: "sudo rm /etc/sysctl.d/90-box.conf"})
     monkeypatch.setenv("TTP_HOST", "box-b")
     for cmd in ("sudo sysctl -w vm.swappiness=60", "sudo rm /etc/sysctl.d/90-box.conf",
-                "ssh box-c sudo rm /etc/sysctl.d/90-box.conf", "ssh me@box-b.example.net 'sudo sysctl -w vm.swappiness=60'"):
+                "ssh box-c sudo rm /etc/sysctl.d/90-box.conf", "ssh me@box-b.example.net 'sudo sysctl -w vm.swappiness=60'",
+                "timeout 60 sudo rm /etc/sysctl.d/90-box.conf"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     for cmd, i in (("ssh box-a sudo sysctl -w vm.swappiness=60", 61), ("ssh me@box-a.example.net sudo rm /etc/sysctl.d/90-box.conf", 62),
                    ("ssh box-a.example.net 'sudo sysctl -w vm.swappiness=60'", 61),
                    ("ssh box-z sudo rm /etc/sysctl.d/90-box.conf", 62),   # not in the list
                    ("sbatch --wrap 'sudo rm /etc/sysctl.d/90-box.conf'", 62),   # a node no word names
+                   ("pdsh -w a1 sudo sysctl -w vm.swappiness=60", 61),   # a launcher's target, by a name not listed
                    ("ttp detach --remote box-a fix -- sudo rm /etc/sysctl.d/90-box.conf", 62)):   # names the machine
         assert f"#{i} " in (_rg_deny(cmd, rule_home.work) or ""), cmd
     monkeypatch.setenv("TTP_HOST", "box-a")   # the entry's own machine, by its host name's short form
@@ -763,6 +765,14 @@ def test_order_ends_may_cite_a_later_message_newer_than_the_change_and_records_i
     ended = next(x for x in ml.changes() if x["id"] == c["id"])
     assert f"message #{later}" in ended["order_end_evidence"]
     assert ruleguard.undo_refusal(f"ssh box-a '{undo.format(1)}'") is None
+    # on add, the later message must be newer than the change's start: --since backdates it
+    late = {"words": words, "msg": later}
+    with pytest.raises(ValueError, match="not newer than the change"):
+        ml.add_change("box-a", "fan floor raised", undo.format(3), p.name, expires=now + 60, now=now + 20,
+                      extra={"user_msg": msg}, project=p, order_end=late)
+    back = ml.add_change("box-a", "fan floor raised", undo.format(3), p.name, expires=now + 60, now=now + 20,
+                         since=now, extra={"user_msg": msg}, project=p, order_end=late)
+    assert back["order_end"]["msg"] == later
     # the change's own message: as before, no `msg` recorded
     own = ml.add_change("box-a", "fan floor raised", undo.format(2), p.name, expires=now + 60, now=now,
                         extra={"user_msg": later}, project=p, order_end={"words": words, "at": now + 30, "msg": later})
