@@ -354,8 +354,7 @@ UNDO_SHAPES = {41: "ssh box-a rm -rf /srv/work/soak", 42: "sudo systemctl enable
 
 
 def _undo_shapes(monkeypatch, extra=()):
-    from ttp import machine_ledger, ruleguard
-    monkeypatch.setattr(ruleguard, "PAUSED", frozenset())
+    from ttp import machine_ledger
     entries = [{"id": i, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": u} for i, u in UNDO_SHAPES.items()]
     entries += list(extra)
     monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
@@ -371,6 +370,8 @@ def test_user_undo_refuses_each_undo_shape_and_none_of_the_common_commands(rule_
     _undo_shapes(monkeypatch, [bare])
     for cmd in ruleguard.COMMON_FORMS + ("bash -s < /srv/work/a.sh.bak", "bash -s < /srv/work", "bash x.sh /",
                                         "python3 /srv/work/undo.py.orig --apply", "rm -f /srv/work/flag-2", "/opt/other/undo-keep.sh", "cat /srv/work/undo-keep.sh",
+                                        "ttp machines change add box-a k --undo 'ssh box-a rm /srv/work/tmp' --expires 1h",
+                                        "ttp machines change add box-a k --undo \"ssh box-a 'sudo -n bash -s' < /srv/work/b.sh\"",
                                         "ssh box-a 'sudo bash -x' <<'EOF'\nsystemctl status box-agent.service\nEOF"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     for i, undo in UNDO_SHAPES.items():
@@ -383,13 +384,15 @@ def test_user_undo_refuses_each_undo_shape_and_none_of_the_common_commands(rule_
     multi = {51: "rm -rf /srv/work/x; bash -s < /srv/work/b.sh", 52: "cat /srv/work/c.sh | ssh box-a 'sudo -n bash -s'",
              53: "ssh box-a 'rm -rf /srv/work/y && sudo bash -s' < /srv/work/d.sh",
              54: "ttp machines add box-a --unshared --no-ssh-check", 55: "sh -s < /srv/work/e.sh; sh -s < /srv/work/f.sh",
-             56: "ssh box-a 'sudo -n sh -s' < \"/srv/work/g.sh\""}
+             56: "ssh box-a 'sudo -n sh -s' < \"/srv/work/g.sh\"",
+             57: "ssh box-a 'sudo python3 -' <<'EOF'\nimport shutil\nshutil.rmtree('/srv/work/z')\nEOF"}
     _undo_shapes(monkeypatch, [{"id": i, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": u}
                                for i, u in multi.items()])
     for i, undo in multi.items():   # the stdin file feeds its own step; the other steps match by their operands
         assert f"#{i} " in (_rg_deny(undo, rule_home.work) or ""), undo
     for cmd in ("cat /srv/work/c.sh; bash -s < /srv/work/other.sh", "ssh box-a 'sudo bash -s' < /srv/work/d.sh",
-                "ttp machines change add box-a 'kept' --undo 'ttp machines remove box-a' --expires 7d"):
+                "ttp machines change add box-a 'kept' --undo 'ttp machines remove box-a' --expires 7d",
+                "python3 - <<'EOF'\nfrom pathlib import Path\np = Path('scripts/a.py')\np.write_text(p.read_text())\nEOF"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     for text in ("ssh box-a 'sudo rm -rf /srv/<user>/<dir>'", "ssh box-a 'sudo rm -rf /srv/<dev node N>'"):
         assert ruleguard.undo_steps(text)[0][1] == (), "a placeholder is no file"
@@ -410,8 +413,7 @@ def test_guards_selftest_user_undo_names_each_entry_and_common_command_it_refuse
 
 
 def test_user_undo_refuses_replaying_the_undo_of_a_user_ordered_change(rule_home, monkeypatch):
-    from ttp import machine_ledger, ruleguard
-    monkeypatch.setattr(ruleguard, "PAUSED", frozenset())   # the rule itself, as it runs once switched back on
+    from ttp import machine_ledger
     entries = [{"id": 7, "user_msg": 42, "undo": "sudo systemctl enable --now box-recovery.timer"},
                {"id": 8, "undo": "sudo rm /etc/box/drop-in.conf"}]
     monkeypatch.setattr(machine_ledger, "changes", lambda open_only=True: entries)
@@ -426,8 +428,7 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
     """The undo's own commands, run here, over ssh or read by a shell, are refused, and so is removing a
     parent of its path; text that only records or quotes the undo (a `--undo` value, a heredoc of notes,
     echoed data) passes, and so does a sub-folder or a sibling sharing a name prefix."""
-    from ttp import machine_ledger, ruleguard
-    monkeypatch.setattr(ruleguard, "PAUSED", frozenset())
+    from ttp import machine_ledger
     entries = [{"id": 31, "alias": "box-a", "what": "scratch folder for the soak run", "user_msg": 5,
                 "undo": "ssh box-a rm -rf /srv/work/soak"}]
     monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
@@ -493,8 +494,7 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
 
 
 def test_user_undo_refusal_names_the_change_its_alias_and_text(rule_home, monkeypatch):
-    from ttp import machine_ledger, ruleguard
-    monkeypatch.setattr(ruleguard, "PAUSED", frozenset())
+    from ttp import machine_ledger
     entries = [{"id": 31, "alias": "box-a", "what": "scratch folder for the soak run", "user_msg": 5,
                 "undo": "ssh box-a rm -rf /srv/work/soak"}]
     monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
@@ -693,8 +693,7 @@ def test_host_reboot_refuses_inside_the_lead_time_and_passes_an_announced_intent
 
 
 def test_guards_off_turns_one_rule_off_and_only_the_user_may_set_it(rule_home, monkeypatch):
-    from ttp import coordinator, glmenv, machine_ledger, ruleguard
-    monkeypatch.setattr(ruleguard, "PAUSED", frozenset())   # user_undo stands in for a rule that is on
+    from ttp import coordinator, glmenv, machine_ledger
     monkeypatch.setattr(machine_ledger, "changes", lambda open_only=True: [
         {"id": 7, "user_msg": 42, "undo": "systemctl enable box-recovery.timer"}])
     rule_home.cfg.update({"delivery": {"push_branch": "team/landing"},
@@ -706,15 +705,16 @@ def test_guards_off_turns_one_rule_off_and_only_the_user_may_set_it(rule_home, m
     assert coordinator.NEEDS_USER.get("guards.off")
 
 
-def test_ttp_guards_lists_each_rule_and_ttp_stats_counts_fires_per_rule_and_model(env, capsys):
+def test_ttp_guards_lists_each_rule_and_ttp_stats_counts_fires_per_rule_and_model(env, capsys, monkeypatch):
     from ttp import cli, ruleguard
     p = make(env)
     p.set_config("guards.slurm", True)
+    monkeypatch.setattr(ruleguard, "PAUSED", frozenset({"user_undo"}))   # a rule a release ships off
     capsys.readouterr()
     cli.main(["guards", "demo"])
     out = capsys.readouterr().out
     assert [ln.split(":")[0] for ln in out.splitlines()] == list(ruleguard.RULES)
-    assert "guards.slurm: on" in out
+    assert "guards.slurm: on" in out and "user_undo: off (this release)" in out
     now = time.time()
     for model in ("glm-5.3", "claude-opus-5-5"):
         rid = p.db.x("INSERT INTO runs(role,provider,model,started,status) VALUES('worker','x',?,?,'ok')", (model, now))
@@ -752,8 +752,8 @@ def test_a_closed_user_ordered_change_can_take_its_order_end_and_is_stamped(env,
 
 def test_machine_change_list_shows_a_closed_entry_whose_undo_the_guard_still_refuses(env, monkeypatch, capsys):
     """The guard refuses the undo of a closed user-ordered entry until its order ends, so the default list
-    shows it, marked; a closed entry that is not guarded stays off it."""
-    from ttp import cli, machine_ledger as ml
+    shows it, marked; a closed entry that is not guarded stays off it. With the rule off, neither is marked."""
+    from ttp import cli, machine_ledger as ml, ruleguard
     p, msg = _rg_ordered(env, "Keep the soak folder until the survey ends.")
     now = time.time()
     held = ml.add_change("box-a", "soak folder kept", "rm -rf /srv/work/soak", p.name, expires=now + 60, now=now,
@@ -774,3 +774,7 @@ def test_machine_change_list_shows_a_closed_entry_whose_undo_the_guard_still_ref
     assert "undo not guardable: re-record it with its script as an operand" \
         in next(x for x in out.splitlines() if "link cap kept" in x)
     assert "drop-in" not in out and "tray marker" not in out
+    monkeypatch.setattr(ruleguard, "PAUSED", frozenset({"user_undo"}))
+    cli.main(["machines", "change", "list", "box-a"])
+    out = capsys.readouterr().out
+    assert "link cap kept" in out and "soak folder kept" not in out and "user-ordered" not in out

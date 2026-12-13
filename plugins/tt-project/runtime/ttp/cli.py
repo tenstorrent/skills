@@ -13895,19 +13895,20 @@ def _machine_change_list(a, ml) -> None:
     """`ttp machines change list`: the open (or --all) changes, and closed ones whose undo the user_undo
     guard still refuses, with their auto-undo tries, then the requests still queued for this project's daemon."""
     from . import ruleguard
+    p = here()
+    live = ruleguard.enforced("user_undo", p.config() if p else {})   # the marks hold only while the rule runs
     got = [c for c in ml.changes([a.alias] if a.alias else None, open_only=False)
-           if a.all or not c.get("closed") or ruleguard.undo_guarded(c)]
+           if a.all or not c.get("closed") or live and ruleguard.undo_guarded(c)]
     if a.json:
         print(json.dumps(got, indent=2, sort_keys=True))
         return
     if not got:
         print("no open machine changes")
-    p = here()
     for c in got:
         print(ml.change_line(c, where=p) + (f" (closed {ml.ends.shown(c['closed'], p)}: {c.get('closed_why')})"
                                             if c.get("closed") else "")
-              + (" [user-ordered: running its undo is refused until the order's end passes]" if ruleguard.undo_guarded(c)
-                 else " [user-ordered: undo not guardable: re-record it with its script as an operand]"
+              + ("" if not live else " [user-ordered: running its undo is refused until the order's end passes]"
+                 if ruleguard.undo_guarded(c) else " [user-ordered: undo not guardable: re-record it with its script as an operand]"
                  if ruleguard.undo_guarded(c, guardable=False) else ""))
         for r in c.get("auto_undo_runs") or []:
             tail = " ".join(str(r.get("tail") or "").split())[-200:]

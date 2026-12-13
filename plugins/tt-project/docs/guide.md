@@ -5451,7 +5451,8 @@ Workers can read Slack links you paste, using your Slack connector if you have o
   worker run may not set it, and any edit changes the hash). Inline code, curl and `gh api` stay checked.
 - A project's own rule checks (ruleguard.py) run in the same hook, for every provider and model,
   GLM runs included. They read settings only, never charter wording, and all but `host_reboot`
-  ship empty or off:
+  ship empty or off. A release can also ship a rule off for every project (`ruleguard.PAUSED`;
+  `ttp guards` says `off (this release)`):
   - `protected_paths`: the paths in `guards.protected_paths` above (a served tree, a forbidden
     directory; `*` globs work), also inside an ssh remote command.
   - `slurm_nodes`: with `guards.slurm` true, an `srun`, `sbatch` or `salloc` (also over ssh) naming
@@ -5470,7 +5471,8 @@ Workers can read Slack links you paste, using your Slack connector if you have o
     A step with no operands needs the file the undo feeds on stdin (`< file`), by whole path; with
     none, only the same program with the same options, fed nothing on stdin; an undo with nothing distinctive is not
     matched, and the list marks it `undo not guardable`: re-record it with its script as an operand.
-    `ttp machines change list` also shows the closed user-ordered entries this rule still enforces.
+    `ttp machines change list` also shows the closed user-ordered entries this rule still enforces;
+    while the rule is off, it marks none.
     `ttp guards --selftest user_undo` runs everyday commands (`ruleguard.COMMON_FORMS`) against every
     guarded entry of the live ledger and exits 1 naming each it would refuse.
   - `host_reboot` (on by default): a command that reboots, halts or powers off a host (`reboot`,

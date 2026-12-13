@@ -55,10 +55,9 @@ import time
 from pathlib import Path
 
 RULES = ("protected_paths", "slurm_nodes", "landing_push", "user_undo", "host_reboot")
-# Rules this release ships off for every project, whatever guards.off says. user_undo: a ledger undo that feeds
-# a script to a shell on stdin has no operands, so it matched every command naming that shell; it comes back
-# only with a test that the common shell forms pass against such entries.
-PAUSED = frozenset({"user_undo"})
+# Rules this release ships off for every project, whatever guards.off says. user_undo comes back on only while
+# `ttp guards --selftest user_undo` (COMMON_FORMS against the live ledger) passes.
+PAUSED = frozenset()
 OFF_KEY = "guards.off"
 SLURM_KEY = "guards.slurm"
 FIRES = "ruleguard.jsonl"
@@ -110,6 +109,11 @@ def on(rule: str, cfg: dict) -> bool:
     return rule not in off(cfg)
 
 
+def enforced(rule: str, cfg: dict) -> bool:
+    """Whether `rule` runs: not shipped off (PAUSED) and not off in the project's settings."""
+    return rule not in PAUSED and on(rule, cfg)
+
+
 def fire(rule: str, why: str) -> None:
     """Count one refusal of `rule` in the run folder (its run row names the model); never raises."""
     if not (run := os.environ.get("TTP_RUN_DIR")):
@@ -159,7 +163,7 @@ def bash_refusal(command: str, segments: list[list[str]], cfg: dict, cwd: str = 
     env = os.environ if env is None else env
     for rule, check in (("slurm_nodes", _slurm), ("landing_push", _push), ("user_undo", _undo),
                         ("host_reboot", _reboot)):
-        if rule in PAUSED or not on(rule, cfg):
+        if not enforced(rule, cfg):
             continue
         try:
             why = check(command, segments, cfg, cwd or os.getcwd(), env)
