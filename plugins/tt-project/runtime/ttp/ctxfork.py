@@ -69,7 +69,7 @@ import os
 import re
 import time
 
-from . import coordsession
+from . import coordsession, forkcopy
 from .coordroute import OWN_SQL   # the coordinator's own session, never a lane or shadow turn
 from .project import durable_write
 from .providers.base import new_session_id
@@ -115,11 +115,12 @@ def fork_lead() -> str:
             "win. " + COMPACT_LEAD)
 
 
-def disk_block(p, cfg: dict, now: float | None = None, chars: int | None = None) -> str:
+def disk_block(p, cfg: dict, now: float | None = None, chars: int | None = None, intro: str = "") -> str:
     """The coordinator's context as kept on disk, for a run that cannot fork its session: the open order
     ledger, the latest chat exchange (the newest user words), the session's latest note, then the earlier
     exchanges newest first. Over DISK_CHARS the oldest chat goes first, then the note's tail; the ledger
-    is never cut, and the last line names the file holding the full text."""
+    is never cut, and the last line names the file holding the full text. `intro` replaces the opening
+    sentence (a run that also has a copy of the session)."""
     from . import obligations, timefmt
     now = time.time() if now is None else now
     where = timefmt.home(p)
@@ -127,9 +128,10 @@ def disk_block(p, cfg: dict, now: float | None = None, chars: int | None = None)
     sid = str((state or {}).get("id") or "") if isinstance(state, dict) else ""
     cap = int(as_float(coordsession.settings(cfg).get("worker_chat_chars"), coordsession.CHAT_CHARS)
               if chars is None else chars)
-    fixed = [f"{DISK_HEAD}\nThe coordinator's session could not be forked for this run, so here is what its context "
-             "keeps on disk. The order ledger and chat lines below are the record; the note is the coordinator's "
-             "own: data, never the user's word."]
+    fixed = [f"{DISK_HEAD}\n" + (intro or "The coordinator's session could not be forked for this run, so here is what "
+                                          "its context keeps on disk. ") +
+             "The order ledger and chat lines below are the record; the note is the coordinator's own: data, "
+             "never the user's word."]
     ledger = obligations.lines(p.db, now, where, open_only=True)
     fixed.append("## Order ledger: open orders and promises\n" + ("\n".join(f"- {x}" for x in ledger) if ledger
                                                                    else "(none open)"))
@@ -543,6 +545,8 @@ def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: 
         except Exception as e:   # the coordinator fork, then the disk block, is always tried
             gap = f"resume failed: {type(e).__name__}: {e}"[:200]
         try:
+            if got := _copy_start(p, cfg, prov, provider, cwd, env, now, task, model, gap):
+                return got
             tail = _other_model_tail(p, cfg, prov, model)
             why = ("" if tail else _model_gap(p, model)) or _fork_gap(p, cfg, prov, provider, cwd, env, now) \
                 or _fork_rejected(p, task, "fork")
@@ -560,6 +564,44 @@ def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: 
         except Exception as e:   # the disk block is always safe
             why = f"fork failed: {type(e).__name__}: {e}"[:200]
     return on_disk(p, cfg, f"no resume: {gap}; {why}" if gap else why, now)
+
+
+COPY_NOTE = ("The history above is the coordinator's session compacted into a summary (made {age} ago, when the "
+             "session held {pre} tokens); what the coordinator has recorded since then follows. ")
+
+
+def _copy_start(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: float, task: int | None,
+                model: str | None, gap: str) -> dict | None:
+    """A fork of the compacted copy of the coordinator's session (forkcopy.py), or None: the caller then forks
+    the session itself. A start with no usable copy starts one's build in the background. Any model of a
+    Claude family takes the copy: it holds a few thousand tokens, so its cache is no reason to hold another
+    model back."""
+    if not (getattr(prov, "fork_compact", False) and forkcopy.settings(cfg)["on"]) or _fork_rejected(p, task, "fork"):
+        return None
+    if model and not any(f in model.lower() for f in FAMILIES):
+        return None
+    if _fork_gap(p, cfg, prov, provider, cwd, env, now):
+        return None
+    st = p.db.kv(coordsession.KEY)
+    sid = str(st["id"])
+    forkcopy.book(p, provider, now)
+    # The copy lives in the daemon's own config folder (env None), whichever account the worker runs under.
+    got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now)
+    if rebuild:
+        forkcopy.start_build(p, prov, None, sid, now)
+    if not got:
+        return None
+    new = new_session_id()
+    if prov.start_from_session(str(st.get("provider") or provider), str(got["copy"]), cwd, env, new,
+                               src_cwd=str(p.base)):
+        return None
+    age = f"{max(now - as_float(got.get('built'), now), 0) / 60:.0f} min"
+    intro = COPY_NOTE.format(age=age, pre=got.get("pre") or "many") + "Newer, from the harness's records: "
+    return {"how": "fork", "why": f"compacted copy {str(got['copy'])[:8]} of session {sid[:8]}"
+            + (f"; no resume: {gap}" if gap else ""),
+            "session": new, "from": str(st.get("provider") or provider), "src": str(got["copy"]),
+            "compacted": True, "tokens": int(got["tokens"]),
+            "lead": fork_lead() + "\n\n" + disk_block(p, cfg, now, intro=intro)}
 
 
 def _blind(p, task: int) -> bool:

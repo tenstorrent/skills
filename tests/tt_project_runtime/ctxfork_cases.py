@@ -1862,3 +1862,195 @@ def test_fork_session_copies_from_the_last_compaction_without_parsing_the_lines_
         [("system", "compact_boundary"), ("user", None), ("assistant", None)]
     assert {r["sessionId"] for r in rows} == {new}
     assert not set(old) & set(parsed)
+
+
+def _copy_transcript(cfg_dir, cwd, sid, tokens=9000):
+    """A coordinator session after a headless /compact: a boundary, its summary and bookkeeping rows."""
+    folder = cfg_dir / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(cwd))
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{sid}.jsonl"
+    path.write_text("\n".join([
+        _fork_line("user", sid, "old"), _fork_line("assistant", sid, [{"type": "text", "text": "old"}]),
+        json.dumps({"type": "system", "subtype": "compact_boundary", "sessionId": sid,
+                    "compactMetadata": {"post_tokens": tokens}}),
+        _fork_line("user", sid, "SUMMARY of the coordinator's session", isCompactSummary=True),
+        _fork_meta("attachment", sid), _fork_meta("cost-state", sid)]) + "\n")
+    return path
+
+
+def test_a_compacted_copy_forks_at_its_summary_not_the_rows_before_the_compaction(monkeypatch, tmp_path):
+    from ttp.providers import get_provider as get
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    sid, new = str(uuid.uuid4()), str(uuid.uuid4())
+    _copy_transcript(tmp_path / "cfg", "/src", sid)
+    assert get("claude").fork_session(sid, "/w", None, new, src_cwd="/src") == ""
+    rows = [json.loads(x) for x in (tmp_path / "cfg" / "projects" / "-w" / f"{new}.jsonl").read_text().splitlines()]
+    assert [(r["type"], r.get("subtype")) for r in rows] == [("system", "compact_boundary"), ("user", None)]
+    assert rows[-1]["isCompactSummary"] is True
+
+
+def _stub_compaction(monkeypatch, claude, *, post=5800, total=3.1, fail=False):
+    """subprocess.run as `claude -p /compact`: it prints the stream and compacts the resumed copy."""
+    calls = []
+
+    def fake(argv, **kw):
+        calls.append(argv)
+        out = [json.dumps({"type": "system", "subtype": "compact_boundary",
+                           "compact_metadata": {"pre_tokens": 198000, "post_tokens": post}})] if not fail else []
+        out.append(json.dumps({"type": "result", "total_cost_usd": total}))
+        return subprocess.CompletedProcess(argv, 0, "\n".join(out), "boom" if fail else "")
+    monkeypatch.setattr(claude.subprocess, "run", fake)
+    return calls
+
+
+def test_compact_copy_forks_the_session_runs_one_headless_compaction_and_reports_its_cost(monkeypatch, tmp_path):
+    from ttp.providers import claude as cl, get_provider as get
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    prov, sid, new = get("claude"), str(uuid.uuid4()), str(uuid.uuid4())
+    _fork_transcript(tmp_path / "cfg", "/src", sid)
+    calls = _stub_compaction(monkeypatch, cl)
+    got = prov.compact_copy(sid, "/src", None, new, "keep the orders", src_cwd="/src")
+    assert got == {"tokens": 5800, "pre": 198000, "usd": 3.1}
+    argv = calls[0]
+    assert argv[1:4] == ["-p", "/compact keep the orders", "--resume"] and argv[4] == new
+    assert prov.session_size(new, "/src") > 0 and prov.session_size(sid, "/src") > 0
+    # No boundary in the stream: nothing was compacted, and the copy is no copy.
+    _stub_compaction(monkeypatch, cl, fail=True)
+    assert "not compacted" in prov.compact_copy(sid, "/src", None, str(uuid.uuid4()), src_cwd="/src")["error"]
+    # A source that is not on disk fails before any run.
+    assert prov.compact_copy(str(uuid.uuid4()), "/src", None, str(uuid.uuid4()), src_cwd="/src")["error"]
+    prov.drop_session(new, "/src")
+    assert prov.session_size(new, "/src") == 0
+
+
+def _copy_state(p, cfg_dir, cwd, src_id, **extra):
+    """A built copy on disk and in the state file, made from coordinator session `src_id`."""
+    from ttp import forkcopy
+    from ttp.providers import get_provider as get
+    copy = str(uuid.uuid4())
+    _copy_transcript(cfg_dir, cwd, copy)
+    st = {"src": src_id, "src_size": get("claude").session_size(src_id, str(cwd)), "copy": copy, "tokens": 9000,
+          "pre": 210000, "built": time.time(), **extra}
+    forkcopy._save(p, st)
+    return st
+
+
+def test_the_copy_is_reused_until_the_session_changes_grows_or_ages_and_rebuilt_early(env, monkeypatch, tmp_path):
+    from ttp import forkcopy
+    from ttp.providers import get_provider as get
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
+    prov, sid = get("claude"), str(uuid.uuid4())
+    src = _fork_transcript(cfg_dir, p.base, sid)
+    cfg, now = p.config(), time.time()
+    assert forkcopy.usable(p, cfg, prov, None, sid, now) == (None, True)   # none built yet
+    st = _copy_state(p, cfg_dir, p.base, sid)
+    got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now)
+    assert got["copy"] == st["copy"] and not rebuild   # a hit: no model call, nothing to build
+    assert forkcopy.usable(p, cfg, prov, None, str(uuid.uuid4()), now)[0] is None   # another session: a miss
+    src.write_text(src.read_text() + "x" * 120_000)   # past half of worker_fork_copy_bytes: reuse, rebuild early
+    got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now)
+    assert got and rebuild
+    src.write_text(src.read_text() + "x" * 100_000)   # past the limit: no use
+    assert forkcopy.usable(p, cfg, prov, None, sid, now) == (None, True)
+    _copy_state(p, cfg_dir, p.base, sid, built=now - 3000)   # past half the age
+    assert forkcopy.usable(p, cfg, prov, None, sid, now)[1] is True
+    _copy_state(p, cfg_dir, p.base, sid, built=now - 4000)   # past the age
+    assert forkcopy.usable(p, cfg, prov, None, sid, now)[0] is None
+    src.write_text("short\n")   # a session rewritten shorter than the copy's source is another session
+    _copy_state(p, cfg_dir, p.base, sid, src_size=10_000)
+    assert forkcopy.usable(p, cfg, prov, None, sid, now)[0] is None
+
+
+def test_one_build_runs_at_a_time_a_failure_waits_and_a_good_one_replaces_the_old_copy(env, monkeypatch, tmp_path):
+    from ttp import forkcopy
+    from ttp.providers import claude as cl, get_provider as get
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
+    prov, sid, now = get("claude"), str(uuid.uuid4()), time.time()
+    _fork_transcript(cfg_dir, p.base, sid)
+    queued = []
+    assert forkcopy.start_build(p, prov, None, sid, now, spawn=queued.append)
+    assert forkcopy.building(p, now)
+    assert not forkcopy.start_build(p, prov, None, sid, now + 5, spawn=queued.append)   # the second waits for it
+    assert len(queued) == 1
+    assert forkcopy.start_build(p, prov, None, sid, now + forkcopy.BUILD_STALE_S + 1, spawn=queued.append)   # a dead one
+    queued.clear()
+    _stub_compaction(monkeypatch, cl, fail=True)
+    queued_fn = []
+    forkcopy._save(p, {})
+    assert forkcopy.start_build(p, prov, None, sid, now, spawn=queued_fn.append)
+    queued_fn[0]()   # the build thread's body: it fails and clears its marker
+    st = forkcopy.load(p)
+    assert "building" not in st and st["error"] and not st.get("copy")
+    assert st["unbooked"] == pytest.approx(3.1)   # a failed compaction that ran is still spend
+    # A build that raises is recorded too, and backs off like a failed one.
+    forkcopy._save(p, {})
+    with monkeypatch.context() as m:
+        m.setattr(prov, "compact_copy", lambda *a, **k: 1 / 0)
+        assert "ZeroDivisionError" in forkcopy.build(p, prov, None, sid)["error"] and forkcopy.load(p)["error_at"]
+    assert not forkcopy.start_build(p, prov, None, sid, time.time() + 5, spawn=queued.append)   # backed off
+    assert forkcopy.start_build(p, prov, None, sid, time.time() + forkcopy.RETRY_S + 5, spawn=queued.append)
+    # A good build keeps the copy and its cost, then a rebuild drops the older copy's file.
+    forkcopy._save(p, {})
+    _stub_compaction(monkeypatch, cl, post=7000, total=2.9)
+    first = forkcopy.build(p, prov, None, sid)
+    assert first["tokens"] == 7000 and first["src"] == sid and first["src_size"] > 0
+    assert prov.session_size(first["copy"], str(p.base)) > 0
+    second = forkcopy.build(p, prov, None, sid)
+    assert prov.session_size(first["copy"], str(p.base)) == 0 and prov.session_size(second["copy"], str(p.base)) > 0
+    assert forkcopy.load(p)["unbooked"] == pytest.approx(5.8)
+    forkcopy.book(p, "claude", now)
+    forkcopy.book(p, "claude", now)   # booked once
+    rows = p.db.q("SELECT role, cost_usd, status FROM runs WHERE role='forkcopy'")
+    assert [(r["role"], round(r["cost_usd"], 2), r["status"]) for r in rows] == [("forkcopy", 5.8, "done")]
+
+
+def test_a_worker_forks_the_compacted_copy_and_gets_what_is_newer_in_its_lead(env, monkeypatch, tmp_path):
+    from ttp import coordsession, ctxfork, forkcopy
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
+    sid = str(uuid.uuid4())
+    _fork_transcript(cfg_dir, p.base, sid)
+    p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 210000})
+    st = _copy_state(p, cfg_dir, p.base, sid)
+    started = []
+    monkeypatch.setattr(forkcopy, "start_build", lambda *a, **k: started.append(a) or True)
+    for role in ("worker", "reviewer"):
+        argv, prompt, got, session = run(role)
+        assert got["how"] == "fork" and got["compacted"] is True, got
+        assert got["tokens"] == 9000   # the copy's size, not the session's 210000: a retry's top-up measures the copy
+        assert argv[argv.index("--resume") + 1] == session != st["copy"]
+        assert prompt.startswith(ctxfork.FORK_HEAD) and ctxfork.DISK_HEAD in prompt and "compacted into a summary" in prompt
+        assert "## Order ledger" in prompt and prompt.rstrip().endswith(ctxfork.HANDOFF_TAIL)
+        rows = [json.loads(x) for x in (cfg_dir / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(p.root))
+                                        / f"{session}.jsonl").read_text().splitlines()]
+        assert [r["type"] for r in rows] == ["system", "user"] and {r["sessionId"] for r in rows} == {session}
+        assert "--tools" not in argv   # the coordinator's tool set is not copied: no cache to share with the copy
+    assert not started   # a usable copy needs no build
+
+
+def test_a_worker_with_no_usable_copy_forks_the_session_as_before_and_starts_a_build(env, monkeypatch, tmp_path):
+    from ttp import coordsession, forkcopy
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
+    sid = str(uuid.uuid4())
+    _fork_transcript(cfg_dir, p.base, sid)
+    p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 50000})
+    started = []
+    monkeypatch.setattr(forkcopy, "start_build", lambda *a, **k: started.append(a) or True)
+    argv, prompt, got, session = run()
+    assert got["how"] == "fork" and "compacted" not in got and got["tokens"] == 50000
+    assert len(started) == 1
+    # The copy file lost to a race: the same fallback.
+    st = _copy_state(p, cfg_dir, p.base, sid)
+    next(iter((cfg_dir / "projects").glob("*/" + st["copy"] + ".jsonl"))).unlink()
+    started.clear()
+    assert "compacted" not in run()[2] and len(started) == 1
+    # Switched off, or a provider that cannot compact a copy: no build, no copy.
+    started.clear()
+    _copy_state(p, cfg_dir, p.base, sid)
+    p.set_config("coordinator.session.worker_fork_copy", False)
+    d.cfg = p.config()
+    assert "compacted" not in run()[2] and not started
+    p.set_config("coordinator.session.worker_fork_copy", True)
+    d.cfg = p.config()
+    from ttp.providers import get_provider as get
+    monkeypatch.setattr(type(get("claude")), "fork_compact", False)
+    assert "compacted" not in run()[2] and not started

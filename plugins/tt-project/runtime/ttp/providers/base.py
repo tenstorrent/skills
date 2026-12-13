@@ -484,6 +484,21 @@ class Provider:
             self.fork_session(session_id, cwd, env, new_id, src_cwd=src_cwd, tail_tokens=tail_tokens) if tail_tokens
             else self.fork_session(session_id, cwd, env, new_id, src_cwd=src_cwd))
 
+    fork_compact = False   # compact_copy exists: workers fork a compacted copy of the coordinator's session (forkcopy.py)
+
+    def session_size(self, session_id: str, cwd: str, env: dict | None = None) -> int:
+        """The bytes of a saved session on disk (0: not found)."""
+        return 0
+
+    def compact_copy(self, session_id: str, cwd: str, env: dict | None, new_id: str, instructions: str = "",
+                     src_cwd: str = "") -> dict:
+        """A copy of the session saved as `new_id` and summarized in place by the agent, which a fork of it
+        starts from without compacting: {"tokens", "pre", "usd"}, or {"error": why not}."""
+        return {"error": f"{self.name} cannot compact a copy of a session"}
+
+    def drop_session(self, session_id: str, cwd: str, env: dict | None = None) -> None:
+        """Delete a session copy this harness made."""
+
     def own_instructions(self, session_id: str, cwd: str, env: dict | None, text: str) -> str:
         """Give a worker or reviewer run that resumes a saved session (a fork of the coordinator's, a
         follow-up's resume, its own continued one) `text`, this launch's system prompt, where the agent

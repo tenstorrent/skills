@@ -503,6 +503,58 @@ class Claude(Provider):
         durable_write(folder / f"{new_id}.jsonl", "".join(json.dumps(r) + "\n" for r in rows), mode=0o600)
         return ""
 
+    fork_compact = True
+    COMPACT_COPY_TIMEOUT_S = 300
+
+    def session_size(self, session_id: str, cwd: str, env: dict | None = None) -> int:
+        """The bytes of the session's transcript (0 when it is not on disk)."""
+        try:
+            return max([x.stat().st_size for x in self.session_paths(session_id, cwd, env)
+                        if x.name == f"{session_id}.jsonl"], default=0)
+        except OSError:
+            return 0
+
+    def drop_session(self, session_id: str, cwd: str, env: dict | None = None) -> None:
+        """Delete a session this harness made (a compacted copy it replaced); never one it did not."""
+        for x in self.session_paths(session_id, cwd, env):
+            if x.name == f"{session_id}.jsonl":
+                x.unlink(missing_ok=True)
+
+    def compact_copy(self, session_id: str, cwd: str, env: dict | None, new_id: str, instructions: str = "",
+                     src_cwd: str = "") -> dict:
+        """A copy of the session (fork_session) that one headless `/compact` run has summarized in place:
+        {"tokens": its size after, "pre": before, "usd": what the run cost} or {"error": why not}. A fork
+        of that copy (fork_session ends a compacted session on its summary) starts with the summary alone, so
+        the agent finds nothing to compact at its start."""
+        if err := self.fork_session(session_id, cwd, env, new_id, src_cwd=src_cwd):
+            return {"error": err}
+        path = next((x for x in self.session_paths(new_id, cwd, env) if x.name == f"{new_id}.jsonl"), None)
+        before = _cost_state(path) if path else 0.0
+        argv = [self.binary() or "claude", "-p", f"/compact {instructions}".strip(), "--resume", new_id,
+                "--output-format", "stream-json", "--verbose"]
+        try:
+            got = subprocess.run(argv, capture_output=True, text=True, timeout=self.COMPACT_COPY_TIMEOUT_S, cwd=cwd,
+                                 env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as e:
+            return {"error": f"compaction did not finish: {type(e).__name__}"}
+        meta, total = {}, 0.0
+        for line in got.stdout.splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("subtype") == "compact_boundary":
+                meta = ev.get("compact_metadata") or {}
+            elif ev.get("type") == "result":
+                total = float(ev.get("total_cost_usd") or 0)
+        usd = round(max(total - before, 0.0), 4)
+        if not meta.get("post_tokens"):
+            return {"error": "the session was not compacted: " + (got.stderr or got.stdout)[-200:].strip(),
+                    "usd": usd}
+        return {"tokens": int(meta["post_tokens"]), "pre": int(meta.get("pre_tokens") or 0), "usd": usd}
+
     def plugin_args(self, dirs: list[str]) -> list[str]:
         out: list[str] = []
         for d in dirs:
@@ -982,10 +1034,25 @@ def subagent_calls(output_path: Path, session_id: str, env: dict | None = None, 
     return [{"model": c["model"], "usage": c["usage"]} for c in best.values()]
 
 
+def _cost_state(path: Path) -> float:
+    """The running total (USD) of the last `cost-state` line of a transcript; 0 when it has none."""
+    try:
+        for line in reversed(path.read_bytes().splitlines()):
+            if b'"cost-state"' in line:
+                row = json.loads(line)
+                if isinstance(row, dict) and row.get("type") == "cost-state":
+                    return float(row.get("totalCostUSD") or 0)
+    except (OSError, ValueError, TypeError):
+        pass
+    return 0.0
+
+
 def _whole_answer(row: dict) -> bool:
     """A transcript line that is the assistant's answer with no tool call left open after it: a text
     answer, or a --json-schema run's StructuredOutput call (the coordinator's every answer; it gets no
     tool result, and a resume continues from exactly there)."""
+    if row.get("isCompactSummary") is True:   # a compacted session ends on its summary
+        return True
     if row.get("type") != "assistant":
         return False
     content = (row.get("message") or {}).get("content")

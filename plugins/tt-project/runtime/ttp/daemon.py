@@ -4567,7 +4567,7 @@ class Daemon:
                 if got.get("session"):
                     resume, resume_extra = got["session"], prov.resume_args(got["session"])
                 prefix_by = ""
-                if got.get("how") == "fork" and prov.tool_hooks and append_system is not None and \
+                if got.get("how") == "fork" and not got.get("compacted") and prov.tool_hooks and append_system is not None and \
                         prov.append_system_args(Path("system.md"))[:1] == ["--append-system-prompt-file"] and \
                         (shape := ctxfork.coord_shape(self.p)) and not ctxfork.coord_only([shape["system"]], answer=False):
                     # The coordinator's tools and system prompt, so the copied history is read from the
@@ -4588,7 +4588,7 @@ class Daemon:
                     prompt = prompt + "\n\n" + ctxfork.handoff_tail(missed)
                 if got.get("src") and (base := self._session_total_before(got["src"], 1 << 62)) is not None:
                     got["base_usd"] = base   # the copied session's total: Claude Code's report starts there (_book_cost)
-                note = {**(note or {}), ctxfork.KEY: {**{k: got[k] for k in ("how", "why", "session", "tokens", "tail", "run", "lane", "from", "role_gap", "fresh", "base_usd")
+                note = {**(note or {}), ctxfork.KEY: {**{k: got[k] for k in ("how", "why", "session", "tokens", "tail", "compacted", "run", "lane", "from", "role_gap", "fresh", "base_usd")
                                                          if k in got}, **({"prefix": prefix_by} if prefix_by else {})}}
             elif task and role in ctxfork.ROLES:   # a lost run continued in its own session (_resumable)
                 note = {**(note or {}), ctxfork.KEY: {"how": "resume", "why": "continues its own session",

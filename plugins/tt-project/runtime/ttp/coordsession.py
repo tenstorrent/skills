@@ -104,6 +104,9 @@ DEFAULTS = {"compact_tokens": 0, "compact_growth_tokens": 225000, "context_windo
             # worker_fork_other_model_tokens: the last turns a run on another model forks (0: disk block)
             "worker_context": "fork", "worker_fork_max_tokens": 0, "worker_fork_max_age_h": 12,
             "worker_fork_other_model_tokens": 8000, "worker_chat_chars": 8000, "worker_delta_chars": 3500,
+            # worker_fork_copy: fork workers from one compacted copy of this session (forkcopy.py), rebuilt
+            # once the session grew worker_fork_copy_bytes or the copy is worker_fork_copy_age_s old
+            "worker_fork_copy": True, "worker_fork_copy_bytes": 200000, "worker_fork_copy_age_s": 3600,
             "worker_lane": True, "worker_lane_idle_s": 240, "worker_lane_max": 8}
 LEGACY = {"rollover_tokens": "compact_tokens", "rollover_growth_tokens": "compact_growth_tokens",
           "rollover_margin_tokens": "compact_margin_tokens"}   # read when a project has no compact_* value

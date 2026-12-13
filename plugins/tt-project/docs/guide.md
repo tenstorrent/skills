@@ -5615,7 +5615,11 @@ Workers can read Slack links you paste, using your Slack connector if you have o
   default `fork`). It continues a copy of the coordinator's saved session (written within
   `worker_fork_max_age_h` hours) at any size, with its own prompt as the first new turn, and compacts in
   place inside that session if it must; `worker_fork_max_tokens` above 0 caps the size (default 0: no
-  cap). The copy works where the run's provider saves sessions in the coordinator's format: Claude Code
+  cap). On Claude Code the harness compacts one copy of the coordinator's session in the
+  background and forks workers from that summary, so none compacts at its start (22-130 s each); the
+  copy is kept while the session has grown under `worker_fork_copy_bytes` and it is under
+  `worker_fork_copy_age_s` old, a start with no usable copy forks the whole session as before, and
+  `worker_fork_copy` false turns it off. The copy works where the run's provider saves sessions in the coordinator's format: Claude Code
   and the chat provider (which runs Claude Code) fork a Claude Code coordinator's session, Codex a Codex
   coordinator's rollout. The coordinator's own session is never written. Otherwise, and always on Cursor,
   the prompt leads with the coordinator's context on disk: the open order ledger, the latest chat

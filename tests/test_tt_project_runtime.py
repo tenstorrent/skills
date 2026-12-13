@@ -516,6 +516,8 @@ def env(tmp_path, tmp_path_factory, monkeypatch, _git_session, _short_tmp):
     monkeypatch.setenv("TTP_TEST_NO_SYNC", "1")   # setup and upgrades skip the host-wide flush (minutes on a busy host)
     monkeypatch.setenv("TTP_TEST_CHAT_DIGEST", "off")   # coordinator posts go at once (chatdigest_cases tests the digest)
     monkeypatch.setenv("TTP_TEST_WORKER_CONTEXT", "off")   # worker prompts carry no coordinator context (ctxfork_cases tests it)
+    from ttp import forkcopy
+    monkeypatch.setattr(forkcopy, "_spawn", lambda fn: None)   # no run starts a real compaction of a session copy (ctxfork_cases passes its own spawn)
     monkeypatch.setenv("TTP_TEST_PONYTAIL", "off")   # reviews run no ponytail lane, pushes no size gate (ponytail_cases tests them)
     monkeypatch.setenv("TTP_TEST_NO_MCP_PROBE", "1")   # daemons never run the real `claude mcp list` (mcpgap.py)
     monkeypatch.setenv("TTP_TEST_NO_MODELS_PROBE", "1")   # nor the routed endpoint's /models check (route.py)

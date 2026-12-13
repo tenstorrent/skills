@@ -28,6 +28,7 @@ class Chat(Claude):
     session_gap = "the coordinator session is not enabled on this provider yet"
     compact_prompt = ""   # no session to compact: the Claude CLI's /compact has nothing to resume
     tool_hooks = False
+    fork_compact = False   # its runs go through the loopback bridge: no headless `claude -p /compact` of a copy
 
     # Claude Code prices a model name it does not know at its fallback rate. With pricing.chat rows
     # ({"<model id>" or "default": [input, cached input, output] in $ per million tokens}) a run is
