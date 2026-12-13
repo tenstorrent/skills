@@ -1445,6 +1445,28 @@ def test_a_waiting_hand_off_that_adds_a_follow_up_later_records_only_the_new_one
     assert len(p.db.q("SELECT id FROM events WHERE task=? AND kind='followup_proposed'", (tid,))) == 2
 
 
+def test_a_waiting_hand_off_files_its_upstream_note_once_and_records_it(env):
+    """An `upstream:` follow-up of a waiting hand-off is filed in the inbox (as a done hand-off's is), once across
+    repeated hand-offs, so `ttp task show` can say it was filed."""
+    from ttp import unstarted, upstream
+    note = {"title": "upstream: the daemon drops a follow-up", "spec": "The tt-project daemon drops it."}
+    p, tid, finish = _waiting_handoff(env, [note])
+    finish()
+    assert len(p.db.q("SELECT id FROM events WHERE task=? AND kind='followup_proposed'", (tid,))) == 1
+    inbox = upstream.path().read_text().splitlines()
+    assert len(inbox) == 1 and "the daemon drops a follow-up" in inbox[0]
+    [line] = unstarted.show_lines(p.db, p.db.task(tid), p.name)[1:]
+    assert line.startswith("- ") and "(no id" not in line, line
+    assert unstarted.open_followups(p.db, time.time()) == [], "an upstream: note is owned by the inbox"
+
+
+def test_an_open_follow_up_keeps_its_title_after_a_later_hand_off_drops_it(env):
+    from ttp import unstarted
+    p, tid, finish = _waiting_handoff(env, [{"title": "tidy the notes", "spec": "s"}])
+    p.db.update_task(tid, result=json.dumps({"status": "waiting", "summary": "again", "followups": []}))
+    assert [f["title"] for f in unstarted.open_followups(p.db, time.time())] == ["tidy the notes"]
+
+
 def test_task_show_says_filed_as_an_upstream_note_only_for_a_note_the_inbox_holds(env, capsys):
     """An id-less follow-up reads 'filed as an upstream note' only when it is an `upstream:` one the inbox holds;
     any other is unrecorded, with the command that shows the task."""

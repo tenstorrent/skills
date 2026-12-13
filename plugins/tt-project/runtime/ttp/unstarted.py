@@ -208,11 +208,11 @@ def open_followups(db, now: float) -> list[dict]:
     and an `upstream:` one (filed by the daemon) are left out: each has its own owner. A follow-up not taken
     up within 24 h leaves the digest list (no full-history scan per digest build)."""
     out = []
-    for e in db.q("SELECT id, task, text FROM events WHERE kind='followup_proposed' AND status='handled' AND ts>=? "
+    for e in db.q("SELECT id, task, text, data FROM events WHERE kind='followup_proposed' AND status='handled' AND ts>=? "
                   "AND task IS NOT NULL AND text NOT LIKE '%(folded into #%' "
                   "AND COALESCE(data,'') NOT LIKE '%\"dropped\"%' AND COALESCE(data,'') NOT LIKE '%\"folded_into\"%' "
                   "ORDER BY id", (now - MAX_AGE_S,)):
-        title = fup_title(db, e)
+        title = str(load_result(e["data"]).get("title") or "").strip() or fup_title(db, e)   # a later hand-off may drop it
         if not title or OWNED_TITLE.match(title):
             continue
         if not _taken_by(db.q("SELECT id, title, spec FROM tasks WHERE id>?", (e["task"],)), title):

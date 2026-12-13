@@ -9978,9 +9978,15 @@ class Daemon:
 
     def _waiting_followups(self, task: dict, result: dict) -> None:
         """A waiting hand-off's follow-ups, each recorded once (by title) with its id, quietly: a later run overwrites
-        the hand-off. A `continue:` one is recorded only for a task serving a live order (unstarted.live_continue)."""
+        the hand-off. An `upstream:` one is filed as in a done hand-off; a `continue:` one is recorded only for a task
+        serving a live order (unstarted.live_continue)."""
         serves = unstarted.serves(obligations.open_keys_by_task(self.p.db), task)
         fups = result.get("followups") if isinstance(result.get("followups"), list) else []
+        fups, _ = upstream.reroute([f for f in fups if isinstance(f, dict) and f.get("title")])
+        try:
+            upstream.append(self.p.name, task["id"], fups)   # an `upstream:` note is filed once (fingerprinted)
+        except OSError as e:
+            log(self.p, f"could not file upstream notes of #{task['id']}: {e}")
         listed = [(str(f["title"]).strip(), f) for f in fups
                   if isinstance(f, dict) and str(f.get("title") or "").strip()
                   and (serves or not chaincap.CONT_TITLE.match(str(f["title"]).strip()))]
