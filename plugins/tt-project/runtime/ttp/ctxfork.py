@@ -595,7 +595,8 @@ def _copy_start(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, n
         forkcopy.start_build(p, prov, None, sid, now, coord_model(p))
     note = f"; no resume: {gap}" if gap else ""
     if not got:
-        return on_disk(p, cfg, "no usable compacted copy of the session yet; one is building" + note, now)
+        building = "; one is building" if forkcopy.building(p, now) else ""
+        return on_disk(p, cfg, "no usable compacted copy of the session" + building + note, now)
     new = new_session_id()
     if why := prov.start_from_session(str(st.get("provider") or provider), str(got["copy"]), cwd, env, new,
                                       src_cwd=str(p.base)):

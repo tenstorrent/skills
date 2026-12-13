@@ -68,8 +68,8 @@ def _session_bytes(prov, sid: str, env: dict | None, p) -> int:
 
 def usable(p, cfg: dict, prov, env: dict | None, src_id: str, now: float) -> tuple[dict | None, bool]:
     """(the copy a fork may start from, whether to rebuild it now): None when there is none, it was made
-    from another session, its file is gone or the session has outgrown it. A copy that exists is rebuilt
-    only once it is past half its age, so builds are spaced by it."""
+    from another session, its file is gone or the session has outgrown it. A copy that is still usable is
+    rebuilt only once it is past half its age, so builds are spaced by it."""
     st = read_copy_state(p)
     lim = copy_limits(cfg)
     copy = st.get("copy")
@@ -77,10 +77,8 @@ def usable(p, cfg: dict, prov, env: dict | None, src_id: str, now: float) -> tup
         return None, True
     grown = _session_bytes(prov, src_id, env, p) - int(st.get("src_size") or 0)
     age = now - as_float(st.get("built"), 0)
-    rebuild = age > lim["age_s"] / 2
-    if grown < 0 or grown > lim["bytes"] or age > lim["age_s"]:
-        return None, rebuild
-    return st, rebuild
+    ok = 0 <= grown <= lim["bytes"] and age <= lim["age_s"]
+    return (st if ok else None), (not ok or age > lim["age_s"] / 2)
 
 
 def building(p, now: float) -> bool:

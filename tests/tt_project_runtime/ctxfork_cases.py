@@ -1955,16 +1955,16 @@ def test_the_copy_is_reused_until_the_session_changes_grows_or_ages_and_rebuilt_
     src.write_text(src.read_text() + "x" * 1_000_000)   # a busy coordinator's minutes of growth: still used, no rebuild
     got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now)
     assert got["copy"] == st["copy"] and not rebuild
-    src.write_text(src.read_text() + "x" * 16_000_000)   # past the limit: no use, but a young copy is not rebuilt
-    assert forkcopy.usable(p, cfg, prov, None, sid, now) == (None, False)
+    src.write_text(src.read_text() + "x" * 16_000_000)   # past the limit: no use
+    assert forkcopy.usable(p, cfg, prov, None, sid, now) == (None, True)   # past the limit: a build is wanted
     _copy_state(p, cfg_dir, p.base, sid, built=now - 3000)   # past half the age: reuse, rebuild
     got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now)
     assert got and rebuild
     _copy_state(p, cfg_dir, p.base, sid, built=now - 4000)   # past the age
-    assert forkcopy.usable(p, cfg, prov, None, sid, now)[0] is None
+    assert forkcopy.usable(p, cfg, prov, None, sid, now) == (None, True)
     src.write_text("short\n")   # a session rewritten shorter than the copy's source is another session
     _copy_state(p, cfg_dir, p.base, sid, src_size=10_000)
-    assert forkcopy.usable(p, cfg, prov, None, sid, now)[0] is None
+    assert forkcopy.usable(p, cfg, prov, None, sid, now) == (None, True)
 
 
 def test_a_non_numeric_copy_limit_reads_as_its_default_so_a_fresh_copy_is_still_used(env, monkeypatch, tmp_path):
