@@ -1291,6 +1291,7 @@ def _scp_stubs(tmp_path, monkeypatch, remote_rsync=True, **kw):
     these local paths, with rsync there only when `remote_rsync`."""
     log, sleeps = _cut_stubs(tmp_path, monkeypatch, **kw)
     ssh, scp = tmp_path / "stubs" / "ssh", tmp_path / "stubs" / "scp"
+    ssh.write_text(ssh.read_text().replace("#!/bin/sh\n", f'#!/bin/sh\n[ "$1" = -G ] || echo "$*" >> {tmp_path}/ssh.log\n', 1))   # every call
     ssh.write_text(ssh.read_text() + f'case "$*" in *"command -v rsync"*) [ {int(remote_rsync)} = 1 ] || exit 1; eval "$(for l; do :; done; echo "$l")";; esac\n')
     scp.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/scp.log\nexit 0\n')
     scp.chmod(0o755)
@@ -1318,6 +1319,14 @@ def test_copy_lane_runs_a_plain_scp_download_as_rsync(tmp_path, monkeypatch):
     assert copylane.run("scp", [f"bridge-box:{tmp_path}/file", "/d"]) == 0 and len(_lane_calls(log)) == 2
 
 
+def test_copy_lane_waits_for_a_converted_scp_s_route_with_its_port_and_user(tmp_path, monkeypatch):
+    from ttp import copylane
+    log, _ = _scp_stubs(tmp_path, monkeypatch, rcs=(255, 0), probe_fails=1)
+    assert copylane.run("scp", ["-P", "2222", f"me@bridge-box:{tmp_path}/f", "me@bridge-box:/g", "/d"]) == 0
+    probes = [ln for ln in (tmp_path / "ssh.log").read_text().splitlines() if ln.endswith(" true")]
+    assert len(probes) == 2 and all(ln.startswith("-p 2222 ") and ln.endswith(" me@bridge-box true") for ln in probes)
+
+
 @pytest.mark.parametrize("args, rsync_there", [
     (["f", "bridge-box:/dst/"], False),                  # no rsync on the far end
     (["-r", "d", "bridge-box:/dst"], True),              # -r into a name that may not be a folder yet
@@ -1328,6 +1337,7 @@ def test_copy_lane_runs_a_plain_scp_download_as_rsync(tmp_path, monkeypatch):
     (["d", "bridge-box:/dst/"], True),                   # a folder without -r: scp refuses it, rsync would skip it
     (["bridge-box:{t}/far", "/d"], True),                # a far folder without -r, the same
     (["bridge-box:~/x", "/d"], True),                    # a far path the check cannot read
+    (["bridge-box:", "/d"], True),                       # the far home folder
 ])
 def test_copy_lane_keeps_scp_and_says_a_cut_copy_starts_over(tmp_path, monkeypatch, capsys, args, rsync_there):
     from ttp import copylane

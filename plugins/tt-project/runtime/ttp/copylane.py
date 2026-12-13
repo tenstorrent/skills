@@ -200,12 +200,13 @@ def parse(tool: str, args: list[str]) -> tuple[list[int], dict[str, str]]:
     return ops, given
 
 
-def remote_host(operand: str) -> str | None:
-    """The host of `[user@]host:path`, None for a local path, an rsync:// url or a host::module."""
+def remote_host(operand: str, user: bool = False) -> str | None:
+    """The host of `[user@]host:path` (with its `user@` when `user`), None for a local path, an rsync:// url or a
+    host::module."""
     if operand.startswith(("/", "./", "../", "rsync://")) or "::" in operand:
         return None
-    m = re.match(r"^(?:[^@/:]+@)?(\[[0-9a-fA-F:]+\]|[^@/:]+):", operand)
-    return m.group(1) if m else None
+    m = re.match(r"^((?:[^@/:]+@)?)(\[[0-9a-fA-F:]+\]|[^@/:]+):", operand)
+    return (m.group(1) if user else "") + m.group(2) if m else None
 
 
 def crosses_bridge(host: str, ssh_words: list[str] | None = None, depth: int = 3) -> bool:
@@ -720,7 +721,7 @@ def scp_as_rsync(args: list[str], ops: list[int], given: dict[str, str], hosts: 
     elif up:
         if any(os.path.isdir(x) for x in srcs):
             return None
-    elif any(far(x)[:1] == "~" or set(far(x)) & set("*?[") for x in srcs):
+    elif any(not far(x) or far(x)[0] == "~" or set(far(x)) & set("*?[") for x in srcs):
         return None
     else:
         check += [f"! test -d {shlex.quote(far(x))}" for x in srcs]
@@ -797,6 +798,7 @@ def run(tool: str, args: list[str]) -> int:
         return plain()
     ops, given = parse(tool, args)
     hosts = [remote_host(args[i]) for i in ops]
+    logins = [remote_host(args[i], True) for i in ops]   # what ssh is told: the route probes log in as the caller does
     if not any(hosts):
         return plain()
     try:
@@ -809,16 +811,17 @@ def run(tool: str, args: list[str]) -> int:
     direct = box_to_box(tool, args, ops, given, ssh)
     if direct == []:
         return NO_TRUST
-    route = (ssh, next(h for h in hosts if h), None)   # a cut copy waits for this host (the source box, when direct)
+    route = (ssh, next(h for h in logins if h), None)   # a cut copy waits for this host (the source box, when direct)
     if direct:
         return _retrying(direct, TRIES, route=route)
     if not any(crosses_bridge(h, ssh) for h in dict.fromkeys(h for h in hosts if h)):
         return plain()
     if tool == "scp":
-        if conv := scp_as_rsync(args, ops, given, hosts):
+        if conv := scp_as_rsync(args, ops, given, logins):
             tool, real, args = "rsync", real_tool("rsync"), conv
             ops, given = parse(tool, args)
             ssh = shlex.split(given["-e"])
+            route = (ssh, route[1], None)
         else:
             print("ttp copy: this scp copy runs as scp, not rsync (rsync needs plain scp options and rsync on both ends): "
                   "a cut copy starts over", file=sys.stderr, flush=True)
