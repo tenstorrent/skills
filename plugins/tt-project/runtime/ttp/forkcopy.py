@@ -32,8 +32,6 @@ INSTRUCTIONS = ("Summarize this session for workers that continue from it: keep 
                 "words, every open order and promise, the decisions and why, the restrictions, the findings and "
                 "the failed attempts, and the state of each open task. Drop tool output and resolved chatter.")
 ERROR_CHARS = 300       # the longest failure text kept in the state file
-DEFAULT_BYTES = 200_000   # worker_fork_copy_bytes: how far the session may grow past the copy
-DEFAULT_AGE_S = 3600      # worker_fork_copy_age_s: how old a copy may be
 RETRY_S = 600           # after a failed build, the next one starts no sooner
 
 
@@ -44,8 +42,8 @@ def _in_thread(fn) -> None:
 def copy_limits(cfg: dict) -> dict:
     s = coordsession.settings(cfg)
     return {"on": s.get("worker_fork_copy") is not False,
-            "bytes": max(int(as_float(s.get("worker_fork_copy_bytes"), DEFAULT_BYTES)), 1),
-            "age_s": max(as_float(s.get("worker_fork_copy_age_s"), DEFAULT_AGE_S), 1.0)}
+            "bytes": max(int(as_float(s["worker_fork_copy_bytes"], 0)), 1),
+            "age_s": max(as_float(s["worker_fork_copy_age_s"], 0), 1.0)}
 
 
 def _forkcopy_file(p) -> Path:

@@ -1735,7 +1735,7 @@ def test_no_worker_or_reviewer_run_of_any_provider_gets_the_coordinators_answer_
     p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 50000})
     tid = p.db.add_task(f"t {uuid.uuid4().hex[:6]}", "do the one thing", kind="code", origin="user")
     flags = ("--json-schema", "--output-schema")
-    for provider in ("claude", "codex", "fake"):   # the providers whose build_copy() takes a schema flag
+    for provider in ("claude", "codex", "fake"):   # the providers whose build() takes a schema flag
         rid = d.start_run("worker", "TASK PROMPT", provider, "standard", str(p.root), task=p.db.task(tid),
                           append_system="# WORKER RULES")
         argv = json.loads((p.runs / str(rid) / "run.json").read_text())["argv"]

@@ -5737,7 +5737,7 @@ def test_claude_workers_get_the_update_hook_but_decisions_do_not(env):
 def test_claude_workers_get_a_lean_context_but_keep_plugin_skills(env, monkeypatch):
     from ttp.providers import claude, get_provider
     build = get_provider("claude").build
-    worker, _ = build_copy(role="worker", model="opus", effort="low", cwd=".", budget_usd=None, read_only=False,
+    worker, _ = build(role="worker", model="opus", effort="low", cwd=".", budget_usd=None, read_only=False,
                       schema=None, restrictions={"no_internet": True})
     settings = json.loads(worker[worker.index("--settings") + 1])
     skills = settings["skillOverrides"]
@@ -5749,7 +5749,7 @@ def test_claude_workers_get_a_lean_context_but_keep_plugin_skills(env, monkeypat
     i = worker.index("--disallowedTools") + 1
     # The full tool set: no_internet withholds only the web tools.
     assert worker[i:worker.index("--settings", i)] == ["WebFetch", "WebSearch"] and "--tools" not in worker
-    online, _ = build_copy(role="worker", model="opus", effort="low", cwd=".", budget_usd=None, read_only=False,
+    online, _ = build(role="worker", model="opus", effort="low", cwd=".", budget_usd=None, read_only=False,
                       schema=None, restrictions={})
     assert "--disallowedTools" not in online and "--tools" not in online
     # Plugin skills (tt-project's own, a project's plugin dirs) are never overridden; of the namespaced
@@ -5757,7 +5757,7 @@ def test_claude_workers_get_a_lean_context_but_keep_plugin_skills(env, monkeypat
     argv = online + get_provider("claude").plugin_args(["/p/plugin"])
     assert all(":" not in name or name.startswith("anthropic-skills:") for name in skills) and "--plugin-dir" in argv
     assert not any(name.startswith(("tt-", "setup-box")) for name in skills)
-    turn, _ = build_copy(role="coordinator", model="opus", effort="low", cwd=".", budget_usd=1.0, read_only=True,
+    turn, _ = build(role="coordinator", model="opus", effort="low", cwd=".", budget_usd=1.0, read_only=True,
                     schema=None, restrictions={})
     assert "Workflow" not in turn and "skillOverrides" not in " ".join(turn)
 
@@ -33687,23 +33687,23 @@ def test_claude_workers_keep_long_command_output_in_a_file(env):
     from ttp.daemon import Daemon
     d = Daemon(p.base)
 
-    def copy_limits(role, read_only=False):
+    def settings(role, read_only=False):
         tid = p.db.add_task(f"t {role}", "s", kind="code", tier="standard", origin="user")
         rid = d.start_run(role, "go", "claude", "standard", str(p.root), task=p.db.task(tid), read_only=read_only)
         (p.runs / str(rid) / "STOP").touch()
         argv = json.loads((p.runs / str(rid) / "run.json").read_text())["argv"]
         return json.loads(argv[argv.index("--settings") + 1]) if "--settings" in argv else None
 
-    s = copy_limits("worker")
+    s = settings("worker")
     assert s["bashOutputMaxChars"] == 12000 and "ttp.hook PostToolUse" in json.dumps(s), "the hook must stay"
-    assert copy_limits("reviewer")["bashOutputMaxChars"] == 12000
+    assert settings("reviewer")["bashOutputMaxChars"] == 12000
     p.set_config("budget.bash_output_max_chars", 500)
     d.cfg = p.config()
-    assert copy_limits("worker")["bashOutputMaxChars"] == 4000, "the CLI's floor"
+    assert settings("worker")["bashOutputMaxChars"] == 4000, "the CLI's floor"
     p.set_config("budget.bash_output_max_chars", 0)
     d.cfg = p.config()
-    assert "bashOutputMaxChars" not in copy_limits("worker")
-    assert copy_limits("coordinator", read_only=True) is None
+    assert "bashOutputMaxChars" not in settings("worker")
+    assert settings("coordinator", read_only=True) is None
 
 
 def _ttp_main(*args):
