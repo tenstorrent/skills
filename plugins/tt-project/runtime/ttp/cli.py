@@ -15386,7 +15386,7 @@ def _setup_promote(a) -> None:
         rel = release.staged()
         if rel is None:
             die("ttp setup --promote: no fresh staged release (`ttp setup --stage` from a newer plugin installs one; "
-                f"it holds lib/current back for {release.STAGE_TTL_S // 3600} h at most)", 1)
+                "the record expires after a while, then lib/current is free to move)", 1)
         release.point_current(rel)
         release.forced_mark().unlink(missing_ok=True)       # a forward move ends a forced downgrade
         (release.HOME_DIR / "lib" / release.STAGED).unlink(missing_ok=True)

@@ -306,5 +306,5 @@ def test_setup_ends_with_the_release_prune(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "source_commit", lambda: "c")
     monkeypatch.setattr(cli, "_prune_after_setup", lambda: (called.append(1), (_ for _ in ()).throw(SystemExit(0)))[1])
     with pytest.raises(SystemExit):
-        cli.cmd_setup(argparse.Namespace(force=False, bin_dir=str(tmp_path / "bin")))
+        cli.cmd_setup(argparse.Namespace(force=False, stage=False, promote=False, bin_dir=str(tmp_path / "bin")))
     assert called == [1]
