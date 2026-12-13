@@ -416,20 +416,24 @@ def _ledger_of(monkeypatch, undos):
 
 
 def test_user_undo_matches_the_script_a_shell_runs_only_as_itself(rule_home, monkeypatch):
-    """A folder never stands for the script a shell step runs: a `/` or parent folder later in the same line (prose
-    in a heredoc a program reads, a script's argument) runs no undo, while running the script itself, here, over ssh,
-    fed on stdin or through sh -c or a shell's heredoc, stays refused."""
+    """A folder never stands for the script an interpreter step runs, nor for a shell a later word: a `/` or parent
+    folder later in the same line (prose in a heredoc a program reads, a script's argument) or the script's path
+    after a shell running something else runs no undo, while running the script itself, here, over ssh, fed on
+    stdin or through sh -c or a shell's heredoc, stays refused."""
     _undo_shapes(monkeypatch)
     hand_off = ("python3 - <<'PY'\nimport json, os\njson.dump({'summary': 'box-b and box-c done, bash checks rerun on box-b"
                 " only, entries 12 and 13 stay, the other project entry 77 / its undo untouched'},"
                 " open(os.environ['TTP_RUN_DIR'] + '/result.json', 'w'))\nPY")
-    for cmd in (hand_off, "bash /srv/work/run.sh --root /srv", "sh /srv/work", "bash /"):
+    for cmd in (hand_off, "bash /srv/work/run.sh --root /srv", "sh /srv/work", "bash /",
+                "python3 - <<'PY'\nprint('bash checks on box-b, see /srv/work/undo-box-a.sh')\nPY",
+                "python3 /srv/work/other.py --root /srv --apply"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     s = "/srv/work/undo-box-a.sh"
     for cmd in (f"bash {s}", f"sudo -n bash {s}", f"bash -x {s} --now", "bash //srv/work/undo-box-a.sh",
                 f"ssh box-a bash {s}", f"ssh box-a 'sudo bash {s}'", f"ssh box-a bash -s < {s}", f"sh -c 'bash {s}'",
                 f"bash <<'E'\nbash {s}\nE", f"python3 - <<'PY'\nimport subprocess\nsubprocess.run('bash {s}', shell=True)\nPY"):
         assert "#48 " in (_rg_deny(cmd, rule_home.work) or ""), cmd
+    assert "#45 " in (_rg_deny("python3 -u /srv/work/undo.py --apply", rule_home.work) or "")
 
 
 def test_user_undo_refuses_an_exact_replay_of_an_undo_whose_steps_hold_separators_or_free_text(rule_home, monkeypatch):

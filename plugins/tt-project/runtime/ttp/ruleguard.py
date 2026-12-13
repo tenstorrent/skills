@@ -193,7 +193,7 @@ def _opt(args: list[str], short: str, long: str) -> list[str]:
 
 def _slurm_calls(segments: list[list[str]]):
     """(ssh prefix or [], the slurm call's words) for each SLURM_PROGS call, also inside ssh's command."""
-    from . import hook, pathguard
+    from . import devq, hook, pathguard
     for s in segments:
         name = os.path.basename(s[0]) if s else ""
         if name in SLURM_PROGS:
@@ -343,7 +343,7 @@ def _scancel_callers(command) -> bool | None:
 
 
 def _slurm(command, segments, cfg, cwd, env) -> str | None:
-    from . import hook, pathguard
+    from . import devq, hook, pathguard
     g = cfg.get("guards") or {}
     if not g.get("slurm"):
         return None
@@ -520,7 +520,7 @@ def undo_steps(undo: str) -> tuple:
     `< file` redirects (_stdin_files), which the segments drop; feed is that of the undo's part holding the
     step's words (_undo_parts). () when no step names an operand, a stdin file or a program by
     path: nothing distinctive is left to match, so the rule does not match the entry at all (it fails open)."""
-    from . import hook, pathguard
+    from . import devq, hook, pathguard
     stdin = tuple(_norm(f) for f in _stdin_files(undo))
     parts = _undo_parts(undo)
     steps = tuple((w, stdin if not n else (), next((k for ws, _, k in parts if set(w) <= set(ws)), ""))
@@ -534,23 +534,31 @@ def _runs_undo(argv: list[str], step: tuple, part: tuple = ((), ""), ran=frozens
     (undo_steps): the same program, the step's verb chain (its leading words of plain letters, whatever options
     sit between: `machines change add`) as a run of `argv`'s words (`machines add` is not it), and each of its operands one of `argv`'s
     words or inside an absolute folder one names (pathguard._inside: `/a/b` holds `/a/b/c`, not `/a/bc`); the
-    script a shell step runs (its first operand, no `-c`) only as itself, as a shell runs no folder. A step
+    script an interpreter step runs (its first operand, no shell `-c`) only as itself, never through a folder,
+    and for a shell only as the script that shell runs or its `< file`, not a later word. A step
     with no operands instead needs each of its stdin files to be the part's own `< file` or the script a shell
     in the command runs (`ran`; `cat` of the script, `bash -n` and `bash -c` run no script); with none, the same
     options, the same pipe or heredoc feed as the undo's, no file of its own, and a program named by path
     among `ran`'s programs."""
-    from . import hook, pathguard
+    from . import devq, hook, pathguard
     if not argv or os.path.basename(argv[0]) != os.path.basename(step[0][0]):
         return False
     words, ops = pathguard._operands(argv[1:]), pathguard._operands(list(step[0][1:]))
     top = lambda w: posixpath.normpath("//" + w)   # 3+ leading slashes collapse to one, so `//a` is `/a`
     fed, kind = part
     if ops:
-        script = os.path.basename(argv[0]) in hook.SHELLS and hook._shell_body(list(step[0])) is None
+        prog = os.path.basename(argv[0])
+        script = hook.INTERPRETER_RE.match(prog) and hook._shell_body(list(step[0])) is None
+        # what a shell here runs: its script operand or `< file`; any word when its options are not understood
+        runs = [*devq._interpreter_operands(argv[1:], "sh")[0][:1], *fed] if prog in hook.SHELLS else []
+
+        def holds(n: int, s: str) -> bool:
+            if n == 0 and script and s[:1] == "/":
+                return top(s) in {top(w) for w in runs or words if w[:1] == "/"}
+            return any(w == s or w[:1] == s[:1] == "/" and pathguard._inside(top(s), [top(w)]) for w in words)
         verbs = list(itertools.takewhile(lambda w: w.isalpha() and w.islower(), ops))
         return any(words[i:i + len(verbs)] == verbs for i in range(len(words) + 1)) \
-            and all(any(w == s or w[:1] == s[:1] == "/" and (top(w) == top(s) if n == 0 and script else pathguard._inside(top(s), [top(w)]))
-                        for w in words) for n, s in enumerate(ops))
+            and all(holds(n, s) for n, s in enumerate(ops))
     if step[1]:   # any: each `< file` feeds its own step
         return any(top(f) in map(top, [*fed, *ran]) for f in step[1])
     return not fed and step[2] in ("", kind) and {w for w in argv[1:] if w not in words} == set(step[0][1:]) \
