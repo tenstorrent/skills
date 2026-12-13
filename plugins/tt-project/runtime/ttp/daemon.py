@@ -16577,10 +16577,14 @@ class Daemon:
         `ttp setup` replaced the newer install, so `ttp` on PATH, remote shipping and automatic
         upgrades all work from the older release. When a complete release at the harness version or
         newer is still in ~/.tt-project/lib, point lib/current back at it and say so (low). Otherwise,
-        or when `ttp setup --force` made the downgrade on purpose, one alert that clears by itself."""
+        or when `ttp setup --force` made the downgrade on purpose, one alert that clears by itself. A fresh
+        staged release (release.staged) at the harness version or newer leaves lib/current alone: a deploy
+        moves it when the release passed its first ring, or its record expires."""
         db = self.p.db
         try:
             o = release.older(self.p)
+            if o and (st := release.staged()) and not release.is_newer(o["harness"], st.name):
+                return      # a fresh staged release at or above this harness holds lib/current back until promoted
             back = (release.restorable(o["harness"]) if o and not o.get("forced")
                     and release.installed().is_symlink() else None)
             if back:

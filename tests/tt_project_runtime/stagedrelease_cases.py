@@ -1,0 +1,146 @@
+# A release installed but not yet moved onto lib/current (`ttp setup --stage`, `--promote`, `ttp upgrade --staged`,
+# release.staged) tests of tests/test_tt_project_runtime.py, which runs this file in its own namespace (see
+# _include_cases there): helpers, fixtures and imports come from that file.
+from __future__ import annotations
+
+
+def _staged_setup(env, tmp_path, *flags):
+    from ttp import cli
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        cli.main(["setup", "--bin-dir", str(tmp_path / "bin"), *flags])
+    return out.getvalue()
+
+
+def _current_name(env):
+    return (env["home"] / "lib" / "current").resolve().name
+
+
+def test_setup_stage_installs_the_release_and_leaves_lib_current_until_promote(env, tmp_path):
+    from ttp import __version__, release
+    _install_template(env)
+    lib = _older_current(env, keep=False)
+    out = _staged_setup(env, tmp_path, "--stage")
+    assert _current_name(env) == "0.0.1" and release.staged() == lib / __version__
+    assert (lib / __version__ / "runtime" / "ttp" / "__init__.py").is_file() and "staged" in out
+    assert not (tmp_path / "bin" / "ttp").exists(), "the shim and the refreshes wait for the promote"
+    out = _staged_setup(env, tmp_path, "--promote")
+    assert _current_name(env) == __version__ and release.staged() is None
+    assert not (lib / release.STAGED).exists() and (tmp_path / "bin" / "ttp").is_file() and "installed" in out
+    assert not list(lib.glob(".current.*"))
+
+
+def test_plain_setup_still_moves_lib_current_at_once(env, tmp_path):
+    from ttp import __version__, release
+    _install_template(env)
+    lib = _older_current(env, keep=False)
+    _staged_setup(env, tmp_path)
+    assert _current_name(env) == __version__ and release.staged() is None and not (lib / release.STAGED).exists()
+
+
+def test_setup_stage_of_a_release_that_is_not_newer_moves_lib_current_at_once(env, tmp_path):
+    """A rollback (an older release, with --force) and a first install have nothing to hold back."""
+    from ttp import __version__, release
+    _install_template(env)
+    lib = env["home"] / "lib"
+    (lib / "current").rename(lib / "9.9.9")
+    init = lib / "9.9.9" / "runtime" / "ttp" / "__init__.py"
+    init.write_text(init.read_text().replace(f'"{__version__}"', '"9.9.9"'))
+    (lib / "current").symlink_to(lib / "9.9.9")
+    _staged_setup(env, tmp_path, "--stage", "--force")
+    assert _current_name(env) == __version__ and release.staged() is None
+    shutil.rmtree(lib / __version__)
+    (lib / "current").unlink()
+    _staged_setup(env, tmp_path, "--stage")      # nothing installed yet: there is no shared copy to keep
+    assert _current_name(env) == __version__
+
+
+def test_setup_promote_without_a_fresh_staged_release_changes_nothing(env, tmp_path, capsys):
+    from ttp import __version__, release
+    _install_template(env)
+    lib = _older_current(env, keep=False)
+    for _ in range(2):      # none staged, then one whose record expired
+        with pytest.raises(SystemExit) as e:
+            _staged_setup(env, tmp_path, "--promote")
+        assert e.value.code == 1 and _current_name(env) == "0.0.1"
+        _staged_setup(env, tmp_path, "--stage")
+        (lib / release.STAGED).write_text(json.dumps({"version": __version__, "until": time.time() - 1}))
+    assert "no fresh staged release" in capsys.readouterr().err
+
+
+def test_upgrade_staged_merges_the_staged_release_and_leaves_lib_current(env, tmp_path, monkeypatch):
+    from ttp import __version__, cli, release, service
+    monkeypatch.setattr(service, "restart", lambda p, **kw: "restarted")
+    p = make(env)
+    _install_template(env)
+    lib = _older_current(env, keep=False)
+    cli.main(["upgrade", p.name])               # the harness runs the installed 0.0.1
+    assert release.runtime_version(p.harness / "runtime") == "0.0.1"
+    with pytest.raises(SystemExit) as e:
+        cli.main(["upgrade", p.name, "--staged"])
+    assert e.value.code == 1, "nothing staged"
+    _staged_setup(env, tmp_path, "--stage")
+    with contextlib.redirect_stdout(io.StringIO()):
+        cli.main(["upgrade", p.name, "--staged"])
+    assert release.runtime_version(p.harness / "runtime") == __version__
+    assert _current_name(env) == "0.0.1" and release.staged() == lib / __version__
+
+
+def test_a_plain_upgrade_does_not_refresh_the_stable_copy_while_a_release_is_staged(env, tmp_path, monkeypatch, capsys):
+    from ttp import cli
+    monkeypatch.delenv("TTP_TEST_NO_REFRESH")
+    _install_template(env)
+    _older_current(env, keep=False)
+    _staged_setup(env, tmp_path, "--stage")
+    ran = []
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: ran.append(a))
+    cli._refresh_stable_copy("demo")
+    assert not ran and "stays at 0.0.1" in capsys.readouterr().out
+
+
+def _staged_daemon(env, monkeypatch, tmp_path):
+    p, d, _ = _release_daemon(env, monkeypatch, newer=False)
+    lib = _older_current(env)           # lib/current -> 0.0.1; the harness's own release is still in lib/
+    from ttp import __version__, release
+    release.stage(__version__)
+    return p, d, lib
+
+
+def test_the_daemon_leaves_lib_current_while_a_fresh_staged_release_covers_its_harness(env, monkeypatch, tmp_path):
+    from ttp import __version__, release
+    p, d, lib = _staged_daemon(env, monkeypatch, tmp_path)
+    assert release.staged() == lib / __version__
+    d.check_older_release()
+    assert _current_name(env) == "0.0.1" and not _release_older_alerts(p)
+
+
+def test_the_daemon_points_lib_current_forward_once_the_staged_record_expires(env, monkeypatch, tmp_path):
+    from ttp import __version__, release
+    p, d, lib = _staged_daemon(env, monkeypatch, tmp_path)
+    (lib / release.STAGED).write_text(json.dumps({"version": __version__, "until": time.time() - 1}))
+    d.check_older_release()
+    assert _current_name(env) == __version__
+
+
+def test_the_daemon_acts_when_the_staged_release_is_older_than_its_harness(env, monkeypatch, tmp_path):
+    """A staged release that does not reach the harness's version does not excuse an older lib/current."""
+    from ttp import __version__, release
+    p, d, lib = _staged_daemon(env, monkeypatch, tmp_path)
+    (lib / "0.0.2").mkdir()
+    for part in ("runtime", "template", "bin"):
+        shutil.copytree(lib / __version__ / part, lib / "0.0.2" / part)
+    init = lib / "0.0.2" / "runtime" / "ttp" / "__init__.py"
+    init.write_text(init.read_text().replace(f'"{__version__}"', '"0.0.2"'))
+    release.stage("0.0.2")
+    assert release.staged() == lib / "0.0.2"
+    d.check_older_release()
+    assert _current_name(env) == __version__
+
+
+def test_prune_keeps_the_staged_release_by_name(tmp_path, monkeypatch):
+    from ttp import release
+    lib, _ = _lib(tmp_path, monkeypatch, ["0.4.1", "0.4.2", "0.4.3"], "0.4.1")
+    release.stage("0.4.3")
+    assert _names(release.prunable_releases(0)[0])["0.4.3"] == "staged"
+    (lib / release.STAGED).write_text("{")      # an unreadable record stages nothing
+    assert release.staged() is None
+    assert _names(release.prunable_releases(0)[0])["0.4.3"] == "newer than current"

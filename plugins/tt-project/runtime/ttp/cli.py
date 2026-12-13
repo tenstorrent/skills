@@ -15283,7 +15283,7 @@ def _refresh_links(a) -> tuple[list[str], int]:
     return [*out, *tunnel.refresh_kept()], rc
 
 
-def _setup_refresh(a, cur: Path) -> int:
+def _setup_refresh(a, cur: Path, version: str) -> int:
     """After `ttp setup` installs: the shortcut, marketplaces, notifier and access bridge pick up the new
     release, and the defaults for new projects are listed. The bridge's exit code (0: up)."""
     from . import shortcut
@@ -15291,10 +15291,10 @@ def _setup_refresh(a, cur: Path) -> int:
     if line:
         print(line)
     from . import claudemarket
-    for ln in claudemarket.reconcile(cur, __version__):
+    for ln in claudemarket.reconcile(cur, version):
         print(ln)
     from . import codexmarket
-    for ln in codexmarket.reconcile(cur, __version__):
+    for ln in codexmarket.reconcile(cur, version):
         print(ln)
     from . import notifier
     for ln in notifier.refresh(send_test=True, always=True):   # an installed notifier runs this code from now on
@@ -15310,7 +15310,9 @@ def _setup_refresh(a, cur: Path) -> int:
 
 def cmd_setup(a) -> None:
     """Install this runtime as the user's stable `ttp` (plugin caches move on every update), and the plain
-    `/tt-project` command for Claude Code (shortcut.py)."""
+    `/tt-project` command for Claude Code (shortcut.py). `--stage` installs a newer release but leaves
+    lib/current where it is (release.staged); `--promote` then moves it onto that release. A release not
+    newer than the installed one is never staged: it moves lib/current at once."""
     from .project import HOME_DIR
     from .release import forced_mark, forced_version, is_newer, runtime_version
     lib = HOME_DIR / "lib" / __version__
@@ -15318,12 +15320,15 @@ def cmd_setup(a) -> None:
     _cycle_hold(cyclenotice.host_paths(), a)
     if not (PLUGIN_ROOT / "template").is_dir():
         die(f"{RUNTIME} is a project's harness copy, not the plugin; run `<plugin-root>/bin/ttp setup`", 1)
+    if a.promote:
+        return _setup_promote(a)
     installed = runtime_version(HOME_DIR / "lib" / "current" / "runtime")
     if is_newer(installed, __version__) and not a.force:
         die(f"ttp {installed} is installed, newer than this ttp {__version__}: not downgrading it. "
             f"Run setup from the newer plugin, or add --force to install {__version__} anyway", 1)
     stale_install_warning()
     lock = _setup_lock(wait=True)       # one setup or setup recovery at a time
+    stage = a.stage and installed != "unknown" and is_newer(__version__, installed) and not forced_version()
     try:
         _recover_setup_held()
         commit = source_commit()
@@ -15347,8 +15352,11 @@ def cmd_setup(a) -> None:
             forced_mark().unlink(missing_ok=True)
         if cur.exists() and not cur.is_symlink():
             shutil.rmtree(cur) if cur.is_dir() else cur.unlink()
-        from .release import point_current
-        point_current(lib)       # in one step: a `ttp` starting meanwhile finds the old release or this one
+        from . import release
+        if stage:
+            release.stage(__version__)
+        else:
+            release.point_current(lib)       # in one step: a `ttp` starting meanwhile finds the old release or this one
         jr.unlink(missing_ok=True)
         if RUNTIME.resolve() != (lib / "runtime").resolve():
             # `ttp upgrade` compares the stable copy against this folder, so a newer pull there is not missed
@@ -15357,18 +15365,44 @@ def cmd_setup(a) -> None:
         _prune_after_setup()
     finally:
         os.close(lock)
+    if stage:
+        print(f"ttp {__version__} ({commit}) staged in {lib}: lib/current stays at {installed}; "
+              f"`ttp upgrade <project> --staged` takes a project onto it, `ttp setup --promote` moves lib/current")
+        return
+    _setup_finish(a, cur, __version__, commit, before)
+
+
+def _setup_promote(a) -> None:
+    """`ttp setup --promote`: move lib/current onto the fresh staged release, in one step, and finish as a setup does."""
+    from . import release
+    lock = _setup_lock(wait=True)
+    try:
+        rel = release.staged()
+        if rel is None:
+            die("ttp setup --promote: no fresh staged release (`ttp setup --stage` from a newer plugin installs one; "
+                f"it holds lib/current back for {release.STAGE_TTL_S // 3600} h at most)", 1)
+        release.point_current(rel)
+        (release.HOME_DIR / "lib" / release.STAGED).unlink(missing_ok=True)
+        _prune_after_setup()
+    finally:
+        os.close(lock)
+    _setup_finish(a, release.installed(), rel.name, recorded_commit(rel / "runtime"))
+
+
+def _setup_finish(a, cur: Path, version: str, commit: str, before: str = "") -> None:
+    """The shim on PATH and the refresh of everything that follows lib/current, once it holds `version`."""
     bindir = Path(a.bin_dir).expanduser()
     bindir.mkdir(parents=True, exist_ok=True)
     shim = bindir / "ttp"
     durable_write(shim, shim_text(sys.executable, cur / "bin" / "ttp", sys.version_info[:2] >= SHIM_MIN_PYTHON),
                   mode=EXEC_MODE)
     on_path = str(bindir) in os.environ.get("PATH", "").split(":")
-    print(f"ttp {__version__} ({commit}) installed: {shim}" + ("" if on_path else f" (add {bindir} to PATH)"))
+    print(f"ttp {version} ({commit}) installed: {shim}" + ("" if on_path else f" (add {bindir} to PATH)"))
     from .service import plan
     print(f"daemon service for new projects here: {plan()}")
     if before and before != commit:
-        print(f"replaced ttp {__version__} from commit {before} with commit {commit}")
-    bridge_rc = _setup_refresh(a, cur)
+        print(f"replaced ttp {version} from commit {before} with commit {commit}")
+    bridge_rc = _setup_refresh(a, cur, version)
     if bridge_rc:
         die("ttp setup: the access bridge is still down after its restart (above); the rest is set up", 1)
 
@@ -15757,6 +15791,10 @@ def _refresh_stable_copy(name: str, setup_args: tuple[str, ...] = ()) -> None:
     from . import release
     if os.environ.get("TTP_TEST_NO_REFRESH"):   # tests that never run a real setup of the checkout
         return
+    if (st := release.staged()):    # a deploy holds the stable copy back until `ttp setup --promote`
+        print(f"the stable ttp stays at {release.runtime_version(release.installed() / 'runtime')} while "
+              f"{st.name} is staged (`ttp setup --promote` moves it)", flush=True)
+        return
     cur = release.installed()
     have = release.runtime_version(cur / "runtime")
     if have == "unknown":      # nothing installed to refresh: the upgrade says so itself
@@ -15850,7 +15888,7 @@ def _migrate_noindex(p: Project) -> Project:
 def _upgrade_holds(p: Project, a) -> None:
     """The holds an upgrade honours before it takes its lock (a held release, a cycle or deploy hold), and the stable copy's refresh."""
     _upgrade_held(p, a)
-    if not a.auto and a.apply is None:
+    if not a.auto and a.apply is None and not a.staged:
         _refresh_stable_copy(p.name, ("--no-refresh",) if a.no_refresh else ())
     _cycle_hold(cyclenotice_paths(p), a, p, auto_rec=p if a.auto else None)
     _occupancy_hold(p, a, "deploy", auto_rec=p if a.auto else None)
@@ -15884,6 +15922,9 @@ def cmd_upgrade(a) -> None:
     _log_upgrade_invoker(p, a)
     if _hold_args(a):
         return _release_hold(p, a)
+    src = release.staged() if a.staged else None
+    if a.staged and src is None:
+        die("ttp upgrade --staged: no fresh staged release (`ttp setup --stage` installs one)", 1)
     _upgrade_holds(p, a)
     bridge_rc = _refresh_local_services(a)
     held = locks.try_take([release.upgrade_lock(p)], f"ttp upgrade (pid {os.getpid()})", "ttp upgrade")
@@ -15908,7 +15949,7 @@ def cmd_upgrade(a) -> None:
             # A blocked or idle task cannot hold off a host-side upgrade, paused or not: the pause stays and
             # a conflict queues the merge task again, held by the pause like any other task. `--apply` lands
             # a merge resolved elsewhere: it fences only the holder `--take-over-from` names.
-            took = _take_over_finish(p, holder, overdue=named)
+            took = _take_over_finish(p, holder, overdue=named, rel=src)
             if took:
                 holder, tid = None, None
         if tid and not mine and a.apply is None and not a.auto and not own and p.db.kv("paused", False):
@@ -15917,7 +15958,7 @@ def cmd_upgrade(a) -> None:
             parked, holder, tid = holder, None, None
         if tid and not mine and a.apply is None:    # the open task takes this release on: one merge, not two
             release.guard_harness(p.harness)
-            _retarget_upgrade_task(p, holder, a.auto)
+            _retarget_upgrade_task(p, holder, a.auto, src)
         if tid and not mine:      # its worker is resolving the merge: a second resolution would race it
             release.note_deferred(p, task=tid)
             if a.auto:
@@ -15931,7 +15972,7 @@ def cmd_upgrade(a) -> None:
         if a.apply is not None:
             _apply_upgrade(p, a.apply)
         else:
-            _upgrade(p, a.auto, explicit=not a.auto and not own, took_over=took, parked=parked)
+            _upgrade(p, a.auto, explicit=not a.auto and not own, took_over=took, parked=parked, src=src)
         upjournal.end(p)
     except SystemExit as e:
         upjournal.end(p)        # it refused, failed or finished on purpose: whatever it changed is whole
@@ -15962,7 +16003,7 @@ def _own_run(p: Project) -> bool:
         return False
 
 
-def _take_over_finish(p: Project, holder: dict, overdue: bool = False) -> bool:
+def _take_over_finish(p: Project, holder: dict, overdue: bool = False, rel: Path | None = None) -> bool:
     """An explicit host-side upgrade while finish task holder["task"] is blocked or idle past
     release.STALE_S, or (`overdue`: `--take-over-from` names it) past the takeover deadline a deploy gave
     it: fence that task (cancelled, superseded; its `--apply` refused from now on) so this upgrade
@@ -15970,7 +16011,7 @@ def _take_over_finish(p: Project, holder: dict, overdue: bool = False) -> bool:
     from . import release, sweep
     from .project import HOME_DIR
     why = release.stale_holder(p.db, holder) or ("past its deploy takeover deadline" if overdue else "")
-    src = HOME_DIR / "lib" / "current" / "runtime"
+    src = (rel or HOME_DIR / "lib" / "current") / "runtime"
     if not why or not src.is_dir():
         return False
     tid = holder["task"]
@@ -15984,7 +16025,7 @@ def _take_over_finish(p: Project, holder: dict, overdue: bool = False) -> bool:
 
 
 def _upgrade(p: Project, auto: bool = False, explicit: bool = False, took_over: bool = False,
-             parked: dict | None = None) -> None:
+             parked: dict | None = None, src: Path | None = None) -> None:
     """`explicit`: run by hand on the host, not --auto and not from one of the project's runs. A conflict
     queues the merge task at once (`took_over`: the last one was just superseded), held off only by one that
     ended without landing the same release on the same own files. `parked`: the project is paused and this finish
@@ -15993,7 +16034,7 @@ def _upgrade(p: Project, auto: bool = False, explicit: bool = False, took_over: 
     from . import release, upjournal
     # The release lib/current names now, resolved once: a `ttp setup` meanwhile re-points the link (and its
     # recovery may re-copy a release), so the snapshot never reads files through the moving link.
-    src = release.installed().resolve()
+    src = src or release.installed().resolve()
     if not (src / "runtime").is_dir():
         die("no installed template; run `ttp setup` from the plugin first")
     h = p.harness
@@ -16033,7 +16074,7 @@ def _upgrade(p: Project, auto: bool = False, explicit: bool = False, took_over: 
     if problem and parked:      # the open task is retargeted (exit 75); nothing is queued while paused
         print(f"{p.name} paused; upgrades when resumed: the merge needs harness task #{parked['task']}, which "
               f"runs once {p.name} is resumed. Nothing else was changed.")
-        _retarget_upgrade_task(p, parked, False)
+        _retarget_upgrade_task(p, parked, False, src)
         sys.exit(UPGRADE_BUSY)
     if problem:
         holder = release.finish_holder(p)
@@ -16604,7 +16645,7 @@ def _snapshot_upstream(p: Project, src: Path, new_v: str, new_c: str, ident: lis
 _TARGET_RE = re.compile(r"^Target release: .*$", re.M)
 
 
-def _retarget_upgrade_task(p: Project, holder: dict, auto: bool) -> None:
+def _retarget_upgrade_task(p: Project, holder: dict, auto: bool, src: Path | None = None) -> None:
     """A `ttp upgrade` while harness task holder["task"] finishes a template merge: the installed
     release goes onto `upstream` (main and the live harness stay as they are) and that task takes it
     on, so one task finishes the merge for every release meanwhile instead of one task each. A running
@@ -16612,7 +16653,7 @@ def _retarget_upgrade_task(p: Project, holder: dict, auto: bool) -> None:
     Exits 75 (deferred): the open task lands it."""
     from . import release
     from .coordinator import _append_update
-    src = release.installed().resolve()     # once, as in _upgrade
+    src = src or release.installed().resolve()     # once, as in _upgrade
     tid = holder["task"]
     if not (src / "runtime").is_dir():
         return
@@ -19579,6 +19620,11 @@ def ttp_parser():
     s.add_argument("--no-shortcut", action="store_true",
                    help="remove (and do not install) the plain /tt-project command for Claude Code")
     s.add_argument("--no-refresh", action="store_true", help=NO_REFRESH_HELP)
+    s.add_argument("--stage", action="store_true",
+                   help="install this release but leave lib/current (the shared copy) on the installed one; "
+                        "`ttp upgrade <project> --staged` uses it, `--promote` moves lib/current (a release not "
+                        "newer than the installed one moves it at once); expires after 2 h")
+    s.add_argument("--promote", action="store_true", help="move lib/current onto the staged release")
     s.set_defaults(fn=cmd_setup)
 
     s = sub.add_parser("uninstall", help="remove ttp for this user on this machine: stops and removes its services, "
@@ -19616,6 +19662,8 @@ def ttp_parser():
     s.add_argument("--override-hold", action="store_true",
                    help="upgrade although a release hold stands (logged in the project's logs/upgrade.log)")
     s.add_argument("--no-refresh", action="store_true", help=NO_REFRESH_HELP)
+    s.add_argument("--staged", action="store_true",
+                   help="merge the staged release (`ttp setup --stage`) instead of lib/current, which stays where it is")
     s.set_defaults(fn=cmd_upgrade)
 
     s = sub.add_parser("alerts", help="list broadcast alerts or acknowledge one", allow_abbrev=False)

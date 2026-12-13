@@ -226,6 +226,28 @@ def older(p: Project) -> dict | None:
     return out
 
 
+STAGED = "staged"          # in HOME_DIR/lib: {version, until} of a release installed but not yet moved onto lib/current
+STAGE_TTL_S = 2 * 3600     # a staged release older than this no longer holds lib/current back (a dead deploy never freezes it)
+
+
+def stage(version: str) -> None:
+    durable_write(HOME_DIR / "lib" / STAGED, json.dumps({"version": version, "until": time.time() + STAGE_TTL_S}))
+
+
+def staged() -> Path | None:
+    """The release folder of a fresh staged release: complete, newer than lib/current, record not expired.
+    While it exists, lib/current stays where it is (`ttp setup --promote` moves it); None otherwise."""
+    try:
+        rec = json.loads((HOME_DIR / "lib" / STAGED).read_text())
+        v, until = str(rec["version"]), float(rec["until"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    d = HOME_DIR / "lib" / v
+    if not re.fullmatch(r"\d+(\.\d+)*", v) or until < time.time() or not _plugin_root(d):
+        return None
+    return d if is_newer(v, runtime_version(installed() / "runtime")) else None
+
+
 def forced_mark() -> Path:
     """Written by `ttp setup --force` when it installs an older version over a newer one; names
     that version. While lib/current still holds it, daemons leave the downgrade alone."""
@@ -398,6 +420,8 @@ def prunable_releases(keep_n: int | None = None) -> tuple[list[tuple[Path, str]]
         why.setdefault(runtime_version(root / FOLDER / "harness" / "runtime"), f"harness of {name}")
     for v in _unit_versions():
         why.setdefault(v, "run by a service")
+    if (st := staged()):
+        why.setdefault(st.name, "staged")
     hours, live = _release_setting("keep_releases_hours", KEEP_RELEASES_HOURS), _live_pids()
     kept, gone = [], []
     for i, d in enumerate(rels):
