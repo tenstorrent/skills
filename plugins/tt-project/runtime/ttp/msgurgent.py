@@ -44,7 +44,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import coordroute, timefmt   # coordroute: a lane or shadow turn reads no messages
+from . import cacherefresh, coordroute, timefmt   # coordroute: a lane or shadow turn reads no messages
 
 KV = "urgent_msgs"             # {message id: record}: the deadlines, kept on disk
 CURSOR = "urgent_msg_cursor"   # the last inbound message id looked at
@@ -329,7 +329,8 @@ def _reached_text(rec: dict, p, now: float) -> str:
     """The coordinator's turn state as it is now, and what the reach ladder did with the message, for the
     escalated alert."""
     run = _running(p.db)
-    state = (f"A coordinator turn has been running since {timefmt.short(run['started'], p, now)}" if run
+    since = run["started"] if run else cacherefresh.in_flight_since()   # a refresh or compaction turn has no run row
+    state = (f"A coordinator turn has been running since {timefmt.short(since, p, now)}" if since is not None
              else "No coordinator turn is running")
     how = (f"a turn that had read nothing was cut for it at {timefmt.short(rec['cut'], p, now)}" if rec.get("cut")
            else {"steer": "it was steered into a running turn", "in_turn": "a turn has it in its prompt",

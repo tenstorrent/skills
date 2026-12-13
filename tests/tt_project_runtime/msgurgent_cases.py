@@ -521,6 +521,72 @@ def test_urgent_the_escalated_alert_says_what_happened_to_the_turn_not_that_it_w
     assert "woken" not in text and "was cut" in text, text
 
 
+def test_urgent_the_alert_sees_a_session_turn_that_has_no_run_row(env):
+    """A coordinator turn that starts right after the previous run ended can be the session's own compaction or
+    cache-refresh turn: it has no run row, so the alert read 'No coordinator turn is running' beside it."""
+    from ttp import cacherefresh, msgurgent, timefmt
+    p = _urgent_project(env)
+    now = time.time()
+    rec = {"reached": "next", "late": now}
+    p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', ?, ?, 'ok')", (now - 500, now - 96))
+    assert "No coordinator turn is running" in msgurgent._reached_text(rec, p, now)
+    cacherefresh._inflight["a-run-dir"] = now - 92   # the compaction began 4 s after that run ended
+    try:
+        text = msgurgent._reached_text(rec, p, now)
+    finally:
+        cacherefresh._inflight.pop("a-run-dir", None)
+    assert f"A coordinator turn has been running since {timefmt.short(now - 92, p, now)}" in text, text
+    assert "No coordinator turn is running" not in text, text
+    assert "No coordinator turn is running" in msgurgent._reached_text(rec, p, now), "the ended turn still counts"
+
+
+def test_urgent_the_alert_prefers_the_running_runs_start_over_a_session_turn(env):
+    from ttp import cacherefresh, msgurgent, timefmt
+    p = _urgent_project(env)
+    now = time.time()
+    p.db.x("INSERT INTO runs(role, started, status) VALUES('coordinator', ?, 'running')", (now - 30,))
+    cacherefresh._inflight["a-run-dir"] = now - 900
+    try:
+        text = msgurgent._reached_text({"reached": "in_turn", "late": now}, p, now)
+    finally:
+        cacherefresh._inflight.pop("a-run-dir", None)
+    assert timefmt.short(now - 30, p, now) in text, text
+
+
+def test_a_session_compaction_and_a_cache_refresh_each_log_a_coordinator_turn_start(env, monkeypatch):
+    from ttp import cacherefresh, compactturn
+    import ttp.providers as providers
+    p = make(env)
+    lines = []
+    seen = []
+    run_dir, cwd = Path(env["tmp"]) / "a-run-dir", Path(env["tmp"])
+    spec = (["agent", "--resume", "s"], {}, run_dir, str(cwd))
+
+    class Prov:
+        compact_prompt = ""
+        def compact_turn(self, argv, sid):
+            return argv, "compact"
+
+    def run(*a, **k):
+        seen.append(cacherefresh.in_flight_since())   # tracked while the turn runs
+        raise OSError("no agent here")
+    monkeypatch.setattr(providers, "get_provider", lambda name: Prov())
+    monkeypatch.setattr(cacherefresh, "replay_spec", lambda *a, **k: spec)
+    monkeypatch.setattr(cacherefresh, "last_run", lambda db: spec)
+    monkeypatch.setattr(cacherefresh, "_session_base", lambda *a, **k: 0)
+    monkeypatch.setattr(cacherefresh, "_argv_for", lambda argv, db: argv)
+    monkeypatch.setattr(cacherefresh, "_refresh_env", lambda cfg, e: {})
+    monkeypatch.setattr(compactturn, "_record", lambda *a, **k: None)
+    monkeypatch.setattr(cacherefresh.subprocess, "run", run)
+    assert compactturn.start(p, p.config(), lines.append, run_dir, background=False)
+    assert cacherefresh.refresh(p, p.config(), lines.append, background=False)
+    starts = [ln for ln in lines if "turn start" in ln]
+    assert len(starts) == 2 and all("role=coordinator" in ln for ln in starts), lines
+    assert "kind=compaction" in starts[0] and "kind=cache-refresh" in starts[1], starts
+    assert seen and all(t is not None for t in seen), seen
+    assert cacherefresh.in_flight_since() is None
+
+
 def test_urgent_a_cut_or_failed_turn_is_followed_by_the_next_turn_in_the_same_daemon_pass(env, monkeypatch):
     """Seen in a project: after the cut the next turn started about 30 s later, one full daemon pass. Now the
     urgent step starts it itself once no turn runs, and a record whose turn ended unanswered is reached

@@ -35,7 +35,7 @@ RENET_KEY = "renet_cache_refresh"   # kv: renet() ran once
 RENET_SINCE = 1795478400.0          # 2026-11-24 00:00 UTC: refreshes booked at the session's total since then
 
 _lock = threading.Lock()
-_inflight: set[str] = set()   # run dirs whose refresh is under way
+_inflight: dict[str, float] = {}   # run dirs whose refresh or compaction is under way -> when it began
 
 
 def last_run(db) -> tuple[list[str], dict, Path, str] | None:
@@ -75,7 +75,8 @@ def refresh(p, cfg, log, background: bool = True):
     with _lock:
         if str(run_dir) in _inflight:
             return None
-        _inflight.add(str(run_dir))
+        _inflight[str(run_dir)] = time.time()
+    log(f"coordinator session turn start kind=cache-refresh role=coordinator run_dir={run_dir}")
 
     def work():
         try:
@@ -87,7 +88,7 @@ def refresh(p, cfg, log, background: bool = True):
             _book_attempt(p, False)
         finally:
             with _lock:
-                _inflight.discard(str(run_dir))
+                _inflight.pop(str(run_dir), None)
 
     if background:
         threading.Thread(target=work, name="cache-refresh", daemon=True).start()
@@ -139,8 +140,13 @@ def in_a_row(ref: dict, turn: float) -> int:
 def in_flight() -> bool:
     """Whether a refresh is under way: a coordinator turn waits for it, so the two never resume
     the session's transcript at once."""
+    return in_flight_since() is not None
+
+
+def in_flight_since() -> float | None:
+    """When the oldest refresh or session compaction under way began: a coordinator-session turn with no run row."""
     with _lock:
-        return bool(_inflight)
+        return min(_inflight.values(), default=None)
 
 
 def _book_attempt(p, ok: bool) -> None:

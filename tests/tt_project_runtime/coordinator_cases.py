@@ -16138,13 +16138,13 @@ def test_a_coordinator_turn_waits_while_a_cache_refresh_is_under_way(env, monkey
     from ttp import cacherefresh
     p, d, clock, turns = _plain_hold_setup(env, monkeypatch)
     p.db.x("INSERT INTO messages(ts,direction,chat,text,handled) VALUES(?,?,?,?,0)", (clock[0], "in", "web", "hi"))
-    cacherefresh._inflight.add("a-run-dir")
+    cacherefresh._inflight["a-run-dir"] = clock[0]
     try:
         clock[0] += 60
         d.maybe_coordinate()
         assert not turns, "a turn started beside a refresh"
     finally:
-        cacherefresh._inflight.discard("a-run-dir")
+        cacherefresh._inflight.pop("a-run-dir", None)
     d.maybe_coordinate()
     assert turns, "the turn did not start once the refresh ended"
 

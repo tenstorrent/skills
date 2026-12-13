@@ -51,7 +51,8 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
     with cacherefresh._lock:
         if str(run_dir) in cacherefresh._inflight:
             return False
-        cacherefresh._inflight.add(str(run_dir))
+        cacherefresh._inflight[str(run_dir)] = time.time()
+    log(f"coordinator session turn start kind=compaction role=coordinator run_dir={run_dir}")
 
     def work():
         try:
@@ -73,7 +74,7 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
             _record(p, cfg, False, 0, prov, None, log)
         finally:
             with cacherefresh._lock:
-                cacherefresh._inflight.discard(str(run_dir))
+                cacherefresh._inflight.pop(str(run_dir), None)
 
     if background:
         threading.Thread(target=work, name="coord-compaction", daemon=True).start()
