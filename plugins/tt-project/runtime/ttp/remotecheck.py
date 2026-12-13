@@ -396,6 +396,13 @@ def wrap_busy(text: str) -> tuple[str, str]:
     return host, why.partition(WRAP_SETTING)[2].removeprefix(":").strip() or "its own workload"
 
 
+def yielded(text: str, host: str) -> bool:
+    """Whether the last environment fault of `host` in a check's output `text` is the spill giving way to a
+    device job (checkspill.GIVES_WAY): by design, never a fault of the host (its record is checkspill.yield_add)."""
+    from . import checkspill
+    return checkspill.GIVES_WAY in said_why(text, host)
+
+
 def overloaded(host: str) -> str:
     """Why `host` is overloaded now (a fresh remoteload reading: demand at or above remoteload.factor() x its
     cores), or "": not, unreadable, or the load guard off."""
@@ -1122,7 +1129,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
         from . import checkspill
         free, hold = checkspill.box_run_hold(spill, host, f"{host} suite") if spill else (True, None)
         if not free:
-            return _fault(host, "a device job holds the box's lock; the check gives way and reruns on another host"), ""
+            return _fault(host, f"a device job holds the box's lock; {checkspill.GIVES_WAY}"), ""
         # stdin stays open after the script: its end on the host (we stopped, died or lost ssh) stops the command.
         argv, fed = _ssh_fed(host, script, direct)
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

@@ -4955,6 +4955,60 @@ def test_a_busy_spill_host_cools_off_briefly_and_is_kept_off_for_the_run():
     assert remotecheck.wrap_busy(missing) == ("", "")
 
 
+def _spilled_cmd(host="check-host-a"):
+    from ttp import push
+    cmd = push.check_list(["true"])[0]
+    cmd.was, cmd.spilled, cmd.spill_host = push.check_list(["true"])[0], True, host
+    return cmd
+
+
+def _fault_line(host, why):
+    from ttp import remotecheck
+    return f"environment fault {remotecheck.SIG}{host}: {why}. This is the host, not the change\n"
+
+
+def test_a_spill_that_gives_way_to_a_device_job_is_no_environment_fault_and_raises_no_observation(
+        env, tmp_path, monkeypatch):
+    """Both of a yield's wordings (before the start, and mid-run once a device job waits for the box) make the
+    spilled check BUSY, so it reruns on another host: no fault record, no observation, no coordinator wake.
+    The yield log keeps its line format."""
+    from ttp import checkspill, push, remotecheck
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    for why in (f"a device job holds the box's lock; {checkspill.GIVES_WAY}",
+                f"a device job is waiting for check-host-a on check-host-a; {checkspill.GIVES_WAY}; "
+                "its run there was stopped"):
+        cmd, said = _spilled_cmd(), []
+        text = "starting\n" + _fault_line("check-host-a", why)
+        assert remotecheck.yielded(text, "check-host-a")
+        assert push._host_verdict(cmd, remotecheck.FAULT_RC, repo, text, said.append) == push.BUSY, why
+        assert said and "gave way to a device job" in said[0] and "not a fault" in said[0], said
+    assert p.db.q("SELECT id FROM events") == [], "a yield wakes nobody"
+    from ttp import envfault
+    assert envfault.open_faults(p) == {}, "a yield leaves no open host fault"
+    checkspill.yield_add(str(p.base), "check-host-a", {"project": "other", "label": "bench", "waited_s": 5}, 2.0)
+    row = json.loads((p.state / checkspill.YIELDS_FILE).read_text().splitlines()[-1])
+    assert row["box"] == "check-host-a" and row["waiter_label"] == "bench" and row["free_s"] == 2.0, row
+
+
+def test_a_real_ssh_fault_on_a_spill_host_is_still_an_observation_and_a_yield_elsewhere_is_not_confused_with_it(
+        env, tmp_path, monkeypatch):
+    """A refused login or an ssh failure still records the host's fault and raises its observation; so does one
+    on host B when the yield wording was only for host A, and a yield's words in an unrelated line."""
+    from ttp import checkspill, envfault, push, remotecheck
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    cmd, said = _spilled_cmd(), []
+    text = _fault_line("check-host-a", "ssh exit 255: Permission denied (publickey).")
+    assert not remotecheck.yielded(text, "check-host-a")
+    assert push._host_verdict(cmd, remotecheck.FAULT_RC, repo, text, said.append) == push.BUSY
+    ev = p.db.q("SELECT severity, text FROM events WHERE kind='observation'")
+    assert len(ev) == 1 and "Permission denied (publickey)" in ev[0]["text"], [dict(e) for e in ev]
+    other = _fault_line("check-host-b", "ssh exit 255: Connection refused.")
+    mixed = _fault_line("check-host-a", f"a device job holds the box's lock; {checkspill.GIVES_WAY}") + other
+    assert not remotecheck.yielded(mixed, "check-host-b") and remotecheck.yielded(mixed, "check-host-a")
+    assert not remotecheck.yielded(f"a note: {checkspill.GIVES_WAY}\n", "check-host-a"), "only a fault line counts"
+    assert not remotecheck.yielded("", "check-host-a")
+
+
 def test_push_own_spills_its_checks_first_too(env, tmp_path, monkeypatch):
     """`ttp push --own` (publish) takes the same spill-first route as a direct push."""
     from ttp import checkspill, push

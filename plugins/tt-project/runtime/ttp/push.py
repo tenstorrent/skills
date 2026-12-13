@@ -5461,6 +5461,11 @@ def _host_verdict(cmd: Any, rc: int, repo: Path, text: str, say: Callable[[str],
         cmd.wrap_busy = busy
         say(f"spill host {host} is busy (its spill wrapper declined the run: {busy}); not a fault")
         return BUSY
+    if spilled and rc == remotecheck.FAULT_RC and (host := remote_host(cmd)) and remotecheck.yielded(text, host):
+        # The spill gave way to a device job (logged in checkspill.YIELDS_FILE): no environment fault or
+        # observation; the check moves on.
+        say(f"spill host {host}: the check gave way to a device job and runs on another host; not a fault")
+        return BUSY
     if fault := remote_fault(cmd, rc, repo, text):
         p = None
         if base := os.environ.get("TTP_PROJECT"):

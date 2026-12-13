@@ -177,6 +177,7 @@ ENV_RETRY_S = 900   # after which (or once the checks config changes) a run trie
 FAILS_FILE = "checks-spill-fails.json"   # in the project state: where each head's checks failed on a spill host (fails)
 FAILS_KEEP_S = 2 * 86400
 YIELDS_FILE = "checks-spill-yields.jsonl"   # in the project state: each spill that gave way to a device job (yield_add)
+GIVES_WAY = "the check gives way and reruns on another host"   # a yield's wording: remotecheck tells it from a host fault
 YIELDS_MAX_BYTES = 64 * 1024
 YIELDS_KEEP = 200   # lines kept once the file passes YIELDS_MAX_BYTES
 FAULT_VOIDS_S = 3600   # a spill host's own fault (exit 75) voids the failures recorded there this recently (fail_void)
@@ -654,7 +655,7 @@ def yield_why(project_dir: str, alias: str) -> str:
     """Why a check spilled to `alias` must give way now, or "": its machine is tagged `device` (not BESIDE_TAG,
     not checks.spill_beside_device) and a device lock of it has an exclusive taker queued or a reservation, here
     or in the user's shared locks. The check's own hold is no reason."""
-    return f"a device job is waiting for {t['lock']} on {alias}; the check gives way and reruns on another host" \
+    return f"a device job is waiting for {t['lock']} on {alias}; {GIVES_WAY}" \
         if (t := yield_taker(project_dir, alias)) else ""
 
 
