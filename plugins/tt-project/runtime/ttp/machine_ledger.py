@@ -957,12 +957,6 @@ def change_risk(c: dict, m: dict | None = None) -> str:
     return f"it is unclassified on a machine shared with {', '.join(others)}" if others else ""
 
 
-def guarded(c: dict) -> bool:
-    """Whether entry `c`'s undo is refused (ruleguard's user_undo): user-ordered, its order end not stamped
-    as passed, open or closed."""
-    return bool(c.get("user_msg")) and not c.get("order_ended_at")
-
-
 def noop_undo(undo: Any) -> bool:
     """Whether undo command `undo` does nothing (NOOP_UNDO, after trimming whitespace)."""
     return isinstance(undo, str) and NOOP_UNDO.fullmatch(undo.strip()) is not None

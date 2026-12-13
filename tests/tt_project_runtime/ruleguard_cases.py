@@ -371,7 +371,8 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
                 "ssh box-a rm -r -f /srv/work",
                 "ssh box-a 'rm -rf /srv/work/*'",
                 "ssh box-a bash <<'EOF'\nrm -rf /srv/work/soak\nEOF",
-                "echo 'rm -rf /srv/work/soak' | ssh box-a"):
+                "echo 'rm -rf /srv/work/soak' | ssh box-a",
+                "printf 'rm -rf /srv/work/soak\\n' | ssh box-a bash"):
         assert _rg_deny(cmd, rule_home.work), cmd
     for cmd in ('ttp machines change add box-a "soak run-2 folder" --undo "ssh box-a rm -rf /srv/work/soak/run-2"'
                 " --expires 2h",

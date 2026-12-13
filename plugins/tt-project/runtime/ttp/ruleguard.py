@@ -471,6 +471,15 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[\"']", "", text)).strip()
 
 
+def guarded(c: dict) -> bool:
+    """Whether running ledger entry `c`'s undo is refused: user-ordered, its order end not stamped as
+    passed (open or closed), with an undo that does something."""
+    from . import machine_ledger
+    undo = str(c.get("undo") or "")
+    return bool(c.get("user_msg")) and not c.get("order_ended_at") and not machine_ledger.noop_undo(undo) \
+        and len(_norm(undo)) >= UNDO_MIN_CHARS
+
+
 def _path_covers(word: str, target: str) -> bool:
     """Whether command word `word` names path `target` or a parent of it, compared by whole components
     (a glob component matches one), so `/a/b` covers `/a/b/c` but not `/a/bc`."""
@@ -500,16 +509,17 @@ def _stdin_shell(segments: list[list[str]]) -> bool:
 def _undo(command, segments, cfg, cwd, env) -> str | None:
     """Refuses a command that runs every step of a guarded entry's undo (here, over ssh or read by a
     shell); text that only records or quotes it (a `--undo` value, a heredoc of data, echoed words) runs
-    nothing and passes. With a shell reading stdin, any run of the command's words counts (fails safe)."""
+    nothing and passes. With a shell reading stdin, any run of the command's words counts (fails safe).
+    Not read (accepted gaps): a partial undo (only some of its steps), relative paths or globs in the undo."""
     from . import hook, machine_ledger
     ran = flat = None
     for c in machine_ledger.changes(open_only=False):
-        undo = str(c.get("undo") or "")
-        if not machine_ledger.guarded(c) or len(_norm(undo)) < UNDO_MIN_CHARS:
+        if not guarded(c):
             continue
+        undo = str(c.get("undo") or "")
         if ran is None:
             ran = [argv for _, argv in _runs(command, hook._all_segments(hook._split(command)[0]))]
-            flat = _norm(command).split() if _stdin_shell(ran) else []
+            flat = [w for w in re.split(r"\s+|\\n|;|&&|\|\|?", _norm(command)) if w] if _stdin_shell(ran) else []
         steps = [argv for _, argv in _runs(undo, hook._all_segments(hook._split(undo)[0]))]
         if steps and all(any(_runs_undo(a, s) for a in ran) or any(
                 _runs_undo(flat[i:], s) for i, w in enumerate(flat) if os.path.basename(w) == os.path.basename(s[0]))
@@ -658,7 +668,7 @@ def listing(cfg: dict) -> list[str]:
     extra = [x for x in pathguard.paths(cfg) if x not in pathguard.DEFAULT_PATHS]
     branches, tags = targets(cfg)
     try:
-        ordered = [str(c.get("id")) for c in machine_ledger.changes(open_only=False) if machine_ledger.guarded(c)]
+        ordered = [str(c.get("id")) for c in machine_ledger.changes(open_only=False) if guarded(c)]
     except Exception:
         ordered = []
     src = {"protected_paths": f"guards.protected_paths: {', '.join(extra) or 'none'} (credential folders always)",
