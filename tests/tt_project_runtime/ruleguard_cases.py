@@ -349,7 +349,7 @@ def test_landing_push_ships_empty_and_lets_every_push_pass(rule_home):
 # One user-ordered entry of each undo shape; none may refuse an everyday command (ruleguard.COMMON_FORMS).
 UNDO_SHAPES = {41: "ssh box-a rm -rf /srv/work/soak", 42: "sudo systemctl enable --now box-recovery.timer",
                43: "ssh box-a 'sudo -n bash -s' < /srv/work/a.sh", 44: "bash -c 'rm -f /srv/work/flag'",
-               45: "python3 /srv/work/undo.py --apply", 47: "/srv/work/undo-keep.sh",
+               45: "python3 /srv/work/undo.py --apply", 47: "/srv/work/undo-keep.sh", 48: "bash /srv/work/undo-box-a.sh",
                46: "ssh box-a 'sudo bash -s' <<'EOF'\nsystemctl restart box-agent.service\nEOF"}
 
 
@@ -413,6 +413,23 @@ def _ledger_of(monkeypatch, undos):
     from ttp import machine_ledger
     entries = [{"id": i, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": u} for i, u in undos.items()]
     monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
+
+
+def test_user_undo_matches_the_script_a_shell_runs_only_as_itself(rule_home, monkeypatch):
+    """A folder never stands for the script a shell step runs: a `/` or parent folder later in the same line (prose
+    in a heredoc a program reads, a script's argument) runs no undo, while running the script itself, here, over ssh,
+    fed on stdin or through sh -c or a shell's heredoc, stays refused."""
+    _undo_shapes(monkeypatch)
+    hand_off = ("python3 - <<'PY'\nimport json, os\njson.dump({'summary': 'box-b and box-c done, bash checks rerun on box-b"
+                " only, entries 12 and 13 stay, the other project entry 77 / its undo untouched'},"
+                " open(os.environ['TTP_RUN_DIR'] + '/result.json', 'w'))\nPY")
+    for cmd in (hand_off, "bash /srv/work/run.sh --root /srv", "sh /srv/work", "bash /"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    s = "/srv/work/undo-box-a.sh"
+    for cmd in (f"bash {s}", f"sudo -n bash {s}", f"bash -x {s} --now", "bash //srv/work/undo-box-a.sh",
+                f"ssh box-a bash {s}", f"ssh box-a 'sudo bash {s}'", f"ssh box-a bash -s < {s}", f"sh -c 'bash {s}'",
+                f"bash <<'E'\nbash {s}\nE", f"python3 - <<'PY'\nimport subprocess\nsubprocess.run('bash {s}', shell=True)\nPY"):
+        assert "#48 " in (_rg_deny(cmd, rule_home.work) or ""), cmd
 
 
 def test_user_undo_refuses_an_exact_replay_of_an_undo_whose_steps_hold_separators_or_free_text(rule_home, monkeypatch):

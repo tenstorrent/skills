@@ -533,21 +533,24 @@ def _runs_undo(argv: list[str], step: tuple, part: tuple = ((), ""), ran=frozens
     """Whether simple command `argv`, in a part with stdin files and feed `part` (_undo_parts), runs undo step `step`
     (undo_steps): the same program, the step's verb chain (its leading words of plain letters, whatever options
     sit between: `machines change add`) as a run of `argv`'s words (`machines add` is not it), and each of its operands one of `argv`'s
-    words or inside an absolute folder one names (pathguard._inside: `/a/b` holds `/a/b/c`, not `/a/bc`). A step
+    words or inside an absolute folder one names (pathguard._inside: `/a/b` holds `/a/b/c`, not `/a/bc`); the
+    script a shell step runs (its first operand, no `-c`) only as itself, as a shell runs no folder. A step
     with no operands instead needs each of its stdin files to be the part's own `< file` or the script a shell
     in the command runs (`ran`; `cat` of the script, `bash -n` and `bash -c` run no script); with none, the same
     options, the same pipe or heredoc feed as the undo's, no file of its own, and a program named by path
     among `ran`'s programs."""
-    from . import pathguard
+    from . import hook, pathguard
     if not argv or os.path.basename(argv[0]) != os.path.basename(step[0][0]):
         return False
     words, ops = pathguard._operands(argv[1:]), pathguard._operands(list(step[0][1:]))
     top = lambda w: posixpath.normpath("//" + w)   # 3+ leading slashes collapse to one, so `//a` is `/a`
     fed, kind = part
     if ops:
+        script = os.path.basename(argv[0]) in hook.SHELLS and hook._shell_body(list(step[0])) is None
         verbs = list(itertools.takewhile(lambda w: w.isalpha() and w.islower(), ops))
         return any(words[i:i + len(verbs)] == verbs for i in range(len(words) + 1)) \
-            and all(any(w == s or w[:1] == s[:1] == "/" and pathguard._inside(top(s), [top(w)]) for w in words) for s in ops)
+            and all(any(w == s or w[:1] == s[:1] == "/" and (top(w) == top(s) if n == 0 and script else pathguard._inside(top(s), [top(w)]))
+                        for w in words) for n, s in enumerate(ops))
     if step[1]:   # any: each `< file` feeds its own step
         return any(top(f) in map(top, [*fed, *ran]) for f in step[1])
     return not fed and step[2] in ("", kind) and {w for w in argv[1:] if w not in words} == set(step[0][1:]) \
@@ -613,7 +616,9 @@ COMMON_FORMS = (
     "git status", "git log --oneline -3", "pytest -q tests", "python3 -m pytest -q -k ruleguard tests",
     "ttp checks", "ttp machines change list",
     "ttp machines change add box-a 'scratch kept' --undo 'ssh box-a rm /srv/work/scratch' --expires 2h",
-    "ttp machines change add box-a 'clocks held' --undo 'ttp machines remove box-a' --expires 7d")
+    "ttp machines change add box-a 'clocks held' --undo 'ttp machines remove box-a' --expires 7d",
+    "python3 - <<'PY'\nimport json\njson.dump({'summary': 'bash checks rerun on box-b, entries 12 and 13 kept / unchanged'},"
+    " open('result.json', 'w'))\nPY")
 
 
 def undo_selftest() -> tuple[list[dict], list[tuple[object, str]]]:
