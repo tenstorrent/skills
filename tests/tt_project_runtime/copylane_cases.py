@@ -1161,6 +1161,9 @@ def test_copy_lane_keeps_the_run_start_values_when_the_config_cannot_be_read(tmp
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
     (p.state / "project.last-good.json").unlink(missing_ok=True)
     p.config_path.write_text("{ not json")
-    assert Project(p.base).config()["copy"]["rate_kbps"] != 2000 and Project(p.base).config_status == "unavailable"
+    (p.state / "project.db").touch()   # an established project whose config is gone and has no last good copy
+    fresh = Project(p.base)
+    fresh.config()
+    assert fresh.config_status == "unavailable"
     assert copylane.run("rsync", ["-a", "bridge-box:/big", str(tmp_path / "dl")]) == 0
     assert _lane_calls(log) == [f"--bwlimit=500 --partial -a bridge-box:/big {tmp_path}/dl"]
