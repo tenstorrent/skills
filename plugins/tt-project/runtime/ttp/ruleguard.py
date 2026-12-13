@@ -624,13 +624,13 @@ def _runs_on(runs: list, undo: str) -> set:
 
 def _other_machine(c: dict, hosts: set, text: str) -> bool:
     """Whether a command that runs on `hosts` (None: this machine; "": one it cannot name), its text `text`, runs
-    nothing where entry `c`'s undo runs (_guarded): each host a machines-list entry names (machines.aliases_named),
+    nothing where entry `c`'s undo runs (_undo_machines): each host a machines-list entry names (machines.aliases_named),
     none of them guarded, and no word of the text names a guarded machine (a launcher such as `ttp detach
     --remote` or `srun -w` runs there). A host or alias the list does not name keeps the entry's guard."""
     from . import machines, project
     known = machines.load()
     here = machines.aliases_named(project.hostname(), known)
-    mine = _guarded(c, known, here)
+    mine = _undo_machines(c, known, here)
     there = [here if h is None else machines.aliases_named(h, known) for h in hosts]
     if not mine or not all(there) or any(t & mine for t in there):
         return False
@@ -638,7 +638,7 @@ def _other_machine(c: dict, hosts: set, text: str) -> bool:
     return not any(machines.aliases_named(w, {a: known[a]}) for a in mine for w in words)
 
 
-def _guarded(c: dict, known: dict, here: set) -> set:
+def _undo_machines(c: dict, known: dict, here: set) -> set:
     """The machines entry `c` guards, where its undo runs: its `undo_on` (`change add/edit --undo-on`), else
     those its undo itself names with `ssh <alias> ...`, else its alias's and this ledger's host (`here`), as
     every entry in a host's ledger was recorded there and many bare undos run there."""
