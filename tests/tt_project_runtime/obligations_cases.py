@@ -659,6 +659,64 @@ def test_a_claim_holds_through_a_two_hop_chain_of_continuations(env, monkeypatch
     assert ob.get(p.db, oid)["receipt"]["task"] == b and events() == []
 
 
+def test_a_claim_naming_a_branch_is_received_by_its_done_owner_only_once_a_landed_commit_is_recorded(env, monkeypatch):
+    """_unproven: a claim that changes are on a branch is not proven by its owner ending done. It stays owed,
+    marked as waiting for the owner's receipt or evidence, fails once at its due time, and closes once a
+    landed commit is recorded for the owner. A plain claim is still received by the done."""
+    import time as _t
+    from ttp import obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    out = p.db.post("out", "both changes are on team/feature by 02:00", chat="c1", kind="reply")
+    plain = p.db.add_task("post the table", "s", kind="work", tier="light")
+    lines = ob.record_claims(p, [(out, "c1", [
+        {"text": "both changes are on team/feature by 02:00", "task": tid, "due": now + 7200},
+        {"text": "the table is posted", "task": plain, "due": now + 7200}])], {}, now=now)
+    oid, poid = (ln.split()[1] for ln in lines)
+    p.db.update_task(tid, status="done")
+    p.db.update_task(plain, status="done")
+    check(now + 600)
+    o = ob.get(p.db, oid)
+    assert o["receipt"] is None and "waits for the owner's own receipt or evidence" in o["unverified"]["why"]
+    assert "receipt unverified" in next(ln for ln in ob.lines(p.db) if ln.startswith(oid))
+    assert ob.get(p.db, poid)["receipt"]["evidence"] == f"#{plain} ended done"
+    check(now + 7300)
+    [ev] = raised((ob.CLAIM_KIND,))
+    assert "does not hold" in ev["text"] and "no landed commit is recorded" in ev["text"]
+    p.db.x("INSERT INTO task_landings(marker, task, sha, target, ts) VALUES(?,?,?,?,?)",
+           ("m1.json", tid, "d" * 40, "origin/work", _t.time()))
+    check(now + 7400)
+    assert ob.get(p.db, oid)["receipt"]["evidence"] == f"#{tid} ended done"
+
+
+def test_an_order_naming_a_landing_is_not_kept_by_its_done_owner_until_it_landed(env, monkeypatch):
+    import time as _t
+    from ttp import obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    oid = ob.add_order(p, "land the fix on the push branch", mid, [tid], due=now + 7200, action_class="change",
+                       now=now).split()[1]
+    _ob_handoff(p, tid, "the fix is committed on its branch")
+    p.db.post("out", "the fix is done", chat="c1", kind="reply")
+    check(_t.time() + 60)
+    assert ob.get(p.db, oid)["receipt"] is None and ob.get(p.db, oid)["unverified"]["task"] == tid
+    p.db.x("INSERT INTO task_landings(marker, task, sha, target, ts) VALUES(?,?,?,?,?)",
+           ("m1.json", tid, "d" * 40, "origin/work", _t.time()))
+    check(_t.time() + 120)
+    assert ob.get(p.db, oid)["receipt"] is not None
+
+
+def test_the_coordinator_reopens_an_obligation_received_by_mistake_and_refuses_an_unknown_key(env, monkeypatch):
+    from ttp import coordinator as coord
+    from ttp import obligations as ob
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    oid = ob.add(p, "the report", now=now)
+    ob.record(p, oid, "receipt", "report.md", None, now=now)
+    assert coord.apply(p, [{"type": "obligation", "key": oid, "why": "reopen: the report was never sent"}]) == []
+    o = ob.get(p.db, oid)
+    assert o["receipt"] is None and not o.get("dropped") and o["reopened"][0]["why"] == "the report was never sent"
+    out = coord.apply(p, [{"type": "obligation", "key": "o999", "why": "reopen: filed by mistake"}])
+    assert any("o999" in x for x in out), out
+
+
 def test_a_continuation_cycle_never_loops_and_a_chain_of_failures_does_not_hold(env, monkeypatch):
     import json
     p, check, now, tid, oid, events = _claim_on_task(env, monkeypatch)

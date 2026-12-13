@@ -1873,9 +1873,30 @@ def _auto_attach(p, o: dict, tid: int, mid: int, now: float) -> None:
                                                f"{o['promise']['chat']}"})
 
 
-def _kept_promise(db, o: dict, st: dict) -> str | None:
+# Words by which an obligation's text names a landing or a branch: its owner ending done does not prove it.
+_NAMES_LANDING = re.compile(r"(?i)\b(?:land(?:s|ed|ing)?|push(?:es|ed)?|merged|deployed|live|(?:is|are) on"
+                            r"|on [\w.-]+/[\w./-]+)\b")
+
+
+def _unproven(db, o: dict, tids, now: float) -> bool:
+    """True when owners `tids` ending done does not prove `o`, which then stays owed, marked as waiting for
+    the owner's own receipt or evidence (`unverified`, shown by lines()). It proves a plain deliverable; one
+    whose text names a landing or a branch only through a landed commit recorded for one of them
+    (landed.recorded: push queue, detached push or supersession records) or an owner's own receipt."""
+    from . import landed
+    if not _NAMES_LANDING.search(o["text"]) or any(own.get("receipt") for own in o["owners"].values()) \
+            or any(landed.recorded(db, int(t))[0] for t in tids):
+        return False
+    why = (f"#{', #'.join(map(str, tids))} ended done, but no landed commit is recorded for what it names; "
+           f"waits for the owner's own receipt or evidence")
+    if (o.get("unverified") or {}).get("why") != why:
+        o["unverified"] = {"at": now, "task": int(tids[0]), "evidence": "ended done", "why": why}
+    return True
+
+
+def _kept_promise(db, o: dict, st: dict, now: float) -> str | None:
     """Evidence that a promise's linked obligations all closed, or that its tasks all finished and a reply
-    went to its chat after the last of them."""
+    went to its chat after the last of them (a landing its text names proven: _unproven)."""
     pr = o["promise"]
     links = [st["items"].get(oid) for oid in pr.get("obligations") or []]
     if links and all(x is None or not _open(x) for x in links):
@@ -1886,6 +1907,8 @@ def _kept_promise(db, o: dict, st: dict) -> str | None:
     if len(rows) < len(pr["tasks"]) or any(r["status"] not in CLOSED for r in rows):
         return None
     if _accepts(o) and unmet_handoff(db, pr["tasks"]):   # an order's owners ended, its acceptance unmet
+        return None
+    if _unproven(db, o, [r["id"] for r in rows if r["status"] == "done"] or pr["tasks"], now):
         return None
     finished = max(float(r["updated"] or 0) for r in rows)
     chat = None if pr["chat"] == "all" else pr["chat"]
@@ -1903,14 +1926,16 @@ def _check_promise(p, o: dict, st: dict, now: float, raised: list[str]) -> bool:
     if pr.get("claim"):
         return _check_claim(p, o, now, raised)
     fp = f"obligation:{o['id']}:promise"
-    kept = _kept_promise(p.db, o, st)
+    mark = o.get("unverified")   # _kept_promise's _unproven replaces it when its reason changes
+    kept = _kept_promise(p.db, o, st, now)
     if kept:
         if pr.get("order") is not None and pr.get("started") is None:   # closed before the start was stamped
             pr["started"] = first_run_at(p.db, _owner_ids(o), _order_ts(p.db, o))
         o["receipt"] = {"at": now, "task": None, "evidence": kept}
         _retire(p.db, now, "promise kept", prefix=fp)
         return True
-    stuck_changed = _check_promise_slack(p, o, now, raised) | _check_landing_stuck(p, o, now, raised)
+    stuck_changed = _check_promise_slack(p, o, now, raised) | _check_landing_stuck(p, o, now, raised) \
+        | (o.get("unverified") is not mark)
     if pr.get("order") is not None:
         return _check_order(p, o, now, raised) or stuck_changed
     if now < pr["due"] or pr.get("raised") is not None:
@@ -2873,28 +2898,38 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
     from . import replan, timefmt
     pr = o["promise"]
     c, db, fp = pr["claim"], p.db, f"obligation:{o['id']}:claim"   # + its due: a new due can fail once more
+    mark = o.get("unverified")   # _unproven replaces it when its reason changes
     if c.get("task"):
         t = db.task(int(c["task"]))
         status = t["status"] if t else "gone"
-        if status == "done":
+        if status == "done" and not _unproven(db, o, [int(c["task"])], now):
             o["receipt"] = {"at": now, "task": int(c["task"]), "evidence": f"#{c['task']} ended done"}
             _retire(db, now, "claim held", prefix=fp)
             return True
-        if status == "superseded":   # a later passing review covers it: closed, held through that one
+        if status == "done":   # unproven: a later landing or the owner's receipt closes it
+            if now < pr["due"]:
+                return o.get("unverified") is not mark
+            miss = o["unverified"]["why"]
+        elif status == "superseded":   # a later passing review covers it: closed, held through that one
             from .db import SUPERSEDED_KEY, load_result
             by = (load_result(t["result"]).get(SUPERSEDED_KEY) or {}).get("by_review")
             o["receipt"] = {"at": now, "task": int(c["task"]), "evidence": f"#{c['task']} was superseded"
                             + (f" by review #{by}, which passed" if by else " by a later passing review")}
             _retire(db, now, "claim held", prefix=fp)
             return True
-        if status in ("failed", "cancelled", "gone"):
+        elif status in ("failed", "cancelled", "gone"):
             hops = _continuations(db, int(c["task"]))
-            if done := next((h for h in hops if h["status"] == "done"), None):
+            if (done := next((h for h in hops if h["status"] == "done"), None)) \
+                    and not _unproven(db, o, [done["id"]], now):
                 o["receipt"] = {"at": now, "task": done["id"], "evidence": f"#{done['id']}, which continues "
                                 f"#{c['task']} ({status}), ended done"}
                 _retire(db, now, "claim held", prefix=fp)
                 return True
-            if live := [h for h in hops if h["status"] not in CLOSED]:
+            if done:
+                if now < pr["due"]:
+                    return o.get("unverified") is not mark
+                miss = o["unverified"]["why"]
+            elif live := [h for h in hops if h["status"] not in CLOSED]:
                 if now < pr["due"]:
                     return False
                 miss = (f"#{c['task']} is {status} and its continuation #{live[0]['id']} is still "
@@ -2921,7 +2956,7 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
                 else f"its check `{c['expect'][:200]}` could not answer ({c.get('last')}) for "
                      f"{CLAIM_WAIT_S // 60} min after its due time")
     if pr.get("raised") is not None:
-        return False
+        return o.get("unverified") is not mark
     pr["raised"] = now
     twice = now >= pr["due"] and replan.note_miss(pr, now) >= 2
     text = (f"Claim {o['id']} you told the user (chat {pr['chat']}, message #{pr['message']}, due "

@@ -4802,8 +4802,10 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 elif str(a.get("evidence") or "").strip():
                     notes.append(obligations.record(p, oid, "receipt", str(a["evidence"]), None,
                                                      milestone=a.get("milestone")))
-                elif str(a.get("why") or "").strip():
-                    notes.append(obligations.drop(p, oid, str(a["why"]), by="coordinator"))
+                elif (why := str(a.get("why") or "").strip()).lower().startswith("reopen:"):
+                    notes.append(obligations.reopen(p, oid, why[len("reopen:"):]))   # a receipt filed by mistake
+                elif why:
+                    notes.append(obligations.drop(p, oid, why, by="coordinator"))
                 elif str(a.get("justify") or "").strip():
                     notes.append(eta.justify(p, oid, str(a["justify"])))
                 elif (owners or a.get("milestones")) and (obligations.get(db, oid) or {}).get("receipt"):
@@ -4821,7 +4823,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                             batch_obls.append(oid)
                 else:
                     raise ValueError("obligation needs `text` (new), or `key` with `owners` (attach), "
-                                     "`milestones` (add), `evidence` (receipt, optional `milestone`), `why` (drop) "
+                                     "`milestones` (add), `evidence` (receipt, optional `milestone`), `why` (drop; `reopen: <why>` undoes a receipt) "
                                      "or `justify` (the critical path behind a long due on urgent work)")
             elif t == "resource_pause":
                 if not isinstance(a.get("paused"), bool):
