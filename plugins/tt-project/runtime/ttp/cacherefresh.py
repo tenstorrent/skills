@@ -76,7 +76,7 @@ def refresh(p, cfg, log, background: bool = True):
         if str(run_dir) in _inflight:
             return None
         _inflight[str(run_dir)] = time.time()
-    log(f"coordinator session turn start kind=cache-refresh role=coordinator run_dir={run_dir}")
+    log(f"coordinator session turn: start role=coordinator kind=cache-refresh run_dir={run_dir}")
 
     def work():
         try:

@@ -52,7 +52,7 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
         if str(run_dir) in cacherefresh._inflight:
             return False
         cacherefresh._inflight[str(run_dir)] = time.time()
-    log(f"coordinator session turn start kind=compaction role=coordinator run_dir={run_dir}")
+    log(f"coordinator session turn: start role=coordinator kind=compaction run_dir={run_dir}")
 
     def work():
         try:

@@ -538,6 +538,33 @@ def test_urgent_the_alert_sees_a_session_turn_that_has_no_run_row(env):
     assert f"A coordinator turn has been running since {timefmt.short(now - 92, p, now)}" in text, text
     assert "No coordinator turn is running" not in text, text
     assert "No coordinator turn is running" in msgurgent._reached_text(rec, p, now), "the ended turn still counts"
+    # The new turn begins before the previous run's end is recorded: its row still reads running, then closes.
+    p.db.x("UPDATE runs SET ended=NULL, status='running'")
+    cacherefresh._inflight["a-run-dir"] = now - 99
+    try:
+        assert f"since {timefmt.short(now - 500, p, now)}" in msgurgent._reached_text(rec, p, now)
+        p.db.x("UPDATE runs SET ended=?, status='ok'", (now - 96,))
+        assert f"since {timefmt.short(now - 99, p, now)}" in msgurgent._reached_text(rec, p, now)
+    finally:
+        cacherefresh._inflight.pop("a-run-dir", None)
+
+
+def test_urgent_the_escalated_alert_names_a_session_compaction_turn_that_has_no_run_row(env):
+    from ttp import cacherefresh, msgurgent, timefmt
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    _urg_inbound(p, "urgent: the live stream is down", ts=now)
+    cacherefresh._inflight["a-run-dir"] = now + 1   # the compaction that follows a coordinator run
+    try:
+        msgurgent.tick(p, p.config(), now=now + 2)
+        msgurgent.tick(p, p.config(), now=now + c["first_s"] + 1)
+        msgurgent.tick(p, p.config(), now=now + c["first_s"] + c["second_s"] + 1)
+    finally:
+        cacherefresh._inflight.pop("a-run-dir", None)
+    text = _urg_outs(p, "alert")[0]["text"]
+    assert f"A coordinator turn has been running since {timefmt.short(now + 1, p, now)}" in text, text
+    assert "No coordinator turn is running" not in text, text
 
 
 def test_urgent_the_alert_prefers_the_running_runs_start_over_a_session_turn(env):
@@ -580,7 +607,7 @@ def test_a_session_compaction_and_a_cache_refresh_each_log_a_coordinator_turn_st
     monkeypatch.setattr(cacherefresh.subprocess, "run", run)
     assert compactturn.start(p, p.config(), lines.append, run_dir, background=False)
     assert cacherefresh.refresh(p, p.config(), lines.append, background=False)
-    starts = [ln for ln in lines if "turn start" in ln]
+    starts = [ln for ln in lines if " start role=coordinator" in ln]
     assert len(starts) == 2 and all("role=coordinator" in ln for ln in starts), lines
     assert "kind=compaction" in starts[0] and "kind=cache-refresh" in starts[1], starts
     assert seen and all(t is not None for t in seen), seen
