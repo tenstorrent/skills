@@ -1258,18 +1258,28 @@ def held_slot(cmds: list, head: str, say: Callable[[str], None], here: Callable[
     """spill_slot's (slot, `cmds` sent there), else (the slot `here(cmds)` takes, `cmds`). While the load
     guard holds that wait (testslots.spill_now), the spill hosts are tried again at most once per
     testslots.LOAD_SPILL_S, through spill_slot's probe and its cache, and the run moves to the first that
-    takes it; with none set, or all refusing, it waits here as before."""
+    takes it; with none set, or all refusing, it waits here as before. Held off this host with no spill host
+    free (checkspill.hold_here), a detached push (_marker_here) keeps its place and tries them again, backing
+    off (checkspill.held_backoff_s), for up to its push wait (check_queue_s); past it, or not detached, SpillWait."""
     if proj is None and (base := os.environ.get("TTP_PROJECT")):
         proj = Project(base)
     prio = checkcap.task_priority(proj) if proj is not None else None
-    slot, out = spill_slot(cmds, head, say, proj, what, held=proj is not None and any(
-        checkspill.held_here(c, proj.config(), prio) for c in cmds))
-    if slot is not None:
-        return slot, out
-    if proj is not None and not os.environ.get(checkcap.HELD_ENV) and (
-            line := next(filter(None, (checkspill.hold_here(c, proj.config(), prio) for c in cmds)), "")):
-        say(f"{what} on {head[:10]}: {line}")
-        raise SpillWait(line)
+    started, tries = time.time(), 0
+    while True:
+        slot, out = spill_slot(cmds, head, say, proj, what, held=proj is not None and any(
+            checkspill.held_here(c, proj.config(), prio) for c in cmds))
+        if slot is not None:
+            return slot, out
+        if proj is None or os.environ.get(checkcap.HELD_ENV) or not (
+                line := next(filter(None, (checkspill.hold_here(c, proj.config(), prio) for c in cmds)), "")):
+            break
+        if _marker_here is None or (left := check_queue_s - (time.time() - started)) <= 0:
+            say(f"{what} on {head[:10]}: {line}. Hand off `waiting`; retry_when: {_own_ttp(proj)} checks --spill-free")
+            raise SpillWait(line)
+        if not tries:
+            say(f"{what} on {head[:10]}: {line}; waiting up to {check_queue_s:.0f} s for a spill host")
+        time.sleep(min(left, checkspill.held_backoff_s(tries)))
+        tries += 1
 
     def again():
         got = spill_slot(cmds, head, say, proj, what, held=True)

@@ -2019,6 +2019,37 @@ def _device_hold(p, res, where=None, who="task #4 (run 2)"):
     return got
 
 
+def test_checks_spill_free_says_whether_a_spill_host_could_take_a_run_and_writes_nothing(
+        env, tmp_path, monkeypatch, capsys):
+    """`ttp checks --spill-free`, the retry_when of a run held off this host: exit 1 naming why while the only spill
+    host's device lock is held, 0 once it is free, through pick's gate and probe; it claims no slot and writes no
+    skip note and no probe state either way."""
+    from ttp import checkspill, cli, machines
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    machines.add("check-host-a", shared=["check-host-a", "check-host-a-device"])
+
+    def files():
+        return sorted(str(f) for d in (checkspill.skip_dir(), checkspill.claim_dir()) if d.exists()
+                      for f in d.rglob("*"))
+
+    def spill_free():
+        with pytest.raises(SystemExit) as e:
+            cli.main(["checks", "--spill-free"])
+        return e.value.code, capsys.readouterr().out
+
+    before = files()
+    dev = _device_hold(p, "check-host-a-device")
+    try:
+        code, out = spill_free()
+        assert code == 1 and "check-host-a (a device job runs there" in out, out
+    finally:
+        dev.close()
+    assert files() == before and not checkspill.skip_lines(), "no skip note"
+    code, out = spill_free()
+    assert code == 0 and "spill host check-host-a could take a run now" in out, out
+    assert files() == before and not checkspill.holders(p.name), "no claim, no probe state"
+
+
 def test_spill_keeps_new_runs_off_a_host_whose_device_lock_is_held_and_shows_why(env, tmp_path, monkeypatch):
     """A device job holding a pool host's device lock (`<alias>-device`): a new run skips that host and
     takes the next one (none left: it waits here for the project host's own slots), a run already there
@@ -4771,7 +4802,7 @@ def test_a_push_batch_check_sent_back_by_its_spill_host_moves_to_a_spill_host_th
         return "slot here"
     b = types.SimpleNamespace(id="b1", wt="wt", failed_runs={}, _spill=spill,
                               p=types.SimpleNamespace(config=lambda: {"delivery": {"checks_spill_after_s": 0}}),
-                              _respill=lambda cmd, head, fault, claims: was,
+                              _respill=lambda cmd, head, fault, claims, gave_way=False: was,
                               _run_check=lambda cmd, env, base: (ran.append(cmd) or 0, ""))
     b._held_here = lambda *a: batch.Batch._held_here(b, *a)
     claims = []

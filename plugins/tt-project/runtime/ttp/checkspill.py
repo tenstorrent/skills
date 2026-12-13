@@ -1673,10 +1673,15 @@ def skip_dir() -> Path:
     return checkcap.slot_dir() / "spill-skips"
 
 
+_DRY = False   # set by free_now: the gate and the probes record nothing (_note_skip, _save_state)
+
+
 def _note_skip(alias: str, why: str, project_name: str, own_only: bool = False) -> None:
     """Record that `alias` took no new checks because of a device job or the project's pre-run hook (skip_lines
     shows it); "" clears it
     (with `own_only`, only a skip `project_name` recorded)."""
+    if _DRY:
+        return
     f = skip_dir() / f"{alias}.json"
     try:
         if not why and own_only:
@@ -1972,6 +1977,8 @@ def clear_backoff(host: str) -> bool:
 
 
 def _save_state(host: str, st: dict) -> None:
+    if _DRY:
+        return
     try:
         claim_dir().mkdir(parents=True, exist_ok=True)
         from . import project
@@ -2405,6 +2412,26 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
     LAST_SKIPPED[:] = skipped
     _note_pick(p.name, "", skipped)
     return None
+
+
+def free_now(p, cfg: dict) -> tuple[bool, str]:
+    """`ttp checks --spill-free`: (True, which host) when a spill host could take a run now, through pick's gate
+    and ranking (_gate_hosts, _rank_hosts), else (False, why each was skipped). It claims nothing and records
+    nothing (_DRY): no skip note, no probe state."""
+    global _DRY
+    if not hosts(cfg):
+        return False, "no spill hosts are set"
+    skipped: list[str] = []
+    _DRY = True
+    try:
+        mine = holders()
+        order, first = _rank_hosts(p, cfg, mine, _gate_hosts(p, cfg, "", set(), mine, skipped))
+    finally:
+        _DRY = False
+    if first:
+        return True, f"spill host {first[0][0]} could take a run now"
+    return False, "no spill host could take a run now: " + "; ".join(
+        skipped + [f"{c[0]} ({c[3]})" for c in order if c[3]])
 
 
 def _pick_file(project_name: str) -> Path:

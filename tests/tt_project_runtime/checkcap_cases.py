@@ -14666,6 +14666,61 @@ def test_push_checks_wait_for_a_spill_host_when_the_local_fallback_is_off(env, t
     assert push.held_slot(["pytest tests"], "a" * 40, told.append, take, p) == ("slot", ["pytest tests"])
 
 
+def _detached_spill_wait(env, monkeypatch, frees_after):
+    """A detached push (push._marker_here, its run lock held) of a project with no local fallback, whose spill_slot
+    finds no host until its `frees_after`-th try (None: never), on a fake clock its sleeps advance."""
+    from ttp import locks, push
+    p = _no_local_fallback(env, monkeypatch)
+    marker = _stoppable_push(p, monkeypatch, status="running", pid=os.getpid(), started=time.time())
+    lock = locks.try_take([push._run_lock(marker)], "detached push test", "run")
+    monkeypatch.setattr(push, "_marker_here", marker)
+    tries, slept, clock = [], [], [time.time()]
+    monkeypatch.setattr(push, "spill_slot", lambda cmds, *a, **k: tries.append(1) or (
+        ("spilled", cmds) if frees_after is not None and len(tries) > frees_after else (None, cmds)))
+    real = push.time
+
+    class Clock:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def time(self):
+            return clock[0]
+
+        def sleep(self, s):
+            slept.append((s, push.result(marker)))
+            clock[0] += s
+    monkeypatch.setattr(push, "time", Clock())
+    return p, lock, tries, slept
+
+
+def test_a_detached_push_with_no_spill_room_waits_for_a_spill_host(env, monkeypatch, capsys):
+    """held_slot in a detached push held off this host with no spill host free keeps its place: it backs off
+    (checkspill.held_backoff_s) while `ttp push --result` says still running (1), and goes ahead on the host that
+    frees; past its push wait (check_queue_s) it raises SpillWait with the `checks --spill-free` retry_when."""
+    from ttp import push
+    monkeypatch.setattr(push, "check_queue_s", 900.0)
+    p, lock, tries, slept = _detached_spill_wait(env, monkeypatch, frees_after=2)
+    told = []
+    with lock:
+        assert push.held_slot(["pytest tests"], "a" * 40, told.append,
+                              lambda c: pytest.fail("took a slot here"), p) == ("spilled", ["pytest tests"])
+    assert len(tries) == 3 and [s for s, _ in slept] == [60, 120], slept
+    assert all(rc == 1 for _, rc in slept), "--result exits 1 while it waits"
+    assert sum("waiting up to 900 s for a spill host" in x for x in told) == 1, told
+    monkeypatch.setattr(push, "check_queue_s", 200.0)
+    p, lock, tries, slept = _detached_spill_wait(env, monkeypatch, frees_after=None)
+    told = []
+    with lock, pytest.raises(push.SpillWait):
+        push.held_slot(["pytest tests"], "a" * 40, told.append, lambda c: pytest.fail("took a slot here"), p)
+    assert [s for s, _ in slept] == [60, 120, 20], "the last sleep ends at the bound"
+    assert "checks --spill-free" in told[-1], told
+    monkeypatch.setattr(push, "_marker_here", None)
+    told, before = [], len(slept)
+    with pytest.raises(push.SpillWait):
+        push.held_slot(["pytest tests"], "a" * 40, told.append, lambda c: pytest.fail("took a slot here"), p)
+    assert len(slept) == before and "checks --spill-free" in told[-1], "not detached: it hands off at once"
+
+
 def test_a_push_check_sent_back_by_its_spill_host_never_runs_here_when_the_local_fallback_is_off(
         env, tmp_path, monkeypatch):
     """push._run_or_here: with delivery.checks_local_fallback false a spilled check its host sent back and no other

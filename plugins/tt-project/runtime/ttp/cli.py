@@ -4834,6 +4834,13 @@ def _cmd_checks(a) -> None:
         was = checkspill.lift(p, a.spill_back)
         print(f"ttp checks: spill host {a.spill_back} " + ("is back in the spill pool" if was else "was not quarantined"))
         sys.exit(0)
+    if getattr(a, "spill_free", False):
+        from . import checkspill
+        if (p := here()) is None:
+            die("ttp checks --spill-free: not in a project")
+        ok, said = checkspill.free_now(p, p.config())
+        print(f"ttp checks: {said}")
+        sys.exit(0 if ok else 1)
     if getattr(a, "spill_probe", None):
         from . import checkspill
         if (p := here()) is None:
@@ -18094,6 +18101,9 @@ def ttp_parser():
                         "delivery.checks_spill_hosts or a check's own host are taken")
     s.add_argument("--spill-back", metavar="ALIAS",
                    help="run nothing: end spill host ALIAS's quarantine (checkspill.strike_settle) and its strikes")
+    s.add_argument("--spill-free", action="store_true",
+                   help="run nothing: exit 0 when a spill host could take a run now, 1 while none could (the spill "
+                        "pick's gate and ranking; claims nothing, records nothing), for a retry_when")
     s.add_argument("--spill-probe", metavar="ALIAS",
                    help="exit 0 once quarantined spill host ALIAS passed a known-good run of the push branch tip "
                         "(then back in the spill pool), 1 while it runs or failed; starts one detached when none "
