@@ -786,6 +786,14 @@ def _retrying(argv: list[str], tries: int, over=None, route: tuple[list[str], st
     return rc
 
 
+def _far_file(args: list[str], ops: list[int], given: dict) -> str | None:
+    """Where one source sent into a far folder leaves its partial file, else None (not known)."""
+    if len(ops) != 2:
+        return None
+    dst, src = args[ops[-1]].split(":", 1)[1], os.path.basename(args[ops[0]])
+    return dst + src if dst.endswith("/") and src and not {"--partial-dir", "-R", "--relative"} & set(given) else None
+
+
 def run(tool: str, args: list[str]) -> int:
     """Run `tool args` as the module says; the real tool's exit code (the last try's, after retries)."""
     live_env()
@@ -848,9 +856,8 @@ def run(tool: str, args: list[str]) -> int:
     tries = TRIES if tool == "rsync" and not stdin_list else 1
     if tries == 1:   # a copy that cannot resume is not run again after a cut
         route = None
-    elif upload and len(ops) == 2:   # one source into a folder: where its partial file lands on the far side
-        dst, src = args[ops[-1]].split(":", 1)[1], os.path.basename(args[ops[0]])
-        route = (ssh, route[1], dst + src if dst.endswith("/") and src and not {"--partial-dir", "-R", "--relative"} & set(given) else None)
+    elif upload:
+        route = (ssh, route[1], _far_file(args, ops, given))
     if not queue:
         return _retrying(argv, tries, route=route)
     slice_s = _setting(ENV_SLICE, SLICE_S)
