@@ -200,3 +200,32 @@ def test_upgrade_staged_of_a_project_on_another_machine_ships_the_release_staged
     with pytest.raises(SystemExit):
         cli._upgrade_project(a)
     assert shipped == [("--no-refresh", "--stage")]
+
+
+def test_setup_refuses_stage_and_promote_together(env, tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        _staged_setup(env, tmp_path, "--stage", "--promote")
+    assert e.value.code == 2 and "not allowed with argument" in capsys.readouterr().err
+
+
+def test_upgrade_staged_of_a_project_on_another_machine_runs_on_the_shipped_release(env, monkeypatch, tmp_path):
+    """The far project's harness copy may predate --staged: the forwarded upgrade runs on the release ship_runtime
+    staged there; a plain upgrade still runs on the project's own ttp."""
+    import types
+    from ttp import cli, machines
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "ssh").write_text(f'#!/bin/sh\nfor w in "$@"; do last="$w"; done\nprintf "%s\\n" "$last" >> {tmp_path}/ssh.log\n')
+    (stub / "ssh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(cli, "remote_entry", lambda name: {"host": "box-a", "dir": "/srv/work/demo"})
+    monkeypatch.setattr(cli, "local_project", lambda name: None)
+    monkeypatch.setattr(cli, "ship_runtime", lambda host, setup_args=(): "~/.tt-project/lib/9.9.9/bin/ttp")
+    monkeypatch.setattr(machines, "push", lambda host: "")
+    for staged in (True, False):
+        monkeypatch.setattr(sys, "argv", ["ttp", "upgrade", "demo", *(["--staged"] if staged else [])])
+        with pytest.raises(SystemExit) as e:
+            cli._upgrade_project(types.SimpleNamespace(project_dir=None, name="demo", no_refresh=False, staged=staged))
+        assert e.value.code == 0
+    assert (tmp_path / "ssh.log").read_text().splitlines() == [
+        "\"$HOME\"/.tt-project/lib/9.9.9/bin/ttp upgrade demo --staged", "/srv/work/demo/tt-project/harness/bin/ttp upgrade demo"]

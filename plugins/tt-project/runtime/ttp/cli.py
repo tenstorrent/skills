@@ -15347,12 +15347,11 @@ def cmd_setup(a) -> None:
         durable_write(lib / "runtime" / "ttp" / SOURCE_FILE, commit + "\n", sync=False)
         sync_all()    # a reboot now must not leave empty files that upgrades take in as upstream
         # The marker goes first: a daemon check between the two steps must not undo a deliberate downgrade.
-        if stage:       # lib/current does not move: a standing forced mark stays until the promote
-            pass
-        elif is_newer(installed, __version__):    # a deliberate downgrade: daemons must not undo it
-            durable_write(forced_mark(), __version__ + "\n")
-        elif forced_version() != __version__:  # re-running setup of the forced version keeps it forced
-            forced_mark().unlink(missing_ok=True)
+        if not stage:   # a stage leaves lib/current, so a standing forced mark stays until the promote
+            if is_newer(installed, __version__):    # a deliberate downgrade: daemons must not undo it
+                durable_write(forced_mark(), __version__ + "\n")
+            elif forced_version() != __version__:  # re-running setup of the forced version keeps it forced
+                forced_mark().unlink(missing_ok=True)
         if cur.exists() and not cur.is_symlink():
             shutil.rmtree(cur) if cur.is_dir() else cur.unlink()
         from . import release
@@ -15846,10 +15845,11 @@ def _upgrade_project(a) -> Project:
         entry = remote_entry(a.name)
         if entry and not local_project(a.name):
             from . import machines as mm
-            ship_runtime(entry.get("ssh") or entry["host"], (*(("--no-refresh",) if a.no_refresh else ()),
-                                                             *(("--stage",) if a.staged else ())))      # the newer runtime becomes that machine's ttp
+            launcher = ship_runtime(entry.get("ssh") or entry["host"], (*(("--no-refresh",) if a.no_refresh else ()),
+                                                                        *(("--stage",) if a.staged else ())))      # the newer runtime becomes that machine's ttp
             print(mm.push(entry.get("ssh") or entry["host"]))
-            sys.exit(forward(entry, sys.argv[1:]))
+            # --staged runs on the release just staged there: the project's harness copy may predate the flag
+            sys.exit(forward({**entry, "launcher": launcher} if a.staged else entry, sys.argv[1:]))
         p = need(a.name, sys.argv[1:])
     return p
 
@@ -19632,11 +19632,12 @@ def ttp_parser():
     s.add_argument("--no-shortcut", action="store_true",
                    help="remove (and do not install) the plain /tt-project command for Claude Code")
     s.add_argument("--no-refresh", action="store_true", help=NO_REFRESH_HELP)
-    s.add_argument("--stage", action="store_true",
-                   help="install this release but leave lib/current (the shared copy) on the installed one; "
-                        "`ttp upgrade <project> --staged` uses it, `--promote` moves lib/current (a release not "
-                        "newer than the installed one moves it at once); expires after 2 h")
-    s.add_argument("--promote", action="store_true", help="move lib/current onto the staged release")
+    stage = s.add_mutually_exclusive_group()
+    stage.add_argument("--stage", action="store_true",
+                       help="install this release but leave lib/current (the shared copy) on the installed one; "
+                            "`ttp upgrade <project> --staged` uses it, `--promote` moves lib/current (a release not "
+                            "newer than the installed one moves it at once); expires after 2 h")
+    stage.add_argument("--promote", action="store_true", help="move lib/current onto the staged release")
     s.set_defaults(fn=cmd_setup)
 
     s = sub.add_parser("uninstall", help="remove ttp for this user on this machine: stops and removes its services, "
