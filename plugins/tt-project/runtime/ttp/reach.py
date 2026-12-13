@@ -23,6 +23,7 @@ import re
 import shlex
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from . import machine_ledger as ml, machines, netwait, project, redact, sshmux, timefmt
 
@@ -112,8 +113,11 @@ def probe(aliases: list[str], env: dict | None = None, via: dict[str, str] | Non
           now: float | None = None) -> dict:
     """Probe each alias, record and return the answers: `via[alias]` (ssh.reach_cmd) in place of ssh when set."""
     via, details = via or {}, {}
-    got = netwait.reach([a for a in aliases if a not in via], env, details)
-    got.update({a: _run(via[a], env, details.setdefault(a, {})) for a in aliases if a in via})
+    mine = [a for a in dict.fromkeys(aliases) if a in via]
+    with ThreadPoolExecutor(max(1, len(mine))) as ex:   # all at once, beside the ssh pass: one timeout, not one each
+        runs = {a: ex.submit(_run, via[a], env, details.setdefault(a, {})) for a in mine}
+        got = netwait.reach([a for a in aliases if a not in via], env, details)
+        got.update({a: f.result() for a, f in runs.items()})
     record(got, now, details)
     return got
 

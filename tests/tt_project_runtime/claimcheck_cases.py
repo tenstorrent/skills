@@ -533,8 +533,12 @@ def test_a_machine_with_a_reach_cmd_is_probed_by_that_command_and_never_by_ssh(e
     monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None: {n: True for n in names})
     p.set_config("ssh.reach_cmd", {"box-a": "exit 3"})
     d = dm.Daemon(p.base)
-    d._check_hosts(["box-a"], time.time() + 1)
+    d._check_hosts(["box-a", "user@box-a"], time.time() + 1)
     assert d._host_up["box-a"][0] is False and reach.read()["box-a"]["ok"] is False
+    assert d._host_up["user@box-a"][0] is False   # the user@ form uses its alias's command too
+    t0 = time.monotonic()   # the commands run at once: the daemon's loop waits out one, not one each
+    assert reach.probe(["box-a", "box-b"], None, {"box-a": "sleep 1", "box-b": "sleep 1"}) == {"box-a": True, "box-b": True}
+    assert time.monotonic() - t0 < 1.9
 
 
 def test_a_machine_backing_off_after_a_refused_start_is_not_probed_and_reads_as_backing_off(env, tmp_path, monkeypatch):
