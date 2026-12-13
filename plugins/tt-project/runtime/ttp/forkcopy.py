@@ -7,13 +7,11 @@ coordinator session, and forks workers from it: they start with the summary and 
 
 The copy is kept while the coordinator's session has grown less than worker_fork_copy_bytes since it was made
 and it is under worker_fork_copy_age_s old; the coordinator's records as they stand go into the worker's lead
-(ctxfork.disk_block), so an older copy loses nothing that matters. Past half the age the next start also
-rebuilds it, so a build, which is a paid compaction, runs at most once per half age however fast the session
-grows. A start that finds no usable copy starts from the disk block and starts a build: a build never holds the
-daemon's tick, and two never run at once, and no worker waits on a compaction. Only providers with
-`fork_compact` (Claude Code) have one; the rest copy the whole session as before. A start that finds a build
-under way does not wait for it: it starts from disk too. Its state is one file; the build books its cost to the
-ledger through a connection of its own.
+(ctxfork.disk_block). Past half of either limit the next start also rebuilds it. A start that finds no usable
+copy takes the path it took before this module and starts a build: a build never holds the daemon's tick, and
+two never run at once. Only providers with `fork_compact` (Claude Code) have one; the rest copy the whole
+session as before. A start that finds a build under way does not wait for it: it takes that same path. Its state
+is one file; the build books its cost to the ledger through a connection of its own.
 """
 from __future__ import annotations
 
@@ -68,8 +66,7 @@ def _session_bytes(prov, sid: str, env: dict | None, p) -> int:
 
 def usable(p, cfg: dict, prov, env: dict | None, src_id: str, now: float) -> tuple[dict | None, bool]:
     """(the copy a fork may start from, whether to rebuild it now): None when there is none, it was made
-    from another session, its file is gone or the session has outgrown it. A copy that is still usable is
-    rebuilt only once it is past half its age, so builds are spaced by it."""
+    from another session, its file is gone or the session has outgrown it."""
     st = read_copy_state(p)
     lim = copy_limits(cfg)
     copy = st.get("copy")
@@ -77,8 +74,9 @@ def usable(p, cfg: dict, prov, env: dict | None, src_id: str, now: float) -> tup
         return None, True
     grown = _session_bytes(prov, src_id, env, p) - int(st.get("src_size") or 0)
     age = now - as_float(st.get("built"), 0)
-    ok = 0 <= grown <= lim["bytes"] and age <= lim["age_s"]
-    return (st if ok else None), (not ok or age > lim["age_s"] / 2)
+    if grown < 0 or grown > lim["bytes"] or age > lim["age_s"]:
+        return None, True
+    return st, grown > lim["bytes"] / 2 or age > lim["age_s"] / 2
 
 
 def building(p, now: float) -> bool:

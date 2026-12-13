@@ -387,7 +387,7 @@ def test_coordsession_the_retired_mode_key_is_refused_and_absent_from_the_defaul
                                                    "worker_fork_max_age_h": 12,
                                                    "worker_fork_other_model_tokens": 8000, "worker_chat_chars": 8000,
                                                    "worker_delta_chars": 3500,
-                                                   "worker_fork_copy": True, "worker_fork_copy_bytes": 16_000_000,
+                                                   "worker_fork_copy": True, "worker_fork_copy_bytes": 200000,
                                                    "worker_fork_copy_age_s": 3600,
                                                    "worker_lane": True, "worker_lane_idle_s": 240, "worker_lane_max": 8}
     assert not {"thread_warm_min", "thread_max_turns"} & set(p.config()["coordinator"])

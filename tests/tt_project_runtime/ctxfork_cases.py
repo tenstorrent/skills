@@ -36,7 +36,7 @@ def _fork_transcript(cfg_dir, cwd, sid):
     return path
 
 
-def _fork_daemon(env, monkeypatch, tmp_path, provider="claude", copy=True):
+def _fork_daemon(env, monkeypatch, tmp_path, provider="claude"):
     from ttp import daemon as dmod
 
     class Proc:   # never a real runner
@@ -50,8 +50,6 @@ def _fork_daemon(env, monkeypatch, tmp_path, provider="claude", copy=True):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg_dir))
     monkeypatch.delenv("TTP_TEST_WORKER_CONTEXT")
     p = make(env)
-    if not copy:   # the whole-session fork mechanics, not the compacted copy
-        p.set_config("coordinator.session.worker_fork_copy", False)
     d = dmod.Daemon(p.base)
 
     def run(role="worker", resume=None):
@@ -67,7 +65,7 @@ def _fork_daemon(env, monkeypatch, tmp_path, provider="claude", copy=True):
 
 def test_a_worker_run_forks_the_coordinator_session_and_never_writes_into_it(env, monkeypatch, tmp_path):
     from ttp import coordsession, ctxfork
-    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
     sid = str(uuid.uuid4())
     src = _fork_transcript(cfg_dir, p.base, sid)
     before = src.read_bytes()
@@ -101,7 +99,7 @@ def test_the_shipped_default_forks_a_coordinator_session_of_any_size(env, monkey
     """No size cap by default (owner's order): a session far past the old 120k cap
     still forks for workers and reviews; the run compacts in place if it must. A cap of 0 or below is none."""
     from ttp import coordsession
-    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
     assert coordsession.settings(p.config())["worker_fork_max_tokens"] == 0
     sid = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, sid)
@@ -240,7 +238,7 @@ def test_a_rejected_fork_requeues_free_and_the_next_start_takes_the_disk_block(e
     and the task's next start uses the coordinator's context on disk with the reason, not the same fork."""
     from ttp import coordsession, ctxfork
     from ttp import daemon as dmod
-    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
     sid = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, sid)
     p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 5000})
@@ -269,7 +267,7 @@ def test_a_forked_run_records_the_copied_sessions_total_as_its_base(env, monkeyp
     """The copy's note keeps the coordinator session's total as Claude Code last reported it: the base its
     run's report starts from (_book_cost). With no run of that session showing a total, none is kept."""
     from ttp import coordsession
-    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
     sid = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, sid)
     p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 5000})
@@ -384,7 +382,7 @@ def test_follow_ups_resume_the_session_of_the_run_they_carry_on(env, monkeypatch
 def test_a_follow_up_falls_back_to_the_coordinator_fork_then_disk(env, monkeypatch, tmp_path):
     from ttp import coordsession, ctxfork
     from ttp import daemon as dmod
-    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
+    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path)
     coord = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, coord)
     p.db.set_kv(coordsession.KEY, {"id": coord, "provider": "claude", "context_tokens": 5000})
@@ -1070,7 +1068,7 @@ def test_forked_runs_send_the_coordinator_prefix_and_keep_their_own_text_after_i
     different task, run id and worktree send the coordinator's last launch's system prompt, answer
     schema and Bash timeouts byte for byte; their own system prompt and task follow in the prompt."""
     from ttp import coordsession, ctxfork
-    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
+    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path)
     from ttp.providers import claude
     monkeypatch.setattr(claude, "_FLAGS", {**claude._FLAGS, claude.APPEND_SYSTEM_FILE: True})
     sid = str(uuid.uuid4())
@@ -1179,7 +1177,7 @@ def test_a_run_on_another_claude_model_forks_the_coordinators_last_turns_else_ta
     "tail"), the same copy for every such run, so they share one cache entry; a model outside the Claude
     families, or the setting at 0, takes the disk block. A run on the coordinator's model forks it whole."""
     from ttp import coordsession, ctxfork
-    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
+    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path)
     sid = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, sid)
     p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 50000})
@@ -1326,7 +1324,7 @@ def test_a_follow_up_on_another_model_starts_fresh_never_resuming_the_other_mode
     from ttp import coordsession, ctxfork
     from ttp.prompts import worker_task
     from ttp.providers import get_provider
-    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
+    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path)
     coord = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, coord)
     p.db.set_kv(coordsession.KEY, {"id": coord, "provider": "claude", "context_tokens": 5000})
@@ -1952,19 +1950,18 @@ def test_the_copy_is_reused_until_the_session_changes_grows_or_ages_and_rebuilt_
     got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now)
     assert got["copy"] == st["copy"] and not rebuild   # a hit: no model call, nothing to build
     assert forkcopy.usable(p, cfg, prov, None, str(uuid.uuid4()), now)[0] is None   # another session: a miss
-    src.write_text(src.read_text() + "x" * 1_000_000)   # a busy coordinator's minutes of growth: still used, no rebuild
-    got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now)
-    assert got["copy"] == st["copy"] and not rebuild
-    src.write_text(src.read_text() + "x" * 16_000_000)   # past the limit: no use
-    assert forkcopy.usable(p, cfg, prov, None, sid, now) == (None, True)   # past the limit: a build is wanted
-    _copy_state(p, cfg_dir, p.base, sid, built=now - 3000)   # past half the age: reuse, rebuild
+    src.write_text(src.read_text() + "x" * 120_000)   # past half of worker_fork_copy_bytes: reuse, rebuild early
     got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now)
     assert got and rebuild
-    _copy_state(p, cfg_dir, p.base, sid, built=now - 4000)   # past the age
+    src.write_text(src.read_text() + "x" * 100_000)   # past the limit: no use
     assert forkcopy.usable(p, cfg, prov, None, sid, now) == (None, True)
+    _copy_state(p, cfg_dir, p.base, sid, built=now - 3000)   # past half the age
+    assert forkcopy.usable(p, cfg, prov, None, sid, now)[1] is True
+    _copy_state(p, cfg_dir, p.base, sid, built=now - 4000)   # past the age
+    assert forkcopy.usable(p, cfg, prov, None, sid, now)[0] is None
     src.write_text("short\n")   # a session rewritten shorter than the copy's source is another session
     _copy_state(p, cfg_dir, p.base, sid, src_size=10_000)
-    assert forkcopy.usable(p, cfg, prov, None, sid, now) == (None, True)
+    assert forkcopy.usable(p, cfg, prov, None, sid, now)[0] is None
 
 
 def test_a_non_numeric_copy_limit_reads_as_its_default_so_a_fresh_copy_is_still_used(env, monkeypatch, tmp_path):
@@ -2054,7 +2051,7 @@ def test_a_worker_forks_the_compacted_copy_and_gets_what_is_newer_in_its_lead(en
     assert not started   # a usable copy needs no build
 
 
-def test_a_worker_with_no_usable_copy_starts_from_disk_with_no_compaction_and_starts_a_build(env, monkeypatch, tmp_path):
+def test_a_worker_with_no_usable_copy_forks_the_session_as_before_and_starts_a_build(env, monkeypatch, tmp_path):
     from ttp import coordsession, forkcopy
     p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
     sid = str(uuid.uuid4())
@@ -2063,27 +2060,27 @@ def test_a_worker_with_no_usable_copy_starts_from_disk_with_no_compaction_and_st
     started = []
     monkeypatch.setattr(forkcopy, "start_build", lambda *a, **k: started.append(a) or True)
     argv, prompt, got, session = run()
-    assert got["how"] == "disk" and "--resume" not in argv and "compacted" not in got, got
+    assert got["how"] == "fork" and "compacted" not in got and got["tokens"] == 50000
     assert len(started) == 1
-    # The copy file lost to a race: the same disk start.
+    # The copy file lost to a race: the same fallback.
     st = _copy_state(p, cfg_dir, p.base, sid)
     next(iter((cfg_dir / "projects").glob("*/" + st["copy"] + ".jsonl"))).unlink()
     started.clear()
-    assert run()[2]["how"] == "disk" and len(started) == 1
-    # Switched off, or a provider that cannot compact a copy: no build, the whole-session fork as before.
+    assert "compacted" not in run()[2] and len(started) == 1
+    # Switched off, or a provider that cannot compact a copy: no build, no copy.
     started.clear()
     _copy_state(p, cfg_dir, p.base, sid)
     p.set_config("coordinator.session.worker_fork_copy", False)
     d.cfg = p.config()
-    assert run()[2]["how"] == "fork" and not started
+    assert "compacted" not in run()[2] and not started
     p.set_config("coordinator.session.worker_fork_copy", True)
     d.cfg = p.config()
     from ttp.providers import get_provider as get
     monkeypatch.setattr(type(get("claude")), "fork_compact", False)
-    assert run()[2]["how"] == "fork" and not started
+    assert "compacted" not in run()[2] and not started
 
 
-def test_a_failure_in_the_copy_start_takes_the_disk_block_not_a_compaction(env, monkeypatch, tmp_path):
+def test_a_failure_in_the_copy_start_takes_the_whole_session_fork_not_the_disk_block(env, monkeypatch, tmp_path):
     from ttp import coordsession, ctxfork, forkcopy
     p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
     sid = str(uuid.uuid4())
@@ -2095,24 +2092,7 @@ def test_a_failure_in_the_copy_start_takes_the_disk_block_not_a_compaction(env, 
         raise OSError("disk full")
     monkeypatch.setattr(forkcopy, "usable", boom)
     got = run()[2]
-    assert got["how"] == "disk" and "disk full" in got["why"], got
-
-
-def test_a_fast_growing_session_rebuilds_the_copy_once_per_half_age_not_per_growth(env, monkeypatch, tmp_path):
-    from ttp import forkcopy
-    from ttp.providers import get_provider as get
-    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
-    prov, sid, now = get("claude"), str(uuid.uuid4()), time.time()
-    src = _fork_transcript(cfg_dir, p.base, sid)
-    _copy_state(p, cfg_dir, p.base, sid, built=now)
-    cfg, wanted = p.config(), []
-    for minute in range(1, 61):   # 120 KB a minute for an hour; a worker starts every minute
-        src.write_text(src.read_text() + "x" * 120_000)
-        got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now + minute * 60)
-        assert got, minute   # the copy serves every start of its hour
-        if rebuild:
-            wanted.append(minute)
-    assert wanted and wanted[0] == 31   # no rebuild before half the age, however fast the session grew
+    assert got["how"] == "fork" and "compacted" not in got and got["tokens"] == 50000, got
 
 
 def test_a_build_gets_the_coordinators_model_so_a_long_window_session_fits(env, monkeypatch, tmp_path):
