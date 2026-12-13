@@ -516,3 +516,15 @@ def test_a_task_told_only_for_answering_the_orders_chat_is_told_whose_order_it_i
     steer = (asker_dir / "steer.md").read_text()
     assert f"the order is for task #{owner}; act only where it touches yours" in steer, steer
     assert "user's words (verbatim):\n> stop the soak after this cell" in steer
+
+
+def test_an_order_text_cut_at_record_time_says_so_in_what_the_workers_are_told(env, tmp_path):
+    from ttp import coordinator as coord, obligations
+    p = make(env)
+    owner, owner_dir = _order_run(p, tmp_path, "soak")
+    msg = _order_msg(p, "stop the soak")
+    long_text = "x" * (obligations.TEXT_MAX + 80)
+    assert coord.apply(p, [{"type": "obligation", "order": msg, "text": long_text, "owners": [owner],
+                            "action_class": "read"}]) == []
+    steer = (owner_dir / "steer.md").read_text()
+    assert f"{'x' * obligations.TEXT_MAX} [cut at {obligations.TEXT_MAX} chars]" in steer, steer

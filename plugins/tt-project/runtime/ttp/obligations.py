@@ -2555,6 +2555,12 @@ def open_order(db, message: int) -> dict | None:
                  if _open(x) and (x.get("promise") or {}).get("order") == int(message)), None)
 
 
+def _order_text(text) -> str:
+    """An order's recorded text, one line, cut at TEXT_MAX with the cut said so."""
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= TEXT_MAX else text[:TEXT_MAX].rstrip() + f" [cut at {TEXT_MAX} chars]"
+
+
 def add_order(p, text: str, message: int, owners=(), due=None, start_by=None, action_class: str | None = None,
               chat: str | None = None, now: float | None = None, reason: str | None = None) -> str:
     """Record the order user message `message` carries, or update the open one recorded for it. Returns
@@ -2562,7 +2568,7 @@ def add_order(p, text: str, message: int, owners=(), due=None, start_by=None, ac
     order is re-read by its intent once that reason is gone (oldorders.py)."""
     from . import oldorders, replan, timefmt
     now = time.time() if now is None else now
-    text = " ".join(str(text or "").split())[:TEXT_MAX]
+    text = _order_text(text)
     if not text:
         raise ValueError("an order needs `text`: what the user asked for")
     if action_class not in ORDER_CLASSES:

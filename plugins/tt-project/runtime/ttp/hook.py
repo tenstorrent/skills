@@ -518,10 +518,11 @@ def post_tool_use(payload: dict) -> tuple[dict | None, Callable[[], None] | None
     return out, lambda: [mark() for mark in marks]
 
 
-def _unread_update_block(rd: Path, payload: dict) -> tuple[dict, Callable[[], None]] | None:
+def _unread_update_block(rd: Path, payload: dict, problem: str | None) -> tuple[dict, Callable[[], None]] | None:
     """An update appended after the worker's last tool call, handed over at Stop in place of ending the run:
     blocked once per update, marked seen only after the block is returned, never when `stop_hook_active` is
-    set or after MAX_STOP_BLOCKS such blocks."""
+    set or after MAX_STOP_BLOCKS such blocks. While the hand-off is missing or invalid (`problem`), the block
+    also asks for it and counts as one of the hand-off blocks, so the next stop is not left unguarded."""
     if payload.get("stop_hook_active"):
         return None
     try:
@@ -532,10 +533,26 @@ def _unread_update_block(rd: Path, payload: dict) -> tuple[dict, Callable[[], No
     if not text or held >= MAX_STOP_BLOCKS:
         return None
 
+    reason = update_context(text) + (f"\n\n{_handoff_refusal(problem)}" if problem else "")
+
     def mark() -> None:
         mark_seen(rd, offset)
         (rd / STOP_UPDATES_FILE).write_text(str(held + 1))
-    return {"decision": "block", "reason": update_context(text)}, mark
+        if problem:
+            (rd / STOP_BLOCKS_FILE).write_text(str(_stop_blocks(rd) + 1))
+    return {"decision": "block", "reason": reason}, mark
+
+
+def _stop_blocks(rd: Path) -> int:
+    try:
+        return int((rd / STOP_BLOCKS_FILE).read_text())
+    except (OSError, ValueError):
+        return 0
+
+
+def _handoff_refusal(problem: str) -> str:
+    return (f"tt-project: {problem}. Write your hand-off to $TTP_RUN_DIR/{RESULT_FILE} "
+            f"(the Handoff section of your instructions), then stop.")
 
 
 def stop(payload: dict) -> tuple[dict | None, Callable[[], None] | None]:
@@ -547,9 +564,9 @@ def stop(payload: dict) -> tuple[dict | None, Callable[[], None] | None]:
             or payload.get("agent_id")):
         return None, None
     rd = Path(run_dir)
-    if told := _unread_update_block(rd, payload):
-        return told
     problem = handoff_problem(rd / RESULT_FILE)
+    if told := _unread_update_block(rd, payload, problem):
+        return told
     if not problem:
         from . import handoffcheck
         try:
@@ -565,15 +582,10 @@ def stop(payload: dict) -> tuple[dict | None, Callable[[], None] | None]:
         return ({"decision": "block", "reason": why} if why else None), told
     if payload.get("stop_hook_active"):
         return None, None
-    try:
-        blocks = int((rd / STOP_BLOCKS_FILE).read_text())
-    except (OSError, ValueError):
-        blocks = 0
+    blocks = _stop_blocks(rd)
     if blocks >= MAX_STOP_BLOCKS:
         return None, None
-    return ({"decision": "block",
-             "reason": f"tt-project: {problem}. Write your hand-off to $TTP_RUN_DIR/{RESULT_FILE} "
-                       f"(the Handoff section of your instructions), then stop."},
+    return ({"decision": "block", "reason": _handoff_refusal(problem)},
             lambda: (rd / STOP_BLOCKS_FILE).write_text(str(blocks + 1)))
 
 

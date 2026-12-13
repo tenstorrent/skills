@@ -485,3 +485,14 @@ def test_an_unread_update_never_blocks_a_stop_hook_active_stop_or_more_than_the_
         assert _hook_call(monkeypatch, "Stop", {})["decision"] == "block"
     steer.write_text(steer.read_text() + "one more\n")
     assert _hook_call(monkeypatch, "Stop", {}) is None, "capped at MAX_STOP_BLOCKS: it never loops"
+
+
+def test_an_unread_update_at_stop_with_no_handoff_also_asks_for_it_and_the_next_stop_is_still_guarded(
+        monkeypatch, tmp_path):
+    run_dir = _guard_run(monkeypatch, tmp_path)
+    (run_dir / "steer.md").write_text("stop the soak after this cell\n")
+    out = _hook_call(monkeypatch, "Stop", {})
+    assert "stop the soak after this cell" in out["reason"] and "Write your hand-off" in out["reason"]
+    assert _hook_call(monkeypatch, "Stop", {"stop_hook_active": True}) is None   # the cap holds
+    assert _hook_call(monkeypatch, "Stop", {})["decision"] == "block", "one hand-off block was used, one is left"
+    assert _hook_call(monkeypatch, "Stop", {}) is None
