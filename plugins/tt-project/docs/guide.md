@@ -5650,8 +5650,9 @@ Workers can read Slack links you paste, using your Slack connector if you have o
   place inside that session if it must; `worker_fork_max_tokens` above 0 caps the size (default 0: no
   cap). On Claude Code the harness compacts one copy of the coordinator's session in the
   background and forks workers from that summary, so none compacts at its start (22-130 s each); the
-  copy is kept while the session has grown under `worker_fork_copy_bytes` and it is under
-  `worker_fork_copy_age_s` old, a start with no usable copy forks the whole session as before, and
+  copy is kept while the session has grown under `worker_fork_copy_bytes` (16 MB) and it is under
+  `worker_fork_copy_age_s` old, and is rebuilt once past half that age (never more often); a start with
+  no usable copy starts from the disk block (3-6 s) while a build runs, never from a foreground compaction, and
   `worker_fork_copy` false turns it off. The copy works where the run's provider saves sessions in the coordinator's format: Claude Code
   and the chat provider (which runs Claude Code) fork a Claude Code coordinator's session, Codex a Codex
   coordinator's rollout. The coordinator's own session is never written. Otherwise, and always on Cursor,

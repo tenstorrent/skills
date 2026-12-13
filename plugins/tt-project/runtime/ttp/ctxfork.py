@@ -546,8 +546,8 @@ def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: 
             gap = f"resume failed: {type(e).__name__}: {e}"[:200]
         try:
             got = _copy_start(p, cfg, prov, provider, cwd, env, now, task, model, gap)
-        except Exception:   # the copy is an optimisation: any failure takes the whole-session fork
-            got = None
+        except Exception as e:   # the copy is an optimisation: a failure starts from disk, never a compaction
+            got = on_disk(p, cfg, f"copy start failed: {type(e).__name__}: {e}"[:200], now)
         if got:
             return got
         try:
@@ -576,8 +576,9 @@ COPY_NOTE = ("The history above is the coordinator's session compacted into a su
 
 def _copy_start(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: float, task: int | None,
                 model: str | None, gap: str) -> dict | None:
-    """A fork of the compacted copy of the coordinator's session (forkcopy.py), or None: the caller then forks
-    the session itself. A start with no usable copy starts one's build in the background. Any model of a
+    """A fork of the compacted copy of the coordinator's session (forkcopy.py), or the disk block while there
+    is none (its build runs in the background, so no worker waits on a compaction), or None when the copy is
+    off or the start cannot fork: the caller then forks the session itself. Any model of a
     Claude family takes the copy: it holds a few thousand tokens, so its cache is no reason to hold another
     model back."""
     if not (getattr(prov, "fork_compact", False) and forkcopy.copy_limits(cfg)["on"]) or _fork_rejected(p, task, "fork"):
@@ -592,12 +593,13 @@ def _copy_start(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, n
     got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now)
     if rebuild:
         forkcopy.start_build(p, prov, None, sid, now, coord_model(p))
+    note = f"; no resume: {gap}" if gap else ""
     if not got:
-        return None
+        return on_disk(p, cfg, "no usable compacted copy of the session yet; one is building" + note, now)
     new = new_session_id()
-    if prov.start_from_session(str(st.get("provider") or provider), str(got["copy"]), cwd, env, new,
-                               src_cwd=str(p.base)):
-        return None
+    if why := prov.start_from_session(str(st.get("provider") or provider), str(got["copy"]), cwd, env, new,
+                                      src_cwd=str(p.base)):
+        return on_disk(p, cfg, f"compacted copy not forkable: {why}" + note, now)
     age = f"{max(now - as_float(got.get('built'), now), 0) / 60:.0f} min"
     intro = COPY_NOTE.format(age=age) + "From the harness's records: "
     return {"how": "fork", "why": f"compacted copy {str(got['copy'])[:8]} of session {sid[:8]}"
