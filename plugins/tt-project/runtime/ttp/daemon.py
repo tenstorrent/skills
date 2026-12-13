@@ -16548,7 +16548,10 @@ class Daemon:
         release.note_push_hold(self.p, d["key"], why)
         if why.startswith(release.HELD_BY_USER):   # skipped while it stands; checked again as its time ends
             hold = release.upgrade_hold(self.p.name, probe=False) or {}
-            self._release_due = min(self._release_due, float(hold.get("until") or self._release_due) + 1)
+            due = float(hold.get("until") or self._release_due) + 1
+            if hold.get("probe") or hold.get("jobs"):    # their end is looked for, not timed
+                due = now + release.HELD_RECHECK_S
+            self._release_due = min(self._release_due, due)
             if why != getattr(self, "_release_user_hold", ""):
                 self._release_user_hold = why
                 log(self.p, f"automatic upgrade to {d['installed']} skipped: {why}")

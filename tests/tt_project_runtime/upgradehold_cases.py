@@ -580,6 +580,68 @@ def test_a_release_hold_probe_ends_it_and_every_hold_has_a_bounded_end(env, tmp_
         release.set_hold("alpha", " ", time.time() + 60)
 
 
+def _end_task(p, tid):
+    p.db.x("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+
+
+def test_a_hold_on_a_task_holds_the_auto_upgrade_and_ends_itself_when_the_task_ends(env, monkeypatch, capsys):
+    from ttp import cli, release
+    p, d, launches = _release_daemon(env, monkeypatch)
+    t = p.db.add_task("Device run", "x", kind="work", tier="standard", origin="coordinator")
+    cli.main(["upgrade", p.name, "--hold", "--until-job", f"task:{t}", "--why", "device job"])
+    out = capsys.readouterr().out
+    assert f"its jobs task:{t} have ended (at the latest" in out
+    d.check_release()
+    assert launches == [] and _harness_commit(p) == "aaaa1111"
+    assert release.upgrade_hold(p.name) and release.upgrade_hold(p.name)["timed"] is False
+    assert d._release_due <= time.time() + release.HELD_RECHECK_S + 1, "looked at again soon, not when it expires"
+    with pytest.raises(SystemExit) as e:
+        cli.main(["upgrade", p.name])
+    assert e.value.code == 75, "the deployer's upgrade is skipped too"
+    _end_task(p, t)
+    assert release.upgrade_hold(p.name) is None and release.hold_reason(p, release.drift(p)) == ""
+    assert p.name not in json.loads(release.holds_path().read_text())
+    d._release_due = 0
+    d.check_release()
+    assert launches == [p.base] and _harness_commit(p) == "bbbb2222"
+
+
+def test_a_hold_on_jobs_holds_while_any_one_still_runs(env, monkeypatch, tmp_path):
+    from ttp import boundedchild, detach, release
+    p = make(env)
+    t = p.db.add_task("Device run", "x", kind="work", tier="standard", origin="coordinator")
+    job = tmp_path / "soak"
+    job.with_name("soak.rc").write_text("")
+    states = {"soak": ("running", "")}
+    monkeypatch.setattr(detach, "state", lambda rc: states.get(Path(rc).stem, ("ended", "0")))
+    slurm = {"rc": 0, "out": "RUNNING\n", "err": ""}
+    monkeypatch.setattr(boundedchild, "run", lambda argv, timeout, **kw: boundedchild.Result(**slurm))
+    release.set_hold(p.name, "device jobs", jobs=[f"task:{t}", f"detach:{job}", "slurm:4242"], base=str(p.base))
+    _end_task(p, t)
+    assert release.upgrade_hold(p.name), "the detach job and the slurm job still run"
+    states["soak"] = ("ended", "0")
+    assert release.upgrade_hold(p.name), "the slurm job still runs"
+    slurm.update(rc=1, out="", err="slurm_load_jobs error: Unable to contact slurm controller")
+    assert release.upgrade_hold(p.name), "a job that cannot be read counts as live"
+    slurm.update(rc=1, out="", err="slurm_load_jobs error: Invalid job id specified")
+    assert release.upgrade_hold(p.name) is None, "every named job is over"
+
+
+def test_a_hold_on_jobs_is_refused_for_a_job_that_does_not_exist_and_still_expires(env, tmp_path):
+    from ttp import release
+    p = make(env)
+    for bad in ("task:99999", "task:x", "detach:" + str(tmp_path / "nope"), "slurm:abc", "job:1", "42"):
+        with pytest.raises(ValueError):
+            release.set_hold(p.name, "x", jobs=[bad], base=str(p.base))
+    t = p.db.add_task("Device run", "x", kind="work", tier="standard", origin="coordinator")
+    h = release.set_hold(p.name, "x", jobs=[f"task:{t}"], base=str(p.base))
+    assert h["until"] <= time.time() + release.HOLD_MAX_S + 1, "a job hold alone still has a hard end"
+    holds = json.loads(release.holds_path().read_text())
+    holds[p.name]["until"] = time.time() - 1
+    release.holds_path().write_text(json.dumps(holds))
+    assert release.upgrade_hold(p.name) is None, "an expired hold is ignored while its job still runs"
+
+
 def test_ttp_upgrade_hold_refuses_plain_upgrades_and_override_is_logged(env, monkeypatch, capsys):
     from ttp import cli, release
     p, d, launches = _release_daemon(env, monkeypatch)

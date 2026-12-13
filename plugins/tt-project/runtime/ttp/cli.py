@@ -15479,23 +15479,27 @@ def _hold_words(p: Project) -> list[str]:
             f'on a freeze, demo or hold)' for m in newest]
 
 
+def _hold_args(a) -> bool:
+    return bool(a.hold or a.release or a.until or a.until_probe or a.until_job or a.why)
+
+
 def _release_hold(p: Project, a) -> None:
-    """`ttp upgrade <name> --hold --until <time> | --until-probe <cmd> --why <text>`, or `--release`: set or
-    lift the project's release hold in this host's tt-project home (release.set_hold)."""
+    """`ttp upgrade <name> --hold --until <time> | --until-probe <cmd> | --until-job <kind:id> --why <text>`,
+    or `--release`: set or lift the project's release hold in this host's tt-project home (release.set_hold)."""
     from . import ends, release
     if a.release:
-        if a.hold or a.until or a.until_probe or a.why:
-            die("--release takes no --hold, --until, --until-probe or --why")
+        if a.hold or a.until or a.until_probe or a.until_job or a.why:
+            die("--release takes no --hold, --until, --until-probe, --until-job or --why")
         gone = release.lift_hold(p.name)
         print(f"{p.name}: release hold lifted ({gone.get('why')})" if gone else f"{p.name}: no release hold was set")
         return
     if not a.hold:
-        die("--until, --until-probe and --why go with --hold")
+        die("--until, --until-probe, --until-job and --why go with --hold")
     for line in _hold_words(p):
         print(line)
     try:
         until = ends.parse_expires(a.until, what="--until", max_s=release.HOLD_MAX_S, where=p) if a.until else None
-        h = release.set_hold(p.name, a.why or "", until, a.until_probe or "")
+        h = release.set_hold(p.name, a.why or "", until, a.until_probe or "", jobs=a.until_job or (), base=str(p.base))
     except ValueError as e:
         die(str(e))
     print(f"{p.name}: release {release.hold_text(h, p)}. Its automatic upgrade, deploy takeovers and `ttp upgrade` "
@@ -15532,7 +15536,7 @@ def _parent_command() -> str:
 
 def _upgrade_mode(a) -> str:
     mode = ("auto" if a.auto else "apply" if a.apply is not None else "takeover" if a.take_over_from else
-            "hold" if (a.hold or a.release or a.until or a.until_probe or a.why) else "plain")
+            "hold" if _hold_args(a) else "plain")
     return mode + ("+override-hold" if a.override_hold else "")
 
 
@@ -15860,7 +15864,7 @@ def cmd_upgrade(a) -> None:
     _line_buffered(sys.stdout)   # a caller's time limit kills this run: its progress must already be out
     p = _upgrade_project(a)
     _log_upgrade_invoker(p, a)
-    if a.hold or a.release or a.until or a.until_probe or a.why:
+    if _hold_args(a):
         return _release_hold(p, a)
     _upgrade_holds(p, a)
     bridge_rc = _refresh_local_services(a)
@@ -19579,8 +19583,11 @@ def ttp_parser():
     s.add_argument("--hold", action="store_true",
                    help="keep the project on its current release: its automatic upgrade, deploy takeovers and a "
                         "plain `ttp upgrade` skip it until --until and/or --until-probe; needs --why")
-    s.add_argument("--until", metavar="TIME",
+    s.add_argument("--until", "--expires", metavar="TIME",
                    help="with --hold: when it ends, a delay (12h, 3d) or an ISO time, at most 7 days away")
+    s.add_argument("--until-job", metavar="KIND:ID", action="append",
+                   help="with --hold: a job of this project the hold covers (task:<id>, detach:<job path> or "
+                        "slurm:<job id>), repeatable; the hold ends once none of them is live")
     s.add_argument("--until-probe", metavar="CMD",
                    help="with --hold: a read-only shell probe; exit 0 ends the hold (it ends after 7 days anyway)")
     s.add_argument("--why", help="with --hold: the reason, shown in status and `ttp deployed`")

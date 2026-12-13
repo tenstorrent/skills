@@ -1012,7 +1012,7 @@ def copy_failed(p: Project, e: BaseException) -> bool:
     return True
 
 
-HOLDS_FILE = "upgrade-holds.json"   # in HOME_DIR: {name: {why, until, probe, cwd, set}}, this host's release holds
+HOLDS_FILE = "upgrade-holds.json"   # in HOME_DIR: {name: {why, until, probe, jobs, base, cwd, set}}, this host's release holds
 HOLD_MAX_S = 7 * 86400   # every release hold ends within this, a probe-ended one too
 HOLD_PROBE_S = 20        # a hold's end probe runs at most this long; a slow or failing one keeps the hold
 HELD_BY_USER = "release "   # hold_reason's line for a release hold starts so: "release held: <why> until <end>"
@@ -1044,25 +1044,28 @@ def _edit_holds(change) -> dict:
 
 
 def set_hold(name: str, why: str, until: float | None = None, probe: str = "", cwd: str = "",
-             now: float | None = None) -> dict:
+             now: float | None = None, jobs: list[str] | tuple = (), base: str = "") -> dict:
     """Hold project `name` on its current release: its daemon's automatic upgrade, the deploy loop's takeover
-    and a plain `ttp upgrade` skip it until `until` (at most HOLD_MAX_S away) or until `probe` exits 0 (run
-    from `cwd`), whichever comes first; a probe alone still ends at HOLD_MAX_S. Stored in this host's
-    tt-project home, never in the project's own state or config. Replaces an earlier hold of `name`."""
+    and a plain `ttp upgrade` skip it until `until` (at most HOLD_MAX_S away), until `probe` exits 0 (run
+    from `cwd`) or until none of its named `jobs` (_job_spec; the project at `base`) is live, whichever comes
+    first; a probe or jobs alone still end at HOLD_MAX_S. Stored in this host's tt-project home, never in the
+    project's own state or config. Replaces an earlier hold of `name`."""
     from . import ends
     now = time.time() if now is None else now
     why = " ".join(str(why or "").split())
     if not why:
         raise ValueError("a release hold needs --why: the reason the user or status reads")
-    if until is None and not probe:
-        raise ValueError("a release hold needs an end: --until <time> and/or --until-probe <command>")
+    if until is None and not probe and not jobs:
+        raise ValueError("a release hold needs an end: --until <time>, --until-probe <command> and/or "
+                         "--until-job <kind:id>")
     if until is not None and not now < until <= now + HOLD_MAX_S + 60:
         raise ValueError(f"a release hold ends ahead of now and at most {HOLD_MAX_S // 86400} days away")
     if probe:
         ends.check_sh(probe, "--until-probe")
         ends.check_not_trivial(probe, "--until-probe")
+    jobs = [_job_spec(j, base) for j in jobs]
     rec = {"why": why[:300], "until": until if until is not None else now + HOLD_MAX_S, "set": now,
-           "probe": probe, "cwd": cwd or os.getcwd(), "timed": until is not None}
+           "probe": probe, "jobs": jobs, "base": base, "cwd": cwd or os.getcwd(), "timed": until is not None}
     _edit_holds(lambda h: h.__setitem__(name, rec))
     return rec
 
@@ -1080,14 +1083,63 @@ def _probe_over(probe: str, cwd: str) -> bool:
                             stderr="devnull").rc == 0
 
 
+JOB_KINDS = ("task", "detach", "slurm")
+SLURM_LIVE = "PENDING,RUNNING,COMPLETING,CONFIGURING,SUSPENDED,REQUEUED,REQUEUE_HOLD,RESIZING,SIGNALING,STAGE_OUT"
+
+
+def _job_spec(spec: str, base: str) -> str:
+    """One `--until-job` value, normalised: `task:<id>` (a task of the held project), `detach:<job path or
+    name>` (a `ttp detach` job; stored as its path) or `slurm:<job id>`. A task or detach job that does not
+    exist is refused, so a typo never ends the hold at once."""
+    from . import detach
+    kind, _, ref = str(spec).strip().partition(":")
+    if kind == "task" and ref.isdigit():
+        if not (base and Project(Path(base)).db.task(int(ref))):
+            raise ValueError(f"--until-job {spec!r}: this project has no task #{ref}")
+        return f"task:{int(ref)}"
+    if kind == "detach" and ref:
+        rc = detach.job_rc(detach.resolve_check(ref))
+        if not detach.recorded(rc):
+            raise ValueError(f"--until-job {spec!r}: no detached job is recorded there")
+        return f"detach:{os.path.abspath(rc)}"
+    if kind == "slurm" and ref.isdigit():
+        return f"slurm:{ref}"
+    raise ValueError(f"--until-job {spec!r}: use task:<id>, detach:<job path> or slurm:<job id>")
+
+
+def _job_live(spec: str, base: str) -> bool:
+    """Whether the job `spec` (_job_spec) still runs or waits. A job that cannot be read counts as live:
+    the hold's hard end is the only thing that ends it then."""
+    from . import boundedchild, detach
+    from .db import TERMINAL_TASK_STATES
+    kind, _, ref = spec.partition(":")
+    try:
+        if kind == "task":
+            t = Project(Path(base)).db.task(int(ref))
+            return bool(t) and t["status"] not in TERMINAL_TASK_STATES
+        if kind == "detach":
+            return detach.state(Path(ref))[0] in ("running", "queued")
+        r = boundedchild.run(["squeue", "-h", "-j", ref, "-t", SLURM_LIVE, "-o", "%T"], HOLD_PROBE_S)
+        if r.rc == 0:
+            return bool(str(r.out).strip())
+        return not (r.rc and "Invalid job id" in str(r.err))   # a job slurm no longer knows is over
+    except Exception:
+        return True
+
+
+def hold_jobs_over(h: dict) -> bool:
+    """A hold that names jobs and none of them is live any more."""
+    return bool(h.get("jobs")) and not any(_job_live(j, str(h.get("base") or "")) for j in h["jobs"])
+
+
 def upgrade_hold(name: str, now: float | None = None, probe: bool = True) -> dict | None:
     """Project `name`'s release hold while it stands, else None: past its time it is over; its probe (unless
-    `probe` is False) exiting 0 ends it too, and that ending is recorded."""
+    `probe` is False) exiting 0, or its named jobs all being over, ends it too, and that ending is recorded."""
     now = time.time() if now is None else now
     h = _read_holds().get(name)
     if not h or float(h.get("until") or 0) <= now:
         return None
-    if probe and h.get("probe") and _probe_over(str(h["probe"]), str(h.get("cwd") or "")):
+    if probe and (h.get("probe") and _probe_over(str(h["probe"]), str(h.get("cwd") or "")) or hold_jobs_over(h)):
         try:
             _edit_holds(lambda hs: hs.pop(name, None) if hs.get(name, {}).get("set") == h.get("set") else None)
         except OSError:
@@ -1099,12 +1151,14 @@ def upgrade_hold(name: str, now: float | None = None, probe: bool = True) -> dic
 def hold_text(h: dict, where=None) -> str:
     """'held: <why> until <end>' of a release hold (upgrade_hold)."""
     at = timefmt.long(float(h["until"]), where)
-    if not h.get("probe"):
+    cond = [c for c in (f"`{h['probe']}` exits 0" if h.get("probe") else "",
+                        f"its jobs {', '.join(h['jobs'])} have ended" if h.get("jobs") else "") if c]
+    if not cond:
         end = at
     elif h.get("timed", True):
-        end = f"{at} or until `{h['probe']}` exits 0"
+        end = f"{at} or until {' or '.join(cond)}"
     else:
-        end = f"`{h['probe']}` exits 0 (at the latest {at})"
+        end = f"{' or '.join(cond)} (at the latest {at})"
     return f"held: {h.get('why') or 'no reason given'} until {end}"
 
 
