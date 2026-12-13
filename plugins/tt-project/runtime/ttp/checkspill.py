@@ -650,13 +650,13 @@ def yield_why(project_dir: str, alias: str) -> str:
 
 
 def holds_late(cfg: dict | None, alias: str) -> bool:
-    """Whether a check spilled to `alias` takes its machine lock only for its suite's run there (suite_hold),
+    """Whether a check spilled to `alias` takes its machine lock only for its suite's run there (box_run_hold),
     not at pick: the machine is tagged `device` (not BESIDE_TAG, not checks.spill_beside_device)."""
     from . import machines
     return cfg is not None and not beside_device(cfg, alias) and _device_tagged(machines.load(), alias)
 
 
-def suite_hold(project_dir: str, alias: str, what: str = "") -> tuple[bool, Any]:
+def box_run_hold(project_dir: str, alias: str, what: str = "") -> tuple[bool, Any]:
     """The hold of device-tagged `alias`'s machine lock for the suite's run there only, not while it waits for
     a slot, builds its env or copies files: (True, lock) once taken, (True, None) where none is needed, and
     (False, None) when a device job holds the lock now (the check gives way). The caller closes the lock the
@@ -2315,7 +2315,7 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
                                               **({"workers": size[0]} if size[0] else {})})   # its cores (_run_cores)
         if got is not None:
             share = beside_machine(alias) or holds_late(cfg, alias)   # no hold of the machine lock at pick: a device holder never
-            #   waits on this run; a device-tagged box's lock is held for the suite's run only (suite_hold)
+            #   waits on this run; a device-tagged box's lock is held for the suite's run only (box_run_hold)
             got.lock = None if share else _take_hold(p, cfg, machine, what)
             if got.lock is None and not share:
                 got.close()

@@ -1116,7 +1116,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             _TOLD["prio"] = True
         # A device-tagged box's lock is held for the suite's run only, and freed the moment it ends.
         from . import checkspill
-        free, hold = checkspill.suite_hold(spill, host, f"{host} suite") if spill else (True, None)
+        free, hold = checkspill.box_run_hold(spill, host, f"{host} suite") if spill else (True, None)
         if not free:
             return _fault(host, "a device job holds the box's lock; the check gives way and reruns on another host"), ""
         # stdin stays open after the script: its end on the host (we stopped, died or lost ssh) stops the command.

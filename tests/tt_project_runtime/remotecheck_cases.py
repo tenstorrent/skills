@@ -610,15 +610,15 @@ def test_a_spill_holds_a_device_tagged_hosts_lock_only_while_its_suite_runs_ther
     """A device-tagged spill host's lock is no hold at pick (holds_late) but is taken for the suite's ssh run
     only and freed the moment it ends: a device job can take it right after, and one holding it already makes
     the run a host fault that reruns elsewhere, its command never started. A plain CPU host and a host tagged
-    cpu-beside-device need none (suite_hold: no lock)."""
+    cpu-beside-device need none (box_run_hold: no lock)."""
     from ttp import checkspill, locks, machines, remotecheck, shared
     p = _device_tagged_spill(env, monkeypatch)
     cfg = p.config()
     assert checkspill.holds_late(cfg, "spill-b") and not checkspill.holds_late(cfg, "spill-a")
-    assert checkspill.suite_hold(str(p.base), "spill-a") == (True, None), "a plain CPU host"
-    ok, lock = checkspill.suite_hold(str(p.base), "spill-b", "suite")
+    assert checkspill.box_run_hold(str(p.base), "spill-a") == (True, None), "a plain CPU host"
+    ok, lock = checkspill.box_run_hold(str(p.base), "spill-b", "suite")
     assert ok and lock is not None
-    assert checkspill.suite_hold(str(p.base), "spill-b") == (False, None), "held by one suite already"
+    assert checkspill.box_run_hold(str(p.base), "spill-b") == (False, None), "held by one suite already"
     lock.close()
     repo = _rc_repo(tmp_path)
     d = shared.locks_dir(p, "spill-b", cfg)
@@ -646,7 +646,7 @@ def test_a_spill_holds_a_device_tagged_hosts_lock_only_while_its_suite_runs_ther
             proc.kill()
             proc.wait()
     machines.add("spill-b", tags=["device", checkspill.BESIDE_TAG])
-    assert checkspill.suite_hold(str(p.base), "spill-b") == (True, None), "tagged cpu-beside-device"
+    assert checkspill.box_run_hold(str(p.base), "spill-b") == (True, None), "tagged cpu-beside-device"
 
 
 def test_a_remote_checks_command_starts_with_ctrl_c_and_quit_at_their_default(tmp_path):
@@ -1048,7 +1048,7 @@ def _spill_setup(env, tmp_path, monkeypatch, hosts, charter=("check-host-a", "ch
 def _spill_lane(p, repo):
     """Hold the project's only checks lane for `repo`, as another run of the project would."""
     from ttp import testslots
-    g = testslots.suite_hold(p.name, wait_s=0, slots=1, repo=testslots.repo_key(str(repo)))
+    g = testslots.box_run_hold(p.name, wait_s=0, slots=1, repo=testslots.repo_key(str(repo)))
     assert g is not None and g.files
     return g
 
@@ -2671,7 +2671,7 @@ def test_a_wrapped_run_spills_only_when_its_project_says_the_wrapper_needs_no_de
     cmd = f"pwd >> {log}"
 
     def lane():
-        g = testslots.suite_hold(p.name, wait_s=0, slots=1, repo=testslots.repo_key(str(repo)),
+        g = testslots.box_run_hold(p.name, wait_s=0, slots=1, repo=testslots.repo_key(str(repo)),
                                  lock=checklane.wrap_key(push.wrap_of(p.config())))
         assert g is not None and g.files
         return g
