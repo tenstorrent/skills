@@ -372,6 +372,8 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
                 "ssh box-a \\rm -rf /srv/work/soak",
                 'ssh box-a "\\rm -rf /srv/work/soak"',
                 "ssh box-a r\\m -rf /srv/work/soak",
+                "ssh box-a rm -rf /srv/work/soak\\;",
+                "ssh box-a rm -rf /srv/work/soak\\&\\&true",
                 "ssh box-a rm -rf \\\n/srv/work/soak",
                 "/opt/bin/ttp machines change add box-a x; ssh box-a rm -rf /srv/work/soak",
                 "ssh box-a rm -r -f /srv/work",
