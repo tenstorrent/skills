@@ -574,3 +574,44 @@ def test_a_locked_run_folder_worktree_that_lost_its_git_entry_is_reported_plain_
     r = res[wt.resolve()]
     assert r.get("plain") and r["why"].startswith("no git worktree") and r["task"] == done, r
     assert (wt / "notes.md").read_text() == "kept by hand"
+
+
+def _wk_half_made(p, task):
+    """A task worktree git still records as locked while its checkout is unfinished (no index), the
+    state worktree.ensure clears and makes again."""
+    from ttp import worktree
+    path, _ = worktree.ensure(p, task)
+    _git_out(p.root, "worktree", "lock", "--reason", "initializing", str(path))
+    (_wk_admin(p, path) / "index").unlink()
+    return path
+
+
+def _wk_marker(p, tid, path, status):
+    from ttp import push
+    marker = p.state / push.DETACHED / f"t{tid}-1.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"id": marker.stem, "status": status, "queued": time.time(), "repo": str(path)}))
+
+
+def test_a_wake_never_remakes_a_worktree_a_detached_push_is_checking(env):
+    from ttp import carry, worktree
+    p = make(env)
+    tid = p.db.add_task("pushed", "s", kind="code", origin="user")
+    path = _wk_half_made(p, p.db.task(tid))
+    (path / "checked.txt").write_text("the push's checks read this\n")
+    _wk_marker(p, tid, path, "queued")
+    with pytest.raises(carry.PushRuns, match="still runs in"):
+        worktree.ensure(p, p.db.task(tid))
+    assert (path / "checked.txt").exists(), "the tree stays under the push"
+    _wk_marker(p, tid, path, "pushed")   # the push ended: the set-up goes on as before
+    assert worktree.ensure(p, p.db.task(tid))[0] == path and path.is_dir()
+
+
+def test_a_dead_push_marker_does_not_hold_the_workspace(env):
+    from ttp import push, worktree
+    p = make(env)
+    tid = p.db.add_task("stale", "s", kind="code", origin="user")
+    path = _wk_half_made(p, p.db.task(tid))
+    _wk_marker(p, tid, path, "running")   # its run lock is free: the push is gone
+    assert not push.running(p)
+    assert worktree.ensure(p, p.db.task(tid))[0] == path and path.is_dir()

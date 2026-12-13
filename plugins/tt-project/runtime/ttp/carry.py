@@ -151,7 +151,7 @@ def review_due(db, task: dict) -> dict | None:
 
 
 class PushRuns(RuntimeError):
-    """The review's tree is kept for a detached push still running in it: its start waits, never a failed try."""
+    """A tree is kept for a detached push still running in it (a review's, or a task's own worktree): the start waits, never a failed try."""
 
 
 def review_tree(p, task: dict, s: dict) -> str:

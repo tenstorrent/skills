@@ -565,8 +565,10 @@ def ensure(p: Project, task: dict) -> tuple[Path, str]:
         carried = ""
     branch = task.get("branch") or carried or own
     rec = _registered(p, path) if path.is_dir() else None
+    pushing = path.is_dir() and _pushing_in(p, path.resolve())
     if rec and rec["branch"] and rec["branch"] != branch and not rec["prunable"] \
             and not (rec["locked"] or "").startswith("initializing"):
+        _keep_for_push(path, pushing)
         # The task's branch changed after its worktree was made: adopt the worktree's branch, or move
         # its loose files out and make it again (_other_branch).
         branch = _other_branch(p, task, path, rec["branch"], branch) or branch
@@ -574,11 +576,12 @@ def ensure(p: Project, task: dict) -> tuple[Path, str]:
     for n in range(attempts):
         whole, rec = _reusable(p, path, branch)
         if whole:
-            if not carried and task.get("kind") != "code":
+            if not carried and task.get("kind") != "code" and not pushing:
                 _refresh(p, path, git_timeout(p, 1))
             break
         try:
             if path.exists() or rec:
+                _keep_for_push(path, pushing)
                 _clear_partial(p, path, rec, task=task)
             _create(p, task, path, branch, carried, git_timeout(p, 1 + n / 2))
             break
@@ -589,6 +592,14 @@ def ensure(p: Project, task: dict) -> tuple[Path, str]:
                 raise
     prepare(p, path)
     return path, branch
+
+
+def _keep_for_push(path: Path, pushing: bool) -> None:
+    """A detached `ttp push` checks its head in the task's worktree: it is never moved, reset or removed
+    under that push. The task's start waits for the push (carry.PushRuns), never counting a failed try."""
+    if pushing:
+        from .carry import PushRuns
+        raise PushRuns(f"a detached `ttp push` still runs in {path}: the workspace is made once it ends")
 
 
 def _refresh(p: Project, path: Path, timeout: float) -> None:
