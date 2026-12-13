@@ -643,6 +643,10 @@ def _try_key(name: str) -> str:   # its own key: no save of a run's state (an ol
     return f"{TRY_KEY}:{name}"
 
 
+def forget_try(db: DB, name: str) -> None:
+    db.x("DELETE FROM kv WHERE key=?", (_try_key(name),))
+
+
 def mark_try(db: DB, name: str) -> None:
     """A schedule change added, changed or turned on this check (tries): its next run, due now and off the daemon's
     loop like every schedule run, is its try (_judge_try)."""
@@ -679,7 +683,7 @@ def _judge_try(p: Any, name: str, spec: dict, st: dict, rc: int, out: str) -> tu
         row = db.one("SELECT payload FROM schedules WHERE name=?", (name,))
         if not row or _row_probe(row) != probe_fields(spec):
             return "held: its heal check changed while this run of the old one went on; the new one runs next", now
-        db.x("DELETE FROM kv WHERE key=?", (_try_key(name),))   # the try is spent, whatever it found
+        forget_try(db, name)   # the try is spent, whatever it found
         _save(db, name, st)
         if normal:
             observe(f"schedule {name!r}: its new heal check, tried once: {classify(rc, out)} (exit {rc}: {last})", "low")

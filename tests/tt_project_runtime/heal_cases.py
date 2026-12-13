@@ -367,6 +367,10 @@ def test_a_hand_edit_of_schedules_json_tries_a_new_changed_or_turned_on_heal_che
     assert not edit(heal={"check": "echo a", "grace_s": 60}) and not edit(description="unrelated")
     assert edit(heal={"check": "echo b", "grace_s": 60})   # a changed check
     assert not edit(enabled=False) and edit(enabled=True)   # turned back on
+    heal.mark_try(p.db, "svc")   # removed from the file with its try still pending: the try key goes with the row
+    path.write_text(json.dumps([r for r in json.loads(path.read_text()) if r["name"] != "svc"], indent=2) + "\n")
+    sched.sync_file(p)
+    assert not p.db.one("SELECT 1 FROM schedules WHERE name='svc'") and p.db.kv(heal._try_key("svc")) is None
 
 
 @needs_sockets

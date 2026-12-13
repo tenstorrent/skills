@@ -593,8 +593,10 @@ def sync_file(p: Any, force: bool = False) -> tuple[bool, str | None]:
             selfreview.record_off(db, selfreview.NAME, None, f"harness/{FILE}", True)
         elif mine and (row is None or mine[0] != bool(row["enabled"])):
             selfreview.record_off(db, selfreview.NAME, mine[0], f"harness/{FILE}", True)
-        _end_mutes(db, [r["name"] for r in db.q("SELECT name FROM schedules") if r["name"] not in names], GONE,
-                   timefmt.home(p))
+        gone = [r["name"] for r in db.q("SELECT name FROM schedules") if r["name"] not in names]
+        _end_mutes(db, gone, GONE, timefmt.home(p))
+        for n in gone:
+            heal.forget_try(db, n)
         db.x(f"DELETE FROM schedules WHERE name NOT IN ({','.join('?' * len(names))})", names)
         db.set_kv(_APPLIED, sha)
     return True, None
