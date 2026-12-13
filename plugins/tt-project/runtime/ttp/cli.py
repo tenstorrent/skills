@@ -13759,7 +13759,9 @@ def _machine_outage(a) -> None:
     if rec.get("queued"):
         print(_queued_line(rec, p))
         return
-    if not was:   # a first record: each owner project is told what of its work is on the machine
+    if not was and rec.get("covers") != ["network"]:
+        # a first record: each owner project is told what of its work is on the machine; a route that is
+        # down leaves the box itself working, so nothing there needs stopping and no project is told
         from . import heldwork
         _, failed = heldwork.notes(p, heldwork.live_items(a.alias), why=f"{a.alias} has a known outage",
                                    alias=a.alias)

@@ -312,6 +312,29 @@ def test_a_second_project_s_outage_still_notes_the_owners(env, monkeypatch):
     assert not any(n.get("to") == "beta" for n in new), new
 
 
+def test_a_network_only_outage_notes_no_owner_and_a_box_outage_still_does(env, monkeypatch):
+    """A route that is down leaves the box and what runs on it working: the first record of a
+    network-only outage asks no project to stop its work there; one that covers the box does."""
+    import argparse
+    from ttp import machine_ledger as ml
+    from ttp.cli import _machine_outage
+    from ttp import upstream as up
+    alpha, beta = _hm_setup(env)   # beta owns the machine's one open task
+    monkeypatch.setenv("TTP_PROJECT", str(alpha.base))
+    inbox = pathlib.Path(up.path())
+
+    def record(covers):
+        before = inbox.read_text() if inbox.exists() else ""
+        _machine_outage(argparse.Namespace(alias=_HM_BOX, why="route down", by="alpha", expires="1h",
+                                           owner="", covers=covers, json=False, clear=False))
+        after = inbox.read_text() if inbox.exists() else ""
+        ml.clear_outage(_HM_BOX)
+        return [json.loads(ln) for ln in after[len(before):].strip().splitlines() if ln.strip()]
+
+    assert not any(n.get("to") == "beta" for n in record("network")), "network only: no note"
+    assert any(n.get("to") == "beta" and _HM_BOX in n.get("spec", "") for n in record("network,host"))
+
+
 def test_a_path_after_a_machine_name_still_names_that_machine_only(env):
     from ttp import heldwork, machines
     machines.add(_HM_BOX, tags="device")
