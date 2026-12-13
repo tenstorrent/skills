@@ -5106,6 +5106,8 @@ def test_auto_undo_add_and_edit_refuse_an_undo_that_runs_a_user_ordered_changes_
         with pytest.raises(ValueError, match=f"user_undo.*#{ordered}"):
             _auto_change(ml, p, undo, t0)
     assert [c["id"] for c in ml.changes()] == [ordered], "nothing else recorded"
+    with pytest.raises(ValueError, match="user-ordered change.*order end has not passed"):
+        _user_ordered(ml, p, "sudo rm /etc/box/drop-in.conf", t0, auto_undo=True)
     plain = ml.add_change("box-a", "plain", guarded, p.name, expires="1h", now=t0)["id"]   # recorded only: no run
     with pytest.raises(ValueError, match="user_undo"):
         ml.edit_change(plain, p.name, auto_undo=True, now=t0)
@@ -5132,7 +5134,6 @@ def test_a_due_auto_undo_that_runs_a_user_ordered_undo_is_held_paged_and_never_r
     undo = f"echo ran >> {ran}"
     auto = _auto_change(ml, p, undo, t0)
     _user_ordered(ml, p, undo, t0)
-    own = _user_ordered(ml, p, f"echo own >> {ran}", t0, auto_undo=True)   # a guarded entry's own auto-undo too
     logs = []
     probes = ml.Probes(p, log=logs.append)
     due = t0 + 3601
@@ -5142,9 +5143,6 @@ def test_a_due_auto_undo_that_runs_a_user_ordered_undo_is_held_paged_and_never_r
     assert not ran.exists() and not probes._undos, "never run"
     assert "auto_undo_claim" not in c and not c.get("closed") and "auto_undo_runs" not in c
     assert c["auto_undo_failed"]["why"].startswith("held, not run: user_undo") and c["auto_undo_failed"]["at"] == due
-    assert _change_entry(ml, own)["auto_undo_failed"]["why"].startswith("held, not run: user_undo")
-    assert sum("held, not run" in m for m in logs) == 2
-    pages = {x["change"]: x for x in _overdue_pages(ml, due + 2)}
-    for cid in (auto, own):
-        assert pages[cid]["target"] == p.name
-        assert "auto-undo gave up (held, not run: user_undo" in pages[cid]["text"]
+    assert sum("held, not run" in m for m in logs) == 1
+    page = next(x for x in _overdue_pages(ml, due + 2) if x["change"] == auto)
+    assert page["target"] == p.name and "auto-undo gave up (held, not run: user_undo" in page["text"]

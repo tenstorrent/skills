@@ -493,6 +493,19 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
         assert _rg_deny(cmd, rule_home.work) is None, cmd
 
 
+def test_user_undo_reads_a_literal_backslash_n_as_both_a_line_break_and_an_escaped_n(rule_home, monkeypatch):
+    from ttp import machine_ledger, ruleguard
+    entries = [{"id": 32, "alias": "box-a", "what": "scratch folder", "user_msg": 5,
+                "undo": "ssh box-a rm -rf /srv/run"}]
+    monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
+    for cmd in ("ssh box-a rm -rf /srv/ru\\n",   # the shell reads the escaped n: /srv/run
+                "ssh box-a rm -rf /srv/ru\\n; echo done",
+                "printf 'true\\nssh box-a rm -rf /srv/run' | bash"):   # a program reads the line break
+        assert ruleguard.undo_refusal(cmd), cmd
+    assert ruleguard.undo_refusal("ssh box-a rm -rf /srv/ru") is None
+    assert ruleguard.undo_refusal("echo 'ssh box-a rm -rf /srv/ru\\n'") is None
+
+
 def test_user_undo_refusal_names_the_change_its_alias_and_text(rule_home, monkeypatch):
     from ttp import machine_ledger
     entries = [{"id": 31, "alias": "box-a", "what": "scratch folder for the soak run", "user_msg": 5,
@@ -522,7 +535,7 @@ def test_user_undo_stays_refused_until_the_end_the_users_order_named_has_passed(
 
     def refused(t, n):
         ml.Probes(p, log=lambda m: None).tick(t)
-        return ruleguard._undo(f"ssh box-a '{undo.format(n)}'", [], {}, str(p.root), {})
+        return ruleguard.undo_refusal(f"ssh box-a '{undo.format(n)}'")
 
     bare = ml.add_change("box-a", "recovery timer off", undo.format(1), p.name, expires=now + 60, now=now,
                          extra={"user_msg": msg})
@@ -566,7 +579,7 @@ def test_user_undo_lifts_once_the_order_end_probe_exits_0(env):
         probes._order_ends(t)
         probes._oprocs[c["id"]][0].wait(timeout=30)
         probes._order_ends(t + 1)
-        return ruleguard._undo(undo, [], {}, str(p.root), {})
+        return ruleguard.undo_refusal(undo)
 
     every = ends.PROBE_EVERY_S
     assert probe_round(now) and probe_round(now + every), "its probe says not yet, past its --expires too"
@@ -607,7 +620,7 @@ def test_user_undo_leaves_a_change_that_is_not_user_ordered_unchanged(env):
     now = time.time()
     ml.add_change("box-a", "drop-in", "sudo rm /etc/box/drop-in.conf", p.name, expires=now + 60, now=now)
     ml.Probes(p, log=lambda m: None).tick(now + 120)
-    assert ruleguard._undo("ssh box-a sudo rm /etc/box/drop-in.conf", [], {}, str(p.root), {}) is None
+    assert ruleguard.undo_refusal("ssh box-a sudo rm /etc/box/drop-in.conf") is None
 
 
 def _rg_power_shims(rule_home):
@@ -745,9 +758,9 @@ def test_a_closed_user_ordered_change_can_take_its_order_end_and_is_stamped(env,
     at = next(x for x in ml.changes(open_only=False) if x["id"] == c["id"])["order_end"]["at"]
     probes = ml.Probes(p, log=lambda m: None)
     probes._order_ends(at - 1)
-    assert ruleguard._undo(undo, [], {}, str(p.root), {}), "closed, its order end not passed yet"
+    assert ruleguard.undo_refusal(undo), "closed, its order end not passed yet"
     probes._order_ends(at + 1)
-    assert ruleguard._undo(undo, [], {}, str(p.root), {}) is None
+    assert ruleguard.undo_refusal(undo) is None
 
 
 def test_machine_change_list_shows_a_closed_entry_whose_undo_the_guard_still_refuses(env, monkeypatch, capsys):
