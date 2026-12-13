@@ -573,7 +573,7 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
     records or quotes it runs nothing and passes: what _data_only drops (a heredoc of notes, echoed or
     printed text, a commit message) and the `--undo` value of `ttp machines change`. Text a program runs
     (inline code, a stdin script, `sbatch --wrap`, a launcher's argv) stays in and counts.
-    An entry guards only its own machine (_elsewhere). Not read (accepted gaps): a partial undo (only some of
+    An entry guards only its own machine (_other_machine). Not read (accepted gaps): a partial undo (only some of
     its steps), relative paths or globs in the undo."""
     from . import devq, hook, machine_ledger, pathguard
     words = None
@@ -603,7 +603,7 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
                                                        for o in itertools.takewhile(lambda o: o[:1] == "-", a[1:])) else [])}
         if all(any(_runs_undo(ws[i:], st, (fed, kind), ran) for ws, fed, kind in words for i, w in enumerate(ws)
                    if os.path.basename(w) == os.path.basename(st[0][0])) for st in undo_steps(undo)) \
-                and not _elsewhere(c, hosts, text):
+                and not _other_machine(c, hosts, text):
             return (f"user_undo (the machine-change ledger): this runs the undo of user-ordered change "
                     f"#{c.get('id')} on {c.get('alias')} ({c.get('what')}), `{undo}`, which reverts what the user ordered; only the user's word "
                     f"undoes it, or the end their order named once it passed: record it with `ttp machines change "
@@ -612,19 +612,19 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
     return None
 
 
-def _elsewhere(c: dict, hosts: set, text: str) -> bool:
+def _other_machine(c: dict, hosts: set, text: str) -> bool:
     """Whether a command that runs on `hosts` (None: this machine; "": one it cannot name), its text `text`, runs
     nothing on entry `c`'s machine: the entry's alias and each host name machines-list entries (machines.named),
     none of them the entry's, and no word of the text names the entry's machine (a launcher such as `ttp detach
     --remote` or `srun -w` runs there). A host or alias the list does not name keeps the entry's guard."""
     from . import machines, project
     known = machines.load()
-    mine = machines.named(str(c.get("alias") or ""), known)
-    there = [machines.named(project.hostname() if h is None else h, known) for h in hosts]
+    mine = machines.aliases_named(str(c.get("alias") or ""), known)
+    there = [machines.aliases_named(project.hostname() if h is None else h, known) for h in hosts]
     if not mine or not all(there) or any(t & mine for t in there):
         return False
     words = set(re.findall(r"[a-z0-9._-]+", text.lower()))
-    return not any(machines.named(w, {a: known[a]}) for a in mine for w in words)
+    return not any(machines.aliases_named(w, {a: known[a]}) for a in mine for w in words)
 
 
 def undo_refusal(command: str) -> str | None:

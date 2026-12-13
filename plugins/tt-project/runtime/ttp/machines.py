@@ -437,7 +437,7 @@ def decommissioned_user_pause(name: str, row: dict | None, known: dict[str, dict
     return bool(alias) and retired(known.get(alias))
 
 
-def named(name: str, known: dict[str, dict]) -> set[str]:
+def aliases_named(name: str, known: dict[str, dict]) -> set[str]:
     """The aliases in `known` that `name` names: an alias or ssh target (`user@alias`) or a host name, by the
     alias or its `hostname`, either one's short name, any case."""
     bare = str(name or "").rsplit("@", 1)[-1].strip().lower()
@@ -457,7 +457,7 @@ def push_skips(hosts: list[str], known: dict[str, dict] | None = None,
     out = {}
     for host in hosts:
         bare = host.rsplit("@", 1)[-1]     # an ssh target may name the user
-        aliases = named(host, known) | ({host, bare, bare.split(".")[0]} & set(outages))
+        aliases = aliases_named(host, known) | ({host, bare, bare.split(".")[0]} & set(outages))
         for alias in sorted(aliases):
             if DECOMMISSIONED in tag_names((known.get(alias) or {}).get("tags")):
                 out[host] = f"{alias} is tagged {DECOMMISSIONED}"
