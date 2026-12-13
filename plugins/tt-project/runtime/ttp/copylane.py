@@ -11,8 +11,8 @@ flag copy_lane or the project turns it on:
   a cut (rsync exit 10, 12, 30, 35, 255). A try that ran past the login (CUT_S seconds or more) was cut mid-copy:
   before the next try the copy waits for the route to answer again (a BatchMode ssh `true` every POLL_ROUTE_S, up to
   copy.reconnect_s, default 300 s; 0 keeps the fixed backoff), so a bridge drop of a minute no longer ends it, and
-  prints one line per resume (the try, and the MB on the far side of an upload). Such waits and cuts do not use up the
-  tries a failing login gets (3 for exit 255, 8 in all); after copy.reconnect_s with no answer the copy ends with the
+  prints one line per resume (the try, and the MB already on the far side when one file goes into a folder `dst/`). Such
+  waits and cuts do not use up the tries a failing login gets (3 for exit 255, 8 in all); after copy.reconnect_s with no answer the copy ends with the
   last exit code;
 - an upload that would send over copy.bulk_mb (default 50 MB) also takes one of copy.slots host-wide slots
   (default 1) in arrival order, for all projects; it never times out into running anyway. A tree over that size
@@ -805,7 +805,7 @@ def run(tool: str, args: list[str]) -> int:
         route = None
     elif upload and len(ops) == 2:   # one source into a folder: where its partial file lands on the far side
         dst, src = args[ops[-1]].split(":", 1)[1], os.path.basename(args[ops[0]])
-        route = (ssh, route[1], dst + src if dst.endswith("/") and src else None)
+        route = (ssh, route[1], dst + src if dst.endswith("/") and src and not {"--partial-dir", "-R", "--relative"} & set(given) else None)
     if not queue:
         return _retrying(argv, tries, route=route)
     slice_s = _setting(ENV_SLICE, SLICE_S)

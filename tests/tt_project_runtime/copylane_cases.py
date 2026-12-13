@@ -479,6 +479,9 @@ def test_copy_lane_names_no_far_side_size_when_the_target_may_be_a_folder(tmp_pa
     (tmp_path / "f").write_text("x")
     assert copylane.run("rsync", ["-a", str(tmp_path / "f"), "bridge-box:/dst"]) == 0 and len(_lane_calls(log)) == 2
     assert "resuming, try 2\n" in capsys.readouterr().err and not (tmp_path / "du.log").exists()
+    for opt in ("--partial-dir=.p", "-R"):   # the partial or the file lands elsewhere than dst/f
+        copylane.run("rsync", ["-a", opt, str(tmp_path / "f"), "bridge-box:/dst/"])
+    assert not (tmp_path / "du.log").exists()
 
 
 def test_copy_lane_a_cut_bulk_upload_waits_for_the_route_and_frees_its_slot(tmp_path, monkeypatch):
