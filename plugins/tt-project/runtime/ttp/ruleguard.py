@@ -514,8 +514,8 @@ def _undo(command, segments, cfg, cwd, env) -> str | None:
                         if not hook._runs_inside(v):
                             piece = re.sub(r"--undo(?:=|\s+)([\"']?)" + re.escape(v) + r"\1", " ", piece)
                     text = text[:b] + piece + text[e:]
-            words = [[w for w in re.split(r"[\s,()\[\]{}`$<>]+", chunk) if w]
-                     for chunk in re.split(r"[;&|\n]+|\\n", _norm(text))]
+            words = [[w for w in re.split(r"[\s,()\[\]{}`$<>]+", _norm(chunk)) if w]
+                     for chunk in re.split(r"[;&|\n]+|\\n", text)]
         steps = [argv for _, argv in _commands_run(undo, hook._all_segments(hook._split(undo)[0]))]
         if steps and all(any(_runs_undo(ws[i:], s) for ws in words for i, w in enumerate(ws)
                              if os.path.basename(w) == os.path.basename(s[0])) for s in steps):

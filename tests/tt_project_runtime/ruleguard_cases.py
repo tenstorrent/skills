@@ -410,7 +410,7 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
                 'ttp machines change add box-a "sibling" --undo "ssh box-a rm -rf /srv/work/soak-2" --expires 2h',
                 "cat >> notes.md <<'EOF'\nundo of the sibling: ssh box-a rm -rf /srv/work/soak-2\nEOF",
                 # an rm and a parent path in different commands run no undo
-                "rm -f /tmp/a.txt; ls /", "git rm -q old.py && ls /srv/work", "ssh box-a 'rm -f /tmp/x.log; df -h /'",
+                "rm -f /tmp/a.txt; ls /", "rm -f /tmp/a.txt\nls /", "bash <<'E'\nrm -f /tmp/a\nls /srv\nE", "git rm -q old.py && ls /srv/work", "ssh box-a 'rm -f /tmp/x.log; df -h /'",
                 "ssh box-a rm -rf /srv/work/soak/run-2",
                 "ssh box-a rm -rf /srv/work/soak-old",
                 "ssh box-a ls /srv/work/soak"):
