@@ -644,7 +644,7 @@ def yield_taker(project_dir: str, alias: str) -> dict:
             for d in dict.fromkeys([shared.locks_dir(p, res, cfg), shared.root() / res]):
                 if r := locks.reservation(locks.reserve_path(d, res)):
                     return {"lock": res, "label": r["holder"], "project": "", "waited_s": r["waited_s"]}
-                if t := next((t for t in locks.queued(d, res) if not locks.is_shared(t)), None):
+                if t := next(iter(locks.queued(d, res)), None):
                     return {"lock": res, **locks.ticket_info(t)}
     except Exception:
         return {}
@@ -653,8 +653,8 @@ def yield_taker(project_dir: str, alias: str) -> dict:
 
 def yield_why(project_dir: str, alias: str, log: bool = False) -> str:
     """Why a check spilled to `alias` must give way now, or "": its machine is tagged `device` (not BESIDE_TAG,
-    not checks.spill_beside_device) and a device lock of it has an exclusive taker queued or a reservation, here
-    or in the user's shared locks. The check's own hold is no reason. `log`: the check has not started, so the
+    not checks.spill_beside_device) and a device lock of it has a taker queued (shared or exclusive: the
+    check holds the lock exclusively, so both wait for it) or a reservation, here or in the user's shared locks. The check's own hold is no reason. `log`: the check has not started, so the
     yield is recorded here (yield_add, no run seconds); a running one is recorded when its lock is free."""
     if not (t := yield_taker(project_dir, alias)):
         return ""

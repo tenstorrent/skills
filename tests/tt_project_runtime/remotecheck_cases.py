@@ -554,7 +554,7 @@ def test_a_device_tagged_spill_host_counts_its_plain_alias_lock_as_a_device_lock
 
 def test_a_spilled_check_on_a_device_tagged_host_gives_way_to_a_queued_device_job_as_a_host_fault(
         env, tmp_path, monkeypatch):
-    """A device job queues (or reserves) the lock of a device-tagged spill host while a check runs there: the run
+    """A device job queues (shared or exclusive) or reserves the lock of a device-tagged spill host while a check runs there: the run
     stops within one re-read, its command and folder go, and it exits 75 (a host fault, rerun on another host,
     never a failing change). A new check refuses the host the same way. A host tagged cpu-beside-device and a plain
     CPU host run to their end beside the same queued taker."""
@@ -585,7 +585,9 @@ def test_a_spilled_check_on_a_device_tagged_host_gives_way_to_a_queued_device_jo
         assert rc == remotecheck.FAULT_RC and "never" not in said, said
         locks.dequeue(ticket)
         ticket = locks.enqueue(d, "spill-b", "otherproj task #7 (run 1)", shared=True)
-        assert checkspill.yield_why(str(p.base), "spill-b") == "", "a shared (CPU) waiter is no device job"
+        assert "a device job is waiting for spill-b" in checkspill.yield_why(str(p.base), "spill-b"), \
+            "a shared-mode waiter waits behind the spill's exclusive hold too"
+        assert checkspill.yield_taker(str(p.base), "spill-b")["label"] == "otherproj task #7 (run 1)"
         locks.dequeue(ticket)
         locks.reserve(locks.reserve_path(d, "spill-b"), "otherproj task #8 (run 2)")
         assert "a device job is waiting for spill-b" in checkspill.yield_why(str(p.base), "spill-b"), "reserved"
