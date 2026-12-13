@@ -5463,8 +5463,9 @@ def _host_verdict(cmd: Any, rc: int, repo: Path, text: str, say: Callable[[str],
         return BUSY
     if spilled and rc == remotecheck.FAULT_RC and (host := remote_host(cmd)) and remotecheck.yielded(text, host):
         # The spill gave way to a device job (logged in checkspill.YIELDS_FILE): no environment fault or
-        # observation; the check moves on.
-        say(f"spill host {host}: the check gave way to a device job and runs on another host; not a fault")
+        # observation; _run_or_here sends the check to the next spill host (wrap_busy), as for a busy host.
+        cmd.wrap_busy = "a device job needs the box"
+        say(f"spill host {host}: the check gave way to a device job ({cmd.wrap_busy}); not a fault")
         return BUSY
     if fault := remote_fault(cmd, rc, repo, text):
         p = None

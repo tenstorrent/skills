@@ -4982,6 +4982,7 @@ def test_a_spill_that_gives_way_to_a_device_job_is_no_environment_fault_and_rais
         assert remotecheck.yielded(text, "check-host-a")
         assert push._host_verdict(cmd, remotecheck.FAULT_RC, repo, text, said.append) == push.BUSY, why
         assert said and "gave way to a device job" in said[0] and "not a fault" in said[0], said
+        assert cmd.wrap_busy, "_run_or_here sends it to the next spill host, as for a busy one"
     assert p.db.q("SELECT id FROM events") == [], "a yield wakes nobody"
     from ttp import envfault
     assert envfault.open_faults(p) == {}, "a yield leaves no open host fault"

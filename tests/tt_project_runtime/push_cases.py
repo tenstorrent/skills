@@ -24813,6 +24813,38 @@ def test_a_check_one_spill_host_declined_and_the_next_could_not_run_hides_the_fi
     assert len(here) == 1 and "check-host-b could not run it; its claim on check-host-a" in here[0], here
 
 
+def test_a_spill_that_gave_way_to_a_device_job_reruns_on_the_next_spill_host_and_raises_no_observation(
+        env, tmp_path, monkeypatch):
+    """The yield's fault line (remotecheck._fault) makes _host_verdict BUSY with the check marked declined, so
+    _run_or_here moves it to the next spill host: it passes there, nothing is recorded or observed."""
+    from ttp import checkspill, push, remotecheck
+    monkeypatch.setattr(checkspill, "claim_dir", lambda: tmp_path / "claims")
+    monkeypatch.setattr(checkspill, "here_dir", lambda: tmp_path / "here")
+    p = make(env)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    cmd, nxt = push.check_list(["exit 75"])[0], push.check_list(["true"])[0]
+    cmd.spilled, cmd.was, cmd.spill_host = True, push.check_list(["true"])[0], "check-host-a"
+    nxt.spilled, nxt.was, nxt.spill_host = True, cmd.was, "check-host-b"
+    text = (f"environment fault {remotecheck.SIG}check-host-a: a device job is waiting for check-host-a on "
+            f"check-host-a; {checkspill.GIVES_WAY}; its run there was stopped. This is the host, not the change\n")
+
+    class Claim:
+        host = "check-host-b"
+        close = lambda self: None
+
+    ran = []
+
+    def run_one(c, repo, env_, say, seen):
+        ran.append(c.spill_host)
+        return push._host_verdict(c, remotecheck.FAULT_RC, repo, text, say) if c is cmd else 0
+
+    monkeypatch.setattr(push, "_run_one", run_one)
+    monkeypatch.setattr(push, "_respill", lambda *a, **k: (Claim(), nxt))
+    last, rc = push._run_or_here(cmd, tmp_path, dict(os.environ), lambda s: None, {}, None, p)
+    assert (last, rc) == (nxt, 0) and ran == ["check-host-a", "check-host-b"], (ran, rc)
+    assert p.db.q("SELECT id FROM events") == [], "no observation, no coordinator wake"
+
+
 def _reset_path_repo(tmp_path):
     """A repository whose check script sets PYTHONPATH itself (a by-repo launcher): its ini's pythonpath
     holds the helper test_a and the plugin its addopts load (`-p myplug`) import; test_b fails."""
