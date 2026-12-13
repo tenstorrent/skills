@@ -2488,7 +2488,7 @@ def _spill_room(p, cfg: dict, alias: str, now: float) -> bool:
     return (not allowed(p, {**(cfg or {}), "delivery": delivery}, alias) and not backed_off(host, now)
             and not route_down_why(alias, now) and not down_why(host, now, move=False)
             and now - float(st.get("at") or 0) <= SKIP_SHOW_S and load is not None
-            and not _near(cores, load, load))
+            and cores > 0 and not _near(cores, load, load))
 
 
 def _stay_fixes(project_name: str, why: dict[str, str]) -> str:
@@ -2507,12 +2507,12 @@ def _stay_fixes(project_name: str, why: dict[str, str]) -> str:
     return ". To use them: " + "; ".join(fix) + "." if fix else "."
 
 
-def stay_local(p, cfg: dict, now: float | None = None) -> dict[str, str]:
+def stay_local(p, cfg: dict, now: float | None = None, here: str = "", since: float = 0.0) -> dict[str, str]:
     """A `ttp checks` run of the project starts here. While this machine's CPU demand is at or above its cores and a
     spill host in the project's list or the account's pool has room (_room), records why each such host took none of
-    the runs (its reason in the project's last pick, else why the project's settings leave it out) under STAY_KV,
-    and raises one coordinator event per STAY_EVERY_S naming them. Returns {host: why}; {} when nothing is told.
-    Never raises."""
+    the runs (its reason in the project's last pick if made at or after `since`, else why the project's settings
+    leave it out, else `here`: why this run may not spill) under STAY_KV, and raises one coordinator event per
+    STAY_EVERY_S naming them. Returns {host: why}; {} when nothing is told. Never raises."""
     now = time.time() if now is None else now
     try:
         from . import checkcap
@@ -2522,12 +2522,13 @@ def stay_local(p, cfg: dict, now: float | None = None) -> dict[str, str]:
         room = [h for h in dict.fromkeys([*_raw_listed(cfg), *account_hosts()]) if _spill_room(p, cfg, h, now)]
         if not room:
             return {}
+        last = _last_pick(p.name, now)
         picked = {w.partition(" (")[0]: w.partition(" (")[2].removesuffix(")")
-                  for w in _last_pick(p.name, now).get("skipped") or []}
+                  for w in (last.get("skipped") or [] if float(last.get("at") or 0) >= since else [])}
         listed, why = set(hosts(cfg)), {}
         for h in room:
             why[h] = (picked.get(h) or allowed(p, cfg, h)
-                      or ("not asked by this run: its checks cannot spill, or no pick ran" if h in listed
+                      or (here or "a free slot here let the run start before any spill host was asked" if h in listed
                           else "the project's own spill list is empty, which keeps its checks here"))[:300]
         fp = f"checkspill:stay-local:{p.name}"
         with p.db.tx():

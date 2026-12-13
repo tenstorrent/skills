@@ -77,7 +77,12 @@ def test_a_project_with_an_empty_spill_list_or_an_exclusion_is_told_why_the_pool
     p.set_config("delivery.checks_spill_exclude", ["check-host-b"])
     got = checkspill.stay_local(p, p.config(), now)
     assert got["check-host-b"] == "excluded by the project (delivery.checks_spill_exclude)"
-    assert got["check-host-a"].startswith("not asked by this run")
+    assert got["check-host-a"].startswith("a free slot here let the run start")
+    got = checkspill.stay_local(p, p.config(), now, here="its checks cannot spill (x: needs a CLI)")
+    assert got["check-host-a"] == "its checks cannot spill (x: needs a CLI)"
+    checkspill._note_pick(p.name, "", ["check-host-a (its load is near its cores)"])
+    got = checkspill.stay_local(p, p.config(), now, since=time.time() + 5)   # a pick before this run began is not its
+    assert got["check-host-a"].startswith("a free slot here")
 
 
 def test_ttp_checks_that_starts_here_overloaded_with_its_only_spill_host_excluded_tells_the_coordinator(
@@ -108,3 +113,25 @@ def test_a_pre_run_hook_refusal_names_its_reason_and_setting_in_the_event(env, t
     assert checkspill.stay_local(p, p.config())
     (text,) = _stay_events(p)
     assert "rows busy" in text and "check-host-a: fix or loosen checks.spill_pre_cmd" in text
+
+
+def test_a_run_with_checks_that_cannot_spill_names_that_and_a_spilled_run_with_a_local_check_says_nothing(
+        env, tmp_path, monkeypatch):
+    from ttp import checkspill, cli
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    checkspill._note_host("check-host-a", cores=64, load=3.0)
+    _overloaded(monkeypatch)
+    p.set_config("delivery.push_checks", [{"run": "true", "host": "local"}])
+    cli.main(["checks", "--fresh"])
+    (text,) = _stay_events(p)
+    assert "check-host-a (its checks cannot spill (" in text
+    p.db.x("DELETE FROM events")
+    log = tmp_path / "where.log"
+    p.set_config("delivery.push_checks", [f"pwd >> {log}", {"run": "true", "host": "local"}])
+    lane = _spill_lane(p, repo)   # the slots here are busy: the run spills, keeping its local check here
+    try:
+        cli.main(["checks", "--fresh"])
+    finally:
+        lane.close()
+    assert json.loads((run / "checks.json").read_text()).get("spilled_to") == "check-host-a"
+    assert not _stay_events(p)
