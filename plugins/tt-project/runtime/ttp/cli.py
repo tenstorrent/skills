@@ -2736,6 +2736,11 @@ def cmd_waste(a) -> None:
 def cmd_guards(a) -> None:
     """`ttp guards [<project>]`: the project's rule checks, on or off, and the settings each reads."""
     from . import ruleguard
+    if a.selftest == "user_undo":
+        entries, hits = ruleguard.undo_selftest()
+        print("\n".join(f"FAIL entry #{cid} refuses `{cmd}`" for cid, cmd in hits)
+              or f"ok   user_undo: {len(ruleguard.COMMON_FORMS)} common commands pass against {len(entries)} guarded entries")
+        sys.exit(1 if hits else 0)
     if a.selftest:
         from . import devguard
         res = devguard.prove_refusals()
@@ -13901,7 +13906,9 @@ def _machine_change_list(a, ml) -> None:
     for c in got:
         print(ml.change_line(c, where=p) + (f" (closed {ml.ends.shown(c['closed'], p)}: {c.get('closed_why')})"
                                             if c.get("closed") else "")
-              + (" [user-ordered: running its undo is refused until the order's end passes]" if ruleguard.undo_guarded(c) else ""))
+              + (" [user-ordered: running its undo is refused until the order's end passes]" if ruleguard.undo_guarded(c)
+                 else " [user-ordered: undo not guardable: re-record it with its script as an operand]"
+                 if ruleguard.undo_guarded(c, guardable=False) else ""))
         for r in c.get("auto_undo_runs") or []:
             tail = " ".join(str(r.get("tail") or "").split())[-200:]
             print(f"  auto-undo try {r.get('try')} at {ml.ends.shown(float(r.get('at') or 0), p)}: "
@@ -18228,8 +18235,8 @@ def ttp_parser():
     s = sub.add_parser("guards", help="read-only: the project's rule checks (protected paths, Slurm nodes, landing "
                                       "pushes, user-ordered undos), on or off, and the settings each reads")
     s.add_argument("name", nargs="?", help="the project (default: the one here)")
-    s.add_argument("--selftest", choices=["device"], help="prove the device reset and power refusals with fake tools "
-                                                          "only, in a scratch folder (exit 1 when one fails)")
+    s.add_argument("--selftest", choices=["device", "user_undo"], help="device: the reset and power refusals, fake tools; "
+                   "user_undo: everyday commands vs the live ledger's guarded entries (exit 1 when one fails)")
     s.set_defaults(fn=cmd_guards)
     s = sub.add_parser("links", help="read-only: every ticket, PR and file reference in today's "
                                       "outgoing messages links, or the check names what does not")

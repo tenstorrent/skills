@@ -346,18 +346,52 @@ def test_landing_push_ships_empty_and_lets_every_push_pass(rule_home):
     assert _rg_deny("git push origin HEAD:main", rule_home.work) is None
 
 
-def test_user_undo_ships_paused_so_the_common_shell_forms_run(rule_home, monkeypatch):
-    """This release ships user_undo off (ruleguard.PAUSED): a user-ordered entry whose undo feeds a script to a
-    shell on stdin refuses none of the common commands that name that shell, and `ttp guards` says it is off."""
+# One user-ordered entry of each undo shape; none may refuse an everyday command (ruleguard.COMMON_FORMS).
+UNDO_SHAPES = {41: "ssh box-a rm -rf /srv/work/soak", 42: "sudo systemctl enable --now box-recovery.timer",
+               43: "ssh box-a 'sudo -n bash -s' < /srv/work/a.sh", 44: "bash -c 'rm -f /srv/work/flag'",
+               45: "python3 /srv/work/undo.py --apply",
+               46: "ssh box-a 'sudo bash -s' <<'EOF'\nsystemctl restart box-agent.service\nEOF"}
+
+
+def _undo_shapes(monkeypatch, extra=()):
     from ttp import machine_ledger, ruleguard
-    assert "user_undo" in ruleguard.PAUSED
-    entries = [{"id": 9, "alias": "box-a", "what": "link speed cap", "user_msg": 5,
-                "undo": "ssh box-a 'sudo -n bash -s' < /srv/work/cap-off.sh"}]
+    monkeypatch.setattr(ruleguard, "PAUSED", frozenset())
+    entries = [{"id": i, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": u} for i, u in UNDO_SHAPES.items()]
+    entries += list(extra)
     monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
-    for cmd in ("bash run.sh", "bash -lc 'make test'", "ssh box-a bash -s < job.sh", "echo bash",
-                "ssh box-a 'sudo -n bash -s' < /srv/work/other.sh", "sbatch --wrap 'bash run.sh'"):
+    return entries
+
+
+def test_user_undo_refuses_each_undo_shape_and_none_of_the_common_commands(rule_home, monkeypatch):
+    """A step with no operands (a shell fed a script on stdin) no longer matches every command naming its
+    program: its `< file` is matched as a whole path, a bare step only with the same options, and an undo
+    with nothing distinctive is not matched at all (fails open)."""
+    from ttp import ruleguard
+    bare = {"id": 47, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": "cat | ssh box-a 'sudo -n bash -s'"}
+    _undo_shapes(monkeypatch, [bare])
+    for cmd in ruleguard.COMMON_FORMS + ("bash -s < /srv/work/a.sh.bak", "bash -s < /srv/work", "bash x.sh /",
+                                        "python3 /srv/work/undo.py.orig --apply", "rm -f /srv/work/flag-2",
+                                        "ssh box-a 'sudo bash -x' <<'EOF'\nsystemctl status box-agent.service\nEOF"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
-    assert any(ln.startswith("user_undo: off (this release)") for ln in ruleguard.listing({}))
+    for i, undo in UNDO_SHAPES.items():
+        why = _rg_deny(undo, rule_home.work)
+        assert why and f"#{i} " in why, undo
+    for cmd in ("ssh box-b sudo bash -s < /srv/work/a.sh", "bash /srv/work/a.sh", "sh -c 'bash -s < /srv/work/a.sh'"):
+        assert "#43 " in (_rg_deny(cmd, rule_home.work) or ""), cmd
+    assert not ruleguard.undo_guarded(bare) and ruleguard.undo_guarded(bare, guardable=False)
+    assert _rg_deny(bare["undo"], rule_home.work) is None, "nothing distinctive to match: fails open"
+
+
+def test_guards_selftest_user_undo_names_each_entry_and_common_command_it_refuses(rule_home, monkeypatch, capsys):
+    from ttp import cli, ruleguard
+    _undo_shapes(monkeypatch)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["guards", "--selftest", "user_undo"])
+    assert e.value.code == 0 and f"against {len(UNDO_SHAPES)} guarded entries" in capsys.readouterr().out
+    monkeypatch.setattr(ruleguard, "COMMON_FORMS", ruleguard.COMMON_FORMS + ("python3 /srv/work/undo.py --apply",))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["guards", "--selftest", "user_undo"])
+    assert e.value.code == 1 and "FAIL entry #45 refuses `python3 /srv/work/undo.py --apply`" in capsys.readouterr().out
 
 
 def test_user_undo_refuses_replaying_the_undo_of_a_user_ordered_change(rule_home, monkeypatch):
@@ -714,10 +748,14 @@ def test_machine_change_list_shows_a_closed_entry_whose_undo_the_guard_still_ref
                           extra={"user_msg": msg})
     for c in (held, plain, spent):
         ml.close_change(c["id"], "closed early", p.name)
+    ml.add_change("box-a", "link cap kept", "cat | ssh box-a 'sudo -n bash -s'", p.name, expires=now + 60, now=now,
+                  extra={"user_msg": msg})
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
     monkeypatch.chdir(p.root)
     cli.main(["machines", "change", "list", "box-a"])
     out = capsys.readouterr().out
     line = next(x for x in out.splitlines() if "soak folder kept" in x)
     assert f"#{held['id']}" in line and "user-ordered" in line and "refused" in line
+    assert "undo not guardable: re-record it with its script as an operand" \
+        in next(x for x in out.splitlines() if "link cap kept" in x)
     assert "drop-in" not in out and "tray marker" not in out
