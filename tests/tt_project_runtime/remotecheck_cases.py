@@ -606,6 +606,49 @@ def test_a_spilled_check_on_a_device_tagged_host_gives_way_to_a_queued_device_jo
             proc.wait()
 
 
+def test_a_spill_holds_a_device_tagged_hosts_lock_only_while_its_suite_runs_there(env, tmp_path, monkeypatch):
+    """A device-tagged spill host's lock is no hold at pick (holds_late) but is taken for the suite's ssh run
+    only and freed the moment it ends: a device job can take it right after, and one holding it already makes
+    the run a host fault that reruns elsewhere, its command never started. A plain CPU host and a host tagged
+    cpu-beside-device need none (suite_hold: no lock)."""
+    from ttp import checkspill, locks, machines, remotecheck, shared
+    p = _device_tagged_spill(env, monkeypatch)
+    cfg = p.config()
+    assert checkspill.holds_late(cfg, "spill-b") and not checkspill.holds_late(cfg, "spill-a")
+    assert checkspill.suite_hold(str(p.base), "spill-a") == (True, None), "a plain CPU host"
+    ok, lock = checkspill.suite_hold(str(p.base), "spill-b", "suite")
+    assert ok and lock is not None
+    assert checkspill.suite_hold(str(p.base), "spill-b") == (False, None), "held by one suite already"
+    lock.close()
+    repo = _rc_repo(tmp_path)
+    d = shared.locks_dir(p, "spill-b", cfg)
+    d.mkdir(parents=True, exist_ok=True)
+    held = locks.try_take(locks.slot_paths(d, "spill-b", shared.slots(p, "spill-b", cfg)), "otherproj task #4 (run 2)",
+                          "device soak")
+    try:
+        rc, said = _rc_run(tmp_path, repo, "echo never", host="spill-b", spill=str(p.base))
+        assert rc == remotecheck.FAULT_RC and "never" not in said and "a device job holds" in said, said
+    finally:
+        held.close()
+    started = tmp_path / "started"
+    proc = _rc_run(tmp_path, repo, f"touch {started}; sleep 1.5", host="spill-b", spill=str(p.base), wait=False)
+    try:
+        end = time.time() + 30
+        while not started.exists() and time.time() < end:
+            time.sleep(0.05)
+        assert started.exists() and checkspill._take_hold(p, cfg, "spill-b", "device job") is None, "held while it runs"
+        assert proc.communicate(timeout=30)[0] is not None and proc.returncode == 0
+        again = checkspill._take_hold(p, cfg, "spill-b", "device job")
+        assert again is not None, "freed the moment the run ended"
+        again.close()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    machines.add("spill-b", tags=["device", checkspill.BESIDE_TAG])
+    assert checkspill.suite_hold(str(p.base), "spill-b") == (True, None), "tagged cpu-beside-device"
+
+
 def test_a_remote_checks_command_starts_with_ctrl_c_and_quit_at_their_default(tmp_path):
     """A non-interactive shell starts a background job with SIGINT and SIGQUIT ignored, and a shell
     cannot undo a signal ignored at its start: the host's launch resets both, so a command (a test

@@ -1114,6 +1114,11 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
         if not _TOLD.get("prio"):   # the priority it runs at there, with its settings: once per run, not per retry
             _say(testslots.priority_line(cfg, host))
             _TOLD["prio"] = True
+        # A device-tagged box's lock is held for the suite's run only, and freed the moment it ends.
+        from . import checkspill
+        free, hold = checkspill.suite_hold(spill, host, f"{host} suite") if spill else (True, None)
+        if not free:
+            return _fault(host, "a device job holds the box's lock; the check gives way and reruns on another host"), ""
         # stdin stays open after the script: its end on the host (we stopped, died or lost ssh) stops the command.
         argv, fed = _ssh_fed(host, script, direct)
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -1150,6 +1155,8 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
                 out.write(raw)
             out.flush()
         proc.wait()
+        if hold is not None:
+            hold.close()
         if dropped:
             return _fault(host, f"{dropped[0]}; its run there was stopped"), ""
         if no_wrap == NO_ENV and not build:   # this project's setting, not the host's fault: no mark for others
