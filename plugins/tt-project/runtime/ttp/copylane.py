@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import netwait, util
+from . import netwait, timefmt, util
 
 ENV_LANE, ENV_SLOTS, ENV_BULK, ENV_RATE = "TTP_COPY_LANE", "TTP_COPY_SLOTS", "TTP_COPY_BULK_MB", "TTP_COPY_RATE_KBPS"
 ENV_SMALL = "TTP_COPY_SMALL_MB"   # copy.small_mb: the largest copy that takes the small turn
@@ -597,7 +597,7 @@ def status_lines() -> list[str]:
                 rec = util.loads_dict(locks._owner_file(t).read_text())
             except OSError:
                 rec = {}
-            since = time.strftime("%H:%M %Z", time.localtime(locks._arrival(t)))
+            since = timefmt.short(locks._arrival(t), None)
             out.append(f"{turn} turn: waits: {' '.join(str(x) for x in (locks.project_of(rec), text) if x)} since {since}")
     return out
 

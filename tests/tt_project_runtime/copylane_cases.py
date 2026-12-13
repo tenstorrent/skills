@@ -222,7 +222,7 @@ def test_copy_lane_two_long_copies_still_share_one_turn(tmp_path, monkeypatch):
 def test_copy_lane_status_lists_each_holder_and_waiter(tmp_path, monkeypatch):
     import json
     import time
-    from ttp import copylane, locks, shared
+    from ttp import copylane, locks, shared, timefmt
     _lane_stubs(tmp_path, monkeypatch)
     assert copylane.status_lines() == []
     held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "pid 7 (ttp copy rsync, 120 MB)",
@@ -235,7 +235,7 @@ def test_copy_lane_status_lists_each_holder_and_waiter(tmp_path, monkeypatch):
     try:
         assert copylane.status_lines() == [
             "bulk turn: holds: proj-a pid 7 (ttp copy rsync, 120 MB) for 0 min at 1024 KB/s, about 2 min left",
-            f"bulk turn: waits: proj-b pid 9 (ttp copy rsync, 400 MB) since {time.strftime('%H:%M %Z', time.localtime(since))}",
+            f"bulk turn: waits: proj-b pid 9 (ttp copy rsync, 400 MB) since {timefmt.short(since, None)}",
             "small turn: holds: pid 8 (ttp copy scp, over 600 MB) for 0 min at 1024 KB/s, at least 10 min left"]
     finally:
         locks.dequeue(waiter)
