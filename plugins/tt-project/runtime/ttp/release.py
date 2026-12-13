@@ -296,14 +296,45 @@ def newest_source(claude_dir: Path | None = None, also: tuple[Path, ...] = ()) -
 
 
 KEEP_RELEASES = 3   # setup.keep_releases (account setting): the newest complete releases prune keeps
+PRUNING = ".prune-"   # prefix of a release folder prune_releases is deleting
+KEEP_RELEASES_HOURS = 48   # setup.keep_releases_hours: a release stays this long after a newer one replaced it
+
+
+def _lib_version_re() -> re.Pattern:
+    libs = {str(HOME_DIR / "lib"), str(HOME_DIR.resolve() / "lib")}   # service_runtime() writes the resolved path
+    return re.compile("(?:" + "|".join(map(re.escape, libs)) + r")/([^/\s\"']+)")
+
+
+def _live_versions() -> dict[str, int]:
+    """version -> pid of a live process of this user that runs from lib/<version>: it holds a file of that
+    runtime open (bin/ttp keeps one, so a lazy import still finds its release) or names the folder in its
+    command line. Empty without /proc."""
+    from . import lockreap
+    pat, found = _lib_version_re(), {}
+    for n in (os.listdir("/proc") if os.path.isdir("/proc") else ()):
+        if not n.isdigit() or int(n) == os.getpid():
+            continue
+        texts = [lockreap.cmdline(int(n))]
+        try:
+            fds = os.listdir(f"/proc/{n}/fd")      # another user's: unreadable, skipped
+        except OSError:
+            fds = []
+        for fd in fds:
+            try:
+                texts.append(os.readlink(f"/proc/{n}/fd/{fd}"))
+            except OSError:
+                pass
+        for t in texts:
+            for v in pat.findall(t):
+                found.setdefault(v, int(n))
+    return found
 
 
 def _unit_versions() -> set[str]:
     """Versions named in the user units, launchd agents and crontab lines the harness wrote (read at their
     known paths, never by walking home): each embeds PYTHONPATH=<lib>/<version>/runtime."""
     from . import uninstall
-    libs = {str(HOME_DIR / "lib"), str(HOME_DIR.resolve() / "lib")}   # service_runtime() writes the resolved path
-    pat = re.compile("(?:" + "|".join(map(re.escape, libs)) + r")/([^/\s\"']+)")
+    pat = _lib_version_re()
     texts: list[str] = []
     for f in [*uninstall._units(), *uninstall._agents()]:
         try:
@@ -314,19 +345,26 @@ def _unit_versions() -> set[str]:
     return {m for t in texts for m in pat.findall(t)}
 
 
+def _setting(key: str, default: float) -> float:
+    from .project import load_account_settings
+    v = load_account_settings().get("setup", {}).get(key)
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else default
+
+
 def prunable_releases(keep_n: int | None = None) -> tuple[list[tuple[Path, str]], list[Path]]:
     """(kept, removable): lib/<version> folders that are complete releases, each kept one with why, and the
     ones that may go. Kept: the target of lib/current, every version a registered project's harness runs,
     every newer version (restorable() re-points current at it), the version a unit, agent or crontab line
-    runs, the forced downgrade and the newest `keep_n` (setup.keep_releases, default KEEP_RELEASES).
+    runs, the version a live process of this user runs from, one a newer release replaced less than
+    setup.keep_releases_hours ago (default KEEP_RELEASES_HOURS: a process this release's launcher cannot be
+    seen from still loads its modules lazily), the forced downgrade and the newest `keep_n`
+    (setup.keep_releases, default KEEP_RELEASES).
     Nothing may go while a setup journal exists or lib/current is not a symlink to a release here.
     Symlinks and folders that are not complete releases are never listed."""
     from . import uninstall
-    from .project import load_account_settings
     lib = HOME_DIR / "lib"
     if keep_n is None:
-        v = load_account_settings().get("setup", {}).get("keep_releases")
-        keep_n = v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else KEEP_RELEASES
+        keep_n = int(_setting("keep_releases", KEEP_RELEASES))
     rels = sorted((d for d in (lib.iterdir() if lib.is_dir() else ())
                    if _num(d.name) and d.name[0].isdigit() and d.is_dir() and not d.is_symlink() and _plugin_root(d)),
                   key=lambda d: _num(d.name), reverse=True)
@@ -338,14 +376,22 @@ def prunable_releases(keep_n: int | None = None) -> tuple[list[tuple[Path, str]]
     if (lib / SETUP_JOURNAL).exists() or not cur_v:
         return [(d, "a setup is unfinished" if (lib / SETUP_JOURNAL).exists() else "no current release") for d in rels], []
     why: dict[str, str] = {cur_v: "current", forced_version(): "forced downgrade"}
-    for name, root in uninstall.local_projects().items():
+    for name, root in uninstall.local_projects(all_hosts=True).items():   # an unreadable folder reads "unknown"
         why.setdefault(runtime_version(root / FOLDER / "harness" / "runtime"), f"harness of {name}")
     for v in _unit_versions():
         why.setdefault(v, "run by a service")
+    for v, pid in _live_versions().items():
+        why.setdefault(v, f"loaded by live process {pid}")
+    hours = _setting("keep_releases_hours", KEEP_RELEASES_HOURS)
     kept, gone = [], []
     for i, d in enumerate(rels):
+        try:
+            recent = i > 0 and time.time() - rels[i - 1].stat().st_mtime < hours * 3600   # the next newer one's install
+        except OSError:
+            recent = True
         reason = why.get(d.name) or ("newer than current" if is_newer(d.name, cur_v) else
-                                     f"one of the newest {keep_n}" if i < keep_n else "")
+                                     f"one of the newest {keep_n}" if i < keep_n else
+                                     f"replaced less than {hours:g} h ago" if recent else "")
         if reason:
             kept.append((d, reason))
         else:
@@ -359,17 +405,28 @@ def _release_bytes(d: Path) -> int:
 
 def prune_releases(keep_n: int | None = None, dry_run: bool = False) -> list[str]:
     """Remove (or with dry_run only list) the releases prunable_releases frees; one line per folder and a
-    total. The caller holds the setup lock."""
+    total. A folder is renamed to .prune-<version> before it is deleted, so a failed delete never leaves a
+    half release that looks complete, and the next run finishes it. The caller holds the setup lock."""
     kept, gone = prunable_releases(keep_n)
     out = [f"keep {d.name}: {why}" for d, why in kept]
-    freed = 0
-    for d in gone:
-        n = _release_bytes(d)
-        if not dry_run:
-            shutil.rmtree(d)
+    lib, freed, n_gone = HOME_DIR / "lib", 0, 0
+    todo = [] if dry_run else [d for d in sorted(lib.glob(PRUNING + "*")) if d.is_dir() and not d.is_symlink()]
+    for d in [*todo, *gone]:
+        n, name = _release_bytes(d), d.name.removeprefix(PRUNING)
+        if dry_run:
+            out.append(f"would remove {name} ({n} bytes)")
+        else:
+            try:
+                if not d.name.startswith(PRUNING):
+                    d = d.rename(d.with_name(PRUNING + d.name))
+                shutil.rmtree(d)
+            except OSError as e:
+                out.append(f"could not remove {name}: {e}")
+                continue
+            out.append(f"removed {name} ({n} bytes)")
         freed += n
-        out.append(f"{'would remove' if dry_run else 'removed'} {d.name} ({n} bytes)")
-    return out + [f"{'would free' if dry_run else 'freed'} {freed} bytes in {len(gone)} release(s)"]
+        n_gone += 1
+    return out + [f"{'would free' if dry_run else 'freed'} {freed} bytes in {n_gone} release(s)"]
 
 
 def point_current(target: Path) -> None:

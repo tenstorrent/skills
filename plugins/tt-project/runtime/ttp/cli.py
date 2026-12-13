@@ -13074,8 +13074,12 @@ def _set_when(db, tid: int, probe: str | None, p=None, on_pass_cmd: str | None =
 
 
 def _prune_releases(a) -> None:
+    from .project import HOME_DIR
     from .release import prune_releases
-    lock = _setup_lock(wait=False)
+    try:
+        lock = _setup_lock(wait=False, quiet=False)
+    except OSError as e:
+        die(f"cannot open the setup lock under {HOME_DIR / 'lib'}: {e}; no release is pruned", 1)
     if lock is None:
         die("a setup is running; no release is pruned meanwhile", 1)
     try:
@@ -15610,9 +15614,10 @@ def _write_markets(lib: Path) -> None:
 SETUP_LOCK = ".setup.lock"      # in HOME_DIR/lib: its flock holder runs `ttp setup` or _recover_setup
 
 
-def _setup_lock(wait: bool) -> int | None:
+def _setup_lock(wait: bool, quiet: bool = True) -> int | None:
     """An fd holding the flock that serializes `ttp setup` and _recover_setup (the caller closes it).
-    wait=False: None when another process holds it or the lock file cannot be opened (a sandbox)."""
+    wait=False: None when another process holds it or (quiet) the lock file cannot be opened (a sandbox);
+    not quiet, an unopenable lock file raises."""
     import fcntl
     from .project import HOME_DIR
     path = HOME_DIR / "lib" / SETUP_LOCK
@@ -15620,7 +15625,7 @@ def _setup_lock(wait: bool) -> int | None:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except OSError:
-        if wait:
+        if wait or not quiet:
             raise
         return None
     try:
@@ -17763,7 +17768,8 @@ def ttp_parser():
             s.add_argument("--dry-run", action="store_true", help="change nothing; list what a sweep would do")
             s.add_argument("--releases", action="store_true",
                            help="instead: remove old releases under ~/.tt-project/lib, keeping the current one, "
-                                "those a project or service runs, newer ones and the newest setup.keep_releases (3)")
+                                "those a project, service or live process runs, newer ones, ones replaced less than "
+                                "setup.keep_releases_hours (48) ago and the newest setup.keep_releases (3)")
             s.add_argument("--archived", type=int, metavar="TASK",
                            help="list what the sweep archived from this task's worktree (and where)")
             s.add_argument("--restore", metavar="DIR", help="with --archived: extract the task's archived files here")

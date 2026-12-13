@@ -70,6 +70,9 @@ except OSError:
 if not os.path.isfile(os.path.join(RUNTIME, "ttp", "__init__.py")):
     sys.exit("ttp: no runtime at %s; run bin/ttp from the plugin root instead" % RUNTIME)
 sys.path.insert(0, RUNTIME)
+# An open file of this runtime tells `ttp prune --releases` (release._live_versions) that a live process
+# still loads modules from its release.
+HOLD = open(os.path.join(RUNTIME, "ttp", "__init__.py"))
 import ttp  # noqa: E402
 
 if os.path.dirname(os.path.dirname(os.path.realpath(ttp.__file__))) != os.path.realpath(RUNTIME):

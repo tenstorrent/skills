@@ -19,11 +19,14 @@ def _lib(tmp_path, monkeypatch, versions, current):
         (d / "bin").mkdir()
         (d / "bin" / "ttp").write_text("x" * 10)
     release.point_current(lib / current)
-    stubs = {"units": [], "crontab": "", "projects": {}}
+    for d in lib.iterdir():
+        os.utime(d, (1e9, 1e9))                          # installed long ago: outside the keep_releases_hours window
+    stubs = {"units": [], "crontab": "", "projects": {}, "live": {}}
+    monkeypatch.setattr(release, "_live_versions", lambda: stubs["live"])
     monkeypatch.setattr(uninstall, "_units", lambda: stubs["units"])
     monkeypatch.setattr(uninstall, "_agents", lambda: [])
     monkeypatch.setattr(uninstall, "_crontab", lambda: stubs["crontab"])
-    monkeypatch.setattr(uninstall, "local_projects", lambda: stubs["projects"])
+    monkeypatch.setattr(uninstall, "local_projects", lambda **k: stubs["projects"])
     return lib, stubs
 
 
@@ -152,3 +155,112 @@ def test_setup_prune_prints_removals_only_and_an_error_never_fails_it(tmp_path, 
     monkeypatch.setattr(release, "prune_releases", lambda *a, **k: (_ for _ in ()).throw(OSError("boom")))
     cli._prune_after_setup()
     assert "release prune skipped: boom" in capsys.readouterr().err
+
+
+def test_prune_releases_keeps_what_a_live_process_runs_from(tmp_path, monkeypatch):
+    from ttp import release
+    lib, stubs = _lib(tmp_path, monkeypatch, [f"0.8.{n}" for n in range(1, 6)], "0.8.5")
+    assert [d.name for d in release.prunable_releases(1)[1]] == ["0.8.4", "0.8.3", "0.8.2", "0.8.1"]
+    stubs["live"] = {"0.8.2": 4242}
+    kept, gone = release.prunable_releases(1)
+    assert _names(kept)["0.8.2"] == "loaded by live process 4242" and "0.8.2" not in [d.name for d in gone]
+
+
+def test_live_versions_sees_an_open_runtime_file_and_a_path_in_a_command_line(tmp_path, monkeypatch):
+    import subprocess
+    from ttp import release
+    lib, _ = _lib(tmp_path, monkeypatch, ["0.9.1", "0.9.2", "0.9.3"], "0.9.3")
+    monkeypatch.undo()                                   # _lib's stubs: the real scan runs here
+    monkeypatch.setattr(release, "HOME_DIR", tmp_path)
+    hold = subprocess.Popen([sys.executable, "-c", "import sys, time; f = open(sys.argv[1]); time.sleep(60)",
+                             str(lib / "0.9.1" / "runtime" / "ttp" / "__init__.py")])
+    named = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(lib / "0.9.2" / "bin" / "ttp")])
+    try:
+        for _ in range(100):
+            found = release._live_versions()
+            if {"0.9.1", "0.9.2"} <= set(found):
+                break
+            time.sleep(0.05)
+        assert found["0.9.1"] == hold.pid and found["0.9.2"] == named.pid and "0.9.3" not in found
+    finally:
+        hold.kill()
+        named.kill()
+        hold.wait()
+        named.wait()
+
+
+def test_prune_releases_keeps_one_replaced_within_the_window_and_the_setting_ends_it(tmp_path, monkeypatch):
+    from ttp import release
+    lib, _ = _lib(tmp_path, monkeypatch, [f"0.10.{n}" for n in range(1, 6)], "0.10.5")
+    os.utime(lib / "0.10.4", None)                       # 0.10.4 was installed just now: 0.10.3 was replaced just now
+    kept, gone = release.prunable_releases(1)
+    assert _names(kept)["0.10.3"] == "replaced less than 48 h ago"
+    assert [d.name for d in gone] == ["0.10.4", "0.10.2", "0.10.1"]
+    (tmp_path / "settings.json").write_text('{"setup": {"keep_releases_hours": 0}}')
+    assert "0.10.3" in [d.name for d in release.prunable_releases(1)[1]]
+
+
+def test_prune_releases_reports_a_failed_delete_and_finishes_it_next_time(tmp_path, monkeypatch):
+    from ttp import release
+    lib, _ = _lib(tmp_path, monkeypatch, [f"0.11.{n}" for n in range(1, 5)], "0.11.4")
+    real = shutil.rmtree
+
+    def broken(path, *a, **k):
+        if Path(path).name.endswith("0.11.1"):
+            (Path(path) / "runtime" / "ttp" / "__init__.py").unlink()   # half deleted
+            raise PermissionError("denied")
+        return real(path, *a, **k)
+    monkeypatch.setattr(shutil, "rmtree", broken)
+    out = release.prune_releases(1)
+    assert "could not remove 0.11.1: denied" in " ".join(out) and "removed 0.11.2 (33 bytes)" in out
+    assert out[-1] == "freed 66 bytes in 2 release(s)"
+    assert not (lib / "0.11.1").exists() and (lib / ".prune-0.11.1").is_dir()   # never listed as a release
+    assert [d.name for d, _ in release.prunable_releases(1)[0]] == ["0.11.4"]
+    monkeypatch.setattr(shutil, "rmtree", real)
+    out = release.prune_releases(1)
+    assert "removed 0.11.1 (10 bytes)" in out and not (lib / ".prune-0.11.1").exists()
+
+
+def test_prune_releases_keeps_the_harness_of_another_hosts_registry_entry(tmp_path, monkeypatch):
+    from ttp import project, release, uninstall
+    lib, _ = _lib(tmp_path, monkeypatch, [f"0.12.{n}" for n in range(1, 5)], "0.12.4")
+    monkeypatch.undo()
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(release, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(release, "_live_versions", lambda: {})
+    for mod, name, val in ((uninstall, "_units", []), (uninstall, "_agents", []), (uninstall, "_crontab", "")):
+        monkeypatch.setattr(mod, name, lambda val=val: val)
+    h = tmp_path / "shared" / "tt-project" / "harness" / "runtime" / "ttp"
+    h.mkdir(parents=True)
+    (h / "__init__.py").write_text('__version__ = "0.12.1"\n')
+    monkeypatch.setattr(project, "hostname", lambda: "here")
+    monkeypatch.setattr(project, "load_registry", lambda: {"projects": {
+        "far": {"dir": str(tmp_path / "shared"), "host": "elsewhere"}, "gone": {"dir": str(tmp_path / "none"), "host": "x"}}})
+    assert _names(release.prunable_releases(1)[0])["0.12.1"] == "harness of far"
+
+
+def test_prune_releases_says_when_the_setup_lock_cannot_be_opened(tmp_path, monkeypatch, capsys):
+    from ttp import cli
+    lib, _ = _lib(tmp_path, monkeypatch, ["0.13.1", "0.13.2"], "0.13.2")
+    (lib / cli.SETUP_LOCK).mkdir()                       # not openable as a file
+    monkeypatch.setattr(sys, "argv", ["ttp", "prune", "--releases"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    err = capsys.readouterr().err
+    assert "cannot open the setup lock" in err and "a setup is running" not in err
+
+
+def test_setup_ends_with_the_release_prune(tmp_path, monkeypatch):
+    import argparse
+    from ttp import cli
+    lib, _ = _lib(tmp_path, monkeypatch, [cli.__version__], cli.__version__)
+    called = []
+    monkeypatch.setattr(cli, "RUNTIME", lib / cli.__version__ / "runtime")   # already in place: nothing is copied
+    monkeypatch.setattr(cli, "PLUGIN_ROOT", lib / cli.__version__)
+    for name in ("_cycle_hold", "stale_install_warning", "_write_markets", "sync_all"):
+        monkeypatch.setattr(cli, name, lambda *a, **k: None)
+    monkeypatch.setattr(cli, "source_commit", lambda: "c")
+    monkeypatch.setattr(cli, "_prune_after_setup", lambda: (called.append(1), (_ for _ in ()).throw(SystemExit(0)))[1])
+    with pytest.raises(SystemExit):
+        cli.cmd_setup(argparse.Namespace(force=False, bin_dir=str(tmp_path / "bin")))
+    assert called == [1]

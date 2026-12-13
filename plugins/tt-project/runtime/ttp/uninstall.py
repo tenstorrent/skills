@@ -48,11 +48,11 @@ def _agent_dir() -> Path:
     return Path.home() / "Library" / "LaunchAgents"
 
 
-def local_projects() -> dict[str, Path]:
-    """This machine's registered projects: name -> project root."""
+def local_projects(all_hosts: bool = False) -> dict[str, Path]:
+    """This machine's registered projects: name -> project root (all_hosts: other hosts' entries too)."""
     host = project.hostname()
     return {n: Path(e["dir"]) for n, e in sorted(project.load_registry().get("projects", {}).items())
-            if isinstance(e, dict) and e.get("dir") and e.get("host", host) == host}
+            if isinstance(e, dict) and e.get("dir") and (all_hosts or e.get("host", host) == host)}
 
 
 def _crontab() -> str | None:
