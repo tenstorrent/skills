@@ -338,9 +338,10 @@ def test_a_network_only_outage_notes_no_owner_and_a_box_outage_still_does(env, m
     # one project's entry, first network only, then the whole machine: the owner is told only then
     assert not told(record("network", clear=False)), "network only: no note"
     assert told(record(None, clear=False))
-    assert not told(record("network")), "an entry already covering the box was told; narrowing it tells no one"
+    # a new item, so neither note below is a repeat of an earlier one
     ml.add_change(_HM_BOX, "edge VM service", "systemctl disable --now svc", by="beta", expires="1h")
-    assert told(record("network,host")), "the box is out besides its route"   # a new item: not a repeat note
+    assert not told(record("host")), "an entry already covering the box was told; setting it again tells no one"
+    assert told(record("network,host")), "the box is out besides its route"
 
 
 def test_a_path_after_a_machine_name_still_names_that_machine_only(env):
