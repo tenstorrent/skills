@@ -13952,10 +13952,11 @@ def _machine_change_edit(a, ml, p, by: str, queue) -> None:
 
 
 def _order_end_arg(a) -> dict | None:
-    """`--order-ends` with `--order-end-at` or `--order-end-probe`, as machine_ledger.check_order_end takes them."""
-    if not (a.order_ends or a.order_end_at or a.order_end_probe):
+    """`--order-ends` with `--order-end-at`, `--order-end-probe` or `--order-end-msg`, as
+    machine_ledger.check_order_end takes them."""
+    if not (a.order_ends or a.order_end_at or a.order_end_probe or a.order_end_msg):
         return None
-    return {"words": a.order_ends or "", "at": a.order_end_at, "probe": a.order_end_probe}
+    return {"words": a.order_ends or "", "at": a.order_end_at, "probe": a.order_end_probe, "msg": a.order_end_msg}
 
 
 def _order_end_args(c) -> None:
@@ -13966,6 +13967,9 @@ def _order_end_args(c) -> None:
                    help="the time those words name (a delay, or an ISO time in the home zone unless it names one)")
     c.add_argument("--order-end-probe", dest="order_end_probe", metavar="CMD",
                    help="a read-only command that exits 0 once the order has ended (run by this project's daemon)")
+    c.add_argument("--order-end-msg", dest="order_end_msg", type=int, metavar="ID",
+                   help="a later user or owner message that ended the order: --order-ends is checked against its "
+                        "words instead, it must be newer than the change and is recorded; alone, its time is the end")
 
 
 def _unwritable(e: OSError, what: Path | None = None) -> str:

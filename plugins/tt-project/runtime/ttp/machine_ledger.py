@@ -76,7 +76,9 @@ User-ordered changes. An entry with `--user-msg` keeps its undo refused by ruleg
 the user's own order named has passed. `--order-ends "<their words>"` with `--order-end-at <time>` or
 `--order-end-probe <read-only cmd, exit 0 = ended>` (on add, or `edit <id>` for an entry already recorded, closed too)
 records it as `order_end` (check_order_end: the words must stand verbatim in that message's own words, else
-refused); its owner's daemon stamps `order_ended_at` once it passed (Probes._order_ends). Its --expires and
+refused). `--order-end-msg <id>` cites a later user or owner message that ended the order instead: the words are
+checked against it, it must be newer than the change, the entry records it, and alone it ends the order at its
+time. Its owner's daemon stamps `order_ended_at` once it passed (Probes._order_ends). Its --expires and
 until-probe stay review timers and never unlock the undo.
 
 Auto-undo. `ttp machines change add ... --auto-undo` (or `edit <id> --auto-undo`; `--no-auto-undo` turns it
@@ -301,7 +303,8 @@ def add_change(alias: str, what: str, undo: str, by: str, expires: Any = None, u
               **({"test": True} if test else {}), **({"since": float(since)} if since is not None else {}),
               **({"auto_undo": True} if auto_undo else {}), **(extra or {})}
     if order_end:
-        fields["order_end"] = check_order_end(project, fields.get("user_msg"), now=now, where=where, **order_end)
+        fields["order_end"] = check_order_end(project, fields.get("user_msg"), now=now, where=where, made=now,
+                                              **order_end)
     from . import ruleguard
     # check_auto_undo cannot see an entry not yet recorded
     if auto_undo and ruleguard.enforced("user_undo", {}) and ruleguard.undo_guarded(fields):
@@ -321,41 +324,53 @@ ORDER_WORDS_MIN = 8   # --order-ends words shorter than this name no end
 
 
 def check_order_end(p, user_msg, words: str = "", at: Any = None, probe: str | None = None,
-                    now: float | None = None, where=None) -> dict:
+                    now: float | None = None, where=None, msg: Any = None, made: float | None = None) -> dict:
     """The `order_end` of a user-ordered entry (message `user_msg`, read from project `p`'s chat log), fail
     closed: `words` must stand in that message's own words (coordinator._verbatim_said, as ruleguard._norm
     compares), with exactly one of `at` (a time; one already past is taken, the tend stamps it at once) or
-    `probe` (read-only, exit 0 = ended)."""
-    from . import coordinator, ruleguard
+    `probe` (read-only, exit 0 = ended). `msg`: a later user (or, in agent mode, owner) message that ended the
+    order instead; the words are checked against it, it must be newer than the change (`made`), it is recorded
+    as `msg`, and with neither `at` nor `probe` its own time is the end."""
+    from . import coordinator, relay, ruleguard
     if not user_msg:
         raise ValueError("--order-ends goes only on a user-ordered change (--user-msg): it names the end of that order")
+    later = msg is not None and str(msg) != str(user_msg)
+    cite = msg if later else user_msg
     words = _squashed(words, 500)
-    if len(words) < ORDER_WORDS_MIN or bool(at) == bool(probe):
+    if len(words) < ORDER_WORDS_MIN or (at and probe) or not (at or probe or later):
         raise ValueError('give --order-ends "<the user\'s words naming the end>" with one of --order-end-at <time> '
-                         'or --order-end-probe "<read-only cmd, exit 0 = ended>"')
+                         'or --order-end-probe "<read-only cmd, exit 0 = ended>", or --order-end-msg <a later '
+                         'message id> alone')
     try:
-        said = coordinator._verbatim_said(p.db, f"user msg #{int(user_msg)}", False) if p is not None else ""
+        said = coordinator._verbatim_said(p.db, f"user msg #{int(cite)}", later and relay.agent_orders(p.config())) \
+            if p is not None else ""
+        sent = float(p.db.q("SELECT ts FROM messages WHERE id=?", (int(cite),))[0]["ts"]) if said and later else 0.0
     except Exception:   # no chat log here: unchecked words never unlock an undo
         said = ""
     if not said:
-        raise ValueError(f"--order-ends refused: user message #{user_msg} cannot be read here, so the words cannot "
+        raise ValueError(f"--order-ends refused: user message #{cite} cannot be read here, so the words cannot "
                          f"be checked; record it from the project that logged it")
+    if later and not (made and sent > float(made)):
+        raise ValueError(f"--order-end-msg refused: message #{cite} is not newer than the change; cite a message "
+                         f"sent after it, or give the change's own message's words")
     if ruleguard._norm(words) not in ruleguard._norm(said):
-        raise ValueError(f"--order-ends refused: {words!r} is not in the user's own words of message #{user_msg}; "
+        raise ValueError(f"--order-ends refused: {words!r} is not in the user's own words of message #{cite}; "
                          f"quote the end they named exactly")
+    by = {"msg": int(cite)} if later else {}
     if probe:
         probe = _squashed(probe, ends.PROBE_CHARS)
         ends.check_sh(probe, "--order-end-probe")
         ends.check_not_trivial(probe, "--order-end-probe")
-        return {"words": words, "probe": probe}
+        return {"words": words, "probe": probe, **by}
     now = time.time() if now is None else now
     try:
-        when = float(at) if isinstance(at, (int, float)) else ends.parse_expires(at, now, "--order-end-at", where=where)
+        when = float(at) if isinstance(at, (int, float)) else ends.parse_expires(at, now, "--order-end-at", where=where) \
+            if at else min(sent, now)
     except ValueError as e:
         if "already past" not in str(e):
             raise
         when = now   # an end that passed already: the daemon stamps it on its next tick
-    return {"words": words, "at": when}
+    return {"words": words, "at": when, **by}
 
 
 def check_probe_unmet(p, probe: str, allow_met: bool = False, warn: Callable[[str], None] | None = None) -> None:
@@ -807,7 +822,8 @@ def edit_change(cid: int, by: str, what: str | None = None, undo: str | None = N
         cur = next((c for c in _read(LEDGER, {}).get("changes", []) if isinstance(c, dict) and c.get("id") == cid), None)
         if cur is None:
             raise ValueError(f"no machine change #{cid}")
-        new["order_end"] = check_order_end(project, cur.get("user_msg"), now=now, where=where, **order_end)
+        new["order_end"] = check_order_end(project, cur.get("user_msg"), now=now, where=where, made=cur.get("added"),
+                                           **order_end)
     if not new:
         raise ValueError("say what to change: --what, --undo, --expires, --until-probe, --until-task, --auto-undo "
                          "or --order-ends")
@@ -2284,7 +2300,8 @@ class Probes:
             if c.get("by") != self.p.name or not oe or c.get("order_ended_at"):
                 continue
             if oe.get("at") and now >= float(oe["at"]):
-                done[(cid, oe["at"])] = f"its time {ends.shown(float(oe['at']), self.p)} passed"
+                done[(cid, oe["at"])] = f"its time {ends.shown(float(oe['at']), self.p)} passed" + \
+                    (f" (ended by message #{oe['msg']})" if oe.get("msg") else "")
             elif oe.get("probe") and cid not in self._oprocs and now - self._oprobed.get(cid, 0) >= ends.PROBE_EVERY_S:
                 self._oprobed[cid] = now
                 try:

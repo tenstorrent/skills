@@ -730,6 +730,45 @@ def test_order_ends_words_not_in_the_users_message_or_an_unreadable_one_are_refu
     assert next(x for x in ml.changes() if x["id"] == c["id"])["order_end"]["at"] == now
 
 
+def test_order_ends_may_cite_a_later_message_newer_than_the_change_and_records_it(env, monkeypatch, capsys):
+    """`--order-end-msg`: a later user message that ended the order is cited instead of the change's own one;
+    the words are checked against it, it must be newer than the change, the entry records it and, alone, it ends
+    the order at its time. The change's own message keeps working."""
+    from ttp import cli, machine_ledger as ml, ruleguard
+    p, msg = _rg_ordered(env, "Keep the fan floor raised on box-a.")
+    now = time.time()
+    undo = "fanctl reset --floor default-{}"
+    c = ml.add_change("box-a", "fan floor raised", undo.format(1), p.name, expires=now + 60, now=now,
+                      extra={"user_msg": msg})
+    later = p.db.x("INSERT INTO messages(ts, direction, kind, text) VALUES (?, 'in', 'user', ?)",
+                   (now + 10, "The burn-in is done, put the fan floor back to default."))
+    older = p.db.x("INSERT INTO messages(ts, direction, kind, text) VALUES (?, 'in', 'user', ?)",
+                   (now - 10, "The burn-in is done, put the fan floor back to default."))
+    words = "put the fan floor back to default"
+    for oe, why in (({"words": words, "msg": older}, "not newer than the change"),
+                    ({"words": "leave it raised", "msg": later}, "not in the user's own words of message"),
+                    ({"words": words, "msg": later + 99}, "cannot be read"),
+                    ({"words": words}, "one of")):
+        with pytest.raises(ValueError, match=why):
+            ml.edit_change(c["id"], p.name, project=p, now=now + 20, order_end=oe)
+    with pytest.raises(ValueError, match="not in the user's own words"):   # the change's own message has no end
+        ml.edit_change(c["id"], p.name, project=p, now=now + 20, order_end={"words": words, "at": now + 30})
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.chdir(p.root)
+    cli.main(["machines", "change", "edit", str(c["id"]), "--order-ends", words, "--order-end-msg", str(later)])
+    assert "edited" in capsys.readouterr().out
+    got = next(x for x in ml.changes() if x["id"] == c["id"])["order_end"]
+    assert got["msg"] == later and got["at"] == pytest.approx(now + 10)
+    ml.Probes(p, log=lambda m: None).tick(now + 20)
+    ended = next(x for x in ml.changes() if x["id"] == c["id"])
+    assert f"message #{later}" in ended["order_end_evidence"]
+    assert ruleguard.undo_refusal(f"ssh box-a '{undo.format(1)}'") is None
+    # the change's own message: as before, no `msg` recorded
+    own = ml.add_change("box-a", "fan floor raised", undo.format(2), p.name, expires=now + 60, now=now,
+                        extra={"user_msg": later}, project=p, order_end={"words": words, "at": now + 30, "msg": later})
+    assert own["order_end"] == {"words": words, "at": now + 30}
+
+
 def test_user_undo_leaves_a_change_that_is_not_user_ordered_unchanged(env):
     from ttp import machine_ledger as ml, ruleguard
     p, _ = _rg_ordered(env, "anything")

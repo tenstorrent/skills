@@ -608,7 +608,7 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
                     f"#{c.get('id')} on {c.get('alias')} ({c.get('what')}), `{undo}`, which reverts what the user ordered; only the user's word "
                     f"undoes it, or the end their order named once it passed: record it with `ttp machines change "
                     f"edit <id> --order-ends \"<their words>\" (--order-end-at <time> | --order-end-probe "
-                    f"\"<read-only cmd>\")`")
+                    f"\"<read-only cmd>\" | --order-end-msg <a later message that ended it>)`")
     return None
 
 

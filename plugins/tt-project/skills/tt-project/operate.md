@@ -122,7 +122,8 @@ unprofiled totals reconcile (the worker prompt says so). Send back a profile rep
   Slurm calls onto nodes or jobs another user holds (`guards.slurm` true), raw `git push` to the
   push branch, its landing branches or channel tags, and replaying the undo of a machine change
   recorded with `--user-msg` until the end the user's order named has passed (record it with `ttp machines
-  change edit <id> --order-ends "<their words>" --order-end-at <t>` or `--order-end-probe "<cmd>"`; an
+  change edit <id> --order-ends "<their words>" --order-end-at <t>`, `--order-end-probe "<cmd>"` or
+  `--order-end-msg <id>` for a later user or owner message that ended it; an
   `--expires` passing never lifts it). `ttp guards` lists them; `ttp stats --guards` counts fires per rule
   and model; only the user sets `guards.off`. A read-only GitHub API script the draft check refuses
   runs once its sha256 is in `guards.readonly_api_scripts` (set by the coordinator or user, never a
