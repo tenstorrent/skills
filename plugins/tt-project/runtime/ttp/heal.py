@@ -618,6 +618,28 @@ def check(spec: dict, state: dict, cwd: str, env: dict | None = None) -> tuple[i
     return _cap_fix_result(spec, _shell(spec["check"], cwd, max(end - time.monotonic(), 1), env))
 
 
+def probe(spec: dict) -> dict:
+    """The fields of a validated block that decide what its check runs: a change to any of them is a new probe."""
+    keys = ("check", "preset", "timeout_s", *PRESET_FIELDS.get(spec.get("preset") or "", ()))
+    return {k: spec.get(k) for k in keys}
+
+
+def trial(p: Any, name: str, spec: dict, where: str) -> str:
+    """Run a new or changed check once, as the schedule runner does (its cwd, env and timeout), and return
+    its verdict; an exit outside 0, 1 and UNKNOWN_RCS (a broken probe: a missing command, a timeout)
+    raises ValueError naming the exit code and its last output line. A box a live realtime stream holds
+    is not checked."""
+    held = _occupied(p, spec, "health")
+    if held:
+        return f"not run now ({held})"
+    rc, out = check(spec, dict(state(p.db, name)), str(p.root), command_env(p))
+    last = (out or "").strip().splitlines()[-1:] or ["no output"]
+    if rc not in (0, 1, *UNKNOWN_RCS):
+        raise ValueError(f"{where}: its check exited {rc} ({last[0][:200]}); a check exits 0 healthy, "
+                         f"1 unhealthy, 75 or 255 unknown")
+    return f"{classify(rc, out)} (exit {rc}: {last[0][:200]})"
+
+
 def finding(rc: int, out: str) -> bool:
     """A check result that is a finding on a box that is up: non-zero, with a FINDING line in its output."""
     return rc != 0 and any(line.strip() == FINDING for line in (out or "").splitlines())

@@ -141,6 +141,37 @@ def test_heal_block_is_validated_in_the_file_and_schedule_set(env):
     assert json.loads(p.db.one("SELECT payload FROM schedules WHERE name='svc'")["payload"])["heal"]["fix"] == "true"
 
 
+def test_schedule_set_runs_a_new_or_changed_heal_check_once_and_refuses_a_broken_one(env):
+    from ttp import coordinator as coord
+    p = make(env)
+    runs = p.root / "runs.log"
+
+    def put(name, heal=None, **kw):
+        out = coord.apply(p, [{"type": "schedule_set", "name": name, "kind": "command", "every": "10m",
+                               **({"heal": heal} if heal else {}), **kw}])
+        notes = [n for n in p.db.kv(coord.NOTES_KEY, []) if "heal check ran once" in n]
+        return out, notes, runs.read_text().count("ran") if runs.exists() else 0
+
+    good = {"check": f"echo ran >> {runs}; echo all good"}
+    out, notes, n = put("svc", good)
+    assert out == [] and n == 1 and notes == ["schedule_set 'svc': its heal check ran once: healthy (exit 0: all good)"]
+    assert put("sick", {"check": "echo down; exit 1"})[1][0].endswith("unhealthy (exit 1: down)")
+    # Unrelated edits keep the probe: no rerun; a changed check runs again.
+    assert put("svc", dict(good, grace_s=60), every="15m")[1:] == ([], 1)
+    assert put("svc", every="20m")[1:] == ([], 1)
+    assert put("svc", dict(good, check=good["check"] + " now"))[2] == 2
+    # A missing command or a timeout is refused with its exit code and last line; nothing is stored.
+    out, notes, _ = put("broken", {"check": "echo starting; no-such-probe-cmd"})
+    assert len(out) == 1 and "schedule_set 'broken' rejected: its check exited 127" in out[0], out
+    assert "no-such-probe-cmd" in out[0] and not notes
+    out = put("slow", {"check": "sleep 5", "timeout_s": 1})[0]
+    assert len(out) == 1 and "exited 124 (timed out after 1 s)" in out[0], out
+    assert not p.db.q("SELECT name FROM schedules WHERE name IN ('broken', 'slow')")
+    # A disabled one is not run; a command schedule without a heal block is never run here.
+    assert put("off", {"check": "no-such-probe-cmd"}, enabled=False)[0] == []
+    assert put("plain", command="exit 127")[:2] == ([], [])
+
+
 def test_heal_dead_service_is_fixed_without_coordinator_turns_or_asks(env):
     from ttp import daemon as dm
     from ttp import heal
