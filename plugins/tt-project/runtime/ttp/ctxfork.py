@@ -545,8 +545,12 @@ def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: 
         except Exception as e:   # the coordinator fork, then the disk block, is always tried
             gap = f"resume failed: {type(e).__name__}: {e}"[:200]
         try:
-            if got := _copy_start(p, cfg, prov, provider, cwd, env, now, task, model, gap):
-                return got
+            got = _copy_start(p, cfg, prov, provider, cwd, env, now, task, model, gap)
+        except Exception:   # the copy is an optimisation: any failure takes the whole-session fork
+            got = None
+        if got:
+            return got
+        try:
             tail = _other_model_tail(p, cfg, prov, model)
             why = ("" if tail else _model_gap(p, model)) or _fork_gap(p, cfg, prov, provider, cwd, env, now) \
                 or _fork_rejected(p, task, "fork")
@@ -566,8 +570,8 @@ def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: 
     return on_disk(p, cfg, f"no resume: {gap}; {why}" if gap else why, now)
 
 
-COPY_NOTE = ("The history above is the coordinator's session compacted into a summary (made {age} ago, when the "
-             "session held {pre} tokens); what the coordinator has recorded since then follows. ")
+COPY_NOTE = ("The history above is the coordinator's session compacted into a summary (made {age} ago); what the "
+             "coordinator has recorded since then follows. ")
 
 
 def _copy_start(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: float, task: int | None,
@@ -578,17 +582,16 @@ def _copy_start(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, n
     model back."""
     if not (getattr(prov, "fork_compact", False) and forkcopy.settings(cfg)["on"]) or _fork_rejected(p, task, "fork"):
         return None
-    if model and not any(f in model.lower() for f in FAMILIES):
+    if model and not _claude_model(model):
         return None
     if _fork_gap(p, cfg, prov, provider, cwd, env, now):
         return None
     st = p.db.kv(coordsession.KEY)
     sid = str(st["id"])
-    forkcopy.book(p, provider, now)
     # The copy lives in the daemon's own config folder (env None), whichever account the worker runs under.
     got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now)
     if rebuild:
-        forkcopy.start_build(p, prov, None, sid, now)
+        forkcopy.start_build(p, prov, None, sid, now, coord_model(p))
     if not got:
         return None
     new = new_session_id()
@@ -596,7 +599,7 @@ def _copy_start(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, n
                                src_cwd=str(p.base)):
         return None
     age = f"{max(now - as_float(got.get('built'), now), 0) / 60:.0f} min"
-    intro = COPY_NOTE.format(age=age, pre=got.get("pre") or "many") + "Newer, from the harness's records: "
+    intro = COPY_NOTE.format(age=age) + "Newer, from the harness's records: "
     return {"how": "fork", "why": f"compacted copy {str(got['copy'])[:8]} of session {sid[:8]}"
             + (f"; no resume: {gap}" if gap else ""),
             "session": new, "from": str(st.get("provider") or provider), "src": str(got["copy"]),
@@ -736,6 +739,10 @@ def _fork_rejected(p, task: int | None, how: str = "fork") -> str:
 FAMILIES = ("opus", "sonnet", "haiku", "fable")
 
 
+def _claude_model(model: str) -> bool:
+    return any(f in model.lower() for f in FAMILIES)
+
+
 def coord_model(p) -> str:
     """The --model of the coordinator's latest launch ("" when unknown)."""
     try:
@@ -766,7 +773,7 @@ def _other_model_tail(p, cfg: dict, prov, model: str | None) -> int:
     cm = coord_model(p) if model else ""
     if not (model and cm) or same_model(model, cm) or not getattr(prov, "fork_tail", False):
         return 0
-    if not all(any(f in x.lower() for f in FAMILIES) for x in (model, cm)):
+    if not all(_claude_model(x) for x in (model, cm)):
         return 0
     return max(int(as_float(coordsession.settings(cfg).get("worker_fork_other_model_tokens"), 8000)), 0)
 

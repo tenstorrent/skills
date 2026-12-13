@@ -10,7 +10,8 @@ and it is under worker_fork_copy_age_s old; the orders and chat newer than it go
 (ctxfork.disk_block). Past half of either limit the next start also rebuilds it. A start that finds no usable
 copy takes the path it took before this module and starts a build: a build never holds the daemon's tick, and
 two never run at once. Only providers with `fork_compact` (Claude Code) have one; the rest copy the whole
-session as before. Its state is one file, written by the build thread, so the thread never touches the database.
+session as before. A start that finds a build under way does not wait for it: it takes that same path. Its state
+is one file; the build books its cost to the ledger through a connection of its own.
 """
 from __future__ import annotations
 
@@ -19,12 +20,13 @@ import threading
 import time
 from pathlib import Path
 
-from . import coordsession
-from .project import durable_write
+from . import coordsession, db as dbm
+from .project import write_json
 from .providers.base import new_session_id
-from .util import as_float
+from .util import as_float, read_dict
 
 FILE = ("forkcopy.json",)
+SOURCE = "fork-copy"      # the ledger source of a build's cost
 BUILD_STALE_S = 900     # a build marker older than this died with its process
 INSTRUCTIONS = ("Summarize this session for workers that continue from it: keep the user's orders and exact "
                 "words, every open order and promise, the decisions and why, the restrictions, the findings and "
@@ -48,17 +50,13 @@ def _path(p) -> Path:
 
 
 def load(p) -> dict:
-    try:
-        got = json.loads(_path(p).read_text())
-        return got if isinstance(got, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return read_dict(_path(p))
 
 
 def _save(p, st: dict) -> None:
     path = _path(p)
     path.parent.mkdir(parents=True, exist_ok=True)
-    durable_write(path, json.dumps(st))
+    write_json(path, st)
 
 
 def _size(prov, sid: str, env: dict | None, p) -> int:
@@ -85,8 +83,7 @@ def building(p, now: float) -> bool:
     return bool(started) and now - started < BUILD_STALE_S
 
 
-def start_build(p, prov, env: dict | None, src_id: str, now: float,
-                spawn=None) -> bool:
+def start_build(p, prov, env: dict | None, src_id: str, now: float, model: str = "", spawn=None) -> bool:
     """Start a background build of the copy unless one runs; whether one was started. `spawn(fn)` runs the
     build (default _spawn: a daemon thread)."""
     st = load(p)
@@ -96,7 +93,7 @@ def start_build(p, prov, env: dict | None, src_id: str, now: float,
 
     def run() -> None:
         try:
-            build(p, prov, env, src_id)
+            build(p, prov, env, src_id, model)
         finally:
             done = load(p)
             done.pop("building", None)
@@ -106,42 +103,47 @@ def start_build(p, prov, env: dict | None, src_id: str, now: float,
     return True
 
 
-def build(p, prov, env: dict | None, src_id: str) -> dict:
+def build(p, prov, env: dict | None, src_id: str, model: str = "") -> dict:
     """Make the copy now (the build thread's work): fork `src_id`, compact the fork, keep it and drop the
-    one it replaces. Records the result in the state file; {"error": why} when it failed."""
+    one it replaces, and book what the run cost. Records the result in the state file; {"error": why} when
+    it failed."""
     t0 = time.time()
     size = _size(prov, src_id, env, p)
     new = new_session_id()
     try:
-        got = prov.compact_copy(src_id, str(p.base), env, new, INSTRUCTIONS, src_cwd=str(p.base))
+        got = prov.compact_copy(src_id, str(p.base), env, new, INSTRUCTIONS, src_cwd=str(p.base), model=model)
     except Exception as e:   # a thread's failure is recorded, never lost: the next build waits RETRY_S
         got = {"error": f"{type(e).__name__}: {e}"}
+    try:
+        _book(p, prov, model, got.get("usage"))
+    except Exception:   # a cost that cannot be booked never loses the copy
+        pass
     st = load(p)
     if got.get("error"):
-        _save(p, {**st, "error": str(got["error"])[:300], "error_at": time.time(),
-                  "unbooked": round(float(got.get("usd") or 0) + float(st.get("unbooked") or 0), 6)})
+        _save(p, {**st, "error": str(got["error"])[:300], "error_at": time.time()})
         prov.drop_session(new, str(p.base), env)
         return got
     old = st.get("copy")
-    entry = {"src": src_id, "src_size": size, "copy": new, "tokens": got["tokens"], "pre": got.get("pre", 0),
-             "usd": got.get("usd", 0.0), "built": time.time(), "took_s": round(time.time() - t0, 1),
-             "unbooked": round(float(got.get("usd") or 0) + float(st.get("unbooked") or 0), 6)}
+    entry = {"src": src_id, "src_size": size, "copy": new, "tokens": got["tokens"], "built": time.time(),
+             "took_s": round(time.time() - t0, 1)}
     _save(p, entry)
     if old and old != new:
         prov.drop_session(str(old), str(p.base), env)
     return entry
 
 
-def book(p, provider: str, now: float) -> None:
-    """Book what the builds spent as one finished run row, so the project's spend counts it (main thread:
-    the build thread never writes the database)."""
-    st = load(p)
-    usd = float(st.get("unbooked") or 0)
+def _book(p, prov, model: str, usage) -> None:
+    """The compaction run's own tokens at list price, in the ledger so the project's caps count them
+    (through a connection of its own: this runs in the build thread)."""
+    if usage is None:
+        return
+    from .daemon import _list_cost
+    usd = _list_cost({"provider": prov.name, "model": model}, usage)
     if usd <= 0:
         return
-    st["unbooked"] = 0
-    _save(p, st)
-    p.db.x("INSERT INTO runs(task,role,provider,started,ended,status,exit_code,cost_usd,cost_basis,note) "
-           "VALUES(?,?,?,?,?,?,?,?,?,?)",
-           (None, "forkcopy", provider, now - float(st.get("took_s") or 0), now, "done", 0, usd, "reported",
-            json.dumps({"copy": str(st.get("copy") or "")[:8], "tokens": st.get("tokens"), "pre": st.get("pre")})))
+    d = dbm.DB(p.db.path)
+    try:
+        d.spend(prov.name, usd, SOURCE, account=prov.name, estimated=bool(usage.estimated),
+                tokens_in=usage.input_tokens, tokens_out=usage.output_tokens)
+    finally:
+        d.close()

@@ -19,6 +19,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -521,39 +522,31 @@ class Claude(Provider):
                 x.unlink(missing_ok=True)
 
     def compact_copy(self, session_id: str, cwd: str, env: dict | None, new_id: str, instructions: str = "",
-                     src_cwd: str = "") -> dict:
+                     src_cwd: str = "", model: str = "") -> dict:
         """A copy of the session (fork_session) that one headless `/compact` run has summarized in place:
-        {"tokens": its size after, "pre": before, "usd": what the run cost} or {"error": why not}. A fork
+        {"tokens": its size after, "usage": the run's RunUsage} or {"error": why not, "usage": ...}. A fork
         of that copy (fork_session ends a compacted session on its summary) starts with the summary alone, so
-        the agent finds nothing to compact at its start."""
+        the agent finds nothing to compact at its start. `model` is the session's own, so a 1M-window
+        session fits."""
         if err := self.fork_session(session_id, cwd, env, new_id, src_cwd=src_cwd):
             return {"error": err}
-        path = next((x for x in self.session_paths(new_id, cwd, env) if x.name == f"{new_id}.jsonl"), None)
-        before = _cost_state(path) if path else 0.0
-        argv = [self.binary() or "claude", "-p", f"/compact {instructions}".strip(), "--resume", new_id,
-                "--output-format", "stream-json", "--verbose"]
+        argv = [self.binary() or "claude", "-p", f"{self.compact_prompt} {instructions}".strip(), "--resume",
+                new_id, "--output-format", "stream-json", "--verbose", *(["--model", model] if model else [])]
+        t0 = time.time()
         try:
-            got = subprocess.run(argv, capture_output=True, text=True, timeout=self.COMPACT_COPY_TIMEOUT_S, cwd=cwd,
+            got = subprocess.run(argv, capture_output=True, timeout=self.COMPACT_COPY_TIMEOUT_S, cwd=cwd,
                                  env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as e:
             return {"error": f"compaction did not finish: {type(e).__name__}"}
-        meta, total = {}, 0.0
-        for line in got.stdout.splitlines():
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            if ev.get("subtype") == "compact_boundary":
-                meta = ev.get("compact_metadata") or {}
-            elif ev.get("type") == "result":
-                total = float(ev.get("total_cost_usd") or 0)
-        usd = round(max(total - before, 0.0), 4)
-        if not meta.get("post_tokens"):
-            return {"error": "the session was not compacted: " + (got.stderr or got.stdout)[-200:].strip(),
-                    "usd": usd}
-        return {"tokens": int(meta["post_tokens"]), "pre": int(meta.get("pre_tokens") or 0), "usd": usd}
+        with tempfile.NamedTemporaryFile(suffix=".jsonl") as f:
+            f.write(got.stdout)
+            f.flush()
+            usage = self.parse(Path(f.name))
+        tokens = self.compact_result(got.stdout, new_id, t0)
+        if not tokens:
+            return {"error": "the session was not compacted: " + (got.stderr or got.stdout)[-200:].decode(
+                errors="replace").strip(), "usage": usage}
+        return {"tokens": tokens, "usage": usage}
 
     def plugin_args(self, dirs: list[str]) -> list[str]:
         out: list[str] = []
@@ -1032,19 +1025,6 @@ def subagent_calls(output_path: Path, session_id: str, env: dict | None = None, 
             for n, ev in enumerate(prov._events(path)):
                 take(n, ev, str(path))
     return [{"model": c["model"], "usage": c["usage"]} for c in best.values()]
-
-
-def _cost_state(path: Path) -> float:
-    """The running total (USD) of the last `cost-state` line of a transcript; 0 when it has none."""
-    try:
-        for line in reversed(path.read_bytes().splitlines()):
-            if b'"cost-state"' in line:
-                row = json.loads(line)
-                if isinstance(row, dict) and row.get("type") == "cost-state":
-                    return float(row.get("totalCostUSD") or 0)
-    except (OSError, ValueError, TypeError):
-        pass
-    return 0.0
 
 
 def _whole_answer(row: dict) -> bool:

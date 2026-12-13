@@ -1897,22 +1897,25 @@ def _stub_compaction(monkeypatch, claude, *, post=5800, total=3.1, fail=False):
         calls.append(argv)
         out = [json.dumps({"type": "system", "subtype": "compact_boundary",
                            "compact_metadata": {"pre_tokens": 198000, "post_tokens": post}})] if not fail else []
-        out.append(json.dumps({"type": "result", "total_cost_usd": total}))
-        return subprocess.CompletedProcess(argv, 0, "\n".join(out), "boom" if fail else "")
+        out.append(json.dumps({"type": "result", "total_cost_usd": total, "usage": {
+            "input_tokens": 1000, "output_tokens": 500, "cache_read_input_tokens": 100000,
+            "cache_creation_input_tokens": 0}, "modelUsage": {"claude-opus-4-5": {}}}))
+        return subprocess.CompletedProcess(argv, 0, "\n".join(out).encode(), b"boom" if fail else b"")
     monkeypatch.setattr(claude.subprocess, "run", fake)
     return calls
 
 
-def test_compact_copy_forks_the_session_runs_one_headless_compaction_and_reports_its_cost(monkeypatch, tmp_path):
+def test_compact_copy_forks_the_session_runs_one_headless_compaction_and_returns_its_usage(monkeypatch, tmp_path):
     from ttp.providers import claude as cl, get_provider as get
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
     prov, sid, new = get("claude"), str(uuid.uuid4()), str(uuid.uuid4())
     _fork_transcript(tmp_path / "cfg", "/src", sid)
     calls = _stub_compaction(monkeypatch, cl)
-    got = prov.compact_copy(sid, "/src", None, new, "keep the orders", src_cwd="/src")
-    assert got == {"tokens": 5800, "pre": 198000, "usd": 3.1}
+    got = prov.compact_copy(sid, "/src", None, new, "keep the orders", src_cwd="/src", model="opus[1m]")
+    assert got["tokens"] == 5800 and got["usage"].input_tokens == 1000 and got["usage"].cache_read_tokens == 100000
     argv = calls[0]
     assert argv[1:4] == ["-p", "/compact keep the orders", "--resume"] and argv[4] == new
+    assert argv[argv.index("--model") + 1] == "opus[1m]"   # the session's own model, so a 1M window fits
     assert prov.session_size(new, "/src") > 0 and prov.session_size(sid, "/src") > 0
     # No boundary in the stream: nothing was compacted, and the copy is no copy.
     _stub_compaction(monkeypatch, cl, fail=True)
@@ -1930,7 +1933,7 @@ def _copy_state(p, cfg_dir, cwd, src_id, **extra):
     copy = str(uuid.uuid4())
     _copy_transcript(cfg_dir, cwd, copy)
     st = {"src": src_id, "src_size": get("claude").session_size(src_id, str(cwd)), "copy": copy, "tokens": 9000,
-          "pre": 210000, "built": time.time(), **extra}
+          "built": time.time(), **extra}
     forkcopy._save(p, st)
     return st
 
@@ -1961,6 +1964,11 @@ def test_the_copy_is_reused_until_the_session_changes_grows_or_ages_and_rebuilt_
     assert forkcopy.usable(p, cfg, prov, None, sid, now)[0] is None
 
 
+def _booked(p) -> float:
+    from ttp import forkcopy
+    return float(p.db.one("SELECT COALESCE(SUM(usd),0) s FROM ledger WHERE source=?", (forkcopy.SOURCE,))["s"])
+
+
 def test_one_build_runs_at_a_time_a_failure_waits_and_a_good_one_replaces_the_old_copy(env, monkeypatch, tmp_path):
     from ttp import forkcopy
     from ttp.providers import claude as cl, get_provider as get
@@ -1981,7 +1989,7 @@ def test_one_build_runs_at_a_time_a_failure_waits_and_a_good_one_replaces_the_ol
     queued_fn[0]()   # the build thread's body: it fails and clears its marker
     st = forkcopy.load(p)
     assert "building" not in st and st["error"] and not st.get("copy")
-    assert st["unbooked"] == pytest.approx(3.1)   # a failed compaction that ran is still spend
+    assert _booked(p) > 0   # a failed compaction that ran is still spend, in the ledger the caps read
     # A build that raises is recorded too, and backs off like a failed one.
     forkcopy._save(p, {})
     with monkeypatch.context() as m:
@@ -1997,11 +2005,10 @@ def test_one_build_runs_at_a_time_a_failure_waits_and_a_good_one_replaces_the_ol
     assert prov.session_size(first["copy"], str(p.base)) > 0
     second = forkcopy.build(p, prov, None, sid)
     assert prov.session_size(first["copy"], str(p.base)) == 0 and prov.session_size(second["copy"], str(p.base)) > 0
-    assert forkcopy.load(p)["unbooked"] == pytest.approx(5.8)
-    forkcopy.book(p, "claude", now)
-    forkcopy.book(p, "claude", now)   # booked once
-    rows = p.db.q("SELECT role, cost_usd, status FROM runs WHERE role='forkcopy'")
-    assert [(r["role"], round(r["cost_usd"], 2), r["status"]) for r in rows] == [("forkcopy", 5.8, "done")]
+    # Each of the three runs that compacted booked its own tokens at list price, never the session's running total.
+    rows = p.db.q("SELECT usd FROM ledger WHERE source=?", (forkcopy.SOURCE,))
+    assert len(rows) == 3 and len({round(r["usd"], 6) for r in rows}) == 1 and 0 < rows[0]["usd"] < 3.1
+    assert p.db.spent_since(0) >= sum(r["usd"] for r in rows)   # counted by the caps
 
 
 def test_a_worker_forks_the_compacted_copy_and_gets_what_is_newer_in_its_lead(env, monkeypatch, tmp_path):
@@ -2024,6 +2031,8 @@ def test_a_worker_forks_the_compacted_copy_and_gets_what_is_newer_in_its_lead(en
                                         / f"{session}.jsonl").read_text().splitlines()]
         assert [r["type"] for r in rows] == ["system", "user"] and {r["sessionId"] for r in rows} == {session}
         assert "--tools" not in argv   # the coordinator's tool set is not copied: no cache to share with the copy
+        spec = json.loads((p.runs / str(p.db.one("SELECT MAX(id) m FROM runs")["m"]) / "run.json").read_text())
+        assert int(spec["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]) > got["tokens"]   # the copy fits under the window
     assert not started   # a usable copy needs no build
 
 
@@ -2054,3 +2063,31 @@ def test_a_worker_with_no_usable_copy_forks_the_session_as_before_and_starts_a_b
     from ttp.providers import get_provider as get
     monkeypatch.setattr(type(get("claude")), "fork_compact", False)
     assert "compacted" not in run()[2] and not started
+
+
+def test_a_failure_in_the_copy_start_takes_the_whole_session_fork_not_the_disk_block(env, monkeypatch, tmp_path):
+    from ttp import coordsession, ctxfork, forkcopy
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
+    sid = str(uuid.uuid4())
+    _fork_transcript(cfg_dir, p.base, sid)
+    p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 50000})
+    _copy_state(p, cfg_dir, p.base, sid)
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(forkcopy, "usable", boom)
+    got = run()[2]
+    assert got["how"] == "fork" and "compacted" not in got and got["tokens"] == 50000, got
+
+
+def test_a_build_gets_the_coordinators_model_so_a_long_window_session_fits(env, monkeypatch, tmp_path):
+    from ttp import coordsession, ctxfork, forkcopy
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
+    sid = str(uuid.uuid4())
+    _fork_transcript(cfg_dir, p.base, sid)
+    p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 50000})
+    monkeypatch.setattr(ctxfork, "coord_model", lambda p_: "opus[1m]")
+    started = []
+    monkeypatch.setattr(forkcopy, "start_build", lambda *a, **k: started.append(a) or True)
+    run()
+    assert started and started[0][-1] == "opus[1m]"
