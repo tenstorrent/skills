@@ -313,8 +313,8 @@ def test_a_second_project_s_outage_still_notes_the_owners(env, monkeypatch):
 
 
 def test_a_network_only_outage_notes_no_owner_and_a_box_outage_still_does(env, monkeypatch):
-    """A route that is down leaves the box and what runs on it working: the first record of a
-    network-only outage asks no project to stop its work there; one that covers the box does."""
+    """A down route leaves the box and what runs on it working: a first record covering only the
+    network sends no project a note to stop its work there; one covering the box does."""
     import argparse
     from ttp import machine_ledger as ml
     from ttp.cli import _machine_outage
