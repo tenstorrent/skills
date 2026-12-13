@@ -490,44 +490,29 @@ def _runs_undo(argv: list[str], step: list[str]) -> bool:
                for s in pathguard._operands(step[1:]))
 
 
-# Programs that run a command string or argv they are given (beside killguard.RUNNERS and interpreters)
-LAUNCHERS = {"sbatch", "srun", "su", "tmux", "screen", "at", "batch"}
-
-
-def _runs_given_text(segments: list[list[str]]) -> bool:
-    """Whether a segment hands text to a program that runs it, so no parse follows it: a shell or ssh reading
-    stdin (`... | ssh host`, `... | bash`), an interpreter's inline code or stdin script (`python3 -c`, `node -`),
-    or a launcher (`sbatch --wrap`, `ttp devq submit`, `su -c`, killguard.RUNNERS)."""
-    from . import hook, killguard
-    for s in segments:
-        argv = hook._strip_prefix(s)
-        if (hop := _ssh_to(argv)) is not None and not hop[1] or argv[:2] == ["ttp", "devq"] \
-                or argv and (hook._interpreter_args(argv) in ("", "-")
-                             or os.path.basename(argv[0]) in LAUNCHERS | killguard.RUNNERS):
-            return True
-    return False
-
-
 def _undo(command, segments, cfg, cwd, env) -> str | None:
-    """Refuses a command that runs every step of a guarded entry's undo (here, over ssh or read by a
-    shell); text that only records or quotes it (a `--undo` value, a heredoc of data, echoed words) runs
-    nothing and passes. Where a program runs text it is given (_runs_given_text), any run of the command's
-    words counts (fails safe).
+    """Refuses a command that runs every step of a guarded entry's undo: a run of the command's words, read
+    as hook._split scans them, is the step's program with each of its operands (_runs_undo). Text that only
+    records or quotes it runs nothing and passes: what _data_only drops (a heredoc of notes, echoed or
+    printed text, a commit message) and the `--undo` value of `ttp machines change`. Text a program runs
+    (inline code, a stdin script, `sbatch --wrap`, a launcher's argv) stays in and counts.
     Not read (accepted gaps): a partial undo (only some of its steps), relative paths or globs in the undo;
     the machine a step runs on is not compared (the same command on another host is refused, failing safe)."""
     from . import hook, machine_ledger
-    ran = flat = None
+    words = None
     for c in machine_ledger.changes(open_only=False):
         if not undo_guarded(c):
             continue
         undo = str(c.get("undo") or "")
-        if ran is None:
-            ran = [argv for _, argv in _commands_run(command, hook._all_segments(hook._split(command)[0]))]
-            flat = [w for w in re.split(r"[\s;&|,()\[\]{}`$<>]+|\\n", _norm(command)) if w] if _runs_given_text(ran) else []
+        if words is None:
+            text = hook._split(command)[1]
+            for v in {v for a in hook._all_segments(text) if a[:3] == ["ttp", "machines", "change"]
+                      for v in _opt(a, "", "--undo")}:
+                text = re.sub(r"--undo(?:=|\s+)([\"']?)" + re.escape(v) + r"\1", " ", text)
+            words = [w for w in re.split(r"[\s;&|,()\[\]{}`$<>]+|\\n", _norm(text)) if w]
         steps = [argv for _, argv in _commands_run(undo, hook._all_segments(hook._split(undo)[0]))]
-        if steps and all(any(_runs_undo(a, s) for a in ran) or any(
-                _runs_undo(flat[i:], s) for i, w in enumerate(flat) if os.path.basename(w) == os.path.basename(s[0]))
-                for s in steps):
+        if steps and all(any(_runs_undo(words[i:], s) for i, w in enumerate(words)
+                             if os.path.basename(w) == os.path.basename(s[0])) for s in steps):
             return (f"user_undo (the machine-change ledger): this runs the undo of user-ordered change "
                     f"#{c.get('id')} on {c.get('alias')} ({c.get('what')}), `{undo}`, which reverts what the user ordered; only the user's word "
                     f"undoes it, or the end their order named once it passed: record it with `ttp machines change "
