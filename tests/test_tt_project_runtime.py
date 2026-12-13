@@ -39579,7 +39579,7 @@ def test_devq_guard_accepts_function_keyword_handlers_and_tilde_netfs_prefixes(t
 _BLOCK_REASONS = [
     ("dependency #7 failed", "coordinator", "waits on the coordinator: dependency #7 failed"),
     ("a dependency is not a task id", "coordinator", "waits on the coordinator: a dependency is not a task id"),
-    ("task budget exhausted", "budget", "waits on budget: its task budget is used up"),
+    ("task budget exhausted", "budget", "waits on budget: its task budget is used up or too low for a run"),
     ("its $5.00 budget is above the dollar cap", "budget", "waits on budget: its budget is above the dollar cap"),
     ("workspace: worktree add failed", "coordinator", "waits on the coordinator: a workspace fix: worktree add failed"),
     ("lost to a host reboot 3 times; it may be causing them", "coordinator",
