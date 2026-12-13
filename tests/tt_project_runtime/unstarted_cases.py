@@ -1500,13 +1500,45 @@ def test_a_final_hand_off_does_not_file_again_a_note_its_waiting_hand_off_filed(
     assert seen == [[]], seen
 
 
-def test_a_repeated_waiting_hand_off_does_not_file_a_resolved_upstream_note_again(env):
+def test_a_repeated_waiting_hand_off_does_not_file_an_upstream_note_again(env):
     from ttp import upstream
     note = {"title": "upstream: the daemon drops a follow-up", "spec": "The tt-project daemon drops it."}
     p, tid, finish = _waiting_handoff(env, [note])
     before = upstream.path().read_text()
     finish()
     assert upstream.path().read_text() == before and len(before.splitlines()) == 1
+
+
+def test_task_show_gives_the_id_of_an_upstream_follow_up_kept_as_the_projects_own(env):
+    """An `upstream:` follow-up naming nothing of tt-project is recorded without its prefix; task show finds its id."""
+    from ttp import unstarted
+    p, tid, finish = _waiting_handoff(env, [{"title": "upstream: fix the box's fan curve", "spec": "Tune the fan."}])
+    [eid] = [r["id"] for r in p.db.q("SELECT id FROM events WHERE task=? AND kind='followup_proposed'", (tid,))]
+    [line] = unstarted.show_lines(p.db, p.db.task(tid), p.name)[1:]
+    assert line.startswith(f"- {eid}: fix the box's fan curve"), line
+
+
+def test_a_final_hand_off_marks_a_recorded_follow_up_folded_when_it_folds_it(env):
+    """A follow-up a waiting hand-off recorded that the final hand-off folds into an open task is marked folded."""
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p, tid, finish = _waiting_handoff(env, [{"title": "tidy the notes", "spec": "s"}])
+    [eid] = [r["id"] for r in p.db.q("SELECT id FROM events WHERE task=? AND kind='followup_proposed'", (tid,))]
+    d = Daemon(p.base)
+    d_fold = lambda *a, **k: {id(a[3][0]): (99, "an open task")}
+    import ttp.fupfold as fupfold
+    orig = fupfold.fold
+    fupfold.fold = d_fold
+    try:
+        run_dir = env["tmp"] / f"run-{tid}"
+        (run_dir / "result.json").write_text(json.dumps({"status": "done", "summary": "rows",
+                                                         "followups": [{"title": "tidy the notes", "spec": "s"}]}))
+        p.db.update_task(tid, status="running")
+        d._finish_worker({"task": tid, "note": None}, Usage(cost_usd=1.0), "ok", run_dir)
+    finally:
+        fupfold.fold = orig
+    row = p.db.one("SELECT status, data FROM events WHERE id=?", (eid,))
+    assert row["status"] == "handled" and json.loads(row["data"])["folded_into"] == 99, dict(row)
 
 
 def test_task_show_says_filed_as_an_upstream_note_only_for_a_note_the_inbox_holds(env, capsys):

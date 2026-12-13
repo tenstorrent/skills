@@ -251,6 +251,7 @@ def show_lines(db, task: dict, name: str = "") -> list[str]:
     fups = [f for f in fups if isinstance(f, dict) and f.get("title")] if isinstance(fups, list) else []
     if not fups:
         return []
+    fups = upstream.reroute(fups)[0]   # the daemon records an `upstream:` note naming nothing of tt-project without its prefix
     titles = [str(f["title"]).strip() for f in fups]
 
     def none(f) -> str:

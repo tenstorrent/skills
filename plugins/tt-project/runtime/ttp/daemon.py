@@ -9951,10 +9951,14 @@ class Daemon:
                  (time.time(), f"task:{task['id']}", "task_notes", "normal",
                   _cut(f"#{task['id']} {task['title']}:{notes}", coord.EVENT_CHARS_BY_KIND["task_notes"], where),
                   "handled" if quiet and len(fups) <= MAX_FOLLOWUPS else "queued", task["id"]))
-        # A follow-up an earlier waiting hand-off already recorded (carried into this one) keeps its one event.
+        # A follow-up an earlier hand-off of the task recorded (a waiting one's, carried into this one) keeps its one event.
         for n, (f, eid) in enumerate(zip(fups, recorded)):
             if eid is not None:
-                if id(f) not in folded and n < MAX_FOLLOWUPS:   # a waiting hand-off's quiet event now wakes the coordinator
+                if id(f) in folds:   # folded into an open task now: its event says so, as fupfold.mark does
+                    old = unstarted.load_result((db.one("SELECT data FROM events WHERE id=?", (eid,)) or {}).get("data"))
+                    db.x("UPDATE events SET status='handled', data=? WHERE id=?",
+                         (json.dumps({**old, "folded_into": folds[id(f)][0]}), eid))
+                elif id(f) not in folded and n < MAX_FOLLOWUPS:   # a quiet waiting event now wakes the coordinator
                     db.x("UPDATE events SET status='queued', ts=? WHERE id=? AND status='handled' "
                          "AND text NOT LIKE '%(folded into #%' AND COALESCE(data,'') NOT LIKE '%\"dropped\"%' "
                          "AND COALESCE(data,'') NOT LIKE '%\"folded_into\"%'", (time.time(), eid))
