@@ -910,7 +910,9 @@ def supervise(run_dir: Path) -> int:
             if stall_s:
                 # Stalled = no assistant message, tool result or progress note for stall_s of awake
                 # time, or for a pending tool call's own timeout (plus grace) when that is longer.
-                if progress.poll(up):
+                # A bridge-seen unanswered tool call (spec tool_timeout_s) is pending too: that timeout plus grace.
+                if progress.poll(up) | progress.await_call(
+                        spec.get("tool_timeout_s") if getattr(bridge, "awaiting", False) else 0):
                     st["active"], st["wait0"] = up, wait
                 # server wait since the last activity is not silence of the agent's
                 if (up - st["active"]) - max(wait - st.get("wait0", 0.0), 0.0) > progress.limit(stall_s) or (
@@ -1198,6 +1200,7 @@ class ProgressWatch:
         self.note = self._note_mark()
         self.pending: dict[str, float] = {}   # tool_use id -> its own timeout in seconds (0 = none)
         self.up: float | None = None          # the awake time of this poll
+        self.awaiting = 0.0                   # a bridge-seen tool call waits for its result: its timeout (0 = none)
         self.open_waits: dict[str, float] = {}   # wait call id -> when it started
         self.waits: list[tuple[float, float]] = []   # (start, end) of finished wait calls
 
@@ -1228,6 +1231,13 @@ class ProgressWatch:
                 moved = True
         return moved
 
+    def await_call(self, timeout_s: float) -> bool:
+        """Note that the bridge's last answer is a tool call still running (`timeout_s`: the agent's command
+        timeout) or not (0); a change counts as progress. An agent that writes its output only after a step
+        ends (mini-swe-agent) shows no tool_use event, so the bridge is what sees the call."""
+        moved, self.awaiting = bool(timeout_s) != bool(self.awaiting), float(timeout_s or 0.0)
+        return moved
+
     def waited(self, up: float, window: float) -> float:
         """Seconds of the last `window` of awake time that wait calls ran (overlaps count once)."""
         since = up - window
@@ -1242,7 +1252,7 @@ class ProgressWatch:
 
     def limit(self, stall_s: float) -> float:
         """How long silence may last now: stall_s, or a pending call's own timeout plus grace."""
-        longest = max(self.pending.values(), default=0.0)
+        longest = max([*self.pending.values(), self.awaiting], default=0.0)
         return max(stall_s, longest + TOOL_GRACE_S) if longest else stall_s
 
     def _event(self, line: bytes) -> bool:

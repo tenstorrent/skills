@@ -1282,7 +1282,7 @@ def launch(run: Path, ws: Path, prompt: str, arm: dict, opts: dict, cfg: dict, h
                            "budget_usd": opts["budget_usd"]}} if inst and provider == "claude" else
                {"bridge": {**bridge, **bench_spill(opts)} if (bridge := chatbridge.settings(
                    cfg, "standard", arm["model"], arm["effort"])) else {}}   # no bridge settings: no bridge to set
-               if provider == "chat" else {}), **({"openai_env": True} if inst else {}),
+               if provider == "chat" else {}), **({"openai_env": True, "tool_timeout_s": opts["timeout_s"]} if inst else {}),
             **({"codex_proxy": arm["proxy_install"]} if inst and arm.get("harness") == "codex" else {})}
     if agent_time(opts):   # the limit counts the agent's own time, not the server's wait (serverhealth)
         spec["agent_time"] = True

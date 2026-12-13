@@ -314,6 +314,12 @@ def output_parts(chunk: dict) -> list[tuple[str, str]]:
     return out
 
 
+def calls_tool(chunk: dict) -> bool:
+    """Whether a Chat Completions answer or stream chunk holds a tool call (whatever its arguments)."""
+    return any(isinstance(c, dict) and isinstance(m := c.get("message") or c.get("delta"), dict) and m.get("tool_calls")
+               for c in (chunk.get("choices") or []) if isinstance(chunk, dict))
+
+
 def tool_input_errors(body: dict) -> list[str]:
     """The ids (else texts) of tool results in a Messages request that report a tool call Claude Code
     rejected for bad input (TOOL_INPUT_RE inside a <tool_use_error>)."""
@@ -1329,6 +1335,7 @@ class Bridge:
         # `scanned`: answers _scan read for bad output, so a run's zero counts are told from a run never measured.
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "scanned": 0}
         self.busy = {"waits": 0, "waited_s": 0.0, "gave_up": 0}   # capacity waits (busy_wait), for stats()
+        self.awaiting = False   # relay: the last answer held a tool call the agent has not answered yet (runner: the stall guard)
         self.quota_until = None   # the first quota 429's window end (quota_until): the runner stops on it
         self.quota_waited = 0.0   # seconds this run waited out short quota windows (short_quota_wait)
         self.quota_hit: dict = {}   # that 429's numbers only (glmquota.parse: limit, used, reset, window_s, resource: what ran out): stats()["quota"]
@@ -1863,6 +1870,7 @@ class Bridge:
         """An OpenAI chat-completions call passed through as asked (its own tools and messages), on the
         run's model and effort fields, with the same waits, swaps and fault records as forward; its usage
         is counted (self.usage), a stream asking the endpoint to report it."""
+        self.awaiting = False   # a new request answers the last tool call
         def make(used: str) -> dict:
             req = {**body, "model": used}
             if self.thinking and isinstance(body.get("messages"), list):
@@ -1888,13 +1896,14 @@ class Bridge:
                 parts = output_parts(data)
                 self._scan(parts)
                 self._returned(int(any(kind == "reasoning" and text for kind, text in parts)))
+                self.awaiting = calls_tool(data)
                 return h._reply(200, data)
             h.send_response(200)
             h.send_header("Content-Type", "text/event-stream")
             h.send_header("Cache-Control", "no-cache")
             h.send_header("Transfer-Encoding", "chunked")
             h.end_headers()
-            usage, seen, status, parts = None, 0, "ok", []
+            usage, seen, status, parts, called = None, 0, "ok", [], False
             end = self._answer_end(h, None)
             try:
                 for raw in resp:
@@ -1909,6 +1918,7 @@ class Bridge:
                             obj = json.loads(line[5:]) or {}
                             usage = obj.get("usage") or usage
                             parts += output_parts(obj)
+                            called = called or calls_tool(obj)
                         except (ValueError, AttributeError):
                             pass
                     if line.startswith("data:"):   # no `event:` or comment lines: an OpenAI client reads them as broken data
@@ -1925,6 +1935,7 @@ class Bridge:
                 self._end_call(h, usage_of(usage)["output_tokens"] or seen // 120, status)
             if status == "ok":
                 self._returned(int(any(kind == "reasoning" and text for kind, text in parts)))
+                self.awaiting = called
                 self._ok()
                 h._write(b"0\r\n\r\n")
 

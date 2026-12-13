@@ -1465,6 +1465,7 @@ def test_glmharness_writes_a_guarded_mini_run_with_the_prompt_on_stdin_and_the_b
     assert got == "" and spec["argv"][0] == "/bin/sh" and "stdin" not in spec
     assert spec["openai_env"] is True and spec["budget_usd"] == 3.0
     assert spec["harness"] == {"kind": "mini-swe-agent", "version": "2.4.6"}
+    assert spec["tool_timeout_s"] == glmharness.COMMAND_TIMEOUT_S
     prompt = (rd / "prompt.md").read_text()
     assert prompt.startswith("You are a worker.") and "do the task" in prompt
     conf = (rd / "mini.yaml").read_text()

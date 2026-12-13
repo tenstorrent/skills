@@ -2661,6 +2661,7 @@ def test_bench_run_arm_harness_types_parse_install_once_into_the_bench_folder_an
     spec = json.loads((run / "run.json").read_text())
     assert spec["openai_env"] is True and spec["argv"] == ["/bin/sh", str(run / "harness.sh")]
     assert spec["tasks_max"] == 64, "the cell's process cap is bench.cell_tasks_max"
+    assert spec["tool_timeout_s"] == spec["timeout_s"], "a command may run to the cell limit without being stalled"
     benchrun.launch(tmp_path / "run-bad-cap", ws, "Do the thing.", oc, _bench_opts(tmp_path, dry_run=False),
                     {"bench": {"cell_tasks_max": -1}}, [], dict(os.environ))
     assert json.loads((tmp_path / "run-bad-cap" / "run.json").read_text())["tasks_max"] == 512, \

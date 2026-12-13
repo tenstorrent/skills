@@ -179,6 +179,7 @@ def apply(spec: dict, run_dir: Path, cfg: dict, runtime_dir: str, budget_usd=Non
     spec.pop("stdin", None)   # mini reads plain text, not Claude Code's stream-json
     spec["openai_env"] = True
     spec["harness"] = {"kind": HARNESS, "version": inst.get("version")}
+    spec["tool_timeout_s"] = COMMAND_TIMEOUT_S   # a command may run this long without the stall guard ending the run
     if spec.get("budget_usd") is None and budget_usd is not None:
         spec["budget_usd"] = budget_usd   # mini has no cap of its own: the runner enforces it on the bridge's counts
     return ""

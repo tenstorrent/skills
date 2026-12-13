@@ -4979,6 +4979,78 @@ def test_chatbridge_relay_counts_returned_reasoning(mock_chat, stream):
         assert b.stats()["thinking"]["returned"] == 1
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+def test_chatbridge_relay_marks_a_returned_tool_call_as_awaiting_its_result_until_the_next_request(mock_chat, stream):
+    from ttp.chatbridge import Bridge
+    call = {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}
+    called = {"choices": [{"message": {"role": "assistant", "tool_calls": [call]}, "finish_reason": "tool_calls"}]}
+    called_chunks = [{"choices": [{"delta": {"tool_calls": [{"index": 0, **call}]}}]},
+                     {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}]
+    text = {"choices": [{"message": {"content": "done"}, "finish_reason": "stop"}]}
+    text_chunks = [{"choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}]
+    up = mock_chat((200, called_chunks if stream else called), (200, text_chunks if stream else text))
+    with Bridge(up.url, _CB_KEY, "up-model") as b:
+        assert not b.awaiting
+        assert _post(b, {"model": "m", "messages": [], "stream": stream}, path="/v1/chat/completions")[0] == 200
+        assert b.awaiting, "the answer holds a tool call the agent has not answered"
+        assert _post(b, {"model": "m", "messages": [], "stream": stream}, path="/v1/chat/completions")[0] == 200
+        assert not b.awaiting, "a plain answer, and the request that answered the call, clear it"
+
+
+class _AwaitingBridge:
+    """A bridge for the runner that says whether the agent's last answer is an unanswered tool call."""
+    def __init__(self, awaiting):
+        self.awaiting = awaiting
+        self.on_swap = None
+
+    def start(self):
+        return self
+
+    def server_wait_s(self):
+        return 0.0
+
+    def stats(self):
+        return {}
+
+    def stop(self):
+        pass
+
+
+def _awaiting_run(tmp_path, monkeypatch, awaiting, silence_s, tool_timeout_s=6):
+    # The agent (a mini-swe-agent) writes nothing while one command runs: a silent stream of `silence_s`.
+    from ttp import chatbridge, chatjob, runner
+    monkeypatch.setenv("TTP_TEST_POLL_S", "0.1")
+    monkeypatch.setattr(runner, "TOOL_GRACE_S", 0.5)
+    monkeypatch.setattr(chatbridge.Bridge, "from_settings", lambda _spec: _AwaitingBridge(awaiting))
+    monkeypatch.setattr(chatjob, "agent_env", lambda *_args: {})
+    agent = tmp_path / "agent.py"
+    agent.write_text(_WAIT_AGENT)
+    run_dir = tmp_path / f"run-{awaiting}-{silence_s}"
+    run_dir.mkdir()
+    (run_dir / "prompt.md").write_text("x")
+    (run_dir / "run.json").write_text(json.dumps({
+        "argv": [sys.executable, str(agent), "silent", str(silence_s)], "cwd": str(tmp_path), "provider": "fake",
+        "bridge": {"endpoint": "cloud", "model": "m"}, "timeout_s": 60, "stall_s": 1,
+        "tool_timeout_s": tool_timeout_s}))
+    runner.supervise(run_dir)
+    return json.loads((run_dir / "exit.json").read_text())
+
+
+def test_a_run_waiting_for_its_tool_call_is_not_stalled_while_the_call_may_still_run(env, tmp_path, monkeypatch):
+    info = _awaiting_run(tmp_path, monkeypatch, True, 4)   # 4 s of silence, stall_s 1, the command's timeout 6 s
+    assert info.get("stopped") != "stalled" and info["rc"] == 0, info
+
+
+def test_a_silent_run_with_no_tool_call_waiting_is_stalled_at_stall_s(env, tmp_path, monkeypatch):
+    info = _awaiting_run(tmp_path, monkeypatch, False, 30)
+    assert info["stopped"] == "stalled" and info["ended"] - info["started"] < 15, info
+
+
+def test_a_run_waiting_for_a_tool_call_past_its_timeout_and_grace_is_stalled(env, tmp_path, monkeypatch):
+    info = _awaiting_run(tmp_path, monkeypatch, True, 30, tool_timeout_s=2)   # stalled at 2 s + 0.5 s grace
+    assert info["stopped"] == "stalled" and info["ended"] - info["started"] < 15, info
+
+
 def test_chatbridge_relay_moves_reasoning_to_one_field_in_order(mock_chat):
     from ttp.chatbridge import Bridge
     up = mock_chat((200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}),
