@@ -370,7 +370,7 @@ def test_user_undo_refuses_each_undo_shape_and_none_of_the_common_commands(rule_
     bare = {"id": 49, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": "cat | ssh box-a 'sudo -n bash -s'"}
     _undo_shapes(monkeypatch, [bare])
     for cmd in ruleguard.COMMON_FORMS + ("bash -s < /srv/work/a.sh.bak", "bash -s < /srv/work", "bash x.sh /",
-                                        "python3 /srv/work/undo.py.orig --apply", "rm -f /srv/work/flag-2", "/opt/other/undo-keep.sh",
+                                        "python3 /srv/work/undo.py.orig --apply", "rm -f /srv/work/flag-2", "/opt/other/undo-keep.sh", "cat /srv/work/undo-keep.sh",
                                         "ssh box-a 'sudo bash -x' <<'EOF'\nsystemctl status box-agent.service\nEOF"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     for i, undo in UNDO_SHAPES.items():
@@ -378,7 +378,21 @@ def test_user_undo_refuses_each_undo_shape_and_none_of_the_common_commands(rule_
         assert why and f"#{i} " in why, undo
     for cmd in ("ssh box-b sudo bash -s < /srv/work/a.sh", "bash /srv/work/a.sh", "sh -c 'bash -s < /srv/work/a.sh'"):
         assert "#43 " in (_rg_deny(cmd, rule_home.work) or ""), cmd
-    assert "#47 " in (_rg_deny("sh /srv/work/undo-keep.sh", rule_home.work) or "")
+    for cmd in ("sh /srv/work/undo-keep.sh", "ssh box-a sudo /srv/work/undo-keep.sh"):
+        assert "#47 " in (_rg_deny(cmd, rule_home.work) or ""), cmd
+    multi = {51: "rm -rf /srv/work/x; bash -s < /srv/work/b.sh", 52: "cat /srv/work/c.sh | ssh box-a 'sudo -n bash -s'",
+             53: "ssh box-a 'rm -rf /srv/work/y && sudo bash -s' < /srv/work/d.sh",
+             54: "ttp machines add box-a --unshared --no-ssh-check", 55: "sh -s < /srv/work/e.sh; sh -s < /srv/work/f.sh",
+             56: "ssh box-a 'sudo -n sh -s' < \"/srv/work/g.sh\""}
+    _undo_shapes(monkeypatch, [{"id": i, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": u}
+                               for i, u in multi.items()])
+    for i, undo in multi.items():   # the stdin file feeds its own step; the other steps match by their operands
+        assert f"#{i} " in (_rg_deny(undo, rule_home.work) or ""), undo
+    for cmd in ("cat /srv/work/c.sh; bash -s < /srv/work/other.sh", "ssh box-a 'sudo bash -s' < /srv/work/d.sh",
+                "ttp machines change add box-a 'kept' --undo 'ttp machines remove box-a' --expires 7d"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    for text in ("ssh box-a 'sudo rm -rf /srv/<user>/<dir>'", "ssh box-a 'sudo rm -rf /srv/<dev node N>'"):
+        assert ruleguard.undo_steps(text)[0][1] == (), "a placeholder is no file"
     assert not ruleguard.undo_guarded(bare) and ruleguard.undo_guarded(bare, guardable=False)
     assert _rg_deny(bare["undo"], rule_home.work) is None, "nothing distinctive to match: fails open"
 

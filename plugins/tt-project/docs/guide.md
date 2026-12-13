@@ -5466,8 +5466,9 @@ Workers can read Slack links you paste, using your Slack connector if you have o
     change, its machine and its text. The undo's commands count where they run (here, over ssh, or read
     by a shell); a path or a parent of it counts, a sub-folder or a sibling sharing a name prefix does
     not. Text that only records or quotes the undo (a `--undo` value, a heredoc of notes) passes.
-    A file the undo feeds on stdin (`< file`) counts as an operand, by whole path; a step with neither
-    matches only the same program with the same options; an undo with nothing distinctive is not
+    A step's leading plain words must lead the command's (`machines add` is not `machines change add`).
+    A step with no operands needs the file the undo feeds on stdin (`< file`), by whole path; with
+    none, only the same program with the same options, fed nothing on stdin; an undo with nothing distinctive is not
     matched, and the list marks it `undo not guardable`: re-record it with its script as an operand.
     `ttp machines change list` also shows the closed user-ordered entries this rule still enforces.
     `ttp guards --selftest user_undo` runs everyday commands (`ruleguard.COMMON_FORMS`) against every

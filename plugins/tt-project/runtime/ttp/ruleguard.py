@@ -489,39 +489,47 @@ def _scan_words(text: str) -> list[str]:
     return [w for w in re.split(r"[\s,()\[\]{}`$<>]+", _norm(text)) if w]
 
 
+def _stdin_files(text: str) -> tuple:
+    """The files `text` feeds on stdin (`< file`, quoted or not): not a heredoc or here-string (`<<`, `<<<`),
+    a process substitution or a `<placeholder words>` in free text."""
+    return tuple(f for _, f in re.findall(r"(?<![<&\d])<(?![<(&>])(?![^;&|\n<>]*[^\s\d;&|\n<>]>)\s*(['\"]?)"
+                                         r"([^\s<>;&|()'\"]+)\1(?=[\s;&|()'\"]|$)", text))
+
+
 @functools.cache   # one entry per ledger undo
 def undo_steps(undo: str) -> tuple:
     """(words, stdin files) of each simple command `undo` runs (_commands_run), its words split as the scan
-    splits a command's (`sh -c 'rm x'` is sh, -c, rm, x); the stdin files are the undo's `< file` redirects,
-    which the segments drop. () when no step names an operand, a stdin file or a program by path: nothing
-    distinctive is left to match, so the rule does not match the entry at all (it fails open)."""
+    splits a command's (`sh -c 'rm x'` is sh, -c, rm, x); the stdin files are the undo's `< file` redirects
+    (_stdin_files), which the segments drop. () when no step names an operand, a stdin file or a program by
+    path: nothing distinctive is left to match, so the rule does not match the entry at all (it fails open)."""
     from . import hook, pathguard
-    try:
-        toks = hook._words(undo, ";&|()<>", "#")
-    except ValueError:
-        toks = undo.split()
-    stdin = tuple(w for p, w in zip(toks, toks[1:]) if p == "<" and not set(w) <= set(";&|()<>"))
+    stdin = tuple(_norm(f) for f in _stdin_files(undo))
     steps = tuple((tuple(_scan_words(" ".join(argv))), stdin)
                   for _, argv in _commands_run(undo, hook._all_segments(hook._split(undo)[0])))
     return steps if any(pathguard._operands(list(s[1:])) or f or "/" in s[0] for s, f in steps) else ()
 
 
-def _runs_undo(argv: list[str], step, stdin=()) -> bool:
-    """Whether simple command `argv` runs undo step `step` fed `stdin` (undo_steps): the same program, each of
-    the step's stdin files is one of `argv`'s words (whole paths), and each of its operands is one of `argv`'s
-    or inside an absolute folder one names (pathguard._inside: `/a/b` holds `/a/b/c`, not `/a/bc`). A step with
-    neither matches only `argv` with the same options (and the same path, for a program named by one); what
-    feeds it (a heredoc, a pipe) is steps of its own."""
+def _runs_undo(argv: list[str], step, stdin=(), fed=(), ran=frozenset()) -> bool:
+    """Whether simple command `argv`, fed the files `fed` on stdin, runs undo step `step` (undo_steps): the same
+    program, its leading plain words (a verb chain, before any option or path) leading `argv`'s operands too
+    (`machines add` is not `machines change add`), and each of its operands is one of `argv`'s words or inside
+    an absolute folder one names (pathguard._inside: `/a/b` holds `/a/b/c`, not `/a/bc`). A step with no operands instead needs each of the
+    undo's stdin files `stdin` among `argv`'s words (whole paths); with none, the same options and no stdin
+    file of its own (a heredoc or pipe feeding it is steps of its own), and a program named by path among the
+    paths the command runs, `ran` (`cat` of the script is no run of it)."""
     from . import pathguard
     if not argv or not step or os.path.basename(argv[0]) != os.path.basename(step[0]):
         return False
     top = lambda w: posixpath.normpath("//" + w)   # 3+ leading slashes collapse to one, so `//a` is `/a`
     words, ops = pathguard._operands(argv[1:]), pathguard._operands(list(step[1:]))
-    if not ops and not stdin:
-        return {w for w in argv[1:] if w not in words} == set(step[1:]) \
-            and ("/" not in step[0] or top(argv[0]) == top(step[0]))
-    return all(top(f) in map(top, words) for f in stdin) and \
-        all(any(w == s or w[:1] == s[:1] == "/" and pathguard._inside(top(s), [top(w)]) for w in words) for s in ops)
+    lead = ops[:next((n for n, w in enumerate(step[1:]) if w[:1] == "-" or "/" in w), len(step) - 1)]
+    if ops:
+        return words[:len(lead)] == lead and all(any(w == s or w[:1] == s[:1] == "/" and pathguard._inside(top(s), [top(w)]) for w in words)
+                   for s in ops)
+    if stdin:   # any: each `< file` feeds its own step
+        return any(top(f) in map(top, words) for f in stdin)
+    return not fed and {w for w in argv[1:] if w not in words} == set(step[1:]) \
+        and ("/" not in step[0] or top(step[0]) in ran)
 
 
 def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
@@ -534,7 +542,7 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
     (inline code, a stdin script, `sbatch --wrap`, a launcher's argv) stays in and counts.
     Not read (accepted gaps): a partial undo (only some of its steps), relative paths or globs in the undo;
     the machine a step runs on is not compared (the same command on another host is refused, failing safe)."""
-    from . import hook, machine_ledger
+    from . import hook, machine_ledger, pathguard
     words = None
     for c in machine_ledger.changes(open_only=False) if entries is None else entries:
         if not undo_guarded(c):
@@ -550,10 +558,13 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
                         if not hook._runs_inside(v):
                             piece = re.sub(r"--undo(?:=|\s+)([\"']?)" + re.escape(v) + r"\1", " ", piece)
                     text = text[:b] + piece + text[e:]
-            words = [_scan_words(part)
+            words = [(_scan_words(part), _stdin_files(part))
                      for chunk in re.split(r"\\n", text.replace("\\\n", ""))
                      for part in re.split(r"[;&|\n]+", re.sub(r"\\(.)", r"\1", chunk))]
-        if all(any(_runs_undo(ws[i:], s, f) for ws in words for i, w in enumerate(ws)
+            # the programs it runs, and the script a shell runs: a program named by path matches only these
+            ran = {posixpath.normpath("//" + _norm(w)) for _, a in _commands_run(text, hook._all_segments(hook._split(text)[0]))
+                   if a for w in [a[0]] + (pathguard._operands(a[1:])[:1] if os.path.basename(a[0]) in hook.SHELLS else [])}
+        if all(any(_runs_undo(ws[i:], s, f, fed, ran) for ws, fed in words for i, w in enumerate(ws)
                    if os.path.basename(w) == os.path.basename(s[0])) for s, f in undo_steps(undo)):
             return (f"user_undo (the machine-change ledger): this runs the undo of user-ordered change "
                     f"#{c.get('id')} on {c.get('alias')} ({c.get('what')}), `{undo}`, which reverts what the user ordered; only the user's word "
@@ -570,7 +581,9 @@ COMMON_FORMS = (
     "timeout 60 bash x.sh", "env A=1 bash x.sh", "nohup bash x.sh &", "sbatch --wrap 'bash x.sh'",
     "python3 -c 'print(1)'", "python3 x.py", "tmux new -d 'bash x.sh'", "echo bash", "cat run.sh",
     "git status", "git log --oneline -3", "pytest -q tests", "python3 -m pytest -q -k ruleguard tests",
-    "ttp checks", "ttp machines change list")
+    "ttp checks", "ttp machines change list",
+    "ttp machines change add box-a 'scratch kept' --undo 'ssh box-a rm /srv/work/scratch' --expires 2h",
+    "ttp machines change add box-a 'clocks held' --undo 'ttp machines remove box-a' --expires 7d")
 
 
 def undo_selftest() -> tuple[list[dict], list[tuple[object, str]]]:
