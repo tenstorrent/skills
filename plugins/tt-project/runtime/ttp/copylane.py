@@ -560,14 +560,16 @@ def _paths(resource: str) -> list:
 
 
 def _held(r: dict) -> str:
-    """One holder of a turn: project, pid, size (its holder text), how long it has held the slot and, when its label
-    has an exact size (mb) and a rate, about how long it has left, counting the time it held the slot before a yield (sent_s)."""
+    """One holder of a turn: project, pid, size (its holder text), how long it has held the slot and, when it has a
+    rate, about (at least, for a size counted only up to the cap) how long it has left, counting the time it held the slot before a yield (sent_s)."""
     mins = max(0.0, time.time() - util.as_float(r.get("since"), 0)) / 60
     out = f"{' '.join(str(x) for x in (r.get('project'), r.get('holder')) if x)} for {int(mins)} min"
     mb, rate = util.as_float(r.get("mb"), 0), util.as_float(r.get("rate_kbps"), 0)
+    if rate:
+        out += f" at {rate:.0f} KB/s"
     if mb and rate:
         left = mb * 1024 / rate / 60 - mins - util.as_float(r.get("sent_s"), 0) / 60
-        out += f" at {rate:.0f} KB/s, about {max(0, left):.0f} min left"
+        out += f", {'about' if r.get('exact', True) else 'at least'} {max(0, left):.0f} min left"
     return out
 
 
@@ -738,7 +740,7 @@ def run(tool: str, args: list[str]) -> int:
     sliced = slice_s and tool == "rsync" and not stdin_list and "--no-partial" not in given   # else it could not resume
     who, sent_s = f"pid {os.getpid()} (ttp copy {tool}, {f'{mb:.0f}' if exact else f'over {cap:.0f}'} MB)", 0.0
     while True:   # one turn per pass: a copy that used up its slice gives the slot up and lines up again
-        held = _wait_turn(who, resource, {"rate_kbps": rate, "sent_s": round(sent_s), **({"mb": round(mb, 1)} if exact else {})})
+        held = _wait_turn(who, resource, {"rate_kbps": rate, "sent_s": round(sent_s), "mb": round(mb, 1), "exact": exact})
         start = time.time()
         try:
             rc = _retrying(argv, tries, _slice_over(who, slice_s, resource) if sliced else None)

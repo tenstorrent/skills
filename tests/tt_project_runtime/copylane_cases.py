@@ -227,7 +227,8 @@ def test_copy_lane_status_lists_each_holder_and_waiter(tmp_path, monkeypatch):
     assert copylane.status_lines() == []
     held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "pid 7 (ttp copy rsync, 120 MB)",
                           extra={"project": "proj-a", "mb": 120, "rate_kbps": 1024})
-    small = locks.try_take(locks.slot_paths(shared.root(), copylane.SMALL_RESOURCE, 1), "pid 8 (ttp copy rsync, 3 MB)")
+    small = locks.try_take(locks.slot_paths(shared.root(), copylane.SMALL_RESOURCE, 1), "pid 8 (ttp copy scp, over 600 MB)",
+                          extra={"mb": 600, "exact": False, "rate_kbps": 1024})
     since = time.time() - 120
     waiter = locks.enqueue(shared.root(), copylane.RESOURCE, "pid 9 (ttp copy rsync, 400 MB)", since=since)
     locks._owner_file(waiter).write_text(json.dumps({"project": "proj-b"}))
@@ -235,7 +236,7 @@ def test_copy_lane_status_lists_each_holder_and_waiter(tmp_path, monkeypatch):
         assert copylane.status_lines() == [
             "bulk turn: holds: proj-a pid 7 (ttp copy rsync, 120 MB) for 0 min at 1024 KB/s, about 2 min left",
             f"bulk turn: waits: proj-b pid 9 (ttp copy rsync, 400 MB) since {time.strftime('%H:%M %Z', time.localtime(since))}",
-            "small turn: holds: pid 8 (ttp copy rsync, 3 MB) for 0 min"]
+            "small turn: holds: pid 8 (ttp copy scp, over 600 MB) for 0 min at 1024 KB/s, at least 10 min left"]
     finally:
         locks.dequeue(waiter)
         held.close()
@@ -254,7 +255,8 @@ def test_copy_lane_picks_the_turn_by_the_dry_run_delta_and_labels_an_uncounted_s
     assert copylane.run("rsync", ["-a", str(big), "bridge-box:/y"]) == 0
     _dry_run(tmp_path, rc=1)   # no dry run: the whole tree, counted only up to the cap, takes the bulk turn
     assert copylane.run("rsync", ["-a", str(big), "bridge-box:/y"]) == 0
-    assert [(r, e.get("mb")) for _, r, e in seen] == [(copylane.SMALL_RESOURCE, 3.0), (copylane.RESOURCE, None)]
+    assert [(r, e["exact"]) for _, r, e in seen] == [(copylane.SMALL_RESOURCE, True), (copylane.RESOURCE, False)]
+    assert seen[0][2]["mb"] == 3.0
     assert seen[0][0].endswith("3 MB)") and seen[1][0].endswith("over 5 MB)")
     assert not locks.queued(shared.root(), copylane.RESOURCE)
 
