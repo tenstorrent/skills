@@ -1509,6 +1509,21 @@ def test_a_repeated_waiting_hand_off_does_not_file_an_upstream_note_again(env):
     assert upstream.path().read_text() == before and len(before.splitlines()) == 1
 
 
+def test_a_final_hand_off_rewrites_the_recorded_event_with_its_own_spec_and_start_fields(env):
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p, tid, finish = _waiting_handoff(env, [{"title": "tidy the notes", "spec": "old spec"}])
+    [eid] = [r["id"] for r in p.db.q("SELECT id FROM events WHERE task=? AND kind='followup_proposed'", (tid,))]
+    run_dir = env["tmp"] / f"run-{tid}"
+    (run_dir / "result.json").write_text(json.dumps({"status": "done", "summary": "rows", "followups": [
+        {"title": "tidy the notes", "spec": "new spec", "start_after": "3d"}]}))
+    p.db.update_task(tid, status="running")
+    Daemon(p.base)._finish_worker({"task": tid, "note": None}, Usage(cost_usd=1.0), "ok", run_dir)
+    row = p.db.one("SELECT status, text FROM events WHERE id=?", (eid,))
+    assert row["status"] == "queued" and "new spec" in row["text"] and "old spec" not in row["text"]
+    assert "[start_after: 3d]" in row["text"] and f"(id {eid})" in row["text"], row["text"]
+
+
 def test_task_show_gives_the_id_of_an_upstream_follow_up_kept_as_the_projects_own(env):
     """An `upstream:` follow-up naming nothing of tt-project is recorded without its prefix; task show finds its id."""
     from ttp import unstarted
@@ -1537,8 +1552,8 @@ def test_a_final_hand_off_marks_a_recorded_follow_up_folded_when_it_folds_it(env
         d._finish_worker({"task": tid, "note": None}, Usage(cost_usd=1.0), "ok", run_dir)
     finally:
         fupfold.fold = orig
-    row = p.db.one("SELECT status, data FROM events WHERE id=?", (eid,))
-    assert row["status"] == "handled" and json.loads(row["data"])["folded_into"] == 99, dict(row)
+    row = p.db.one("SELECT status, text FROM events WHERE id=?", (eid,))
+    assert row["status"] == "handled" and "(folded into #99" in row["text"] and f"(id {eid})" in row["text"], dict(row)
 
 
 def test_task_show_says_filed_as_an_upstream_note_only_for_a_note_the_inbox_holds(env, capsys):

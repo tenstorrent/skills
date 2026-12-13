@@ -9951,18 +9951,8 @@ class Daemon:
                  (time.time(), f"task:{task['id']}", "task_notes", "normal",
                   _cut(f"#{task['id']} {task['title']}:{notes}", coord.EVENT_CHARS_BY_KIND["task_notes"], where),
                   "handled" if quiet and len(fups) <= MAX_FOLLOWUPS else "queued", task["id"]))
-        # A follow-up an earlier hand-off of the task recorded (a waiting one's, carried into this one) keeps its one event.
+        later = db.q("SELECT id, title, spec FROM tasks WHERE id>?", (task["id"],)) if any(recorded) else []
         for n, (f, eid) in enumerate(zip(fups, recorded)):
-            if eid is not None:
-                if id(f) in folds:   # folded into an open task now: its event says so, as fupfold.mark does
-                    old = unstarted.load_result((db.one("SELECT data FROM events WHERE id=?", (eid,)) or {}).get("data"))
-                    db.x("UPDATE events SET status='handled', data=? WHERE id=?",
-                         (json.dumps({**old, "folded_into": folds[id(f)][0]}), eid))
-                elif id(f) not in folded and n < MAX_FOLLOWUPS:   # a quiet waiting event now wakes the coordinator
-                    db.x("UPDATE events SET status='queued', ts=? WHERE id=? AND status='handled' "
-                         "AND text NOT LIKE '%(folded into #%' AND COALESCE(data,'') NOT LIKE '%\"dropped\"%' "
-                         "AND COALESCE(data,'') NOT LIKE '%\"folded_into\"%'", (time.time(), eid))
-                continue
             # A deferred follow-up names when it may start; the coordinator adds it with those fields.
             start = "; ".join(f"{k}: {str(f[k])[:300]}" for k in ("start_after", "start_when") if f.get(k))
             # A `continue:` follow-up the daemon did not queue as the next hop says so: only a task_add
@@ -9971,19 +9961,31 @@ class Daemon:
             tag = f" ({UNQUEUED_TAG}: " + (chaincap.deploy_proposal(f, task["id"])
                                             or f"{held}add it with continues #{task['id']} or drop it") + ")" \
                 if id(f) not in folded and (chaincap.CONT_TITLE.match(str(f["title"])) or held) else ""
-            self._followup_event(task, f, f"proposed follow-up{tag}"
-                                 + (f" (folded into #{folds[id(f)][0]}: {folds[id(f)][1]})" if id(f) in folds else "")
-                                 + f": {str(f['title'])[:200]}{f' [{start}]' if start else ''} — ",
-                                 "handled" if id(f) in folded or n >= MAX_FOLLOWUPS else "queued", where)
+            head = (f"proposed follow-up{tag}"
+                    + (f" (folded into #{folds[id(f)][0]}: {folds[id(f)][1]})" if id(f) in folds else "")
+                    + f": {str(f['title'])[:200]}{f' [{start}]' if start else ''} — ")
+            status = "handled" if id(f) in folded or n >= MAX_FOLLOWUPS else "queued"
+            if eid is None:
+                self._followup_event(task, f, head, status, where)
+            elif not unstarted._taken_by(later, str(f["title"]).strip()):
+                # A hand-off of this task (a waiting one's, carried into this one) already recorded it: that one event
+                # takes this hand-off's text and status, and stays dropped if the coordinator dropped it.
+                self._followup_event(task, f, head, status, where, eid)
 
-    def _followup_event(self, task: dict, f: dict, head: str, status: str, where: str = "") -> int:
+    def _followup_event(self, task: dict, f: dict, head: str, status: str, where: str = "",
+                        eid: int | None = None) -> int:
         """Record proposed follow-up `f` of `task`'s hand-off as a followup_proposed event (`head`, then its spec);
-        the event's id is the follow-up's id (drop-followup, the digest's open list), in its own text."""
+        the event's id is the follow-up's id (drop-followup, the digest's open list), in its own text. With `eid`,
+        the task's earlier event for it is rewritten instead (text, status, time), unless the coordinator dropped it."""
         db = self.p.db
+        text = head + _cut(coord.user_only_config_advice(str(f.get('spec', '')), self.p.raw_config()),
+                           FOLLOWUP_SPEC_CHARS, where)
+        if eid is not None:
+            db.x("UPDATE events SET text=?, status=?, ts=? WHERE id=? AND COALESCE(data,'') NOT LIKE '%\"dropped\"%'",
+                 (_with_id(text, eid), status, time.time(), eid))
+            return eid
         eid = db.x("INSERT INTO events(ts,source,kind,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?)",
-                   (time.time(), f"task:{task['id']}", "followup_proposed", "normal", head
-                    + _cut(coord.user_only_config_advice(str(f.get('spec', '')), self.p.raw_config()),
-                           FOLLOWUP_SPEC_CHARS, where), status, task["id"],
+                   (time.time(), f"task:{task['id']}", "followup_proposed", "normal", text, status, task["id"],
                     json.dumps({"title": str(f["title"]).strip()[:300]})))
         db.x("UPDATE events SET text=? WHERE id=?",
              (_with_id(db.one("SELECT text FROM events WHERE id=?", (eid,))["text"], eid), eid))
@@ -10004,6 +10006,7 @@ class Daemon:
             upstream.append(self.p.name, task["id"], [f for _, f in new])   # a note is filed with its first event only
         except OSError as e:
             log(self.p, f"could not file upstream notes of #{task['id']}: {e}")
+            new = [(t, f) for t, f in new if not upstream.is_note(f)]   # recorded with the next hand-off that files them
         for t, f in new:
             tag = f" ({UNQUEUED_TAG}: add it with continues #{task['id']} or drop it)" \
                 if chaincap.CONT_TITLE.match(t) else ""
