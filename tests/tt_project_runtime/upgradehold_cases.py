@@ -606,6 +606,26 @@ def test_a_hold_on_a_task_holds_the_auto_upgrade_and_ends_itself_when_the_task_e
     assert launches == [p.base] and _harness_commit(p) == "bbbb2222"
 
 
+def test_a_held_auto_upgrade_logs_its_reason_once_per_new_version(env, monkeypatch):
+    from ttp import daemon, release
+    p, d, launches = _release_daemon(env, monkeypatch)
+    said = []
+    monkeypatch.setattr(daemon, "log", lambda proj, msg, *a, **kw: said.append(msg))
+    t = p.db.add_task("Device run", "x", kind="work", tier="standard", origin="coordinator")
+    release.set_hold(p.name, "device job", jobs=[f"task:{t}"], base=str(p.base))
+    for _ in range(2):
+        d._release_due = 0
+        d.check_release()
+    skipped = [m for m in said if "skipped" in m]
+    assert len(skipped) == 1 and "device job" in skipped[0] and launches == []
+    init = env["home"] / "lib" / "current" / "runtime" / "ttp" / "__init__.py"
+    from ttp import __version__
+    init.write_text(init.read_text().replace(f'"{_newer(__version__)}"', f'"{_newer(_newer(__version__))}"'))
+    d._release_due = 0
+    d.check_release()
+    assert len([m for m in said if "skipped" in m]) == 2, "a newer version is said once more"
+
+
 def test_a_hold_on_jobs_holds_while_any_one_still_runs(env, monkeypatch, tmp_path):
     from ttp import boundedchild, detach, release
     p = make(env)
@@ -618,24 +638,43 @@ def test_a_hold_on_jobs_holds_while_any_one_still_runs(env, monkeypatch, tmp_pat
     monkeypatch.setattr(boundedchild, "run", lambda argv, timeout, **kw: boundedchild.Result(**slurm))
     release.set_hold(p.name, "device jobs", jobs=[f"task:{t}", f"detach:{job}", "slurm:4242"], base=str(p.base))
     _end_task(p, t)
+    for st in ("review", "waiting", "blocked"):
+        p.db.x("UPDATE tasks SET status=? WHERE id=?", (st, t))
+        assert release.upgrade_hold(p.name)["jobs"][0] == f"task:{t}", f"a task in {st} is not over"
+    _end_task(p, t)
     assert release.upgrade_hold(p.name), "the detach job and the slurm job still run"
     states["soak"] = ("ended", "0")
     assert release.upgrade_hold(p.name), "the slurm job still runs"
     slurm.update(out="STOPPED\n")
     assert release.upgrade_hold(p.name), "a stopped job still holds its nodes"
-    slurm.update(out="COMPLETED\n")
-    assert release.upgrade_hold(p.name) is None, "a finished job squeue still lists is over"
-    release.set_hold(p.name, "device jobs", jobs=["slurm:4242"], base=str(p.base))
-    slurm.update(out="RUNNING\n")
     slurm.update(rc=1, out="", err="slurm_load_jobs error: Unable to contact slurm controller")
     assert release.upgrade_hold(p.name), "a job that cannot be read counts as live"
+    slurm.update(rc=None, out="", err="", error="squeue: not found")
+    assert release.upgrade_hold(p.name), "a squeue that does not run counts as live"
+    slurm.update(rc=0, out="", err="", error="")
+    assert release.upgrade_hold(p.name) is None, "a job slurm lists no more is over"
+    slurm.update(rc=0, out="RUNNING\n", err="")
+    release.set_hold(p.name, "device jobs", jobs=["slurm:4242"], base=str(p.base))
+    slurm.update(out="COMPLETED\n")
+    assert release.upgrade_hold(p.name) is None, "a finished job squeue still lists is over"
+    slurm.update(rc=0, out="RUNNING\n", err="")
+    release.set_hold(p.name, "device jobs", jobs=["slurm:4242"], base=str(p.base))
     slurm.update(rc=1, out="", err="slurm_load_jobs error: Invalid job id specified")
-    assert release.upgrade_hold(p.name) is None, "every named job is over"
+    assert release.upgrade_hold(p.name) is None, "a job slurm does not know is over"
+    states["soak"] = ("queued", "")
+    release.set_hold(p.name, "device jobs", jobs=[f"detach:{job}"], base=str(p.base))
+    assert release.upgrade_hold(p.name), "a queued detach job is not over"
+    states["soak"] = ("lost", "")
+    assert release.upgrade_hold(p.name) is None, "a lost detach job is over"
 
 
 def test_a_hold_on_jobs_is_refused_for_a_job_that_does_not_exist_and_still_expires(env, tmp_path):
     from ttp import release
     p = make(env)
+    gone = p.db.add_task("Done run", "x", kind="work", tier="standard", origin="coordinator")
+    _end_task(p, gone)
+    with pytest.raises(ValueError, match="already ended"):
+        release.set_hold(p.name, "x", jobs=[f"task:{gone}"], base=str(p.base))
     for bad in ("task:99999", "task:x", "detach:" + str(tmp_path / "nope"), "slurm:abc", "job:1", "42"):
         with pytest.raises(ValueError):
             release.set_hold(p.name, "x", jobs=[bad], base=str(p.base))

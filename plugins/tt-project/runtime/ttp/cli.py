@@ -19582,7 +19582,7 @@ def ttp_parser():
                         "fences TASK when it is blocked or past that deadline, then applies the merge")
     s.add_argument("--hold", action="store_true",
                    help="keep the project on its current release: its automatic upgrade, deploy takeovers and a "
-                        "plain `ttp upgrade` skip it until --until and/or --until-probe; needs --why")
+                        "plain `ttp upgrade` skip it until --until, --until-probe or --until-job ends it; needs --why")
     s.add_argument("--until", "--expires", metavar="TIME",
                    help="with --hold: when it ends, a delay (12h, 3d) or an ISO time, at most 7 days away")
     s.add_argument("--until-job", metavar="KIND:ID", action="append",

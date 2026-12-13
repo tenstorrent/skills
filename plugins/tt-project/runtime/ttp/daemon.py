@@ -16552,8 +16552,8 @@ class Daemon:
             if hold.get("probe") or hold.get("jobs"):    # their end is looked for, not timed
                 due = now + release.HELD_RECHECK_S
             self._release_due = min(self._release_due, due)
-            if why != getattr(self, "_release_user_hold", ""):
-                self._release_user_hold = why
+            if (why, d["installed"]) != getattr(self, "_release_user_hold", None):
+                self._release_user_hold = (why, d["installed"])
                 log(self.p, f"automatic upgrade to {d['installed']} skipped: {why}")
             return
         if why:

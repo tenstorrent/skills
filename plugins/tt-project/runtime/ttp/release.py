@@ -1064,6 +1064,8 @@ def set_hold(name: str, why: str, until: float | None = None, probe: str = "", c
         ends.check_sh(probe, "--until-probe")
         ends.check_not_trivial(probe, "--until-probe")
     jobs = [_job_spec(j, base) for j in jobs]
+    if ended := [j for j in jobs if not _job_live(j, base)]:
+        raise ValueError(f"--until-job {', '.join(ended)}: already ended (or unknown), nothing to hold for")
     rec = {"why": why[:300], "until": until if until is not None else now + HOLD_MAX_S, "set": now,
            "probe": probe, "jobs": jobs, "base": base, "cwd": cwd or os.getcwd(), "timed": until is not None}
     _edit_holds(lambda h: h.__setitem__(name, rec))
@@ -1091,7 +1093,8 @@ SLURM_OVER = {"COMPLETED", "CANCELLED", "FAILED", "TIMEOUT", "NODE_FAIL", "PREEM
 def _job_spec(spec: str, base: str) -> str:
     """One `--until-job` value, normalised: `task:<id>` (a task of the held project), `detach:<job path or
     name>` (a `ttp detach` job; stored as its path) or `slurm:<job id>`. A task or detach job that does not
-    exist is refused, so a typo never ends the hold at once."""
+    exist is refused here, one that already ended or that slurm does not know in set_hold, so a typo never
+    ends the hold at once."""
     from . import detach
     kind, _, ref = str(spec).strip().partition(":")
     if kind == "task" and ref.isdigit():
@@ -1099,7 +1102,7 @@ def _job_spec(spec: str, base: str) -> str:
             raise ValueError(f"--until-job {spec!r}: this project has no task #{ref}")
         return f"task:{int(ref)}"
     if kind == "detach" and ref:
-        rc = detach.job_rc(detach.resolve_check(ref))
+        rc = detach.job_rc(detach.resolve_check(ref, env={"TTP_PROJECT": base}))
         if not detach.recorded(rc):
             raise ValueError(f"--until-job {spec!r}: no detached job is recorded there")
         return f"detach:{os.path.abspath(rc)}"
