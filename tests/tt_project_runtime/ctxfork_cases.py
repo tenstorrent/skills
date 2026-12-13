@@ -1326,7 +1326,7 @@ def test_a_follow_up_on_another_model_starts_fresh_never_resuming_the_other_mode
     from ttp import coordsession, ctxfork
     from ttp.prompts import worker_task
     from ttp.providers import get_provider
-    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path)
+    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
     coord = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, coord)
     p.db.set_kv(coordsession.KEY, {"id": coord, "provider": "claude", "context_tokens": 5000})
