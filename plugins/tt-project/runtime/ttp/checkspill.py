@@ -2477,7 +2477,7 @@ STAY_KEEP = 20
 STAY_EVERY_S = 3600   # at most one coordinator event per project in this time (stay_local)
 
 
-def _room(p, cfg: dict, alias: str, now: float) -> bool:
+def _spill_room(p, cfg: dict, alias: str, now: float) -> bool:
     """Whether spill host `alias` has room for a check of the project by what this machine last learned of it
     (host_state, no probe): the account lets it take checks (allowed, but for the project's own exclusion), it is
     reachable, and its last-read load is under load_near() x its cores, read within SKIP_SHOW_S."""
@@ -2519,7 +2519,7 @@ def stay_local(p, cfg: dict, now: float | None = None) -> dict[str, str]:
         cores = checkcap.cores()
         if cores <= 0 or (demand := checkcap.cpu_demand()) < cores:
             return {}
-        room = [h for h in dict.fromkeys([*_raw_listed(cfg), *account_hosts()]) if _room(p, cfg, h, now)]
+        room = [h for h in dict.fromkeys([*_raw_listed(cfg), *account_hosts()]) if _spill_room(p, cfg, h, now)]
         if not room:
             return {}
         picked = {w.partition(" (")[0]: w.partition(" (")[2].removesuffix(")")
