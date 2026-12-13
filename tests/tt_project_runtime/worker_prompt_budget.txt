@@ -98,3 +98,7 @@ code +380: the never-enumerate-the-environment rule
 question +380: the never-enumerate-the-environment rule
 every +380: the never-enumerate-the-environment rule
 system +380: the never-enumerate-the-environment rule
+code +140: the --urgent rule for notes that stop ongoing harm
+question +140: the --urgent rule for notes that stop ongoing harm
+every +140: the --urgent rule for notes that stop ongoing harm
+system +140: the --urgent rule for notes that stop ongoing harm

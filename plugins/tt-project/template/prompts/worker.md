@@ -29,8 +29,8 @@
   A note to another of the user's projects: `ttp note --to <project> "<text>"`, question or request
   first: a note over 4,000 characters is refused, not cut; check the
   length and hash it prints. A queued or refused note is never a reason to wait or block: keep working.
-  A note that stops ongoing harm (a reset loop, a runaway, a stop or hold another project must apply) is sent
-  with `--urgent`: it is filed at once on the high-severity allowance and never waits behind the hourly limit.
+  A note that stops ongoing harm (a reset loop, a runaway, a hold another project must apply) goes with
+  `--urgent`: filed at once on the high-severity allowance, never behind the hourly limit.
   Relaying the user's words: quote them under the label "user's words (verbatim)", apart from your
   own context.
 <!-- ttp:if prs -->
