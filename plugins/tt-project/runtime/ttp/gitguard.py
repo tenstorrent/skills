@@ -38,8 +38,8 @@ A task run (the coordinator's excepted) also never changes branches or commits i
 checkout belongs to no run: a `checkout`/`switch` that moves HEAD, or a COMMITS command, whose repository
 top level (the real cwd, `-C` and `--work-tree` included) is the root is refused (root_refusal); a worktree
 under the root is another top level and passes. A change that needs a branch is a code task's, which gets a worktree.
-One commit passes there: `git commit --only` of paths inside the project's tt-project folder, outside its
-harness/, state/ and worktrees/ (its tracked notes; notes_commit).
+Two commands pass there, on paths inside the project's tt-project folder, outside its harness/, state/ and
+worktrees/ (its notes): `git commit --only` (notes_commit) and `git add [-f]` of the new ones it commits (notes_add).
 
 With delivery.never_force on, a run's push that forces in any form (--force, -f, --force-with-lease,
 --force-if-includes, a `+refspec`) is refused before git runs (forced, never_force_refusal), except a
@@ -472,12 +472,9 @@ def notes_commit(globals_: list[str], rest: list[str], base: str) -> bool:
     """`git commit --only <paths>` with nothing else that widens it (-a, --amend, -p, --pathspec-from-file and
     every option not listed here refuse), every path a literal one inside the project's tt-project folder
     and outside the folders in NOTES_SKIP."""
-    from . import noindex
-    cwd, it = os.getcwd(), iter(globals_)
-    for g in it:   # only -C moves the cwd the paths are read from; any other global option refuses
-        if g != "-C":
-            return False
-        cwd = os.path.join(cwd, next(it, ""))
+    cwd = _git_cwd(globals_)
+    if cwd is None:
+        return False
     only, paths, i = False, [], 0
     while i < len(rest):
         a = rest[i]
@@ -502,6 +499,36 @@ def notes_commit(globals_: list[str], rest: list[str], base: str) -> bool:
             i += cut == len(a) - 1
         else:
             paths.append(a)
+    return only and _notes_paths(paths, cwd, base)
+
+
+def notes_add(globals_: list[str], rest: list[str], base: str) -> bool:
+    """`git add [-f] [--] <paths>`, the staging step of a new notes file that `commit --only` then commits: no
+    other option (-A, -u, -p, --pathspec-from-file ...), every path a literal one under notes_commit's rules."""
+    cwd = _git_cwd(globals_)
+    if cwd is None:
+        return False
+    dashes = rest.index("--") if "--" in rest else len(rest)
+    opts = rest[:dashes]
+    if any(a not in ("-f", "--force") and a.startswith("-") for a in opts):
+        return False
+    return _notes_paths([a for a in opts if not a.startswith("-")] + rest[dashes + 1:], cwd, base)
+
+
+def _git_cwd(globals_: list[str]) -> str | None:
+    """The cwd a git command reads its paths from: only -C moves it; any other global option gives None."""
+    cwd, it = os.getcwd(), iter(globals_)
+    for g in it:
+        if g != "-C":
+            return None
+        cwd = os.path.join(cwd, next(it, ""))
+    return cwd
+
+
+def _notes_paths(paths: list[str], cwd: str, base: str) -> bool:
+    """Every path a literal one (no pathspec magic or glob) inside the project's tt-project folder `base` and
+    outside the folders in NOTES_SKIP; at least one."""
+    from . import noindex
     notes = os.path.realpath(base)
     for path in paths:
         if path.startswith(":") or any(c in path for c in "*?[\\"):
@@ -510,7 +537,7 @@ def notes_commit(globals_: list[str], rest: list[str], base: str) -> bool:
         rel = os.path.relpath(os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at)), notes)
         if rel.split(os.sep)[0].casefold().removesuffix(noindex.SUFFIX) in ("..", ".", *NOTES_SKIP):
             return False
-    return only and bool(paths)
+    return bool(paths)
 
 
 def root_refusal(real: str, args: list[str], env: dict) -> str:
@@ -528,7 +555,7 @@ def root_refusal(real: str, args: list[str], env: dict) -> str:
         return ""
     if os.path.realpath(top.stdout.strip()) != os.path.realpath(str(Path(base).parent)):
         return ""
-    if sub == "commit" and notes_commit(globals_, rest, base):
+    if (sub == "commit" and notes_commit(globals_, rest, base)) or (sub == "add" and notes_add(globals_, rest, base)):
         return ""
     return f"git {sub} refused: {ROOT_REFUSAL}"
 

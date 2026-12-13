@@ -71,7 +71,7 @@ def test_a_root_run_commits_only_its_own_tt_project_notes_with_commit_only(env, 
                  ("commit", "--only", "-m", "x", ":(top)outside.md"),
                  ("-c", "core.editor=true", "commit", "--only", "-m", "x", str(notes / "NOTES.md")),
                  *(("commit", "--only", "-m", "x", str(p.base / sub / "f.md")) for sub in ("harness", "state", "worktrees")),
-                 ("checkout", "-b", "ttp/t7-x"), ("add", str(notes / "NOTES.md"))):
+                 ("checkout", "-b", "ttp/t7-x")):
         r = _root_git(p, tmp_path, *args)
         assert r.returncode == 1 and "project root" in r.stderr, (args, r.stderr)
     assert _git_out(p.root, "rev-parse", "HEAD").strip() == head
@@ -89,6 +89,53 @@ def test_a_root_run_commits_only_its_own_tt_project_notes_with_commit_only(env, 
         (notes / "NOTES.md").write_text(flag + "\n")
         r = _root_git(p, tmp_path, "commit", "-o", flag, str(notes / "NOTES.md"))
         assert r.returncode == 0, (flag, r.stderr)
+
+
+def test_a_root_run_stages_and_commits_a_new_tt_project_notes_file(env, tmp_path):
+    p = make(env)
+    notes = p.base / "t123"
+    notes.mkdir(parents=True)
+    new = notes / "NEW.md"
+    new.write_text("n\n")
+    # Without the add, commit --only cannot see the untracked file.
+    assert _root_git(p, tmp_path, "commit", "--only", "-m", "n", str(new)).returncode != 0
+    r = _root_git(p, tmp_path, "add", "-f", "--", str(new))
+    assert r.returncode == 0, r.stderr
+    r = _root_git(p, tmp_path, "commit", "--only", "-m", "n", str(new))
+    assert r.returncode == 0, r.stderr
+    rel = os.path.relpath(new, p.root)
+    assert _git_out(p.root, "show", "--name-only", "--format=", "HEAD").split() == [rel]
+    # A whole new task folder, by a relative path from inside tt-project/, passes the same way.
+    (notes / "run.sh").write_text("x\n")
+    assert _root_git(p, tmp_path, "add", "-f", "t123", cwd=p.base).returncode == 0
+    assert _root_git(p, tmp_path, "-C", str(p.base), "add", "--force", "--", "t123/run.sh").returncode == 0
+
+
+def test_a_root_run_add_outside_tt_project_notes_stays_refused(env, tmp_path):
+    p = make(env)
+    notes = p.base / "t123"
+    notes.mkdir(parents=True)
+    (notes / "NEW.md").write_text("n\n")
+    for sub in ("harness", "state", "worktrees"):
+        (p.base / sub).mkdir(exist_ok=True)
+        (p.base / sub / "f.md").write_text("x\n")
+    (p.root / "outside.md").write_text("x\n")
+    (p.root / "link.md").symlink_to(notes / "NEW.md")
+    head = _git_out(p.root, "rev-parse", "HEAD").strip()
+    ok = str(notes / "NEW.md")
+    for args in (("add", "-A"), ("add", "."), ("add", "-u"), ("add", "-p"), ("add", "--all", "--", ok),
+                 ("add", "-f", "-fA", ok), ("add", "-f"), ("add", "-f", "--"), ("add", "--pathspec-from-file=f"),
+                 ("add", "-f", "--", ok, "outside.md"), ("add", "-f", str(p.root / "outside.md")),
+                 ("add", "-f", str(p.base)), ("add", "-f", "--", str(notes / "*")), ("add", "-f", ":(top)outside.md"),
+                 ("add", "-f", str(notes / ".." / ".." / "outside.md")), ("add", "-f", "link.md"),
+                 ("-c", "core.hooksPath=x", "add", "-f", ok),
+                 *(("add", "-f", str(p.base / sub / "f.md")) for sub in ("harness", "state", "worktrees")),
+                 ("stage", ok), ("rm", "-f", ok), ("mv", ok, str(notes / "B.md")), ("update-index", "--add", ok),
+                 ("checkout", "-b", "ttp/t7-x"), ("reset", "--hard"), ("rebase", "HEAD")):
+        r = _root_git(p, tmp_path, *args)
+        assert r.returncode == 1 and "project root" in r.stderr, (args, r.stderr)
+    assert _git_out(p.root, "rev-parse", "HEAD").strip() == head
+    assert "NEW.md" not in _git_out(p.root, "diff", "--cached", "--name-only")
 
 
 def test_the_same_git_commands_pass_in_a_worktree_for_a_coordinator_run_and_as_reads(env, tmp_path):
