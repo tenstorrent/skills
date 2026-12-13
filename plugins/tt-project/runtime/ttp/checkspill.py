@@ -2450,22 +2450,100 @@ def _note_pick(project_name: str, took: str, skipped: list[str]) -> None:
         pass
 
 
+def _last_pick(project_name: str, now: float) -> dict:
+    """The project's last spill pick (_note_pick) when it was in the last SKIP_SHOW_S, else {}."""
+    try:
+        r = json.loads(_pick_file(project_name).read_text() or "{}")
+        return r if now - float(r.get("at") or 0) <= SKIP_SHOW_S else {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
 def pick_lines(project_name: str, now: float | None = None) -> list[str]:
     """`ttp checks status` lines: the project's last spill pick in the last SKIP_SHOW_S, and each host it
     skipped with why."""
     now = time.time() if now is None else now
-    try:
-        r = json.loads(_pick_file(project_name).read_text() or "{}")
-        at = float(r.get("at") or 0)
-    except (OSError, ValueError, TypeError, AttributeError):
+    if not (r := _last_pick(project_name, now)):
         return []
-    if now - at > SKIP_SHOW_S:
-        return []
-    ago = f"{max(0, int((now - at) // 60))} min ago"
+    ago = f"{max(0, int((now - float(r.get('at') or 0)) // 60))} min ago"
     return ([f"last spill pick ({ago}) took {r['took']}" if r.get("took")
              else f"last spill pick ({ago}) found no spill host with room"]
             + [f"  spill host {w.partition(' (')[0]} took no run: {w.partition(' (')[2].removesuffix(')')}"
                for w in r.get("skipped") or []])
+
+
+STAY_KV = "spill_stay_local"   # kv: the last STAY_KEEP runs that started here beside spill hosts with room (stay_local)
+STAY_KEEP = 20
+STAY_EVERY_S = 3600   # at most one coordinator event per project in this time (stay_local)
+
+
+def _room(p, cfg: dict, alias: str, now: float) -> bool:
+    """Whether spill host `alias` has room for a check of the project by what this machine last learned of it
+    (host_state, no probe): the account lets it take checks (allowed, but for the project's own exclusion), it is
+    reachable, and its last-read load is under load_near() x its cores, read within SKIP_SHOW_S."""
+    delivery = {k: v for k, v in ((cfg or {}).get("delivery") or {}).items() if k != EXCLUDE_KEY}
+    _, host = target(alias)
+    st = host_state(host)
+    cores, load = int(st.get("cores") or 0), st.get("load")
+    return (not allowed(p, {**(cfg or {}), "delivery": delivery}, alias) and not backed_off(host, now)
+            and not route_down_why(alias, now) and not down_why(host, now, move=False)
+            and now - float(st.get("at") or 0) <= SKIP_SHOW_S and load is not None
+            and not _near(cores, load, load))
+
+
+def _stay_fixes(project_name: str, why: dict[str, str]) -> str:
+    """The text of stay_local's event after its hosts: the setting to change for each reason the project's own
+    settings give (a host's reason from the pick, or the project's own list or exclusions), else ''."""
+    fix = []
+    for h, w in why.items():
+        if "excluded by the project" in w:
+            fix.append(f"{h}: drop it from delivery.{EXCLUDE_KEY} (ttp config {project_name} delivery.{EXCLUDE_KEY} ...)")
+        elif "install off" in w:
+            fix.append(f"{h}: ttp config {project_name} checks.{INSTALL_KEY} true")
+        elif "pre-run hook" in w:
+            fix.append(f"{h}: fix or loosen checks.{PRE_KEY} (its own reason above)")
+        elif "own spill list is empty" in w:
+            fix.append(f"{h}: add it to delivery.checks_spill_hosts (ttp config {project_name} delivery.checks_spill_hosts ...)")
+    return ". To use them: " + "; ".join(fix) + "." if fix else "."
+
+
+def stay_local(p, cfg: dict, now: float | None = None) -> dict[str, str]:
+    """A `ttp checks` run of the project starts here. While this machine's CPU demand is at or above its cores and a
+    spill host in the project's list or the account's pool has room (_room), records why each such host took none of
+    the runs (its reason in the project's last pick, else why the project's settings leave it out) under STAY_KV,
+    and raises one coordinator event per STAY_EVERY_S naming them. Returns {host: why}; {} when nothing is told.
+    Never raises."""
+    now = time.time() if now is None else now
+    try:
+        from . import checkcap
+        cores = checkcap.cores()
+        if cores <= 0 or (demand := checkcap.cpu_demand()) < cores:
+            return {}
+        room = [h for h in dict.fromkeys([*_raw_listed(cfg), *account_hosts()]) if _room(p, cfg, h, now)]
+        if not room:
+            return {}
+        picked = {w.partition(" (")[0]: w.partition(" (")[2].removesuffix(")")
+                  for w in _last_pick(p.name, now).get("skipped") or []}
+        listed, why = set(hosts(cfg)), {}
+        for h in room:
+            why[h] = (picked.get(h) or allowed(p, cfg, h)
+                      or ("not asked by this run: its checks cannot spill, or no pick ran" if h in listed
+                          else "the project's own spill list is empty, which keeps its checks here"))[:300]
+        fp = f"checkspill:stay-local:{p.name}"
+        with p.db.tx():
+            doc = p.db.kv(STAY_KV, {}) or {}
+            runs = [r for r in (doc.get("runs") if isinstance(doc, dict) else None) or [] if isinstance(r, dict)]
+            runs.append({"at": now, "task": os.environ.get("TTP_TASK") or "", "run": os.environ.get("TTP_RUN_ID") or "",
+                         "demand": round(demand, 1), "cores": cores, "hosts": why})
+            p.db.set_kv(STAY_KV, {"runs": runs[-STAY_KEEP:]})
+            if not p.db.q("SELECT 1 FROM events WHERE fingerprint=? AND ts>? LIMIT 1", (fp, now - STAY_EVERY_S)):
+                _event(p.db, now, fp, "normal",
+                       f"Checks of this project start on this machine at CPU demand {demand:.0f} of {cores} cores while "
+                       f"{len(why)} spill host(s) have room: " + "; ".join(f"{h} ({w})" for h, w in why.items())
+                       + _stay_fixes(p.name, why))
+        return why
+    except Exception:   # a note for the coordinator never stops a checks run
+        return {}
 
 
 def _claim_held(path: Path) -> bool:

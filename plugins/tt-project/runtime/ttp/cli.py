@@ -5415,6 +5415,8 @@ def _cmd_checks(a) -> None:
         for line in [] if hit or handover else prio_line:
             print(f"ttp checks: {line}", flush=True)
             out.write(f"ttp checks: {line}\n")
+        if p and prio_line and not (hit or handover or light):   # a run starts here: say if spill hosts had room
+            checkspill.stay_local(p, cfg)
         # Local checks run in a clean checkout of `head` (cleantree), never in this worktree, whose
         # ignored, untracked or uncommitted files the recorded tree lacks; a remote one copies `head`
         # itself (remotecheck), one with "cwd": "authoring" runs here and is labelled so.
