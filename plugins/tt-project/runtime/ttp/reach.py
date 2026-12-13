@@ -11,7 +11,9 @@ home) is shared by every project here, newest answer wins. The digest shows it n
 or notify saying a machine cannot be reached false when that machine answered within ssh.reach_fresh_min
 minutes, and unverified when no probe that fresh exists (judge). A locked ssh agent here (netwait.AGENT)
 says nothing about the host and is never recorded. Each record also keeps the probe's exit code, seconds
-and the redacted end of its stderr (ERR_CHARS), which a failed probe's digest line shows."""
+and the redacted end of its stderr (ERR_CHARS), which a failed probe's digest line shows. A probe that failed
+only on name lookup (LOOKUP_FAILED in its stderr) never tested the machine: its digest line says so, and judge
+leaves a claim resting on it unverified."""
 from __future__ import annotations
 
 import fcntl
@@ -29,6 +31,7 @@ LOCK = "machine-reach.lock"
 PROBE_S = 1200.0   # ssh.reach_probe_s default: a machine is probed at most this often
 ERR_CHARS = 300   # the end of a probe's stderr a reach record keeps
 FRESH_MIN = 30     # ssh.reach_fresh_min default: a probe this recent backs or refutes a reach claim
+LOOKUP_FAILED = "could not resolve hostname"   # ssh's stderr when the name did not resolve: the host was not tried
 
 
 def read() -> dict[str, dict]:
@@ -63,11 +66,13 @@ def record(results: dict, now: float | None = None, details: dict | None = None)
 
 
 def _detail_of(d: dict | None) -> dict:
-    """A probe's exit code, seconds and stderr end, redacted, for its reach record."""
+    """A probe's exit code, seconds and stderr end, redacted, for its reach record, and `lookup` when it failed on
+    name lookup."""
     if not d:
         return {}
     err = " ".join(redact.scrub(str(d.get("err") or "")).split())[-ERR_CHARS:]
-    return {"rc": d.get("rc"), "s": round(float(d.get("s") or 0), 1)} | ({"err": err} if err else {})
+    return {"rc": d.get("rc"), "s": round(float(d.get("s") or 0), 1)} | ({"err": err} if err else {}) | \
+        ({"lookup": True} if d.get("rc") and LOOKUP_FAILED in str(d.get("err") or "").lower() else {})
 
 
 def _live() -> dict[str, dict]:
@@ -136,9 +141,18 @@ def digest_lines(p, now: float | None = None) -> list[str]:
         out.append(f"- {a}: held, not probed ({held[a]})" if a in held else
                    f"- {a}: backing off until {timefmt.short(until, p, now)} (connection starts refused), not probed"
                    if until else f"- {a}: never probed" if not r else
-                   f"- {a}: {'answered' if r.get('ok') else 'no answer to'} ssh at {timefmt.short(float(r['ts']), p, now)}"
+                   f"- {a}: {'answered ssh' if r.get('ok') else _NOT_TESTED if _lookup(r) else 'no answer to ssh'} "
+                   f"at {timefmt.short(float(r['ts']), p, now)}"
                    + ("" if r.get("ok") or "s" not in r else f" ({_why(r)})"))
     return out
+
+
+_NOT_TESTED = "not tested by ssh name (name lookup failed)"
+
+
+def _lookup(r: dict) -> bool:
+    """Whether a reach record's failed probe failed only on name lookup: the machine itself was not tried."""
+    return not r.get("ok") and bool(r.get("lookup"))
 
 
 def _why(r: dict) -> str:
@@ -175,7 +189,8 @@ def judge(p, sentence: str, now: float) -> tuple[str, str]:
     seen from another host ('From X, ...') is unverified: the record holds probes from this host only, and
     X itself is the claim's source, never a target (upstream note eebc378fb8d5a9c6). 'A cannot reach B' or
     'A has no route to B' is judged by B alone: A is another host (unverified) or this one, whose own answer
-    says nothing of B; so is 'B is unreachable from A' or 'no route from A to B'."""
+    says nothing of B; so is 'B is unreachable from A' or 'no route from A to B'. A probe that failed on name
+    lookup (_lookup) tested nothing: unverified."""
     src = _source(sentence)
     act = _ACTIVE.search(sentence)
     if not src and act:
@@ -191,6 +206,9 @@ def judge(p, sentence: str, now: float) -> tuple[str, str]:
     up = [a for a, r in seen.items() if r.get("ok")]
     if up:
         return "false", "; ".join(f"{a} answered ssh at {timefmt.short(float(seen[a]['ts']), p, now)}" for a in up)
+    unnamed = [a for a, r in seen.items() if _lookup(r)]
+    if unnamed:
+        return "unverified", f"name lookup failed for {', '.join(unnamed)}, so its ssh probe did not test it"
     if names and len(seen) == len(names):
         return "ok", "its last ssh probe got no answer"
     return "unverified", f"no ssh probe in the last {int(fresh // 60)} min"

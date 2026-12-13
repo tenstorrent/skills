@@ -442,6 +442,29 @@ def test_a_failed_reach_probe_keeps_its_exit_code_seconds_and_redacted_stderr_en
     assert reach.digest_lines(p, now)[0].endswith("(no exit (stopped) after 30.0s: no answer, ssh stopped)")
 
 
+def test_a_reach_probe_that_failed_only_on_name_lookup_shows_not_tested_and_never_backs_a_down_claim(env):
+    """ssh's 'Could not resolve hostname' means the machine was never tried: its digest line says it was not
+    tested by ssh name, and a claim that it cannot be reached stays unverified, never true; a probe that
+    reached ssh and got no answer still backs it."""
+    from ttp import machines, reach
+    p = make(env)
+    now = time.time()
+    machines.add("box-a")
+    machines.add("box-b")
+    reach.record({"box-a": False, "box-b": False}, now - 60,
+                 {"box-a": {"rc": 255, "s": 0.1, "err": "ssh: Could not resolve hostname box-a: Name or service not known"},
+                  "box-b": {"rc": 255, "s": 10.0, "err": "ssh: connect to host box-b port 22: No route to host"}})
+    st = reach.read()
+    assert st["box-a"]["lookup"] is True and "lookup" not in st["box-b"]
+    a, b = reach.digest_lines(p, now)
+    assert a.startswith("- box-a: not tested by ssh name (name lookup failed) at ") and "no answer" not in a, a
+    assert b.startswith("- box-b: no answer to ssh at "), b
+    verdict, why = reach.judge(p, "box-a is unreachable.", now)
+    assert verdict == "unverified" and "name lookup failed" in why, why
+    assert reach.judge(p, "box-a and box-b are unreachable.", now)[0] == "unverified"
+    assert reach.judge(p, "box-b is unreachable.", now)[0] == "ok"
+
+
 @pytest.mark.parametrize("kind", ["hold", "outage", "pause"])
 def test_the_reach_probe_makes_no_ssh_to_a_held_or_out_machine_and_shows_it_held(env, monkeypatch, kind):
     """A machine held for every project, paused for every project, or out whole, is never probed and shows held, not probed; a partial outage (its
