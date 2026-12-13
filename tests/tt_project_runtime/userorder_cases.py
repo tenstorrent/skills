@@ -474,3 +474,45 @@ def test_an_order_gets_the_tasks_its_batch_adds_naming_it_as_owners_before_or_af
         tid = next(t["id"] for t in p.db.q("SELECT id FROM tasks WHERE title=?", (f"build it {first}",)))
         assert obligations._owner_ids(o) == [tid], (first, o)
         assert not any(f"user msg #{msg} " in x for x in mustact.unowned(p.db))
+
+
+def test_an_order_head_and_quote_hold_a_long_text_whole_up_to_the_cap_and_a_cut_says_so(env, tmp_path):
+    from ttp import coordinator as coord, obligations, userorder
+    p = make(env)
+    owner, owner_dir = _order_run(p, tmp_path, "soak")
+    said = " ".join(f"word{i}" for i in range(150))        # the user's message: past the old 400-char head
+    summary = " ".join(f"step{i}" for i in range(70))      # the order's recorded text, kept up to TEXT_MAX
+    assert 400 < len(summary) < obligations.TEXT_MAX and 400 < len(said) < userorder.WORDS_MAX
+    msg = _order_msg(p, said)
+    assert coord.apply(p, [{"type": "obligation", "order": msg, "text": summary, "owners": [owner],
+                            "action_class": "read"}]) == []
+    steer = (owner_dir / "steer.md").read_text()
+    assert f"(user msg #{msg}): {summary}\n" in steer and "[cut at" not in steer, steer
+    assert "user's words (verbatim):\n> " + said + "\n" in steer
+    huge = "x" * (userorder.WORDS_MAX + 50)
+    assert userorder.capped(huge) == "x" * userorder.WORDS_MAX + f" [cut at {userorder.WORDS_MAX} chars]"
+    assert userorder.capped(said) == said
+
+
+def test_an_order_with_no_message_row_quotes_its_recorded_text_and_says_so(env, tmp_path):
+    from ttp import userorder
+    p = make(env)
+    owner, owner_dir = _order_run(p, tmp_path, "soak")
+    userorder.fan_out(p, "User order o1: stop the soak", msgs=[9999], owners=[owner],
+                      text="stop the soak after this cell")
+    steer = (owner_dir / "steer.md").read_text()
+    assert "recorded text of the order (its message row was not found):\n> stop the soak after this cell" in steer, steer
+    assert "user's words (verbatim)" not in steer
+
+
+def test_a_task_told_only_for_answering_the_orders_chat_is_told_whose_order_it_is(env, tmp_path):
+    from ttp import coordinator as coord
+    p = make(env)
+    owner, _ = _order_run(p, tmp_path, "soak")
+    asker, asker_dir = _order_run(p, tmp_path, "report", chat="c1")
+    msg = _order_msg(p, "stop the soak after this cell")
+    assert coord.apply(p, [{"type": "obligation", "order": msg, "text": "stop the soak", "owners": [owner],
+                            "action_class": "read"}]) == []
+    steer = (asker_dir / "steer.md").read_text()
+    assert f"the order is for task #{owner}; act only where it touches yours" in steer, steer
+    assert "user's words (verbatim):\n> stop the soak after this cell" in steer

@@ -456,3 +456,32 @@ def test_a_provider_with_a_stop_hook_takes_a_bad_then_or_waits_only_hand_off_as_
             assert t["status"] == "queued" and "then_refused" in res, (dict(t), res)
         else:
             assert t["status"] == "done", dict(t)
+
+
+def test_an_update_appended_after_the_last_tool_call_blocks_one_stop_and_is_then_read(monkeypatch, tmp_path):
+    run_dir = _guard_run(monkeypatch, tmp_path)
+    _write_result(run_dir, '{"status": "needs_review", "summary": "x"}')
+    assert _hook_call(monkeypatch, "Stop", {}) is None, "nothing unread: the valid hand-off ends the run"
+    (run_dir / "steer.md").write_text("stop the soak after this cell\n")
+    out = _hook_call(monkeypatch, "Stop", {})
+    assert out["decision"] == "block" and "stop the soak after this cell" in out["reason"]
+    assert "Update for your task #7" in out["reason"]
+    assert (run_dir / "steer.offset").read_text() == str((run_dir / "steer.md").stat().st_size)
+    assert _hook_call(monkeypatch, "Stop", {}) is None, "a second stop passes: the update was read"
+    # An update the stop hook handed over is not handed over again by the next tool call.
+    assert _hook_call(monkeypatch, "PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "true"}}) is None
+
+
+def test_an_unread_update_never_blocks_a_stop_hook_active_stop_or_more_than_the_cap(monkeypatch, tmp_path):
+    from ttp import hook
+    run_dir = _guard_run(monkeypatch, tmp_path)
+    _write_result(run_dir, '{"status": "needs_review", "summary": "x"}')
+    steer = run_dir / "steer.md"
+    steer.write_text("first\n")
+    assert _hook_call(monkeypatch, "Stop", {"stop_hook_active": True}) is None
+    assert not (run_dir / "steer.offset").exists(), "an update skipped at a stop is not marked read"
+    for n in range(hook.MAX_STOP_BLOCKS):
+        steer.write_text(steer.read_text() + f"update {n}\n")
+        assert _hook_call(monkeypatch, "Stop", {})["decision"] == "block"
+    steer.write_text(steer.read_text() + "one more\n")
+    assert _hook_call(monkeypatch, "Stop", {}) is None, "capped at MAX_STOP_BLOCKS: it never loops"

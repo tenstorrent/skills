@@ -29,7 +29,8 @@ with no branch on record (NO_BRANCH_ENV) that names no PR, `published` change or
 `head` gets a warning naming those fields, since the daemon could queue no review of it. A Stop hook (Claude Code and Codex, task runs only: the
 daemon sets HANDOFF_GUARD_ENV) refuses to end a run whose result.json is missing or no hand-off, with
 a one-line reason; it lets the run end when `stop_hook_active` is set or after MAX_STOP_BLOCKS
-refusals, so it never loops, and stays silent in a subagent and outside a task run. On a valid hand-off
+refusals, so it never loops, and stays silent in a subagent and outside a task run. An update the worker has not
+read yet (appended after its last tool call) is handed over by one refusal first, with the same limits. On a valid hand-off
 it runs the project's hand-off checks (handoffcheck.at_stop) and refuses the stop with a failed check's
 output, so the same session fixes it, within the task's send-back cap.
 
@@ -183,6 +184,7 @@ def take_update(run_dir: Path) -> str:
 RESULT_FILE = "result.json"
 CHECKED_FILE = "result.checked"   # the size and mtime of the result.json version last checked
 STOP_BLOCKS_FILE = "stop.blocks"  # how many times the Stop hook refused to end this run
+STOP_UPDATES_FILE = "stop.updates"  # how many times the Stop hook held this run back to hand it an unread update
 STOP_JOBS_FILE = "stop.jobs"      # the live jobs a done hand-off left unnamed, as last told to the worker
 # Set to 1 by the daemon for a task's worker or reviewer run, which must end with a hand-off.
 HANDOFF_GUARD_ENV = "TTP_HANDOFF_GUARD"
@@ -516,6 +518,26 @@ def post_tool_use(payload: dict) -> tuple[dict | None, Callable[[], None] | None
     return out, lambda: [mark() for mark in marks]
 
 
+def _unread_update_block(rd: Path, payload: dict) -> tuple[dict, Callable[[], None]] | None:
+    """An update appended after the worker's last tool call, handed over at Stop in place of ending the run:
+    blocked once per update, marked seen only after the block is returned, never when `stop_hook_active` is
+    set or after MAX_STOP_BLOCKS such blocks."""
+    if payload.get("stop_hook_active"):
+        return None
+    try:
+        held = int((rd / STOP_UPDATES_FILE).read_text())
+    except (OSError, ValueError):
+        held = 0
+    text, offset = unread_update(rd)
+    if not text or held >= MAX_STOP_BLOCKS:
+        return None
+
+    def mark() -> None:
+        mark_seen(rd, offset)
+        (rd / STOP_UPDATES_FILE).write_text(str(held + 1))
+    return {"decision": "block", "reason": update_context(text)}, mark
+
+
 def stop(payload: dict) -> tuple[dict | None, Callable[[], None] | None]:
     """Refuse to end a task run with no valid hand-off, at most MAX_STOP_BLOCKS times; or one whose
     hand-off fails one of the project's hand-off checks, within its send-back cap (handoffcheck.at_stop);
@@ -525,6 +547,8 @@ def stop(payload: dict) -> tuple[dict | None, Callable[[], None] | None]:
             or payload.get("agent_id")):
         return None, None
     rd = Path(run_dir)
+    if told := _unread_update_block(rd, payload):
+        return told
     problem = handoff_problem(rd / RESULT_FILE)
     if not problem:
         from . import handoffcheck

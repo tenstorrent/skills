@@ -211,12 +211,17 @@ def digest_lines(p) -> list[str]:
             "them and dispatch keeps them back. This turn, cancel each or re-spec it to fit the order)"] + out
 
 
+def capped(text: str) -> str:
+    """`text` whole up to WORDS_MAX chars; a longer one is cut there and says so."""
+    return text if len(text) <= WORDS_MAX else text[:WORDS_MAX].rstrip() + f" [cut at {WORDS_MAX} chars]"
+
+
 def _words(db, msgs) -> tuple[str, str | None, float | None]:
     """(the user's verbatim words of messages `msgs`, the first one's chat, the newest one's time)."""
     rows = [r for m in dict.fromkeys(int(x) for x in msgs or []) if (r := db.one(
         "SELECT text, chat, ts FROM messages WHERE id=? AND direction='in'", (m,)))]
     words = "\n".join(str(r["text"] or "").strip() for r in rows).strip()
-    words = words if len(words) <= WORDS_MAX else words[:WORDS_MAX].rstrip() + " [...]"
+    words = capped(words)
     return words, rows[0]["chat"] if rows else None, max((float(r["ts"] or 0) for r in rows), default=None)
 
 
@@ -254,6 +259,9 @@ def fan_out(p, head: str, *, msgs=(), owners=(), chat: str | None = None, text: 
         key = f"user-goals-{msg}-{hashlib.sha1(head.encode()).hexdigest()[:8]}"
     runs = db.q("SELECT id, task, dir FROM runs WHERE status='running' AND role!='coordinator' "
                 "AND dir IS NOT NULL ORDER BY id")
+    recorded = bool(order and not words and text.strip())   # no message row: quote the order's own recorded text
+    quoted, label = (capped(text.strip()), "recorded text of the order (its message row was not found)") \
+        if recorded else (words, "user's words (verbatim)")
     text = "\n".join(x for x in (text, words) if x)   # what it names: the order's summary and the user's words
     paths = overlap.spec_paths(text, p.root) if text and runs and not everyone else []
     files: dict[int, list[str]] = {}
@@ -272,7 +280,9 @@ def fan_out(p, head: str, *, msgs=(), owners=(), chat: str | None = None, text: 
         tid = int(t["id"])
         hits = ["every run (Restrictions)"] if everyone else []
         hits += ["you own it"] if tid in owners else []
-        hits += ["you answer its chat"] if chat and chat != "all" and t.get("reply_chat") == chat and tid not in owners else []
+        if chat and chat != "all" and t.get("reply_chat") == chat and tid not in owners:
+            hits.append("you answer its chat" + (f" (the order is for task {', '.join(f'#{o}' for o in sorted(owners))}; "
+                                                 "act only where it touches yours)" if owners else ""))
         mine = overlap.spec_paths(t.get("spec") or "", p.root) if paths else []
         hits += [f"your spec names {m}" for m in paths if any(overlap.same(m, x) for x in mine)][:3]
         hits += [f"your branch changes {m}" for m in paths if any(overlap.same(m, x) for x in files.get(tid, []))][:3]
@@ -281,8 +291,8 @@ def fan_out(p, head: str, *, msgs=(), owners=(), chat: str | None = None, text: 
         if not hits or not Path(r["dir"]).is_dir() or (order and _told(steer, msg, r["id"])):
             continue
         body = [head.strip()]
-        if words:
-            body.append("user's words (verbatim):\n" + "\n".join("> " + ln for ln in words.splitlines()))
+        if quoted:
+            body.append(label + ":\n" + "\n".join("> " + ln for ln in quoted.splitlines()))
         steps = [str(s).strip() for s in supersedes or [] if str(s).strip()]
         if steps:
             body.append("It supersedes these older spec steps: " + "; ".join(steps) + ".")
