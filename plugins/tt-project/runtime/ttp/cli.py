@@ -2319,6 +2319,8 @@ def _project_name_argv(sub, argv: list[str]) -> list[str]:
         return argv
     if argv[0] == "config" and ("--account" in argv or "--chat-settable" in argv):   # its first word is the key
         return argv
+    if argv[0] == "prune" and "--releases" in argv:   # the host's installed releases, no project
+        return argv
     sp = sub.choices[argv[0]]
     slots = [x for x in sp._actions if not x.option_strings]
     if not slots or slots[0].dest != "name":
@@ -13071,6 +13073,17 @@ def _set_when(db, tid: int, probe: str | None, p=None, on_pass_cmd: str | None =
         return f"task #{tid} " + "; ".join(said)
 
 
+def _prune_releases(a) -> None:
+    from .release import prune_releases
+    lock = _setup_lock(wait=False)
+    if lock is None:
+        die("a setup is running; no release is pruned meanwhile", 1)
+    try:
+        print("\n".join(prune_releases(dry_run=a.dry_run)))
+    finally:
+        os.close(lock)
+
+
 def cmd_prune(a) -> None:
     """One sweep over finished tasks' worktrees and the worktrees workers left in finished runs'
     directories (state/runs/<id>/...), with the daemon's checks: clear build and cache
@@ -13080,8 +13093,11 @@ def cmd_prune(a) -> None:
     whose worktree is gone (branchcap.sweep, each listed in state/branch-deletions.jsonl). Prints each worktree's
     outcome (the reason for each one kept), how many went and the space freed. --dry-run changes
     nothing and lists what would happen. --archived <task> lists a task's archive; with --restore
-    <dir> it extracts the archived files there."""
+    <dir> it extracts the archived files there. --releases (no project) prunes the old releases under
+    ~/.tt-project/lib instead (release.prunable_releases)."""
     from . import archive, worktree
+    if getattr(a, "releases", False):
+        return _prune_releases(a)
     p = need(a.name, sys.argv[1:])
     if getattr(a, "archived", None) is not None:
         m = archive.manifest(p, a.archived)
@@ -15297,6 +15313,13 @@ def cmd_setup(a) -> None:
             # `ttp upgrade` compares the stable copy against this folder, so a newer pull there is not missed
             from .release import SETUP_SOURCE
             durable_write(HOME_DIR / "lib" / SETUP_SOURCE, str(PLUGIN_ROOT.resolve()) + "\n", sync=False)
+        try:
+            from .release import prune_releases
+            for line in prune_releases():
+                if not line.startswith("keep "):
+                    print(line)
+        except Exception as e:   # tidying old releases never fails a setup
+            print(f"release prune skipped: {e}", file=sys.stderr)
     finally:
         os.close(lock)
     bindir = Path(a.bin_dir).expanduser()
@@ -17706,9 +17729,9 @@ def ttp_parser():
                           ("prune", cmd_prune, "tidy finished tasks' worktrees now (branches are kept)")):
         s = sub.add_parser(name, help=hlp)
         # `ttp status` alone, inside a project's folder (or a run), is that project's status.
-        s.add_argument("name", nargs="?" if name in ("status", "doctor", "paths") else None,
+        s.add_argument("name", nargs="?" if name in ("status", "doctor", "paths", "prune") else None,
                        help="the project" + (" (default: the one this folder or run belongs to)"
-                                             if name in ("status", "doctor", "paths") else ""))
+                                             if name in ("status", "doctor", "paths", "prune") else ""))
         if name == "connect":
             s.add_argument("--chat", help="reuse this chat id (default: a new one)")
             s.add_argument("--label", help="a name for the chat, shown in the web app")
@@ -17732,6 +17755,9 @@ def ttp_parser():
                                 "built alone so a script skips the slow ones; health then leaves out unacked upstream fixes")
         if name == "prune":
             s.add_argument("--dry-run", action="store_true", help="change nothing; list what a sweep would do")
+            s.add_argument("--releases", action="store_true",
+                           help="instead: remove old releases under ~/.tt-project/lib, keeping the current one, "
+                                "those a project or service runs, newer ones and the newest setup.keep_releases (3)")
             s.add_argument("--archived", type=int, metavar="TASK",
                            help="list what the sweep archived from this task's worktree (and where)")
             s.add_argument("--restore", metavar="DIR", help="with --archived: extract the task's archived files here")

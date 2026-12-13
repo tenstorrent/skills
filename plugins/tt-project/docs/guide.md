@@ -4715,6 +4715,7 @@ is open raises one `cap_wait` event naming the key.
 | `machine.worker_limit` | auto (laptops and workstations): binds only under real pressure (then the cores, 2-32), paced down | worker runs at once across all projects on the machine | safety (host) |
 | `machine.pace_from` | moderate: moderate and heavy readings cut the limit; heavy: only heavy CPU or memory (plus a call or heat) cut it | which readings pace this project's machine-wide limit | safety (host) |
 | `machine.max_workers` | unset: no fixed ceiling | the user's ceiling on worker runs of all projects on the machine together, held with `machine.worker_limit` on or off; account-wide (`ttp config --account machine.max_workers 6`, `''` removes it) | safety (host) |
+| `setup.keep_releases` | 3 | how many of the newest installed releases under `~/.tt-project/lib` `ttp prune --releases` and `ttp setup` keep besides the ones that must stay; account-wide (`ttp config --account setup.keep_releases 5`) | cost (disk) |
 
 ### Queue waits over 30 minutes
 
@@ -4849,6 +4850,14 @@ fake runners.
 | `…/state/` | database, run directories, logs |
 | `…/worktrees/` | one git worktree per code task |
 | `~/.tt-project/` | per-user registry of projects, secrets (mode 0600), the `ttp` install, account-level settings (`settings.json`), the global spend cache (`global-spend.json`) |
+
+Every `ttp setup` adds a folder `~/.tt-project/lib/<version>`; `ttp prune --releases [--dry-run]` removes
+the old ones (no project name needed), and `ttp setup` runs it after it points `current` at the new
+release (an error is printed, never fatal). It keeps the release `current` names, every release a
+project's harness runs, every newer release, every release a service or crontab line the harness wrote
+runs, the forced downgrade and the newest `setup.keep_releases` (3); it lists each folder kept, with why,
+or removed, and the bytes freed. It does nothing while a setup is unfinished or running, and it never
+follows a symlink or touches a folder that is not a complete release.
 
 Each project starts from this plugin's template and then improves its own harness from
 experience. When a newer tt-project is installed (`ttp setup` from the updated plugin; the skill does

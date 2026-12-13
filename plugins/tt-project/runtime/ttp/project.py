@@ -3640,6 +3640,7 @@ ACCOUNT_KEYS = {"budget": {"global_daily_usd", "day_start", "timezone", "push_sp
                             "project_rollback", "project_scope", "run_rearm", "coordinator_max_level"},
                 "chat": {"max_inflight"},   # the host's chat-provider calls in flight at once (inflight.py)
                 "runner": {"host_cpu_pct"},   # all projects' worker runs and checks together, share of the host's cores (workercpu.host_pct)
+                "setup": {"keep_releases"},   # the newest releases `ttp prune --releases` keeps (release.prunable_releases)
                 "machine": {"max_workers"}}   # the user's worker ceiling for all projects on the machine (machinecap.ceiling)
 # Account keys a run may only clear (ttp config --account refuses setting them inside a run): remove them
 # ('') or set them to their off value (ACCOUNT_OFF_VALUE), which only reduces their reach.

@@ -11,6 +11,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ import urllib.request
 from pathlib import Path
 
 from . import locks, timefmt
-from .project import HOME_DIR, Project, durable_write, fsync_dir, open_append_or_null
+from .project import FOLDER, HOME_DIR, Project, durable_write, fsync_dir, open_append_or_null
 
 # A release candidate's fresh one-line install check, run model-free: `ttp install-check [<commit>]`.
 #
@@ -292,6 +293,82 @@ def newest_source(claude_dir: Path | None = None, also: tuple[Path, ...] = ()) -
         if v != "unknown" and (best is None or is_newer(v, best[0])):
             best = (v, d)
     return best
+
+
+KEEP_RELEASES = 3   # setup.keep_releases (account setting): the newest complete releases prune keeps
+
+
+def _unit_versions() -> set[str]:
+    """Versions named in the user units, launchd agents and crontab lines the harness wrote (read at their
+    known paths, never by walking home): each embeds PYTHONPATH=<lib>/<version>/runtime."""
+    from . import uninstall
+    pat = re.compile(re.escape(str(HOME_DIR / "lib")) + r"/([^/\s\"']+)")
+    texts: list[str] = []
+    for f in [*uninstall._units(), *uninstall._agents()]:
+        try:
+            texts.append(f.read_text(errors="replace"))
+        except OSError:
+            pass
+    texts += [ln for ln in (uninstall._crontab() or "").splitlines() if uninstall.cron_line_base(ln)]
+    return {m for t in texts for m in pat.findall(t)}
+
+
+def prunable_releases(keep_n: int | None = None) -> tuple[list[tuple[Path, str]], list[Path]]:
+    """(kept, removable): lib/<version> folders that are complete releases, each kept one with why, and the
+    ones that may go. Kept: the target of lib/current, every version a registered project's harness runs,
+    every newer version (restorable() re-points current at it), the version a unit, agent or crontab line
+    runs, the forced downgrade and the newest `keep_n` (setup.keep_releases, default KEEP_RELEASES).
+    Nothing may go while a setup journal exists or lib/current is not a symlink to a release here.
+    Symlinks and folders that are not complete releases are never listed."""
+    from . import uninstall
+    from .project import load_account_settings
+    lib = HOME_DIR / "lib"
+    if keep_n is None:
+        v = load_account_settings().get("setup", {}).get("keep_releases")
+        keep_n = v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else KEEP_RELEASES
+    rels = sorted((d for d in (lib.iterdir() if lib.is_dir() else ())
+                   if _num(d.name) and d.name[0].isdigit() and d.is_dir() and not d.is_symlink() and _plugin_root(d)),
+                  key=lambda d: _num(d.name), reverse=True)
+    cur = installed()
+    try:
+        cur_v = cur.resolve().name if cur.is_symlink() and cur.resolve().parent == lib.resolve() else ""
+    except OSError:
+        cur_v = ""
+    if (lib / SETUP_JOURNAL).exists() or not cur_v:
+        return [(d, "a setup is unfinished" if (lib / SETUP_JOURNAL).exists() else "no current release") for d in rels], []
+    why: dict[str, str] = {cur_v: "current", forced_version(): "forced downgrade"}
+    for name, root in uninstall.local_projects().items():
+        why.setdefault(runtime_version(root / FOLDER / "harness" / "runtime"), f"harness of {name}")
+    for v in _unit_versions():
+        why.setdefault(v, "run by a service")
+    kept, gone = [], []
+    for i, d in enumerate(rels):
+        reason = why.get(d.name) or ("newer than current" if is_newer(d.name, cur_v) else
+                                     f"one of the newest {keep_n}" if i < keep_n else "")
+        if reason:
+            kept.append((d, reason))
+        else:
+            gone.append(d)
+    return kept, gone
+
+
+def _tree_bytes(d: Path) -> int:
+    return sum(f.lstat().st_size for r, _, fs in os.walk(d) for f in (Path(r) / n for n in fs) if not f.is_symlink())
+
+
+def prune_releases(keep_n: int | None = None, dry_run: bool = False) -> list[str]:
+    """Remove (or with dry_run only list) the releases prunable_releases frees; one line per folder and a
+    total. The caller holds the setup lock."""
+    kept, gone = prunable_releases(keep_n)
+    out = [f"keep {d.name}: {why}" for d, why in kept]
+    freed = 0
+    for d in gone:
+        n = _tree_bytes(d)
+        if not dry_run:
+            shutil.rmtree(d)
+        freed += n
+        out.append(f"{'would remove' if dry_run else 'removed'} {d.name} ({n} bytes)")
+    return out + [f"{'would free' if dry_run else 'freed'} {freed} bytes in {len(gone)} release(s)"]
 
 
 def point_current(target: Path) -> None:
