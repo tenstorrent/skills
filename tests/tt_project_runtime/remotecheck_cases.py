@@ -584,6 +584,12 @@ def test_a_spilled_check_on_a_device_tagged_host_gives_way_to_a_queued_device_jo
         rc, said = _rc_run(tmp_path, repo, "echo never", host="spill-b", spill=str(p.base), **env_)
         assert rc == remotecheck.FAULT_RC and "never" not in said, said
         locks.dequeue(ticket)
+        ticket = locks.enqueue(d, "spill-b", "otherproj task #7 (run 1)", shared=True)
+        assert checkspill.yield_why(str(p.base), "spill-b") == "", "a shared (CPU) waiter is no device job"
+        locks.dequeue(ticket)
+        locks.reserve(locks.reserve_path(d, "spill-b"), "otherproj task #8 (run 2)")
+        assert "a device job is waiting for spill-b" in checkspill.yield_why(str(p.base), "spill-b"), "reserved"
+        locks.unreserve(locks.reserve_path(d, "spill-b"), "otherproj task #8 (run 2)")
         ticket = locks.enqueue(shared.locks_dir(p, "spill-a", p.config()), "spill-a", "otherproj task #5 (run 3)")
         assert checkspill.yield_why(str(p.base), "spill-a") == "", "a plain CPU host"
         machines.add("spill-b", tags=["device", checkspill.BESIDE_TAG])

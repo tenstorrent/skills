@@ -627,8 +627,8 @@ def off_list(project_dir: str, alias: str) -> str:
 
 def yield_why(project_dir: str, alias: str) -> str:
     """Why a check spilled to `alias` must give way now, or "": its machine is tagged `device` (not BESIDE_TAG,
-    not checks.spill_beside_device) and a device lock of it has a taker queued or a reservation, here or in the
-    user's shared locks. The check's own hold is no reason. A folder that is no project, or a lock that cannot
+    not checks.spill_beside_device) and a device lock of it has an exclusive taker queued or a reservation, here
+    or in the user's shared locks. The check's own hold is no reason. A folder that is no project, or a lock that cannot
     be read, says nothing."""
     from . import locks, machines, shared
     from .project import Project
@@ -641,7 +641,8 @@ def yield_why(project_dir: str, alias: str) -> str:
         p = Project(project_dir)
         for res in device_locks_of(cfg, alias, known):
             for d in dict.fromkeys([shared.locks_dir(p, res, cfg), shared.root() / res]):
-                if locks.reserved_by(locks.reserve_path(d, res)) or locks.queued(d, res):
+                if locks.reserved_by(locks.reserve_path(d, res)) \
+                        or any(not locks.is_shared(t) for t in locks.queued(d, res)):
                     return f"a device job is waiting for {res} on {alias}; the check gives way and reruns on another host"
     except Exception:
         return ""
@@ -1480,10 +1481,9 @@ def _device_names(cfg: dict, alias: str, known: dict | None = None) -> list[str]
 
 
 def _device_tagged(known: dict, alias: str) -> bool:
-    """Whether the machine of `alias` is tagged `device` and not BESIDE_TAG."""
+    """Whether the machine of `alias` is tagged `device` and not BESIDE_TAG (beside_machine)."""
     from . import machines
-    tags = machines._tags_of(known.get(target(alias, known)[0]) or {})
-    return "device" in tags and BESIDE_TAG not in tags
+    return "device" in machines._tags_of(known.get(target(alias, known)[0]) or {}) and not beside_machine(alias)
 
 
 def device_locks_of(cfg: dict, alias: str, known: dict | None = None) -> list[str]:
