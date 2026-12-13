@@ -449,6 +449,8 @@ esac
         def monotonic(self):
             return self.now
 
+        time = monotonic
+
         def sleep(self, s):
             sleeps.append(s)
             self.now += s
@@ -469,6 +471,35 @@ def test_copy_lane_waits_for_the_route_after_cuts_and_resumes_with_a_line_each(t
     assert [ln for ln in err if "resuming" in ln] == [
         "ttp copy: rsync cut (exit 255); bridge-box answers again after 40 s; resuming, try 2 (40 MB already there)",
         "ttp copy: rsync cut (exit 255); bridge-box answers again after 0 s; resuming, try 3 (40 MB already there)"]
+
+
+def test_copy_lane_names_no_far_side_size_when_the_target_may_be_a_folder(tmp_path, monkeypatch, capsys):
+    from ttp import copylane
+    log, _ = _cut_stubs(tmp_path, monkeypatch, rcs=(255, 0), probe_fails=0)
+    (tmp_path / "f").write_text("x")
+    assert copylane.run("rsync", ["-a", str(tmp_path / "f"), "bridge-box:/dst"]) == 0 and len(_lane_calls(log)) == 2
+    assert "resuming, try 2\n" in capsys.readouterr().err and not (tmp_path / "du.log").exists()
+
+
+def test_copy_lane_a_cut_bulk_upload_waits_for_the_route_and_frees_its_slot(tmp_path, monkeypatch):
+    from ttp import copylane, locks, shared
+    log, _ = _cut_stubs(tmp_path, monkeypatch, rcs=(255, 0), probe_fails=0, TTP_COPY_BULK_MB=1)
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 2 * 1048576)
+    assert copylane.run("rsync", ["-a", str(big), "bridge-box:/y/"]) == 0 and len(_lane_calls(log)) == 2
+    assert (tmp_path / "probes.log").exists() and (tmp_path / "du.log").read_text().split()[-1] == "/y/big"
+    assert locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "after") is not None
+
+
+def test_copy_lane_a_cut_box_to_box_copy_waits_for_the_source_box_and_resumes(tmp_path, monkeypatch, capsys):
+    from ttp import copylane
+    log, ssh = _site_stubs(tmp_path, monkeypatch)
+    monkeypatch.setattr(copylane, "CUT_S", 0.0)
+    (tmp_path / "box" / "rsync").write_text(
+        f'#!/bin/sh\necho "$@" >> {tmp_path}/box.log\n[ "$(wc -l < {tmp_path}/box.log)" -gt 1 ]\nexit $(( $? * 255 ))\n')
+    assert copylane.run("rsync", ["-a", "box-a:/src/dir", "box-b:/dst/"]) == 0
+    assert len(_lane_calls(tmp_path / "box.log")) == 2
+    assert "box-a answers again" in capsys.readouterr().err and ssh.read_text().count(" true\n") >= 1
 
 
 def test_copy_lane_cuts_do_not_use_up_the_tries_a_failing_login_gets(tmp_path, monkeypatch):
