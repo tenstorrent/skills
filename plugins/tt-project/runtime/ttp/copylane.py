@@ -701,26 +701,35 @@ def _rsync_once(argv: list[str], over=None) -> int:
 
 
 def scp_as_rsync(args: list[str], ops: list[int], given: dict[str, str], hosts: list[str | None]) -> list[str] | None:
-    """The rsync words for a plain scp (files, -r, -p, -P port, -q; local to one remote box or back, rsync on both
-    ends), else None. -r needs what puts a folder in the same place with both tools: an upload to a folder given with
-    a trailing slash, a download into an existing local folder, and no source with a trailing slash."""
+    """The rsync words for a plain scp (files, -r, -p, -P port, -q; local to one remote box or back), else None: rsync
+    must be on both ends and put each file where scp does. The far box answers that in one ssh call: with -r an upload
+    goes to a folder given with a trailing slash that exists there, a download into an existing local folder, and no
+    source has a trailing slash; without -r no source is a folder (scp refuses one, rsync skips it and exits 0)."""
     up = bool(hosts[-1]) and not any(hosts[:-1])
     down = not hosts[-1] and all(hosts[:-1]) and len(set(hosts[:-1])) == 1
     srcs, dst, port = [args[i] for i in ops[:-1]], args[ops[-1]], given.get("-P", "")
     if len(ops) < 2 or not (up or down) or set(given) - {"-r", "-p", "-P", "-q"} or port and not port.isdigit() or \
             not real_tool("rsync"):
         return None
+    far = lambda x: x.split(":", 1)[1]   # noqa: E731 (the path of a `host:path` operand)
+    check = ["command -v rsync >/dev/null"]
     if "-r" in given:
-        if any(x.endswith("/") for x in srcs) or not (dst.endswith("/") if up else os.path.isdir(dst)):
+        if any(x.endswith("/") for x in srcs) or down and not os.path.isdir(dst) or up and not dst.endswith("/"):
             return None
-    elif up and any(os.path.isdir(x) for x in srcs):   # scp refuses a folder without -r; rsync would skip it
+        check += [f"test -d {shlex.quote(far(dst))}"] if up else []
+    elif up:
+        if any(os.path.isdir(x) for x in srcs):
+            return None
+    elif any(far(x)[:1] == "~" or set(far(x)) & set("*?[") for x in srcs):
         return None
+    else:
+        check += [f"! test -d {shlex.quote(far(x))}" for x in srcs]
     ssh = ["ssh", *(["-p", port] if port else [])]
-    r = _ssh_run(ssh, next(h for h in hosts if h), ["command", "-v", "rsync"], PROBE_S)
+    r = _ssh_run(ssh, next(h for h in hosts if h), ["sh", "-c", " && ".join(check)], PROBE_S)
     if r is None or r.returncode:
         return None
-    return [*(["-r"] if "-r" in given else []), *(["-tp"] if "-p" in given else []), *(["-q"] if "-q" in given else []),
-            "-e", shlex.join(ssh), *(args[i] for i in ops)]
+    return [*(["-r"] if "-r" in given else []), "-L", *(["-tp"] if "-p" in given else []), *(["-q"] if "-q" in given else []),
+            "-e", shlex.join(ssh), *(args[i] for i in ops)]   # -L: scp follows symlinks
 
 
 def _await_route(ssh: list[str], host: str, limit_s: float) -> float | None:
