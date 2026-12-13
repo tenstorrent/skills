@@ -687,7 +687,7 @@ def test_a_hold_on_jobs_is_refused_for_a_job_that_does_not_exist_and_still_expir
     p = make(env)
     gone = p.db.add_task("Done run", "x", kind="work", tier="standard", origin="coordinator")
     _end_task(p, gone)
-    with pytest.raises(ValueError, match="already ended"):
+    with pytest.raises(ValueError, match="already"):
         release.set_hold(p.name, "x", jobs=[f"task:{gone}"], base=str(p.base))
     for bad in ("task:99999", "task:x", "detach:" + str(tmp_path / "nope"), "slurm:abc", "job:1", "42"):
         with pytest.raises(ValueError):

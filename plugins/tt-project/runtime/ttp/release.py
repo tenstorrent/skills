@@ -1098,8 +1098,10 @@ def _job_spec(spec: str, base: str) -> str:
     from . import detach
     kind, _, ref = str(spec).strip().partition(":")
     if kind == "task" and ref.isdigit():
-        if not (base and Project(Path(base)).db.task(int(ref))):
-            raise ValueError(f"--until-job {spec!r}: this project has no task #{ref}")
+        from . import machine_ledger
+        if not base:
+            raise ValueError(f"--until-job {spec!r}: no project to look the task up in")
+        machine_ledger.check_task(Project(Path(base)), int(ref))
         return f"task:{int(ref)}"
     if kind == "detach" and ref:
         rc = detach.job_rc(detach.resolve_check(ref, env={"TTP_PROJECT": base}))
@@ -1114,13 +1116,11 @@ def _job_spec(spec: str, base: str) -> str:
 def _job_live(spec: str, base: str) -> bool:
     """Whether the job `spec` (_job_spec) still runs or waits. A job that cannot be read counts as live:
     the hold's hard end is the only thing that ends it then."""
-    from . import boundedchild
-    from .db import TERMINAL_TASK_STATES
+    from . import boundedchild, machine_ledger
     kind, _, ref = spec.partition(":")
     try:
         if kind == "task":
-            t = Project(Path(base)).db.task(int(ref))
-            return bool(t) and t["status"] not in TERMINAL_TASK_STATES
+            return not machine_ledger.task_over(Project(Path(base)), ref)
         if kind == "detach":
             return not locks.job_ended(Path(ref))
         r = boundedchild.run(["squeue", "-h", "-j", ref, "-o", "%T"], HOLD_PROBE_S)
