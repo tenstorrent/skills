@@ -644,7 +644,7 @@ def _judge_try(p: Any, name: str, st: dict, rc: int, out: str) -> str:
     from . import schedule as sched
     db, last = p.db, ((out or "").strip().splitlines()[-1:] or ["no output"])[0][:200]
     _save(db, name, st)   # the try is spent, whatever it found
-    if rc in (0, 1, *UNKNOWN_RCS):
+    if rc in (0, 1, *UNKNOWN_RCS) or finding(rc, out):   # a user-only or recovery-off line already read as 1
         with db.tx():
             db.set_kv(coord.NOTES_KEY, (db.kv(coord.NOTES_KEY, []) or []) + [
                 f"schedule {name!r}: its new heal check, tried once: {classify(rc, out)} (exit {rc}: {last})"])
@@ -1108,9 +1108,9 @@ def _run(host: Any, name: str, spec: dict, now: float) -> tuple[str, float | Non
         _save(db, name, st)
         return f"held: {held}", now + _occupancy_wait()
     rc, out = check(spec, st, cwd, env)
-    if st.pop(TRY_KEY, None) and (broken := _judge_try(p, name, st, rc, out)):
-        return broken, None
     rc, off, only = _flag_result(st, rc, out)
+    if not st.get("fix_job") and st.pop(TRY_KEY, None) and (broken := _judge_try(p, name, st, rc, out)):
+        return broken, None   # a running fix's busy 75 keeps the try for a real check
     pauseends.health_result(p, name, rc, now, pauses)
     if callable(ping := getattr(host, "_progress", None)):
         ping()

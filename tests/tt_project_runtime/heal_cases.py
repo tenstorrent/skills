@@ -176,6 +176,9 @@ def test_schedule_set_tries_a_new_changed_or_turned_on_heal_check_once_and_disab
                          "schedule 'u75': its new heal check, tried once: unknown (exit 75: no output)"]
     assert notes[0] == "schedule 'sick': its new heal check, tried once: unhealthy (exit 1: down)"
     assert tries() == 1 and on("u75") and on("u255") and not heal.state(p.db, "svc").get(heal.TRY_KEY)
+    assert put("token", {"check": "echo 'ttp-heal: user-only token expired'; exit 2"})
+    assert tick() == ["schedule 'token': its new heal check, tried once: unhealthy, only the user can act (token "
+                      "expired) (exit 1: ttp-heal: user-only token expired)"] and on("token")
     # Unrelated edits keep the probe: no try; a changed check, or one turned back on, is tried again.
     assert not put("svc", dict(good, grace_s=60), every="15m") and not put("svc", every="20m")
     assert put("svc", dict(good, check=good["check"] + " now")) and tick() and tries() == 2
@@ -207,6 +210,30 @@ def test_schedule_set_tries_a_new_changed_or_turned_on_heal_check_once_and_disab
     # A disabled one is not tried; a command schedule without a heal block never is.
     assert not put("off", {"check": "no-such-probe-cmd"}, enabled=False)
     assert not put("plain", command="exit 127") and on("plain")
+
+
+def test_a_broken_heal_try_keeps_a_pending_hand_edit_of_schedules_json(env):
+    from ttp import heal
+    from ttp import schedule as sched
+    p = make(env)
+    sched.upsert(p.db, "broken", "command", "10m", payload={"heal": {"check": "no-such-probe-cmd"}})
+    sched.upsert(p.db, "other", "command", "10m", payload={"command": "true"})
+    assert sched.write_file(p, "schedules: test", create=True)
+    path = sched.file_path(p)
+    rows = json.loads(path.read_text())
+    next(r for r in rows if r["name"] == "other")["description"] = "edited by hand"
+    path.write_text(json.dumps(rows, indent=2) + "\n")
+    status = heal._judge_try(p, "broken", {}, 127, "starting\nno-such-probe-cmd: not found")
+    assert status.startswith("error: schedule 'broken' saved disabled: its heal check exited 127 (no-such-probe-cmd")
+    kept = {r["name"]: r for r in json.loads(path.read_text())}
+    assert kept["other"]["description"] == "edited by hand" and kept["broken"]["enabled"] is False
+    # A broken file is left for its fix; the row is still turned off and the observation still raised.
+    sched.upsert(p.db, "broken2", "command", "10m", payload={"heal": {"check": "no-such-probe-cmd"}})
+    path.write_text("{not json")
+    assert heal._judge_try(p, "broken2", {}, 124, "timed out after 1 s").startswith("error:")
+    assert path.read_text() == "{not json"
+    assert not p.db.one("SELECT enabled FROM schedules WHERE name='broken2'")["enabled"]
+    assert p.db.one("SELECT COUNT(*) n FROM events WHERE fingerprint LIKE ?", (f"{heal.TRY_KEY}:%",))["n"] == 2
 
 
 def test_heal_dead_service_is_fixed_without_coordinator_turns_or_asks(env):

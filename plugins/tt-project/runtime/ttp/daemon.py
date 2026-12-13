@@ -10810,7 +10810,7 @@ class Daemon:
         self._progress()
         # After a fix the own command waits for the recheck: check, fix and command in one step could
         # outlast the watchdog.
-        if str(payload.get("command") or "").strip() and "rechecking" not in status:
+        if str(payload.get("command") or "").strip() and "rechecking" not in status and "saved disabled" not in status:
             status += "; " + self._run_command_watcher(s, payload)
         if status.startswith("fixed") or "self-fix task" in status:
             log(self.p, f"heal {s['name']}: {status}")
