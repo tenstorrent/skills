@@ -617,8 +617,8 @@ COMMON_FORMS = (
     "ttp checks", "ttp machines change list",
     "ttp machines change add box-a 'scratch kept' --undo 'ssh box-a rm /srv/work/scratch' --expires 2h",
     "ttp machines change add box-a 'clocks held' --undo 'ttp machines remove box-a' --expires 7d",
-    "python3 - <<'PY'\nimport json\njson.dump({'summary': 'bash checks rerun on box-b, entries 12 and 13 kept / unchanged'},"
-    " open('result.json', 'w'))\nPY")
+    "python3 - > result.json <<'PY'\nimport json, sys\njson.dump({'summary': 'bash checks rerun on box-b, entries 12 and 13"
+    " kept / unchanged'}, sys.stdout)\nPY")
 
 
 def undo_selftest() -> tuple[list[dict], list[tuple[object, str]]]:
