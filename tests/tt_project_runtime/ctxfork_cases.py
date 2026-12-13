@@ -1964,6 +1964,21 @@ def test_the_copy_is_reused_until_the_session_changes_grows_or_ages_and_rebuilt_
     assert forkcopy.usable(p, cfg, prov, None, sid, now)[0] is None
 
 
+def test_a_non_numeric_copy_limit_reads_as_its_default_so_a_fresh_copy_is_still_used(env, monkeypatch, tmp_path):
+    from ttp import coordsession, forkcopy
+    from ttp.providers import get_provider as get
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
+    prov, sid, now = get("claude"), str(uuid.uuid4()), time.time()
+    src = _fork_transcript(cfg_dir, p.base, sid)
+    st = _copy_state(p, cfg_dir, p.base, sid, built=now - 60)   # a minute old, from a session that then grew
+    src.write_text(src.read_text() + "x" * 1000)
+    for key, field, bad in (("worker_fork_copy_bytes", "bytes", "200k"), ("worker_fork_copy_age_s", "age_s", "1h")):
+        cfg = {"coordinator": {"session": {key: bad}}}
+        assert forkcopy.copy_limits(cfg)[field] == coordsession.DEFAULTS[key]
+        got, rebuild = forkcopy.usable(p, cfg, prov, None, sid, now)
+        assert got["copy"] == st["copy"] and not rebuild, key   # a hit: no fresh compaction per fork
+
+
 def _booked(p) -> float:
     from ttp import forkcopy
     return float(p.db.one("SELECT COALESCE(SUM(usd),0) s FROM ledger WHERE source=?", (forkcopy.SOURCE,))["s"])

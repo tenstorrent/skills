@@ -40,10 +40,10 @@ def _in_thread(fn) -> None:
 
 
 def copy_limits(cfg: dict) -> dict:
-    s = coordsession.settings(cfg)
+    s, d = coordsession.settings(cfg), coordsession.DEFAULTS
     return {"on": s.get("worker_fork_copy") is not False,
-            "bytes": max(int(as_float(s["worker_fork_copy_bytes"], 0)), 1),
-            "age_s": max(as_float(s["worker_fork_copy_age_s"], 0), 1.0)}
+            "bytes": max(int(as_float(s["worker_fork_copy_bytes"], d["worker_fork_copy_bytes"])), 1),
+            "age_s": max(as_float(s["worker_fork_copy_age_s"], d["worker_fork_copy_age_s"]), 1.0)}
 
 
 def _forkcopy_file(p) -> Path:

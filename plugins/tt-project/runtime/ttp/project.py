@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .devq import fsync_dir
-from . import gitlocks, slop, statcache
+from . import coordsession, gitlocks, slop, statcache
 from .db import DB
 
 FOLDER = "tt-project"                     # lives at the root of the user's project, ignored by it
@@ -403,16 +403,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     # disk block), else "disk" the ledger, its note and worker_chat_chars of chat; "off" neither.
                     # worker_lane: a worker task that continues none resumes a related task's run that ended
                     # within worker_lane_idle_s (ctxfork.lane_source), at most worker_lane_max in a row.
-                    "session": {"compact_tokens": 0, "compact_growth_tokens": 225000,
-                                "context_window_tokens": 0, "compact_margin_tokens": 40000, "compact_min_free": 0.3,
-                                "compact_target_frac": 0.5,
-                                "row_delta": True,
-                                "worker_context": "fork", "worker_fork_max_tokens": 0,
-                                "worker_fork_max_age_h": 12, "worker_fork_other_model_tokens": 8000,
-                                "worker_chat_chars": 8000, "worker_delta_chars": 3500,
-                                "worker_fork_copy": True, "worker_fork_copy_bytes": 200000,
-                                "worker_fork_copy_age_s": 3600, "worker_lane": True, "worker_lane_idle_s": 240,
-                                "worker_lane_max": 8},
+                    "session": dict(coordsession.DEFAULTS),
                     "turn_budget_usd": 1.0,
                     # The most the daemon raises one turn's cap to, once, for a single item that went
                     # over turn_budget_usd alone (0: twice turn_budget_usd); never above the
