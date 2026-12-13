@@ -116,8 +116,8 @@ def spent(task: dict) -> bool:
 def short_floor(cfg: dict, task: dict, db=None) -> float:
     """The dollars a started run needs, when this task has spent before and has less left (else 0):
     budget.min_run_usd (0: off), at most half the task's budget so a small budget still runs. A run
-    that starts near its budget ends mid-work and is paid for again. Urgent and ordered tasks are
-    topped up instead (eligible)."""
+    that starts near its budget ends mid-work and is paid for again. Urgent and ordered tasks (eligible)
+    keep their own rules: topped up once spent, never held by this floor."""
     floor = float((cfg.get("budget") or {}).get("min_run_usd") or 0)
     budget, used = float(task.get("budget_usd") or 0), float(task.get("spent_usd") or 0)
     if floor <= 0 or not budget or used <= 0 or eligible(task, db):

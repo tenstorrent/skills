@@ -13039,7 +13039,7 @@ class Daemon:
                 "logged_out": f"the {task['provider'] or 'core'} provider's login (auth gate)",
                 "net": "its provider's API host not resolving", "gate": "the spend gate (no new work)",
                 "optional": "the spend gate (optional work held)", "device": "every device task slot taken",
-                "budget": "its spent task budget", "caps": "the dollar caps"}.get(why, why)
+                "budget": "its spent or too-low task budget", "caps": "the dollar caps"}.get(why, why)
 
     def stop_cancelled_checks(self) -> None:
         """Model-free, each tick: a task cancelled since the last tick (`ttp task cancel`, the coordinator, the

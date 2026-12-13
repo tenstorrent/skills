@@ -1301,7 +1301,7 @@ def test_the_runaway_guard_fails_an_urgent_task_whose_budget_runs_repeat_across_
 
 def test_a_run_never_starts_with_less_left_than_the_floor_and_one_event_says_so(env, monkeypatch):
     """A routine task that spent before and has less than budget.min_run_usd left is held with one
-    event; with enough left it starts; an urgent task is topped up, not held; 0 turns the floor off."""
+    event; with enough left it starts; an urgent task is not held by the floor; 0 turns the floor off."""
     p = make(env)
     d, started = _topup_daemon(p, monkeypatch)
     low = _spent_task(p, "low", priority=3, budget=8.0)

@@ -98,7 +98,7 @@ def _from_reason(reason: str, handoff: dict | None = None, status: str = "") -> 
     if r.startswith("waiting for ") and status != "blocked":
         return "resource", re.sub(r";? *(its probe says .*)?$", "", r[len("waiting for "):]).strip()
     if r == "task budget exhausted":
-        return "budget", "its task budget is used up"
+        return "budget", "its task budget is used up or too low for a run"
     if re.match(r"its \$[0-9.]+ budget is above the dollar cap", r):
         return "budget", "its budget is above the dollar cap"
     if r.startswith("interrupted by"):
