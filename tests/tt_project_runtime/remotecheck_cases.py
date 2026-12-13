@@ -1634,6 +1634,16 @@ def test_with_the_local_fallback_off_a_failed_spill_never_gets_its_confirming_re
     text = (run / "checks.log").read_text()
     assert "on this machine only" not in text and "the change's failure" in text, text
     assert checkspill.holders(p.name) == []
+    # Failing once only (a flaky test): the rerun goes to another spill host and its pass counts.
+    log.write_text("")
+    (p.state / checkspill.FAILS_FILE).unlink(missing_ok=True)
+    once = tmp_path / "failed-once"
+    p.set_config("delivery.push_checks", [f"pwd >> {log}; test -e {once} && exit 0; touch {once}; exit 1"])
+    cli.main(["checks", "--fresh"])
+    rec = json.loads((run / "checks.json").read_text())
+    assert rec["passed"] is True and rec["spilled_to"] in hosts, rec
+    where = log.read_text().splitlines()
+    assert len(where) == 2 and all(REMOTE_MARK in w for w in where), where
 
 
 @_LINUX_TMP
