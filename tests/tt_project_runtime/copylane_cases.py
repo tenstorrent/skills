@@ -36,7 +36,7 @@ def _lane_stubs(tmp_path, monkeypatch, crossing=("bridge-box",), rcs=(0,), **set
             f.write(" ".join(argv) + "\n")
         return 0
     monkeypatch.setattr(os, "execv", fake_exec)
-    for k, v in {"TTP_COPY_LANE": "1", **setting}.items():
+    for k, v in {"TTP_COPY_LANE": "1", "TTP_COPY_SMALL_MB": 0, **setting}.items():   # no small turn unless a test sets one
         monkeypatch.setenv(k, str(v))
     return tmp_path / "rsync.log"
 
@@ -48,11 +48,12 @@ def _lane_calls(log):
 def test_copy_lane_settings_come_from_config_and_default_off():
     from ttp import copylane
     assert copylane.env(None) == {"TTP_COPY_LANE": "0", "TTP_COPY_SLOTS": "1", "TTP_COPY_BULK_MB": "50",
-                                  "TTP_COPY_RATE_KBPS": "250", "TTP_COPY_SLICE_S": "600", "TTP_COPY_SITES": "{}",
-                                  "TTP_COPY_PUBLIC_FETCH": "1"}
-    got = copylane.env({"copy": {"lane": True, "slots": 2, "bulk_mb": 10, "rate_kbps": 100, "slice_s": 30}})
-    assert got == {"TTP_COPY_LANE": "1", "TTP_COPY_SLOTS": "2", "TTP_COPY_BULK_MB": "10", "TTP_COPY_RATE_KBPS": "100",
-                   "TTP_COPY_SLICE_S": "30", "TTP_COPY_SITES": "{}", "TTP_COPY_PUBLIC_FETCH": "1"}
+                                  "TTP_COPY_SMALL_MB": "256", "TTP_COPY_RATE_KBPS": "250", "TTP_COPY_SLICE_S": "600",
+                                  "TTP_COPY_SITES": "{}", "TTP_COPY_PUBLIC_FETCH": "1"}
+    got = copylane.env({"copy": {"lane": True, "slots": 2, "bulk_mb": 10, "small_mb": 0, "rate_kbps": 100, "slice_s": 30}})
+    assert got == {"TTP_COPY_LANE": "1", "TTP_COPY_SLOTS": "2", "TTP_COPY_BULK_MB": "10", "TTP_COPY_SMALL_MB": "0",
+                   "TTP_COPY_RATE_KBPS": "100", "TTP_COPY_SLICE_S": "30", "TTP_COPY_SITES": "{}",
+                   "TTP_COPY_PUBLIC_FETCH": "1"}
     assert copylane.env({"copy": {"lane": True, "slots": "x", "rate_kbps": -5}})["TTP_COPY_SLOTS"] == "1"
     assert copylane.env({"copy": {"lane": True, "rate_kbps": -5}})["TTP_COPY_RATE_KBPS"] == "250"
 
@@ -157,6 +158,122 @@ def test_copy_lane_makes_a_bulk_upload_wait_for_the_slot_in_turn(tmp_path, monke
     t.join(30)
     assert done == [0] and len(_lane_calls(log)) == 1
     assert locks.try_take(paths, "after") is not None, "the slot is free again once the copy ends"
+
+
+def _copies_in_line(resource, n):
+    import time
+    from ttp import locks, shared
+    for _ in range(200):
+        if len(locks.queued(shared.root(), resource)) >= n:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_copy_lane_small_copy_starts_while_a_long_one_holds_the_bulk_turn(tmp_path, monkeypatch, capsys):
+    import threading
+    from ttp import copylane, locks, shared
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1, TTP_COPY_SMALL_MB=5)
+    small, big = tmp_path / "small", tmp_path / "big"
+    small.write_bytes(b"x" * 2 * 1048576)
+    big.write_bytes(b"x" * 6 * 1048576)
+    held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "pid 1 (ttp copy rsync, 900 MB)",
+                          extra={"project": "other-proj", "mb": 900, "rate_kbps": 250})
+    done = []
+    t = threading.Thread(target=lambda: done.append(copylane.run("rsync", ["-a", str(big), "bridge-box:/y"])))
+    try:
+        t.start()
+        assert _copies_in_line(copylane.RESOURCE, 1), "the long copy waits for the bulk turn"
+        assert copylane.run("rsync", ["-a", str(small), "bridge-box:/y"]) == 0, "the short copy did not wait"
+        assert _lane_calls(log) == [c for c in _lane_calls(log) if str(small) in c] and len(_lane_calls(log)) == 1
+        assert not locks.queued(shared.root(), copylane.SMALL_RESOURCE)
+        err = capsys.readouterr().err
+        assert "waiting for the bridge copy lane's bulk turn" in err and "other-proj pid 1 (ttp copy rsync, 900 MB)" in err
+        assert "at 250 KB/s, about 61 min left" in err, "the waiting line says how long the holder has left at its rate"
+    finally:
+        held.close()
+        t.join(30)
+    assert done == [0] and len(_lane_calls(log)) == 2
+
+
+def test_copy_lane_two_long_copies_still_share_one_turn(tmp_path, monkeypatch):
+    import threading
+    from ttp import copylane, locks, shared
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1, TTP_COPY_SMALL_MB=5)
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 6 * 1048576)
+    held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "another project's copy")
+    done = []
+    ts = [threading.Thread(target=lambda: done.append(copylane.run("rsync", ["-a", str(big), "bridge-box:/y"])))
+          for _ in range(2)]
+    try:
+        for t in ts:
+            t.start()
+        assert _copies_in_line(copylane.RESOURCE, 2) and not _lane_calls(log)
+        assert not locks.queued(shared.root(), copylane.SMALL_RESOURCE), "a long copy never lines up for the small turn"
+        assert locks.try_take(locks.slot_paths(shared.root(), copylane.SMALL_RESOURCE, 1), "probe") is not None
+    finally:
+        held.close()
+        for t in ts:
+            t.join(30)
+    assert done == [0, 0] and len(_lane_calls(log)) == 2
+
+
+def test_copy_lane_status_lists_each_holder_and_waiter(tmp_path, monkeypatch):
+    import json
+    import time
+    from ttp import copylane, locks, shared
+    _lane_stubs(tmp_path, monkeypatch)
+    assert copylane.status_lines() == []
+    held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "pid 7 (ttp copy rsync, 120 MB)",
+                          extra={"project": "proj-a", "mb": 120, "rate_kbps": 1024})
+    small = locks.try_take(locks.slot_paths(shared.root(), copylane.SMALL_RESOURCE, 1), "pid 8 (ttp copy rsync, 3 MB)")
+    since = time.time() - 120
+    waiter = locks.enqueue(shared.root(), copylane.RESOURCE, "pid 9 (ttp copy rsync, 400 MB)", since=since)
+    locks._owner_file(waiter).write_text(json.dumps({"project": "proj-b"}))
+    try:
+        assert copylane.status_lines() == [
+            "bulk turn: holds: proj-a pid 7 (ttp copy rsync, 120 MB) for 0 min at 1024 KB/s, about 2 min left",
+            f"bulk turn: waits: proj-b pid 9 (ttp copy rsync, 400 MB) since {time.strftime('%H:%M %Z', time.localtime(since))}",
+            "small turn: holds: pid 8 (ttp copy rsync, 3 MB) for 0 min"]
+    finally:
+        locks.dequeue(waiter)
+        held.close()
+        small.close()
+
+
+def test_copy_lane_picks_the_turn_by_the_dry_run_delta_and_labels_an_uncounted_size_as_over(tmp_path, monkeypatch):
+    from ttp import copylane, locks, shared
+    _lane_stubs(tmp_path, monkeypatch, TTP_COPY_BULK_MB=1, TTP_COPY_SMALL_MB=5)
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 8 * 1048576)
+    seen = []
+    monkeypatch.setattr(copylane, "_wait_turn", lambda who, res, extra: seen.append((who, res, extra)) or open(big))
+    monkeypatch.setattr(copylane, "_retrying", lambda argv, tries, over=None: 0)
+    _dry_run(tmp_path, sent=3 * 1048576)   # 3 MB of the 8 MB tree differ: the small turn
+    assert copylane.run("rsync", ["-a", str(big), "bridge-box:/y"]) == 0
+    _dry_run(tmp_path, rc=1)   # no dry run: the whole tree, counted only up to the cap, takes the bulk turn
+    assert copylane.run("rsync", ["-a", str(big), "bridge-box:/y"]) == 0
+    assert [(r, e.get("mb")) for _, r, e in seen] == [(copylane.SMALL_RESOURCE, 3.0), (copylane.RESOURCE, None)]
+    assert seen[0][0].endswith("3 MB)") and seen[1][0].endswith("over 5 MB)")
+    assert not locks.queued(shared.root(), copylane.RESOURCE)
+
+
+def test_copy_lane_small_turn_slices_only_for_its_own_waiters(tmp_path, monkeypatch):
+    from ttp import copylane, locks, shared
+    _lane_stubs(tmp_path, monkeypatch)
+    who = "pid 1 (ttp copy rsync, 90 MB)"
+    held = locks.try_take(locks.slot_paths(shared.root(), copylane.SMALL_RESOURCE, 1), who)
+    over = copylane._slice_over(who, 0, copylane.SMALL_RESOURCE)
+    bulk_waiter = locks.enqueue(shared.root(), copylane.RESOURCE, "a long copy")
+    try:
+        assert not over(), "a long copy waiting for the bulk turn never takes the small turn's slice"
+        small_waiter = locks.enqueue(shared.root(), copylane.SMALL_RESOURCE, "a short copy")
+        assert over()
+        locks.dequeue(small_waiter)
+    finally:
+        locks.dequeue(bulk_waiter)
+        held.close()
 
 
 def _slice_stub(tmp_path, partial):
@@ -320,6 +437,14 @@ def test_copy_lane_command_runs_the_copy_and_its_exit_code(tmp_path, monkeypatch
     with pytest.raises(SystemExit) as e:
         cli.cmd_copy(argparse.Namespace(cmd=["cp", "a", "b"]))
     assert e.value.code not in (0, 23)
+
+
+def test_copy_lane_status_command_says_idle_with_no_copy(tmp_path, monkeypatch, capsys):
+    import argparse
+    from ttp import cli
+    _lane_stubs(tmp_path, monkeypatch)
+    cli.cmd_copy(argparse.Namespace(status=True, cmd=[]))
+    assert capsys.readouterr().out == "ttp copy: the bridge copy lane is idle\n"
 
 
 def test_copy_lane_reaches_schedules_and_checks_as_well_as_workers_when_a_ring_turns_it_on(env, monkeypatch):

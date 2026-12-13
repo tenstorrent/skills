@@ -9050,9 +9050,12 @@ def cmd_copy(a) -> None:
     """Run rsync or scp as the bridge copy lane says (copylane.py): a copy over an ssh forward on the loopback
     address is rate capped and resumable, and a bulk upload takes the host's one slot in turn. Exits with the tool's code."""
     from . import copylane
+    if getattr(a, "status", False):
+        print("\n".join(copylane.status_lines()) or "ttp copy: the bridge copy lane is idle")
+        return
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
     if not cmd or cmd[0] not in ("rsync", "scp"):
-        die("usage: ttp copy [--] rsync|scp <arguments>")
+        die("usage: ttp copy [--status | [--] rsync|scp <arguments>]")
     sys.exit(copylane.run(cmd[0], cmd[1:]))
 
 
@@ -18287,6 +18290,7 @@ def ttp_parser():
 
     s = sub.add_parser("copy", help="run rsync or scp through the bridge copy lane: a copy over an ssh forward "
                                     "is rate capped and resumable; a bulk upload waits for the host's one slot")
+    s.add_argument("--status", action="store_true", help="print each copy holding or waiting for a turn of the lane")
     s.add_argument("cmd", nargs=argparse.REMAINDER, help="rsync or scp and its arguments, after --")
     s.set_defaults(fn=cmd_copy)
 

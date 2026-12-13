@@ -15,8 +15,12 @@ flag copy_lane or the project turns it on:
   delta skips the queue, a dry run that fails or times out counts as bulk;
   An rsync that has held its slot over copy.slice_s (default 600 s; 0 never) while another copy waits is stopped,
   gives the slot up and lines up again behind the waiters, then resumes from its partial files: one long copy never
-  keeps every other project's copies, small ones included, waiting for hours.
-Downloads and small copies skip the queue. A copy whose route does not cross a forward, a local copy and
+  keeps every other project's copies, small ones included, waiting for hours;
+- an upload over copy.bulk_mb but at most copy.small_mb (default 256 MB; a tree whose dry run fails counts as its whole
+  local size) takes the small turn instead: its own one slot and queue, which a longer copy never holds, so a short copy
+  never waits behind a long one. Both turns use the one copy.rate_kbps cap. `ttp copy --status` prints each holder
+  (project, pid, size, held for, rate, time left) and each waiter (project, size, since).
+Downloads and copies under copy.bulk_mb skip the queue. A copy whose route does not cross a forward, a local copy and
 copy.lane off run the real tool untouched.
 An rsync between two remote hosts that config copy.sites (site name -> host names as callers here write them,
 usually ssh aliases) puts in one site runs on the source box as `ssh SRC sh -c '... rsync ... DST:PATH'` (agent
@@ -54,6 +58,7 @@ import urllib.request
 from . import netwait, util
 
 ENV_LANE, ENV_SLOTS, ENV_BULK, ENV_RATE = "TTP_COPY_LANE", "TTP_COPY_SLOTS", "TTP_COPY_BULK_MB", "TTP_COPY_RATE_KBPS"
+ENV_SMALL = "TTP_COPY_SMALL_MB"   # copy.small_mb: the largest copy that takes the small turn
 ENV_SLICE = "TTP_COPY_SLICE_S"   # copy.slice_s: how long a copy may hold a slot while another waits
 ENV_PUBLIC = "TTP_COPY_PUBLIC_FETCH"   # copy.public_fetch: let the target box download a public file itself
 ENV_SITES = "TTP_COPY_SITES"   # JSON {site: [host, ...]} from copy.sites, always set so a reload can empty it
@@ -67,6 +72,7 @@ NO_TRUST = 7   # ttp copy's exit when two remote boxes of one site cannot copy b
 FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings that have it
 MARK = "# tt-project rsync wrapper"
 RESOURCE = "bridge-copy"
+SMALL_RESOURCE = "bridge-copy-small"   # the small turn: one slot no copy over copy.small_mb takes
 MB = 1 << 20
 SUM_TIMEOUT_S = 600   # the remote sha256sum of a big file
 HASH_KEEP = 200   # local file hashes kept
@@ -74,7 +80,7 @@ SIZE_TIMEOUT_S = 90   # the dry run that sizes a copy's delta
 HEAD_TIMEOUT_S = 20   # the unauthenticated check that a file's origin is public
 FETCH_TIMEOUT_S = 3600   # the target box's download of a public file (curl's own limit; ssh's is a little longer)
 HF_SNAPSHOT = re.compile(r"/(models|datasets)--([^/]+)/snapshots/([^/]+)/(.+)$")   # a Hugging Face hub cache path
-BULK_MB, RATE_KBPS, SLOTS, SLICE_S = 50, 250, 1, 600
+BULK_MB, SMALL_MB, RATE_KBPS, SLOTS, SLICE_S = 50, 256, 250, 1, 600
 YIELDED = -1000   # _retrying: the copy stopped at the end of its slice and resumes in turn (no exit code is this)
 YIELD_GRACE_S = 30   # an rsync told to stop gets this long to write its partial file before it is killed
 RETRY_RC = (10, 12, 30, 35, 255)   # rsync: socket I/O, protocol stream, timeout, connection and ssh errors
@@ -95,12 +101,14 @@ SCP_VALUE_SHORT = "PilFcJoSD"
 
 def env(cfg: dict | None) -> dict[str, str]:
     """The variables a run's or command's environment carries for a copy (config copy.*): the lane
-    switch, the host-wide slots, the upload size (MB) over which a copy queues, the rate cap (KB/s), the slice (s) and the sites."""
+    switch, the host-wide slots, the upload size (MB) over which a copy queues, the largest one (MB) the small turn takes,
+    the rate cap (KB/s), the slice (s) and the sites."""
     c = (cfg or {}).get("copy")
     c = c if isinstance(c, dict) else {}
     out = {ENV_LANE: "1" if str(c.get("lane", False)).strip().lower() in ("1", "true", "on", "yes") else "0",
            ENV_SLOTS: str(int(util.num_in(c.get("slots", SLOTS), 1, 64, SLOTS))),
            ENV_BULK: str(int(util.num_in(c.get("bulk_mb", BULK_MB), 0, 10 ** 7, BULK_MB))),
+           ENV_SMALL: str(int(util.num_in(c.get("small_mb", SMALL_MB), 0, 10 ** 7, SMALL_MB))),
            ENV_RATE: str(int(util.num_in(c.get("rate_kbps", RATE_KBPS), 0, 10 ** 7, RATE_KBPS))),
            ENV_SLICE: str(int(util.num_in(c.get("slice_s", SLICE_S), 0, 10 ** 7, SLICE_S))),
            ENV_PUBLIC: "1" if str(c.get("public_fetch", True)).strip().lower() in ("1", "true", "on", "yes") else "0"}
@@ -546,55 +554,93 @@ def _child_dies_with_us() -> None:   # PR_SET_PDEATHSIG: a killed ttp copy takes
         pass
 
 
-def slot_status() -> str:
-    """The lane's state in one line: each holder with how long it has held its slot, and how many copies wait."""
+def _paths(resource: str) -> list:
     from . import locks, shared
-    paths = locks.slot_paths(shared.root(), RESOURCE, _setting(ENV_SLOTS, SLOTS))
-    held = [f"{r.get('holder')} for {int(max(0, time.time() - float(r.get('since') or 0)) // 60)} min"
-            for r in locks.holder_records(paths)]
-    return f"held by {', '.join(held) or 'another copy'}; {len(locks.queued(shared.root(), RESOURCE))} waiting"
+    return locks.slot_paths(shared.root(), resource, _setting(ENV_SLOTS, SLOTS) if resource == RESOURCE else 1)
 
 
-def _wait_turn(who: str):
-    """The open slot file once it is this process's turn in arrival order; no time limit."""
+def _held(r: dict) -> str:
+    """One holder of a turn: project, pid, size (its holder text), how long it has held the slot and, when its label
+    has an exact size (mb) and a rate, about how long it has left, counting the time it held the slot before a yield (sent_s)."""
+    mins = max(0.0, time.time() - util.as_float(r.get("since"), 0)) / 60
+    out = f"{' '.join(str(x) for x in (r.get('project'), r.get('holder')) if x)} for {int(mins)} min"
+    mb, rate = util.as_float(r.get("mb"), 0), util.as_float(r.get("rate_kbps"), 0)
+    if mb and rate:
+        left = mb * 1024 / rate / 60 - mins - util.as_float(r.get("sent_s"), 0) / 60
+        out += f" at {rate:.0f} KB/s, about {max(0, left):.0f} min left"
+    return out
+
+
+def slot_status(resource: str = RESOURCE) -> str:
+    """A turn's state in one line: each holder (_held) and how many copies wait."""
+    from . import locks, shared
+    held = [_held(r) for r in locks.holder_records(_paths(resource))]
+    return f"held by {'; '.join(held) or 'another copy'}; {len(locks.queued(shared.root(), resource))} waiting"
+
+
+def status_lines() -> list[str]:
+    """`ttp copy --status`: one line per holder of each turn and one per waiter (project, its text, since)."""
+    from . import locks, shared
+    out = []
+    for res, turn in ((RESOURCE, "bulk"), (SMALL_RESOURCE, "small")):
+        paths = sorted(shared.root().glob(f"{res}.[0-9]*.lock"))
+        out += [f"{turn} turn: holds: {_held(r)}" for r in locks.holder_records(paths)]
+        for t in locks.queued(shared.root(), res):
+            try:
+                text = t.read_text()
+            except OSError:   # it left the queue meanwhile
+                continue
+            try:
+                rec = util.loads_dict(locks._owner_file(t).read_text())
+            except OSError:
+                rec = {}
+            since = time.strftime("%H:%M %Z", time.localtime(util.as_float(t.name.split("-")[0], 0)))
+            out.append(f"{turn} turn: waits: {' '.join(str(x) for x in (rec.get('project'), text) if x)} since {since}")
+    return out
+
+
+def _wait_turn(who: str, resource: str = RESOURCE, extra: dict | None = None):
+    """The open slot file of `resource` once it is this process's turn in arrival order; no time limit."""
     from . import locks, shared
     locks_dir = shared.root()
-    paths = locks.slot_paths(locks_dir, RESOURCE, _setting(ENV_SLOTS, SLOTS))
+    paths = _paths(resource)
     try:
-        ticket = locks.enqueue(locks_dir, RESOURCE, who)
+        ticket = locks.enqueue(locks_dir, resource, who)
     except OSError:   # no queue: plain polling
         ticket = None
     told = False
     try:
         while True:
             if ticket and locks.dropped(ticket):   # the queue lost our place: line up again
-                ticket = locks.enqueue(locks_dir, RESOURCE, who)
-            f = (locks.take_in_turn(locks_dir, RESOURCE, ticket, paths, who, "bridge copy") if ticket
-                 else locks.try_take(paths, who, "bridge copy"))
+                ticket = locks.enqueue(locks_dir, resource, who)
+            f = (locks.take_in_turn(locks_dir, resource, ticket, paths, who, "bridge copy", extra=extra) if ticket
+                 else locks.try_take(paths, who, "bridge copy", extra=extra))
             if f:
                 return f
             if not told:
                 told = True
-                ahead = len(locks.queued(locks_dir, RESOURCE)) - 1 if ticket else 0
-                print(f"ttp copy: waiting for the bridge copy lane ({ahead} ahead; {slot_status()})",
+                ahead = len(locks.queued(locks_dir, resource)) - 1 if ticket else 0
+                turn = "small" if resource == SMALL_RESOURCE else "bulk"
+                print(f"ttp copy: waiting for the bridge copy lane's {turn} turn ({ahead} ahead; {slot_status(resource)})",
                       file=sys.stderr, flush=True)
             time.sleep(POLL_S)
     finally:
         locks.dequeue(ticket)
 
 
-def _slice_over(who: str, slice_s: float):
+def _slice_over(who: str, slice_s: float, resource: str = RESOURCE):
     """A test for `_rsync_once`: whether the copy `who`, taking its slot now, has held it past `slice_s` seconds with
     a copy waiting and no other holder older (with several slots only the longest holder gives way)."""
     from . import locks, shared
     end = time.time() + slice_s
 
     def over() -> bool:
-        if time.time() < end or not locks.queued(shared.root(), RESOURCE):
+        if time.time() < end or not locks.queued(shared.root(), resource):
             return False
-        recs = locks.holder_records(locks.slot_paths(shared.root(), RESOURCE, _setting(ENV_SLOTS, SLOTS)))
+        recs = locks.holder_records(_paths(resource))
         mine = next((r for r in recs if r.get("holder") == who), None)
         return not mine or all(float(r.get("since") or 0) >= float(mine.get("since") or 0) for r in recs)
+    over.resource = resource
     return over
 
 
@@ -611,7 +657,7 @@ def _rsync_once(argv: list[str], over=None) -> int:
             continue
         if proc.poll() is not None:   # it ended on its own meanwhile: its own code stands
             return proc.returncode
-        print(f"ttp copy: yielding the bridge copy lane ({slot_status()}); it resumes in turn",
+        print(f"ttp copy: yielding the bridge copy lane ({slot_status(getattr(over, 'resource', RESOURCE))}); it resumes in turn",
               file=sys.stderr, flush=True)
         proc.terminate()
         try:
@@ -665,18 +711,22 @@ def run(tool: str, args: list[str]) -> int:
     if not any(crosses_bridge(h, ssh) for h in dict.fromkeys(h for h in hosts if h)):
         return plain()
     upload = hosts[-1] is not None and not any(hosts[:-1]) and len(ops) > 1
-    bulk = _setting(ENV_BULK, BULK_MB)
+    bulk, small = _setting(ENV_BULK, BULK_MB), _setting(ENV_SMALL, SMALL_MB)
+    cap, rate = max(bulk, small), _setting(ENV_RATE, RATE_KBPS)
     if upload and bulk and not {"-n", "--dry-run", "--remove-source-files", "-R", "--relative",
                                 "--list-only", "--write-batch", "--only-write-batch"} & set(given):
         if (args := already_there(tool, args, ops, ssh, bulk)) is None:
             return 0
         ops, given = parse(tool, args)
-    queue = upload and (not bulk or local_mb([args[i] for i in ops[:-1]], bulk) > bulk)
-    argv = [real, *capped(tool, args, given, _setting(ENV_RATE, RATE_KBPS))]
+    mb = local_mb([args[i] for i in ops[:-1]], cap) if upload else 0.0
+    exact = mb <= cap   # local_mb stops counting past the cap
+    queue = upload and (not bulk or mb > bulk)
+    argv = [real, *capped(tool, args, given, rate)]
     stdin_list = "-" in (given.get("--files-from"), given.get("--exclude-from"), given.get("--include-from"))
     if queue and bulk and tool == "rsync" and not stdin_list:   # a big tree may still carry a small delta
         delta = delta_mb(argv)
         queue = delta is None or delta > bulk
+        mb, exact = (mb, exact) if delta is None else (delta, True)
         if not queue:
             print(f"ttp copy: sending {delta:.1f} MB of a larger tree rate capped, without the bridge copy lane's slot",
                   file=sys.stderr, flush=True)
@@ -684,13 +734,16 @@ def run(tool: str, args: list[str]) -> int:
     if not queue:
         return _retrying(argv, tries)
     slice_s = _setting(ENV_SLICE, SLICE_S)
+    resource = SMALL_RESOURCE if small and mb <= small else RESOURCE   # a long copy never holds the small turn
     sliced = slice_s and tool == "rsync" and not stdin_list and "--no-partial" not in given   # else it could not resume
+    who, sent_s = f"pid {os.getpid()} (ttp copy {tool}, {f'{mb:.0f}' if exact else f'over {cap:.0f}'} MB)", 0.0
     while True:   # one turn per pass: a copy that used up its slice gives the slot up and lines up again
-        who = f"pid {os.getpid()} (ttp copy {tool})"
-        held = _wait_turn(who)
+        held = _wait_turn(who, resource, {"rate_kbps": rate, "sent_s": round(sent_s), **({"mb": round(mb, 1)} if exact else {})})
+        start = time.time()
         try:
-            rc = _retrying(argv, tries, _slice_over(who, slice_s) if sliced else None)
+            rc = _retrying(argv, tries, _slice_over(who, slice_s, resource) if sliced else None)
         finally:
             held.close()
+            sent_s += time.time() - start
         if rc != YIELDED:
             return rc
