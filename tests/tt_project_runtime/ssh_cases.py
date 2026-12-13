@@ -300,9 +300,9 @@ def test_ttp_new_on_another_host_quotes_every_forwarded_word_so_empty_or_spaced_
     import shlex
     import subprocess as sp
     from types import SimpleNamespace
-    from ttp import cli, coordinator, machines, timefmt
+    from ttp import cli, coordinator, machines, sshcmd, timefmt
     words = ["~/my project/root", "", "a b", "x;touch pwned", "$HOME", "~/", "plain"]
-    remote = cli.remote_words(words)
+    remote = sshcmd.remote_words(words)
     assert shlex.split(remote) == [("$HOME/" + w[2:]) if w.startswith("~/") else w for w in words], remote
     # the remote shell sees the same words, with only the leading ~/ expanded to its home
     out = sp.run(["bash", "-c", f"printf '<%s>\\n' {remote}"], env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},

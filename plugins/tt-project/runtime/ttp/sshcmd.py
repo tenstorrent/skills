@@ -30,8 +30,13 @@ def host(entry: dict) -> str:
 
 def remote_cmd(entry: dict, argv: list) -> str:
     """The project's own ttp there, or entry["launcher"] (a release's ttp under ~/, ship_runtime), run with argv;
-    every word quoted, the launcher's ~/ left for the remote shell to expand."""
+    every word quoted, only the launcher's ~/ left for the remote shell to expand."""
     launcher = entry.get("launcher")
-    remote_ttp = ('"$HOME"/' + shlex.quote(launcher[2:]) if launcher
-                  else shlex.quote(f"{entry['dir']}/{FOLDER}/harness/bin/ttp"))
-    return " ".join([remote_ttp, *(shlex.quote(str(a)) for a in argv)])
+    head = remote_words([launcher]) if launcher else shlex.quote(f"{entry['dir']}/{FOLDER}/harness/bin/ttp")
+    return " ".join([head, *(shlex.quote(str(a)) for a in argv)])
+
+
+def remote_words(args: list) -> str:
+    """args as one remote shell command: every word quoted, so empty or spaced words survive the
+    remote shell; a leading `~/` becomes "$HOME"/ so the remote shell still expands it to that home."""
+    return " ".join('"$HOME"/' + shlex.quote(x[2:]) if x.startswith("~/") else shlex.quote(x) for x in args)
