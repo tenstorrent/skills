@@ -9662,8 +9662,10 @@ class Daemon:
         for t in local:
             log(self.p, f"task {task['id']}: `upstream:` follow-up names nothing of tt-project; "
                         f"kept as this project's follow-up: {t[:200]}")
+        recorded = unstarted.event_ids(db, task["id"], [str(f["title"]).strip() for f in fups])
         try:
-            upstream.append(self.p.name, task["id"], fups)   # the user's inbox of notes for tt-project
+            # the user's inbox of notes for tt-project; a note a waiting hand-off already filed (it has its event) is not
+            upstream.append(self.p.name, task["id"], [f for f, eid in zip(fups, recorded) if eid is None])
         except OSError as e:
             log(self.p, f"could not file upstream notes of #{task['id']}: {e}")
         # A plan's findings, plugin advice and follow-up specs are its product: each part gets its own
@@ -9950,9 +9952,12 @@ class Daemon:
                   _cut(f"#{task['id']} {task['title']}:{notes}", coord.EVENT_CHARS_BY_KIND["task_notes"], where),
                   "handled" if quiet and len(fups) <= MAX_FOLLOWUPS else "queued", task["id"]))
         # A follow-up an earlier waiting hand-off already recorded (carried into this one) keeps its one event.
-        recorded = unstarted.event_ids(db, task["id"], [str(f["title"]).strip() for f in fups])
         for n, (f, eid) in enumerate(zip(fups, recorded)):
             if eid is not None:
+                if id(f) not in folded and n < MAX_FOLLOWUPS:   # a waiting hand-off's quiet event now wakes the coordinator
+                    db.x("UPDATE events SET status='queued', ts=? WHERE id=? AND status='handled' "
+                         "AND text NOT LIKE '%(folded into #%' AND COALESCE(data,'') NOT LIKE '%\"dropped\"%' "
+                         "AND COALESCE(data,'') NOT LIKE '%\"folded_into\"%'", (time.time(), eid))
                 continue
             # A deferred follow-up names when it may start; the coordinator adds it with those fields.
             start = "; ".join(f"{k}: {str(f[k])[:300]}" for k in ("start_after", "start_when") if f.get(k))

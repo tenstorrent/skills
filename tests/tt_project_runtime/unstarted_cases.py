@@ -1480,6 +1480,24 @@ def test_a_follow_up_a_waiting_hand_off_recorded_keeps_one_event_when_the_final_
     titles = [json.loads(r["data"])["title"] for r in p.db.q(
         "SELECT data FROM events WHERE task=? AND kind='followup_proposed' ORDER BY id", (tid,))]
     assert titles == ["tidy the notes", "fix the gate's retry"], titles
+    assert [r["status"] for r in p.db.q("SELECT status FROM events WHERE task=? AND kind='followup_proposed' "
+                                        "ORDER BY id", (tid,))] == ["queued", "queued"], "the final hand-off wakes the coordinator"
+
+
+def test_a_final_hand_off_does_not_file_again_a_note_its_waiting_hand_off_filed(env, monkeypatch):
+    from ttp import upstream
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    note = {"title": "upstream: the daemon drops a follow-up", "spec": "The tt-project daemon drops it."}
+    p, tid, finish = _waiting_handoff(env, [note])
+    seen = []
+    real = upstream.append
+    monkeypatch.setattr(upstream, "append", lambda name, task, fups: seen.append(list(fups)) or real(name, task, fups))
+    run_dir = env["tmp"] / f"run-{tid}"
+    (run_dir / "result.json").write_text(json.dumps({"status": "done", "summary": "rows", "followups": [note]}))
+    p.db.update_task(tid, status="running")
+    Daemon(p.base)._finish_worker({"task": tid, "note": None}, Usage(cost_usd=1.0), "ok", run_dir)
+    assert seen == [[]], seen
 
 
 def test_a_repeated_waiting_hand_off_does_not_file_a_resolved_upstream_note_again(env):
