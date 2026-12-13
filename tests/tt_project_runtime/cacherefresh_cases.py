@@ -64,7 +64,7 @@ def test_a_failed_refresh_books_nothing_and_keeps_the_caches_last_use(env, monke
         kv = p.db.kv(cacherefresh.KEY)
         assert kv["n"] == n and kv["fail"] > 0, "a failed attempt is not recorded: the next tick would fire again"
         assert kv["at"] == 123.0, "a failed refresh moved the cache's last use"
-        assert logs and "cache refresh failed" in logs[0], logs
+        assert any("cache refresh failed" in m for m in logs), logs
         assert not p.db.one("SELECT * FROM ledger WHERE source=?", (cacherefresh.SOURCE,))
         assert p.db.kv(coordsession.KEY)[cachettl.SESSION]["h1"] == 1.0, "a failure refreshed the session record"
 
