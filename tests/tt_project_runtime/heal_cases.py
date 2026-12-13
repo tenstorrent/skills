@@ -5146,3 +5146,43 @@ def test_a_due_auto_undo_that_runs_a_user_ordered_undo_is_held_paged_and_never_r
     assert sum("held, not run" in m for m in logs) == 1
     page = next(x for x in _overdue_pages(ml, due + 2) if x["change"] == auto)
     assert page["target"] == p.name and "auto-undo gave up (held, not run: user_undo" in page["text"]
+
+
+def test_auto_undo_checks_pass_the_common_shell_forms_beside_stdin_fed_and_machines_add_undos(env):
+    """User-ordered entries whose undo feeds a script to a shell on stdin, or re-adds a machine, refuse only the
+    command that runs them: every everyday command (ruleguard.COMMON_FORMS) stays a valid --auto-undo, through add
+    and edit, and the same undos stay refused."""
+    from ttp import machine_ledger as ml
+    from ttp import machines as mm
+    from ttp import ruleguard
+    p = make(env)
+    mm.add("box-a", tags="device")
+    t0 = time.time()
+    guarded = ("ssh box-a 'sudo -n bash -s' < /srv/work/a.sh", "ttp machines add box-a --unshared --no-ssh-check",
+               "ssh box-a bash -s < /srv/work/b.sh")
+    ids = [_user_ordered(ml, p, undo, t0) for undo in guarded]
+    for cmd in ruleguard.COMMON_FORMS:
+        ml.check_auto_undo(cmd)
+        auto = ml.add_change("box-a", "scratch", "rm -rf /tmp/x", p.name, expires="1h", now=t0)["id"]
+        ml.edit_change(auto, p.name, undo=cmd, auto_undo=True, now=t0)
+        ml.edit_change(auto, p.name, auto_undo=False, now=t0)
+    for undo, cid in zip(guarded, ids):
+        with pytest.raises(ValueError, match=f"user_undo.*#{cid} "):
+            ml.check_auto_undo(undo)
+
+
+def test_auto_undo_checks_follow_the_rule_being_shipped_off(env, monkeypatch):
+    """With user_undo in ruleguard.PAUSED the add, edit and daemon checks refuse and hold nothing."""
+    from ttp import machine_ledger as ml
+    from ttp import machines as mm
+    from ttp import ruleguard
+    p = make(env)
+    mm.add("box-a", tags="device")
+    t0 = time.time()
+    guarded = "fanctl reset --floor default"
+    _user_ordered(ml, p, guarded, t0)
+    with pytest.raises(ValueError, match="user_undo"):
+        _auto_change(ml, p, guarded, t0)
+    monkeypatch.setattr(ruleguard, "PAUSED", frozenset({"user_undo"}))
+    assert _auto_change(ml, p, guarded, t0)
+    assert _user_ordered(ml, p, "sudo rm /etc/box/drop-in.conf", t0, auto_undo=True)

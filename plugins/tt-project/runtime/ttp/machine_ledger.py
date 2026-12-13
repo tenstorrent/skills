@@ -303,7 +303,8 @@ def add_change(alias: str, what: str, undo: str, by: str, expires: Any = None, u
     if order_end:
         fields["order_end"] = check_order_end(project, fields.get("user_msg"), now=now, where=where, **order_end)
     from . import ruleguard
-    if auto_undo and ruleguard.undo_guarded(fields):   # check_auto_undo cannot see an entry not yet recorded
+    # check_auto_undo cannot see an entry not yet recorded
+    if auto_undo and "user_undo" not in ruleguard.PAUSED and ruleguard.undo_guarded(fields):
         raise ValueError("--auto-undo refuses a user-ordered change (--user-msg) whose order end has not passed: its "
                          "undo stays refused (ruleguard user_undo) until then; turn it on with `edit` once it has")
     if expects:

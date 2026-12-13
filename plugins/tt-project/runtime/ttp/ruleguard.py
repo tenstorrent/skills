@@ -562,8 +562,9 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
                         if not hook._runs_inside(v):
                             piece = re.sub(r"--undo(?:=|\s+)([\"']?)" + re.escape(v) + r"\1", " ", piece)
                     text = text[:b] + piece + text[e:]
+            flat = text.replace("\\\n", "")   # a literal `\n` counts as a line break and as an escaped `n`
             words = [(_scan_words(part), _stdin_files(part))
-                     for chunk in re.split(r"\\n", text.replace("\\\n", ""))
+                     for chunk in (*re.split(r"\\n", flat), flat)
                      for part in re.split(r"[;&|\n]+", re.sub(r"\\(.)", r"\1", chunk))]
             # the programs it runs, and the script a shell runs: a program named by path matches only these
             ran = {posixpath.normpath("//" + _norm(w)) for _, a in _commands_run(text, hook._all_segments(hook._split(text)[0]))
@@ -576,6 +577,13 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
                     f"edit <id> --order-ends \"<their words>\" (--order-end-at <time> | --order-end-probe "
                     f"\"<read-only cmd>\")`")
     return None
+
+
+def undo_refusal(command: str) -> str | None:
+    """Why the ledger's --auto-undo checks refuse `command` as an unattended undo: _undo's answer, over the live
+    ledger. It follows PAUSED (a rule shipped off refuses nothing) but not guards.off, which is a project's
+    setting for its own commands."""
+    return None if "user_undo" in PAUSED else _undo(command, [], {}, "", {})
 
 
 # Everyday commands no user-ordered undo may refuse: `ttp guards --selftest user_undo` runs them against the live ledger.
