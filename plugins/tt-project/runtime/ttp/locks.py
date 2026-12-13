@@ -1449,6 +1449,31 @@ def ticket_task(ticket: Path) -> str:
     return task if task.isdigit() else ""
 
 
+def ticket_info(ticket: Path) -> dict:
+    """A queue ticket's waiter: its `label` (the ticket's text), its owner record's `project` (when it names one)
+    and `waited_s`, the seconds since the ticket arrived."""
+    try:
+        label = ticket.read_text().strip()[:200]
+    except OSError:
+        label = ""
+    try:
+        project = str(json.loads(_owner_file(ticket).read_text()).get("project") or "")
+    except (OSError, ValueError, AttributeError):
+        project = ""
+    return {"label": label, "project": project, "waited_s": round(max(0.0, time.time() - _arrival(ticket)), 1)}
+
+
+def reservation(path: Path) -> dict | None:
+    """A live reservation (reserved_by) as {holder, waited_s: the seconds since it was made}; None when none."""
+    if not (holder := reserved_by(path)):
+        return None
+    try:
+        since = float(json.loads(path.read_text()).get("since") or 0)
+    except (OSError, ValueError, AttributeError):
+        since = 0.0
+    return {"holder": holder, "waited_s": round(max(0.0, time.time() - since), 1) if since else 0.0}
+
+
 def _waits_for_run(env=None) -> str:
     """The folder of the run this process waits for (TTP_RUN_DIR) while that run is going; "" in a `ttp
     detach` job or detached `ttp checks` (OUTLIVES_RUN_ENV: they outlive their run by design) and where the

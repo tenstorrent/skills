@@ -5857,26 +5857,34 @@ def _cmd_checks(a) -> None:
                 # result counts: never on from spill host to spill host. A workstation, which runs nothing here
                 # while a host is busy, takes the verdict of FAIL_VERDICT_HOSTS hosts instead (_spill_fail_verdict).
                 here_only = (bool(executed) and not timed_out and rc != UPGRADE_BUSY and not env_why and not slow
-                             and not checkspill.remote_only(p.config()))
+                             and not checkspill.never_here(p.config()))
                 if here_only:
                     no_spill = "1"
                 said = (f"the checks did not pass on spill host {spilled.host} ({how}); running what failed once "
                         "more, on this machine only, whose result counts: never on to another spill host" if here_only else
                         f"the checks did not pass on spill host {spilled.host} ({how}"
                         + (f": {env_why.partition(';')[0]}, a fault of the spill env, not the change" if env_why else "")
-                        + "); running them again on this machine, whose result counts, or on a free spill host "
+                        + ("); running them again on this machine, whose result counts, or on a free spill host "
+                           if checkspill.local_fallback(p.config()) else
+                           "); running them again, never on this machine (delivery.checks_local_fallback is off), "
+                           "on a free spill host ")
                         + (("they did not fail on" + (f" (that one again once the checks config changes or in "
                             f"{checkspill.FAULT_RETRY_S // MIN_S} min: the host's own fault ended them there)"
                             if rc == UPGRADE_BUSY and not timed_out and not slow else ""))
                            if spilled.host in checkspill.kept_off(no_spill, p.config())
                            else "(that one again once free: the fault was the host's)" if not env_why
                            else "(once: an import failure runs again once per head)"))
-                if spent:   # the spill env's fault again, never the change's: this machine's result counts, not a third host's
+                if spent and checkspill.local_fallback(p.config()):   # the spill env's fault again, never the change's: this machine's result counts, not a third host's
                     no_spill = "1"
                     said = (f"the checks failed at import on spill host {spilled.host} again "
                             f"({env_why.partition(';')[0]}): a fault of the spill env, not the change; running them on "
                             "this machine, whose result counts, never on another spill host")
-                if guard and guard_retried:   # refused again: it would never start there, so run them here, with their usual workers
+                if guard and guard_retried and not checkspill.local_fallback(p.config()):   # never here: another spill host
+                    no_spill = checkspill.spill_off_add(no_spill, spilled.host, True)
+                    said = (f"the run's guard refused the ssh command to spill host {spilled.host} again: a fault of "
+                            "this run's environment, not the change; running the checks on another spill host "
+                            "(delivery.checks_local_fallback is off: never on this machine)")
+                elif guard and guard_retried:   # refused again: it would never start there, so run them here, with their usual workers
                     no_spill = "1"
                     said = (f"the run's guard refused the ssh command to spill host {spilled.host} again: a fault of "
                             "this run's environment, not the host or the change; running the checks on this machine, "
@@ -6994,7 +7002,7 @@ def _spill_fail_verdict(spilled, passed, executed, timed_out, rc, failed, todo, 
     or not a workstation."""
     from . import checkspill, push
     if not spilled or passed or not executed or timed_out or rc == UPGRADE_BUSY or _CHECK_STOP.get("stopped") \
-            or (failed in todo and not getattr(failed, "spill_host", "")) or not checkspill.remote_only(p.config()):
+            or (failed in todo and not getattr(failed, "spill_host", "")) or not checkspill.never_here(p.config()):
         return []
     hosts = checkspill.fail_hosts(checkspill.spill_off_add(no_spill, spilled.host, False))
     if len(hosts) < checkspill.FAIL_VERDICT_HOSTS:

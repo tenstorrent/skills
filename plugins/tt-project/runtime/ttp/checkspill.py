@@ -176,6 +176,9 @@ ENV_FAULT_HOSTS = 2   # the checks failed at import this often on spill hosts: o
 ENV_RETRY_S = 900   # after which (or once the checks config changes) a run tries the spill hosts again
 FAILS_FILE = "checks-spill-fails.json"   # in the project state: where each head's checks failed on a spill host (fails)
 FAILS_KEEP_S = 2 * 86400
+YIELDS_FILE = "checks-spill-yields.jsonl"   # in the project state: each spill that gave way to a device job (yield_add)
+YIELDS_MAX_BYTES = 64 * 1024
+YIELDS_KEEP = 200   # lines kept once the file passes YIELDS_MAX_BYTES
 FAULT_VOIDS_S = 3600   # a spill host's own fault (exit 75) voids the failures recorded there this recently (fail_void)
 PROBE_TIMEOUT_S = 30
 PROBE_TIMEOUT_TRIES = 3
@@ -625,26 +628,55 @@ def off_list(project_dir: str, alias: str) -> str:
             f"{NO_SPILL_KEY} and boxes tagged serving); no check starts there")
 
 
-def yield_why(project_dir: str, alias: str) -> str:
-    """Why a check spilled to `alias` must give way now, or "": its machine is tagged `device` (not BESIDE_TAG,
-    not checks.spill_beside_device) and a device lock of it has an exclusive taker queued or a reservation, here
-    or in the user's shared locks. The check's own hold is no reason. A folder that is no project, or a lock that cannot
-    be read, says nothing."""
+def yield_taker(project_dir: str, alias: str) -> dict:
+    """The device job a check spilled to `alias` must give way to now (see yield_why), as {lock, label, project,
+    waited_s} (locks.ticket_info, or the reservation's holder); {} when none. A folder that is no project, or a
+    lock that cannot be read, says nothing."""
     from . import locks, machines, shared
     from .project import Project
     if not holds_late(cfg := config_of(project_dir), alias):
-        return ""
+        return {}
     try:
         known = machines.load()
         p = Project(project_dir)
         for res in device_locks_of(cfg, alias, known):
             for d in dict.fromkeys([shared.locks_dir(p, res, cfg), shared.root() / res]):
-                if locks.reserved_by(locks.reserve_path(d, res)) \
-                        or any(not locks.is_shared(t) for t in locks.queued(d, res)):
-                    return f"a device job is waiting for {res} on {alias}; the check gives way and reruns on another host"
+                if r := locks.reservation(locks.reserve_path(d, res)):
+                    return {"lock": res, "label": r["holder"], "project": "", "waited_s": r["waited_s"]}
+                if t := next((t for t in locks.queued(d, res) if not locks.is_shared(t)), None):
+                    return {"lock": res, **locks.ticket_info(t)}
     except Exception:
-        return ""
-    return ""
+        return {}
+    return {}
+
+
+def yield_why(project_dir: str, alias: str) -> str:
+    """Why a check spilled to `alias` must give way now, or "": its machine is tagged `device` (not BESIDE_TAG,
+    not checks.spill_beside_device) and a device lock of it has an exclusive taker queued or a reservation, here
+    or in the user's shared locks. The check's own hold is no reason."""
+    return f"a device job is waiting for {t['lock']} on {alias}; the check gives way and reruns on another host" \
+        if (t := yield_taker(project_dir, alias)) else ""
+
+
+def yield_add(project_dir: str, alias: str, taker: dict, free_s: float) -> None:
+    """Append to YIELDS_FILE the spill of this run that gave way on `alias` to device job `taker` (yield_taker),
+    `free_s` seconds before its lock was free: time, box, this run's project, task and run, the job's project and
+    label and the seconds it had waited. Trimmed to its last YIELDS_KEEP lines past YIELDS_MAX_BYTES. A record is
+    proof only: never a reason for the checks run to fail."""
+    from . import locks, project
+    ids = locks.run_ids()
+    rec = {"ts": time.time(), "box": alias, "project": ids.get("project", ""), "task": ids.get("task_id", ""),
+           "run": ids.get("run_id", ""), "waiter_project": taker.get("project", ""),
+           "waiter_label": taker.get("label", ""), "waited_s": taker.get("waited_s", 0), "free_s": round(free_s, 1)}
+    try:
+        path = project.Project(project_dir).state / YIELDS_FILE
+        with open(path.with_name(path.name + ".lock"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            if path.exists() and path.stat().st_size > YIELDS_MAX_BYTES:
+                project.durable_write(path, "".join(f"{x}\n" for x in path.read_text().splitlines()[-YIELDS_KEEP:]))
+            project.durable_append(path, json.dumps(rec) + "\n")
+    except (OSError, ValueError):
+        pass
 
 
 def holds_late(cfg: dict | None, alias: str) -> bool:
@@ -867,6 +899,13 @@ def local_fallback(cfg: dict | None) -> bool:
         return local_fallback_of(((cfg or {}).get("delivery") or {}).get(LOCAL_FALLBACK_KEY, True))
     except ValueError:
         return True
+
+
+def never_here(cfg: dict | None) -> bool:
+    """Whether a check that failed on a spill host never gets a confirming rerun on this host: a workstation
+    (remote_only) or delivery.checks_local_fallback false. Its failure then stands once FAIL_VERDICT_HOSTS spill
+    hosts saw it, and a rerun goes only to another spill host."""
+    return remote_only(cfg) or not local_fallback(cfg)
 
 
 def max_load_of(v: Any) -> float | None:

@@ -1000,9 +1000,11 @@ def _archive(host, top, head, q, direct, deadline) -> tuple[int, str]:
     return 0, why
 
 
-def _list_watch(proc: subprocess.Popen, spill: str, host: str) -> list[str]:
+def _list_watch(proc: subprocess.Popen, spill: str, host: str, taker: dict | None = None) -> list[str]:
     """For a spilled check (`spill`: its project), a thread that closes ssh's stdin, which stops the command
-    on `host`, once checkspill.off_list says the host left the project's list; the list it returns then holds why."""
+    on `host`, once checkspill.off_list says the host left the project's list or checkspill.yield_why says a
+    device job waits for it; the list it returns then holds why. `taker`, when given, is filled with that job
+    (checkspill.yield_taker) and `at`, the time it fired, for a yield."""
     why: list[str] = []
     if not spill:
         return why
@@ -1017,6 +1019,8 @@ def _list_watch(proc: subprocess.Popen, spill: str, host: str) -> list[str]:
             time.sleep(every)
             if proc.poll() is None and (gone := checkspill.off_list(spill, host) or checkspill.yield_why(spill, host)):
                 why.append(gone)
+                if taker is not None and not checkspill.off_list(spill, host):
+                    taker.update(checkspill.yield_taker(spill, host), at=time.time())
                 try:
                     proc.stdin.close()
                 except (OSError, ValueError):
@@ -1127,7 +1131,8 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             proc.stdin.flush()
         except OSError:   # ssh already gone: what it printed says why
             pass
-        dropped = _list_watch(proc, spill, host)
+        taker: dict = {}
+        dropped = _list_watch(proc, spill, host, taker)
         rc, held, no_wrap, refused, wrap_refused, timing = None, b"", False, False, False, False
         started = not wrap   # behind a wrapper: once the command printed the WRAP_STARTED marker
         out = sys.stdout.buffer
@@ -1157,6 +1162,8 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
         proc.wait()
         if hold is not None:
             hold.close()
+        if taker.get("at"):   # the box's lock is free now: the yield's proof (checkspill.YIELDS_FILE)
+            checkspill.yield_add(spill, host, taker, time.time() - taker["at"])
         if dropped:
             return _fault(host, f"{dropped[0]}; its run there was stopped"), ""
         if no_wrap == NO_ENV and not build:   # this project's setting, not the host's fault: no mark for others

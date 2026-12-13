@@ -606,6 +606,53 @@ def test_a_spilled_check_on_a_device_tagged_host_gives_way_to_a_queued_device_jo
             proc.wait()
 
 
+def test_a_spill_that_gives_way_to_a_device_job_logs_the_yield_once_and_the_log_stays_bounded(
+        env, tmp_path, monkeypatch):
+    """The proof of the box-lock fix (YIELDS_FILE): a spill stopped by a queued device job appends one JSON line
+    with the box, this run's task and run, the job's label and how long it had waited, and the seconds until the
+    box's lock was free; a run nobody gave way for logs nothing, and the file is trimmed past its size bound."""
+    from ttp import checkspill, locks, remotecheck, shared
+    p = _device_tagged_spill(env, monkeypatch)
+    monkeypatch.setenv("TTP_TASK", "4242")
+    monkeypatch.setenv("TTP_RUN_ID", "r-77")
+    repo = _rc_repo(tmp_path)
+    d = shared.locks_dir(p, "spill-b", p.config())
+    d.mkdir(parents=True, exist_ok=True)
+    path = p.state / checkspill.YIELDS_FILE
+    env_ = {remotecheck.LIST_CHECK_ENV: "0.1"}
+    rc, said = _rc_run(tmp_path, repo, "sleep 0.3; echo done", host="spill-b", spill=str(p.base), **env_)
+    assert rc == 0 and not path.exists(), "no yield, no line"
+    started = tmp_path / "started"
+    proc = _rc_run(tmp_path, repo, f"touch {started}; sleep 30", host="spill-b", spill=str(p.base), wait=False, **env_)
+    ticket = None
+    try:
+        end = time.time() + 30
+        while not started.exists() and time.time() < end:
+            time.sleep(0.05)
+        assert started.exists()
+        ticket = locks.enqueue(d, "spill-b", "otherproj task #5 (run 3)")
+        proc.communicate(timeout=30)
+        assert proc.returncode == remotecheck.FAULT_RC
+    finally:
+        if ticket is not None:
+            locks.dequeue(ticket)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    lines = path.read_text().splitlines()
+    assert len(lines) == 1, lines
+    rec = json.loads(lines[0])
+    assert rec["box"] == "spill-b" and rec["task"] == "4242" and rec["run"] == "r-77", rec
+    assert rec["waiter_label"] == "otherproj task #5 (run 3)" and 0 <= rec["waited_s"] < 30, rec
+    assert 0 <= rec["free_s"] < 30 and abs(rec["ts"] - time.time()) < 60, rec
+    monkeypatch.setattr(checkspill, "YIELDS_MAX_BYTES", 500)
+    monkeypatch.setattr(checkspill, "YIELDS_KEEP", 3)
+    for _ in range(12):
+        checkspill.yield_add(str(p.base), "spill-b", {"label": "job", "waited_s": 1.0}, 2.0)
+    assert 3 <= len(path.read_text().splitlines()) <= 6, "trimmed past its bound"
+    assert path.stat().st_size < 4 * 500
+
+
 def test_a_spill_holds_a_device_tagged_hosts_lock_only_while_its_suite_runs_there(env, tmp_path, monkeypatch):
     """A device-tagged spill host's lock is no hold at pick (holds_late) but is taken for the suite's ssh run
     only and freed the moment it ends: a device job can take it right after, and one holding it already makes
@@ -1559,6 +1606,33 @@ def test_checks_that_fail_on_a_spill_host_run_again_only_here_and_a_host_fault_s
         assert "spilling to check-host-b" not in text, text
         where = log.read_text().splitlines()
         assert len(where) == 2 and REMOTE_MARK in where[0] and REMOTE_MARK not in where[1], where
+    assert checkspill.holders(p.name) == []
+
+
+@_LINUX_TMP
+def test_with_the_local_fallback_off_a_failed_spill_never_gets_its_confirming_rerun_here(env, tmp_path, monkeypatch):
+    """Upstream note 9657d7eefb050ffb: with delivery.checks_local_fallback false (and no remote-only setting) a
+    check that failed tests on a spill host reruns on another spill host, never on this machine, and failing alike
+    on checkspill.FAIL_VERDICT_HOSTS hosts is its verdict: it fails with no run here."""
+    from ttp import checkspill, cli
+    hosts = ("check-host-a", "check-host-b", "check-host-c")
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, hosts[:2], charter=hosts)
+    p.set_config("delivery.checks_spill_hosts", list(hosts))
+    p.set_config("delivery.checks_remote_only", False)
+    p.set_config("delivery.checks_local_fallback", False)
+    log = tmp_path / "where.log"
+    p.set_config("delivery.push_checks", [f"pwd >> {log}; exit 1"])
+    monkeypatch.setattr(cli, "_checks_slot_take", lambda *a, **k: pytest.fail("a spilled check reran here"))
+    try:
+        cli.main(["checks", "--fresh"])
+    except SystemExit:
+        pass
+    rec = json.loads((run / "checks.json").read_text())
+    assert rec["passed"] is False, rec
+    where = log.read_text().splitlines()
+    assert len(where) == 2 and all(REMOTE_MARK in w for w in where), where
+    text = (run / "checks.log").read_text()
+    assert "on this machine only" not in text and "the change's failure" in text, text
     assert checkspill.holders(p.name) == []
 
 
