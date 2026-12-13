@@ -57,6 +57,8 @@ FLAG = "copy_lane"   # release flag (rollout.FLAGS): the lane is on in the rings
 MARK = "# tt-project rsync wrapper"
 RESOURCE = "bridge-copy"
 MB = 1 << 20
+SUM_TIMEOUT_S = 600   # the remote sha256sum of a big file
+HASH_KEEP = 200   # local file hashes kept
 SIZE_TIMEOUT_S = 90   # the dry run that sizes a copy's delta
 BULK_MB, RATE_KBPS, SLOTS, SLICE_S = 50, 250, 1, 600
 YIELDED = -1000   # _retrying: the copy stopped at the end of its slice and resumes in turn (no exit code is this)
@@ -191,10 +193,15 @@ FILTER_OPTS = ("-f", "--filter")
 MERGE_RULE = re.compile(r"\s*(merge[ ,_]|\.)")   # a filter rule that reads a file here (rsync's `merge FILE`, `. FILE`)
 
 
-def same_site(a: str, b: str) -> bool:
-    """Whether config copy.sites (kept in the environment) lists the two different hosts under one site."""
+def site_mates(host: str) -> list[str]:
+    """The other hosts config copy.sites (kept in the environment) lists under a site `host` is in."""
     sites = util.loads_dict(os.environ.get(ENV_SITES))
-    return a != b and any(isinstance(h, list) and a in h and b in h for h in sites.values())
+    return [h for v in sites.values() if isinstance(v, list) and host in v for h in v if h != host]
+
+
+def same_site(a: str, b: str) -> bool:
+    """Whether config copy.sites lists the two different hosts under one site."""
+    return b in site_mates(a)
 
 
 def box_to_box(tool: str, args: list[str], ops: list[int], given: dict[str, str], ssh: list[str]) -> list[str] | None:
@@ -279,6 +286,68 @@ def local_mb(paths: list[str], over_mb: float, max_files: int = 200000) -> float
                 if total > limit or seen > max_files:
                     return over_mb + 1
     return total / MB
+
+
+def local_sha(path: str) -> str:
+    """The sha256 of a local file, kept per path, size and mtime in the shared locks folder."""
+    from . import project, shared
+    st = os.stat(path)
+    cache, key = shared.root() / "copy-hashes.json", f"{os.path.realpath(path)} {st.st_size} {st.st_mtime_ns}"
+    if isinstance(seen := util.read_dict(cache).get(key), str):
+        return seen
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(MB):
+            h.update(chunk)
+    try:
+        with util.flocked(cache.with_suffix(".lock")):
+            project.write_json(cache, {**dict(list(util.read_dict(cache).items())[-HASH_KEEP:]), key: h.hexdigest()})
+    except OSError:
+        pass
+    return h.hexdigest()
+
+
+def remote_sums(ssh: list[str], host: str, paths: list[str]) -> dict[str, str]:
+    """{path: sha256} of the files among `paths` that exist on `host` (one ssh call); {} when it cannot be asked."""
+    try:
+        out = subprocess.run([*ssh, "-n", "-a", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o",
+                              f"ConnectTimeout={TRUST_CONNECT_S}", host, shlex.join(["sha256sum", "--", *paths])],
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=SUM_TIMEOUT_S).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return {p: h for h, _, p in (line.partition("  ") for line in out.splitlines()) if p}
+
+
+def reuse(args: list[str], ops: list[int], ssh: list[str], bulk: int) -> list[str] | None:
+    """For an rsync upload of local files, `args` without each source over `bulk` MB that is already on the
+    destination with the same sha256 (skipped) or on a host of its site at the same path (copied box-to-box from there,
+    which uses no bridge); None when no source is left to send. A reroute that fails leaves its file in `args`."""
+    dst = args[ops[-1]]
+    target, path = dst.split(":", 1)
+    big = {i: args[i] for i in ops[:-1] if os.path.isfile(args[i]) and os.path.getsize(args[i]) > bulk * MB}
+    where = {i: [path + os.path.basename(p)] if path.endswith("/") or not path else [path, f"{path}/{os.path.basename(p)}"]
+             for i, p in big.items()}
+    wanted = sorted({c for v in where.values() for c in v})
+    sums, done = {target: remote_sums(ssh, target, wanted)} if big else {}, set()
+    for i, p in big.items():
+        sha = local_sha(p)
+        found = lambda host: next((c for c in where[i] if sums[host].get(c) == sha), None)   # noqa: E731
+        if found(target):
+            print(f"ttp copy: {p} is already on {target} (same sha256); not copying it", file=sys.stderr, flush=True)
+            done.add(i)
+            continue
+        for mate in site_mates(remote_host(dst) or ""):
+            sums.setdefault(mate, remote_sums(ssh, mate, wanted))
+            if not (there := found(mate)):
+                continue
+            sub = [a for k, a in enumerate(args) if k not in ops] + [f"{mate}:{there}", dst]
+            sub_ops, given = parse("rsync", sub)
+            if (direct := box_to_box("rsync", sub, sub_ops, given, ssh)) and _retrying(direct, TRIES) == 0:
+                print(f"ttp copy: {p} is on {mate} (same sha256); copied from there, not across the bridge",
+                      file=sys.stderr, flush=True)
+                done.add(i)
+                break
+    return None if done.issuperset(ops[:-1]) else [a for k, a in enumerate(args) if k not in done]
 
 
 def _unquiet(args: list[str]) -> list[str]:
@@ -495,8 +564,12 @@ def run(tool: str, args: list[str]) -> int:
     if not any(crosses_bridge(h, ssh) for h in dict.fromkeys(h for h in hosts if h)):
         return plain()
     upload = hosts[-1] is not None and not any(hosts[:-1]) and len(ops) > 1
-    queue = upload and (not (bulk := _setting(ENV_BULK, BULK_MB)) or
-                        local_mb([args[i] for i in ops[:-1]], bulk) > bulk)
+    bulk = _setting(ENV_BULK, BULK_MB)
+    if upload and bulk and tool == "rsync" and not {"-n", "--dry-run", "--remove-source-files"} & set(given):
+        if (args := reuse(args, ops, ssh, bulk)) is None:
+            return 0
+        ops, given = parse(tool, args)
+    queue = upload and (not bulk or local_mb([args[i] for i in ops[:-1]], bulk) > bulk)
     argv = [real, *capped(tool, args, given, _setting(ENV_RATE, RATE_KBPS))]
     stdin_list = "-" in (given.get("--files-from"), given.get("--exclude-from"), given.get("--include-from"))
     if queue and bulk and tool == "rsync" and not stdin_list:   # a big tree may still carry a small delta

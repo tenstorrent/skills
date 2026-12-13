@@ -704,3 +704,75 @@ def test_copy_lane_makes_a_holder_that_moves_no_bytes_yield_after_its_slice(tmp_
     locks.dequeue(waiter)
     t.join(30)
     assert done == [0] and len(_lane_calls(log)) == 2
+
+
+def _sum_stubs(tmp_path, monkeypatch, trust_rc=0, **have):
+    """The site stubs (box-a and box-b one site) plus a 2 MB local file over a 1 MB bulk size; each box's
+    `sha256sum` answers from `have[host]` ({path: sha256}). Returns (args for an upload of the file, rsync log, box log, ssh log)."""
+    import hashlib
+    log, ssh = _site_stubs(tmp_path, monkeypatch, trust_rc=trust_rc)
+    monkeypatch.setenv("TTP_COPY_BULK_MB", "1")
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (2 << 20))
+    real = tmp_path / "stubs" / "ssh"
+    real.rename(tmp_path / "stubs" / "ssh.real")
+    real.write_text('#!/bin/sh\nfor a; do last=$a; done\ncase "$last" in sha256sum*) printf "%s\\n" "$*" >> '
+                    f'{tmp_path}/ssh.log; cat {tmp_path}/sums.$(echo "$*" | sed \'s/.*[ @]\\(box-[a-z]\\) sha256sum.*/\\1/\')'
+                    f' 2>/dev/null; exit 0;; esac\nexec {tmp_path}/stubs/ssh.real "$@"\n')
+    real.chmod(0o755)
+    sha = hashlib.sha256(big.read_bytes()).hexdigest()
+    for host, paths in have.items():
+        (tmp_path / f"sums.{host.replace('_', '-')}").write_text("".join(f"{sha if ok else '0' * 64}  {p}\n" for p, ok in paths.items()))
+    return str(big), log, tmp_path / "box.log", ssh
+
+
+def test_copy_lane_skips_a_big_file_already_on_the_target(tmp_path, monkeypatch, capsys):
+    from ttp import copylane
+    big, log, box, ssh = _sum_stubs(tmp_path, monkeypatch, box_b={"/dst/big.bin": True})
+    assert copylane.run("rsync", ["-a", big, "u@box-b:/dst/"]) == 0
+    assert not _lane_calls(log) and not _lane_calls(box), "nothing copied, here or box to box"
+    assert "already on u@box-b (same sha256)" in capsys.readouterr().err
+    assert copylane.local_sha(big) == copylane.local_sha(big), "the second hash comes from the cache"
+    assert "box-b sha256sum -- /dst/big.bin" in _lane_calls(ssh)[0]
+
+
+def test_copy_lane_copies_a_big_file_box_to_box_from_a_same_site_box_that_has_it(tmp_path, monkeypatch, capsys):
+    from ttp import copylane
+    big, log, box, _ = _sum_stubs(tmp_path, monkeypatch, box_a={"/dst/big.bin": True}, box_b={"/dst/big.bin": False})
+    assert copylane.run("rsync", ["-a", big, "box-b:/dst/"]) == 0
+    assert not _lane_calls(log), "no copy across the bridge"
+    assert _lane_calls(box)[0].endswith("/dst/big.bin box-b:/dst/")
+    assert "is on box-a (same sha256)" in capsys.readouterr().err
+
+
+def test_copy_lane_copies_normally_when_no_box_has_the_same_file(tmp_path, monkeypatch):
+    from ttp import copylane
+    big, log, box, _ = _sum_stubs(tmp_path, monkeypatch, box_a={"/dst/big.bin": False})   # a mismatch there, nothing on the target
+    assert copylane.run("rsync", ["-a", big, "box-b:/dst/"]) == 0
+    assert len(_lane_calls(log)) == 1 and "--bwlimit=250" in _lane_calls(log)[0] and not _lane_calls(box)
+
+
+@pytest.mark.parametrize("trust_rc", (3, 255))
+def test_copy_lane_copies_normally_when_the_same_site_box_cannot_send(tmp_path, monkeypatch, trust_rc):
+    from ttp import copylane
+    big, log, box, _ = _sum_stubs(tmp_path, monkeypatch, trust_rc=trust_rc, box_a={"/dst/big.bin": True})
+    copylane.run("rsync", ["-a", big, "box-b:/dst/"])
+    assert len(_lane_calls(log)) == 1 and not _lane_calls(box)
+
+
+def test_copy_lane_leaves_only_the_files_not_already_on_the_target(tmp_path, monkeypatch):
+    from ttp import copylane
+    big, log, box, _ = _sum_stubs(tmp_path, monkeypatch, box_b={"/dst/big.bin": True})
+    other = tmp_path / "other.bin"
+    other.write_bytes(b"y" * (2 << 20))
+    assert copylane.run("rsync", ["-a", big, str(other), "box-b:/dst/"]) == 0
+    sent = _lane_calls(log)
+    assert len(sent) == 1 and str(other) in sent[0] and big not in sent[0]
+
+
+@pytest.mark.parametrize("opt", ("-n", "--dry-run", "--remove-source-files"))
+def test_copy_lane_never_skips_a_dry_run_or_a_copy_that_removes_its_source(tmp_path, monkeypatch, opt):
+    from ttp import copylane
+    big, log, box, ssh = _sum_stubs(tmp_path, monkeypatch, box_b={"/dst/big.bin": True})
+    copylane.run("rsync", [opt, "-a", big, "box-b:/dst/"])
+    assert not any("sha256sum" in c for c in _lane_calls(ssh)), "no check, so no skip"
