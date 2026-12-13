@@ -1286,6 +1286,7 @@ def test_ttp_checks_waits_for_its_project_s_other_full_checks(env, tmp_path, mon
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
     monkeypatch.setenv("TTP_TEST_POLL_S", "0.05")
     monkeypatch.setattr(checkcap, "FOREGROUND_WAIT_S", 0.3)
+    _lane_wait_gets_the_whole_window(monkeypatch)
     detached = []
     monkeypatch.setattr(cli, "_checks_detach", lambda *a, **k: detached.append(1))
     hold = testslots.suite_hold(p.name, repo=testslots.repo_key(repo))
@@ -2882,6 +2883,16 @@ def _stop(proc):
     proc.wait(10)
 
 
+def _lane_wait_gets_the_whole_window(monkeypatch):
+    """The run's lane wait gets the whole foreground window from its first try: on a loaded host the
+    steps before it can spend the window, and a wait bound of 0 tries once without waiting, saying what
+    it waits for or writing its record."""
+    from ttp import checkcap, testslots
+    real_hold = testslots.suite_hold
+    monkeypatch.setattr(testslots, "suite_hold", lambda project_name, tell=None, wait_s=None, *a, **k: real_hold(
+        project_name, tell, None if wait_s is None else checkcap.FOREGROUND_WAIT_S, *a, **k))
+
+
 def _lane_env(monkeypatch):
     from ttp import checkcap, testslots
     monkeypatch.setenv("TTP_TEST_POLL_S", "0.05")
@@ -4050,11 +4061,7 @@ def test_ttp_checks_wait_record_and_probe_name_where_the_lane_count_comes_from(
     records, real = [], cli.write_json
     monkeypatch.setattr(cli, "write_json", lambda path, data, *a, **k: (
         records.append(dict(data)) if Path(path).name == cli.CHECKS_SLOT_WAIT else None, real(path, data, *a, **k))[1])
-    # The run's lane wait gets the whole window from its first try: on a loaded host the steps before it
-    # can spend the window, and a wait bound of 0 tries once without waiting or writing its record.
-    real_hold = testslots.suite_hold
-    monkeypatch.setattr(testslots, "suite_hold", lambda project_name, tell=None, wait_s=None, *a, **k: real_hold(
-        project_name, tell, None if wait_s is None else checkcap.FOREGROUND_WAIT_S, *a, **k))
+    _lane_wait_gets_the_whole_window(monkeypatch)
     hold = testslots.suite_hold(p.name, repo=testslots.repo_key(repo))
     assert hold.files
     try:
