@@ -26,6 +26,7 @@ alike) and the GLM shell (glmenv.refusal) ask it. RULES, with the setting each r
 - user_undo (the shared machine-change ledger): a command that runs the undo of an entry recorded
   as user-ordered (`ttp machines change add ... --user-msg <id>`) is refused, naming the entries, until
   the end the user's order named (`--order-ends`) has passed and its daemon stamped `order_ended_at`.
+  A rule PAUSED names ships off for every project.
 - host_reboot (the shared machine-change ledger and guards.reboot_lead_s): a command that reboots,
   halts or powers off a host (reboot, shutdown, poweroff, halt, systemctl reboot|poweroff|halt|kexec or
   their targets, kexec -e, a write to /proc/sysrq-trigger, logind's Reboot or PowerOff over D-Bus,
@@ -53,6 +54,10 @@ import time
 from pathlib import Path
 
 RULES = ("protected_paths", "slurm_nodes", "landing_push", "user_undo", "host_reboot")
+# Rules this release ships off for every project, whatever guards.off says. user_undo: a ledger undo that feeds
+# a script to a shell on stdin has no operands, so it matched every command naming that shell; it comes back
+# only with a test that the common shell forms pass against such entries.
+PAUSED = frozenset({"user_undo"})
 OFF_KEY = "guards.off"
 SLURM_KEY = "guards.slurm"
 FIRES = "ruleguard.jsonl"
@@ -153,7 +158,7 @@ def bash_refusal(command: str, segments: list[list[str]], cfg: dict, cwd: str = 
     env = os.environ if env is None else env
     for rule, check in (("slurm_nodes", _slurm), ("landing_push", _push), ("user_undo", _undo),
                         ("host_reboot", _reboot)):
-        if not on(rule, cfg):
+        if rule in PAUSED or not on(rule, cfg):
             continue
         try:
             why = check(command, segments, cfg, cwd or os.getcwd(), env)
@@ -675,4 +680,5 @@ def listing(cfg: dict) -> list[str]:
            "user_undo": f"user-ordered ledger entries: {', '.join(ordered) or 'none'}",
            "host_reboot": f"power-cycle intents on the ledger, recorded {reboot_lead_s(cfg):.0f}s ahead "
                           f"(guards.reboot_lead_s)"}
-    return [f"{r}: {'off (guards.off)' if r in dead else 'on'}; {src[r]}" for r in RULES]
+    return [f"{r}: {'off (this release)' if r in PAUSED else 'off (guards.off)' if r in dead else 'on'}; {src[r]}"
+            for r in RULES]

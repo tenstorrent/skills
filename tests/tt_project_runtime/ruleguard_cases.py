@@ -346,8 +346,23 @@ def test_landing_push_ships_empty_and_lets_every_push_pass(rule_home):
     assert _rg_deny("git push origin HEAD:main", rule_home.work) is None
 
 
+def test_user_undo_ships_paused_so_the_common_shell_forms_run(rule_home, monkeypatch):
+    """This release ships user_undo off (ruleguard.PAUSED): a user-ordered entry whose undo feeds a script to a
+    shell on stdin refuses none of the common commands that name that shell, and `ttp guards` says it is off."""
+    from ttp import machine_ledger, ruleguard
+    assert "user_undo" in ruleguard.PAUSED
+    entries = [{"id": 9, "alias": "box-a", "what": "link speed cap", "user_msg": 5,
+                "undo": "ssh box-a 'sudo -n bash -s' < /srv/work/cap-off.sh"}]
+    monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
+    for cmd in ("bash run.sh", "bash -lc 'make test'", "ssh box-a bash -s < job.sh", "echo bash",
+                "ssh box-a 'sudo -n bash -s' < /srv/work/other.sh", "sbatch --wrap 'bash run.sh'"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    assert any(ln.startswith("user_undo: off (this release)") for ln in ruleguard.listing({}))
+
+
 def test_user_undo_refuses_replaying_the_undo_of_a_user_ordered_change(rule_home, monkeypatch):
-    from ttp import machine_ledger
+    from ttp import machine_ledger, ruleguard
+    monkeypatch.setattr(ruleguard, "PAUSED", frozenset())   # the rule itself, as it runs once switched back on
     entries = [{"id": 7, "user_msg": 42, "undo": "sudo systemctl enable --now box-recovery.timer"},
                {"id": 8, "undo": "sudo rm /etc/box/drop-in.conf"}]
     monkeypatch.setattr(machine_ledger, "changes", lambda open_only=True: entries)
@@ -362,7 +377,8 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
     """The undo's own commands, run here, over ssh or read by a shell, are refused, and so is removing a
     parent of its path; text that only records or quotes the undo (a `--undo` value, a heredoc of notes,
     echoed data) passes, and so does a sub-folder or a sibling sharing a name prefix."""
-    from ttp import machine_ledger
+    from ttp import machine_ledger, ruleguard
+    monkeypatch.setattr(ruleguard, "PAUSED", frozenset())
     entries = [{"id": 31, "alias": "box-a", "what": "scratch folder for the soak run", "user_msg": 5,
                 "undo": "ssh box-a rm -rf /srv/work/soak"}]
     monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
@@ -428,7 +444,8 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
 
 
 def test_user_undo_refusal_names_the_change_its_alias_and_text(rule_home, monkeypatch):
-    from ttp import machine_ledger
+    from ttp import machine_ledger, ruleguard
+    monkeypatch.setattr(ruleguard, "PAUSED", frozenset())
     entries = [{"id": 31, "alias": "box-a", "what": "scratch folder for the soak run", "user_msg": 5,
                 "undo": "ssh box-a rm -rf /srv/work/soak"}]
     monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
@@ -627,7 +644,8 @@ def test_host_reboot_refuses_inside_the_lead_time_and_passes_an_announced_intent
 
 
 def test_guards_off_turns_one_rule_off_and_only_the_user_may_set_it(rule_home, monkeypatch):
-    from ttp import coordinator, glmenv, machine_ledger
+    from ttp import coordinator, glmenv, machine_ledger, ruleguard
+    monkeypatch.setattr(ruleguard, "PAUSED", frozenset())   # user_undo stands in for a rule that is on
     monkeypatch.setattr(machine_ledger, "changes", lambda open_only=True: [
         {"id": 7, "user_msg": 42, "undo": "systemctl enable box-recovery.timer"}])
     rule_home.cfg.update({"delivery": {"push_branch": "team/landing"},
