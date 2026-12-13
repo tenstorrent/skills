@@ -618,7 +618,12 @@ def test_a_spill_holds_a_device_tagged_hosts_lock_only_while_its_suite_runs_ther
     assert checkspill.box_run_hold(str(p.base), "spill-a") == (True, None), "a plain CPU host"
     ok, lock = checkspill.box_run_hold(str(p.base), "spill-b", "suite")
     assert ok and lock is not None
-    assert checkspill.box_run_hold(str(p.base), "spill-b") == (False, None), "held by one suite already"
+    monkeypatch.setattr(checkspill, "HOLD_POLL_S", 0.05)
+    threading.Timer(0.3, lock.close).start()   # another spill's run ends: the next one waits for it, no host fault
+    ok, lock = checkspill.box_run_hold(str(p.base), "spill-b", "second")
+    assert ok and lock is not None
+    monkeypatch.setattr(checkspill, "HOLD_WAIT_S", 0.2)
+    assert checkspill.box_run_hold(str(p.base), "spill-b") == (False, None), "waited its limit"
     lock.close()
     repo = _rc_repo(tmp_path)
     d = shared.locks_dir(p, "spill-b", cfg)
@@ -1903,6 +1908,20 @@ def test_spill_skips_a_host_whose_lock_is_held_and_holds_the_lock_it_runs_under(
     finally:
         held.close()
     assert checkspill.lock_busy(p, p.config(), "check-host-a") == ""
+
+
+def test_pick_claims_a_device_tagged_host_without_its_machine_lock(env, tmp_path, monkeypatch):
+    """The lock of a device-tagged spill host is no hold at pick (box_run_hold takes it for the run): a claim
+    there leaves it free for a device job, a host tagged `device` is still skipped while a device job holds it."""
+    from ttp import checkspill, lockprobe, machines
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    machines.add("check-host-a", tags=["device"])
+    got = checkspill.pick(p, p.config(), lambda line: None, "pytest -q")
+    try:
+        assert got is not None and got.host == "check-host-a" and got.lock is None
+        assert lockprobe.answer(p, p.config(), "check-host-a")[0] == 0, "the lock stays free"
+    finally:
+        got.close()
 
 
 def _device_hold(p, res, where=None, who="task #4 (run 2)"):

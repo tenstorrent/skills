@@ -632,12 +632,10 @@ def yield_why(project_dir: str, alias: str) -> str:
     be read, says nothing."""
     from . import locks, machines, shared
     from .project import Project
-    if (cfg := config_of(project_dir)) is None or beside_device(cfg, alias):
+    if not holds_late(cfg := config_of(project_dir), alias):
         return ""
     try:
         known = machines.load()
-        if not _device_tagged(known, alias):
-            return ""
         p = Project(project_dir)
         for res in device_locks_of(cfg, alias, known):
             for d in dict.fromkeys([shared.locks_dir(p, res, cfg), shared.root() / res]):
@@ -656,17 +654,24 @@ def holds_late(cfg: dict | None, alias: str) -> bool:
     return cfg is not None and not beside_device(cfg, alias) and _device_tagged(machines.load(), alias)
 
 
+HOLD_WAIT_S, HOLD_POLL_S = 600, 5   # box_run_hold waits this long, polling this often, for another spill's run to end
+
+
 def box_run_hold(project_dir: str, alias: str, what: str = "") -> tuple[bool, Any]:
     """The hold of device-tagged `alias`'s machine lock for the suite's run there only, not while it waits for
     a slot, builds its env or copies files: (True, lock) once taken, (True, None) where none is needed, and
-    (False, None) when a device job holds the lock now (the check gives way). The caller closes the lock the
-    moment the run ends."""
+    (False, None) when a device job holds it now. Another spill's run holding it is waited for (HOLD_WAIT_S),
+    never a host fault. The caller closes the lock the moment the run ends."""
     from .project import Project
     from . import machines
     if not holds_late(cfg := config_of(project_dir), alias):
         return True, None
-    lock = _take_hold(Project(project_dir), cfg, target(alias, machines.load())[0], what)
-    return lock is not None, lock
+    p, end = Project(project_dir), time.time() + HOLD_WAIT_S
+    while (lock := _take_hold(p, cfg, target(alias, machines.load())[0], what)) is None:
+        if device_busy(p, cfg, alias) or time.time() > end:
+            return False, None
+        time.sleep(HOLD_POLL_S)
+    return True, lock
 
 
 def _own_hosts(cfg: dict | None) -> list[str]:
