@@ -2778,6 +2778,13 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   when its copy ends or its process dies. An rsync that has held its slot over `copy.slice_s` (default 600 s; 0 never) while
   another copy waits is stopped, gives the slot up and lines up again behind the waiters, then resumes from its partial files,
   so one long copy never keeps small ones waiting for hours; the wait line names the holder, how long it has held the slot and how many wait. Downloads and small uploads are capped and resumable but skip the queue.
+  An upload over `copy.bulk_mb` of a file already on the destination (same sha256) is skipped, and for rsync one already on a
+  same-site box is copied box to box. A file with a public origin is not sent over the bridge either (`copy.public_fetch`, default on): the
+  destination box downloads it itself (`curl`, else `wget`; no token or credential is ever sent), checks the sha256 against the local
+  file and moves it into place, and any failure falls back to the capped copy. The origin is the first line of a sidecar
+  `<file>.url` (http or https; a URL with a user, password or query is ignored) or, for a file under a Hugging Face hub cache
+  (`models--ORG--NAME/snapshots/REV/...`, also `datasets--`), the hub's public resolve URL. An unauthenticated HEAD from this host must
+  answer 200 with the file's size first, so a private or gated file is simply copied.
   Local copies, other routes, `-e` commands other than ssh and `TTP_COPY_LANE=0` run the real tool as given. `ttp copy scp ARGS...` does the same (`-l` and the queue, no resume).
   A `timeout N` around the copy also counts the wait in the queue. The release flag `copy_lane` (`ttp rollout`) turns `copy.lane` on per ring; a
   project's own `copy.lane` wins. `ttp config <name> copy.lane false` turns it off for one project.

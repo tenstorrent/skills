@@ -28,6 +28,12 @@ When the source box cannot log in, the copy cannot run: plain rsync refuses two 
 and exits NO_TRUST (7, a code rsync never uses), without creating a key or copying through this host. A source box
 that does not answer, an unknown site, a source path the box's shell would have to expand (empty, `~`, a wildcard)
 or a caller option or filter rule that names a local file runs the copy here as before.
+A big file (over copy.bulk_mb) that has a public origin does not cross the bridge at all: the destination box downloads it
+(curl or wget, no token or credential of any kind), checks its sha256 against the local file and moves it into
+place; when anything fails the normal capped copy runs. An origin is the first line of a sidecar `<file>.url` (http or https,
+no user, password or query) or, for a file in a Hugging Face hub cache, the hub's public resolve URL of its repo, revision
+and path. The lane first asks that URL with an unauthenticated HEAD request and goes on only if the size matches.
+copy.public_fetch (default on) turns it off.
 """
 from __future__ import annotations
 
@@ -40,11 +46,15 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from . import netwait, util
 
 ENV_LANE, ENV_SLOTS, ENV_BULK, ENV_RATE = "TTP_COPY_LANE", "TTP_COPY_SLOTS", "TTP_COPY_BULK_MB", "TTP_COPY_RATE_KBPS"
 ENV_SLICE = "TTP_COPY_SLICE_S"   # copy.slice_s: how long a copy may hold a slot while another waits
+ENV_PUBLIC = "TTP_COPY_PUBLIC_FETCH"   # copy.public_fetch: let the target box download a public file itself
 ENV_SITES = "TTP_COPY_SITES"   # JSON {site: [host, ...]} from copy.sites, always set so a reload can empty it
 TRUST_OK_S = 3600   # a box-to-box login check that worked is kept this long
 TRUST_FAIL_S = 600   # one that failed, this long
@@ -60,6 +70,9 @@ MB = 1 << 20
 SUM_TIMEOUT_S = 600   # the remote sha256sum of a big file
 HASH_KEEP = 200   # local file hashes kept
 SIZE_TIMEOUT_S = 90   # the dry run that sizes a copy's delta
+HEAD_TIMEOUT_S = 20   # the unauthenticated check that a file's origin is public
+FETCH_TIMEOUT_S = 3600   # the target box's download of a public file (curl's own limit; ssh's is a little longer)
+HF_SNAPSHOT = re.compile(r"/(models|datasets)--([^/]+)/snapshots/([^/]+)/(.+)$")   # a Hugging Face hub cache path
 BULK_MB, RATE_KBPS, SLOTS, SLICE_S = 50, 250, 1, 600
 YIELDED = -1000   # _retrying: the copy stopped at the end of its slice and resumes in turn (no exit code is this)
 YIELD_GRACE_S = 30   # an rsync told to stop gets this long to write its partial file before it is killed
@@ -88,7 +101,8 @@ def env(cfg: dict | None) -> dict[str, str]:
            ENV_SLOTS: str(int(util.num_in(c.get("slots", SLOTS), 1, 64, SLOTS))),
            ENV_BULK: str(int(util.num_in(c.get("bulk_mb", BULK_MB), 0, 10 ** 7, BULK_MB))),
            ENV_RATE: str(int(util.num_in(c.get("rate_kbps", RATE_KBPS), 0, 10 ** 7, RATE_KBPS))),
-           ENV_SLICE: str(int(util.num_in(c.get("slice_s", SLICE_S), 0, 10 ** 7, SLICE_S)))}
+           ENV_SLICE: str(int(util.num_in(c.get("slice_s", SLICE_S), 0, 10 ** 7, SLICE_S))),
+           ENV_PUBLIC: "1" if str(c.get("public_fetch", True)).strip().lower() in ("1", "true", "on", "yes") else "0"}
     sites = c.get("sites")
     sites = {str(k): [h for h in v if isinstance(h, str)] for k, v in sites.items() if isinstance(v, list)} \
         if isinstance(sites, dict) else {}
@@ -307,21 +321,89 @@ def local_sha(path: str) -> str:
     return h.hexdigest()
 
 
+def _ssh_run(ssh: list[str], host: str, words: list[str], timeout: float) -> subprocess.CompletedProcess | None:
+    """`words` run on `host` (BatchMode, no agent forwarding, no stdin); None when ssh could not run or timed out."""
+    try:
+        return subprocess.run([*ssh, "-n", "-a", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o",
+                               f"ConnectTimeout={TRUST_CONNECT_S}", host, shlex.join(words)],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def remote_sums(ssh: list[str], host: str, paths: list[str]) -> dict[str, str]:
     """{path: sha256} of the files among `paths` that exist on `host` (one ssh call); {} when it cannot be asked."""
-    try:
-        out = subprocess.run([*ssh, "-n", "-a", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o",
-                              f"ConnectTimeout={TRUST_CONNECT_S}", host, shlex.join(["sha256sum", "--", *paths])],
-                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=SUM_TIMEOUT_S).stdout
-    except (OSError, subprocess.SubprocessError):
+    if (done := _ssh_run(ssh, host, ["sha256sum", "--", *paths], SUM_TIMEOUT_S)) is None:
         return {}
+    out = done.stdout
     return {p: h for h, _, p in (line.partition("  ") for line in out.splitlines()) if p}
+
+
+def public_origin(path: str) -> str | None:
+    """The public URL a local file came from: the first line of a sidecar `<path>.url`, else the Hugging Face resolve
+    URL of a hub cache path (models-- or datasets--, under snapshots/<revision>/). Only http(s) URLs with no
+    user, password or query (nothing that carries a credential) count."""
+    url = None
+    try:
+        with open(path + ".url", encoding="utf-8") as f:
+            url = f.readline(2048).strip()
+    except (OSError, UnicodeDecodeError):
+        if m := HF_SNAPSHOT.search(os.path.abspath(path)):   # abspath: the cache's symlink, not the blob it points to
+            kind, repo, rev, rest = m.groups()
+            url = "/".join(["https://huggingface.co", *(["datasets"] if kind == "datasets" else []),
+                            repo.replace("--", "/"), "resolve", rev, urllib.parse.quote(rest)])
+    if not url:
+        return None
+    u = urllib.parse.urlsplit(url)
+    return url if u.scheme in ("http", "https") and u.hostname and not (u.username or u.password or u.query or u.fragment) else None
+
+
+class _KeepHead(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        new = super().redirect_request(*a, **kw)
+        if new:
+            new.method = "HEAD"   # urllib turns a redirected HEAD into a GET
+        return new
+
+
+def _head(url: str) -> int | None:
+    """The size in bytes of the file at `url` from an unauthenticated HEAD request (redirects followed; no token,
+    cookie or auth header is ever sent); None unless the answer is a plain 200 with a length."""
+    try:
+        with urllib.request.build_opener(_KeepHead).open(urllib.request.Request(url, method="HEAD"), timeout=HEAD_TIMEOUT_S) as r:
+            return int(r.headers["Content-Length"]) if r.status == 200 and r.headers.get("Content-Length") else None
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+
+
+# On the box: download to a temp file beside the destination, check the sha256, move it into place; any failure leaves nothing.
+FETCH_SCRIPT = (
+    'dst=$1; case "$dst" in */) f=$dst$4;; *) if [ -d "$dst" ]; then f=$dst/$4; else f=$dst; fi;; esac; '
+    't=$f.ttp-fetch.$$; trap \'rm -f "$t"\' EXIT; trap \'exit 1\' HUP TERM; '
+    'if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 20 -m "$5" -o "$t" "$2"; '
+    'elif command -v wget >/dev/null 2>&1; then wget -q -T 60 --tries=1 -O "$t" "$2"; else exit 127; fi && '
+    'echo "$3  $t" | sha256sum -c - >/dev/null 2>&1 && mv -f "$t" "$f"')
+
+
+def fetch_public(ssh: list[str], target: str, path: str, p: str, sha: str) -> bool:
+    """Whether the box `target` now holds local file `p` at `path`, downloaded there from its public origin
+    (see `public_origin`; the origin's size must match the file's) and checked against its sha256 `sha`; the bridge
+    carries only the ssh session. False when the file has no public origin or any step fails, and nothing is left on the box."""
+    if not (url := public_origin(p)) or _head(url) != os.path.getsize(p) or path.startswith("~"):
+        return False
+    done = _ssh_run(ssh, target, ["sh", "-c", FETCH_SCRIPT, "sh", path or "./", url, sha, os.path.basename(p), str(FETCH_TIMEOUT_S)],
+                    FETCH_TIMEOUT_S + 120)
+    if done is not None and done.returncode == 0:
+        return True
+    print(f"ttp copy: {target} could not fetch {p} from its public origin; copying it", file=sys.stderr, flush=True)
+    return False
 
 
 def already_there(tool: str, args: list[str], ops: list[int], ssh: list[str], bulk: int) -> list[str] | None:
     """For an upload of local files, `args` without each source over `bulk` MB that is already on the
-    destination with the same sha256 (skipped) or, for rsync, on a host of its site at the same path (copied box-to-box from there,
-    which uses no bridge); None when no source is left to send. A reroute that fails leaves its file in `args`."""
+    destination with the same sha256 (skipped), or, for rsync, on a host of its site at the same path (copied box-to-box from there,
+    which uses no bridge), or a public file the destination fetches itself (`fetch_public`; config copy.public_fetch);
+    None when no source is left to send. A reroute that fails leaves its file in `args`."""
     dst = args[ops[-1]]
     target, path = dst.split(":", 1)
     big = {i: args[i] for i in ops[:-1] if os.path.isfile(args[i]) and os.path.getsize(args[i]) > bulk * MB}
@@ -351,6 +433,9 @@ def already_there(tool: str, args: list[str], ops: list[int], ssh: list[str], bu
                       file=sys.stderr, flush=True)
                 done.add(i)
                 break
+        if i not in done and _setting(ENV_PUBLIC, 1) and fetch_public(ssh, target, path, p, sha):
+            print(f"ttp copy: {target} fetched {p} from its public origin (same sha256); not copying it", file=sys.stderr, flush=True)
+            done.add(i)
     return None if done.issuperset(ops[:-1]) else [a for k, a in enumerate(args) if k not in done]
 
 
