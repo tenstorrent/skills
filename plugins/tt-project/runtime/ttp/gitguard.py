@@ -504,7 +504,8 @@ def notes_commit(globals_: list[str], rest: list[str], base: str) -> bool:
 
 def notes_add(globals_: list[str], rest: list[str], base: str) -> bool:
     """`git add [-f] [--] <paths>`, the staging step of a new notes file that `commit --only` then commits: no
-    other option (-A, -u, -p, --pathspec-from-file ...), every path a literal one under notes_commit's rules."""
+    other option (-A, -u, -p, --pathspec-from-file ...), every path a literal file (never a folder, which would
+    stage all under it) under notes_commit's rules."""
     cwd = _git_cwd(globals_)
     if cwd is None:
         return False
@@ -512,7 +513,8 @@ def notes_add(globals_: list[str], rest: list[str], base: str) -> bool:
     opts = rest[:dashes]
     if any(a not in ("-f", "--force") and a.startswith("-") for a in opts):
         return False
-    return _notes_paths([a for a in opts if not a.startswith("-")] + rest[dashes + 1:], cwd, base)
+    paths = [a for a in opts if not a.startswith("-")] + rest[dashes + 1:]
+    return not any(os.path.isdir(os.path.join(cwd, a)) for a in paths) and _notes_paths(paths, cwd, base)
 
 
 def _git_cwd(globals_: list[str]) -> str | None:
