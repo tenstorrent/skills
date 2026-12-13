@@ -3647,11 +3647,11 @@ def _note_find_peer(a, me: Project) -> str | None:
 def _note_queued_line(a, place, text: str, sent: str, me_name: str) -> None:
     """What `ttp note --to` prints for a note that waits in this project's outbox."""
     from . import upstream
-    normal, urgent = upstream.note_limits(me_name)
+    normal, urgent, top = upstream.note_limits(me_name)
     if upstream.is_urgent(a.severity, text):
         print(f"note for {a.to} queued: number {place} in this project's outbox, ahead of the normal notes: this "
-              f"project already filed {urgent} replies and high-severity notes in the last hour (their own "
-              f"allowance `notes.urgent_per_hour`, apart from the {normal} others); its daemon files it as "
+              f"project's allowance of replies and high-severity notes is spent (`notes.urgent_per_hour` {urgent} "
+              f"an hour, of which `notes.high_per_hour` {top} high-severity; apart from the {normal} others); its daemon files it as "
               f"{upstream.note_id(a.to, text)} when that allows{sent}. Nothing to wait for: keep working")
         return
     print(f"note for {a.to} queued: number {place} in this project's outbox (other projects get at most "

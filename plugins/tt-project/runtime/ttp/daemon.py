@@ -16876,7 +16876,8 @@ class Daemon:
                         (now, "daemon", "observation", "low",
                          f"{len(stuck)} note(s) of this project's workers to {to} have waited over "
                          f"{upstream.OUTBOX_STUCK_S // 3600} h in its outbox: other projects get at most "
-                         f"{upstream.note_limits(self.p.name)[0]} of its notes an hour (`notes.per_hour`) and {left} wait. They are filed in "
+                         f"{upstream.note_limits(self.p.name)[0]} of its notes an hour (`notes.per_hour`; "
+                         f"replies and high ones `notes.urgent_per_hour`) and {left} wait. They are filed in "
                          f"order as the limit allows; a worker sending this many notes may be looping.",
                          "queued"))
 

@@ -26,7 +26,8 @@ gets it as an `upstream_note` event marked as another project's worker's data, n
 message, an approval or an answer. Identical text to the same project is filed once, and a project
 files at most `notes.per_hour` addressed notes an hour (NOTES_PER_HOUR unset), so a looping worker cannot flood the inbox.
 A reply (`--reply`) or a high-severity note is never held by that limit: it is filed at once on an allowance of its own,
-`notes.urgent_per_hour` an hour (URGENT_NOTES_PER_HOUR unset), the loop guard.
+`notes.urgent_per_hour` an hour (URGENT_NOTES_PER_HOUR unset), the loop guard, of which at most `notes.high_per_hour`
+(HIGH_NOTES_PER_HOUR unset) are high-severity ones.
 A note past that limit is not refused: it waits in the project's outbox (state/OUTBOX_FILE) and the
 project's daemon files it, in order, as the limit allows; one that waits OUTBOX_STUCK_S is reported
 to its coordinator once, and only a full outbox (OUTBOX_MAX notes) refuses a note.
@@ -98,6 +99,7 @@ LOCAL = "@here"             # the cursor's key for this machine's inbox (never a
 LOCAL_TO = "@here-to"       # and for a project that reads only the notes addressed to it
 NOTES_PER_HOUR = 30         # addressed notes one project may file an hour (`notes.per_hour`)
 URGENT_NOTES_PER_HOUR = 60  # replies and high-severity ones it may file an hour on top of that (`notes.urgent_per_hour`): they never queue
+HIGH_NOTES_PER_HOUR = 15    # of those, the high-severity ones (`notes.high_per_hour`)
 REPEAT_S = 86400            # a task's note naming the same note ids as one it sent this recently is a repeat
 NOTE_SEVERITIES = ("low", "normal", "high")
 FORWARD_EVERY_S = 60        # how often a daemon looks for notes to send on to other machines
@@ -316,14 +318,16 @@ def reply_of(text) -> str | None:
     return m.group(1) if m else None
 
 
-def note_limits(source: str) -> tuple[int, int]:
-    """(normal, urgent) notes an hour project `source` may file: its `notes.per_hour` and `notes.urgent_per_hour`
-    (its own value, else the account's), each a whole number from 1, else NOTES_PER_HOUR and URGENT_NOTES_PER_HOUR."""
+def note_limits(source: str) -> tuple[int, int, int]:
+    """(normal, urgent, high) notes an hour project `source` may file: its `notes.per_hour`, `notes.urgent_per_hour`
+    (replies and high-severity notes) and `notes.high_per_hour` (the high-severity ones among those), its own value
+    else the account's, each a whole number from 1, else NOTES_PER_HOUR, URGENT_NOTES_PER_HOUR, HIGH_NOTES_PER_HOUR."""
     e = project.load_registry().get("projects", {}).get(source)
     cfg = project.settings_at(project.Project(e["dir"]).base) if isinstance(e, dict) and e.get("dir") else project.layered({})
     got = cfg.get("notes") if isinstance(cfg.get("notes"), dict) else {}
     ok = lambda v, d: v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else d
-    return ok(got.get("per_hour"), NOTES_PER_HOUR), ok(got.get("urgent_per_hour"), URGENT_NOTES_PER_HOUR)
+    return (ok(got.get("per_hour"), NOTES_PER_HOUR), ok(got.get("urgent_per_hour"), URGENT_NOTES_PER_HOUR),
+            ok(got.get("high_per_hour"), HIGH_NOTES_PER_HOUR))
 
 
 def is_urgent(severity: str, text: str) -> bool:
@@ -370,10 +374,13 @@ def send(source: str, task: int | None, to: str, text: str, severity: str = "nor
         # A reply or high-severity note has an allowance of its own (the urgent limit, the record's `lane`) beside the
         # normal limit of the others, so an answer, a hold or a stop is filed at once while the others wait.
         high = sender != "daemon" and is_urgent(severity, text)
-        if sender != "daemon" and sum(1 for n in notes if n.get("to") and n.get("project") == source
-                                      and n.get("from") != "daemon" and (n.get("lane") == "high") == high
-                                      and now - float(n.get("ts") or 0) < HOUR_S) >= note_limits(source)[high]:
-            return "limited"
+        if sender != "daemon":
+            lane = [n for n in notes if n.get("to") and n.get("project") == source and n.get("from") != "daemon"
+                    and (n.get("lane") == "high") == high and now - float(n.get("ts") or 0) < HOUR_S]
+            normal, urgent, top = note_limits(source)
+            if len(lane) >= (urgent if high else normal) or (
+                    severity == "high" and sum(1 for n in lane if n.get("severity") == "high") >= top):
+                return "limited"
         f.write((json.dumps({"ts": now, "project": source, "host": project.hostname(), "task": task,
                              "from": "daemon" if sender == "daemon" else "worker", "to": to, "severity": severity if severity in NOTE_SEVERITIES
                              else "normal", **({"lane": "high"} if high else {}), "title": title, "spec": text, "fp": fp, **({"at": at} if at else {}),
