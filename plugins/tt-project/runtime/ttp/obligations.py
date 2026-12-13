@@ -1874,23 +1874,38 @@ def _auto_attach(p, o: dict, tid: int, mid: int, now: float) -> None:
 
 
 # Words by which an obligation's text names a landing or a branch: its owner ending done does not prove it.
-_NAMES_LANDING = re.compile(r"(?i)\b(?:land(?:s|ed|ing)?|push(?:es|ed)?|merged|deployed|live|(?:is|are) on"
-                            r"|on [\w.-]+/[\w./-]+)\b")
+_NAMES_LANDING = re.compile(r"(?i)\b(?:land(?:s|ed)?\b|pushed|merged|deployed|(?:is|are|goes|go) live\b"
+                            r"|(?:is|are) on (?:main|master)\b|on [\w.-]+/[\w./-]+)")
+# Words by which it names a time it is due by: its owner ending done after that time does not prove it.
+_NAMES_DEADLINE = re.compile(r"(?i)\bby (?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b|today|tonight|tomorrow|noon|midnight"
+                             r"|eod\b|end of)")
 
 
 def _unproven(db, o: dict, tids, now: float) -> bool:
-    """True when owners `tids` ending done does not prove `o`, which then stays owed, marked as waiting for
-    the owner's own receipt or evidence (`unverified`, shown by lines()). It proves a plain deliverable; one
-    whose text names a landing or a branch only through a landed commit recorded for one of them
-    (landed.recorded: push queue, detached push or supersession records) or an owner's own receipt."""
+    """True when owners `tids` ending does not prove `o`, which then stays owed, marked as waiting for the
+    owner's own receipt or evidence (`unverified`, shown by lines()). Their ending proves a plain deliverable,
+    unless the obligation was reopened after it; one whose text names a landing or a branch only with a
+    landed commit recorded for one of them (landed.recorded: push queue, detached push or supersession
+    records), and one naming a time it is due by only if they ended by its due. An owner's own receipt
+    proves it."""
     from . import landed
-    if not _NAMES_LANDING.search(o["text"]) or any(own.get("receipt") for own in o["owners"].values()) \
-            or any(landed.recorded(db, int(t))[0] for t in tids):
+    if any(own.get("receipt") for own in o["owners"].values()):
         return False
-    why = (f"#{', #'.join(map(str, tids))} ended done, but no landed commit is recorded for what it names; "
-           f"waits for the owner's own receipt or evidence")
-    if (o.get("unverified") or {}).get("why") != why:
-        o["unverified"] = {"at": now, "task": int(tids[0]), "evidence": "ended done", "why": why}
+    rows = db.q(f"SELECT updated FROM tasks WHERE id IN ({','.join('?' * len(tids))})", [int(t) for t in tids])
+    ended, due = max((float(r["updated"] or 0) for r in rows), default=0.0), (o.get("promise") or {}).get("due")
+    ids = "#" + ", #".join(map(str, tids))
+    if o.get("reopened") and ended <= o["reopened"][-1]["at"]:
+        why = f"it was reopened after {ids} ended"
+    elif _NAMES_LANDING.search(o["text"]) and not any(landed.recorded(db, int(t))[0] for t in tids):
+        why = f"{ids} ended, but no landed commit is recorded for what it names"
+    elif due and _NAMES_DEADLINE.search(o["text"]) and ended > due:
+        why = f"{ids} ended after the due time it names"
+    else:
+        return False
+    why += "; waits for the owner's own receipt or evidence"
+    mark = o.get("unverified") or {}
+    if mark.get("why") != why and mark.get("evidence") in (None, "owner ended"):   # a receipt's own mark stays
+        o["unverified"] = {"at": now, "task": int(tids[0]), "evidence": "owner ended", "why": why}
     return True
 
 

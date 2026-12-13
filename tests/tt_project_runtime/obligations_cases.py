@@ -670,7 +670,7 @@ def test_a_claim_naming_a_branch_is_received_by_its_done_owner_only_once_a_lande
     plain = p.db.add_task("post the table", "s", kind="work", tier="light")
     lines = ob.record_claims(p, [(out, "c1", [
         {"text": "both changes are on team/feature by 02:00", "task": tid, "due": now + 7200},
-        {"text": "the table is posted", "task": plain, "due": now + 7200}])], {}, now=now)
+        {"text": "the landing page push notifications are posted", "task": plain, "due": now + 7200}])], {}, now=now)
     oid, poid = (ln.split()[1] for ln in lines)
     p.db.update_task(tid, status="done")
     p.db.update_task(plain, status="done")
@@ -702,6 +702,32 @@ def test_an_order_naming_a_landing_is_not_kept_by_its_done_owner_until_it_landed
            ("m1.json", tid, "d" * 40, "origin/work", _t.time()))
     check(_t.time() + 120)
     assert ob.get(p.db, oid)["receipt"] is not None
+
+
+def test_a_claim_reopened_after_its_done_owner_or_naming_a_due_time_it_missed_stays_owed(env, monkeypatch):
+    """_unproven: the coordinator reopening a claim its done owner closed holds; the same done never files it
+    again. A claim naming a time it is due by is not proven by an owner that ended after it."""
+    from ttp import coordinator as coord
+    from ttp import obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    out = p.db.post("out", "the table is posted, the summary by 02:00", chat="c1", kind="reply")
+    late = p.db.add_task("post the summary", "s", kind="work", tier="light")
+    lines = ob.record_claims(p, [(out, "c1", [
+        {"text": "the table is posted", "task": tid, "due": now + 7200},
+        {"text": "the summary is posted by 02:00", "task": late, "due": now + 300}])], {}, now=now)
+    oid, loid = (ln.split()[1] for ln in lines)
+    p.db.update_task(tid, status="done")
+    check(now + 600)
+    assert ob.get(p.db, oid)["receipt"]["evidence"] == f"#{tid} ended done"
+    assert coord.apply(p, [{"type": "obligation", "key": oid, "why": "reopen: the table was never posted"}]) == []
+    check(now + 700)
+    o = ob.get(p.db, oid)
+    assert o["receipt"] is None and "reopened after" in o["unverified"]["why"]
+    p.db.update_task(late, status="done")
+    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (now + 900, late))
+    check(now + 1000)
+    o = ob.get(p.db, loid)
+    assert o["receipt"] is None and "ended after the due time it names" in o["unverified"]["why"]
 
 
 def test_the_coordinator_reopens_an_obligation_received_by_mistake_and_refuses_an_unknown_key(env, monkeypatch):
