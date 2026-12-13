@@ -126,7 +126,7 @@ unprofiled totals reconcile (the worker prompt says so). Send back a profile rep
   `--order-end-msg <id>` for a later user or owner message that ended it; an
   `--expires` passing never lifts it). That undo is refused on the entry's machine and on this host,
   unless it is `ssh <alias> ...` or the entry names where it runs (`ttp machines change add|edit
-  --undo-on <alias>`, recorded with who set it). `ttp guards` lists them; `ttp stats --guards` counts fires per rule
+  --undo-on <alias>`: the coordinator or user only, recorded with who set it). `ttp guards` lists them; `ttp stats --guards` counts fires per rule
   and model; only the user sets `guards.off`. A read-only GitHub API script the draft check refuses
   runs once its sha256 is in `guards.readonly_api_scripts` (set by the coordinator or user, never a
   worker; an edit needs a new hash). Details in the guide.

@@ -800,12 +800,16 @@ def test_change_edit_measures_a_later_message_from_since_and_records_undo_on(env
                    order_end={"words": "put the fan floor back to default", "msg": later})
     with pytest.raises(ValueError, match="no machine"):
         ml.edit_change(c["id"], p.name, undo_on="box-zz", now=now + 20)
+    monkeypatch.setenv("TTP_TASK", "7")   # a task's run cannot free a user-ordered undo
+    with pytest.raises(ValueError, match="coordinator's or the user's"):
+        ml.edit_change(c["id"], p.name, undo_on="box-a", now=now + 20)
+    monkeypatch.delenv("TTP_TASK")
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
     monkeypatch.chdir(p.root)
     cli.main(["machines", "change", "edit", str(c["id"]), "--undo-on", "BOX-A"])
     assert "edited" in capsys.readouterr().out
     got = next(x for x in ml.changes() if x["id"] == c["id"])
-    assert (got["undo_on"], got["undo_on_by"], got["order_end"]["msg"]) == ("box-a", p.name, later)
+    assert (got["undo_on"], got["undo_on_by"], got["order_end"]["msg"]) == ("box-a", f"{p.name} (user)", later)
 
 def test_user_undo_leaves_a_change_that_is_not_user_ordered_unchanged(env):
     from ttp import machine_ledger as ml, ruleguard

@@ -304,7 +304,7 @@ def add_change(alias: str, what: str, undo: str, by: str, expires: Any = None, u
               "probe": probe or None, **({"until_task": int(until_task)} if until_task else {}),
               **({"test": True} if test else {}), **({"since": float(since)} if since is not None else {}),
               **({"auto_undo": True} if auto_undo else {}), **(extra or {}),
-              **({"undo_on": undo_on_alias(undo_on), "undo_on_by": by} if undo_on else {})}
+              **({"undo_on": undo_on_alias(undo_on), "undo_on_by": _undo_on_by(by)} if undo_on else {})}
     if order_end:
         fields["order_end"] = check_order_end(project, fields.get("user_msg"), now=now, where=where,
                                               made=fields.get("since", now), **order_end)
@@ -327,12 +327,21 @@ ORDER_WORDS_MIN = 8   # --order-ends words shorter than this name no end
 
 
 def undo_on_alias(name: str) -> str:
-    """The `ttp machines list` alias `--undo-on` names (machines.aliases_named); refuses none or several."""
+    """The `ttp machines list` alias `--undo-on` names (machines.aliases_named); refuses none or several, and
+    a task's run: it frees a user-ordered undo elsewhere, so only the coordinator or the user sets it."""
+    if os.environ.get("TTP_TASK"):
+        raise ValueError("--undo-on is the coordinator's or the user's: a task's run cannot free a user-ordered undo")
     named = machines.aliases_named(name, machines.load())
     if len(named) != 1:
         raise ValueError(f"--undo-on {name!r} names {'no machine' if not named else 'several machines'} in "
                          f"`ttp machines list`: give its alias")
     return named.pop()
+
+
+def _undo_on_by(by: str) -> str:
+    """Who sets an `undo_on`: project `by` and the run's role, coordinator or user."""
+    from . import coordtools
+    return f"{by} ({'coordinator' if os.environ.get(coordtools.ROLE_ENV) == 'coordinator' else 'user'})"
 
 
 def check_order_end(p, user_msg, words: str = "", at: Any = None, probe: str | None = None,
@@ -839,7 +848,7 @@ def edit_change(cid: int, by: str, what: str | None = None, undo: str | None = N
                                            made=cur.get("since", cur.get("added")),
                                            **order_end)
     if undo_on:
-        new["undo_on"] = undo_on_alias(undo_on)
+        new.update(undo_on=undo_on_alias(undo_on), undo_on_by=_undo_on_by(by))
     if not new:
         raise ValueError("say what to change: --what, --undo, --expires, --until-probe, --until-task, --auto-undo, "
                          "--order-ends or --undo-on")
@@ -875,7 +884,7 @@ def _edit(f: dict, where=None, dry: bool = False, request: str | None = None) ->
             raise ValueError(f"no machine change #{cid}")
         if request and any(e.get("request") == request for e in c.get("edits") or [] if isinstance(e, dict)):
             return c   # applied already (a daemon killed before it removed the request)
-        if c.get("closed") and not set(new) <= {"order_end", "undo_on"}:   # closing keeps a user-ordered undo refused
+        if c.get("closed") and not set(new) <= {"order_end", "undo_on", "undo_on_by"}:   # closing keeps a user-ordered undo refused
             raise ValueError(f"machine change #{cid} is closed; record a new one with `ttp machines change add`"
                              f" (only --order-ends or --undo-on may still go on it)")
         if c.get("kind") == POWER_CYCLE and set(new) - {"what"}:
@@ -908,8 +917,6 @@ def _edit(f: dict, where=None, dry: bool = False, request: str | None = None) ->
         if "expires" in was or reprobe or {"undo", "auto_undo"} & set(was):
             for k in AUTO_UNDO_STATE:   # a new undo or end gets its tries afresh (its runs stay in the history)
                 c.pop(k, None)
-        if "undo_on" in was:
-            c["undo_on_by"] = by
         if "order_end" in was:   # a new order end is judged afresh
             c.pop("order_ended_at", None)
             c.pop("order_end_evidence", None)

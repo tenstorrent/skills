@@ -13850,8 +13850,8 @@ def _machine_change(a) -> None:
         die("run it inside a project, or say whose change it is: --by <project>")
     task = os.environ.get("TTP_TASK")
     tid = int(task) if task and task.isdigit() else None
-    if a.power_cycle_at and (a.undo or a.expires or a.until_probe or a.until_task or a.auto_undo):
-        die("a power cycle needs no --undo, --expires, --until-probe, --until-task or --auto-undo: it closes itself "
+    if a.power_cycle_at and (a.undo or a.expires or a.until_probe or a.until_task or a.auto_undo or a.undo_on):
+        die("a power cycle needs no --undo, --undo-on, --expires, --until-probe, --until-task or --auto-undo: it closes itself "
             "after its time")
     if a.expires and a.until_task:
         die("give --until-task without --expires: it ends with the task, at the latest after 7 days")
