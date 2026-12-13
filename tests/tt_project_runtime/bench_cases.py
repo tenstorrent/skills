@@ -2937,6 +2937,8 @@ def test_harbor_trial_slot_renews_a_dropped_ticket(env, monkeypatch, run_bound):
         monkeypatch.setenv("TTP_RUN_DIR", str(run))
     else:
         monkeypatch.delenv("TTP_RUN_DIR", raising=False)
+    # Host load must open no extra slot: the waiter may only take the holder's freed one.
+    monkeypatch.setattr(harborslice, "gate", lambda *args: 0)
     holder = harborslice.slot(home, {"concurrency": 1})
 
     def waiter():
