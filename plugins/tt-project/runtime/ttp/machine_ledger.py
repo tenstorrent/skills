@@ -84,7 +84,9 @@ off) asks the recording project's daemon to run the undo itself, model-free, onc
 auto-close judges it (_due: its until-probe passed PROBE_PASSES times in a row, or its --expires passed with no
 until-probe, or with one for an EXPIRY_UNDO_KINDS entry such as a spill host's quarantine). It fits a quick, idempotent undo that is safe to run unattended (remove a scratch dir, clear a
 hold). Add and edit refuse it (check_auto_undo) for a no-op undo (the auto-close covers it), an undo killscan
-flags (a kill by name or pattern), an until-probe that always exits 0, and an --until-task end. Before each run
+flags (a kill by name or pattern), an undo that runs the undo of a user-ordered change (ruleguard user_undo), an
+until-probe that always exits 0, and an --until-task end. A due entry whose undo user_undo refuses by then (the order
+came after it was recorded) is held, never run: it is recorded as given up and paged. Before each run
 the daemon records a claim under the lock (try, time, its pid); the undo then runs from the project's root with
 stdin from /dev/null, in a session and process group of its own, and is killed with its whole group after
 AUTO_UNDO_TIMEOUT_S. Exit 0 closes the entry ("auto-undo ok", closed_by `auto-undo`); 1, 75 or 255 (not yet,
@@ -1050,6 +1052,9 @@ def check_auto_undo(undo: Any, probe: Any = None, until_task: Any = None) -> Non
     if probe and ends.always_succeeds(str(probe)):
         raise ValueError("--auto-undo needs an until-probe that can say \"not yet\": this one always exits 0, so "
                          "the undo would run at once; end the test with `|| exit 1`")
+    from . import ruleguard
+    if why := ruleguard.undo_refusal(str(undo)):
+        raise ValueError(f"--auto-undo refuses this undo, which the daemon would run unattended: {why}")
     if until_task:
         raise ValueError("--auto-undo runs once an --until-probe passed or an --expires passed; an --until-task "
                          "end is paged instead: give the entry one of those ends, or leave out --auto-undo")
@@ -2408,9 +2413,13 @@ class Probes:
             claim = c.get("auto_undo_claim")
             if c.get("by") == self.p.name and isinstance(claim, dict) and c.get("id") not in self._undos:
                 self._settle_undo(int(c["id"]), claim, "interrupted", "", now)
+        from . import ruleguard
         for c in changes():
             cid = c.get("id")
             if c.get("by") != self.p.name or cid in self._undos or not auto_undo_due(c, now):
+                continue
+            if why := ruleguard.undo_refusal(str(c.get("undo") or "")):
+                self._hold_undo(int(cid), why, now)
                 continue
             why = auto_undo_paused(c, self.p, now)
             if why:   # waits, unpaged, until the pause or outage ends
@@ -2434,6 +2443,18 @@ class Probes:
             self._undos[int(cid)] = (proc, now, out, claim)
             self.log(f"machine change #{cid}: auto-undo try {claim['try']} of {AUTO_UNDO_TRIES} started "
                      f"(pid {proc.pid}): {claim['undo'][:200]}")
+
+    def _hold_undo(self, cid: int, why: str, now: float) -> None:
+        """Hold entry `cid`'s auto-undo, never run: it runs a user-ordered change's undo (ruleguard.undo_refusal).
+        It is recorded as given up, so route pages it with the reason and no run follows."""
+        with _locked():
+            doc = _read(LEDGER, {"next": 1, "changes": []})
+            c = next((c for c in doc.get("changes", []) if isinstance(c, dict) and c.get("id") == cid), None)
+            if c is None or c.get("auto_undo_claim") or c.get("auto_undo_failed"):
+                return
+            c["auto_undo_failed"] = {"at": now, "why": f"held, not run: {why}", "tail": ""}
+            _write(LEDGER, doc)
+        self.log(f"machine change #{cid}: auto-undo held, not run: {why[:300]}")
 
     def _claim_undo(self, cid: int, now: float) -> dict | None:
         """Record the run before it starts, under the lock, so a restart never runs it twice: the claim, or

@@ -5082,3 +5082,69 @@ def test_a_heal_self_fix_task_names_open_asks_on_its_check(env):
                    {"since": now - 7200, "last_rc": 1}, now, "the fix exited 1")
     spec = p.db.one("SELECT spec FROM tasks WHERE title LIKE 'Self-fix: heal check svc%'")["spec"]
     assert "May svc restart during the day?" in spec, spec
+
+
+def _user_ordered(ml, p, undo, now, **kw):
+    """A user-ordered change on box-a whose undo is `undo`, its order end not passed."""
+    msg = p.db.x("INSERT INTO messages(ts, direction, kind, text) VALUES (?, 'in', 'user', ?)",
+                 (now, "keep the recovery timer off until the soak is done"))
+    return ml.add_change("box-a", "recovery timer off", undo, p.name, expires="1h", now=now,
+                         extra={"user_msg": msg}, **kw)["id"]
+
+
+def test_auto_undo_add_and_edit_refuse_an_undo_that_runs_a_user_ordered_changes_undo(env):
+    """The ledger's user_undo guard covers the daemon's own run: add and edit refuse --auto-undo for an undo that
+    runs a guarded entry's undo, one step of a chain included; an unrelated undo passes, and so does the same undo once the order's end has passed."""
+    from ttp import machine_ledger as ml
+    from ttp import machines as mm
+    p = make(env)
+    mm.add("box-a", tags="device")
+    t0 = time.time()
+    guarded = "fanctl reset --floor default"
+    ordered = _user_ordered(ml, p, guarded, t0)
+    for undo in (guarded, f"echo ok; {guarded}", f"ssh box-a '{guarded}'"):
+        with pytest.raises(ValueError, match=f"user_undo.*#{ordered}"):
+            _auto_change(ml, p, undo, t0)
+    assert [c["id"] for c in ml.changes()] == [ordered], "nothing else recorded"
+    plain = ml.add_change("box-a", "plain", guarded, p.name, expires="1h", now=t0)["id"]   # recorded only: no run
+    with pytest.raises(ValueError, match="user_undo"):
+        ml.edit_change(plain, p.name, auto_undo=True, now=t0)
+    auto = _auto_change(ml, p, "rm -rf /tmp/x", t0)
+    with pytest.raises(ValueError, match="user_undo"):
+        ml.edit_change(auto, p.name, undo=f"cd /; {guarded}", now=t0)
+    assert _change_entry(ml, auto)["undo"] == "rm -rf /tmp/x" and not _change_entry(ml, plain).get("auto_undo")
+    ml.edit_change(auto, p.name, undo="rm -rf /tmp/y", now=t0)
+    ml.edit_change(ordered, p.name, order_end={"words": "until the soak is done", "at": t0 + 1}, project=p, now=t0)
+    ml.Probes(p, log=lambda m: None).tick(t0 + 5)
+    assert _change_entry(ml, ordered).get("order_ended_at")
+    assert _auto_change(ml, p, guarded, t0 + 6), "its order ended: the undo may run"
+
+
+def test_a_due_auto_undo_that_runs_a_user_ordered_undo_is_held_paged_and_never_run(env, tmp_path):
+    """An order that came after the entry was recorded: at its due time the daemon holds the run (no process, no
+    claim), records it as given up with the reason, and pages its project; it stays held on later ticks."""
+    from ttp import machine_ledger as ml
+    from ttp import machines as mm
+    p = make(env)
+    mm.add("box-a", tags="device")
+    t0 = time.time()
+    ran = tmp_path / "ran"
+    undo = f"echo ran >> {ran}"
+    auto = _auto_change(ml, p, undo, t0)
+    _user_ordered(ml, p, undo, t0)
+    own = _user_ordered(ml, p, f"echo own >> {ran}", t0, auto_undo=True)   # a guarded entry's own auto-undo too
+    logs = []
+    probes = ml.Probes(p, log=logs.append)
+    due = t0 + 3601
+    for at in (due, due + 1, due + 4000):
+        _undo_round(probes, at)
+    c = _change_entry(ml, auto)
+    assert not ran.exists() and not probes._undos, "never run"
+    assert "auto_undo_claim" not in c and not c.get("closed") and "auto_undo_runs" not in c
+    assert c["auto_undo_failed"]["why"].startswith("held, not run: user_undo") and c["auto_undo_failed"]["at"] == due
+    assert _change_entry(ml, own)["auto_undo_failed"]["why"].startswith("held, not run: user_undo")
+    assert sum("held, not run" in m for m in logs) == 2
+    pages = {x["change"]: x for x in _overdue_pages(ml, due + 2)}
+    for cid in (auto, own):
+        assert pages[cid]["target"] == p.name
+        assert "auto-undo gave up (held, not run: user_undo" in pages[cid]["text"]
