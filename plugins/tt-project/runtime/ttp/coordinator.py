@@ -4643,8 +4643,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 every_s = sched.parse_every(a.get("every") or (old["every_s"] if old else "1d"))
                 if kind == "command" and payload.get("heal"):   # a kept block too: `healthy_every` >= `every`
                     spec = heal.validate(payload["heal"], f"schedule_set {a.get('name')!r} rejected: `heal`", every_s)
-                    if enabled and a.get("heal") and heal.probe(spec) != heal.probe(heal.of(kept) or {}):
-                        verdict = heal.trial(p, a["name"], spec, f"schedule_set {a['name']!r} rejected")
+                    if enabled and a.get("heal") and heal.probe_fields(spec) != heal.probe_fields(heal.of(kept) or {}):
+                        verdict = heal.try_once(p, a["name"], spec, f"schedule_set {a['name']!r} rejected")
                         notes.append(f"schedule_set {a['name']!r}: its heal check ran once: {verdict}")
                 if str(a.get("every") or "").strip().isdigit():   # bare seconds: echo what was understood
                     notes.append(f"schedule_set {a['name']!r}: every {every_s} s")

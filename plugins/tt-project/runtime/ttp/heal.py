@@ -618,13 +618,13 @@ def check(spec: dict, state: dict, cwd: str, env: dict | None = None) -> tuple[i
     return _cap_fix_result(spec, _shell(spec["check"], cwd, max(end - time.monotonic(), 1), env))
 
 
-def probe(spec: dict) -> dict:
+def probe_fields(spec: dict) -> dict:
     """The fields of a validated block that decide what its check runs: a change to any of them is a new probe."""
     keys = ("check", "preset", "timeout_s", *PRESET_FIELDS.get(spec.get("preset") or "", ()))
     return {k: spec.get(k) for k in keys}
 
 
-def trial(p: Any, name: str, spec: dict, where: str) -> str:
+def try_once(p: Any, name: str, spec: dict, where: str) -> str:
     """Run a new or changed check once, as the schedule runner does (its cwd, env and timeout), and return
     its verdict; an exit outside 0, 1 and UNKNOWN_RCS (a broken probe: a missing command, a timeout)
     raises ValueError naming the exit code and its last output line. A box a live realtime stream holds
