@@ -800,8 +800,11 @@ def run(tool: str, args: list[str]) -> int:
             print(f"ttp copy: sending {delta:.1f} MB of a larger tree rate capped, without the bridge copy lane's slot",
                   file=sys.stderr, flush=True)
     tries = TRIES if tool == "rsync" and not stdin_list else 1
-    if upload:
-        route = (ssh, route[1], args[ops[-1]].split(":", 1)[1] or ".")
+    if tries == 1:   # a copy that cannot resume is not run again after a cut
+        route = None
+    elif upload and len(ops) == 2:   # one source: where its partial file lands on the far side
+        dst, src = args[ops[-1]].split(":", 1)[1], os.path.basename(args[ops[0]])
+        route = (ssh, route[1], dst + src if dst.endswith("/") and src else dst or None)
     if not queue:
         return _retrying(argv, tries, route=route)
     slice_s = _setting(ENV_SLICE, SLICE_S)

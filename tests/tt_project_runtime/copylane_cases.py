@@ -438,7 +438,7 @@ def _cut_stubs(tmp_path, monkeypatch, rcs, probe_fails, cut_s=0.0, **setting):
     ssh = tmp_path / "stubs" / "ssh"
     ssh.write_text(ssh.read_text() + f'''case "$*" in
 *" true") echo p >> {tmp_path}/probes.log; [ "$(wc -l < {tmp_path}/probes.log)" -gt {probe_fails} ]; exit;;
-*" du -sk "*) printf '40960\\tx\\n'; exit 0;;
+*" du -sk "*) echo "$*" >> {tmp_path}/du.log; printf '40960\\tx\\n'; exit 0;;
 esac
 ''')
     sleeps: list[float] = []
@@ -461,9 +461,10 @@ def test_copy_lane_waits_for_the_route_after_cuts_and_resumes_with_a_line_each(t
     from ttp import copylane
     log, sleeps = _cut_stubs(tmp_path, monkeypatch, rcs=(255, 255, 0), probe_fails=4)
     (tmp_path / "f").write_text("x")
-    assert copylane.run("rsync", ["-a", str(tmp_path / "f"), "bridge-box:/dst/f"]) == 0
+    assert copylane.run("rsync", ["-a", str(tmp_path / "f"), "bridge-box:/dst/"]) == 0
     assert len(_lane_calls(log)) == 3 and all("--partial" in c for c in _lane_calls(log))
     assert sum(sleeps) == 40 and (tmp_path / "probes.log").read_text().count("p") == 6   # 4 refused, then both cuts answered
+    assert {ln.split()[-1] for ln in (tmp_path / "du.log").read_text().splitlines()} == {"/dst/f"}   # the file, not the folder
     err = capsys.readouterr().err.splitlines()
     assert [ln for ln in err if "resuming" in ln] == [
         "ttp copy: rsync cut (exit 255); bridge-box answers again after 40 s; resuming, try 2 (40 MB already there)",
@@ -474,6 +475,17 @@ def test_copy_lane_cuts_do_not_use_up_the_tries_a_failing_login_gets(tmp_path, m
     from ttp import copylane
     log, _ = _cut_stubs(tmp_path, monkeypatch, rcs=(255, 12, 255, 255, 30, 0), probe_fails=0)
     assert copylane.run("rsync", ["-a", "bridge-box:/f", "/d"]) == 0 and len(_lane_calls(log)) == 6
+
+
+def test_copy_lane_never_reruns_a_cut_copy_that_cannot_resume(tmp_path, monkeypatch):
+    from ttp import copylane
+    for tool, args in (("rsync", ["-a", "--files-from=-", "bridge-box:/f", "/d"]), ("scp", ["bridge-box:/f", "/d"])):
+        log, _ = _cut_stubs(tmp_path, monkeypatch, rcs=(255, 0), probe_fails=0)
+        if tool == "scp":
+            (tmp_path / "stubs" / "scp").write_text((tmp_path / "stubs" / "rsync").read_text())
+            (tmp_path / "stubs" / "scp").chmod(0o755)
+        assert copylane.run(tool, args) == 255 and len(_lane_calls(log)) == 1 and not (tmp_path / "probes.log").exists()
+        log.unlink()
 
 
 def test_copy_lane_a_login_that_fails_at_once_stops_after_three_tries_without_waiting(tmp_path, monkeypatch):
