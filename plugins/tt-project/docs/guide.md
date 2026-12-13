@@ -5387,6 +5387,12 @@ Workers can read Slack links you paste, using your Slack connector if you have o
   for `ttp drain` (listed, waited for with `--jobs`, recorded as interrupted with `--reboot`), so a
   planned host cycle does not cut it midway; a claim whose supervisor is gone, from an earlier boot
   or past its limit does not. Every run goes to `state/host-run.jsonl`.
+  A coordinator with no shell (Cursor ask mode, the chat provider, Codex without hooks, read-only
+  tools) runs an allowed command with the `host_run` action: `argv` (a list or one string), optional
+  `detach`, `timeout_s` and `remove_entry`. The daemon applies the same allowlist, lock wrapper and limits;
+  a command no entry allows is a rejected action. The run is logged with `by` coordinator and the turn;
+  its exit code and output tail reach the next digest. `remove_entry` then drops only the entry equal
+  to `argv`, as a config write by the coordinator (a list the user set is left alone, and the receipt says so).
 - No run writes under the account's credential folders. Before any tool call, the hook
   (pathguard.py) refuses a create, change, move, chmod or delete under `~/.ssh`, gh's config dir
   (`~/.config/gh` or `$GH_CONFIG_DIR`), `~/.git-credentials`, `~/.netrc`, `~/.aws`,

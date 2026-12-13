@@ -215,7 +215,7 @@ from .providers.base import NULL_OPERATIONS, normalize_action
 
 ACTION_TYPES = ("reply", "task_add", "task_update", "ask_user", "resolve", "notify", "memory_add", "memory_forget",
                 "charter_update", "schedule_set", "config_set", "resource_pause", "observation_mute", "pr_approve",
-                "sweep", "obligation", "self_change", "look", "noop")
+                "sweep", "obligation", "self_change", "look", "host_run", "noop")
 
 # A deferred task's `start_after`: `now`, a delay (`90m`, `3d`) or an ISO date or time (in the
 # project's home zone unless it names one). Plain character classes, so every provider's schema engine takes it.
@@ -262,6 +262,8 @@ ACTIONS_SCHEMA: dict[str, Any] = {
             "reviews": {"type": "array", "items": {"type": "integer"}}, "audience": {"type": "string"}, "section": {"type": "string"}, "name": {"type": "string"},
             "every": {"type": "string"}, "at": {"type": "string"}, "enabled": {"type": "boolean"},
             "command": {"type": "string"}, "timeout_s": {"type": "number"},
+            "argv": {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
+            "detach": {"type": "boolean"}, "remove_entry": {"type": "boolean"},
             "rewake_after_h": {"type": ["number", "null"]}, "debounce_h": {"type": ["number", "null"]},
             "grace_min": {"type": ["number", "null"]},
             "budget_usd_run": {"type": ["number", "null"]},
@@ -4902,6 +4904,11 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     at = parse_start_after(str(a["at"]), tz=timefmt.home(p)) or time.time()
                     text = str(a.get("text") or "")
                     looks.add(db, at, text, a.get("precheck"), state=looks.snapshot(p, text, a.get("precheck")))
+            elif t == "host_run":   # an allowlisted runner.host_commands entry, run by the daemon (hostrun)
+                from . import hostrun
+                rid = hostrun.submit(p, a.get("argv"), turn, bool(a.get("detach")), a.get("timeout_s"),
+                                     bool(a.get("remove_entry")), key=key)
+                notes.append(f"host_run {rid} queued; its exit code and output tail reach your next digest")
             elif t in ("noop", None):
                 pass
             else:

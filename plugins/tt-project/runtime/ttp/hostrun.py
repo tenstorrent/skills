@@ -38,6 +38,7 @@ fence_problem's plain reason (exit 126), which the daemon also logs once at star
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -239,7 +240,8 @@ def timeout_of(p: Project) -> int:
 
 def _log(p: Project | Path, m: dict, rc: int | None, why: str, secs: float) -> None:
     line = {"ts": time.time(), "task": m.get("task"), "run": m.get("run"), "argv": m.get("argv"),
-            "rc": rc, "why": why, "secs": round(secs, 2)}
+            "rc": rc, "why": why, "secs": round(secs, 2),
+            **{k: m[k] for k in ("by", "turn", "rid") if m.get(k) is not None}}
     durable_append((p.state if isinstance(p, Project) else p) / LOG, json.dumps(line) + "\n")
 
 
@@ -388,6 +390,100 @@ def serve(p: Project, wait: bool = False) -> int:
         except OSError:
             pass
     return len(threads)
+
+
+PENDING_KV = "host_run_pending"   # coordinator requests whose receipt is not yet in the digest: id -> {argv, ...}
+
+
+def submit(p: Project, argv, turn=None, detach=False, timeout=None, remove_entry=False, key=None) -> str:
+    """The coordinator's `host_run` action: queue `argv` for the daemon without waiting (the receipt comes
+    from collect()). Refused with ValueError, naming what is missing, when no entry of config KEY allows it
+    or the daemon is fenced; the daemon re-checks the list itself when it runs it. `key` (the turn's action
+    index) names the request, so a turn applied again queues it once. Returns the request id."""
+    argv = shlex.split(argv) if isinstance(argv, str) else argv
+    if not (isinstance(argv, list) and argv and all(isinstance(w, str) and w for w in argv)):
+        raise ValueError("host_run needs argv: a non-empty list of words (or one string)")
+    ents, why = entries(p)
+    if not allowed(argv, ents):
+        raise ValueError(f"{shlex.join(argv)} is not allowed by config {KEY}{f' ({why})' if why else ''}: add "
+                         f"the entry with config_set first, then request it again")
+    if fenced := fence_problem(p):
+        raise ValueError(f"did not run: {fenced}")
+    if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
+        raise ValueError("timeout_s must be a positive number of seconds")
+    rid = hashlib.md5(str(key).encode()).hexdigest() if key else uuid.uuid4().hex
+    pending = p.db.kv(PENDING_KV, {})
+    pending = pending if isinstance(pending, dict) else {}
+    if rid in pending:
+        return rid
+    row = {"argv": argv, "detach": bool(detach), "remove_entry": bool(remove_entry), "turn": turn,
+           "ts": time.time()}
+    p.db.set_kv(PENDING_KV, {**pending, rid: row})   # first: a request never runs without its receipt due
+    write_json(p.state / QUEUE / f"{rid}.json", {"argv": argv, "by": "coordinator", "turn": turn, "rid": rid,
+                                                 "queued": time.time(), **({"timeout": timeout} if timeout else {}),
+                                                 **({"detach": True} if detach else {})})
+    return rid
+
+
+def collect(p: Project) -> int:
+    """Model-free, each daemon tick: for each coordinator host_run (kv PENDING_KV) that ended, one digest
+    event (id, exit code, clipped output tail) and, when it asked, the removal of its exact entry from KEY
+    as a config write by the coordinator. A run with no claim, request or answer past its limit is reported
+    lost. Returns how many receipts it filed."""
+    from . import configwho
+    db, folder = p.db, p.state / QUEUE
+    pending = db.kv(PENDING_KV, {})
+    if not isinstance(pending, dict) or not pending:
+        return 0
+    done = 0
+    for rid, row in list(pending.items()):
+        ans = folder / f"{rid}.out.json"
+        try:
+            out = json.loads(ans.read_text())
+        except (OSError, ValueError):
+            out = None
+        if not isinstance(out, dict):
+            gone = not any((folder / f"{rid}{x}").exists() for x in (".json", ".running", ".rc"))
+            if not (gone and time.time() - row.get("ts", 0) > QUEUE_WAIT_S):
+                continue
+            out = {"rc": UNKNOWN, "stderr": "ttp host-run: it left no answer (lost)\n"}
+        rc = out.get("rc")
+        tail = ((out.get("stdout") or "") + (out.get("stderr") or "")).strip()[-600:]
+        text = (f"host_run {rid} ({shlex.join(row['argv'])}) "
+                f"{'ended' if not out.get('detached') else 'ended (detached)'}: exit {rc}"
+                + (f"; output tail: {tail}" if tail else ""))
+        if row.get("remove_entry"):
+            text += "; " + _remove_entry(p, row["argv"], configwho)
+        db.x("INSERT INTO events(ts,source,kind,severity,text,status,data) VALUES(?,?,?,?,?,?,?)",
+             (time.time(), "daemon", "host_run_done", "normal", text, "queued",
+              json.dumps({"id": rid, "rc": rc, "turn": row.get("turn")})))
+        if not out.get("detached"):
+            ans.unlink(missing_ok=True)
+        pending.pop(rid)
+        db.set_kv(PENDING_KV, pending)
+        done += 1
+    return done
+
+
+def _remove_entry(p: Project, argv: list[str], configwho) -> str:
+    """Drop the one entry of config KEY that is exactly `argv` (a list of words, or its shlex string); any
+    other entry stays. Written as the coordinator's config write; a sentence for the receipt."""
+    top, sub = KEY.split(".")
+    raw = (p.raw_config().get(top) or {}).get(sub)
+    ents = raw if isinstance(raw, list) else []
+    keep = [e for e in ents if not _same(e, argv)]
+    if len(keep) == len(ents):
+        return "its entry was not in the list (nothing removed)"
+    by = configwho.by("coordinator", via="host_run remove_entry")
+    try:   # a list the user set is theirs: the config guard refuses a coordinator's change, as for config_set
+        p.set_config(KEY, keep, by=by) if keep else p.unset_config(KEY, by=by)
+    except (ValueError, RuntimeError) as e:
+        return f"its entry was not removed: {str(e)[:300]}"
+    return "its entry was removed from the list"
+
+
+def _same(e, argv: list[str]) -> bool:
+    return entry(e)[0] == list(argv)
 
 
 def request(p: Project, argv: list[str], wait_s: float | None = None, timeout: float | None = None,

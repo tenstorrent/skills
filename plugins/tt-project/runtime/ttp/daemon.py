@@ -3774,6 +3774,7 @@ class Daemon:
         try:
             from . import hostrun
             hostrun.serve(self.p)
+            hostrun.collect(self.p)
         except Exception:
             log(self.p, "serving ttp host-run requests failed\n" + traceback.format_exc())
         try:
