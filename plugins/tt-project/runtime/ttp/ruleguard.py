@@ -601,7 +601,7 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
                                                        for o in itertools.takewhile(lambda o: o[:1] == "-", a[1:])) else [])}
         if all(any(_runs_undo(ws[i:], st, (fed, kind), ran) for ws, fed, kind in words for i, w in enumerate(ws)
                    if os.path.basename(w) == os.path.basename(st[0][0])) for st in undo_steps(undo)) \
-                and not _other_machine(c, _hosts(runs, undo), text):
+                and not _other_machine(c, _runs_on(runs, undo), text):
             return (f"user_undo (the machine-change ledger): this runs the undo of user-ordered change "
                     f"#{c.get('id')} on {c.get('alias')} ({c.get('what')}), `{undo}`, which reverts what the user ordered; only the user's word "
                     f"undoes it, or the end their order named once it passed: record it with `ttp machines change "
@@ -610,7 +610,7 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
     return None
 
 
-def _hosts(runs: list, undo: str) -> set:
+def _runs_on(runs: list, undo: str) -> set:
     """Where `runs` (_commands_run) run, for an entry whose undo is `undo`: None this machine, "" one no word
     names: a Slurm submit's node, or the target of another launcher (pdsh, a cluster shell) that runs the undo's
     program from its arguments."""
