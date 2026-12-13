@@ -39,6 +39,7 @@ from .budget import estimate_cost, task_default_usd
 
 KIND = "task_budget_topup"
 SETTING = "urgent_topup"   # budget.urgent_topup
+FLOOR_SHARE = 0.5         # the share of a task's budget a run may need at most, so a small budget still runs (short_floor)
 SPENT_LEFT = 0.05          # a task with this much or less left has spent its budget (_start_hold)
 
 
@@ -115,14 +116,14 @@ def spent(task: dict) -> bool:
 
 def short_floor(cfg: dict, task: dict, db=None) -> float:
     """The dollars a started run needs, when this task has spent before and has less left (else 0):
-    budget.min_run_usd (0: off), at most half the task's budget so a small budget still runs. A run
+    budget.min_run_usd (0: off), at most FLOOR_SHARE of the task's budget so a small budget still runs. A run
     that starts near its budget ends mid-work and is paid for again. Urgent and ordered tasks (eligible)
     keep their own rules: topped up once spent, never held by this floor."""
     floor = float((cfg.get("budget") or {}).get("min_run_usd") or 0)
     budget, used = float(task.get("budget_usd") or 0), float(task.get("spent_usd") or 0)
     if floor <= 0 or not budget or used <= 0 or eligible(task, db):
         return 0.0
-    floor = min(floor, budget / 2)
+    floor = min(floor, budget * FLOOR_SHARE)
     return floor if budget - used < floor else 0.0
 
 
