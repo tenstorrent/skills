@@ -684,6 +684,15 @@ def yield_add(project_dir: str, alias: str, taker: dict, free_s: float) -> None:
         pass
 
 
+def yield_held(project_dir: str, alias: str) -> None:
+    """Record the yield of a check that found a device job holding `alias`'s lock when its suite was to start
+    (yield_add, no run seconds), the job named by its queued ticket or else by the lock's holder; nothing when no
+    device job is the reason (box_run_hold also gives up waiting for another spill's run)."""
+    from .project import Project
+    if why := device_busy(Project(project_dir), config_of(project_dir), alias):
+        yield_add(project_dir, alias, yield_taker(project_dir, alias) or {"label": why.split(": ", 1)[-1]}, 0)
+
+
 def holds_late(cfg: dict | None, alias: str) -> bool:
     """Whether a check spilled to `alias` takes its machine lock only for its suite's run there (box_run_hold),
     not at pick: the machine is tagged `device` (not BESIDE_TAG, not checks.spill_beside_device)."""

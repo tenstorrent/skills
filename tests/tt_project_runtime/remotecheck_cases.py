@@ -7540,6 +7540,9 @@ def test_a_spill_stopped_before_it_started_by_a_device_job_logs_the_yield_either
     assert rc == remotecheck.FAULT_RC and "never" not in said and "a device job holds" in said, said
     rows = [json.loads(x) for x in path.read_text().splitlines()]
     assert len(rows) == 2 and rows[1]["box"] == "spill-b" and rows[1]["free_s"] == 0, rows
+    assert "otherproj task #4" in rows[1]["waiter_label"], "the holder names the job when none is queued"
+    checkspill.yield_held(str(p.base), "spill-b")
+    assert len(path.read_text().splitlines()) == 2, "no device job holds the box (a give-up waiting for another spill): no row"
 
 
 @pytest.mark.parametrize("gave_way", [True, False])
@@ -7602,5 +7605,6 @@ def test_ttp_checks_whose_spill_gave_way_to_a_device_job_runs_here_with_no_fault
         held.close()
     assert json.loads((run / "checks.json").read_text())["passed"] is True
     assert marks == [("check-host-a", False, True)], marks
+    assert "the host's own fault ended them" not in (run / "checks.log").read_text()
     assert not any(k.startswith("env:check-host:") for k in envfault.open_faults(p))
     assert (p.state / checkspill.YIELDS_FILE).exists()

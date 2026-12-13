@@ -1129,7 +1129,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
         from . import checkspill
         free, hold = checkspill.box_run_hold(spill, host, f"{host} suite") if spill else (True, None)
         if not free:
-            checkspill.yield_add(spill, host, checkspill.yield_taker(spill, host), 0)
+            checkspill.yield_held(spill, host)
             return _fault(host, f"a device job holds the box's lock; {checkspill.GIVES_WAY}"), ""
         # stdin stays open after the script: its end on the host (we stopped, died or lost ssh) stops the command.
         argv, fed = _ssh_fed(host, script, direct)

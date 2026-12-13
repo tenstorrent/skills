@@ -5871,7 +5871,7 @@ def _cmd_checks(a) -> None:
                            "on a free spill host ")
                         + (("they did not fail on" + (f" (that one again once the checks config changes or in "
                             f"{checkspill.FAULT_RETRY_S // MIN_S} min: the host's own fault ended them there)"
-                            if rc == UPGRADE_BUSY and not timed_out and not slow else ""))
+                            if rc == UPGRADE_BUSY and not timed_out and not slow and not gave_way else ""))
                            if spilled.host in checkspill.kept_off(no_spill, p.config())
                            else "(that one again once free: the fault was the host's)" if not env_why
                            else "(once: an import failure runs again once per head)"))
