@@ -352,7 +352,7 @@ def prunable_releases(keep_n: int | None = None) -> tuple[list[tuple[Path, str]]
     return kept, gone
 
 
-def _tree_bytes(d: Path) -> int:
+def _release_bytes(d: Path) -> int:
     return sum(f.lstat().st_size for r, _, fs in os.walk(d) for f in (Path(r) / n for n in fs) if not f.is_symlink())
 
 
@@ -363,7 +363,7 @@ def prune_releases(keep_n: int | None = None, dry_run: bool = False) -> list[str
     out = [f"keep {d.name}: {why}" for d, why in kept]
     freed = 0
     for d in gone:
-        n = _tree_bytes(d)
+        n = _release_bytes(d)
         if not dry_run:
             shutil.rmtree(d)
         freed += n
