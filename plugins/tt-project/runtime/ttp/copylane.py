@@ -91,6 +91,7 @@ YIELDED = -1000   # _retrying: the copy stopped at the end of its slice and resu
 YIELD_GRACE_S = 30   # an rsync told to stop gets this long to write its partial file before it is killed
 RETRY_RC = (10, 12, 30, 35, 255)   # rsync: socket I/O, protocol stream, timeout, connection and ssh errors
 TRIES, POLL_S, BACKOFF_S = 8, 2.0, 5.0
+MAX_SETTING, PROBE_S = 10 ** 7, 2 * TRUST_CONNECT_S   # the largest value a copy.* setting takes; one route probe
 RECONNECT_S, CUT_S, POLL_ROUTE_S, MAX_CUTS = 300, 5.0, 10.0, 40   # a try shorter than CUT_S never got past its login
 RSYNC_VALUE_LONG = {"--rsh", "--bwlimit", "--partial-dir", "--exclude", "--include", "--filter", "--files-from",
                     "--exclude-from", "--include-from", "--log-file", "--rsync-path", "--timeout", "--port",
@@ -114,11 +115,11 @@ def env(cfg: dict | None) -> dict[str, str]:
     c = c if isinstance(c, dict) else {}
     out = {ENV_LANE: "1" if str(c.get("lane", False)).strip().lower() in ("1", "true", "on", "yes") else "0",
            ENV_SLOTS: str(int(util.num_in(c.get("slots", SLOTS), 1, 64, SLOTS))),
-           ENV_BULK: str(int(util.num_in(c.get("bulk_mb", BULK_MB), 0, 10 ** 7, BULK_MB))),
-           ENV_SMALL: str(int(util.num_in(c.get("small_mb", SMALL_MB), 0, 10 ** 7, SMALL_MB))),
-           ENV_RATE: str(int(util.num_in(c.get("rate_kbps", RATE_KBPS), 0, 10 ** 7, RATE_KBPS))),
-           ENV_SLICE: str(int(util.num_in(c.get("slice_s", SLICE_S), 0, 10 ** 7, SLICE_S))),
-           ENV_RECONNECT: str(int(util.num_in(c.get("reconnect_s", RECONNECT_S), 0, 10 ** 7, RECONNECT_S))),
+           ENV_BULK: str(int(util.num_in(c.get("bulk_mb", BULK_MB), 0, MAX_SETTING, BULK_MB))),
+           ENV_SMALL: str(int(util.num_in(c.get("small_mb", SMALL_MB), 0, MAX_SETTING, SMALL_MB))),
+           ENV_RATE: str(int(util.num_in(c.get("rate_kbps", RATE_KBPS), 0, MAX_SETTING, RATE_KBPS))),
+           ENV_SLICE: str(int(util.num_in(c.get("slice_s", SLICE_S), 0, MAX_SETTING, SLICE_S))),
+           ENV_RECONNECT: str(int(util.num_in(c.get("reconnect_s", RECONNECT_S), 0, MAX_SETTING, RECONNECT_S))),
            ENV_PUBLIC: "1" if str(c.get("public_fetch", True)).strip().lower() in ("1", "true", "on", "yes") else "0"}
     sites = c.get("sites")
     sites = {str(k): [h for h in v if isinstance(h, str)] for k, v in sites.items() if isinstance(v, list)} \
@@ -157,7 +158,7 @@ def live_env() -> None:
 
 
 def _setting(name: str, default: int) -> int:
-    return int(util.num_in(util.as_float(os.environ.get(name), default), 0, 10 ** 7, default))
+    return int(util.num_in(util.as_float(os.environ.get(name), default), 0, MAX_SETTING, default))
 
 
 def parse(tool: str, args: list[str]) -> tuple[list[int], dict[str, str]]:
@@ -702,7 +703,7 @@ def _await_route(ssh: list[str], host: str, limit_s: float) -> float | None:
     waited, None when it never answered."""
     start = time.monotonic()
     while True:
-        r = _ssh_run(ssh, host, ["true"], 2 * TRUST_CONNECT_S)
+        r = _ssh_run(ssh, host, ["true"], PROBE_S)
         if r is not None and r.returncode == 0:
             return time.monotonic() - start
         if time.monotonic() - start >= limit_s:
@@ -712,9 +713,9 @@ def _await_route(ssh: list[str], host: str, limit_s: float) -> float | None:
 
 def _far_mb(ssh: list[str], host: str, path: str) -> str:
     """` (N MB already there)` from the size of the upload's target on its host, empty when unknown."""
-    r = _ssh_run(ssh, host, ["du", "-sk", "--", path], 2 * TRUST_CONNECT_S)
+    r = _ssh_run(ssh, host, ["du", "-sb", "--", path], PROBE_S)
     kb = r.stdout.split()[:1] if r is not None and r.returncode == 0 else []
-    return f" ({int(kb[0]) / 1024:.0f} MB already there)" if kb and kb[0].isdigit() else ""
+    return f" ({int(kb[0]) / MB:.0f} MB already there)" if kb and kb[0].isdigit() else ""
 
 
 def _retrying(argv: list[str], tries: int, over=None, route: tuple[list[str], str, str | None] | None = None) -> int:

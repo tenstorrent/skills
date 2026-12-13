@@ -438,7 +438,7 @@ def _cut_stubs(tmp_path, monkeypatch, rcs, probe_fails, cut_s=0.0, **setting):
     ssh = tmp_path / "stubs" / "ssh"
     ssh.write_text(ssh.read_text() + f'''case "$*" in
 *" true") echo p >> {tmp_path}/probes.log; [ "$(wc -l < {tmp_path}/probes.log)" -gt {probe_fails} ]; exit;;
-*" du -sk "*) echo "$*" >> {tmp_path}/du.log; printf '40960\\tx\\n'; exit 0;;
+*" du -sb "*) echo "$*" >> {tmp_path}/du.log; printf '41943040\\tx\\n'; exit 0;;
 esac
 ''')
     sleeps: list[float] = []
