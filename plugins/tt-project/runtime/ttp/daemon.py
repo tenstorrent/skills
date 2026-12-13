@@ -10792,7 +10792,7 @@ class Daemon:
                 heal.end_streak(db, row["name"])   # a timeout, crash or failing own command: back to `every`
             elif (slow := heal.interval(db, row, spec)) > int(row["every_s"]):
                 db.x("UPDATE schedules SET next_run=MAX(next_run, last_run + ?) WHERE name=?", (slow, row["name"]))
-        if (sched.failing(status) and sched.failing(row["last_status"])
+        if (sched.failing(status) and sched.failing(row["last_status"]) and not heal.broke_try(row["name"], status)
                 and not (row["kind"] == "command" and payload.get("heal") and heal.owns(db, row["name"]))):
             self._schedule_broken(row, status)
         elif not sched.failing(status):
@@ -10810,7 +10810,8 @@ class Daemon:
         self._progress()
         # After a fix the own command waits for the recheck: check, fix and command in one step could
         # outlast the watchdog.
-        if str(payload.get("command") or "").strip() and "rechecking" not in status and "saved disabled" not in status:
+        if (str(payload.get("command") or "").strip() and "rechecking" not in status
+                and not heal.broke_try(s["name"], status)):
             status += "; " + self._run_command_watcher(s, payload)
         if status.startswith("fixed") or "self-fix task" in status:
             log(self.p, f"heal {s['name']}: {status}")

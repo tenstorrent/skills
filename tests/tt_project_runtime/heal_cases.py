@@ -184,7 +184,8 @@ def test_schedule_set_tries_a_new_changed_or_turned_on_heal_check_once_and_disab
     assert put("svc", dict(good, check=good["check"] + " now")) and tick() and tries() == 2
     assert not put("svc", enabled=False) and put("svc", enabled=True) and tick() and tries() == 3
     # A missing command or a timeout saves it disabled, with an observation naming the exit code and last line.
-    assert put("broken", {"check": "echo starting; no-such-probe-cmd"}) and tick() == [] and not on("broken")
+    assert put("broken", {"check": "echo starting; no-such-probe-cmd"}, command=f"echo own >> {runs}.own")
+    assert tick() == [] and not on("broken") and not (p.root / "runs.log.own").exists()   # nor its own command
     seen = p.db.q("SELECT text FROM events WHERE kind='observation' AND fingerprint LIKE ?",
                   (f"{heal.TRY_KEY}:broken:%",))
     assert len(seen) == 1 and "schedule 'broken' saved disabled: its heal check exited 127" in seen[0]["text"]

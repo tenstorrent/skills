@@ -636,6 +636,11 @@ def mark_try(db: DB, name: str) -> None:
     db.x("UPDATE schedules SET next_run=? WHERE name=?", (time.time(), name))
 
 
+def broke_try(name: str, status: str) -> bool:
+    """The run's status is a broken try's (_judge_try): its schedule is off, so no own command and no fix task."""
+    return status.startswith(f"error: schedule {name!r} saved disabled")
+
+
 def _judge_try(p: Any, name: str, st: dict, rc: int, out: str) -> str:
     """The first run of a new or changed check (mark_try). A normal exit is a note for the coordinator's next
     digest; any other (a missing command, a timeout) turns the schedule off and raises an observation with the
@@ -1109,8 +1114,8 @@ def _run(host: Any, name: str, spec: dict, now: float) -> tuple[str, float | Non
         return f"held: {held}", now + _occupancy_wait()
     rc, out = check(spec, st, cwd, env)
     rc, off, only = _flag_result(st, rc, out)
-    if not st.get("fix_job") and st.pop(TRY_KEY, None) and (broken := _judge_try(p, name, st, rc, out)):
-        return broken, None   # a running fix's busy 75 keeps the try for a real check
+    if st.pop(TRY_KEY, None) and (broken := _judge_try(p, name, st, rc, out)):   # a hold or running fix: kept
+        return broken, None
     pauseends.health_result(p, name, rc, now, pauses)
     if callable(ping := getattr(host, "_progress", None)):
         ping()
