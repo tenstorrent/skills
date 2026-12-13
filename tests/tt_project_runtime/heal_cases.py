@@ -141,62 +141,72 @@ def test_heal_block_is_validated_in_the_file_and_schedule_set(env):
     assert json.loads(p.db.one("SELECT payload FROM schedules WHERE name='svc'")["payload"])["heal"]["fix"] == "true"
 
 
-def test_schedule_set_runs_a_new_or_changed_heal_check_once_and_disables_a_broken_one(env, monkeypatch):
+def test_schedule_set_tries_a_new_changed_or_turned_on_heal_check_once_and_disables_a_broken_one(env, monkeypatch):
     from ttp import coordinator as coord
+    from ttp import daemon as dm
     from ttp import heal
     p = make(env)
     runs = p.root / "runs.log"
+    d = dm.Daemon(p.base)
 
-    def put(name, heal=None, **kw):
-        out = coord.apply(p, [{"type": "schedule_set", "name": name, "kind": "command", "every": "10m",
-                               **({"heal": heal} if heal else {}), **kw}])
-        notes = [n for n in p.db.kv(coord.NOTES_KEY, []) if "heal check, tried once" in n]
-        return out, notes, runs.read_text().count("ran") if runs.exists() else 0
+    def put(name, block=None, **kw):
+        assert coord.apply(p, [{"type": "schedule_set", "name": name, "kind": "command", "every": "10m",
+                                **({"heal": block} if block else {}), **kw}]) == []
+        return heal.TRY_KEY in heal.state(p.db, name)
+
+    def tick():   # the daemon's own schedule run, off its loop: the try is the check's next run, due now
+        p.db.set_kv(coord.NOTES_KEY, [])
+        d.run_schedules()
+        return sorted(n for n in p.db.kv(coord.NOTES_KEY, []) if "tried once" in n)
+
+    def tries():
+        return runs.read_text().count("ran") if runs.exists() else 0
 
     def on(name):
         return p.db.one("SELECT enabled FROM schedules WHERE name=?", (name,))["enabled"]
 
     good = {"check": f"echo ran >> {runs}; echo all good"}
-    out, notes, n = put("svc", good)
-    assert out == [] and n == 1 and notes == ["schedule_set 'svc': its heal check, tried once: healthy (exit 0: all good)"]
-    assert put("sick", {"check": "echo down; exit 1"})[1][0].endswith("unhealthy (exit 1: down)")
-    for rc in (75, 255):   # unknown, not broken
-        assert put(f"unknown{rc}", {"check": f"exit {rc}"})[1][0].endswith(f"(exit {rc}: no output)")
-        assert on(f"unknown{rc}")
-    # Unrelated edits keep the probe: no rerun; a changed check runs again.
-    assert put("svc", dict(good, grace_s=60), every="15m")[1:] == ([], 1)
-    assert put("svc", every="20m")[1:] == ([], 1)
-    assert put("svc", dict(good, check=good["check"] + " now"))[2] == 2
-    # Inside the daemon's transaction the check waits for the commit, outside the write lock.
-    with p.db.tx():
-        put("svc", dict(good, check=good["check"] + " later"))
-        assert runs.read_text().count("ran") == 2
-    assert runs.read_text().count("ran") == 3 and on("svc")
+    for name, block in (("svc", good), ("sick", {"check": "echo down; exit 1"}),
+                        ("u75", {"check": "exit 75"}), ("u255", {"check": "exit 255"})):
+        assert put(name, block)
+    assert p.db.one("SELECT next_run FROM schedules WHERE name='svc'")["next_run"] <= time.time()
+    notes = tick()
+    assert notes[1:] == ["schedule 'svc': its new heal check, tried once: healthy (exit 0: all good)",
+                         "schedule 'u255': its new heal check, tried once: unknown (exit 255: no output)",
+                         "schedule 'u75': its new heal check, tried once: unknown (exit 75: no output)"]
+    assert notes[0] == "schedule 'sick': its new heal check, tried once: unhealthy (exit 1: down)"
+    assert tries() == 1 and on("u75") and on("u255") and not heal.state(p.db, "svc").get(heal.TRY_KEY)
+    # Unrelated edits keep the probe: no try; a changed check, or one turned back on, is tried again.
+    assert not put("svc", dict(good, grace_s=60), every="15m") and not put("svc", every="20m")
+    assert put("svc", dict(good, check=good["check"] + " now")) and tick() and tries() == 2
+    assert not put("svc", enabled=False) and put("svc", enabled=True) and tick() and tries() == 3
     # A missing command or a timeout saves it disabled, with an observation naming the exit code and last line.
-    out, notes, _ = put("broken", {"check": "echo starting; no-such-probe-cmd"})
-    assert out == [] and not notes and not on("broken")
-    seen = p.db.q("SELECT text FROM events WHERE kind='observation' AND fingerprint LIKE 'heal-try:broken:%'")
-    assert len(seen) == 1 and "schedule 'broken' saved disabled: its check exited 127" in seen[0]["text"]
+    assert put("broken", {"check": "echo starting; no-such-probe-cmd"}) and tick() == [] and not on("broken")
+    seen = p.db.q("SELECT text FROM events WHERE kind='observation' AND fingerprint LIKE ?",
+                  (f"{heal.TRY_KEY}:broken:%",))
+    assert len(seen) == 1 and "schedule 'broken' saved disabled: its heal check exited 127" in seen[0]["text"]
     assert "no-such-probe-cmd" in seen[0]["text"]
-    assert put("slow", {"check": "sleep 5", "timeout_s": 1})[0] == [] and not on("slow")
+    assert put("slow", {"check": "sleep 5", "timeout_s": 1}) and tick() == [] and not on("slow")
     assert "exited 124 (timed out after 1 s)" in p.db.one(
-        "SELECT text FROM events WHERE fingerprint LIKE 'heal-try:slow:%'")["text"]
-    # A changed preset field is a new probe; a realtime hold on its box defers the try.
+        "SELECT text FROM events WHERE fingerprint LIKE ?", (f"{heal.TRY_KEY}:slow:%",))["text"]
+    # A changed preset field is a new probe; a realtime hold on its box keeps the try for a later run.
     tried, real = [], (heal.check, heal._occupied)
     monkeypatch.setattr(heal, "check", lambda spec, *_: (tried.append(spec["url"]), (0, "200"))[1])
     web = {"preset": "http", "url": "http://localhost:1/a"}
-    put("web", web)
-    put("web", dict(web, grace_s=30))
-    put("web", dict(web, url="http://localhost:1/b"))
+    assert put("web", web) and tick()
+    assert not put("web", dict(web, grace_s=30))
+    assert put("web", dict(web, url="http://localhost:1/b")) and tick()
     assert tried == ["http://localhost:1/a", "http://localhost:1/b"]
     monkeypatch.setattr(heal, "_occupied", lambda *_: "a live stream holds it")
-    assert put("web", dict(web, url="http://localhost:1/c"))[1] == [
-        "schedule_set 'web': its heal check, tried once: not run now (a live stream holds it)"]
-    # A disabled one is not run; a command schedule without a heal block is never run here.
-    monkeypatch.setattr(heal, "check", real[0])
+    assert put("web", dict(web, url="http://localhost:1/c")) and tick() == []
+    assert heal.state(p.db, "web").get(heal.TRY_KEY) and tried[-1] == "http://localhost:1/b"
     monkeypatch.setattr(heal, "_occupied", real[1])
-    assert put("off", {"check": "no-such-probe-cmd"}, enabled=False)[:2] == ([], [])
-    assert put("plain", command="exit 127")[:2] == ([], []) and on("plain")
+    p.db.x("UPDATE schedules SET next_run=0 WHERE name='web'")
+    assert tick() == ["schedule 'web': its new heal check, tried once: healthy (exit 0: 200)"]
+    monkeypatch.setattr(heal, "check", real[0])
+    # A disabled one is not tried; a command schedule without a heal block never is.
+    assert not put("off", {"check": "no-such-probe-cmd"}, enabled=False)
+    assert not put("plain", command="exit 127") and on("plain")
 
 
 def test_heal_dead_service_is_fixed_without_coordinator_turns_or_asks(env):

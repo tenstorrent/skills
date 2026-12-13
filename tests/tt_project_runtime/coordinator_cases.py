@@ -14998,25 +14998,17 @@ def test_heal_list_and_schedule_set_show_what_a_heal_check_covers(env, capsys, m
     mm.add("box-b")
     _resources(p, "Machines: box-a, box-b")
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
-    (p.root / "bin").mkdir(exist_ok=True)   # schedule_set runs each new check once
-    for script in ("check_all.sh", "box-a_heal.py"):
-        (p.root / "bin" / script).write_text("")
-    (p.root / "bin" / "check_all.sh").chmod(0o755)
-
-    def inventory_notes():
-        return [n for n in p.db.kv(coord.NOTES_KEY, []) if "heal check, tried once" not in n]
-
     # A new heal check whose text names no inventory machine is set, with a note naming the gaps.
     assert coord.apply(p, [{"type": "schedule_set", "name": "mystery", "kind": "command", "every": "10m",
                             "heal": {"check": "bin/check_all.sh"}}]) == []
-    notes = inventory_notes()
+    notes = p.db.kv(coord.NOTES_KEY, [])
     assert len(notes) == 1 and "'mystery': its heal check names no inventory item" in notes[0]
     assert "uncovered: machine box-a, machine box-b" in notes[0] and "`bin/<alias>_heal.py`" in notes[0]
     assert p.db.one("SELECT name FROM schedules WHERE name='mystery'")
     # One naming a machine in its file name covers it: no note.
     coord.apply(p, [{"type": "schedule_set", "name": "a-heal", "kind": "command", "every": "10m",
                      "heal": {"check": "python3 bin/box-a_heal.py"}}])
-    assert inventory_notes() == []
+    assert p.db.kv(coord.NOTES_KEY, []) == []
     cli.main(["heal", "list"])
     out = capsys.readouterr().out
     assert "    covers: machine box-a\n" in out
@@ -15028,7 +15020,7 @@ def test_heal_list_and_schedule_set_show_what_a_heal_check_covers(env, capsys, m
     assert "    covers: machine box-b\n" in out and "    covers: no inventory item\n" in out
     coord.apply(p, [{"type": "schedule_set", "name": "local", "kind": "command", "every": "10m",
                      "heal": {"check": "true"}}])
-    assert inventory_notes() == []
+    assert p.db.kv(coord.NOTES_KEY, []) == []
 
 
 def test_the_coordinator_may_turn_own_pushes_off_but_only_the_user_turns_them_on(env):
