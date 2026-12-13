@@ -573,7 +573,7 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
     records or quotes it runs nothing and passes: what _data_only drops (a heredoc of notes, echoed or
     printed text, a commit message) and the `--undo` value of `ttp machines change`. Text a program runs
     (inline code, a stdin script, `sbatch --wrap`, a launcher's argv) stays in and counts.
-    An entry guards only its own machine (_other_machine). Not read (accepted gaps): a partial undo (only some of
+    An entry guards only the machines its undo runs on (_other_machine). Not read (accepted gaps): a partial undo (only some of
     its steps), relative paths or globs in the undo."""
     from . import devq, hook, machine_ledger, pathguard
     words = None
@@ -606,7 +606,8 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
                     f"#{c.get('id')} on {c.get('alias')} ({c.get('what')}), `{undo}`, which reverts what the user ordered; only the user's word "
                     f"undoes it, or the end their order named once it passed: record it with `ttp machines change "
                     f"edit <id> --order-ends \"<their words>\" (--order-end-at <time> | --order-end-probe "
-                    f"\"<read-only cmd>\" | --order-end-msg <a later message that ended it>)`")
+                    f"\"<read-only cmd>\" | --order-end-msg <a later message that ended it>)`; an owner frees a bare undo "
+                    f"that runs only on its box elsewhere with `ttp machines change edit <id> --undo-on <alias>`")
     return None
 
 
@@ -623,17 +624,31 @@ def _runs_on(runs: list, undo: str) -> set:
 
 def _other_machine(c: dict, hosts: set, text: str) -> bool:
     """Whether a command that runs on `hosts` (None: this machine; "": one it cannot name), its text `text`, runs
-    nothing on entry `c`'s machine: the entry's alias and each host name machines-list entries (machines.aliases_named),
-    none of them the entry's, and no word of the text names the entry's machine (a launcher such as `ttp detach
+    nothing where entry `c`'s undo runs (_guarded): each host a machines-list entry names (machines.aliases_named),
+    none of them guarded, and no word of the text names a guarded machine (a launcher such as `ttp detach
     --remote` or `srun -w` runs there). A host or alias the list does not name keeps the entry's guard."""
     from . import machines, project
     known = machines.load()
-    mine = machines.aliases_named(str(c.get("alias") or ""), known)
-    there = [machines.aliases_named(project.hostname() if h is None else h, known) for h in hosts]
+    here = machines.aliases_named(project.hostname(), known)
+    mine = _guarded(c, known, here)
+    there = [here if h is None else machines.aliases_named(h, known) for h in hosts]
     if not mine or not all(there) or any(t & mine for t in there):
         return False
     words = set(re.findall(r"[a-z0-9._-]+", text.lower()))
     return not any(machines.aliases_named(w, {a: known[a]}) for a in mine for w in words)
+
+
+def _guarded(c: dict, known: dict, here: set) -> set:
+    """The machines entry `c` guards, where its undo runs: its `undo_on` (`change add/edit --undo-on`), else
+    those its undo itself names with `ssh <alias> ...`, else its alias's and this ledger's host (`here`), as
+    every entry in a host's ledger was recorded there and many bare undos run there."""
+    from . import hook, machines
+    if on := machines.aliases_named(str(c.get("undo_on") or ""), known):
+        return on
+    undo = str(c.get("undo") or "")
+    named = [machines.aliases_named(h, known) if h else set()
+             for h, _ in _commands_run(undo, hook._all_segments(hook._split(undo)[0]))]
+    return set().union(*named) if named and all(named) else machines.aliases_named(str(c.get("alias") or ""), known) | here
 
 
 def undo_refusal(command: str) -> str | None:

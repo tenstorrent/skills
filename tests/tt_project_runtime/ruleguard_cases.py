@@ -513,33 +513,39 @@ def test_user_undo_refuses_replaying_the_undo_of_a_user_ordered_change(rule_home
 
 
 
-def test_user_undo_guards_only_the_entrys_own_machine_and_refuses_when_it_cannot_tell(rule_home, monkeypatch):
-    """An entry's undo text run on another machine of the list passes; run on the entry's machine (here, or
-    over ssh by its alias or host name) it is refused, and so is a target the list cannot name."""
+def test_user_undo_guards_where_the_undo_runs_and_refuses_when_it_cannot_tell(rule_home, monkeypatch):
+    """An entry guards its alias's machine and this ledger's host, unless it says where its undo runs (its
+    `undo_on`, or an undo that is `ssh <alias> ...`): run elsewhere in the list it passes; run where it is
+    guarded, or on a target the list cannot name, it is refused, and the refusal names --undo-on."""
     import json
     from ttp import project
     (project.HOME_DIR / "machines.json").write_text(json.dumps({"machines": {
         "box-a": {"hostname": "box-a.example.net"}, "box-b": {"hostname": "box-b.example.net"}, "box-c": {}}}))
-    _ledger_of(monkeypatch, {61: "sudo sysctl -w vm.swappiness=60", 62: "sudo rm /etc/sysctl.d/90-box.conf"})
-    monkeypatch.setenv("TTP_HOST", "box-b")
-    for cmd in ("sudo sysctl -w vm.swappiness=60", "sudo rm /etc/sysctl.d/90-box.conf",
-                "ssh box-c sudo rm /etc/sysctl.d/90-box.conf", "ssh me@box-b.example.net 'sudo sysctl -w vm.swappiness=60'",
-                "timeout 60 sudo rm /etc/sysctl.d/90-box.conf"):
+    entries = [{"id": 61, "alias": "box-b", "what": "kept", "user_msg": 5, "undo": "sudo sysctl -w vm.swappiness=60"},
+               {"id": 62, "alias": "box-b", "what": "kept", "user_msg": 5, "undo": "sudo rm /etc/sysctl.d/90-box.conf",
+                "undo_on": "box-b"},
+               {"id": 63, "alias": "box-b", "what": "kept", "user_msg": 5, "undo": "ssh box-b sudo rm /etc/fan.conf"},
+               {"id": 64, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": "sudo rm /etc/sysctl.d/91-a.conf"}]
+    monkeypatch.setattr("ttp.machine_ledger.changes", lambda aliases=None, open_only=True: entries)
+    monkeypatch.setenv("TTP_HOST", "box-a")   # this ledger's host
+    for cmd in ("sudo rm /etc/sysctl.d/90-box.conf", "timeout 60 sudo rm /etc/sysctl.d/90-box.conf",   # undo_on box-b
+                "sudo rm /etc/fan.conf",   # its undo runs on box-b over ssh
+                "ssh box-c sudo sysctl -w vm.swappiness=60", "ssh me@box-c 'sudo rm /etc/sysctl.d/91-a.conf'",
+                "ssh box-b.example.net sudo rm /etc/sysctl.d/91-a.conf"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
-    for cmd, i in (("ssh box-a sudo sysctl -w vm.swappiness=60", 61), ("ssh me@box-a.example.net sudo rm /etc/sysctl.d/90-box.conf", 62),
-                   ("ssh box-a.example.net 'sudo sysctl -w vm.swappiness=60'", 61),
+    for cmd, i in (("sudo sysctl -w vm.swappiness=60", 61),   # a bare undo may run here: it stays refused
+                   ("ssh box-b sudo sysctl -w vm.swappiness=60", 61),
+                   ("ssh me@box-b.example.net 'sudo rm /etc/sysctl.d/90-box.conf'", 62),
+                   ("ssh box-b sudo rm /etc/fan.conf", 63),
+                   ("sudo rm /etc/sysctl.d/91-a.conf", 64),   # a local entry, run here
                    ("ssh box-z sudo rm /etc/sysctl.d/90-box.conf", 62),   # not in the list
                    ("sbatch --wrap 'sudo rm /etc/sysctl.d/90-box.conf'", 62),   # a node no word names
-                   ("pdsh -w a1 sudo sysctl -w vm.swappiness=60", 61),   # a launcher's target, by a name not listed
-                   ("ttp detach --remote box-a fix -- sudo rm /etc/sysctl.d/90-box.conf", 62)):   # names the machine
+                   ("pdsh -w b1 sudo rm /etc/fan.conf", 63),   # a launcher's target, by a name not listed
+                   ("ttp detach --remote box-b fix -- sudo rm /etc/sysctl.d/90-box.conf", 62)):   # names the machine
         assert f"#{i} " in (_rg_deny(cmd, rule_home.work) or ""), cmd
-    monkeypatch.setenv("TTP_HOST", "box-a")   # the entry's own machine, by its host name's short form
-    (project.HOME_DIR / "machines.json").write_text(json.dumps({"machines": {"a1": {"hostname": "box-a.example.net"}}}))
-    monkeypatch.setattr("ttp.machine_ledger.changes", lambda aliases=None, open_only=True: [
-        {"id": 61, "alias": "a1", "what": "kept", "user_msg": 5, "undo": "sudo sysctl -w vm.swappiness=60"}])
-    assert "#61 " in (_rg_deny("sudo sysctl -w vm.swappiness=60", rule_home.work) or "")
+    assert "--undo-on" in _rg_deny("sudo sysctl -w vm.swappiness=60", rule_home.work)
     monkeypatch.setenv("TTP_HOST", "box-q")   # this machine not in the list
-    assert "#61 " in (_rg_deny("sudo sysctl -w vm.swappiness=60", rule_home.work) or "")
+    assert "#62 " in (_rg_deny("sudo rm /etc/sysctl.d/90-box.conf", rule_home.work) or "")
 
 
 def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_paths(rule_home, monkeypatch):
@@ -778,6 +784,28 @@ def test_order_ends_may_cite_a_later_message_newer_than_the_change_and_records_i
                         extra={"user_msg": later}, project=p, order_end={"words": words, "at": now + 30, "msg": later})
     assert own["order_end"] == {"words": words, "at": now + 30}
 
+
+
+def test_change_edit_measures_a_later_message_from_since_and_records_undo_on(env, monkeypatch, capsys):
+    """A backdated entry's --order-end-msg needs to be newer than its `since` only; `--undo-on` records the
+    machine its undo runs on (a known alias only) and who set it."""
+    from ttp import cli, machine_ledger as ml
+    p, msg = _rg_ordered(env, "Keep the fan floor raised on box-a.")
+    now = time.time()
+    c = ml.add_change("box-a", "fan floor raised", "fanctl reset --floor default", p.name, expires=now + 60, now=now,
+                      since=now - 30, extra={"user_msg": msg})
+    later = p.db.x("INSERT INTO messages(ts, direction, kind, text) VALUES (?, 'in', 'user', ?)",
+                   (now - 10, "The burn-in is done, put the fan floor back to default."))
+    ml.edit_change(c["id"], p.name, project=p, now=now + 20,
+                   order_end={"words": "put the fan floor back to default", "msg": later})
+    with pytest.raises(ValueError, match="no machine"):
+        ml.edit_change(c["id"], p.name, undo_on="box-zz", now=now + 20)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.chdir(p.root)
+    cli.main(["machines", "change", "edit", str(c["id"]), "--undo-on", "BOX-A"])
+    assert "edited" in capsys.readouterr().out
+    got = next(x for x in ml.changes() if x["id"] == c["id"])
+    assert (got["undo_on"], got["undo_on_by"], got["order_end"]["msg"]) == ("box-a", p.name, later)
 
 def test_user_undo_leaves_a_change_that_is_not_user_ordered_unchanged(env):
     from ttp import machine_ledger as ml, ruleguard

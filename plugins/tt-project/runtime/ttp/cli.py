@@ -13876,7 +13876,7 @@ def _machine_change(a) -> None:
             ml.add_change(a.alias, a.what, a.undo, by, a.expires, a.until_probe, tid, expects=a.expect,
                           until_task=a.until_task, queue=queue, test=a.test, since=since, where=p,
                           auto_undo=a.auto_undo, allow_met_probe=a.allow_met_probe,
-                          extra=extra or None, order_end=_order_end_arg(a),
+                          extra=extra or None, order_end=_order_end_arg(a), undo_on=a.undo_on,
                           project=p if p and p.name == by else local_project(by) or p)
     except ValueError as e:
         die(str(e))
@@ -13918,7 +13918,7 @@ def _machine_change_list(a, ml) -> None:
 def _machine_change_edit(a, ml, p, by: str, queue) -> None:
     """`ttp machines change edit <id>`: set its test flag, or change its text, undo or end."""
     flag_only = a.test is not None and not any((a.what, a.undo, a.expires, a.until_probe, a.until_task,
-                                                _order_end_arg(a))) \
+                                                _order_end_arg(a), a.undo_on)) \
         and a.auto_undo is None
     if a.allow_met_probe and not a.until_probe:
         die("--allow-met-probe goes with --until-probe")
@@ -13943,7 +13943,7 @@ def _machine_change_edit(a, ml, p, by: str, queue) -> None:
                            where=p, auto_undo=a.auto_undo, allow_met_probe=a.allow_met_probe,
                            project=(p if p and p.name == owner else local_project(owner) or p)
                            if a.until_probe or _order_end_arg(a) else None, queue=queue, expires_only=a.expires_only,
-                           order_end=_order_end_arg(a))
+                           order_end=_order_end_arg(a), undo_on=a.undo_on)
     except ValueError as e:
         die(str(e))
     except OSError as e:
@@ -13970,6 +13970,9 @@ def _order_end_args(c) -> None:
     c.add_argument("--order-end-msg", dest="order_end_msg", type=int, metavar="ID",
                    help="a later user or owner message that ended the order: --order-ends is checked against its "
                         "words instead, it must be newer than the change and is recorded; alone, its time is the end")
+    c.add_argument("--undo-on", dest="undo_on", metavar="ALIAS",
+                   help="the machine the --undo runs on, when it is not `ssh <alias> ...`: user_undo then guards it "
+                        "there alone, not also on the entry's machine and this host (who set it is recorded)")
 
 
 def _unwritable(e: OSError, what: Path | None = None) -> str:
