@@ -13880,9 +13880,10 @@ def _machine_change(a) -> None:
 
 
 def _machine_change_list(a, ml) -> None:
-    """`ttp machines change list`: the open (or --all) changes with their auto-undo tries, then the
-    requests still queued for this project's daemon."""
-    got = ml.changes([a.alias] if a.alias else None, open_only=not a.all)
+    """`ttp machines change list`: the open (or --all) changes, and closed ones whose undo the user_undo
+    guard still refuses, with their auto-undo tries, then the requests still queued for this project's daemon."""
+    got = [c for c in ml.changes([a.alias] if a.alias else None, open_only=False)
+           if a.all or not c.get("closed") or ml.guarded(c)]
     if a.json:
         print(json.dumps(got, indent=2, sort_keys=True))
         return
@@ -13891,7 +13892,8 @@ def _machine_change_list(a, ml) -> None:
     p = here()
     for c in got:
         print(ml.change_line(c, where=p) + (f" (closed {ml.ends.shown(c['closed'], p)}: {c.get('closed_why')})"
-                                            if c.get("closed") else ""))
+                                            if c.get("closed") else "")
+              + (" [user-ordered: running its undo is refused until the order's end passes]" if ml.guarded(c) else ""))
         for r in c.get("auto_undo_runs") or []:
             tail = " ".join(str(r.get("tail") or "").split())[-200:]
             print(f"  auto-undo try {r.get('try')} at {ml.ends.shown(float(r.get('at') or 0), p)}: "
@@ -19367,7 +19369,7 @@ def ttp_parser():
     c = cs.add_parser("list", help="the open changes (--all: closed ones too, with who or which auto-close rule "
                                    "closed them: a no-op undo such as `none: <why>` closes itself once its end passes)")
     c.add_argument("alias", nargs="?", help="only this machine")
-    c.add_argument("--all", action="store_true", help="closed ones too")
+    c.add_argument("--all", action="store_true", help="every closed one too (closed ones whose undo is still refused always show)")
     c.add_argument("--json", action="store_true", help="print JSON")
     c = cs.add_parser("close", help="the change was undone")
     c.add_argument("id", type=int, help="the change's id, as `ttp machines change list` shows it")

@@ -5457,8 +5457,12 @@ Workers can read Slack links you paste, using your Slack connector if you have o
   - `landing_push`: a raw `git push` to `delivery.push_branch`, a `delivery.fast_forward_also` or
     `delivery.mirror_remotes` branch, or a `delivery.channel_tags` tag (also by `--all`, `--mirror`,
     `--tags` or the current branch) is refused: `ttp push` lands it after its review.
-  - `user_undo`: a command that replays the undo of a machine change recorded with
-    `ttp machines change add ... --user-msg <id>` (a change the user ordered) is refused.
+  - `user_undo`: a command that runs the undo of a machine change recorded with
+    `ttp machines change add ... --user-msg <id>` (a change the user ordered) is refused, naming the
+    change, its machine and its text. The undo's commands count where they run (here, over ssh, or read
+    by a shell); a path or a parent of it counts, a sub-folder or a sibling sharing a name prefix does
+    not. Text that only records or quotes the undo (a `--undo` value, a heredoc of notes) passes.
+    `ttp machines change list` also shows the closed user-ordered entries this rule still enforces.
   - `host_reboot` (on by default): a command that reboots, halts or powers off a host (`reboot`,
     `shutdown`, `poweroff`, `halt`, `init 0|6`, `systemctl reboot|poweroff|halt|kexec` or their
     targets, `kexec -e`, a write to `/proc/sysrq-trigger`, logind's Reboot or PowerOff over D-Bus,

@@ -358,6 +358,42 @@ def test_user_undo_refuses_replaying_the_undo_of_a_user_ordered_change(rule_home
 
 
 
+def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_paths(rule_home, monkeypatch):
+    """The undo's own commands, run here, over ssh or read by a shell, are refused, and so is removing a
+    parent of its path; text that only records or quotes the undo (a `--undo` value, a heredoc of notes,
+    echoed data) passes, and so does a sub-folder or a sibling sharing a name prefix."""
+    from ttp import machine_ledger
+    entries = [{"id": 31, "alias": "box-a", "what": "scratch folder for the soak run", "user_msg": 5,
+                "undo": "ssh box-a rm -rf /srv/work/soak"}]
+    monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
+    for cmd in ("ssh box-a rm -rf /srv/work/soak",
+                "ssh box-a 'sudo rm -rf /srv/work/soak/'",
+                "ssh box-a rm -r -f /srv/work",
+                "ssh box-a 'rm -rf /srv/work/*'",
+                "ssh box-a bash <<'EOF'\nrm -rf /srv/work/soak\nEOF",
+                "echo 'rm -rf /srv/work/soak' | ssh box-a"):
+        assert _rg_deny(cmd, rule_home.work), cmd
+    for cmd in ('ttp machines change add box-a "soak run-2 folder" --undo "ssh box-a rm -rf /srv/work/soak/run-2"'
+                " --expires 2h",
+                "cat >> notes.md <<'EOF'\nrecorded: ssh box-a rm -rf /srv/work/soak/run-2\nEOF",
+                "cat >> notes.md <<'EOF'\nchange 31 undo: ssh box-a rm -rf /srv/work/soak\nEOF",
+                "echo 'change 31 undo: ssh box-a rm -rf /srv/work/soak' >> notes.md",
+                "ssh box-a rm -rf /srv/work/soak/run-2",
+                "ssh box-a rm -rf /srv/work/soak-old",
+                "ssh box-a ls /srv/work/soak"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+
+
+def test_user_undo_refusal_names_the_change_its_alias_and_text(rule_home, monkeypatch):
+    from ttp import machine_ledger
+    entries = [{"id": 31, "alias": "box-a", "what": "scratch folder for the soak run", "user_msg": 5,
+                "undo": "ssh box-a rm -rf /srv/work/soak"}]
+    monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
+    why = _rg_deny("ssh box-a rm -rf /srv/work/soak", rule_home.work)
+    assert why.startswith("user_undo") and "#31" in why and "box-a" in why \
+        and "scratch folder for the soak run" in why and "--order-ends" in why
+
+
 def _rg_ordered(env, text):
     """A project, a machine and the user's logged message `text` (its id)."""
     from ttp import machines as mm
@@ -602,3 +638,23 @@ def test_a_closed_user_ordered_change_can_take_its_order_end_and_is_stamped(env,
     assert ruleguard._undo(undo, [], {}, str(p.root), {}), "closed, its order end not passed yet"
     probes._order_ends(at + 1)
     assert ruleguard._undo(undo, [], {}, str(p.root), {}) is None
+
+
+def test_machine_change_list_shows_a_closed_entry_whose_undo_the_guard_still_refuses(env, monkeypatch, capsys):
+    """The guard refuses the undo of a closed user-ordered entry until its order ends, so the default list
+    shows it, marked; a closed entry that is not guarded stays off it."""
+    from ttp import cli, machine_ledger as ml
+    p, msg = _rg_ordered(env, "Keep the soak folder until the survey ends.")
+    now = time.time()
+    held = ml.add_change("box-a", "soak folder kept", "rm -rf /srv/work/soak", p.name, expires=now + 60, now=now,
+                         extra={"user_msg": msg})
+    plain = ml.add_change("box-a", "drop-in", "sudo rm /etc/box/drop-in.conf", p.name, expires=now + 60, now=now)
+    for c in (held, plain):
+        ml.close_change(c["id"], "closed early", p.name)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.chdir(p.root)
+    cli.main(["machines", "change", "list", "box-a"])
+    out = capsys.readouterr().out
+    line = next(x for x in out.splitlines() if "soak folder kept" in x)
+    assert f"#{held['id']}" in line and "user-ordered" in line and "refused" in line
+    assert "drop-in" not in out
