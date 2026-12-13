@@ -178,7 +178,7 @@ def test_copy_lane_small_copy_starts_while_a_long_one_holds_the_bulk_turn(tmp_pa
     small.write_bytes(b"x" * 2 * 1048576)
     big.write_bytes(b"x" * 6 * 1048576)
     held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "pid 1 (ttp copy rsync, 900 MB)",
-                          extra={"project": "other-proj", "mb": 900, "rate_kbps": 250})
+                          extra={"project": "other-proj", "project_from": "registry", "mb": 900, "rate_kbps": 250})
     done = []
     t = threading.Thread(target=lambda: done.append(copylane.run("rsync", ["-a", str(big), "bridge-box:/y"])))
     try:
@@ -226,12 +226,12 @@ def test_copy_lane_status_lists_each_holder_and_waiter(tmp_path, monkeypatch):
     _lane_stubs(tmp_path, monkeypatch)
     assert copylane.status_lines() == []
     held = locks.try_take(locks.slot_paths(shared.root(), copylane.RESOURCE, 1), "pid 7 (ttp copy rsync, 120 MB)",
-                          extra={"project": "proj-a", "mb": 120, "rate_kbps": 1024})
+                          extra={"project": "proj-a", "project_from": "registry", "mb": 120, "rate_kbps": 1024})
     small = locks.try_take(locks.slot_paths(shared.root(), copylane.SMALL_RESOURCE, 1), "pid 8 (ttp copy scp, over 600 MB)",
                           extra={"mb": 600, "exact": False, "rate_kbps": 1024})
     since = time.time() - 120
     waiter = locks.enqueue(shared.root(), copylane.RESOURCE, "pid 9 (ttp copy rsync, 400 MB)", since=since)
-    locks._owner_file(waiter).write_text(json.dumps({"project": "proj-b"}))
+    locks._owner_file(waiter).write_text(json.dumps({"project": "proj-b", "project_from": "registry"}))
     try:
         assert copylane.status_lines() == [
             "bulk turn: holds: proj-a pid 7 (ttp copy rsync, 120 MB) for 0 min at 1024 KB/s, about 2 min left",

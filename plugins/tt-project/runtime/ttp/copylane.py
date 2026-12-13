@@ -562,8 +562,9 @@ def _paths(resource: str) -> list:
 def _held(r: dict) -> str:
     """One holder of a turn: project, pid, size (its holder text), how long it has held the slot and, when it has a
     rate, about (at least, for a size counted only up to the cap) how long it has left, counting the time it held the slot before a yield (sent_s)."""
+    from . import locks
     mins = max(0.0, time.time() - util.as_float(r.get("since"), 0)) / 60
-    out = f"{' '.join(str(x) for x in (r.get('project'), r.get('holder')) if x)} for {int(mins)} min"
+    out = f"{' '.join(str(x) for x in (locks.project_of(r), r.get('holder')) if x)} for {int(mins)} min"
     mb, rate = util.as_float(r.get("mb"), 0), util.as_float(r.get("rate_kbps"), 0)
     if rate:
         out += f" at {rate:.0f} KB/s"
@@ -596,8 +597,8 @@ def status_lines() -> list[str]:
                 rec = util.loads_dict(locks._owner_file(t).read_text())
             except OSError:
                 rec = {}
-            since = time.strftime("%H:%M %Z", time.localtime(util.as_float(t.name.split("-")[0], 0)))
-            out.append(f"{turn} turn: waits: {' '.join(str(x) for x in (rec.get('project'), text) if x)} since {since}")
+            since = time.strftime("%H:%M %Z", time.localtime(locks._arrival(t)))
+            out.append(f"{turn} turn: waits: {' '.join(str(x) for x in (locks.project_of(rec), text) if x)} since {since}")
     return out
 
 
