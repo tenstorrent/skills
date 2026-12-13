@@ -504,6 +504,102 @@ def test_a_spilled_check_running_on_a_host_the_account_bans_stops_there_as_a_hos
     assert _rc_gone(sleeper) and not marker.exists() and _rc_left(tmp_path) == []
 
 
+def _device_tagged_spill(env, monkeypatch, tags=("device",)):
+    """A project whose spill list has two made-up hosts; `spill-b` is tagged `tags` in the machines list."""
+    from ttp import checkspill, machines
+    p = make(env)
+    monkeypatch.setattr(checkspill, "account_hosts", lambda: [])
+    p.set_config(f"delivery.{checkspill.KEY}", ["spill-a", "spill-b"])
+    machines.add("spill-a")
+    machines.add("spill-b", tags=list(tags))
+    return p
+
+
+def test_a_device_tagged_spill_host_counts_its_plain_alias_lock_as_a_device_lock(env, monkeypatch):
+    """A machine tagged `device` (not `cpu-beside-device`) has its plain alias among its device locks: a job
+    holding, waiting for or reserving it is a device job (device_busy), a spill takes the alias lock
+    exclusively, and a spill is refused while an exclusive taker holds or has queued for it. Plain CPU hosts
+    and hosts tagged cpu-beside-device keep their lock a CPU lock."""
+    from ttp import checkspill, locks, machines, shared
+    p = _device_tagged_spill(env, monkeypatch)
+    cfg = p.config()
+    assert checkspill.device_locks_of(cfg, "spill-b") == ["spill-b-device", "spill-b"]
+    assert checkspill.device_locks_of(cfg, "spill-a") == ["spill-a-device"], "a plain CPU host"
+    d = shared.locks_dir(p, "spill-b", cfg)
+    d.mkdir(parents=True, exist_ok=True)
+    assert checkspill.device_busy(p, cfg, "spill-b") == "" and checkspill.lock_busy(p, cfg, "spill-b") == ""
+    hold = checkspill._take_hold(p, cfg, "spill-b", "pytest -q")
+    try:
+        assert hold is not None and checkspill.device_busy(p, cfg, "spill-b") == "", "a spill is no device job"
+        assert checkspill._take_hold(p, cfg, "spill-b", "pytest -q") is None, "the alias lock is taken exclusively"
+    finally:
+        hold.close()
+    held = locks.try_take(locks.slot_paths(d, "spill-b", shared.slots(p, "spill-b", cfg)), "otherproj task #4 (run 2)",
+                          "device soak")
+    try:
+        assert "a device job runs there" in checkspill.device_busy(p, cfg, "spill-b")
+        assert "busy" in checkspill.lock_busy(p, cfg, "spill-b")
+    finally:
+        held.close()
+    ticket = locks.enqueue(d, "spill-b", "otherproj task #5 (run 3)")
+    try:
+        assert "a device job runs there" in checkspill.device_busy(p, cfg, "spill-b"), "a queued taker"
+        assert "busy" in checkspill.lock_busy(p, cfg, "spill-b")
+    finally:
+        locks.dequeue(ticket)
+    machines.add("spill-b", tags=[checkspill.BESIDE_TAG])
+    assert checkspill.device_locks_of(p.config(), "spill-b") == ["spill-b-device"]
+    assert checkspill.yield_why(str(p.base), "spill-b") == ""
+
+
+def test_a_spilled_check_on_a_device_tagged_host_gives_way_to_a_queued_device_job_as_a_host_fault(
+        env, tmp_path, monkeypatch):
+    """A device job queues (or reserves) the lock of a device-tagged spill host while a check runs there: the run
+    stops within one re-read, its command and folder go, and it exits 75 (a host fault, rerun on another host,
+    never a failing change). A new check refuses the host the same way. A host tagged cpu-beside-device and a plain
+    CPU host run to their end beside the same queued taker."""
+    from ttp import checkspill, locks, machines, remotecheck, shared
+    p = _device_tagged_spill(env, monkeypatch)
+    repo = _rc_repo(tmp_path)
+    d = shared.locks_dir(p, "spill-b", p.config())
+    d.mkdir(parents=True, exist_ok=True)
+    env_ = {remotecheck.LIST_CHECK_ENV: "0.1"}
+    rc, said = _rc_run(tmp_path, repo, "sleep 0.3; echo done", host="spill-b", spill=str(p.base), **env_)
+    assert rc == 0 and "done" in said, said
+    started, marker = tmp_path / "started", tmp_path / "marker"
+    proc = _rc_run(tmp_path, repo, f"sleep 30 & echo $! > {started}.tmp; mv {started}.tmp {started}; wait $!; "
+                                   f"echo alive > {marker}", host="spill-b", spill=str(p.base), wait=False, **env_)
+    ticket = None
+    try:
+        end = time.time() + 30
+        while not started.exists() and time.time() < end:
+            time.sleep(0.05)
+        assert started.exists(), proc.stdout.read() if proc.poll() is not None else "never started"
+        sleeper = int(started.read_text())
+        ticket = locks.enqueue(d, "spill-b", "otherproj task #5 (run 3)")
+        said = proc.communicate(timeout=30)[0]
+        assert proc.returncode == remotecheck.FAULT_RC, said
+        assert "a device job is waiting for spill-b" in said and "its run there was stopped" in said
+        assert _rc_gone(sleeper) and not marker.exists() and _rc_left(tmp_path) == []
+        rc, said = _rc_run(tmp_path, repo, "echo never", host="spill-b", spill=str(p.base), **env_)
+        assert rc == remotecheck.FAULT_RC and "never" not in said, said
+        locks.dequeue(ticket)
+        ticket = locks.enqueue(shared.locks_dir(p, "spill-a", p.config()), "spill-a", "otherproj task #5 (run 3)")
+        assert checkspill.yield_why(str(p.base), "spill-a") == "", "a plain CPU host"
+        machines.add("spill-b", tags=["device", checkspill.BESIDE_TAG])
+        locks.dequeue(ticket)
+        ticket = locks.enqueue(d, "spill-b", "otherproj task #6 (run 1)")
+        assert checkspill.yield_why(str(p.base), "spill-b") == "", "tagged cpu-beside-device"
+        rc, said = _rc_run(tmp_path, repo, "sleep 0.3; echo done", host="spill-b", spill=str(p.base), **env_)
+        assert rc == 0 and "done" in said, said
+    finally:
+        if ticket is not None:
+            locks.dequeue(ticket)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 def test_a_remote_checks_command_starts_with_ctrl_c_and_quit_at_their_default(tmp_path):
     """A non-interactive shell starts a background job with SIGINT and SIGQUIT ignored, and a shell
     cannot undo a signal ignored at its start: the host's launch resets both, so a command (a test

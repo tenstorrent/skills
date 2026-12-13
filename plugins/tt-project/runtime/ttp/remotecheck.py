@@ -678,7 +678,7 @@ def main(args: list[str]) -> int:
         return _fault(host, why)
     # A spill host taken off the project's list since the run picked it gets no new check: a later check of a
     # long run starts only where the list still allows it (the fault reruns it elsewhere).
-    if spill and (why := checkspill.off_list(spill, host)):
+    if spill and (why := checkspill.off_list(spill, host) or checkspill.yield_why(spill, host)):
         return _fault(host, why)
     # The commit given, never the checkout's HEAD in its place: that may have moved since the run began.
     top = _git("rev-parse", "--show-toplevel")
@@ -1015,7 +1015,7 @@ def _list_watch(proc: subprocess.Popen, spill: str, host: str) -> list[str]:
     def watch():
         while proc.poll() is None:
             time.sleep(every)
-            if proc.poll() is None and (gone := checkspill.off_list(spill, host)):
+            if proc.poll() is None and (gone := checkspill.off_list(spill, host) or checkspill.yield_why(spill, host)):
                 why.append(gone)
                 try:
                     proc.stdin.close()

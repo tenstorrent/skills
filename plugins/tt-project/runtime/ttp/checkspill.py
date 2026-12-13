@@ -625,6 +625,29 @@ def off_list(project_dir: str, alias: str) -> str:
             f"{NO_SPILL_KEY} and boxes tagged serving); no check starts there")
 
 
+def yield_why(project_dir: str, alias: str) -> str:
+    """Why a check spilled to `alias` must give way now, or "": its machine is tagged `device` (not BESIDE_TAG,
+    not checks.spill_beside_device) and a device lock of it has a taker queued or a reservation, here or in the
+    user's shared locks. The check's own hold is no reason. A folder that is no project, or a lock that cannot
+    be read, says nothing."""
+    from . import locks, machines, shared
+    from .project import Project
+    if (cfg := config_of(project_dir)) is None or beside_device(cfg, alias):
+        return ""
+    try:
+        known = machines.load()
+        if not _device_tagged(known, alias):
+            return ""
+        p = Project(project_dir)
+        for res in device_locks_of(cfg, alias, known):
+            for d in dict.fromkeys([shared.locks_dir(p, res, cfg), shared.root() / res]):
+                if locks.reserved_by(locks.reserve_path(d, res)) or locks.queued(d, res):
+                    return f"a device job is waiting for {res} on {alias}; the check gives way and reruns on another host"
+    except Exception:
+        return ""
+    return ""
+
+
 def _own_hosts(cfg: dict | None) -> list[str]:
     try:
         return hosts_of(((cfg or {}).get("delivery") or {}).get(KEY) or [])
@@ -1441,7 +1464,8 @@ def lock_busy(p, cfg: dict, alias: str) -> str:
 
 def _device_names(cfg: dict, alias: str, known: dict | None = None) -> list[str]:
     """`alias`'s device names: `<alias>-device`, the device names its machines-list `shared` entry gives, and
-    the config's device.locks on it (the alias, `<alias>-...` or `<alias>:...`)."""
+    the config's device.locks on it (the alias, `<alias>-...` or `<alias>:...`); the alias itself when its
+    machine is tagged `device` and not BESIDE_TAG (a device job there holds the plain alias lock)."""
     from . import locks, machines
     known = machines.load() if known is None else known
     dev = locks.device_locks(cfg)
@@ -1450,7 +1474,16 @@ def _device_names(cfg: dict, alias: str, known: dict | None = None) -> list[str]
     if isinstance(got, list):
         names += [x for x in got if isinstance(x, str) and x and x != alias and (x.endswith(DEVICE_SUFFIX) or x in dev)]
     names += sorted(d for d in dev if d == alias or d.startswith((alias + "-", alias + ":")))
+    if _device_tagged(known, alias):
+        names.append(target(alias, known)[0])
     return list(dict.fromkeys(names))
+
+
+def _device_tagged(known: dict, alias: str) -> bool:
+    """Whether the machine of `alias` is tagged `device` and not BESIDE_TAG."""
+    from . import machines
+    tags = machines._tags_of(known.get(target(alias, known)[0]) or {})
+    return "device" in tags and BESIDE_TAG not in tags
 
 
 def device_locks_of(cfg: dict, alias: str, known: dict | None = None) -> list[str]:
@@ -1688,7 +1721,8 @@ def _take_hold(p, cfg: dict, alias: str, what: str):
     res = locks.canonical(cfg, alias)
     paths = locks.slot_paths(shared.locks_dir(p, res, cfg), res, shared.slots(p, res, cfg))
     who = shared.holder(p, res, hold.label(hold.who(os.environ.get("TTP_TASK")), os.environ.get("TTP_RUN_ID")), cfg)
-    device = res in locks.device_locks(cfg) or res.endswith("-device") or alias.endswith("-device")
+    device = res in locks.device_locks(cfg) or res.endswith("-device") or alias.endswith("-device") \
+        or res in device_locks_of(cfg, alias)   # a device-tagged box's plain alias lock: exclusive too
     try:
         return (locks.try_take if device else locks.try_take_shared)(paths, who, f"ttp checks (spilled): {what}",
                                                                      extra=SPILL_MARK)
