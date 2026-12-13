@@ -493,8 +493,8 @@ def _scan_words(text: str) -> list[str]:
 def undo_steps(undo: str) -> tuple:
     """(words, stdin files) of each simple command `undo` runs (_commands_run), its words split as the scan
     splits a command's (`sh -c 'rm x'` is sh, -c, rm, x); the stdin files are the undo's `< file` redirects,
-    which the segments drop. () when no step names an operand or a stdin file: nothing distinctive is left
-    to match, so the rule does not match the entry at all (it fails open)."""
+    which the segments drop. () when no step names an operand, a stdin file or a program by path: nothing
+    distinctive is left to match, so the rule does not match the entry at all (it fails open)."""
     from . import hook, pathguard
     try:
         toks = hook._words(undo, ";&|()<>", "#")
@@ -503,21 +503,23 @@ def undo_steps(undo: str) -> tuple:
     stdin = tuple(w for p, w in zip(toks, toks[1:]) if p == "<" and not set(w) <= set(";&|()<>"))
     steps = tuple((tuple(_scan_words(" ".join(argv))), stdin)
                   for _, argv in _commands_run(undo, hook._all_segments(hook._split(undo)[0])))
-    return steps if any(pathguard._operands(list(s[1:])) or f for s, f in steps) else ()
+    return steps if any(pathguard._operands(list(s[1:])) or f or "/" in s[0] for s, f in steps) else ()
 
 
 def _runs_undo(argv: list[str], step, stdin=()) -> bool:
     """Whether simple command `argv` runs undo step `step` fed `stdin` (undo_steps): the same program, each of
     the step's stdin files is one of `argv`'s words (whole paths), and each of its operands is one of `argv`'s
     or inside an absolute folder one names (pathguard._inside: `/a/b` holds `/a/b/c`, not `/a/bc`). A step with
-    neither matches only `argv` with the same options; what feeds it (a heredoc, a pipe) is steps of its own."""
+    neither matches only `argv` with the same options (and the same path, for a program named by one); what
+    feeds it (a heredoc, a pipe) is steps of its own."""
     from . import pathguard
     if not argv or not step or os.path.basename(argv[0]) != os.path.basename(step[0]):
         return False
     top = lambda w: posixpath.normpath("//" + w)   # 3+ leading slashes collapse to one, so `//a` is `/a`
     words, ops = pathguard._operands(argv[1:]), pathguard._operands(list(step[1:]))
     if not ops and not stdin:
-        return {w for w in argv[1:] if w not in words} == set(step[1:])
+        return {w for w in argv[1:] if w not in words} == set(step[1:]) \
+            and ("/" not in step[0] or top(argv[0]) == top(step[0]))
     return all(top(f) in map(top, words) for f in stdin) and \
         all(any(w == s or w[:1] == s[:1] == "/" and pathguard._inside(top(s), [top(w)]) for w in words) for s in ops)
 

@@ -349,7 +349,7 @@ def test_landing_push_ships_empty_and_lets_every_push_pass(rule_home):
 # One user-ordered entry of each undo shape; none may refuse an everyday command (ruleguard.COMMON_FORMS).
 UNDO_SHAPES = {41: "ssh box-a rm -rf /srv/work/soak", 42: "sudo systemctl enable --now box-recovery.timer",
                43: "ssh box-a 'sudo -n bash -s' < /srv/work/a.sh", 44: "bash -c 'rm -f /srv/work/flag'",
-               45: "python3 /srv/work/undo.py --apply",
+               45: "python3 /srv/work/undo.py --apply", 47: "/srv/work/undo-keep.sh",
                46: "ssh box-a 'sudo bash -s' <<'EOF'\nsystemctl restart box-agent.service\nEOF"}
 
 
@@ -364,13 +364,13 @@ def _undo_shapes(monkeypatch, extra=()):
 
 def test_user_undo_refuses_each_undo_shape_and_none_of_the_common_commands(rule_home, monkeypatch):
     """A step with no operands (a shell fed a script on stdin) no longer matches every command naming its
-    program: its `< file` is matched as a whole path, a bare step only with the same options, and an undo
-    with nothing distinctive is not matched at all (fails open)."""
+    program: its `< file` is matched as a whole path, a bare step only with the same options (and the same
+    path, for a script run by path), and an undo with nothing distinctive is not matched at all (fails open)."""
     from ttp import ruleguard
-    bare = {"id": 47, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": "cat | ssh box-a 'sudo -n bash -s'"}
+    bare = {"id": 49, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": "cat | ssh box-a 'sudo -n bash -s'"}
     _undo_shapes(monkeypatch, [bare])
     for cmd in ruleguard.COMMON_FORMS + ("bash -s < /srv/work/a.sh.bak", "bash -s < /srv/work", "bash x.sh /",
-                                        "python3 /srv/work/undo.py.orig --apply", "rm -f /srv/work/flag-2",
+                                        "python3 /srv/work/undo.py.orig --apply", "rm -f /srv/work/flag-2", "/opt/other/undo-keep.sh",
                                         "ssh box-a 'sudo bash -x' <<'EOF'\nsystemctl status box-agent.service\nEOF"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     for i, undo in UNDO_SHAPES.items():
@@ -378,6 +378,7 @@ def test_user_undo_refuses_each_undo_shape_and_none_of_the_common_commands(rule_
         assert why and f"#{i} " in why, undo
     for cmd in ("ssh box-b sudo bash -s < /srv/work/a.sh", "bash /srv/work/a.sh", "sh -c 'bash -s < /srv/work/a.sh'"):
         assert "#43 " in (_rg_deny(cmd, rule_home.work) or ""), cmd
+    assert "#47 " in (_rg_deny("sh /srv/work/undo-keep.sh", rule_home.work) or "")
     assert not ruleguard.undo_guarded(bare) and ruleguard.undo_guarded(bare, guardable=False)
     assert _rg_deny(bare["undo"], rule_home.work) is None, "nothing distinctive to match: fails open"
 
