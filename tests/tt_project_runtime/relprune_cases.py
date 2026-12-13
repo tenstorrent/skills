@@ -22,7 +22,7 @@ def _lib(tmp_path, monkeypatch, versions, current):
     for d in lib.iterdir():
         os.utime(d, (1e9, 1e9))                          # installed long ago: outside the keep_releases_hours window
     stubs = {"units": [], "crontab": "", "projects": {}, "live": {}}
-    monkeypatch.setattr(release, "_live_versions", lambda: stubs["live"])
+    monkeypatch.setattr(release, "_live_pids", lambda: stubs["live"])
     monkeypatch.setattr(uninstall, "_units", lambda: stubs["units"])
     monkeypatch.setattr(uninstall, "_agents", lambda: [])
     monkeypatch.setattr(uninstall, "_crontab", lambda: stubs["crontab"])
@@ -163,30 +163,56 @@ def test_prune_releases_keeps_what_a_live_process_runs_from(tmp_path, monkeypatc
     assert [d.name for d in release.prunable_releases(1)[1]] == ["0.8.4", "0.8.3", "0.8.2", "0.8.1"]
     stubs["live"] = {"0.8.2": 4242}
     kept, gone = release.prunable_releases(1)
-    assert _names(kept)["0.8.2"] == "loaded by live process 4242" and "0.8.2" not in [d.name for d in gone]
+    assert _names(kept)["0.8.2"] == "run by live process 4242" and "0.8.2" not in [d.name for d in gone]
 
 
-def test_live_versions_sees_an_open_runtime_file_and_a_path_in_a_command_line(tmp_path, monkeypatch):
+def test_live_pids_sees_a_working_directory_an_executable_and_an_open_file_in_a_release(tmp_path, monkeypatch):
     import subprocess
     from ttp import release
-    lib, _ = _lib(tmp_path, monkeypatch, ["0.9.1", "0.9.2", "0.9.3"], "0.9.3")
+    lib, _ = _lib(tmp_path, monkeypatch, [f"0.9.{n}" for n in range(1, 5)], "0.9.4")
     monkeypatch.undo()                                   # _lib's stubs: the real scan runs here
     monkeypatch.setattr(release, "HOME_DIR", tmp_path)
-    hold = subprocess.Popen([sys.executable, "-c", "import sys, time; f = open(sys.argv[1]); time.sleep(60)",
-                             str(lib / "0.9.1" / "runtime" / "ttp" / "__init__.py")])
-    named = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(lib / "0.9.2" / "bin" / "ttp")])
+    code = "import sys, time; f = open(sys.argv[1]); time.sleep(60)"
+    sleep = [sys.executable, "-c", "import time; time.sleep(60)"]
+    exe = lib / "0.9.3" / "bin" / "sleep"
+    shutil.copy(shutil.which("sleep"), exe)              # exe links resolve symlinks: a real copy
+    procs = {"0.9.1": subprocess.Popen([sys.executable, "-c", code, str(lib / "0.9.1" / "runtime" / "ttp" / "__init__.py")]),
+             "0.9.2": subprocess.Popen(sleep, cwd=lib / "0.9.2" / "bin"),
+             "0.9.3": subprocess.Popen([str(exe), "60"])}
+    other = subprocess.Popen([*sleep, str(lib / "0.9.4" / "bin" / "ttp")], env={**os.environ, "PYTHONPATH": str(lib / "0.9.4")})
     try:
         for _ in range(100):
-            found = release._live_versions()
-            if {"0.9.1", "0.9.2"} <= set(found):
+            seen = release._live_pids()
+            if all(v in seen for v in procs):
                 break
             time.sleep(0.05)
-        assert found["0.9.1"] == hold.pid and found["0.9.2"] == named.pid and "0.9.3" not in found
+        assert {v: seen.get(v) for v in procs} == {v: p.pid for v, p in procs.items()}
+        assert "0.9.4" not in seen                       # a path in its command line or environment is not read
     finally:
-        hold.kill()
-        named.kill()
-        hold.wait()
-        named.wait()
+        for p in (*procs.values(), other):
+            p.kill()
+            p.wait()
+
+
+def test_the_cli_module_holds_its_release_open():
+    from ttp import cli
+    assert os.path.realpath(cli._RELEASE_HOLD.name) == os.path.realpath(Path(cli.__file__).with_name("__init__.py"))
+    assert not cli._RELEASE_HOLD.closed
+
+
+def test_setup_release_settings_are_validated_through_ttp_config_account(tmp_path, monkeypatch, capsys):
+    from ttp import cli, project
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)
+    for args in (["setup.keep_releases", "100"], ["setup.keep_releases_hours", "0.5"]):
+        monkeypatch.setattr(sys, "argv", ["ttp", "config", "--account", *args])
+        cli.main()
+    assert json.loads((tmp_path / "settings.json").read_text())["setup"] == {"keep_releases": 100, "keep_releases_hours": 0.5}
+    for args in (["setup.keep_releases", "2.5"], ["setup.keep_releases", "-1"], ["setup.keep_releases_hours", '"x"']):
+        monkeypatch.setattr(sys, "argv", ["ttp", "config", "--account", *args])
+        with pytest.raises(SystemExit):
+            cli.main()
+        assert ">= 0" in capsys.readouterr().err
+    assert json.loads((tmp_path / "settings.json").read_text())["setup"]["keep_releases"] == 100
 
 
 def test_prune_releases_keeps_one_replaced_within_the_window_and_the_setting_ends_it(tmp_path, monkeypatch):
@@ -227,7 +253,7 @@ def test_prune_releases_keeps_the_harness_of_another_hosts_registry_entry(tmp_pa
     monkeypatch.undo()
     monkeypatch.setattr(project, "HOME_DIR", tmp_path)
     monkeypatch.setattr(release, "HOME_DIR", tmp_path)
-    monkeypatch.setattr(release, "_live_versions", lambda: {})
+    monkeypatch.setattr(release, "_live_pids", lambda: {})
     for mod, name, val in ((uninstall, "_units", []), (uninstall, "_agents", []), (uninstall, "_crontab", "")):
         monkeypatch.setattr(mod, name, lambda val=val: val)
     h = tmp_path / "shared" / "tt-project" / "harness" / "runtime" / "ttp"

@@ -4716,6 +4716,7 @@ is open raises one `cap_wait` event naming the key.
 | `machine.pace_from` | moderate: moderate and heavy readings cut the limit; heavy: only heavy CPU or memory (plus a call or heat) cut it | which readings pace this project's machine-wide limit | safety (host) |
 | `machine.max_workers` | unset: no fixed ceiling | the user's ceiling on worker runs of all projects on the machine together, held with `machine.worker_limit` on or off; account-wide (`ttp config --account machine.max_workers 6`, `''` removes it) | safety (host) |
 | `setup.keep_releases` | 3 | how many of the newest installed releases under `~/.tt-project/lib` `ttp prune --releases` and `ttp setup` keep besides the ones that must stay; account-wide (`ttp config --account setup.keep_releases 5`) | cost (disk) |
+| `setup.keep_releases_hours` | 48 | hours a release stays after the next newer one appears, for processes that started before this ttp and so cannot be seen running; account-wide (`ttp config --account setup.keep_releases_hours 24`) | cost (disk) |
 
 ### Queue waits over 30 minutes
 
@@ -4855,8 +4856,11 @@ Every `ttp setup` adds a folder `~/.tt-project/lib/<version>`; `ttp prune --rele
 the old ones (no project name needed), and `ttp setup` runs it after it points `current` at the new
 release (an error is printed, never fatal). It keeps the release `current` names, every release a
 project's harness runs, every newer release, every release a service or crontab line the harness wrote
-runs, the forced downgrade and the newest `setup.keep_releases` (3); it lists each folder kept, with why,
-or removed, and the bytes freed. It does nothing while a setup is unfinished or running, and it never
+runs, the forced downgrade, the newest `setup.keep_releases` (3; `ttp config --account setup.keep_releases N`
+sets it, a whole number from 0), every release a live process of this user runs from (its working
+directory, program or an open runtime file lies in it) and every release replaced less than
+`setup.keep_releases_hours` (48) ago; it lists each folder kept, with why, or removed, and the bytes freed.
+A folder it cannot remove is reported and finished on the next run. It does nothing while a setup is unfinished or running, and it never
 follows a symlink or touches a folder that is not a complete release.
 
 Each project starts from this plugin's template and then improves its own harness from

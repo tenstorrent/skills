@@ -300,36 +300,6 @@ PRUNING = ".prune-"   # prefix of a release folder prune_releases is deleting
 KEEP_RELEASES_HOURS = 48   # setup.keep_releases_hours: a release stays this long after a newer one replaced it
 
 
-def _lib_version_re() -> re.Pattern:
-    libs = {str(HOME_DIR / "lib"), str(HOME_DIR.resolve() / "lib")}   # service_runtime() writes the resolved path
-    return re.compile("(?:" + "|".join(map(re.escape, libs)) + r")/([^/\s\"']+)")
-
-
-def _live_versions() -> dict[str, int]:
-    """version -> pid of a live process of this user that runs from lib/<version>: it holds a file of that
-    runtime open (bin/ttp keeps one, so a lazy import still finds its release) or names the folder in its
-    command line. Empty without /proc."""
-    from . import lockreap
-    pat, found = _lib_version_re(), {}
-    for n in (os.listdir("/proc") if os.path.isdir("/proc") else ()):
-        if not n.isdigit() or int(n) == os.getpid():
-            continue
-        texts = [lockreap.cmdline(int(n))]
-        try:
-            fds = os.listdir(f"/proc/{n}/fd")      # another user's: unreadable, skipped
-        except OSError:
-            fds = []
-        for fd in fds:
-            try:
-                texts.append(os.readlink(f"/proc/{n}/fd/{fd}"))
-            except OSError:
-                pass
-        for t in texts:
-            for v in pat.findall(t):
-                found.setdefault(v, int(n))
-    return found
-
-
 def _unit_versions() -> set[str]:
     """Versions named in the user units, launchd agents and crontab lines the harness wrote (read at their
     known paths, never by walking home): each embeds PYTHONPATH=<lib>/<version>/runtime."""
@@ -345,17 +315,54 @@ def _unit_versions() -> set[str]:
     return {m for t in texts for m in pat.findall(t)}
 
 
+def _lib_version_re() -> re.Pattern:
+    libs = {str(HOME_DIR / "lib"), str(HOME_DIR.resolve() / "lib")}   # service_runtime() writes the resolved path
+    return re.compile("(?:" + "|".join(map(re.escape, libs)) + r")/([^/\s\"']+)")
+
+
+def _live_pids() -> dict[str, int]:
+    """version -> pid of a live process of this user that runs from lib/<version>: its working directory,
+    executable or an open file is in that folder (cli.py keeps the runtime's __init__.py open, so a process
+    started through lib/current is seen too). Reads only those links, never a command line or environment.
+    Empty without /proc."""
+    pat, found = _lib_version_re(), {}
+    try:
+        pids = [n for n in os.listdir("/proc") if n.isdigit()]
+    except OSError:
+        return found
+    for n in pids:
+        links = [f"/proc/{n}/cwd", f"/proc/{n}/exe"]
+        try:
+            links += [f"/proc/{n}/fd/{fd}" for fd in os.listdir(f"/proc/{n}/fd")]   # another user's: unreadable
+        except OSError:
+            pass
+        for link in links:
+            try:
+                m = pat.match(os.readlink(link))
+            except OSError:
+                continue
+            if m:
+                found.setdefault(m.group(1), int(n))
+    return found
+
+
+def setting_ok(key: str, v) -> bool:
+    """Whether `v` is a valid setup.<key>: a whole number >= 0 (keep_releases) or a number >= 0."""
+    return (isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+            and (key != "keep_releases" or v == int(v)))
+
+
 def _setting(key: str, default: float) -> float:
     from .project import load_account_settings
     v = load_account_settings().get("setup", {}).get(key)
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else default
+    return v if setting_ok(key, v) else default
 
 
 def prunable_releases(keep_n: int | None = None) -> tuple[list[tuple[Path, str]], list[Path]]:
     """(kept, removable): lib/<version> folders that are complete releases, each kept one with why, and the
     ones that may go. Kept: the target of lib/current, every version a registered project's harness runs,
     every newer version (restorable() re-points current at it), the version a unit, agent or crontab line
-    runs, the version a live process of this user runs from, one a newer release replaced less than
+    runs, one a live process of this user runs from, one a newer release replaced less than
     setup.keep_releases_hours ago (default KEEP_RELEASES_HOURS: a process this release's launcher cannot be
     seen from still loads its modules lazily), the forced downgrade and the newest `keep_n`
     (setup.keep_releases, default KEEP_RELEASES).
@@ -380,9 +387,7 @@ def prunable_releases(keep_n: int | None = None) -> tuple[list[tuple[Path, str]]
         why.setdefault(runtime_version(root / FOLDER / "harness" / "runtime"), f"harness of {name}")
     for v in _unit_versions():
         why.setdefault(v, "run by a service")
-    for v, pid in _live_versions().items():
-        why.setdefault(v, f"loaded by live process {pid}")
-    hours = _setting("keep_releases_hours", KEEP_RELEASES_HOURS)
+    hours, live = _setting("keep_releases_hours", KEEP_RELEASES_HOURS), _live_pids()
     kept, gone = [], []
     for i, d in enumerate(rels):
         try:
@@ -391,7 +396,8 @@ def prunable_releases(keep_n: int | None = None) -> tuple[list[tuple[Path, str]]
             recent = True
         reason = why.get(d.name) or ("newer than current" if is_newer(d.name, cur_v) else
                                      f"one of the newest {keep_n}" if i < keep_n else
-                                     f"replaced less than {hours:g} h ago" if recent else "")
+                                     f"replaced less than {hours:g} h ago" if recent else
+                                     f"run by live process {live[d.name]}" if d.name in live else "")
         if reason:
             kept.append((d, reason))
         else:

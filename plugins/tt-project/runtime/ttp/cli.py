@@ -53,6 +53,10 @@ from . import gitmemo
 
 RUNTIME = Path(__file__).resolve().parent.parent              # .../runtime (plugin or project copy)
 PLUGIN_ROOT = RUNTIME.parent                                   # plugin root, or a project's harness/
+try:     # an open file of this release: `ttp prune --releases` keeps a release a live process holds (release._live_pids)
+    _RELEASE_HOLD = open(Path(__file__).with_name("__init__.py"))
+except OSError:
+    pass
 MARKER = "tt-project://{name}@{host}:{dir}"
 SSH_FAILED = 255      # ssh's own exit code: it could not reach or run on the host
 SIGNAL_RC_BASE = 128  # a shell reports a death by signal N as 128 + N
@@ -14430,6 +14434,9 @@ def cmd_account_config(key: str, value: str | None) -> None:
         bad = [why]
     if key == "machine.max_workers" and val not in ("", None) and (why := max_workers_problem(val)):
         bad = [f"{key}: {why}"]
+    from .release import setting_ok
+    if sec == "setup" and val not in ("", None) and not setting_ok(k, val):
+        bad = [f"{key}: give a " + ("whole number" if k == "keep_releases" else "number") + " >= 0"]
     if bad:
         die(bad[0])
     from . import accountset
