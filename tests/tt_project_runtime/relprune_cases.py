@@ -166,6 +166,7 @@ def test_prune_releases_keeps_what_a_live_process_runs_from(tmp_path, monkeypatc
     assert _names(kept)["0.8.2"] == "run by live process 4242" and "0.8.2" not in [d.name for d in gone]
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
 def test_live_pids_sees_a_working_directory_an_executable_and_an_open_file_in_a_release(tmp_path, monkeypatch):
     import subprocess
     from ttp import release
@@ -192,6 +193,23 @@ def test_live_pids_sees_a_working_directory_an_executable_and_an_open_file_in_a_
         for p in (*procs.values(), other):
             p.kill()
             p.wait()
+
+
+def test_live_pids_reads_lsof_without_proc(tmp_path, monkeypatch):
+    import subprocess
+    from ttp import release
+    lib, _ = _lib(tmp_path, monkeypatch, ["0.9.1", "0.9.2"], "0.9.2")
+    monkeypatch.undo()
+    monkeypatch.setattr(release, "HOME_DIR", tmp_path)
+    real_listdir = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda p: real_listdir(p) if p != "/proc" else (_ for _ in ()).throw(OSError()))
+    calls = []
+    out = f"p77\nn{lib}/0.9.1/runtime/ttp/__init__.py\np78\nn/etc/hosts\n"
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, out, ""))
+    assert release._live_pids() == {"0.9.1": 77}
+    assert calls[0][0] == "lsof" and "-Fpn" in calls[0]
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
+    assert release._live_pids() == {}
 
 
 def test_the_cli_module_holds_its_release_open():

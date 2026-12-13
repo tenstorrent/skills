@@ -324,11 +324,22 @@ def _live_pids() -> dict[str, int]:
     """version -> pid of a live process of this user that runs from lib/<version>: its working directory,
     executable or an open file is in that folder (cli.py keeps the runtime's __init__.py open, so a process
     started through lib/current is seen too). Reads only those links, never a command line or environment.
-    Empty without /proc."""
+    Without /proc (macOS) the same paths come from `lsof`; empty where that is missing too."""
     pat, found = _lib_version_re(), {}
     try:
         pids = [n for n in os.listdir("/proc") if n.isdigit()]
     except OSError:
+        try:
+            out = subprocess.run(["lsof", "-nP", "-u", str(os.getuid()), "-Fpn"], capture_output=True, text=True,
+                                 timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            return found
+        pid = 0
+        for line in out.splitlines():
+            if line[:1] == "p" and line[1:].isdigit():
+                pid = int(line[1:])
+            elif line[:1] == "n" and (m := pat.match(line[1:])):
+                found.setdefault(m.group(1), pid)
         return found
     for n in pids:
         links = [f"/proc/{n}/cwd", f"/proc/{n}/exe"]
