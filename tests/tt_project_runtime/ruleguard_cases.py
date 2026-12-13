@@ -400,6 +400,74 @@ def test_user_undo_refuses_each_undo_shape_and_none_of_the_common_commands(rule_
     assert _rg_deny(bare["undo"], rule_home.work) is None, "nothing distinctive to match: fails open"
 
 
+# Undos whose steps hold `;`, `|` or `&` (a sed script, inline code, a quoted pipeline) or free text.
+SEPARATOR_UNDOS = {61: "ssh box-a 'sudo sed -i \"/keep-a/d;/keep-b/d\" /etc/box/list.conf'",
+                   62: "python3 -c \"import sys;sys.path.insert(0,'/srv/work');import undo;undo.run()\"",
+                   63: "ssh box-a 'crontab -l | sed \"s|^#held# ||\" | crontab -'",
+                   64: "bash /srv/work/undo.sh (only the first unit, stepped 1.2->1.1 V with a check per step)",
+                   65: "move /srv/work data back first; then sudo umount UUID=abc-123"}
+
+
+def _ledger_of(monkeypatch, undos):
+    """A ledger holding one user-ordered entry per undo, and no other."""
+    from ttp import machine_ledger
+    entries = [{"id": i, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": u} for i, u in undos.items()]
+    monkeypatch.setattr(machine_ledger, "changes", lambda aliases=None, open_only=True: entries)
+
+
+def test_user_undo_refuses_an_exact_replay_of_an_undo_whose_steps_hold_separators_or_free_text(rule_home, monkeypatch):
+    """A step's words are cut where the replay's parts are cut, so a sed script, inline code, a quoted pipeline
+    or free text in an undo is refused when replayed as written, and no everyday command is refused."""
+    from ttp import ruleguard
+    _ledger_of(monkeypatch, SEPARATOR_UNDOS)
+    for i, undo in SEPARATOR_UNDOS.items():
+        assert f"#{i} " in (_rg_deny(undo, rule_home.work) or ""), undo
+    for cmd in ruleguard.COMMON_FORMS + ("bash /srv/work/undo.sh", "sed -i /other/d /etc/box/list.conf", "crontab -l",
+                                         "python3 -c 'import sys; print(sys.version)'", "sed -i '/keep-a/d' /etc/other.conf",
+                                         "python3 -c 'import sys;sys.path.insert(0, \"/x\")'"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+
+
+def test_user_undo_matches_the_verb_chain_as_a_run_and_the_operands_as_a_set(rule_home, monkeypatch):
+    """Options before or between the verbs, a second target and a sudo prefix do not hide the undo; the same
+    program with another verb, or `machines add` for `machines change add`, is not it."""
+    from ttp import ruleguard
+    undos = {71: "systemctl disable box-recovery.timer", 72: "ttp --x machines change add box-z"}
+    _ledger_of(monkeypatch, undos)
+    for cmd in ("systemctl disable box-recovery.timer", "sudo systemctl disable box-recovery.timer",
+                "systemctl disable --now box-recovery.timer", "systemctl --now disable box-recovery.timer",
+                "ssh -o BatchMode=yes box-a systemctl disable box-recovery.timer",
+                "systemctl -H box-a disable box-recovery.timer", "systemctl disable other.timer box-recovery.timer"):
+        assert "#71 " in (_rg_deny(cmd, rule_home.work) or ""), cmd
+    for cmd in ("ttp machines change add box-z", "ttp --y machines change add box-z", "ttp -q --z machines change add box-z"):
+        assert "#72 " in (_rg_deny(cmd, rule_home.work) or ""), cmd
+    for cmd in ("systemctl enable box-recovery.timer", "systemctl status box-recovery.timer", "ttp machines add box-z",
+                "ttp --x machines add box-z", *ruleguard.COMMON_FORMS):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+
+
+def test_user_undo_matches_a_bare_step_by_its_feed_and_a_stdin_file_by_its_own_redirect_or_script(rule_home, monkeypatch):
+    """A bare `bash -s` fed by a pipe or heredoc in the undo needs the same feed in the command; its stdin file
+    is matched only as the part's own `< file` or the script a shell runs, not as a word of `bash -n`, `bash -c`
+    or `cat`."""
+    from ttp import ruleguard
+    undos = {81: "cat /srv/work/c.sh | ssh box-a 'sudo -n bash -s'",
+             82: "ssh box-a 'sudo bash -s' <<'EOF'\nsystemctl restart box-agent.service\nEOF",
+             83: "ssh box-a 'sudo -n bash -s' < /srv/work/a.sh"}
+    _ledger_of(monkeypatch, undos)
+    for i, undo in undos.items():
+        assert f"#{i} " in (_rg_deny(undo, rule_home.work) or ""), undo
+    for cmd in ("ssh box-b sudo bash -s < /srv/work/a.sh", "bash /srv/work/a.sh", "bash -x /srv/work/a.sh",
+                "cat /srv/work/c.sh | ssh box-a 'sudo -n bash -s'"):
+        assert _rg_deny(cmd, rule_home.work), cmd
+    for cmd in ("cat /srv/work/c.sh; ssh box-a 'sudo -n bash -s'", "ssh box-a 'sudo bash -s'; systemctl restart box-agent.service",
+                "bash -n /srv/work/a.sh", "bash -lc 'cat /srv/work/a.sh'", "ssh box-a bash -c 'sha256sum /srv/work/a.sh'",
+                "cat /srv/work/a.sh; ssh box-a 'sudo -n bash -s'", *ruleguard.COMMON_FORMS):
+        assert "#8" not in (_rg_deny(cmd, rule_home.work) or ""), cmd
+    for cmd in ("bash /srv/work/a.sh -n 3", "bash /srv/work/a.sh -c x", "bash -o pipefail /srv/work/a.sh"):
+        assert "#83 " in (_rg_deny(cmd, rule_home.work) or ""), cmd
+
+
 def test_guards_selftest_user_undo_names_each_entry_and_common_command_it_refuses(rule_home, monkeypatch, capsys):
     from ttp import cli, ruleguard
     _undo_shapes(monkeypatch)
