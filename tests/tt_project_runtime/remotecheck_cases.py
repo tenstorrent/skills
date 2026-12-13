@@ -7510,3 +7510,97 @@ def test_remote_ssh_limits_outlast_a_slow_login(monkeypatch):
     monkeypatch.setattr(remoteload, "reading", lambda h, **k: real(h, run=ssh, **k))
     hostload.remote({"delivery": {"checks_host": "slowhost"}})
     assert seen == [remoteload.WATCH_TIMEOUT_S]
+
+
+def test_a_spill_stopped_before_it_started_by_a_device_job_logs_the_yield_either_way(env, tmp_path, monkeypatch):
+    """Both pre-start yields (a device job queued for the box at the start; one holding its lock when the suite
+    is to start) append their line to YIELDS_FILE, the one the spill-yield watch reads, with no run seconds."""
+    from ttp import checkspill, locks, remotecheck, shared
+    p = _device_tagged_spill(env, monkeypatch)
+    monkeypatch.setattr(checkspill, "HOLD_WAIT_S", 0.2)
+    repo = _rc_repo(tmp_path)
+    d = shared.locks_dir(p, "spill-b", p.config())
+    d.mkdir(parents=True, exist_ok=True)
+    path = p.state / checkspill.YIELDS_FILE
+    ticket = locks.enqueue(d, "spill-b", "otherproj task #5 (run 3)")
+    try:
+        rc, said = _rc_run(tmp_path, repo, "echo never", host="spill-b", spill=str(p.base))
+    finally:
+        locks.dequeue(ticket)
+    assert rc == remotecheck.FAULT_RC and "never" not in said and checkspill.GIVES_WAY in said, said
+    queued, = (json.loads(x) for x in path.read_text().splitlines())
+    assert queued["box"] == "spill-b" and queued["waiter_label"] == "otherproj task #5 (run 3)", queued
+    assert queued["free_s"] == 0, queued
+    held = locks.try_take(locks.slot_paths(d, "spill-b", shared.slots(p, "spill-b", p.config())),
+                          "otherproj task #4 (run 2)", "device soak")
+    try:
+        rc, said = _rc_run(tmp_path, repo, "echo never", host="spill-b", spill=str(p.base))
+    finally:
+        held.close()
+    assert rc == remotecheck.FAULT_RC and "never" not in said and "a device job holds" in said, said
+    rows = [json.loads(x) for x in path.read_text().splitlines()]
+    assert len(rows) == 2 and rows[1]["box"] == "spill-b" and rows[1]["free_s"] == 0, rows
+
+
+@pytest.mark.parametrize("gave_way", [True, False])
+def test_a_batch_check_that_gave_way_to_a_device_job_keeps_its_host_off_as_busy_never_as_a_fault(
+        monkeypatch, gave_way):
+    """batch _run_own: a spill's exit-75 fault whose reason carries GIVES_WAY moves the check on and marks the
+    host busy (kept off this batch, no fault mark); a real host fault is still marked a fault."""
+    import types
+    from ttp import batch, checkspill, push, remotecheck
+    was = push.check_list(["pytest tests"])[0]
+    first = types.SimpleNamespace(spilled=True, was=was, host="spill-a")
+    monkeypatch.setattr(push, "remote_host", lambda c: getattr(c, "host", ""))
+    monkeypatch.setattr(push, "remote_fault", lambda c, rc, cwd, said="": {"why": "x"} if c is first else None)
+    why = f"a device job holds the box's lock; {checkspill.GIVES_WAY}" if gave_way else "ssh: connection lost"
+    tail = f"environment fault {remotecheck.SIG}spill-a: {why}. This is the host, not the change\n"
+    runs = iter([(remotecheck.FAULT_RC, tail), (0, "")])
+    b = types.SimpleNamespace(id="b1", wt="wt", failed_runs={}, spill_off="", _spill=lambda cmds, head, claims, held=False: cmds,
+                              p=types.SimpleNamespace(config=lambda: {"delivery": {"checks_spill_after_s": 0}}),
+                              _run_check=lambda cmd, env, base: next(runs))
+    b._respill = lambda *a: batch.Batch._respill(b, *a)
+    b._held_here = lambda *a: batch.Batch._held_here(b, *a)
+    own = lambda cmd, slot: slot
+    cmd, rc, _, _ = batch.Batch._run_own(b, first, "a" * 40, "", {}, {}, own, types.SimpleNamespace(
+        env=dict, close=lambda: None), [])
+    assert (cmd, rc) == (was, 0)
+    assert b.spill_off.startswith(f"spill-a:{checkspill.BUSY}" if gave_way else "spill-a:fault."), b.spill_off
+
+
+@_LINUX_TMP
+def test_ttp_checks_whose_spill_gave_way_to_a_device_job_runs_here_with_no_fault_record(env, tmp_path, monkeypatch):
+    """`ttp checks`: a spill stopped by a device job holding its host's lock is no host fault: the host is kept
+    off the run as busy (never a fault mark), no environment fault opens, and the checks pass here."""
+    import threading
+    from ttp import checkspill, cli, envfault, locks, machines, shared
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    machines.add("check-host-a", tags=["device"])
+    for gate in ("device_busy", "lock_busy"):   # the device job comes after the pick
+        monkeypatch.setattr(checkspill, gate, lambda *a: "")
+    p.set_config("delivery.push_checks", ["true"])
+    real_off, marks, lane = checkspill.spill_off_add, [], None
+
+    def spill_off_add(off, host, fault, *a, **k):
+        marks.append((host, fault, k.get("busy", False)))
+        lane.close()
+        return real_off(off, host, fault, *a, **k)
+    monkeypatch.setattr(checkspill, "spill_off_add", spill_off_add)
+    cfg = p.config()
+    d = shared.locks_dir(p, "check-host-a", cfg)
+    d.mkdir(parents=True, exist_ok=True)
+    held = locks.try_take(locks.slot_paths(d, "check-host-a", shared.slots(p, "check-host-a", cfg)),
+                          "otherproj task #4 (run 2)", "device soak")
+    lane = _spill_lane(p, repo)
+    safety = threading.Timer(120, lane.close)
+    safety.start()
+    try:
+        cli.main(["checks", "--fresh"])
+    finally:
+        safety.cancel()
+        lane.close()
+        held.close()
+    assert json.loads((run / "checks.json").read_text())["passed"] is True
+    assert marks == [("check-host-a", False, True)], marks
+    assert not any(k.startswith("env:check-host:") for k in envfault.open_faults(p))
+    assert (p.state / checkspill.YIELDS_FILE).exists()

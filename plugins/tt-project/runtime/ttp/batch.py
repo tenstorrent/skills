@@ -2862,7 +2862,8 @@ class Batch:
             slot = own(cmd, slot)
             rc, tail = self._run_check(cmd, {**env, **extra, **slot.env()}, env)
             while getattr(cmd, "spilled", False) and (fault := push.remote_fault(cmd, rc, self.wt)):
-                cmd = self._respill(cmd, head, fault, claims)   # the next spill host, else here
+                cmd = self._respill(cmd, head, fault, claims,   # the next spill host, else here
+                                    push.remotecheck.yielded(str(tail or ""), push.remote_host(cmd)))
                 slot, cmd = self._held_here([(cmd, None, None)], 0, head, claims, lambda s, c=cmd: own(c, s), slot,
                                             checkspill.after_s(self.p.config()))
                 rc, tail = self._run_check(cmd, {**env, **slot.env()}, env)
@@ -2917,12 +2918,13 @@ class Batch:
                 "while the load guard held them here")
             return slot, run[n][0]
 
-    def _respill(self, cmd, head: str, fault: dict, claims: list):
+    def _respill(self, cmd, head: str, fault: dict, claims: list, gave_way: bool = False):
         """Check `cmd`, whose spill host failed (`fault`: ssh or the host, never the change), on the next spill
         host free, else here: the host's fault never fails or holds the batch. A host faulting
-        checkspill.HOST_FAULT_TRIES times is kept off the rest of the batch (spill_off)."""
+        checkspill.HOST_FAULT_TRIES times is kept off the rest of the batch (spill_off). `gave_way`: it yielded to
+        a device job, so the host is kept off this batch as a busy one, never a faulty one."""
         host, was = push.remote_host(cmd), getattr(cmd, "was", cmd)
-        self.spill_off = checkspill.spill_off_add(self.spill_off, host, True, cfg=self.p.config())
+        self.spill_off = checkspill.spill_off_add(self.spill_off, host, not gave_way, cfg=self.p.config(), busy=gave_way)
         say(f"spill host {host} could not run {was} ({fault.get('why') or 'ssh or the host failed'}): "
             "trying the next spill host, else here")
         nxt = self._spill([was], head, claims)[0]

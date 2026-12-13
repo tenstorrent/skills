@@ -651,12 +651,16 @@ def yield_taker(project_dir: str, alias: str) -> dict:
     return {}
 
 
-def yield_why(project_dir: str, alias: str) -> str:
+def yield_why(project_dir: str, alias: str, log: bool = False) -> str:
     """Why a check spilled to `alias` must give way now, or "": its machine is tagged `device` (not BESIDE_TAG,
     not checks.spill_beside_device) and a device lock of it has an exclusive taker queued or a reservation, here
-    or in the user's shared locks. The check's own hold is no reason."""
-    return f"a device job is waiting for {t['lock']} on {alias}; {GIVES_WAY}" \
-        if (t := yield_taker(project_dir, alias)) else ""
+    or in the user's shared locks. The check's own hold is no reason. `log`: the check has not started, so the
+    yield is recorded here (yield_add, no run seconds); a running one is recorded when its lock is free."""
+    if not (t := yield_taker(project_dir, alias)):
+        return ""
+    if log:
+        yield_add(project_dir, alias, t, 0)
+    return f"a device job is waiting for {t['lock']} on {alias}; {GIVES_WAY}"
 
 
 def yield_add(project_dir: str, alias: str, taker: dict, free_s: float) -> None:

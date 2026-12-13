@@ -685,7 +685,7 @@ def main(args: list[str]) -> int:
         return _fault(host, why)
     # A spill host taken off the project's list since the run picked it gets no new check: a later check of a
     # long run starts only where the list still allows it (the fault reruns it elsewhere).
-    if spill and (why := checkspill.off_list(spill, host) or checkspill.yield_why(spill, host)):
+    if spill and (why := checkspill.off_list(spill, host) or checkspill.yield_why(spill, host, log=True)):
         return _fault(host, why)
     # The commit given, never the checkout's HEAD in its place: that may have moved since the run began.
     top = _git("rev-parse", "--show-toplevel")
@@ -1129,6 +1129,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
         from . import checkspill
         free, hold = checkspill.box_run_hold(spill, host, f"{host} suite") if spill else (True, None)
         if not free:
+            checkspill.yield_add(spill, host, checkspill.yield_taker(spill, host), 0)
             return _fault(host, f"a device job holds the box's lock; {checkspill.GIVES_WAY}"), ""
         # stdin stays open after the script: its end on the host (we stopped, died or lost ssh) stops the command.
         argv, fed = _ssh_fed(host, script, direct)

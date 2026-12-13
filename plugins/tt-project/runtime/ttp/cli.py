@@ -5799,7 +5799,7 @@ def _cmd_checks(a) -> None:
             how = (f"no output for {timed_out['silent_s']:g} s: a hang, stopped" if hang
                    else f"past the {timed_out['cap_s']:g} s wall-time cap" if timed_out else f"exit {rc}")
             env_why, real, ran_out = "", [], ""
-            slow = guard = False
+            slow = guard = gave_way = False
             if not timed_out:   # a package missing there: a fault of the spill env config (checkspill.env_off)
                 try:
                     with open(log, "rb") as f:
@@ -5815,13 +5815,14 @@ def _cmd_checks(a) -> None:
                 slow = rc == remotecheck.FAULT_RC and not env_why and remotecheck.COPY_TIMEOUT in ran_out
                 guard = rc == remotecheck.FAULT_RC and \
                     remotecheck.said_why(ran_out, spilled.host).startswith(remotecheck.GUARD_REFUSED)
+                gave_way = rc == remotecheck.FAULT_RC and remotecheck.yielded(ran_out, spilled.host)   # to a device job: busy, not a fault
             if rc == UPGRADE_BUSY and not timed_out and not guard:   # its spill wrapper refused it or is missing: status names it (a limit line)
                 from . import checklane, checkspill, remotecheck
                 if (wrapped := remotecheck.wrap_fault(ran_out))[1]:   # every host refusing alike: one event (wrap_refused)
                     checkspill.wrap_refused(p, wrapped[0] or spilled.host, wrapped[1], checklane.scope_text(todo)[:300],
                                             p.config())
                 # The host's own fault: what failed there just before was likely the host's too, never the change's.
-                if not remotecheck.wrap_busy(ran_out)[1]:
+                if not (remotecheck.wrap_busy(ran_out)[1] or gave_way):
                     checkspill.fail_void(p.state, spilled.host)
             env_cfg = p.config() if env_why and not real else None
             key = _commands_hash(todo)
@@ -5844,8 +5845,8 @@ def _cmd_checks(a) -> None:
                 print(f"ttp checks: {said}", flush=True)
             else:
                 if not guard:   # no ssh ran: the host stays in use
-                    no_spill = checkspill.spill_off_add(no_spill, spilled.host, rc == UPGRADE_BUSY and not timed_out,
-                                                        env_cfg, cfg=p.config(), slow=slow, hang=hang)
+                    no_spill = checkspill.spill_off_add(no_spill, spilled.host, rc == UPGRADE_BUSY and not timed_out and not gave_way,
+                                                        env_cfg, cfg=p.config(), slow=slow, hang=hang, busy=gave_way)
                 if slow:
                     how += f": {remotecheck.COPY_TIMEOUT}, so that host is kept off this run"
                 if env_why:
