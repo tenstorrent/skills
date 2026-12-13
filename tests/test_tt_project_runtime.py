@@ -9882,7 +9882,7 @@ def test_setup_writes_the_forced_downgrade_marker_before_it_switches_lib_current
     monkeypatch.setattr(release, "forced_mark", mark)
     with contextlib.redirect_stdout(io.StringIO()):
         cli.main(["setup", "--bin-dir", str(tmp_path / "bin"), "--force"])
-    assert seen == [newer.resolve()] and real().read_text().strip() == __version__
+    assert seen[0] == newer.resolve() and real().read_text().strip() == __version__   # later reads (the prune) see the new copy
     assert (lib / "current").resolve() == (lib / __version__).resolve()
 
 
