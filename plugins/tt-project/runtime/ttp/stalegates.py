@@ -28,8 +28,9 @@ once as a must-act item `stale_gate-<task>` (mustact.STALE_GATE_KIND):
 Raised gates on one machine's recorded outage are one item for the record, not one per task or promise:
 `stale_gate-outage-<machine>` lists every held task and promise, and any answer to it (a noop naming the key,
 a task_update of a listed task, an obligation on a listed promise) settles them all. It stays settled
-until the record ends or its reason changes (a renewed expiry, or the same text with its clock times or zone
-names rewritten, is neither); a task gated later joins
+until the machine's outage ends and a new one starts, or a cause not yet seen in this outage appears (each entry's
+text with its dates, clock times and 'still ... at HH:MM' notes stripped). A re-stamp is neither: a moved end, a
+rewritten time, or one project's entry lapsing and coming back with the same cause. A task gated later joins
 the item without a new wake. Gates not on an outage record keep one item each.
 
 Every fix leaves a handled observation on the task. A raised finding is handled once it is gone."""
@@ -49,10 +50,16 @@ DEFAULT_MIN = 30.0
 DEFAULT_PROGRESS_S = 5400.0
 DEFAULT_EXPECTED_S = 10800.0   # a job's expected duration when it declared none (about 3 h)
 GATE_KEYS = ("resource", "exclusive", "read")
-OUTAGES_KEY = "stale_gate_outages"   # kv: {machine: {reason, ep}}: the open item per machine, by episode
+OUTAGES_KEY = "stale_gate_outages"   # kv: {machine: {causes, ep}}: the open item per machine, by episode
 MAX_LISTED = 20
 # A date, or a clock time with its am/pm and zone: what a renewed record may rewrite in the same reason.
 CLOCK = re.compile(r"\b\d{4}-\d{2}-\d{2}T?|(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AaPp][Mm])?(?:\s?(?:[A-Z]{1,4}\b|[+-]\d{2}:?\d{2}))?")
+_TIME = r"\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AaPp][Mm])?(?:\s?[A-Z]{1,4}\b)?"
+# A re-stamp's progress note ('(still refused at 16:49 PST)'), and a month-day date beside a clock time
+# ('16:15 PST 12-12'): a bare '0-3' elsewhere is part of the cause.
+STILL = re.compile(rf"\s*\(\s*still\b[^()]*?\bat\s+{_TIME}\s*\)|\bstill\b[^();,.]*?\bat\s+{_TIME}")
+DAY = re.compile(rf"(?<![\w-])\d{{1,2}}[-/]\d{{1,2}}(?![\w-])(?=,?\s+(?:at\s+)?\d{{1,2}}:\d{{2}})"
+                 rf"|({_TIME}),?\s+\d{{1,2}}[-/]\d{{1,2}}(?![\w-])")
 # What states why a gate holds: a rule or order id, a needed task's output, or a safety class.
 CITE = re.compile(r"(?<![\w-])(?:[RPMH]-[\w.-]+|o\d+)(?![\w-])|needs #\d+|safety:")
 IDENT = re.compile(r"\b[a-z]+(?:_[a-z0-9]+)+\b|\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+\b")
@@ -441,26 +448,39 @@ def _outage_of(db, pr: dict, held: dict[int, dict]) -> str | None:
     return None
 
 
-def _open_episodes(db, now: float, groups: dict[str, str]) -> dict[str, int]:
-    """{machine: episode} for each machine in `groups` ({machine: reason}). An episode lasts while the outage
-    record stays open with the same reason text (clock times and zones aside): a renewed end is the same one; a record that ended and came
-    back, or one whose reason changed, is a new one. shortcut: a record that ends and returns between two sweeps
-    (under a minute), or whose reason changes and changes back while no task is gated on it, stays the same episode."""
+def _cause(text: str) -> str:
+    """An outage entry's cause: its text without the dates, clock times and 'still ... at HH:MM' notes a re-stamp
+    rewrites."""
+    text = CLOCK.sub("", DAY.sub(lambda m: m.group(1) or "", STILL.sub("", text)))
+    return " ".join(text.split())
+
+
+def _open_episodes(db, now: float, machines_gated) -> dict[str, int]:
+    """{machine: episode} for each machine in `machines_gated`. An episode lasts while the machine stays in a
+    recorded outage and every entry's cause (`_cause`) was already seen in it: a moved end, a rewritten time or an
+    entry that lapses and comes back is the same one; an outage that ended and came back, or a new cause, is a new
+    one. The `until` value is never read. shortcut: an outage that ends and returns between two sweeps (under a
+    minute) stays the same episode."""
     open_now = machine_ledger.outages(now)
     kept = {a: e for a, e in (db.kv(OUTAGES_KEY) or {}).items() if isinstance(e, dict) and a in open_now}
-    for alias, reason in groups.items():
+    for alias in machines_gated:
+        rec = open_now[alias]
+        causes = {_cause(str(x.get("why") or "")) for x in rec.get("entries") or [rec]}
         e = kept.get(alias)
-        if not e or CLOCK.sub("", e.get("reason") or "") != CLOCK.sub("", reason):
-            kept[alias] = {"reason": reason, "ep": max(int(now), int((e or {}).get("ep", 0)) + 1)}
+        if e and "causes" not in e:   # kept before causes were: this outage's episode, its causes as seen now
+            kept[alias] = {"causes": sorted(causes), "ep": int(e.get("ep", 0))}
+        elif not e or not causes <= set(e["causes"]):
+            seen = set(e["causes"]) if e else set()
+            kept[alias] = {"causes": sorted(seen | causes), "ep": max(int(now), int((e or {}).get("ep", 0)) + 1)}
     if kept != (db.kv(OUTAGES_KEY) or {}):
         db.set_kv(OUTAGES_KEY, kept)
-    return {a: int(kept[a]["ep"]) for a in groups}
+    return {a: int(kept[a]["ep"]) for a in machines_gated}
 
 
 def _forget_episode(db, fp: str) -> None:
     """An outage item swept away unanswered (its holders all left) ends its episode: a task gated later under
     the same record is a new one, not settled by an answer nobody gave. Only the item's own episode ends: a
-    newer one (its reason changed meanwhile) stays."""
+    newer one (a new cause appeared meanwhile) stays."""
     pre = f"{KIND}:outage:"
     if not fp.startswith(pre):
         return
@@ -482,7 +502,8 @@ def _raise_outage(db, alias: str, ep: int, held: list[dict], oids: list[dict], r
     text = (f"Stale gate: {len(lines)} items wait on {alias}, which is in a recorded outage ({reason[:200]}): "
             f"{'; '.join(lines[:MAX_LISTED])}{more}. One answer settles all of them: "
             f"act on any one, or a noop whose `why` names {k} and the rule that truly holds "
-            f"them. It stays settled until the outage record ends or its reason changes. Never lift a user's "
+            f"them. It stays settled until the outage ends and a new one starts, or a new cause appears; a re-stamp "
+            f"(a moved end, rewritten times) is neither. Never lift a user's "
             f"hold or pause.")
     data = {"must_act": {"key": k, "chat": chat, "tasks": ids, "kind": KIND,
                          "promises": [o["oid"] for o in oids]}}
@@ -536,7 +557,7 @@ def sweep(p, cfg: dict, now: float | None = None) -> list[str]:
         live.add(f"{KIND}:{pr['oid']}:promise:owners:{int(f['since'])}")
         if _raise(db, f, now, "all"):
             done.append(f"{pr['oid']}:promise")
-    eps = _open_episodes(db, now, {a: g["reason"] for a, g in groups.items()})
+    eps = _open_episodes(db, now, groups)
     for alias, g in groups.items():
         # a mute on daemon:stale_gate names a holder by its id (`task #<id> `, `promise <id> `) or its per-item key
         tasks = [{"task": f["task"], "fix": f["fix"], "title": (db.task(f["task"]) or {}).get("title") or ""}
