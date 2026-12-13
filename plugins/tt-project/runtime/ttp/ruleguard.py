@@ -43,7 +43,6 @@ run folder (FIRES) by rule and model; `ttp stats --guards` sums them and `ttp gu
 """
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import posixpath
@@ -479,22 +478,16 @@ def undo_guarded(c: dict) -> bool:
         and len(_norm(undo)) >= UNDO_MIN_CHARS
 
 
-def _path_covers(word: str, target: str) -> bool:
-    """Whether command word `word` names path `target` or a parent of it, compared by whole components
-    (a glob component matches one), so `/a/b` covers `/a/b/c` but not `/a/bc`."""
-    if "/" not in word or "/" not in target:
-        return False
-    have, want = (posixpath.normpath(w).split("/") for w in (word, target))
-    return len(have) <= len(want) and all(fnmatch.fnmatchcase(t, h) for h, t in zip(have, want))
-
-
 def _runs_undo(argv: list[str], step: list[str]) -> bool:
-    """Whether simple command `argv` runs undo step `step`: the same program, and each of the step's words
-    that is not an option is in `argv` or a parent path of it is."""
+    """Whether simple command `argv` runs undo step `step`: the same program, and each of the step's operands
+    is one of `argv`'s or inside an absolute folder one names (pathguard._inside: `/a/b` holds `/a/b/c`, not `/a/bc`)."""
+    from . import pathguard
     if not argv or not step or os.path.basename(argv[0]) != os.path.basename(step[0]):
         return False
-    words = [w for w in argv[1:] if not w.startswith("-")]
-    return all(any(w == s or _path_covers(w, s) for w in words) for s in step[1:] if not s.startswith("-"))
+    top = lambda w: posixpath.normpath("//" + w)   # 3+ leading slashes collapse to one, so `//a` is `/a`
+    words = pathguard._operands(argv[1:])
+    return all(any(w == s or w[:1] == s[:1] == "/" and pathguard._inside(top(s), [top(w)]) for w in words)
+               for s in pathguard._operands(step[1:]))
 
 
 def _stdin_shell(segments: list[list[str]]) -> bool:
@@ -508,7 +501,8 @@ def _undo(command, segments, cfg, cwd, env) -> str | None:
     """Refuses a command that runs every step of a guarded entry's undo (here, over ssh or read by a
     shell); text that only records or quotes it (a `--undo` value, a heredoc of data, echoed words) runs
     nothing and passes. With a shell reading stdin, any run of the command's words counts (fails safe).
-    Not read (accepted gaps): a partial undo (only some of its steps), relative paths or globs in the undo."""
+    Not read (accepted gaps): a partial undo (only some of its steps), relative paths or globs in the undo;
+    the machine a step runs on is not compared (the same command on another host is refused, failing safe)."""
     from . import hook, machine_ledger
     ran = flat = None
     for c in machine_ledger.changes(open_only=False):

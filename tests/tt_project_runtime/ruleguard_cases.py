@@ -369,6 +369,9 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
     for cmd in ("ssh box-a rm -rf /srv/work/soak",
                 "ssh box-a 'sudo rm -rf /srv/work/soak/'",
                 "ssh box-a rm -r -f /srv/work",
+                "ssh box-a rm -rf --no-preserve-root /",
+                "ssh box-a rm -rf //srv/work",
+                "ssh box-a rm -rf -- /srv/work/soak",
                 "ssh box-a 'rm -rf /srv/work/*'",
                 "ssh box-a bash <<'EOF'\nrm -rf /srv/work/soak\nEOF",
                 "echo 'rm -rf /srv/work/soak' | ssh box-a",
@@ -650,7 +653,9 @@ def test_machine_change_list_shows_a_closed_entry_whose_undo_the_guard_still_ref
     held = ml.add_change("box-a", "soak folder kept", "rm -rf /srv/work/soak", p.name, expires=now + 60, now=now,
                          extra={"user_msg": msg})
     plain = ml.add_change("box-a", "drop-in", "sudo rm /etc/box/drop-in.conf", p.name, expires=now + 60, now=now)
-    for c in (held, plain):
+    spent = ml.add_change("box-a", "tray marker", "none: nothing left to undo", p.name, expires=now + 60, now=now,
+                          extra={"user_msg": msg})
+    for c in (held, plain, spent):
         ml.close_change(c["id"], "closed early", p.name)
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
     monkeypatch.chdir(p.root)
@@ -658,4 +663,4 @@ def test_machine_change_list_shows_a_closed_entry_whose_undo_the_guard_still_ref
     out = capsys.readouterr().out
     line = next(x for x in out.splitlines() if "soak folder kept" in x)
     assert f"#{held['id']}" in line and "user-ordered" in line and "refused" in line
-    assert "drop-in" not in out
+    assert "drop-in" not in out and "tray marker" not in out
