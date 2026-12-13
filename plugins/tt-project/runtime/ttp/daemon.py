@@ -14616,10 +14616,14 @@ class Daemon:
             gate = ctx["gate"]
             remaining, cost = self._start_cost(task)
             if why == "budget":
-                db.update_task(task["id"], status="blocked", blocked_reason="task budget exhausted")
+                db.update_task(task["id"], status="blocked", blocked_reason=topup.HOLD_REASON)
+                floor = topup.short_floor(self.cfg, task, db)
+                used = (f"has ${remaining:.2f} left of its ${task['budget_usd']:.2f} budget, under the ${floor:.2f} a run "
+                        "needs; raise its budget within the caps, split it, or close it" if floor and remaining > 0.05
+                        else f"used its ${task['budget_usd']:.2f} budget")
                 db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
                      (time.time(), "daemon", "task_budget_exhausted", "normal",
-                      f"#{task['id']} {task['title']} used its ${task['budget_usd']:.2f} budget", "queued", task["id"]))
+                      f"#{task['id']} {task['title']} {used}", "queued", task["id"]))
                 continue
             if why == "caps":
                 if any(cap and cost > cap for cap in (gate.numbers.get("daily_cap"), gate.numbers.get("weekly_cap"))):
@@ -15267,7 +15271,7 @@ class Daemon:
         if needs_device(task, self.cfg) and self._device_tasks_running() >= self._device_max_tasks():
             return "device"
         remaining, cost = self._start_cost(task)
-        if task["budget_usd"] and remaining <= 0.05:
+        if task["budget_usd"] and (remaining <= 0.05 or topup.short_floor(self.cfg, task, self.p.db)):
             return "budget"
         # Several runs start in one tick: under the dollar caps, each must fit in what is left
         # of them after what running work may still spend, or one tick commits past a cap.

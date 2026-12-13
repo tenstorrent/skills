@@ -85,6 +85,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "restart_max": 3,                   # coordinator restarts of a running task (ttp/preempt.py) per restart_window_h
         "restart_window_h": 6.0,
         "urgent_topup": True,               # an urgent or user-ordered task's spent budget is raised, not held (ttp/topup.py)
+        "min_run_usd": 3.0,                 # a task that spent before starts no run with less left (half its budget at most; 0: off; ttp/topup.py)
         "task_default_usd": {"light": 2.0, "standard": 8.0, "deep": 25.0},
         "run_timeout_s": {"light": 1200, "standard": 3600, "deep": 7200},
         "stall_s": {"light": 900, "standard": 1800, "deep": 2700},

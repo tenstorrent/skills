@@ -113,6 +113,19 @@ def spent(task: dict) -> bool:
         float(task["budget_usd"] or 0) - float(task.get("spent_usd") or 0) <= SPENT_LEFT
 
 
+def short_floor(cfg: dict, task: dict, db=None) -> float:
+    """The dollars a started run needs, when this task has spent before and has less left (else 0):
+    budget.min_run_usd (0: off), at most half the task's budget so a small budget still runs. A run
+    that starts near its budget ends mid-work and is paid for again. Urgent and ordered tasks are
+    topped up instead (eligible)."""
+    floor = float((cfg.get("budget") or {}).get("min_run_usd") or 0)
+    budget, used = float(task.get("budget_usd") or 0), float(task.get("spent_usd") or 0)
+    if floor <= 0 or not budget or used <= 0 or eligible(task, db):
+        return 0.0
+    floor = min(floor, budget / 2)
+    return floor if budget - used < floor else 0.0
+
+
 def events(db, tid: int) -> list[dict]:
     """The task's top-ups, oldest first, each with its data decoded."""
     out = []

@@ -1299,6 +1299,36 @@ def test_the_runaway_guard_fails_an_urgent_task_whose_budget_runs_repeat_across_
     assert topup.runaway(p.db, p.db.task(stuck), _budget_run(p, stuck, now), head[0], handed_off=True) == ""
 
 
+def test_a_run_never_starts_with_less_left_than_the_floor_and_one_event_says_so(env, monkeypatch):
+    """A routine task that spent before and has less than budget.min_run_usd left is held with one
+    event; with enough left it starts; an urgent task is topped up, not held; 0 turns the floor off."""
+    p = make(env)
+    d, started = _topup_daemon(p, monkeypatch)
+    low = _spent_task(p, "low", priority=3, budget=8.0)
+    p.db.update_task(low, spent_usd=8.0 - 1.63)
+    ok = _spent_task(p, "enough", priority=3, budget=8.0)
+    p.db.update_task(ok, spent_usd=3.0)
+    fresh = _spent_task(p, "fresh", priority=3, budget=2.0)
+    p.db.update_task(fresh, spent_usd=0.0)
+    d.dispatch()
+    d.dispatch()
+    ids = {k["task"]["id"] for k in started}
+    assert low not in ids and {ok, fresh} <= ids
+    t = p.db.task(low)
+    assert t["status"] == "blocked" and t["blocked_reason"] == "task budget exhausted"
+    evs = p.db.q("SELECT text FROM events WHERE kind='task_budget_exhausted' AND task=?", (low,))
+    assert len(evs) == 1 and "$1.63 left" in evs[0]["text"] and "$3.00" in evs[0]["text"]
+    boss = _spent_task(p, "urgent", priority=1, budget=8.0)
+    p.db.update_task(boss, spent_usd=6.37)
+    d.dispatch()
+    assert boss in {k["task"]["id"] for k in started}
+    d.cfg["budget"]["min_run_usd"] = 0
+    off = _spent_task(p, "floor off", priority=3, budget=8.0)
+    p.db.update_task(off, spent_usd=6.37)
+    d.dispatch()
+    assert off in {k["task"]["id"] for k in started}
+
+
 def test_a_routine_task_keeps_its_budget_hold_and_its_budget_stop_fails(env, monkeypatch, tmp_path):
     """(4) A task neither urgent nor ordered by the user: no top-up, the budget hold and its
     task_budget_exhausted event as before; a run its budget stopped fails."""
