@@ -618,7 +618,7 @@ def check(spec: dict, state: dict, cwd: str, env: dict | None = None) -> tuple[i
     return _cap_fix_result(spec, _shell(spec["check"], cwd, max(end - time.monotonic(), 1), env))
 
 
-TRY_KEY = "heal-try"   # in a check's state: its next run is its first, judged by _tried
+TRY_KEY = "heal-try"   # in a check's state: its next run is its first, judged by _judge_try
 
 
 def probe_fields(spec: dict) -> dict:
@@ -629,20 +629,21 @@ def probe_fields(spec: dict) -> dict:
 
 def mark_try(db: DB, name: str) -> None:
     """schedule_set added, changed or turned on this check: its next run, due now and off the daemon's loop like
-    every schedule run, is its try (_tried)."""
+    every schedule run, is its try (_judge_try)."""
     st = state(db, name)
     st[TRY_KEY] = True
     _save(db, name, st)
     db.x("UPDATE schedules SET next_run=? WHERE name=?", (time.time(), name))
 
 
-def _tried(p: Any, name: str, rc: int, out: str) -> str:
+def _judge_try(p: Any, name: str, st: dict, rc: int, out: str) -> str:
     """The first run of a new or changed check (mark_try). A normal exit is a note for the coordinator's next
     digest; any other (a missing command, a timeout) turns the schedule off and raises an observation with the
     exit code and the check's last output line, then returns the run's status ("" for a normal exit)."""
     from . import coordinator as coord
     from . import schedule as sched
     db, last = p.db, ((out or "").strip().splitlines()[-1:] or ["no output"])[0][:200]
+    _save(db, name, st)   # the try is spent, whatever it found
     if rc in (0, 1, *UNKNOWN_RCS):
         with db.tx():
             db.set_kv(coord.NOTES_KEY, (db.kv(coord.NOTES_KEY, []) or []) + [
@@ -1103,19 +1104,15 @@ def _run(host: Any, name: str, spec: dict, now: float) -> tuple[str, float | Non
         return "unhealthy (fix interrupted; rechecking)", float(st["fix_started"]) + spec["settle_s"]
     from . import pauseends
     pauses = pauseends.owned(p)
-    held = _occupied(p, spec, "health")
-    if held:   # a live realtime stream holds the box: no check now, retried in about a minute
+    if held := _occupied(p, spec, "health"):   # a live realtime stream holds the box: checked in about a minute
         _save(db, name, st)
         return f"held: {held}", now + _occupancy_wait()
     rc, out = check(spec, st, cwd, env)
-    if st.pop(TRY_KEY, None):
-        _save(db, name, st)
-        if broken := _tried(p, name, rc, out):
-            return broken, None
+    if st.pop(TRY_KEY, None) and (broken := _judge_try(p, name, st, rc, out)):
+        return broken, None
     rc, off, only = _flag_result(st, rc, out)
     pauseends.health_result(p, name, rc, now, pauses)
-    ping = getattr(host, "_progress", None)
-    if callable(ping):
+    if callable(ping := getattr(host, "_progress", None)):
         ping()
     was_rc = st.get("last_rc")
     st.update(last_check=now, last_rc=rc, last_out=out[-1000:])
