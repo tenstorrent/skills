@@ -1048,7 +1048,7 @@ def _spill_setup(env, tmp_path, monkeypatch, hosts, charter=("check-host-a", "ch
 def _spill_lane(p, repo):
     """Hold the project's only checks lane for `repo`, as another run of the project would."""
     from ttp import testslots
-    g = testslots.box_run_hold(p.name, wait_s=0, slots=1, repo=testslots.repo_key(str(repo)))
+    g = testslots.suite_hold(p.name, wait_s=0, slots=1, repo=testslots.repo_key(str(repo)))
     assert g is not None and g.files
     return g
 
@@ -2671,7 +2671,7 @@ def test_a_wrapped_run_spills_only_when_its_project_says_the_wrapper_needs_no_de
     cmd = f"pwd >> {log}"
 
     def lane():
-        g = testslots.box_run_hold(p.name, wait_s=0, slots=1, repo=testslots.repo_key(str(repo)),
+        g = testslots.suite_hold(p.name, wait_s=0, slots=1, repo=testslots.repo_key(str(repo)),
                                  lock=checklane.wrap_key(push.wrap_of(p.config())))
         assert g is not None and g.files
         return g
