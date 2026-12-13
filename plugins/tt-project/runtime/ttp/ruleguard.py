@@ -490,17 +490,29 @@ def _runs_undo(argv: list[str], step: list[str]) -> bool:
                for s in pathguard._operands(step[1:]))
 
 
-def _stdin_shell(segments: list[list[str]]) -> bool:
-    """Whether a shell reads its commands from stdin (`... | ssh host`, `... | bash`): no parse follows it."""
-    from . import hook
-    return any((hop := _ssh_to(s)) is not None and not hop[1]
-               or s and os.path.basename(s[0]) in hook.SHELLS and hook._reads_stdin_script(s) for s in segments)
+# Programs that run a command string or argv they are given (beside killguard.RUNNERS and interpreters)
+LAUNCHERS = {"sbatch", "srun", "su", "tmux", "screen", "at", "batch"}
+
+
+def _runs_given_text(segments: list[list[str]]) -> bool:
+    """Whether a segment hands text to a program that runs it, so no parse follows it: a shell or ssh reading
+    stdin (`... | ssh host`, `... | bash`), an interpreter's inline code or stdin script (`python3 -c`, `node -`),
+    or a launcher (`sbatch --wrap`, `ttp devq submit`, `su -c`, killguard.RUNNERS)."""
+    from . import hook, killguard
+    for s in segments:
+        argv = hook._strip_prefix(s)
+        if (hop := _ssh_to(argv)) is not None and not hop[1] or argv[:2] == ["ttp", "devq"] \
+                or argv and (hook._interpreter_args(argv) in ("", "-")
+                             or os.path.basename(argv[0]) in LAUNCHERS | killguard.RUNNERS):
+            return True
+    return False
 
 
 def _undo(command, segments, cfg, cwd, env) -> str | None:
     """Refuses a command that runs every step of a guarded entry's undo (here, over ssh or read by a
     shell); text that only records or quotes it (a `--undo` value, a heredoc of data, echoed words) runs
-    nothing and passes. With a shell reading stdin, any run of the command's words counts (fails safe).
+    nothing and passes. Where a program runs text it is given (_runs_given_text), any run of the command's
+    words counts (fails safe).
     Not read (accepted gaps): a partial undo (only some of its steps), relative paths or globs in the undo;
     the machine a step runs on is not compared (the same command on another host is refused, failing safe)."""
     from . import hook, machine_ledger
@@ -511,7 +523,7 @@ def _undo(command, segments, cfg, cwd, env) -> str | None:
         undo = str(c.get("undo") or "")
         if ran is None:
             ran = [argv for _, argv in _commands_run(command, hook._all_segments(hook._split(command)[0]))]
-            flat = [w for w in re.split(r"\s+|\\n|;|&&|\|\|?", _norm(command)) if w] if _stdin_shell(ran) else []
+            flat = [w for w in re.split(r"[\s;&|,()\[\]{}`$<>]+|\\n", _norm(command)) if w] if _runs_given_text(ran) else []
         steps = [argv for _, argv in _commands_run(undo, hook._all_segments(hook._split(undo)[0]))]
         if steps and all(any(_runs_undo(a, s) for a in ran) or any(
                 _runs_undo(flat[i:], s) for i, w in enumerate(flat) if os.path.basename(w) == os.path.basename(s[0]))

@@ -375,13 +375,27 @@ def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_p
                 "ssh box-a 'rm -rf /srv/work/*'",
                 "ssh box-a bash <<'EOF'\nrm -rf /srv/work/soak\nEOF",
                 "echo 'rm -rf /srv/work/soak' | ssh box-a",
-                "printf 'rm -rf /srv/work/soak\\n' | ssh box-a bash"):
+                "printf 'rm -rf /srv/work/soak\\n' | ssh box-a bash",
+                # a program that runs the text it is given: inline code, a stdin script, a launcher
+                "python3 -c \"import subprocess; subprocess.run('ssh box-a rm -rf /srv/work/soak', shell=True)\"",
+                "python3 -c \"import subprocess; subprocess.run(['ssh', 'box-a', 'rm', '-rf', '/srv/work/soak'])\"",
+                "python3 - <<'EOF'\nimport subprocess\nsubprocess.run('ssh box-a rm -rf /srv/work/soak', shell=True)\nEOF",
+                "timeout 60 node -e \"require('child_process').execSync('ssh box-a rm -rf /srv/work/soak')\"",
+                'sbatch --wrap "ssh box-a rm -rf /srv/work/soak"',
+                "ttp devq submit -- ssh box-a rm -rf /srv/work/soak",
+                "su -c 'ssh box-a rm -rf /srv/work/soak' worker",
+                "tmux new-session -d 'ssh box-a rm -rf /srv/work/soak'",
+                "systemd-run --user ssh box-a rm -rf /srv/work/soak"):
         assert _rg_deny(cmd, rule_home.work), cmd
     for cmd in ('ttp machines change add box-a "soak run-2 folder" --undo "ssh box-a rm -rf /srv/work/soak/run-2"'
                 " --expires 2h",
                 "cat >> notes.md <<'EOF'\nrecorded: ssh box-a rm -rf /srv/work/soak/run-2\nEOF",
                 "cat >> notes.md <<'EOF'\nchange 31 undo: ssh box-a rm -rf /srv/work/soak\nEOF",
                 "echo 'change 31 undo: ssh box-a rm -rf /srv/work/soak' >> notes.md",
+                "printf '%s\\n' 'undo: ssh box-a rm -rf /srv/work/soak' >> notes.md",
+                "git commit -qm 'record the undo: ssh box-a rm -rf /srv/work/soak'",
+                "python3 -c \"import subprocess; subprocess.run('ssh box-a rm -rf /srv/work/soak/run-2', shell=True)\"",
+                'sbatch --wrap "ssh box-a ls /srv/work/soak"',
                 "ssh box-a rm -rf /srv/work/soak/run-2",
                 "ssh box-a rm -rf /srv/work/soak-old",
                 "ssh box-a ls /srv/work/soak"):
