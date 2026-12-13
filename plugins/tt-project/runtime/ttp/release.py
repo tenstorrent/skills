@@ -1087,7 +1087,7 @@ def _probe_over(probe: str, cwd: str) -> bool:
 
 JOB_KINDS = ("task", "detach", "slurm")
 SLURM_OVER = {"COMPLETED", "CANCELLED", "FAILED", "TIMEOUT", "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE",
-              "OUT_OF_MEMORY"}   # squeue keeps a finished job listed for a while: any other state is live
+              "OUT_OF_MEMORY", "REVOKED"}   # squeue keeps a finished job listed for a while: any other state is live
 
 
 def _job_spec(spec: str, base: str) -> str:

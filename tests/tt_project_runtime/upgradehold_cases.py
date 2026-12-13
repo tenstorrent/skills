@@ -606,6 +606,20 @@ def test_a_hold_on_a_task_holds_the_auto_upgrade_and_ends_itself_when_the_task_e
     assert launches == [p.base] and _harness_commit(p) == "bbbb2222"
 
 
+def test_a_released_job_hold_lets_the_auto_upgrade_resume(env, monkeypatch):
+    from ttp import cli, release
+    p, d, launches = _release_daemon(env, monkeypatch)
+    t = p.db.add_task("Device run", "x", kind="work", tier="standard", origin="coordinator")
+    cli.main(["upgrade", p.name, "--hold", "--until-job", f"task:{t}", "--why", "device job"])
+    d.check_release()
+    assert launches == []
+    cli.main(["upgrade", p.name, "--release"])
+    assert release.upgrade_hold(p.name) is None, "released by hand while its task still runs"
+    d._release_due = 0
+    d.check_release()
+    assert launches == [p.base] and _harness_commit(p) == "bbbb2222", "the auto-upgrade resumes once released"
+
+
 def test_a_held_auto_upgrade_logs_its_reason_once_per_new_version(env, monkeypatch):
     from ttp import daemon, release
     p, d, launches = _release_daemon(env, monkeypatch)
@@ -698,7 +712,8 @@ def test_ttp_upgrade_hold_refuses_plain_upgrades_and_override_is_logged(env, mon
         assert e.value.code == 75 and "nothing was changed" in capsys.readouterr().err
     assert _harness_commit(p) == "aaaa1111" and p.db.kv(release.KV_AUTO)["outcome"] == "held"
     for bad in (["--hold", "--why", "x"], ["--hold", "--until", "8d", "--why", "x"], ["--hold", "--until", "1h"],
-                ["--why", "x"], ["--release", "--why", "x"]):
+                ["--why", "x"], ["--release", "--why", "x"], ["--release", "--until-job", "task:1"],
+                ["--hold", "--expires", "9d", "--why", "x"]):
         with pytest.raises(SystemExit) as e:
             cli.main(["upgrade", p.name, *bad])
         assert e.value.code not in (0, None), bad
