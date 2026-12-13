@@ -318,7 +318,7 @@ def remote_sums(ssh: list[str], host: str, paths: list[str]) -> dict[str, str]:
     return {p: h for h, _, p in (line.partition("  ") for line in out.splitlines()) if p}
 
 
-def reuse(args: list[str], ops: list[int], ssh: list[str], bulk: int) -> list[str] | None:
+def already_there(args: list[str], ops: list[int], ssh: list[str], bulk: int) -> list[str] | None:
     """For an rsync upload of local files, `args` without each source over `bulk` MB that is already on the
     destination with the same sha256 (skipped) or on a host of its site at the same path (copied box-to-box from there,
     which uses no bridge); None when no source is left to send. A reroute that fails leaves its file in `args`."""
@@ -566,7 +566,7 @@ def run(tool: str, args: list[str]) -> int:
     upload = hosts[-1] is not None and not any(hosts[:-1]) and len(ops) > 1
     bulk = _setting(ENV_BULK, BULK_MB)
     if upload and bulk and tool == "rsync" and not {"-n", "--dry-run", "--remove-source-files"} & set(given):
-        if (args := reuse(args, ops, ssh, bulk)) is None:
+        if (args := already_there(args, ops, ssh, bulk)) is None:
             return 0
         ops, given = parse(tool, args)
     queue = upload and (not bulk or local_mb([args[i] for i in ops[:-1]], bulk) > bulk)
