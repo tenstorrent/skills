@@ -570,8 +570,8 @@ def prepare(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: 
     return on_disk(p, cfg, f"no resume: {gap}; {why}" if gap else why, now)
 
 
-COPY_NOTE = ("The history above is the coordinator's session compacted into a summary (made {age} ago); what the "
-             "coordinator has recorded since then follows. ")
+COPY_NOTE = ("The history above is the coordinator's session compacted into a summary (made {age} ago); the "
+             "coordinator's records as they stand now follow. ")
 
 
 def _copy_start(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, now: float, task: int | None,
@@ -599,7 +599,7 @@ def _copy_start(p, cfg: dict, prov, provider: str, cwd: str, env: dict | None, n
                                src_cwd=str(p.base)):
         return None
     age = f"{max(now - as_float(got.get('built'), now), 0) / 60:.0f} min"
-    intro = COPY_NOTE.format(age=age) + "Newer, from the harness's records: "
+    intro = COPY_NOTE.format(age=age) + "From the harness's records: "
     return {"how": "fork", "why": f"compacted copy {str(got['copy'])[:8]} of session {sid[:8]}"
             + (f"; no resume: {gap}" if gap else ""),
             "session": new, "from": str(st.get("provider") or provider), "src": str(got["copy"]),

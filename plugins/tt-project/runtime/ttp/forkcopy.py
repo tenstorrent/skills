@@ -6,7 +6,7 @@ call (22-130 s, and a compaction call each). The harness instead compacts one co
 coordinator session, and forks workers from it: they start with the summary and compact nothing.
 
 The copy is kept while the coordinator's session has grown less than worker_fork_copy_bytes since it was made
-and it is under worker_fork_copy_age_s old; the orders and chat newer than it go into the worker's lead
+and it is under worker_fork_copy_age_s old; the coordinator's records as they stand go into the worker's lead
 (ctxfork.disk_block). Past half of either limit the next start also rebuilds it. A start that finds no usable
 copy takes the path it took before this module and starts a build: a build never holds the daemon's tick, and
 two never run at once. Only providers with `fork_compact` (Claude Code) have one; the rest copy the whole
@@ -125,7 +125,8 @@ def build(p, prov, env: dict | None, src_id: str, model: str = "") -> dict:
         return got
     old = st.get("copy")
     entry = {"src": src_id, "src_size": size, "copy": new, "tokens": got["tokens"], "built": time.time(),
-             "took_s": round(time.time() - t0, 1)}
+             "took_s": round(time.time() - t0, 1),
+             **({"building": st["building"]} if st.get("building") else {})}   # the caller clears its own marker
     _save(p, entry)
     if old and old != new:
         prov.drop_session(str(old), str(p.base), env)
