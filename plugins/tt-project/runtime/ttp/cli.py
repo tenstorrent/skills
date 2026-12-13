@@ -15328,7 +15328,8 @@ def cmd_setup(a) -> None:
             f"Run setup from the newer plugin, or add --force to install {__version__} anyway", 1)
     stale_install_warning()
     lock = _setup_lock(wait=True)       # one setup or setup recovery at a time
-    stage = a.stage and installed != "unknown" and is_newer(__version__, installed) and not forced_version()
+    stage = a.stage and installed != "unknown" and is_newer(__version__, installed) \
+        and (HOME_DIR / "lib" / "current").is_symlink()
     try:
         _recover_setup_held()
         commit = source_commit()
@@ -15339,14 +15340,16 @@ def cmd_setup(a) -> None:
             from .runner import boot_id
             durable_write(jr, json.dumps({"pid": os.getpid(), "boot": boot_id(), "source": str(PLUGIN_ROOT),
                                           "lib": str(lib), "commit": commit, "existed": lib.exists(),
-                                          "prev": os.readlink(cur) if cur.is_symlink() else ""}))
+                                          "prev": os.readlink(cur) if cur.is_symlink() else "", "stage": stage}))
             _install_parts(PLUGIN_ROOT, lib)
         else:   # already in place (ship_runtime unpacks there): its marketplaces still get written
             _write_markets(lib)
         durable_write(lib / "runtime" / "ttp" / SOURCE_FILE, commit + "\n", sync=False)
         sync_all()    # a reboot now must not leave empty files that upgrades take in as upstream
         # The marker goes first: a daemon check between the two steps must not undo a deliberate downgrade.
-        if is_newer(installed, __version__):    # a deliberate downgrade: daemons must not undo it
+        if stage:       # lib/current does not move: a standing forced mark stays until the promote
+            pass
+        elif is_newer(installed, __version__):    # a deliberate downgrade: daemons must not undo it
             durable_write(forced_mark(), __version__ + "\n")
         elif forced_version() != __version__:  # re-running setup of the forced version keeps it forced
             forced_mark().unlink(missing_ok=True)
@@ -15357,6 +15360,7 @@ def cmd_setup(a) -> None:
             release.stage(__version__)
         else:
             release.point_current(lib)       # in one step: a `ttp` starting meanwhile finds the old release or this one
+            (HOME_DIR / "lib" / release.STAGED).unlink(missing_ok=True)     # a rollback leaves nothing staged
         jr.unlink(missing_ok=True)
         if RUNTIME.resolve() != (lib / "runtime").resolve():
             # `ttp upgrade` compares the stable copy against this folder, so a newer pull there is not missed
@@ -15369,6 +15373,8 @@ def cmd_setup(a) -> None:
         print(f"ttp {__version__} ({commit}) staged in {lib}: lib/current stays at {installed}; "
               f"`ttp upgrade <project> --staged` takes a project onto it, `ttp setup --promote` moves lib/current")
         return
+    if a.stage:
+        print(f"ttp {__version__} is not newer than {installed} here (or nothing stageable): lib/current moved at once")
     _setup_finish(a, cur, __version__, commit, before)
 
 
@@ -15382,6 +15388,7 @@ def _setup_promote(a) -> None:
             die("ttp setup --promote: no fresh staged release (`ttp setup --stage` from a newer plugin installs one; "
                 f"it holds lib/current back for {release.STAGE_TTL_S // 3600} h at most)", 1)
         release.point_current(rel)
+        release.forced_mark().unlink(missing_ok=True)       # a forward move ends a forced downgrade
         (release.HOME_DIR / "lib" / release.STAGED).unlink(missing_ok=True)
         _prune_after_setup()
     finally:
@@ -15765,7 +15772,11 @@ def _recover_setup_from(rec: dict) -> str:
         _install_parts(src, lib)
         durable_write(lib / "runtime" / "ttp" / SOURCE_FILE, str(rec.get("commit") or "unknown") + "\n", sync=False)
         sync_all()
-        point_current(lib)
+        if rec.get("stage"):        # a staging setup never moves lib/current
+            from .release import stage
+            stage(lib.name)
+        else:
+            point_current(lib)
         what = f"finished: {lib.name} installed again from {src}"
     else:
         prev = Path(str(rec.get("prev") or ""))
@@ -15835,7 +15846,8 @@ def _upgrade_project(a) -> Project:
         entry = remote_entry(a.name)
         if entry and not local_project(a.name):
             from . import machines as mm
-            ship_runtime(entry.get("ssh") or entry["host"], ("--no-refresh",) if a.no_refresh else ())      # the newer runtime becomes that machine's ttp
+            ship_runtime(entry.get("ssh") or entry["host"], (*(("--no-refresh",) if a.no_refresh else ()),
+                                                             *(("--stage",) if a.staged else ())))      # the newer runtime becomes that machine's ttp
             print(mm.push(entry.get("ssh") or entry["host"]))
             sys.exit(forward(entry, sys.argv[1:]))
         p = need(a.name, sys.argv[1:])

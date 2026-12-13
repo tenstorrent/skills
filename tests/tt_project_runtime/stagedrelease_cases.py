@@ -144,3 +144,59 @@ def test_prune_keeps_the_staged_release_by_name(tmp_path, monkeypatch):
     (lib / release.STAGED).write_text("{")      # an unreadable record stages nothing
     assert release.staged() is None
     assert _names(release.prunable_releases(0)[0])["0.4.3"] == "newer than current"
+
+
+def test_a_plain_setup_clears_a_staged_record_and_a_stage_keeps_a_standing_forced_mark(env, tmp_path):
+    from ttp import __version__, release
+    _install_template(env)
+    lib = _older_current(env, keep=False)
+    _staged_setup(env, tmp_path, "--stage")
+    _staged_setup(env, tmp_path)
+    assert release.staged() is None and not (lib / release.STAGED).exists()
+    (lib / "current").unlink()
+    (lib / "current").symlink_to(lib / "0.0.1")
+    release.forced_mark().write_text("0.0.1\n")
+    _staged_setup(env, tmp_path, "--stage")
+    assert release.forced_version() == "0.0.1" and release.staged() == lib / __version__
+    _staged_setup(env, tmp_path, "--promote")
+    assert not release.forced_version() and _current_name(env) == __version__
+
+
+def test_setup_stage_does_not_stage_over_a_real_lib_current_folder(env, tmp_path):
+    from ttp import __version__, release
+    _install_template(env)
+    lib = _older_current(env, keep=False)
+    cur = lib / "current"
+    target = cur.resolve()
+    cur.unlink()
+    shutil.copytree(target, cur)
+    _staged_setup(env, tmp_path, "--stage")
+    assert cur.is_symlink() and _current_name(env) == __version__ and release.staged() is None
+
+
+def test_a_cut_short_staging_setup_is_recovered_as_a_stage(env):
+    from ttp import __version__, cli, release
+    _install_template(env)
+    lib = _older_current(env, keep=False)
+    rec = {"lib": str(lib / __version__), "source": str(cli.PLUGIN_ROOT), "commit": "abc", "stage": True,
+           "prev": str((lib / "current").resolve())}
+    cli._recover_setup_from(rec)
+    assert _current_name(env) == "0.0.1" and release.staged() == lib / __version__
+    (lib / release.STAGED).unlink()
+    cli._recover_setup_from({**rec, "stage": False})
+    assert _current_name(env) == __version__
+
+
+def test_upgrade_staged_of_a_project_on_another_machine_ships_the_release_staged(env, monkeypatch):
+    import types
+    from ttp import cli, machines
+    shipped = []
+    monkeypatch.setattr(cli, "remote_entry", lambda name: {"host": "box"})
+    monkeypatch.setattr(cli, "local_project", lambda name: None)
+    monkeypatch.setattr(cli, "ship_runtime", lambda host, setup_args=(): shipped.append(setup_args))
+    monkeypatch.setattr(machines, "push", lambda host: "")
+    monkeypatch.setattr(cli, "forward", lambda entry, argv: 0)
+    a = types.SimpleNamespace(project_dir=None, name="demo", no_refresh=True, staged=True)
+    with pytest.raises(SystemExit):
+        cli._upgrade_project(a)
+    assert shipped == [("--no-refresh", "--stage")]
