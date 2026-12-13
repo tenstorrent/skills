@@ -2046,7 +2046,7 @@ def spill_off_add(off: str, host: str, fault: bool, env_cfg: dict | None = None,
     another full copy timeout on the same link would only add to the wait; the rerun goes elsewhere or here.
     `hang`: check command `hang` was stopped there by its silence limit (checkwall.Silent): marked per command
     (hang_mark), so the same command hanging on HANG_VERDICT_HOSTS hosts is the change's (hang_hosts).
-    `busy`: its spill wrapper declined the run as busy (remotecheck.wrap_busy): kept off at once, never a fault."""
+    `busy`: its spill wrapper declined the run as busy (remotecheck.wrap_busy) or it gave way to a device job (remotecheck.yielded): kept off at once, never a fault."""
     mark = (f"env.{_env_key(env_cfg)}.{int(time.time())}" if env_cfg is not None
             else BUSY if busy else SLOW if slow else hang_mark(hang) if hang else f"fault.{_env_key(cfg) if cfg is not None else ''}.{int(time.time())}" if fault else "fail")
     return ",".join([*(e for e in off.split(",") if e and e != "1"), f"{host}:{mark}"])
