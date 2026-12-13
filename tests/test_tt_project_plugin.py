@@ -773,6 +773,11 @@ def test_worker_prompt_limits_search_scope():
         assert cmd in text, cmd
 
 
+def test_worker_prompt_sends_notes_that_stop_ongoing_harm_urgently():
+    text = " ".join((PLUGIN / "template" / "prompts" / "worker.md").read_text(encoding="utf-8").split())
+    assert "A note that stops ongoing harm" in text and "`--urgent`" in text and "never waits behind the hourly limit" in text
+
+
 def test_a_reported_profile_bucket_is_checked_against_earlier_results_and_counts_profiler_overhead():
     worker = " ".join((PLUGIN / "template" / "prompts" / "worker.md").read_text(encoding="utf-8").split())
     for phrase in ("Before you report a profile bucket, set it beside earlier A/B or ablation results of the same stage",

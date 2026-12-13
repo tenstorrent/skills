@@ -1137,3 +1137,28 @@ def test_copy_lane_never_public_fetches_to_a_home_relative_path(tmp_path, monkey
     big, log, curl, dst = _fetch_stubs(tmp_path, monkeypatch)
     copylane.run("rsync", ["-a", big, "box-b:~/models/"])
     assert not curl.exists()
+
+
+def test_copy_lane_reads_the_project_config_as_it_is_now_not_the_run_start_values(tmp_path, monkeypatch, env):
+    from ttp import copylane
+    p = make(env)
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_RATE_KBPS=500)   # what the run started with
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    p.set_config("copy.lane", True)
+    p.set_config("copy.rate_kbps", 2000)   # changed after the run started
+    assert copylane.run("rsync", ["-a", "bridge-box:/big", str(tmp_path / "dl")]) == 0
+    assert _lane_calls(log) == [f"--bwlimit=2000 --partial -a bridge-box:/big {tmp_path}/dl"]
+    assert copylane.run("rsync", ["-a", "--bwlimit=100", "bridge-box:/big", str(tmp_path / "dl")]) == 0
+    assert "--bwlimit=100" in _lane_calls(log)[1] and "--bwlimit=2000" not in _lane_calls(log)[1], "a caller's own limit stays"
+
+
+def test_copy_lane_keeps_the_run_start_values_when_the_config_cannot_be_read(tmp_path, monkeypatch, env):
+    from ttp import copylane
+    from ttp.project import Project
+    log = _lane_stubs(tmp_path, monkeypatch, TTP_COPY_RATE_KBPS=500)
+    p = make(env)
+    p.set_config("copy.rate_kbps", 2000)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.setattr(Project, "config", lambda self: (_ for _ in ()).throw(OSError("unreadable")))
+    assert copylane.run("rsync", ["-a", "bridge-box:/big", str(tmp_path / "dl")]) == 0
+    assert _lane_calls(log) == [f"--bwlimit=500 --partial -a bridge-box:/big {tmp_path}/dl"]

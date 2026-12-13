@@ -131,6 +131,23 @@ def ring_gate(cfg: dict, project: str, raw: dict | None) -> dict:
     return cfg
 
 
+def live_env() -> None:
+    """Refresh this process's copy.* variables from the run's project config as it is now (Project.config(), the
+    ring gate included, as the daemon resolves it), so a `ttp config` change reaches a run that started before
+    it. A config that cannot be read leaves the variables the run started with."""
+    base = os.environ.get("TTP_PROJECT")
+    if not base:
+        return
+    try:
+        from . import project
+        p = project.Project(base)
+        cfg = p.config() if p.exists() else None
+        if cfg is not None and p.config_status != "unavailable":
+            os.environ.update(env(cfg))
+    except Exception:
+        pass
+
+
 def _setting(name: str, default: int) -> int:
     return int(util.num_in(util.as_float(os.environ.get(name), default), 0, 10 ** 7, default))
 
@@ -688,6 +705,7 @@ def _retrying(argv: list[str], tries: int, over=None) -> int:
 
 def run(tool: str, args: list[str]) -> int:
     """Run `tool args` as the module says; the real tool's exit code (the last try's, after retries)."""
+    live_env()
     real = real_tool(tool)
     if not real:
         print(f"{tool}: not found on PATH", file=sys.stderr)
