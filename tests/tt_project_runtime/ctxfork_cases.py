@@ -127,7 +127,7 @@ def test_the_shipped_default_forks_a_coordinator_session_of_any_size(env, monkey
 
 def test_a_worker_run_falls_back_to_the_coordinator_context_on_disk(env, monkeypatch, tmp_path):
     from ttp import coordsession, ctxfork, obligations
-    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
     sid = str(uuid.uuid4())
     src = _fork_transcript(cfg_dir, p.base, sid)
     p.db.x("INSERT INTO messages(ts,direction,chat,kind,text,handled) VALUES(?,?,?,?,?,1)",
@@ -320,7 +320,7 @@ def test_follow_ups_resume_the_session_of_the_run_they_carry_on(env, monkeypatch
     of the session of the last ok run of the task they carry on, never writing into it, with the
     coordinator's newer context as a delta. A first review stays independent of its author's session."""
     from ttp import coordsession, ctxfork, obligations
-    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path)
+    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
     coord = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, coord)
     p.db.set_kv(coordsession.KEY, {"id": coord, "provider": "claude", "context_tokens": 5000})
@@ -464,7 +464,7 @@ def test_a_related_worker_task_resumes_a_recent_runs_session_one_lane_at_a_time_
     Each source feeds one lane; past worker_lane_max in a row, a stale source, an unrelated task, a
     review or worker_lane off start from the coordinator's fork as before."""
     from ttp import coordsession, ctxfork
-    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path)
+    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
     coord = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, coord)
     p.db.set_kv(coordsession.KEY, {"id": coord, "provider": "claude", "context_tokens": 5000})
@@ -517,7 +517,7 @@ def test_a_task_s_next_run_resumes_its_own_warm_session_and_code_runs_keep_it_wa
     session while that is still in the prompt cache (240 s after a 5m run, 55 min after a 1h one) instead of
     a fresh prompt. Code tasks and tasks that waited before run at 1h unless budget.worker_cache_ttl is set."""
     from ttp import cachettl, coordsession, ctxfork
-    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path)
+    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
     coord = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, coord)
     p.db.set_kv(coordsession.KEY, {"id": coord, "provider": "claude", "context_tokens": 5000})
@@ -603,7 +603,7 @@ def test_a_review_fix_past_the_hop_cap_starts_fresh_and_raises_one_event(env, mo
     """Past review.hop_max resumed hops the fix starts from the coordinator's context (fork, else disk),
     and the coordinator gets one review_hop_cap event per fix task, however often it starts."""
     from ttp import coordsession, ctxfork
-    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path)
+    p, d, cfg_dir, _run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
     coord = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, coord)
     p.db.set_kv(coordsession.KEY, {"id": coord, "provider": "claude", "context_tokens": 5000})
@@ -1763,7 +1763,7 @@ def test_a_task_run_never_attaches_to_the_coordinators_live_session(env, monkeyp
     even when the session it is told to resume is the coordinator's (a fork whose summary claimed the
     coordinator's role, upstream note 1fa82f20767cbe4c)."""
     from ttp import coordsession
-    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path)
+    p, d, cfg_dir, run = _fork_daemon(env, monkeypatch, tmp_path, copy=False)
     sid = str(uuid.uuid4())
     _fork_transcript(cfg_dir, p.base, sid)
     p.db.set_kv(coordsession.KEY, {"id": sid, "provider": "claude", "context_tokens": 50000})
