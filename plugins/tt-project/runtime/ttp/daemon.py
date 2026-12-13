@@ -9949,7 +9949,11 @@ class Daemon:
                  (time.time(), f"task:{task['id']}", "task_notes", "normal",
                   _cut(f"#{task['id']} {task['title']}:{notes}", coord.EVENT_CHARS_BY_KIND["task_notes"], where),
                   "handled" if quiet and len(fups) <= MAX_FOLLOWUPS else "queued", task["id"]))
-        for n, f in enumerate(fups):
+        # A follow-up an earlier waiting hand-off already recorded (carried into this one) keeps its one event.
+        recorded = unstarted.event_ids(db, task["id"], [str(f["title"]).strip() for f in fups])
+        for n, (f, eid) in enumerate(zip(fups, recorded)):
+            if eid is not None:
+                continue
             # A deferred follow-up names when it may start; the coordinator adds it with those fields.
             start = "; ".join(f"{k}: {str(f[k])[:300]}" for k in ("start_after", "start_when") if f.get(k))
             # A `continue:` follow-up the daemon did not queue as the next hop says so: only a task_add
@@ -9983,19 +9987,19 @@ class Daemon:
         serves = unstarted.serves(obligations.open_keys_by_task(self.p.db), task)
         fups = result.get("followups") if isinstance(result.get("followups"), list) else []
         fups, _ = upstream.reroute([f for f in fups if isinstance(f, dict) and f.get("title")])
+        listed = [(str(f["title"]).strip(), f) for f in fups
+                  if str(f["title"]).strip() and (serves or not chaincap.CONT_TITLE.match(str(f["title"]).strip()))]
+        new = [(t, f) for (t, f), eid in zip(listed, unstarted.event_ids(self.p.db, task["id"], [t for t, _ in listed]))
+               if eid is None]
         try:
-            upstream.append(self.p.name, task["id"], fups)   # an `upstream:` note is filed once (fingerprinted)
+            upstream.append(self.p.name, task["id"], [f for _, f in new])   # a note is filed with its first event only
         except OSError as e:
             log(self.p, f"could not file upstream notes of #{task['id']}: {e}")
-        listed = [(str(f["title"]).strip(), f) for f in fups
-                  if isinstance(f, dict) and str(f.get("title") or "").strip()
-                  and (serves or not chaincap.CONT_TITLE.match(str(f["title"]).strip()))]
-        for (t, f), eid in zip(listed, unstarted.event_ids(self.p.db, task["id"], [t for t, _ in listed])):
-            if eid is None:
-                tag = f" ({UNQUEUED_TAG}: add it with continues #{task['id']} or drop it)" \
-                    if chaincap.CONT_TITLE.match(t) else ""
-                self._followup_event(task, f, f"proposed follow-up{tag}: {t[:200]} — ", "handled",
-                                      f"`ttp task {self.p.name} show {task['id']}`")
+        for t, f in new:
+            tag = f" ({UNQUEUED_TAG}: add it with continues #{task['id']} or drop it)" \
+                if chaincap.CONT_TITLE.match(t) else ""
+            self._followup_event(task, f, f"proposed follow-up{tag}: {t[:200]} — ", "handled",
+                                 f"`ttp task {self.p.name} show {task['id']}`")
 
     # money ----------------------------------------------------------------------------------------
     def _refresh_meters(self, every_s: float = METER_EVERY_S) -> None:

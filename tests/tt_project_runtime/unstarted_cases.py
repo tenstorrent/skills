@@ -1467,6 +1467,30 @@ def test_an_open_follow_up_keeps_its_title_after_a_later_hand_off_drops_it(env):
     assert [f["title"] for f in unstarted.open_followups(p.db, time.time())] == ["tidy the notes"]
 
 
+def test_a_follow_up_a_waiting_hand_off_recorded_keeps_one_event_when_the_final_hand_off_carries_it(env):
+    """The waiting hand-off's follow-ups ride into the task's final hand-off; the done path records only the new ones."""
+    from ttp.daemon import Daemon
+    from ttp.providers.base import RunUsage as Usage
+    p, tid, finish = _waiting_handoff(env, [{"title": "tidy the notes", "spec": "s"}])
+    run_dir = env["tmp"] / f"run-{tid}"
+    (run_dir / "result.json").write_text(json.dumps({"status": "done", "summary": "rows", "followups": [
+        {"title": "tidy the notes", "spec": "s"}, {"title": "fix the gate's retry", "spec": "s"}]}))
+    p.db.update_task(tid, status="running")
+    Daemon(p.base)._finish_worker({"task": tid, "note": None}, Usage(cost_usd=1.0), "ok", run_dir)
+    titles = [json.loads(r["data"])["title"] for r in p.db.q(
+        "SELECT data FROM events WHERE task=? AND kind='followup_proposed' ORDER BY id", (tid,))]
+    assert titles == ["tidy the notes", "fix the gate's retry"], titles
+
+
+def test_a_repeated_waiting_hand_off_does_not_file_a_resolved_upstream_note_again(env):
+    from ttp import upstream
+    note = {"title": "upstream: the daemon drops a follow-up", "spec": "The tt-project daemon drops it."}
+    p, tid, finish = _waiting_handoff(env, [note])
+    before = upstream.path().read_text()
+    finish()
+    assert upstream.path().read_text() == before and len(before.splitlines()) == 1
+
+
 def test_task_show_says_filed_as_an_upstream_note_only_for_a_note_the_inbox_holds(env, capsys):
     """An id-less follow-up reads 'filed as an upstream note' only when it is an `upstream:` one the inbox holds;
     any other is unrecorded, with the command that shows the task."""
