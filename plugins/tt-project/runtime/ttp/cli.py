@@ -13748,7 +13748,7 @@ def _machine_outage(a) -> None:
         if not got:
             print("no known outages")
         return
-    was = by in (ml.outage_entries().get(a.alias) or {})   # this project's own earlier record
+    was = (ml.outage_entries().get(a.alias) or {}).get(by)   # this project's own earlier record
     try:
         rec = ml.set_outage(a.alias, a.why, by, a.expires, owner=a.owner or "", covers=a.covers, where=p,
                             queue=queue, end_when=getattr(a, "end_when", "") or "")
@@ -13759,9 +13759,10 @@ def _machine_outage(a) -> None:
     if rec.get("queued"):
         print(_queued_line(rec, p))
         return
-    if not was and rec.get("covers") != ["network"]:
-        # a first record: each owner project is told what of its work is on the machine; a route that is
-        # down leaves the box itself working, so nothing there needs stopping and no project is told
+    route_only = lambda o: o.get("covers") == ["network"]   # a down route leaves the box itself working
+    if not route_only(rec) and (not was or route_only(was)):
+        # each owner project is told once what of its work is on the machine, when the box itself is out:
+        # with a route that is down nothing there needs stopping
         from . import heldwork
         _, failed = heldwork.notes(p, heldwork.live_items(a.alias), why=f"{a.alias} has a known outage",
                                    alias=a.alias)

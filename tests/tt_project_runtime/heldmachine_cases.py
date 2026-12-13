@@ -323,16 +323,24 @@ def test_a_network_only_outage_notes_no_owner_and_a_box_outage_still_does(env, m
     monkeypatch.setenv("TTP_PROJECT", str(alpha.base))
     inbox = pathlib.Path(up.path())
 
-    def record(covers):
+    def record(covers, clear=True):
         before = inbox.read_text() if inbox.exists() else ""
         _machine_outage(argparse.Namespace(alias=_HM_BOX, why="route down", by="alpha", expires="1h",
                                            owner="", covers=covers, json=False, clear=False))
         after = inbox.read_text() if inbox.exists() else ""
-        ml.clear_outage(_HM_BOX)
+        if clear:
+            ml.clear_outage(_HM_BOX)
         return [json.loads(ln) for ln in after[len(before):].strip().splitlines() if ln.strip()]
 
-    assert not any(n.get("to") == "beta" for n in record("network")), "network only: no note"
-    assert any(n.get("to") == "beta" and _HM_BOX in n.get("spec", "") for n in record("network,host"))
+    def told(notes):
+        return any(n.get("to") == "beta" and _HM_BOX in n.get("spec", "") for n in notes)
+
+    # one project's entry, first network only, then the whole machine: the owner is told only then
+    assert not told(record("network", clear=False)), "network only: no note"
+    assert told(record(None, clear=False))
+    assert not told(record("network")), "an entry already covering the box was told; narrowing it tells no one"
+    ml.add_change(_HM_BOX, "edge VM service", "systemctl disable --now svc", by="beta", expires="1h")
+    assert told(record("network,host")), "the box is out besides its route"   # a new item: not a repeat note
 
 
 def test_a_path_after_a_machine_name_still_names_that_machine_only(env):
