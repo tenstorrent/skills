@@ -513,6 +513,33 @@ def test_user_undo_refuses_replaying_the_undo_of_a_user_ordered_change(rule_home
 
 
 
+def test_user_undo_guards_only_the_entrys_own_machine_and_refuses_when_it_cannot_tell(rule_home, monkeypatch):
+    """An entry's undo text run on another machine of the list passes; run on the entry's machine (here, or
+    over ssh by its alias or host name) it is refused, and so is a target the list cannot name."""
+    import json
+    from ttp import project
+    (project.HOME_DIR / "machines.json").write_text(json.dumps({"machines": {
+        "box-a": {"hostname": "box-a.example.net"}, "box-b": {"hostname": "box-b.example.net"}, "box-c": {}}}))
+    _ledger_of(monkeypatch, {61: "sudo sysctl -w vm.swappiness=60", 62: "sudo rm /etc/sysctl.d/90-box.conf"})
+    monkeypatch.setenv("TTP_HOST", "box-b")
+    for cmd in ("sudo sysctl -w vm.swappiness=60", "sudo rm /etc/sysctl.d/90-box.conf",
+                "ssh box-c sudo rm /etc/sysctl.d/90-box.conf", "ssh me@box-b.example.net 'sudo sysctl -w vm.swappiness=60'"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    for cmd, i in (("ssh box-a sudo sysctl -w vm.swappiness=60", 61), ("ssh me@box-a.example.net sudo rm /etc/sysctl.d/90-box.conf", 62),
+                   ("ssh box-a.example.net 'sudo sysctl -w vm.swappiness=60'", 61),
+                   ("ssh box-z sudo rm /etc/sysctl.d/90-box.conf", 62),   # not in the list
+                   ("sbatch --wrap 'sudo rm /etc/sysctl.d/90-box.conf'", 62),   # a node no word names
+                   ("ttp detach --remote box-a fix -- sudo rm /etc/sysctl.d/90-box.conf", 62)):   # names the machine
+        assert f"#{i} " in (_rg_deny(cmd, rule_home.work) or ""), cmd
+    monkeypatch.setenv("TTP_HOST", "box-a")   # the entry's own machine, by its host name's short form
+    (project.HOME_DIR / "machines.json").write_text(json.dumps({"machines": {"a1": {"hostname": "box-a.example.net"}}}))
+    monkeypatch.setattr("ttp.machine_ledger.changes", lambda aliases=None, open_only=True: [
+        {"id": 61, "alias": "a1", "what": "kept", "user_msg": 5, "undo": "sudo sysctl -w vm.swappiness=60"}])
+    assert "#61 " in (_rg_deny("sudo sysctl -w vm.swappiness=60", rule_home.work) or "")
+    monkeypatch.setenv("TTP_HOST", "box-q")   # this machine not in the list
+    assert "#61 " in (_rg_deny("sudo sysctl -w vm.swappiness=60", rule_home.work) or "")
+
+
 def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_paths(rule_home, monkeypatch):
     """The undo's own commands, run here, over ssh or read by a shell, are refused, and so is removing a
     parent of its path; text that only records or quotes the undo (a `--undo` value, a heredoc of notes,

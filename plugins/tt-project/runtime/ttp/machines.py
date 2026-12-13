@@ -437,6 +437,15 @@ def decommissioned_user_pause(name: str, row: dict | None, known: dict[str, dict
     return bool(alias) and retired(known.get(alias))
 
 
+def named(name: str, known: dict[str, dict]) -> set[str]:
+    """The aliases in `known` that `name` names: an alias or ssh target (`user@alias`) or a host name, by the
+    alias or its `hostname`, either one's short name, any case."""
+    bare = str(name or "").rsplit("@", 1)[-1].strip().lower()
+    names = {bare, bare.split(".")[0]} - {""}
+    host = lambda m: str(m.get("hostname") or "").lower()
+    return {a for a, m in known.items() if {a.lower(), host(m), host(m).split(".")[0]} & names}
+
+
 def push_skips(hosts: list[str], known: dict[str, dict] | None = None,
                outages: dict[str, dict] | None = None) -> dict[str, str]:
     """{host: why} of the hosts a copy of the list skips: its machine has an open known outage or the
@@ -448,8 +457,7 @@ def push_skips(hosts: list[str], known: dict[str, dict] | None = None,
     out = {}
     for host in hosts:
         bare = host.rsplit("@", 1)[-1]     # an ssh target may name the user
-        names = {host, bare, bare.split(".")[0]}
-        aliases = {a for a, m in known.items() if a in names or {(m.get("hostname") or ""), (m.get("hostname") or "").split(".")[0]} & names - {""}} | (names & set(outages))
+        aliases = named(host, known) | ({host, bare, bare.split(".")[0]} & set(outages))
         for alias in sorted(aliases):
             if DECOMMISSIONED in tag_names((known.get(alias) or {}).get("tags")):
                 out[host] = f"{alias} is tagged {DECOMMISSIONED}"
