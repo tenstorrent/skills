@@ -318,9 +318,9 @@ def remote_sums(ssh: list[str], host: str, paths: list[str]) -> dict[str, str]:
     return {p: h for h, _, p in (line.partition("  ") for line in out.splitlines()) if p}
 
 
-def already_there(args: list[str], ops: list[int], ssh: list[str], bulk: int) -> list[str] | None:
-    """For an rsync upload of local files, `args` without each source over `bulk` MB that is already on the
-    destination with the same sha256 (skipped) or on a host of its site at the same path (copied box-to-box from there,
+def already_there(tool: str, args: list[str], ops: list[int], ssh: list[str], bulk: int) -> list[str] | None:
+    """For an upload of local files, `args` without each source over `bulk` MB that is already on the
+    destination with the same sha256 (skipped) or, for rsync, on a host of its site at the same path (copied box-to-box from there,
     which uses no bridge); None when no source is left to send. A reroute that fails leaves its file in `args`."""
     dst = args[ops[-1]]
     target, path = dst.split(":", 1)
@@ -330,14 +330,18 @@ def already_there(args: list[str], ops: list[int], ssh: list[str], bulk: int) ->
     wanted = sorted({c for v in where.values() for c in v})
     sums, done = {target: remote_sums(ssh, target, wanted)} if big else {}, set()
     for i, p in big.items():
-        sha = local_sha(p)
+        try:
+            sha = local_sha(p)
+        except OSError:
+            continue
         found = lambda host: next((c for c in where[i] if sums[host].get(c) == sha), None)   # noqa: E731
         if found(target):
             print(f"ttp copy: {p} is already on {target} (same sha256); not copying it", file=sys.stderr, flush=True)
             done.add(i)
             continue
-        for mate in site_mates(remote_host(dst) or ""):
-            sums.setdefault(mate, remote_sums(ssh, mate, wanted))
+        for mate in site_mates(remote_host(dst) or "") if tool == "rsync" else ():
+            if mate not in sums:
+                sums[mate] = remote_sums(ssh, mate, wanted)
             if not (there := found(mate)):
                 continue
             sub = [a for k, a in enumerate(args) if k not in ops] + [f"{mate}:{there}", dst]
@@ -565,8 +569,9 @@ def run(tool: str, args: list[str]) -> int:
         return plain()
     upload = hosts[-1] is not None and not any(hosts[:-1]) and len(ops) > 1
     bulk = _setting(ENV_BULK, BULK_MB)
-    if upload and bulk and tool == "rsync" and not {"-n", "--dry-run", "--remove-source-files"} & set(given):
-        if (args := already_there(args, ops, ssh, bulk)) is None:
+    if upload and bulk and not {"-n", "--dry-run", "--remove-source-files", "-R", "--relative",
+                                "--list-only", "--write-batch", "--only-write-batch"} & set(given):
+        if (args := already_there(tool, args, ops, ssh, bulk)) is None:
             return 0
         ops, given = parse(tool, args)
     queue = upload and (not bulk or local_mb([args[i] for i in ops[:-1]], bulk) > bulk)

@@ -732,7 +732,6 @@ def test_copy_lane_skips_a_big_file_already_on_the_target(tmp_path, monkeypatch,
     assert copylane.run("rsync", ["-a", big, "u@box-b:/dst/"]) == 0
     assert not _lane_calls(log) and not _lane_calls(box), "nothing copied, here or box to box"
     assert "already on u@box-b (same sha256)" in capsys.readouterr().err
-    assert copylane.local_sha(big) == copylane.local_sha(big), "the second hash comes from the cache"
     assert "box-b sha256sum -- /dst/big.bin" in _lane_calls(ssh)[0]
 
 
@@ -770,7 +769,42 @@ def test_copy_lane_leaves_only_the_files_not_already_on_the_target(tmp_path, mon
     assert len(sent) == 1 and str(other) in sent[0] and big not in sent[0]
 
 
-@pytest.mark.parametrize("opt", ("-n", "--dry-run", "--remove-source-files"))
+def test_copy_lane_hashes_a_local_file_once_per_path_size_and_mtime(tmp_path, monkeypatch):
+    import os
+    from ttp import copylane
+    big, *_ = _sum_stubs(tmp_path, monkeypatch)
+    first, st = copylane.local_sha(big), os.stat(big)
+    open(big, "r+b").write(b"y")   # same size, mtime put back: the cache cannot tell
+    os.utime(big, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert copylane.local_sha(big) == first
+    os.utime(big, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    assert copylane.local_sha(big) != first
+
+
+def test_copy_lane_copies_normally_when_the_target_has_a_different_file_and_no_box_has_it(tmp_path, monkeypatch):
+    from ttp import copylane
+    big, log, box, _ = _sum_stubs(tmp_path, monkeypatch, box_b={"/dst/big.bin": False})
+    assert copylane.run("rsync", ["-a", big, "box-b:/dst/"]) == 0
+    assert len(_lane_calls(log)) == 1 and not _lane_calls(box)
+
+
+def test_copy_lane_skips_a_big_scp_upload_already_on_the_target(tmp_path, monkeypatch):
+    from ttp import copylane
+    big, log, *_ = _sum_stubs(tmp_path, monkeypatch, box_b={"/dst/big.bin": True})
+    assert copylane.run("scp", [big, "box-b:/dst/"]) == 0 and not _lane_calls(log)
+
+
+def test_copy_lane_never_reroutes_a_big_scp_upload_box_to_box(tmp_path, monkeypatch):
+    from ttp import copylane
+    big, log, box, _ = _sum_stubs(tmp_path, monkeypatch, box_a={"/dst/big.bin": True})
+    scp = tmp_path / "stubs" / "scp"
+    scp.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/scp.log\nexit 0\n')
+    scp.chmod(0o755)
+    copylane.run("scp", [big, "box-b:/dst/"])
+    assert len((tmp_path / "scp.log").read_text().splitlines()) == 1 and not _lane_calls(box)
+
+
+@pytest.mark.parametrize("opt", ("-n", "--dry-run", "--remove-source-files", "-R", "--relative"))
 def test_copy_lane_never_skips_a_dry_run_or_a_copy_that_removes_its_source(tmp_path, monkeypatch, opt):
     from ttp import copylane
     big, log, box, ssh = _sum_stubs(tmp_path, monkeypatch, box_b={"/dst/big.bin": True})
