@@ -120,3 +120,35 @@ def test_prune_releases_reads_the_account_setting_and_the_cli_mode_needs_no_proj
     finally:
         os.close(lock)
     assert (lib / "0.5.1").is_dir()
+
+
+def test_prune_without_a_project_or_releases_names_the_missing_argument(capsys):
+    import argparse
+    from ttp import cli
+    with pytest.raises(SystemExit):
+        cli.cmd_prune(argparse.Namespace(name=None, releases=False))
+    assert "ttp prune --releases" in capsys.readouterr().err
+
+
+def test_a_service_path_through_a_symlinked_home_keeps_its_release(tmp_path, monkeypatch):
+    from ttp import release
+    real = tmp_path / "real"
+    lib, stubs = _lib(real, monkeypatch, ["0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5"], "0.6.5")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr(release, "HOME_DIR", link)
+    unit = tmp_path / "svc.service"
+    unit.write_text(f"Environment=PYTHONPATH={real}/lib/0.6.1/runtime\n")
+    stubs["units"].append(unit)
+    assert _names(release.prunable_releases(1)[0])["0.6.1"] == "run by a service"
+
+
+def test_setup_prune_prints_removals_only_and_an_error_never_fails_it(tmp_path, monkeypatch, capsys):
+    from ttp import cli, release
+    lib, _ = _lib(tmp_path, monkeypatch, [f"0.7.{n}" for n in range(1, 6)], "0.7.5")
+    cli._prune_after_setup()
+    out = capsys.readouterr().out
+    assert "removed 0.7.1" in out and "keep " not in out and not (lib / "0.7.1").exists()
+    monkeypatch.setattr(release, "prune_releases", lambda *a, **k: (_ for _ in ()).throw(OSError("boom")))
+    cli._prune_after_setup()
+    assert "release prune skipped: boom" in capsys.readouterr().err

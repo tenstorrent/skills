@@ -13084,6 +13084,16 @@ def _prune_releases(a) -> None:
         os.close(lock)
 
 
+def _prune_after_setup() -> None:
+    try:
+        from .release import prune_releases
+        for line in prune_releases():
+            if not line.startswith("keep "):
+                print(line)
+    except Exception as e:   # tidying old releases never fails a setup
+        print(f"release prune skipped: {e}", file=sys.stderr)
+
+
 def cmd_prune(a) -> None:
     """One sweep over finished tasks' worktrees and the worktrees workers left in finished runs'
     directories (state/runs/<id>/...), with the daemon's checks: clear build and cache
@@ -13098,6 +13108,8 @@ def cmd_prune(a) -> None:
     from . import archive, worktree
     if getattr(a, "releases", False):
         return _prune_releases(a)
+    if not a.name:
+        die("name a project: ttp prune <name>, or ttp prune --releases", 2)
     p = need(a.name, sys.argv[1:])
     if getattr(a, "archived", None) is not None:
         m = archive.manifest(p, a.archived)
@@ -15313,13 +15325,7 @@ def cmd_setup(a) -> None:
             # `ttp upgrade` compares the stable copy against this folder, so a newer pull there is not missed
             from .release import SETUP_SOURCE
             durable_write(HOME_DIR / "lib" / SETUP_SOURCE, str(PLUGIN_ROOT.resolve()) + "\n", sync=False)
-        try:
-            from .release import prune_releases
-            for line in prune_releases():
-                if not line.startswith("keep "):
-                    print(line)
-        except Exception as e:   # tidying old releases never fails a setup
-            print(f"release prune skipped: {e}", file=sys.stderr)
+        _prune_after_setup()
     finally:
         os.close(lock)
     bindir = Path(a.bin_dir).expanduser()

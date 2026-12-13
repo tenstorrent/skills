@@ -302,7 +302,8 @@ def _unit_versions() -> set[str]:
     """Versions named in the user units, launchd agents and crontab lines the harness wrote (read at their
     known paths, never by walking home): each embeds PYTHONPATH=<lib>/<version>/runtime."""
     from . import uninstall
-    pat = re.compile(re.escape(str(HOME_DIR / "lib")) + r"/([^/\s\"']+)")
+    libs = {str(HOME_DIR / "lib"), str(HOME_DIR.resolve() / "lib")}   # service_runtime() writes the resolved path
+    pat = re.compile("(?:" + "|".join(map(re.escape, libs)) + r")/([^/\s\"']+)")
     texts: list[str] = []
     for f in [*uninstall._units(), *uninstall._agents()]:
         try:
