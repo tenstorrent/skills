@@ -601,6 +601,7 @@ def slot_status(resource: str = RESOURCE) -> str:
 def status_lines() -> list[str]:
     """`ttp copy --status`: one line per holder of each turn and one per waiter (project, its text, since)."""
     from . import locks, shared
+    live_env()
     out = []
     for res, turn in ((RESOURCE, "bulk"), (SMALL_RESOURCE, "small")):
         paths = sorted(shared.root().glob(f"{res}.[0-9]*.lock"))
