@@ -2948,30 +2948,42 @@ def test_harbor_trial_slot_renews_a_dropped_ticket(env, monkeypatch, run_bound):
     child = multiprocessing.get_context("fork").Process(target=waiter)
     child.start()
     queue = harborslice.locks.queue_dir(home / "tb-slots", "trial")
-    try:
-        for _ in range(500):
-            tickets = [p for p in queue.iterdir() if not p.name.startswith(".")]
-            if tickets:
-                break
+
+    def owner(ticket):
+        try:
+            return json.loads(harborslice.locks._owner_file(ticket).read_text())
+        except (OSError, ValueError):
+            return None
+
+    def until(ready, what):   # waits on the child's queue state; the deadline only bounds a hung child
+        deadline = time.monotonic() + 60
+        while not (got := ready()):
+            assert child.is_alive() and time.monotonic() < deadline, what
             time.sleep(0.01)
-        assert child.is_alive() and len(tickets) == 1
+        return got
+
+    try:
+        # A ticket counts once its owner record is in: until then no reader can tell its run has ended.
+        tickets = until(lambda: [p for p in queue.iterdir() if not p.name.startswith(".") and owner(p)],
+                        "the waiter queues a ticket")
+        assert len(tickets) == 1
         ticket = tickets[0]
         if run_bound:
+            assert owner(ticket).get("run_dir") == str(run)
             (run / "exit.json").write_text("{}")
             remaining = harborslice.locks.queued(home / "tb-slots", "trial")
             assert remaining in ([], [ticket])
         else:
             ticket.unlink()
-        for _ in range(500):
-            tickets = [p for p in queue.iterdir() if not p.name.startswith(".")]
-            if tickets:
-                break
-            time.sleep(0.01)
+        # Renewed: the ticket is back under its own name with a new owner record, tied to no ended run.
+        until(lambda: ticket.exists() and "run_dir" not in (owner(ticket) or {"run_dir": ""}),
+              "the waiter renews its dropped ticket")
+        tickets = [p for p in queue.iterdir() if not p.name.startswith(".")]
         assert tickets == [ticket], "the replacement ticket keeps its place in the queue"
         if run_bound:
             assert harborslice.locks.queued(home / "tb-slots", "trial") == [ticket]
         holder.close()
-        child.join(2)
+        child.join(60)
         assert not child.is_alive(), "a waiter whose ticket was dropped must still get the freed slot"
         assert child.exitcode == 0
     finally:
