@@ -621,6 +621,12 @@ def test_a_hold_on_jobs_holds_while_any_one_still_runs(env, monkeypatch, tmp_pat
     assert release.upgrade_hold(p.name), "the detach job and the slurm job still run"
     states["soak"] = ("ended", "0")
     assert release.upgrade_hold(p.name), "the slurm job still runs"
+    slurm.update(out="STOPPED\n")
+    assert release.upgrade_hold(p.name), "a stopped job still holds its nodes"
+    slurm.update(out="COMPLETED\n")
+    assert release.upgrade_hold(p.name) is None, "a finished job squeue still lists is over"
+    release.set_hold(p.name, "device jobs", jobs=["slurm:4242"], base=str(p.base))
+    slurm.update(out="RUNNING\n")
     slurm.update(rc=1, out="", err="slurm_load_jobs error: Unable to contact slurm controller")
     assert release.upgrade_hold(p.name), "a job that cannot be read counts as live"
     slurm.update(rc=1, out="", err="slurm_load_jobs error: Invalid job id specified")

@@ -1084,7 +1084,8 @@ def _probe_over(probe: str, cwd: str) -> bool:
 
 
 JOB_KINDS = ("task", "detach", "slurm")
-SLURM_LIVE = "PENDING,RUNNING,COMPLETING,CONFIGURING,SUSPENDED,REQUEUED,REQUEUE_HOLD,RESIZING,SIGNALING,STAGE_OUT"
+SLURM_OVER = {"COMPLETED", "CANCELLED", "FAILED", "TIMEOUT", "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE",
+              "OUT_OF_MEMORY"}   # squeue keeps a finished job listed for a while: any other state is live
 
 
 def _job_spec(spec: str, base: str) -> str:
@@ -1110,7 +1111,7 @@ def _job_spec(spec: str, base: str) -> str:
 def _job_live(spec: str, base: str) -> bool:
     """Whether the job `spec` (_job_spec) still runs or waits. A job that cannot be read counts as live:
     the hold's hard end is the only thing that ends it then."""
-    from . import boundedchild, detach
+    from . import boundedchild
     from .db import TERMINAL_TASK_STATES
     kind, _, ref = spec.partition(":")
     try:
@@ -1118,10 +1119,10 @@ def _job_live(spec: str, base: str) -> bool:
             t = Project(Path(base)).db.task(int(ref))
             return bool(t) and t["status"] not in TERMINAL_TASK_STATES
         if kind == "detach":
-            return detach.state(Path(ref))[0] in ("running", "queued")
-        r = boundedchild.run(["squeue", "-h", "-j", ref, "-t", SLURM_LIVE, "-o", "%T"], HOLD_PROBE_S)
+            return not locks.job_ended(Path(ref))
+        r = boundedchild.run(["squeue", "-h", "-j", ref, "-o", "%T"], HOLD_PROBE_S)
         if r.rc == 0:
-            return bool(str(r.out).strip())
+            return any(w not in SLURM_OVER for w in str(r.out).split())
         return not (r.rc and "Invalid job id" in str(r.err))   # a job slurm no longer knows is over
     except Exception:
         return True
