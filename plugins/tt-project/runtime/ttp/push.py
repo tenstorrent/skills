@@ -1335,7 +1335,9 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
         if rc != BUSY:
             return nxt, rc
         cmd = nxt
-    where_to = "running it here" if here else "not running it here"
+    where_to = "running it here" if here else (
+        f"not running it here. Hand off `waiting`; retry_when: {_own_ttp(proj)} checks --spill-free" if proj else
+        "not running it here")
     say(f"no spill host could take {was} (busy: {', '.join(busy)}): {where_to}" if getattr(cmd, "wrap_busy", "")
         else f"spill host {remote_host(cmd)} could not run {was}: {where_to}")
     if here is None:

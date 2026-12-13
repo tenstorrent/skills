@@ -3482,7 +3482,11 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   no spill host can take it it re-queues as busy and waits, with one line naming each host and why it is unusable,
   for post-landing checks, push checks, landing checks and `ttp checks` alike. It is a wait, not a failure, and
   reverts nothing. Checks that cannot spill (plugin validate, agent CLI, `"host": "local"`) still run here, and
-  with no spill hosts set nothing waits.
+  with no spill hosts set nothing waits. A detached push (`ttp push --detach`) held this way keeps its place and
+  tries the spill hosts again (after 60 s, doubling to 10 min) for up to its push wait (`delivery.push_wait_s`),
+  while `ttp push --result` says it still runs (exit 1); past that, or in a foreground push, it hands off with
+  `ttp checks --spill-free` as its retry_when: that probe runs the spill pick's gate and ranking, exits 0 when a
+  spill host could take a run now and 1 while none could, and claims and records nothing.
   `delivery.checks_local_max_load` (unset: off; a positive number, or `off`) holds a check that can spill off
   this host while its 1-minute load is above it, the same way, for `ttp checks` in a worktree, push-queue checks
   and post-landing checks: it waits for a spill host that is up but busy (`ttp checks` tries again after 60 s,

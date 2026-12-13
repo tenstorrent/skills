@@ -1673,7 +1673,7 @@ def skip_dir() -> Path:
     return checkcap.slot_dir() / "spill-skips"
 
 
-_DRY = False   # set by free_now: the gate and the probes record nothing (_note_skip, _save_state)
+_DRY = False   # set by free_now: the gate and the probes record nothing (_note_skip, _save_state, down_why, lift)
 
 
 def _note_skip(alias: str, why: str, project_name: str, own_only: bool = False) -> None:
@@ -2282,7 +2282,7 @@ def _gate_hosts(p, cfg: dict, off: str, keep: set, mine: list, skipped: list[str
         if why := quarantined(p, alias):
             skipped.append(f"{alias} ({why})")
             continue
-        if down := down_why(host):
+        if down := down_why(host, move=not _DRY):
             skipped.append(f"{alias} ({down})")
             continue
         beside = beside_device(cfg, alias) or beside_machine(alias)   # the project or the machine lets checks run beside a device job
@@ -2849,7 +2849,7 @@ def quarantined(p, alias: str, now: float | None = None) -> str:
         if not off:
             return ""
         if float(off.get("until") or 0) <= now and off.get("kind") != "health":
-            lift(p, alias, now, severity="" if off.get("kind") == "no-install" else "normal")   # retried quietly
+            _DRY or lift(p, alias, now, severity="" if off.get("kind") == "no-install" else "normal")   # retried quietly
             return ""
     except Exception:
         return ""

@@ -2023,20 +2023,22 @@ def test_checks_spill_free_says_whether_a_spill_host_could_take_a_run_and_writes
         env, tmp_path, monkeypatch, capsys):
     """`ttp checks --spill-free`, the retry_when of a run held off this host: exit 1 naming why while the only spill
     host's device lock is held, 0 once it is free, through pick's gate and probe; it claims no slot and writes no
-    skip note and no probe state either way."""
+    skip note and no probe state either way, and leaves a down mark due its retry for the run it wakes."""
     from ttp import checkspill, cli, machines
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
     machines.add("check-host-a", shared=["check-host-a", "check-host-a-device"])
 
     def files():
-        return sorted(str(f) for d in (checkspill.skip_dir(), checkspill.claim_dir()) if d.exists()
-                      for f in d.rglob("*"))
+        return sorted((str(f), f.read_text()) for d in (checkspill.skip_dir(), checkspill.claim_dir(),
+                                                         checkspill._down_file("x").parent) if d.exists()
+                      for f in d.rglob("*") if f.is_file())
 
     def spill_free():
         with pytest.raises(SystemExit) as e:
             cli.main(["checks", "--spill-free"])
         return e.value.code, capsys.readouterr().out
 
+    checkspill.down_add("check-host-a", "ssh: no route", time.time() - checkspill.DOWN_RETRY_S - 1)
     before = files()
     dev = _device_hold(p, "check-host-a-device")
     try:
@@ -2047,7 +2049,7 @@ def test_checks_spill_free_says_whether_a_spill_host_could_take_a_run_and_writes
     assert files() == before and not checkspill.skip_lines(), "no skip note"
     code, out = spill_free()
     assert code == 0 and "spill host check-host-a could take a run now" in out, out
-    assert files() == before and not checkspill.holders(p.name), "no claim, no probe state"
+    assert files() == before and not checkspill.holders(p.name), "no claim, no probe state, the down mark kept"
 
 
 def test_spill_keeps_new_runs_off_a_host_whose_device_lock_is_held_and_shows_why(env, tmp_path, monkeypatch):

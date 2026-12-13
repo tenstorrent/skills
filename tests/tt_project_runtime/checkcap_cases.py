@@ -14724,14 +14724,16 @@ def test_a_detached_push_with_no_spill_room_waits_for_a_spill_host(env, monkeypa
 def test_a_push_check_sent_back_by_its_spill_host_never_runs_here_when_the_local_fallback_is_off(
         env, tmp_path, monkeypatch):
     """push._run_or_here: with delivery.checks_local_fallback false a spilled check its host sent back and no other
-    host took is BUSY, never run in a slot here."""
+    host took is BUSY, never run in a slot here; its line names the `checks --spill-free` retry_when."""
     from ttp import push
     p = make(env)
     p.set_config("delivery.checks_local_fallback", False)
     cmd, ran, calls = _sent_back(monkeypatch, tmp_path, set())
-    got = push._run_or_here(cmd, tmp_path, {}, lambda _l: None, {},
+    told = []
+    got = push._run_or_here(cmd, tmp_path, {}, told.append, {},
                             lambda: (_ for _ in ()).throw(AssertionError("took a slot here")), p)
     assert got == (cmd, push.BUSY) and ran == [cmd]
+    assert "retry_when: " in told[-1] and told[-1].endswith(" checks --spill-free"), told
 
 
 def _max_load_project(env, monkeypatch, load, cap=4):
