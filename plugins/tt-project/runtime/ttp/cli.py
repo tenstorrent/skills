@@ -6463,7 +6463,8 @@ def _checks_drop(run_dir: Path, why: str, rc: bool = True, status: str = "droppe
 
 
 def _checks_owner_cancelled(run_dir: Path) -> bool:
-    """Whether the run's drop receipt is its owner's `ttp checks --cancel` (_checks_cancel)."""
+    """Whether the run's drop receipt is a stop by name (`ttp checks --cancel`, `ttp detach --stop`), not the
+    coordinator's (jobstop.stop_checks)."""
     from .util import read_dict
     return read_dict(run_dir / CHECKS_DROPPED).get("status") == "cancelled"
 
@@ -18252,7 +18253,7 @@ def ttp_parser():
                    help="run nothing: exit 0 once a run's detached checks finished or died, 1 while they run; "
                         "prints its phase, its phases admission_wait and running with their start, and its limits. "
                         "wall_cap_s counts from the first check command (extended while tests progress, by up to "
-                        "the share the phases line states); the admission wait before it is not under the cap")
+                        "the share its text output states); the admission wait before it is not under the cap")
     s.add_argument("--passed", action="store_true",
                    help="with --result: exit 0 only when they finished and passed, 1 when they failed, died "
                         "or still run (for an on_pass_cmd; a wait keeps plain --result)")

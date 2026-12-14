@@ -222,7 +222,7 @@ def test_checks_result_shows_the_admission_wait_as_its_own_phase_apart_from_runn
     from ttp import checkwall, cli   # --help leaves the extension's share to this line, no copy of it
     assert f"extended by up to {checkwall.EXTEND_FRAC:.0%} while tests progress" in out, out
     hlp = " ".join(cli.ttp_parser()[1].choices["checks"].format_help().split())
-    assert "extended while tests progress, by up to the share the phases line states" in hlp and "half" not in hlp, hlp
+    assert "extended while tests progress, by up to the share its text output states" in hlp and "half" not in hlp, hlp
     # run again, queued again after it ran (preempted): running keeps its first start, the new wait is its own
     (run / "checks.running").write_text(json.dumps({"since": now - 40, "first": now - 60, "pid": me}))
     (run / "checks-slot.wait").write_text(json.dumps({"since": now - 10, "pid": me}))
