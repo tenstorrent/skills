@@ -93,7 +93,14 @@ _CLOSED_RE = re.compile(r"\b(?:(?:closed|closes|closing|declined|declines|declin
 _TO_COME_RE = re.compile(r"\b(?:follows?|to come|yet|first|queued|once|later|soon|pending|in progress|under ?way|"
                          r"now|will(?! not| never))\b|'ll\b", re.I)
 _NO_RUN_RE = re.compile(r"\s*,?\s*(?:\w+\s+){0,3}?without (?:a |any )?(?:run|result|measurement)s?\b", re.I)
-_OFFER_RE = re.compile(r"\?|\b(?:but|until|unless|if|happy to)\b|\b(?:i|we) (?:can|could) (?!not\b)", re.I)
+# What leaves a refusal open: a question back, an offer, a condition, a time bound or a retry ("not today",
+# "before Friday", "rerunning tomorrow").
+_OPEN_RE = re.compile(r"\?|\b(?:but|until|unless|if|happy to|today|tonight|tomorrow|this week|at the moment|"
+                      r"right now|currently|before|(?:mon|tues|wednes|thurs|fri|satur|sun)day|weekend|"
+                      r"re(?:try|tries|trying|tried|run|runs|running)|again)\b|\b(?:i|we) (?:can|could) (?!not\b)", re.I)
+# A result: a terminal word or a measured value ("0.99 PCC", "12.3 ms/iter", "40/41").
+_RESULT_RE = re.compile(_TERMINAL_RE.pattern + r"|\d(?:\.\d+)?\s*(?:%|[mun]?s|min|pcc|x|fps|t(?:ok(?:ens)?)?/s)\b|"
+                        r"\bpcc\b|(?<!\[)\b\d+/\d+\b(?!\])", re.I)
 _OTHER_ROUTE_RE = re.compile(r"\b(?:only|instead)\b", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
 _PART_TAG_RE = re.compile(r"^\s*\[\d+/\d+\]\s*")
@@ -126,10 +133,10 @@ def closed(text: str) -> bool:
         rest = "\n".join([line[end.end():] if end else ""] + lines[i + 1:])
         m = _CLOSED_RE.search(first)
         no_run = m and _NO_RUN_RE.match(first, m.end())
-        # a refusal beside a result ("can't run it on the device; in sim it passed"), a question back, an offer or
-        # a condition ("but I can", "until") is no decline, nor one naming another route in its own clause ("only
-        # the CPU reference"; a reason after its colon may say what a project only has)
-        refusal = m and m["refusal"] and not (_TERMINAL_RE.search(text) or _OFFER_RE.search(text)
+        # a refusal beside a result ("can't run it on the device; in sim it passed"), or one left open is no decline,
+        # nor one naming another route in its own clause ("only the CPU reference"; a reason after its colon may say
+        # what a project only has)
+        refusal = m and m["refusal"] and not (_RESULT_RE.search(text) or _OPEN_RE.search(text)
                                               or _OTHER_ROUTE_RE.search(first[m.start():].split(":")[0]))
         if not m or not (no_run or refusal or re.search(r"declin|withdr", m.group(0), re.I)):
             continue

@@ -1801,12 +1801,20 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We cannot run this here. But I can do it on the CI box tomorrow.",
                  "Can't do it on device. Happy to run the CPU reference instead.",
                  "We cannot run it: not until the card is back.",
-                 "We cannot run this here. We could try the CPU path tomorrow."):
+                 "We cannot run this here. We could try the CPU path tomorrow.",
+                 "We cannot run it today; retrying tomorrow.", "Not possible today, rerunning tomorrow.",
+                 "We cannot do this before Friday.", "We cannot run it this week.",
+                 "Cannot run this on Monday; Tuesday works.", "We cannot help with this at the moment."):
         assert ackwait.terminal(text) is False and not ackwait.closed(text), text
     # a refusal of one route beside a result is that result, settled as asked
     for text in ("Passed: 41 s. We cannot run the extra rerun.", "Can't run on hardware; ran it in sim: passed.",
                  "I cannot run the full sweep, so I ran the subset: passed 40/41."):
         assert ackwait.terminal(text) is True and not ackwait.closed(text), text
+        assert ackwait.handoff({"spec": text, "fp": "c" * 16}, "peer", "abc")["status"] == "done", text
+    # a measured value beside the refusal is a result too: no decline, settled as done
+    for text in ("We cannot run the full model, ran the subset: 0.99 PCC.",
+                 "I cannot run that on device, the CPU reference gives 0.98 PCC."):
+        assert not ackwait.closed(text), text
         assert ackwait.handoff({"spec": text, "fp": "c" * 16}, "peer", "abc")["status"] == "done", text
 
 
