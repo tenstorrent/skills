@@ -565,7 +565,7 @@ def test_a_no_side_effects_claim_is_checked_against_the_runs_own_effects_on_othe
     claim = {"status": "done", "summary": "Fixed it. No side effects outside the worktree."}
     rid, run_dir, _ = _sidefx_run(d, calls, wt, result=claim, rc=0)
     res = json.loads((run_dir / "result.json").read_text())
-    assert any("tt-project-peer" in x and "git checkout" in x for x in res[claimcheck.FALSE_KEY]), res
+    assert any("tt-project-peer" in x and "git checkout" in x for x in res.get(claimcheck.FALSE_KEY, [])), res
     assert "demo" not in json.dumps(res[claimcheck.FALSE_KEY])
     assert claimcheck.handoff_mark(res).startswith(" (false, by the run's own records:")
     ev = p.db.q("SELECT * FROM events WHERE kind=?", (claimcheck.KIND,))
@@ -976,3 +976,20 @@ def test_claim_check_takes_the_run_start_from_its_record_not_run_json_mtime(tmp_
         return sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home), **kw)[1]
     assert [w for c, w in check(started=started)] == [f"wrote outside its folders: {made}"]
     assert check() == []   # the fallback: run.json's mtime
+
+
+def test_a_finished_run_whose_run_json_is_newer_than_its_outside_write_still_flags_the_claim(env, tmp_path, scratch_home):
+    """The daemon passes the run's recorded start: run.json written after the write (as the end-of-run secret mask
+    does) cannot hide it."""
+    from ttp.daemon import Daemon
+    from ttp import claimcheck
+    p = make(env)
+    wt, out = tmp_path / "wt", tmp_path / "out"
+    wt.mkdir(), out.mkdir()
+    made = out / "made.txt"
+    made.write_text("x")
+    claim = {"status": "done", "summary": "Fixed it. No side effects outside the worktree."}
+    _, run_dir, _ = _sidefx_run(Daemon(p.base), _claude_calls(("Bash", {"command": f"echo a > {made}"})), wt,
+                                result=claim, rc=0)
+    res = json.loads((run_dir / "result.json").read_text())
+    assert any(f"wrote outside its folders: {made}" in x for x in res.get(claimcheck.FALSE_KEY, [])), res
