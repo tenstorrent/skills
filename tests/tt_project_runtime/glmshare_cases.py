@@ -1781,10 +1781,10 @@ def test_share_drop_fires_under_half_its_baseline_and_holds_until_the_share_reco
     back = quiet + 3 * 86400
     _gs_hours(p, back - 12 * 3600, 3, 7)                        # 30%: at least half of 50%
     assert not glmshare.share_drop(p, back, got)["drop"]
-    q = make(env, "low")                                        # a baseline under 10% guards nothing
-    _gs_hours(q, now - 4 * 86400, 2, 28)
-    _gs_hours(q, now - 12 * 3600, 0, 10)
-    assert not glmshare.share_drop(q, now)["drop"]
+    p.db.x("DELETE FROM runs")                                  # a baseline under 10% guards nothing
+    _gs_hours(p, now - 4 * 86400, 2, 28)
+    _gs_hours(p, now - 12 * 3600, 0, 10)
+    assert not glmshare.share_drop(p, now)["drop"]
 
 
 def test_the_daemon_raises_one_high_share_drop_event_a_day_and_queues_a_task_only_without_a_rollback(env):
