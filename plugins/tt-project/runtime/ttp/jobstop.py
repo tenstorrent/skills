@@ -1549,7 +1549,7 @@ def caller_task(p: Project, caller: str | None, caller_run: str | None) -> int |
 
 def task_jobs(p: Project, task: int, now: float | None = None, check=None) -> list[tuple[int, dict]]:
     """(run id, registry entry) of each `ttp detach` job the task's runs of the last SWEEP_DAYS recorded,
-    oldest run first. Only run folders the db records for the task and that lie in the project's runs
+    oldest run first, then those a coordinator run launched for it or a task it continues. Only run folders the db records for the task and that lie in the project's runs
     folder are read, so a registry copied elsewhere never counts."""
     now = time.time() if now is None else now
     out = []
@@ -1566,6 +1566,8 @@ def task_jobs(p: Project, task: int, now: float | None = None, check=None) -> li
             out += [(run_id, j) for j in (jobs if isinstance(jobs, list) else [])
                     if isinstance(j, dict) and j.get("rc") and Path(os.path.realpath(j["rc"])).parent == d
                     and (tid == int(task) or str(j.get("task")) == str(task))]
+    ours = {int(task), *ancestors(p, task)}   # plus the jobs a coordinator run launched for it (`ttp detach --task`)
+    out += [(run_id, j) for run_id, j in coord_jobs(p, now) if isinstance(j.get("task"), int) and j["task"] in ours]
     return out
 
 

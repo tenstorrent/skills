@@ -4010,6 +4010,36 @@ def test_a_job_a_coordinator_launches_for_a_task_is_stopped_by_that_task_and_its
     assert "the task is then the job's owner" in " ".join(_ttp_run(p, "detach", "--help").stdout.split())
 
 
+def test_a_job_a_coordinator_launched_for_a_task_is_listed_and_stopped_by_bare_name_by_that_task_only(env, tmp_path):
+    """`ttp detach --list` of the task (and of a task continuing it) shows the job a coordinator run launched
+    for it, and `--stop <name>` finds it by its bare name; an unrelated task sees nothing and is refused."""
+    p = make(env)
+    owner = p.db.add_task("owner", "s", kind="work", tier="light", origin="user")
+    heir = p.db.add_task("heir", "s", kind="work", tier="light", origin="user", labels=[f"continues:{owner}"])
+    other = p.db.add_task("other", "s", kind="work", tier="light", origin="user")
+    wake = _coord_wake_run(p, "coord-1")
+    coord = {"TTP_RUN_DIR": str(p.runs / "coord-1"), "TTP_TASK": "", "TTP_TASK_ID": "", "TTP_RUN_ID": str(wake),
+             "TTP_PIDNS": "", "TTP_CGROUP": ""}
+    r = _ttp_run(p, "detach", "relay", "--task", str(owner), "--", "sleep", "60", env=coord)
+    assert r.returncode == 0, r.stderr
+    rc = (p.runs / "coord-1" / "relay.rc").resolve()
+    assert _wait_for_path(rc.with_suffix(".started"))
+    pgid = int(rc.with_suffix(".started").read_text().split()[0])
+    try:
+        envs = {t: {**_as(t, _add_run(p, t, f"w{t}")), "TTP_RUN_DIR": str(p.runs / f"w{t}")} for t in (owner, heir, other)}
+        for t in (owner, heir):
+            r = _ttp_run(p, "detach", "--list", env=envs[t])
+            assert "relay" in r.stdout and str(rc) in r.stdout, r.stdout + r.stderr
+        assert "relay" not in _ttp_run(p, "detach", "--list", env=envs[other]).stdout
+        r = _ttp_run(p, "detach", "--stop", "relay", "--why", "restart", env=envs[other])
+        assert r.returncode != 0 and os.getpgid(pgid) == pgid, r.stdout + r.stderr
+        r = _ttp_run(p, "detach", "--stop", "relay", "--why", "restart", env=envs[owner])
+        assert r.returncode == 0 and "stopped detached job relay" in r.stdout, r.stdout + r.stderr
+        assert f"owning task #{owner}" in rc.with_suffix(".lost").read_text()
+    finally:
+        _end_group(pgid)
+
+
 def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_cannot(env, tmp_path, monkeypatch):
     """A live coordinator run with an audit intent and --why stops a queued task's job, records both runs
     and tells the task; another task and a coordinator of another project remain refused."""
