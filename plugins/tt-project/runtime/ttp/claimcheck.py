@@ -123,6 +123,18 @@ def _verbs(s: str) -> list:
     return [m for m in _VERB.finditer(s) if not _HEDGE.search(s[:m.start()]) and claim_word(s, m.start(), m.end())]
 
 
+_PAST_PERFECT = re.compile(r"(?i)\bhad\s+(?:\w+\s+){0,2}$")
+
+
+def _history(sentence: str, ref: re.Pattern) -> bool:
+    """The first claim verb after the id matched by `ref` follows 'had' ('#1 had also written ...'): past
+    perfect says what the work did, not what its state is."""
+    s = _CODE.sub(" ", sentence)
+    m = ref.search(s)
+    v = m and _VERB.search(s, m.end())
+    return bool(v and _PAST_PERFECT.search(s[m.end():v.start()]))
+
+
 def _bound(sentence: str) -> list[tuple[str, int, str | None]]:
     """Each task ('task') and run ('run') id of `sentence` that a claim is about, with the class of the
     claim verb after it in its own clause (split on ',', ';', ' and ', ' but '), or of the first verb after
@@ -269,6 +281,9 @@ def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | No
             jobs = st in onhost.OPEN_IDLE and c in ("run", "stop") and bool(jobstop.task_job_count(p, i))
             working = st == "running" or jobs
             ran = working or bool(p.db.one("SELECT id FROM runs WHERE task=? LIMIT 1", (i,)))
+            if ran and st in ("done", "cancelled", "failed") and _history(sentence, re.compile(rf"#{i}\b")):
+                good += 1   # an ended task that did work: 'had written' is history, not its state
+                continue
             ok = {"run": working, "start": ran, "stop": not working, "done": st == "done"}.get(c)
             state = f"#{i} is {st}" + (", its detached jobs still running" if jobs else "")
         else:

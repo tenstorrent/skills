@@ -729,3 +729,23 @@ def test_a_coordinator_runs_claim_probes_run_before_its_finish_transaction(env, 
     dm.Daemon(p.base).reap_runs()
     assert locked == [False]
     assert _cc_sent(p)[-1] == "The smoke test is running on the box.\n\nUnverified: 1 status claim did not hold"
+
+
+def test_a_past_perfect_line_about_an_ended_tasks_work_is_history_and_a_present_status_claim_is_still_judged(env):
+    from ttp import claimcheck
+    p = make(env)
+    tid = p.db.add_task("score candidates", "s", kind="work", status="cancelled")
+    p.db.x("INSERT INTO runs(role,task,provider,started,status,dir,boot_id,note) VALUES(?,?,?,?,?,?,?,?)",
+           ("worker", tid, "fake", time.time(), "done", "/x", "x", "{}"))
+    never = p.db.add_task("never ran", "s", kind="work", status="cancelled")
+
+    def false(text):
+        return [w for _, w in claimcheck.check(p, text)[1]]
+
+    assert false(f"Besides the arrangements, task #{tid} had also written that lane's job runner and 18 tests, "
+                 "set up for the shared lock.") == []
+    assert false(f"Task #{tid} was cancelled.") == []
+    assert false(f"Task #{tid} is running.") == [f"#{tid} is cancelled"]
+    assert false(f"Task #{tid} is running and #{never} had written the runner.") == [f"#{tid} is cancelled; #{never} is cancelled"]
+    assert false(f"Task #{never} is running and #{tid} had written the runner.") == [f"#{never} is cancelled"]
+    assert false(f"Task #{never} had written the runner.") == [f"#{never} is cancelled"]   # no run: no work to recall
