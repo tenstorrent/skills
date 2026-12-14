@@ -1135,8 +1135,8 @@ def reserve_path(locks_dir: Path, resource: str) -> Path:
 
 def reserve(path: Path, holder: str, force: bool = False, run=None) -> None:
     """Reserve for holder, or refresh its reservation. A fresh one by another holder stays, unless force
-    (a user-ordered urgent task's lock yield: preempt.py). It records its keeper (this process: pid and
-    pidns), the holder's run when it has one, and when it expires unless refreshed (RESERVE_STALE_S on)."""
+    (a user-ordered urgent task's lock yield: preempt.py). It records its keeper (this process, as _owner
+    names a slot's holder), the holder's run when it has one, and when it expires unless refreshed (RESERVE_STALE_S on)."""
     other = reserved_by(path)
     if other and other != holder and not force:
         return
@@ -1147,11 +1147,10 @@ def reserve(path: Path, holder: str, force: bool = False, run=None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     now = time.time()
     durable_write(path, json.dumps({"holder": holder, "since": since or now, "ts": now, "run": run,
-                                    "pid": os.getpid(), "pidns": liveness.pid_ns(),
-                                    "expires": now + RESERVE_STALE_S}))
+                                    **_owner(os.getpid()), "expires": now + RESERVE_STALE_S}))
 
 
-def _reservation_record(path: Path) -> dict:
+def reservation_record(path: Path) -> dict:
     try:
         r = json.loads(path.read_text() or "{}")
     except (OSError, ValueError):
@@ -1159,10 +1158,21 @@ def _reservation_record(path: Path) -> dict:
     return r if isinstance(r, dict) else {}
 
 
+def keeper_state(r: dict) -> str:
+    """Whether the keeper of reservation record `r` lives (liveness.ALIVE, DEAD or UNKNOWN): judged only on
+    the host and PID namespace that wrote it, and a pid now another process's (pid_start) is dead."""
+    if not r.get("pid") or not _judgeable(r):
+        return liveness.UNKNOWN
+    if liveness.pid_state(r["pid"], r.get("pidns")) == liveness.DEAD or (
+            r.get("pid_start") and start_time(r["pid"]) not in (None, r["pid_start"])):
+        return liveness.DEAD
+    return liveness.ALIVE
+
+
 def orphaned(r: dict, where=None) -> str:
     """Why reservation record `r` no longer counts though it was refreshed lately: its keeper is dead
-    (a keeper in a PID namespace this process cannot see may live) or its expiry passed; "" otherwise."""
-    if r.get("pid") and liveness.pid_state(r["pid"], r.get("pidns")) == liveness.DEAD:
+    (keeper_state) or its expiry passed; "" otherwise."""
+    if keeper_state(r) == liveness.DEAD:
         return f"its keeper (pid {r['pid']}) is gone"
     if r.get("expires") and time.time() > float(r["expires"]):
         return f"it expired at {timefmt.short(float(r['expires']), where)}"
@@ -1171,7 +1181,7 @@ def orphaned(r: dict, where=None) -> str:
 
 def reserved_by(path: Path) -> str | None:
     """The holder of a live reservation; None when there is none, it went stale or it is orphaned."""
-    r = _reservation_record(path)
+    r = reservation_record(path)
     age = time.time() - float(r.get("ts") or 0)
     # A stamp from the future means the clock went back; trusting it would hold the resource
     # until the clock caught up.
@@ -1181,11 +1191,9 @@ def reserved_by(path: Path) -> str | None:
 
 
 def drop_orphan(path: Path, where=None) -> tuple[dict, str] | None:
-    """Remove the reservation at path when it is orphaned (and not rewritten meanwhile): (its record, why)."""
-    r = _reservation_record(path)
+    """Remove the reservation at path when it is orphaned: (its record, why)."""
+    r = reservation_record(path)
     if not r or not (why := orphaned(r, where)):
-        return None
-    if _reservation_record(path).get("ts") != r.get("ts"):
         return None
     with contextlib.suppress(OSError):
         path.unlink()
@@ -1499,12 +1507,12 @@ def reservation(path: Path) -> dict | None:
     since, expires, waited_s: the seconds since it was made}; None when none."""
     if not (holder := reserved_by(path)):
         return None
-    r = _reservation_record(path)
+    r = reservation_record(path)
     since = float(r.get("since") or 0)
     exp = min(float(r.get("expires") or "inf"), float(r.get("ts") or 0) + RESERVE_STALE_S)   # whichever is first
     return {"id": hashlib.sha256(f"{holder}:{since}".encode()).hexdigest()[:8], "holder": holder,
             "run": r.get("run"), "pid": r.get("pid"),
-            "alive": liveness.pid_state(r["pid"], r.get("pidns")) if r.get("pid") else liveness.UNKNOWN,
+            "alive": keeper_state(r),
             "since": since or None, "expires": exp or None,
             "waited_s": round(max(0.0, time.time() - since), 1) if since else 0.0}
 

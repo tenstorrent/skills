@@ -2950,12 +2950,6 @@ def test_the_lock_wait_alert_names_the_kind_of_holder_that_blocks(tmp_path):
     assert "blocked by CPU-only or read-only holders" in lockreap.wait_text({**base, "holders": [{**h, "shared": True}]})
 
 
-def _dead_pid() -> int:
-    proc = subprocess.Popen(["true"])
-    proc.wait()
-    return proc.pid
-
-
 @pytest.mark.parametrize("case", ["keeper gone", "expired"])
 def test_an_orphaned_reservation_no_longer_holds_off_the_next_waiter(env, tmp_path, case):
     """A reservation whose keeper (the run's supervisor, or the daemon) died, or whose expiry passed, is

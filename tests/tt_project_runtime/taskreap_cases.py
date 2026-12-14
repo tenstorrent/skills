@@ -166,24 +166,25 @@ def test_taskreap_a_job_submitted_through_ttp_devq_is_dropped_by_the_daemon_tick
     assert any("device-queue job (running)" in m["text"] for m in _treap_alerts(p))
 
 
-@pytest.mark.parametrize("case", ["keeper gone", "expired", "other project"])
+@pytest.mark.parametrize("case", ["keeper gone", "expired", "other project", "other host"])
 def test_taskreap_drops_an_orphaned_reservation_of_its_own_open_task_with_a_receipt(env, devq_dir, case):
-    """A queued task's reservation whose keeper died or whose expiry passed is removed, with one alert
-    naming why; another project's reservation in a shared folder is never touched."""
+    """A queued task's reservation whose keeper died or whose expiry passed is removed with a logged event
+    naming why, and no alert (the task is open: dispatch reserves again if it still needs one); another
+    project's reservation in a shared folder, or one kept on another host, is never touched."""
     from ttp import daemon as dm
     p, tid, res = _treap_setup(env, devq_dir, "queued")
-    rec = json.loads(res.read_text())
-    dead = subprocess.Popen(["true"])
-    dead.wait()
-    rec.update({"keeper gone": {"pid": dead.pid}, "expired": {"expires": time.time() - 1},
-                "other project": {"pid": dead.pid, "holder": f"elsewhere task #{tid}"}}[case])
+    rec, dead = json.loads(res.read_text()), _dead_pid()
+    rec.update({"keeper gone": {"pid": dead}, "expired": {"expires": time.time() - 1},
+                "other project": {"pid": dead, "holder": f"elsewhere task #{tid}"},
+                "other host": {"pid": dead, "node": "elsewhere"}}[case])
     res.write_text(json.dumps(rec))
     dm.Daemon(p.base).reap_task_records()
-    texts = [m["text"] for m in _treap_alerts(p)]
-    if case == "other project":
-        assert res.exists() and not texts, texts
+    events = [e["text"] for e in p.db.q("SELECT text FROM events WHERE kind='task_record_released'")]
+    assert not _treap_alerts(p)
+    if case in ("other project", "other host"):
+        assert res.exists() and not events, events
         return
     assert not res.exists()
-    why = f"its keeper (pid {dead.pid}) is gone" if case == "keeper gone" else "it expired at"
-    assert len(texts) == 1 and "resource reservation board" in texts[0] and why in texts[0], texts
+    why = f"its keeper (pid {dead}) is gone" if case == "keeper gone" else "it expired at"
+    assert len(events) == 1 and f"board kept for task #{tid}: {why}" in events[0], events
     assert len(list((devq_dir / "queue").glob("*.json"))) == 1, "the open task's device job stays"

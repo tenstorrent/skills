@@ -16387,7 +16387,8 @@ class Daemon:
             log(self.p, f"taskreap: {text}")
             self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
                         (now, "daemon", "task_record_released", "low", text[:500], "handled", r["task"]))
-            self.alert(f"task-record:{r['key']}", text, severity="low", every_s=0)
+            if not r.get("quiet"):
+                self.alert(f"task-record:{r['key']}", text, severity="low", every_s=0)
 
     def heal_harness_git(self) -> None:
         """Every harness_git.sweep_every_s, commit the charter and memory files a failed harness commit

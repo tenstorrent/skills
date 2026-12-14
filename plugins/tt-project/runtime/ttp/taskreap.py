@@ -72,7 +72,8 @@ def _ended_why(t: dict) -> str:
 
 def reservations(p, dirs: list[Path], now: float, grace_s: float = GRACE_S) -> list[dict]:
     """Remove each reservation in `dirs` held for a task of this project that ended, or whose keeper is
-    gone or whose expiry passed (locks.orphaned): another project's reservation is never touched."""
+    gone or whose expiry passed (locks.orphaned; quiet while the task is open): another project's
+    reservation is never touched."""
     out = []
     for d in dirs:
         try:
@@ -80,16 +81,16 @@ def reservations(p, dirs: list[Path], now: float, grace_s: float = GRACE_S) -> l
         except OSError:
             continue
         for path in marks:
-            try:
-                r = json.loads(path.read_text() or "{}")
-            except (OSError, ValueError):
-                continue
-            who = str(r.get("holder") or "") if isinstance(r, dict) else ""
+            r = locks.reservation_record(path)
+            who = str(r.get("holder") or "")
             tid = hold.task_of(hold.label(who, "?"), p.name) if who else None
             if tid is None:
                 continue
+            quiet = False
             if got := locks.drop_orphan(path, p):
-                why = got[1]
+                # The task is still open: the daemon reserves for it again if it still needs one (a
+                # daemon restart orphans its reservations), so this is logged but not alerted.
+                why, quiet = got[1], not ended(p.db, tid, now, grace_s)
             elif locks.reserved_by(path) == who and (t := ended(p.db, tid, now, grace_s)):
                 locks.unreserve(path, who)
                 why = _ended_why(t)
@@ -97,7 +98,7 @@ def reservations(p, dirs: list[Path], now: float, grace_s: float = GRACE_S) -> l
                 continue
             if not path.exists():
                 name = path.name[:-len(".reserved")]
-                out.append({"kind": "resource reservation", "name": name, "task": tid, "why": why,
+                out.append({"kind": "resource reservation", "name": name, "task": tid, "why": why, "quiet": quiet,
                             "key": f"{name}:{tid}:{r.get('since')}"})
     return out
 
