@@ -125,7 +125,9 @@ terms beyond their authoritative source.
 For sharded weights, omit `weights_file` and use `manifest:<repository-relative-json>`. The manifest
 contains an `artifacts` list; each row has only `path` and a 64-character `sha256`, relative to
 `weights_root`. The checker reads every artifact and verifies its digest. It rejects unknown keys,
-stale reference checkouts, source-origin mismatches and unpinned source commits.
+source-origin mismatches and reference checkouts that do not match the pinned commit or have
+staged, unstaged or non-ignored untracked files. Use a fresh checkout and keep generated artifacts
+outside the reference tree.
 
 Acceptance metrics use `pcc`, `cosine_similarity`, error, delta, `exact`, or `task_score` rules.
 Higher-is-better metrics require `>=`; errors and deltas require `<=`; every rule names its unit.
