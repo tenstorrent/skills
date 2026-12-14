@@ -5760,7 +5760,9 @@ daemon tick, so a change needs no restart.
 and `promote <flag>` change it; `rollback <flag>` turns a flag off and freezes it until `arm <flag>` (a fix
 landed). Only the user's terminal widens a flag past `rollout.coordinator_max_level` (default 1; `off` or -1 withdraws it) or edits the ring lists, sets level 2 or auto, or sets waves: a project's coordinator session may `set` and `promote` a flag up to that level, with `--reason`, ledgered as `coordinator:<project>` and shown by `status`. A run may read the state, roll a
 flag back or, when the account setting `rollout.run_rearm` is on, re-arm one rolled-back project with
-`ttp rollout arm FLAG PROJECT --fix TASK --replay RUN`: the fix task's change must be on the push branch
+`ttp rollout arm FLAG PROJECT --fix TASK --replay RUN` (`--fix OTHER:TASK` names a task of project OTHER
+registered on this machine, such as a tt-project fix another project landed; it is read from OTHER's records and
+local refs without a fetch): the fix task's change must be on the push branch
 and deployed to that project, and the replay of the rollback's cause must have passed. When the project has at least 5 TT-model runs in the last 2 days, the replay's served model must be one that served those runs; otherwise the arm is refused and names the live models (a replay whose run has no recorded model is refused too). The command writes only the account settings and the ledger, never a project's charter, memory,
 config or state. The shipped defaults list no project: which projects are in ring 1 is the account's setting.
 A stop (a GLM run a guard or plan check handed back to Opus) whose cause a guard fix covers is that fix's replay
