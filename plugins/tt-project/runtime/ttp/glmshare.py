@@ -706,7 +706,7 @@ def share_drop(p, now: float, held: dict | None = None) -> dict:
     return out
 
 
-def drop_text(got: dict, project: str, rollbacks: list, rearm_tasks: list[int], task: int | None) -> str:
+def drop_text(got: dict, project: str, rollbacks: list, narrowed: list, open_tasks: list[int], task: int | None) -> str:
     """The share-drop event: the numbers, then what holds the TT models back and who acts on it."""
     held = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(float(got.get("since") or 0)))
     lines = [f"TT-model share in {project} fell to {got['day_pct'] or 0:.1f}% of {got['day_h']:.1f} model-hours over "
@@ -715,10 +715,14 @@ def drop_text(got: dict, project: str, rollbacks: list, rearm_tasks: list[int], 
         lines.append("Rolled back here: " + "; ".join(f"{f} {k} since "
                      + time.strftime("%m-%d %H:%M UTC", time.gmtime(float(r.get("ts") or 0)))
                      + f" ({str(r.get('why') or '')[:120]})" for f, k, r in rollbacks) + ".")
-        lines.append("Re-arm tasks: " + (", ".join(f"#{t}" for t in rearm_tasks) if rearm_tasks
-                     else "queued by the daemon once a rollback is rollout.rearm_after_h old") + ".")
+    if narrowed:
+        lines.append("Narrowed here: " + "; ".join(f"{f} scope {s}" for f, s in narrowed) + ".")
+    if open_tasks:
+        lines.append("Open re-arm or restore tasks: " + ", ".join(f"#{t}" for t in open_tasks) + ".")
+    elif rollbacks:
+        lines.append("Re-arm tasks: queued by the daemon once a rollback is rollout.rearm_after_h old.")
     if task:
-        lines.append(f"No rollback explains it: task #{task} finds the cause and restores the share.")
+        lines.append(f"No rollback or narrowed scope explains it: task #{task} finds the cause and restores the share.")
     return " ".join(lines)
 
 

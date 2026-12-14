@@ -1834,3 +1834,41 @@ def test_a_closed_restore_task_is_not_queued_again_for_the_same_drop_and_a_recov
     d._tt_share_checked = 0
     assert not d.tt_share_watch()["drop"]
     assert p.db.kv(glmshare.DROP_KV) is None
+
+
+def _drop_project(env):
+    from ttp.daemon import Daemon
+    p = make(env)
+    d = Daemon(p.base)
+    now = time.time()
+    _gs_hours(p, now - 4 * 86400, 15, 15)
+    _gs_hours(p, now - 12 * 3600, 1, 9)
+    return p, d
+
+
+def _drop_event(p):
+    d_text = p.db.q("SELECT text FROM events WHERE kind='tt_share_drop'")
+    return d_text[-1]["text"], p.db.q("SELECT id FROM tasks WHERE labels LIKE '%tt_share_drop:%'")
+
+
+def test_a_narrowed_scope_explains_a_share_drop_and_queues_no_restore_task(env):
+    from ttp import rollout
+    p, d = _drop_project(env)
+    rollout._put("project_scope", "glm_work", {p.name: "single_defect"})
+    assert d.tt_share_watch()["drop"]
+    text, tasks = _drop_event(p)
+    assert "Narrowed here: glm_work scope single_defect" in text and not tasks
+
+
+def test_an_open_rearm_or_linked_restore_task_is_named_and_no_restore_task_is_queued(env):
+    from ttp import glmshare
+    p, d = _drop_project(env)
+    rearm = p.db.add_task("Re-arm", "x", kind="work", labels=[f"rearm:glm_work:{p.name}"])
+    other = p.db.add_task("Other project", "x", kind="work", labels=["rearm:glm_work:elsewhere"])
+    linked = p.db.add_task("Restore share", "x", kind="work", labels=[glmshare.DROP_KV])
+    done = p.db.add_task("Old", "x", kind="work", labels=[f"rearm:glm_code:{p.name}"])
+    p.db.update_task(done, status="done")
+    assert d.tt_share_watch()["drop"]
+    text, tasks = _drop_event(p)
+    assert f"Open re-arm or restore tasks: #{rearm}, #{linked}." in text and f"#{other}" not in text, text
+    assert not tasks
