@@ -511,7 +511,7 @@ def named_notes(text: str, confirms: str | None = None) -> frozenset[str]:
 _FACT_RE = re.compile(r"(?<![0-9A-Za-z:])\d{1,2}:\d{2}(?![0-9A-Za-z])|(?<![0-9A-Za-z])(?=[0-9a-f]*\d)[0-9a-f]{7,40}(?![0-9A-Za-z])")
 
 
-def _facts(text) -> set[str]:
+def _times_and_hashes(text) -> set[str]:
     """The times and commit hashes a note's text carries, apart from the note ids it names."""
     text = _REPLY_RE.sub("", str(text or ""), count=1)
     return set(_FACT_RE.findall(text)) - set(_NOTE_ID_RE.findall(text))
@@ -526,7 +526,7 @@ def _repeat(notes: list[dict], source: str, task: int | None, to: str, text: str
     """The id of a note in `notes` (inbox lines) this one only repeats in other words, or None: one the
     same task of `source` sent `to` within REPEAT_S, naming the same set of note ids (`named_notes`), at
     the same or a higher severity, answering the same note or none (`reply_of`), carrying no time or hash it
-    lacks (`_facts`), with no resolution, regression or wontfix of one of them recorded since. A note naming none, or a new one, or from another task, is never a repeat; nor is an escalation (a
+    lacks (`_times_and_hashes`), with no resolution, regression or wontfix of one of them recorded since. A note naming none, or a new one, or from another task, is never a repeat; nor is an escalation (a
     higher severity than every such note): it asks for attention."""
     ids = named_notes(text, confirms)
     if task is None or not ids:
@@ -536,7 +536,8 @@ def _repeat(notes: list[dict], source: str, task: int | None, to: str, text: str
         ts = float(n.get("ts") or 0)
         if (n.get("project") != source or n.get("task") != task or n.get("to") != to or n.get("from") == "daemon"
                 or not 0 <= now - ts < REPEAT_S or named_notes(n.get("spec"), n.get("confirms")) != ids
-                or reply_of(n.get("spec")) != reply_of(text) or not _facts(text) <= _facts(n.get("spec"))
+                or reply_of(n.get("spec")) != reply_of(text)
+                or not _times_and_hashes(text) <= _times_and_hashes(n.get("spec"))
                 or _severity_rank(n.get("severity")) < _severity_rank(severity)):
             continue
         recs = _ledger_records() if recs is None else recs
