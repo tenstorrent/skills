@@ -117,13 +117,17 @@ _BARE_TAIL_RE = re.compile(r"(?:\s+(?:it|this|that|(?:the|this|that|your|such an
 _KIT = r"(?:(?:such|cpu|gpu|\d+x) )?(?:device|hardware|card|chip|cpu|gpu|memory|board|run|path|\w*\d\w*)s?"
 _LACKED = rf"(?:{_KIT}|support|way to \w+ (?:it|this|that))"
 _LACK_RE = re.compile(rf"\s*(?:(?:because|since|as|so|given|due to) )?(?:no|sorry|unfortunately|thanks?|thank you|"
-                      rf"(?:we|i|it|(?:the|this|our|these) (?:project|box|machine|host|side|{_KIT})(?: here)?) (?:currently |only )?"
-                      rf"(?:has|have|lacks?|supports?|do(?:es)?(?: not|n't) have) (?:no |only |an? |the |any )?{_LACKED}|"
+                      rf"(?:we|i|it|(?:the|this|our|these) (?:project|box|machine|host|side|{_KIT})(?: here)?) (?:currently )?"
+                      rf"(?:only (?:has|have|supports?)(?: an?)?|(?:has|have|supports?) (?:no|only(?: an?)?)|"
+                      rf"(?:lacks?|do(?:es)?(?: not|n't) have)(?: an?| the| any)?) {_LACKED}|"
                       rf"no {_LACKED}(?: for (?:it|this|that))?(?: exists)?|without (?:an? |any )?{_KIT}|"
                       rf"(?:please )?ask (?:another|a different) project(?: instead)?)(?: (?:{_PLACE}))?\s*", re.I)
-# What may stand before a refusal in its own clause: a joining word and its subject ("so we", "this project", "we are").
-_SUBJECT_RE = re.compile(r"\s*(?:(?:so|because|since|as|and) )?(?:(?:we|i|it|this|that|(?:this|our|the) (?:project|box|"
-                         r"machine|host|side))(?: (?:are|is|am)|['’](?:re|m|s))? )?", re.I)
+# What may stand before a refusal in its own clause: a joining word and the replier as its subject ("so we", "this
+# project", "we are"); "it" or "this" may be the thing asked about ("It cannot run on the device" is a result), so a
+# bare "this is" refuses only with a place after it ("This is not possible on this project").
+_SUBJECT_RE = re.compile(r"\s*(?:(?:so|because|since|as|and) )?(?:(?:we|i|(?:this|our|the) (?:project|box|machine|host|"
+                         r"side))(?: (?:are|is|am)|['’](?:re|m|s))? )?", re.I)
+_THIS_IS_RE = re.compile(r"\s*(?:this|that)(?: is|['’]s) ", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
 _PART_TAG_RE = re.compile(r"^\s*\[\d+/\d+\]\s*")
 # A part that says nothing yet: blank, a bare acknowledgement, or a short "re <ref>" heading.
@@ -176,7 +180,8 @@ def _bare_refusal(text: str, first: str, m: re.Match, rest: str) -> bool:
         return False
     tail, *after = _CLAUSE_RE.split(first[m.end():] + "\n" + rest)
     *before, subject = _CLAUSE_RE.split(first[:m.start()])
-    return bool(_BARE_TAIL_RE.fullmatch(tail) and _SUBJECT_RE.fullmatch(subject)) and all(
+    replier = _SUBJECT_RE.fullmatch(subject) or _THIS_IS_RE.fullmatch(subject) and re.search(_PLACE, tail, re.I)
+    return bool(_BARE_TAIL_RE.fullmatch(tail) and replier) and all(
         _LACK_RE.fullmatch(c) for c in after if c.strip()) and all(
         _PREAMBLE_RE.match(c) or _LACK_RE.fullmatch(c) for c in before)
 
