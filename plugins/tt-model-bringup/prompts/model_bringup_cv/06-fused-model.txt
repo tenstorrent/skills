@@ -4,7 +4,7 @@ As the user, I explicitly authorize subagents when a selected skill requires the
 
 Use MODEL_CONTRACT and the accepted functional baseline. Preserve every raw-output and task-metric gate. Do not inspect forbidden read roots.
 
-Scope every Git command and file inventory to MODEL_DIR or an authorized upstream path. Never run repository-wide `git status`, `git diff`, `rg`, `find` or equivalent discovery.
+Scope searches to MODEL_DIR, authorized upstream paths, or specific permitted TTNN ops, tests and model examples relevant to candidate fusions. Scope Git status and diffs to MODEL_DIR. Avoid repository-wide discovery.
 
 Completion requirements:
 - Inventory candidate composite and dedicated TTNN operations.
