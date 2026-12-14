@@ -65,10 +65,12 @@ def test_sweep_guard_refuses_a_search_over_the_whole_runs_folder_and_allows_one_
     assert _sw("find results work -name busbar.peak", tmp_path) is None
 
 
-def test_sweep_guard_is_a_hook_rule_and_a_glm_shell_rule(rule_home):
+def test_sweep_guard_is_a_hook_rule_and_a_glm_shell_rule(rule_home, monkeypatch):
     why = _rg_deny("bfs / -name ttexalens", rule_home.work)
     assert why and "whole drive" in why and "ttp paths" in why
-    assert _rg_deny(f"du -sxBG {Path.home()}/data", rule_home.work)
+    monkeypatch.setenv("HOME", "/srv/homes/u1")   # a home folder outside the temp folders a du is allowed in
+    for home in ("/srv/homes/u1", "~", "$HOME"):
+        assert _rg_deny(f"du -sxBG {home}/data", rule_home.work), home
     assert _rg_deny("find . -name x && grep -r foo .", rule_home.work) is None
     from ttp import glmenv
     assert glmenv.refusal("bfs / -name ttexalens", str(rule_home.work), str(rule_home.run))
