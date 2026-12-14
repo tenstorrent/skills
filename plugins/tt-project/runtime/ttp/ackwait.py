@@ -93,18 +93,6 @@ _CLOSED_RE = re.compile(r"\b(?:(?:closed|closes|closing|declined|declines|declin
 _TO_COME_RE = re.compile(r"\b(?:follows?|to come|yet|first|queued|once|later|soon|pending|in progress|under ?way|"
                          r"now|will(?! not| never))\b|'ll\b", re.I)
 _NO_RUN_RE = re.compile(r"\s*,?\s*(?:\w+\s+){0,3}?without (?:a |any )?(?:run|result|measurement)s?\b", re.I)
-# What leaves a refusal open: a question back, an offer, a condition, a time bound or a retry ("not today",
-# "not this sprint", "rerunning tomorrow").
-_OPEN_RE = re.compile(r"\?|\b(?:but|until|unless|if|not without|while|during|before|after|next|happy to|to(?:day|night|morrow)|"
-                      r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:minute|hour|day|week(?:end)?|month|quarter|sprint|"
-                      r"year)s?|at (?:the )?(?:moment|present)|re(?:try|tries|trying|tried|run|runs|running))\b|"
-                      r"\b(?:i|we) (?:can|could) (?!not\b)", re.I)
-# A result: a terminal word or a measured value ("0.99 PCC", "12.3 ms/iter", "41s", "subset loss 0.42", "40/41"), never
-# a card name or count ("N300s", "8x") nor a part tag ("[1/2]").
-_RESULT_RE = re.compile(_TERMINAL_RE.pattern + r"|(?<![\w.\[/])\d+(?:\.\d+)?(?:\s*(?:%|(?:[mnuµ]?s|min(?:ute)?s?|h(?:ours?|rs?)?|"
-                        r"pcc|fps|t(?:ok(?:ens)?)?/s)\b)|(?![\w/\]]))|\bpcc\b|"
-                        r"(?<![\[\w])\d+/\d+\b(?!\])", re.I)
-_OTHER_ROUTE_RE = re.compile(r"\b(?:only|instead)\b", re.I)
 # A refusal declines only bare: its own clause names at most what and where ("cannot run this here", "not possible on
 # this project"), and each other clause is a courtesy or one plain reason, whole (_LACK_RE): the project, box or we lack
 # a device, card or chip ("the box has no such chip", "we currently have no device", "without a device", "please ask
@@ -114,7 +102,7 @@ _CLAUSE_RE = re.compile(r"[,;:.!?\n]+|(?=\b(?:because|since|as|so|without|given|
 _PLACE = r"here|there|on device|(?:on|in|at) (?:this|our|the) (?:project|box|machine|host|side|device|hardware)"
 _BARE_TAIL_RE = re.compile(r"(?:\s+(?:it|this|that|(?:the|this|that|your|such an?) (?:request|task|capability|job)))?"
                            rf"(?:\s+(?:{_PLACE}))?\s*", re.I)
-_KIT = r"(?:(?:such|cpu|gpu|\d+x) )?(?:device|hardware|card|chip|cpu|gpu|memory|board|\w*\d\w*)s?"
+_KIT = r"(?:(?:such|cpu|gpu|\d+x) )?(?:device|hardware|card|chip|cpu|gpu|memory|board|[a-z]\w*\d\w*)s?"
 _LACKED = rf"(?:{_KIT}|support|way to \w+ (?:it|this|that))"
 _LACK_RE = re.compile(rf"\s*(?:(?:because|since|as|so|given|due to) )?(?:no|sorry|unfortunately|thanks?|thank you|"
                       rf"(?:we|i|it|(?:the|this|our|these) (?:project|box|machine|host|side|{_KIT})(?: here)?) (?:currently )?"
@@ -175,9 +163,8 @@ def closed(text: str) -> bool:
 
 def _bare_refusal(text: str, first: str, m: re.Match, rest: str) -> bool:
     """Whether refusal `m` in sentence `first` of reply `text` (`rest` follows it) is bare (_SUBJECT_RE before it,
-    _BARE_TAIL_RE after it, every other clause a lack reason or a leading preamble), no route named in its own
-    sentence ("only the CPU reference"; a reason after its colon may say what a project only has)."""
-    if _RESULT_RE.search(text) or _OPEN_RE.search(text) or _OTHER_ROUTE_RE.search(first[m.start():].split(":")[0]):
+    _BARE_TAIL_RE after it, every other clause a lack reason or a leading preamble)."""
+    if "?" in text:  # a question back leaves it open
         return False
     tail, *after = _CLAUSE_RE.split(first[m.end():] + "\n" + rest)
     *before, subject = _CLAUSE_RE.split(first[:m.start()])

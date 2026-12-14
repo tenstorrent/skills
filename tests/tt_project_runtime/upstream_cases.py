@@ -1830,7 +1830,8 @@ def test_ack_wait_terminal_leaves_a_deferred_or_partial_refusal_open():
                  "We cannot run this: the card isn't back.", "We cannot run this here: no device ahead of the tapeout.",
                  "We cannot run this: no device mid-December.", "We cannot run this without your approval.",
                  "We cannot run this without the weights.", "Till January we cannot run this.",
-                 "This round we cannot run this.", "Pre-tapeout we cannot run this."):
+                 "This round we cannot run this.", "Pre-tapeout we cannot run this.",
+                 "We cannot run this for now.", "We cannot run this: no 2026.", "We cannot run this?"):
         assert ackwait.terminal(text) is False and not ackwait.closed(text), text
     # a refusal of one route beside a result is that result, settled as asked
     for text in ("Passed: 41 s. We cannot run the extra rerun.", "Can't run on hardware; ran it in sim: passed.",
