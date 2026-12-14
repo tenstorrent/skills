@@ -62,7 +62,7 @@ RUNNER RULES
 - Do not read these roots (forbidden by the model contract): {forbidden}
 - Log decisions, problems and gate results with `bringup_log.py event ...` as the model-bringup skill describes.
 - Scratch and logs go under {scratch}, not /tmp.
-
+{extra}
 COMPLETION PROTOCOL
 - When every completion requirement is met and the stage review returned clean-pass, reply with a short summary whose LAST line is exactly: {complete}
 - If the goal's own stop rule is reached (the repair skill failed) and the stage cannot be completed, reply with a short summary whose LAST line is: {blocked}: <one-line reason>
@@ -234,7 +234,18 @@ class Runner:
         runtime = str(ROOT / "runtime")
         env["PYTHONPATH"] = runtime + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         env["MULTIGOAL_LOG_DIR"] = str(self.log_dir)
+        for item in self.args.env:
+            if "=" not in item:
+                raise SystemExit(f"--env expects NAME=VALUE, got: {item}")
+            k, v = item.split("=", 1)
+            env[k] = v
         return env
+
+    def extra_instructions(self) -> str:
+        f = self.args.instructions_file
+        if f is None:
+            return ""
+        return "\nRUN-SPECIFIC INSTRUCTIONS\n" + f.read_text().rstrip() + "\n"
 
     def save(self) -> None:
         self.state_path.write_text(json.dumps(self.state, indent=2))
@@ -311,7 +322,8 @@ class Runner:
         goal = load_goal(path, self.replacements)
         prompt = PREAMBLE.format(index=index, name=name, repo=self.repo, model_dir=self.model_dir or "<MODEL_DIR>",
                                  scripts=SCRIPTS, devices=a.devices, scratch=a.scratch or self.log_dir / "scratch",
-                                 forbidden=", ".join(self.denied) or "none", complete=COMPLETE, blocked=BLOCKED) + goal
+                                 forbidden=", ".join(self.denied) or "none", complete=COMPLETE, blocked=BLOCKED,
+                                 extra=self.extra_instructions()) + goal
         (self.log_dir / "prompts").mkdir(exist_ok=True)
         (self.log_dir / "prompts" / f"{name}.txt").write_text(prompt)
         self.blog("event", "stage_start", f"stage {name} started by claude_multigoal", "--stage", name, "--by", "runner")
@@ -468,6 +480,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--deny", action="append", default=[], help="extra read root to deny (repeatable)")
     p.add_argument("--start-index", type=int, default=1, help="stage number of the first prompt file")
     p.add_argument("--devices", default="0", help="device ids the agent must lock together, comma-separated (default 0)")
+    p.add_argument("--env", action="append", default=[], metavar="NAME=VALUE", help="environment variable for the agent and the checks (repeatable)")
+    p.add_argument("--instructions-file", type=pathlib.Path, help="text appended to the runner preamble of every stage (e.g. where the local weights are)")
     p.add_argument("--scratch", type=pathlib.Path, help="scratch directory told to the agent")
     p.add_argument("--plugin-dir", action="append", type=pathlib.Path, default=None, help="plugin directory for the session (default: this plugin and tt-autodebug)")
     p.add_argument("--claude-bin", default="claude")

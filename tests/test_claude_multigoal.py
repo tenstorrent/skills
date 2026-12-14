@@ -209,3 +209,12 @@ def test_devrun_locks_every_listed_device(tmp_path):
                     "import os,sys; sys.exit(0 if os.environ['TT_VISIBLE_DEVICES']=='1,2,3' else 7)"])
     assert code == 0
     assert sorted(p.name for p in tmp_path.glob("ttdev*.lock")) == ["ttdev1.lock", "ttdev2.lock", "ttdev3.lock"]
+
+
+def test_instructions_file_and_env_reach_the_agent(env):
+    (env["tmp"] / "extra.txt").write_text("Weights are at /w.\n")
+    plan(env, [{"say": "ok\nSTAGE_COMPLETE"}])
+    assert cm.main(argv(env, "01-first.txt", extra=["--no-log", "--instructions-file", str(env["tmp"] / "extra.txt"), "--env", "HF_HUB_OFFLINE=1"])) == 0
+    assert "RUN-SPECIFIC INSTRUCTIONS\nWeights are at /w." in (env["log"] / "prompts/01-first.txt").read_text()
+    runner = cm.Runner(cm.parse_args(argv(env, "01-first.txt", extra=["--env", "HF_HUB_OFFLINE=1"])))
+    assert runner.env["HF_HUB_OFFLINE"] == "1"
