@@ -10225,7 +10225,7 @@ def cmd_lock(a) -> None:
     for L in todo:
         L["who"] = shared.holder(p, L["res"], label, cfg)
         # What the daemon's reservation for this task names (_resources_free): its own driver may pass it.
-        L["own"] = lockprobe.own(p, cfg, L["res"], own)
+        L["own"] = lockprobe.owner_holder(p, cfg, L["res"], own)
     held_locks = [x for x in os.environ.get("TTP_LOCKS_HELD", "").split(",") if x]
     shared_locks = [x for x in os.environ.get("TTP_LOCKS_SHARED", "").split(",") if x]
     inner = [L for L in todo if L["res"] in held_locks or (L["res"] in shared_locks and a.shared)]

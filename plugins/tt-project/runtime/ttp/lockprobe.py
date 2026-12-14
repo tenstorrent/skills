@@ -65,7 +65,7 @@ def report(resource: str, said: str, free: bool, locks_dir: Path | None = None, 
     return out
 
 
-def own(p, cfg: dict, res: str, task) -> str | None:
+def owner_holder(p, cfg: dict, res: str, task) -> str | None:
     """The holder a reservation of lock `res` for task `task` names (the daemon's and a run's reservations):
     that task's `ttp lock` takes the lock under it, and its probe finds it free; None without a task."""
     from . import hold, shared
@@ -88,7 +88,7 @@ def answer(p, cfg: dict, resource: str, shared_mode: bool = False, as_json: bool
         shared_mode = False
     where = shared.locks_dir(p, res, cfg)
     paths = locks.slot_paths(where, res, shared.slots(p, res, cfg))
-    free = locks.probe(where, res, paths, shared=shared_mode, own=own(p, cfg, res, task))
+    free = locks.probe(where, res, paths, shared=shared_mode, own=owner_holder(p, cfg, res, task))
     why = cpu_gate(resource, paths) if free and cpu and shared_mode else ""
     free = free and not why
     said = f"{resource}: busy ({why})" if why else line(resource, free, where, res, paths, p)

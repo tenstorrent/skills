@@ -19107,7 +19107,7 @@ class Daemon:
             self._probe_ctx.pop(tid, None)
             return
         cmd, cwd, env = landed.probe_command(probe, self.p), str(self.p.root), self._probe_env()
-        if locks.lock_probe_parts(cmd)[0]:   # asked for this task: a lock reserved for it is free to it (lockprobe.own)
+        if locks.lock_probe_parts(cmd)[0]:   # asked for this task: a lock reserved for it is free to it (lockprobe.owner_holder)
             env.update(task_env(tid))
         key = hashlib.sha256(json.dumps([cmd, cwd, sorted(env.items())]).encode()).hexdigest()
         # One run per distinct command, directory and environment per probe cycle: tasks waiting on the
