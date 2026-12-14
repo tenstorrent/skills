@@ -504,6 +504,37 @@ def test_an_urgent_gate_on_the_projects_own_ack_wait_wrapper_is_kept_through_add
     assert deferral(p.db.task(parked)) and deferral(p.db.task(plain)) == {}
 
 
+def test_an_urgent_gate_waiting_on_a_detached_job_is_kept_through_add_update_and_tick(env):
+    """A probe that is one `ttp detach --check <rc>` command (ttp by name or by a path) waits on a detached
+    job's result: task_add and task_update keep it on an urgent task and the tick sweep keeps a parked one.
+    A chained or other command, or a convenience probe, still drops."""
+    from ttp import convgate
+    from ttp import coordinator as coord
+    from ttp.daemon import Daemon
+    from ttp.db import deferral
+    p = make(env)
+    _no_events(p)
+    p1 = {"priority": 1, "spec": "s\nurgent: soon"}
+    own = f"{p.harness}/bin/ttp detach --check {p.base}/state/runs/1/job.rc"
+    for when in (own, "ttp detach --check job.rc", "ttp detach --check --host alias dir/job"):
+        assert convgate.judge(p1, None, when, "run after the job") == (False, convgate.RESULT), when
+    for when in ("ttp detach --check job.rc; rm -rf x", "ttp detach --check job.rc || true", "ttp detach job -- x",
+                 "tidy detach --check job.rc", "ttp detach --check", "test -e /tmp/never-x"):
+        assert convgate.judge(p1, None, when, "run after the job") == (True, None), when
+    tid, notes = _gate_add(p, "p1 job reader", start_when=own, why="run after the job")
+    assert deferral(p.db.task(tid)).get("when") and not any("dropped" in n for n in notes), notes
+    assert f"start_safety:{convgate.RESULT}" in json.loads(p.db.task(tid)["labels"])
+    hot, _ = _gate_add(p, "p1 updated", 1)
+    coord.apply(p, [{"type": "task_update", "id": hot, "start_when": own, "why": "run after the job"}])
+    assert deferral(p.db.task(hot)).get("when"), "task_update keeps it too"
+    parked = _parked(p, "parked job reader", 1, when=own, why="run after the job")
+    plain = _parked(p, "parked plain", 1, when="test -e /tmp/never-x", why="run after the job")
+    d = Daemon(p.base)
+    d.cfg = p.config()
+    d.release_urgent_gates(time.time())
+    assert deferral(p.db.task(parked)) and deferral(p.db.task(plain)) == {}
+
+
 def test_an_urgent_gate_citing_a_safety_kind_token_is_kept_and_a_convenience_one_drops(env):
     """Each `safety: <kind>` the coordinator prompt lists keeps an urgent task's gate through task_update
     and the tick sweep; a bare check or review word, or an unlisted kind, is a convenience and drops."""

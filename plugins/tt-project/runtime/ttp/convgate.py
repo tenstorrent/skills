@@ -14,7 +14,7 @@ own); a spend cap or provider window; a shared device or machine (a lock, hold o
 reboot or power cycle; a lull, live traffic or a neighbour alone is a convenience);
 another person's work; a real dependency on another task's new file or symbol, or on another task's or
 project's result (RESULT, result_of: a why like `#12's report`, `another project's results` or `the
-numbers from project <name>`, or an `ack-wait probe` on a reply). The user's word and a Restriction come first, so a gate citing either is filed
+numbers from project <name>`, an `ack-wait probe` on a reply, or a `ttp detach --check` on a detached job). The user's word and a Restriction come first, so a gate citing either is filed
 under it before any device word. A probe made only of `landed:#<id>` and `ttp landed --task <id>`
 terms joined by && (`landed_only`) is a dependency on other tasks' landed work (LANDED), read from
 the probe whatever its why says. Any other gate is a convenience and is dropped:
@@ -46,6 +46,8 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
+from pathlib import Path
 
 from . import urgent
 from .project import USER_CITE
@@ -135,12 +137,24 @@ def landed_only(when: str | None) -> bool:
     return bool(str(when or "").strip()) and all(_LANDED_TERM.fullmatch(t.strip()) for t in terms)
 
 
+def detach_check(when: str | None) -> bool:
+    """Whether probe `when` is one `ttp detach --check <rc...>` command (the ttp CLI by name or by a path
+    to it, no shell operators): a wait on a detached job's result."""
+    try:
+        words = shlex.split(str(when or ""))
+    except ValueError:
+        return False
+    return (len(words) > 3 and Path(words[0]).name == "ttp" and words[1:3] == ["detach", "--check"]
+            and not any(set(w) & set(";&|<>$`\n") for w in words))
+
+
 def result_of(why: str | None, when: str | None, where=None) -> bool:
     """Whether a gate waits on another task's or project's result: its why names one (_RESULT; a probe's
-    paths and ids say nothing of whose output it reads), or its probe is a reply wait (ackwait.is_probe;
-    `where`, the project, lets its configured probe commands and its own ack_wait.py wrapper count)."""
+    paths and ids say nothing of whose output it reads), its probe waits on a detached job (detach_check),
+    or is a reply wait (ackwait.is_probe; `where`, the project, lets its configured probe commands and
+    its own ack_wait.py wrapper count)."""
     from . import ackwait
-    if why and _RESULT.search(str(why)):
+    if (why and _RESULT.search(str(why))) or detach_check(when):
         return True
     return ackwait.is_probe(when, where and where.config(), where and where.harness)
 
