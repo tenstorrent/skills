@@ -366,6 +366,45 @@ def test_direct_weight_digest_hashes_the_artifact(tmp_path):
         contract_module.validate_weight_identity(contract, tmp_path)
 
 
+@pytest.mark.parametrize("digest_kind", ["direct", "manifest"])
+def test_weight_digest_rejects_symlinks_outside_weights_root(tmp_path, digest_kind):
+    contract = valid_contract()
+    weights_root = tmp_path / "weights"
+    weights_root.mkdir()
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"weights")
+    artifact = weights_root / "model.bin"
+    artifact.symlink_to(outside)
+    digest = hashlib.sha256(outside.read_bytes()).hexdigest()
+    contract["paths"]["weights_root"] = str(weights_root)
+
+    if digest_kind == "direct":
+        contract["model"]["weights_file"] = artifact.name
+        contract["model"]["weights_digest"] = "sha256:" + digest
+    else:
+        contract["model"]["weights_digest"] = "manifest:weights.json"
+        del contract["model"]["weights_file"]
+        (tmp_path / "weights.json").write_text(
+            json.dumps({"artifacts": [{"path": artifact.name, "sha256": digest}]}),
+            encoding="utf-8",
+        )
+
+    with pytest.raises(contract_module.ContractError, match="outside paths.weights_root"):
+        contract_module.validate_weight_identity(contract, tmp_path)
+
+
+def test_weight_digest_rejects_non_regular_artifact(tmp_path):
+    contract = valid_contract()
+    weights_root = tmp_path / "weights"
+    weights_root.mkdir()
+    artifact = weights_root / "resnet50.pth"
+    artifact.mkdir()
+    contract["paths"]["weights_root"] = str(weights_root)
+
+    with pytest.raises(contract_module.ContractError, match="not a regular file"):
+        contract_module.validate_weight_identity(contract, tmp_path)
+
+
 def test_cv_prompts_reference_packaged_skills():
     skill_names = {path.parent.name for path in (PLUGIN / "skills").glob("*/SKILL.md")}
     for prompt in (PLUGIN / "prompts" / "model_bringup_cv").glob("*.txt"):
