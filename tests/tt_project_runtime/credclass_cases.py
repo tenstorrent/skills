@@ -70,12 +70,12 @@ def test_a_standing_class_exception_in_the_owners_words_covers_a_new_serving_box
 
 
 def test_an_ask_for_another_box_local_key_on_a_covered_box_is_refused_as_answered(env):
-    """(b) An ask for a fourth key (the box's own ssh key) on a serving box is refused as already
+    """(b) An ask for a fourth key (its own ssh key) on a serving box is refused as already
     answered, citing the standing words; a box outside the class and a copied key are still asked."""
     from ttp import coordinator as coord
     p = _class_project(env)
     mid = _owner_class(p)
-    ask = {"type": "ask_user", "text": "May I create the box's own ssh key on box-s1?", "blocking": "human",
+    ask = {"type": "ask_user", "text": "May I create its own ssh key on box-s1?", "blocking": "human",
            "credential": {"kind": "box_local", "box": "box-s1"}}
     err = coord.apply(p, [ask], turn=3)
     assert len(err) == 1 and "answered this class" in err[0], err
@@ -227,7 +227,12 @@ _DODGES = ("Workers may install the ssh key from the build host on box-s1.",
            "Workers may install the ssh key box-s1 needs to serve. It is Alice's.",
            "Workers may install the ssh key box-s1 needs to serve. Reuse the one box-s2 has.",
            "Workers may install the ssh key box-s1 needs to serve. Then top up the credits.",
-           "Workers may install the ssh key box-s1 needs to serve. Also mint a PAT.")
+           "Workers may install the ssh key box-s1 needs to serve. Also mint a PAT.",
+           "Workers may install the other box's ssh key on box-s1.",
+           "Workers may install the same ssh key on box-s1 and box-s2.",
+           "Workers may install the coordinator ssh key on box-s1.",
+           "Workers may install the ssh key you made on box-s1.",
+           "Workers may create ssh keys on every machine.")
 
 
 def test_copied_other_class_and_money_steps_are_held_at_both_gates_for_a_covered_box(env):
@@ -253,6 +258,8 @@ def test_copied_other_class_and_money_steps_are_held_at_both_gates_for_a_covered
                "credential": {"kind": "box_local", "box": "box-s1"}}
         assert "answered this class" not in " ".join(coord.apply(p, [ask], turn=turn)), text
         ask = {**ask, "text": "May I install the ssh key on box-s1? " + text.split(". ", 1)[-1]}
+        assert "answered this class" not in " ".join(coord.apply(p, [ask], turn=turn)), text
+        ask = {**ask, "text": "May I create ssh keys on every machine?"}
         assert "answered this class" not in " ".join(coord.apply(p, [ask], turn=turn)), text
     assert p.charter_path.read_text().count("Workers may") == 1, p.charter_path.read_text()
 

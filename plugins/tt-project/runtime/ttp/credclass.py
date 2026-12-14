@@ -23,19 +23,19 @@ KEY = "credential_classes"
 KINDS = {"box_local": "a key or credential made on or for the box itself, never copied from another machine"}
 BOX_TAGS = ("serving",)
 # A box-local key step is a sentence naming a key or credential made only of the words in _WORDS and registry
-# or scope names (an unknown word, a "from" or a possessive other than the box's own, fails closed), with no other
+# or scope names (an unknown word, a "from", a second box or a class word like "every" fails closed), with no other
 # class of credential the held rule (relay.held_match) or _OTHER finds anywhere in the text, and no copy or money.
 _KEY = re.compile(r"(?:([\w'-]+)\s+)?\bkeys?\b", re.I)
 _CRED = re.compile(r"\bcredentials?\b", re.I)
-_WORDS = frozenset("""a an the its their these those this that it them they we you i me and or but so because since
+_WORDS = frozenset("""a an the its their these those this that i and or but so because since
 as if when while then also still not no never cannot can't can may might must should will would could shall do does
 did is are was were be been to on in at for with without by into onto up out over under until before
 after need needs needed want wants require requires required serve serves serving served ordered order orders told
 go ahead yes ok okay please proceed approve approved make makes made making create creates created creating
 generate generates generated mint add adds added install installs installed installing provision
-provisions provisioned key keys credential credentials ssh tls host hosts box boxes box's machine machines node nodes
-server servers local box-local own new more any all every each other another same one two worker workers agent
-agents coordinator task tasks run running start boot work works working""".split())
+provisions provisioned key keys credential credentials ssh tls host hosts box boxes machine machines node nodes
+server servers local box-local own new more any all every each worker workers
+task tasks run running start boot work works working""".split())
 _OTHER = re.compile(r"\b(?:git ?hub|gh|git ?lab|hugging ?face|hf|anthropic|claude|openai|aws|gcp|azure|"
                     r"cloud|personal|accounts?|vendors?|slack|jira|gateway|deploy\w*|access|api|signing|licen[cs]es?|"
                     r"shared|team|org|company|master|root|registry|service|my|mine|laptops?|human|"
@@ -44,7 +44,6 @@ _OTHER = re.compile(r"\b(?:git ?hub|gh|git ?lab|hugging ?face|hf|anthropic|claud
 _COPY = re.compile(r"\b(?:cop(?:y|ies|ied|ying)|sync\w*|transfer\w*|forward\w*|mov(?:e|ed|es|ing)|mirror\w*|from)\b", re.I)
 # the source cite a text ends with
 _CITE = re.compile(r"\s*\((?:user msg #\d+|(?:relayer-ordered|owner-record)(?:, msg #\d+)?)\)")
-_LIST = re.compile(r"\0(?:\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)\0)+")
 _SENTENCE = re.compile(r"[.;!?\n]+(?=\s|$)")
 
 
@@ -62,8 +61,8 @@ def screen(text: str, names=frozenset(), known: dict | None = None, strict: bool
     for sent in _SENTENCE.split(text):
         if strict:
             sent = names_re.sub("\0", sent) if names_re else sent
-            if len(re.findall("\0", _LIST.sub("\0", sent))) > 1:
-                return "a key step names one box, or a plain list of them, never a key from one box on another"
+            if sent.count("\0") > 1:
+                return "a key step names one box, never a key from one box on another or one key on two"
             for w in re.findall(r"[\w][\w'-]*", sent):
                 if w.lower() not in _WORDS and not w.isdigit():
                     return f"\"{w}\" is a word a box-local key step does not carry"
@@ -83,7 +82,7 @@ _NEGATED = re.compile(r"\b(?:no|not|never|cannot)\b|n't\b", re.I)
 
 def keys_only(text: str, names=frozenset(), known: dict | None = None) -> bool:
     """Whether `text` is a box-local key step: it names a key or credential and goes no further (screen)."""
-    return bool(_KEY.search(text) or _CRED.search(text)) and not screen(text, names, known)
+    return bool(_KEY.search(text) or _CRED.search(text)) and not _CLASSWORD.search(text) and not screen(text, names, known)
 
 
 def check(covers, text: str, said: str = "") -> dict:
