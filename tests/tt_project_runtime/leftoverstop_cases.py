@@ -212,8 +212,8 @@ def test_stop_route_ends_an_ended_task_s_leftovers_and_refuses_what_it_cannot_at
 def test_stop_route_ends_the_leftovers_of_a_task_that_waits_with_no_run_running(env, tmp_path, capsys, monkeypatch):
     """A queued task whose only run ended still has no run to own a process it left behind: the route
     stops it, while the daemon's own rules (why_not by default: self-watch, sweep) leave a waiting task's
-    processes alone, its driver may be one. A task whose status says running keeps its processes even when
-    no run row is running yet."""
+    processes alone, its driver may be one, and a pid its hand-off declares in leftover_procs stays. A task
+    whose status says running keeps its processes even when no run row is running yet."""
     from ttp import cli, leftoverstop
     p = make(env)
     monkeypatch.chdir(p.root)
@@ -221,6 +221,7 @@ def test_stop_route_ends_the_leftovers_of_a_task_that_waits_with_no_run_running(
     starting, start_dir = _ls_task(p, "running")
     left = _ls_spawn(tmp_path, p.state / "locks" / "w.0.lock", _ls_marks(p, waiting, wait_dir), "w")
     mine = _ls_spawn(tmp_path, p.state / "locks" / "s.0.lock", _ls_marks(p, starting, start_dir), "s")
+    kept = _ls_spawn(tmp_path, p.state / "locks" / "d.0.lock", _ls_marks(p, waiting, wait_dir), "d")
     try:
         assert "queued: not ended" in leftoverstop.why_not(p, waiting, left.pid)
         assert leftoverstop.why_not(p, waiting, left.pid, ended_only=False) is None
@@ -228,12 +229,17 @@ def test_stop_route_ends_the_leftovers_of_a_task_that_waits_with_no_run_running(
         with pytest.raises(SystemExit) as e:
             cli.main(["leftover-procs", "--stop", str(starting)])
         assert e.value.code == 2 and "a running task's processes are its own" in capsys.readouterr().err
+        monkeypatch.setattr(leftoverstop, "_declared", lambda _p, _t: {kept.pid})
+        assert "keeps it" in leftoverstop.why_not(p, waiting, kept.pid, ended_only=False)
         with pytest.raises(SystemExit) as e:
             cli.main(["leftover-procs", "--stop", str(waiting)])
-        assert e.value.code == 0 and f"stopped pid {left.pid}" in capsys.readouterr().out
+        out = capsys.readouterr()
+        assert e.value.code == 2 and f"stopped pid {left.pid}" in out.out
+        assert f"refused pid {kept.pid}" in out.err
         assert left.wait(timeout=10) is not None and mine.poll() is None
+        assert kept.poll() is None
     finally:
-        _ls_end(left, mine)
+        _ls_end(left, mine, kept)
 
 
 def test_a_sandboxed_stop_request_is_served_by_the_daemon_s_pass(env, tmp_path, monkeypatch):

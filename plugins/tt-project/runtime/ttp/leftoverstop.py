@@ -176,14 +176,6 @@ def _task_runs(p: Project, task: int) -> tuple[set[str], bool]:
     return {_real(r["dir"]) for r in rows if r["dir"]}, any(r["status"] == "running" for r in rows)
 
 
-def _running(p: Project, task: int, status: str, ended_only: bool) -> tuple[set[str], bool]:
-    """(the task's recorded run dirs, whether its processes are still its own: a run of it is running, its
-    status says so, or `ended_only` and it has not ended). A waiting task with no run running keeps
-    processes only the daemon's own rules (ended_only) leave alone; a stop on request may end them."""
-    dirs, running = _task_runs(p, task)
-    return dirs, running or status == "running" or (ended_only and status not in ENDED)
-
-
 def why_not(p: Project, task: int, pid: int, guarded: set[int] | None = None, ended_only: bool = True) -> str | None:
     """None when live process `pid` is task `task`'s own to stop (the module's rules, the task ended, or
     with ended_only off, merely not running), else why not."""
@@ -204,11 +196,13 @@ def why_not(p: Project, task: int, pid: int, guarded: set[int] | None = None, en
     row = p.db.one("SELECT status FROM tasks WHERE id=?", (int(task),))
     if not row:
         return f"no task #{task} in this project"
-    dirs, running = _running(p, task, row["status"], ended_only)
-    if running:
+    dirs, running = _task_runs(p, task)
+    if running or row["status"] == "running" or (ended_only and row["status"] not in ENDED):
         return f"task #{task} is {row['status'] if row['status'] not in ENDED else 'running a run'}: not ended"
     if _run_of(p, env["TTP_RUN_DIR"]) not in dirs:
         return f"its run dir is none of task #{task}'s recorded runs: not attributable"
+    if row["status"] not in ENDED and pid in _declared(p, task):
+        return f"task #{task} is {row['status']} and its hand-off lists the pid in leftover_procs: it keeps it"
     if pid in (guarded if guarded is not None else _guarded(p)):
         return GUARDED
     return _untouchable(p, pid, env)
@@ -385,11 +379,12 @@ def stop(p: Project, task: int, pids=None, by: str = "ttp leftover-procs --stop"
     row = p.db.one("SELECT status FROM tasks WHERE id=?", (int(task),))
     if not row:
         return {"stopped": [], "refused": [], "error": f"no task #{task} in this project"}
-    if _running(p, task, row["status"], False)[1]:
+    _, running = _task_runs(p, task)
+    if running or row["status"] == "running":
         return {"stopped": [], "refused": [], "error": f"task #{task} is {row['status']}"
-                ": a running task's processes are its own to stop"}
+                + (" with a running run" if running else "") + ": a running task's processes are its own to stop"}
     guarded = _guarded(p)
-    own, refused = task_procs(p, task, pids, guarded, ended_only=False)
+    own, refused = task_procs(p, task, pids, guarded, False)
     if pids is not None:
         for t in refused:
             if (t["why"] == DETACHED_REFUSAL and (rc := (_read_env(t["pid"]) or {}).get(jobstop.JOB_ENV))
