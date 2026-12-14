@@ -3,7 +3,7 @@
 """End the leftover processes of a task that has ended (done, failed, cancelled, exhausted), such as a
 test script its run started that still holds a checks slot or a `ttp lock` lane.
 
-A process is an ended task's own only when all of these hold (attributed()): it runs as this user; its
+A process is a not-running task's own only when all of these hold (attributed()): it runs as this user; its
 environment carries what the daemon set when it started the task's run, this project's TTP_PROJECT, the
 task's TTP_TASK and a TTP_RUN_DIR that is one of the task's own recorded runs (runs.dir), or the
 check-run folder `ttp checks` gave its commands, whose owner.json names that run's checks.pid; and no
@@ -174,8 +174,16 @@ def _task_runs(p: Project, task: int) -> tuple[set[str], bool]:
     return {_real(r["dir"]) for r in rows if r["dir"]}, any(r["status"] == "running" for r in rows)
 
 
+def _running(p: Project, task: int, status: str) -> tuple[set[str], bool]:
+    """(the task's recorded run dirs, whether it is running now: a run of it is running or its status says
+    so). A task that is not running has no live run to own its processes, ended or waiting."""
+    dirs, running = _task_runs(p, task)
+    return dirs, running or status == "running"
+
+
 def why_not(p: Project, task: int, pid: int, guarded: set[int] | None = None) -> str | None:
-    """None when live process `pid` is ended task `task`'s own (the module's rules), else why not."""
+    """None when live process `pid` is task `task`'s own to stop (the module's rules, the task not
+    running), else why not."""
     if _start(pid) is None:
         return "gone"
     if _uid(pid) != os.getuid():
@@ -193,9 +201,9 @@ def why_not(p: Project, task: int, pid: int, guarded: set[int] | None = None) ->
     row = p.db.one("SELECT status FROM tasks WHERE id=?", (int(task),))
     if not row:
         return f"no task #{task} in this project"
-    dirs, running = _task_runs(p, task)
-    if row["status"] not in ENDED or running:
-        return f"task #{task} is {row['status'] if row['status'] not in ENDED else 'running a run'}: not ended"
+    dirs, running = _running(p, task, row["status"])
+    if running:
+        return f"task #{task} is running: its processes are its own to stop"
     if _run_of(p, env["TTP_RUN_DIR"]) not in dirs:
         return f"its run dir is none of task #{task}'s recorded runs: not attributable"
     if pid in (guarded if guarded is not None else _guarded(p)):
@@ -368,15 +376,14 @@ def _receipt(p: Project, task: int, stopped: list[dict], locks_: set[str], why: 
 
 
 def stop(p: Project, task: int, pids=None, by: str = "ttp leftover-procs --stop", dry: bool = False) -> dict:
-    """Stop ended task `task`'s own leftover processes (all, or only `pids`). {stopped, refused, freed,
-    held, text}; nothing is stopped for a task that has not ended."""
+    """Stop task `task`'s own leftover processes (all, or only `pids`). {stopped, refused, freed,
+    held, text}; nothing is stopped for a task that is running."""
     row = p.db.one("SELECT status FROM tasks WHERE id=?", (int(task),))
     if not row:
         return {"stopped": [], "refused": [], "error": f"no task #{task} in this project"}
-    _, running = _task_runs(p, task)
-    if row["status"] not in ENDED or running:
+    if _running(p, task, row["status"])[1]:
         return {"stopped": [], "refused": [], "error": f"task #{task} is {row['status']}"
-                + (" with a running run" if running else "") + ": a running task's processes are its own to stop"}
+                ": a running task's processes are its own to stop"}
     guarded = _guarded(p)
     own, refused = task_procs(p, task, pids, guarded)
     if pids is not None:
