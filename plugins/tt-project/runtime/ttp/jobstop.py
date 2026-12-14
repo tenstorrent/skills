@@ -1776,8 +1776,8 @@ def serve_requests(p: Project) -> list[dict]:
 #   worker scope of an ended run of this project, any task's (ended_scope_run), and is no detached work
 #   that outlives its run (leftoverstop._outlives: `ttp detach --stop` ends that) and no device user
 #   (leftoverstop._device_why: its broker ends that); or it is a `ttp detach` job's process (TTP_DETACHED
-#   and this project's TTP_PROJECT) of an ended task whose job group is gone (group_of: `ttp detach --stop`
-#   has nothing left to stop), in that ended run's scope or carrying the ended task's TTP_TASK, and no device user;
+#   and this project's TTP_PROJECT) of an ended task, or of the calling task itself, whose job group is gone (group_of: `ttp detach --stop`
+#   has nothing left to stop), in that ended run's scope or carrying that task's TTP_TASK, and no device user;
 # - none is the caller, one of its ancestors or a running worker, and none holds a lock slot for another
 #   task or holder.
 # A pid that is gone is skipped; any other refusal refuses the whole file, so nothing is stopped in part.
