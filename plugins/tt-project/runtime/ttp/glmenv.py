@@ -91,6 +91,9 @@ def refusal(command: str, cwd: str = "", run_dir: str = "", env=None) -> str | N
         from . import aitag, ruleguard, untrusted
         if why := untrusted.bash_refusal(hook._all_segments(commands), hook._segments(commands, strip=False), cwd):
             return why
+        from . import sweepguard
+        if why := sweepguard.refusal(hook._all_segments(commands), cwd):
+            return why
         if why := ruleguard.bash_refusal(command, hook._all_segments(commands), aitag.project_config(), cwd, e):
             return why
     except Exception:

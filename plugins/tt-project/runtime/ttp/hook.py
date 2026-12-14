@@ -62,6 +62,9 @@ branch guard (gitguard.py) and its leak scan (outscan.py).
 It denies kill, pkill and killall aimed at processes outside the task's own process tree, also through
 wrappers, `sh -c` and ssh (killguard.py); that check fails closed on a command it cannot parse.
 
+It denies a search that walks / or a home folder (find, bfs, fd, grep -r, rg, updatedb) and a `du` over
+one or over a tree outside the task's folders, and points at `ttp paths` and `ttp du` (sweepguard.py).
+
 It also denies a Bash call that runs one of the project's configured pytest checks
 (`delivery.push_checks`) in full, and points at `ttp checks`, which reuses a pass recorded for the
 same tree (full_suite). Focused runs pass, and so does `TTP_ALLOW_FULL_SUITE=1`; each refusal is
@@ -1827,6 +1830,9 @@ def _pre_tool_use(payload: dict) -> tuple[dict | None, None]:
     if not why:
         from . import killguard
         why = _guard("kill", killguard.refusal(cmd, str(payload.get("cwd") or os.getcwd())))
+    if not why:   # a walk of the whole drive or the home folder, or a size of a big tree (sweepguard.py)
+        from . import sweepguard
+        why = _guard("sweep", sweepguard.refusal(_all_segments(commands), str(payload.get("cwd") or os.getcwd())))
     if not why:   # a PR body's form, and gh writes where the first gh is not the wrapper (ghhold.py)
         why = gh_form(segments, str(payload.get("cwd") or os.getcwd()))
     if not why:   # a curl or wget post to others (aitag)
