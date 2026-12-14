@@ -2049,7 +2049,7 @@ def test_a_rearm_slice_needs_enough_graded_cells_and_a_baseline_that_passes_some
     assert rollout.min_graded("other") == {"alt": 20, "claude": 6}
     code, out = write(k=8, n=8, claude=(1, 2))
     assert code == 0 and "re-armed in " + target.name in out, "the project's own minimums"
-    for bad in ({"alt": 0, "claude": True, "projects": []}, "x", None):
+    for bad in ({"alt": 0, "claude": True, "projects": []}, {"projects": "x"}, {"projects": {"x": 3}}, "x", None):
         assert rollout.min_graded("x", {"rearm_min_graded": bad}) == rollout.MIN_GRADED, bad
 
 

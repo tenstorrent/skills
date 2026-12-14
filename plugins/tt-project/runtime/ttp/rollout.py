@@ -977,7 +977,8 @@ def min_graded(project: str, cfg: dict | None = None) -> dict:
     project's own entry first, else the default; a value that is not a positive integer is ignored."""
     raw = (cfg if cfg is not None else settings()).get(MIN_GRADED_KEY)
     raw = raw if isinstance(raw, dict) else {}
-    mine = (raw.get("projects") or {}).get(project)
+    per = raw.get("projects")
+    mine = per.get(project) if isinstance(per, dict) else None
     mine = mine if isinstance(mine, dict) else {}
     ok = lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0
     return {arm: next((v for v in (mine.get(arm), raw.get(arm)) if ok(v)), default) for arm, default in MIN_GRADED.items()}
