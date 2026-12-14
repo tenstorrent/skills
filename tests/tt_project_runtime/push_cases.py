@@ -25887,3 +25887,37 @@ def test_the_workstation_allowlist_still_refuses_gh_auth_git_credential(env):
     for op in ("get", "store", "erase"):
         assert "allowlist" in ghqueue.allowed(["auth", "git-credential", op], b"protocol=https\nhost=github.com\n")
     assert "allowlist" in ghqueue.allowed(["auth", "token"], b"")
+
+
+def test_a_busy_own_push_reads_as_pushed_once_the_workstation_answer_shows_its_head_published(env, capsys):
+    """A detached own-branch push that ended BUSY waiting for the workstation's answer to its publish is
+    pushed once ghqueue.put logs that answer for its head and branch; with no such answer, or one for
+    another head, before the push began or for a push that failed for a reason, it stays failed."""
+    from ttp import ghqueue, push
+    from ttp.project import write_json
+    p = make(env)
+    head, branch, start = "a" * 40, "ttp/t1-own", time.time() - 600
+    marker = p.state / push.DETACHED / "t1-own.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    busy = {"id": "t1-own", "own": True, "status": "failed", "exit": push.BUSY, "head": head, "branch": branch,
+            "target": f"origin/{branch}", "started": start, "ended": start + 60, "log": str(marker.with_suffix(".log"))}
+
+    def answer(sha: str, key: str) -> None:
+        d = ghqueue.outbox()
+        d.mkdir(parents=True, exist_ok=True)
+        ghqueue._write(d / f"{key}.taken", {"argv": [ghqueue.PUBLISH, "acme/widgets", branch, sha], "write": True})
+        assert ghqueue.put([{"key": key, "rc": 0, "pushed": sha}]) == 1
+
+    write_json(marker, busy)
+    assert push.result(marker) == push.NOT_PUSHED and read_dict(marker)["status"] == "failed", "no answer yet"
+    answer("b" * 40, "1" * 32)
+    assert push.result(marker) == push.NOT_PUSHED, "another head's publish"
+    for other in ({"reason": "the daemon did not start the queued push"}, {"own": False}, {"exit": push.REJECTED},
+                  {"started": time.time() + 3600}):
+        write_json(marker, {**busy, **other, "head": "b" * 40})
+        assert push._settle_marker(marker)["status"] == "failed", other
+    write_json(marker, busy)
+    answer(head, "2" * 32)
+    capsys.readouterr()
+    assert push.result(marker) == 0 and f"pushed {head} to origin/{branch}" in capsys.readouterr().out
+    assert read_dict(marker)["status"] == "pushed" and read_dict(marker)["sha"] == head and push.pushed(marker)

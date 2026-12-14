@@ -774,6 +774,14 @@ def _lease_free(gh: str, repo: str, branch: str) -> str:
     return ""
 
 
+def published(branch: str, sha: str, since: float, home=None) -> bool:
+    """Whether the workstation's answer that it pushed `sha` as `branch` came in at or after `since` (put)."""
+    from .benchrun import json_lines
+    return any(isinstance(r, dict) and r.get("branch") == branch and r.get("sha") == sha
+               and isinstance(r.get("at"), (int, float)) and r["at"] >= since
+               for r in json_lines(outbox(home) / PUBLISHED))
+
+
 def publish_here(gh: str, argv: list[str], bundle: bytes) -> tuple[int, str]:
     """Push a `git-publish`'s commit to its branch with this computer's own login (gh as git's helper for
     github.com): in a scratch repo, fetch the bundle's prerequisites (commits the remote already has),

@@ -6739,7 +6739,22 @@ def _settle_marker(marker: Path) -> dict:
                              reason=f"the daemon did not start the queued push within {QUEUED_S // 60} min")
                     write_json(marker, m)
             _forget_lock(marker)
+    elif _published_late(m):
+        m = {**m, "status": "pushed", "exit": 0, "sha": m["head"]}
+        write_json(marker, m)
     return m
+
+
+PUBLISH_SLACK_S = 60   # clock slack between a push's start and the publish answer ghqueue.put logs
+
+
+def _published_late(m: dict) -> bool:
+    """Whether a detached own-branch push that ended BUSY, still waiting for the workstation's answer to its
+    publish (_own_publish), was published after all: the publish log shows its head on its branch since it began."""
+    since = m.get("started") or m.get("queued")
+    return (m.get("status") == "failed" and m.get("exit") == BUSY and not m.get("reason") and m.get("own") is True
+            and isinstance(since, (int, float)) and bool(m.get("head"))
+            and ghqueue.published(str(m.get("branch") or ""), str(m["head"]), since - PUBLISH_SLACK_S))
 
 
 def tend(p: Project) -> list[str]:
@@ -6871,7 +6886,8 @@ def result(marker: Path, pushed_only: bool = False) -> int:
     else:
         why = m.get("reason") or f"exit {m.get('exit')}"
         if m.get("exit") == BUSY and not m.get("reason"):
-            why += ": it ended still waiting (a lock, or the workstation's answer) and published nothing"
+            why += (": it ended still waiting (a lock, or the workstation's answer); this reads as pushed once the "
+                    "workstation's answer shows its head published")
         print(f"ttp push: failed, not pushed ({why}); log: {m.get('log')}")
         tail = _detach_log_tail(m.get("log"))
         if tail:   # earlier log lines ('queued for the workstation') say how far it got, not where it stands
