@@ -911,5 +911,37 @@ def test_run_and_spec_output_folders_are_own_for_the_scan_and_no_effects_claim(t
               ("Bash", {"command": f"echo u > {etc}/unit.service"}))
     (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
     assert [f["path"] for f in sidefx.scan(rd, str(wt), str(scratch_home), spec)] == [str(outside), f"{key}/config", f"{etc}/unit.service"]
+    assert sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home), spec) == ([], [])   # named, never written
+    outside.parent.mkdir()
+    outside.write_text("done")
     effects, false = sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home), spec)
     assert effects == [] and len(false) == 1 and str(outside) in false[0][1]
+
+
+def test_claim_check_counts_a_path_as_written_only_when_the_write_happened(tmp_path, scratch_home, monkeypatch):
+    """A path inside a command's inline code is text: no flag. A file that exists after the run's start, or a file
+    tool's edit, is a real write and flags a 'no side effects' claim; a file older than the run does not."""
+    from ttp import sidefx
+    wt, rd, out = tmp_path / "wt", tmp_path / "run", tmp_path / "out"
+    for d in (wt, rd, out):
+        d.mkdir()
+    monkeypatch.setattr(sidefx, "peer_effects", lambda *args: [])
+    result = {"status": "done", "summary": "No side effects outside the worktree."}
+    (rd / "run.json").write_text("{}")
+
+    def check(*calls):
+        (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
+        return sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home))[1]
+
+    code = "import re; print(re.search(r'x', open('/x/w2-job.log', 'w') and '/y/w2-job.log'))"
+    assert check(("Bash", {"command": f"python3 -c \"{code}\""})) == []
+    assert check(("Bash", {"command": "python3 -c \"open('/x/w2-job.log', 'w').write('a')\""})) == []
+    old = out / "old.txt"
+    old.write_text("before")
+    os.utime(old, (1, 1))
+    assert check(("Bash", {"command": f"echo a > {old}"})) == []
+    new = out / "new.txt"
+    new.write_text("after")
+    assert [w for c, w in check(("Bash", {"command": f"echo a > {new}"}))] == [f"wrote outside its folders: {new}"]
+    gone = out / "gone.txt"
+    assert [w for c, w in check(("Write", {"file_path": str(gone), "content": "x"}))] == [f"wrote outside its folders: {gone}"]

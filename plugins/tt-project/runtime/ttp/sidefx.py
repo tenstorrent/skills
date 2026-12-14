@@ -917,7 +917,7 @@ def scan(run_dir: Path, cwd: str, home: str | None = None, spec: str = "") -> li
         for p, (cls, why) in _classes(it, home, cwd, rd).items():
             if _inside(p, roots):
                 continue
-            f = {"tool": it["tool"], "path": p, "class": cls, "why": why,
+            f = {"tool": it["tool"], "kind": it["kind"], "path": p, "class": cls, "why": why,
                  **{k: it[k] for k in ("status", "exit", "guard")}}
             if f["status"] != "refused":
                 f["guard"] = SEEN_BY   # no hook blocks a write outside the protected paths: say who saw it
@@ -1144,13 +1144,27 @@ def peer_effects(run_dir: Path, own_base, own_name: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _happened(f: dict, since: float) -> bool:
+    """A scan() write finding that really happened: a file tool's edit (the record shows it), or a path that exists
+    with a modification time inside the run. A path only named in a command (an inline-code argument, a fixture)
+    is text, not a write."""
+    try:
+        return f["kind"] == "file" or os.stat(f["path"]).st_mtime >= since
+    except OSError:
+        return False
+
+
 def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
                 home: str | None = None, spec: str = "") -> tuple[list[str], list[str]]:
     """(the run's effects on other projects, its hand-off's false 'no side effects' claims). A claim in its
     summary or message ('no side effects', 'nothing outside X touched') is false when the run's own records
     show an effect on another project or a write outside its working folder, run dir, the folders its task's
-    `spec` names and the X it names."""
+    `spec` names and the X it names; a path counts only when the write happened (_happened)."""
     effects = peer_effects(run_dir, own_base, own_name)
+    try:
+        since = (Path(run_dir) / "run.json").stat().st_mtime   # written at the run's spawn
+    except OSError:
+        since = 0.0
     res = result if isinstance(result, dict) else {}
     text = "\n".join(str(res.get(k) or "") for k in ("summary", "message", "conclusion"))
     false = []
@@ -1158,7 +1172,7 @@ def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
         claim = text[max(0, text.rfind("\n", 0, m.start()) + 1):][:240].split("\n", 1)[0]
         extra = [x.group(1) for x in OUTSIDE_RE.finditer(claim)]
         writes = [f["path"] for f in scan(Path(run_dir), cwd, home, spec)
-                  if f["class"] == "write" and f["status"] != "refused"
+                  if f["class"] == "write" and f["status"] != "refused" and _happened(f, since)
                   and not _inside(f["path"], [os.path.normpath(os.path.expanduser(x)) for x in extra])]
         why = effects + ([f"wrote outside its folders: {', '.join(writes[:5])}" + (f" and {len(writes) - 5} more" if len(writes) > 5 else "")]
                          if writes else [])
