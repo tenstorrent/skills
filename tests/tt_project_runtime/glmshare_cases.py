@@ -1172,6 +1172,43 @@ def test_an_alternate_served_task_is_judged_by_the_alternate_judge_never_on_the_
     assert "bounce rate GLM 20 vs" in q["why"], q   # 1 of its 5 tasks bounced
 
 
+def test_the_alternate_judge_counts_a_task_only_when_the_alternate_wrote_the_work_reviewed(env, monkeypatch):
+    from ttp import glmshare, modelquota, project, route
+    monkeypatch.setattr(project, "HOME_DIR", env["tmp"] / "gs-alt-own-home")
+    p = make(env)
+    now = 1_000_000_000.0 + 60 * 86400
+    t0 = now - 5 * 86400
+    for _ in range(4):
+        _gs_decided(p, t0 - 3 * 86400, 1, provider="claude")
+    alt = {"from": _GS_GLM, "to": "alt-a", "n": 1, "why": "empty", "until": now}
+    note = {route.KEY: {"to": "chat", "model": "alt-a", modelquota.KEY: alt}}
+
+    def task(i, first, status, before=(), after=()):   # the alternate's run, others' runs before/after the first review
+        tid = _gs_task(p, status=status)
+        s = t0 + 3600 * (i + 1)
+        _gs_run(p, tid, s, 1, model="alt-a", note=note)
+        for j, (prov, model) in enumerate(before):
+            _gs_run(p, tid, s + 600 * (j + 1), 1, provider=prov, model=model)
+        rv = _gs_review(p, tid, first)
+        p.db.x("UPDATE tasks SET created=? WHERE id=?", (s + 3600, rv))
+        for j, (prov, model) in enumerate(after):
+            _gs_run(p, tid, s + 7200 + 600 * j, 1, provider=prov, model=model)
+        return tid
+
+    for i in range(4):
+        task(i, "done", "done")   # the alternate alone wrote it
+    judge = lambda: glmshare.judge_quota(p, _GS_CFG, now)   # noqa: E731
+    assert (judge()["state"], judge()["n"]) == ("ok", 4), judge()
+    for i in range(4, 8):   # Claude finished the work before its review failed: not the alternate's outcome
+        task(i, "failed", "failed", before=[("claude", "opus")])
+    v = judge()
+    assert (v["state"], v["n"], v["glm_pct"]) == ("ok", 4, 100.0), v
+    task(8, "failed", "failed", after=[("claude", "opus")])   # the review judged the alternate's work: a fix came after
+    v = judge()
+    assert (v["n"], v["glm_pct"]) == (5, 80.0), v
+    assert "Claude baseline 4 with" in v["why"], v
+
+
 def test_a_glm_arm_task_a_non_glm_stand_in_served_without_a_quota_record_is_left_out_of_the_glm_side(env, monkeypatch):
     from ttp import glmshare, project
     monkeypatch.setattr(project, "HOME_DIR", env["tmp"] / "gs-standin-home")

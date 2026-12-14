@@ -362,7 +362,8 @@ def _incidents(db, cfg: dict, runs: list[dict], tasks: dict, until: float) -> in
 
 
 def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: dict, requeued: set,
-            days: float, until: float, fixed: dict | None = None, arm: str = "glm", mine=None, keeps=None) -> dict:
+            days: float, until: float, fixed: dict | None = None, arm: str = "glm", mine=None, keeps=None,
+            own_work: bool = False) -> dict:
     """One arm's quality over tasks `tids` (the module doc); a bounce `fixed` (rollout.fixed_stops) lists from
     before its fix went live is not counted: a task whose every bounce that is lands in q["not_counted"]. A
     task of the GLM arm that bounced and whose last run finished on the core provider keeps only its bounce
@@ -370,7 +371,9 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
     not GLM's, so it moves none of the outcome metrics. A bounce that is our own fault counts against no arm:
     one of a task the router now keeps on core from its own words (glmwork.spec_keeps, a routing miss; its
     deep hand-back too; `keeps(task)`: a stay the code arm adds, its policy class) or of a run whose guard or advisor
-    timed out (_infra_bounce). `mine(run)`: whether a run is the judged arm's (default: a TT model, GLM or an alternate)."""
+    timed out (_infra_bounce). `mine(run)`: whether a run is the judged arm's (default: a TT model, GLM or an alternate).
+    `own_work`: a task counts for its outcome only if every run before its first review (all runs, with no review
+    yet) is the arm's, so work another model wrote or finished is not scored against it; its bounce still counts."""
     from . import effort, glmwork, rollout
     mine = mine or row_on_tt
     q = {"tasks": 0, "done": 0, "failed": 0, "reopened": 0, "reviewed": 0, "first_pass": 0, "fix_rounds": 0,
@@ -389,6 +392,9 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
             continue   # every run was served by the core provider (a capacity fallback): its outcome is the core's, not this arm's
         finished_off = (arm == "glm" and bounced and not mine(rs[-1])
                         and (not rv.get("at") or float(bounced[0]["started"] or 0) < rv["at"]))   # Opus finished it before its first review
+        if own_work:
+            before = [r for r in rs if not rv.get("at") or float(r["started"] or 0) < rv["at"]]
+            finished_off = finished_off or not (before and all(mine(r) for r in before))
         q["tasks"] += 1
         if not finished_off:
             q["done"] += t["status"] == "done"
@@ -1239,7 +1245,8 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     days = max((now - t0) / 86400, 1e-9)
     fixed = rollout.fixed_stops(getattr(p, "name", ""), "glm_work", "glm_code")
     mine = (lambda r: modelrank.ran(r["model"], r["note"])[0] == alt[0]) if alt else row_on_glm   # noqa: E731
-    g = quality(db, cfg, glm, tasks, runs, *ctx, days, now, fixed, mine=mine, keeps=_policy_keeps(p) if code else None)
+    g = quality(db, cfg, glm, tasks, runs, *ctx, days, now, fixed, mine=mine, keeps=_policy_keeps(p) if code else None,
+            own_work=bool(alt))
     g["incidents"] += _incidents(db, cfg, [r for t in dev_glm for r in runs.get(t, []) if mine(r)], tasks, now)
     b = quality(db, cfg, base, tasks, runs, *ctx, days, now, arm="claude")
     before = quality(db, cfg, work(pre), tasks, runs, *ctx, BASE_DAYS, t0, arm="claude")
