@@ -1038,11 +1038,13 @@ def rearm_refusal(a) -> tuple[str, dict]:
         return "a run's re-arm carries its evidence: --fix TASK and --replay RUN", {}
     back = rolled_back(a.target).get(project) or {}
     widening = False
-    if not back and not model and (getattr(a, "scope", "") or "") == "all":
-        from . import glmwork
+    if not back and not model and (getattr(a, "scope", "") or "") == "all" and a.target == "glm_work":
+        from . import glmwork, project as project_mod
         registered = local_projects().get(name)
-        widening = (a.target == glmwork.KEY and scope(a.target, name) != "all"
-                    and on(a.target, name, _raw(registered) if registered else None))
+        raw = _raw(registered) if registered else {}
+        if "scope" not in glmwork._raw(raw):   # an arm cannot edit a scope the project's own config sets
+            cfg = glmwork.ring_gate(project_mod.layered(raw), name, raw)
+            widening = glmwork.covered(cfg) and glmwork.scope(cfg) != "all"
     if not back and not widening:
         return f"{project} is not rolled back for {a.target}; nothing to re-arm", {}
     why, p, target, commits, tid = _landed_fix(fix, name)

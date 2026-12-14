@@ -2381,20 +2381,28 @@ def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(env, 
     assert rollout.level("glm_work") == 1 and target.name not in rollout.rolled_back("glm_work")
 
 
-@pytest.mark.parametrize("kind, expected", [("small", "1 graded alternate cells (need 12)"),
-                                           ("failed", "did not pass")])
+@pytest.mark.parametrize("kind, expected", [
+    ("missing", "carries its evidence"), ("small", "1 graded alternate cells (need 12)"),
+    ("failed", "did not pass"), ("own_scope", "not rolled back"), ("own_off", "not rolled back")])
 def test_a_scope_widening_refuses_replay_evidence_that_does_not_meet_the_rearm_bar(
         env, monkeypatch, capsys, tmp_path, kind, expected):
     from ttp import rollout
     _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys)
-    replay = _glm_work_scope_replay(tmp_path / "result.json", status="failed" if kind == "failed" else None,
-                                    n=1 if kind == "small" else 12)
+    if kind == "own_scope":
+        target.set_config("route.glm_work", {"on": True, "model": "model-b", "scope": "single_defect"})
+    elif kind == "own_off":
+        target.set_config("route.glm_work", {"on": False, "model": "model-b"})
+    args = ["arm", "glm_work", target.name, "--fix", str(fix), "--scope", "all"]
+    if kind != "missing":
+        replay = _glm_work_scope_replay(tmp_path / "result.json", status="failed" if kind == "failed" else None,
+                                        n=1 if kind == "small" else 12)
+        args += ["--replay", replay]
     before = len(rollout.ledger("glm_work"))
-    code, out = _roll(capsys, "arm", "glm_work", target.name, "--fix", str(fix),
-                      "--replay", replay, "--scope", "all")
+    raw = target.raw_config()
+    code, out = _roll(capsys, *args)
     assert code == 2 and expected in out, out
     assert rollout.scope("glm_work", target.name) == "single_defect" and rollout.level("glm_work") == 1
-    assert len(rollout.ledger("glm_work")) == before
+    assert len(rollout.ledger("glm_work")) == before and target.raw_config() == raw
 
 
 def test_a_rearm_with_a_scope_keeps_it_per_project_and_records_it_in_the_ledger(env, capsys):
