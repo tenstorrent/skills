@@ -370,14 +370,25 @@ def validate_weight_identity(data: dict[str, Any], repo: pathlib.Path) -> pathli
     if not weights_root.is_dir():
         raise ContractError(f"paths.weights_root does not exist: {weights_root}")
 
-    def file_sha256(path: pathlib.Path) -> str:
-        digest_builder = hashlib.sha256()
+    def resolve_artifact(path: pathlib.Path) -> pathlib.Path:
         try:
-            with path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest_builder.update(chunk)
+            resolved = path.resolve(strict=True)
         except FileNotFoundError as exc:
             raise ContractError(f"weight artifact does not exist: {path}") from exc
+        try:
+            resolved.relative_to(weights_root)
+        except ValueError as exc:
+            raise ContractError(f"weight artifact is outside paths.weights_root: {path}") from exc
+        if not resolved.is_file():
+            raise ContractError(f"weight artifact is not a regular file: {path}")
+        return resolved
+
+    def file_sha256(path: pathlib.Path) -> str:
+        path = resolve_artifact(path)
+        digest_builder = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest_builder.update(chunk)
         return digest_builder.hexdigest()
 
     if digest.startswith("sha256:"):
