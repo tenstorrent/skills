@@ -3281,7 +3281,7 @@ def _resolve_target(p: Project, repo: Path, own: bool = False) -> tuple[str, str
         raise ValueError(f"{why}. Publish it on its own branch with `ttp push --own`, or rebase only "
                          f"its own commits (`git rebase --onto {upstream} {base}`) and rerun")
     s = carry.landing_review(p, task, os.environ.get("TTP_RUN_ID")) if task else None
-    inline = bool(s) and s["head"] == _git(repo, "rev-parse", "HEAD").stdout.strip()
+    inline = bool(s) and _reviewed_change(repo, f"{remote}/{push_to}", s["head"])
     if task and not inline and (why := code_run_landing(p, task, f"{remote}/{push_to}", d, repo)):
         raise ValueError(why)
     if task and (why := ponytail_landing(p, task, f"{remote}/{push_to}", d, repo)) and not landgate.defer(
@@ -3291,6 +3291,17 @@ def _resolve_target(p: Project, repo: Path, own: bool = False) -> tuple[str, str
     if inline or (m and task and m.group(1) == task):
         _land_own_branch(p, repo, task, branch, f"{remote}/{push_to}", d, inline)
     return remote, push_to, False
+
+
+def _reviewed_change(repo: Path, upstream: str, pinned: str) -> bool:
+    """Whether HEAD in `repo` is the head `pinned` a review approved, or that change rebased onto `upstream` (`ttp push`
+    rebases before it pushes, so a re-run of a detached push reads the rebased head): no commit off `upstream` on either
+    side lacks a patch-equal one on the other."""
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    if head == pinned:
+        return True
+    r = _git(repo, "rev-list", "--cherry-pick", f"{pinned}...{head}", f"^{upstream}")
+    return bool(head) and r.returncode == 0 and not r.stdout.strip()
 
 
 def _land_own_branch(p: Project, repo: Path, task: str, branch: str, upstream: str, d: dict, inline: bool) -> None:

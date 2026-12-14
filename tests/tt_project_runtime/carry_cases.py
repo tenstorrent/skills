@@ -667,11 +667,11 @@ def test_a_carry_pass_with_no_valid_approval_falls_back_to_the_standard_review_n
     assert s.p.db.task(s.code)["status"] == "review" and asked == [s.code], "it goes to review; the daemon's normal review is asked for"
 
 
-def _inline_review_run(env, monkeypatch, s, role="reviewer", ended=None):
-    """The push queue off and a run of `role` on the carry task, live unless `ended`, as the current process (TTP_*),
-    in the change's worktree: what `ttp push` and the git guard read."""
+def _inline_review_run(env, monkeypatch, s, role="reviewer"):
+    """The push queue off and a live run of `role` on the carry task as the current process (TTP_*), in the change's
+    worktree: what `ttp push` and the git guard read."""
     s.p.set_config("delivery.push_queue", False)
-    s.p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?,?,?,?,?)", (s.code, role, 3.0, ended, "running"))
+    s.p.db.x("INSERT INTO runs(task, role, started, status) VALUES(?,?,?,?)", (s.code, role, 3.0, "running"))
     monkeypatch.chdir(s.path)
     monkeypatch.setenv("TTP_TASK", str(s.code))
     monkeypatch.setenv("TTP_RUN_ID", str(s.p.db.one("SELECT max(id) AS m FROM runs")["m"]))
@@ -687,14 +687,23 @@ def test_an_inline_review_run_lands_the_head_it_reviewed_with_ttp_push_when_the_
     monkeypatch.setenv(push.LAND_ENV, "1")
     assert push.resolve(s.p, s.path) == ("origin", "proj", False)
     assert gitguard.guarded_branch(dict(os.environ)) == ("", ""), "its raw git push is a review's too"
+    # A re-run of its detached push reads the same: the run has handed off, and the push rebased the head.
+    s.p.db.x("UPDATE runs SET ended=5.0, status='ok' WHERE id=?", (int(os.environ["TTP_RUN_ID"]),))
+    _commit(s.other, "theirs.txt", "theirs\n")
+    _git_out(s.other, "push", "-q", "origin", "HEAD:proj")
+    _git_out(s.path, "fetch", "-q", "origin")
+    _git_out(s.path, "rebase", "-q", "origin/proj")
+    assert _git_out(s.path, "rev-parse", "HEAD") != s.head
+    assert push.resolve(s.p, s.path) == ("origin", "proj", False)
 
 
-@pytest.mark.parametrize("case", ["queue on", "moved head", "worker run", "ended run"])
+@pytest.mark.parametrize("case", ["queue on", "moved head", "worker run", "later run"])
 def test_a_carry_run_that_is_no_live_inline_review_of_its_head_keeps_both_landing_refusals(env, monkeypatch, case):
     from ttp import gitguard, push
     s = _inline(env, monkeypatch)
-    _inline_review_run(env, monkeypatch, s, role="worker" if case == "worker run" else "reviewer",
-                       ended=5.0 if case == "ended run" else None)
+    _inline_review_run(env, monkeypatch, s, role="worker" if case == "worker run" else "reviewer")
+    if case == "later run":   # the review's run is no longer the task's latest
+        s.p.db.x("INSERT INTO runs(task, role, started, status) VALUES(?,?,?,?)", (s.code, "worker", 6.0, "running"))
     s.p.db.update_task(s.code, spec="Fix it.")
     if case == "queue on":
         s.p.set_config("delivery.push_queue", True)

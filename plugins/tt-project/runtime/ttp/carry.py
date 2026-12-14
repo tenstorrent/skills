@@ -65,15 +65,16 @@ def state(db, task_id: int) -> dict | None:
 
 
 def landing_review(p, task_id, run_id) -> dict | None:
-    """The carry state when run `run_id` (TTP_RUN_ID) is a live inline review of carry task `task_id` (role reviewer, phase
-    review) and the push queue is off: that review lands the head it pinned itself with `ttp push`, as a Review task's run
-    does (push._resolve_target, gitguard.guarded_branch). None otherwise."""
+    """The carry state when run `run_id` (TTP_RUN_ID) is the inline review of carry task `task_id` (its latest run, role
+    reviewer, phase review; ended too, so a detached `ttp push` it started still reads it on a re-run) and the push queue
+    is off: that review lands the head it pinned itself with `ttp push`, as a Review task's run does
+    (push._resolve_target, gitguard.guarded_branch). None otherwise."""
     from .project import push_queue_on
     s = state(p.db, task_id) if str(task_id).isdigit() and str(run_id or "").isdigit() else None
     if not s or s["phase"] != REVIEW or push_queue_on(p.config()):
         return None
-    live = p.db.one("SELECT id FROM runs WHERE id=? AND task=? AND role=? AND ended IS NULL", (int(run_id), int(task_id), ROLE))
-    return s if live else None
+    last = p.db.one("SELECT id, role FROM runs WHERE task=? ORDER BY id DESC LIMIT 1", (int(task_id),))
+    return s if last and last["id"] == int(run_id) and last["role"] == ROLE else None
 
 
 def is_review_run(task: dict, run: dict) -> bool:
