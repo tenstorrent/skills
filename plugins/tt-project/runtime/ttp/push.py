@@ -247,7 +247,8 @@ def force_host(checks: list, alias: str, cfg: dict | None) -> list:
     """`checks` all run on `alias` (`ttp checks --host`), whatever host config gave each, for one run; on a
     spill host of `cfg` each one runs behind its spill wrapper (spill_wrap_of), as the automatic spill does.
     `local` keeps each one here with this machine's admission as a check with no host gets it (a
-    `"host": "local"` check stays one); never `checks` itself changed."""
+    `"host": "local"` check stays one); on a spill host a check the natural spill keeps here (_stays_here) stays
+    here too; never `checks` itself changed."""
     spill_hosts = checkspill._own_hosts(cfg)
     out = []
     for c in checks:
@@ -255,12 +256,24 @@ def force_host(checks: list, alias: str, cfg: dict | None) -> list:
         if isinstance(c, Check):
             c2.__dict__.update(c.__dict__)
         local = alias == remotecheck.LOCAL
-        c2.host = (remotecheck.LOCAL if getattr(c, "host", "") == remotecheck.LOCAL else "") if local else alias
+        stays = alias in spill_hosts and _stays_here(c2, cfg)
+        c2.host = (remotecheck.LOCAL if getattr(c, "host", "") == remotecheck.LOCAL else "") if local or stays \
+            else alias
         c2.default_host = c2.spill_host = ""
-        if alias in spill_hosts:
+        if alias in spill_hosts and not stays:
             c2.remote_wrap = spill_wrap_of(c2, cfg)
         out.append(c2)
     return out
+
+
+def _stays_here(c: Check, cfg: dict | None) -> bool:
+    """Whether the natural spill keeps check `c` here although it has no host of its own (the default host
+    `with_host` gave it does not count): it names a path of this machine, says "host": "local", runs an agent
+    CLI (not checkspill.check_spills)."""
+    c2 = Check(str(c))
+    c2.__dict__.update(c.__dict__)
+    c2.default_host = c2.spill_host = ""
+    return not remote_host(c2) and not checkspill.check_spills(c2, cfg)
 
 
 def config_hosts(d: dict) -> list[str]:

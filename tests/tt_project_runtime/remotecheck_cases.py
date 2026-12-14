@@ -784,6 +784,24 @@ def test_ttp_checks_host_local_runs_here_though_delivery_checks_host_names_anoth
     assert p.raw_config()["delivery"]["checks_host"] == "box1"
 
 
+def test_ttp_checks_host_on_a_spill_host_keeps_a_check_that_names_a_path_of_this_machine_here(
+        env, tmp_path, monkeypatch, capsys):
+    """`ttp checks --host <spill host>` splits the run as the natural spill does (checkspill.check_spills): a
+    check naming a path of this machine stays here and the output says so, the others run on the host."""
+    from ttp import cli
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    log = tmp_path / "where.log"
+    p.set_config("machines.allowed", ["check-host-a"])
+    p.set_config("delivery.push_checks", [f"pwd >> {log}", f"pwd >> {log}; echo ~/only-here"])
+    cli.main(["checks", "--fresh", "--host", "check-host-a"])
+    rec = json.loads((run / "checks.json").read_text())
+    assert rec["passed"] is True, rec
+    where = log.read_text().splitlines()
+    assert len(where) == 2 and sum(REMOTE_MARK in w for w in where) == 1, where
+    out = capsys.readouterr().out
+    assert "--host check-host-a: 'pwd" in out and "stays on this machine (it names a path of this machine" in out, out
+
+
 def test_ttp_checks_host_runs_every_check_on_a_configured_check_host(env, tmp_path, monkeypatch):
     """`ttp checks --host <alias>` with a host a check of the project names runs every check of this run there,
     those that name no host too."""
@@ -2052,6 +2070,26 @@ def test_checks_spill_free_says_whether_a_spill_host_could_take_a_run_and_writes
     code, out = spill_free()
     assert code == 0 and "spill host check-host-a could take a run now" in out, out
     assert files() == before and not checkspill.holders(p.name), "no claim, no probe state, the down mark kept"
+
+
+def test_checks_spill_free_applies_the_off_list_and_the_busy_cool_off_of_the_real_pick(
+        env, tmp_path, monkeypatch, capsys):
+    """`ttp checks --spill-free` names no host that the next run's pick skips: not one TTP_CHECKS_NO_SPILL keeps
+    off (a rerun's failed host, or "1" for every host), nor one its spill wrapper declined as busy within BUSY_COOL_S."""
+    from ttp import checkspill
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    cfg = p.config()
+    assert checkspill.free_now(p, cfg)[0] is True
+    for off, why in (("check-host-a:fail", "check-host-a"), ("1", "TTP_CHECKS_NO_SPILL=1")):
+        monkeypatch.setenv(checkspill.OFF_ENV, off)
+        ok, said = checkspill.free_now(p, cfg)
+        assert not ok and why in said, (off, said)
+        assert off == "1" or checkspill.pick(p, cfg, lambda _l: None, "x", off) is None   # "1" never reaches pick
+    monkeypatch.delenv(checkspill.OFF_ENV)
+    checkspill.busy_add("check-host-a", "its own workload")
+    ok, said = checkspill.free_now(p, cfg)
+    assert not ok and "busy: its spill wrapper declined a run" in said, said
+    assert checkspill.pick(p, cfg, lambda _l: None, "x") is None
 
 
 def test_spill_keeps_new_runs_off_a_host_whose_device_lock_is_held_and_shows_why(env, tmp_path, monkeypatch):
@@ -4543,6 +4581,29 @@ def test_a_parked_run_re_executed_for_an_upgrade_tries_every_spill_host_again(en
 
 
 @_LINUX_TMP
+def test_an_extra_command_failing_at_import_on_a_spill_host_is_not_called_a_fault_of_the_spill_env_alone(
+        env, tmp_path, monkeypatch):
+    """A command after `--` that fails at import on a spill host runs with the spill env's python, not the
+    tree's: the line says that and what to do; the rerun is as for any import failure."""
+    import threading
+    from ttp import cli
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    (repo / "check.sh").write_text('case "$(pwd)" in */remote/ttp-check.*)\n'
+                                   "  printf 'ERROR collecting tests/test_x.py\\nE   ModuleNotFoundError: No module named '"
+                                   "\\''nosuchpkg'\\''\\n'; exit 2;;\nesac\n")
+    git = ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+    subprocess.run([*git, "add", "check.sh"], check=True)
+    subprocess.run([*git, "commit", "-qm", "check"], check=True)
+    p.set_config("delivery.push_checks", ["true"])
+    lane = _spill_lane(p, repo)
+    threading.Timer(6, lane.close).start()
+    cli.main(["checks", "--fresh", "--", "sh check.sh"])
+    text = (run / "checks.log").read_text()
+    assert "the command after `--` ran there with the spill env's python" in text, text
+    assert "a fault of the spill env, not the change" not in text.split("running")[0], text
+
+
+@_LINUX_TMP
 def test_import_only_failure_reruns_once(env, tmp_path, monkeypatch):
     """A package the spill hosts' checks env lacks fails the checks at collection on a spill host: a fault of
     the spill env config, never of the change, so it runs again once elsewhere. Failing the same way on the
@@ -5689,6 +5750,19 @@ def test_a_host_without_usable_git_gets_the_tree_over_a_compressed_ssh(tmp_path)
     assert "git checkout on box1 (setup): done" in said, said  # transfer and setup are timed and reported apart
     assert any("Compression=yes" in ln and "tar -xf" in ln for ln in args.read_text().splitlines())
     assert _rc_mirror(tmp_path) == {} and _rc_left(tmp_path) == []
+
+
+def test_a_mirror_path_outside_the_check_mirrors_pattern_is_named_in_the_fault(tmp_path):
+    """A mirror the host reports at a path that is not <folder>/check-mirrors/<16 hex>.git (here its tt-project
+    folder is a link to a folder with a space in its name) is not used; the fault names that path and the pattern,
+    never only 'no usable git there'."""
+    from ttp import remotecheck
+    repo = _rc_repo(tmp_path)
+    (tmp_path / "odd home").mkdir()
+    (tmp_path / "host-home").symlink_to(tmp_path / "odd home")
+    rc, said = _rc_run(tmp_path, repo, "cat a.txt")
+    assert rc == remotecheck.FAULT_RC and "no usable git" not in said, said
+    assert "odd home/check-mirrors/" in said and "is not under check-mirrors/<16 hex>.git" in said, said
 
 
 def test_a_new_mirror_is_seeded_from_the_clone_on_the_host_that_checks_seed_names(tmp_path):

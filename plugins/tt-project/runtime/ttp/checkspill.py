@@ -2444,16 +2444,21 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
 
 def free_now(p, cfg: dict) -> tuple[bool, str]:
     """`ttp checks --spill-free`: (True, which host) when a spill host could take a run now, through pick's gate
-    and ranking (_gate_hosts, _rank_hosts), else (False, why each was skipped). It claims nothing and records
-    nothing (_DRY): no skip note, no probe state."""
+    and ranking (_gate_hosts, _rank_hosts) and the hosts OFF_ENV keeps a run off (kept_off, env_off), else (False,
+    why each was skipped). It claims nothing and records nothing (_DRY): no skip note, no probe state."""
     global _DRY
     if not hosts(cfg):
         return False, "no spill hosts are set"
+    off = os.environ.get(OFF_ENV, "")
+    if all_off(off):
+        return False, f"no spill host could take a run now: {OFF_ENV}=1 keeps every run off them"
+    if env := env_off(off, cfg):
+        return False, f"no spill host could take a run now: {env}"
     skipped: list[str] = []
     _DRY = True
     try:
         mine = holders()
-        order, first = _rank_hosts(p, cfg, mine, _gate_hosts(p, cfg, "", set(), mine, skipped))
+        order, first = _rank_hosts(p, cfg, mine, _gate_hosts(p, cfg, off, kept_off(off, cfg), mine, skipped))
     finally:
         _DRY = False
     if first:

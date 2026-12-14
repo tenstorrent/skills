@@ -5015,6 +5015,11 @@ def _cmd_checks(a) -> None:
         except ValueError as e:   # a spill wrapper that does not parse: config_problems names it
             die(f"ttp checks: --host {pick}: {e}; nothing ran", 1)
         print(f"ttp checks: host: {pick} (from --host)", flush=True)
+        from . import checkspill, remotecheck as _rc
+        for c in (own + mine if pick != _rc.LOCAL else []):   # force_host left it here (the natural spill's rule)
+            if not push.remote_host(c):
+                print(f"ttp checks: --host {pick}: {str(c)[:80]!r} stays on this machine "
+                      f"({checkspill.why_here(c, cfg)})", flush=True)
     # A program the commands after `--` run that is not installed: refused now, not an exit 127 later.
     from . import envfault
     for c in mine:
@@ -5823,6 +5828,10 @@ def _cmd_checks(a) -> None:
                 except OSError:
                     pass
                 env_why = push.env_problem(ran_out, top) or ""
+                env_fault = ("the command after `--` ran there with the spill env's python, which lacks the tree's "
+                             "packages: run it with the tree's python (a bare `pytest` is the spill env's); not a fault of the change"
+                             if env_why and str(failed) in {str(c) for c in mine} else
+                             "a fault of the spill env, not the change")
                 # Tests that also failed for a reason of their own make it the change's failure, never the env's.
                 real = push.assertion_failures(ran_out, top, push.one_pytest_run(failed or "")) if env_why else []
                 # Its tree copy timed out: that host is kept off now, never a second full timeout there.
@@ -5879,7 +5888,7 @@ def _cmd_checks(a) -> None:
                 said = (f"the checks did not pass on spill host {spilled.host} ({how}); running what failed once "
                         "more, on this machine only, whose result counts: never on to another spill host" if here_only else
                         f"the checks did not pass on spill host {spilled.host} ({how}"
-                        + (f": {env_why.partition(';')[0]}, a fault of the spill env, not the change" if env_why else "")
+                        + (f": {env_why.partition(';')[0]}, {env_fault}" if env_why else "")
                         + ("); running them again on this machine, whose result counts, or on a free spill host "
                            if checkspill.local_fallback(p.config()) else
                            "); running them again, never on this machine (delivery.checks_local_fallback is off), "
@@ -5893,7 +5902,7 @@ def _cmd_checks(a) -> None:
                 if spent and checkspill.local_fallback(p.config()):   # the spill env's fault again, never the change's: this machine's result counts, not a third host's
                     no_spill = "1"
                     said = (f"the checks failed at import on spill host {spilled.host} again "
-                            f"({env_why.partition(';')[0]}): a fault of the spill env, not the change; running them on "
+                            f"({env_why.partition(';')[0]}): {env_fault}; running them on "
                             "this machine, whose result counts, never on another spill host")
                 if guard and guard_retried and not checkspill.local_fallback(p.config()):   # never here: another spill host
                     no_spill = checkspill.spill_off_add(no_spill, spilled.host, True)

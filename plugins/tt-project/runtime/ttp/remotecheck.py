@@ -1080,8 +1080,9 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             return _fault(host, why), ""
         mirror = next((ln[len(MIRROR_MARK):] for ln in lines if ln.startswith(MIRROR_MARK)), "")
         bases = [ln[len(BASE_MARK):] for ln in lines if ln.startswith(BASE_MARK)]
+        odd_mirror = ""
         if mirror and not MIRROR_RE.fullmatch(mirror):
-            mirror = ""
+            odd_mirror, mirror = mirror, ""
         _say(f"checking {head[:12]} on {host} in {tmp}")
         q = shlex.quote(tmp)
         deadline = time.monotonic() + min(_knob("TTP_REMOTE_COPY_LIMIT_S", SETUP_TIMEOUT_S), _copy_timeout_s())
@@ -1118,8 +1119,10 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             if why:
                 _say(f"the mirror copy failed ({why}); sending the tree compressed instead")
         if not copied and not tree_copy:   # trees go box to box, never from here, unless the project allows it
-            return _fault(host, "no usable git there for its mirror, and tree copies from here are off "
-                                "(TTP_REMOTE_TREE_COPY=1 allows them)"), ""
+            return _fault(host, (f"its mirror path {odd_mirror[:200]!r} is not under {MIRRORS}/<16 hex>.git in the "
+                                 "host's tt-project folder, so it is not used" if odd_mirror else
+                                 "no usable git there for its mirror")
+                          + ", and tree copies from here are off (TTP_REMOTE_TREE_COPY=1 allows them)"), ""
         if not copied:   # no mirror there (no usable git there), or it failed: the tree, compressed
             rc, why = _archive(host, top, head, q, direct, deadline)
             if why.startswith(MUX):
