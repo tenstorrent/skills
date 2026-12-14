@@ -31,16 +31,17 @@ ADVICE = ("search below the project tree or a folder the task names, never from 
           "folders a run needs are in `ttp paths`, and a folder's size is `ttp du <path>` (a cached answer)")
 
 
-def _abs(word: str, cwd: str | None) -> str | None:
+def _abs(word: str, cwd: str | None, pick: bool = False) -> str | None:
     """`word` as an absolute path, or None when the shell builds it ($X, a substitution). A glob is the
-    folder before its first wildcard, unless that wildcard only picks files by name in the last part (`~/*.log`)."""
+    folder before its first wildcard; with `pick` (grep, rg: the words are files) a last part that names files
+    (`~/*.log`) is no folder to walk."""
     word = HOME_RE.sub(os.path.expanduser("~"), word)
     if re.search(r"[$`]", word) or (cwd is None and not word.startswith("/")):
         return None
     parts = word.split("/")
     wild = next((i for i, x in enumerate(parts) if re.search(r"[*?\[]", x)), None)
     if wild is not None:
-        if wild == len(parts) - 1 and re.search(r"[^*?\[\]]", parts[wild]):
+        if pick and wild == len(parts) - 1 and re.search(r"[^*?\[\]]", parts[wild]):
             return None
         word = "/".join(parts[:wild]) or ("/" if word.startswith("/") else ".")
     return os.path.normpath(os.path.join(cwd or "/", word))
@@ -52,7 +53,9 @@ def _roots(argv: list[str]) -> list[str] | None:
     if name in ("find", "bfs"):
         roots, i = [], 0
         while i < len(args):
-            if args[i] == "-D":
+            if args[i] == "--":
+                i += 1
+            elif args[i] == "-D":
                 i += 2
             elif args[i] in FIND_FLAGS or re.fullmatch(r"-O\d", args[i]):
                 i += 1
@@ -108,8 +111,10 @@ def _after_cd(argv: list[str], cwd: str | None) -> str | None:
     """The working folder after a `cd`/`pushd` (None once it is unclear: a built or relative-from-unknown target)."""
     from . import hook
     target = hook._cd_target(argv)
-    if len(argv) == 1 or (target is None and argv[-1] in ("~", "$HOME", "${HOME}")):
+    if len(argv) == 1:
         return os.path.expanduser("~")
+    if target is None and HOME_RE.match(argv[-1]):
+        return _abs(argv[-1], cwd)
     if target is None or (cwd is None and not os.path.isabs(target)):
         return None
     return os.path.normpath(os.path.join(cwd or "/", target))
@@ -132,7 +137,7 @@ def refusal(segments: list[list[str]], cwd: str | None) -> str | None:
             return f"updatedb walks the whole drive; {ADVICE}"
         roots = _du_roots(argv) if name == "du" else _roots(argv) if name in SEARCHERS else None
         for word in roots or []:
-            path = _abs(word, cwd)
+            path = _abs(word, cwd, pick=name in ("grep", "egrep", "fgrep", "rg", "ag", "ack"))
             if path is None:
                 continue
             if not knownpaths.walk_root_ok(path):
