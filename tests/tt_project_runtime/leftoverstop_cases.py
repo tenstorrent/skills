@@ -233,6 +233,10 @@ def test_stop_route_ends_the_leftovers_of_a_task_that_waits_with_no_run_running(
         assert "keeps it" in leftoverstop.why_not(p, waiting, kept.pid, ended_only=False)
         with pytest.raises(SystemExit) as e:
             cli.main(["leftover-procs", "--stop", str(waiting)])
+        assert e.value.code == 2 and "name the pids to stop" in capsys.readouterr().err
+        assert left.poll() is None
+        with pytest.raises(SystemExit) as e:
+            cli.main(["leftover-procs", "--stop", str(waiting), "--pid", str(left.pid), "--pid", str(kept.pid)])
         out = capsys.readouterr()
         assert e.value.code == 2 and f"stopped pid {left.pid}" in out.out
         assert f"refused pid {kept.pid}" in out.err
@@ -253,7 +257,7 @@ def test_a_waiting_task_s_declared_pid_in_a_stopped_leader_s_group_is_not_signal
     monkeypatch.setattr(leftoverstop, "_declared", lambda _p, _t: {child})
     try:
         with pytest.raises(SystemExit) as e:
-            cli.main(["leftover-procs", "--stop", str(tid)])
+            cli.main(["leftover-procs", "--stop", str(tid), "--pid", str(leader.pid)])
         got = capsys.readouterr()
         assert e.value.code == 2 and f"stopped pid {leader.pid}" in got.out and f"stopped pid {child}" not in got.out
         assert leader.wait(timeout=10) is not None

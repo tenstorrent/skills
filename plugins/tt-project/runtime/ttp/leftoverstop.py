@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """End the leftover processes of a task that has ended (done, failed, cancelled, exhausted), such as a
 test script its run started that still holds a checks slot or a `ttp lock` lane. On request only
-(`ttp leftover-procs --stop`, stop()), also the processes a waiting task (no run running) left behind: the
-daemon's own passes leave a waiting task's processes alone, since its driver may be one.
+(`ttp leftover-procs --stop --pid`, stop()), also the named processes a waiting task (no run running) left
+behind: the daemon's own passes and a request with no pid leave a waiting task's processes alone, since its
+driver may be one.
 
 A process is a task's own only when all of these hold (attributed()): it runs as this user; its
 environment carries what the daemon set when it started the task's run, this project's TTP_PROJECT, the
@@ -383,6 +384,9 @@ def stop(p: Project, task: int, pids=None, by: str = "ttp leftover-procs --stop"
     if running or row["status"] == "running":
         return {"stopped": [], "refused": [], "error": f"task #{task} is {row['status']}"
                 + (" with a running run" if running else "") + ": a running task's processes are its own to stop"}
+    if row["status"] not in ENDED and not pids:
+        return {"stopped": [], "refused": [], "error": f"task #{task} is {row['status']}: its driver may be one of "
+                "its processes, so name the pids to stop (--pid)"}
     guarded = _guarded(p)
     own, refused = task_procs(p, task, pids, guarded, False)
     if pids is not None:
