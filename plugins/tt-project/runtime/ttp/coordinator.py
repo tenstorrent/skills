@@ -5321,7 +5321,7 @@ def _landing_note(p: Project, cfg: dict, task: dict, head: str) -> list[str]:
     branch = str(d.get("push_branch") or "").strip()
     if not (line := settinghold.unread_landing(task, branch)):
         return []
-    return [f"{head}: `ttp push` reads no landing step in its spec and will refuse the push: {clip(line, 160)!r}; "
+    return [f"{head}: `ttp push` reads no landing step in its spec and will refuse the push: {clip(line, QUOTE_CHARS)!r}; "
             f"write it as \"Land on {branch} with `ttp push`.\""]
 
 
