@@ -764,7 +764,7 @@ def test_a_whole_spec_replace_s_cells_win_over_a_cells_line_its_kept_safety_text
            "cells: flash_source_binding, correctness_trace, profile_findings")
     new_cells = ["voice_baseline_binding", "profile_cost_breakdown", "optimization_candidates"]
     spec = spec_edits(old, "replace:\nCost the voice path.\ncells: " + ", ".join(new_cells))[0]
-    assert "cells: flash_source_binding" in spec.split(cells.KEPT_HEAD)[1], spec   # the safety text is kept
+    assert "cells: flash_source_binding" in spec.split("Kept from the earlier spec")[1], spec   # safety text kept
     assert cells.requested(spec) == new_cells and cells.ignored(spec) == []
     p = make(env)
     res = {"status": "done", "summary": "costed the voice path", "cells": new_cells}
