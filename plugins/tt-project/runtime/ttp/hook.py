@@ -920,14 +920,16 @@ def _expands(piece: str) -> bool:
     return "$" in re.sub(r"'[^']*'", "", piece) or bool(re.search(r"[*?\[{]", _unquoted(piece)))
 
 
-def _data_only(piece: str, sep: str, commands: str, after: list[str] | tuple = ()) -> bool:
+def _data_only(piece: str, sep: str, commands: str, after: list[str] | tuple = (), searches: bool = True) -> bool:
     """`piece` only prints, searches for or records text (INERT, `git commit`, ttp's message calls), runs nothing
     inside, pipes on (`after`) only into READERS, and writes no file that `commands` runs afterwards. Fail closed:
-    a variable set before it (`GIT_EDITOR=...`), or a PATH, alias or function `commands` sets, may make it run."""
+    a variable set before it (`GIT_EDITOR=...`), or a PATH, alias or function `commands` sets, may make it run.
+    `searches` False: only INERT and the message calls count (_searches reads words as the shell splits them, and
+    a continued line may join or hide some)."""
     from . import pathguard
     argv = list(_first_argv(piece))
     name = _first_word(piece)
-    if not (name in INERT or name == "git" and argv[1:2] == ["commit"] or argv and _searches(argv) and not _expands(piece) or name == "ttp"
+    if not (name in INERT or name == "git" and argv[1:2] == ["commit"] or searches and argv and _searches(argv) and not _expands(piece) or name == "ttp"
             and pathguard._message_pieces(piece + sep) and pathguard._blank_messages(commands) != commands) \
             or _runs_inside(piece) or sep in ("|", "|&") and not (
                 after and all(_first_word(p) in READERS and not _runs_inside(p) for p in after)):
@@ -991,7 +993,7 @@ class _Body(tuple):
 def _heredocs(text: str) -> tuple[list[str], list[tuple[int, list[str], int]]]:
     """(the lines that are not heredoc bodies, each body as (its line's index, its lines, the `<<` column))."""
     lines, bodies, pending = [], [], []
-    for line in text.replace("\\\n", "").split("\n"):
+    for line in text.replace("\\\n", " ").split("\n"):
         if pending:
             delim, dash, k = pending[0]
             if (line.lstrip("\t") if dash else line) == delim:
@@ -1035,7 +1037,7 @@ def _split(text: str, strip: bool = True) -> tuple[str, str]:
     for k in reversed(range(len(pieces))):
         s, e, sep = pieces[k]
         piece = commands[s:e]
-        if _data_only(piece, sep, commands, _chain(commands, pieces, k)):
+        if _data_only(piece, sep, commands, _chain(commands, pieces, k), "\\\n" not in text):
             stripped = stripped[:s] + _blank(piece) + stripped[e:]
         elif k in feeds:
             fed.append(feeds[k])
@@ -1048,7 +1050,7 @@ def _split(text: str, strip: bool = True) -> tuple[str, str]:
         piece, sep = line[ps[k][0]:ps[k][1]], ps[k][2]
         if _first_word(piece) in SHELLS or _into_shell(line, ps, k):
             run += body
-        if not _data_only(piece, sep, commands, _chain(line, ps, k)):
+        if not _data_only(piece, sep, commands, _chain(line, ps, k), "\\\n" not in text):
             scan += body
     return "\n".join(run), "\n".join(scan)
 

@@ -2554,6 +2554,7 @@ def test_glm_guard_lets_service_and_device_words_in_quoted_text_run(case, tmp_pa
     "git grep $'-O''sh -c \"systemctl stop svc-a\"' -e foo", "O=-O; git grep \"$O\"'sh -c \"systemctl stop svc-a\"' -e foo",
     "find . {-exec,} sh -c 'systemctl stop svc-a' \\;", "find . -exe? sh -c 'systemctl stop svc-a' \\;",
     "sed -n 1p ${X:--e}'1e systemctl stop svc-a' f", "sed -n 1p {-e'1e systemctl stop svc-a',} f",
+    "git grep x # \\\nsystemctl stop svc-a", "git grep -n x \\\n  -e 'y'; systemctl stop svc-a",
     "git grep -e -- -O'systemctl stop svc-a' x", "git grep -\\\nO'sh -c \"systemctl stop svc-a\"' x", "find . -e\\\nxec sh -c 'systemctl stop svc-a' \\\\;",
     "git grep -O'systemctl stop svc-a' x", "git grep --open='systemctl stop svc-a' x", "git grep --op='systemctl stop svc-a' x", "git grep \"$(systemctl stop svc-a)\"",
     "grep -rn x docs/ && ssh box-a systemctl stop svc-a", "sed -n '/x/p' f; sh -c 'systemctl stop svc-a'",
