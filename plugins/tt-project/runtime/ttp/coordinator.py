@@ -290,7 +290,10 @@ ACTIONS_SCHEMA: dict[str, Any] = {
             "escalate_after_h": {"type": "number"}, "below": {"type": "string"}, "why": {"type": "string"},
             "owner": {"type": "string"},
             "quote": {"type": "string"}, "excepts": {"type": "string"},
-            "covers": {"type": "object"}, "credential": {"type": "object"},
+            "covers": {"type": "object", "properties": {"credential": {"type": "string"}, "boxes": {"type": "string"}},
+                       "required": ["credential", "boxes"]},
+            "credential": {"type": "object", "properties": {"kind": {"type": "string"}, "box": {"type": "string"}},
+                           "required": ["kind"]},
             "start_after": {"type": "string", "pattern": START_AFTER_RE}, "start_when": {"type": "string"},
             "waits_on": {"type": "string"}, "outcome": {"type": "string", "enum": list(sweep.OUTCOMES)},
             "clear_fields": {"type": "array", "items": {"type": "string", "enum": list(NULL_OPERATIONS)}},
@@ -9446,14 +9449,14 @@ def _use_charter_approval(p: Project, rid: str, key: str | None) -> None:
 # with it: a test fails when the source of CHARTER_GUARD_FUNCS no longer has CHARTER_GUARD_PIN's
 # sha256. A user's change that failed under an older guard for another reason than the guard
 # (reraise_charter_changes) is then raised at once.
-CHARTER_GUARD_VERSION = 26
+CHARTER_GUARD_VERSION = 27
 CHARTER_GUARD_FUNCS = ("_reject_contradicting_append", "_append_conflicts", "_overlaps", "_on_object", "_quote_hits",
                        "_item_quote_hits", "_items", "_norm", "_may_lift", "_lifts_item", "_companion_clause",
                        "_ref_ids", "_companion_exception", "_changed_sentences", "_quoted_news",
                        "_charter_approval", "_ask_charter_approval", "_conflict_reason", "_scope_names",
                        "_scoped_exception", "_excepted_item", "_orders_banned",
                        "_same_target", "_delivery_names", "_undelivered", "_edit_overlaps", "_bans_in_scope", "_near_scope")
-CHARTER_GUARD_PIN = (26, "ba1f4ccff2e2bd229f9989c6da8906ac6078e7747ed1c8740c52d2ead645265b")
+CHARTER_GUARD_PIN = (27, "8538c176c1ac439d84114e43768d978df30769a5f5a55c8a3047c7e7563228bb")
 CHARTER_RERAISE_KEY = "charter_reraise"   # kv: {"version", "ts"} of the last re-raise pass
 
 
