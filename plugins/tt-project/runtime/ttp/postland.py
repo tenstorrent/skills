@@ -596,10 +596,12 @@ def _run_spilled(p: Project, claim, sent, cmd, repo: Path, env: dict, say, got: 
 
 def _records(p: Project, cmd) -> bool:
     """Whether this pytest check's full run records which tests call what (testcover): one plain pytest run
-    that sets none of what loads the plugin (pushpass.resumable), when the map is old, on this host, as a spill
-    host cannot hand the record back, and not while the host is loaded."""
-    from . import pushpass
-    return pushpass.resumable(cmd) and testcover.due(p.state) and not _local_load_why()
+    that sets none of what loads the plugin (pushpass.resumable), local, when the map is old, on this host (as a
+    spill host cannot hand the record back) unless the project keeps its checks off it, and not while the host is
+    loaded."""
+    from . import checkspill, push, pushpass
+    return pushpass.resumable(cmd) and not push.remote_host(cmd) and not checkspill.never_here(p.config()) \
+        and testcover.due(p.state) and not _local_load_why()
 
 
 def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, workers: int,

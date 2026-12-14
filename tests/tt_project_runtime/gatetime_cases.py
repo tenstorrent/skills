@@ -1859,6 +1859,10 @@ def test_a_full_local_post_land_pytest_records_which_tests_call_what_when_the_ma
     assert postland._records(p, cmd) and not postland._records(p, other)
     own = push.check_list(["PYTHONPATH=src python3 -m pytest -q tests/test_x.py"])[0]
     assert not postland._records(p, own)   # a check that sets what loads the plugin never gets it
+    assert not postland._records(p, push.check_list([{"run": "python3 -m pytest -q", "host": "spill-a"}])[0])
+    p.set_config("delivery.checks_local_fallback", False)
+    assert not postland._records(p, cmd)   # a project that keeps its checks off this host keeps the full run off it
+    p.set_config("delivery.checks_local_fallback", True)
     monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
     assert not postland._records(p, cmd)   # a loaded host leaves the run to the spill hosts
 
