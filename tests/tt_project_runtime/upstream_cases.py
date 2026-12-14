@@ -1820,7 +1820,8 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
     for text in ("We cannot run the full model, ran the subset: 0.99 PCC.",
                  "I cannot run that on device, the CPU reference gives 0.98 PCC.",
                  "We cannot run the full model, the subset gives 95% accuracy.",
-                 "Can't run it on device; on CPU it ran in 41s.", "We cannot run the big model; the small one: 120 tokens/s."):
+                 "Can't run it on device; on CPU it ran in 41s.", "We cannot run the big model; the small one: 120 tokens/s.",
+                 "We cannot run the full model; the subset took 2 hours."):
         assert not ackwait.closed(text), text
         assert ackwait.handoff({"spec": text, "fp": "c" * 16}, "peer", "abc")["status"] == "done", text
 

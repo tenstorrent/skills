@@ -101,7 +101,7 @@ _OPEN_RE = re.compile(r"\?|\b(?:but|until|unless|if|happy to|today|tonight|tomor
                       r"re(?:try|tries|trying|tried|run|runs|running))\b|\b(?:i|we) (?:can|could) (?!not\b)", re.I)
 # A result: a terminal word or a measured value ("0.99 PCC", "12.3 ms/iter", "41 s", "40/41"), never a card name
 # or count ("N300s", "8x").
-_RESULT_RE = re.compile(_TERMINAL_RE.pattern + r"|(?<![\w.])\d+(?:\.\d+)?\s*(?:%|(?:[mnuµ]?s|min|pcc|fps|"
+_RESULT_RE = re.compile(_TERMINAL_RE.pattern + r"|(?<![\w.])\d+(?:\.\d+)?\s*(?:%|(?:[mnuµ]?s|min(?:ute)?s?|h(?:ours?|rs?)?|pcc|fps|"
                         r"t(?:ok(?:ens)?)?/s)\b)|\bpcc\b|(?<![\[\w])\d+/\d+\b(?!\])", re.I)
 _OTHER_ROUTE_RE = re.compile(r"\b(?:only|instead)\b", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
