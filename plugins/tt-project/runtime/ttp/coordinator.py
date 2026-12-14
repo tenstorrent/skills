@@ -38,6 +38,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     broadcast,
     budgetkind,
     cachettl,
+    credclass,
     causefix,
     cells,
     digestresults,
@@ -289,6 +290,7 @@ ACTIONS_SCHEMA: dict[str, Any] = {
             "escalate_after_h": {"type": "number"}, "below": {"type": "string"}, "why": {"type": "string"},
             "owner": {"type": "string"},
             "quote": {"type": "string"}, "excepts": {"type": "string"},
+            "covers": {"type": "object"}, "credential": {"type": "object"},
             "start_after": {"type": "string", "pattern": START_AFTER_RE}, "start_when": {"type": "string"},
             "waits_on": {"type": "string"}, "outcome": {"type": "string", "enum": list(sweep.OUTCOMES)},
             "clear_fields": {"type": "array", "items": {"type": "string", "enum": list(NULL_OPERATIONS)}},
@@ -4088,6 +4090,9 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if why:
                     _count_refusal(db, key, why[0], text)
                     raise ValueError(f"ask_user rejected: {why[1]}")
+                if why := credclass.answered(db, a.get("credential")):
+                    _count_refusal(db, key, "answered class", text)
+                    raise ValueError(f"ask_user rejected: {why}")
                 why = _held_route_ask(cfg, a, text)
                 if why:
                     _count_refusal(db, key, "held route", text)
@@ -4426,18 +4431,26 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                         verbatim = bool(a.get("source")) and bool(re.search(_SAID_CITE, cite))
                         # the source message's words: the user's own, the agent's too in agent mode, a yes's ask
                         said = _verbatim_said(db, cite, agent, a.get("source")) if verbatim and not unsourced else ""
-                        text, overlap = _scoped_exception(
-                            p.charter_path.read_text(), section, text, excepts,
-                            "" if verbatim and not unsourced else unsourced or (
-                                "a Brief or harness-gate source is not the user's words" if a.get("source")
-                                else restriction_source.NO_SOURCE), end, said, ordered_scope,
-                            tuple(machine_ledger.configured_names(cfg or {})))
+                        sourced = "" if verbatim and not unsourced else unsourced or (
+                            "a Brief or harness-gate source is not the user's words" if a.get("source")
+                            else restriction_source.NO_SOURCE)
+                        if a.get("covers"):   # a class of credential for a class of box, on the user's own words
+                            text, overlap = _class_exception(
+                                p.charter_path.read_text(), section, text, excepts,
+                                f"an agent order cannot create a class ({cite.strip()})" if agent_cite else sourced,
+                                _verbatim_said(db, cite, False, a.get("source")), a["covers"], ordered_scope)
+                        else:
+                            text, overlap = _scoped_exception(
+                                p.charter_path.read_text(), section, text, excepts, sourced, end, said,
+                                ordered_scope, tuple(machine_ledger.configured_names(cfg or {})),
+                                credclass.covered_boxes(db))
                         notes.append(overlap)
                     elif text and not (replaces or a.get("both_hold") or refused):
                         # the user's verbatim words (or agent-ordered) behind a lift: the harness fixes its form
                         fixed, why_not = (_repair_lift(p, section, text, end,
                                                        _verbatim_said(db, cite, agent, a.get("source")), ordered_scope,
-                                                       tuple(machine_ledger.configured_names(cfg or {})))
+                                                       tuple(machine_ledger.configured_names(cfg or {})),
+                                                       credclass.covered_boxes(db))
                                           if not (quote or unsourced) and re.search(_SAID_CITE, cite) else ("", ""))
                         if fixed:
                             text, overlap = fixed
@@ -7617,7 +7630,7 @@ _SAID_CITE = r"user msg #\d+|relayer-ordered|owner-record"   # cites _verbatim_s
 
 
 def _ordered_work(charter: str, text: str, names: set[str], unsaid: list[str], said: str,
-                  own: tuple = ()) -> str:
+                  own: tuple = (), covered: frozenset = frozenset()) -> str:
     """Why an exception whose scope names `unsaid` are not in the order's words `said` is not ordered work
     that cannot hurt people, else "". Only steps that could hurt people or speak as the owner need the
     user's own words naming them: relay.HELD's classes (someone else's work or data, a shared service,
@@ -7625,11 +7638,13 @@ def _ordered_work(charter: str, text: str, names: set[str], unsaid: list[str], s
     disturbs a whole machine or job (_DISTURB_RE) on a name that neither the order, the charter's Goals,
     Resources or Policies nor the project's own resources (`own`: machines.allowed, resources,
     shared_resources) name, so it may be someone else's. A scope name the order and those leave out is
-    refused only when the order names none of the scope either."""
+    refused only when the order names none of the scope either. `covered`: the boxes a standing credential
+    class covers (credclass): a box-local key on one of them is no new class, so it needs no word naming it."""
     if not said:
         return "and no order is cited in `source`"
     bare = restriction_source.bare(text)
-    cls, words = relay.held_match(bare)
+    free = bool(unsaid) and set(unsaid) <= covered and not credclass.screen(bare)
+    cls, words = relay.held_match(bare, ("gate",) if free else ())
     if cls:
         return (f"and \"{words}\" is a step only the user's own words naming it allow (someone else's work or data, "
                 f"a shared service, speaking as the owner, money or a credential)")
@@ -7637,7 +7652,7 @@ def _ordered_work(charter: str, text: str, names: set[str], unsaid: list[str], s
     known = _loose("\n".join(["\n".join([h, *b]) for h, b in charter_sections(charter)
                               if _DATED.sub("", h[3:]).strip().lower().startswith(("goal", "resource", "polic"))]
                              + [str(x) for x in own]))
-    unknown = [n for n in unsaid if re.search(r"[a-z]", n) and _loose(n) not in known]
+    unknown = [n for n in unsaid if re.search(r"[a-z]", n) and _loose(n) not in known and not free]
     if unknown and (m := _DISTURB_RE.search(bare)):
         return (f"and \"{m[0]}\" on {', '.join(unknown)}, which neither the order, the charter's Goals, Resources "
                 f"and Policies nor the project's own resources name, may disturb someone else's machine or job")
@@ -7689,7 +7704,7 @@ def _near_scope(word: str, names: set[str], text: str) -> bool:
 
 def _scoped_exception(charter: str, section: str, text: str, clause: str, sourced: str,
                       end: dict | None, said: str = "", accepted: dict | None = None,
-                      own: tuple = ()) -> tuple[str, str]:
+                      own: tuple = (), covered: frozenset = frozenset()) -> tuple[str, str]:
     """Check a Restrictions charter_update sent with `excepts` (the clause of a standing Restrictions
     item it narrows) and return (the text to store, a note) or raise ValueError naming the clause and
     why. It passes when the clause is a standing ban; `sourced` is the user's verbatim words (a
@@ -7699,7 +7714,7 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
     (_GENERAL_RE; one the cited order says itself is allowed inside a named scope: "any soak on
     box-a"); every name of
     that scope is in the user's words `said`, or it is ordered work that cannot hurt people
-    (_ordered_work, `own` the project's own resources). Another standing ban it may lift that bans the
+    (_ordered_work, `own` the project's own resources, `covered` the boxes a credential class covers). Another standing ban it may lift that bans the
     same action on a thing in that scope (_bans_in_scope; a shared name alone is not) gets the same
     exception beside it when an order is cited and that ban guards no user-only class (relay.HELD);
     else the exception is refused as wider than a ban another item keeps. `accepted`, when given,
@@ -7739,7 +7754,7 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
         raise ValueError(head + f"{named}: {why}; an exception names the scope it covers, and lifting a ban "
                          "everywhere replaces the item (`quote` it)")
     unsaid = sorted(n for n in names if _loose(n) not in _loose(said))
-    if unsaid and (why := _ordered_work(charter, text, names, unsaid, said, own)):
+    if unsaid and (why := _ordered_work(charter, text, names, unsaid, said, own, covered)):
         raise ValueError(head + f"{named}: the user's words in `source` do not name {', '.join(unsaid)}; an "
                          f"exception covers only what they named, {why}")
     parts = {item, *_sentences([item])}   # the clause's own sentences, when it spans several of one item
@@ -7771,6 +7786,33 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
     return stored, note
 
 
+def _class_exception(charter: str, section: str, text: str, clause: str, sourced: str, said: str,
+                     covers, accepted: dict) -> tuple[str, str]:
+    """A standing class exception (credclass): `text` lifts the standing ban `clause` for the class `covers`
+    names ({credential, boxes}), not for named things. It rests on the user's own verbatim words `said`
+    (`sourced` is why it does not), never an agent's order, and the text may name no other class of
+    credential (credclass.check). `accepted` receives the facts credclass.record stores."""
+    head = f"class exception {clip(text, 160)!r} refused: "
+    if (found := _excepted_item(charter, clause)) is None:
+        raise ValueError(head + f"`excepts` \"{clip(clause, 160)}\" is no clause of a standing Restrictions item "
+                         "that bans something; resend with `excepts` set to that clause word for word")
+    item, sec = found
+    text = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", text.strip())
+    if sourced or not said:
+        raise ValueError(head + "a class of credential needs the user's own verbatim words (`source` {msg, quote} "
+                         f"of a user message): {sourced or 'the cited message has no words of the user'}")
+    if "\n" in text or not _may_lift(text) or not _overlaps(item, text):
+        raise ValueError(head + "send one line that permits what that clause bans")
+    try:
+        accepted.update(clause=restriction_source.bare(item).strip(), scope=[], covers=credclass.check(covers, text),
+                        words=said)
+    except ValueError as e:
+        raise ValueError(head + str(e)) from None
+    return "- " + SCOPED_EXCEPTION.format(clause=restriction_source.bare(item).strip(), section=sec) + text, (
+        f"charter_update: class exception to \"{clip(restriction_source.bare(item).strip(), 120)}\" went in for "
+        f"{accepted['covers']['credential']} on boxes tagged {accepted['covers']['boxes']}")
+
+
 def _source_owners(p: Project, cfg: dict, src) -> list[str] | None:
     """The owner's identities for a record `source` (restriction_source.owner_identities), else None."""
     return (restriction_source.owner_identities(cfg, p.root)
@@ -7781,6 +7823,8 @@ def _ordered_exception_applied(db, scope: dict, cite: str, text: str, a: dict) -
     """Record an applied scoped exception's source and scope (an event), and resolve each open restriction
     ask this update cites by id ("ask #N" in its text or `source`, or `source`'s "ask": N); no ask is
     matched by its words. The notes say which."""
+    if scope.get("covers"):
+        credclass.record(db, scope["covers"], cite, scope.get("words") or "")
     db.x("INSERT INTO events(ts,source,kind,severity,text,data,status) VALUES(?,?,?,?,?,?,?)",
          (time.time(), "coordinator", "restriction_exception", "low",
           clip(f"Restrictions exception to \"{scope.get('clause')}\" applied on{cite}: scope "
@@ -7827,7 +7871,8 @@ def _verbatim_said(db, cite: str, agent: bool, src=None) -> str:
 
 
 def _repair_lift(p: Project, section: str, text: str, end: dict | None, said: str,
-                 accepted: dict | None = None, own: tuple = ()) -> tuple[tuple[str, str] | str, str]:
+                 accepted: dict | None = None, own: tuple = (),
+                 covered: frozenset = frozenset()) -> tuple[tuple[str, str] | str, str]:
     """A new Restrictions `text` resting on the user's verbatim words (or the owner's agent's order in
     agent mode) that may lift a standing ban (_append_conflicts, lifts_only) goes in as a scoped
     exception to that ban (_scoped_exception, as `excepts` would) instead of being refused for its
@@ -7842,7 +7887,7 @@ def _repair_lift(p: Project, section: str, text: str, end: dict | None, said: st
         return "", ""
     clause = restriction_source.bare(lifts[0][0]).strip()
     try:
-        stored, note = _scoped_exception(charter, section, text, clause, "", end, said, accepted, own)
+        stored, note = _scoped_exception(charter, section, text, clause, "", end, said, accepted, own, covered)
     except ValueError as e:
         return "", str(e)
     return (stored, f"charter_update repaired: the source's words allow it within its scope, so it went in as a "

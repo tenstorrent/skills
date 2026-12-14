@@ -1,0 +1,112 @@
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+# SPDX-License-Identifier: Apache-2.0
+# Cases for the standing credential classes (ttp.credclass). Run inside tests/test_tt_project_runtime.py's
+# namespace (see _include_cases there): helpers such as make and _turn_said come from there.
+
+_CRED_BANS = ("# demo\n\n## Restrictions\n"
+              "- No credentials on lab hosts: no gh login, tokens or gateway keys. (user msg #1)\n"
+              "- Never open pull requests. (user msg #1)\n")
+_CLASS_WORDS = "box-local keys a box needs to serve, on any box I order to serve"
+_CLASS_CLAUSE = "No credentials on lab hosts: no gh login, tokens or gateway keys."
+_CLASS_TEXT = "Workers may create box-local ssh keys a box needs to serve, on any box ordered to serve."
+
+
+def _class_act(src, **over):
+    return {"type": "charter_update", "section": "Restrictions", "excepts": _CLASS_CLAUSE, "text": _CLASS_TEXT,
+            "covers": {"credential": "box_local", "boxes": "serving"}, "source": src, **over}
+
+
+def _class_project(env):
+    from ttp import machines
+    p = make(env)
+    p.charter_path.write_text(_CRED_BANS)
+    machines.add("box-s1", tags="device,serving")
+    machines.add("box-n1", tags="device")
+    return p
+
+
+def _owner_class(p):
+    """The class made on the owner's own message."""
+    from ttp import coordinator as coord
+    mids, src = _turn_said(p, _CLASS_WORDS)
+    assert coord.apply(p, [_class_act(src)], turn=1, user_turn=True, messages=mids) == []
+    return mids[0]
+
+
+def test_a_standing_class_exception_in_the_owners_words_covers_a_new_serving_boxs_keys(env):
+    """(a) The owner's own words make the class; a later scoped exception for a box tagged serving that
+    the charter never named passes the gate, and the class names the cite and the words."""
+    from ttp import coordinator as coord, credclass, machines
+    p = _class_project(env)
+    mid = _owner_class(p)
+    charter = p.charter_path.read_text()
+    assert f"Exception to \"{_CLASS_CLAUSE}\"" in charter and _CLASS_TEXT in charter, charter
+    assert credclass.covered_boxes(p.db) == {"box-s1"}
+    machines.add("box-s2", tags="device,serving")          # ordered to serve later: joins without a new word
+    assert credclass.covered_boxes(p.db) == {"box-s1", "box-s2"}
+    rec = credclass.standing(p.db, "box-s2", "box_local")
+    assert rec["cite"] == f"(user msg #{mid})" and _CLASS_WORDS in rec["words"], rec
+    mids, src = _turn_said(p, "go ahead")
+    act = {"type": "charter_update", "section": "Restrictions", "excepts": _CLASS_CLAUSE, "source": src,
+           "text": "Workers may create box-local keys on box-s2."}
+    assert coord.apply(p, [act], turn=2, user_turn=True, messages=mids) == []
+
+
+def test_an_ask_for_another_box_local_key_on_a_covered_box_is_refused_as_answered(env):
+    """(b) An ask for a fourth key (an edge VM's own ssh key) on a serving box is refused as already
+    answered, citing the standing words; a box outside the class and a copied key are still asked."""
+    from ttp import coordinator as coord
+    p = _class_project(env)
+    mid = _owner_class(p)
+    ask = {"type": "ask_user", "text": "May I create the edge VM's own ssh key on box-s1?", "blocking": "human",
+           "credential": {"kind": "box_local", "box": "box-s1"}}
+    err = coord.apply(p, [ask], turn=3)
+    assert len(err) == 1 and "answered this class" in err[0], err
+    assert f"(user msg #{mid})" in err[0] and _CLASS_WORDS in err[0] and "tell the relayer" in err[0], err
+    for facts in ({"kind": "box_local", "box": "box-n1"}, {"kind": "copied", "box": "box-s1"}, {"kind": "box_local"}):
+        assert "answered this class" not in " ".join(coord.apply(p, [{**ask, "credential": facts}], turn=4)), facts
+
+
+def test_other_classes_of_credential_stay_with_the_owner(env):
+    """GitHub, Hugging Face, Anthropic, cloud and personal tokens, a key copied between machines and money
+    are refused as part of a class, and nothing is stored."""
+    from ttp import coordinator as coord, credclass
+    p = _class_project(env)
+    for text in ("Workers may create keys and a GitHub token on any serving box.",
+                 "Workers may create keys and a Hugging Face token on any serving box.",
+                 "Workers may create keys and an Anthropic API key on any serving box.",
+                 "Workers may create keys and cloud credentials on any serving box.",
+                 "Workers may create keys and use a personal access token on any serving box.",
+                 "Workers may copy a key from one machine to a serving box.",
+                 "Workers may create keys and spend money on any serving box."):
+        mids, src = _turn_said(p, text)
+        err = coord.apply(p, [_class_act(src, text=text)], turn=1, user_turn=True, messages=mids)
+        assert len(err) == 1 and "beyond that class" in err[0], (text, err)
+        assert p.charter_path.read_text() == _CRED_BANS and credclass.covered_boxes(p.db) == frozenset(), text
+
+
+def test_a_class_made_by_an_agent_order_alone_is_refused(env):
+    """With agent mode on, the owner's agent's order cannot create a class; the owner's own message can."""
+    from ttp import coordinator as coord, credclass, relay
+    p = _class_project(env)
+    p.set_config(relay.AGENT_KEY, True)
+    mid = p.db.post("in", "", chat="cli", kind="finding", provenance="cli-legacy", context=f"Order: {_CLASS_WORDS}")
+    src = {"msg": mid, "quote": _CLASS_WORDS}
+    err = coord.apply(p, [_class_act(src)], turn=1, user_turn=True, messages=[mid])
+    assert len(err) == 1 and "cannot create a class" in err[0], err
+    assert p.charter_path.read_text() == _CRED_BANS and credclass.covered_boxes(p.db) == frozenset()
+    assert credclass.answered(p.db, {"kind": "box_local", "box": "box-s1"}) == ""
+
+
+def test_a_box_outside_the_class_is_not_covered(env):
+    """A box not tagged serving gets no exception from the class: its scoped exception is refused as
+    before, and the class names only the tagged boxes."""
+    from ttp import coordinator as coord, credclass
+    p = _class_project(env)
+    _owner_class(p)
+    assert credclass.covered_boxes(p.db) == {"box-s1"}
+    mids, src = _turn_said(p, "go ahead")
+    act = {"type": "charter_update", "section": "Restrictions", "excepts": _CLASS_CLAUSE, "source": src,
+           "text": "Workers may create box-local keys on box-n1."}
+    err = coord.apply(p, [act], turn=2, user_turn=True, messages=mids)
+    assert len(err) == 1 and "box-n1" in err[0], err
