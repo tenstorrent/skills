@@ -681,7 +681,7 @@ def _hour_shares(p, since: float, now: float) -> dict:
 DROP_KV = "tt_share_drop"
 DROP_DAY_MIN_H = 4.0      # model-hours the last day needs before its share is judged
 DROP_PRIOR_MIN_H = 20.0   # model-hours the 7 days before need for a baseline
-DROP_PRIOR_MIN_PCT = 10.0   # a baseline share below this has no route worth guarding
+DROP_PRIOR_MIN_PCT = 5.0   # a baseline share below this has no route worth guarding
 DROP_RATIO = 0.5          # under this part of the baseline is a drop
 
 

@@ -1781,8 +1781,8 @@ def test_share_drop_fires_under_half_its_baseline_and_holds_until_the_share_reco
     back = quiet + 3 * 86400
     _gs_hours(p, back - 12 * 3600, 3, 7)                        # 30%: at least half of 50%
     assert not glmshare.share_drop(p, back, got)["drop"]
-    p.db.x("DELETE FROM runs")                                  # a baseline under 10% guards nothing
-    _gs_hours(p, now - 4 * 86400, 2, 28)
+    p.db.x("DELETE FROM runs")                                  # a baseline under 5% guards nothing
+    _gs_hours(p, now - 4 * 86400, 1, 29)
     _gs_hours(p, now - 12 * 3600, 0, 10)
     assert not glmshare.share_drop(p, now)["drop"]
 
