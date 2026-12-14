@@ -2517,7 +2517,9 @@ running work is interrupted only by the preemption below:
   Restriction or charter rule), a required check or review before push (only as `safety: required check`
   or `safety: review before push`), another person's work, the user's word (a cited user message or a
   `test -e <dir>/user-<x>` probe; it and a Restriction are filed before any device word), or a real dependency on another
-  task's new file or symbol (task_add's own overlap chain always counts). A `start_when` made only of
+  task's new file or symbol (task_add's own overlap chain always counts) or on another task's or project's
+  result (a why like `#12's report`, `another project's results` or `the numbers from project <name>`, or
+  an `ttp ack-wait probe` gate). A `start_when` made only of
   `landed:#<id>` and `ttp landed --task <id>` terms joined by `&&` waits on other tasks' landed work and
   always stays, whatever its `why` says. task_add and task_update drop any other gate at once; their
   reply note says why a gate was kept or dropped; a kept gate records its class in the `start_safety:<class>` label. Each tick, a

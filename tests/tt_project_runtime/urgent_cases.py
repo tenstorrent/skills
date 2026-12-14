@@ -428,6 +428,46 @@ def test_convgate_keeps_user_cited_and_restriction_gates_before_device_words():
     assert convgate.safety_class("until the user says the device is free", None) == "shared device or machine"
 
 
+def test_an_urgent_gate_waiting_on_another_task_or_projects_result_is_kept_through_add_update_and_tick(env):
+    """A gate whose why names another task's or project's result (`#12's report`, `the numbers from project
+    beta`), or whose probe waits on a reply (ack-wait), is a dependency: task_add and task_update keep it on
+    an urgent task and the tick sweep keeps a parked one. A why naming no one's result, or a probe whose
+    paths name an output, still drops."""
+    from ttp import convgate
+    from ttp import coordinator as coord
+    from ttp.daemon import Daemon
+    from ttp.db import deferral
+    p = make(env)
+    _no_events(p)
+    p1 = {"priority": 1, "spec": "s\nurgent: soon"}
+    for why, when in (("reads project beta-x's bench result once it is posted", None),
+                      ("the numbers from project beta-x", None), ("waits on the reply from project beta-x", None),
+                      ("needs the report of #12 first", None),
+                      ("waits for another project's results", None), ("#12's numbers", None),
+                      (None, "ttp ack-wait probe --from beta-x --hash abc123")):
+        assert convgate.judge(p1, None, when or "true", why) == (False, convgate.RESULT), (why, when)
+    for why, when in (("the result reads better later", None), ("after #7 the logs are quieter", None),
+                      ("after the nightly report, before #9 starts", None), ("Tomorrow's report reads better", None),
+                      ("It's tidier once the logs are quiet", None), ("this project's report reads better", None),
+                      ("when the logs are quieter (plan #4's start gate)", None),
+                      ("later is tidier", "test -s /tmp/results/x && landed:#3"),
+                      ("later is tidier", "landed:#7 && test -e /var/log/x")):
+        assert convgate.judge(p1, None, when or "true", why) == (True, None), (why, when)
+    tid, notes = _gate_add(p, "p1 reader", start_when="test -s /tmp/never-x/result.json",
+                           why="reads project beta-x's bench result")
+    assert deferral(p.db.task(tid)) and not any("dropped" in n for n in notes), notes
+    assert f"start_safety:{convgate.RESULT}" in json.loads(p.db.task(tid)["labels"])
+    hot, _ = _gate_add(p, "p1 updated", 1)
+    coord.apply(p, [{"type": "task_update", "id": hot, "start_when": "test -e /tmp/never-x", "why": "needs #12's numbers"}])
+    assert deferral(p.db.task(hot)).get("when"), "task_update keeps it too"
+    parked = _parked(p, "parked reader", 1, when="test -e /tmp/never-x", why="needs the report of #12 first")
+    plain = _parked(p, "parked plain", 1, when="test -e /tmp/never-x", why="later is tidier")
+    d = Daemon(p.base)
+    d.cfg = p.config()
+    d.release_urgent_gates(time.time())
+    assert deferral(p.db.task(parked)) and deferral(p.db.task(plain)) == {}
+
+
 def test_an_urgent_gate_citing_a_safety_kind_token_is_kept_and_a_convenience_one_drops(env):
     """Each `safety: <kind>` the coordinator prompt lists keeps an urgent task's gate through task_update
     and the tick sweep; a bare check or review word, or an unlisted kind, is a convenience and drops."""

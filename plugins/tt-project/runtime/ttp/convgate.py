@@ -12,7 +12,9 @@ check or review before push (only as the token `safety: required check` or `safe
 push`); data loss; data that must accumulate (a data or measurement window that fills on its
 own); a spend cap or provider window; a shared device or machine (a lock, hold or pause, a restart, upgrade,
 reboot or power cycle; a lull, live traffic or a neighbour alone is a convenience);
-another person's work; a real dependency on another task's new file or symbol. The user's word and a Restriction come first, so a gate citing either is filed
+another person's work; a real dependency on another task's new file or symbol, or on another task's or
+project's result (RESULT, result_of: a why like `#12's report`, `another project's results` or `the
+numbers from project <name>`, or an `ack-wait probe` on a reply). The user's word and a Restriction come first, so a gate citing either is filed
 under it before any device word. A probe made only of `landed:#<id>` and `ttp landed --task <id>`
 terms joined by && (`landed_only`) is a dependency on other tasks' landed work (LANDED), read from
 the probe whatever its why says. Any other gate is a convenience and is dropped:
@@ -53,6 +55,13 @@ LABEL = "start_safety"   # a kept gate's safety class (one of CLASSES' names); c
 DEPENDENCY = "a dependency on another task's new file or symbol"   # the class of task_add's overlap chain
 PUSH_GATE = "a required check or review before push"   # the class of a `safety: required check` gate
 LANDED = "a dependency on other tasks' landed work"   # the class of a probe made only of landed checks
+RESULT = "a dependency on another task's or project's result"   # a reader that needs that output
+_OUTPUT = r"\b(?:output|results?|logs?|reports?|numbers|measurements?|artifacts?|findings)\b"
+# Another's result: `#12's report`, `another project's results`, `the reply from project beta`.
+_PRODUCER = r"(?:#\d+|\b(?:an)?other (?:task|project)|\bproject [\w-]+)"
+_GOT = rf"(?:{_OUTPUT}|\b(?:repl(?:y|ies)|answers?|responses?)\b)"   # an output, or a reply (a note's answer)
+_RESULT = re.compile(rf"{_PRODUCER}['’]s\s+(?:[\w-]+\s+){{0,3}}?{_GOT}"
+                     rf"|{_GOT}\s+(?:[\w-]+\s+){{0,2}}?(?:of|from|by)\s+(?:the\s+|task\s+)?{_PRODUCER}", re.I)
 _LANDED_TERM = re.compile(r"landed:\s*#?\d+|ttp\s+landed\s+--task(?:=|\s+)#?\d+")
 
 # The user's word beyond USER_CITE: a cited message id ('msg #N', '(#N)' next to user or owner) or the
@@ -126,12 +135,19 @@ def landed_only(when: str | None) -> bool:
     return bool(str(when or "").strip()) and all(_LANDED_TERM.fullmatch(t.strip()) for t in terms)
 
 
+def result_of(why: str | None, when: str | None) -> bool:
+    """Whether a gate waits on another task's or project's result: its why names one (_RESULT; a probe's
+    paths and ids say nothing of whose output it reads), or its probe is a reply wait (ackwait.is_probe)."""
+    from . import ackwait
+    return bool(why and _RESULT.search(str(why))) or ackwait.is_probe(when)
+
+
 def gate_class(why: str | None, when: str | None, labels: list | None) -> str | None:
     """The safety class a start gate names: its why or probe, the class the check recorded, a chain
-    on a task's new file, or a probe that only waits for a landing."""
+    on a task's new file, a probe that only waits for a landing, or a wait on another's result."""
     labels = labels or []
     return safety_class(why, when) or kept_class(labels) or tie_class(labels, when) \
-        or (LANDED if landed_only(when) else None)
+        or (LANDED if landed_only(when) else None) or (RESULT if result_of(why, when) else None)
 
 
 def judge(task: dict, after, when: str | None, why: str | None, labels: list | None = None
@@ -172,8 +188,8 @@ def dropped_note(where: str, task: dict, after, when: str | None, why: str | Non
     return (f"{where}: dropped {gate_words(after, when)}: the task is urgent ({urgent.why(task) or 'priority 1'}) and "
             f"the gate's {why_words(why)} names no safety class (data loss, a spend cap or provider window, a shared device or "
             f"machine, a charter Restriction, a required check or review before push, another person's work, the user's word, a dependency on another "
-            f"task's new file or symbol) and its probe is not only landed checks on other tasks, so it starts as soon as its dependencies are met; to keep a gate, give "
-            f"`why` naming its class")
+            f"task's new file or symbol or another task's or project's result) and its probe is not only landed checks on other tasks, so it starts as soon as its dependencies are met; to keep a gate, give "
+            f"`why` naming its class (another's result as `#12's report` or `the reply from project <name>`)")
 
 
 def kept_note(where: str, task: dict, after, when: str | None, cls: str | None) -> str:
@@ -204,7 +220,6 @@ def stored_class(task: dict) -> str | None:
 
 # A checks or suite task: a work task with no branch (it changes nothing) whose title says so.
 SUITE = re.compile(r"\b(?:checks?|suites?|tests?|pytest|ci)\b", re.I)
-_OUTPUT = r"\b(?:output|results?|logs?|reports?|numbers|measurements?|artifacts?|findings)\b"
 
 
 def needs_output(spec: str, tid: int) -> bool:
