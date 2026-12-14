@@ -4491,6 +4491,7 @@ class LastRun:
 
     def __init__(self) -> None:
         self.pushed: str | None = None    # the commit the last push() pushed; HEAD may be back on its branch
+        self.publishing: str | None = None   # the commit an own push left queued for the workstation (_own_publish)
         self.carried: list[str] = []      # verdictcarry.line of each check pass the last push() carried across a rebase
         self.reach: dict | None = None    # reach() of the last run(): whether it is on the branch it is meant to reach
         self.ff: list[str] = []           # fast_forward of the last run(): `ff`/`not ff`, `mirror`/`not mirrored` lines
@@ -4747,6 +4748,7 @@ def _own_publish(repo: Path, remote: str, branch: str, lease: str, say: Callable
         say(f"pushed {head[:10]} to {remote}/{branch} through the workstation ({ghroute.SETTING} is {ghroute.WORKSTATION})")
         return 0
     if rc == ghroute.HELD_RC:
+        lastrun.publishing = head
         late = "" if ghroute.works(via=ghroute.WORKSTATION) else "; it has not answered a call lately, so its bridge may be down"
         say(f"{remote}/{branch} is queued for the workstation ({ghroute.SETTING} is {ghroute.WORKSTATION}){late}: "
             f"run this push again for the answer")
@@ -6528,6 +6530,8 @@ def _write_outcome(p: Project, repo: Path, marker: Path, own: bool, rc: int, rea
         m["reach"] = lastrun.reach
     if reason:
         m["reason"] = reason
+    if own and rc == BUSY and lastrun.publishing:
+        m["publishing"] = lastrun.publishing
     write_json(marker, m)
     _forget_lock(marker)       # the outcome is written: a missing lock file reads as finished
     if after:   # with the push lock and the run lock let go, so upgrades never wait for a deploy
@@ -6740,7 +6744,7 @@ def _settle_marker(marker: Path) -> dict:
                     write_json(marker, m)
             _forget_lock(marker)
     elif _published_late(m):
-        m = {**m, "status": "pushed", "exit": 0, "sha": m["head"]}
+        m = {**m, "status": "pushed", "exit": 0, "sha": m["publishing"]}
         write_json(marker, m)
     return m
 
@@ -6750,11 +6754,12 @@ PUBLISH_SLACK_S = 60   # clock slack between a push's start and the publish answ
 
 def _published_late(m: dict) -> bool:
     """Whether a detached own-branch push that ended BUSY, still waiting for the workstation's answer to its
-    publish (_own_publish), was published after all: the publish log shows its head on its branch since it began."""
+    publish (`publishing`, _write_outcome), was published after all: the publish log shows that commit on its
+    branch since the push began."""
     since = m.get("started") or m.get("queued")
-    return (m.get("status") == "failed" and m.get("exit") == BUSY and not m.get("reason") and m.get("own") is True
-            and isinstance(since, (int, float)) and bool(m.get("head"))
-            and ghqueue.published_since(str(m.get("branch") or ""), str(m["head"]), since - PUBLISH_SLACK_S))
+    return (m.get("status") == "failed" and m.get("exit") == BUSY and not m.get("reason")
+            and isinstance(m.get("publishing"), str) and isinstance(since, (int, float))
+            and ghqueue.published_since(str(m.get("branch") or ""), m["publishing"], since - PUBLISH_SLACK_S))
 
 
 def tend(p: Project) -> list[str]:
@@ -6885,9 +6890,11 @@ def result(marker: Path, pushed_only: bool = False) -> int:
             print(f"ttp push: warning: {after_words(a)}; the push stands")
     else:
         why = m.get("reason") or f"exit {m.get('exit')}"
-        if m.get("exit") == BUSY and not m.get("reason"):
-            why += (": it ended still waiting (a lock, or the workstation's answer); this reads as pushed once the "
-                    "workstation's answer shows its head published")
+        if m.get("exit") == BUSY and not m.get("reason") and m.get("publishing"):
+            why += (f": it ended waiting for the workstation's answer to its publish of {m['publishing']}; this reads "
+                    f"as pushed once that answer shows it published")
+        elif m.get("exit") == BUSY and not m.get("reason"):
+            why += ": it ended still waiting (a lock, or the workstation's answer) and published nothing"
         print(f"ttp push: failed, not pushed ({why}); log: {m.get('log')}")
         tail = _detach_log_tail(m.get("log"))
         if tail:   # earlier log lines ('queued for the workstation') say how far it got, not where it stands

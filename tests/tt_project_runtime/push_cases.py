@@ -25889,18 +25889,28 @@ def test_the_workstation_allowlist_still_refuses_gh_auth_git_credential(env):
     assert "allowlist" in ghqueue.allowed(["auth", "token"], b"")
 
 
-def test_a_busy_own_push_reads_as_pushed_once_the_workstation_answer_shows_its_head_published(env, capsys):
-    """A detached own-branch push that ended BUSY waiting for the workstation's answer to its publish is
-    pushed once ghqueue.put logs that answer for its head and branch; with no such answer, or one for
-    another head, before the push began or for a push that failed for a reason, it stays failed."""
-    from ttp import ghqueue, push
+
+def test_a_busy_own_push_reads_as_pushed_once_the_workstation_answer_shows_its_head_published(env, monkeypatch, capsys):
+    """A detached own-branch push that ended BUSY waiting for the workstation's answer to its publish records
+    the commit it sent (which a rebase or a later commit may have moved past the head saved at detach time),
+    and is pushed once ghqueue.put logs that answer for that commit on its branch. With no such answer, an
+    answer for another commit, one before the push began, or a push that failed for a reason, it stays failed."""
+    from ttp import ghqueue, ghroute, push
     from ttp.project import write_json
-    p = make(env)
-    head, branch, start = "a" * 40, "ttp/t1-own", time.time() - 600
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    sent, branch, start = _git_out(repo, "rev-parse", "HEAD").strip(), "ttp/t1-own", time.time() - 600
     marker = p.state / push.DETACHED / "t1-own.json"
     marker.parent.mkdir(parents=True, exist_ok=True)
-    busy = {"id": "t1-own", "own": True, "status": "failed", "exit": push.BUSY, "head": head, "branch": branch,
-            "target": f"origin/{branch}", "started": start, "ended": start + 60, "log": str(marker.with_suffix(".log"))}
+    busy = {"id": "t1-own", "own": True, "status": "running", "head": "a" * 40, "branch": branch,
+            "target": f"origin/{branch}", "started": start, "log": str(marker.with_suffix(".log"))}
+    write_json(marker, busy)
+    monkeypatch.setattr(push.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(push.lastrun, "publishing", None)
+    monkeypatch.setattr(ghqueue, "publish", lambda *a, **k: ghroute.HELD_RC)
+    assert push._own_publish(repo, "origin", branch, "", lambda line: None) == push.BUSY
+    push._write_outcome(p, repo, marker, True, push.BUSY, None, None)
+    busy = read_dict(marker)
+    assert busy["status"] == "failed" and busy["exit"] == push.BUSY and busy["publishing"] == sent
 
     def answer(sha: str, key: str) -> None:
         d = ghqueue.outbox()
@@ -25908,16 +25918,19 @@ def test_a_busy_own_push_reads_as_pushed_once_the_workstation_answer_shows_its_h
         ghqueue._write(d / f"{key}.taken", {"argv": [ghqueue.PUBLISH, "acme/widgets", branch, sha], "write": True})
         assert ghqueue.put([{"key": key, "rc": 0, "pushed": sha}]) == 1
 
-    write_json(marker, busy)
-    assert push.result(marker) == push.NOT_PUSHED and read_dict(marker)["status"] == "failed", "no answer yet"
-    answer("b" * 40, "1" * 32)
-    assert push.result(marker) == push.NOT_PUSHED, "another head's publish"
-    for other in ({"reason": "the daemon did not start the queued push"}, {"own": False}, {"exit": push.REJECTED},
-                  {"started": time.time() + 3600}):
-        write_json(marker, {**busy, **other, "head": "b" * 40})
-        assert push._settle_marker(marker)["status"] == "failed", other
-    write_json(marker, busy)
-    answer(head, "2" * 32)
     capsys.readouterr()
-    assert push.result(marker) == 0 and f"pushed {head} to origin/{branch}" in capsys.readouterr().out
-    assert read_dict(marker)["status"] == "pushed" and read_dict(marker)["sha"] == head and push.pushed(marker)
+    assert push.result(marker) == push.NOT_PUSHED and f"publish of {sent}" in capsys.readouterr().out
+    answer("a" * 40, "1" * 32)
+    assert push.result(marker) == push.NOT_PUSHED, "the head saved at detach time is not what it sent"
+    for odd in ({"reason": "the daemon did not start the queued push"}, {"exit": push.REJECTED},
+                {"started": time.time() + 3600}, {"publishing": None}):
+        write_json(marker, {**busy, "publishing": "a" * 40, **odd})
+        assert push._settle_marker(marker)["status"] == "failed", odd
+    write_json(marker, {**busy, "own": False, "publishing": None})
+    capsys.readouterr()
+    assert push.result(marker) == push.NOT_PUSHED and "published nothing" in capsys.readouterr().out
+    write_json(marker, busy)
+    answer(sent, "2" * 32)
+    capsys.readouterr()
+    assert push.result(marker) == 0 and f"pushed {sent} to origin/{branch}" in capsys.readouterr().out
+    assert read_dict(marker)["status"] == "pushed" and read_dict(marker)["sha"] == sent and push.pushed(marker)
