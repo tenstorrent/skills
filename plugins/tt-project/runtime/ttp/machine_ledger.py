@@ -75,11 +75,11 @@ the same one, drops its result and passes so far: it is judged afresh after PROB
 User-ordered changes. An entry with `--user-msg` keeps its undo refused by ruleguard's user_undo until the end
 the user's own order named has passed. `--order-ends "<their words>"` with `--order-end-at <time>` or
 `--order-end-probe <read-only cmd, exit 0 = ended>` (on add, or `edit <id>` for an entry already recorded, closed too)
-records it as `order_end` (check_order_end: the words must stand verbatim in that message's own words, else
-refused). `--order-end-msg <id>` cites a later user or owner message that ended the order instead: the words are
-checked against it, it must be newer than the change, the entry records it, and alone it ends the order at its
-time. Its owner's daemon stamps `order_ended_at` once it passed (Probes._order_ends). Its --expires and
-until-probe stay review timers and never unlock the undo.
+records it as `order_end` (check_order_end: the words must stand verbatim in that message's own words, in agent
+mode the owner's agent's too, else refused). `--order-end-msg <id>` cites a later user or owner message that ended
+the order instead: the words are checked against it, it must be newer than the change, the entry records it, and
+alone it ends the order at its time. Its owner's daemon stamps `order_ended_at` once it passed
+(Probes._order_ends). Its --expires and until-probe stay review timers and never unlock the undo.
 
 Auto-undo. `ttp machines change add ... --auto-undo` (or `edit <id> --auto-undo`; `--no-auto-undo` turns it
 off) asks the recording project's daemon to run the undo itself, model-free, once the entry is due as the
@@ -350,8 +350,8 @@ def check_order_end(p, user_msg, words: str = "", at: Any = None, probe: str | N
     closed: `words` must stand in that message's own words, in agent mode the owner's agent's too
     (coordinator._verbatim_said, as ruleguard._norm compares), with exactly one of `at` (a time; one already
     past is taken, the tend stamps it at once) or `probe` (read-only, exit 0 = ended). `msg`: a later user (or
-    owner) message that ended the order instead; the words are checked against it, it must be newer than the change (`made`), it is recorded
-    as `msg`, and with neither `at` nor `probe` its own time is the end."""
+    owner) message that ended the order instead; the words are checked against it, it must be newer than the
+    change (`made`), it is recorded as `msg`, and with neither `at` nor `probe` its own time is the end."""
     from . import coordinator, relay, ruleguard
     if not user_msg:
         raise ValueError("--order-ends goes only on a user-ordered change (--user-msg): it names the end of that order")
