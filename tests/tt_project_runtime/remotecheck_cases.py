@@ -4363,6 +4363,7 @@ def test_spill_host_entries_take_a_max_load_line_and_refuse_a_bad_one(env, capsy
     for bad in (0, -1, "off", None, True, "x", float("inf")):
         with pytest.raises(ValueError, match="max_load"):
             checkspill.entries_of([{"host": "check-host-a", "max_load": bad}])
+    assert checkspill.entries_of([{"host": "check-host-a", "max_load": "32"}]) == [{"host": "check-host-a", "max_load": 32.0}]
     cli.main(["config", "--account", "checks.spill_hosts", json.dumps(v)])
     assert checkspill.limits({}, "check-host-a") == {"max_runs": 1, "jobs": 8, "max_load": 32}
     with pytest.raises(SystemExit):
@@ -4393,6 +4394,7 @@ def test_a_spill_hosts_max_load_line_keeps_runs_off_above_it_and_the_lower_line_
             if got:
                 got.close()
         assert said in (told[-1] if want is None else ""), told
+        assert checkspill.free_now(p, p.config())[0] is (want is not None), (load, hosts)
 
 
 def test_a_spill_host_capped_by_max_runs_refuses_a_second_run_and_takes_one_again_once_freed(env, tmp_path, monkeypatch):

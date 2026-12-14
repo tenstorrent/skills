@@ -342,7 +342,9 @@ def entries_of(v: Any) -> list:
                            + ", ".join((*LIMIT_KEYS, LOAD_LINE_KEY)) + ")")
             elif nums:
                 bad.append(f"{alias!r}: {', '.join(nums)} must be a positive number (a whole number but max_load)")
-            entry = {"host": alias, **{k: x[k] for k in (*LIMIT_KEYS, LOAD_LINE_KEY) if k in x}}
+            entry = {"host": alias, **{k: x[k] for k in LIMIT_KEYS if k in x}}
+            if not bad and LOAD_LINE_KEY in x:
+                entry[LOAD_LINE_KEY] = max_load_of(x[LOAD_LINE_KEY])
             entry = alias if len(entry) == 1 else entry
         else:
             alias = entry = x.strip() if isinstance(x, str) else x
@@ -1508,6 +1510,14 @@ def _near(cores: int, load: float | None, seen: float | None, running: int | Non
             + (f", {running} check(s) running)" if running is not None else ")"))
 
 
+def _line_why(host: str, lim: dict) -> str:
+    """_near for `host` from its last probe (_READ) and this machine's runs just granted there, under the host
+    entry's own load line (lim, from limits)."""
+    cores, load = _READ.get(host, (0, None))
+    return _near(cores, load, None if load is None else load + _pending_cores(host, cores),
+                 line=lim.get(LOAD_LINE_KEY))
+
+
 def _failed(alias: str, why: str) -> tuple[int, str, str]:
     """probe's answer for a host that did not answer: backed off (_note_host)."""
     _note_host(alias, failed=why)
@@ -2339,6 +2349,8 @@ def _rank_hosts(p, cfg: dict, mine: list, gated: list) -> tuple[list, list]:
             free, why, note = probed[host]
             if not why and "max_runs" in lim and (free := min(free, lim["max_runs"] - _ours(host))) <= 0:
                 why = f"its max_runs {lim['max_runs']} of this machine's checks run there already"
+            if not why and LOAD_LINE_KEY in lim:
+                why = _line_why(host, lim)
             if not why and per and (n := own(host)) >= per:
                 why = f"{n} of this project's checks run there already (checks.spill_runs_per_host {per})"
             if why.startswith(DEVICE_WHY):
@@ -2386,10 +2398,8 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
             # reservation lock the run checks its load again with their workers, sizes its own from what they
             # leave and writes them in its claim (_pending_cores reads it), so runs starting together add up.
             with util.flocked(claim_dir() / f"{host}.reserve"):   # shared by every project here
-                cores, load = _READ.get(host, (0, None))
                 lim = limits(cfg, alias)
-                why = _near(cores, load, None if load is None else load + _pending_cores(host, cores),
-                            line=lim.get(LOAD_LINE_KEY))
+                why = _line_why(host, lim)
                 if not why:
                     size = _size(cfg, host)
                     if jobs := lim.get("jobs"):   # the host entry's own test workers, not its idle cores
