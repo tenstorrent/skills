@@ -4093,7 +4093,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if why:
                     _count_refusal(db, key, why[0], text)
                     raise ValueError(f"ask_user rejected: {why[1]}")
-                if why := credclass.answered(db, a.get("credential"), text):
+                if why := credclass.answered(db, a.get("credential"), text, _scope_names(text)):
                     _count_refusal(db, key, "answered class", text)
                     raise ValueError(f"ask_user rejected: {why}")
                 why = _held_route_ask(cfg, a, text)

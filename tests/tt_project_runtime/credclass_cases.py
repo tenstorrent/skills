@@ -180,3 +180,27 @@ def test_the_hard_gate_does_not_hold_a_key_step_of_a_standing_class_on_the_owner
     act = {**base, "source": {"msg": mid, "quote": both}, "text": f"Workers may create the ssh key and credentials: {both}."}
     err = coord.apply(p, [act], turn=7, messages=[mid])
     assert len(err) == 1 and "(c) a hard gate" in err[0] and "box-n1" not in p.charter_path.read_text(), err
+
+
+_OWNER_KEYS = "serving keys, the filter key and a test key kept in memory"
+
+
+def test_the_owners_key_words_pass_both_gates_without_a_box_named_by_the_order(env):
+    """The owner's wording passes the scoped-exception gate for a new covered box the words never name, and the
+    hard gate (c) on the agent's order whose words name no box; a money ask is no credential ask to send back."""
+    from ttp import coordinator as coord, machines
+    p = _class_project(env)
+    _owner_class(p)
+    machines.add("box-s2", tags="device,serving")
+    mids, src = _turn_said(p, "go ahead")
+    act = {"type": "charter_update", "section": "Restrictions", "excepts": _CLASS_CLAUSE, "source": src,
+           "text": f"Workers may create box-s2's {_OWNER_KEYS}."}
+    assert coord.apply(p, [act], turn=2, user_turn=True, messages=mids) == []
+    mid = _agent_order(p, f"serving boxes get their {_OWNER_KEYS}")
+    act = {**act, "source": {"msg": mid, "quote": _OWNER_KEYS}, "text": f"Workers may create box-s2's {_OWNER_KEYS}."}
+    assert coord.apply(p, [act], turn=3, messages=[mid]) == []
+    spend = {"type": "ask_user", "text": "May I raise the spend cap to finish the soak?", "blocking": "human"}
+    assert "needs `credential`" not in " ".join(coord.apply(p, [spend], turn=4))
+    elsewhere = {"type": "ask_user", "text": "May I create an ssh key on box-n1?", "blocking": "human",
+                 "credential": {"kind": "box_local", "box": "box-s1"}}
+    assert "answered this class" not in " ".join(coord.apply(p, [elsewhere], turn=5))

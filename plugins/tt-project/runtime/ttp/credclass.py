@@ -87,22 +87,24 @@ def covered_boxes(db, kind: str = "box_local") -> frozenset[str]:
 
 
 def member(db, text: str, names: set[str]) -> bool:
-    """Whether `text`, naming the boxes `names` (lower case), is a box-local key step on boxes a standing class
-    covers all of (the hard gate (c) of relay.HELD does not hold it): a key step that goes no further (keys_only)."""
-    return keys_only(text) and bool(names) and names <= {b.lower() for b in covered_boxes(db)}
+    """Whether `text`, naming the boxes `names` (lower case, none: any box), is a box-local key step that a
+    standing class covers (the hard gate (c) of relay.HELD does not hold it): a key step that goes no further
+    (keys_only), and every box it names is covered."""
+    covered = {b.lower() for b in covered_boxes(db)}
+    return keys_only(text) and bool(covered) and names <= covered
 
 
-def answered(db, facts, text: str = "", known: dict | None = None) -> str:
+def answered(db, facts, text: str = "", names: set[str] = frozenset(), known: dict | None = None) -> str:
     """Why an ask whose structured `credential` facts ({kind, box}) a standing class covers is already
     answered, else "". Any other kind (a copied key, a token) is not covered. While a class stands, an ask
     in the credential class without the facts is sent back for them (kind `other` for any other credential)."""
     if not isinstance(facts, dict):
-        if text and (db.kv(KEY, []) or []) and relay.held_class(text) == "gate":
+        if (db.kv(KEY, []) or []) and (_KEY.search(text) or _CRED.search(text)) and relay.held_class(text) == "gate":
             return ("a credential ask needs `credential` {kind, box} while the owner's standing class exists, so "
                     "it can be checked against it (kind `other` when it is no box-local key)")
         return ""
     rec = standing(db, str(facts.get("box") or ""), str(facts.get("kind") or ""), known)
-    if not rec or not keys_only(text):
+    if not rec or not keys_only(text) or not names <= {str(facts.get("box") or "").lower()}:
         return ""
     return (f"the owner answered this class ({rec['cite']}: \"{rec['words']}\"): {KINDS[rec['credential']]}, on any "
             f"box tagged {rec['boxes']}, and {facts['box']} is one. Proceed with the step from a task, memory_add "
