@@ -17,6 +17,8 @@ import json
 import re
 import time
 
+from . import util
+
 SEEN_KEY = "turn_gate"     # kv: [{ts, run, usd, bg, keys}] no-op turns' material content
 SKIPS_KEY = "turn_skips"   # kv: [{ts, events, usd, run}] turns skipped, for the daily review
 KEEP_SKIPS_S = 8 * 86400
@@ -63,12 +65,15 @@ def material_key(r: dict) -> str:
     probe, from its fingerprint without the time the gate began) plus the task's gate labels, never its
     reason text, which names the detached jobs and the fix and changes while the gate does not. An outage
     record's item is the exception: its fingerprint ends in the record's episode, which a new reason or a
-    reopened record changes, so a later episode is a new signature."""
+    reopened record changes, so a later episode is a new signature. A watcher observation with an explicit
+    `key` carries its key and episode (event data `watch`): a new key or episode is a new condition, whatever
+    its text masks to."""
     if r["kind"] == "stale_gate" and r.get("fingerprint"):
         fp = r["fingerprint"] if r["fingerprint"].startswith("stale_gate:outage:") else r["fingerprint"].rsplit(":", 1)[0]
         return _h([r["kind"], r["source"], r["task"], r["severity"], fp, r["status"], _gate_state(r)])
+    watch = (util.loads_dict(r.get("data")).get("watch") or []) if r["kind"] == "observation" else []
     return _h([r["kind"], r["source"], r["task"], r["severity"],
-               " ".join(_NUM.sub("#", r["text"] or "").split()), r["status"]])
+               " ".join(_NUM.sub("#", r["text"] or "").split()), r["status"]] + watch)
 
 
 def event_keys(db, event_ids: list[int]) -> list[str]:

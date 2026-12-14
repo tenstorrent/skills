@@ -405,3 +405,44 @@ def test_a_repeat_own_wait_event_citing_a_user_message_still_wakes(env):
     _after_turn_at(p, [first["id"]], decided=False, now=now)
     again = _wait_event(p, now + 60, t, "queue_wait", f"qwait-{t}-own: waited 41 min, per the user msg asked")
     assert highfold.screen(p.db, p.config(), [again], now + 60) == [again]
+
+
+def _watcher_high(p, d, clock, text, key=None, episode=None):
+    """A high observation the way the daemon files it: through observe, so its issue carries the key."""
+    last = p.db.one("SELECT COALESCE(MAX(id), 0) n FROM events")["n"]
+    d.observe("watcher:box-hang", text, "high", repeat=True, key=key, episode=episode)   # repeat: each line is an event
+    clock[0] += 1
+    row = p.db.one("SELECT id FROM events WHERE source='watcher:box-hang' ORDER BY id DESC LIMIT 1")
+    assert row and row["id"] > last, "the observation filed no event"
+    return row["id"]
+
+
+def test_a_keyed_watcher_observation_with_a_new_key_is_never_folded_as_a_repeat(env, monkeypatch):
+    """Texts that differ only in numbers mask to one signature, but a new `key` (or episode) is a new condition:
+    it still wakes after a no-op turn met the other key. The same key is folded; an unkeyed repeat folds as before."""
+    from ttp import highfold
+    p, d, clock, starts = _batch_setup(env, monkeypatch, busy=0)
+    p.set_config("coordinator.wake_gap_s", 0)
+    d.cfg = p.config()
+    now = time.time()
+    first = _watcher_high(p, d, clock, "hang on box-a chip 25 at 1609", key="hang:box-a:202612141609")
+    assert [e["id"] for e in highfold.screen(p.db, p.config(), [_ev(p, first)], now)] == [first]
+    _after_turn(p, d, [first], decided=False)
+    second = _watcher_high(p, d, clock, "hang on box-a chip 27 at 1628", key="hang:box-a:202612141628")
+    assert [e["id"] for e in highfold.screen(p.db, p.config(), [_ev(p, second)], now + 60)] == [second], \
+        "a new key must wake a turn"
+    _after_turn(p, d, [second], decided=False)
+    stepped = _watcher_high(p, d, clock, "hang on box-a chip 31 at 1635", key="hang:box-a:202612141628", episode="job-2")
+    assert [e["id"] for e in highfold.screen(p.db, p.config(), [_ev(p, stepped)], now + 100)] == [stepped], \
+        "a new episode of a seen key must wake"
+    again = _watcher_high(p, d, clock, "hang on box-a chip 30 at 1650", key="hang:box-a:202612141628")
+    assert highfold.screen(p.db, p.config(), [_ev(p, again)], now + 120) == [], "the same key is a repeat"
+    u1 = _watcher_high(p, d, clock, "unkeyed hang on box-a at 1609")
+    _after_turn(p, d, [u1], decided=False)
+    u2 = _watcher_high(p, d, clock, "unkeyed hang on box-a at 1628")
+    assert highfold.screen(p.db, p.config(), [_ev(p, u2)], now + 150) == [], "an unkeyed repeat still folds"
+
+
+def _ev(p, event_id):
+    r = p.db.one("SELECT id, kind, severity, source, task, ts FROM events WHERE id=?", (event_id,))
+    return dict(r)
