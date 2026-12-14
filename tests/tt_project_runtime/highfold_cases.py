@@ -441,6 +441,8 @@ def test_a_keyed_watcher_observation_with_a_new_key_is_never_folded_as_a_repeat(
     _after_turn(p, d, [u1], decided=False)
     u2 = _watcher_high(p, d, clock, "unkeyed hang on box-a at 1628")
     assert highfold.screen(p.db, p.config(), [_event_of(p, u2)], now + 150) == [], "an unkeyed repeat still folds"
+    d.observe("daemon:gap", "gap since 10", "high", repeat=True, key="gap:10")
+    assert p.db.one("SELECT data FROM events WHERE source='daemon:gap'")["data"] is None, "only a watcher's key is kept"
 
 
 def _event_of(p, event_id):

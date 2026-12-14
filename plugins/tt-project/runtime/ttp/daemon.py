@@ -11586,7 +11586,7 @@ class Daemon:
             except Exception:   # a screen failure wakes as before
                 under = None
             data = {"pinned": True} if pin and hint in SEVERITY_RANK else {}
-            if key:   # the key and episode name the condition: the repeat fold keeps one apart from another
+            if key and source.startswith("watcher:"):   # a watcher key names a condition: the repeat fold keeps keys apart
                 data["watch"] = [key.strip().lower(), (episode or "").strip()]
             self.p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status) VALUES(?,?,?,?,?,?,?,?)",
                         (time.time(), source, "observation", v.fingerprint, v.severity, text[:4000],
