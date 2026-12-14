@@ -234,16 +234,24 @@ def stage(version: str) -> None:
     durable_write(HOME_DIR / "lib" / STAGED, json.dumps({"version": version, "until": time.time() + STAGE_TTL_S}))
 
 
-def staged() -> Path | None:
-    """The release folder of a fresh staged release: complete, newer than lib/current, record not expired.
-    While it exists, lib/current stays where it is (`ttp setup --promote` moves it); None otherwise."""
+def stage_record() -> tuple[str, float] | None:
+    """(version, until) of the staged record as `stage` wrote it, expired or not; None when absent or unreadable."""
     try:
         rec = json.loads((HOME_DIR / "lib" / STAGED).read_text())
         v, until = str(rec["version"]), float(rec["until"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
+    return (v, until) if re.fullmatch(r"\d+(\.\d+)*", v) else None
+
+
+def staged() -> Path | None:
+    """The release folder of a fresh staged release: complete, newer than lib/current, record not expired.
+    While it exists, lib/current stays where it is (`ttp setup --promote` moves it); None otherwise."""
+    if not (rec := stage_record()):
+        return None
+    v, until = rec
     d = HOME_DIR / "lib" / v
-    if not re.fullmatch(r"\d+(\.\d+)*", v) or until < time.time() or not _plugin_root(d):
+    if until < time.time() or not _plugin_root(d):
         return None
     return d if is_newer(v, runtime_version(installed() / "runtime")) else None
 

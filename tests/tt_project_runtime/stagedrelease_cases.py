@@ -136,6 +136,37 @@ def test_the_daemon_acts_when_the_staged_release_is_older_than_its_harness(env, 
     assert _current_name(env) == __version__
 
 
+def _release_alerts(p):
+    return p.db.q("SELECT ref, text, severity FROM messages WHERE kind='alert' AND ref LIKE 'release-%'")
+
+
+def test_a_selector_kept_on_an_older_release_by_a_fresh_stage_raises_no_alert(env, monkeypatch, tmp_path):
+    p, d, _ = _staged_daemon(env, monkeypatch, tmp_path)
+    d.check_older_release()
+    assert _current_name(env) == "0.0.1" and not _release_alerts(p)
+
+
+def test_a_selector_moved_after_the_stage_hold_expired_reads_as_a_repair_not_a_replacement(env, monkeypatch, tmp_path):
+    from ttp import __version__, release
+    p, d, lib = _staged_daemon(env, monkeypatch, tmp_path)
+    (lib / release.STAGED).write_text(json.dumps({"version": __version__, "until": time.time() - 1}))
+    d.check_older_release()
+    note = _release_alerts(p)
+    assert _current_name(env) == __version__ and [m["ref"] for m in note] == ["release-stage-expired"]
+    assert note[0]["severity"] == "low" and "stage hold" in note[0]["text"] and "expired" in note[0]["text"]
+    assert "had replaced" not in note[0]["text"] and "Nothing was replaced or downgraded" in note[0]["text"]
+
+
+def test_a_selector_older_with_no_stage_behind_it_still_alerts_as_a_replacement(env, monkeypatch, tmp_path):
+    from ttp import __version__, release
+    p, d, lib = _staged_daemon(env, monkeypatch, tmp_path)
+    (lib / release.STAGED).unlink()        # an older plugin's plain setup clears the record as it replaces lib/current
+    d.check_older_release()
+    note = _release_alerts(p)
+    assert _current_name(env) == __version__ and [m["ref"] for m in note] == ["release-restored"]
+    assert "An older tt-project (0.0.1" in note[0]["text"] and "had replaced the installed release" in note[0]["text"]
+
+
 def test_prune_keeps_the_staged_release_by_name(tmp_path, monkeypatch):
     from ttp import release
     lib, _ = _lib(tmp_path, monkeypatch, ["0.4.1", "0.4.2", "0.4.3"], "0.4.1")
