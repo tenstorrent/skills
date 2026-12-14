@@ -426,23 +426,23 @@ def test_a_keyed_watcher_observation_with_a_new_key_is_never_folded_as_a_repeat(
     d.cfg = p.config()
     now = time.time()
     first = _watcher_high(p, d, clock, "hang on box-a chip 25 at 1609", key="hang:box-a:202612141609")
-    assert [e["id"] for e in highfold.screen(p.db, p.config(), [_ev(p, first)], now)] == [first]
+    assert [e["id"] for e in highfold.screen(p.db, p.config(), [_event_of(p, first)], now)] == [first]
     _after_turn(p, d, [first], decided=False)
     second = _watcher_high(p, d, clock, "hang on box-a chip 27 at 1628", key="hang:box-a:202612141628")
-    assert [e["id"] for e in highfold.screen(p.db, p.config(), [_ev(p, second)], now + 60)] == [second], \
+    assert [e["id"] for e in highfold.screen(p.db, p.config(), [_event_of(p, second)], now + 60)] == [second], \
         "a new key must wake a turn"
     _after_turn(p, d, [second], decided=False)
     stepped = _watcher_high(p, d, clock, "hang on box-a chip 31 at 1635", key="hang:box-a:202612141628", episode="job-2")
-    assert [e["id"] for e in highfold.screen(p.db, p.config(), [_ev(p, stepped)], now + 100)] == [stepped], \
+    assert [e["id"] for e in highfold.screen(p.db, p.config(), [_event_of(p, stepped)], now + 100)] == [stepped], \
         "a new episode of a seen key must wake"
     again = _watcher_high(p, d, clock, "hang on box-a chip 30 at 1650", key="hang:box-a:202612141628")
-    assert highfold.screen(p.db, p.config(), [_ev(p, again)], now + 120) == [], "the same key is a repeat"
+    assert highfold.screen(p.db, p.config(), [_event_of(p, again)], now + 120) == [], "the same key is a repeat"
     u1 = _watcher_high(p, d, clock, "unkeyed hang on box-a at 1609")
     _after_turn(p, d, [u1], decided=False)
     u2 = _watcher_high(p, d, clock, "unkeyed hang on box-a at 1628")
-    assert highfold.screen(p.db, p.config(), [_ev(p, u2)], now + 150) == [], "an unkeyed repeat still folds"
+    assert highfold.screen(p.db, p.config(), [_event_of(p, u2)], now + 150) == [], "an unkeyed repeat still folds"
 
 
-def _ev(p, event_id):
+def _event_of(p, event_id):
     r = p.db.one("SELECT id, kind, severity, source, task, ts FROM events WHERE id=?", (event_id,))
     return dict(r)
