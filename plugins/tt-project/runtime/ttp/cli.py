@@ -17955,7 +17955,7 @@ def ttp_parser():
                         "a repeat, on one line `note for PROJECT not sent: ...`")
     s.add_argument("--reply", metavar="FP",
                    help="answer note FP (its `[note <fp>]`) from another project, over the route it came by, "
-                        "even when that project is not in `ttp list`")
+                        "even when that project is not in `ttp list`; a repeat exits 3 as with --to")
     s.add_argument("--severity", choices=["low", "normal", "high"], default="normal",
                    help="with --to: the severity of the event the other project's coordinator gets")
     s.add_argument("--urgent", action="store_true",
