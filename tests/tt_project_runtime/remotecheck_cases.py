@@ -2943,6 +2943,23 @@ def test_busy_checks_spill_to_one_host_of_a_machine_with_several_hosts(env, tmp_
     assert checkspill.kept_off(checkspill.spill_off_add("", "host-b", False)) == {"host-b"}
 
 
+def test_spill_pre_run_hook_gets_the_project_folder_so_its_ttp_calls_find_the_project(env, tmp_path, monkeypatch):
+    """The pre-run hook runs from the project root with TTP_PROJECT naming the project's folder, as a run's does:
+    a `ttp` call in it reads that project and creates no <root>/<name>/tt-project folder."""
+    from ttp import checkspill
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    seen = tmp_path / "hook.seen"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f'#!/bin/sh\necho "$TTP_PROJECT" > {seen}\n'
+                    f'TTP_TASK=7 "{sys.executable}" "{TTP}" lock --probe --json rig >> {seen} || exit 3\n')
+    hook.chmod(0o755)
+    p.set_config("checks.spill_pre_cmd", str(hook))
+    assert checkspill.pre_check(p, p.config(), "check-host-a") == "", seen.read_text() if seen.exists() else ""
+    folder, probe = seen.read_text().split("\n", 1)
+    assert folder == str(p.base) and json.loads(probe)["free"], seen.read_text()
+    assert not (p.root / p.name).exists(), "no stray project folder under the root"
+
+
 def test_spill_pre_run_hook_decides_per_host_go_skip_or_error(env, tmp_path, monkeypatch):
     """checks.spill_pre_cmd (none by default): run here with the host as its last argument before a run spills
     there. Exit 0 lets the run go; 75 skips the host for now; any other exit is an error, told, and the host is
