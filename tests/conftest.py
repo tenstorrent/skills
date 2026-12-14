@@ -345,6 +345,19 @@ def _sudo_fence() -> str:
 TOOL_STUBS = ("tt-device-mcp", "tt-smi", "ipmitool")   # tools that reach a real device or a host's power state
 
 
+SSH_TOOLS = ("ssh", "scp")   # tools that reach a remote host, and read the account's own ssh config
+
+
+def ssh_stub(name: str = "ssh", up: bool = False) -> str:
+    """The stand-in script for an ssh client: a host that does not answer (exit 255, ssh's own error), or with
+    `up` one that answers: `true` passes and any other remote command fails (exit 1). Contacts nothing."""
+    act = ('[ "$*" = true ] && exit 0; exit 1' if up
+           else f'echo "{name}: connect to host $host port 22: Connection timed out" >&2; exit 255')
+    return ("#!/bin/sh\n"
+            "while [ $# -gt 0 ]; do case $1 in -o) shift 2;; -*) shift;; *) break;; esac; done\n"
+            f"host=$1; shift\n{act}\n")
+
+
 def _tool_stubs() -> str:
     """No test, and no process a test starts, reaches a real device broker, card tool or BMC tool: a folder
     of stubs for TOOL_STUBS goes first on PATH for the whole session (and is put back before every test), each
@@ -358,19 +371,23 @@ def _tool_stubs() -> str:
             f.write(f"#!/bin/sh\necho \"{name}: refused: the tt-project test suite never runs the real tool "
                     "(tests/conftest.py); put a stub first on PATH\" >&2\nexit 97\n")
         os.chmod(os.path.join(root, name), 0o755)
+    for name in SSH_TOOLS:
+        with open(os.path.join(root, name), "w") as f:
+            f.write(ssh_stub(name))
+        os.chmod(os.path.join(root, name), 0o755)
     atexit.register(shutil.rmtree, root, True)
     return root
 
 
 def _assert_tools_stubbed(stub_dir: str) -> None:
-    """Each tool in TOOL_STUBS resolves into the stub folder (the broker's must; card and BMC tools may be the
+    """Each tool in TOOL_STUBS and SSH_TOOLS resolves into the stub folder (card and BMC tools may be the
     host-state stand-ins that sit beside it), else the run fails before a test can reach the real one."""
     import shutil
     own = os.path.realpath(stub_dir)
     beside = {own, os.path.realpath(os.path.join(_HOST_STORE, "bin"))} if _HOST_STORE else {own}
-    for name in TOOL_STUBS:
+    for name in (*TOOL_STUBS, *SSH_TOOLS):
         found = shutil.which(name)
-        if not found or os.path.realpath(os.path.dirname(found)) not in ({own} if name == "tt-device-mcp" else beside):
+        if not found or os.path.realpath(os.path.dirname(found)) not in (beside if name in ("tt-smi", "ipmitool") else {own}):
             pytest.exit(f"tests/conftest.py: {name} resolves to {found}, not a stub of this session: no test may reach it", 2)
 
 _SUDO_FENCE = _sudo_fence()

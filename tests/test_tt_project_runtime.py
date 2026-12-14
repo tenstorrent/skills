@@ -21198,16 +21198,12 @@ def _ready(p, tid):
 
 
 def _ssh_255(p, up=False):
-    """A stand-in `ssh` first on the probes' PATH (the harness bin): a host that does not answer
-    (exit 255, ssh's own error), or with `up` one that answers: `true` passes, any other remote
-    command fails (exit 1). No real host is contacted. Returns a probe that reaches box-a over it."""
+    """The session's stand-in `ssh` (conftest.ssh_stub) first on the probes' PATH (the harness bin): a host
+    that does not answer, or with `up` one that answers. Returns a probe that reaches box-a over it."""
+    import conftest
     b = p.harness / "bin"
     b.mkdir(parents=True, exist_ok=True)
-    act = ('[ "$*" = true ] && exit 0; exit 1' if up
-           else 'echo "ssh: connect to host $host port 22: Connection timed out" >&2; exit 255')
-    (b / "ssh").write_text("#!/bin/sh\n"
-                           "while [ $# -gt 0 ]; do case $1 in -o) shift 2;; -*) shift;; *) break;; esac; done\n"
-                           f"host=$1; shift\n{act}\n")
+    (b / "ssh").write_text(conftest.ssh_stub(up=up))
     (b / "ssh").chmod(0o755)
     return "ssh -o BatchMode=yes box-a test -e /tmp/marker"
 
@@ -46802,6 +46798,18 @@ def test_an_away_from_tmp_test_gets_a_folder_outside_tmp_with_no_pytest_file_abo
     assert not [d for d in real.parents for f in ("conftest.py", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg",
                                                    "pyproject.toml", "setup.py") if (d / f).is_file()]
     assert tmp_path.is_dir()
+
+
+def test_no_test_runs_the_real_ssh_or_scp(tmp_path):
+    """ssh and scp resolve to the session's stand-ins, which answer 255 and reach no host: a probe, live check
+    or watcher that calls them by name never reads the host's own ssh config."""
+    import conftest
+    stubs = os.path.realpath(conftest._TOOL_STUBS_DIR)
+    for name in conftest.SSH_TOOLS:
+        found = shutil.which(name)
+        assert found and os.path.realpath(os.path.dirname(found)) == stubs, f"{name} resolves to {found}"
+        r = subprocess.run([name, "-o", "BatchMode=yes", "box-a", "true"], capture_output=True, text=True, timeout=30)
+        assert r.returncode == 255 and "connect to host" in r.stderr, (name, r.returncode, r.stderr)
 
 
 @pytest.mark.away_from_tmp

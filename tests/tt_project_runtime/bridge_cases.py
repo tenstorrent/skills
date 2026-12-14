@@ -182,7 +182,10 @@ def test_bridge_hold_check_lifts_the_refusing_proxy_only_on_a_clear_not_held(tmp
     import subprocess
     import pytest
     from ttp import bridge
-    if not shutil.which("ssh"):
+    # the one test that needs the real client: `ssh -G -F <scratch config>` reads no other config and connects nowhere
+    stubs = os.path.dirname(shutil.which("ssh"))
+    ssh = shutil.which("ssh", path=os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep) if d != stubs))
+    if not ssh:
         pytest.skip("no ssh client")
     home = tmp_path / "h"
     home.mkdir()
@@ -194,7 +197,7 @@ def test_bridge_hold_check_lifts_the_refusing_proxy_only_on_a_clear_not_held(tmp
     env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "SHELL": "/bin/sh"}
 
     def proxy() -> str:
-        r = subprocess.run(["ssh", "-G", "-F", str(conf), "build-a"], capture_output=True, text=True, env=env, timeout=30)
+        r = subprocess.run([ssh, "-G", "-F", str(conf), "build-a"], capture_output=True, text=True, env=env, timeout=30)
         assert r.returncode == 0, r.stderr
         return next((ln.split(None, 1)[1] for ln in r.stdout.splitlines() if ln.startswith("proxycommand ")), "")
 
