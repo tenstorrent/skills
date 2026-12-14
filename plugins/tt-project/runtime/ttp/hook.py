@@ -881,7 +881,7 @@ def _unquoted(text: str) -> str:
     return "".join(" " * (e - b) if q else text[b:e] for b, e, q in _quoted_runs(text))
 
 
-_REGEX_ADDR = r"/(?:[^/\\]|\\.)*/"
+_SED_ADDR = r"(?:\d+|\$|/(?:[^/\\]|\\.)*/)"
 _FIND_ACTION_RE = re.compile(r"-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)")
 
 
@@ -890,21 +890,29 @@ def _find_lists(argv: list[str]) -> bool:
     return os.path.basename(argv[0]) == "find" and not any(_FIND_ACTION_RE.fullmatch(a) for a in argv[1:])
 
 
+def _sed_reads(argv: list[str]) -> bool:
+    """`argv` is a `sed` that only prints a line range or a regex match (`5,9p`, `/x/,/y/p`): no in-place,
+    script-file or expression option, so its script runs nothing."""
+    if os.path.basename(argv[0]) != "sed" or any(re.match(r"-[^-]*[ife]|--(?:in-place|file|expression)", a)
+                                                  for a in argv[1:]):
+        return False
+    words = [a for a in argv[1:] if not re.fullmatch(r"-[nsuzEr]+|--(?:quiet|silent)", a)]
+    return bool(words) and bool(re.fullmatch(f"(?:{_SED_ADDR}(?:,{_SED_ADDR})?)?[pqd]", words[0])) \
+        and not any(a.startswith("-") for a in words[1:])
+
+
 def _searches(argv: list[str]) -> bool:
-    """`argv` only looks for text, whose pattern is data: `git grep` (but for a pager it runs), `sed -n` with a
-    regex address (`/x/p`, `/x/,/y/p`), `awk` with a regex program (`/x/`, `/x/ {print}`), a listing `find`."""
+    """`argv` only looks for text, whose pattern is data: `git grep` (but for a pager option, which runs one, also
+    in git's abbreviated spellings), `sed` that prints, `awk` with a regex program (`/x/`, `/x/ {print}`), a
+    listing `find`."""
     name = os.path.basename(argv[0])
     if name == "git":
-        return argv[1:2] == ["grep"] and not any(re.match(r"-[^-]*O|--open-files-in-pager", a)
-                                                 for a in argv[2:argv.index("--") if "--" in argv else None])
-    if name == "sed":
-        opts = [a for a in argv[1:] if a.startswith("-")]
-        script = next((a for a in argv[1:] if not a.startswith("-")), "")
-        return "-n" in opts and all(re.fullmatch(r"-[nEr]+", a) for a in opts) and bool(
-            re.fullmatch(_REGEX_ADDR + "(?:," + _REGEX_ADDR + ")?[pd]?", script))
+        opts = argv[2:argv.index("--") if "--" in argv else None]
+        return argv[1:2] == ["grep"] and not any(
+            re.match(r"-[^-]*O", a) or len(a) > 2 and "--open-files-in-pager".startswith(a.split("=")[0]) for a in opts)
     if name == "awk":
-        return len(argv) > 1 and bool(re.fullmatch(_REGEX_ADDR + r"(?:\s*\{\s*print(?:\s+\$\d+)?\s*\})?", argv[1]))
-    return _find_lists(argv)
+        return len(argv) > 1 and bool(re.fullmatch(r"/(?:[^/\\]|\\.)*/(?:\s*\{\s*print(?:\s+\$\d+)?\s*\})?", argv[1]))
+    return _sed_reads(argv) or _find_lists(argv)
 
 
 def _data_only(piece: str, sep: str, commands: str, after: list[str] | tuple = ()) -> bool:

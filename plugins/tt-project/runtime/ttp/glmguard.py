@@ -126,15 +126,6 @@ TAMPER = re.compile(   # an id after `$` or `${` is a value read (`export TMPDIR
     _AT + r"(?:(?:unset|export|declare|typeset|local|readonly|env|set|read|mapfile|readarray|for)\b[^;|&\n]*(?<!\w)(?<!\$)(?<!\$\{)"
     + _IDS + r"\b|printf\s+-v\s*" + _IDS + r"\b|(?:[A-Za-z_]\w*=\S*\s+)*" + _IDS + r"\+?=)"
     r"|\benv(?:\s+-\S+)*\s+-i(?:\s+(?:-[uC]\s*\S+|-\S+|[A-Za-z_]\w*=\S*))*\s+(?:--\s+)?" + _ENV_I_RUNS, re.M)
-def _sed_reads(w: list[str]) -> bool:
-    """A `sed` that only prints a line range, with no in-place, script-file or expression option."""
-    if os.path.basename(w[0]) != "sed" or any(re.match(r"-[^-]*[ifeE]|--(?:in-place|file|expression)", a) for a in w[1:]):
-        return False
-    words = [a for a in w[1:] if not re.fullmatch(r"-[nsuz]+|--(?:quiet|silent)", a)]
-    return bool(words) and bool(re.fullmatch(r"(?:(?:\d+|\$)(?:,(?:\d+|\$))?)?[pq]", words[0])) \
-        and not any(a.startswith("-") for a in words[1:])
-
-
 # A run identity unset for a test run (`env -u TTP_RUN_DIR python3 -m pytest ...`): still an edit (the run's own test
 # code would then run as no run), but a redirect with a hint, not a hand-back (UNSET_TEST_WHY)
 UNSET_FOR_TESTS = re.compile(
@@ -1808,7 +1799,7 @@ def shell_refusal(cmd: str, cwd: str, run_dir: str = "", env=None, remote: bool 
         # read-shaped only: no output redirection but to /dev/null or a stream, no `VAR=` prefix (GIT_CONFIG_*)
         if GUARD_FILE.search(line) and not TAMPER.search(line) and not re.search(r">(?!\s*(?:/dev/null|&\d))", line) \
                 and not re.search(r"(?:^|[\s;&|(])[A-Za-z_]\w*=", line) and all(
-                ok or _sed_reads(w) or hook._find_lists(w) or w[:2] == ["git", "ls-files"]
+                ok or hook._sed_reads(w) or hook._find_lists(w) or w[:2] == ["git", "ls-files"]
                 or w[0] == "sort" and all(re.fullmatch(r"-[bdfghiMnRrsuVz]+|-[kt]\S*|[^-].*", a) for a in w[1:])
                 for ok, w in zip(plain, segments)):
             return GUARD_READ_WHY
