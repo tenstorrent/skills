@@ -17108,17 +17108,10 @@ class Daemon:
             made.append(tid)
         return made
 
-    def _restores(self, label: str, arms: list[str]) -> bool:
-        """Whether a task label names a restore of this project's routing: a re-arm of one of its routing flags
-        (rearm:<flag>:<member key>), or a TT-share restore (the daemon's own or one a person links)."""
-        flag, _, key = label.partition(":")[2].partition(":")
-        return label.startswith(glmshare.DROP_KV) or (
-            label.startswith(f"{rollout.REARM_LABEL}:") and flag in arms and key.partition(":")[0] == self.p.name)
-
     def tt_share_watch(self, every_s: float = 6 * 3600) -> dict | None:
         """Every 6 h, no model call: this project's TT-model share of model-hours over the last day against the
         7 days before (glmshare.share_drop). A fall under half raises one high event a day for the coordinator,
-        naming this project's rollbacks, narrowed scopes and open re-arm or restore tasks; when none explains it, one
+        naming this project's rollbacks, recently narrowed scopes and open re-arm tasks; when none explains it, one
         task finds the cause and restores the share. The drop holds until the share is back to half its baseline."""
         now = time.time()
         if now - getattr(self, "_tt_share_checked", 0.0) < every_s:
@@ -17141,11 +17134,11 @@ class Daemon:
             got["told"] = now
             arms = [f for f in rollout.FLAGS if rollout.FLAGS[f].get("arm")]   # routing flags
             backs = [b for b in rollout.own_rollbacks(self.p.name) if b[0] in arms]
-            narrowed = [(f, s) for f in arms if (s := rollout.scope(f, self.p.name)) != "all"]
-            open_tasks = [t["id"] for t in db.q(
-                "SELECT id, status, labels FROM tasks WHERE labels LIKE '%\"rearm:%' OR labels LIKE '%\"tt_share_drop%' "
-                "ORDER BY id") if t["status"] not in TERMINAL_TASK_STATES
-                and any(self._restores(lb, arms) for lb in task_labels(t))]
+            narrowed = [(f, s) for f in arms if (s := rollout.scope(f, self.p.name)) != "all"   # narrowed since the baseline began
+                        and rollout.armed_at(self.p.name, f) >= got["since"] - 8 * 86400]
+            keys = {(f, self.p.name) for f in arms} | {(f, k) for f, k, _ in backs}
+            open_tasks = sorted(t["id"] for f, k in keys for t in self._labelled_tasks(f"{rollout.REARM_LABEL}:{f}:{k}")
+                                if t["status"] not in TERMINAL_TASK_STATES)
             task = None
             if not (backs or narrowed or open_tasks):
                 label = f"{glmshare.DROP_KV}:{int(got['since'])}"   # one restore task per drop, open or closed

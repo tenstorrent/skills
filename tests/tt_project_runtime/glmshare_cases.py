@@ -1854,21 +1854,32 @@ def _drop_event(p):
 def test_a_narrowed_scope_explains_a_share_drop_and_queues_no_restore_task(env):
     from ttp import rollout
     p, d = _drop_project(env)
-    rollout._put("project_scope", "glm_work", {p.name: "single_defect"})
+    rollout.arm("glm_work", "widen later", project=p.name, scope_to="single_defect")
     assert d.tt_share_watch()["drop"]
     text, tasks = _drop_event(p)
     assert "Narrowed here: glm_work scope single_defect" in text and not tasks
 
 
-def test_an_open_rearm_or_linked_restore_task_is_named_and_no_restore_task_is_queued(env):
-    from ttp import glmshare
+def test_a_scope_narrowed_before_the_baseline_does_not_explain_a_share_drop(env):
+    import json
+    from ttp import rollout
+    p, d = _drop_project(env)
+    rollout.arm("glm_work", "old", project=p.name, scope_to="single_defect")
+    path = rollout._home() / rollout.LEDGER
+    old = [json.loads(x) for x in path.read_text().splitlines()]
+    path.write_text("".join(json.dumps({**r, "ts": time.time() - 30 * 86400}) + "\n" for r in old))
+    assert d.tt_share_watch()["drop"]
+    text, tasks = _drop_event(p)
+    assert "Narrowed" not in text and len(tasks) == 1
+
+
+def test_an_open_rearm_task_is_named_and_no_restore_task_is_queued(env):
     p, d = _drop_project(env)
     rearm = p.db.add_task("Re-arm", "x", kind="work", labels=[f"rearm:glm_work:{p.name}"])
     other = p.db.add_task("Other project", "x", kind="work", labels=["rearm:glm_work:elsewhere"])
-    linked = p.db.add_task("Restore share", "x", kind="work", labels=[glmshare.DROP_KV])
     done = p.db.add_task("Old", "x", kind="work", labels=[f"rearm:glm_code:{p.name}"])
     p.db.update_task(done, status="done")
     assert d.tt_share_watch()["drop"]
     text, tasks = _drop_event(p)
-    assert f"Open re-arm or restore tasks: #{rearm}, #{linked}." in text and f"#{other}" not in text, text
+    assert f"Open re-arm tasks: #{rearm}." in text and f"#{other}" not in text, text
     assert not tasks

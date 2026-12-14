@@ -718,7 +718,7 @@ def drop_text(got: dict, project: str, rollbacks: list, narrowed: list, open_tas
     if narrowed:
         lines.append("Narrowed here: " + "; ".join(f"{f} scope {s}" for f, s in narrowed) + ".")
     if open_tasks:
-        lines.append("Open re-arm or restore tasks: " + ", ".join(f"#{t}" for t in open_tasks) + ".")
+        lines.append("Open re-arm tasks: " + ", ".join(f"#{t}" for t in open_tasks) + ".")
     elif rollbacks:
         lines.append("Re-arm tasks: queued by the daemon once a rollback is rollout.rearm_after_h old.")
     if task:
