@@ -17134,11 +17134,13 @@ class Daemon:
             got["told"] = now
             arms = [f for f in rollout.FLAGS if rollout.FLAGS[f].get("arm")]   # routing flags
             backs = [b for b in rollout.own_rollbacks(self.p.name) if b[0] in arms]
-            narrowed = [(f, s) for f in arms if (s := rollout.scope(f, self.p.name)) != "all"   # narrowed since the baseline began
-                        and rollout.armed_at(self.p.name, f) >= got["since"] - 8 * 86400]
-            keys = {(f, self.p.name) for f in arms} | {(f, k) for f, k, _ in backs}
-            open_tasks = sorted(t["id"] for f, k in keys for t in self._labelled_tasks(f"{rollout.REARM_LABEL}:{f}:{k}")
-                                if t["status"] not in TERMINAL_TASK_STATES)
+            narrowed = [(f, s, ts) for f in arms if (s := rollout.scope(f, self.p.name)) != "all"
+                        and (ts := rollout.narrowed_at(self.p.name, f)) >= got["since"] - 8 * 86400]   # since the baseline began
+            wanted = {f"{rollout.REARM_LABEL}:{f}:{k}" for f in arms for k in {self.p.name} | {k for g, k, _ in backs if g == f}}
+            open_tasks = [t["id"] for t in db.q(
+                "SELECT id, status, labels FROM tasks WHERE labels LIKE '%\"rearm:%' OR labels LIKE ? ORDER BY id",
+                (f'%"{glmshare.DROP_KV}:%',)) if t["status"] not in TERMINAL_TASK_STATES
+                and any(x in wanted or x.startswith(f"{glmshare.DROP_KV}:") for x in task_labels(t))]
             task = None
             if not (backs or narrowed or open_tasks):
                 label = f"{glmshare.DROP_KV}:{int(got['since'])}"   # one restore task per drop, open or closed

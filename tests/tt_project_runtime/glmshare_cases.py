@@ -1881,5 +1881,26 @@ def test_an_open_rearm_task_is_named_and_no_restore_task_is_queued(env):
     p.db.update_task(done, status="done")
     assert d.tt_share_watch()["drop"]
     text, tasks = _drop_event(p)
-    assert f"Open re-arm tasks: #{rearm}." in text and f"#{other}" not in text, text
+    assert f"Open re-arm or restore tasks: #{rearm}." in text and f"#{other}" not in text, text
     assert not tasks
+
+
+def test_a_plain_rearm_keeps_an_old_narrowing_from_explaining_a_drop_and_an_open_restore_task_is_not_doubled(env):
+    import json
+    from ttp import glmshare, rollout
+    p, d = _drop_project(env)
+    rollout.arm("glm_work", "old", project=p.name, scope_to="single_defect")
+    path = rollout._home() / rollout.LEDGER
+    old = [json.loads(x) for x in path.read_text().splitlines()]
+    path.write_text("".join(json.dumps({**r, "ts": time.time() - 30 * 86400}) + "\n" for r in old))
+    rollout.stop_project("glm_work", p.name, "worse")
+    rollout.arm("glm_work", "fixed", project=p.name)              # no --scope: the old narrowing stays set
+    assert rollout.scope("glm_work", p.name) == "single_defect" and rollout.armed_at(p.name, "glm_work") > time.time() - 60
+    assert d.tt_share_watch()["drop"]
+    text, (task,) = _drop_event(p)
+    assert "Narrowed" not in text and f"#{task['id']}" in text
+    p.db.set_kv(glmshare.DROP_KV, None)                           # the share recovered and fell again: a new drop
+    d._tt_share_checked = 0
+    assert d.tt_share_watch()["drop"]
+    text, tasks = _drop_event(p)
+    assert len(tasks) == 1 and f"Open re-arm or restore tasks: #{task['id']}." in text

@@ -456,6 +456,12 @@ def armed_at(project: str, *flags: str) -> float:
                 if r.get("op") == "project_arm" and _key(r) == project), default=0.0)
 
 
+def narrowed_at(project: str, flag: str) -> float:
+    """When the terminal last re-armed `project` for `flag` with a narrower scope (0: never)."""
+    return max((float(r.get("ts") or 0) for r in ledger(flag) if r.get("op") == "project_arm" and _key(r) == project
+                and r.get("scope") not in (None, "", "all")), default=0.0)
+
+
 def _key(r: dict) -> str:
     """A project ledger record's rollback key: `<project>:<model>` when it names a model, else the project."""
     return f"{r.get('project')}:{r['model']}" if r.get("model") else str(r.get("project"))
