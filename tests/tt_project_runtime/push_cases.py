@@ -1522,11 +1522,11 @@ def test_a_push_batch_and_the_queue_publish_to_main_only_with_allow_protected_pu
     p.set_config("delivery.push_branch", "origin/main")
     before = _git_out(origin, "rev-parse", "main")
     heads = [_entry(repo, "e1", {"f1.txt": "1\n"})]
-    assert "allow_protected_push_branch" in pushq._refusal(p, "origin", "main")
+    assert "allow_protected_push_branch" in pushq._approval_refusal(p, "origin", "main")
     rc, m = _run_batch(p, _batch_marker(p, heads, target="origin/main"), monkeypatch)
     assert rc == 2 and _statuses(m) == ["refused"] and _git_out(origin, "rev-parse", "main") == before, m
     p.set_config("delivery.allow_protected_push_branch", True)
-    assert pushq._refusal(p, "origin", "main", True) == "" and pushq._refusal(p, "origin", "HEAD", True)
+    assert pushq._approval_refusal(p, "origin", "main", True) == "" and pushq._approval_refusal(p, "origin", "HEAD", True)
     # The checks still run on the batch.
     bad = [_entry(repo, "e2", {"broken.txt": "x\n"})]
     rc, m = _run_batch(p, _batch_marker(p, bad, bid="b2", target="origin/main"), monkeypatch)
@@ -3900,7 +3900,7 @@ def test_a_push_batch_records_a_commit_it_drops_on_a_landing_that_resolved_a_con
         pushq._dropped_told(p.db, {"id": bid}, m)
     [ev] = p.db.q("SELECT * FROM events WHERE kind=?", (pushq.DROPPED_EVENT,))
     assert ev["status"] == "queued" and ev["fingerprint"] == f"{pushq.DROPPED_EVENT}:b1:{a}", ev
-    assert f"push batch b1 left out commit {pushq._short(a)}" in ev["text"] and "notes.txt" in ev["text"], ev["text"]
+    assert f"push batch b1 left out commit {pushq._short_sha(a)}" in ev["text"] and "notes.txt" in ev["text"], ev["text"]
     pushq._dropped_told(p.db, {"id": "b1"}, {"results": [None, {"detail": None}, {"detail": {
         "dropped_as_resolved": ["x", {"files": []}]}}]})    # torn or foreign rows are skipped
     assert len(p.db.q("SELECT * FROM events WHERE kind=?", (pushq.DROPPED_EVENT,))) == 1
@@ -4397,14 +4397,14 @@ def test_an_independent_approval_starts_a_train_at_once_through_the_gap_and_the_
     assert [r["id"] for r in got] == [alone, routine] and "share no file with an earlier unlanded one" in why \
         and "1 more ride in the train" in why, why
     stacked = _pq_alone(s, "feature.txt", text="another feature\n")   # same file as the earlier ones
-    assert pushq.fast_ids(s.p, pushq._approved(s.p.db, "origin/proj"),
+    assert pushq.fast_ids(s.p, pushq._approved_rows(s.p.db, "origin/proj"),
                           pushq._tracking_tip(s.p, "origin", "proj")) == {alone}, "overlap never goes fast"
     p2 = _pq_alone(s, "feature.txt", priority=2, text="a p2 fix\n")
     got, why = pushq.due(s.p, now)
     assert [r["id"] for r in got] == [p2, alone, routine, stacked] and "priority 1-2" in why, \
         "priority first, then the independent one; the routine ones ride in the train"
     tip = pushq._tracking_tip(s.p, "origin", "proj")
-    assert alone not in pushq.fast_ids(s.p, pushq._approved(s.p.db, "origin/proj"), tip, skip={alone}), \
+    assert alone not in pushq.fast_ids(s.p, pushq._approved_rows(s.p.db, "origin/proj"), tip, skip={alone}), \
         "an approval already tried on a failing tip is never fast"
     s.p.db.x("DELETE FROM push_queue WHERE id IN (?,?)", (alone, p2))
     assert pushq.due(s.p, now)[0] == [], "the routine ones still wait for the gap"
@@ -4477,19 +4477,19 @@ def test_a_stream_of_priority_two_approvals_cannot_keep_an_old_priority_three_on
     hot = _pq_review(s, priority=1)[1]
     got = [r["id"] for r in pushq.due(s.p, now)[0]]
     assert got == [hot, old], got
-    assert [r["aged_priority"] for r in pushq._approved(s.p.db, "origin/proj", now, 3600)][:2] == [1, 2]
+    assert [r["aged_priority"] for r in pushq._approved_rows(s.p.db, "origin/proj", now, 3600)][:2] == [1, 2]
     # Priority 4 needs two periods; push_age_s 0 turns aging off.
     s.p.db.x("DELETE FROM push_queue WHERE id IN (?,?)", (hot, old))
     four = _pq_review(s, priority=4)[1]
     for age, rank in ((3599, 4), (3600, 3), (7200, 2), (10 ** 6, 2)):
         s.p.db.x("UPDATE push_queue SET created=? WHERE id=?", (now - age, four))
-        [r] = [r for r in pushq._approved(s.p.db, "origin/proj", now, 3600) if r["id"] == four]
+        [r] = [r for r in pushq._approved_rows(s.p.db, "origin/proj", now, 3600) if r["id"] == four]
         assert (r["priority"], r["aged_priority"]) == (4, rank), age
         assert (pushq._prio(r) <= pushq.FAST_PRIORITY) == (rank == 2)
-    [r] = [r for r in pushq._approved(s.p.db, "origin/proj", now, 0) if r["id"] == four]
+    [r] = [r for r in pushq._approved_rows(s.p.db, "origin/proj", now, 0) if r["id"] == four]
     assert r["aged_priority"] == 4, "push_age_s 0: no aging"
     s.p.db.x("UPDATE push_queue SET created=? WHERE id=?", (now + 7200, four))   # a clock step back
-    [r] = [r for r in pushq._approved(s.p.db, "origin/proj", now, 3600) if r["id"] == four]
+    [r] = [r for r in pushq._approved_rows(s.p.db, "origin/proj", now, 3600) if r["id"] == four]
     assert r["aged_priority"] == 4, "a future approval time never makes it worse or better"
     s.p.set_config("delivery.push_age_s", 0)
     s.p.db.x("UPDATE push_queue SET created=? WHERE id=?", (now - 10 ** 6, four))
@@ -4514,9 +4514,9 @@ def test_an_approval_sent_back_by_a_conflict_keeps_its_lead_over_an_older_peer_s
     back_task = s.p.db.one("SELECT task FROM push_queue WHERE id=?", (back,))["task"]
     s.p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated) VALUES(?,?,?,?,?,?,?)",
              (back_task, s.branch, s.head, "origin/proj", "conflict", now - 600, now - 300))
-    assert [r["id"] for r in pushq._approved(s.p.db, "origin/proj")] == [back, peer, other]
+    assert [r["id"] for r in pushq._approved_rows(s.p.db, "origin/proj")] == [back, peer, other]
     tip = pushq._tracking_tip(s.p, "origin", "proj")
-    rows = pushq._approved(s.p.db, "origin/proj")
+    rows = pushq._approved_rows(s.p.db, "origin/proj")
     assert pushq.fast_ids(s.p, rows, tip) == {other}, "the peer sharing the sent-back head's file is not fast"
     got, why = pushq.due(s.p, now)
     assert [r["id"] for r in got] == [other, back, peer], why
@@ -5826,7 +5826,7 @@ def test_approvals_waiting_with_no_batch_alarm_once_naming_what_holds_it_and_cle
     s.p.db.x("INSERT INTO push_batches(id,marker,target,started) VALUES('b','m','origin/proj',?)", (time.time(),))
     assert pushq.NO_BATCH_ALERT in [ep["key"] for ep in alerts.sweep(s.p.db)], "a batch starting clears it"
     assert not pushq.check_no_batch(s.p, d.cfg, d.alert, now=later + 1200)
-    assert "no_batch" not in pushq._state(s.p.db) and "no batch for" not in pushq.status_line(s.p)
+    assert "no_batch" not in pushq._queue_state(s.p.db) and "no batch for" not in pushq.status_line(s.p)
 
 
 def test_a_due_batch_reserves_the_next_push_turn_and_single_pushes_yield_it(env, monkeypatch):
@@ -5949,7 +5949,7 @@ def test_the_no_batch_alarm_stays_quiet_once_a_push_batch_started_or_runs(env, m
                  (time.time(),))
     monkeypatch.setattr(pushq, "schedule", start_the_batch)
     d.start_pushes()   # the start step starts the batch; the check after it sees no stall
-    assert "no_batch" not in pushq._state(s.p.db)
+    assert "no_batch" not in pushq._queue_state(s.p.db)
     assert not s.p.db.one("SELECT id FROM messages WHERE kind='alert' AND ref=?", (pushq.NO_BATCH_ALERT,))
     end = time.time()
     s.p.db.x("UPDATE push_batches SET ended=?, finalized=?, after_finalized=? WHERE id='b'", (end, end, end))
@@ -6389,7 +6389,7 @@ def test_an_after_push_failed_alert_clears_once_after_push_is_unset_not_when_the
 def test_approvals_ask_the_remote_for_its_default_branch_once_per_hour_not_once_each(env, monkeypatch):
     from ttp import pushq
     s = _pq(env, monkeypatch)
-    pushq._default_branches.clear()
+    pushq._remote_seen.clear()
     asked, real = [], pushq._git
 
     def git(p, *args, **kw):
@@ -6410,7 +6410,7 @@ def test_approvals_ask_the_remote_for_its_default_branch_once_per_hour_not_once_
     # An unreachable remote does not refuse, and is asked again only after a short pause.
     s.p.set_config("delivery.push_branch", "gone/proj")
     for _ in range(3):
-        assert pushq._refusal(s.p, "gone", "proj") == ""
+        assert pushq._approval_refusal(s.p, "gone", "proj") == ""
     assert len(asked) == 3
     assert pushq._default_branch(s.p, "gone", time.time() + pushq.DEFAULT_BRANCH_RETRY_S + 1) is None
     assert len(asked) == 4
@@ -10964,7 +10964,7 @@ def test_after_push_with_every_lagging_project_owned_pending_exits_0_with_one_lo
     p.db.x("INSERT INTO push_batches(id,marker,target,started) VALUES(?,?,?,?)",
            ('batch-test', 'marker', 'origin/topic', started))
     pages = []
-    pushq._after(p, {'id': 'batch-test'}, {'pushed_sha': DEPLOY_C, 'version': '0.5.0', 'after_push': {
+    pushq._run_after_push(p, {'id': 'batch-test'}, {'pushed_sha': DEPLOY_C, 'version': '0.5.0', 'after_push': {
         'exit': e.value.code, 'started': started, 'ended': time.time()}}, 'ok', lambda *a, **k: pages.append(a), time.time())
     assert not pages
 
@@ -10994,7 +10994,7 @@ def test_after_push_deploy_real_failure_sends_exactly_one_alert(env, tmp_path, m
     p.db.x("INSERT INTO push_batches(id,marker,target,started) VALUES(?,?,?,?)",
            ('batch-test', 'marker', 'origin/topic', started))
     pages = []
-    pushq._after(p, {'id': 'batch-test'}, {'pushed_sha': DEPLOY_C, 'version': '0.5.0', 'after_push': {
+    pushq._run_after_push(p, {'id': 'batch-test'}, {'pushed_sha': DEPLOY_C, 'version': '0.5.0', 'after_push': {
         'exit': 1, 'started': started, 'ended': time.time()}}, 'failed', lambda *a, **k: pages.append(a), time.time())
     assert not pages, 'one deploy outcome, one alert'
     assert p.db.one("SELECT id FROM events WHERE kind='after_push_failed'"), 'the coordinator still hears of it'
@@ -11004,7 +11004,7 @@ def test_after_push_deploy_real_failure_sends_exactly_one_alert(env, tmp_path, m
     # An after_push failing for another reason (no deploy alert for that commit) still pages.
     p.db.x("INSERT INTO push_batches(id,marker,target,started) VALUES(?,?,?,?)",
            ('batch-other', 'marker', 'origin/topic', started))
-    pushq._after(p, {'id': 'batch-other'}, {'pushed_sha': '1234567890abcdef', 'after_push': {
+    pushq._run_after_push(p, {'id': 'batch-other'}, {'pushed_sha': '1234567890abcdef', 'after_push': {
         'exit': 1, 'started': started, 'ended': time.time()}}, 'failed', lambda *a, **k: pages.append(a), time.time())
     assert [a[0] for a in pages] == ['after_push_failed']
 
@@ -11025,7 +11025,7 @@ def test_after_push_deploy_pending_success_does_not_page_push_queue(env, tmp_pat
     p.db.x("INSERT INTO push_batches(id,marker,target,started) VALUES(?,?,?,?)",
            ('batch-test', 'marker', 'origin/topic', now))
     pages = []
-    pushq._after(p, {'id': 'batch-test'}, {'pushed_sha': DEPLOY_C, 'version': '0.5.0',
+    pushq._run_after_push(p, {'id': 'batch-test'}, {'pushed_sha': DEPLOY_C, 'version': '0.5.0',
                  'after_push': {'exit': rc, 'started': now, 'ended': now}},
                  'ok' if rc == 0 else 'failed', lambda *a, **k: pages.append(a), now)
     assert not pages and not p.db.one("SELECT id FROM events WHERE kind='after_push_failed'")
@@ -11194,7 +11194,7 @@ def test_a_project_stuck_across_releases_is_one_alert_tracking_the_newest(env, t
         assert deploy.record(p, overview.deployed(names=['alpha', 'beta']), t)['rc'] == 1
         p.db.x("INSERT INTO push_batches(id,marker,target,started) VALUES(?,?,?,?)",
                (f'batch-{v}', 'marker', 'origin/topic', started))
-        pushq._after(p, {'id': f'batch-{v}'}, {'pushed_sha': DEPLOY_C, 'version': v, 'after_push': {
+        pushq._run_after_push(p, {'id': f'batch-{v}'}, {'pushed_sha': DEPLOY_C, 'version': v, 'after_push': {
             'exit': 1, 'started': started, 'ended': t}}, 'failed', lambda *a, **k: pages.append(a), t)
         deploy.tick(p, page, t + 1)
         deploy.tick(p, page, t + 1 + deploy.PROBE_S)
@@ -12955,8 +12955,8 @@ def test_a_review_approved_at_run_end_asks_the_remote_before_the_transaction_nev
     monkeypatch.setenv("TTP_TX_GUARD", "1")
     s = _pq(env, monkeypatch)
     s.p.db.update_task(s.code, labels=json.dumps(["pr_branch:feature/x"]))   # the remote has no such branch
-    pushq._default_branches.clear()
-    pushq._absent_seen.clear()
+    pushq._remote_seen.clear()
+    pushq._remote_seen.clear()
     asked, real = [], pushq._git
 
     def git(p, *args, **kw):
@@ -12977,13 +12977,13 @@ def test_the_remotes_default_branch_answer_survives_a_daemon_restart(env, monkey
     from ttp import pushq
     s = _pq(env, monkeypatch)
     subprocess.run(["git", "-C", str(s.origin), "symbolic-ref", "HEAD", "refs/heads/proj"], check=True)
-    pushq._default_branches.clear()
+    pushq._remote_seen.clear()
     assert pushq._default_branch(s.p, "origin") == "proj"
-    pushq._default_branches.clear()   # a restart
+    pushq._remote_seen.clear()   # a restart
     monkeypatch.setattr(pushq, "_git", lambda *a, **k: pytest.fail("asked the remote again"))
     with s.p.db.tx():
         assert pushq._default_branch(s.p, "origin") == "proj"
-        assert "the remote's default branch" in pushq._refusal(s.p, "origin", "proj")
+        assert "the remote's default branch" in pushq._approval_refusal(s.p, "origin", "proj")
     assert pushq._default_branch(s.p, "origin") == "proj"
     # Expired, a transaction reads it as unknown (refuses nothing, as an unreachable remote): never asks.
     with s.p.db.tx():
@@ -20108,7 +20108,7 @@ def _pq_fork(env, monkeypatch, cross=True, err="", on_fork=True):
     if on_fork:
         _git_out(s.path, "push", "-q", str(fork), "HEAD:refs/heads/feature-x")
     s.p.db.update_task(s.code, labels=json.dumps(["pr_branch:feature-x"]))
-    pushq._absent_seen.clear()
+    pushq._remote_seen.clear()
     ran, real = [], prhead._git
     monkeypatch.setattr(prhead, "_git", lambda repo, *a, **k: ran.append(a) or real(repo, *a, **k))
     return s, fork, log, ran
@@ -20166,9 +20166,9 @@ def test_the_push_queues_fork_check_asks_gh_nothing_when_prheads_cache_has_the_a
     s, fork, log, ran = _pq_fork(env, monkeypatch)
     monkeypatch.setenv("TTP_RUN_DIR", str(tmp_path))
     assert not pushq._absent(s.p, "origin", "feature-x", True)
-    pushq._absent_seen.clear()
+    pushq._remote_seen.clear()
     assert not pushq._absent(s.p, "origin", "feature-x", True)
-    pushq._absent_seen.clear()
+    pushq._remote_seen.clear()
     monkeypatch.setattr(prhead, "_memo", {})
     assert not pushq._absent(s.p, "origin", "feature-x", True)
     assert (tmp_path / prhead.CACHE).is_file()
@@ -20979,7 +20979,7 @@ def test_a_push_batch_settles_tests_both_sides_append_to_one_case_file_and_keeps
         __import__("ast").parse(got)
     elif case == "check_fails":
         # e1 passed alone and pushed at once; e2 meets it in the next train, where its
-        # detail names the failing checks: pushq._settle sends it to a standard conflict fix (no kept approval)
+        # detail names the failing checks: pushq._settle_batch sends it to a standard conflict fix (no kept approval)
         assert _statuses(m) == ["pushed", "requeued"], m
         rc, m = _run_batch(p, _batch_marker(p, heads[1:], bid="b2"), monkeypatch)
         assert _statuses(m) == ["conflict"], m
@@ -23218,7 +23218,7 @@ def test_an_approval_that_fixes_the_failing_tip_goes_alone_first(env, monkeypatc
                                          "ids": ["tests/test_other.py::test_a"]}})
     rows, why = pushq.due(s.p, time.time() + 10 ** 6)
     assert [r["id"] for r in rows] == [fix] and "fixes the failing tip" in why, why
-    monkeypatch.setattr(pushq, "_changed", lambda p, a, b: frozenset({"tests/test_other.py"}))
+    monkeypatch.setattr(pushq, "_changed_files", lambda p, a, b: frozenset({"tests/test_other.py"}))
     rows, why = pushq.due(s.p, time.time() + 10 ** 6)
     assert [r["id"] for r in rows] == [routine], "the first approval whose change touches the failing tests"
 
@@ -23839,7 +23839,7 @@ def test_a_batch_deploy_waits_for_the_earlier_one_and_a_newer_waiting_deploy_sup
 def test_fix_words_alone_do_not_make_an_approval_the_tip_fix(env, monkeypatch):
     from ttp import pushq
     s = _pq(env, monkeypatch)
-    monkeypatch.setattr(pushq, "_changed", lambda p, a, b: frozenset({"docs/unrelated.md"}))
+    monkeypatch.setattr(pushq, "_changed_files", lambda p, a, b: frozenset({"docs/unrelated.md"}))
     fid = s.p.db.add_task("review", "Review #9: fixes the failing tests in the web app", kind="review", origin="coordinator")
     s.p.db.update_task(fid, status="pushing")
     with s.p.db.tx():

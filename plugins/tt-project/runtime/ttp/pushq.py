@@ -297,7 +297,7 @@ DEFAULT_MIN_GAP_S = 1800        # delivery.push_min_gap_s: after a batch that di
 DEFAULT_BAD_TIP_RETRY_S = 1800  # delivery.push_bad_tip_retry_s: approvals all tried on a known-bad tip run again after this
 CLEAN_OUTCOMES = ("pushed", "landed", "nothing")   # the tip passed and the push went: no gap after these
 FAST_PRIORITY = 2               # an approval of this priority or better goes in the next batch, ahead of routine ones (fast_ids)
-DEFAULT_AGE_S = 14400           # delivery.push_age_s: an approval sorts one priority better per this many seconds waited (_approved; 0 = off)
+DEFAULT_AGE_S = 14400           # delivery.push_age_s: an approval sorts one priority better per this many seconds waited (_approved_rows; 0 = off)
 OPEN_ROWS = ("approved", "batched", "held")   # rows approved but not landed nor sent back
 # delivery.push_solo_paths: git pathspecs; a batch takes at most one routine approval whose change touches
 # them (fast ones are never held). Off by default: two prompt changes that fit a size cap alone but not
@@ -413,11 +413,12 @@ _HEX40 = re.compile(r"[0-9a-f]{40}")
 REBASE_LABEL = "push_rebase:"   # + the conflicting head: a review the daemon queued to rebase it (auto_rebase)
 REBASE_AFTER = 2                # the conflicting batch at which a review leaves batching for a rebase task
 _children: dict[str, subprocess.Popen] = {}   # batch processes this daemon started, reaped by finalize
-_default_branches: dict[tuple[str, str], tuple[float, str | None]] = {}   # (root, remote): (until, branch)
 _tip_head_seen: dict[tuple[str, str, str], Any] = {}   # (kind, tip, head): a git answer about tip..head (_remember_tip_head)
 _anc_seen: dict[tuple[str, str], bool] = {}   # (a, b): a is an ancestor of b (_ancestor); commits never change
 _recover_asked: dict[str, float] = {}         # batch id: when its remote was last asked (_recover_batch)
-_absent_seen: dict[tuple[str, str, str], tuple[float, bool, str]] = {}   # (root, remote, branch): (until, absent, why)
+# What the remote answered, until a time: (root, remote) -> (until, default branch) (_default_branch);
+# (root, remote, branch) -> (until, absent, why) (_absent)
+_remote_seen: dict[tuple[str, ...], tuple] = {}
 
 
 # settings -----------------------------------------------------------------------------------------
@@ -466,11 +467,11 @@ def _default_branch(p: Project, remote: str, now: float | None = None, ask: bool
     restarted daemon does not ask again. Inside a transaction (see _asks) only the kept answer counts."""
     now = time.time() if now is None else now
     key = (str(p.root), remote)
-    hit = _default_branches.get(key)
+    hit = _remote_seen.get(key)
     if not (hit and hit[0] > now):
         kept = p.db.kv(DEFAULT_BRANCH_KV + remote)
         if isinstance(kept, dict) and isinstance(kept.get("until"), (int, float)):
-            hit = _default_branches[key] = (kept["until"], kept.get("branch"))
+            hit = _remote_seen[key] = (kept["until"], kept.get("branch"))
     if hit and hit[0] > now:
         return hit[1]
     if not _asks(p, ask):
@@ -488,12 +489,12 @@ def _default_branch(p: Project, remote: str, now: float | None = None, ask: bool
                 found = ref[len("refs/heads/"):]
                 break
     until = now + (DEFAULT_BRANCH_RETRY_S if found is None else DEFAULT_BRANCH_TTL_S)
-    _default_branches[key] = (until, found)
+    _remote_seen[key] = (until, found)
     p.db.set_kv(DEFAULT_BRANCH_KV + remote, {"until": until, "branch": found})
     return found
 
 
-def _refusal(p: Project, remote: str, branch: str, allow: bool = False) -> str:
+def _approval_refusal(p: Project, remote: str, branch: str, allow: bool = False) -> str:
     """push.refusal for the daemon: the same rules, bounded in time. An unreachable remote does not
     refuse here: the batch asks again before it pushes, and a network blip must not fail a review.
     `allow` (push.allow_protected) lets main, master and the remote's default branch through."""
@@ -612,7 +613,7 @@ def _same_held(p: Project, st: dict, remote: str, branch: str, rows: list[dict],
     return ""
 
 
-def _state(db) -> dict:
+def _queue_state(db) -> dict:
     v = db.kv(KV) or {}
     return v if isinstance(v, dict) else {}
 
@@ -698,7 +699,7 @@ def _setup_isolate(db) -> list[str]:
     the batch (batch.Batch._run_check) treats their next setup fault on a head with entries as that head's
     failed check, so the entry search isolates the entry it follows; on the tip alone, or a pool with no free
     slot, it still holds the batch."""
-    return sorted(c for c, rec in (_state(db).get("setup") or {}).items() if isinstance(rec, dict) and rec.get("alerted"))
+    return sorted(c for c, rec in (_queue_state(db).get("setup") or {}).items() if isinstance(rec, dict) and rec.get("alerted"))
 
 
 def _flaky_told(db, st: dict, b, m: dict, now: float) -> None:
@@ -710,7 +711,7 @@ def _flaky_told(db, st: dict, b, m: dict, now: float) -> None:
     new = sorted({str(i) for f in flaky for i in f.get("ids") or []} - set(told))
     if new:
         told.update({i: now for i in new})
-        heads = sorted({_short(str(f.get("head") or "")) for f in flaky if set(map(str, f.get("ids") or [])) & set(new)})
+        heads = sorted({_short_sha(str(f.get("head") or "")) for f in flaky if set(map(str, f.get("ids") or [])) & set(new)})
         _event(db, None, FLAKY_EVENT,
                f"flaky test{'s' if len(new) > 1 else ''} in push batch {b['id']}: {', '.join(new)} failed, then passed on "
                f"one rerun at the same head ({', '.join(heads)}), so the batch went on. Queue a fix that makes "
@@ -720,7 +721,7 @@ def _flaky_told(db, st: dict, b, m: dict, now: float) -> None:
     new = sorted({str(i) for f in pre for i in f.get("ids") or []} - set(told))
     if new:
         told.update({i: now for i in new})
-        tips = sorted({_short(str(f.get("tip") or "")) for f in pre if set(map(str, f.get("ids") or [])) & set(new)})
+        tips = sorted({_short_sha(str(f.get("tip") or "")) for f in pre if set(map(str, f.get("ids") or [])) & set(new)})
         entries = sorted({str(f.get("entry")) for f in pre if set(map(str, f.get("ids") or [])) & set(new)
                           and f.get("entry") is not None})
         with_ = f"entr{'y' if len(entries) == 1 else 'ies'} {', '.join(entries)}" if entries else "the batch"
@@ -752,8 +753,8 @@ def _dropped_told(db, b, m: dict) -> None:
             files = ", ".join(map(str, x.get("files") or [])) or "its files"
             db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
                  (time.time(), "daemon", DROPPED_EVENT, fp, "normal",
-                  f"push batch {b['id']} left out commit {_short(str(x['commit']))} of entry #{r.get('id')} "
-                  f"(task {r.get('task')}) as landed by {_short(str(x.get('as') or ''))}, which resolved a conflict "
+                  f"push batch {b['id']} left out commit {_short_sha(str(x['commit']))} of entry #{r.get('id')} "
+                  f"(task {r.get('task')}) as landed by {_short_sha(str(x.get('as') or ''))}, which resolved a conflict "
                   f"in its lines of {files}; every line it adds there that the landing lacks pairs with a line the "
                   f"resolution rewrote. Check that the landed copy kept its work; if a line is lost, queue a "
                   f"task that restores it.", "queued"))
@@ -812,7 +813,7 @@ def _done_text(prev: dict, summary: str, tail: str) -> str:
     return f"{msg.strip()} ({tail})" if isinstance(msg, str) and msg.strip() else summary
 
 
-def _short(sha: str | None) -> str:
+def _short_sha(sha: str | None) -> str:
     return (sha or "?")[:7]
 
 
@@ -835,7 +836,7 @@ def _landing(row: dict, target: str, reach: dict | None, db) -> str:
     relay = f", {relay}" if relay else ""
     if row["status"] == "pushed":
         return push.landing(row["pushed_sha"], target, reach, row["version"]) + relay
-    return f"already on {target} at {_short(row['pushed_sha'])}" + push.reach_words(reach) + relay
+    return f"already on {target} at {_short_sha(row['pushed_sha'])}" + push.reach_words(reach) + relay
 
 
 def target_line(db, tz: str | None = None) -> str | None:
@@ -1208,7 +1209,7 @@ def check_approval(p: Project, task: dict, entries: Any, cfg: dict | None = None
         return bad
     if not tgt:
         return {"invalid": "no target branch: set delivery.push_branch"}
-    why = _refusal(p, *tgt, push.allow_protected(d))
+    why = _approval_refusal(p, *tgt, push.allow_protected(d))
     if why:
         return {"invalid": why}
     if not isinstance(entries, list) or not entries or not all(isinstance(e, dict) for e in entries):
@@ -1223,7 +1224,7 @@ def check_approval(p: Project, task: dict, entries: Any, cfg: dict | None = None
         except subprocess.TimeoutExpired:
             hits = []   # git hung: the batch scans the commits again before it carries them
         if hits:
-            return {"invalid": f"{_short(e['head'])}: {conflictfix.marker_refusal(hits)}", "markers": hits}
+            return {"invalid": f"{_short_sha(e['head'])}: {conflictfix.marker_refusal(hits)}", "markers": hits}
     bad, taken = _inherited_verdict(p, task, out, tip, accepted)
     if bad:
         return bad
@@ -1323,7 +1324,7 @@ def _inherited_verdict(p: Project, task: dict, out: list[dict], tip: str | None,
             tid, commits = next(iter(left.items()))
             more = f" (and from #{', #'.join(map(str, list(left)[1:]))})" if len(left) > 1 else ""
             mine = sorted(set(left) & own)
-            return {"invalid": f"{_short(head)} carries unreviewed commits from #{tid}{more}, whose latest review "
+            return {"invalid": f"{_short_sha(head)} carries unreviewed commits from #{tid}{more}, whose latest review "
                                f"failed: {'; '.join(commits[:10])}. Approve a head without them, or judge them in "
                                f"this review and, if they are sound, add \"inherited\": {sorted(left)} to its entry"
                                + (f". #{', #'.join(map(str, mine))} {'is' if len(mine) == 1 else 'are'} in this "
@@ -1340,7 +1341,7 @@ def _absent(p: Project, remote: str, branch: str, ask: bool | None = None) -> bo
     answer prefetch_remote got within ABSENT_TTL_S, else False."""
     key, now = (str(p.root), remote, branch), time.time()
     if not _asks(p, ask):
-        hit = _absent_seen.get(key)
+        hit = _remote_seen.get(key)
         return bool(hit and hit[0] > now and hit[1])
     try:
         ls = _git(p, "ls-remote", "--heads", push.push_side(p.root, remote), f"refs/heads/{branch}",
@@ -1355,7 +1356,7 @@ def _absent(p: Project, remote: str, branch: str, ask: bool | None = None) -> bo
         if on is None:
             return False
         absent = not on
-    _absent_seen[key] = (now + ABSENT_TTL_S, absent, why)
+    _remote_seen[key] = (now + ABSENT_TTL_S, absent, why)
     return absent
 
 
@@ -1381,13 +1382,13 @@ def _on_fork(p: Project, remote: str, branch: str) -> tuple[bool | None, str]:
 
 def _fork_why(p: Project, remote: str, branch: str) -> str:
     """What _absent found on the open PR's head repository for `branch`, as " (...)", or ""."""
-    hit = _absent_seen.get((str(p.root), remote, branch))
+    hit = _remote_seen.get((str(p.root), remote, branch))
     return f" ({hit[2]})" if hit and len(hit) > 2 and hit[2] else ""
 
 
 def prefetch_remote(p: Project, task: dict, cfg: dict | None = None) -> None:
     """Asks the remote, before the transaction that finishes `task`'s run opens, what deciding its
-    hand-off reads there: the default branch (a review's approval: _refusal) and whether each
+    hand-off reads there: the default branch (a review's approval: _approval_refusal) and whether each
     pr_branch label names a branch the remote lacks (check_approval, Daemon._auto_review). Bounded
     and best effort: an unanswered question reads as before, as an unreachable remote."""
     d = _delivery(p, cfg)
@@ -1425,14 +1426,14 @@ def approve(p: Project, task_id: int, run_id: int | None, approval: dict) -> lis
 
 def queued_text(task: dict, approval: dict) -> str:
     """The feed line of an approval."""
-    what = ", ".join(f"{e['branch'] or '?'} at {_short(e['head'])}" for e in approval["entries"])
+    what = ", ".join(f"{e['branch'] or '?'} at {_short_sha(e['head'])}" for e in approval["entries"])
     text = f"#{task['id']} {task['title']}: approved {what} for {approval['target']}; it goes out with the next batch"
     for note in approval.get("notes") or []:
         text += f"\n{note}"
     for head, ids in (approval.get("inherited") or {}).items():
-        text += f"\n{_short(head)} carries commits of #{', #'.join(map(str, ids))}, whose review failed; this review accepted them"
+        text += f"\n{_short_sha(head)} carries commits of #{', #'.join(map(str, ids))}, whose review failed; this review accepted them"
     for head, lines in (approval.get("added") or {}).items():
-        text += (f"\nRe-approved after a push conflict; {_short(head)} adds: "
+        text += (f"\nRe-approved after a push conflict; {_short_sha(head)} adds: "
                  + ("; ".join(lines[:20]) if lines else "no new commits"))
     return text
 
@@ -1590,7 +1591,7 @@ def _yields(db, r: dict) -> bool:
     return urgent.covers_urgent(db, db.task(r["task"]))
 
 
-def _approved(db, name: str, now: float | None = None, age_s: float = DEFAULT_AGE_S) -> list[dict]:
+def _approved_rows(db, name: str, now: float | None = None, age_s: float = DEFAULT_AGE_S) -> list[dict]:
     """The approved rows for target `name`, best aged priority first; within it an approval an earlier
     batch sent back as a conflict leads, then by age. A re-approved head would otherwise queue behind
     the newer approvals of its priority, and a peer ahead of it in the batch touching its lines sends
@@ -1613,13 +1614,13 @@ def _approved(db, name: str, now: float | None = None, age_s: float = DEFAULT_AG
 
 
 def _prio(r: dict) -> int:
-    """A row's priority for the batch order: its aged priority (_approved), else its task's (9 if none)."""
+    """A row's priority for the batch order: its aged priority (_approved_rows), else its task's (9 if none)."""
     v = r.get("aged_priority", r.get("priority"))
     return int(v if v is not None else NO_PRIORITY)
 
 
 def _sent_back(db, rows: list[dict]) -> set[int]:
-    """The ids of `rows` whose task an earlier batch sent back as a conflict (they lead: _approved)."""
+    """The ids of `rows` whose task an earlier batch sent back as a conflict (they lead: _approved_rows)."""
     tasks = {r["task"] for r in rows}
     if not tasks:
         return set()
@@ -1739,7 +1740,7 @@ def overlap_waits(p: Project, rows: list[dict], now: float, tip: str) -> tuple[d
             elif now - float(r["created"]) < DEP_WAIT_S and r["id"] not in waits:
                 waits[r["id"]] = {"task": o["task"], "head": o["head"], "why": (
                     f"review #{r['task']}'s approval waits for #{o['task']} to land {branch} "
-                    f"({_short(o['head'])}): it carries an older copy of {len(stale)} commit"
+                    f"({_short_sha(o['head'])}): it carries an older copy of {len(stale)} commit"
                     f"{'s' if len(stale) != 1 else ''} that change has since rewritten, so it is rebased onto "
                     f"that landing once")}
     return waits, before
@@ -1800,7 +1801,7 @@ def _tip_fix(p: Project, rows: list[dict], bad: dict) -> dict | None:
         return any(w in x for w in (*ids, *files)) or any(re.search(rf"\b{re.escape(n)}\b", x) for n in names)
 
     for r in rows:
-        if files and (got := _changed(p, bad["tip"], r["head"])) and files & got:
+        if files and (got := _changed_files(p, bad["tip"], r["head"])) and files & got:
             return r
         t = p.db.task(r["task"]) or {}
         texts = [str(t.get("title") or ""), str(t.get("spec") or "")]
@@ -1818,7 +1819,7 @@ def _urgent_waits(p: Project, live: str, now: float) -> None:
     db = p.db
     rows = db.q("SELECT id, task, created FROM push_queue WHERE status='approved' AND created<=?",
                 (now - URGENT_WAIT_S,))
-    st = _state(db)
+    st = _queue_state(db)
     told = [i for i in st.get("urgent_told") or [] if i in {r["id"] for r in rows}]
     new = []
     for r in rows:
@@ -1850,7 +1851,7 @@ def due(p: Project, now: float | None = None, cfg: dict | None = None, lock: boo
     the batch is full or holds one the last batch requeued untested, it waits for
     delivery.push_min_gap_s since the last one. Approvals that waited while the last batch ran, clean
     or not, start the next one as soon as it ends (not the ones it held itself). Fast approvals
-    (fast_ids: urgent, priority 1-2 or aged to it (delivery.push_age_s: _approved), or sharing no file
+    (fast_ids: urgent, priority 1-2 or aged to it (delivery.push_age_s: _approved_rows), or sharing no file
     with an earlier unlanded approval) wait for neither: they start a train at once and lead it, and
     every other approval rides in it. After a batch a
     reboot cut short its members still approved go again at once, alone and in its order (_cut_members).
@@ -1870,14 +1871,14 @@ def due(p: Project, now: float | None = None, cfg: dict | None = None, lock: boo
         _urgent_waits(p, live["id"], now)
         return [], f"batch {live['id']} is still going"
     d = _delivery(p, cfg)
-    rows = _approved(db, f"{remote}/{branch}", now, _num(d.get("push_age_s"), DEFAULT_AGE_S, float, 0))
+    rows = _approved_rows(db, f"{remote}/{branch}", now, _num(d.get("push_age_s"), DEFAULT_AGE_S, float, 0))
     if not rows:
         return [], "nothing approved"
     rows, before, waits = _free_of_waits(p, rows, now, _tracking_tip(p, remote, branch))
     if not rows:
         return [], waits
     approved = {r["id"] for r in rows}
-    st = _state(db)
+    st = _queue_state(db)
     if held := _start_held(p, st, remote, branch, rows, now, lock):
         return [], held
     picked, rows, tried = _bad_tip_order(p, st, remote, branch, rows, now, _bad_tip_retry_s(d))
@@ -1928,7 +1929,7 @@ def _free_of_waits(p: Project, rows: list[dict], now: float, tip: str) -> tuple[
     waiting, rows = [r for r in rows if r["id"] in deps], [r for r in rows if r["id"] not in deps]
     return rows, before, "; ".join(deps[r["id"]].get("why") or (
         f"review #{r['task']}'s approval waits for review #{deps[r['id']]['task']} to "
-        f"land its sent-back head {_short(deps[r['id']]['head'])}, which it is built on") for r in waiting)
+        f"land its sent-back head {_short_sha(deps[r['id']]['head'])}, which it is built on") for r in waiting)
 
 
 def _fast_lead_why(db, rows: list[dict], fast) -> str:
@@ -1981,15 +1982,15 @@ def _bad_tip_order(p: Project, st: dict, remote: str, branch: str, rows: list[di
     tried = set(bad.get("tried") or [])
     fresh = [r for r in rows if r["id"] not in tried]
     if fix := _tip_fix(p, fresh, bad):
-        return ([{**fix, "tip_fix": True}], (f"approval #{fix['id']} (review #{fix['task']}) fixes the failing tip {_short(bad['tip'])}: "
+        return ([{**fix, "tip_fix": True}], (f"approval #{fix['id']} (review #{fix['task']}) fixes the failing tip {_short_sha(bad['tip'])}: "
                 f"it goes alone first, then the rest rebuild on the new tip")), rows, tried
     if not fast_ids(p, fresh, bad["tip"]) and (fix := next((r for r in fresh if _tests_only(p, bad["tip"], r["head"])),
                                                             None)):
         return ([{**fix, "tip_fix": True}], (f"approval #{fix['id']} (review #{fix['task']}) changes only tests and "
-                f"may fix the failing tip {_short(bad['tip'])}: it goes alone at once, then the rest rebuild "
+                f"may fix the failing tip {_short_sha(bad['tip'])}: it goes alone at once, then the rest rebuild "
                 f"on the new tip")), rows, tried
     if not fresh and now < (until := _bad_until(bad, retry_s)):
-        return ([], (f"held: the tip {_short(bad['tip'])} fails its checks on its own and every approval was "
+        return ([], (f"held: the tip {_short_sha(bad['tip'])} fails its checks on its own and every approval was "
                      f"tried on it; next try {timefmt.short(until, p, now)} unless the tip or the approvals change")), rows, tried
     return None, fresh + [r for r in rows if r["id"] in tried], tried
 
@@ -2055,7 +2056,7 @@ def _cut_members(db, last: dict, rows: list[dict]) -> tuple[list[dict], str] | N
     return kept, why
 
 
-def _changed(p: Project, tip: str, head: str) -> frozenset | None:
+def _changed_files(p: Project, tip: str, head: str) -> frozenset | None:
     """The files `head` changes over its merge base with `tip` (`git diff tip...head`), cached per
     (tip, head); None when git cannot tell."""
     if ("files", tip, head) in _tip_head_seen:
@@ -2069,10 +2070,10 @@ def _changed(p: Project, tip: str, head: str) -> frozenset | None:
 
 def fast_ids(p: Project, rows: list[dict], tip: str, skip: set = frozenset(), aged: bool = True) -> set[int]:
     """The ids of `rows` (approved, same target) that go in a batch of their own at once: urgent
-    (urgent.covers_urgent), of priority FAST_PRIORITY or better (aged: _approved), or changing no file that an earlier
+    (urgent.covers_urgent), of priority FAST_PRIORITY or better (aged: _approved_rows), or changing no file that an earlier
     row still in the queue (approved, batched or held) changes. Files overlap.ignore lists
     (changesets, changelogs, manifests) do not count. A row sent back as a conflict counts as earlier
-    than every routine row of its priority or worse (it leads them: _approved), so an older peer sharing
+    than every routine row of its priority or worse (it leads them: _approved_rows), so an older peer sharing
     its files never goes ahead of it. A row git cannot read is not independent, nor is any with no
     fetched tip; rows in `skip` (already tried on a failing tip) are never fast. `aged` False: by the
     task's own priority, not the aged one (the push_solo_paths hold: _one_solo)."""
@@ -2089,7 +2090,7 @@ def fast_ids(p: Project, rows: list[dict], tip: str, skip: set = frozenset(), ag
                    f"AND target=? AND id<=? ORDER BY id", (*OPEN_ROWS, rows[0]["target"], max(r["id"] for r in rows)))
     files: dict[int, frozenset | None] = {}
     for e in earlier:
-        got = _changed(p, tip, e["head"]) if e["head"] else None
+        got = _changed_files(p, tip, e["head"]) if e["head"] else None
         files[e["id"]] = None if got is None else frozenset(f for f in got if not overlap._ignored(f, globs))
     back = _sent_back(db, rows)
     prio = {r["id"]: _prio(r) for r in rows}
@@ -2114,7 +2115,7 @@ def _one_solo(p: Project, rows: list[dict], cap: int, paths: list[str], tip: str
               fast: set = frozenset()) -> tuple[list[dict], list[dict]]:
     """Up to `cap` of `rows` in order, at most one routine one (not in `fast`) a change touching `paths`
     since it left `tip`: (taken, the touching ones left for a later batch). The oldest touching one
-    (one sent back as a conflict before any other: _approved) leads the routine part, so each waits at most one batch per older one, never behind newer ones of
+    (one sent back as a conflict before any other: _approved_rows) leads the routine part, so each waits at most one batch per older one, never behind newer ones of
     a better priority. Fast rows (by their own priority: due) are never held and lead. A row git cannot tell about counts as touching (one
     per batch is the safe side)."""
     if not paths or len(rows) < 2:
@@ -2155,7 +2156,7 @@ def _tests_only(p: Project, tip: str, head: str) -> bool:
     """`head` changes test files over `tip` and nothing else but what overlap.ignore lists (changesets,
     changelogs, manifests)."""
     globs = overlap.settings(p).get("ignore")
-    got = [f for f in _changed(p, tip, head) or () if not overlap._ignored(f, globs)]
+    got = [f for f in _changed_files(p, tip, head) or () if not overlap._ignored(f, globs)]
     return bool(got) and all(slop._is_test(f) for f in got)
 
 
@@ -2163,7 +2164,7 @@ def _known_bad(db, rows: list[dict]) -> dict | None:
     """The marker's "bad_tip" for a batch of `rows`: the tip that failed its checks on its own in
     TIP_FAILS batches in a row, with how many leading rows were not tried on it ("fresh"). The batch
     then never checks that tip alone again (batch.Batch._judge)."""
-    bad = _state(db).get("bad_tip") or {}
+    bad = _queue_state(db).get("bad_tip") or {}
     if not bad.get("tip") or int(bad.get("fails") or 0) < TIP_FAILS:
         return None
     tried = set(bad.get("tried") or [])
@@ -2174,7 +2175,7 @@ def _known_bad(db, rows: list[dict]) -> dict | None:
 
 def bad_tip_ids(db) -> list[str]:
     """The failing test ids the known-bad tip's own checks showed (sharedchecks), [] when none is known."""
-    bad = _state(db).get("bad_tip") or {}
+    bad = _queue_state(db).get("bad_tip") or {}
     if not bad.get("tip") or int(bad.get("fails") or 0) < TIP_FAILS or not isinstance(bad.get("ids"), list):
         return []
     return [str(i) for i in bad["ids"]]
@@ -2304,11 +2305,11 @@ def _batch_notes(db, rows: list[dict]) -> dict:
     m: dict = {}
     if bad := _known_bad(db, rows):
         m["bad_tip"] = bad
-    if len(rows) == 1 and rows[0].get("tip_fix") and (tb := _state(db).get("bad_tip") or {}).get("tip"):
+    if len(rows) == 1 and rows[0].get("tip_fix") and (tb := _queue_state(db).get("bad_tip") or {}).get("tip"):
         # the lone tip fix (due): its checks also run the tip's failing tests by id (batch.tip_fix_check)
         m["tip_fix"] = {"tip": tb["tip"], "cmd": tb.get("cmd"),
                         "ids": [str(i) for i in tb.get("ids") or []] if isinstance(tb.get("ids"), list) else []}
-    if (st_bad := _state(db).get("bad_tip") or {}).get("tip") and st_bad.get("tried"):
+    if (st_bad := _queue_state(db).get("bad_tip") or {}).get("tip") and st_bad.get("tried"):
         # due leaves these out of its urgent-first pick while the tip is this one: the batch never
         # stops its search for them (batch.Batch._yield_now), or the next batch would stop again
         m["yield_skip"] = {"tip": st_bad["tip"], "ids": list(st_bad["tried"])}
@@ -2336,7 +2337,7 @@ class _Changed(Exception):
 
 def _reached(db) -> None:
     """The target's remote answered (or the target changed): its unreachable count and alert end."""
-    st = _state(db)
+    st = _queue_state(db)
     if st.pop("unreachable", None) is not None:
         db.set_kv(KV, st)
 
@@ -2361,7 +2362,7 @@ def _reach_ok(p: Project, name: str, now: float | None = None) -> bool:
     hold and its alert end. A remote that answers without the branch (a misspelled delivery.push_branch)
     keeps the hold, and the coordinator hears so once (push_target_missing)."""
     db = p.db
-    st = _state(db)
+    st = _queue_state(db)
     un = st.get("unreachable")
     if not isinstance(un, dict) or un.get("target") != name or int(un.get("n") or 0) < UNREACH_AFTER:
         return True
@@ -2398,7 +2399,7 @@ def _remote_up(p: Project, name: str, now: float | None = None) -> bool:
     A remote that answers without the branch counts as up (the batch reports that itself)."""
     db = p.db
     now = time.time() if now is None else now
-    st = _state(db)
+    st = _queue_state(db)
     seen = st.get("remote") if isinstance(st.get("remote"), dict) and st["remote"].get("target") == name else {}
     if seen.get("down"):
         if now - float(seen.get("at") or 0) < REMOTE_DOWN_GAP_S:
@@ -2433,7 +2434,7 @@ def _remote_up(p: Project, name: str, now: float | None = None) -> bool:
 def _forget_moved_tip(p: Project, remote: str, branch: str) -> None:
     """Drop the failing tip once the branch has moved past it (as last fetched): that clears its alert."""
     db = p.db
-    st = _state(db)
+    st = _queue_state(db)
     bad = st.get("bad_tip") or {}
     if bad.get("tip") and (now := _tracking_tip(p, remote, branch)) and now != bad["tip"]:
         st.pop("bad_tip", None)
@@ -2448,7 +2449,7 @@ def turn_reserved(p: Project, now: float | None = None) -> bool:
     single pushes that are not urgent wait for it (push.take). The tick renews it each pass, so a dead
     daemon frees the pushes within TURN_TTL_S; it never holds them past TURN_MAX_S."""
     now = time.time() if now is None else now
-    t = _state(p.db).get("turn")
+    t = _queue_state(p.db).get("turn")
     return (isinstance(t, dict) and now - float(t.get("at") or 0) < TURN_TTL_S
             and now - float(t.get("since") or now) < TURN_MAX_S)
 
@@ -2457,7 +2458,7 @@ def reserve_turn(p: Project, now: float, off: bool = False) -> None:
     """Reserve the next push turn for the due batch, or release it (`off`). Written when it changes
     or is about to lapse, not every tick."""
     db = p.db
-    st = _state(db)
+    st = _queue_state(db)
     t = st.get("turn") if isinstance(st.get("turn"), dict) else None
     if off:
         if t is not None:
@@ -2474,7 +2475,7 @@ def _told_why(p: Project, why: str, log: Callable[[str], None]) -> None:
     """Remember why no batch started (`why`, "" once one did): a changed reason is logged once, a
     steady one never again."""
     db = p.db
-    st = _state(db)
+    st = _queue_state(db)
     if (st.get("why") or "") == why:
         return
     st["why"] = why
@@ -2489,9 +2490,9 @@ def schedule(p: Project, cfg: dict | None = None, log: Callable[[str], None] = l
     db = p.db
     if not enabled(p, cfg):
         return None
-    if (_state(db).get("bad_tip") or {}).get("tip") and (tgt := target(p)):
+    if (_queue_state(db).get("bad_tip") or {}).get("tip") and (tgt := target(p)):
         _forget_moved_tip(p, *tgt)
-    if isinstance(un := _state(db).get("unreachable"), dict) and un.get("target") != "/".join(target(p) or ()):
+    if isinstance(un := _queue_state(db).get("unreachable"), dict) and un.get("target") != "/".join(target(p) or ()):
         _reached(db)    # delivery.push_branch changed: the old remote's count and alert are over
     if not db.one("SELECT id FROM push_queue WHERE status='approved' LIMIT 1"):
         return None
@@ -2560,7 +2561,7 @@ def holding(db, task_id: int) -> tuple[bool, str] | None:
         b = db.one("SELECT marker FROM push_batches WHERE id=? AND finalized IS NULL", (row["batch"],))
         live = bool(b) and alive(Path(b["marker"]))[0]
         return live, f"push batch {row['batch']} {'running' if live else 'not running'}"
-    st = _state(db)
+    st = _queue_state(db)
     stalled = (int(st.get("deaths") or 0) >= DYING_AFTER
                or float(st.get("landing_told") or 0) >= float(row["created"]))
     return not stalled, f"push queue ({row['status']}{', stalled' if stalled else ''})"
@@ -2654,7 +2655,7 @@ def _died_db(p: Project, b: dict, m: dict, alert: Callable, why: str, now: float
         if rebooted or upgraded:
             db.x("UPDATE push_queue SET status='approved', updated=? WHERE batch=? AND status='batched'",
                  (now, b["id"]))
-            st = _state(db)
+            st = _queue_state(db)
             st.pop("backoff_until", None)
             db.set_kv(KV, st)
             cause = (f"by the {timefmt.short(rebooted, p, now)} reboot" if rebooted else
@@ -2671,7 +2672,7 @@ def _died_db(p: Project, b: dict, m: dict, alert: Callable, why: str, now: float
         db.x("UPDATE push_queue SET status='approved', tries=tries+?, updated=? WHERE batch=? AND status='batched'",
              (0 if reach else 1, now, b["id"]))
         tries = max([r["tries"] + 1 for r in rows] or [1])
-        st = _state(db)
+        st = _queue_state(db)
         if reach:
             st.pop("backoff_until", None)
             st["remote"] = {"target": str(m.get("target") or b["target"] or ""), "down": now, "at": now,
@@ -2781,13 +2782,13 @@ def _recover_batch(p: Project, b: dict, marker: Path, m: dict, now: float) -> di
                             [f"not mirrored {x}: the batch stopped after its push, before this step (a reboot?); "
                              f"not run" for x in mirrors]
     write_json(marker, m)
-    _event(p.db, None, "push_batch_recovered", f"push batch {b['id']} stopped after pushing {_short(sha)} to "
+    _event(p.db, None, "push_batch_recovered", f"push batch {b['id']} stopped after pushing {_short_sha(sha)} to "
                                                f"{b['target']}, before it wrote its outcome (a reboot?); it is on the "
                                                f"branch, so the batch counts as pushed", queued=False)
     return m
 
 
-def _settle(p: Project, tid: int, b: dict, m: dict, now: float) -> None:
+def _settle_batch(p: Project, tid: int, b: dict, m: dict, now: float) -> None:
     """Move a review on from the rows of its latest approval, inside finalize's transaction."""
     db = p.db
     task = db.task(tid)
@@ -2800,7 +2801,7 @@ def _settle(p: Project, tid: int, b: dict, m: dict, now: float) -> None:
         landed = [r for r in here if r["status"] in ("pushed", "landed")]
         _event(db, task, "push_reported",
                f"#{tid} {task['title']} ({task['status']}): batch {b['id']} " + "; ".join(
-                   f"{r['branch'] or '?'} at {_short(r['head'])}: {r['status']}" for r in here),
+                   f"{r['branch'] or '?'} at {_short_sha(r['head'])}: {r['status']}" for r in here),
                queued=bool(landed))
         return
     current = [r for r in rows if r["created"] == rows[-1]["created"]]   # one approval's rows share it
@@ -2842,13 +2843,13 @@ def _settle(p: Project, tid: int, b: dict, m: dict, now: float) -> None:
 
 def _settle_trimmed(p: Project, task: dict, b: dict, m: dict, prev: dict, summary: str, target: str,
                     r: dict, trim, trims: int) -> None:
-    """_settle for a review whose push checks failed only on prompt size caps: the change fit alone, not
+    """_settle_batch for a review whose push checks failed only on prompt size caps: the change fit alone, not
     with what landed before it. A light run trims it to fit and approves again, instead of a failed
     review and a shared-check failure."""
     db, tid = p.db, task["id"]
     d = _detail(r)
     woke = (f"the push checks `{d.get('cmd') or 'the push checks'}` failed in batch {b['id']} only on prompt "
-            f"size caps, on {r['branch'] or '?'} at {_short(r['head'])} merged onto {target}: "
+            f"size caps, on {r['branch'] or '?'} at {_short_sha(r['head'])} merged onto {target}: "
             f"{conflictfix.over_text(trim)}")
     cf = conflictfix.mark(str(r["head"] or ""), r["branch"] or "", target, str(m.get("tip") or ""), [], True,
                           trims + 1, trim=trim)
@@ -2858,12 +2859,12 @@ def _settle_trimmed(p: Project, task: dict, b: dict, m: dict, prev: dict, summar
 
 def _settle_check_failed(p: Project, task: dict, b: dict, m: dict, prev: dict, summary: str, target: str,
                     current: list[dict]) -> None:
-    """_settle for a review whose push checks failed: it fails as check_only, naming the failing tests."""
+    """_settle_batch for a review whose push checks failed: it fails as check_only, naming the failing tests."""
     db, tid = p.db, task["id"]
     r = next(r for r in current if r["status"] == "check_failed")
     d = _detail(r)
     cmd, tail = str(d.get("cmd") or "the push checks"), _tail_of(m, d)
-    text = (f"the push checks failed on {r['branch'] or '?'} at {_short(r['head'])} in batch {b['id']}: "
+    text = (f"the push checks failed on {r['branch'] or '?'} at {_short_sha(r['head'])} in batch {b['id']}: "
             f"`{cmd}`\n{tail}")
     # The review found no code fault: only the checks failed (reviewcap's area cap and the
     # coordinator's effort rules read review_failure and the failing ids).
@@ -2894,8 +2895,8 @@ def _conflict_woke(m: dict, target: str, r: dict, current: list[dict]) -> str:
             woke += f" ({tail[-300:]})"
     done = [x for x in current if x["status"] in ("pushed", "landed")]
     if done:
-        woke += "; already landed: " + ", ".join(f"{x['branch'] or '?'} at {_short(x['head'])} ({x['status']} as "
-                                                 f"{_short(x['pushed_sha'])})" for x in done)
+        woke += "; already landed: " + ", ".join(f"{x['branch'] or '?'} at {_short_sha(x['head'])} ({x['status']} as "
+                                                 f"{_short_sha(x['pushed_sha'])})" for x in done)
     return woke
 
 
@@ -2906,7 +2907,7 @@ def _approvals_sent(db, tid: int, status: str = "conflict") -> int:
 
 def _settle_conflict(p: Project, task: dict, b: dict, m: dict, prev: dict, summary: str, target: str,
                     current: list[dict]) -> None:
-    """_settle for a review that conflicted with the target: a conflict fix runs, or from its second
+    """_settle_batch for a review that conflicted with the target: a conflict fix runs, or from its second
     conflicting batch one rebase task, or past its attempts it fails."""
     db, tid = p.db, task["id"]
     r = next(r for r in current if r["status"] == "conflict")
@@ -2952,7 +2953,7 @@ def _settle_conflict(p: Project, task: dict, b: dict, m: dict, prev: dict, summa
 
 def _settle_landed(p: Project, task: dict, b: dict, m: dict, prev: dict, summary: str, target: str,
                     rows: list[dict], current: list[dict], now: float) -> None:
-    """_settle for a review whose rows all landed: it is done, with what landed and how."""
+    """_settle_batch for a review whose rows all landed: it is done, with what landed and how."""
     db, tid = p.db, task["id"]
     done = [x for x in rows if x["status"] in ("pushed", "landed")]
     last = max(done, key=lambda x: x["id"])
@@ -3021,7 +3022,7 @@ def auto_rebase(p: Project, review: dict, row: dict, target: str, woke: str) -> 
     """When a review's approved head conflicts in a second batch (REBASE_AFTER), or keeps conflicting
     after its attempts, one review task that continues it to rebase that head, on a new branch of its
     own (rebase_branch), onto the push branch's tip, resolve keeping both sides' intents and approve
-    the new head again: its id, inside _settle's transaction. None, so the review fails
+    the new head again: its id, inside _settle_batch's transaction. None, so the review fails
     to the coordinator as before, when the review is itself such a rebase or continues one, the head
     already had one, a task already continues the review, or the rolling review-task cap
     (coordinator.max_review_tasks_per_day) allows no new review now."""
@@ -3065,7 +3066,7 @@ def auto_rebase(p: Project, review: dict, row: dict, target: str, woke: str) -> 
         f'"push": [{{"branch": "{new}", "head": "<the rebased head>"}}] to approve it into the push queue again.',
         "If the conflict needs a decision about either change's intent, hand off `failed` saying what it is.",
         "Return the rebased head and the check results."])
-    rid = db.add_task(f"Rebase {branch or _short(head)} onto {target} after push conflicts (review #{review['id']})",
+    rid = db.add_task(f"Rebase {branch or _short_sha(head)} onto {target} after push conflicts (review #{review['id']})",
                       spec, kind="review", tier=tier, priority=review["priority"], origin="daemon",
                       reply_chat=review["reply_chat"],
                       budget_usd=float(((cfg.get("budget") or {}).get("task_default_usd") or {}).get(tier, DEFAULT_TASK_USD)),
@@ -3219,7 +3220,7 @@ def _apply_tip(db, st: dict, b: dict, m: dict, rows: list[dict], results: dict, 
                          "ids": sharedchecks.failing_ids(str(d.get("tail") or first.get("tail") or ""),
                                                          push.detail_one_run({**src, "cmd": cmd}))[0]}
         if fails >= TIP_FAILS and not (same and bad.get("alerted")):
-            later.append((BAD_TIP_ALERT, f"The push branch {b['target']} fails its own checks at {_short(tip)} "
+            later.append((BAD_TIP_ALERT, f"The push branch {b['target']} fails its own checks at {_short_sha(tip)} "
                                          f"(`{cmd}`) in {fails} push batches in a row. The queue no longer checks "
                                          f"that tip alone: it tries approvals not yet tried on it first, and "
                                          f"pushes them if the tip with them passes. This clears once the tip "
@@ -3234,7 +3235,7 @@ def _apply_tip(db, st: dict, b: dict, m: dict, rows: list[dict], results: dict, 
         st.pop("auth_wait", None)
     if outcome == "tip_failed" and tip and tip not in (st.get("tips_told") or []):
         st["tips_told"] = ((st.get("tips_told") or []) + [tip])[-TIPS_TOLD:]
-        _event(db, None, "push_tip_failed", f"the push branch tip {_short(tip)} of {b['target']} fails its checks: "
+        _event(db, None, "push_tip_failed", f"the push branch tip {_short_sha(tip)} of {b['target']} fails its checks: "
                                             f"`{cmd}`\n{_tail_of(m, d or first)}", queued=True, severity="high")
     return later
 
@@ -3260,7 +3261,7 @@ def _apply(p: Project, b: dict, m: dict, alert: Callable, now: float) -> None:
             return
         rows = db.q("SELECT * FROM push_queue WHERE batch=? AND status='batched' ORDER BY id", (b["id"],))
         shipped = _apply_rows(db, rows, results, m, now)
-        st = _state(db)
+        st = _queue_state(db)
         st["deaths"] = 0
         if outcome != "rejected":
             st.pop("fail_streak", None)   # a batch that got further than the last one: no same failure in a row
@@ -3270,7 +3271,7 @@ def _apply(p: Project, b: dict, m: dict, alert: Callable, now: float) -> None:
         _flaky_told(db, st, b, m, now)
         _dropped_told(db, b, m)
         if warn := push.ff_warnings(m.get("fast_forward")):
-            _event(db, None, "push_not_ff", f"push batch {b['id']} pushed {_short(sha)} to {b['target']}, but "
+            _event(db, None, "push_not_ff", f"push batch {b['id']} pushed {_short_sha(sha)} to {b['target']}, but "
                                             f"delivery.fast_forward_also or delivery.mirror_remotes did not move "
                                             f"every branch: "
                                             + "; ".join(warn), queued=True)
@@ -3299,7 +3300,7 @@ def _apply(p: Project, b: dict, m: dict, alert: Callable, now: float) -> None:
         db.set_kv(KV, st)
         later += _hold_scoped(p, b, m, now)
         for tid in dict.fromkeys(r["task"] for r in rows):
-            _settle(p, tid, b, m, now)
+            _settle_batch(p, tid, b, m, now)
         # In the transaction that finalizes the batch: a crash before it commits records them again.
         _reopen_reverted(p, shipped)
         _resolve_upstream(p, shipped, version)
@@ -3330,7 +3331,7 @@ def _hold_scoped(p: Project, b: dict, m: dict, now: float) -> list[tuple]:
     if not others:
         rest = "Nothing else was in the batch."
     elif outcome == "pushed":
-        rest = f"The rest of the batch was pushed as {_short(sha)}."
+        rest = f"The rest of the batch was pushed as {_short_sha(sha)}."
     elif outcome == "landed":
         rest = "The rest of the batch was already on the branch."
     else:
@@ -3352,11 +3353,11 @@ def _hold_scoped(p: Project, b: dict, m: dict, now: float) -> list[tuple]:
                 db.update_task(r["task"], blocked_reason=f"push held: {need}; back in the queue once `{check}` "
                                                          f"passes"[:500])
             _event(db, task, "push_held", f"#{r['task']} {r['title'] or ''}: push held in batch {b['id']}, "
-                                          f"{r['branch'] or '?'} at {_short(r['head'])} {need}", queued=False)
+                                          f"{r['branch'] or '?'} at {_short_sha(r['head'])} {need}", queued=False)
         if prev:
             continue   # the condition's alert is out already
         n = len(rows)
-        tasks = "; ".join(f"#{r['task']} {r['title'] or ''} ({r['branch'] or '?'} at {_short(r['head'])})" for r in rows)
+        tasks = "; ".join(f"#{r['task']} {r['title'] or ''} ({r['branch'] or '?'} at {_short_sha(r['head'])})" for r in rows)
         every = scopehold.probe_s(d) / MIN_S
         later.append((f"{scopehold.ALERT}:{scope}",
                       f"The push to {b['target']} was refused: the token it pushes with lacks the `{scope}` scope, "
@@ -3624,7 +3625,7 @@ def tend_own_resolves(p: Project) -> list[str]:
     return done
 
 
-def _after(p: Project, b: dict, m: dict, status: str, alert: Callable, now: float) -> None:
+def _run_after_push(p: Project, b: dict, m: dict, status: str, alert: Callable, now: float) -> None:
     """Record how the after_push step (the deploy) ended. Reviews stay done whatever it did."""
     db = p.db
     ap = m.get("after_push") if isinstance(m.get("after_push"), dict) else {}
@@ -3632,7 +3633,7 @@ def _after(p: Project, b: dict, m: dict, status: str, alert: Callable, now: floa
         if not db.conn.execute("UPDATE push_batches SET after_push=?, after_finalized=? WHERE id=? AND "
                                "after_finalized IS NULL", (status, now, b["id"])).rowcount:
             return
-        what = f"{_short(m.get('pushed_sha'))}" + (f" as {m['version']}" if m.get("version") else "")
+        what = f"{_short_sha(m.get('pushed_sha'))}" + (f" as {m['version']}" if m.get("version") else "")
         tail = ""
         since = float((m.get("after_deferred") or {}).get("deferred_since") or 0)
         if status == "ok":
@@ -3772,7 +3773,7 @@ def _tend_deferred(p: Project, folder: Path, receipt: Path, rid: str, m: dict, n
     model-free, until it ends otherwise. The receipt keeps it all, so a daemon restart keeps the retry.
     Whether it was reported."""
     ap = m.get("after_push") if isinstance(m.get("after_push"), dict) else {}
-    what = _short(m.get("pushed_sha")) + f" to {m.get('target') or '?'}"
+    what = _short_sha(m.get("pushed_sha")) + f" to {m.get('target') or '?'}"
     if newer := _newer_deploy(p, folder, m):
         m.update(status="finished", ended=now, reported=now, after_push={
             **ap, "status": "superseded", "by": newer,
@@ -3796,11 +3797,11 @@ def _tend_deferred_batch(p: Project, b: dict, marker: Path, m: dict, cfg: dict |
     ap = m.get("after_push") if isinstance(m.get("after_push"), dict) else {}
     if newer := _newer_deploy(p, p.state / batch.RECEIPTS, {"target": b["target"], "started": b["started"]},
                               batch=b["id"]):
-        _after(p, b, {**m, "after_push": {**ap, "status": "superseded", "by": newer}}, "superseded", alert, now)
+        _run_after_push(p, b, {**m, "after_push": {**ap, "status": "superseded", "by": newer}}, "superseded", alert, now)
         return True
     ep = dict(m.get("after_deferred") or {})
     ep.setdefault("deferred_since", ap.get("ended") or now)
-    what = _short(m.get("pushed_sha")) + (f" as {m['version']}" if m.get("version") else "") + f" (batch {b['id']})"
+    what = _short_sha(m.get("pushed_sha")) + (f" as {m['version']}" if m.get("version") else "") + f" (batch {b['id']})"
     told = _tell_deferral(p, ep, what, ap, now, cfg)
     if ep != m.get("after_deferred"):
         m = {**m, "after_deferred": ep}
@@ -3844,7 +3845,7 @@ def tend_receipts(p: Project, alert: Callable = lambda *a, **k: None, now: float
             m.update(status="finished", ended=now, after_push={
                 "status": "superseded", "exit": None, "started": m.get("started"), "by": newer,
                 "tail": f"stopped before it finished; {newer}'s after_push deploys a newer push of {m.get('target')}"})
-            _event(p.db, None, "after_push_superseded", f"after_push of {_short(m.get('pushed_sha'))} stopped before "
+            _event(p.db, None, "after_push_superseded", f"after_push of {_short_sha(m.get('pushed_sha'))} stopped before "
                    f"it finished; {newer}'s newer after_push of {m.get('target') or '?'} replaces it", queued=False)
             m["reported"] = now
             write_json(receipt, m)
@@ -3864,7 +3865,7 @@ def tend_receipts(p: Project, alert: Callable = lambda *a, **k: None, now: float
                             + (", and so did its one rerun" if int(m.get("tries") or 0) else "")})
         ap = m.get("after_push") if isinstance(m.get("after_push"), dict) else {}
         status = str(ap.get("status") or "failed")
-        what = _short(m.get("pushed_sha")) + f" to {m.get('target') or '?'}" + (
+        what = _short_sha(m.get("pushed_sha")) + f" to {m.get('target') or '?'}" + (
             f" (task #{m['task']})" if m.get("task") else "")
         if status == "ok" and m.get("deferred_since"):    # the one closing event of a deferral episode
             _event(p.db, None, "after_push_ok", f"deploy done after deferral: after_push of {what} succeeded, "
@@ -3901,7 +3902,7 @@ def _newer_deploy(p: Project, folder: Path, m: dict, batch: str | None = None) -
         o = read_dict(other)
         if o and o.get("id") != m.get("id") and o.get("target") == target and o.get("status") != "held" \
                 and float(o.get("started") or 0) > started:
-            return f"push {_short(o.get('pushed_sha'))}"
+            return f"push {_short_sha(o.get('pushed_sha'))}"
     try:
         row = p.db.one("SELECT id FROM push_batches WHERE target=? AND outcome='pushed' AND COALESCE(ended, started)>? "
                        "AND id IS NOT ? ORDER BY started DESC LIMIT 1", (target, started, batch))
@@ -3937,11 +3938,11 @@ def _rerun_receipt(p: Project, receipt: Path, rid: str, now: float) -> None:
                              env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
                                   "TTP_PROJECT": str(p.base)})
     except OSError as e:
-        _event(p.db, None, "after_push_failed", f"after_push of {_short(m.get('pushed_sha'))} could not run again: "
+        _event(p.db, None, "after_push_failed", f"after_push of {_short_sha(m.get('pushed_sha'))} could not run again: "
                                                 f"{e}", queued=True, severity="high")
         return
     if not deferred:    # a deferral's retries make no event each: its episode has one (_tell_deferral)
-        _event(p.db, None, "after_push_resumed", f"after_push of {_short(m.get('pushed_sha'))}: running it again "
+        _event(p.db, None, "after_push_resumed", f"after_push of {_short_sha(m.get('pushed_sha'))}: running it again "
                                                  f"({why})", queued=False)
 
 
@@ -3972,7 +3973,7 @@ def finalize(p: Project, cfg: dict | None = None, alert: Callable = lambda *a, *
                 continue
             else:
                 why = (f"failed: {str(m.get('message') or '')[:300]}" if m.get("outcome") == "error"
-                       else f"ended while pushing {_short(m['unverified'])} (a reboot, a kill or a crash), and "
+                       else f"ended while pushing {_short_sha(m['unverified'])} (a reboot, a kill or a crash), and "
                             f"{b['target']} could not be read for {RECOVER_S // MIN_S} min to tell whether it landed. "
                             f"If it did, the next batch finds the approvals on the branch, but no after_push "
                             f"ran for it" if m.get("unverified")
@@ -3997,11 +3998,11 @@ def finalize(p: Project, cfg: dict | None = None, alert: Callable = lambda *a, *
             continue
         status = ap.get("status") if ap.get("status") in AFTER_STATES else None
         if m.get("phase") == "finished" or (status and not live):
-            _after(p, b, m, status or "skipped", alert, now_)
+            _run_after_push(p, b, m, status or "skipped", alert, now_)
         elif live:
             continue
         elif m.get("outcome") != "pushed" or not _after_push_set(p, cfg):
-            _after(p, b, m, "skipped", alert, now_)   # nothing to deploy
+            _run_after_push(p, b, m, "skipped", alert, now_)   # nothing to deploy
         elif why := _cycle_held(p, cfg):     # busy, not a try: resumed once the notice is gone
             if not m.get("held_said"):
                 _event(db, None, "after_push_held", f"push batch {b['id']}: its after_push waits: {why}",
@@ -4013,7 +4014,7 @@ def finalize(p: Project, cfg: dict | None = None, alert: Callable = lambda *a, *
                 changed.append(b["id"])
             continue
         else:
-            _after(p, b, {**m, "after_push": {**ap, "status": "killed"}}, "killed", alert, now_)
+            _run_after_push(p, b, {**m, "after_push": {**ap, "status": "killed"}}, "killed", alert, now_)
         if b["id"] not in changed:
             changed.append(b["id"])
     return changed
@@ -4118,7 +4119,7 @@ def check_landing(p: Project, cfg: dict | None = None, alert: Callable = lambda 
     if now - since < hours * HOUR_S:
         return False
     tries = db.q("SELECT outcome FROM push_batches WHERE started>=? AND finalized IS NOT NULL", (since,))
-    st = _state(db)
+    st = _queue_state(db)
     if len(tries) < 2 or float(st.get("landing_told") or 0) >= since:
         return False
     st["landing_told"] = now
@@ -4169,7 +4170,7 @@ def check_no_batch(p: Project, cfg: dict | None = None, alert: Callable = lambda
     once a batch starts or no approval waits. Returns whether it alerted now."""
     now = time.time() if now is None else now
     db = p.db
-    st = _state(db)
+    st = _queue_state(db)
     oldest = db.one("SELECT MIN(created) AS t FROM push_queue WHERE status='approved'")
     stalled = (enabled(p, cfg) and oldest and oldest["t"] is not None
                and not db.one("SELECT id FROM push_batches WHERE after_finalized IS NULL LIMIT 1"))
@@ -4318,7 +4319,7 @@ def summary(p: Project, now: float | None = None, last: int = SUMMARY_LAST, db=N
     known = {x["id"]: x["reach"] for x in batches}
     if pushed:
         pushed["reach"] = known[pushed["id"]] if pushed["id"] in known else _batch_reach(db, pushed["id"])
-    st = _state(db)
+    st = _queue_state(db)
     open_ = db.q(f"SELECT id, head, created FROM push_queue WHERE status IN ({','.join('?' * len(OPEN_ROWS))}) "
                  "ORDER BY id", OPEN_ROWS)
     landed = db.one(f"SELECT COUNT(*) n FROM push_batches WHERE outcome IN ({','.join('?' * len(LANDED_OUTCOMES))}) "
@@ -4368,7 +4369,7 @@ def _next_try(p: Project, sm: dict, bad: dict, last: dict | None, now: float, db
         out.append((now + _gap_left(db or p.db, now, gap), "the last batch did not end clean (delivery.push_min_gap_s)"))
     if bad.get("tip") and {a["id"] for a in sm["approved"]} <= set(bad.get("tried") or []):
         out.append((_bad_until(bad, _bad_tip_retry_s(d)),
-                    f"every approval waiting was tried on the failing tip {_short(bad['tip'])}"))
+                    f"every approval waiting was tried on the failing tip {_short_sha(bad['tip'])}"))
     return max(out, key=lambda w: w[0])
 
 
@@ -4405,7 +4406,7 @@ def status_line(p: Project, now: float | None = None, sm: dict | None = None, db
                      f"{_age_text(now - (last['ended'] or last['started']))} ago")
     bad = sm.get("bad_tip") or {}
     if int(bad.get("fails") or 0) >= TIP_FAILS:
-        parts.append(f"the branch tip {_short(bad['tip'])} fails its own checks"
+        parts.append(f"the branch tip {_short_sha(bad['tip'])} fails its own checks"
                      + ("" if n or live else "; no try until an approval arrives"))
     if n and not live and (wait := _next_try(p, sm, bad, last, now, db))[0] > now:
         parts.append(f"next try {timefmt.short(wait[0], p, now)}: {wait[1]}")
@@ -4415,7 +4416,7 @@ def status_line(p: Project, now: float | None = None, sm: dict | None = None, db
                      + (f" {_age_text(now - lp['ended'])} ago" if lp["ended"] else "") + push.reach_words(lp.get("reach")))
         if lp["after_push"] in AFTER_WORDS and lp["after_push"] != "skipped":
             parts.append(AFTER_WORDS[lp["after_push"]])   # while it deploys, the live part says so
-    stall = (_state(db or p.db).get("no_batch") or {}) if n and not live else {}
+    stall = (_queue_state(db or p.db).get("no_batch") or {}) if n and not live else {}
     if stall.get("alerted"):   # check_no_batch: approvals wait and no batch runs
         parts.append(f"no batch for {_age_text(now - float(stall.get('since') or now))}: "
                      + "; ".join(stall.get("holds") or []))
@@ -4430,9 +4431,9 @@ def queue_entries(p: Project, sm: dict, now: float, limit: int = ENTRIES_LIMIT, 
     rows = (db or p.db).q("SELECT q.*, t.title FROM push_queue q LEFT JOIN tasks t ON t.id=q.task WHERE q.status IN "
                   f"('approved','batched','held') OR q.batch IN ({','.join('?' * len(ids)) or 'NULL'}) "
                   "ORDER BY q.id DESC LIMIT ?", (*ids, limit))
-    return [{"id": r["id"], "task": r["task"], "title": r["title"], "branch": r["branch"], "head": _short(r["head"]),
+    return [{"id": r["id"], "task": r["task"], "title": r["title"], "branch": r["branch"], "head": _short_sha(r["head"]),
              "status": r["status"], "batch": r["batch"], "tries": r["tries"], "age_s": round(now - r["created"], 1),
-             "pushed_sha": _short(r["pushed_sha"]) if r["pushed_sha"] else None, "version": r["version"]}
+             "pushed_sha": _short_sha(r["pushed_sha"]) if r["pushed_sha"] else None, "version": r["version"]}
             for r in rows]
 
 
@@ -4478,7 +4479,7 @@ def queue_text(p: Project, now: float | None = None, last: int = QUEUE_TEXT_LAST
         if b.get("landing"):
             what = b["landing"]
         elif b["pushed_sha"]:
-            what += f" {_short(b['pushed_sha'])}" + (f" as {b['version']}" if b["version"] else "")
+            what += f" {_short_sha(b['pushed_sha'])}" + (f" as {b['version']}" if b["version"] else "")
         checks = (f", checks {b['check_runs']} run{'s' if b['check_runs'] != 1 else ''}"
                   + (f" in {b['check_s']:.0f} s" if b["check_s"] is not None else "")) if b["check_runs"] is not None else ""
         deploy = AFTER_WORDS.get(b["after_push"], b["after_push"]) if b["after_push"] else (

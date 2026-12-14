@@ -59,7 +59,7 @@ TIP_TIMEOUT_S = 900.0  # checks.shared_tip_timeout_s: the bound on rerunning the
 TIP_KEY = "shared_tip_checks"   # kv: {key: {tip, ids, at}} of the tip reruns started (Daemon._tip_check)
 PUSH_PENDING = ("approved", "batched", "held")   # push queue rows not settled yet
 KEEP_S = 7 * 86400     # failure rows kept this long
-# A review the push queue failed on its batch checks (review_failure check_only, pushq._settle):
+# A review the push queue failed on its batch checks (review_failure check_only, pushq._settle_batch):
 # the failing ids, and whether they are all of them (failing_ids).
 FAILING_KEY, COMPLETE_KEY = "failing_tests", "failing_tests_complete"
 

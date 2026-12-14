@@ -6694,7 +6694,7 @@ def test_pagesev_push_refused_block_uses_raise_blocked(env):
     """pushq's refused branch and the daemon's boot block both go through alerts.raise_blocked."""
     import inspect
     from ttp import daemon, pushq
-    assert "alerts.raise_blocked(" in inspect.getsource(pushq._settle)
+    assert "alerts.raise_blocked(" in inspect.getsource(pushq._settle_batch)
     assert "alerts.raise_blocked(" in inspect.getsource(daemon.Daemon._block_after_reboot)
     assert '"task_blocked", "high"' not in inspect.getsource(daemon.Daemon._block_after_reboot)
 

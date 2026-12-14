@@ -384,7 +384,7 @@ def on_settle(p, task: dict, kind: str, b: dict, m: dict, now: float, deploy: bo
     row = next(r for r in reversed(current) if r["status"] in hit)
     at = {"push_row": row["id"], "batch": b["id"], "head": row["head"]}
     if kind == LANDED:
-        _owner_progress(p, tid, f"landed {pushq._short(row['pushed_sha'])} on {target} (batch {b['id']})")
+        _owner_progress(p, tid, f"landed {pushq._short_sha(row['pushed_sha'])} on {target} (batch {b['id']})")
         advance(db, tid, LANDED, **at)
         if deploy:
             advance(db, tid, DEPLOY)
@@ -396,7 +396,7 @@ def on_settle(p, task: dict, kind: str, b: dict, m: dict, now: float, deploy: bo
         woke = pushq._conflict_woke(m, target, row, current) + "; rebase it in place on its own branch"
     else:
         d = pushq._detail(row)
-        woke = (f"the push checks failed on {row['branch'] or '?'} at {pushq._short(row['head'])} in batch {b['id']}: "
+        woke = (f"the push checks failed on {row['branch'] or '?'} at {pushq._short_sha(row['head'])} in batch {b['id']}: "
                 f"`{d.get('cmd') or 'the push checks'}`; log: {m.get('log') or '?'}\n{pushq._tail_of(m, d)}\n"
                 "fix it in place; its delta is reviewed again")
     if sent > int(task["max_attempts"] or pushq.DEFAULT_MAX_ATTEMPTS):
@@ -427,7 +427,7 @@ def on_after(p, b: dict, m: dict, status: str, line: str, tail: str, now: float)
             _land_done(p, task, b, m, now)
             continue
         head = next((r["head"] for r in _approvals(db, task["id"])[1] if r["batch"] == b["id"]), None)
-        named = [f for f in sorted(pushq._changed(p, m["tip"], head) or ()) if f in tail] if head and m.get("tip") else []
+        named = [f for f in sorted(pushq._changed_files(p, m["tip"], head) or ()) if f in tail] if head and m.get("tip") else []
         pushq._event(db, task, "carry_deploy_failed", f"#{task['id']} {task['title']}: {line}"
                      + (f"; the log names {', '.join(named[:10])} from its change" if named else ""), queued=True)
         if named:

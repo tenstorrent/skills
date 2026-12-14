@@ -6,7 +6,7 @@ stopped for another reason), when both sides changed the same Python function or
 light fix that did not end in a new approval: then the daemon queues the standard run at once, with
 no coordinator turn.
 
-pushq._settle marks the review's result with `conflict_fix` (mark); the daemon's dispatch picks the
+pushq._settle_batch marks the review's result with `conflict_fix` (mark); the daemon's dispatch picks the
 tier (tier_for) and records `conflict_fix` in the run's note; the run's end reads that note
 (escalation) to keep the attempt and requeue a failed light fix at standard.
 

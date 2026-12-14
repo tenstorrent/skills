@@ -1322,7 +1322,7 @@ def approved_heads_may_push(cfg: dict) -> bool:
 # that did not end clean, not before push_min_gap_s passed since it ended unless it is full, priority
 # 1-2 or they waited it out; a batch, one train, takes every approval due, push_batch_max caps none)
 # push_age_s: an approval sorts one priority better per this many seconds waited, never past priority 2
-# (pushq._approved; 0 = off), so a stream of priority 1-2 approvals cannot starve a routine one.
+# (pushq._approved_rows; 0 = off), so a stream of priority 1-2 approvals cannot starve a routine one.
 # push_bad_tip_retry_s (above 0): approvals all tried on a push branch tip that fails its own checks run again
 # after this (an approval changing only tests goes at once); with none waiting nothing checks it again.
 # and then runs after_push (commands like push_checks), killed after after_push_timeout_s.

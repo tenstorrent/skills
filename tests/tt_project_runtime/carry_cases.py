@@ -119,7 +119,7 @@ def _pushing(p, status="pushed", batch="b1", after_push=None, n=0, **kw):
 
 def _settle_it(p, t, b, m=None):
     from ttp import pushq
-    pushq._settle(p, t["id"], b, {"log": "/tmp/l", "tip": "c" * 40, **(m or {})}, 2000.0)
+    pushq._settle_batch(p, t["id"], b, {"log": "/tmp/l", "tip": "c" * 40, **(m or {})}, 2000.0)
     return p.db.task(t["id"]), carry_phase(p, t)
 
 
@@ -153,9 +153,9 @@ def test_a_landed_carry_task_waits_for_its_deploy_and_the_after_push_outcome_fin
     t, b = _pushing(p)
     got, phase = _settle_it(p, t, b)
     assert (got["status"], phase) == ("pushing", "deploy"), "the batch's deploy step follows"
-    pushq._after(p, b, {"pushed_sha": "b" * 40, "after_push": {}}, "ok", lambda *a, **k: None, 3000.0)
+    pushq._run_after_push(p, b, {"pushed_sha": "b" * 40, "after_push": {}}, "ok", lambda *a, **k: None, 3000.0)
     assert (p.db.task(t["id"])["status"], carry_phase(p, t)) == ("done", "done")
-    pushq._after(p, b, {"pushed_sha": "b" * 40, "after_push": {}}, "ok", lambda *a, **k: None, 3001.0)
+    pushq._run_after_push(p, b, {"pushed_sha": "b" * 40, "after_push": {}}, "ok", lambda *a, **k: None, 3001.0)
     assert len(p.db.q("SELECT id FROM events WHERE task=? AND kind='task_done'", (t["id"],))) == 1, "once"
 
 
@@ -165,16 +165,16 @@ def test_a_failed_deploy_raises_one_event_and_wakes_the_owner_only_when_the_log_
     p.set_config("delivery.after_push", "true")
     t, b = _pushing(p)
     _settle_it(p, t, b)
-    monkeypatch.setattr(pushq, "_changed", lambda p, tip, head: frozenset({"src/mine.py"}))
+    monkeypatch.setattr(pushq, "_changed_files", lambda p, tip, head: frozenset({"src/mine.py"}))
     monkeypatch.setattr(pushq, "_tail_of", lambda m, d=None, n=0: "boom in other.py")
-    pushq._after(p, b, {"tip": "t" * 40, "after_push": {"cmd": "deploy"}, "log": "l"}, "failed",
+    pushq._run_after_push(p, b, {"tip": "t" * 40, "after_push": {"cmd": "deploy"}, "log": "l"}, "failed",
                  lambda *a, **k: None, 3000.0)
     assert p.db.task(t["id"])["status"] == "blocked" and carry_phase(p, t) == "deploy", "not its files: no wake, no longer pushing"
     assert len(p.db.q("SELECT id FROM events WHERE task=? AND kind='carry_deploy_failed' AND status='queued'", (t["id"],))) == 1
     t2, b2 = _pushing(p, batch="b2", after_push=None)
     p.db.x("UPDATE carry_state SET phase='deploy', batch='b2' WHERE task=?", (t2["id"],))
     monkeypatch.setattr(pushq, "_tail_of", lambda m, d=None, n=0: "Traceback in src/mine.py line 3")
-    pushq._after(p, b2, {"tip": "t" * 40, "after_push": {"cmd": "deploy"}, "log": "l"}, "failed", lambda *a, **k: None, 3000.0)
+    pushq._run_after_push(p, b2, {"tip": "t" * 40, "after_push": {"cmd": "deploy"}, "log": "l"}, "failed", lambda *a, **k: None, 3000.0)
     got = p.db.task(t2["id"])
     assert got["status"] == "queued" and "src/mine.py" in (got["result"] or ""), "woken with the log"
     assert carry_phase(p, t2) == "deploy", "reconcile never moves it back"
@@ -214,7 +214,7 @@ def test_reconcile_between_approve_and_settle_lets_the_batch_end_finish_the_task
     p.set_config("delivery.after_push", "true")
     t, b = _pushing(p, "pushed")
     assert carry.reconcile(p.db) == [(t["id"], "queued", "landed")]
-    pushq._after(p, b, {"pushed_sha": "b" * 40, "after_push": {}}, "skipped", lambda *a, **k: None, 3000.0)
+    pushq._run_after_push(p, b, {"pushed_sha": "b" * 40, "after_push": {}}, "skipped", lambda *a, **k: None, 3000.0)
     assert (p.db.task(t["id"])["status"], carry_phase(p, t)) == ("done", "done")
 
 
@@ -226,7 +226,7 @@ def test_a_task_without_carry_state_settles_as_a_review_and_a_carry_owner_is_its
     p.db.x("INSERT INTO push_batches(id, marker, target, started) VALUES('bp','m','origin/x',1.0)")
     p.db.x("INSERT INTO push_queue(task,branch,head,target,status,batch,created,updated,pushed_sha) VALUES(?,?,?,?,?,?,?,?,?)",
            (plain["id"], "ttp/t-p", "a" * 40, "origin/x", "pushed", "bp", 1.0, 1.0, "b" * 40))
-    pushq._settle(p, plain["id"], p.db.one("SELECT * FROM push_batches WHERE id='bp'"), {}, 2000.0)
+    pushq._settle_batch(p, plain["id"], p.db.one("SELECT * FROM push_batches WHERE id='bp'"), {}, 2000.0)
     got = p.db.task(plain["id"])
     assert got["status"] == "done" and "pushed" in got["result"] and "carry" not in got["result"]
     from ttp import carry

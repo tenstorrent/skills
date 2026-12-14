@@ -20,7 +20,7 @@ REVIEW_AREA_EVENT, which makes the coordinator's turn a tricky one (TRIGGER) tha
 event names each failed review's first finding in one line (first_finding).
 A review whose hand-off says `review_failure: check_only` (daemon.review_failure) found no code
 problem, only a missing or inapplicable check, so it does not count toward the cap; nor does one
-the push queue failed because only its batch checks failed (pushq._settle writes check_only too),
+the push queue failed because only its batch checks failed (pushq._settle_batch writes check_only too),
 nor one the daemon failed with no reviewer run because its pre-review checks failed
 (`review_failure: precheck`, Daemon._precheck_failed): no reviewer judged the design. That one still
 counts toward the per-change round cap (daemon.AUTO_FIX_ROUNDS), since it is a round of the stack.

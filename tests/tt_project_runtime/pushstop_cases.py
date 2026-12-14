@@ -100,7 +100,7 @@ def test_a_stopped_batch_puts_its_rows_back_to_approved_with_no_try_or_backoff_a
     pushq._apply(s.p, {"id": "b1", "target": "origin/proj"}, m, lambda *a, **k: told.append(a), now)
     got = s.p.db.q("SELECT status, tries FROM push_queue WHERE id IN (?,?) ORDER BY id", tuple(rows))
     assert [(r["status"], r["tries"]) for r in got] == [("approved", 1), ("approved", 1)], got
-    assert not pushq._state(s.p.db).get("backoff_until"), "no backoff after a stop"
+    assert not pushq._queue_state(s.p.db).get("backoff_until"), "no backoff after a stop"
     (e,) = s.p.db.q("SELECT text FROM events WHERE kind='push_requeued' ORDER BY id DESC LIMIT 1")
     assert "stopped by task #9: the target is dead" in e["text"], e["text"]
     s.p.db.x("UPDATE push_batches SET after_finalized=? WHERE id='b1'", (now,))

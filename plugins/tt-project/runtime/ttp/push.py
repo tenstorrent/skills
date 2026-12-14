@@ -2355,7 +2355,7 @@ def push_branch_problem(push_branch: Any, repo: Path | None = None, allow: bool 
     """Why `delivery.push_branch` can never be pushed to, whatever the change, or "" when it may be:
     it names a branch `refusal` always refuses (PROTECTED), or `repo` (the code repo) has no git
     remote, or none of the name the push would use. Local git only: the remote's default branch is
-    refused where the remote is asked (refusal, pushq._refusal). Without `repo` (or outside a git
+    refused where the remote is asked (refusal, pushq._approval_refusal). Without `repo` (or outside a git
     repo) only the name is checked, its first part read as a remote or as part of the branch.
     `ttp doctor` and the config check report it; reviews of such a project are review only, except on
     an existing local branch of a repo with no remote, where they land with `ttp land` (land.py). `allow`

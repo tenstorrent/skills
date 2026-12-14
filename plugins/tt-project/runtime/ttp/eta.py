@@ -22,7 +22,7 @@ last WINDOW_S days), never a worst case or padding:
   window (else the leg is not part of its path). A task in review or with an approved row has only
   what is left of those; a done one whose open review task (db.reviews_task) has not approved it yet
   lands at that review task's own estimate plus the landing leg. An approved row still waiting for a
-  batch instead counts the approvals ahead of it in the queue's order (pushq._approved, aging
+  batch instead counts the approvals ahead of it in the queue's order (pushq._approved_rows, aging
   included): it lands once the running batch ends and then (ahead // push_batch_max + 1) more batches
   of the median batch time ran (history(): push_batches started to finalized); with no measured
   batch it falls back to the median landing.
@@ -517,7 +517,7 @@ class _Est:
         if not self.h.get("batch"):
             return None
         d = self.delivery
-        rows = pushq._approved(self.db, target, self.now, pushq._num(d.get("push_age_s"), pushq.DEFAULT_AGE_S, float, 0))
+        rows = pushq._approved_rows(self.db, target, self.now, pushq._num(d.get("push_age_s"), pushq.DEFAULT_AGE_S, float, 0))
         ahead = next((i for i, r in enumerate(rows) if r["task"] == tid), None)
         if ahead is None:
             return None

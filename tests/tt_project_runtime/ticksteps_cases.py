@@ -1905,7 +1905,7 @@ def test_c_strict_rounds_write_the_rows_one_transaction_writes(env, monkeypatch)
         for f, data in files.items():
             f.write_bytes(data)
         gitreplay.clear()
-        monkeypatch.setattr(pushq, "_default_branches", {})   # its process cache: each finish starts cold
+        monkeypatch.setattr(pushq, "_remote_seen", {})   # its process cache: each finish starts cold
         d = dmod.Daemon(s.p.base)
         monkeypatch.setattr(d, "_prefetch_git", lambda task, result: None)
         tx = _timed_tx(monkeypatch, d.p.db)
