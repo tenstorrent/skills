@@ -1629,88 +1629,6 @@ def test_checks_that_fail_on_a_spill_host_run_again_only_here_and_a_host_fault_s
     assert checkspill.holders(p.name) == []
 
 
-def _over_ceiling_all_decline(env, tmp_path, monkeypatch, prestage):
-    """Every spill host's wrapper declines the run (exit 75, a device job there), this host's load is over its ceiling,
-    and the project sets the pre-stage `prestage`: the run's log, the pre-stage's runs, the waits, the local starts."""
-    from ttp import checkspill, cli
-    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
-    p.set_config("delivery.checks_remote_only", False)
-    p.set_config("delivery.checks_local_max_load", 4)
-    p.set_config("delivery.check_prestage", prestage)
-    monkeypatch.setattr(checkspill, "local_load", lambda: 30.0)
-    git = ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t"]
-    (repo / "refuse.sh").write_text(': > "$TTP_WRAP_REFUSED"\nexit 75\n')
-    (repo / "refuse.sh").chmod(0o755)
-    subprocess.run([*git, "add", "-A"], check=True)
-    subprocess.run([*git, "commit", "-qm", "wrap"], check=True)
-    here = tmp_path / "started-here"
-    p.set_config("delivery.push_checks", [{"run": f"case \"$PWD\" in */remote/*) ;; *) touch {here};; esac",
-                                           "host": "local", "spill": True, "spill_wrap_cmd": "./refuse.sh"}])
-    waits = []
-
-    class Stop(Exception):
-        pass
-
-    def spill_wait(run_dir, out, secs, *a, **k):
-        waits.append(secs)
-        raise Stop
-    monkeypatch.setattr(cli, "_spill_wait", spill_wait)
-    with pytest.raises(Stop):
-        cli.main(["checks", "--fresh"])
-    return (run / "checks.log").read_text(), waits, here
-
-
-@_LINUX_TMP
-def test_a_run_every_spill_host_declined_waits_over_the_load_ceiling_and_never_starts_here(env, tmp_path, monkeypatch):
-    """Spill wrappers declined a run (a device job there) and it started on this host above
-    its load ceiling. Each declining host is busy (checkspill.busy_add), so the run waits with its reason, holding
-    nothing here, and asks again."""
-    text, waits, here = _over_ceiling_all_decline(env, tmp_path, monkeypatch, None)
-    assert "spill host check-host-a is busy" in text and "spilling to check-host-b" in text, text
-    assert "no spill host could run" in text and "so it waits and does not run on this host" in text, text
-    assert "its spill wrapper declined a run" in text, text
-    assert len(waits) == 1 and not here.exists(), (waits, here.exists())
-
-
-@_LINUX_TMP
-def test_the_pre_stage_waits_with_its_checks_when_this_hosts_load_is_over_the_ceiling(env, tmp_path, monkeypatch, capsys):
-    """The pre-stage runs on this host: over the load ceiling, with spill hosts set, it is skipped as the checks are
-    held off here, and the rerun after a declined spill never runs it again."""
-    mark = tmp_path / "prestage-ran"
-    text, waits, here = _over_ceiling_all_decline(env, tmp_path, monkeypatch, f"echo x >> {mark}")
-    assert "pre-stage (delivery.check_prestage) skipped: this host's 1-min load" in capsys.readouterr().out
-    assert not mark.exists() and not here.exists()
-
-
-@_LINUX_TMP
-def test_the_pre_stage_runs_once_under_the_ceiling_across_a_declined_spill_rerun(env, tmp_path, monkeypatch):
-    """Under its ceiling, a run whose first spill host declined it runs the pre-stage once, before the spill."""
-    from ttp import checkspill, cli
-    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
-    p.set_config("delivery.checks_remote_only", False)
-    p.set_config("delivery.checks_local_max_load", 4)
-    monkeypatch.setattr(checkspill, "local_load", lambda: 1.0)
-    mark = tmp_path / "refused-once"
-    git = ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t"]
-    (repo / "refuse-once.sh").write_text(f'#!/bin/sh\ntest -e {mark} && exec "$@"\ntouch {mark}\n'
-                                         ': > "$TTP_WRAP_REFUSED"\nexit 75\n')
-    (repo / "refuse-once.sh").chmod(0o755)
-    subprocess.run([*git, "add", "-A"], check=True)
-    subprocess.run([*git, "commit", "-qm", "wrap"], check=True)
-    p.set_config("delivery.push_checks", [{"run": "true", "host": "local", "spill": True,
-                                           "spill_wrap_cmd": "./refuse-once.sh"}])
-    ran = []
-    monkeypatch.setattr(cli, "_checks_prestage_failed", lambda *a, **k: ran.append(1) and False)
-    lane = _spill_lane(p, repo)
-    try:
-        cli.main(["checks", "--fresh"])
-    finally:
-        lane.close()
-    text = (run / "checks.log").read_text()
-    assert "spill host check-host-a is busy" in text and "spilling to check-host-b" in text, text
-    assert ran == [1], "the pre-stage ran once, before the spill, never again in the rerun"
-
-
 @_LINUX_TMP
 def test_with_the_local_fallback_off_a_failed_spill_never_gets_its_confirming_rerun_here(env, tmp_path, monkeypatch):
     """Upstream note 9657d7eefb050ffb: with delivery.checks_local_fallback false (and no remote-only setting) a
@@ -7895,7 +7813,7 @@ def test_a_batch_check_that_gave_way_to_a_device_job_keeps_its_host_off_as_busy_
 @_LINUX_TMP
 def test_ttp_checks_whose_spill_gave_way_to_a_device_job_runs_here_with_no_fault_record(env, tmp_path, monkeypatch):
     """`ttp checks`: a spill stopped by a device job holding its host's lock is no host fault: the host is kept
-    busy for every project (checkspill.busy_add, never a fault mark), no environment fault opens, and the checks pass here."""
+    off the run as busy (never a fault mark), no environment fault opens, and the checks pass here."""
     import threading
     from ttp import checkspill, cli, envfault, locks, machines, shared
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
@@ -7903,13 +7821,13 @@ def test_ttp_checks_whose_spill_gave_way_to_a_device_job_runs_here_with_no_fault
     for gate in ("device_busy", "lock_busy"):   # the device job comes after the pick
         monkeypatch.setattr(checkspill, gate, lambda *a: "")
     p.set_config("delivery.push_checks", ["true"])
-    real_busy, marks, lane = checkspill.busy_add, [], None
+    real_off, marks, lane = checkspill.spill_off_add, [], None
 
-    def busy_add(host, why, *a, **k):
-        marks.append(host)
+    def spill_off_add(off, host, fault, *a, **k):
+        marks.append((host, fault, k.get("busy", False)))
         lane.close()
-        return real_busy(host, why, *a, **k)
-    monkeypatch.setattr(checkspill, "busy_add", busy_add)
+        return real_off(off, host, fault, *a, **k)
+    monkeypatch.setattr(checkspill, "spill_off_add", spill_off_add)
     cfg = p.config()
     d = shared.locks_dir(p, "check-host-a", cfg)
     d.mkdir(parents=True, exist_ok=True)
@@ -7925,7 +7843,7 @@ def test_ttp_checks_whose_spill_gave_way_to_a_device_job_runs_here_with_no_fault
         lane.close()
         held.close()
     assert json.loads((run / "checks.json").read_text())["passed"] is True
-    assert marks == ["check-host-a"], marks
+    assert marks == [("check-host-a", False, True)], marks
     assert "the host's own fault ended them" not in (run / "checks.log").read_text()
     assert not any(k.startswith("env:check-host:") for k in envfault.open_faults(p))
     assert (p.state / checkspill.YIELDS_FILE).exists()

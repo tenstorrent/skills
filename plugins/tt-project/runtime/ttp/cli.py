@@ -4664,14 +4664,6 @@ def _checks_prestage_failed(a, p: Project | None, d: dict, own: list, top: str, 
     return bool(checkprestage.run_derived(p, ids, own, top, pre_env, say, run_dir, base=base))
 
 
-def _prestage_held(p: Project | None, todo: list) -> str:
-    """Why the pre-stage, which runs on this host, is skipped, or "": a check that may spill is held off this host
-    (checkspill.held_here: over its load ceiling), so the pre-stage, which would run here too, does not run."""
-    from . import checkcap, checkspill
-    rank = checkcap.task_rank(p or checkcap.adopted_project())[0]
-    return next(filter(None, (checkspill.held_here(c, p.config() if p else {}, rank) for c in todo)), "")
-
-
 def _prestage_skip(a, p: Project | None, top: str, head: str, tree: str, cmds: list, own: list, vpy: str,
                    purpose: str) -> str:
     """Why `ttp checks --detach` skips delivery.check_prestage on this head, or "": the detached checks
@@ -4679,7 +4671,7 @@ def _prestage_skip(a, p: Project | None, top: str, head: str, tree: str, cmds: l
     checks (as the foreground path decides; `--fresh` and `--full` turn those off)."""
     from . import push
     if a.fresh:
-        return _prestage_held(p, cmds)
+        return ""
     base = _checks_base(p, Path(top), cmds, a.target)
     try:
         todo, _ = push.applicable(Path(top), head, cmds, lambda m: None, base, candidate=purpose == "candidate")
@@ -4694,7 +4686,7 @@ def _prestage_skip(a, p: Project | None, top: str, head: str, tree: str, cmds: l
     if not a.full and not any(getattr(c, "if_changed", ()) for c in todo) \
             and push.fast_path(Path(top), base, head, push.fast_globs(fcfg), push.fast_exclude(fcfg)):
         return "the fast path skips the project's checks on this docs/data-only diff; `--full` runs it"
-    return _prestage_held(p, todo)
+    return ""
 
 
 def _spent(t0) -> dict:
@@ -5345,7 +5337,7 @@ def _cmd_checks(a) -> None:
         # wait; detached checks ran it in their launcher (PRESTAGED_ENV).
         if todo and not hit and purpose == "candidate" and not harness_unset and not prestaged \
                 and not getattr(a, "no_prestage", False) \
-                and _checks_prestage_failed(a, p, d, own, top, head, cmds, pre_env, run_dir, skip=lambda: _prestage_held(p, todo)):
+                and _checks_prestage_failed(a, p, d, own, top, head, cmds, pre_env, run_dir):
             sys.exit(1)
         arrived = _checks_arrived()
         # This run's wait was already recorded by the run it reruns (set again only for that rerun),
@@ -5791,7 +5783,6 @@ def _cmd_checks(a) -> None:
             if no_spill:
                 os.environ[checkspill.OFF_ENV] = no_spill
             os.environ[_RERUN_HEAD_ENV] = head
-            os.environ[PRESTAGED_ENV] = "1"   # its pre-stage ran before this wait: a rerun never runs it again here
             if join_rec:
                 checkjoin.forget(p.state)
             return cmd_checks(a)
@@ -5860,7 +5851,6 @@ def _cmd_checks(a) -> None:
                    else f"past the {timed_out['cap_s']:g} s wall-time cap" if timed_out else f"exit {rc}")
             env_why, real, ran_out = "", [], ""
             slow = guard = gave_way = False
-            declined = ""   # why that host was busy (its spill wrapper declined the run, or it gave way to a device job), else ""
             if not timed_out:   # a package missing there: a fault of the spill env config (checkspill.env_off)
                 try:
                     with open(log, "rb") as f:
@@ -5882,17 +5872,13 @@ def _cmd_checks(a) -> None:
                 guard = rc == remotecheck.FAULT_RC and \
                     remotecheck.said_why(ran_out, spilled.host).startswith(remotecheck.GUARD_REFUSED)
                 gave_way = rc == remotecheck.FAULT_RC and remotecheck.yielded(ran_out, spilled.host)   # to a device job: busy, not a fault
-                declined = (remotecheck.wrap_busy(ran_out)[1] if rc == remotecheck.FAULT_RC else "") \
-                    or ("a device job needs the box" if gave_way else "")
             if rc == UPGRADE_BUSY and not timed_out and not guard:   # its spill wrapper refused it or is missing: status names it (a limit line)
                 from . import checklane, checkspill, remotecheck
                 if (wrapped := remotecheck.wrap_fault(ran_out))[1]:   # every host refusing alike: one event (wrap_refused)
                     checkspill.wrap_refused(p, wrapped[0] or spilled.host, wrapped[1], checklane.scope_text(todo)[:300],
                                             p.config())
                 # The host's own fault: what failed there just before was likely the host's too, never the change's.
-                if declined:   # busy for every project here, asked again after BUSY_COOL_S (checkspill.pick)
-                    checkspill.busy_add(spilled.host, declined)
-                else:
+                if not (remotecheck.wrap_busy(ran_out)[1] or gave_way):
                     checkspill.fail_void(p.state, spilled.host)
             env_cfg = p.config() if env_why and not real else None
             key = _commands_hash(todo)
@@ -5914,9 +5900,9 @@ def _cmd_checks(a) -> None:
                 out.flush()
                 print(f"ttp checks: {said}", flush=True)
             else:
-                if not (guard or declined):   # no ssh ran, or the host only declined (busy_add): the host stays in use
-                    no_spill = checkspill.spill_off_add(no_spill, spilled.host, rc == UPGRADE_BUSY and not timed_out,
-                                                        env_cfg, cfg=p.config(), slow=slow, hang=hang)
+                if not guard:   # no ssh ran: the host stays in use
+                    no_spill = checkspill.spill_off_add(no_spill, spilled.host, rc == UPGRADE_BUSY and not timed_out and not gave_way,
+                                                        env_cfg, cfg=p.config(), slow=slow, hang=hang, busy=gave_way)
                 if slow:
                     how += f": {remotecheck.COPY_TIMEOUT}, so that host is kept off this run"
                 if env_why:
@@ -5942,13 +5928,10 @@ def _cmd_checks(a) -> None:
                            "on a free spill host ")
                         + (("they did not fail on" + (f" (that one again once the checks config changes or in "
                             f"{checkspill.FAULT_RETRY_S // MIN_S} min: the host's own fault ended them there)"
-                            if rc == UPGRADE_BUSY and not timed_out and not slow else ""))
+                            if rc == UPGRADE_BUSY and not timed_out and not slow and not gave_way else ""))
                            if spilled.host in checkspill.kept_off(no_spill, p.config())
                            else "(that one again once free: the fault was the host's)" if not env_why
                            else "(once: an import failure runs again once per head)"))
-                if declined:   # busy, not faulty: another spill host, or here only while this host's load is under its ceiling
-                    said = (f"spill host {spilled.host} is busy ({declined}), not a fault; asking another spill host, "
-                            "or running the checks here only while this host's load is under its ceiling")
                 if spent and checkspill.local_fallback(p.config()):   # the spill env's fault again, never the change's: this machine's result counts, not a third host's
                     no_spill = "1"
                     said = (f"the checks failed at import on spill host {spilled.host} again "
@@ -5979,7 +5962,6 @@ def _cmd_checks(a) -> None:
                 if not timed_out and not env_why and failed in todo and (ids := _spill_failed_ids(rc, own_out or ran_out, failed)):
                     os.environ[_RETRY_IDS_ENV] = json.dumps({"n": todo.index(failed), "ids": ids, "host": spilled.host})
                 os.environ[_RERUN_HEAD_ENV] = head   # the commit the spill host tested, in a clean checkout of it
-                os.environ[PRESTAGED_ENV] = "1"   # its pre-stage ran before the spill: a rerun never runs it again here, above the load ceiling
                 if join_rec:   # the run here registers again; its followers queue again and join that one (checkjoin)
                     checkjoin.forget(p.state)
                 return cmd_checks(a)
@@ -7537,10 +7519,8 @@ def _checks_reexec(new: str, arrived: float | None, prio, spill: bool, tell, out
             raise OSError(errno.ENOENT, f"no runtime launcher: {launcher}")
         # The launcher selects a whole runtime hold while an upgrade rewrites the live tree. Plain
         # `-m ttp` bypasses it and can start against a mixture of old and new files.
-        os.environ[PRESTAGED_ENV] = "1"   # it only waits after its pre-stage: the new runtime does not run it again
         os.execv(sys.executable, argv)
     except OSError as e:
-        os.environ.pop(PRESTAGED_ENV, None)
         if namer:
             _checks_name_senders(namer)
         tell(f"could not re-execute with runtime {new} ({e.strerror or e}): waiting on with {__version__}")

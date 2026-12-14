@@ -14819,19 +14819,6 @@ def test_the_max_load_wait_ends_when_no_spill_host_is_up_and_busy(env, monkeypat
     assert "delivery.checks_local_fallback is false" in checkspill.hold_here("pytest tests", p.config(), 3)
 
 
-def test_the_detached_pre_stage_is_skipped_over_the_max_load_even_for_a_fresh_run(env, monkeypatch):
-    """`ttp checks --detach` asks _prestage_skip whether to run delivery.check_prestage in the launcher, on this host:
-    over the ceiling, with a spillable check, it is skipped (--fresh included); under the ceiling it runs."""
-    import argparse
-    from ttp import checkspill, cli
-    p = _max_load_project(env, monkeypatch, 9.0)
-    a = argparse.Namespace(fresh=True, full=False, target=None)
-    skip = lambda: cli._prestage_skip(a, p, str(p.base), "f" * 40, "t" * 40, ["pytest tests"], [], "python3", "candidate")   # noqa: E731
-    assert "over its ceiling" in skip()
-    monkeypatch.setattr(checkspill, "local_load", lambda: 1.0)
-    assert skip() == ""
-
-
 def test_the_held_wait_backs_off_from_a_minute_to_ten_minutes():
     from ttp import checkspill
     waits = [checkspill.held_backoff_s(n) for n in range(6)]
