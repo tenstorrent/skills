@@ -14499,15 +14499,6 @@ def cmd_account_config(key: str, value: str | None) -> None:
             rankfresh.log_change(was, ranking_of(val), "set", time.time(), by="ttp config")
 
 
-def _account_off(key: str, value: str) -> bool:
-    """Whether `value` (the command's text) sets user-only account `key` to its declared off value."""
-    from .project import ACCOUNT_OFF_VALUE
-    try:
-        return key in ACCOUNT_OFF_VALUE and json.loads(value) == ACCOUNT_OFF_VALUE[key]
-    except ValueError:
-        return False
-
-
 def _log_account_change(key: str, old, new) -> None:
     """One line in the account settings log (accountset.LOG): when, the key, old and new values, who and the undo."""
     from . import accountset, configwho
@@ -14528,23 +14519,24 @@ def _no_spill_run_refusal(key: str, value: str) -> str:
     if key != checkspill.NO_SPILL_KEY:
         return ""
     try:
-        new = checkspill.no_spill_of(json.loads(value) if value else [])
+        val = json.loads(value)
     except ValueError:
-        try:
-            new = checkspill.no_spill_of(value)
-        except ValueError:
-            return ""   # malformed: cmd_account_config refuses it with the reason
+        val = value
+    try:
+        new = [] if val in ("", None) else checkspill.no_spill_of(val)   # as cmd_account_config reads it
+    except ValueError:
+        return ""   # malformed: cmd_account_config refuses it with the reason
     if gone := [b for b in checkspill.no_spill() if b not in new]:
         return (f"{key}: a run may add hosts to the ban list but not remove one ({', '.join(gone)}); "
-                "only the user lifts a ban. Nothing was changed")
+                "only the user lifts a ban: hand the user the exact command. Nothing was changed")
     return ""
 
 
 def _refuse_user_only_in_run(key: str) -> None:
     from . import capword
-    die(f"{key} is a setting only the user may change, and `ttp config` refuses to set it inside a run; "
-        f"reading it still works. Name the value you need in the hand-off (a followup or the question) "
-        f"so the coordinator can ask the user"
+    die(f"{key} is a setting only the user may change, and `ttp config` refuses to set, clear or remove it "
+        f"inside a run; reading it still works. Hand the user the exact command (in the hand-off's followup or "
+        f"question) so the coordinator can ask them"
         + (f"; a cap the user wrote as the setting itself in chat (`{key} <value>`): add --user-msg <their "
            f"message id>" if key in capword.KEYS else ""))
 
@@ -14584,12 +14576,9 @@ def _config_account(a, run) -> None:
     if a.value is not None or a.add is not None:
         die("usage: ttp config --account KEY [VALUE]")
     from .coordinator import needs_users_word
-    if run and a.key is not None and needs_users_word(a.name):
-        # A run can be steered by text it reads; spend caps change only on the user's word.
-        _refuse_user_only_in_run(a.name)
-    if run and a.key not in (None, "") and a.name in ACCOUNT_USER_ONLY and not _account_off(a.name, a.key):
-        # The account's spill pool sends every project's code to those machines: only
-        # clearing it (removing, or their off value) is a run's.
+    if run and a.key is not None and (needs_users_word(a.name) or a.name in ACCOUNT_USER_ONLY):
+        # A run can be steered by text it reads; spend caps and the spill pool change only on the user's word,
+        # clearing them too: only the user can write a cleared value back.
         _refuse_user_only_in_run(a.name)
     if run and a.key is not None and (why := _no_spill_run_refusal(a.name, a.key)):
         die(why)

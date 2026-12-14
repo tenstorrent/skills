@@ -3529,8 +3529,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   runs it too (in its own thread), so a skipped host is neither probed nor struck. It also runs on
   `checks.spill_beside_device` hosts, so there the hook decides; tt-project ships no neighbour, serving-state or
   site check (`ttp config <project> checks.spill_pre_cmd './tools/may-spill.sh'`). The account's pool, `checks.spill_hosts`
-  (`ttp config --account checks.spill_hosts '["pool-a", "pool-b"]'`; only the user sets it, a run may only
-  clear it with `[]`), follows each project's own list, so every project on the machine spills to it without a
+  (`ttp config --account checks.spill_hosts '["pool-a", "pool-b"]'`; only the user sets or clears it; a run
+  refuses every write, `[]` and removal included), follows each project's own list, so every project on the machine spills to it without a
   list of its own; its hosts need no charter line but must be in the machines list. A project's own `[]` keeps
   its runs here, pool included. `delivery.checks_spill_exclude` (a list of ssh aliases or host names, default
   `[]`) keeps named hosts out of every route: the project's own list, the account pool and
