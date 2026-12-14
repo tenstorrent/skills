@@ -944,18 +944,8 @@ def test_claim_check_counts_a_path_as_written_only_when_the_write_happened(tmp_p
     new = out / "new.txt"
     new.write_text("after")
     assert [w for c, w in check(("Bash", {"command": f"echo a > {new}"}))] == [f"wrote outside its folders: {new}"]
-    kept = out / "kept.txt"   # an rm that never ran names a path it did not remove
-    assert check(("Bash", {"command": f"rm -f {kept}"})) == []
-    removed = out / "removed.txt"   # an rm that exited 0 removed what it names, though the path is gone
-    ran = _claude_calls(("Bash", {"command": f"rm -f {removed}"})) + [{"type": "user", "message": {"content": [
-        {"type": "tool_result", "tool_use_id": "t0", "content": "", "is_error": False}]}}]
-    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in ran))
-    assert [w for c, w in sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home))[1]] \
-        == [f"wrote outside its folders: {removed}"]
-    nofolder = tmp_path / "nofolder" / "x.log"   # an rm that exited 0 with nothing to remove
-    ran[0] = _claude_calls(("Bash", {"command": f"rm -f {nofolder}"}))[0]
-    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in ran))
-    assert sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home))[1] == []
+    removed = out / "removed.txt"   # a removal leaves no path to show: rm -f exits 0 for one never there
+    assert check(("Bash", {"command": f"rm -f {removed}"})) == []
     failed = out / "failed.txt"   # an edit that failed wrote nothing
     assert check(("Write", {"file_path": str(failed), "content": "x"})) == []
     made = out / "made.txt"
