@@ -14739,11 +14739,11 @@ def test_a_push_check_sent_back_by_its_spill_host_never_runs_here_when_the_local
 def _max_load_project(env, monkeypatch, load, cap=4):
     """A project with spill host spill-a and delivery.checks_local_max_load `cap` on a host whose 1-min load reads
     `load`; every check spills and no spill host took the run (the last pick skipped spill-a as busy)."""
-    from ttp import checkcap, checkspill
+    from ttp import checkspill, testslots
     p = make(env)
     p.set_config("delivery.checks_spill_hosts", ["spill-a"])
     cap is not None and p.set_config("delivery.checks_local_max_load", cap)
-    monkeypatch.setattr(checkcap, "cores", lambda: 8)   # unset: the ceiling is 0.75 x 8 = 6
+    monkeypatch.setattr(testslots, "load_cores", lambda: 8)   # unset: the ceiling is 0.75 x 8 = 6
     monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
     monkeypatch.setattr(checkspill, "local_load", lambda: load)
     checkspill.LAST_SKIPPED[:] = ["spill-a (busy: its cores are full)"]
@@ -14773,7 +14773,7 @@ def test_a_spillable_run_waits_for_a_spill_host_while_this_host_is_over_the_max_
     p = _max_load_project(env, monkeypatch, 9.0)
     cfg = p.config()
     why = checkspill.held_here("pytest tests", cfg, 3)
-    assert "load 9.0 is above delivery.checks_local_max_load 4" in why, why
+    assert "load 9.0 is over its ceiling: delivery.checks_local_max_load 4" in why, why
     line = checkspill.hold_here("pytest tests", cfg, 3)
     assert "spill-a (busy: its cores are full)" in line and "does not run on this host" in line, line
     monkeypatch.setattr(checkspill, "local_load", lambda: 4.0)
@@ -14892,19 +14892,24 @@ def test_spill_hosts_set_and_no_max_load_keeps_this_host_under_three_quarters_of
     from ttp import checkspill
     p = _max_load_project(env, monkeypatch, 9.0, cap=None)
     cfg = p.config()
-    assert checkspill.local_ceiling(cfg)[0] == 6.0
+    assert checkspill.local_ceiling(cfg)[0] == pytest.approx(6.0)
     why = checkspill.held_here("pytest tests", cfg, 3)
-    assert "load 9.0 is above 6, the default 0.75 x this host's 8 cores (delivery.checks_local_max_load is unset)" in why, why
+    assert "load 9.0 is over its ceiling: 6, the default 0.75 x this host's 8 cores (delivery.checks_local_max_load is unset)" in why, why
     assert "does not run on this host" in checkspill.hold_here("pytest tests", cfg, 3)
     monkeypatch.setattr(checkspill, "local_load", lambda: 6.0)
-    assert checkspill.held_here("pytest tests", cfg, 3) == "", "at the ceiling it runs here"
+    assert checkspill.held_here("pytest tests", cfg, 3), "at the line a spill host holds at (_near), it waits too"
+    assert checkspill._near(8, 6.0, 6.0) and not checkspill._near(8, 5.9, 5.9)
+    monkeypatch.setattr(checkspill, "local_load", lambda: 5.9)
+    assert checkspill.held_here("pytest tests", cfg, 3) == "", "under the line it runs here"
     monkeypatch.setattr(checkspill, "local_load", lambda: 9.0)
     assert checkspill.held_here("pytest -q tests/smoke", cfg, 1) == "", "an urgent smoke check keeps its exception"
     p.set_config("delivery.checks_local_max_load", 20)
     assert checkspill.held_here("pytest tests", p.config(), 3) == "", "a set number wins over the default"
     p.set_config("delivery.checks_local_max_load", "off")
     assert checkspill.local_ceiling(p.config()) == (None, "") and checkspill.held_here("pytest tests", p.config(), 3) == ""
-    p.set_config("delivery.checks_local_max_load", None)
+    monkeypatch.setattr(checkspill, "local_load", lambda: 9.0)
+    p.set_config("delivery.checks_local_max_load", None)   # null, how an older `off` was saved: still explicit
+    assert checkspill.local_ceiling(p.config()) == (None, "") and checkspill.held_here("pytest tests", p.config(), 3) == ""
     p.set_config("delivery.checks_spill_hosts", [])
     assert checkspill.held_here("pytest tests", p.config(), 3) == "", "no spill host set: nothing waits"
     assert checkspill.load_hold("pytest tests", p.config()) == ""
@@ -14974,9 +14979,10 @@ def test_a_run_kept_here_names_the_ceiling_rule(env, monkeypatch):
     p = _max_load_project(env, monkeypatch, 1.0, cap=None)
     monkeypatch.setattr(checkspill, "_gate_hosts", lambda p_, cfg, off, keep, mine, skipped: skipped.append(
         "spill-a (busy)") or [])
-    assert checkspill.pick(p, p.config(), lambda _l: None, "batch") is None
-    assert "this host takes them only at a 1-min load of at most 6, the default 0.75 x this host's 8 cores" in \
-        " ".join(checkspill.here_lines(p.name))
+    told = []
+    assert checkspill.pick(p, p.config(), told.append, "batch") is None
+    rule = "the 1-min load ceiling here while a spill host is up but busy: 6, the default 0.75 x this host's 8 cores"
+    assert rule in " ".join(checkspill.here_lines(p.name)) and any(rule in x for x in told), told
 
 
 def _probe_with(monkeypatch, run):

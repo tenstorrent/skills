@@ -132,6 +132,7 @@ import contextvars
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -963,14 +964,16 @@ def max_load(cfg: dict | None) -> float | None:
 
 def local_ceiling(cfg: dict | None) -> tuple[float | None, str]:
     """(the 1-min load above which a spillable check starts no more on this host, the rule that set it), or
-    (None, ""): delivery.checks_local_max_load when set, else, with spill hosts set, load_near() x this host's
-    cores (the line a spill host keeps too), so a project host stays under it while a spill host has room."""
-    if ((cfg or {}).get("delivery") or {}).get(MAX_LOAD_KEY) is None:
-        from . import checkcap
-        share, cores = load_near(), checkcap.cores()
+    (None, ""): delivery.checks_local_max_load when the key is set (null, the old "off", included), else, with
+    spill hosts set, load_near() x this host's load cores (testslots.load_cores), the line _near holds a spill
+    host at too (at or above it), so a project host stays under it while a spill host has room."""
+    if MAX_LOAD_KEY not in ((cfg or {}).get("delivery") or {}):
+        from . import testslots
+        share, cores = load_near(), testslots.load_cores()
         if not share or not hosts(cfg):
             return None, ""
-        return share * cores, f"{share * cores:g}, the default {share:g} x this host's {cores} cores (delivery.{MAX_LOAD_KEY} is unset)"
+        line = share * cores
+        return math.nextafter(line, 0.0), f"{line:g}, the default {share:g} x this host's {cores} cores (delivery.{MAX_LOAD_KEY} is unset)"   # nextafter: "above" it is "at or above" the line
     cap = max_load(cfg)
     return cap, f"delivery.{MAX_LOAD_KEY} {cap:g}" if cap else ""
 
@@ -1001,7 +1004,7 @@ def load_hold(cmd: Any, cfg: dict | None, rank: int | None = None) -> str:
     if checkcap.is_urgent(rank) and smoke_check(cmd) \
             and testslots.priority_args(cfg) == (["nice", "-n", "19"], ["ionice", "-c3"]):
         return ""
-    return f"this host's 1-min load {ld:.1f} is above {rule}"
+    return f"this host's 1-min load {ld:.1f} is over its ceiling: {rule}"
 
 
 def held_here(cmd: Any, cfg: dict | None, rank: int | None = None) -> str:
@@ -2455,11 +2458,11 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
         skipped.append(f"{alias} ({why or 'this machine holds its free slots'}"
                        + (f"; {note}" if note else "") + ")")
     if skipped:
-        tell("no spill host could take the checks, waiting here: " + "; ".join(skipped))
         cap, rule = local_ceiling(cfg)
-        note_here(p.name, "no spill host could take them: " + "; ".join(skipped)
-                  + (f"; this host takes them only at a 1-min load of at most {rule} while a spill host is up but busy"
-                     if cap else ""), what)
+        held = (f"; the 1-min load ceiling here while a spill host is up but busy: {rule}"
+                if cap else "")
+        tell("no spill host could take the checks, waiting here: " + "; ".join(skipped) + held)
+        note_here(p.name, "no spill host could take them: " + "; ".join(skipped) + held, what)
     LAST_SKIPPED[:] = skipped
     _note_pick(p.name, "", skipped)
     return None
