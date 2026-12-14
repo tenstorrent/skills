@@ -107,9 +107,9 @@ _RESULT_RE = re.compile(_TERMINAL_RE.pattern + r"|(?<![\w.\[/])\d+(?:\.\d+)?(?:\
 _OTHER_ROUTE_RE = re.compile(r"\b(?:only|instead)\b", re.I)
 # A refusal declines only bare: its own clause names at most what and where ("cannot run this here", "not possible on
 # this project"), and each other clause is a courtesy or gives its reason: what the project lacks ("the box has no such
-# chip"), with no action or time or condition (a preposition, a past or finite work verb: "no device till January",
-# "on CPU nothing diverged", "I ran it on the CI box instead"). Anything more may be a deferral or a result: in doubt,
-# not terminal.
+# chip"), with no action or time or condition (a preposition, a period, a work verb: "no device till January", "no
+# device this round", "on CPU nothing diverged", "no test fails", "I ran it on the CI box instead"). Anything more may be
+# a deferral or a result: in doubt, not terminal. A bare state word ("we currently have no device") still declines.
 _CLAUSE_RE = re.compile(r"[,;:.!?\n]+|(?=\b(?:because|since|as|so|without|given|due to)\b)", re.I)
 _PLACE = r"here|there|on device|(?:on|in|at) (?:this|our|the) (?:project|box|machine|host|side|device|hardware)"
 _PLACE_RE = re.compile(rf"\b(?:{_PLACE})\b", re.I)
@@ -119,7 +119,10 @@ _REASON_RE = re.compile(r"\b(?:no|not|never|none|nothing|nor|without|only|instea
                         r"thanks?|thank you)\b|n't\b", re.I)
 _ACTION_RE = re.compile(r"\b(?:in|on|at|over|for(?! (?:it|this|that)\b)|till|until|by|during|after|before|while|when|within|"
                         r"from|through|past|around|once|if|unless|but|with|into|via|per|\w+ed|ran|did|got|gave|went|saw|took|"
-                        r"made|came|works?|matche?s|gives|looks|shows)\b", re.I)
+                        r"made|came|works?|matche?s|gives|looks|shows)\b|"
+                        r"\b(?:this|that|these|those) (?!(?:project|box|machine|host|side|device|hardware|card|chip|request|task|"
+                        r"capability|job)s?\b)\w+|\b(?:nothing|none|nobody|never|no (?!such\b)\w+) (?!(?:has|is|was|exists|"
+                        r"supports|lacks)\b)\w+s\b|\b(?:do|does|did)(?: not|n't) (?!(?:have|support|exist)\b)\w+", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
 _PART_TAG_RE = re.compile(r"^\s*\[\d+/\d+\]\s*")
 # A part that says nothing yet: blank, a bare acknowledgement, or a short "re <ref>" heading.

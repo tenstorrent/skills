@@ -1817,7 +1817,8 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "Cannot run that: no device. Ran it before on another project.",
                  "We cannot run this: no device till January.", "We cannot run this: no device in December.",
                  "We cannot run this: no device over the holidays.", "Cannot run this: no device in Q1.",
-                 "We cannot run this: not without the weights."):
+                 "We cannot run this: not without the weights.", "We cannot run this: no device this round.",
+                 "We cannot run this: no device this release.", "We cannot run this; these chips are booked."):
         assert ackwait.terminal(text) is False and not ackwait.closed(text), text
     # a refusal of one route beside a result is that result, settled as asked
     for text in ("Passed: 41 s. We cannot run the extra rerun.", "Can't run on hardware; ran it in sim: passed.",
@@ -1837,7 +1838,9 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We cannot run the full sweep; I ran the subset and it matches the reference.",
                  "Cannot run on device; on CPU the output looks correct.",
                  "We cannot run it on device; on CPU nothing diverged.", "We cannot run it on device. The CPU run did not diverge.",
-                 "We cannot run this here. I ran it on the CI box instead.", "We cannot run this here. Instead I ran the CPU path."):
+                 "We cannot run this here. I ran it on the CI box instead.", "We cannot run this here. Instead I ran the CPU path.",
+                 "We cannot run it on device; nothing diverges.", "We cannot run it on device; no test fails.",
+                 "We cannot run it on device; on CPU nothing breaks.", "We cannot run it on device; the CPU run does not diverge."):
         assert not ackwait.closed(text), text
         assert ackwait.handoff({"spec": text, "fp": "c" * 16}, "peer", "abc")["status"] == "done", text
 
