@@ -35,6 +35,7 @@ COLD_RATE = 0.5          # the share of cold resumed wakes at which the compacti
 COLD_MIN_WAKES = 3       # resumed wakes in the window needed to judge the rate
 COLD_DAY_S = 86400.0     # the cold rate's window: by time, so a burst of warm follow-up wakes hides no cold day
 COLD_DAY_WAKES = 200     # the most wakes that window reads
+FIXED_WARN_S = 7 * 86400.0   # how often a fixed compact_tokens over the cold cap is pointed out (fixed_over_cap)
 COLD_WRITE_INPUTS = 2.0  # a cold resume writes at 1h when a next wake looks likely (cachettl._cold): 2x input
 
 

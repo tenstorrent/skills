@@ -7877,7 +7877,7 @@ class Daemon:
             state = wakecost.cold_cap(self.cfg, self.p.db, self.p.runs, state, cur, r.get("provider") or "",
                                       str(r.get("model") or ""))
             if fixed := wakecost.fixed_over_cap(self.cfg, state):
-                self.alert("coord-cold-cap-fixed", fixed, "normal", every_s=7 * 86400)
+                self.alert("coord-cold-cap-fixed", fixed, "normal", every_s=wakecost.FIXED_WARN_S)
         except Exception:   # bookkeeping: the next wake checks again
             log(self.p, "coordinator wake-cost check failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
             return state
@@ -25039,35 +25039,34 @@ def cache_refresh_at(db, c: dict, gate: dict | None, now: float, skipped: float,
         return None
     if db.one("SELECT id FROM tasks WHERE status IN ('queued','running')") or cachettl.due_soon(db, now):
         return cache_wake_at(db, c, skipped)
-    wait = float(c.get("cache_wake_s", 3000) or 0)
-    turn = cacherefresh.last_own_turn(db)
-    need = math.ceil((until - turn) / wait) - 1 if until is not None and wait > 0 and turn else 0
-    if not 0 < need <= most or not int(c.get("cache_wake_max", 2) or 0):
-        return None
-    at = cache_wake_at(db, c, skipped, max(int(c.get("cache_wake_max", 2) or 0), need))
-    return at if at is not None and at < until else None
+    return cache_wake_at(db, c, skipped, until, most) if until is not None else None
 
 
 # A cache wake this late past its time no longer finds the cache: it is dropped (cache_wake_at).
 CACHE_WAKE_WINDOW_S = 600.0
 
 
-def cache_wake_at(db, c: dict, skipped: float, most: int | None = None) -> float | None:
+def cache_wake_at(db, c: dict, skipped: float, until: float | None = None, most: int = 0) -> float | None:
     """When a cache refresh (cacherefresh.refresh) keeps the coordinator's prompt cache warm while
     work is open or a look is due within the hour, or None. The cache lives coord.cache_ttl_s
     after its last use, the later of the last turn's start, its end and the last refresh; a wake
     re-writing it costs ~40x one reading it (replay of 3 days: $1.09-1.40 cold vs $0.06-0.25 kept warm).
     So the refresh comes coordinator.cache_wake_s (default 3000, 0: off) after that use, inside the
     TTL with room for dispatch, and only within CACHE_WAKE_WINDOW_S of it (later, the cache is
-    likely gone). At most coordinator.cache_wake_max (default 2; `most` when given) refreshes run in a
-    row; a coordinator turn since the last one starts the count over."""
+    likely gone). At most coordinator.cache_wake_max (default 2) refreshes run in a row; a coordinator
+    turn since the last one starts the count over. Before a turn at `until`, as many as reach it, if at
+    most `most` (cache_refresh_at), and none at or after it."""
     wait = float(c.get("cache_wake_s", 3000) or 0)
     if wait <= 0 or wait + CACHE_WAKE_WINDOW_S > coord.cache_ttl_s(c) + 1:
         return None
     ref = db.kv(cacherefresh.KEY) or {}
     turn = cacherefresh.last_own_turn(db)
     n = cacherefresh.in_a_row(ref, turn)
-    if n >= (int(c.get("cache_wake_max", 2) or 0) if most is None else most):
+    rows = int(c.get("cache_wake_max", 2) or 0)
+    if rows and until is not None:   # the refreshes in a row the gap to the turn needs, if worth it
+        need = math.ceil((until - turn) / wait) - 1 if turn else 0
+        rows = max(rows, need) if 0 < need <= most else 0
+    if n >= rows:
         return None
     used = max(turn, float(ref.get("at") or 0))
     if not used or skipped > used:
@@ -25075,7 +25074,7 @@ def cache_wake_at(db, c: dict, skipped: float, most: int | None = None) -> float
     at = used + wait
     if n:   # a retry of a failed refresh, never past the window
         at = max(at, float(ref.get("fail") or 0) + cacherefresh.RETRY_S)
-    return at if at < used + wait + CACHE_WAKE_WINDOW_S else None
+    return at if at < min(used + wait + CACHE_WAKE_WINDOW_S, until or float("inf")) else None
 
 
 def wake_fingerprint(p: Project, gates: dict[str, dict], db=None, core: str | None = None) -> str:
