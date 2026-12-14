@@ -19215,26 +19215,26 @@ def test_version_bump_keeps_a_changeset_the_change_brings_and_skips_changes_outs
 
 def test_push_checks_see_the_push_mode_and_the_tip_they_push_onto(env, monkeypatch, tmp_path):
     log = env["tmp"] / "modes"
-    p, repo, origin, other = _push_setup(env, monkeypatch, [f'echo "$TTP_PUSH_MODE ${{TTP_PUSH_TIP:-none}}" >> {log}'])
+    p, repo, origin, other = _push_setup(env, monkeypatch, [f'echo "$TTP_PUSH_MODE ${{TTP_PUSH_TIP:-none}} ${{TTP_CHECK_BASE:-none}}" >> {log}'])
     seen = lambda: log.read_text().splitlines()[-1]
     _commit(other, "theirs.txt", "theirs\n")
     _git_out(other, "push", "-q", "origin", "HEAD:proj")
     tip = _git_out(origin, "rev-parse", "proj")
     _commit(repo, "mine.dat", "mine\n")
-    assert _ttp_push() == 0 and seen() == f"target {tip}"
+    assert _ttp_push() == 0 and seen() == f"target {tip} {tip}"
     # --own: a branch the remote does not have yet has no tip; once published, its tip there.
     _git_out(repo, "checkout", "-q", "-b", "ttp/t30-exp")
     monkeypatch.setenv("TTP_TASK", "30")
     _commit(repo, "own.dat", "1\n")
-    assert _ttp("push", "--own") == 0 and seen() == "own none"
+    assert _ttp("push", "--own") == 0 and seen() == "own none none"
     first = _git_out(repo, "rev-parse", "HEAD")
     _commit(repo, "own.dat", "2\n")
-    assert _ttp("push", "--own") == 0 and seen() == f"own {first}"
-    # ttp checks pushes nothing: no tip.
+    assert _ttp("push", "--own") == 0 and seen() == f"own {first} {first}"
+    # ttp checks pushes nothing: no tip, and its base is where the change leaves the push branch.
     monkeypatch.setenv("TTP_RUN_DIR", str(tmp_path))
     from ttp import cli
     cli.main(["checks", "--fresh"])
-    assert seen() == "checks none"
+    assert seen() == f"checks none {_git_out(repo, 'merge-base', 'HEAD', 'origin/proj')}"
 
 
 def test_push_exclude_paths_is_off_by_default(env, monkeypatch):

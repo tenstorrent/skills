@@ -5123,7 +5123,8 @@ def _cmd_checks(a) -> None:
             # one's failures that the change's base fails too start the full checks anyway.
             if purpose == "candidate" and not harness_unset and not getattr(a, "no_prestage", False) \
                     and not _checks_owner(Path(run_dir), top, purpose):
-                pre_env = {**push.check_env("checks", lock=lock), "PWD": top, **venv_vars}
+                pre_env = {**push.check_env("checks", lock=lock), "PWD": top, **venv_vars,
+                           "TTP_CHECK_BASE": _checks_change_base(p, top, head, _checks_base(p, Path(top), cmds, a.target))}
                 skip = lambda: _prestage_skip(a, p, top, head, tree, cmds, own, vpy, purpose)
                 if _checks_prestage_failed(a, p, d, own, top, head, cmds, pre_env, run_dir, skip):
                     sys.exit(1)
@@ -5160,6 +5161,7 @@ def _cmd_checks(a) -> None:
     own_out = ""    # the failing check's own output, before any rerun the judge appends (a spill rerun's ids)
     run_wrap = None   # on a spill host, the digest of the checks.spill_wrap_cmd it ran behind (configwho.watch)
     base = _checks_base(p, Path(top), cmds, a.target)
+    change_base = _checks_change_base(p, top, head, base)
     (Path(run_dir) / "check_failure.json").unlink(missing_ok=True)
     (Path(run_dir) / slowtests.FILE).unlink(missing_ok=True)   # this run's slowest tests only
     start = log.stat().st_size if log.exists() else 0
@@ -5319,7 +5321,14 @@ def _cmd_checks(a) -> None:
         # A runner the host lacks (pytest wiped from the python a check runs with) is an environment
         # fault, not this head's: wait for it, counting nothing against the change (envfault).
         from . import envfault
-        pre_env = {**push.check_env("checks", run_dir=getattr(a, "check_run_dir", None), lock=lock), "PWD": top, **venv_vars}
+        pre_env = {**push.check_env("checks", run_dir=getattr(a, "check_run_dir", None), lock=lock), "PWD": top, **venv_vars,
+                   "TTP_CHECK_BASE": change_base}
+        if todo and not hit and not change_base:
+            said = (f"error: no base found for {head[:12]} (no task fork point, push branch or remote default branch "
+                    f"it shares history with): TTP_CHECK_BASE is empty, so a check that reads the change's own "
+                    f"commits must fail, never read the whole history")
+            print(f"ttp checks: {said}", file=sys.stderr)
+            out.write(f"ttp checks: {said}\n")
         if todo and not hit and (fault := envfault.precheck(todo, top, pre_env)):
             envfault.record(p, fault, os.environ.get("TTP_TASK"))
             envfault.write_marker(run_dir, fault)
@@ -5442,11 +5451,6 @@ def _cmd_checks(a) -> None:
                     "boot": boot_id(), "pidns": push.pid_ns(), "detached": bool(getattr(a, "own_group", False))})
             except OSError:
                 pass
-        change_base = _checks_change_base(p, top, head, base)
-        if not change_base:
-            out.write(f"ttp checks: no base found for {head[:12]} (no task fork point, push branch or remote default "
-                      f"branch it shares history with): TTP_CHECK_BASE is empty, and a check that reads the change's "
-                      f"own commits fails on that, never walking the whole history\n")
         child_env = {"PWD": top, "TTP_CHECK_BASE": change_base, **venv_vars, **(slot.env() if slot else {})}
         run_env = {**push.check_env("checks", run_dir=getattr(a, "check_run_dir", None), lock=lock), **child_env}
         # The priority its checks run at here, with its settings, once per run (a remote host's: remotecheck).
