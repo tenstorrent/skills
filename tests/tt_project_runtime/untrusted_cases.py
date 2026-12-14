@@ -102,7 +102,7 @@ def test_an_untrusted_input_run_refuses_credential_reads_writes_and_raw_pushes_a
     # The same calls in a run without the label
     _switch(p, monkeypatch, ["review"])
     for cmd in _SECRET_READS + _WRITES + _PUSHES:
-        assert "untrusted_input" not in _why(tmp_path, "Bash", {"command": cmd}), cmd
+        assert "untrusted_input" not in _why(tmp_path, "Bash", {"command": cmd}).replace(str(tmp_path), ""), cmd
     assert _why(tmp_path, "Read", {"file_path": secret}) == ""
 
 

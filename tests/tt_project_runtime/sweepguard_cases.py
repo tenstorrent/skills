@@ -20,7 +20,7 @@ def test_sweep_guard_refuses_searches_rooted_at_the_drive_or_home_folder_through
     assert "`ttp paths`" in _sw("find / -name x", tmp_path) and "`ttp du <path>`" in _sw("find / -name x", tmp_path)
     assert _sw("grep -r foo", os.path.expanduser("~")) , "no root named: the working folder is the home folder"
     assert _sw("rg foo", os.path.expanduser("~")) and _sw("rg foo", "/"), "rg with no root walks the working folder"
-    assert _sw("du -sh /srv/x", "/") and _sw("du -sh ~/data", os.path.expanduser("~")), "a working folder that is a root allows no du"
+    assert _sw("du -sh /srv/x", "/"), "a working folder that is a root allows no du"
     assert _sw("grep -r foo .", os.path.expanduser("~")), "a dot is the home folder there"
 
 

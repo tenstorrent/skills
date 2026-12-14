@@ -18318,7 +18318,7 @@ def ttp_parser():
 
     s = sub.add_parser("du", help="a folder's size from a cache a few minutes old (a stale one refreshes niced in the "
                                   "background): use it, never `du` over a big tree or the home folder")
-    s.add_argument("paths", nargs="+", metavar="path")
+    s.add_argument("paths", nargs="+", metavar="path", help="the folders to size")
     s.add_argument("--refresh", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_du)
 

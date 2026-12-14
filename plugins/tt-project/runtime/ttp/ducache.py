@@ -50,6 +50,7 @@ def _refresh_in_background(path: Path) -> None:
     marker.touch()
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(
         x for x in (str(Path(__file__).resolve().parent.parent), os.environ.get("PYTHONPATH")) if x)}
+    # own session: the niced walk must outlive the asking command; it ends itself within MEASURE_S
     subprocess.Popen([sys.executable, "-m", "ttp", "du", "--refresh", str(path)], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env)
 
