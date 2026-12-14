@@ -2525,6 +2525,11 @@ _GG_TEXT_ONLY = {
     "advise_plan": 'ttp advise --plan "one broker job on box-a that reads the chips from /sys/class/tenstorrent, then'
                    ' systemctl restart svc-a" > "$TTP_RUN_DIR/advise.out" 2>&1 &\necho "advise pid $!"',
     "rg": "rg -n 'tt-flash|systemctl stop' src/",
+    "git_grep": "git grep -n 'systemctl stop' -- plugins/ | head -5",
+    "git_grep_double": 'git grep -n "systemctl restart" docs/',
+    "sed_n": "sed -n '/systemctl stop/,/^$/p' notes.md",
+    "awk_pattern": "awk '/systemctl restart/ {{print $1}}' notes.md",
+    "find_name": "find . -name 'systemctl stop*' -not -path './.git/*'",
     "echo": "echo 'then systemctl restart svc-a and tt-flash'",
     "printf": 'printf "%s\\n" "reboot the box"',
 }
@@ -2544,6 +2549,11 @@ def test_glm_guard_lets_service_and_device_words_in_quoted_text_run(case, tmp_pa
     "sh -c 'systemctl restart svc-a'", "eval 'systemctl restart svc-a'", "echo 'systemctl restart svc-a' > r.sh; sh r.sh",
     "printf '%s\\n' 'systemctl restart svc-a' |& sh", "cat <<'EOF' | sh\nsystemctl restart svc-a\nEOF",
     "git commit -m \"$(systemctl restart svc-a)\"", "rg --pre 'systemctl restart svc-a' x .",
+    "git grep -n 'x'; systemctl stop svc-a", "git grep -n x && sudo systemctl stop svc-a",
+    "git grep -O'systemctl stop svc-a' x", "git grep \"$(systemctl stop svc-a)\"",
+    "grep -rn x docs/ && ssh box-a systemctl stop svc-a", "sed -n '/x/p' f; sh -c 'systemctl stop svc-a'",
+    "sed -n 'e systemctl stop svc-a' f", "awk 'BEGIN{system(\"systemctl stop svc-a\")}'",
+    "find . -name 'x' -exec systemctl stop svc-a \\;", "find . -name 'systemctl stop x' | sh",
     "echo x; tt-smi -r 0", "git commit -m 'x' && tt-flash fw.bin", "grep -q x f || reboot",
     'echo x > "$TTP_RUN_DIR/glm_guard.json"',
 ])

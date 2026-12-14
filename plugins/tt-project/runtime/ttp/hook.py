@@ -623,7 +623,7 @@ STDIN_SCRIPT_RE = re.compile(r"(?:^|[\s;&|(])(?:python[\d.]*|[a-z]*sh|node|ruby|
 # `git commit` and ttp's message calls (as pathguard._blank_messages decides). Their output may go on only into
 # READERS.
 INERT = {"echo", "printf", "cat", "grep", "egrep", "fgrep", "rg"}
-INERT_RE = re.compile(r"\b(?:echo|printf|cat|e?grep|fgrep|rg|git|ttp)\b")
+INERT_RE = re.compile(r"\b(?:echo|printf|cat|e?grep|fgrep|rg|git|ttp|sed|awk|find)\b")
 READERS = INERT - {"echo", "printf"} | {"head", "tail", "sort", "uniq", "wc", "cut", "less", "more"}
 # gh named where a command runs it, by name, by path or through the harness queue (gh-queue)
 GH_NAME_RE = re.compile(r"(?<![\w.-])gh(?![\w.])")
@@ -881,6 +881,32 @@ def _unquoted(text: str) -> str:
     return "".join(" " * (e - b) if q else text[b:e] for b, e, q in _quoted_runs(text))
 
 
+_REGEX_ADDR = r"/(?:[^/\\]|\\.)*/"
+_FIND_ACTION_RE = re.compile(r"-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)")
+
+
+def _find_lists(argv: list[str]) -> bool:
+    """`argv` is a `find` that only lists: no action that deletes, runs or writes."""
+    return os.path.basename(argv[0]) == "find" and not any(_FIND_ACTION_RE.fullmatch(a) for a in argv[1:])
+
+
+def _searches(argv: list[str]) -> bool:
+    """`argv` only looks for text, whose pattern is data: `git grep` (but for a pager it runs), `sed -n` with a
+    regex address (`/x/p`, `/x/,/y/p`), `awk` with a regex program (`/x/`, `/x/ {print}`), a listing `find`."""
+    name = os.path.basename(argv[0])
+    if name == "git":
+        return argv[1:2] == ["grep"] and not any(re.match(r"-[^-]*O|--open-files-in-pager", a)
+                                                 for a in argv[2:argv.index("--") if "--" in argv else None])
+    if name == "sed":
+        opts = [a for a in argv[1:] if a.startswith("-")]
+        script = next((a for a in argv[1:] if not a.startswith("-")), "")
+        return "-n" in opts and all(re.fullmatch(r"-[nEr]+", a) for a in opts) and bool(
+            re.fullmatch(_REGEX_ADDR + "(?:," + _REGEX_ADDR + ")?[pd]?", script))
+    if name == "awk":
+        return len(argv) > 1 and bool(re.fullmatch(_REGEX_ADDR + r"(?:\s*\{\s*print(?:\s+\$\d+)?\s*\})?", argv[1]))
+    return _find_lists(argv)
+
+
 def _data_only(piece: str, sep: str, commands: str, after: list[str] | tuple = ()) -> bool:
     """`piece` only prints, searches for or records text (INERT, `git commit`, ttp's message calls), runs nothing
     inside, pipes on (`after`) only into READERS, and writes no file that `commands` runs afterwards. Fail closed:
@@ -888,7 +914,7 @@ def _data_only(piece: str, sep: str, commands: str, after: list[str] | tuple = (
     from . import pathguard
     argv = list(_first_argv(piece))
     name = _first_word(piece)
-    if not (name in INERT or name == "git" and argv[1:2] == ["commit"] or name == "ttp"
+    if not (name in INERT or name == "git" and argv[1:2] == ["commit"] or argv and _searches(argv) or name == "ttp"
             and pathguard._message_pieces(piece + sep) and pathguard._blank_messages(commands) != commands) \
             or _runs_inside(piece) or sep in ("|", "|&") and not (
                 after and all(_first_word(p) in READERS and not _runs_inside(p) for p in after)):
