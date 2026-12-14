@@ -916,6 +916,12 @@ def _searches(argv: list[str]) -> bool:
     return _sed_reads(argv) or _find_lists(argv)
 
 
+def _expands(piece: str) -> bool:
+    """`piece` has a word a shell rewrites before the command reads it (`$X`, `${X:--O}`, `{-O,}`, `-exe?`): an
+    expansion outside single quotes, or an unquoted brace or glob. The options `_searches` refuses can hide there."""
+    return "$" in re.sub(r"'[^']*'", "", piece) or bool(re.search(r"[*?\[{]", _unquoted(piece)))
+
+
 def _data_only(piece: str, sep: str, commands: str, after: list[str] | tuple = ()) -> bool:
     """`piece` only prints, searches for or records text (INERT, `git commit`, ttp's message calls), runs nothing
     inside, pipes on (`after`) only into READERS, and writes no file that `commands` runs afterwards. Fail closed:
@@ -923,7 +929,7 @@ def _data_only(piece: str, sep: str, commands: str, after: list[str] | tuple = (
     from . import pathguard
     argv = list(_first_argv(piece))
     name = _first_word(piece)
-    if not (name in INERT or name == "git" and argv[1:2] == ["commit"] or argv and _searches(argv) or name == "ttp"
+    if not (name in INERT or name == "git" and argv[1:2] == ["commit"] or argv and _searches(argv) and not _expands(piece) or name == "ttp"
             and pathguard._message_pieces(piece + sep) and pathguard._blank_messages(commands) != commands) \
             or _runs_inside(piece) or sep in ("|", "|&") and not (
                 after and all(_first_word(p) in READERS and not _runs_inside(p) for p in after)):
