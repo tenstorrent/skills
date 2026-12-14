@@ -747,5 +747,10 @@ def test_a_past_perfect_line_about_an_ended_tasks_work_is_history_and_a_present_
     assert false(f"Task #{tid} was cancelled.") == []
     assert false(f"Task #{tid} is running.") == [f"#{tid} is cancelled"]
     assert false(f"Task #{tid} is running and #{never} had written the runner.") == [f"#{tid} is cancelled; #{never} is cancelled"]
-    assert false(f"Task #{never} is running and #{tid} had written the runner.") == [f"#{never} is cancelled"]
+    assert false(f"Task #{never} is running and #{tid} had written the runner.") == [
+        f"#{never} is cancelled; #{tid} is cancelled"]   # a present claim keeps the whole sentence a status claim
     assert false(f"Task #{never} had written the runner.") == [f"#{never} is cancelled"]   # no run: no work to recall
+    # The past reading binds to the verb of its own claim: a present claim beside it is still judged.
+    assert false(f"Task #{tid} had pushed the branch, and #{tid} is running.")
+    assert false(f"Task #{tid}, which had written the runner, is running.") == [f"#{tid} is cancelled"]
+    assert false(f"Task #{tid} was running the tests until it was cancelled.") == []

@@ -19,6 +19,8 @@ check() judges each claim sentence, first backing that applies:
   that is ambiguous is unverified, never false): a task running for 'running'/'restarted', started for
   'started', not running for 'stopped', done for the rest; a run running, any run for 'started', ended for
   the rest. A worker notify's own task and run (relayed after its run ended) count as running then.
+A past-perfect ('had written') or past-progressive ('was running') claim about a done, cancelled or failed
+task that has a run is history, not its state (_history): never judged false.
 A sentence saying a machine cannot be reached ('unreachable', "can't reach", 'no route to' or 'from'; _reach, not
 hedged before the phrase) is judged apart, by a matching `claims` probe that exited 0 or else by the
 machines' reach record (reach.judge): false when a machine it names answered ssh within
@@ -124,15 +126,16 @@ def _verbs(s: str) -> list:
 
 
 _PAST_PERFECT = re.compile(r"(?i)\bhad\s+(?:\w+\s+){0,2}$")
+_PAST_RUNNING = re.compile(r"(?i)\b(?:was|were)\s+$")
 
 
-def _history(sentence: str, ref: re.Pattern) -> bool:
-    """The first claim verb after the id matched by `ref` follows 'had' ('#1 had also written ...'): past
-    perfect says what the work did, not what its state is."""
+def _history(sentence: str) -> bool:
+    """Every claim verb of `sentence` is past: 'had also written', 'was running' say what work did, not
+    what its state is. One present claim beside them keeps the sentence a status claim."""
     s = _CODE.sub(" ", sentence)
-    m = ref.search(s)
-    v = m and _VERB.search(s, m.end())
-    return bool(v and _PAST_PERFECT.search(s[m.end():v.start()]))
+    vs = _verbs(s)
+    return bool(vs) and all(_PAST_PERFECT.search(s[:m.start()]) or _cls(m["v"].lower()) == "run"
+                            and _PAST_RUNNING.search(s[:m.start()]) for m in vs)
 
 
 def _bound(sentence: str) -> list[tuple[str, int, str | None]]:
@@ -281,7 +284,7 @@ def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | No
             jobs = st in onhost.OPEN_IDLE and c in ("run", "stop") and bool(jobstop.task_job_count(p, i))
             working = st == "running" or jobs
             ran = working or bool(p.db.one("SELECT id FROM runs WHERE task=? LIMIT 1", (i,)))
-            if ran and st in ("done", "cancelled", "failed") and _history(sentence, re.compile(rf"#{i}\b")):
+            if ran and st in ("done", "cancelled", "failed") and _history(sentence):
                 good += 1   # an ended task that did work: 'had written' is history, not its state
                 continue
             ok = {"run": working, "start": ran, "stop": not working, "done": st == "done"}.get(c)
