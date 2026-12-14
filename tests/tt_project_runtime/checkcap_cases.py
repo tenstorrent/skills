@@ -14236,7 +14236,7 @@ def _sent_back(monkeypatch, tmp_path, takes, moved_rc=0):
     cmd.spilled, cmd.was, cmd.spill_host = True, push.check_list(["true"])[0], "spill-a"
     ran, calls = [], []
 
-    def run_one(c, repo, env, say, seen):
+    def run_one(c, repo, env, say, seen, *_a):
         ran.append(c)
         return push.BUSY if c is cmd else moved_rc if "(on spill-a)" in str(c) else 0
 

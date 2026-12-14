@@ -3559,7 +3559,7 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   a check with host `local` stays here, others follow the pool rules), and `"spill_wrap_cmd"` overrides the
   project's remote wrapper. `"parallel_with_previous": true` (push rounds) starts a check that runs here while the check
   before it runs off this host (a spill host or its own `"host"`), so a check that must stay here (say one needing a
-  local tool) no longer waits for a spilled suite. It takes its own check slot, through the host's load gate, when the
+  local tool) no longer waits for a spilled suite. It takes the check slot `run_slot` gives it (none for a light check) when the
   round holds none here; results and verdicts stay per check (each output line in the push log leads with its
   command), and a failure in either fails the round. With the previous check on this host it runs after it, as
   without the flag. It changes only how a run that spills is ordered: a local suite or build still keeps the

@@ -24848,7 +24848,7 @@ def test_a_spill_that_gave_way_to_a_device_job_reruns_on_the_next_spill_host_and
 
     ran = []
 
-    def run_one(c, repo, env_, say, seen):
+    def run_one(c, repo, env_, say, seen, *_a):
         ran.append(c.spill_host)
         return push._host_verdict(c, remotecheck.FAULT_RC, repo, text, say) if c is cmd else 0
 
