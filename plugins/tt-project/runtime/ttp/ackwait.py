@@ -106,23 +106,21 @@ _RESULT_RE = re.compile(_TERMINAL_RE.pattern + r"|(?<![\w.\[/])\d+(?:\.\d+)?(?:\
                         r"(?<![\[\w])\d+/\d+\b(?!\])", re.I)
 _OTHER_ROUTE_RE = re.compile(r"\b(?:only|instead)\b", re.I)
 # A refusal declines only bare: its own clause names at most what and where ("cannot run this here", "not possible on
-# this project"), and each other clause is a courtesy or gives its reason: what the project lacks ("the box has no such
-# chip"), with no action or time or condition (a preposition, a period, a work verb: "no device till January", "no
-# device this round", "on CPU nothing diverged", "no test fails", "I ran it on the CI box instead"). Anything more may be
-# a deferral or a result: in doubt, not terminal. A bare state word ("we currently have no device") still declines.
+# this project"), and each other clause is a courtesy or one plain reason, whole (_LACK_RE): the project, box or we lack
+# a device, card or chip ("the box has no such chip", "we currently have no device", "without a device", "please ask
+# another project"). Anything more ("no device till January", "the card isn't back", "without the weights", "the CPU
+# run has no NaNs", "on CPU nothing diverges") may be a deferral, a condition or a result: in doubt, not terminal.
 _CLAUSE_RE = re.compile(r"[,;:.!?\n]+|(?=\b(?:because|since|as|so|without|given|due to)\b)", re.I)
 _PLACE = r"here|there|on device|(?:on|in|at) (?:this|our|the) (?:project|box|machine|host|side|device|hardware)"
-_PLACE_RE = re.compile(rf"\b(?:{_PLACE})\b", re.I)
 _BARE_TAIL_RE = re.compile(r"(?:\s+(?:it|this|that|(?:the|this|that|your|such an?) (?:request|task|capability|job)))?"
                            rf"(?:\s+(?:{_PLACE}))?\s*", re.I)
-_REASON_RE = re.compile(r"\b(?:no|not|never|none|nothing|nor|without|only|instead|lack\w*|missing|sorry|unfortunately|"
-                        r"thanks?|thank you)\b|n't\b", re.I)
-_ACTION_RE = re.compile(r"\b(?:in|on|at|over|for(?! (?:it|this|that)\b)|till|until|by|during|after|before|while|when|within|"
-                        r"from|through|past|around|once|if|unless|but|with|into|via|per|\w+ed|ran|did|got|gave|went|saw|took|"
-                        r"made|came|works?|matche?s|gives|looks|shows)\b|"
-                        r"\b(?:this|that|these|those) (?!(?:project|box|machine|host|side|device|hardware|card|chip|request|task|"
-                        r"capability|job)s?\b)\w+|\b(?:nothing|none|nobody|never|no (?!such\b)\w+) (?!(?:has|is|was|exists|"
-                        r"supports|lacks)\b)\w+s\b|\b(?:do|does|did)(?: not|n't) (?!(?:have|support|exist)\b)\w+", re.I)
+_KIT = r"(?:(?:such|cpu|gpu|\d+x) )?(?:device|hardware|card|chip|cpu|gpu|memory|board|run|path|\w*\d\w*)s?"
+_LACKED = rf"(?:{_KIT}|support|way to \w+ (?:it|this|that))"
+_LACK_RE = re.compile(rf"\s*(?:(?:because|since|as|so|given|due to) )?(?:no|sorry|unfortunately|thanks?|thank you|"
+                      rf"(?:we|i|it|(?:the|this|our|these) (?:project|box|machine|host|side|{_KIT})(?: here)?) (?:currently |only )?"
+                      rf"(?:has|have|lacks?|supports?|do(?:es)?(?: not|n't) have) (?:no |only |an? |the |any )?{_LACKED}|"
+                      rf"no {_LACKED}(?: for (?:it|this|that))?(?: exists)?|without (?:an? |any )?{_KIT}|"
+                      rf"(?:please )?ask (?:another|a different) project(?: instead)?)(?: (?:{_PLACE}))?\s*", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
 _PART_TAG_RE = re.compile(r"^\s*\[\d+/\d+\]\s*")
 # A part that says nothing yet: blank, a bare acknowledgement, or a short "re <ref>" heading.
@@ -175,7 +173,7 @@ def _bare_refusal(text: str, first: str, m: re.Match, rest: str) -> bool:
     tail, *after = _CLAUSE_RE.split(first[m.end():] + "\n" + rest)
     others = after + _CLAUSE_RE.split(first[:m.start()])[:-1]
     return bool(_BARE_TAIL_RE.fullmatch(tail)) and all(
-        _PREAMBLE_RE.match(c) or _REASON_RE.search(c) and not _ACTION_RE.search(_PLACE_RE.sub("", c)) for c in others)
+        _PREAMBLE_RE.match(c) or _LACK_RE.fullmatch(c) for c in others)
 
 
 _FACTS_RE = re.compile(r"\s*\[facts at send time from ", re.I)
