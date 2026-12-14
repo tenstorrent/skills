@@ -1999,7 +1999,7 @@ def test_a_rearm_slice_passes_on_its_own_bar_and_the_ledger_records_it(env, monk
 
     def write(**fields):
         cut.write_text(json.dumps({"class": "single_defect", "k": 22, "n": 24, "bar": 56.6,
-                                   "model": "model-b", **fields}))
+                                   "model": "model-b", "claude": {"k": 4, "n": 6}, **fields}))
         after = time.time() + 1
         os.utime(cut, (after, after))
         return _rearm_with(capsys, target, fix, cut)
@@ -2015,8 +2015,42 @@ def test_a_rearm_slice_passes_on_its_own_bar_and_the_ledger_records_it(env, monk
     assert code == 2 and "model-z served none" in out
     code, out = write()
     assert code == 0 and "re-armed in " + target.name in out
-    assert rollout.ledger("glm_device")[-1]["replay_slice"] == {"model": "model-b", "k": 22, "n": 24, "bar": 56.6}
+    assert rollout.ledger("glm_device")[-1]["replay_slice"] == {"model": "model-b", "k": 22, "n": 24, "bar": 56.6,
+                                                         "claude": {"k": 4, "n": 6}}
     assert target.name not in rollout.rolled_back("glm_device")
+
+
+def test_a_rearm_slice_needs_enough_graded_cells_and_a_baseline_that_passes_some(env, monkeypatch, capsys, tmp_path):
+    """A replay of one graded alternate cell, too few Claude cells, or a Claude baseline that passed none (a bar
+    of 0) is refused with the counts; 12 and 6 graded with Claude passing one re-arms. The minimums are the
+    account's, and a project's own entry wins."""
+    from ttp import project, rollout
+    p, target, fix, res = _rearm_declared_setup(env, monkeypatch, capsys)
+    cut = tmp_path / "result-single_defect.json"
+
+    def write(k=12, n=12, bar=0.0, claude=(1, 6)):
+        cut.write_text(json.dumps({"class": "single_defect", "k": k, "n": n, "bar": bar, "model": "model-b",
+                                   **({"claude": {"k": claude[0], "n": claude[1]}} if claude else {})}))
+        after = time.time() + 1
+        os.utime(cut, (after, after))
+        return _rearm_with(capsys, target, fix, cut)
+
+    code, out = write(k=0, n=1)
+    assert code == 2 and "1 graded alternate cells (need 12)" in out, "one graded cell"
+    code, out = write(claude=(1, 5))
+    assert code == 2 and "Claude passed 1 of 5 graded (need 6" in out, "too few Claude cells"
+    code, out = write(claude=(0, 6))
+    assert code == 2 and "Claude passed 0 of 6" in out and "0% baseline" in out and "more graded cells" in out
+    code, out = write(claude=None)
+    assert code == 2 and "Claude passed 0 of 0" in out, "a record with no baseline shows nothing"
+    assert target.name in rollout.rolled_back("glm_device"), "nothing was re-armed"
+    project.set_account_setting("rollout.rearm_min_graded", {"alt": 20, "projects": {target.name: {"alt": 8, "claude": 2}}})
+    assert rollout.min_graded(target.name) == {"alt": 8, "claude": 2}
+    assert rollout.min_graded("other") == {"alt": 20, "claude": 6}
+    code, out = write(k=8, n=8, claude=(1, 2))
+    assert code == 0 and "re-armed in " + target.name in out, "the project's own minimums"
+    for bad in ({"alt": 0, "claude": True, "projects": []}, "x", None):
+        assert rollout.min_graded("x", {"rearm_min_graded": bad}) == rollout.MIN_GRADED, bad
 
 
 def _push_landed_fix(p, repo, title, path):

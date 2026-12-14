@@ -968,6 +968,19 @@ RUN_REARM_KEY = "run_rearm"   # rollout.*: whether a run may re-arm one project 
 REARM_LOOKBACK_S = 2 * 86400   # a replay model must be live in this recent run window
 REARM_MIN_RUNS = 5   # below this sample the recent-model check is skipped
 PERCENT = 100   # a slice's bar is a pass rate in percent
+MIN_GRADED_KEY = "rearm_min_graded"   # rollout.*: {"alt": N, "claude": N, "projects": {name: {"alt": N, "claude": N}}}
+MIN_GRADED = {"alt": 12, "claude": 6}   # graded cells a replay needs on the alternate arm and on the Claude baseline
+
+
+def min_graded(project: str, cfg: dict | None = None) -> dict:
+    """The graded cells a re-arm replay needs per arm ("alt", "claude"): `rollout.rearm_min_graded`, the
+    project's own entry first, else the default; a value that is not a positive integer is ignored."""
+    raw = (cfg if cfg is not None else settings()).get(MIN_GRADED_KEY)
+    raw = raw if isinstance(raw, dict) else {}
+    mine = (raw.get("projects") or {}).get(project)
+    mine = mine if isinstance(mine, dict) else {}
+    ok = lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0
+    return {arm: next((v for v in (mine.get(arm), raw.get(arm)) if ok(v)), default) for arm, default in MIN_GRADED.items()}
 COORD_MAX_KEY = "coordinator_max_level"   # rollout.*: the widest level a coordinator session sets (off or -1: none)
 
 
@@ -1064,15 +1077,20 @@ def _read_replay(replay_file: str) -> dict:
 
 
 def _replay_slice(data: dict) -> dict:
-    """A bench's per-class slice (no status; integers 0 <= k <= n with n above 0, a finite bar) as {model, k, n, bar},
-    else {}."""
+    """A bench's per-class slice (no status; integers 0 <= k <= n with n above 0, a finite bar) as {model, k, n, bar,
+    claude: {k, n}}, else {}. `claude` is the baseline arm's graded counts (0 of 0 when the record has none)."""
     k, n, bar = data.get("k"), data.get("n"), data.get("bar")
     if "status" in data or any(isinstance(v, bool) for v in (k, n, bar)):
         return {}
     if not (isinstance(k, int) and isinstance(n, int) and 0 <= k <= n and n > 0
             and isinstance(bar, (int, float)) and math.isfinite(bar)):
         return {}
-    return {"model": str(data.get("model") or ""), "k": k, "n": n, "bar": bar}
+    base = data.get("claude") if isinstance(data.get("claude"), dict) else {}
+    ck, cn = base.get("k"), base.get("n")
+    if not (isinstance(ck, int) and isinstance(cn, int) and not isinstance(ck, bool) and not isinstance(cn, bool)
+            and 0 <= ck <= cn):
+        ck = cn = 0
+    return {"model": str(data.get("model") or ""), "k": k, "n": n, "bar": bar, "claude": {"k": ck, "n": cn}}
 
 
 def _rearm_replay_owner(path, target, p):
@@ -1202,6 +1220,12 @@ def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) 
     if cut := _replay_slice(data) if isinstance(data, dict) else {}:   # a bench's slice has no status: its bar decides
         if not cut["model"]:
             return f"no passing replay: {ref} is a slice that names no model (read {path})", ""
+        need, base = min_graded(target.name), cut["claude"]
+        if cut["n"] < need["alt"] or base["n"] < need["claude"] or not base["k"]:
+            return (f"no passing replay: {ref} cannot show the route is no worse than Claude: {cut['n']} graded "
+                    f"alternate cells (need {need['alt']}), Claude passed {base['k']} of {base['n']} graded "
+                    f"(need {need['claude']} graded and at least 1 passed, since a bar from a 0% baseline is 0); "
+                    f"pass a replay with more graded cells, or a task set where Claude passes some (read {path})"), ""
         if not PERCENT * cut["k"] >= cut["bar"] * cut["n"]:
             return (f"no passing replay: {ref} did not pass ({cut['k']}/{cut['n']} is below its bar "
                     f"{cut['bar']}; read {path})"), ""

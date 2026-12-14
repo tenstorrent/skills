@@ -3642,7 +3642,7 @@ ACCOUNT_KEYS = {"budget": {"global_daily_usd", "day_start", "timezone", "push_sp
                 # waves {flag: [[names]]}, wave_at {flag: k} and project_rollback {flag: {name: {ts, why}}} (auto's wave gate)
                 "rollout": {"flags", "rings", "excluded", "thresholds", "scratch_cap_usd", "waves", "wave_at",
                             "project_rollback", "project_scope", "run_rearm", "coordinator_max_level",
-                            "rearm_after_h"},
+                            "rearm_after_h", "rearm_min_graded"},
                 "chat": {"max_inflight"},   # the host's chat-provider calls in flight at once (inflight.py)
                 "runner": {"host_cpu_pct"},   # all projects' worker runs and checks together, share of the host's cores (workercpu.host_pct)
                 "setup": {"keep_releases", "keep_releases_hours"},   # the newest releases, and how long a superseded one stays, that `ttp prune --releases` keeps (release.prunable_releases)
@@ -3653,7 +3653,7 @@ ACCOUNT_USER_ONLY = {"checks.spill_hosts", "providers.chat.ranking_source",
                      "providers.chat.ranking_key_file", "rollout.flags", "rollout.rings", "rollout.excluded",
                      "rollout.thresholds", "rollout.scratch_cap_usd", "rollout.waves", "rollout.wave_at",
                      "rollout.project_rollback", "rollout.project_scope", "rollout.run_rearm",
-                     "rollout.coordinator_max_level", "rollout.rearm_after_h"}
+                     "rollout.coordinator_max_level", "rollout.rearm_after_h", "rollout.rearm_min_graded"}
 # Host-wide account keys the runtime reads only from the account settings: a project's own copy would
 # show a value nothing uses, so layered() shows the account's in every project and set_config refuses one.
 # Account keys three deep, below a provider: never merged into a project's settings (a project that does not
