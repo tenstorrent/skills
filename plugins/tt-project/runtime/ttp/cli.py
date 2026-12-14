@@ -66,6 +66,7 @@ DAY_S = 86400
 EXEC_MODE = 0o755   # an installed script or hook: its owner writes it, everyone runs it
 MB = 1e6
 REFUSED_RC = 2   # the exit code of a refused or malformed command: die's default, as argparse's usage error
+NOT_SENT_RC = 3   # `ttp note --to/--reply`: a guard dropped the note, so the other project was not told
 
 
 def die(msg: str, code: int = REFUSED_RC) -> None:
@@ -3613,7 +3614,7 @@ def _note_to(a, run_dir: str) -> None:
               f"({', '.join(sorted(upstream.named_notes(text, getattr(a, 'confirms', None))))}) within "
               f"{upstream.REPEAT_S // HOUR_S} h, so this one only repeats it. Nothing to wait for: keep working; "
               f"`ttp note --status {earlier}` shows whether {a.to} read it")
-        return
+        raise SystemExit(NOT_SENT_RC)
     _note_filed_line(a, me, far, at, back, got, text, sent)
 
 
@@ -17950,7 +17951,8 @@ def ttp_parser():
     s.add_argument("--to", metavar="PROJECT",
                    help="also file the note in the inbox of another project, as this worker's; tt-project: an "
                         "`upstream: ...` note for its maintainers; PROJECT@MACHINE: the project on that machine, "
-                        "by a forward target or the route its notes came by")
+                        "by a forward target or the route its notes came by. Exit 3 when a guard drops it as "
+                        "a repeat, on one line `note for PROJECT not sent: ...`")
     s.add_argument("--reply", metavar="FP",
                    help="answer note FP (its `[note <fp>]`) from another project, over the route it came by, "
                         "even when that project is not in `ttp list`")

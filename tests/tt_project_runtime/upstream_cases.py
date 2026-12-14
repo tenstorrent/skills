@@ -688,6 +688,27 @@ def test_a_note_pushed_from_an_unreachable_machine_keeps_its_route_and_the_reply
     assert upstream.receive(b"", "laptop", now=time.time() + upstream.REPLY_BACK_S + 1)[0]["replies"] == []
 
 
+def test_a_repeat_reply_exits_not_sent_and_one_with_a_new_time_or_hash_is_sent(env, monkeypatch, capsys):
+    """A second reply naming the same note ids within REPEAT_S is dropped by the repeat guard: `ttp note`
+    exits NOT_SENT_RC with one `not sent:` line, so a script never goes on as if the other project was
+    told. A reply that adds a time or a commit hash is news and is sent."""
+    from ttp import cli, upstream
+    p = make(env)
+    _note_run(env, monkeypatch, p)
+    sent = _pushed_note(p.name, "tell us before you push")
+    upstream.receive((json.dumps(sent) + "\n").encode(), "laptop")
+    assert upstream.ingest(p, {}) == 1
+    fp = upstream.fingerprint("upstream: x", "the push guard")
+    assert _note(cli, "--reply", sent["fp"], f"pushing after {fp} at 04:10") == 0
+    capsys.readouterr()
+    assert _note(cli, "--reply", sent["fp"], f"as said: {fp}, pushing at 04:10") == cli.NOT_SENT_RC
+    (line,) = capsys.readouterr().out.splitlines()
+    assert line.startswith("note for alpha not sent: this task already sent it note"), line
+    for news in (f"{fp}: pushed at 04:25", f"{fp}: pushed as 1a2b3c4d5e"):
+        assert _note(cli, "--reply", sent["fp"], news) == 0, news
+        assert "filed in its inbox" in capsys.readouterr().out
+
+
 def test_a_reply_by_note_id_goes_to_a_forward_target_and_a_target_hands_back_replies_it_cannot_send(
         env, monkeypatch, capsys):
     """`--to <project>@<machine>` on a forward target goes there (`at`) though no registry entry names the
@@ -1173,11 +1194,11 @@ def test_a_tasks_repeat_note_naming_the_same_note_ids_in_other_words_is_dropped(
     (first,) = _upstream_inbox(env)
     for words in (f"{fp2} and {fp} still hold after a restart", f"[note {fp}] [note {fp2}] confirmed again",
                   f"FYI: {fp}, {fp2} fine"):
-        assert _note(cli, "--to", "second", words) == 0
+        assert _note(cli, "--to", "second", words) == cli.NOT_SENT_RC
         out = capsys.readouterr().out
         assert f"not sent: this task already sent it note {first['fp']}" in out, out
     # A --confirms marker counts as a named id: the same set in other words is the same repeat.
-    assert _note(cli, "--to", "second", "--confirms", fp, f"also {fp2}: fine") == 0
+    assert _note(cli, "--to", "second", "--confirms", fp, f"also {fp2}: fine") == cli.NOT_SENT_RC
     assert first["fp"] in capsys.readouterr().out
     assert len(_upstream_inbox(env)) == 1
     assert upstream.ingest(dst, dst.config()) == 1
