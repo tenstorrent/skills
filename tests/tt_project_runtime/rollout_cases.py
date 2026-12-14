@@ -2092,6 +2092,18 @@ def test_a_stop_after_its_fix_went_live_still_counts(env, monkeypatch, capsys, t
     assert f"2 stops not counted: fixed by task #{fix_b}" in deviceplan.judge(target, cfg, time.time())["why"]
 
 
+def test_rollout_fixed_takes_a_fix_another_project_landed(env, monkeypatch, capsys, tmp_path):
+    """Run in the stopped project, `fixed --fix PROJECT:TASK` reads the fix from that project and records the form."""
+    from ttp import deviceplan
+    from ttp.project import register
+    p, target, cfg, fix_a, fix_b, runs = _stopped_window(env, monkeypatch, tmp_path)
+    register("fixer", {"host": "testhost", "dir": str(p.root)})
+    monkeypatch.setenv("TTP_PROJECT", str(target.base))
+    monkeypatch.chdir(target.root)
+    code, out = _roll(capsys, "fixed", "glm_device", target.name, "--fix", f"fixer:{fix_a}", "--runs", "1,2,3")
+    assert code == 0, out
+    assert f"3 stops not counted: fixed by task #fixer:{fix_a}" in deviceplan.judge(target, cfg, time.time())["why"]
+
 def test_a_pushed_fix_no_daemon_ran_is_refused_and_excludes_nothing(env, monkeypatch, capsys, tmp_path):
     """Pushed is not live: a fix no daemon start of the project ran is refused and no stop stops counting."""
     from ttp import rollout
