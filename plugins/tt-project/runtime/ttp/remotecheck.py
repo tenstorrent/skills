@@ -476,7 +476,8 @@ def _priority(prio: tuple[list, list] | None) -> str:
 # The host's end of a run (its EXIT trap; @Q@ is the run's directory, quoted): what the command left
 # behind ends with it. The run's own gpg-agent and other GnuPG daemons (its GNUPGHOME, in its temp root), then
 # its group, then (Linux /proc) every process of this user, bar this shell and its ancestors, in the run's
-# session or whose working directory or an argument is in that directory, the run's own; then the directory.
+# session (where setsid made one) or whose working directory or an argument is in that directory, the run's
+# own; then the directory.
 _END = RM_FN + """_ttp_end() {
   set +e
   cd / || :
@@ -494,9 +495,9 @@ _END = RM_FN + """_ttp_end() {
       n=${d#/proc/}
       case $keep in *" $n "*) continue ;; esac
       [ -O "$d" ] || continue
-      if [ -n "${pid:-}" ] && [ "$(sed 's/.*) //' "$d/stat" 2>/dev/null | cut -d ' ' -f 4)" = "$pid" ]; then
-        kill -KILL "$n" 2>/dev/null; continue
-      fi
+      read -r st < "$d/stat" 2>/dev/null || st=
+      set -- ${st##*) }
+      [ -n "${pid:-}" ] && [ "${4:-}" = "$pid" ] && { kill -KILL "$n" 2>/dev/null; continue; }
       c=$(readlink "$d/cwd" 2>/dev/null) a=$(tr '\\0' / < "$d/cmdline" 2>/dev/null)
       for root in @Q@ "$_ttp_s"; do
         case $c in "$root"|"$root"/*) kill -KILL "$n" 2>/dev/null; continue 2 ;; esac

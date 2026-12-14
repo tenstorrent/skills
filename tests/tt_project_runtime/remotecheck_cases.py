@@ -6328,6 +6328,13 @@ def test_a_remote_check_run_ends_its_gpg_agent_and_session_and_nothing_else(tmp_
         (bin_ / "gpgconf").write_text(f'#!/bin/sh\necho "$*" >> {log}\nkill $(cat {agent_pid})\n')
         (bin_ / "gpgconf").chmod(0o755)
         assert shutil.which("gpgconf", path=path) == str(bin_ / "gpgconf")
+    else:   # every tool on PATH but gpgconf
+        for d in os.environ["PATH"].split(os.pathsep):
+            for f in pathlib.Path(d).glob("*") if os.path.isdir(d) else ():
+                if f.name != "gpgconf" and not (bin_ / f.name).exists() and os.access(f, os.X_OK):
+                    (bin_ / f.name).symlink_to(f)
+        path = str(bin_)
+        assert shutil.which("gpgconf", path=path) is None and shutil.which("setsid", path=path)
     py = shlex.quote(sys.executable)
     sleeper = "import os,sys,time; open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(60)"
     # gpg-agent as git's gpg starts it: a session of its own, working in /; its arguments name its GNUPGHOME
