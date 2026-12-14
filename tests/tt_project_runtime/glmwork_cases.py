@@ -216,23 +216,37 @@ def test_glm_work_a_spec_that_writes_a_live_copy_keeps_the_run_on_core(env):
 
 def test_glm_work_a_spec_that_reads_through_a_connector_keeps_the_run_on_core(env):
     """The GLM guard refuses every connector tool and a `gh search`, so a spec that tells the run to read Slack, Jira
-    or a GitHub code search, or to call a connector tool, runs on core; a passing mention, a negated read and a
-    file named after a service keep the GLM arm."""
+    or a GitHub code search, or to call a connector tool, runs on core; a passing mention, a service named as code, a
+    negated read and a read named only in the Context keep the GLM arm."""
     from ttp import glmguard, glmwork
     p = make(env)
     cfg = _gw_cfg()
     kc = lambda spec: glmwork.keeps_core(p.db, cfg, _gw_task(p, spec, kind="code"), "standard")
     for spec in ("Search Slack for the thread about the flaky test, then fix the test.",
                  "Read the Jira issue and its comments, then write the fix.",
-                 "Look up the callers with a GitHub code search and update them.",
+                 "Fix the test. First check Slack for the failing run's link.",
+                 "Get the Jira issue PROJ-123 and fix what it reports.",
+                 "Find the thread on Slack about the crash and fix the parser.",
+                 "Open the Confluence page with the format and update the parser to match.",
+                 "Use the Slack connector to read the report, then fix the parser.",
+                 "Search GitHub code for the callers and update them.",
                  "Run `gh search code parse_args` to find the callers, then fix them.",
                  "Call mcp__claude_ai_Slack__slack_search_public for the report, then fix the parser."):
-        assert kc(spec).startswith("guard: the task names a read through a connector"), spec
+        assert kc(spec).startswith("guard: the task reads through a connector"), spec
     for spec in ("Fix the parser; the Slack report has the trace.",
                  "Fix the Jira key format check in the parser and add a test.",
                  "Fix the parser; do not search Slack, the trace is in the spec.",
                  "Read slack_post.py and fix its parser.",
-                 "Fix how aitag labels mcp__claude_ai_Slack__ tools."):
+                 "Fix how aitag labels mcp__claude_ai_Slack__ tools.",
+                 "Search the repo for callers of slack.send and update them.",
+                 "Add a search box to the Slack notifier settings page.",
+                 "Fix the regex that reads Jira keys from commit messages.",
+                 "Pull the latest main and fix the Jira key parser.",
+                 "Query the database for tasks with a jira label and list them.",
+                 "Look up how the slack module formats messages and fix the wrap.",
+                 "Read the Slack notifier code and fix its retry.",
+                 "Update docs for `gh search` usage in README.",
+                 "Fix the parser.\n\nContext:\n- The report came from a Slack search; read the Jira issue for history."):
         assert kc(spec) == "", spec
     payload = lambda tool: {"tool_name": tool, "tool_input": {}, "cwd": str(p.root)}
     assert glmguard.tool_refusal(payload(glmguard.CONNECTOR + "claude_ai_Slack__slack_search_public"), {})

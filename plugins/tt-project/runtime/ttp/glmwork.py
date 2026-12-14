@@ -19,6 +19,7 @@ import re
 import time
 from pathlib import Path
 
+from .glmguard import CONNECTOR
 from .util import num_in, task_labels
 
 KEY = "glm_work"                    # a route entry's and a run note's field: the arm this run took
@@ -85,6 +86,18 @@ BROKER_JOB = re.compile(
 _WORDS = r"(?:(?!(?:no|not|never)\b)[\w./-]+\s+)"
 # Where a step starts: a line, a sentence or clause, or after run/then/and/use/via/with.
 _STEP = r"(?:^|[.;:!?]\s+|\b(?:run|then|and|use|via|with)\s+)[ \t>*\d.)-]*"
+# A step that reads through a connector: a sentence or step opening with a read of Slack, Jira, Confluence or a GitHub
+# search (`search Slack for`, `read the Jira issue`, `find the thread on Slack`), a call of a connector tool or a
+# `gh search`. The GLM guard refuses each (glmguard.CONNECTOR, a `gh` call outside glmguard.GH_READS), so such a run
+# would read nothing. A service named as code (`slack.send`, `the Slack notifier`, `Jira keys`) is no read.
+_SERVICE = (r"(?:slack|jira|confluence|github(?:\s+code)?(?:\s+search)?)(?![\w./-])"
+            r"(?!\s+(?:notifier|module|helper|client|handler|parser|bot|integration|code|key|label|field|format|test)s?\b)")
+_READ = rf"{_STEP}(?:(?:first|then|also|please)\s+)*(?:search|read|fetch|pull|query|look\s+up|check|get|find|open|see|scan)\b"
+CONNECTOR_READ = re.compile(
+    rf"(?im){_READ}\s+(?:(?:the|its|a|an)\s+)?{_SERVICE}"
+    rf"|{_READ}[^\n.;:]{{0,40}}?\b(?:in|on|from|through|via|using)\s+(?:(?:the|a|an)\s+)?{_SERVICE}"
+    rf"|\b(?:use|call|via|through)\s+(?:the\s+)?(?:`?{CONNECTOR}\w+|(?:slack|jira|confluence|github)\s+(?:connector|mcp)\b)"
+    rf"|{_STEP}`?gh\s+search\b")
 PUBLISH = re.compile(
     r"(?im)(?:^|[.;:!?]\s+|\b(?:run|then|and|use|via)\s+)[ \t>*\d.)-]*`?git\s+push\b"
     r"|\bpublish\s+(?:the\s+|your\s+|this\s+)?(?:fix|change|commit)e?s?\s+(?:to|onto)\s+the\s+same\s+branch\b"
@@ -660,6 +673,8 @@ def spec_keeps(task: dict, cfg: dict, db=None) -> str:
         return "harness: the run commits in the harness tree, which its worktree does not hold"
     if _unnegated(LIVE_WRITE, text):
         return "guard: the task writes a live copy (a live bin, checkout or refs), which the GLM guard refuses, so it runs on Opus"
+    if _unnegated(CONNECTOR_READ, text):
+        return "guard: the task reads through a connector (Slack, Jira, a GitHub search), which the GLM guard refuses, so it runs on Opus"
     if kind == "harness" and _unnegated(OUTSIDE_WORKTREE, own_words(task)):
         return "harness: the run writes outside its worktree, which the guard refuses"
     where = "\n".join(WHERE_LINE.findall(str(task.get("spec") or "")))   # a Where line below Context counts too
@@ -668,7 +683,6 @@ def spec_keeps(task: dict, cfg: dict, db=None) -> str:
     if not deviceplan.on(cfg) and (_device(task, cfg) or db is not None and _follows_device(db, task, cfg)):
         return "device"   # with glm_device on, a device task runs on GLM under an Opus plan (deviceplan.py)
     for rx, keep, what in ((glmguard.SERVICE_RE, None, "a service stop, start or restart"),
-                           (glmguard.CONNECTOR_READ, None, "a read through a connector (Slack, Jira, a GitHub search)"),
                            (MACHINES_CALL, _ledger_write, "a machine-ledger write"),
                            (SCRATCH_TREE, None, "a bench or replay scratch tree"),
                            (HARNESS_PATH, lambda m: _foreign_harness(m, db), "another project's harness path")):

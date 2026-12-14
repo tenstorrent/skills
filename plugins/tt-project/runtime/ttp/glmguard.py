@@ -91,13 +91,9 @@ LANDING = frozenset({"land", "express"})
 # `ttp note` flags that send a note on, or change a record beyond the run's own log: refused on the GLM arm.
 NOTE_ROUTES = ("--to", "--reply", "--urgent", "--severity", "--confirms")   # --status ID only reads
 GH_READS = frozenset({"view", "list", "diff", "status", "checks"})
-# Every tool of a connector server (`mcp__<server>__<tool>`) is refused, as is a `gh` call that is no read (GH_READS):
-# a spec step that reads through one (CONNECTOR_READ) would read nothing, so glmwork.spec_keeps keeps it on core.
+# Every tool of a connector server (`mcp__<server>__<tool>`): refused, so a spec that reads through one stays on core
+# (glmwork.CONNECTOR_READ).
 CONNECTOR = "mcp__"
-CONNECTOR_READ = re.compile(
-    r"(?i)\b(?:search(?:es|ed|ing)?|reads?|reading|fetch(?:es|ed|ing)?|pull(?:s|ed|ing)?|quer(?:y|ies|ied|ying)"
-    r"|look(?:s|ed|ing)?\s+up)\b[^\n.;]{0,40}?\b(?:slack|jira|confluence|github\s+code)\b"
-    rf"|\b(?:use|call|via|through|with)\s+`?{CONNECTOR}\w+|`?\bgh\s+search\b")
 # read-only ttp queries, by word prefix: the coordinator's reads and the machine ledger's list
 READS = READ_COMMANDS + (("machines", "change", "list"), ("machines", "change", "show"), ("occupancy",))
 # The machine-ledger calls a device run makes for itself, each with the only options it may give: no auto-undo, probe,
