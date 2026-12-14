@@ -135,29 +135,32 @@ def landed_only(when: str | None) -> bool:
     return bool(str(when or "").strip()) and all(_LANDED_TERM.fullmatch(t.strip()) for t in terms)
 
 
-def result_of(why: str | None, when: str | None) -> bool:
+def result_of(why: str | None, when: str | None, where=None) -> bool:
     """Whether a gate waits on another task's or project's result: its why names one (_RESULT; a probe's
-    paths and ids say nothing of whose output it reads), or its probe is a reply wait (ackwait.is_probe)."""
+    paths and ids say nothing of whose output it reads), or its probe is a reply wait (ackwait.is_probe;
+    `where`, the project, lets its configured probe commands and its own ack_wait.py wrapper count)."""
     from . import ackwait
-    return bool(why and _RESULT.search(str(why))) or ackwait.is_probe(when)
+    if why and _RESULT.search(str(why)):
+        return True
+    return ackwait.is_probe(when, where and where.config(), where and where.harness)
 
 
-def gate_class(why: str | None, when: str | None, labels: list | None) -> str | None:
+def gate_class(why: str | None, when: str | None, labels: list | None, where=None) -> str | None:
     """The safety class a start gate names: its why or probe, the class the check recorded, a chain
     on a task's new file, a probe that only waits for a landing, or a wait on another's result."""
     labels = labels or []
     return safety_class(why, when) or kept_class(labels) or tie_class(labels, when) \
-        or (LANDED if landed_only(when) else None) or (RESULT if result_of(why, when) else None)
+        or (LANDED if landed_only(when) else None) or (RESULT if result_of(why, when, where) else None)
 
 
-def judge(task: dict, after, when: str | None, why: str | None, labels: list | None = None
+def judge(task: dict, after, when: str | None, why: str | None, labels: list | None = None, where=None
           ) -> tuple[bool, str | None]:
     """(drop, class) for gate (`after`, `when`, `why`) of `task` (its priority and spec as they will be):
     drop it when the task is urgent, has a gate and no safety class names it; `class` is the one
     found (also for a task that is not urgent, so a later raise keeps the gate)."""
     if not after and not when:
         return False, None
-    cls = gate_class(why, when, labels)
+    cls = gate_class(why, when, labels, where)
     return (urgent.is_urgent(task) and cls is None), cls
 
 

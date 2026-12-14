@@ -12142,7 +12142,7 @@ class Daemon:
                 continue   # a landing gate is a dependency on its producer: queuewait owns it: it pages once, when the producer stalls
             if self._start_hold(t, t["provider"] or core, ctx) is None:
                 labels, d = convgate.stored(t)
-                kept = convgate.gate_class(d.get("why"), d.get("when"), labels)
+                kept = convgate.gate_class(d.get("why"), d.get("when"), labels, self.p)
                 other[t["id"]] = (t, f"its start gate ({kept or 'no safety class'}): "
                                      f"{convgate.gate_words((d.get('after') or 0) > now and d.get('after'), d.get('when'), now)}"
                                      f"{'; ' + d['why'][:120] if d.get('why') else ''}, while a worker slot is free")
@@ -17856,7 +17856,7 @@ class Daemon:
                       "OR labels LIKE '%\"start_after:%')"):
             labels, d = convgate.stored(t)
             after = d.get("after") if (d.get("after") or 0) > now else None
-            drop, _ = convgate.judge(t, after, d.get("when"), d.get("why"), labels)
+            drop, _ = convgate.judge(t, after, d.get("when"), d.get("why"), labels, self.p)
             if not drop:
                 continue
             words = convgate.gate_words(after, d.get("when"), now)
