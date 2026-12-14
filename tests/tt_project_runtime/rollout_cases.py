@@ -1627,6 +1627,36 @@ def test_a_run_re_arms_one_project_on_evidence_and_records_it_in_the_ledger(env,
     assert code == 0 and f"last re-armed in {target.name} by a run: fix #{fix}" in out and "replay 7" in out
 
 
+def test_a_run_rearms_on_a_fix_another_project_landed_once_its_build_holds_it(env, monkeypatch, capsys):
+    """A run in the rolled-back project names a fix task of another project registered here as PROJECT:TASK:
+    it arms once that task's landing is in the build the project runs, refuses naming what is missing
+    before, and the ledger records the form used."""
+    from ttp import project, rollout
+    from ttp.project import register
+    p, target, fix, head, older = _rearm_setup(env, monkeypatch)
+    register("fixer", {"host": "testhost", "dir": str(p.root)})
+    _roll(capsys, "set", "glm_device", "2")
+    rollout.stop_project("glm_device", target.name, "a step GLM took on its own")
+    project.set_account_setting("rollout.run_rearm", True)
+    monkeypatch.setenv("TTP_PROJECT", str(target.base))
+    monkeypatch.chdir(target.root)
+    monkeypatch.setenv("TTP_RUN_DIR", str(target.state / "runs" / "55"))
+    monkeypatch.setenv("TTP_RUN_ID", "55")
+    replay = _rearm_runs(target, "done")
+    for bad, why in (("nowhere:1", "fix project nowhere is not registered"),
+                     ("fixer:x", "--fix takes TASK or PROJECT:TASK"),
+                     (f"fixer:{fix + 99}", "is not on the push branch")):
+        code, out = _roll(capsys, "arm", "glm_device", target.name, "--fix", bad, "--replay", replay)
+        assert code == 2 and why in out, bad
+    _rearm_daemon(target, older)
+    code, out = _roll(capsys, "arm", "glm_device", target.name, "--fix", f"fixer:{fix}", "--replay", replay)
+    assert code == 2 and f"runs {older[:12]}, which does not contain fix task #fixer:{fix}" in out
+    _rearm_daemon(target, head)
+    code, out = _roll(capsys, "arm", "glm_device", target.name, "--fix", f"fixer:{fix}", "--replay", replay)
+    assert code == 0 and "re-armed in " + target.name in out, out
+    rec = rollout.ledger("glm_device")[-1]
+    assert (rec["op"], rec["fix"], rec["deployed"]) == ("project_arm", f"fixer:{fix}", head)
+
 def _rearm_tt_run(target, run_id, model, started=None):
     """An ended TT-model run of the re-armed project, on the fake model `model`."""
     d = target.runs / str(run_id)

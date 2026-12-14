@@ -554,24 +554,31 @@ def fix_live(repo: Any, target: Any, commits: list[str]) -> tuple[float, str]:
     return 0.0, ""
 
 
-def _landed_fix(fix: Any, project: str) -> tuple[str, Any, Any, list[str]]:
-    """(why not, this project, PROJECT, the fix's commits) for a run's claim that fix task
-    `fix` is on the push branch (`ttp landed --task`) and that PROJECT is registered on this machine."""
+def _landed_fix(fix: Any, project: str) -> tuple[str, Any, Any, list[str], int]:
+    """(why not, the fix's project, PROJECT, the fix's commits, the fix's task id) for a run's claim that fix
+    `fix` is on the push branch (`ttp landed --task`) and that PROJECT is registered on this machine. `fix` is
+    TASK, a task of this project, or OTHER:TASK, a task of project OTHER registered here (a tt-project fix
+    another project landed), read from its local refs and records without a fetch."""
     from . import landed, project as project_mod
-    p = project_mod.here()
+    other, _, tid = str(fix).rpartition(":")
+    if not tid.isdigit():
+        return f"--fix takes TASK or PROJECT:TASK, not {fix}", None, None, [], 0
+    tid = int(tid)
+    p = local_projects().get(other) if other else project_mod.here()
     if p is None:
-        return "no project here to read the fix task's landing from", None, None, []
-    shas, note = landed.task_shas(p, fix)
-    code, why = landed.check(p, p.root, tid=fix, resolved=(shas, note))
+        return (f"fix project {other} is not registered on this machine" if other
+                else "no project here to read the fix task's landing from"), None, None, [], tid
+    shas, note = landed.task_shas(p, tid)
+    code, why = landed.check(p, p.root, tid=tid, resolved=(shas, note), fetch=not other)
     if code != 0:
-        return f"fix task #{fix} is not on the push branch ({why})", p, None, []
+        return f"fix task #{fix} is not on the push branch ({why})", p, None, [], tid
     target = local_projects().get(project)
     if target is None:
-        return f"{project} is not registered on this machine", p, None, []
+        return f"{project} is not registered on this machine", p, None, [], tid
     commits = [c for c in (landed._commit(p.root, sha) for sha in shas) if c]
     if not commits:
-        return f"cannot read fix task #{fix}'s commits ({note})", p, target, []
-    return "", p, target, commits
+        return f"cannot read fix task #{fix}'s commits ({note})", p, target, [], tid
+    return "", p, target, commits, tid
 
 
 def fixed_shown(flag: str) -> list[dict]:
@@ -594,7 +601,7 @@ def fixed_refusal(a) -> tuple[str, dict]:
         return "needs FLAG PROJECT --fix TASK --runs R1,R2", {}
     if not all(r.isdigit() for r in runs):
         return f"--runs takes run ids, not {','.join(runs)}", {}
-    why, p, target, commits = _landed_fix(fix, project)
+    why, p, target, commits, _ = _landed_fix(fix, project)
     if why:
         return why, {}
     live, commit = fix_live(p.root, target, commits)
@@ -999,7 +1006,7 @@ def coordinator_refusal(a, reason: str) -> tuple[str, Any]:
 
 def rearm_refusal(a) -> tuple[str, dict]:
     """(why a run may not re-arm, the evidence its re-arm records) for `arm FLAG PROJECT --fix TASK
-    --replay RUN`: the setting `rollout.run_rearm` must be on, the fix task's change must be on the
+    --replay RUN` (or `--fix OTHER:TASK`, _landed_fix): the setting `rollout.run_rearm` must be on, the fix task's change must be on the
     push branch and running in PROJECT's daemon (its verified receipt, the record `ttp deployed`
     judges a deploy by), and the replay of the rollback's cause must have passed after the rollback.
     PROJECT may be a `PROJECT:MODEL` member key (one rolled-back alternate model): the project part must be
@@ -1017,7 +1024,7 @@ def rearm_refusal(a) -> tuple[str, dict]:
     back = rolled_back(a.target).get(project) or {}
     if not back:
         return f"{project} is not rolled back for {a.target}; nothing to re-arm", {}
-    why, p, target, commits = _landed_fix(fix, name)
+    why, p, target, commits, tid = _landed_fix(fix, name)
     if why:
         return why, {}
     receipt, why = rearm_deployed(target)
@@ -1028,13 +1035,13 @@ def rearm_refusal(a) -> tuple[str, dict]:
     from . import landed
     if not any(landed.on_branch(p.root, c, commit) for c in commits):
         return f"{name} runs {commit[:12]}, which does not contain fix task #{fix}", {}
-    why, replay_file = rearm_replay(replay, target, p, float(back.get("ts") or 0), fix)
+    why, replay_file = rearm_replay(replay, target, p, float(back.get("ts") or 0), tid)
     if why:
         return why, {}
     if FLAGS[a.target].get("arm"):     # a flag routing work to a model: the replay must use a live one
         why, model_note = rearm_replay_model(target, p, replay_file, model)
     else:
-        why, model_note = rearm_replay_checks(target, p, replay_file, fix, commits, commit)
+        why, model_note = rearm_replay_checks(target, p, replay_file, tid, commits, commit)
     if why:
         return why, {}
     evidence = {"run": os.environ.get("TTP_RUN_ID") or "", "run_project": os.environ.get("TTP_PROJECT") or "",
@@ -1166,7 +1173,7 @@ def rearm_deployed(target) -> tuple[dict | None, str]:
 def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) -> tuple[str, str]:
     """(why, file read): why `--replay REF` is no evidence of a passed replay ("" when it is). REF is a
     result.json path, or a run id. An id in both the re-armed project's runs and this project's reads
-    the run of the `--fix` task (a task of this project), else refuses naming both files. The run's
+    the run of the `--fix` task (a task of `p`, the fix's project), else refuses naming both files. The run's
     hand-off must say the replay passed ("done"; a bench's slice, which has no status, passes when 100*k/n
     reaches its bar), or "waiting" with its task done and this its last run
     (a run that went into a model-free wait keeps that status; the task's own outcome is the final one),

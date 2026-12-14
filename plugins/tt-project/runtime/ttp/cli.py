@@ -19720,8 +19720,9 @@ def ttp_parser():
     s.add_argument("value", nargs="?", help="the ring (ring), the level (set), the project (arm, fixed) or the first "
                    "wave")
     s.add_argument("more", nargs="*", help="the further waves (waves)")
-    s.add_argument("--fix", type=int, metavar="TASK", help="arm, fixed: the task whose fix landed; a run's re-arm "
-                   "checks it is on the push branch and deployed to the project")
+    s.add_argument("--fix", type=lambda v: int(v) if v.isdigit() else v, metavar="TASK",
+                   help="arm, fixed: the task whose fix landed, or PROJECT:TASK for one another project registered "
+                   "here landed; a run's re-arm checks it is on the push branch and deployed to the project")
     s.add_argument("--runs", metavar="R1,R2", help="fixed: the project's stopped run ids the fix covers")
     s.add_argument("--replay", metavar="RESULT", help="arm: a passing replay of the rollback's cause, as a "
                    "result.json path or a run id; a run's re-arm needs it")

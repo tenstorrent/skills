@@ -17097,7 +17097,7 @@ class Daemon:
                 "fault and wait on its fix.",
                 "2. The cause was real: fix it in a code task and let it land and deploy here.",
                 f"After either fix: replay the rollback's cause, and when the replay passes run `ttp rollout arm "
-                f"{flag} {key} --fix <fix task> --replay <result.json or run id> --reason \"...\"`.",
+                f"{flag} {key} --fix <fix task, or PROJECT:TASK for one another project landed> --replay <result.json or run id> --reason \"...\"`.",
                 "3. It should stay off: hand off the measurement that shows it. The daemon asks again after "
                 f"rollout.{rollout.REARM_AFTER_KEY}.",
                 "conclusion: whether the rollback stands, with the evidence.",
