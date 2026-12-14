@@ -21711,7 +21711,7 @@ def test_an_on_pass_cmd_cannot_act_as_the_user(env, monkeypatch, tmp_path, stale
     assert not p.db.q("SELECT id FROM messages WHERE direction='in' AND text LIKE '%approve this operation%'")
     assert p.config()["budget"]["daily_usd"] == cap
     assert "global_daily_usd" not in (load_account_settings().get("budget") or {})
-    assert "refused inside a run" in output and output.count("refuses to set it inside a run") == 2
+    assert "refused inside a run" in output and output.count("refuses to set, clear or remove it inside a run") == 2
     assert "not inside a run" in output
     assert "still works" in (run_dir / "progress.md").read_text()
     assert p.db.task(tid)["status"] == "done"
