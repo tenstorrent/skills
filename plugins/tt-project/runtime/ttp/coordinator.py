@@ -8027,7 +8027,7 @@ def spec_edits(spec: str, update: str) -> tuple[str, str, str, bool, list[dict]]
         kept = list(dict.fromkeys(old_lines[i].strip() for i in sorted(_safety_lines(spec) - inside)
                                   if old_lines[i].strip() not in have))
         if kept:
-            new += "\n\nKept from the earlier spec (safety lines change only through the charter):\n" + "\n".join(kept)
+            new += f"\n\n{cells.KEPT_HEAD}\n" + "\n".join(kept)
         new += "".join("\n\n" + spec[a:b] for a, b in blocks if spec[a:b] not in new)   # unchanged, last
         return new, new, f"{WHOLE_SPEC_REPLACED}\n\n{new}", True, [{"old": spec, "new": new, "how": "replace"}]
     history, told = [], list(lines)

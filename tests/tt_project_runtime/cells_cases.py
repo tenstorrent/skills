@@ -754,6 +754,26 @@ def test_the_last_enumerable_cells_line_is_the_requested_set_never_the_union(env
     assert cells.owners([{"id": 7, "spec": spec}], ["a", "d"]) == {"d": 7}
 
 
+def test_a_whole_spec_replace_s_cells_win_over_a_cells_line_its_kept_safety_text_carries(env):
+    """A `replace:` keeps the earlier spec's safety lines after the new text; a `cells:` line among them is
+    retired: the replacement's cells are the requested set, a hand-off reporting them is complete and no hop
+    is scheduled for a retired cell. A later update's line still wins."""
+    from ttp import cells
+    from ttp.coordinator import spec_edits
+    old = ("Profile the voice path.\nRestrictions (binding):\n- no resets\n"
+           "cells: flash_source_binding, correctness_trace, profile_findings")
+    new_cells = ["voice_baseline_binding", "profile_cost_breakdown", "optimization_candidates"]
+    spec = spec_edits(old, "replace:\nCost the voice path.\ncells: " + ", ".join(new_cells))[0]
+    assert "cells: flash_source_binding" in spec.split(cells.KEPT_HEAD)[1], spec   # the safety text is kept
+    assert cells.requested(spec) == new_cells and cells.ignored(spec) == []
+    p = make(env)
+    res = {"status": "done", "summary": "costed the voice path", "cells": new_cells}
+    tid, done = _finish_cells(env, p, spec, res)
+    assert load_result(p.db.task(tid)["result"])["summary"] == "costed the voice path"
+    assert "partial" not in done["text"] and _hop_cells_of(p, tid) is None
+    assert cells.requested(spec + "\n\n## Update\ncells: d, e") == ["d", "e"]
+
+
 def test_an_unrunnable_cell_is_named_unrunnable_in_the_partial_mark_never_missing(env):
     from ttp import cells
     p = make(env)

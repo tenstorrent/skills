@@ -3,7 +3,9 @@
 A spec that asks for a set of measurements or tests (sweep levels, a test grid, model x machine
 cells) names them on a line that starts with `cells:` (an optional list bullet before it), separated
 by commas or semicolons. When several such lines hold (a task_update appends a newer one), the last
-enumerable one is the requested set: it replaces the ones before. Cells come only from that line, never
+enumerable one is the requested set: it replaces the ones before. A whole-spec replace keeps the earlier
+spec's safety lines under KEPT_HEAD after the new text; a `cells:` line there is retired and requests
+nothing, so the replacement's own line holds. Cells come only from that line, never
 from titles or prose: a false 'partial' costs repeat runs. A line counts only when it is enumerable
 (enumerable()): every part a short name, at most NAME_WORDS words and NAME_CHARS chars, no brackets,
 no sentence end, and a ':' only inside one space-free token such as a PCI id `81:00.0`. A descriptive
@@ -34,6 +36,8 @@ NO_HOP = "cells_no_hop"   # the daemon's record of missing cells it left out of 
 REJECTED_S = 86400   # a chain's tried entry rejecting a cell counts this long
 WHY_CHARS = 160   # a reason's length in the recorded line
 LINE = re.compile(r"(?im)^[ \t]*(?:[-*][ \t]+)?cells[ \t]*:(.*)$")
+KEPT_HEAD = "Kept from the earlier spec (safety lines change only through the charter):"   # coordinator.spec_edits
+KEPT = re.compile(rf"^{re.escape(KEPT_HEAD)}\n(?:[^\n]*\S[^\n]*(?:\n|$))*", re.M)   # up to the next blank line
 SEP = re.compile(r"[,;]")
 PARTIAL = "partial:"
 UNREPORTED = "cells unreported:"
@@ -92,9 +96,14 @@ def enumerable(text: str) -> bool:
     return bool(parts) and all(is_name(p) for p in parts)
 
 
+def _lines(spec) -> list[str]:
+    """The text of each `cells:` line of `spec`, those kept from before a whole-spec replace (KEPT) aside."""
+    return LINE.findall(KEPT.sub("", str(spec or "")))
+
+
 def ignored(spec) -> list[str]:
     """The `cells:` lines of `spec` that are not enumerable: they request no cells."""
-    return [t.strip() for t in LINE.findall(str(spec or "")) if t.strip() and not enumerable(t)]
+    return [t.strip() for t in _lines(spec) if t.strip() and not enumerable(t)]
 
 
 def problem(spec) -> str | None:
@@ -111,7 +120,7 @@ def problem(spec) -> str | None:
 def requested(spec) -> list[str]:
     """The cells `spec`'s last enumerable `cells:` line requests, in order, each once; [] without such a
     line (a descriptive line, ignored(), requests none and replaces no earlier list)."""
-    lines = [t for t in LINE.findall(str(spec or "")) if enumerable(t)]
+    lines = [t for t in _lines(spec) if enumerable(t)]
     return split(listed(lines[-1])) if lines else []
 
 
