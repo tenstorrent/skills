@@ -86,6 +86,13 @@ def covered_boxes(db, kind: str = "box_local") -> frozenset[str]:
     return frozenset(b for b in known if standing(db, b, kind, known))
 
 
+def member(db, text: str) -> bool:
+    """Whether `text` is a box-local key step on a box a standing class covers (the hard gate (c) of
+    relay.HELD does not hold it): it names such a box, and it is a key step and goes no further (keys_only)."""
+    return keys_only(text) and any(re.search(rf"(?<![\w-]){re.escape(b)}(?![\w-])", text, re.I)
+                                   for b in covered_boxes(db))
+
+
 def answered(db, facts, text: str = "", known: dict | None = None) -> str:
     """Why an ask whose structured `credential` facts ({kind, box}) a standing class covers is already
     answered, else "". Any other kind (a copied key, a token) is not covered. While a class stands, an ask

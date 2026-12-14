@@ -152,3 +152,23 @@ def test_the_class_covers_only_a_key_step_never_another_action_on_a_covered_box(
                                        check=None, do=None, expires_in=None))
     finally:
         del os.environ["TTP_RUN_DIR"], os.environ["TTP_PROJECT"]
+
+
+def test_the_hard_gate_does_not_hold_a_key_step_of_a_standing_class_on_the_owners_agent_order(env):
+    """The owner's agent's order for a box-local key on a covered box passes the hard gate (c) that holds
+    the word `credentials`; the same order for a box outside the class, or for an account token, stays held.
+    The class itself is never made by that order."""
+    from ttp import coordinator as coord, relay
+    p = _class_project(env)
+    _owner_class(p)
+    mid = _agent_order(p, "make box-s1 serve: it gets the ssh key and credentials it needs to serve")
+    src = {"msg": mid, "quote": "it gets the ssh key and credentials it needs to serve"}
+    base = {"type": "charter_update", "section": "Restrictions", "excepts": _CLASS_CLAUSE, "source": src}
+    for text in ("Workers may create the ssh key and credentials box-n1 needs to serve.",
+                 "Workers may create the ssh key and a GitHub token box-s1 needs to serve."):
+        err = coord.apply(p, [{**base, "text": text}], turn=5, messages=[mid])
+        assert len(err) == 1 and p.charter_path.read_text().count("Workers may create") == 1, (text, err)
+    ok = {**base, "text": "Workers may create the ssh key and credentials box-s1 needs to serve."}
+    err = coord.apply(p, [ok], turn=6, messages=[mid])
+    assert err == [], err[0][:700]
+    assert "box-s1 needs to serve" in p.charter_path.read_text()

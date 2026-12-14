@@ -4496,8 +4496,10 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                         and a.get("source") and restriction_source.turn_quote(db, a.get("source"), messages, False))
                     restr = _DATED.sub("", section.lstrip("# ")).lower().startswith("restriction") or (
                         _restriction_edit(p, section, quote, str(a.get("replaces") or "")))
-                    lift = _held_lift(section, text, quote, replaced, gone) if (
-                        by_agent and restr) else ("", "", "")
+                    # a box-local key on a box a standing class covers is no hard-gate (c) step (credclass.member)
+                    lift = _held_lift(section, text, quote, replaced, gone, ("gate",) * bool(
+                        a.get("excepts") and credclass.member(
+                            db, text.rpartition(SCOPED_EXCEPTION.rpartition("}")[2])[2]))) if by_agent and restr else ("", "", "")
                     if lift[0]:
                         note = lift[0] == "people" and relay.agent_orders(cfg) and all(
                             new for (c, _), _, new in _held_hits(text, quote, replaced, gone) if c)
@@ -6763,7 +6765,8 @@ def _restriction_conflicts(p: Project, before: str, added: list[tuple[str, str]]
     return out
 
 
-def _held_lift(section: str, text: str, quote: str, replaced: str, gone: str) -> tuple[str, str, str]:
+def _held_lift(section: str, text: str, quote: str, replaced: str, gone: str,
+               skip: tuple = ()) -> tuple[str, str, str]:
     """(the relay.HELD class of what a charter_update may lift or permit, the words that matched its rule,
     where they were found), else ("", "", ""). A `quote` edit is read by the clauses it changes
     (_changed_clauses): every class is run on each clause of the quoted item or the new text that the
@@ -6771,12 +6774,13 @@ def _held_lift(section: str, text: str, quote: str, replaced: str, gone: str) ->
     one in a changed clause always does (no scope or word exemption). Also read: the items of a replaced
     Restrictions section `gone` the new text does not keep word for word, or added text that may lift
     something (_may_lift). A new ban lifts nothing: the owner's agent may always add one."""
-    hits = _held_hits(text, quote, replaced, gone)
+    hits = _held_hits(text, quote, replaced, gone, skip)
     return next(((cls, words, w) for k in ("gate", "speaks", "people") for (cls, words), w, _ in hits if cls == k),
                 ("", "", ""))
 
 
-def _held_hits(text: str, quote: str, replaced: str, gone: str) -> list[tuple[tuple[str, str], str, bool]]:
+def _held_hits(text: str, quote: str, replaced: str, gone: str,
+               skip: tuple = ()) -> list[tuple[tuple[str, str], str, bool]]:
     """_held_lift's reads: (relay.held_match of a part, where it is, whether it is the new text's)."""
     norm = lambda t: " ".join(t.lower().split())
     parts = [(f'the {w} clause "{c}" of {side}', c, side == "the new text")
@@ -6787,7 +6791,7 @@ def _held_hits(text: str, quote: str, replaced: str, gone: str) -> list[tuple[tu
                   if ln.strip() and norm(ln) not in kept]
     elif text and not quote and _may_lift(text):
         parts += [("the replaced section", replaced, False), ("the new text", text, True)]
-    return [(relay.held_match(t), w, new) for w, t, new in parts]
+    return [(relay.held_match(t, skip), w, new) for w, t, new in parts]
 
 
 # Agent mode: a class (a) refusal whose held words are all in the new text, of a change the owner's agent
