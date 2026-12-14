@@ -951,3 +951,28 @@ def test_claim_check_counts_a_path_as_written_only_when_the_write_happened(tmp_p
     made = out / "made.txt"
     made.write_text("x")
     assert [w for c, w in check(("Write", {"file_path": str(made), "content": "x"}))] == [f"wrote outside its folders: {made}"]
+
+
+def test_claim_check_takes_the_run_start_from_its_record_not_run_json_mtime(tmp_path, scratch_home, monkeypatch):
+    """A write made during the run still flags a 'no side effects' claim after the end-of-run secret mask rewrote
+    run.json: the recorded start wins; run.json's mtime is only the fallback when none is given."""
+    from ttp import sidefx
+    wt, rd, out = tmp_path / "wt", tmp_path / "run", tmp_path / "out"
+    for d in (wt, rd, out):
+        d.mkdir()
+    monkeypatch.setattr(sidefx, "peer_effects", lambda *args: [])
+    result = {"status": "done", "summary": "No side effects outside the worktree."}
+    (rd / "run.json").write_text("{}")
+    started = time.time()
+    time.sleep(0.05)
+    made = out / "made.txt"
+    made.write_text("x")
+    time.sleep(0.05)
+    (rd / "run.json").write_text("{}")   # the mask rewrote it at the run's end
+    calls = _claude_calls(("Bash", {"command": f"echo a > {made}"}))
+    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in calls))
+
+    def check(**kw):
+        return sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home), **kw)[1]
+    assert [w for c, w in check(started=started)] == [f"wrote outside its folders: {made}"]
+    assert check() == []   # the fallback: run.json's mtime

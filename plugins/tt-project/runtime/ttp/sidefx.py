@@ -23,6 +23,7 @@ carries its class (classify_paths: probable write, executed, read or mentioned o
 and its call's status (items: started, completed with its exit code, or refused by which guard)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -1156,16 +1157,17 @@ def _happened(f: dict, since: float) -> bool:
 
 
 def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
-                home: str | None = None, spec: str = "") -> tuple[list[str], list[str]]:
+                home: str | None = None, spec: str = "", started: float | None = None) -> tuple[list[str], list[str]]:
     """(the run's effects on other projects, its hand-off's false 'no side effects' claims). A claim in its
     summary or message ('no side effects', 'nothing outside X touched') is false when the run's own records
     show an effect on another project or a write outside its working folder, run dir, the folders its task's
-    `spec` names and the X it names; a path counts only when the write happened (_happened)."""
+    `spec` names and the X it names; a path counts only when the write happened (_happened) since the run's
+    recorded `started` (run.json's mtime when none: a secret mask rewrites that file at the run's end)."""
     effects = peer_effects(run_dir, own_base, own_name)
-    try:
-        since = (Path(run_dir) / "run.json").stat().st_mtime   # written at the run's spawn
-    except OSError:
-        since = 0.0
+    since = started or 0.0
+    if not started:
+        with contextlib.suppress(OSError):
+            since = (Path(run_dir) / "run.json").stat().st_mtime
     res = result if isinstance(result, dict) else {}
     text = "\n".join(str(res.get(k) or "") for k in ("summary", "message", "conclusion"))
     false = []

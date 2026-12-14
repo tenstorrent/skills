@@ -6917,7 +6917,8 @@ class Daemon:
             cwd = str((_read_result(run_dir / "run.json") or {}).get("cwd") or "")
             result = _read_result(run_dir / RESULT_FILE)
             spec = str((db.task(r["task"]) or {}).get("spec") or "")
-            effects, false = sidefx.claim_check(run_dir, result or {}, cwd, self.p.base, self.p.name, spec=spec)
+            effects, false = sidefx.claim_check(run_dir, result or {}, cwd, self.p.base, self.p.name, spec=spec,
+                                              started=r.get("started"))
             if false and isinstance(result, dict):
                 result[claimcheck.FALSE_KEY] = [f"{c[:160]} ({why[:400]})" for c, why in false]
                 durable_write(run_dir / RESULT_FILE, json.dumps(result, indent=1))
