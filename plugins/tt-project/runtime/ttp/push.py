@@ -3456,7 +3456,12 @@ def _told_to_land(p: Project, task: str, d: dict) -> bool:
         t = p.db.task(int(task))
     except (ValueError, TypeError):
         return True
-    if not t or t.get("kind") == "review":
+    return not t or told_to_land(p, t, d)
+
+
+def told_to_land(p: Project, t: dict, d: dict) -> bool:
+    """_told_to_land for a task row `t` (or the row a coordinator update is about to write)."""
+    if own_push({"delivery": d}) == "off" or t.get("kind") == "review":
         return True
     if pr_branch_of(p, t) and not labelled_elsewhere(p, t, d):
         return True

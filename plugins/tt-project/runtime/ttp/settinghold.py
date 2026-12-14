@@ -50,6 +50,7 @@ LINE = re.compile(rf"(?:^[ \t]*(?:[-*>$]|\d+[.)])?[ \t]*{_CONDITION}|{_VERB})`?(
 LAND_ON = r"\bland(?:s|ing)?\b[^.!?\n]{{0,80}}?\bon[ \t]+`?(?:the[ \t]+(?:configured[ \t]+)?push[ \t]+branch\b{names})"
 NEGATION = re.compile(r"\b(?:not|never|no|without)\b|n't\b", re.I)
 SENTENCE_END = re.compile(r"[.!?;](?:\s|$)|\n")
+_IF_LABEL = re.compile(r"\W*(?:(?:if|unless|when|whenever|once|until|in case)\b|(?:do not|don't|never|not|no)\W*$)", re.I)   # labels a colon keeps
 _ASIDE = re.compile(r"\([^()\n]*\)")   # a closed parenthesis: its words never negate what follows it
 SETUP_EVENT = "setup_question"
 PROPOSAL_KEY = "setting_proposed"   # kv {setting: fingerprint of the state a proposal was sent for}
@@ -126,9 +127,15 @@ def active(db, cfg: dict, repo: Path | None = None) -> dict[str, int]:
 
 
 def _negated(text: str, at: int) -> bool:
-    """Whether the sentence holding text[at] says not to before it, outside a closed parenthesis."""
+    """Whether the sentence holding text[at] says not to before it, outside a closed parenthesis and
+    after a label's colon (a condition's colon keeps it)."""
     start = max((m.end() for m in SENTENCE_END.finditer(text, 0, at)), default=0)
-    return bool(NEGATION.search(_ASIDE.sub(" ", text[start:at])))
+    clause = _ASIDE.sub(" ", text[start:at])
+    clause = clause[clause.rfind(")") + 1:]   # an aside whose "e.g." started the sentence ends there
+    label, colon, after = clause.rpartition(":")
+    if colon and not _IF_LABEL.match(label):   # "No tests needed: land ..."; "If not equal: ttp push" stays
+        clause = after
+    return bool(NEGATION.search(clause))
 
 
 def lands(task: dict, push_branch: str = "") -> bool:

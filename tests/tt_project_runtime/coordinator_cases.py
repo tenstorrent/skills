@@ -25315,5 +25315,12 @@ def test_task_add_and_update_note_a_landing_step_ttp_push_does_not_read(env):
     assert coord.apply(p, [{"type": "task_update", "id": plain, "spec": "Land it (no tests yet) when reviewed."}]) == []
     assert any(n.startswith(f"task_update: #{plain}: `ttp push` reads no landing step")
                for n in p.db.kv(coord.NOTES_KEY, [])), p.db.kv(coord.NOTES_KEY, [])
+    task = p.db.task(ids["unread"])
+    p.set_config("delivery.own_push", None)   # unset: existing_only, and push still refuses it
+    assert coord._landing_note(p, p.config(), task, "x")
+    assert coord._landing_note(p, p.config(), {**task, "labels": "[\"pr_branch:dev-x\"]"}, "x") == []   # push lets it land
+    p.set_config("delivery.code_tasks_may_push", False)   # code tasks never land: nothing to refuse
+    assert coord._landing_note(p, p.config(), task, "x") == []
+    p.set_config("delivery.code_tasks_may_push", True)
     p.set_config("delivery.own_push", "off")
-    assert coord._landing_note(p.config(), {"kind": "code", "spec": unread}, "x") == []
+    assert coord._landing_note(p, p.config(), task, "x") == []

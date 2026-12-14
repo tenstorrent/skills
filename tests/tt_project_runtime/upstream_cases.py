@@ -704,7 +704,7 @@ def test_a_repeat_reply_exits_not_sent_and_one_with_a_new_time_or_hash_is_sent(e
     assert _note(cli, "--reply", sent["fp"], f"as said: {fp}, pushing at 04:10") == cli.NOT_SENT_RC
     (line,) = capsys.readouterr().out.splitlines()
     assert line.startswith("note for alpha not sent: this task already sent it note"), line
-    for news in (f"{fp}: pushed at 04:25", f"{fp}: pushed as 1a2b3c4d5e"):
+    for news in (f"{fp}: pushed at 04:25", f"{fp}: pushed as 1a2b3c4d5e", f"{fp}: pushed 2026-12-14T11:30Z"):
         assert _note(cli, "--reply", sent["fp"], news) == 0, news
         assert "filed in its inbox" in capsys.readouterr().out
 

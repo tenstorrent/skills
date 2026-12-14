@@ -1911,6 +1911,9 @@ LANDING_ASIDE = "Landing step (added because this spec had no landing line): lan
     (LANDING_ASIDE, True),                                        # a "no" inside a closed parenthesis
     ("Do not (ever) land it with `ttp push`.", False),            # a negation outside the parenthesis
     ("Fix it (no tests needed). Never run ttp push.", False),
+    ("No tests needed: land on dev-x with `ttp push`.", True),    # nor a "no" before a label's colon
+    ("Landing step (added as e.g. no line was there): land on dev-x with `ttp push`.", True),   # an "e.g." in the aside
+    ("Never: land on dev-x.", False),                             # a bare negation before its colon
 ])
 def test_a_negation_inside_a_closed_parenthesis_does_not_negate_the_landing_step(spec, lands):
     from ttp import settinghold

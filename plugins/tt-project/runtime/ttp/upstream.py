@@ -76,6 +76,7 @@ import time
 from pathlib import Path
 
 from . import gitmemo, project
+from .landed import _LITERAL_SHA
 from .project import durable_append
 from .util import read_dict
 
@@ -508,7 +509,7 @@ def named_notes(text: str, confirms: str | None = None) -> frozenset[str]:
 
 
 # A fact a note can bring that an earlier one in other words lacks: a clock time or a commit hash.
-_FACT_RE = re.compile(r"(?<![0-9A-Za-z:])\d{1,2}:\d{2}(?![0-9A-Za-z])|(?<![0-9A-Za-z])(?=[0-9a-f]*\d)[0-9a-f]{7,40}(?![0-9A-Za-z])")
+_FACT_RE = re.compile(r"(?<![\d:])\d{1,2}:\d{2}(?!\d)|" + _LITERAL_SHA.pattern)
 
 
 def _times_and_hashes(text) -> set[str]:
