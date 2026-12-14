@@ -495,7 +495,7 @@ _END = RM_FN + """_ttp_end() {
       n=${d#/proc/}
       case $keep in *" $n "*) continue ;; esac
       [ -O "$d" ] || continue
-      read -r st < "$d/stat" 2>/dev/null || st=
+      { read -r st < "$d/stat"; } 2>/dev/null || st=
       set -- ${st##*) }
       [ -n "${pid:-}" ] && [ "${4:-}" = "$pid" ] && { kill -KILL "$n" 2>/dev/null; continue; }
       c=$(readlink "$d/cwd" 2>/dev/null) a=$(tr '\\0' / < "$d/cmdline" 2>/dev/null)
