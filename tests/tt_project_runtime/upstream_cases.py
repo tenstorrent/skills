@@ -1759,6 +1759,39 @@ def test_ack_wait_terminal_counts_a_reply_closing_the_request_without_a_run_but_
     assert "reply_closed" not in ackwait.handoff(done, "peer", "abc")["metrics"]
 
 
+def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(env, monkeypatch, capsys, tmp_path):
+    # A peer that says outright it cannot do what was asked has declined the request: --terminal probe and settle
+    # pass on it with no consumed reply, and it settles as needs_review marked closed, never as done.
+    from ttp import ackwait, cli, upstream
+    from ttp.project import register
+    p = make(env)
+    (env["tmp"] / "peer").mkdir()
+    register("peer", {"host": "testhost", "dir": str(env["tmp"] / "peer")})
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    request = "please run the candidate kernel on your device and report its error"
+    assert upstream.send(p.name, 4, "peer", request) == "sent"
+    fp = upstream.note_id("peer", request)
+    reply = f"re {fp}: I cannot do this: this project has no way to run that on the device."
+    assert upstream.send("peer", 1, p.name, reply) == "sent"
+    assert _ack_wait(cli, "probe", "--from", "peer", "--hash", fp, "--terminal") == 0, capsys.readouterr().out
+    out = tmp_path / "result.json"
+    monkeypatch.setenv("TTP_RESULT", str(out))
+    cli.main(["ack-wait", "settle", "--from", "peer", "--hash", fp, "--terminal"])
+    got = json.loads(out.read_text())
+    assert got["status"] == "needs_review" and got["metrics"]["reply_closed"] is True, got
+    for text in ("We are unable to provide this capability; no support for it exists.",
+                 "Can't run that here: the box has no such chip.", "We are not able to support this request.",
+                 "This project cannot take on that request, it has no device.",
+                 "[1/2] Acknowledged.\n[2/2] We cannot run this here."):
+        assert ackwait.terminal(text) is True and ackwait.closed(text), text
+    # a refusal with more to come, a negated one, or one about something else after a result is no decline
+    for text in ("I cannot run it yet; a result follows once the box is back.", "We cannot do this now, will retry later.",
+                 "I am not saying we cannot do this; measuring it today.", "Passed: 41 s. We cannot run the extra rerun.",
+                 "received, will run it soon"):
+        assert not ackwait.closed(text), text
+        assert not ackwait.terminal(text) or "Passed" in text, text
+
+
 def test_a_note_this_machine_only_sends_on_is_kept_handled_and_an_addressed_one_wakes(env, monkeypatch):
     """A note addressed to the project that names another machine (`at`) is only sent on from here: kept
     as a handled event (no coordinator wake) and still forwarded. One addressed to it with no `at` wakes

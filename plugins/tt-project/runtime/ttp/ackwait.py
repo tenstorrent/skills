@@ -82,11 +82,14 @@ _PENDING_RE = re.compile(r"\b(?:acknowledg\w*|ack(?:ed|s)?|received|noted|will|g
 
 # A reply that closes or declines the request without a result: it ends the wait, yet it is no success
 # (handoff()). Its status line decides, as for terminal(); else its words must say so outright: a decline or
-# withdrawal, or a close without a run or result. Word lists cannot tell a result that mentions closing from a close.
+# withdrawal, a refusal saying it cannot do what was asked, or a close without a run or result. Word lists cannot
+# tell a result that mentions closing from a close.
 _CLOSED_STATUS = re.compile(r"^(?:closed|declined|withdrawn)\b", re.I)
 _CLOSED_RE = re.compile(r"\b(?:(?:closed|closes|closing|declined|declines|declining|withdrawn|withdrew|withdraws|"
                         r"withdrawing) (?:(?:the|this|that|your|my) )?(?:\w+ )?request|"
-                        r"request (?:\([\w-]+\) )?(?:is |was |has been )?(?:closed|declined|withdrawn))\b", re.I)
+                        r"request (?:\([\w-]+\) )?(?:is |was |has been )?(?:closed|declined|withdrawn)|"
+                        r"(?P<refusal>(?:can ?not|can['’]t|unable to|not able to) (?:do|run|provide|support|serve|"
+                        r"handle|perform|take on|fulfil+)))\b", re.I)
 _TO_COME_RE = re.compile(r"\b(?:follows?|to come|yet|first|queued|once|later|soon|pending|in progress|under ?way|"
                          r"now|will(?! not| never))\b|'ll\b", re.I)
 _NO_RUN_RE = re.compile(r"\s*,?\s*(?:\w+\s+){0,3}?without (?:a |any )?(?:run|result|measurement)s?\b", re.I)
@@ -121,11 +124,12 @@ def closed(text: str) -> bool:
         rest = "\n".join([line[end.end():] if end else ""] + lines[i + 1:])
         m = _CLOSED_RE.search(first)
         no_run = m and _NO_RUN_RE.match(first, m.end())
-        if not m or not (no_run or re.search(r"declin|withdr", m.group(0), re.I)):
+        if not m or not (no_run or m["refusal"] or re.search(r"declin|withdr", m.group(0), re.I)):
             continue
         tail = re.split(r"[:,]", first[(no_run or m).end():], 1)[0]
+        # a sentence after a refusal opening "No" gives its reason ("no support for it exists")
         if not (_NEGATION.search(first, 0, m.start()) or _NEGATION.search(tail)
-                or re.search(r"(?:^|[.!?;\n])\s*(?:no|not)\b", rest, re.I)):
+                or not m["refusal"] and re.search(r"(?:^|[.!?;\n])\s*(?:no|not)\b", rest, re.I)):
             return True
     return False
 
