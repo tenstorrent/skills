@@ -6462,6 +6462,12 @@ def _checks_drop(run_dir: Path, why: str, rc: bool = True, status: str = "droppe
         durable_write(run_dir / CHECKS_RC, "1\n")
 
 
+def _checks_owner_cancelled(run_dir: Path) -> bool:
+    """Whether the run's drop receipt is its owner's `ttp checks --cancel` (_checks_cancel)."""
+    from .util import read_dict
+    return read_dict(run_dir / CHECKS_DROPPED).get("status") == "cancelled"
+
+
 def _checks_dropped(run_dir: Path) -> str:
     """Why the run's checks were dropped from the queue (_checks_drop), or ""."""
     try:
@@ -8868,7 +8874,7 @@ def _checks_phase(run_dir: Path) -> str:
     if rc == "killed":
         return "not_started" if detach.lost(rc_file).exists() else "dropped" if _checks_dropped(run_dir) else "killed"
     if rc is not None:
-        return "cancelled" if read_dict(run_dir / CHECKS_DROPPED).get("status") == "cancelled" else "finished"
+        return "cancelled" if _checks_owner_cancelled(run_dir) else "finished"
     info = _read_checks_pid(run_dir)
     if fg := _checks_fg(run_dir, info):   # a newer foreground run answers, as in _checks_foreground
         info = fg
@@ -8957,7 +8963,7 @@ def _checks_cancel(target: str, why: str | None) -> int:
     code = _detach_stop_checks(run_dir / CHECKS_RC, f"cancelled: {why.strip()}")
     if code == 0 and not (run_dir / CHECKS_RC).exists() and not _checks_elsewhere(info) and not _checks_alive(info) \
             and jobstop.may_stop(p, run_dir / CHECKS_RC, os.environ.get("TTP_TASK"), os.environ.get("TTP_RUN_ID"))[0]:
-        _checks_drop(run_dir, f"cancelled: {why.strip()}", status="cancelled")
+        _checks_drop(run_dir, why.strip(), status="cancelled")
     return code
 
 
@@ -9019,7 +9025,8 @@ def _checks_report(run_dir: Path) -> int:
         return 1
     if rc_file.exists():
         if why := _checks_dropped(run_dir):
-            print(f"ttp checks: cancelled: {why}; its partial output is kept" if _checks_phase(run_dir) == "cancelled"
+            print(f"ttp checks: cancelled: {why}; its partial output is kept"
+                  if _checks_owner_cancelled(run_dir)
                   else f"ttp checks: dropped: {why}; nothing more runs, so run `ttp checks --detach` again")
         if rc_file.read_text().strip() == "75" and (lost := workerloss.marker(run_dir)):
             print(f"ttp checks: {workerloss.line(lost, lost['check'])}; run `ttp checks --detach` again")
