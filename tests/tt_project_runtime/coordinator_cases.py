@@ -25292,3 +25292,28 @@ def test_blocker_sweep_skips_a_fleet_hold_this_project_checks_while_its_probe_sa
     db.set_kv(sweep.PAUSE_PROBES_KEY, {key: {"probe": "test -e out/handed-back", "rc": 2, "at": t0 + 18 * 3600}})
     eid, _ = run(t0 + 18 * 3600 + 180)
     assert eid, "a broken probe needs a turn"
+
+
+def test_task_add_and_update_note_a_landing_step_ttp_push_does_not_read(env):
+    """A code task told to land its own branch whose spec opens a landing step that `ttp push` reads as
+    none gets a note at once; a step that reads, or own pushes off (nothing is refused), gets none."""
+    from ttp import coordinator as coord
+    p = make(env)
+    p.set_config("delivery.push_branch", "dev-x")
+    p.set_config("delivery.code_tasks_may_push", True)
+    p.set_config("delivery.own_push", "on")
+    unread = "Fix it. Landing step: land the fix (it has no tests yet) once reviewed."
+    assert coord.apply(p, [{"type": "task_add", "title": "unread", "kind": "code", "spec": unread},
+                           {"type": "task_add", "title": "reads", "kind": "code",
+                            "spec": "Fix it. Land on origin/dev-x with `ttp push`."}]) == []
+    ids = {r["title"]: r["id"] for r in p.db.q("SELECT id, title FROM tasks")}
+    notes = p.db.kv(coord.NOTES_KEY, [])
+    assert any(n.startswith(f"task_add: #{ids['unread']}: `ttp push` reads no landing step") and
+               "Land on dev-x with `ttp push`." in n for n in notes), notes
+    assert not any(f"#{ids['reads']}: `ttp push` reads no landing step" in n for n in notes), notes
+    plain = p.db.add_task("plain", "Fix it.", kind="code")
+    assert coord.apply(p, [{"type": "task_update", "id": plain, "spec": "Land it (no tests yet) when reviewed."}]) == []
+    assert any(n.startswith(f"task_update: #{plain}: `ttp push` reads no landing step")
+               for n in p.db.kv(coord.NOTES_KEY, [])), p.db.kv(coord.NOTES_KEY, [])
+    p.set_config("delivery.own_push", "off")
+    assert coord._landing_note(p.config(), {"kind": "code", "spec": unread}, "x") == []

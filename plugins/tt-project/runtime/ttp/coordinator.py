@@ -3655,6 +3655,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if pub:
                     notes.append(f"task_add: {publishkind.note(new_id, was_kind, pub)}")
                 notes.extend(_relay_pin_note(p, cfg, a, new_id, messages))
+                notes.extend(_landing_note(cfg, {"kind": kind, "title": title, "spec": a.get("spec")},
+                                           f"task_add: #{new_id}"))
                 if onto and own_push(cfg) == "off":
                     notes.append(f"task_add: #{new_id} {'rebases' if rebase else 'builds on'} {onto}, but own "
                                  f"pushes are off (delivery.own_push): it lands on the push branch like any other "
@@ -3937,6 +3939,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                      f"cancel it and task_add a code task with continues={task['id']}")
                     if hit := settled.turn_note(p, spec, f"task_update: #{task['id']}"):
                         notes.append(hit)
+                    notes.extend(_landing_note(cfg, {**task, **upd}, f"task_update: #{task['id']}"))
                     if urgent.new_line(task["spec"], upd["spec"]):   # dated, so a stale one shows its age
                         upd["labels"] = urgent.dated(upd.get("labels", json.loads(task["labels"] or "[]")), time.time())
                     # A `pr_branch:` line it appends sets the branch as the field does: its label follows,
@@ -5308,6 +5311,18 @@ def _relayed_tag(text: str, why: str, kind: str) -> tuple[str, str]:
     m = re.search(r"message #(\d+)", why)
     as_ = RELAYED_AS.get(kind, "a relayer's note, not the user's word")
     return f"{text.rstrip()} {RELAYED_MARK}{m.group(1) if m else '?'}: {why}; {as_}]", as_
+
+
+def _landing_note(cfg: dict, task: dict, head: str) -> list[str]:
+    """A note when a code task is to land its own branch with a plain `ttp push` (code tasks may push,
+    own pushes on) and its spec opens a landing step that push reads as none (settinghold.unread_landing)."""
+    if own_push(cfg) == "off" or not code_tasks_may_push(cfg):
+        return []
+    branch = str((cfg.get("delivery") or {}).get("push_branch") or "").strip()
+    if not (line := settinghold.unread_landing(task, branch)):
+        return []
+    return [f"{head}: `ttp push` reads no landing step in its spec and will refuse the push: {clip(line, 160)!r}; "
+            f"write it as \"Land on {branch or 'the push branch'} with `ttp push`.\""]
 
 
 def _relay_pin_note(p: Project, cfg: dict, a: dict, tid, messages: list[int] | None = None) -> list[str]:

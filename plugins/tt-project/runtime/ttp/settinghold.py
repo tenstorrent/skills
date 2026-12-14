@@ -50,6 +50,7 @@ LINE = re.compile(rf"(?:^[ \t]*(?:[-*>$]|\d+[.)])?[ \t]*{_CONDITION}|{_VERB})`?(
 LAND_ON = r"\bland(?:s|ing)?\b[^.!?\n]{{0,80}}?\bon[ \t]+`?(?:the[ \t]+(?:configured[ \t]+)?push[ \t]+branch\b{names})"
 NEGATION = re.compile(r"\b(?:not|never|no|without)\b|n't\b", re.I)
 SENTENCE_END = re.compile(r"[.!?;](?:\s|$)|\n")
+_ASIDE = re.compile(r"\([^()\n]*\)")   # a closed parenthesis: its words never negate what follows it
 SETUP_EVENT = "setup_question"
 PROPOSAL_KEY = "setting_proposed"   # kv {setting: fingerprint of the state a proposal was sent for}
 SETUP_KEY = "setting_setup_asked"   # kv {setting: fingerprint of the setting state it was raised for}
@@ -125,15 +126,15 @@ def active(db, cfg: dict, repo: Path | None = None) -> dict[str, int]:
 
 
 def _negated(text: str, at: int) -> bool:
-    """Whether the sentence holding text[at] says not to before it."""
+    """Whether the sentence holding text[at] says not to before it, outside a closed parenthesis."""
     start = max((m.end() for m in SENTENCE_END.finditer(text, 0, at)), default=0)
-    return bool(NEGATION.search(text, start, at))
+    return bool(NEGATION.search(_ASIDE.sub(" ", text[start:at])))
 
 
 def lands(task: dict, push_branch: str = "") -> bool:
     """Whether the task is told to land work with `ttp push` (not `--own` anywhere among that
     command's flags, which publishes its own branch) or to land it on the push branch (the
-    configured `push_branch` or its branch part named, or "the push branch"). Bare mentions,
+    configured `push_branch`, its branch part or origin/<push_branch> named, or "the push branch"). Bare mentions,
     instructions negated earlier in their sentence, reviews and specs with a `no_push:` line
     (push.kept_off's marker) never count."""
     if task.get("kind") == "review":   # a review of a branch that can never be pushed to is review only
@@ -141,11 +142,28 @@ def lands(task: dict, push_branch: str = "") -> bool:
     return _push_step(task, push_branch)
 
 
+def _kept_off(spec: str) -> bool:
+    """Whether the spec has a `no_push:` line (push.kept_off's marker) that is not false."""
+    from .push import _NO_PUSH_MARKER
+    return any(m.group(1).strip("`\"' ").lower() not in ("false", "no", "0") for m in _NO_PUSH_MARKER.finditer(spec))
+
+
+_LANDING_SENTENCE = re.compile(r"[ \t]*(?:[-*>]|\d+[.)])?[ \t]*`?land(?:s|ing)?\b", re.I)
+
+
+def unread_landing(task: dict, push_branch: str = "") -> str:
+    """The first sentence of a code task's spec that opens as a landing step ("Land ...", "Landing
+    step ...") when lands() reads none, so `ttp push` would refuse it; "" when it reads or has none."""
+    spec = str(task.get("spec") or "")
+    if task.get("kind") != "code" or _kept_off(spec) or lands(task, push_branch):
+        return ""
+    return next((x.strip() for x in _SENTENCE.split(spec) if _LANDING_SENTENCE.match(x)), "")
+
+
 def _push_step(task: dict, push_branch: str) -> bool:
     """lands() for any kind: whether the title or spec has a landing step."""
-    from .push import _NO_PUSH_MARKER
     spec = str(task.get("spec") or "")
-    if any(m.group(1).strip("`\"' ").lower() not in ("false", "no", "0") for m in _NO_PUSH_MARKER.finditer(spec)):
+    if _kept_off(spec):
         return False
     title = str(task.get("title") or "")
     for text, command in ((title, INSTRUCTION), (spec, LINE)):
@@ -153,7 +171,7 @@ def _push_step(task: dict, push_branch: str) -> bool:
             if "--own" not in m.group("flags").split() and not _negated(text, m.start("cmd")):
                 return True
     ref = push_branch.strip()
-    names = {n for n in (ref, ref.partition("/")[2]) if n}
+    names = {n for n in (ref, ref.partition("/")[2], ref and f"origin/{ref}") if n}
     alt = "".join(f"|{re.escape(n)}(?![\\w/-])" for n in sorted(names, key=len, reverse=True))
     land_on = re.compile(LAND_ON.format(names=alt), re.I)
     return any(not _negated(text, m.start()) for text in (title, spec) for m in land_on.finditer(text))

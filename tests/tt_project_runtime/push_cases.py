@@ -1904,6 +1904,26 @@ def test_push_from_a_tasks_own_branch_lands_only_when_its_spec_asks_or_land_says
     assert push.resolve(p, repo) == ("origin", "proj", False)
 
 
+LANDING_ASIDE = "Landing step (added because this spec had no landing line): land on dev-x with `ttp push`."
+
+
+@pytest.mark.parametrize("spec, lands", [
+    (LANDING_ASIDE, True),                                        # a "no" inside a closed parenthesis
+    ("Do not (ever) land it with `ttp push`.", False),            # a negation outside the parenthesis
+    ("Fix it (no tests needed). Never run ttp push.", False),
+])
+def test_a_negation_inside_a_closed_parenthesis_does_not_negate_the_landing_step(spec, lands):
+    from ttp import settinghold
+    assert settinghold.lands({"kind": "code", "title": "fix", "spec": spec}) is lands
+
+
+@pytest.mark.parametrize("push_branch, lands", [("dev-x", True), ("origin/dev-x", True), ("other", False)])
+def test_land_on_origin_slash_the_push_branch_is_a_landing_step(push_branch, lands):
+    from ttp import settinghold
+    task = {"kind": "code", "title": "fix", "spec": "Land on origin/dev-x once checks pass."}
+    assert settinghold.lands(task, push_branch) is lands
+
+
 def _record_checks_pass(p, tid, repo, head=None, passed=True):
     """A `ttp checks` record in a run of task `tid` on `head` (default HEAD) of worktree `repo`."""
     rid = p.db.x("INSERT INTO runs(task,role,provider,started,status) VALUES(?,?,?,?,?)",
