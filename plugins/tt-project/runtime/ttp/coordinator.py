@@ -6795,7 +6795,7 @@ def _held_hits(text: str, quote: str, replaced: str, gone: str,
                   if ln.strip() and norm(ln) not in kept]
     elif text and not quote and _may_lift(text):
         parts += [("the replaced section", replaced, False), ("the new text", text, True)]
-    return [(relay.held_match(t, skip), w, new) for w, t, new in parts]
+    return [(relay.held_match(t, skip if new else ()), w, new) for w, t, new in parts]
 
 
 # Agent mode: a class (a) refusal whose held words are all in the new text, of a change the owner's agent

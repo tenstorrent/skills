@@ -42,6 +42,8 @@ _OTHER = re.compile(r"\b(?:git ?hub|gh|git ?lab|hugging ?face|hf|anthropic|claud
                     r"buy|bought|pay\w*|charg\w*|cards?|purchas\w*|spen[dt]\w*|budgets?|costs?|funds?|usd|dollars?|"
                     r"invoices?|subscri\w*|domains?)\b|\b(?:owner|user)'s|[$€£]", re.I)
 _COPY = re.compile(r"\b(?:cop(?:y|ies|ied|ying)|sync\w*|transfer\w*|forward\w*|mov(?:e|ed|es|ing)|mirror\w*|from)\b", re.I)
+# the source cite a text ends with
+_CITE = re.compile(r"\s*\((?:user msg #\d+|(?:relayer-ordered|owner-record)(?:, msg #\d+)?)\)")
 _LIST = re.compile(r"\0(?:\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)\0)+")
 _SENTENCE = re.compile(r"[.;!?\n]+(?=\s|$)")
 
@@ -53,12 +55,12 @@ def _known(names, known: dict | None) -> frozenset[str]:
 
 def screen(text: str, names=frozenset(), known: dict | None = None, strict: bool = True) -> str:
     """Why `text` goes beyond a box-local key (another class of credential, money, a copy between machines, or
-    a word a key sentence may not carry, unless not `strict`: the user's own free words), else ""."""
-    boxes = _known(names, known)
+    a word a key step may not carry, unless not `strict`: the user's own free words), else ""."""
+    text, boxes = _CITE.sub("", text), _known(names, known)
     names_re = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, sorted(boxes, key=len, reverse=True))) +
                           r")(?:'s)?(?![\w-])", re.I) if boxes else None
     for sent in _SENTENCE.split(text):
-        if strict and (_KEY.search(sent) or _CRED.search(sent)):
+        if strict:
             sent = names_re.sub("\0", sent) if names_re else sent
             if len(re.findall("\0", _LIST.sub("\0", sent))) > 1:
                 return "a key step names one box, or a plain list of them, never a key from one box on another"
@@ -75,6 +77,10 @@ def screen(text: str, names=frozenset(), known: dict | None = None, strict: bool
     return ""
 
 
+_CLASSWORD = re.compile(r"\b(?:any|every|all|each)\b", re.I)
+_NEGATED = re.compile(r"\b(?:no|not|never|cannot)\b|n't\b", re.I)
+
+
 def keys_only(text: str, names=frozenset(), known: dict | None = None) -> bool:
     """Whether `text` is a box-local key step: it names a key or credential and goes no further (screen)."""
     return bool(_KEY.search(text) or _CRED.search(text)) and not screen(text, names, known)
@@ -89,8 +95,10 @@ def check(covers, text: str, said: str = "") -> dict:
                          f"{', '.join(BOX_TAGS)}}} (a registry tag)")
     if why := screen(text):
         raise ValueError(f"the text goes beyond that class: {why}")
-    if not (_KEY.search(said) or _CRED.search(said)) or (why := screen(said, strict=False)):
-        raise ValueError("the cited words of the user must name a key or credential and no other class of it"
+    if (not (_KEY.search(said) or _CRED.search(said)) or not _CLASSWORD.search(said) or _NEGATED.search(said)
+            or named(said, set()) or (why := screen(said, strict=False))):
+        raise ValueError("the cited words of the user must say yes to keys for a class of boxes (any, every, all) "
+                         "and name no box, no other class of credential and no refusal"
                          + (f": {why}" if said and why else ""))
     return {"credential": covers["credential"], "boxes": covers["boxes"]}
 
@@ -140,7 +148,7 @@ def answered(db, facts, text: str = "", names: set[str] = frozenset(), known: di
                     "it can be checked against it (kind `other` when it is no box-local key)")
         return ""
     rec = standing(db, str(facts.get("box") or ""), str(facts.get("kind") or ""), known)
-    if not rec or not keys_only(text, names, known) or named(text, names, known) != {str(facts.get("box") or "").lower()}:
+    if not rec or not keys_only(text, names, known) or named(text, names, known) - {str(facts.get("box") or "").lower()}:
         return ""
     return (f"the owner answered this class ({rec['cite']}: \"{rec['words']}\"): {KINDS[rec['credential']]}, on any "
             f"box tagged {rec['boxes']}, and {facts['box']} is one. Proceed with the step from a task, memory_add "

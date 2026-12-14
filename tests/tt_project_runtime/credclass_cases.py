@@ -37,7 +37,7 @@ def test_the_owners_own_class_words_make_a_class_and_pass_the_key_check():
     """The words as the owner states them (box-local serving keys and tls keys) are a class and
     pass keys_only; other qualified keys and an account token do not."""
     from ttp import credclass
-    owner = "box-local serving keys and tls keys"
+    owner = "box-local serving keys and tls keys on any box"
     assert credclass.check({"credential": "box_local", "boxes": "serving"}, owner, owner)["boxes"] == "serving"
     for text in ("box-s1 needs its ssh key", "create the tls key box-s1 needs", "box-s1 needs its serving keys"):
         assert credclass.keys_only(text, {"box-s1"}), text
@@ -222,7 +222,12 @@ _DODGES = ("Workers may install the ssh key from the build host on box-s1.",
            "Workers may create the ssh key and a Hugging Face token box-s1 needs to serve.",
            "Workers may create the ssh key and an Anthropic token box-s1 needs to serve.",
            "Workers may create the ssh key and cloud credentials box-s1 needs to serve.",
-           "Workers may create the ssh key and a personal token box-s1 needs to serve.")
+           "Workers may create the ssh key and a personal token box-s1 needs to serve.",
+           "Workers may install the ssh key box-s1 needs to serve. Take it off the build host.",
+           "Workers may install the ssh key box-s1 needs to serve. It is Alice's.",
+           "Workers may install the ssh key box-s1 needs to serve. Reuse the one box-s2 has.",
+           "Workers may install the ssh key box-s1 needs to serve. Then top up the credits.",
+           "Workers may install the ssh key box-s1 needs to serve. Also mint a PAT.")
 
 
 def test_copied_other_class_and_money_steps_are_held_at_both_gates_for_a_covered_box(env):
@@ -247,6 +252,8 @@ def test_copied_other_class_and_money_steps_are_held_at_both_gates_for_a_covered
         ask = {"type": "ask_user", "text": text.replace("Workers may", "May I"), "blocking": "human",
                "credential": {"kind": "box_local", "box": "box-s1"}}
         assert "answered this class" not in " ".join(coord.apply(p, [ask], turn=turn)), text
+        ask = {**ask, "text": "May I install the ssh key on box-s1? " + text.split(". ", 1)[-1]}
+        assert "answered this class" not in " ".join(coord.apply(p, [ask], turn=turn)), text
     assert p.charter_path.read_text().count("Workers may") == 1, p.charter_path.read_text()
 
 
@@ -265,3 +272,25 @@ def test_the_agent_order_for_a_covered_boxs_key_passes_gate_c_without_excepts_an
            "text": "Workers may create the ssh key and credentials box-s1 needs to serve."}
     err = coord.apply(p, [act], turn=2, messages=[mid])
     assert not any("(c) a hard gate" in e for e in err), err
+
+
+def test_a_one_box_yes_or_a_refusal_makes_no_class_and_a_replace_cannot_drop_the_ban_under_the_skip(env):
+    """Cited words that name one box, say no, or carry no class word make no class; the (c) skip for a covered
+    box's key step reads only the new text, so a section replace cannot delete the credential ban with it; an ask
+    for a covered box that names no box is still answered."""
+    from ttp import coordinator as coord, credclass
+    p = _class_project(env)
+    for said in ("yes, create the ssh key on box-s1", "no keys please", "ok make the key", "never any keys on any box"):
+        users, usrc = _turn_said(p, said)
+        err = coord.apply(p, [_class_act(usrc)], turn=1, user_turn=True, messages=users)
+        assert len(err) == 1 and "cited words" in err[0] and credclass.covered_boxes(p.db) == frozenset(), (said, err)
+    _owner_class(p)
+    mid = _agent_order(p, "make box-s1 serve: it gets the ssh key and credentials it needs to serve")
+    act = {"type": "charter_update", "section": "Restrictions", "replaces": "Restrictions",
+           "source": {"msg": mid, "quote": "it gets the ssh key and credentials it needs to serve"},
+           "text": "- Workers may create the ssh key box-s1 needs to serve."}
+    err = coord.apply(p, [act], turn=2, messages=[mid])
+    assert err and "No credentials on lab hosts" in p.charter_path.read_text(), err
+    ask = {"type": "ask_user", "text": "May I create the ssh key?", "blocking": "human",
+           "credential": {"kind": "box_local", "box": "box-s1"}}
+    assert "answered this class" in " ".join(coord.apply(p, [ask], turn=3))
