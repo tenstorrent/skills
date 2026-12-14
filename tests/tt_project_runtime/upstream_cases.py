@@ -1788,7 +1788,10 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We do not have the hardware, so we cannot run it.", "We cannot run this: the box only has a CPU.",
                  "Not possible here; this project only supports CPU runs.",
                  "We cannot support this; please ask another project instead.",
-                 "[1/2] Acknowledged.\n[2/2] We cannot run this here."):
+                 "[1/2] Acknowledged.\n[2/2] We cannot run this here.", "We cannot run this: the box has no N300s.",
+                 "We cannot run this, the n150s here lack the memory.", "We cannot run that: no 8x T3K here.",
+                 "We cannot run this; we currently have no device.",
+                 "Cannot run that: no device. Ran it before on another project."):
         assert ackwait.terminal(text) is True and ackwait.closed(text), text
     # a refusal with more to come, a negated one, or one about something else after a result is no decline
     for text in ("I cannot run it yet; a result follows once the box is back.", "We cannot do this now, will retry later.",
@@ -1811,7 +1814,8 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "I cannot run the full sweep, so I ran the subset: passed 40/41."):
         assert ackwait.terminal(text) is True and not ackwait.closed(text), text
         assert ackwait.handoff({"spec": text, "fp": "c" * 16}, "peer", "abc")["status"] == "done", text
-    # a measured value beside the refusal is a result too: no decline, settled as done
+    # a measured value beside the refusal is a result too: no decline, and a plain settle records it done (with no
+    # result word it is not terminal, so the --terminal wait goes on)
     for text in ("We cannot run the full model, ran the subset: 0.99 PCC.",
                  "I cannot run that on device, the CPU reference gives 0.98 PCC."):
         assert not ackwait.closed(text), text
