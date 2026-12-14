@@ -968,6 +968,21 @@ def test_a_deep_hand_back_of_a_task_the_router_keeps_on_core_counts_as_no_bounce
     assert q["bounces"] == 1, q
 
 
+
+def test_a_deep_request_counts_against_glm_only_when_a_glm_run_wrote_it(env):
+    """A GLM-arm task's deep request counts as GLM's bounce only when GLM served the run that wrote it: one a Sonnet
+    run wrote after GLM's run is not GLM's."""
+    from ttp import glmshare
+    p, now = make(env), 1_000_000_000.0 + 60 * 86400
+    t0, glm = _gs_waved(p, now, (1, 1))
+    _gs_run(p, glm[0], t0 + 86400, 1, provider="claude", model="claude-sonnet-5-5")
+    for tid in glm:
+        p.db.x("UPDATE tasks SET spec=?, result=? WHERE id=?", ("Tidy the helper.",
+                                                                json.dumps({"needs_deep": "design choice"}), tid))
+    tasks, runs = p.db.tasks_by_ids(glm), glmshare._worker_runs(p.db, glm)
+    q = glmshare.quality(p.db, _GS_CFG, glm, tasks, runs, {}, {}, set(), 1.0, now)
+    assert q["bounces"] == 1, q
+
 def test_the_glm_code_judge_rolls_back_a_clearly_worse_code_arm_and_leaves_the_work_judge_alone(
         env, tmp_path, monkeypatch):
     from ttp import glmshare
@@ -1335,13 +1350,13 @@ def test_glm_arm_tasks_whose_runs_a_capacity_fallback_served_are_in_neither_arm(
     # The Claude arm never loses its tasks to the rule.
     q3 = glmshare.quality(p.db, p.config(), [claude], tasks, runs, {}, {}, set(), 1.0, 3000.0, arm="claude")
     assert q3["tasks"] == 1, q3
-    # A GLM-arm task that bounced for Opus still counts its bounce, whichever model served its rows.
+    # A GLM-arm task whose only bounce an Opus-served row made is no GLM bounce: neither arm holds it either.
     glm4 = _gs_task(p)
     _gs_run(p, glm4, 2000.0, 1, provider="claude", model="opus",
             note={route.KEY: {"to": route.TO, "fallback": route.BOUNCE}})
     q4 = glmshare.quality(p.db, p.config(), [glm4], {glm4: p.db.task(glm4)},
                           glmshare._worker_runs(p.db, [glm4]), {}, {}, set(), 1.0, 3000.0)
-    assert (q4["tasks"], q4["bounces"]) == (1, 1), q4
+    assert (q4["tasks"], q4["bounces"]) == (0, 0), q4
 
 
 def test_a_quota_alternate_run_counts_in_the_glm_arm_quality(env, tmp_path):
@@ -1900,3 +1915,96 @@ def test_a_narrowing_made_through_an_alternate_key_explains_a_share_drop(env):
     assert d.tt_share_watch()["drop"]
     text, tasks = _drop_event(p)
     assert "Narrowed here: glm_work scope single_defect" in text and not tasks
+
+
+def _gs_core_bounced(p, tid, start, models=("claude-sonnet-5-5", "claude-opus-5-5")):
+    """A GLM-arm task whose GLM-routed runs a core model served (a pace or capacity fallback), each handing back."""
+    from ttp import route
+    for i, m in enumerate(models):
+        _gs_run(p, tid, start + 3600 * i, 1, provider="claude", model=m,
+                note={route.KEY: {"to": route.TO, "fallback": route.BOUNCE}})
+
+
+def test_the_glm_work_judge_counts_no_bounce_a_core_model_s_run_made_and_still_counts_glm_s_own(env):
+    """A bounce counts against the GLM arm only on a run GLM served: GLM-arm tasks whose bounced runs Sonnet or Opus
+    served are left out like a capacity fallback, so the judge does not roll GLM back for them, and the minimum task
+    count stays on GLM-served tasks. A GLM run's own bounce still counts."""
+    from ttp import glmshare, route
+    p, now = make(env), 1_000_000_000.0 + 60 * 86400
+    t0, glm = _gs_waved(p, now)
+    core = []
+    for i in range(4):
+        tid = _gs_task(p)
+        p.db.set_kv(f"glm_work_arm:{tid}", {"arm": "glm", "why": "x", "ts": t0 + 3600 * (i + 10)})
+        _gs_core_bounced(p, tid, t0 + 3600 * (i + 10))
+        _gs_review(p, tid, "done")
+        core.append(tid)
+    v = glmshare.judge(p, _GS_CFG, now)
+    assert v["state"] == "ok" and _gs_verdict(v, "bounce rate") != "worse", v
+    assert "bounce rate GLM 0 vs" in v["why"], v["why"]
+    p.db.x("DELETE FROM kv WHERE key=?", (f"glm_work_arm:{glm[0]}",))   # 3 GLM-served tasks: too few to judge
+    v = glmshare.judge(p, _GS_CFG, now)
+    assert (v["state"], v["n"]) == ("wait", 3), v
+    q = glmshare.quality(p.db, _GS_CFG, core, p.db.tasks_by_ids(core), glmshare._worker_runs(p.db, core),
+                         {}, {}, set(), 1.0, now)
+    assert (q["tasks"], q["bounces"]) == (0, 0), q
+    mixed = core[0]   # GLM's own run bounced first: that bounce is GLM's
+    _gs_run(p, mixed, t0, 1, note={route.KEY: {"to": route.TO, "fallback": route.BOUNCE}})
+    q = glmshare.quality(p.db, _GS_CFG, [mixed], p.db.tasks_by_ids([mixed]), glmshare._worker_runs(p.db, [mixed]),
+                         {}, {}, set(), 1.0, now)
+    assert (q["tasks"], q["bounces"]) == (1, 1), q
+
+
+def test_the_glm_code_judge_counts_no_bounce_a_core_model_s_run_made(env):
+    from ttp import codearm, glmshare
+    p, now = make(env), 1_000_000_000.0 + 60 * 86400
+    t0 = now - 5 * 86400
+    for _ in range(4):
+        _gs_code_arm(p, t0 - 3 * 86400, 1, arm="sonnet")
+        _gs_code_arm(p, t0 + 3600, 1, arm="glm")
+    for i in range(4):
+        tid = _gs_task(p)
+        p.db.set_kv(f"{codearm.ARM_KV}{tid}", {"arm": "glm", "why": "coin", "ts": t0 + 3600 * (i + 10)})
+        _gs_core_bounced(p, tid, t0 + 3600 * (i + 10))
+        _gs_review(p, tid, "done")
+    v = glmshare.judge_code(p, _GS_CFG, now)
+    assert v["state"] == "ok" and _gs_verdict(v, "bounce rate") != "worse", v
+
+
+def test_the_alternate_judge_counts_no_publish_hand_back_nor_a_core_model_s_bounce(env, monkeypatch):
+    """The quota alternate's publish tasks (the coordinator's publish, open-PR and land wordings) hand back because
+    the guard keeps publishing for Opus: routing misses, never the alternate's bounces; nor is a bounce a core model
+    made on its task."""
+    from ttp import glmshare, modelquota, project, route
+    monkeypatch.setattr(project, "HOME_DIR", env["tmp"] / "gs-alt-publish-home")
+    p, now = make(env), 1_000_000_000.0 + 60 * 86400
+    t0 = now - 5 * 86400
+    for _ in range(4):
+        _gs_decided(p, t0 - 3 * 86400, 1, provider="claude")
+    alt = {"from": _GS_GLM, "to": "alt-a", "n": 1, "why": "empty", "until": now}
+    titles = ("mechanical: publish #41's branch to its PR", "publish: org/repo PR 7 fix commit abc1234 as a fast-forward",
+              "integrate: publish #42's reviewed fix and land it", "open the one draft PR for ttp/t43-x",
+              "Push it: `ttp push --own --detach`", "batch-land prepare for the reviewed tasks",
+              "mechanical: publish t44 head def5678 as a fast-forward of feat-x",
+              "rebase PR 9's parser change onto main as a draft PR")
+    tids = []
+    for i, title in enumerate(titles):
+        tid = p.db.add_task(title, "Do it.", kind="code", tier="standard", origin="coordinator", priority=3)
+        p.db.x("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+        _gs_run(p, tid, t0 + 3600 * (i + 1), 1, model="alt-a",
+                note={route.KEY: {"to": "chat", "model": "alt-a", "fallback": route.BOUNCE, modelquota.KEY: alt}})
+        _gs_run(p, tid, t0 + 3600 * (i + 1) + 1800, 1, provider="claude", model="claude-opus-5-5")
+        tids.append(tid)
+    for i in range(5):   # work the alternate wrote and passed; a Sonnet run then bounced the last one
+        tid = _gs_task(p)
+        _gs_run(p, tid, t0 + 3600 * (i + 10), 1, model="alt-a", note={route.KEY: {"to": "chat", "model": "alt-a",
+                                                                                  modelquota.KEY: alt}})
+        _gs_review(p, tid, "done")
+        tids.append(tid)
+    _gs_core_bounced(p, tids[-1], t0 + 3600 * 15, ("claude-sonnet-5-5",))
+    v = glmshare.judge_quota(p, _GS_CFG, now)
+    assert (v["model"], v["state"], v["n"]) == ("alt-a", "ok", 4) and "bounce rate GLM 0 vs" in v["why"], v
+    tasks, runs = p.db.tasks_by_ids(tids), glmshare._worker_runs(p.db, tids)
+    q = glmshare.quality(p.db, _GS_CFG, tids, tasks, runs, {}, {}, set(), 1.0, now,
+                         mine=lambda r: r["model"] == "alt-a", own_work=True)
+    assert q["bounces"] == 0, q

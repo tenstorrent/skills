@@ -372,7 +372,9 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
     not GLM's, so it moves none of the outcome metrics. A bounce that is our own fault counts against no arm:
     one of a task the router now keeps on core from its own words (glmwork.spec_keeps, a routing miss; its
     deep hand-back too; `keeps(task)`: a stay the code arm adds, its policy class) or of a run whose guard or advisor
-    timed out (_infra_bounce). `mine(run)`: whether a run is the judged arm's (default: a TT model, GLM or an alternate).
+    timed out (_infra_bounce). `mine(run)`: whether a run is the judged arm's (default: a TT model, GLM or an alternate);
+    on the GLM arm a bounce or deep request counts only from such a run, and a task none of whose bounced runs is one
+    is left out like a capacity fallback.
     `own_work`: a task counts for its outcome only if every run before its first review (all runs, with no review
     yet) is the arm's, so work another model wrote or finished is not scored against it; its bounce still counts."""
     from . import effort, glmwork, rollout
@@ -386,11 +388,12 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
             continue
         rs, rv = runs.get(tid) or [], reviews.get(tid) or {}
         bounced = [r for r in rs if (_note(r["note"]).get(route.KEY) or {}).get("fallback") == route.BOUNCE]
-        wants = effort.wants_deep(t.get("result"))
+        if arm == "glm" and rs and not any(mine(r) for r in (bounced or rs)):
+            continue   # every bounced run (none bounced: every run) was served by another model, a capacity fallback
+        bounced = [r for r in bounced if arm != "glm" or mine(r)]   # a bounce, or a deep request, is the arm's own run's
+        wants = effort.wants_deep(t.get("result")) and (arm != "glm" or bool(rs) and mine(rs[-1]))
         kept = arm == "glm" and (bounced or wants) and (glmwork.spec_keeps(t, cfg, db) or keeps and keeps(t))   # a routing miss: the router keeps it on core now
         counted = [] if kept else [r for r in bounced if not _infra_bounce(r["dir"])]
-        if arm == "glm" and rs and not bounced and not any(mine(r) for r in rs):
-            continue   # every run was served by the core provider (a capacity fallback): its outcome is the core's, not this arm's
         finished_off = (arm == "glm" and bounced and not mine(rs[-1])
                         and (not rv.get("at") or float(bounced[0]["started"] or 0) < rv["at"]))   # Opus finished it before its first review
         if own_work:

@@ -40,15 +40,18 @@ FALLBACK_ON = ("down", "error", "rate_limit", "quota", "auth", "malformed", "mod
 
 # A run told to talk to a person (GLM never does): an instruction to post, comment, reply, send or notify (a
 # sentence or list item that opens with the verb, `then`/`also`/`please` and the like aside) to a person or a channel,
-# or to run the command that posts. A spec that only mentions such words (a task about the comment handler, a
-# `gh pr comment` bug) is no instruction: only `reply_chat` or an instruction keeps a run on core.
+# opening a PR (or rebasing or filing work as a draft PR), or to run the command that posts. A spec that only
+# mentions such words (a task about the comment handler, a `gh pr comment` bug) is no instruction: only `reply_chat`
+# or an instruction keeps a run on core.
 PERSON = re.compile(
     r"(?im)(?:^|[.,;:!?]\s+|\bgoal:\s*)[ \t>*#\d.)-]*(?:(?:then|also|and|finally|next|please|mechanical:|you\s+(?:must|should|will)|must|should)\s+)*"
     r"(?:(?:post|send|reply|respond|comment|message|e-?mail|answer|notify)(?:\s+back)?\b[^\n.]{0,60}?"
     r"\b(?:to|on|in|at)\s+(?:the\s+|a\s+|an\s+)?(?:slack|jira|github|gh|e-?mail|user|requester|reviewer|author|person|"
     r"people|channel|thread|pr|pull\s+request|issue|chat)\b"
-    r"|(?:open|create|raise)\s+(?:(?:a|an|the|one)\s+)?(?:(?:draft|pull)\s+)?(?:pr|pull\s+request)\b(?![-/\w]))"
-    r"|(?i:\b(?:run|use|call|via)\s+`?(?:gh\s+(?:pr|issue)\s+(?:comment|review)|ttp\s+(?:notify|urgent-reply))\b)")
+    r"|(?:open|create|raise)\s+(?:(?:a|an|the|one)\s+){0,2}(?:(?:draft|pull)\s+)?(?:pr|pull\s+request)\b(?![-/\w])"
+    r"|(?:rebase|file|push)\s+[^\n.;]{0,60}?\bas\s+(?:a\s+|one\s+)?draft\s+(?:pr|pull\s+request)\b(?![-/\w]))"
+    r"|(?i:\b(?:run|use|call|via|with)\s+`?(?:gh\s+(?:pr|issue)\s+(?:comment|review|create)"
+    r"|ttp\s+(?:notify|urgent-reply))\b)")
 # A first spec line that only names the goal ('Goal:', 'mechanical:'), the words after it on the next line.
 GOAL_HEADER = re.compile(r"(?i)[ \t>*#-]*(?:goal|mechanical|task)\s*:\s*$")
 # A harness task whose goal edits a project file outside its worktree (a notes file) or removes a temporary
@@ -76,9 +79,12 @@ BROKER_JOB = re.compile(
 # A publish to an outside branch (the GLM guard refuses it, so such a run always bounces): an instruction to `git
 # push` (not a spec about push code), a push to the PR's or the same branch, the review-fix spec's "publish the
 # fix to the same branch", a push of a branch or commit to an owner/repo or a fast-forward push,
-# filing a branch as a push request (a push into a shared mirror) or moving a release or
-# channel tag (or a tag forward); not after a never, no or not (NEGATED), nor with one among its words.
+# filing a branch as a push request (a push into a shared mirror), moving a release or channel tag (or a tag
+# forward), or a step (_STEP) that is a `publish:` or a publish of `#N`'s work, or that pushes the task's own branch
+# (`ttp push --own`); not after a never, no or not (NEGATED), nor with one among its words. Opening a PR is PERSON's.
 _WORDS = r"(?:(?!(?:no|not|never)\b)[\w./-]+\s+)"
+# Where a step starts: a line, a sentence or clause, or after run/then/and/use/via/with.
+_STEP = r"(?:^|[.;:!?]\s+|\b(?:run|then|and|use|via|with)\s+)[ \t>*\d.)-]*"
 PUBLISH = re.compile(
     r"(?im)(?:^|[.;:!?]\s+|\b(?:run|then|and|use|via)\s+)[ \t>*\d.)-]*`?git\s+push\b"
     r"|\bpublish\s+(?:the\s+|your\s+|this\s+)?(?:fix|change|commit)e?s?\s+(?:to|onto)\s+the\s+same\s+branch\b"
@@ -88,15 +94,17 @@ PUBLISH = re.compile(
     r"(?:[\w./-]+\s+)?(?:\([\w.-]+\)\s+)?(?:to|onto)\s+(?:the\s+)?[\w.-]+/[\w.-]+"
     r"|\b(?:with|by|as|through)\s+(?:a\s+|one\s+)?fast[\s-]forward(?:[\s-]only)?\s+push(?:es)?\b"
     rf"|\b(?:file|submit|send)\s+{_WORDS}{{0,6}}?(?:as\s+)?(?:a\s+|the\s+|one\s+)?push[\s-]requests?\b"
-    rf"|\b(?:move|push)\s+{_WORDS}{{0,4}}?(?:(?:release|channel)\s+tag\b|tag\b[^\n.;]{{0,60}}?\bforward\b)")
+    rf"|\b(?:move|push)\s+{_WORDS}{{0,4}}?(?:(?:release|channel)\s+tag\b|tag\b[^\n.;]{{0,60}}?\bforward\b)"
+    rf"|{_STEP}(?:publish(?::[ \t]|[ \t]+(?:#|t)?\d+\b)|`?ttp\s+push\s+--own\b)")
 # Merging, landing or promoting a branch: a merge or land onto main, master, a release or rollout branch, a title
-# `<branch> onto main:`, or a promote (a canary's or to a branch). The run publishes, which the GLM guard
-# refuses, so it would always bounce; not after a never, no or not (NEGATED).
+# `<branch> onto main:`, a batch-land step, or a promote (a canary's or to a branch). The run publishes, which the GLM
+# guard refuses, so it would always bounce; not after a never, no or not (NEGATED).
 _BRANCH = r"(?:the\s+)?(?:main|master|release[\w./-]*|rollout[\w./-]*|stable|production)\b"
 MERGES = re.compile(
     rf"(?im)\b(?:merge|land|promote)\s+{_WORDS}{{0,3}}?(?:onto|into|to)\s+{_BRANCH}"
     r"|^[\w./-]+\s+onto\s+(?:main|master)\s*:"
-    r"|\bcanary\b[^\n.;]{0,40}?\bpromote\b")
+    r"|\bcanary\b[^\n.;]{0,40}?\bpromote\b"
+    rf"|{_STEP}`?(?:ttp\s+)?batch[\s-]land\b")
 NEGATED = re.compile(r"(?i)\b(?:never|not|no|nothing|without|don't|avoid)\b[^\n.;]{0,25}$")
 # An ssh or scp call: work on another box (a spec's own words; with glm_device off the guard refuses ssh options and
 # remote writes, so such a run bounces). A host must follow the options: `ssh -F/-o` or `ssh -R fails` named as a

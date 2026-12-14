@@ -646,6 +646,28 @@ def test_glm_work_keeps_merging_landing_or_promoting_a_branch_on_core(env):
         assert _gw9846_kc(p, goal) == "", goal
 
 
+def test_glm_work_keeps_the_coordinator_s_publish_open_pr_and_batch_land_steps_on_core(env):
+    """The coordinator's outward steps are reserved for core by the guard, so a GLM run would only hand them back:
+    publishing #N's branch or a fix commit, pushing the task's own branch with `ttp push --own` and a batch-land step
+    keep core as a publish, and opening a PR (or rebasing work as a draft PR, `gh pr create`) as a person step. A spec
+    that only quotes or fixes such words, or a plain `ttp push`, does not."""
+    p = make(env)
+    for goal in ("mechanical: publish #41's branch to its PR.",
+                 "publish: org/repo PR 7 fix commit abc1234 as a fast-forward.",
+                 "integrate: publish #42's reviewed fix and land it.",
+                 "mechanical: publish t44 head def5678 as a fast-forward of feat-x.",
+                 "Push it with `ttp push --own --detach`.", "batch-land prepare for the reviewed tasks."):
+        assert _gw9846_kc(p, goal).startswith("publish"), goal
+    for goal in ("Open the one draft PR for ttp/t43-x.", "Rebase PR 9's parser change onto main as a draft PR.",
+                 "Run `gh pr create --draft` for it."):
+        assert _gw9846_kc(p, goal) == "person", goal
+    for goal in ("Review the open PR's diff.", "Fix the publish step in push.py.", "Fix the batch-land report.",
+                 "Land it on the push branch with `ttp push`.", "Fix it; never run gh pr create.",
+                 "Make the keeper match 'publish: <repo> PR N' and 'ttp push --own --detach'.",
+                 "Fix how gh pr create handles drafts.", "Fix the parser that opens files."):
+        assert _gw9846_kc(p, goal) == "", goal
+
+
 def test_glm_work_keeps_filing_a_push_request_or_moving_a_release_tag_on_core(env):
     """Filing a branch as a push request (a push into a shared mirror) or moving a release or channel tag keeps core:
     the guard refuses the push, so a GLM run bounces. A negated one, or a spec about push-request or tag code, does
