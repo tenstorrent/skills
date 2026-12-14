@@ -1025,7 +1025,8 @@ def rearm_refusal(a) -> tuple[str, dict]:
     judges a deploy by), and the replay of the rollback's cause must have passed after the rollback.
     PROJECT may be a `PROJECT:MODEL` member key (one rolled-back alternate model): the project part must be
     registered here and a model flag's replay must have used that MODEL. Unfreezing a whole flag, rings,
-    waves and promotion stay with the user."""
+    waves and promotion stay with the user. An already-on glm_work project at a narrower scope may widen to
+    all on the same evidence, with the replay newer than that narrowing."""
     project = (a.value or "").strip()
     name, _, model = project.partition(":")
     fix, replay = getattr(a, "fix", None), (getattr(a, "replay", "") or "").strip()
@@ -1036,7 +1037,13 @@ def rearm_refusal(a) -> tuple[str, dict]:
     if not fix or not replay:
         return "a run's re-arm carries its evidence: --fix TASK and --replay RUN", {}
     back = rolled_back(a.target).get(project) or {}
-    if not back:
+    widening = False
+    if not back and not model and (getattr(a, "scope", "") or "") == "all":
+        from . import glmwork
+        registered = local_projects().get(name)
+        widening = (a.target == glmwork.KEY and scope(a.target, name) != "all"
+                    and on(a.target, name, _raw(registered) if registered else None))
+    if not back and not widening:
         return f"{project} is not rolled back for {a.target}; nothing to re-arm", {}
     why, p, target, commits, tid = _landed_fix(fix, name)
     if why:
@@ -1049,7 +1056,8 @@ def rearm_refusal(a) -> tuple[str, dict]:
     from . import landed
     if not any(landed.on_branch(p.root, c, commit) for c in commits):
         return f"{name} runs {commit[:12]}, which does not contain fix task #{fix}", {}
-    why, replay_file = rearm_replay(replay, target, p, float(back.get("ts") or 0), tid)
+    not_before = float(back.get("ts") or 0) if back else narrowed_at(name, a.target)
+    why, replay_file = rearm_replay(replay, target, p, not_before, tid)
     if why:
         return why, {}
     if FLAGS[a.target].get("arm"):     # a flag routing work to a model: the replay must use a live one

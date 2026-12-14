@@ -2332,6 +2332,71 @@ def test_a_replay_that_ended_in_a_model_free_wait_passes_once_its_task_is_done(e
     assert "its result says waiting" in rollout.rearm_replay("40", target, p, 0.0, fix)[0]
 
 
+def _glm_work_scope_setup(env, monkeypatch, capsys):
+    """An on, level-1 glm_work project narrowed to single_defect, with a deployed fix and live replay model."""
+    from ttp import project
+    p, target, fix, head, _ = _rearm_setup(env, monkeypatch)
+    _roll(capsys, "ring", target.name, "1")
+    _roll(capsys, "set", "glm_work", "1")
+    code, out = _roll(capsys, "arm", "glm_work", target.name, "--scope", "single_defect")
+    assert code == 0, out
+    project.set_account_setting("rollout.run_rearm", True)
+    _rearm_daemon(target, head)
+    for run_id, model in enumerate(("model-b", "model-b", "model-c", "model-c", "model-c"), 100):
+        _rearm_tt_run(target, run_id, model)
+    monkeypatch.setenv("TTP_RUN_DIR", str(p.state / "runs" / "55"))
+    return p, target, fix
+
+
+def _glm_work_scope_replay(path, status=None, n=12):
+    data = {"class": "single_defect", "k": n, "n": n, "bar": 0.0, "model": "model-b",
+            "claude": {"k": 1, "n": 6}}
+    if status:
+        data = {"status": status, "summary": "the replay", "replay_model": "model-b"}
+    path.write_text(json.dumps(data))
+    after = time.time() + 1
+    os.utime(path, (after, after))
+    return str(path)
+
+
+def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(env, monkeypatch, capsys, tmp_path):
+    from ttp import rollout
+    _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys)
+    replay = _glm_work_scope_replay(tmp_path / "result.json")
+    code, out = _roll(capsys, "arm", "glm_work", target.name, "--fix", str(fix),
+                      "--replay", replay, "--scope", "all")
+    assert code == 0 and "re-armed in " + target.name in out, out
+    assert rollout.scope("glm_work", target.name) == "all"
+    assert rollout.on("glm_work", target.name) and rollout.level("glm_work") == 1
+    assert target.name not in rollout.rolled_back("glm_work")
+    rec = rollout.ledger("glm_work")[-1]
+    assert (rec["op"], rec["project"], rec["scope"], rec["by"]) == ("project_arm", target.name, "all", "run")
+    assert rec["fix"] == fix and rec["replay"] == replay
+
+    rollout.stop_project("glm_work", target.name, "a quality regression")
+    os.utime(replay, (time.time() + 2, time.time() + 2))
+    code, out = _roll(capsys, "arm", "glm_work", target.name, "--fix", str(fix),
+                      "--replay", replay, "--scope", "all")
+    assert code == 0, "the ordinary rolled-back re-arm still works: " + out
+    assert rollout.level("glm_work") == 1 and target.name not in rollout.rolled_back("glm_work")
+
+
+@pytest.mark.parametrize("kind, expected", [("small", "1 graded alternate cells (need 12)"),
+                                           ("failed", "did not pass")])
+def test_a_scope_widening_refuses_replay_evidence_that_does_not_meet_the_rearm_bar(
+        env, monkeypatch, capsys, tmp_path, kind, expected):
+    from ttp import rollout
+    _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys)
+    replay = _glm_work_scope_replay(tmp_path / "result.json", status="failed" if kind == "failed" else None,
+                                    n=1 if kind == "small" else 12)
+    before = len(rollout.ledger("glm_work"))
+    code, out = _roll(capsys, "arm", "glm_work", target.name, "--fix", str(fix),
+                      "--replay", replay, "--scope", "all")
+    assert code == 2 and expected in out, out
+    assert rollout.scope("glm_work", target.name) == "single_defect" and rollout.level("glm_work") == 1
+    assert len(rollout.ledger("glm_work")) == before
+
+
 def test_a_rearm_with_a_scope_keeps_it_per_project_and_records_it_in_the_ledger(env, capsys):
     from ttp import rollout
     _roll(capsys, "waves", "glm_work", "alpha,beta", "gamma")
