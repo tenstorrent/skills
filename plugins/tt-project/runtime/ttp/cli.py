@@ -11506,7 +11506,8 @@ def cmd_detach(a) -> None:
         sys.exit(_detach_stop(a.stop, getattr(a, "why", None)))
     if getattr(a, "list", False):
         sys.exit(_detach_list())
-    if getattr(a, "set", None) is not None or getattr(a, "task", None) is not None:
+    if getattr(a, "set", None) is not None or (getattr(a, "task", None) is not None
+                                                   and not (a.check is None and a.name and a.command)):
         if getattr(a, "set", None) is None or not getattr(a, "progress_file", None) or a.check is not None \
                 or a.remote or a.name or a.command:
             die("usage: ttp detach --progress-file <path> --set <name> [--task <id>]  (no command)")
@@ -11515,6 +11516,7 @@ def cmd_detach(a) -> None:
         sys.exit(_detach_stop_pids(a.stop_pids))
     if a.check is None:
         _start_options(a)
+    for_task = _launch_task(a) if a.check is None and not getattr(a, "set", None) else None
     if getattr(a, "idle_ok", None) is not None and a.check is None and not a.remote and not a.command:
         sys.exit(_detach_idle_ok(a.name or "", a.idle_ok))
     if a.check is None and (getattr(a, "rows", None) is not None or getattr(a, "after", None) is not None):
@@ -11667,6 +11669,7 @@ def cmd_detach(a) -> None:
         activity.job(state, Project(state.parent).name, a.name, asked, aid=aid, rcfile=str(rc))
     with detach.registry(rd) as jobs:
         jobs.append({"name": a.name, "rc": str(rc), "log": str(logf), "pid": pid, **detach.owner(state=state),
+                 **({"task": for_task} if for_task is not None else {}),
                  **({"pid_start": lk.start_time(pid)} if pid else {}), "started": time.time(),
                  "boot": boot_id(), "queued": pid is None, "status": "running" if pid else "queued",
                  "command": " ".join(cmd), "argv": [str(c) for c in cmd],
@@ -12311,13 +12314,27 @@ echo "gone $k"
 DETACH_STEPS = ("deploy", "restart", "test", "bench", "warmup", "health", "reset", "none")
 
 
+def _launch_task(a) -> int | None:
+    """`ttp detach <name> --task <id> -- <command...>`, in a coordinator run: the task the job is for, which
+    its registry entry then names as owner, so that task's runs (and those continuing it) may stop it
+    (jobstop.launched_for). Refused outside a coordinator run and for an id the project has no task for."""
+    if getattr(a, "task", None) is None:
+        return None
+    p = _caller_coord()
+    if p is None:
+        die("ttp detach --task <id> at launch is for the project's coordinator run: a task run's jobs are its own")
+    if p.db.task(a.task) is None:
+        die(f"ttp detach --task: no task #{a.task} in this project")
+    return a.task
+
+
 def _start_options(a) -> None:
     """`ttp detach <name> --devices 1 -- <command...>`: argparse leaves the options given after the
     name among the command's words; take them back out up to the first `--` or the first word that is
     no option, so they count as if they came before the name. Any other option there is refused, so it
     never runs as the command."""
     words = list(a.command or [])
-    known = {"--cores": int, "--devices": int, "--mem-gb": float, "--resumable": None, "--lock": list,
+    known = {"--cores": int, "--devices": int, "--mem-gb": float, "--resumable": None, "--lock": list, "--task": int,
              "--step": str, "--retry": int, "--retry-rc": str, "--retry-delay": float,
              **({"--dir": str} if a.remote else {"--remote-host": str, "--remote-pid": str, "--remote-marker": str,
                                                   "--idle-ok": str,
@@ -19206,7 +19223,10 @@ def ttp_parser():
                    help="with --progress-file and no command: set the progress file of this running job of the "
                    "calling task, without restarting it (a relative path is read from the current dir); refused "
                    "(exit 2) for a name that is not one of its live jobs")
-    s.add_argument("--task", type=int, help="with --set, in a coordinator run: the task whose job it is")
+    s.add_argument("--task", type=int, help="in a coordinator run: the task whose job it is, with --set for a job "
+                   "already running, or when launching one (`ttp detach NAME --task <id> -- <command...>`): the "
+                   "task is then the job's owner, so its runs and the runs of tasks that continue it may "
+                   "`--stop` it as their own job")
     s.add_argument("--spend-cmd", metavar="CMD",
                    help="with --spend-cap, for a job that calls a paid API: a shell command printing one number, the "
                    "job's spend so far in USD; while the job runs the daemon runs it model-free from the project "

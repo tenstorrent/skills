@@ -1505,6 +1505,7 @@ def may_stop(p: Project, rc: Path, caller: str | None, caller_run: str | None = 
     t = task_of(p, rc)
     if t is None and (coord := coord_job_stop(p, rc, caller_run)) is not None:
         return True, coord
+    launched = t is None and (t := launched_for(p, rc)) is not None
     if t is None:
         return False, f"no task of this project started the job at {rc}"
     if t["status"] in STOPPABLE and (pre := precheck_task(p, Path(rc).parent)) is not None:
@@ -1515,7 +1516,7 @@ def may_stop(p: Project, rc: Path, caller: str | None, caller_run: str | None = 
             return False, f"refused: a queued, running or waiting review still reads task #{pre}'s precheck {name}"
     if t["status"] in STOPPABLE:
         return True, f"task #{t['id']} is {t['status']}"
-    if (own := _own_stop(p, rc, t, caller, caller_run)) is not None:
+    if (own := _own_stop(p, rc, t, caller, caller_run, launched)) is not None:
         return True, own
     if (coord := coord_checks_stop(p, rc, t, caller_run)) is not None:
         return True, coord
@@ -1603,19 +1604,30 @@ def own_job_group(p: Project, pgid: int, caller: str | None, caller_run: str | N
     return None
 
 
-def _own_stop(p: Project, rc: Path, t: dict, caller: str | None, caller_run: str | None) -> str | None:
+def _own_stop(p: Project, rc: Path, t: dict, caller: str | None, caller_run: str | None,
+              launched: bool = False) -> str | None:
     """Why the job's own task may stop it, or None when the caller is not that task: TTP_TASK names the
     job's task and TTP_RUN_ID a run the project records for that same task (an id alone, set by hand,
-    or a run of another task never counts)."""
-    if not (caller and str(caller).isdigit() and int(caller) == int(t["id"])):
+    or a run of another task never counts). For a job a coordinator launched for the task (`launched`,
+    launched_for), a task that continues it counts too."""
+    if not (caller and str(caller).isdigit() and caller_run and str(caller_run).isdigit()):
         return None
-    if not (caller_run and str(caller_run).isdigit()):
+    if int(caller) != int(t["id"]) and not (launched and int(t["id"]) in ancestors(p, int(caller))):
         return None
-    if not p.db.one("SELECT id FROM runs WHERE id=? AND task=?", (int(caller_run), int(t["id"]))):
+    if not p.db.one("SELECT id FROM runs WHERE id=? AND task=?", (int(caller_run), int(caller))):
         return None
     started = run_of(p, rc)
     when = "its current run" if started == int(caller_run) else "an earlier run"
-    return f"stopped by owning task #{t['id']} (run {caller_run}) from {when}, run {started if started else '?'}"
+    return f"stopped by owning task #{caller} (run {caller_run}) from {when}, run {started if started else '?'}"
+
+
+def launched_for(p: Project, rc: Path) -> dict | None:
+    """The task a coordinator run launched the job at this .rc for (`ttp detach --task`): its registry entry
+    names the task, and only a coordinator run's folder counts, so a task run's entry never names another."""
+    if coord_job_run(p, rc) is None:
+        return None
+    tid = detach._entry(Path(rc)).get("task")
+    return p.db.task(tid) if isinstance(tid, int) else None
 
 
 COORD_STOP = "stopped by the coordinator"   # coord_checks_stop's reason: stop_checks then drops the checks
@@ -1671,13 +1683,19 @@ def coord_run(p: Project, run: str | int | None, live: bool = False) -> dict | N
                     + (" AND ended IS NULL" if live else ""), (int(run),))
 
 
+def coord_job_run(p: Project, rc: Path) -> dict | None:
+    """The coordinator run ({id}) whose folder holds the job at this .rc, else None."""
+    d = Path(rc).parent
+    return p.db.one("SELECT id FROM runs WHERE dir IN (?,?) AND role='coordinator' ORDER BY id DESC LIMIT 1",
+                    (str(d), str(d.resolve())))
+
+
 def coord_job_stop(p: Project, rc: Path, caller_run: str | None) -> str | None:
     """Why the coordinator may stop this job, or None: a coordinator run of this project detached it
     (each wake of the persistent coordinator is a new run, so a job an earlier wake started has no task
     of its own), and TTP_RUN_ID names a live coordinator run of the same project whose folder holds a
     `ttp audit why` (coordfix.intent). A task run never qualifies, whatever TTP_RUN_ID it sets."""
-    d = Path(rc).parent
-    job = p.db.one("SELECT id FROM runs WHERE dir IN (?,?) AND role='coordinator' ORDER BY id DESC LIMIT 1", (str(d), str(d.resolve())))
+    job = coord_job_run(p, rc)
     intent = _live_coord_intent(p, caller_run)
     if not job or not intent:
         return None

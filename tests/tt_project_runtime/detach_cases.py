@@ -3952,6 +3952,51 @@ def test_a_coordinator_wake_lists_and_stops_a_job_an_earlier_wake_detached_and_a
         _end_group(pgid)
 
 
+def test_a_job_a_coordinator_launches_for_a_task_is_stopped_by_that_task_and_its_continuations_only(env, tmp_path):
+    """`ttp detach NAME --task <id> -- cmd` in a coordinator run names the task as owner: its runs and the
+    runs of a task continuing it stop the job; an unrelated task is refused (3). A task run may not launch
+    with --task, nor may an unknown task id be named."""
+    p = make(env)
+    owner = p.db.add_task("owner", "s", kind="work", tier="light", origin="user")
+    heir = p.db.add_task("heir", "s", kind="work", tier="light", origin="user", labels=[f"continues:{owner}"])
+    other = p.db.add_task("other", "s", kind="work", tier="light", origin="user")
+    wake = _coord_wake_run(p, "coord-1")
+    coord = {"TTP_RUN_DIR": str(p.runs / "coord-1"), "TTP_TASK": "", "TTP_TASK_ID": "", "TTP_RUN_ID": str(wake),
+             "TTP_PIDNS": "", "TTP_CGROUP": ""}
+    r = _ttp_run(p, "detach", "nap", "--task", "9999", "--", "sleep", "60", env=coord)
+    assert r.returncode != 0 and "no task #9999" in r.stderr, r.stderr
+    r = _ttp_run(p, "detach", "nap", "--task", str(owner), "--", "sleep", "60",
+                 env={**_as(owner, _add_run(p, owner, "owner-0")), "TTP_RUN_DIR": str(p.runs / "owner-0")})
+    assert r.returncode != 0 and "coordinator run" in r.stderr, r.stderr
+    r = _ttp_run(p, "detach", "nap", "--task", str(owner), "--", "sleep", "60", env=coord)
+    assert r.returncode == 0, r.stderr
+    rc = (p.runs / "coord-1" / "nap.rc").resolve()
+    assert _wait_for_path(rc.with_suffix(".started"))
+    pgid = int(rc.with_suffix(".started").read_text().split()[0])
+    try:
+        runs = {t: _add_run(p, t, f"w{t}") for t in (owner, heir, other)}
+        r = _ttp_run(p, "detach", "--stop", str(rc), env=_as(other, runs[other]))
+        assert r.returncode == 3 and os.getpgid(pgid) == pgid, r.stderr
+        r = _ttp_run(p, "detach", "--stop", str(rc), env=_as(other, runs[owner]))
+        assert r.returncode == 3 and os.getpgid(pgid) == pgid, "a run of another task proves nothing"
+        r = _ttp_run(p, "detach", "--stop", str(rc), env=_as(heir, runs[heir]))
+        assert r.returncode == 0 and "stopped detached job nap" in r.stdout, r.stdout + r.stderr
+        assert f"owning task #{heir}" in rc.with_suffix(".lost").read_text()
+    finally:
+        _end_group(pgid)
+    r = _ttp_run(p, "detach", "nap2", "--task", str(owner), "--", "sleep", "60", env=coord)
+    assert r.returncode == 0, r.stderr
+    rc2 = (p.runs / "coord-1" / "nap2.rc").resolve()
+    assert _wait_for_path(rc2.with_suffix(".started"))
+    pgid = int(rc2.with_suffix(".started").read_text().split()[0])
+    try:
+        r = _ttp_run(p, "detach", "--stop", str(rc2), env=_as(owner, runs[owner]))
+        assert r.returncode == 0 and f"owning task #{owner}" in rc2.with_suffix(".lost").read_text(), r.stderr
+    finally:
+        _end_group(pgid)
+    assert "the task is then the job's owner" in " ".join(_ttp_run(p, "detach", "--help").stdout.split())
+
+
 def test_a_coordinator_stops_an_open_tasks_job_but_workers_and_other_projects_cannot(env, tmp_path, monkeypatch):
     """A live coordinator run with an audit intent and --why stops a queued task's job, records both runs
     and tells the task; another task and a coordinator of another project remain refused."""
