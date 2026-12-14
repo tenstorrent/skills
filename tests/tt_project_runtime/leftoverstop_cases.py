@@ -514,6 +514,45 @@ def test_the_runner_ends_what_its_run_left_in_its_worker_scope(env, tmp_path, mo
         _ls_end(*procs)
 
 
+@pytest.mark.skipif(not pathlib.Path("/proc/self/environ").exists(), reason="Linux /proc only")
+def test_the_worker_scope_end_keeps_what_kept_work_started_with_an_explicit_env(env, tmp_path, monkeypatch):
+    """A child that detached work, or a pid the hand-off keeps, started with an explicit env (no TTP_ marks)
+    stays at the run's end; the same tree under an unkept parent is ended whole."""
+    from ttp import cpuquota, leftoverstop
+    p = make(env)
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("TTP_")}
+
+    def tree(name, **extra):
+        out = tmp_path / f"{name}.pid"
+        script = f"env -i sleep 300 & echo $! > {shlex.quote(str(out))}; wait"
+        return subprocess.Popen(["sh", "-c", script], env={**clean, **extra}, start_new_session=True), out
+
+    trees = [tree("job", TTP_PROJECT=str(p.base), TTP_DETACHED="1"), tree("kept"), tree("plain")]
+    kids = []
+    try:
+        for _, out in trees:
+            deadline = time.monotonic() + 5
+            while not out.exists() or not out.read_text().strip():
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+            kids.append(int(out.read_text()))
+        (job, _), (kept, _), (plain, _) = trees
+        root, worker = tmp_path / "cg", "0::/u.slice/ttp-worker-5-6.scope"
+        (root / worker[4:]).mkdir(parents=True)
+        (root / worker[4:] / "cgroup.procs").write_text(
+            "".join(f"{x}\n" for x in (job.pid, kept.pid, plain.pid, *kids)))
+        monkeypatch.setattr(cpuquota, "CGROUP_ROOT", root)
+        ended = [t["pid"] for t in leftoverstop.end_scope(p.base, worker, {kept.pid}, 1)]
+        assert sorted(ended) == sorted([plain.pid, kids[2]])
+        assert _ls_gone(kids[2]) and plain.wait(5) in (0, -signal.SIGTERM, 128 + signal.SIGTERM)
+        assert job.poll() is None and kept.poll() is None
+        assert leftoverstop._start(kids[0]) is not None and leftoverstop._start(kids[1]) is not None
+    finally:
+        for pid in kids:
+            _ls_kill(pid)
+        _ls_end(*(t for t, _ in trees))
+
+
 def test_a_run_that_lost_its_supervisor_has_its_worker_scope_stopped_but_not_a_shared_ssh_master(
         env, tmp_path, monkeypatch):
     """The reap of a run whose supervisor died stops what is left in its worker scope, with no child.pid to

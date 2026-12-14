@@ -76,11 +76,15 @@ def _start(pid: int) -> str | None:
         return None
 
 
-def _pgrp(pid: int) -> int | None:
+def _stat_int(pid: int, i: int) -> int | None:
     try:
-        return int((PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[2])
+        return int((PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[i])
     except (OSError, IndexError, ValueError):
         return None
+
+
+def _pgrp(pid: int) -> int | None:
+    return _stat_int(pid, 2)
 
 
 def _uid(pid: int) -> int | None:
@@ -592,23 +596,37 @@ def _outlives(env: dict, base: Path) -> bool:
     return bool(there) and Path(there).resolve() == base and any(env.get(k) for k in OUTLIVES)
 
 
+def _below(pid: int, kept: set[int], scope: set[int]) -> bool:
+    """Whether pid or one of its ancestors within `scope` is in `kept`."""
+    seen = set()
+    while pid in scope and pid not in seen:
+        if pid in kept:
+            return True
+        seen.add(pid)
+        pid = _stat_int(pid, 1)
+    return False
+
+
 def end_scope(base: str | Path, cg: str | None, keep=frozenset(), term_s: float = TERM_S) -> list[dict]:
     """End what an ended run left in its own worker scope (`cg`, a ttp-worker-* scope's cgroup line, which
     processes that left the agent's group still sit in): SIGTERM, SIGKILL after term_s. Kept: this project's
-    own detached work (_outlives), the pids in `keep` (its hand-off's leftover_procs), another user's or an
-    unreadable process, a device user, the guarded (jobstop's, the daemon) and a shared ssh connection master
+    own detached work (_outlives), the pids in `keep` (its hand-off's leftover_procs), and what either started
+    in the scope (an explicit env drops its marks), another user's or an unreadable process, a device user,
+    the guarded (jobstop's, the daemon) and a shared ssh connection master
     (other runs' sessions ride on it; it ends itself once idle). Returns those ended, each
     {pid, start, cmd, comm}."""
     if not (cg and cg.rsplit("/", 1)[-1].startswith("ttp-worker-")):
         return []
-    pids = [x for x in scope_pids(cg) if x not in keep]
-    if not pids:
+    scope = set(pids := scope_pids(cg))
+    if not scope - set(keep):
         return []
     p, me = Project(base), os.getuid()
+    envs = {x: _read_env(x) for x in scope}
+    kept = {x for x, env in envs.items() if x in keep or (env is not None and _outlives(env, p.base.resolve()))}
     guarded, out = _guarded(p), []
     for pid in pids:
-        env = _read_env(pid)
-        if (pid in guarded or _uid(pid) != me or env is None or _outlives(env, p.base.resolve())
+        env = envs[pid]
+        if (pid in guarded or _uid(pid) != me or env is None or _below(pid, kept, scope)
                 or _device_why(p, pid) or (start := _start(pid)) is None
                 or ((cmd := _cmd(pid)).startswith("ssh: ") and "[mux]" in cmd)):
             continue
