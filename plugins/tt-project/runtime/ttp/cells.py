@@ -96,14 +96,14 @@ def enumerable(text: str) -> bool:
     return bool(parts) and all(is_name(p) for p in parts)
 
 
-def _lines(spec) -> list[str]:
+def _spec_lines(spec) -> list[str]:
     """The text of each `cells:` line of `spec`, those kept from before a whole-spec replace (KEPT) aside."""
     return LINE.findall(KEPT.sub("", str(spec or "")))
 
 
 def ignored(spec) -> list[str]:
     """The `cells:` lines of `spec` that are not enumerable: they request no cells."""
-    return [t.strip() for t in _lines(spec) if t.strip() and not enumerable(t)]
+    return [t.strip() for t in _spec_lines(spec) if t.strip() and not enumerable(t)]
 
 
 def problem(spec) -> str | None:
@@ -120,7 +120,7 @@ def problem(spec) -> str | None:
 def requested(spec) -> list[str]:
     """The cells `spec`'s last enumerable `cells:` line requests, in order, each once; [] without such a
     line (a descriptive line, ignored(), requests none and replaces no earlier list)."""
-    lines = [t for t in _lines(spec) if enumerable(t)]
+    lines = [t for t in _spec_lines(spec) if enumerable(t)]
     return split(listed(lines[-1])) if lines else []
 
 
