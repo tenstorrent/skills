@@ -432,6 +432,41 @@ def test_a_stale_reservation_for_the_drivers_own_task_behaves_as_before(env, tmp
     assert mark.read_text() == before and locks.reserved_by(mark) is None, "a stale reservation was touched"
 
 
+def test_readers_reserved_in_turn_each_pass_their_own_probe_and_wake_and_take_their_grant(env, tmp_path):
+    """A reservation held for a queued reader with no run yet is that reader's to use: its `ttp lock --probe`
+    (TTP_TASK or --task) and the daemon's wake probe of its retry_when find the lock free, as its `ttp lock`
+    takes it, while the other readers wait. So readers that reserve in turn are each admitted once, never
+    left all refused by one another's reservations. A real exclusive holder still keeps the owner out."""
+    from ttp import daemon as dmod, locks, shared
+    p = make(env)
+    probe = "ttp lock --probe --shared rig"
+    readers = [_due_waiting_task(p, probe) for _ in range(3)]
+    for owner in readers:
+        mark = _reserve_for(p, "rig", owner)
+        for t in readers:
+            r = _lock_probe(_lock_env(env, p, TTP_TASK=str(t)), "rig", extra=("--shared",))
+            assert r.returncode == (0 if t == owner else 75), (owner, t, r.stdout, r.stderr)
+        r = _lock_probe(_lock_env(env, p, TTP_TASK="999"), "rig", extra=("--shared", "--task", str(owner)))
+        assert r.returncode == 0, r.stdout
+        d = dmod.Daemon(p.base)
+        for t in readers:
+            d._start_probe(t, probe, time.time())
+        got = {t: d._probes[t][0].wait(_load_scaled(60)) for t in readers}
+        assert got == {t: 0 if t == owner else 75 for t in readers}, (owner, got)
+        r = subprocess.run([sys.executable, str(TTP), "lock", "--shared", "--timeout", "5", "rig", "--", "true"],
+                           env=_lock_env(env, p, TTP_TASK=str(owner)), capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0 and locks.reserved_by(mark) is None, (r.returncode, r.stderr)
+    mark = _reserve_for(p, "rig", readers[0])
+    paths = locks.slot_paths(shared.locks_dir(p, "rig", p.config()), "rig", 1)
+    held = locks.try_take(paths, "task #50", "exclusive")
+    try:
+        r = _lock_probe(_lock_env(env, p, TTP_TASK=str(readers[0])), "rig", extra=("--shared",))
+        assert r.returncode == 75 and "held by task #50" in r.stdout, r.stdout
+    finally:
+        held.close()
+    assert locks.reserved_by(mark) == f"task #{readers[0]}"
+
+
 def test_a_multi_lock_passes_only_its_own_tasks_reservations_all_or_nothing(env, tmp_path):
     from ttp import locks, shared
     p = make(env)

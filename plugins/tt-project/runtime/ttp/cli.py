@@ -10203,7 +10203,7 @@ def cmd_lock(a) -> None:
                  if isinstance(x, dict)} if mytask and ptask == mytask else set()
 
         def _answer(name: str) -> tuple[int, str | dict]:
-            rc, said = lockprobe.answer(p, cfg, name, a.shared, a.json, cpu)
+            rc, said = lockprobe.answer(p, cfg, name, a.shared, a.json, cpu, task=ptask)
             L = next(x for x in todo if x["res"] == lk.canonical(cfg, name))
             if rc != 0 and L["res"] in whole and lockprobe.pause(p, cfg, name) is None and (
                     cov := hold.covers(L["paths"], shared.holder(p, L["res"], hold.who(mytask), cfg), rspec)):
@@ -10225,7 +10225,7 @@ def cmd_lock(a) -> None:
     for L in todo:
         L["who"] = shared.holder(p, L["res"], label, cfg)
         # What the daemon's reservation for this task names (_resources_free): its own driver may pass it.
-        L["own"] = shared.holder(p, L["res"], hold.who(own), cfg) if own.strip() else None
+        L["own"] = lockprobe.own(p, cfg, L["res"], own)
     held_locks = [x for x in os.environ.get("TTP_LOCKS_HELD", "").split(",") if x]
     shared_locks = [x for x in os.environ.get("TTP_LOCKS_SHARED", "").split(",") if x]
     inner = [L for L in todo if L["res"] in held_locks or (L["res"] in shared_locks and a.shared)]

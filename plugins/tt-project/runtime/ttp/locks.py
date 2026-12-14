@@ -1964,10 +1964,11 @@ def turn(locks_dir: Path, resource: str, ticket: Path, paths: list[Path], fair: 
     return my_turn(locks_dir, resource, ticket, len(paths) - len(held_labels(paths)), fair, past_multi=past_multi)
 
 
-def probe(locks_dir: Path, resource: str, paths: list[Path], shared: bool = False) -> bool:
+def probe(locks_dir: Path, resource: str, paths: list[Path], shared: bool = False, own: str | None = None) -> bool:
     """Free now, nobody waiting and not reserved: a task that gave up waiting can come back. For a
-    shared taker: no exclusive holder, no exclusive waiter and not reserved."""
-    if reserved_by(reserve_path(locks_dir, resource)):
+    shared taker: no exclusive holder, no exclusive waiter and not reserved. A reservation held for `own`
+    (the asking task's holder, as `ttp lock` names it) is its own to take, so it does not count."""
+    if (by := reserved_by(reserve_path(locks_dir, resource))) and by != own:
         return False
     if shared:
         return not _slot_labels(paths) and all(is_shared(t) for t in queued(locks_dir, resource))

@@ -65,11 +65,20 @@ def report(resource: str, said: str, free: bool, locks_dir: Path | None = None, 
     return out
 
 
+def own(p, cfg: dict, res: str, task) -> str | None:
+    """The holder a reservation of lock `res` for task `task` names (the daemon's and a run's reservations):
+    that task's `ttp lock` takes the lock under it, and its probe finds it free; None without a task."""
+    from . import hold, shared
+    task = str(task or "").strip()
+    return shared.holder(p, res, hold.who(task), cfg) if task else None
+
+
 def answer(p, cfg: dict, resource: str, shared_mode: bool = False, as_json: bool = False,
-           cpu: bool = False) -> tuple[int, str | dict]:
+           cpu: bool = False, task=None) -> tuple[int, str | dict]:
     """(exit code, line) of `ttp lock --probe [--shared|--cpu] <resource>` in project p: 0 free, 75 busy or
     paused; the line is report()'s dict when `as_json`. --shared and --cpu on a device lock answer as the
-    plain probe does; --cpu is also busy while cpu_gate holds."""
+    plain probe does; --cpu is also busy while cpu_gate holds. For `task`, a reservation held for it is no
+    hold (own)."""
     from . import shared
     if (held := pause(p, cfg, resource)) is not None:
         said = f"{resource}: paused" + (f" ({held['reason']})" if held.get("reason") else "")
@@ -79,7 +88,7 @@ def answer(p, cfg: dict, resource: str, shared_mode: bool = False, as_json: bool
         shared_mode = False
     where = shared.locks_dir(p, res, cfg)
     paths = locks.slot_paths(where, res, shared.slots(p, res, cfg))
-    free = locks.probe(where, res, paths, shared=shared_mode)
+    free = locks.probe(where, res, paths, shared=shared_mode, own=own(p, cfg, res, task))
     why = cpu_gate(resource, paths) if free and cpu and shared_mode else ""
     free = free and not why
     said = f"{resource}: busy ({why})" if why else line(resource, free, where, res, paths, p)
