@@ -1058,6 +1058,10 @@ def test_a_user_pause_probe_raises_no_probe_stall_and_the_sweep_and_wait_stale_a
     from ttp.daemon import Daemon
     p = make(env)
     d, hold, gated = Daemon(p.base), probe in _HOLDS, probe in _HOLDS + _GATED
+    # The live probe's ssh is a stand-in that answers "not yet": the real one would read this host's ssh
+    # config, whose hooks may start processes that outlive the test.
+    _ssh_255(p, up=True)
+    assert subprocess.run(["ssh", "somehost", "true"], env=d._probe_env()).returncode == 0
     assert userpause.is_probe(probe, p.config()) == hold
     assert userpause.user_gated(probe, p.config(), p.root) == gated
     now = time.time()
