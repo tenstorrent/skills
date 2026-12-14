@@ -1803,11 +1803,34 @@ def test_the_daemon_raises_one_high_share_drop_event_a_day_and_queues_a_task_onl
     d._tt_share_checked = 0
     d.tt_share_watch()
     assert len(p.db.q("SELECT id FROM events WHERE kind='tt_share_drop'")) == 1, "once a day"
-    held = json.loads(p.db.kv(glmshare.DROP_KV))
-    p.db.set_kv(glmshare.DROP_KV, json.dumps({**held, "told": now - 86400}))
+    held = p.db.kv(glmshare.DROP_KV)
+    p.db.set_kv(glmshare.DROP_KV, {**held, "told": now - 86400})
     rollout._put("project_rollback", "glm_work", {p.name: {"ts": now - 3600, "why": "worse"}})
     d._tt_share_checked = 0
     d.tt_share_watch()
     ev = p.db.q("SELECT text FROM events WHERE kind='tt_share_drop' ORDER BY id")
     assert len(ev) == 2 and "Rolled back here: glm_work" in ev[1]["text"] and "No rollback explains" not in ev[1]["text"]
     assert len(p.db.q("SELECT id FROM tasks WHERE labels LIKE '%tt_share_drop%'")) == 1, "the open one, not another"
+
+
+def test_a_closed_restore_task_is_not_queued_again_for_the_same_drop_and_a_recovery_clears_the_hold(env):
+    from ttp import glmshare, rollout
+    from ttp.daemon import Daemon
+    p = make(env)
+    d = Daemon(p.base)
+    now = time.time()
+    _gs_hours(p, now - 4 * 86400, 15, 15)
+    _gs_hours(p, now - 12 * 3600, 1, 9)
+    rollout._put("project_rollback", "deslop", {p.name: {"ts": now - 3600, "why": "x"}})   # moves no work off the TT models
+    d.tt_share_watch()
+    (task,) = p.db.q("SELECT id FROM tasks WHERE labels LIKE '%tt_share_drop%'")
+    p.db.update_task(task["id"], status="done")
+    p.db.set_kv(glmshare.DROP_KV, {**p.db.kv(glmshare.DROP_KV), "told": now - 86400})
+    d._tt_share_checked = 0
+    d.tt_share_watch()
+    assert len(p.db.q("SELECT id FROM tasks WHERE labels LIKE '%tt_share_drop%'")) == 1, "one per drop"
+    assert len(p.db.q("SELECT id FROM events WHERE kind='tt_share_drop'")) == 2
+    _gs_hours(p, now - 3600, 8, 0)                              # the last day is back above half the baseline
+    d._tt_share_checked = 0
+    assert not d.tt_share_watch()["drop"]
+    assert p.db.kv(glmshare.DROP_KV) is None

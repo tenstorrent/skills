@@ -17118,11 +17118,7 @@ class Daemon:
             return None
         self._tt_share_checked = now
         db = self.p.db
-        try:
-            held = json.loads(db.kv(glmshare.DROP_KV, "") or "{}")
-        except (TypeError, ValueError):
-            held = {}
-        held = held if isinstance(held, dict) else {}
+        held = db.kv_dict(glmshare.DROP_KV)[0]
         try:
             got = glmshare.share_drop(self.p, now, held)
         except Exception as e:   # never holds the loop
@@ -17130,19 +17126,19 @@ class Daemon:
             return None
         if not got["drop"]:
             if held.get("drop"):
-                db.set_kv(glmshare.DROP_KV, "")
+                db.set_kv(glmshare.DROP_KV, None)
                 log(self.p, f"TT-model share back to {got['day_pct']}% (baseline {held.get('base_pct')}%)")
             return got
         got["told"] = float(held.get("told") or 0)
         if now - got["told"] >= 86400:
             got["told"] = now
-            backs = rollout.own_rollbacks(self.p.name)
+            backs = [b for b in rollout.own_rollbacks(self.p.name) if rollout.FLAGS[b[0]].get("arm")]   # routing flags
             rearm = [t["id"] for f, k, _ in backs for t in self._labelled_tasks(f"{rollout.REARM_LABEL}:{f}:{k}")
                      if t["status"] not in TERMINAL_TASK_STATES]
             task = None
             if not backs:
-                task = next((t["id"] for t in self._labelled_tasks(glmshare.DROP_KV)
-                             if t["status"] not in TERMINAL_TASK_STATES), None)
+                label = f"{glmshare.DROP_KV}:{int(got['since'])}"   # one restore task per drop, open or closed
+                task = next((t["id"] for t in self._labelled_tasks(label)), None)
                 if task is None:
                     spec = "\n".join([
                         f"This project's TT-model share of model-hours fell to {got['day_pct'] or 0:.1f}% over the "
@@ -17155,12 +17151,12 @@ class Daemon:
                     ])
                     task = db.add_task("Restore the TT-model share: it fell under half its baseline", spec,
                                        kind="work", tier="standard", priority=2, origin="daemon",
-                                       labels=[glmshare.DROP_KV])
+                                       labels=[label])
             text = glmshare.drop_text(got, self.p.name, backs, rearm, task)
             db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
                  (now, "daemon", "tt_share_drop", "high", text[:1500], "queued"))
             log(self.p, text[:300])
-        db.set_kv(glmshare.DROP_KV, json.dumps(got))
+        db.set_kv(glmshare.DROP_KV, got)
         return got
 
     def tick_prune_worktrees(self) -> list[dict]:
