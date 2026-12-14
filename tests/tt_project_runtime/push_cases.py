@@ -1916,6 +1916,21 @@ def _record_checks_pass(p, tid, repo, head=None, passed=True):
     return run_dir
 
 
+@pytest.mark.parametrize("spec, lands, own", [
+    ("- If the hashes are equal: ttp push to origin/proj.", True, False),
+    ("If the hashes are equal, ttp push to the branch.", True, False),
+    ("2. Once checks pass: `ttp push --detach`", True, False),
+    ("Then ttp push.", True, False),
+    ("- If the hashes are not equal: ttp push", False, False),   # negated in its condition
+    ("If it fails: ttp push --own", False, True),
+    ("Note: ttp push refuses a dirty tree.", False, False),      # a bare mention after a label
+])
+def test_a_landing_step_that_opens_with_its_condition_is_still_a_landing_step(spec, lands, own):
+    from ttp import settinghold
+    task = {"kind": "code", "title": "fix", "spec": spec}
+    assert settinghold.lands(task, "origin/proj") is lands and settinghold.asks_own(task) is own
+
+
 def test_a_code_workers_plain_push_lands_only_tested_work_unless_land_overrides_it(env, monkeypatch, capsys, tmp_path):
     # Replays the upstream note: a code task's worker ran plain `ttp push --detach` and it rebased the
     # task branch onto the push branch and pushed untested work there. A code task whose spec says to

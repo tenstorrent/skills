@@ -64,6 +64,18 @@ def state(db, task_id: int) -> dict | None:
     return db.one("SELECT * FROM carry_state WHERE task=?", (int(task_id),))
 
 
+def landing_review(p, task_id, run_id) -> dict | None:
+    """The carry state when run `run_id` (TTP_RUN_ID) is a live inline review of carry task `task_id` (role reviewer, phase
+    review) and the push queue is off: that review lands the head it pinned itself with `ttp push`, as a Review task's run
+    does (push._resolve_target, gitguard.guarded_branch). None otherwise."""
+    from .project import push_queue_on
+    s = state(p.db, task_id) if str(task_id).isdigit() and str(run_id or "").isdigit() else None
+    if not s or s["phase"] != REVIEW or push_queue_on(p.config()):
+        return None
+    live = p.db.one("SELECT id FROM runs WHERE id=? AND task=? AND role=? AND ended IS NULL", (int(run_id), int(task_id), ROLE))
+    return s if live else None
+
+
 def is_review_run(task: dict, run: dict) -> bool:
     """Whether `run` is the inline reviewer of carry `task` (the persistent task remains kind code)."""
     return task["kind"] == "code" and run.get("role") == ROLE
@@ -249,11 +261,16 @@ def _findings(result: dict) -> str:
 def pass_ends(daemon, task: dict, why: str = "") -> str:
     """An inline review passed with no valid push approval. The carry ends (phase done, True) only when the change
     needs no landing: no push branch, or a change kept off it ("done"). Else it fails closed: phase `plain`, one
-    `carry_fallback` event, and the task's new status is "review": the daemon's Review #N backs it."""
-    from . import landed, push, pushq, worktree
+    `carry_fallback` event, and the task's new status is "review": the daemon's Review #N backs it. A reviewed head already
+    on the push branch (the review landed it with `ttp push`) ends it too, its `review` marker recorded at that head."""
+    from . import landed, push, pushq, verified, worktree
     p, tid = daemon.p, task["id"]
     d = daemon.cfg.get("delivery") or {}
     if not landed.has_push_branch(p) or push.kept_off(task, worktree.diff_lines(p, [task["branch"]]), d, p):
+        advance(p.db, tid, DONE)
+        return "done"
+    if (s := state(p.db, tid)) and s["head"] and pushq._all_landed(p, [s["head"]]):   # the review landed it itself (landing_review)
+        verified.record(p.db, tid, "review", s["head"], review=tid)
         advance(p.db, tid, DONE)
         return "done"
     advance(p.db, tid, PLAIN)

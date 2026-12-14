@@ -667,6 +667,60 @@ def test_a_carry_pass_with_no_valid_approval_falls_back_to_the_standard_review_n
     assert s.p.db.task(s.code)["status"] == "review" and asked == [s.code], "it goes to review; the daemon's normal review is asked for"
 
 
+def _inline_review_run(env, monkeypatch, s, role="reviewer", ended=None):
+    """The push queue off and a run of `role` on the carry task, live unless `ended`, as the current process (TTP_*),
+    in the change's worktree: what `ttp push` and the git guard read."""
+    s.p.set_config("delivery.push_queue", False)
+    s.p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?,?,?,?,?)", (s.code, role, 3.0, ended, "running"))
+    monkeypatch.chdir(s.path)
+    monkeypatch.setenv("TTP_TASK", str(s.code))
+    monkeypatch.setenv("TTP_RUN_ID", str(s.p.db.one("SELECT max(id) AS m FROM runs")["m"]))
+
+
+def test_an_inline_review_run_lands_the_head_it_reviewed_with_ttp_push_when_the_push_queue_is_off(env, monkeypatch):
+    # The task's own spec has no landing step, and no review task exists for it: its inline review lands it anyway.
+    from ttp import gitguard, push
+    s = _inline(env, monkeypatch)
+    _inline_review_run(env, monkeypatch, s)
+    s.p.db.update_task(s.code, spec="Fix it.")
+    assert push.resolve(s.p, s.path) == ("origin", "proj", False)
+    monkeypatch.setenv(push.LAND_ENV, "1")
+    assert push.resolve(s.p, s.path) == ("origin", "proj", False)
+    assert gitguard.guarded_branch(dict(os.environ)) == ("", ""), "its raw git push is a review's too"
+
+
+@pytest.mark.parametrize("case", ["queue on", "moved head", "worker run", "ended run"])
+def test_a_carry_run_that_is_no_live_inline_review_of_its_head_keeps_both_landing_refusals(env, monkeypatch, case):
+    from ttp import gitguard, push
+    s = _inline(env, monkeypatch)
+    _inline_review_run(env, monkeypatch, s, role="worker" if case == "worker run" else "reviewer",
+                       ended=5.0 if case == "ended run" else None)
+    s.p.db.update_task(s.code, spec="Fix it.")
+    if case == "queue on":
+        s.p.set_config("delivery.push_queue", True)
+    if case == "moved head":   # the guard, like a review task's, reads the run, not the head: `ttp push` reads the head
+        _commit(s.path, "late.txt", "late\n")
+    else:
+        assert gitguard.guarded_branch(dict(os.environ))[0] == "origin/proj"
+    s.p.set_config("delivery.code_tasks_may_push", True)   # past code_run_landing, to the two refusals of a plain run
+    with pytest.raises(ValueError, match="does not ask it to land on origin/proj"):
+        push.resolve(s.p, s.path)
+    monkeypatch.setenv(push.LAND_ENV, "1")
+    with pytest.raises(ValueError, match="needs a passed review of this exact commit"):
+        push.resolve(s.p, s.path)
+
+
+def test_a_carry_pass_whose_head_the_review_landed_itself_ends_done_with_its_review_marker(env, monkeypatch):
+    from ttp import carry, verified
+    s = _inline(env, monkeypatch)
+    s.p.set_config("delivery.push_queue", False)
+    _git_out(s.path, "push", "-q", "origin", f"{s.head}:refs/heads/proj")   # what its `ttp push` did
+    t, _ = _verdict(env, s, {"status": "done", "summary": "looks good, landed it"})
+    assert carry.state(s.p.db, s.code)["phase"] == "done" and t["status"] == "done"
+    assert verified.own(s.p.db, s.code, "review")["sha"] == s.head
+    assert not s.p.db.q("SELECT id FROM events WHERE kind='carry_fallback'")
+
+
 def test_a_carry_pass_of_a_change_that_needs_no_landing_ends_done(env, monkeypatch):
     from ttp import carry
     s = _inline(env, monkeypatch)

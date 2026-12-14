@@ -281,8 +281,9 @@ def guarded_branch(env: dict, approved: bool = False) -> tuple[str, str]:
     if not branch or task_may_self_land(p, task, cfg) or approved:
         return "", ""
     t = p.db.task(int(task))
-    if not t or t.get("kind") != "code":
-        return "", ""
+    from . import carry
+    if not t or t.get("kind") != "code" or carry.landing_review(p, task, env.get("TTP_RUN_ID")):
+        return "", ""   # a review's run, a carry task's inline review included, lands what it approved
     lead = (f"task #{task} is a GLM-arm code task: it lands only a head an independent review approved"
             if code_tasks_may_push(cfg) else
             f"task #{task} is a code task and delivery.code_tasks_may_push is off")

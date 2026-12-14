@@ -3237,7 +3237,9 @@ def _resolve_target(p: Project, repo: Path, own: bool = False) -> tuple[str, str
     once on the remote as a fast-forward it is pushed there as with --own, else it is refused. Inside a
     run, the task's own ttp/t<id>-... branch lands on the push branch only when its spec asks it to
     land (_told_to_land) or `--land` (LAND_ENV) says so; else it is refused, naming `--own`. A code
-    task's run never lands on the push branch while delivery.code_tasks_may_push is off (code_run_landing)."""
+    task's run never lands on the push branch while delivery.code_tasks_may_push is off (code_run_landing).
+    A carry task's inline review at the head it pinned, with the push queue off (carry.landing_review), lands as a
+    review does: none of the code task's landing gates apply to it."""
     if own:
         return (*own_target(p, repo), True)
     branch = _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
@@ -3278,13 +3280,20 @@ def _resolve_target(p: Project, repo: Path, own: bool = False) -> tuple[str, str
                 return remote, branch, True
         raise ValueError(f"{why}. Publish it on its own branch with `ttp push --own`, or rebase only "
                          f"its own commits (`git rebase --onto {upstream} {base}`) and rerun")
-    if task and (why := code_run_landing(p, task, f"{remote}/{push_to}", d, repo)):
+    s = carry.landing_review(p, task, os.environ.get("TTP_RUN_ID")) if task else None
+    inline = bool(s) and s["head"] == _git(repo, "rev-parse", "HEAD").stdout.strip()
+    if task and not inline and (why := code_run_landing(p, task, f"{remote}/{push_to}", d, repo)):
         raise ValueError(why)
     if task and (why := ponytail_landing(p, task, f"{remote}/{push_to}", d, repo)) and not landgate.defer(
             p, task, _git(repo, "rev-parse", "HEAD").stdout.strip(), why,
             say=lambda m: print(m, file=sys.stderr)):
         raise ValueError(why)
-    if m and task and m.group(1) == task:
+    if inline:
+        say = (f"ttp push: task #{task}'s inline review lands the head it reviewed, {s['head'][:10]}, on "
+               f"{remote}/{push_to}, as a review does (the push queue is off)")
+        print(say, file=sys.stderr)
+        post_run_note(say)
+    elif m and task and m.group(1) == task:
         if (approved := (approval_marker(p, os.getpid()) or {}).get("sha")) and not task_may_self_land(p, task, p.config()) \
                 and approved == _git(repo, "rev-parse", "HEAD").stdout.strip() and approved_head(p, approved):
             say = (f"ttp push: task #{task} lands its own branch {branch} on {remote}/{push_to}: an independent "

@@ -43,8 +43,10 @@ _FLAGS = r"(?P<flags>(?:[ \t]+--?[\w-]+(?:=\S+)?)*)"
 _VERB = (r"\b(?:run|use|land|push|publish|deliver|ship)\b(?:[ \t]+(?!ttp\b)[\w#/.-]*[\w#/-]){0,4}?"
          r"[ \t]+(?:with|using|via|through|by running)[ \t]+(?:(?:a[ \t]+)?plain[ \t]+|the[ \t]+)?"
          r"|\b(?:run|use)[ \t]+")
-INSTRUCTION = re.compile(rf"(?:{_VERB})`?ttp push\b{_FLAGS}", re.I)
-LINE = re.compile(rf"(?:^[ \t]*(?:[-*>$]|\d+[.)])?[ \t]*|{_VERB})`?ttp push\b{_FLAGS}", re.I | re.M)
+# A step may open with its condition ("If the hashes are equal: ttp push", "Once checks pass, then ttp push").
+_CONDITION = r"(?:(?:if|when|once|after)\b[^\n]{0,80}?[:,][ \t]*)?(?:then[ \t]+)?"
+INSTRUCTION = re.compile(rf"(?:{_VERB})`?(?P<cmd>ttp push)\b{_FLAGS}", re.I)
+LINE = re.compile(rf"(?:^[ \t]*(?:[-*>$]|\d+[.)])?[ \t]*{_CONDITION}|{_VERB})`?(?P<cmd>ttp push)\b{_FLAGS}", re.I | re.M)
 LAND_ON = r"\bland(?:s|ing)?\b[^.!?\n]{{0,80}}?\bon[ \t]+`?(?:the[ \t]+(?:configured[ \t]+)?push[ \t]+branch\b{names})"
 NEGATION = re.compile(r"\b(?:not|never|no|without)\b|n't\b", re.I)
 SENTENCE_END = re.compile(r"[.!?;](?:\s|$)|\n")
@@ -148,7 +150,7 @@ def _push_step(task: dict, push_branch: str) -> bool:
     title = str(task.get("title") or "")
     for text, command in ((title, INSTRUCTION), (spec, LINE)):
         for m in command.finditer(text):
-            if "--own" not in m.group("flags").split() and not _negated(text, m.start()):
+            if "--own" not in m.group("flags").split() and not _negated(text, m.start("cmd")):
                 return True
     ref = push_branch.strip()
     names = {n for n in (ref, ref.partition("/")[2]) if n}
@@ -163,7 +165,7 @@ def asks_own(task: dict) -> bool:
     its own branch, not to land on the push branch."""
     for text, command in ((str(task.get("title") or ""), INSTRUCTION), (str(task.get("spec") or ""), LINE)):
         for m in command.finditer(text):
-            if "--own" in m.group("flags").split() and not _negated(text, m.start()):
+            if "--own" in m.group("flags").split() and not _negated(text, m.start("cmd")):
                 return True
     return False
 
