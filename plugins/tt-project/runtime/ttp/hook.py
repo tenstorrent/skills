@@ -908,7 +908,7 @@ def _searches(argv: list[str]) -> bool:
     name = os.path.basename(argv[0])
     if name == "git":
         return argv[1:2] == ["grep"] and not any(   # every word: `-e --` is a pattern, and options go on after it
-            re.match(r"-[^-]*O", a) or len(a) > 2 and "--open-files-in-pager".startswith(a.split("=")[0]) for a in argv[2:])
+            re.match(r"-[^-]*O", a) or re.match(r"--\w", a) and "--open-files-in-pager".startswith(a.split("=")[0]) for a in argv[2:])
     if name == "awk":
         return len(argv) > 1 and bool(re.fullmatch(r"/(?:[^/\\]|\\.)*/(?:\s*\{\s*print(?:\s+\$\d+)?\s*\})?", argv[1]))
     return _sed_reads(argv) or _find_lists(argv)
