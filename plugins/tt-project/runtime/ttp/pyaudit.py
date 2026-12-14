@@ -39,7 +39,7 @@ def policy(env, cwd: str, run_dir: str, cfg: dict | None, zp: str) -> dict:
         write = glmguard._roots(cwd, run_dir, glmguard._scratch(run_dir, env), env)
         pol["glm"] = {"run_dir": run_dir, "roots": write, "harness": [str(slots / "uploads"), str(slots / "spill-down")],
                       "boot": remotecheck._BOOT,
-                      "own": glmguard._own_roots(cwd, run_dir, env), "home": home,
+                      "own": glmguard._own_roots(cwd, run_dir, env), "home": home, "task": str(env.get("TTP_TASK") or ""),
                       "harmless": list(sidefx.HARMLESS), "records": sorted(glmguard.RUN_RECORDS),
                       "db": glmguard.STATE_DB.pattern, "db_why": glmguard.STATE_DB_WHY}
     return pol
@@ -103,6 +103,7 @@ def glm_write(path: str, glm: dict) -> str | None:
     from . import glmguard
     if glmguard._run_record(path, glm["run_dir"]):
         return f"{glmguard.GUARD_WHY}: {path}"
-    if glmguard._outside_roots(path, glm["roots"] + [os.getcwd()], glm["own"], glm["home"]):
+    if glmguard._outside_roots(path, glm["roots"] + [os.getcwd()], glm["own"], glm["home"], task=glm.get("task", ""),
+                               run_dir=glm["run_dir"]):
         return f"it writes {glmguard._OUTSIDE}: {path}"
     return None

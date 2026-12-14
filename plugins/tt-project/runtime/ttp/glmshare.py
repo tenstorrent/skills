@@ -393,7 +393,7 @@ def quality(db, cfg: dict, tids, tasks: dict, runs: dict, reviews: dict, fixes: 
         bounced = [r for r in bounced if arm != "glm" or mine(r)]   # a bounce, or a deep request, is the arm's own run's
         wants = effort.wants_deep(t.get("result")) and (arm != "glm" or bool(rs) and mine(rs[-1]))
         kept = arm == "glm" and (bounced or wants) and (glmwork.spec_keeps(t, cfg, db) or keeps and keeps(t))   # a routing miss: the router keeps it on core now
-        counted = [] if kept else [r for r in bounced if not _infra_bounce(r["dir"])]
+        counted = [] if kept else [r for r in bounced if not _infra_bounce(r["dir"], r["task"])]
         finished_off = (arm == "glm" and bounced and not mine(rs[-1])
                         and (not rv.get("at") or float(bounced[0]["started"] or 0) < rv["at"]))   # Opus finished it before its first review
         if own_work:
@@ -434,15 +434,18 @@ def _policy_keeps(p):
                                               codearm.user_arm(p.db, t)[0]))
 
 
-def _infra_bounce(run_dir) -> bool:
-    """Whether a bounce of the run in `run_dir` was the harness's own fault, which counts against no arm:
-    its guard timed out (glmguard.TIMED_OUT), the guard refused a read-only command for naming the run's identity
-    (glmguard.only_names_identity) or an rm of a path the run may clear (glmguard.own_scratch_delete), or its last
-    Opus advisor call timed out (glmassist.last_call_timed_out) and no guard refusal followed."""
+def _infra_bounce(run_dir, task=None) -> bool:
+    """Whether a bounce of the run in `run_dir` (on task `task`) was the harness's own fault, which counts against no
+    arm: its guard timed out (glmguard.TIMED_OUT), the guard refused a read-only command for naming the run's identity
+    (glmguard.only_names_identity), an rm of a path the run may clear (glmguard.own_scratch_delete) or a write in the
+    task's own worktree of another repository (glmguard.own_tree_write), or its last Opus advisor call timed out
+    (glmassist.last_call_timed_out) and no guard refusal followed. A spec step the guard refuses keeps the task on
+    core (glmwork.spec_keeps), so quality counts none of its bounces."""
     from . import glmassist, glmguard
     kind = glmguard.hit_kind(run_dir)
     return kind == glmguard.TIMED_OUT or bool(kind) and (glmguard.only_names_identity(run_dir)
-                                                         or glmguard.own_scratch_delete(run_dir)) \
+                                                         or glmguard.own_scratch_delete(run_dir)
+                                                         or task is not None and glmguard.own_tree_write(run_dir, task)) \
         or not kind and bool(run_dir) and glmassist.last_call_timed_out(run_dir)
 
 

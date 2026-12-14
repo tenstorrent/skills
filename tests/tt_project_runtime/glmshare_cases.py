@@ -969,6 +969,31 @@ def test_a_deep_hand_back_of_a_task_the_router_keeps_on_core_counts_as_no_bounce
 
 
 
+def test_a_refusal_of_a_write_in_the_tasks_own_worktree_of_another_repo_moves_no_bounce_pct(env, tmp_path):
+    """The guard refused alternate runs a write in their task's own worktree of a second repository (the core arm is
+    never refused it): that bounce counts against no arm, while editing the run's identity or guard files and a write
+    in another task's worktree still count."""
+    from ttp import glmguard, glmshare, route
+    p, now = make(env), 1_000_000_000.0 + 60 * 86400
+    t0, glm = _gs_waved(p, now, (1, 1, 1, 1))
+    area = tmp_path / "scratch"
+    area.mkdir()
+    whys = (f"it writes outside its worktree: {area}/t{glm[0]}-hwt/bin/tool (cp destination)",   # its removed worktree
+            f"refusal 3 in one run: it writes outside its worktree: {area}/demo-t{glm[1]}/a.txt",
+            glmguard.GUARD_WHY + f": {tmp_path}/run/glm_guard.on",
+            f"it writes outside its worktree: {area}/t{glm[0]}-hwt/a.txt (> target)")   # another task's worktree
+    for i, (tid, why) in enumerate(zip(glm, whys)):
+        rd = tmp_path / f"run{i}"
+        rd.mkdir()
+        glmguard.hit(rd, why)
+        rid = _gs_run(p, tid, t0 + 7200, 1, note={route.KEY: {"to": route.TO, "fallback": route.BOUNCE}})
+        p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(rd), rid))
+    tasks, runs = p.db.tasks_by_ids(glm), glmshare._worker_runs(p.db, glm)
+    q = glmshare.quality(p.db, _GS_CFG, glm, tasks, runs, {}, {}, set(), 1.0, now)
+    assert q["bounces"] == 2, q
+    assert glmshare.quality(p.db, _GS_CFG, glm[:2], tasks, runs, {}, {}, set(), 1.0, now)["bounces"] == 0
+
+
 def test_a_deep_request_counts_against_glm_only_when_a_glm_run_wrote_it(env):
     """A GLM-arm task's deep request counts as GLM's bounce only when GLM served the run that wrote it: one a Sonnet
     run wrote after GLM's run is not GLM's."""

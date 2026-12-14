@@ -3667,6 +3667,42 @@ def test_glm_guard_lets_a_run_write_its_own_worktree_by_a_linked_spelling(monkey
     assert deny(f"echo x > {tmp_path}/alias/tt-project/state/a.txt"), "the project's records by the same link"
 
 
+def test_glm_guard_lets_a_run_write_in_its_own_registered_worktree_of_another_repo_only(monkeypatch, tmp_path):
+    """A run may make its own git worktree of a second repository its task needs and write there, as any run may; a
+    worktree on another task's branch, a folder that only looks like one, the project's records and the run's identity
+    stay refused."""
+    from ttp import glmguard
+
+    def git(repo, *a):
+        subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)
+    home = tmp_path / "home"
+    proj = home / "proj"
+    rd, wt, repo = proj / "tt-project/state/runs/9", proj / "tt-project/worktrees/t5", tmp_path / "second"
+    for d in (rd / "tmp", wt, proj / "tmp", repo):
+        d.mkdir(parents=True)
+    for k, v in {"HOME": str(home), "TTP_RUN_DIR": str(rd), "TMPDIR": str(rd / "tmp"), "TTP_TASK": "5",
+                 "TTP_PROJECT": str(proj), **_GG_RUN_ENV}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(glmguard, "_TMP", (str(tmp_path / "systmp"),))
+    glmguard.mark_run(rd, False, cwd=str(wt))
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base")
+    mine, theirs, fake = proj / "tmp/t5-hwt", proj / "tmp/t6-hwt", proj / "tmp/t5-copy"
+    git(repo, "worktree", "add", "-q", "-b", "ttp/t5-fix", str(mine))
+    git(repo, "worktree", "add", "-q", "-b", "ttp/t6-fix", str(theirs))
+    fake.mkdir()
+    (fake / ".git").write_text(f"gitdir: {repo}/.git/worktrees/t5-hwt\n")   # names the run's worktree but is not it
+    ask = lambda c: glmguard.shell_refusal(c, str(wt), str(rd))
+    assert ask(f"echo x > {mine}/bin/tool.sh") is None and ask(f"cp a {mine}/src/a.py") is None
+    assert glmguard.task_worktree(f"{mine}/src/a.py", "5", str(rd)) == str(mine)
+    assert glmguard.tool_refusal({"tool_name": "Write", "tool_input": {"file_path": f"{mine}/a.py"}, "cwd": str(wt)},
+                                 dict(os.environ)) is None
+    for c in (f"echo x > {theirs}/a.py", f"echo x > {fake}/a.py", f"echo x > {proj}/tt-project/state/a.txt",
+              f"echo x > {proj}/tt-project/harness/a.txt", f"rm {rd}/{glmguard.MARK}"):
+        assert ask(c), c
+    assert glmguard.task_worktree(f"{mine}/a.py", "6", str(rd)) == ""
+
+
 def test_glm_guard_redirect_refusals_never_undo_a_done_hand_off(tmp_path):
     from ttp import glmguard
     _, rd = _gg_run(tmp_path)

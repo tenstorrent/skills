@@ -118,6 +118,10 @@ MACHINES_CALL = re.compile(r"\bttp\s+(machines\b(?:[^\n`;|&),.]|\.(?=\S))*)")
 
 # A bench or replay scratch tree a spec names under the harness's home folder: its runs clear it themselves, and the
 # guard refuses a delete there that the run did not make.
+LIVE_WRITE = re.compile(   # a step that writes the live copy a project runs from, which no run's worktree holds
+    r"(?i)\blive[- ]bin[- ]sync\b"
+    r"|\b(?:sync|copy|install|deploy|update)\w*\b[^\n.;]{0,40}?\b(?:in)?to\s+(?:the\s+|its\s+)?live\s+(?:bin|harness|checkout|tree|copy)\b"
+    r"|\bfast[- ]?forward\w*\b[^\n.;]{0,40}?\blive\b|\blive\s+(?:refs?|branch(?:es)?|checkout)\b[^\n.;]{0,40}?\bfast[- ]?forward")
 SCRATCH_TREE = re.compile(r"\.tt-project/(?:scratch|model-bench)/")
 # A path a spec names in a project's tt-project folder (its logs, records and rules): a write there is refused.
 HARNESS_PATH = re.compile(r"(?<![\w.-])((?:~|/)[\w.~/-]*?/tt-project)/(?:logs|state|memory|harness|CHARTER\.md|config\.json)\b")
@@ -653,6 +657,8 @@ def spec_keeps(task: dict, cfg: dict, db=None) -> str:
     text = f"{task.get('title') or ''}\n{own['spec']}"
     if _unnegated(HARNESS_COMMIT, text):
         return "harness: the run commits in the harness tree, which its worktree does not hold"
+    if _unnegated(LIVE_WRITE, text):
+        return "guard: the task writes a live copy (a live bin, checkout or refs), which the GLM guard refuses, so it runs on Opus"
     if kind == "harness" and _unnegated(OUTSIDE_WORKTREE, own_words(task)):
         return "harness: the run writes outside its worktree, which the guard refuses"
     where = "\n".join(WHERE_LINE.findall(str(task.get("spec") or "")))   # a Where line below Context counts too

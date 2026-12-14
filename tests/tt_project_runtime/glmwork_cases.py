@@ -197,6 +197,23 @@ def test_glm_work_a_task_needing_a_step_the_guard_refuses_runs_on_core_and_is_no
     assert codearm.stays(p.db, cfg, _gw_task(p, "Fix the helper and add a test.", kind="code"), "standard") == ""
 
 
+def test_glm_work_a_spec_that_writes_a_live_copy_keeps_the_run_on_core(env):
+    """A spec whose step writes the live copy a project runs from (a live bin sync, fast-forwarding live refs) needs a
+    write the GLM guard refuses, so it runs on core and its bounce is a routing miss; a negated mention and a plain fix
+    keep the GLM arm."""
+    from ttp import glmwork
+    p = make(env)
+    cfg = _gw_cfg()
+    kc = lambda spec, kind="code": glmwork.keeps_core(p.db, cfg, _gw_task(p, spec, kind=kind), "standard")
+    for spec in ("Fix the guard script.\nCommit where it is versioned, following its usual practice (live-bin-sync).",
+                 "Fast-forward the live refs to the fixed commit, then run the audit.",
+                 "Fix the helper and sync it into the live bin."):
+        assert kc(spec).startswith("guard: the task writes a live copy"), spec
+        assert glmwork.spec_keeps(_gw_task(p, spec, kind="code"), cfg).startswith("guard: the task writes a live copy")
+    assert kc("Fix the helper and add a test.") == ""
+    assert kc("Fix the helper in your worktree; do not sync it into the live bin.") == ""
+
+
 def test_glm_work_bounce_keeps_the_task_on_core(env, monkeypatch):
     from ttp import codearm, glmwork
     p = make(env)

@@ -398,6 +398,23 @@ def own_scratch_delete(run_dir) -> bool:
     return bool(got) and _own_delete(got[1], got[2], _created(run_dir) if recorded else None, os.path.expanduser("~"))
 
 
+def own_tree_write(run_dir, task) -> bool:
+    """Whether the run's hand-back was the refusal of a write in task `task`'s own worktree of another repository,
+    which the guard allows now (task_worktree) and the core arm is never refused: the worktree as it stands, or one the
+    run removed since, a task-named folder below the path that is gone. A write in another task's worktree, the
+    project's records or anywhere else still counts."""
+    got = re.fullmatch(rf"(?:refusal \d+ in one run: )?it writes {_OUTSIDE}: (.+?)(?: \(([^()]*)\))?",
+                       hit_reason(run_dir))
+    if not got or not str(task).isdigit() or records_write(got[1], os.path.expanduser("~")):
+        return False
+    if task_worktree(got[1], str(task), str(run_dir)):
+        return True
+    p = Path(os.path.normpath(got[1]))
+    named = next((a for a in reversed((p, *p.parents)) if _task_named(a.name, str(task), prefixed=True)), None)
+    return named is not None and not os.path.lexists(named) \
+        and not (_other_project(str(named.parent)) and not _own_tree(named.parent, str(run_dir)))
+
+
 def hit_reason(run_dir, marker: str = HIT) -> str:
     """The reason the guard ended the run in `run_dir` as a hand-back to Opus, '' when it did not; with `marker`
     RETRY, as a wait on a gate that could not reach its host."""
@@ -923,12 +940,44 @@ def _harness_tree(run_dir: str, env=None) -> list[str]:
         return []
     tree = runs.parent / harnesstree.DIR / f"t{task}"
     out = [str(tree)] if tree.is_dir() else []
-    mine = re.compile(rf"(?:harness-)?t{task}(?:-[\w.-]+)?\Z")
     try:
-        out += [str(d) for d in sorted((runs.parent.parent / "worktrees").iterdir()) if mine.match(d.name) and d.is_dir() and not d.is_symlink()]
+        out += [str(d) for d in sorted((runs.parent.parent / "worktrees").iterdir())
+                if _task_named(d.name, task) and d.is_dir() and not d.is_symlink()]
     except OSError:
         pass
     return out
+
+
+def _task_named(name: str, task: str, prefixed: bool = False) -> bool:
+    """Whether a folder or branch name is task `task`'s: `t<id>` or `harness-t<id>`, then an optional `-<slug>`
+    (`prefixed`: after an optional `<word>-` too, as in `<project>-t<id>`)."""
+    pre = r"(?:[\w.]+-)?" if prefixed else ""
+    return str(task).isdigit() and re.fullmatch(rf"{pre}(?:harness-)?t{task}(?:-[\w.-]+)?", name) is not None
+
+
+def task_worktree(path: str, task: str, run_dir: str) -> str:
+    """The linked worktree of another repository that holds `path` and is task `task`'s own, '' when none: the nearest
+    folder at or above `path` with a `.git` entry is a worktree (its `.git` file names `<common>/worktrees/<name>`),
+    registered there (that folder's `gitdir` file points back at it, as `git worktree list` reads it), checked out on a
+    branch named for the task (_task_named) and in no project's folder but the run's own tree (_own_tree). The worker
+    rules let any run make such a worktree of a second repository its task needs and work in it."""
+    p = Path(os.path.normpath(path))
+    tree = next((a for a in (p, *p.parents) if os.path.lexists(a / ".git")), None)
+    if not str(task).isdigit() or tree is None or tree.is_symlink() or not (tree / ".git").is_file():
+        return ""
+    try:
+        line = (tree / ".git").read_text().strip()
+        admin = Path(line[len("gitdir:"):].strip()) if line.startswith("gitdir:") else None
+        back = (admin / "gitdir").read_text().strip() if admin and admin.parent.name == "worktrees" else ""
+        head = (admin / "HEAD").read_text().strip() if back else ""
+    except OSError:
+        return ""
+    ref = "ref: refs/heads/"
+    if not back or os.path.realpath(back) != os.path.realpath(tree / ".git") or not head.startswith(ref) \
+            or not _task_named(head[len(ref):].rsplit("/", 1)[-1], task) \
+            or _other_project(str(tree)) and not _own_tree(tree, run_dir):
+        return ""
+    return str(tree)
 
 
 RECORDS_DIRS = ("state", "harness")   # the folders a project's tt-project folder keeps its records and rules in
@@ -982,15 +1031,18 @@ def _open_write(path: str, home: str) -> bool:
     return top in tops or os.lstat(top).st_uid == os.getuid()
 
 
-def _outside_roots(path: str, roots: list[str], own: list[str], home: str, wide: bool = True) -> bool:
+def _outside_roots(path: str, roots: list[str], own: list[str], home: str, wide: bool = True, task: str = "",
+                   run_dir: str = "") -> bool:
     """Whether a write to `path` lands outside the run's write roots: a write into a project's tt-project state
     or harness folder is outside them unless it is inside the run's own worktree or run folder (`own`). The
     literal path decides: what a link inside the run's own folders points at is the post-run audit's to read; a
-    path whose real path is in the run's own folders (a linked spelling of its worktree) is in them. With `wide`
-    (no link made in the same command), a write that harms nobody (_open_write) is inside them too."""
+    path whose real path is in the run's own folders (a linked spelling of its worktree) is in them. The task's own
+    worktree of another repository (task_worktree) is a root too. With `wide` (no link made in the same command), a
+    write that harms nobody (_open_write) is inside them too."""
     from . import sidefx
     mine = sidefx._inside(path, own) or sidefx._inside(os.path.realpath(path), own)   # its worktree by any spelling
-    return not (mine or sidefx._inside(path, roots) or wide and _open_write(path, home)) \
+    return not (mine or sidefx._inside(path, roots) or wide and _open_write(path, home)
+                or task_worktree(path, task, run_dir)) \
         or (records_write(path, home) and not mine)
 
 
@@ -1086,7 +1138,7 @@ def writes_outside(cmd: str, cwd: str, run_dir: str = "", env=None, inline: bool
            # the live harness): it fails closed; `cp` from there passes
            if cls == "write" and (inline or "inline code" not in why or records_write(p, home)) \
            and not p.startswith(sidefx.HARMLESS) and not (p == "/dev" and "redirect" in why)   # `2>/dev`: fails, writes nothing
-           and (_outside_roots(p, roots, own, home, wide) or _run_record(p, run_dir))
+           and (_outside_roots(p, roots, own, home, wide, str(e.get("TTP_TASK") or ""), run_dir) or _run_record(p, run_dir))
            and not _own_delete(p, why, mine, home)]
     return got
 
@@ -1913,7 +1965,7 @@ def tool_refusal(payload: dict, env=None) -> str | None:
             full = sidefx._expand(p, home, cwd, run_dir)
             if _run_record(full, run_dir):
                 return f"{GUARD_WHY}: {full}"
-            if _outside_roots(full, roots, own, home):
+            if _outside_roots(full, roots, own, home, task=str(e.get("TTP_TASK") or ""), run_dir=run_dir):
                 return f"it writes outside its worktree: {full}"
     return None
 
