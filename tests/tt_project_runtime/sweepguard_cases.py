@@ -14,7 +14,9 @@ def test_sweep_guard_refuses_searches_rooted_at_the_drive_or_home_folder_through
     for cmd in ("bfs / -name x", "find / -name x -type f", "find ~", "find $HOME -name x", f"find {os.path.dirname(os.path.expanduser('~'))}", "find ${HOME}/",
                 "grep -rn foo $HOME", "grep -R x ~/", "grep -e foo -r /", "egrep --recursive foo /", "rg foo ~", "rg -e foo /",
                 "fd foo /", "fdfind -H x ~", "ag foo /", "ack foo ~", "updatedb", "sudo find /", "sh -c 'find / -name x'",
-                "echo hi | grep -R x ~/", "nice -n 19 bfs / -name ttexalens"):
+                "echo hi | grep -R x ~/", "nice -n 19 bfs / -name ttexalens", "find /* -name ttexalens", "bfs /* -name x",
+                "grep -r foo ~/*", "find ~/* -name y", "cd / && bfs . -name x", "cd ~ && find . -name x", "cd && grep -r x",
+                "cd $HOME && rg foo", "pushd / && find . -name x"):
         why = _sw(cmd, tmp_path)
         assert why and "ttp" in why, cmd
     assert "`ttp paths`" in _sw("find / -name x", tmp_path) and "`ttp du <path>`" in _sw("find / -name x", tmp_path)
@@ -28,7 +30,7 @@ def test_sweep_guard_allows_searches_inside_the_tree_and_shallow_or_shell_built_
     (tmp_path / "sub").mkdir()
     for cmd in ("find . -name x", "find sub -name x", f"find {tmp_path}/sub -name x", "find / -maxdepth 1", "find / -maxdepth 2 -name x",
                 "grep -r foo .", "grep -r foo sub", "grep foo /etc/hosts", "grep -rn foo /etc", "rg foo", "echo x | rg foo",
-                "rg foo sub", "fd foo sub", "fd foo", "find $X -name y", "find $(pwd) -name y", "find ~/* -name y",
+                "rg foo sub", "fd foo sub", "fd foo", "find $X -name y", "find $(pwd) -name y", "find ~/*.log", "cd sub && find . -name x", "cd $X && find . -name y",
                 "grep foo ~/notes.txt", "ls ~", "cat /etc/hosts"):
         assert _sw(cmd, tmp_path) is None, cmd
 
@@ -39,7 +41,7 @@ def test_sweep_guard_refuses_du_outside_the_tasks_folders_and_allows_inside(tmp_
     run.mkdir()
     monkeypatch.setenv("TTP_RUN_DIR", str(run))
     monkeypatch.delenv("TTP_PROJECT", raising=False)
-    for cmd in ("du -sxBG /srv/someone/data", "du -sh /", f"du {os.path.expanduser('~')}", "du -sh ~", "du -sh /srv/data /tmp/x",
+    for cmd in ("du -sxBG /srv/someone/data", "du -sh /", f"du {os.path.expanduser('~')}", "du -sh ~", "du -sh /srv/data /tmp/x", "du -sh ~/*", "cd / && du -sh .",
                 "sudo du -sh /var/lib"):
         why = _sw(cmd, tmp_path)
         assert why and "`ttp du <path>`" in why, cmd

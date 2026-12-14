@@ -31,12 +31,19 @@ ADVICE = ("search below the project tree or a folder the task names, never from 
           "folders a run needs are in `ttp paths`, and a folder's size is `ttp du <path>` (a cached answer)")
 
 
-def _abs(word: str, cwd: str) -> str | None:
-    """`word` as an absolute path, or None when the shell builds it ($X, a substitution, a glob)."""
+def _abs(word: str, cwd: str | None) -> str | None:
+    """`word` as an absolute path, or None when the shell builds it ($X, a substitution). A glob is the
+    folder before its first wildcard, unless that wildcard only picks files by name in the last part (`~/*.log`)."""
     word = HOME_RE.sub(os.path.expanduser("~"), word)
-    if re.search(r"[$`*?\[]", word):
+    if re.search(r"[$`]", word) or (cwd is None and not word.startswith("/")):
         return None
-    return os.path.normpath(os.path.join(cwd, word))
+    parts = word.split("/")
+    wild = next((i for i, x in enumerate(parts) if re.search(r"[*?\[]", x)), None)
+    if wild is not None:
+        if wild == len(parts) - 1 and re.search(r"[^*?\[\]]", parts[wild]):
+            return None
+        word = "/".join(parts[:wild]) or ("/" if word.startswith("/") else ".")
+    return os.path.normpath(os.path.join(cwd or "/", word))
 
 
 def _roots(argv: list[str]) -> list[str] | None:
@@ -73,10 +80,10 @@ def _du_roots(argv: list[str]) -> list[str]:
     return [a for a in argv[1:] if not a.startswith("-")] or ["."]
 
 
-def _allowed(path: str, cwd: str) -> bool:
+def _allowed(path: str, cwd: str | None) -> bool:
     """Whether a `du` of `path` stays in the working folder, a temp folder, the run's own or a known folder."""
     from . import project
-    own = [cwd] if knownpaths.walk_root_ok(cwd) else []   # a working folder that is a root allows nothing
+    own = [cwd] if cwd and knownpaths.walk_root_ok(cwd) else []   # a working folder that is a root allows nothing
     own += [tempfile.gettempdir(), "/tmp", "/var/tmp", str(project.HOME_DIR), os.environ.get("TTP_RUN_DIR") or "/nonexistent"]
     if base := os.environ.get("TTP_PROJECT"):
         try:
@@ -97,12 +104,30 @@ def _runs_folder(path: str) -> bool:
         return False
 
 
-def refusal(segments: list[list[str]], cwd: str) -> str | None:
-    """Why one of `segments` (simple commands, wrappers stripped) is refused, else None."""
+def _after_cd(argv: list[str], cwd: str | None) -> str | None:
+    """The working folder after a `cd`/`pushd` (None once it is unclear: a built or relative-from-unknown target)."""
+    from . import hook
+    target = hook._cd_target(argv)
+    if len(argv) == 1 or (target is None and argv[-1] in ("~", "$HOME", "${HOME}")):
+        return os.path.expanduser("~")
+    if target is None or (cwd is None and not os.path.isabs(target)):
+        return None
+    return os.path.normpath(os.path.join(cwd or "/", target))
+
+
+def refusal(segments: list[list[str]], cwd: str | None) -> str | None:
+    """Why one of `segments` (simple commands, wrappers stripped) is refused, else None; a `cd` before a
+    search moves the working folder it is judged from."""
     for argv in segments:
         if not argv:
             continue
         name = os.path.basename(argv[0])
+        if name in ("cd", "pushd"):
+            cwd = _after_cd(argv, cwd)
+            continue
+        if name == "popd":
+            cwd = None
+            continue
         if name == "updatedb":
             return f"updatedb walks the whole drive; {ADVICE}"
         roots = _du_roots(argv) if name == "du" else _roots(argv) if name in SEARCHERS else None
