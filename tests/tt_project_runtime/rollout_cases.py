@@ -2267,3 +2267,34 @@ def test_a_rearm_with_a_scope_keeps_it_per_project_and_records_it_in_the_ledger(
     assert _roll(capsys, "arm", "deslop", "alpha", "--scope", "single_defect")[0] != 0, "only glm_work has a scope"
     assert _roll(capsys, "arm", "glm_work", "--scope", "single_defect")[0] != 0, "a scope names its project"
     assert rollout.scope("glm_work", "alpha") == "single_defect"
+
+
+def test_the_daemon_queues_one_rearm_task_per_own_rollback_once_it_is_old_and_again_after_one_closes(env):
+    from ttp import rollout
+    from ttp.project import set_account_setting
+    p, d = _watch(env)
+    now = time.time()
+    rollout._put("project_rollback", "deslop", {p.name: {"ts": now - 13 * 3600, "why": "failed runs past the margin"},
+                                                "other": {"ts": now - 50 * 3600, "why": "not ours"}})
+    rollout._put("project_rollback", "glm_quota_alt", {f"{p.name}:example/M": {"ts": now - 20 * 3600, "why": "worse"}})
+    rollout._put("project_rollback", "inline_review", {p.name: {"ts": now - 3600, "why": "too new"}})
+    made = d.rearm_watch()
+    assert len(made) == 2, "an old own rollback and an own alternate's; never another project's or a fresh one"
+    tasks = {t["id"]: t for t in p.db.q("SELECT * FROM tasks")}
+    deslop = next(t for t in tasks.values() if "deslop" in t["title"])
+    assert f"ttp rollout arm deslop {p.name} --fix" in deslop["spec"] and "failed runs past the margin" in deslop["spec"]
+    assert f"rearm:deslop:{p.name}" in deslop["labels"] and deslop["origin"] == "daemon"
+    assert any(f"rearm:glm_quota_alt:{p.name}:example/M" in t["labels"] for t in tasks.values())
+    d._rearm_checked = 0
+    assert d.rearm_watch() == [], "one open task per rollback"
+    p.db.x("UPDATE tasks SET status='cancelled', updated=? WHERE id=?", (time.time(), deslop["id"]))
+    d._rearm_checked = 0
+    assert d.rearm_watch() == [], "a closed one is followed only after the same wait"
+    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (time.time() - 13 * 3600, deslop["id"]))
+    d._rearm_checked = 0
+    assert len(d.rearm_watch()) == 1, "the rollback still stands: asked again"
+    assert d.rearm_watch() == [], "hourly"
+    set_account_setting("rollout.rearm_after_h", 0)
+    p.db.x("UPDATE tasks SET status='cancelled', updated=0")
+    d._rearm_checked = 0
+    assert d.rearm_watch() == [], "0 turns it off"

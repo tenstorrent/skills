@@ -198,6 +198,29 @@ def rolled_back(flag: str, cfg: dict | None = None) -> dict:
     return dict(got) if isinstance(got, dict) else {}
 
 
+REARM_AFTER_KEY = "rearm_after_h"   # rollout.*: hours a project rollback stands before its daemon queues a re-arm task
+REARM_AFTER_H = 12.0
+REARM_LABEL = "rearm"   # the re-arm task's label: rearm:<flag>:<member key>
+
+
+def rearm_after_s(cfg: dict | None = None) -> float:
+    """`rollout.rearm_after_h` in seconds (default 12 h); 0 when it is 0 or less (no re-arm tasks)."""
+    raw = (cfg if cfg is not None else settings()).get(REARM_AFTER_KEY, REARM_AFTER_H)
+    try:
+        h = float(raw)
+    except (TypeError, ValueError):
+        h = REARM_AFTER_H
+    return h * 3600 if h > 0 else 0.0
+
+
+def own_rollbacks(project: str, cfg: dict | None = None) -> list[tuple[str, str, dict]]:
+    """(flag, member key, {ts, why}) of every flag rolled back in `project` alone: its own key or one of
+    its `project:MODEL` alternates."""
+    cfg = cfg if cfg is not None else settings()
+    return [(f, k, r if isinstance(r, dict) else {}) for f in FLAGS for k, r in sorted(rolled_back(f, cfg).items())
+            if k.partition(":")[0] == project]
+
+
 def scope(flag: str, project: str, cfg: dict | None = None) -> str:
     """The scope a re-arm gave `flag` in `project` (glmwork.SCOPES; `all`: none)."""
     got = (((cfg if cfg is not None else settings()).get("project_scope") or {}).get(flag) or {}).get(project)

@@ -2714,7 +2714,7 @@ class Daemon:
                                     self._chat_pause, log=lambda m: log(self.p, m), quota=self._quota_on)
         for step in (self.lift_boot_pause, self.reap_runs, self.warm_slop_cache, self.reap_waiting_checks, self.wake_after_reboot, self.resume_after_reboot, self.meter_running, self.watch_runs, self.watch_urgent_messages, self.check_steer_reads, self.relay_escalations, self.post_held_notifies, self.reconcile_tasks, self.retry_workspaces, self.tend_pushes,
                      self.verify_pushes,
-                     self.tick_prune_worktrees, self.prune_leftovers, self.branch_cap, self.rollout_watch, self.land_harness_worktrees, self.backup_branches, self.check_local_only, self.check_disk,
+                     self.tick_prune_worktrees, self.prune_leftovers, self.branch_cap, self.rollout_watch, self.rearm_watch, self.tt_share_watch, self.land_harness_worktrees, self.backup_branches, self.check_local_only, self.check_disk,
                      self.sweep_alerts, self.check_release, self.sync_shared_pauses, self.check_pause_ends, self.check_move, self.track_outages,
                      self.check_integrity, self.heal_harness_git,
                      self.sync_schedules, self.lint_charter, self.lint_worker_prompt, self.tend_holds, self.record_ttr, self.alert_long_pause, self.reclassify_alerts,
@@ -17059,6 +17059,109 @@ class Daemon:
                            f"promote after {rollout_health.thresholds(cfg)['max_window_h']:g} h; it stays at ring {lv}.",
                            severity="low", every_s=24 * 3600)
         return done
+
+    def _labelled_tasks(self, label: str) -> list[dict]:
+        """This project's tasks carrying `label`, newest first."""
+        return [t for t in self.p.db.q("SELECT id, status, updated, labels FROM tasks WHERE labels LIKE ? "
+                                       "ORDER BY id DESC", (f'%"{label}"%',)) if label in task_labels(t)]
+
+    def rearm_watch(self, every_s: float = 3600) -> list[int]:
+        """Hourly, no model call: a flag rolled back in this project alone (the wave gate, the health watch or a run)
+        stays off until a run re-arms it with evidence or the user does, and nothing else ever asks for that.
+        Once a rollback is `rollout.rearm_after_h` old (default 12; 0: off) the daemon queues one task to settle
+        it: fix a real cause or a wrong judge, replay, re-arm; or show why it stays off. One open task per
+        rollback; after one closes, the next waits the same time while the rollback stands. Returns the new ids."""
+        now = time.time()
+        if now - getattr(self, "_rearm_checked", 0.0) < every_s:
+            return []
+        self._rearm_checked = now
+        cfg = rollout.settings()
+        wait, made = rollout.rearm_after_s(cfg), []
+        if not wait:
+            return made
+        for flag, key, rec in rollout.own_rollbacks(self.p.name, cfg):
+            ts = float(rec.get("ts") or 0)
+            label = f"{rollout.REARM_LABEL}:{flag}:{key}"
+            last = next(iter(self._labelled_tasks(label)), None)
+            if now - ts < wait or (last and (last["status"] not in TERMINAL_TASK_STATES
+                                             or now - float(last["updated"] or 0) < wait)):
+                continue
+            since = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
+            spec = "\n".join([
+                f"Release flag {flag} was switched off in {key} alone at {since} ({(now - ts) / 3600:.0f} h ago) "
+                f"and nothing has re-armed it. Its rollback said: {str(rec.get('why') or 'no reason recorded')[:600]}",
+                "",
+                "Settle it, one of:",
+                "1. The judge was wrong (it counted other models' or arms' runs, too few of the flag's own, or a "
+                "measurement fault): that is a tt-project fault. Hand off an `upstream:` follow-up naming the judge "
+                "fault and wait on its fix.",
+                "2. The cause was real: fix it in a code task and let it land and deploy here.",
+                f"After either fix: replay the rollback's cause, and when the replay passes run `ttp rollout arm "
+                f"{flag} {key} --fix <fix task> --replay <result.json or run id> --reason \"...\"`.",
+                "3. It should stay off: hand off the measurement that shows it. The daemon asks again after "
+                f"rollout.{rollout.REARM_AFTER_KEY}.",
+                "conclusion: whether the rollback stands, with the evidence.",
+            ])
+            tid = self.p.db.add_task(f"Re-arm {flag} in {key}: rolled back {(now - ts) / 3600:.0f} h ago", spec,
+                                     kind="work", tier="standard", priority=2, origin="daemon", labels=[label])
+            log(self.p, f"rollout: {flag} rolled back in {key} for {(now - ts) / 3600:.0f} h: queued re-arm task #{tid}")
+            made.append(tid)
+        return made
+
+    def tt_share_watch(self, every_s: float = 6 * 3600) -> dict | None:
+        """Every 6 h, no model call: this project's TT-model share of model-hours over the last day against the
+        7 days before (glmshare.share_drop). A fall under half raises one high event a day for the coordinator,
+        naming this project's rollbacks and their re-arm tasks; when no rollback explains it, one task finds the
+        cause and restores the share. The drop holds until the share is back to half its baseline."""
+        now = time.time()
+        if now - getattr(self, "_tt_share_checked", 0.0) < every_s:
+            return None
+        self._tt_share_checked = now
+        db = self.p.db
+        try:
+            held = json.loads(db.kv(glmshare.DROP_KV, "") or "{}")
+        except (TypeError, ValueError):
+            held = {}
+        held = held if isinstance(held, dict) else {}
+        try:
+            got = glmshare.share_drop(self.p, now, held)
+        except Exception as e:   # never holds the loop
+            log(self.p, f"TT-model share check failed: {type(e).__name__}: {e}"[:300])
+            return None
+        if not got["drop"]:
+            if held.get("drop"):
+                db.set_kv(glmshare.DROP_KV, "")
+                log(self.p, f"TT-model share back to {got['day_pct']}% (baseline {held.get('base_pct')}%)")
+            return got
+        got["told"] = float(held.get("told") or 0)
+        if now - got["told"] >= 86400:
+            got["told"] = now
+            backs = rollout.own_rollbacks(self.p.name)
+            rearm = [t["id"] for f, k, _ in backs for t in self._labelled_tasks(f"{rollout.REARM_LABEL}:{f}:{k}")
+                     if t["status"] not in TERMINAL_TASK_STATES]
+            task = None
+            if not backs:
+                task = next((t["id"] for t in self._labelled_tasks(glmshare.DROP_KV)
+                             if t["status"] not in TERMINAL_TASK_STATES), None)
+                if task is None:
+                    spec = "\n".join([
+                        f"This project's TT-model share of model-hours fell to {got['day_pct'] or 0:.1f}% over the "
+                        f"last 24 h ({got['day_h']:.1f} h), from a baseline of {got['base_pct']:.1f}%. No release flag "
+                        "is rolled back here.",
+                        "Find what moved the work off the TT models (`ttp stats --glm-share`: the held-off rules; "
+                        "quota buckets; an endpoint outage; routing settings changed by hand) and restore it, or hand "
+                        "off the measurement that shows the lower share is right.",
+                        "conclusion: the cause and what restored the share.",
+                    ])
+                    task = db.add_task("Restore the TT-model share: it fell under half its baseline", spec,
+                                       kind="work", tier="standard", priority=2, origin="daemon",
+                                       labels=[glmshare.DROP_KV])
+            text = glmshare.drop_text(got, self.p.name, backs, rearm, task)
+            db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
+                 (now, "daemon", "tt_share_drop", "high", text[:1500], "queued"))
+            log(self.p, text[:300])
+        db.set_kv(glmshare.DROP_KV, json.dumps(got))
+        return got
 
     def tick_prune_worktrees(self) -> list[dict]:
         """The tick's prune_worktrees: at most every PRUNE_TICK_MIN_S even while tasks keep finishing

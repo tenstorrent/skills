@@ -1753,3 +1753,61 @@ def test_glm_share_judge_compares_a_narrowed_arm_with_the_claude_tasks_of_its_sc
     assert "Claude baseline 6 with an outcome" in glmshare.judge(p, {"route": {"glm_work": base}}, now)["why"]
     v = glmshare.judge(p, {"route": {"glm_work": {**base, "scope": "single_defect", "on": True, "model": _GS_GLM}}}, now)
     assert "GLM 3 tasks with an outcome; Claude baseline 3 with an outcome" in v["why"], v
+
+
+def _gs_hours(p, start, tt_h, other_h):
+    for i in range(int(tt_h)):
+        _gs_run(p, None, start + i * 60, 1)
+    for i in range(int(other_h)):
+        _gs_run(p, None, start + i * 60, 1, provider="claude", model="opus")
+
+
+def test_share_drop_fires_under_half_its_baseline_and_holds_until_the_share_recovers(env):
+    from ttp import glmshare
+    p = make(env)
+    now = 1_000_000_000.0 + 30 * 86400
+    _gs_hours(p, now - 4 * 86400, 15, 15)                       # the 7 days before: 50%
+    _gs_hours(p, now - 12 * 3600, 1, 9)                         # the last day: 10%
+    got = glmshare.share_drop(p, now)
+    assert got["drop"] and got["base_pct"] == 50.0 and got["day_pct"] == 10.0 and got["since"] == now
+    later = now + 7 * 86400                                     # a week on, still low: the baseline is held
+    _gs_hours(p, later - 12 * 3600, 1, 9)
+    assert not glmshare.share_drop(p, later)["drop"], "unheld, the 7 days before are low too"
+    held = glmshare.share_drop(p, later, got)
+    assert held["drop"] and held["base_pct"] == 50.0 and held["since"] == now
+    quiet = later + 3 * 86400                                   # too few hours: the held drop stands unjudged
+    _gs_hours(p, quiet - 3600, 0, 2)
+    assert glmshare.share_drop(p, quiet, got)["drop"]
+    back = quiet + 3 * 86400
+    _gs_hours(p, back - 12 * 3600, 3, 7)                        # 30%: at least half of 50%
+    assert not glmshare.share_drop(p, back, got)["drop"]
+    q = make(env, "low")                                        # a baseline under 10% guards nothing
+    _gs_hours(q, now - 4 * 86400, 2, 28)
+    _gs_hours(q, now - 12 * 3600, 0, 10)
+    assert not glmshare.share_drop(q, now)["drop"]
+
+
+def test_the_daemon_raises_one_high_share_drop_event_a_day_and_queues_a_task_only_without_a_rollback(env):
+    from ttp import glmshare, rollout
+    from ttp.daemon import Daemon
+    p = make(env)
+    d = Daemon(p.base)
+    now = time.time()
+    _gs_hours(p, now - 4 * 86400, 15, 15)
+    _gs_hours(p, now - 12 * 3600, 1, 9)
+    assert d.tt_share_watch()["drop"]
+    ev = p.db.q("SELECT severity, text FROM events WHERE kind='tt_share_drop'")
+    assert len(ev) == 1 and ev[0]["severity"] == "high" and "fell to 10.0%" in ev[0]["text"]
+    tasks = p.db.q("SELECT id, labels FROM tasks WHERE labels LIKE '%tt_share_drop%'")
+    assert len(tasks) == 1 and f"#{tasks[0]['id']}" in ev[0]["text"]
+    d._tt_share_checked = 0
+    d.tt_share_watch()
+    assert len(p.db.q("SELECT id FROM events WHERE kind='tt_share_drop'")) == 1, "once a day"
+    held = json.loads(p.db.kv(glmshare.DROP_KV))
+    p.db.set_kv(glmshare.DROP_KV, json.dumps({**held, "told": now - 86400}))
+    rollout._put("project_rollback", "glm_work", {p.name: {"ts": now - 3600, "why": "worse"}})
+    d._tt_share_checked = 0
+    d.tt_share_watch()
+    ev = p.db.q("SELECT text FROM events WHERE kind='tt_share_drop' ORDER BY id")
+    assert len(ev) == 2 and "Rolled back here: glm_work" in ev[1]["text"] and "No rollback explains" not in ev[1]["text"]
+    assert len(p.db.q("SELECT id FROM tasks WHERE labels LIKE '%tt_share_drop%'")) == 1, "the open one, not another"

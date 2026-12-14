@@ -74,6 +74,7 @@ import datetime
 import json
 import math
 import re
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -672,6 +673,53 @@ def _hour_shares(p, since: float, now: float) -> dict:
         for out, num, den in (("tt_pct", "tt_hours", "hours"), ("hour_pct", "glm_hours", "hours"), ("run_pct", "glm_runs", "runs")):
             v[out] = round(100.0 * v[num] / v[den], 1) if v[den] else None
     return {"total": total, "roles": roles, "rows": rows}
+
+
+# The share-drop watch (daemon.tt_share_watch): this project's TT-model share of model-hours over the last day
+# against the 7 days before it. A drop is held against the baseline it fell from until the share is back to half of
+# it, so a share that stays low keeps counting as a drop after the 7-day window has caught up with it.
+DROP_KV = "tt_share_drop"
+DROP_DAY_MIN_H = 4.0      # model-hours the last day needs before its share is judged
+DROP_PRIOR_MIN_H = 20.0   # model-hours the 7 days before need for a baseline
+DROP_PRIOR_MIN_PCT = 10.0   # a baseline share below this has no route worth guarding
+DROP_RATIO = 0.5          # under this part of the baseline is a drop
+
+
+def share_drop(p, now: float, held: dict | None = None) -> dict:
+    """{day_pct, day_h, base_pct, since, drop}: whether this project's TT-model share fell under half its baseline
+    (model-free). The baseline is the 7 days before the last day, or the held drop's own (`held`: the last result,
+    while its drop stands). A day with too few model-hours changes nothing."""
+    held = held if isinstance(held, dict) and held.get("drop") else {}
+    day = _hour_shares(p, now - 86400, now)["total"]
+    out = {"day_pct": day["tt_pct"], "day_h": day["hours"], "drop": False}
+    if held:
+        out.update(base_pct=held.get("base_pct"), since=held.get("since"))
+    else:
+        prior = _hour_shares(p, now - 8 * 86400, now - 86400)["total"]
+        if prior["hours"] < DROP_PRIOR_MIN_H or (prior["tt_pct"] or 0) < DROP_PRIOR_MIN_PCT:
+            return out
+        out.update(base_pct=prior["tt_pct"], since=now)
+    if day["hours"] < DROP_DAY_MIN_H:
+        out["drop"] = bool(held)
+        return out
+    out["drop"] = (day["tt_pct"] or 0) < float(out["base_pct"] or 0) * DROP_RATIO
+    return out
+
+
+def drop_text(got: dict, project: str, rollbacks: list, rearm_tasks: list[int], task: int | None) -> str:
+    """The share-drop event: the numbers, then what holds the TT models back and who acts on it."""
+    held = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(float(got.get("since") or 0)))
+    lines = [f"TT-model share in {project} fell to {got['day_pct'] or 0:.1f}% of {got['day_h']:.1f} model-hours over "
+             f"the last 24 h, from {got['base_pct']:.1f}% (baseline as of {held})."]
+    if rollbacks:
+        lines.append("Rolled back here: " + "; ".join(f"{f} {k} since "
+                     + time.strftime("%m-%d %H:%M UTC", time.gmtime(float(r.get("ts") or 0)))
+                     + f" ({str(r.get('why') or '')[:120]})" for f, k, r in rollbacks) + ".")
+        lines.append("Re-arm tasks: " + (", ".join(f"#{t}" for t in rearm_tasks) if rearm_tasks
+                     else "queued by the daemon once a rollback is rollout.rearm_after_h old") + ".")
+    if task:
+        lines.append(f"No rollback explains it: task #{task} finds the cause and restores the share.")
+    return " ".join(lines)
 
 
 def pct_str(g: float, h: float) -> str:
