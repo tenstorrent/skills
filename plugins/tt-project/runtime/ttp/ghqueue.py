@@ -774,7 +774,7 @@ def _lease_free(gh: str, repo: str, branch: str) -> str:
     return ""
 
 
-def published(branch: str, sha: str, since: float, home=None) -> bool:
+def published_since(branch: str, sha: str, since: float, home=None) -> bool:
     """Whether the workstation's answer that it pushed `sha` as `branch` came in at or after `since` (put)."""
     from .benchrun import json_lines
     return any(isinstance(r, dict) and r.get("branch") == branch and r.get("sha") == sha

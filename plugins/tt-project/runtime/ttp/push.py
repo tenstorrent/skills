@@ -6754,7 +6754,7 @@ def _published_late(m: dict) -> bool:
     since = m.get("started") or m.get("queued")
     return (m.get("status") == "failed" and m.get("exit") == BUSY and not m.get("reason") and m.get("own") is True
             and isinstance(since, (int, float)) and bool(m.get("head"))
-            and ghqueue.published(str(m.get("branch") or ""), str(m["head"]), since - PUBLISH_SLACK_S))
+            and ghqueue.published_since(str(m.get("branch") or ""), str(m["head"]), since - PUBLISH_SLACK_S))
 
 
 def tend(p: Project) -> list[str]:
