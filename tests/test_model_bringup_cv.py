@@ -26,6 +26,7 @@ def load(name: str, path: pathlib.Path):
 
 contract_module = load("model_contract", SCRIPTS / "check_model_contract.py")
 cv_runner = load("cv_multigoal", SCRIPTS / "cv_multigoal.py")
+import bringup_isolation
 
 
 def valid_contract(**execution_overrides):
@@ -298,10 +299,78 @@ def test_cv_runner_builds_existing_prompt_paths(tmp_path):
     contract = valid_contract()
     contract_path = tmp_path / "contract.json"
     command = cv_runner.build_command(contract_path, contract, tmp_path, ["--dry-run"])
-    assert command[-1] == "--dry-run"
+    assert "--dry-run" in command
+    assert command[-2:] == ["--bringup-contract", str(contract_path)]
     assert str(PLUGIN / "scripts" / "multigoal") in command
     assert all((PLUGIN / "prompts" / "model_bringup_cv" / name).is_file()
                for name in contract_module.vision_prompt_plan(contract))
+
+
+@pytest.mark.parametrize("category", ["text", "vision"])
+def test_forbidden_roots_require_a_container(tmp_path, monkeypatch, category):
+    contract = valid_contract()
+    contract["model"]["category"] = category
+    if category == "text":
+        contract["model"]["task"] = "text-generation"
+    contract_module.validate_contract(contract)
+    monkeypatch.setattr(bringup_isolation, "_in_container", lambda: False)
+    with pytest.raises(ValueError, match="requires an isolated"):
+        bringup_isolation.verify_run_isolation(contract, tmp_path)
+    contract["paths"]["forbidden_read_roots"] = []
+    bringup_isolation.verify_run_isolation(contract, tmp_path)
+
+
+def test_shared_runner_detects_text_contract_without_explicit_flag(tmp_path, monkeypatch):
+    contract = valid_contract()
+    contract["model"].update(category="text", task="text-generation")
+    model_dir = contract["paths"]["target_dir"]
+    path = tmp_path / model_dir / "doc/model_contract.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(contract), encoding="utf-8")
+    monkeypatch.setenv("TT_AUTODEBUG_ROOT", str(ROOT / "plugins/tt-autodebug"))
+    result = subprocess.run(
+        [
+            sys.executable, str(SCRIPTS / "multigoal"),
+            str(PLUGIN / "prompts/model_bringup_multigoal/01-functional-decoder.txt"),
+            "--repo", str(tmp_path), "--replace", "HF_MODEL=example/model",
+            "--replace", f"MODEL_DIR={model_dir}",
+        ],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "Model bring-up rejected:" in result.stderr
+    assert "isolated" in result.stderr
+
+
+def test_isolated_workspace_rejects_visible_or_historical_port(tmp_path, monkeypatch):
+    contract = valid_contract()
+    contract["paths"].update(
+        forbidden_read_roots=["models"],
+        write_root="models/autoports/example/run-1",
+    )
+    monkeypatch.setattr(bringup_isolation, "_in_container", lambda: True)
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    output = tmp_path / contract["paths"]["write_root"]
+    output.mkdir(parents=True)
+    (output / "generated.py").write_text("# Run output\n")
+    git("add", ".")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Run output")
+    bringup_isolation.verify_run_isolation(contract, tmp_path)
+
+    port = tmp_path / "models/existing.py"
+    port.write_text("# Existing port\n")
+    with pytest.raises(ValueError, match="forbidden read root is visible"):
+        bringup_isolation.verify_run_isolation(contract, tmp_path)
+    git("add", ".")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Existing port")
+    git("rm", "-f", "models/existing.py")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Remove port")
+    with pytest.raises(ValueError, match="present in Git history"):
+        bringup_isolation.verify_run_isolation(contract, tmp_path)
 
 
 def test_reference_checkout_must_match_pinned_commit(tmp_path):

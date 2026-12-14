@@ -68,7 +68,7 @@ terms beyond their authoritative source.
     "weights_root": "<downloaded-weights-directory>",
     "target_dir": "models/autoports/example/run-1",
     "write_root": "models/autoports/example/run-1",
-    "forbidden_read_roots": ["models/experimental/example"]
+    "forbidden_read_roots": []
   },
   "validation": {
     "reference_framework": "pytorch",
@@ -134,5 +134,26 @@ Multichip topology requires `execution.multichip_reason`.
 Schema one remains accepted only for resuming existing runs. New runs must use schema two and its
 configuration-scope and asset disclosures.
 
-The write root may sit inside a forbidden parent. That permits only current-run files under the
-fresh write root. It never permits sibling reads.
+## Restricted bring-up
+
+`paths.forbidden_read_roots` applies to text, vision and other staged bring-ups through
+`multigoal`. Use an empty list for normal access to approved implementation examples and shared
+TTNN code. List specific repository-relative paths for an independently evaluated port or any
+operator-imposed source restriction. Golden outputs still come from the pinned upstream runtime.
+
+For a non-empty list, run the whole workflow inside an operator-prepared Docker or Podman
+container. Prepare a disposable copy of the target tree with the forbidden paths excluded and
+initialize a fresh Git repository from the curated files. Keep the copy and its Git directory
+for stage commits and resumes. Mount the selected upstream checkout, weights, datasets and
+plugins read-only, and give the run its own writable checkout, Codex state and logs. Use the
+container paths in the contract and runner arguments. Pass through only the assigned TT device
+and use a writable TT kernel cache. Use the same isolated workspace, contract and Codex state
+for resumes.
+
+Keep the original target checkout, its Git object store, the host home and the container engine
+socket outside the container. The operator controls the container's other mounts and network
+access and must also exclude copies of restricted sources from those inputs. Do not use a
+privileged container. The runner checks that it is in a container, rejects visible forbidden
+paths and checks reachable Git history. Those checks supplement the container's mount policy.
+An output tree strictly inside a forbidden parent is supported when its ancestors expose only
+the current run's output. Dry runs can still plan a restricted run outside the container.

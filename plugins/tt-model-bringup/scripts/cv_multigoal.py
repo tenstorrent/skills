@@ -48,6 +48,7 @@ def build_command(
     for key, value in replacements.items():
         command.extend(["--replace", f"{key}={value}"])
     command.extend(runner_args)
+    command.extend(["--bringup-contract", str(contract_path)])
     return command
 
 
@@ -67,9 +68,10 @@ def main() -> int:
     runner_args = args.runner_args[1:] if args.runner_args[:1] == ["--"] else args.runner_args
     try:
         contract = load_contract(contract_path)
-        validate_reference_checkout(contract, repo)
-        validate_weight_identity(contract, repo)
         command = build_command(contract_path.resolve(), contract, repo, runner_args)
+        if args.print_plan:
+            validate_reference_checkout(contract, repo)
+            validate_weight_identity(contract, repo)
     except ContractError as exc:
         print(f"CV workflow rejected: {exc}", file=sys.stderr)
         return 2

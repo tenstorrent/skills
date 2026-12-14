@@ -169,6 +169,12 @@ The dry run validates package contents without starting Codex. Before the first 
 runner verifies both packages are enabled in the selected Codex home through `skills/list`. It
 binds short workflow skill names to their installed, qualified plugin names and paths.
 
+For any bring-up using a model contract, the shared runner loads
+`MODEL_DIR/doc/model_contract.json` when present. Use `--bringup-contract <path>` for a
+contract stored elsewhere. CV passes its contract explicitly. Leave `forbidden_read_roots`
+empty for ordinary runs. For runs that exclude an existing port, prepare the
+[isolated workspace](references/model-contract.md#restricted-bring-up) before the live run.
+
 Inspect the expanded prompt copies and manifest under `bringup/artifacts/multigoal-runs/`.
 Remove `--dry-run` to execute the reviewed goals; choose the requested model with `--model` and
 reasoning effort with `--effort`. This runner requires Codex. Claude can execute individual stage
