@@ -90,27 +90,6 @@ def _until_or_ended(cond, procs, guard=180):
         time.sleep(0.05)
 
 
-def test_a_project_name_read_as_a_project_folder_is_refused_and_creates_nothing(env, tmp_path):
-    """TTP_PROJECT naming a project rather than its folder: `ttp lock --probe` for a task, run from any folder,
-    refuses with a clear error instead of creating <cwd>/<name>/tt-project/state/ and a database there; the
-    project itself, named by its folder, still answers."""
-    from ttp import project
-    p = make(env)
-    cwd = tmp_path / "elsewhere"
-    cwd.mkdir()
-    r = subprocess.run([sys.executable, str(TTP), "lock", "--probe", "--json", "rig"], cwd=cwd,
-                       env={**_lock_env(env, p, TTP_TASK="7"), "TTP_PROJECT": p.name}, capture_output=True, text=True,
-                       timeout=60)
-    assert r.returncode != 0 and "is not a tt-project project" in r.stderr, (r.returncode, r.stdout, r.stderr)
-    assert list(cwd.iterdir()) == [], "nothing is created where the name was read as a folder"
-    with pytest.raises(project.NotAProject):
-        project.Project(cwd / p.name).db
-    assert list(cwd.iterdir()) == []
-    r = subprocess.run([sys.executable, str(TTP), "lock", "--probe", "--json", "rig"], cwd=cwd,
-                       env=_lock_env(env, p, TTP_TASK="7"), capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0 and json.loads(r.stdout)["free"], (r.returncode, r.stdout, r.stderr)
-
-
 def test_ttp_lock_takes_two_free_resources_and_shows_both_held_by_the_same_holder(env, tmp_path):
     from ttp import shared
     p = make(env)

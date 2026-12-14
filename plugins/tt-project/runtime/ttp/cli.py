@@ -19770,10 +19770,10 @@ def main(argv: list[str] | None = None) -> None:
         _recover_setup()     # a `ttp setup` a reboot cut short: finished or rolled back before anything else
     except Exception as e:
         print(f"ttp: could not recover an interrupted `ttp setup`: {e}", file=sys.stderr)
-    from .project import NotAProject, RegistryRefused, SecretsUnreadable
+    from .project import RegistryRefused, SecretsUnreadable
     try:
         a.fn(a)
-    except (SecretsUnreadable, RegistryRefused, NotAProject) as e:   # a command that needs a secret, a row the registry refuses, a folder that holds no project: a clear message, not a traceback
+    except (SecretsUnreadable, RegistryRefused) as e:   # a command that needs a secret, a row the registry refuses: a clear message, not a traceback
         die(str(e))
 
 

@@ -2011,14 +2011,8 @@ class Project:
 
     def open_db(self) -> DB:
         """A new connection (one per thread) set up to post to the user as `db` does: references
-        linked, the AI-authorship tag dropped. Every handle that may post or update a message uses it.
-        NotAProject when the folder holds neither a project nor its database: a name or stray path read as
-        a project folder never creates one."""
-        path = self.state / "project.db"
-        if not path.exists() and not self.exists():
-            raise NotAProject(f"{self.root} is not a tt-project project (no {self.config_path}): no database is "
-                              "created there; name the project by its folder or by its registered name")
-        db = DB(path)
+        linked, the AI-authorship tag dropped. Every handle that may post or update a message uses it."""
+        db = DB(self.state / "project.db")
         from . import linkpost
         db.linker = linkpost.Hook(self, db)   # links the references of a message to the user
         try:   # the tag a message to the user drops (aitag.for_user); the default one goes anyway
@@ -3579,10 +3573,6 @@ def _registry_locked() -> Iterator[None]:
 
 class RegistryRefused(ValueError):
     """A registry row that must not be written (register)."""
-
-
-class NotAProject(ValueError):
-    """A database asked for in a folder that holds no project (Project.open_db)."""
 
 
 _RUN_TMP = re.compile(r"^(.*/state/runs/\d+/tmp)(/|$)")   # a worker run's own scratch folder

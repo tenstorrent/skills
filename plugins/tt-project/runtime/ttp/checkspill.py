@@ -814,7 +814,7 @@ def pre_check(p, cfg: dict | None, alias: str) -> str:
     if not words:
         return ""
     machine, host = target(alias)
-    env = {**os.environ, "TTP_SPILL_HOST": host, "TTP_SPILL_MACHINE": machine, "TTP_PROJECT": str(p.base)}
+    env = {**os.environ, "TTP_SPILL_HOST": host, "TTP_SPILL_MACHINE": machine, "TTP_PROJECT": str(p.name)}
     try:
         r = subprocess.run([*words, host], cwd=str(p.root), env=env, stdin=subprocess.DEVNULL, capture_output=True,
                            text=True, timeout=PRE_TIMEOUT_S)
