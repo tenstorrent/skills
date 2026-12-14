@@ -1807,7 +1807,8 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We cannot run this here. We could try the CPU path tomorrow.",
                  "We cannot run it today; retrying tomorrow.", "Not possible today, rerunning tomorrow.",
                  "We cannot do this before Friday.", "We cannot run it this week.",
-                 "Cannot run this on Monday; Tuesday works.", "We cannot help with this at the moment."):
+                 "Cannot run this on Monday; Tuesday works.", "We cannot help with this at the moment.",
+                 "We cannot run it next week.", "We cannot run it before the card is back."):
         assert ackwait.terminal(text) is False and not ackwait.closed(text), text
     # a refusal of one route beside a result is that result, settled as asked
     for text in ("Passed: 41 s. We cannot run the extra rerun.", "Can't run on hardware; ran it in sim: passed.",
@@ -1817,7 +1818,9 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
     # a measured value beside the refusal is a result too: no decline, and a plain settle records it done (with no
     # result word it is not terminal, so the --terminal wait goes on)
     for text in ("We cannot run the full model, ran the subset: 0.99 PCC.",
-                 "I cannot run that on device, the CPU reference gives 0.98 PCC."):
+                 "I cannot run that on device, the CPU reference gives 0.98 PCC.",
+                 "We cannot run the full model, the subset gives 95% accuracy.",
+                 "Can't run it on device; on CPU it ran in 41s.", "We cannot run the big model; the small one: 120 tokens/s."):
         assert not ackwait.closed(text), text
         assert ackwait.handoff({"spec": text, "fp": "c" * 16}, "peer", "abc")["status"] == "done", text
 

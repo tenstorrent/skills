@@ -95,13 +95,14 @@ _TO_COME_RE = re.compile(r"\b(?:follows?|to come|yet|first|queued|once|later|soo
 _NO_RUN_RE = re.compile(r"\s*,?\s*(?:\w+\s+){0,3}?without (?:a |any )?(?:run|result|measurement)s?\b", re.I)
 # What leaves a refusal open: a question back, an offer, a condition, a time bound or a retry ("not today",
 # "not this week", "rerunning tomorrow").
-_OPEN_RE = re.compile(r"\?|\b(?:but|until|unless|if|happy to|today|tonight|tomorrow|this week|at the moment|"
+_OPEN_RE = re.compile(r"\?|\b(?:but|until|unless|if|happy to|today|tonight|tomorrow|(?:this|next) (?:week|month)|"
+                      r"before (?:the|a|my|our|your)|at the moment|"
                       r"right now|(?:mon|tues|wednes|thurs|fri|satur|sun)day|weekend|"
                       r"re(?:try|tries|trying|tried|run|runs|running))\b|\b(?:i|we) (?:can|could) (?!not\b)", re.I)
 # A result: a terminal word or a measured value ("0.99 PCC", "12.3 ms/iter", "41 s", "40/41"), never a card name
 # or count ("N300s", "8x").
-_RESULT_RE = re.compile(_TERMINAL_RE.pattern + r"|(?<![\w.])\d+(?:\.\d+)?(?:\s*(?:%|[mnuµ]s|min|pcc|fps|t(?:ok)?/s)"
-                        r"|\.\d*\s*s|\s+s)\b|\bpcc\b|(?<![\[\w])\d+/\d+\b(?!\])", re.I)
+_RESULT_RE = re.compile(_TERMINAL_RE.pattern + r"|(?<![\w.])\d+(?:\.\d+)?\s*(?:%|(?:[mnuµ]?s|min|pcc|fps|"
+                        r"t(?:ok(?:ens)?)?/s)\b)|\bpcc\b|(?<![\[\w])\d+/\d+\b(?!\])", re.I)
 _OTHER_ROUTE_RE = re.compile(r"\b(?:only|instead)\b", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
 _PART_TAG_RE = re.compile(r"^\s*\[\d+/\d+\]\s*")
