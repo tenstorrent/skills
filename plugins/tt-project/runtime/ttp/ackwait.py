@@ -29,7 +29,7 @@ import re
 import shlex
 from pathlib import Path
 
-from . import upstream
+from . import aitag, upstream
 
 WAITING, FOUND, CANNOT = 1, 0, 2
 EXCERPT_CHARS = 1500   # of the reply, in the hand-off's summary
@@ -98,7 +98,7 @@ _NO_RUN_RE = re.compile(r"\s*,?\s*(?:\w+\s+){0,3}?without (?:a |any )?(?:run|res
 # a device, card or chip ("the box has no such chip", "we currently have no device", "without a device", "please ask
 # another project"). Anything more ("no device till January", "the card isn't back", "without the weights", "the CPU
 # run has no NaNs", "on CPU nothing diverges") may be a deferral, a condition or a result: in doubt, not terminal.
-_CLAUSE_RE = re.compile(r"[,;:.!?\n]+|(?=\b(?:because|since|as|so|without|given|due to)\b)", re.I)
+_CLAUSE_RE = re.compile(r"[,;:.!?\n]+|\s+[-–—]+\s+|(?=\b(?:because|since|as|so|without|given|due to)\b)", re.I)
 _PLACE = r"here|there|on device|(?:on|in|at) (?:this|our|the) (?:project|box|machine|host|side|device|hardware)"
 _BARE_TAIL_RE = re.compile(r"(?:\s+(?:it|this|that|(?:the|this|that|your|such an?) (?:request|task|capability|job)))?"
                            rf"(?:\s+(?:{_PLACE}))?\s*", re.I)
@@ -111,11 +111,11 @@ _LACK_RE = re.compile(rf"\s*(?:(?:because|since|as|so|given|due to) )?(?:no|sorr
                       rf"only supports? (?:cpu |gpu )?runs)|"
                       rf"no {_LACKED}(?: for (?:it|this|that))?(?: exists)?|without (?:an? |any )?{_KIT}|"
                       rf"(?:please )?ask (?:another|a different) project(?: instead)?)(?: (?:{_PLACE}))?\s*", re.I)
-# What may stand before a refusal in its own clause: a joining word and the replier as its subject ("so we", "this
-# project", "we are"); "it" or "this" may be the thing asked about ("It cannot run on the device" is a result), so a
-# bare "this is" refuses only with a place after it ("This is not possible on this project").
-_SUBJECT_RE = re.compile(r"\s*(?:(?:so|because|since|as|and) )?(?:(?:we|i|(?:this|our|the) (?:project|box|machine|host|"
-                         r"side))(?: (?:are|is|am)|['’](?:re|m|s))? )?", re.I)
+# What may stand before a refusal in its own clause: a joining or courtesy word and the replier as its subject ("so we",
+# "this project", "unfortunately we"); "it" or "this" may be the thing asked about ("It cannot run on the device" is a
+# result), so a bare "this is" refuses only with a place after it ("This is not possible on this project").
+_SUBJECT_RE = re.compile(r"\s*(?:(?:so|because|since|as|and|sorry|unfortunately) )?(?:(?:we|i|(?:this|our|the) "
+                         r"(?:project|box|machine|host|side))(?: (?:are|is|am)|['’](?:re|m|s))? )?", re.I)
 _THIS_IS_RE = re.compile(r"\s*(?:this|that)(?: is|['’]s) ", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
 _PART_TAG_RE = re.compile(r"^\s*\[\d+/\d+\]\s*")
@@ -152,11 +152,10 @@ def closed(text: str) -> bool:
         if not m or not (no_run or refusal or re.search(r"declin|withdr", m.group(0), re.I)):
             continue
         tail = re.split(r"[:,]", first[(no_run or m).end():], 1)[0]
-        # a refusal is negated only in its own clause ("No, we cannot do this" refuses), and what follows it gives
-        # its reason ("because the box has no such chip")
-        before = re.split(r"[,;:]", first[:m.start()])[-1] if refusal else first[:m.start()]
-        if not (_NEGATION.search(before) or not refusal and (
-                _NEGATION.search(tail) or re.search(r"(?:^|[.!?;\n])\s*(?:no|not)\b", rest, re.I))):
+        # a refusal's own clause is checked by _bare_refusal ("No, we cannot do this" refuses); any other close is
+        # negated by a "not" or "no" around it
+        if refusal or not (_NEGATION.search(first[:m.start()]) or _NEGATION.search(tail)
+                           or re.search(r"(?:^|[.!?;\n])\s*(?:no|not)\b", rest, re.I)):
             return True
     return False
 
@@ -179,8 +178,8 @@ _FACTS_RE = re.compile(r"\s*\[facts at send time from ", re.I)
 
 def own_words(text) -> str:
     """Reply `text` without the [facts at send time ...] block the sender's harness appends (taskfacts.FACTS_MARK),
-    whatever whitespace a transport left before it."""
-    return _FACTS_RE.split(str(text or ""), 1)[0]
+    whatever whitespace a transport left before it, nor a trailing AI-authorship tag (aitag.for_user)."""
+    return aitag.for_user(_FACTS_RE.split(str(text or ""), 1)[0])
 
 
 def terminal(text: str) -> bool:

@@ -1794,6 +1794,20 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
         assert ackwait.terminal(text) is True and ackwait.closed(text), text
 
 
+def test_ack_wait_reads_a_refusal_without_its_trailing_ai_tag():
+    # the AI-authorship tag a reply ends with is no clause of it: a tagged refusal declines and a tagged deferral stays open
+    from ttp import ackwait, taskfacts
+    facts = f"{taskfacts.FACTS_MARK}owner's records: #159 'repair' work task, queued]"
+    for body in ("We cannot run this.", "We cannot run this: the box has no N300s.", "Without a device so we cannot run this.",
+                 "Unfortunately we cannot run this.", "We cannot run this - no device."):
+        for tail in (" [Authored by AI]", "\n\n[Authored by AI]", "\n\n[Authored by AI]" + facts, " (authored by AI)"):
+            text = body + tail
+            assert ackwait.terminal(text) is True and ackwait.closed(text), repr(text)
+            assert ackwait.handoff({"spec": text, "fp": "c" * 16}, "peer", "abc")["status"] == "needs_review", repr(text)
+    for text in ("We cannot run it in the next 2 days. [Authored by AI]", "We cannot run this before Christmas.\n\n[Authored by AI]"):
+        assert ackwait.terminal(text) is False and not ackwait.closed(text), text
+
+
 def test_ack_wait_terminal_leaves_a_deferred_or_partial_refusal_open():
     # A refusal declines only bare, with its reason: one with a time, a condition or a result beside it is no decline.
     from ttp import ackwait
