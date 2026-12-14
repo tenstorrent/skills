@@ -95,7 +95,7 @@ _TO_COME_RE = re.compile(r"\b(?:follows?|to come|yet|first|queued|once|later|soo
 _NO_RUN_RE = re.compile(r"\s*,?\s*(?:\w+\s+){0,3}?without (?:a |any )?(?:run|result|measurement)s?\b", re.I)
 # What leaves a refusal open: a question back, an offer, a condition, a time bound or a retry ("not today",
 # "not this sprint", "rerunning tomorrow").
-_OPEN_RE = re.compile(r"\?|\b(?:but|until|unless|if|while|during|before|after|next|happy to|to(?:day|night|morrow)|"
+_OPEN_RE = re.compile(r"\?|\b(?:but|until|unless|if|not without|while|during|before|after|next|happy to|to(?:day|night|morrow)|"
                       r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:minute|hour|day|week(?:end)?|month|quarter|sprint|"
                       r"year)s?|at (?:the )?(?:moment|present)|re(?:try|tries|trying|tried|run|runs|running))\b|"
                       r"\b(?:i|we) (?:can|could) (?!not\b)", re.I)
@@ -106,15 +106,20 @@ _RESULT_RE = re.compile(_TERMINAL_RE.pattern + r"|(?<![\w.\[/])\d+(?:\.\d+)?(?:\
                         r"(?<![\[\w])\d+/\d+\b(?!\])", re.I)
 _OTHER_ROUTE_RE = re.compile(r"\b(?:only|instead)\b", re.I)
 # A refusal declines only bare: its own clause names at most what and where ("cannot run this here", "not possible on
-# this project"), and each other clause gives its reason ("the box has no such chip") or is a courtesy. Anything more
-# (a time, a condition, a number, another route, a sentence that is neither) may be a deferral or a result: in doubt,
+# this project"), and each other clause is a courtesy or gives its reason: what the project lacks ("the box has no such
+# chip"), with no action or time or condition (a preposition, a past or finite work verb: "no device till January",
+# "on CPU nothing diverged", "I ran it on the CI box instead"). Anything more may be a deferral or a result: in doubt,
 # not terminal.
 _CLAUSE_RE = re.compile(r"[,;:.!?\n]+|(?=\b(?:because|since|as|so|without|given|due to)\b)", re.I)
+_PLACE = r"here|there|on device|(?:on|in|at) (?:this|our|the) (?:project|box|machine|host|side|device|hardware)"
+_PLACE_RE = re.compile(rf"\b(?:{_PLACE})\b", re.I)
 _BARE_TAIL_RE = re.compile(r"(?:\s+(?:it|this|that|(?:the|this|that|your|such an?) (?:request|task|capability|job)))?"
-                           r"(?:\s+(?:here|there|on device|(?:on|in|at) (?:this|our|the) (?:project|box|machine|host|side|"
-                           r"device|hardware)))?\s*", re.I)
+                           rf"(?:\s+(?:{_PLACE}))?\s*", re.I)
 _REASON_RE = re.compile(r"\b(?:no|not|never|none|nothing|nor|without|only|instead|lack\w*|missing|sorry|unfortunately|"
                         r"thanks?|thank you)\b|n't\b", re.I)
+_ACTION_RE = re.compile(r"\b(?:in|on|at|over|for(?! (?:it|this|that)\b)|till|until|by|during|after|before|while|when|within|"
+                        r"from|through|past|around|once|if|unless|but|with|into|via|per|\w+ed|ran|did|got|gave|went|saw|took|"
+                        r"made|came|works?|matche?s|gives|looks|shows)\b", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
 _PART_TAG_RE = re.compile(r"^\s*\[\d+/\d+\]\s*")
 # A part that says nothing yet: blank, a bare acknowledgement, or a short "re <ref>" heading.
@@ -166,7 +171,8 @@ def _bare_refusal(text: str, first: str, m: re.Match, rest: str) -> bool:
         return False
     tail, *after = _CLAUSE_RE.split(first[m.end():] + "\n" + rest)
     others = after + _CLAUSE_RE.split(first[:m.start()])[:-1]
-    return bool(_BARE_TAIL_RE.fullmatch(tail)) and all(_REASON_RE.search(c) or _PREAMBLE_RE.match(c) for c in others)
+    return bool(_BARE_TAIL_RE.fullmatch(tail)) and all(
+        _PREAMBLE_RE.match(c) or _REASON_RE.search(c) and not _ACTION_RE.search(_PLACE_RE.sub("", c)) for c in others)
 
 
 _FACTS_RE = re.compile(r"\s*\[facts at send time from ", re.I)
