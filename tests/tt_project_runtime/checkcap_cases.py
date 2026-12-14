@@ -14739,10 +14739,11 @@ def test_a_push_check_sent_back_by_its_spill_host_never_runs_here_when_the_local
 def _max_load_project(env, monkeypatch, load, cap=4):
     """A project with spill host spill-a and delivery.checks_local_max_load `cap` on a host whose 1-min load reads
     `load`; every check spills and no spill host took the run (the last pick skipped spill-a as busy)."""
-    from ttp import checkspill
+    from ttp import checkcap, checkspill
     p = make(env)
     p.set_config("delivery.checks_spill_hosts", ["spill-a"])
     cap is not None and p.set_config("delivery.checks_local_max_load", cap)
+    monkeypatch.setattr(checkcap, "cores", lambda: 8)   # unset: the ceiling is 0.75 x 8 = 6
     monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
     monkeypatch.setattr(checkspill, "local_load", lambda: load)
     checkspill.LAST_SKIPPED[:] = ["spill-a (busy: its cores are full)"]
@@ -14783,8 +14784,8 @@ def test_a_spillable_run_waits_for_a_spill_host_while_this_host_is_over_the_max_
     monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: False)
     assert checkspill.held_here("validate", cfg, 3) == "", "a check that cannot spill runs here"
     monkeypatch.setattr(checkspill, "check_spills", lambda *a, **k: True)
-    p.set_config("delivery.checks_local_max_load", None)
-    assert checkspill.held_here("pytest tests", p.config(), 3) == "", "unset: off"
+    p.set_config("delivery.checks_local_max_load", "off")
+    assert checkspill.held_here("pytest tests", p.config(), 3) == "", "off: no ceiling"
     p.set_config("delivery.checks_local_max_load", 4)
     p.set_config("delivery.checks_spill_hosts", [])
     assert checkspill.held_here("pytest tests", p.config(), 3) == "", "no spill host set: nothing waits"
@@ -14883,6 +14884,99 @@ def test_a_post_landing_check_waits_for_a_spill_host_over_the_max_load(env, tmp_
     assert "checks_local_max_load" in postland._load_why(p, "pytest tests")
     monkeypatch.setattr(checkspill, "local_load", lambda: 1.0)
     assert "checks_local_max_load" not in postland._load_why(p, "pytest tests")
+
+
+def test_spill_hosts_set_and_no_max_load_keeps_this_host_under_three_quarters_of_its_cores(env, monkeypatch):
+    """local_ceiling: unset, with spill hosts, it is load_near() x this host's cores and the why line names that
+    rule; a number wins, off means none, no spill host set means none."""
+    from ttp import checkspill
+    p = _max_load_project(env, monkeypatch, 9.0, cap=None)
+    cfg = p.config()
+    assert checkspill.local_ceiling(cfg)[0] == 6.0
+    why = checkspill.held_here("pytest tests", cfg, 3)
+    assert "load 9.0 is above 6, the default 0.75 x this host's 8 cores (delivery.checks_local_max_load is unset)" in why, why
+    assert "does not run on this host" in checkspill.hold_here("pytest tests", cfg, 3)
+    monkeypatch.setattr(checkspill, "local_load", lambda: 6.0)
+    assert checkspill.held_here("pytest tests", cfg, 3) == "", "at the ceiling it runs here"
+    monkeypatch.setattr(checkspill, "local_load", lambda: 9.0)
+    assert checkspill.held_here("pytest -q tests/smoke", cfg, 1) == "", "an urgent smoke check keeps its exception"
+    p.set_config("delivery.checks_local_max_load", 20)
+    assert checkspill.held_here("pytest tests", p.config(), 3) == "", "a set number wins over the default"
+    p.set_config("delivery.checks_local_max_load", "off")
+    assert checkspill.local_ceiling(p.config()) == (None, "") and checkspill.held_here("pytest tests", p.config(), 3) == ""
+    p.set_config("delivery.checks_local_max_load", None)
+    p.set_config("delivery.checks_spill_hosts", [])
+    assert checkspill.held_here("pytest tests", p.config(), 3) == "", "no spill host set: nothing waits"
+    assert checkspill.load_hold("pytest tests", p.config()) == ""
+
+
+def test_the_default_ceiling_wait_ends_when_no_spill_host_is_up_and_busy(env, monkeypatch):
+    from ttp import checkspill
+    p = _max_load_project(env, monkeypatch, 9.0, cap=None)
+    assert checkspill.hold_here("pytest tests", p.config(), 3)
+    checkspill.LAST_BUSY.clear()
+    assert checkspill.hold_here("pytest tests", p.config(), 3) == "", "every host down or held: it goes on here"
+
+
+def test_ttp_config_keeps_off_apart_from_unset_for_the_local_max_load(env):
+    from ttp import checkspill
+    assert checkspill.max_load_setting("off") == "off" and checkspill.max_load_setting("None") == "off"
+    assert checkspill.max_load_setting(None) is None and checkspill.max_load_setting("") is None
+    assert checkspill.max_load_setting("2.5") == 2.5
+    with pytest.raises(ValueError, match="nothing was changed"):
+        checkspill.max_load_setting(0)
+
+
+def test_ttp_checks_waits_for_a_spill_host_over_the_default_ceiling(env, tmp_path, monkeypatch):
+    """cli._checks_slot with delivery.checks_local_max_load unset: over 0.75 x the cores it waits for a busy
+    spill host and takes no slot here."""
+    import io
+    from ttp import checkspill, cli
+    p = _max_load_project(env, monkeypatch, 9.0, cap=None)
+    waits, picks = [], []
+
+    def pick(*a, **k):
+        picks.append(1)
+        if len(picks) >= 2:
+            checkspill.LAST_BUSY.clear()
+        return None
+    monkeypatch.setattr(checkspill, "pick", pick)
+    monkeypatch.setattr(cli, "_spill_wait", lambda run_dir, out, secs, *a, **k: waits.append(secs) or True)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    slot = cli._checks_slot(p, run_dir, io.StringIO(), "f" * 40, True, cmds=["true"], top=str(p.base), spill=True)
+    assert waits == [60] and slot is not None and slot.spill is None, (waits, picks)
+
+
+def test_push_and_post_landing_checks_wait_for_a_spill_host_over_the_default_ceiling(env, tmp_path, monkeypatch):
+    from ttp import checkcap, checkspill, gatejudge, postland, push
+    p = _max_load_project(env, monkeypatch, 9.0, cap=None)
+    monkeypatch.setattr(push, "spill_slot", lambda cmds, *a, **k: (None, cmds))
+    told, here = [], []
+    with pytest.raises(push.SpillWait):
+        push.held_slot(["pytest tests"], "a" * 40, told.append, lambda c: here.append(c) or "slot", p)
+    assert not here and any("the default 0.75 x this host's 8 cores" in x for x in told), (here, told)
+    said = []
+    monkeypatch.setattr(postland, "_spill_while_loaded", lambda p_, cmd, sha, say, off: (None, cmd))
+    monkeypatch.setattr(push, "check_slot", lambda *a, **k: here.append(1) or (_ for _ in ()).throw(
+        checkcap.Unavailable("no slot")))
+    assert postland._here_run(p, "true", "a" * 40, tmp_path, {}, said.append, {}, 1) == gatejudge.BUSY
+    assert not here and any("the default 0.75 x this host's 8 cores" in x for x in said), (here, said)
+    monkeypatch.setattr(postland, "_start_load_why", lambda cfg: "")
+    assert "the default 0.75" in postland._load_why(p, "pytest tests")
+    monkeypatch.setattr(checkspill, "local_load", lambda: 1.0)
+    assert postland._load_why(p, "pytest tests") == ""
+
+
+def test_a_run_kept_here_names_the_ceiling_rule(env, monkeypatch):
+    """pick's note for a run no spill host took says when this host takes it (`ttp checks status`, --result)."""
+    from ttp import checkspill
+    p = _max_load_project(env, monkeypatch, 1.0, cap=None)
+    monkeypatch.setattr(checkspill, "_gate_hosts", lambda p_, cfg, off, keep, mine, skipped: skipped.append(
+        "spill-a (busy)") or [])
+    assert checkspill.pick(p, p.config(), lambda _l: None, "batch") is None
+    assert "this host takes them only at a 1-min load of at most 6, the default 0.75 x this host's 8 cores" in \
+        " ".join(checkspill.here_lines(p.name))
 
 
 def _probe_with(monkeypatch, run):

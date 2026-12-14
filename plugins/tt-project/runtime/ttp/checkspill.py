@@ -159,7 +159,7 @@ INSTALL_KEY = "spill_install"   # checks.spill_install: a spill host may build t
 FIRST_KEY = "checks_spill_first"   # delivery.checks_spill_first: a spillable run tries the spill hosts before a place here (first)
 REMOTE_ONLY_KEY = "checks_remote_only"   # delivery.checks_remote_only: on a workstation a busy pool is waited for (remote_only)
 LOCAL_FALLBACK_KEY = "checks_local_fallback"   # delivery.checks_local_fallback: false = a spillable check never runs here (local_fallback)
-MAX_LOAD_KEY = "checks_local_max_load"   # delivery.checks_local_max_load: above this 1-min load a spillable check waits (load_hold)
+MAX_LOAD_KEY = "checks_local_max_load"   # delivery.checks_local_max_load: above this 1-min load a spillable check waits (load_hold); unset: load_near() x cores
 HELD_BACKOFF_MIN_S = 60.0   # a run held off this host looks for a spill host again after this, doubling (held_backoff_s)
 HELD_BACKOFF_MAX_S = 600.0   # ... and at most this long between tries
 REMOTE_ONLY_ENV = "TTP_TEST_REMOTE_ONLY"   # tests: "1"/"0" instead of this machine's kind when the setting is unset
@@ -947,12 +947,32 @@ def max_load_of(v: Any) -> float | None:
     return f
 
 
+def max_load_setting(v: Any) -> float | str | None:
+    """A `delivery.checks_local_max_load` value as `ttp config` stores it: a positive number, "off" (no ceiling,
+    even with spill hosts set), or None (unset: local_ceiling's default)."""
+    return "off" if isinstance(v, str) and v.strip().lower() in ("off", "none") else max_load_of(v)
+
+
 def max_load(cfg: dict | None) -> float | None:
-    """delivery.checks_local_max_load, or None (unset or invalid: no load limit)."""
+    """delivery.checks_local_max_load as set, or None (unset, off or invalid: no limit of its own)."""
     try:
         return max_load_of(((cfg or {}).get("delivery") or {}).get(MAX_LOAD_KEY))
     except ValueError:
         return None
+
+
+def local_ceiling(cfg: dict | None) -> tuple[float | None, str]:
+    """(the 1-min load above which a spillable check starts no more on this host, the rule that set it), or
+    (None, ""): delivery.checks_local_max_load when set, else, with spill hosts set, load_near() x this host's
+    cores (the line a spill host keeps too), so a project host stays under it while a spill host has room."""
+    if ((cfg or {}).get("delivery") or {}).get(MAX_LOAD_KEY) is None:
+        from . import checkcap
+        share, cores = load_near(), checkcap.cores()
+        if not share or not hosts(cfg):
+            return None, ""
+        return share * cores, f"{share * cores:g}, the default {share:g} x this host's {cores} cores (delivery.{MAX_LOAD_KEY} is unset)"
+    cap = max_load(cfg)
+    return cap, f"delivery.{MAX_LOAD_KEY} {cap:g}" if cap else ""
 
 
 def local_load() -> float:
@@ -968,11 +988,11 @@ def smoke_check(cmd: Any) -> bool:
 
 def load_hold(cmd: Any, cfg: dict | None, rank: int | None = None) -> str:
     """Why this host's load keeps spillable check `cmd` off it, else "": the 1-min load is above
-    delivery.checks_local_max_load. An urgent run (checkcap.is_urgent) still runs a smoke check
+    its local_ceiling. An urgent run (checkcap.is_urgent) still runs a smoke check
     here, only while checks run at nice 19 and idle IO (testslots.priority_args' defaults); a full suite
     always waits for a spill host."""
     from . import checkcap, testslots
-    cap = max_load(cfg)
+    cap, rule = local_ceiling(cfg)
     if cap is None:
         return ""
     ld = local_load()
@@ -981,7 +1001,7 @@ def load_hold(cmd: Any, cfg: dict | None, rank: int | None = None) -> str:
     if checkcap.is_urgent(rank) and smoke_check(cmd) \
             and testslots.priority_args(cfg) == (["nice", "-n", "19"], ["ionice", "-c3"]):
         return ""
-    return f"this host's 1-min load {ld:.1f} is above delivery.{MAX_LOAD_KEY} {cap:g}"
+    return f"this host's 1-min load {ld:.1f} is above {rule}"
 
 
 def held_here(cmd: Any, cfg: dict | None, rank: int | None = None) -> str:
@@ -2436,7 +2456,10 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
                        + (f"; {note}" if note else "") + ")")
     if skipped:
         tell("no spill host could take the checks, waiting here: " + "; ".join(skipped))
-        note_here(p.name, "no spill host could take them: " + "; ".join(skipped), what)
+        cap, rule = local_ceiling(cfg)
+        note_here(p.name, "no spill host could take them: " + "; ".join(skipped)
+                  + (f"; this host takes them only at a 1-min load of at most {rule} while a spill host is up but busy"
+                     if cap else ""), what)
     LAST_SKIPPED[:] = skipped
     _note_pick(p.name, "", skipped)
     return None

@@ -3492,7 +3492,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   while `ttp push --result` says it still runs (exit 1); past that, or in a foreground push, it hands off with
   `ttp checks --spill-free` as its retry_when: that probe runs the spill pick's gate and ranking, exits 0 when a
   spill host could take a run now and 1 while none could, and claims and records nothing.
-  `delivery.checks_local_max_load` (unset: off; a positive number, or `off`) holds a check that can spill off
+  `delivery.checks_local_max_load` (a positive number, or `off`; unset with spill hosts set: 0.75 x this host's cores,
+  `checks.spill_load_near` x cores, the line a spill host keeps too) holds a check that can spill off
   this host while its 1-minute load is above it, the same way, for `ttp checks` in a worktree, push-queue checks
   and post-landing checks: it waits for a spill host that is up but busy (`ttp checks` tries again after 60 s,
   doubling to 10 min; push-queue and post-landing runs are re-queued). An urgent run may still run its smoke
