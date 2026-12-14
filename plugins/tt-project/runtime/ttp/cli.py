@@ -3479,11 +3479,6 @@ def cmd_notify(a) -> None:
         # A step only the user can take: one standing item per task and step (userstep.py).
         if a.severity == "high":
             die("ttp notify --step is for the user (low or normal); a high notify goes to the coordinator")
-        if a.step == "credential" and getattr(a, "box", None) and os.environ.get("TTP_PROJECT"):
-            from . import credclass
-            if why := credclass.answered(Project(os.environ["TTP_PROJECT"]).db, {"kind": "box_local", "box": a.box},
-                                              f"{text} {a.do or ''}"):
-                die(f"ttp notify: {why}")
         step = {"step": a.step, **({"check": a.check.strip()} if (a.check or "").strip() else {}),
                 **({"do": a.do.strip()} if (a.do or "").strip() else {}),
                 **({"deadline": time.time() + MIN_S * a.expires_in} if a.expires_in and a.expires_in > 0 else {})}
@@ -17981,8 +17976,6 @@ def ttp_parser():
                                    "(a login or status check); the hand-off's retry_when")
     s.add_argument("--do", help="with --step: what the user runs or opens to take it")
     s.add_argument("--expires-in", type=float, metavar="MIN", help="with --step: minutes until the link or code lapses")
-    s.add_argument("--box", help="with --step credential: the box the key is for; refused when the owner's standing "
-                                 "class already covers it")
     s.set_defaults(fn=cmd_notify)
 
     s = sub.add_parser("progress", help="report a detached or looping driver's results, refusals, stalls and "

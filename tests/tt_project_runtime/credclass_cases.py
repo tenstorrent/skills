@@ -136,9 +136,8 @@ def test_a_box_outside_the_class_is_not_covered(env):
 def test_the_class_covers_only_a_key_step_never_another_action_on_a_covered_box(env):
     """A covered box needs no word naming it for a box-local key, and for nothing else: a power cycle there
     is refused as before; `covers` without `excepts` is refused; a credential ask without its facts is sent
-    back while a class stands; a worker's credential step for a covered box is refused with the words."""
-    from types import SimpleNamespace
-    from ttp import cli, coordinator as coord
+    back while a class stands."""
+    from ttp import coordinator as coord
     p = _class_project(env)
     p.charter_path.write_text(_CRED_BANS + "- Never reboot or power cycle lab hosts.\n")
     _owner_class(p)
@@ -155,19 +154,6 @@ def test_the_class_covers_only_a_key_step_never_another_action_on_a_covered_box(
     plain = {"type": "ask_user", "text": "May I create an ssh key for the edge VM?", "blocking": "human"}
     err = coord.apply(p, [plain], turn=4)
     assert len(err) == 1 and "needs `credential`" in err[0], err
-    run = env["home"] / "run-cred"
-    run.mkdir(parents=True)
-    os.environ["TTP_RUN_DIR"], os.environ["TTP_PROJECT"] = str(run), str(p.base)
-    try:
-        with pytest.raises(SystemExit):
-            cli.cmd_notify(SimpleNamespace(text="need a key", severity="low", step="credential", box="box-s1",
-                                           check=None, do=None, expires_in=None))
-        cli.cmd_notify(SimpleNamespace(text="need the GitHub token", severity="low", step="credential", box="box-s1",
-                                       check=None, do=None, expires_in=None))
-        cli.cmd_notify(SimpleNamespace(text="need a key", severity="low", step="credential", box="box-n1",
-                                       check=None, do=None, expires_in=None))
-    finally:
-        del os.environ["TTP_RUN_DIR"], os.environ["TTP_PROJECT"]
 
 
 def test_the_hard_gate_does_not_hold_a_key_step_of_a_standing_class_on_the_owners_agent_order(env):
