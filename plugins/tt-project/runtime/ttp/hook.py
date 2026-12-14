@@ -623,7 +623,7 @@ STDIN_SCRIPT_RE = re.compile(r"(?:^|[\s;&|(])(?:python[\d.]*|[a-z]*sh|node|ruby|
 # `git commit` and ttp's message calls (as pathguard._blank_messages decides). Their output may go on only into
 # READERS.
 INERT = {"echo", "printf", "cat", "grep", "egrep", "fgrep", "rg"}
-INERT_RE = re.compile(r"\b(?:echo|printf|cat|e?grep|fgrep|rg|git|ttp|sed|awk|find)\b")
+INERT_RE = re.compile(r"\b(?:echo|printf|cat|e?grep|fgrep|rg|git|ttp|sed|awk|find|less)\b")
 READERS = INERT - {"echo", "printf"} | {"head", "tail", "sort", "uniq", "wc", "cut", "less", "more"}
 # gh named where a command runs it, by name, by path or through the harness queue (gh-queue)
 GH_NAME_RE = re.compile(r"(?<![\w.-])gh(?![\w.])")
@@ -903,13 +903,14 @@ def _sed_reads(argv: list[str]) -> bool:
 
 def _searches(argv: list[str]) -> bool:
     """`argv` only looks for text, whose pattern is data: `git grep` (but for a pager option, which runs one, also
-    in git's abbreviated spellings), `sed` that prints, `awk` with a regex program (`/x/`, `/x/ {print}`), a
+    in git's abbreviated spellings), `less` of files, `sed` that prints, `awk` with a regex program (`/x/`, `/x/ {print}`), a
     listing `find`."""
     name = os.path.basename(argv[0])
     if name == "git":
-        opts = argv[2:argv.index("--") if "--" in argv else None]
-        return argv[1:2] == ["grep"] and not any(
-            re.match(r"-[^-]*O", a) or len(a) > 2 and "--open-files-in-pager".startswith(a.split("=")[0]) for a in opts)
+        return argv[1:2] == ["grep"] and not any(   # every word: `-e --` is a pattern, and options go on after it
+            re.match(r"-[^-]*O", a) or len(a) > 2 and "--open-files-in-pager".startswith(a.split("=")[0]) for a in argv[2:])
+    if name == "less":   # an option or a `+command` can run, log or write
+        return not any(a[:1] in "-+" for a in argv[1:])
     if name == "awk":
         return len(argv) > 1 and bool(re.fullmatch(r"/(?:[^/\\]|\\.)*/(?:\s*\{\s*print(?:\s+\$\d+)?\s*\})?", argv[1]))
     return _sed_reads(argv) or _find_lists(argv)
