@@ -748,6 +748,22 @@ def test_occupancy_detach_local_start_waits_inside_the_job(env, tmp_path, monkey
     assert r.returncode == 0 and r.stdout.strip() == "ran", r
 
 
+def test_occupancy_detach_step_goes_after_the_name_too(capsys):
+    """`ttp detach <name> --step none -- <cmd>`, as the worker prompt shows it, parses like `--step` before the
+    name; a step outside the choices is refused there too."""
+    from ttp import cli
+    ap, _ = cli.ttp_parser()
+    for argv in (["detach", "job", "--step", "none", "--", "true"], ["detach", "job", "--step=none", "--", "true"],
+                 ["detach", "--step", "none", "job", "--", "true"]):
+        a = ap.parse_args(argv)
+        cli._start_options(a)
+        assert a.step == "none" and a.command[-1] == "true", argv
+    a = ap.parse_args(["detach", "job", "--step", "nap", "--", "true"])
+    with pytest.raises(SystemExit):
+        cli._start_options(a)
+    assert "--step must be one of" in capsys.readouterr().err
+
+
 def test_occupancy_detach_step_none_never_waits_and_the_default_still_does(env, tmp_path, monkeypatch, capsys):
     import argparse
     from ttp import cli, occupancy, project

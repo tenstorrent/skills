@@ -12179,6 +12179,9 @@ echo "gone $k"
 '''
 
 
+DETACH_STEPS = ("deploy", "restart", "test", "bench", "warmup", "health", "reset", "none")
+
+
 def _start_options(a) -> None:
     """`ttp detach <name> --devices 1 -- <command...>`: argparse leaves the options given after the
     name among the command's words; take them back out up to the first `--` or the first word that is
@@ -12186,7 +12189,7 @@ def _start_options(a) -> None:
     never runs as the command."""
     words = list(a.command or [])
     known = {"--cores": int, "--devices": int, "--mem-gb": float, "--resumable": None, "--lock": list,
-             "--retry": int, "--retry-rc": str, "--retry-delay": float,
+             "--step": str, "--retry": int, "--retry-rc": str, "--retry-delay": float,
              **({"--dir": str} if a.remote else {"--remote-host": str, "--remote-pid": str, "--remote-marker": str,
                                                   "--idle-ok": str,
                                                   "--results": str, "--progress-file": str, "--spend-cmd": str, "--spend-cap": float,
@@ -12213,6 +12216,8 @@ def _start_options(a) -> None:
             setattr(a, key[2:].replace("-", "_"), kind(val))
         except ValueError:
             die(f"{key} needs a {'whole ' if kind is int else ''}number, not {val!r}")
+    if getattr(a, "step", None) not in (None, *DETACH_STEPS):
+        die(f"--step must be one of {', '.join(DETACH_STEPS)}, not {a.step!r}")
     a.command = words
 
 
@@ -19000,7 +19005,7 @@ def ttp_parser():
                    help="repeatable (or A,B): the job runs its command under one `ttp lock` of them all, so it takes "
                    "them all or nothing by ttp lock's rules before the command starts and holds them until it ends "
                    "(its .rc) or its processes are gone; a paused one exits 75 at once and starts nothing")
-    s.add_argument("--step", choices=("deploy", "restart", "test", "bench", "warmup", "health", "reset", "none"),
+    s.add_argument("--step", choices=DETACH_STEPS,
                    default=None, help="what the job does on its box (default test): checked against `ttp occupancy` "
                    "before it starts; none: a job that adds no host load (a gh or API call, waiting on a remote "
                    "service) never waits for a box; builds and test runs keep the default; not with --remote, --remote-host or --lock")
