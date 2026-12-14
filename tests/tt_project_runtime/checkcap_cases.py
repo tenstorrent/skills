@@ -14941,7 +14941,7 @@ def test_the_spill_pre_run_hook_gets_as_long_as_the_widest_probe_window(env, mon
     assert seen == [checkspill.PROBE_TIMEOUT_S * checkspill.PROBE_TIMEOUT_TRIES] and seen[0] >= 90
 
 
-def _round_of(monkeypatch, tmp_path, cmds, rcs, spilled=True, no_slot=False):
+def _round_of(monkeypatch, tmp_path, cmds, rcs, spilled=True, no_slot=False, held=False):
     """push._round_checks of `cmds` (the first sent to a spill host) with fake runs returning `rcs` by command:
     (the round's result, the events each run logged as ('start'|'end', cmd), the check slots taken here)."""
     import threading
@@ -14950,6 +14950,7 @@ def _round_of(monkeypatch, tmp_path, cmds, rcs, spilled=True, no_slot=False):
     events, slots, gate = [], [], threading.Barrier(2, timeout=5)
     slot = checkcap.Slot()
     slot.spill = object() if spilled else None
+    slot.f = types.SimpleNamespace(name="slot.0") if held else None
     slot.close = lambda: None
     monkeypatch.setattr(push, "held_slot", lambda run, *a, **k: (slot, run))
 
@@ -14972,7 +14973,7 @@ def _round_of(monkeypatch, tmp_path, cmds, rcs, spilled=True, no_slot=False):
                 pass
         events.append(("end", str(cmd)))
         return cmd, rcs[str(cmd)]
-    overlap = spilled and cmds[1].parallel and not no_slot
+    overlap = spilled and cmds[1].parallel and not no_slot and not held
     monkeypatch.setattr(push, "_run_or_here", run_one)
     monkeypatch.delenv("TTP_PROJECT", raising=False)
     got = push._round_checks(tmp_path, "origin", "main", list(cmds), "a" * 40, "b" * 40, None, lambda _l: None,
@@ -15044,3 +15045,44 @@ def test_an_overlapping_check_with_no_slot_fails_the_round(tmp_path, monkeypatch
     far, near = _spilled_and_local(True)
     got, events, _ = _round_of(monkeypatch, tmp_path, [far, near], {"make suite": 0, "make media": 0}, no_slot=True)
     assert got[0] == push.CHECKS_FAILED and ("start", "make media") not in events
+
+
+def test_a_round_that_holds_a_slot_here_takes_no_second_one_for_an_overlapping_check(tmp_path, monkeypatch):
+    far, near = _spilled_and_local(True)
+    got, events, slots = _round_of(monkeypatch, tmp_path, [far, near], {"make suite": 0, "make media": 0}, held=True)
+    assert got[0] is None and slots == [] and ("both", "make suite") not in events
+
+
+def test_a_stop_ends_both_checks_of_an_overlapping_pair(tmp_path, monkeypatch):
+    """A stop interrupts the check running in the round's thread; the one beside it is told to end, not waited out."""
+    import threading
+    import time
+
+    from ttp import checkcap, push
+    far, near = _spilled_and_local(True)
+    told = threading.Event()
+    started = threading.Event()
+
+    def run_one(cmd, repo, env, say, seen, here, *a, slot_stop=None, **k):
+        if str(cmd) == "make suite":
+            assert started.wait(5)
+            raise push._Stopped("stop")
+        started.set()
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            if slot_stop and slot_stop():
+                told.set()
+                break
+            time.sleep(0.01)
+        return cmd, 1
+    monkeypatch.setattr(push, "_run_or_here", run_one)
+    monkeypatch.setattr(push, "check_env", lambda *a, **k: {})
+    t0 = time.time()
+    try:
+        push._run_group([far, near], tmp_path, {}, lambda _l: None, "a" * 40, "b" * 40, lambda: checkcap.Slot(),
+                        lambda c: checkcap.Slot())
+    except push._Stopped:
+        pass
+    else:
+        raise AssertionError("the stop did not reach the round")
+    assert told.is_set() and time.time() - t0 < 4

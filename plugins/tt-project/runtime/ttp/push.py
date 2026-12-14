@@ -1320,7 +1320,8 @@ _LANDING_FIRST: contextvars.ContextVar[bool] = contextvars.ContextVar("ttp_landi
 
 def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], seen: dict,
                  here: Callable[[], Any] | None, proj: Project | None = None,
-                 release: Callable[[], None] | None = None) -> tuple[Any, int]:
+                 release: Callable[[], None] | None = None,
+                 slot_stop: Callable[[], str] | None = None) -> tuple[Any, int]:
     """_run_one, and a check spill_slot sent to a spill host that could not run it (BUSY: ssh, the host or
     its pool, never the change) once more here, in the slot `here()` takes: (the check that ran last, its
     exit code). A spill host's fault never holds the push. One whose spill wrapper declined the run (a busy
@@ -1329,10 +1330,10 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
     here (a suite sized for a spill host would run as one slow process on this one): (the check, BUSY).
     `proj`: the project the checks run for (default: TTP_PROJECT's), named in the slot status record.
     `release`: frees the first host's claim (its slot and machine lock) once that host declined, before the next
-    host is tried."""
+    host is tried. `slot_stop`: polled while a check runs (_timed_wait); a reason it returns ends it."""
     if proj is None and (base := os.environ.get("TTP_PROJECT")):
         proj = Project(base)
-    rc = _run_one(cmd, repo, env, say, seen)
+    rc = _run_one(cmd, repo, env, say, seen, slot_stop)
     if rc != BUSY or (was := getattr(cmd, "was", None)) is None:
         return cmd, rc
     if proj is not None and (not checkspill.local_fallback(proj.config())
@@ -1351,7 +1352,7 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
         say(f"spill host {host} is busy: running {was} on spill host {claim.host}")
         seen.clear()
         try:
-            rc = _run_one(nxt, repo, env, say, seen)
+            rc = _run_one(nxt, repo, env, say, seen, slot_stop)
         finally:
             claim.close()
         if rc != BUSY:
@@ -1385,7 +1386,7 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
             _LANDING_FIRST.reset(token)
         say(f"{was}: moved to spill host {claim.host} while the load guard held it here")
         try:
-            rc = _run_one(nxt, repo, env, say, seen)
+            rc = _run_one(nxt, repo, env, say, seen, slot_stop)
         finally:
             claim.close()
         if rc != BUSY:
@@ -1396,7 +1397,7 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
         checkspill.note_here(name, f"spill host {left} could not run it; its claim on {first} is held until they end",
                              str(was), first, str(was))   # slot status: the run is here now, not on `first`
         try:
-            return was, _run_one(was, repo, {**env, **slot.env()}, say, seen)
+            return was, _run_one(was, repo, {**env, **slot.env()}, say, seen, slot_stop)
         finally:
             checkspill.note_here(name, "", check=str(was))
 
@@ -5111,7 +5112,7 @@ def _round_checks(repo: Path, remote: str, branch: str, run: list, head: str, ti
         excused: set = set()
         here = lambda: check_slot(head, say, priority=priority_key(repo, remote, branch), repo=repo)   # noqa: E731
         own = (lambda c: run_slot([c], head, say, priority=priority_key(repo, remote, branch), repo=repo)) \
-            if getattr(slot, "spill", None) else None
+            if getattr(slot, "spill", None) and slot.f is None else None
         for group in _overlap_groups(run):
             outcomes = _run_group(group, repo, env, say, head, tip, here, own)
             excused.update(*(e for _, _, e in outcomes))
@@ -5143,7 +5144,10 @@ def _run_group(group: list, repo: Path, env: dict, say: Callable[[str], None], h
     """Each check of `group` run to its end (_overlap_groups; a lone one as always), in the order given:
     (the check that ran last, its exit code, the checks the tests gate excused). `own`: the round holds no slot
     here (its checks went to a spill host), so each check after the first takes the slot `own(check)` gives it
-    and fails the round when it gets none."""
+    and fails the round when it gets none. The first runs in this thread, which a stop (run_detached's SIGTERM)
+    interrupts: the others end with it."""
+    stop = threading.Event()
+
     def one(cmd: Any, slot_of: Callable[[Any], Any] | None) -> tuple[Any, int, set]:
         try:
             slot = slot_of(cmd) if slot_of else checkcap.Slot()
@@ -5152,7 +5156,8 @@ def _run_group(group: list, repo: Path, env: dict, say: Callable[[str], None], h
             return cmd, CHECKS_FAILED, set()
         with slot:
             e = {**env, **slot.env()}
-            cmd, rc = _run_or_here(cmd, repo, e, say, seen := {}, here)
+            cmd, rc = _run_or_here(cmd, repo, e, say, seen := {}, here,
+                                   slot_stop=lambda: "the push was stopped" if stop.is_set() else "")
             excused: set = set()
             if rc == CHECKS_FAILED:
                 rc = _gate_here(cmd, repo, e, say, head, tip, seen, None, here)
@@ -5161,10 +5166,13 @@ def _run_group(group: list, repo: Path, env: dict, say: Callable[[str], None], h
             return cmd, rc, excused
     if len(group) == 1:
         return [one(group[0], None)]
-    with concurrent.futures.ThreadPoolExecutor(len(group)) as pool:
-        futures = [pool.submit(contextvars.copy_context().run, one, c, own if i else None)
-                   for i, c in enumerate(group)]
-        return [f.result() for f in futures]
+    with concurrent.futures.ThreadPoolExecutor(len(group) - 1) as pool:
+        try:
+            futures = [pool.submit(contextvars.copy_context().run, one, c, own) for c in group[1:]]
+            return [one(group[0], None), *(f.result() for f in futures)]
+        except BaseException:
+            stop.set()
+            raise
 
 
 def _kill_tree(pid: int) -> None:
