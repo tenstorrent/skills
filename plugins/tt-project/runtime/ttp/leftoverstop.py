@@ -5,7 +5,7 @@ test script its run started that still holds a checks slot or a `ttp lock` lane.
 (`ttp leftover-procs --stop`, stop()), also the processes a waiting task (no run running) left behind: the
 daemon's own passes leave a waiting task's processes alone, since its driver may be one.
 
-A process is an ended task's own only when all of these hold (attributed()): it runs as this user; its
+A process is a task's own only when all of these hold (attributed()): it runs as this user; its
 environment carries what the daemon set when it started the task's run, this project's TTP_PROJECT, the
 task's TTP_TASK and a TTP_RUN_DIR that is one of the task's own recorded runs (runs.dir), or the
 check-run folder `ttp checks` gave its commands, whose owner.json names that run's checks.pid; and no
@@ -392,6 +392,8 @@ def stop(p: Project, task: int, pids=None, by: str = "ttp leftover-procs --stop"
                 t["why"] = _device_why(p, t["pid"]) or (
                     f"a `ttp detach` job's process whose job group is gone: stop it from a task run: write its "
                     f"pid {t['pid']} to a file under that run's dir and run `ttp detach --stop-pids <file>`")
+    if row["status"] not in ENDED:
+        guarded = guarded | _declared(p, task)
     own, kept = with_groups(p, task, own, guarded)
     if dry:
         return {"stopped": own, "refused": refused, "group_refused": kept, "dry": True}

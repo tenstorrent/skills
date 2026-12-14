@@ -242,6 +242,28 @@ def test_stop_route_ends_the_leftovers_of_a_task_that_waits_with_no_run_running(
         _ls_end(left, mine, kept)
 
 
+def test_a_waiting_task_s_declared_pid_in_a_stopped_leader_s_group_is_not_signalled(env, tmp_path, capsys,
+                                                                                  monkeypatch):
+    """The route stops an undeclared leader alone when the task's hand-off declares a member of its group."""
+    from ttp import cli, leftoverstop
+    p = make(env)
+    monkeypatch.chdir(p.root)
+    tid, run_dir = _ls_task(p, "queued")
+    leader, child = _ls_group(tmp_path, _ls_marks(p, tid, run_dir), {})
+    monkeypatch.setattr(leftoverstop, "_declared", lambda _p, _t: {child})
+    try:
+        with pytest.raises(SystemExit) as e:
+            cli.main(["leftover-procs", "--stop", str(tid)])
+        got = capsys.readouterr()
+        assert e.value.code == 2 and f"stopped pid {leader.pid}" in got.out and f"stopped pid {child}" not in got.out
+        assert leader.wait(timeout=10) is not None
+        time.sleep(0.2)
+        assert leftoverstop._start(child) is not None
+    finally:
+        _ls_end(leader)
+        _ls_kill(child)
+
+
 def test_a_sandboxed_stop_request_is_served_by_the_daemon_s_pass(env, tmp_path, monkeypatch):
     """A caller in another PID namespace queues the stop; the jobstop pass checks again and stops it."""
     from ttp import jobstop, leftoverstop, push

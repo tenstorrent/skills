@@ -18616,7 +18616,7 @@ def ttp_parser():
         "it, by whole path components: t39 never claims t390, and another project's t<id> is never this "
         "one's. A pid the hand-off lists in leftover_procs [{pid, stop, ends}] is not reported. Read-only; "
         "Linux /proc (none found elsewhere). Exit codes: 0 none, 1 some found, 2 usage or an unreadable hand-off. "
-        "--stop TASK ends a task's own leftover processes once none of its runs runs (done, failed, waiting): those of "
+        "--stop TASK ends a task's own leftover processes once none of its runs runs (any status but running): those of "
         "this user whose environment carries this project's TTP_PROJECT, the task's TTP_TASK and a TTP_RUN_DIR of "
         "one of its recorded runs. SIGTERM, then SIGKILL after 5 s; it prints each pid stopped and the locks "
         "freed, and writes a receipt to the feed. A running task's, another task's, project's or user's "
