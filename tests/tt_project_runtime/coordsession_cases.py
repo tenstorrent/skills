@@ -3690,10 +3690,10 @@ def test_wakecost_cold_rate_weighs_each_wake_by_the_gap_before_it(env):
     for i in range(1, 9):   # warm for longer than the cold wakes were cold
         _cstat_run(p, t + i * 3000, 0.1625, session="resume", fc=150000, read=150000, write=1000)
     assert "cold_cap_tokens" not in wakecost.cold_cap(cfg, p.db, p.runs, {}, None, "claude")
-    p.db.x("DELETE FROM runs")   # cold wakes over a day ago count no more
-    for i in range(6):
-        _cstat_run(p, time.time() - 2 * 86400 + i * 7200, 1.875, session="resume", fc=150000, write=150000)
-    assert "cold_cap_tokens" not in wakecost.cold_cap(cfg, p.db, p.runs, {}, None, "claude")
+    p.db.x("DELETE FROM runs")   # a day too quiet to judge: the last five wakes, however old
+    for i in range(6):   # cold every eight hours: three in the last day
+        _cstat_run(p, time.time() - 44 * 3600 + i * 8 * 3600, 1.875, session="resume", fc=150000, write=150000)
+    assert wakecost.cold_cap(cfg, p.db, p.runs, {}, None, "claude")["cold_cap_tokens"] == 120000
 
 
 def test_after_answer_compaction_holds_the_cold_cap_without_headroom_over_the_base():
@@ -3707,6 +3707,7 @@ def test_after_answer_compaction_holds_the_cold_cap_without_headroom_over_the_ba
     assert cs.limit(_cs_cfg(), st, after_answer=True) == 100000
     assert cs.limit(_cs_cfg(), {**st, "compact_floor": 90000}, after_answer=True) == int(90000 / 0.7)
     assert cs.limit(_cs_cfg(), {**st, "thrash": True}, after_answer=True) == 179000   # the cap lifted
+    assert cs.compact_target(_cs_cfg(compact_target_frac=0.5), st, after_answer=True) == 50000
     assert compactturn.due(_cs_cfg(), st, "m", SimpleNamespace(after_answer=True))
     assert not compactturn.due(_cs_cfg(), st, "m", SimpleNamespace(after_answer=False))
     assert not compactturn.due(_cs_cfg(), {**st, "context_tokens": 95000}, "m", SimpleNamespace(after_answer=True))

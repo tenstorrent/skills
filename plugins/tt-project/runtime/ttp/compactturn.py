@@ -26,6 +26,12 @@ CLOCK_SLACK_S = 1.0   # a record stamped just before the turn's own start still 
 TIMEOUT_S = 600.0   # a compaction summarizes the whole history: far longer than a one-word cache refresh
 
 
+def after_answer(cfg: dict) -> bool:
+    """Whether the core provider's sessions are compacted after the answer (due)."""
+    from .providers import get_provider
+    return bool(getattr(get_provider(cfg.get("core_provider") or "claude"), "after_answer", False))
+
+
 def due(cfg: dict, state, model: str, provider) -> bool:
     """Whether the session just recorded is to be compacted before the next wake."""
     return bool(getattr(provider, "after_answer", False)) and coordsession.compact_due(cfg, state, model, True)

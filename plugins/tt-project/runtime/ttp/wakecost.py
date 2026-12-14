@@ -207,12 +207,17 @@ def refreshes_worth(cfg: dict) -> int:
 def cold_cap(cfg: dict, db, runs_dir, session_state: dict, current: dict | None, provider: str,
              model: str = "") -> dict:
     """The session state with "cold_cap_tokens" set to the context size whose cold rewrite costs
-    waste.wake_usd, while at least COLD_RATE of the last COLD_DAY_S were cold (cold_rate); cleared
+    waste.wake_usd, while at least COLD_RATE of the last COLD_DAY_S (of the last WINDOW wakes, when that
+    day holds too few to judge) were cold (cold_rate); cleared
     otherwise (a warm project, waste.wake_usd 0, or no price known). coordsession.limit reads it."""
     st = dict(session_state or {})
     usd = wake_usd(cfg)
-    rate = cold_rate(wakes(db, runs_dir, current, COLD_DAY_WAKES, time.time() - COLD_DAY_S, tools=False)) \
-        if usd > 0 else None
+    rate = None
+    if usd > 0:
+        window = wakes(db, runs_dir, current, COLD_DAY_WAKES, time.time() - COLD_DAY_S, tools=False)
+        if len(window) <= COLD_MIN_WAKES:   # a day too quiet to judge: the last WINDOW wakes, however old
+            window = wakes(db, runs_dir, current, WINDOW, tools=False)
+        rate = cold_rate(window)
     if rate is None or rate < COLD_RATE:
         st.pop("cold_cap_tokens", None)
         return st

@@ -16160,7 +16160,8 @@ def test_a_cache_due_wake_fires_the_cheap_refresh_and_no_turn(env, monkeypatch):
     # A refresh that cannot fire marks the retries away: no fire loop on every tick.
     monkeypatch.setattr(cacherefresh, "refresh", lambda *a, **k: False)
     d.maybe_coordinate()
-    assert p.db.kv(cacherefresh.KEY) == {"fail": clock[0], "n": 2}
+    from ttp import wakecost   # past the idle-gap count too (wakecost.refreshes_worth)
+    assert p.db.kv(cacherefresh.KEY) == {"fail": clock[0], "n": max(2, wakecost.refreshes_worth(d.cfg))}
 
 
 def test_a_coordinator_turn_waits_while_a_cache_refresh_is_under_way(env, monkeypatch):

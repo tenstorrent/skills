@@ -443,10 +443,11 @@ def limit(cfg: dict, state, model: str = "", after_answer: bool = False) -> floa
     return _compact_limit(cfg, st, model, after_answer)
 
 
-def compact_target(cfg: dict, state, model: str = "") -> int:
+def compact_target(cfg: dict, state, model: str = "", after_answer: bool = False) -> int:
     """The size a compaction should leave: compact_target_frac of limit() (0: no target)."""
     frac = as_float(settings(cfg).get("compact_target_frac"), DEFAULTS["compact_target_frac"])
-    return int(_compact_limit(cfg, state if isinstance(state, dict) else {}, model) * frac) if 0 < frac < 1 else 0
+    st = state if isinstance(state, dict) else {}
+    return int(_compact_limit(cfg, st, model, after_answer) * frac) if 0 < frac < 1 else 0
 
 
 def compaction_fault(row: dict, want: int) -> str:
