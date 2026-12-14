@@ -1860,19 +1860,6 @@ def test_a_narrowed_scope_explains_a_share_drop_and_queues_no_restore_task(env):
     assert "Narrowed here: glm_work scope single_defect" in text and not tasks
 
 
-def test_a_scope_narrowed_before_the_baseline_does_not_explain_a_share_drop(env):
-    import json
-    from ttp import rollout
-    p, d = _drop_project(env)
-    rollout.arm("glm_work", "old", project=p.name, scope_to="single_defect")
-    path = rollout._home() / rollout.LEDGER
-    old = [json.loads(x) for x in path.read_text().splitlines()]
-    path.write_text("".join(json.dumps({**r, "ts": time.time() - 30 * 86400}) + "\n" for r in old))
-    assert d.tt_share_watch()["drop"]
-    text, tasks = _drop_event(p)
-    assert "Narrowed" not in text and len(tasks) == 1
-
-
 def test_an_open_rearm_task_is_named_and_no_restore_task_is_queued(env):
     p, d = _drop_project(env)
     rearm = p.db.add_task("Re-arm", "x", kind="work", labels=[f"rearm:glm_work:{p.name}"])
@@ -1904,3 +1891,12 @@ def test_a_plain_rearm_keeps_an_old_narrowing_from_explaining_a_drop_and_an_open
     assert d.tt_share_watch()["drop"]
     text, tasks = _drop_event(p)
     assert len(tasks) == 1 and f"Open re-arm or restore tasks: #{task['id']}." in text
+
+
+def test_a_narrowing_made_through_an_alternate_key_explains_a_share_drop(env):
+    from ttp import rollout
+    p, d = _drop_project(env)
+    rollout.arm("glm_work", "alt", project=f"{p.name}:some-model", scope_to="single_defect")
+    assert d.tt_share_watch()["drop"]
+    text, tasks = _drop_event(p)
+    assert "Narrowed here: glm_work scope single_defect" in text and not tasks

@@ -458,7 +458,7 @@ def armed_at(project: str, *flags: str) -> float:
 
 def narrowed_at(project: str, flag: str) -> float:
     """When the terminal last re-armed `project` for `flag` with a narrower scope (0: never)."""
-    return max((float(r.get("ts") or 0) for r in ledger(flag) if r.get("op") == "project_arm" and _key(r) == project
+    return max((float(r.get("ts") or 0) for r in ledger(flag) if r.get("op") == "project_arm" and r.get("project") == project
                 and r.get("scope") not in (None, "", "all")), default=0.0)
 
 

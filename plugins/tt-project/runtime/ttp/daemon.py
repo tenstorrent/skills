@@ -17138,8 +17138,8 @@ class Daemon:
                         and (ts := rollout.narrowed_at(self.p.name, f)) >= got["since"] - 8 * 86400]   # since the baseline began
             wanted = {f"{rollout.REARM_LABEL}:{f}:{k}" for f in arms for k in {self.p.name} | {k for g, k, _ in backs if g == f}}
             open_tasks = [t["id"] for t in db.q(
-                "SELECT id, status, labels FROM tasks WHERE labels LIKE '%\"rearm:%' OR labels LIKE ? ORDER BY id",
-                (f'%"{glmshare.DROP_KV}:%',)) if t["status"] not in TERMINAL_TASK_STATES
+                "SELECT id, status, labels FROM tasks WHERE labels LIKE ? OR labels LIKE ? ORDER BY id",
+                (f'%"{rollout.REARM_LABEL}:%', f'%"{glmshare.DROP_KV}:%')) if t["status"] not in TERMINAL_TASK_STATES
                 and any(x in wanted or x.startswith(f"{glmshare.DROP_KV}:") for x in task_labels(t))]
             task = None
             if not (backs or narrowed or open_tasks):
