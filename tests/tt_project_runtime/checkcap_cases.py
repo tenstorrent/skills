@@ -14939,3 +14939,86 @@ def test_the_spill_pre_run_hook_gets_as_long_as_the_widest_probe_window(env, mon
                         types.SimpleNamespace(returncode=0, stdout="", stderr=""))
     assert checkspill.pre_check(p, p.config(), "spill-a") == ""
     assert seen == [checkspill.PROBE_TIMEOUT_S * checkspill.PROBE_TIMEOUT_TRIES] and seen[0] >= 90
+
+
+def _round_of(monkeypatch, tmp_path, cmds, rcs, spilled=True):
+    """push._round_checks of `cmds` (the first sent to a spill host) with fake runs returning `rcs` by command:
+    (the round's result, the events each run logged as ('start'|'end', cmd), the check slots taken here)."""
+    import threading
+
+    from ttp import checkcap, push
+    events, slots, gate = [], [], threading.Barrier(2, timeout=5)
+    slot = checkcap.Slot()
+    slot.spill = object() if spilled else None
+    slot.close = lambda: None
+    monkeypatch.setattr(push, "held_slot", lambda run, *a, **k: (slot, run))
+    monkeypatch.setattr(push, "check_slot", lambda *a, **k: slots.append(1) or checkcap.Slot())
+    monkeypatch.setattr(push, "_gate_here", lambda *a, **k: push.CHECKS_FAILED)
+    monkeypatch.setattr(push, "check_env", lambda *a, **k: {})
+
+    def run_one(cmd, repo, env, say, seen, here, *a, **k):
+        events.append(("start", str(cmd)))
+        if overlap:
+            try:
+                gate.wait()   # both of an overlapping pair are running at once, or this times out
+                events.append(("both", str(cmd)))
+            except threading.BrokenBarrierError:
+                pass
+        events.append(("end", str(cmd)))
+        return cmd, rcs[str(cmd)]
+    overlap = spilled and cmds[1].parallel
+    monkeypatch.setattr(push, "_run_or_here", run_one)
+    monkeypatch.delenv("TTP_PROJECT", raising=False)
+    got = push._round_checks(tmp_path, "origin", "main", list(cmds), "a" * 40, "b" * 40, None, lambda _l: None,
+                              types.SimpleNamespace(go=lambda _name: None))
+    return got, events, slots
+
+
+def _spilled_and_local(flag):
+    from ttp import push
+    far = push.Check("make suite")
+    far.spill_host = "spill-a"
+    near = push._as_check({"run": "make media", "host": "local", "parallel_with_previous": flag})
+    return far, near
+
+
+def test_a_flagged_local_check_runs_beside_a_spilled_one(tmp_path, monkeypatch):
+    """parallel_with_previous starts a local check while the spilled check before it runs, in its own check slot
+    (the round holds none here); each result stays its own."""
+    far, near = _spilled_and_local(True)
+    got, events, slots = _round_of(monkeypatch, tmp_path, [far, near], {"make suite": 0, "make media": 0})
+    assert got[0] is None and ("both", "make suite") in events and ("both", "make media") in events, events
+    assert slots == [1]
+
+
+def test_unflagged_checks_still_run_in_order(tmp_path, monkeypatch):
+    far, near = _spilled_and_local(False)
+    got, events, slots = _round_of(monkeypatch, tmp_path, [far, near], {"make suite": 0, "make media": 0})
+    assert got[0] is None and [e for e in events if e[0] != "both"] == [
+        ("start", "make suite"), ("end", "make suite"), ("start", "make media"), ("end", "make media")]
+    assert slots == []
+    # the flag after a check that runs here too is no overlap either
+    here, near = _spilled_and_local(True)
+    here.spill_host = ""
+    got, events, _ = _round_of(monkeypatch, tmp_path, [here, near], {"make suite": 0, "make media": 0}, spilled=False)
+    assert [e[0] for e in events] == ["start", "end", "start", "end"], events
+
+
+@pytest.mark.parametrize("failing", ["make suite", "make media"])
+def test_a_failure_in_either_overlapping_check_fails_the_round(tmp_path, monkeypatch, failing):
+    from ttp import push
+    far, near = _spilled_and_local(True)
+    rcs = {"make suite": 0, "make media": 0, failing: push.CHECKS_FAILED}
+    got, events, _ = _round_of(monkeypatch, tmp_path, [far, near], rcs)
+    assert got[0] == push.CHECKS_FAILED
+    assert {e[1] for e in events if e[0] == "end"} == {"make suite", "make media"}, "both ran to their end"
+
+
+def test_parallel_with_previous_is_a_checked_boolean_key():
+    from ttp import push
+    c = push._as_check({"run": "make media", "parallel_with_previous": True})
+    assert c.parallel and c.config() == {"run": "make media", "parallel_with_previous": True}
+    assert push._form_problem({"run": "true", "parallel_with_previous": True}) is None
+    assert "parallel_with_previous must be true or false" in push._form_problem(
+        {"run": "true", "parallel_with_previous": "yes"})
+    assert not push._as_check("make media").parallel

@@ -3557,7 +3557,11 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   a wrapped command with one may spill without `checks.wrap_needs_device: false`. Per check (`delivery.push_checks`
   entries too), `"spill": true` lets it spill even with `"host": "local"`, `"spill": false` keeps it here (left out:
   a check with host `local` stays here, others follow the pool rules), and `"spill_wrap_cmd"` overrides the
-  project's remote wrapper. A remote wrapper missing or not executable on the host is a host fault: the check never
+  project's remote wrapper. `"parallel_with_previous": true` (push rounds) starts a check that runs here while the check
+  before it runs off this host (a spill host or its own `"host"`), so a check that must stay here (say one needing a
+  local tool) no longer waits for a spilled suite. It takes its own check slot, through the host's load gate, when the
+  round holds none here; results, logs and verdicts stay per check, and a failure in either fails the round. With the
+  previous check on this host it runs after it, as without the flag. A remote wrapper missing or not executable on the host is a host fault: the check never
   runs unwrapped. A wrapper that refuses a run (say, a busy host) writes the file `$TTP_WRAP_REFUSED` names and
   exits 75: a host fault too, so the check runs again elsewhere; exit 75 without that file reads as a failed check. The order: a run asks the spill hosts first (with `delivery.checks_spill_first` false, only
   once the slots here are full: an urgent run at once, others after `delivery.checks_spill_after_s`); a run

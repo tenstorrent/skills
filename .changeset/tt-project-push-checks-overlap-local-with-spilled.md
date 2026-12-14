@@ -1,0 +1,5 @@
+---
+"tt-project": patch
+---
+
+`tt-project`: a push check with `"parallel_with_previous": true` that runs on this host starts while the check before it runs off this host (a spill host or its own `"host"`), instead of waiting for it. It takes its own check slot, through the host's load gate, when the round holds none here. Results, logs and verdicts stay per check and a failure in either fails the round; a check without the flag runs in order as before.

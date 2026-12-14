@@ -29,6 +29,7 @@ listed files one patch version above the tip's and adds a changeset, in one comm
 bump happens under the lock, so parallel pushes never race for one version."""
 from __future__ import annotations
 
+import concurrent.futures
 import contextvars
 import json
 import hashlib
@@ -121,7 +122,10 @@ class Check(str):
     command, so it resumes and records its test times; `false` turns that detection off; left out, it is
     detected from the command. `"spill": true` lets a check spill to the account's test-pool hosts
     (checkspill) even with `"host": "local"`, `false` keeps it here; `"spill_wrap_cmd": "<command>"` is the
-    wrapper it runs behind there (default `checks.spill_wrap_cmd`; spill_wrap_of). `"ignore_paths": "<glob or list>"` names
+    wrapper it runs behind there (default `checks.spill_wrap_cmd`; spill_wrap_of). `"parallel_with_previous": true`
+    starts a check that runs here while the check before it runs off this host (a spill host or its own "host"),
+    in a push round (_round_checks): it takes its own check slot when the round holds none here, and its result,
+    log and verdict stay its own; with the previous check on this host it runs after it, as ever. `"ignore_paths": "<glob or list>"` names
     paths the check cannot be affected by: it decides only whether a pass carries across a rebase
     (verdictcarry), never what the check covers or whether it runs on a fresh head. `wrap` (with_wrap,
     never part of the config form) is the argv a local check runs behind: `checks.wrap_cmd` for the commands after `--`;
@@ -141,6 +145,7 @@ class Check(str):
     pytest: bool | None = None
     spill: bool | None = None
     spill_wrap_cmd = ""
+    parallel = False
     spill_host = ""
     remote_wrap: tuple[str, ...] = ()
     keep_here = False
@@ -149,7 +154,7 @@ class Check(str):
         """The form project.json keeps."""
         if not (self.if_exists or self.if_changed or self.purpose or self.host or self.env
                 or self.cwd or self.silent_s is not None or self.ignore_paths or self.pytest is not None
-                or self.spill is not None or self.spill_wrap_cmd):
+                or self.spill is not None or self.spill_wrap_cmd or self.parallel):
             return str(self)
         out: dict = {"run": str(self)}
         if self.if_exists:
@@ -174,12 +179,14 @@ class Check(str):
             out["spill"] = self.spill
         if self.spill_wrap_cmd:
             out["spill_wrap_cmd"] = self.spill_wrap_cmd
+        if self.parallel:
+            out["parallel_with_previous"] = True
         return out
 
 
 # "sandbox" is ignored: checks no longer run in a sandbox; old configs that set it stay valid.
 CHECK_KEYS = {"run", "if_exists", "if_changed", "purpose", "host", "env", "sandbox", "cwd", "silent_s", "ignore_paths",
-              "pytest", "spill", "spill_wrap_cmd"}
+              "pytest", "spill", "spill_wrap_cmd", "parallel_with_previous"}
 PURPOSES = ("candidate", "harness")   # `ttp checks --purpose`; candidate is the default and publication evidence
 
 
@@ -218,6 +225,7 @@ def _as_check(c: Any) -> Check | None:
         out.pytest = c.get("pytest")
         out.spill = c.get("spill")
         out.spill_wrap_cmd = str(c.get("spill_wrap_cmd") or "").strip()
+        out.parallel = c.get("parallel_with_previous") is True
     elif {"host", "spill", "spill_wrap_cmd"} & set(map(str, c)):
         out.keep_here = True   # where or behind what it may run elsewhere is unreadable: it never spills
     return out
@@ -1861,7 +1869,7 @@ def _form_problem(c: dict) -> str | None:
     extra = sorted(set(map(str, c)) - CHECK_KEYS)
     if extra:
         return (f"{c!r}: unknown key(s) {', '.join(extra)}; a check object takes only run, if_exists, if_changed, "
-                "purpose, host, env, cwd, silent_s, ignore_paths, pytest, spill and spill_wrap_cmd")
+                "purpose, host, env, cwd, silent_s, ignore_paths, pytest, spill, spill_wrap_cmd and parallel_with_previous")
     cond = c.get("if_exists")
     if cond is not None and not _repo_relative(cond):
         return f"{c!r}: if_exists must be a path or glob inside the repository"
@@ -1888,6 +1896,8 @@ def _form_problem(c: dict) -> str | None:
                 return f"{c!r}: spill_wrap_cmd must be a non-empty command"
         except ValueError as e:
             return f"{c!r}: {e}"
+    if "parallel_with_previous" in c and not isinstance(c["parallel_with_previous"], bool):
+        return f"{c!r}: parallel_with_previous must be true or false (leave it out to run after the previous check)"
     if "pytest" in c and not isinstance(c["pytest"], bool):
         return f"{c!r}: pytest must be true or false (leave it out to detect a pytest run from the command)"
     if "silent_s" in c and (isinstance(c["silent_s"], bool) or not isinstance(c["silent_s"], (int, float))
@@ -5098,21 +5108,61 @@ def _round_checks(repo: Path, remote: str, branch: str, run: list, head: str, ti
         steps.go("checks")
         started = time.time()
         env = {**check_env("target", tip, check_run_dir, branch), **slot.env()}
-        excused = set()
-        for cmd in run:
-            cmd, rc = _run_or_here(cmd, repo, env, say, seen := {},
-                                   lambda: check_slot(head, say, priority=priority_key(repo, remote, branch), repo=repo))
-            if rc != 0:
-                if rc == CHECKS_FAILED:
-                    rc = _gate_here(cmd, repo, env, say, head, tip, seen, None,
-                                    lambda: check_slot(head, say, priority=priority_key(repo, remote, branch), repo=repo))
+        excused: set = set()
+        here = lambda: check_slot(head, say, priority=priority_key(repo, remote, branch), repo=repo)   # noqa: E731
+        for group in _overlap_groups(run):
+            outcomes = _run_group(group, repo, env, say, head, tip, here, bool(getattr(slot, "spill", None)))
+            excused.update(*(e for _, _, e in outcomes))
+            for cmd, rc, _ in outcomes:
+                if rc != 0:
+                    if rc != BUSY:
+                        say(f"check failed on {head[:10]}: {cmd}{where(cmd)}; not pushing")
+                    return rc, started, env, excused
+    return None, started, env, excused
+
+
+def _overlap_groups(run: list) -> list[list]:
+    """`run` in order as groups that run at once: a check with `"parallel_with_previous": true` that runs here
+    joins the group of the check before it when that one runs off this host (a spill host or its own "host"),
+    so it needs none of this machine's CPU; any other check starts a group of its own."""
+    groups: list[list] = []
+    for c in run:
+        if groups and getattr(c, "parallel", False) and not remote_host(c) and remote_host(groups[-1][-1]):
+            groups[-1].append(c)
+        else:
+            groups.append([c])
+    return groups
+
+
+def _run_group(group: list, repo: Path, env: dict, say: Callable[[str], None], head: str, tip: str,
+               here: Callable[[], Any], spilled: bool) -> list[tuple[Any, int, set]]:
+    """Each check of `group` run to its end (_overlap_groups; a lone one as always), in the order given:
+    (the check that ran last, its exit code, the checks the tests gate excused). `spilled`: the round holds no
+    slot here, so an overlapping heavy local check takes its own (`here`) and fails the round when it gets none."""
+    proj = Project(base) if (base := os.environ.get("TTP_PROJECT")) else None
+    pats = checklane.light_patterns(proj.config() if proj else {})
+    own = [spilled and not checklane.is_light(str(c), pats) and c is not group[0] for c in group]
+
+    def one(cmd: Any, own_slot: bool) -> tuple[Any, int, set]:
+        try:
+            slot = here() if own_slot else checkcap.Slot()
+        except checkcap.Unavailable as e:
+            say(f"{e}; not pushing")
+            return cmd, CHECKS_FAILED, set()
+        with slot:
+            e = {**env, **slot.env()}
+            cmd, rc = _run_or_here(cmd, repo, e, say, seen := {}, here)
+            excused: set = set()
+            if rc == CHECKS_FAILED:
+                rc = _gate_here(cmd, repo, e, say, head, tip, seen, None, here)
                 if rc == 0:
                     excused.add(str(cmd))
-                    continue
-                if rc != BUSY:
-                    say(f"check failed on {head[:10]}: {cmd}{where(cmd)}; not pushing")
-                return rc, started, env, excused
-    return None, started, env, excused
+            return cmd, rc, excused
+    if len(group) == 1:
+        return [one(group[0], False)]
+    with concurrent.futures.ThreadPoolExecutor(len(group)) as pool:
+        futures = [pool.submit(contextvars.copy_context().run, one, c, o) for c, o in zip(group, own)]
+        return [f.result() for f in futures]
 
 
 def _kill_tree(pid: int) -> None:
