@@ -46,8 +46,6 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
-from pathlib import Path
 
 from . import urgent
 from .project import USER_CITE
@@ -138,14 +136,11 @@ def landed_only(when: str | None) -> bool:
 
 
 def detach_check(when: str | None) -> bool:
-    """Whether probe `when` is one `ttp detach --check <rc...>` command (the ttp CLI by name or by a path
-    to it, no shell operators): a wait on a detached job's result."""
-    try:
-        words = shlex.split(str(when or ""))
-    except ValueError:
-        return False
-    return (len(words) > 3 and Path(words[0]).name == "ttp" and words[1:3] == ["detach", "--check"]
-            and not any(set(w) & set(";&|<>$`\n") for w in words))
+    """Whether probe `when` only waits on detached jobs (`ttp detach --check <rc...>`, as unblock.wait_probes
+    reads it): a wait on their result."""
+    from . import unblock
+    rcs, res = unblock.wait_probes(when) or ([], [])
+    return bool(rcs) and not res
 
 
 def result_of(why: str | None, when: str | None, where=None) -> bool:

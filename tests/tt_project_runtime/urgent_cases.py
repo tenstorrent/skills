@@ -516,9 +516,10 @@ def test_an_urgent_gate_waiting_on_a_detached_job_is_kept_through_add_update_and
     _no_events(p)
     p1 = {"priority": 1, "spec": "s\nurgent: soon"}
     own = f"{p.harness}/bin/ttp detach --check {p.base}/state/runs/1/job.rc"
-    for when in (own, "ttp detach --check job.rc", "ttp detach --check --host alias dir/job"):
+    for when in (own, "ttp detach --check job.rc",
+                 "ttp detach --check a.rc b.rc 2>/dev/null", "ttp detach --check a.rc && ttp detach --check b.rc"):
         assert convgate.judge(p1, None, when, "run after the job") == (False, convgate.RESULT), when
-    for when in ("ttp detach --check job.rc; rm -rf x", "ttp detach --check job.rc || true", "ttp detach job -- x",
+    for when in ("ttp detach --check job.rc; rm -rf x", "ttp detach --check job.rc && rm -rf x", "ttp detach job -- x",
                  "tidy detach --check job.rc", "ttp detach --check", "test -e /tmp/never-x"):
         assert convgate.judge(p1, None, when, "run after the job") == (True, None), when
     tid, notes = _gate_add(p, "p1 job reader", start_when=own, why="run after the job")
