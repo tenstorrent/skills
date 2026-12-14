@@ -3035,10 +3035,12 @@ def test_checks_cancel_ends_only_the_named_run_keeps_its_output_and_refuses_a_re
         (d / "checks.rc").write_text("killed\n")   # a --result probe that saw the SIGKILL stop: still the owner's cancel
         r = _ttp_run(p, "checks", "--result", str(d), env=_as(tid, rid))
         assert "cancelled: past its cap" in r.stdout and "again" not in r.stdout, r.stdout
+        assert cli._checks_phase(d) == "cancelled"
         info = json.loads((d2 / "checks.pid").read_text())
         (d2 / "checks.pid").write_text(json.dumps({**info, "started": "1"}))
         r = _ttp_run(p, "checks", "--cancel", str(d2), "--why", "stale", env=_as(tid, rid2))
         assert r.returncode == 3 and "nothing was signalled" in r.stderr and proc2.poll() is None, r.stderr
+        assert r.stderr.startswith("ttp checks --cancel: ") and "ttp detach --stop" not in r.stderr, r.stderr
         assert not (d2 / "checks.dropped").exists() and not (d2 / "checks.rc").exists()
     finally:
         _stop_checks_group(proc)

@@ -8871,10 +8871,12 @@ def _checks_phase(run_dir: Path) -> str:
         return ("cut_silent" if rec.get("silent_s") else "cut_wall_cap") if isinstance(rec, dict) else ""
     if rc is not None and (phase := cut()):
         return phase
+    if rc is not None and _checks_owner_cancelled(run_dir):   # whatever checks.rc holds: a probe may write killed first
+        return "cancelled"
     if rc == "killed":
         return "not_started" if detach.lost(rc_file).exists() else "dropped" if _checks_dropped(run_dir) else "killed"
     if rc is not None:
-        return "cancelled" if _checks_owner_cancelled(run_dir) else "finished"
+        return "finished"
     info = _read_checks_pid(run_dir)
     if fg := _checks_fg(run_dir, info):   # a newer foreground run answers, as in _checks_foreground
         info = fg
@@ -8960,7 +8962,7 @@ def _checks_cancel(target: str, why: str | None) -> int:
     if not (info := _read_checks_pid(run_dir)):
         print(f"ttp checks --cancel: run {run_dir.name} has no detached checks (checks.pid)", file=sys.stderr)
         return 3
-    code = _detach_stop_checks(run_dir / CHECKS_RC, f"cancelled: {why.strip()}")
+    code = _detach_stop_checks(run_dir / CHECKS_RC, f"cancelled: {why.strip()}", "ttp checks --cancel")
     if code == 0 and not (run_dir / CHECKS_RC).exists() and not _checks_elsewhere(info) and not _checks_alive(info) \
             and jobstop.may_stop(p, run_dir / CHECKS_RC, os.environ.get("TTP_TASK"), os.environ.get("TTP_RUN_ID"))[0]:
         _checks_drop(run_dir, why.strip(), status="cancelled")
@@ -11977,31 +11979,32 @@ def _detach_stop(what: str, given: str | None = None) -> int:
     return 0
 
 
-def _detach_stop_checks(rc: Path, given: str | None) -> int:
+def _detach_stop_checks(rc: Path, given: str | None, cmd: str = "ttp detach --stop") -> int:
     """`ttp detach --stop <run>/checks.rc`: stop the run's detached `ttp checks` (jobstop.stop_checks: the
     may_stop rule, then end_checks; a review precheck's folder counts as its code task's, jobstop.task_of).
     0 once stopped or when they no longer run, 1 when they still run, 2 outside a tt-project run or
-    precheck, 3 when refused. A sandboxed caller queues the stop for the daemon."""
+    precheck, 3 when refused (`cmd`, the command the caller ran, starts each refusal). A sandboxed caller queues
+    the stop for the daemon."""
     from . import jobstop
     from .push import _boxed
     run_dir = rc.parent
     # a run's folder (state/runs/<id>) or the daemon's review precheck (state/prechecks/t<task>-<head>)
     base = run_dir.parent.parent.parent if run_dir.parent.name in ("runs", "prechecks") else None
     if base is None or not (base / "state").is_dir():
-        print(f"ttp detach --stop: {rc} is not the checks of a tt-project run", file=sys.stderr)
+        print(f"{cmd}: {rc} is not the checks of a tt-project run", file=sys.stderr)
         return REFUSED_RC
     p = Project(base)
     caller, run = os.environ.get("TTP_TASK") or "", os.environ.get("TTP_RUN_ID") or ""
     if _boxed():
         ok, why = jobstop.may_stop(p, rc, caller, run)
         if not ok:
-            print(f"ttp detach --stop: {why}", file=sys.stderr)
+            print(f"{cmd}: {why}", file=sys.stderr)
             return 3
         jobstop.request(p, rc, caller, run, given)
         print(f"checks of run {run_dir.name}: queued; the daemon stops them within seconds ({why})")
         return 0
     code, text, _ = jobstop.stop_checks(p, run_dir, caller, run, given)
-    print(text if code != 3 else f"ttp detach --stop: {text}", file=sys.stderr if code == 3 else sys.stdout)
+    print(text if code != 3 else f"{cmd}: {text}", file=sys.stderr if code == 3 else sys.stdout)
     return code
 
 
@@ -18248,8 +18251,8 @@ def ttp_parser():
     s.add_argument("--result", metavar="RUN_DIR",
                    help="run nothing: exit 0 once a run's detached checks finished or died, 1 while they run; "
                         "prints its phase, its phases admission_wait and running with their start, and its limits. "
-                        "wall_cap_s counts from the first check command (extended by up to half while tests "
-                        "progress); the admission wait before it is not under the cap")
+                        "wall_cap_s counts from the first check command (extended while tests progress, by up to "
+                        "the share the phases line states); the admission wait before it is not under the cap")
     s.add_argument("--passed", action="store_true",
                    help="with --result: exit 0 only when they finished and passed, 1 when they failed, died "
                         "or still run (for an on_pass_cmd; a wait keeps plain --result)")
