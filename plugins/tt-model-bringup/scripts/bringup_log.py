@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime as dt
+import contextlib
 import fcntl
 import json
 import os
@@ -380,16 +381,25 @@ def cmd_devrun(args):
     user = os.environ.get('USER', 'user')
     lock_dir = Path(args.lock_dir or f'/localdev/{user}')
     lock_dir.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, TT_VISIBLE_DEVICES=str(args.device))
+    try:
+        devices = sorted({int(d) for d in str(args.device).split(',') if d.strip() != ''})
+    except ValueError:
+        raise SystemExit('--device takes an id or a comma-separated list of ids')
+    if not devices:
+        raise SystemExit('--device needs at least one id')
+    env = dict(os.environ, TT_VISIBLE_DEVICES=','.join(str(d) for d in devices))
     asked = time.time()
-    with open(lock_dir / f'ttdev{args.device}.lock', 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    # Locks are taken in ascending id order so two multi-device jobs cannot deadlock.
+    with contextlib.ExitStack() as stack:
+        for dev in devices:
+            lock = stack.enter_context(open(lock_dir / f'ttdev{dev}.lock', 'w'))
+            fcntl.flock(lock, fcntl.LOCK_EX)
         acquired = time.time()
         code = subprocess.call(command, env=env)
         released = time.time()
     if args.model_dir:
         append_event(args.model_dir, {'type': 'device_run', 'stage': args.stage, 'text': ' '.join(command)[:200],
-                                      'num': {'device': args.device, 'wait_seconds': round(acquired - asked, 1),
+                                      'num': {'device': devices[0], 'n_devices': len(devices), 'wait_seconds': round(acquired - asked, 1),
                                               'hold_seconds': round(released - acquired, 1), 'exit_code': code}})
         render(args.model_dir)
     return code
@@ -445,8 +455,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--stage'); p.add_argument('--since'); p.add_argument('--until'); p.add_argument('--label')
     p.set_defaults(func=cmd_ingest)
 
-    p = sub.add_parser('devrun', help='run a command on one device under its per-device lock and log it')
-    p.add_argument('--device', type=int, required=True)
+    p = sub.add_parser('devrun', help='run a command on one or more devices under their per-device locks and log it')
+    p.add_argument('--device', required=True, help='device id, or comma-separated ids for a multi-chip run (all locks held)')
     p.add_argument('--model-dir')
     p.add_argument('--stage')
     p.add_argument('--lock-dir', help='default /localdev/$USER')

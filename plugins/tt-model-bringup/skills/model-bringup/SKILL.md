@@ -151,6 +151,9 @@ affected cases on the final implementation; reuse unaffected evidence. Start dia
 with an op or representative layer, but preserve the stage's required full-model and
 serving acceptance checks. Do not add a full boundary sweep or long soak by default.
 
+Without Codex, run the same goals unattended with Claude Code through
+[`claude_multigoal.py`](references/claude-unattended.md).
+
 For an unattended Codex run, install [requirements.txt](../../requirements.txt) in the active
 Python environment, or provide `--codex-bin` for an existing Codex with goals/app-server support.
 The templates authorize skill-requested subagents. Inspect the full expanded goals and execution
