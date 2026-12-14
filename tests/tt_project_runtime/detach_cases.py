@@ -3049,6 +3049,13 @@ def test_checks_cancel_ends_only_the_named_run_keeps_its_output_and_refuses_a_re
         assert r.returncode == 3 and "nothing was signalled" in r.stderr and proc2.poll() is None, r.stderr
         assert r.stderr.startswith("ttp checks --cancel: ") and "ttp detach --stop" not in r.stderr, r.stderr
         assert not (d2 / "checks.dropped").exists() and not (d2 / "checks.rc").exists()
+        d3, rid3, proc3 = _json_checks_run(p, tid, str(nxt + 2))   # ended before the cancel, no exit code left
+        _stop_checks_group(proc3)
+        r = _ttp_run(p, "checks", "--cancel", str(rid3), "--why", "never finished", env=_as(tid, rid3))
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        line = _cancel_receipt(d3)
+        assert line.count("cancelled") == 1 and "`ttp checks --cancel`" in line and "never finished" in line, line
+        assert "ttp detach --stop" not in line and cli._checks_phase(d3) == "cancelled", line
     finally:
         _stop_checks_group(proc)
         _stop_checks_group(proc2)
