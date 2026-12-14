@@ -1848,7 +1848,8 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We cannot run it on device; the CPU run has no NaNs.", "We cannot run it on device; no mismatch against CPU.",
                  "We cannot run it on device; no errors either way.", "On CPU it matches and we cannot run it on device.",
                  "The CPU run is clean and we cannot run it on device.", "We cannot run it on device. Re ran on CPU.",
-                 "We cannot run it on device; we have the CPU run.", "It cannot run on the device.", "That is not possible."):
+                 "We cannot run it on device; we have the CPU run.", "It cannot run on the device.", "That is not possible.",
+                 "We cannot run it on device; we only have a CPU run.", "We cannot run it on device: the box only has a CPU run."):
         assert not ackwait.closed(text), text
         assert ackwait.handoff({"spec": text, "fp": "c" * 16}, "peer", "abc")["status"] == "done", text
 

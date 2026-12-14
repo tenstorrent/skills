@@ -114,12 +114,13 @@ _CLAUSE_RE = re.compile(r"[,;:.!?\n]+|(?=\b(?:because|since|as|so|without|given|
 _PLACE = r"here|there|on device|(?:on|in|at) (?:this|our|the) (?:project|box|machine|host|side|device|hardware)"
 _BARE_TAIL_RE = re.compile(r"(?:\s+(?:it|this|that|(?:the|this|that|your|such an?) (?:request|task|capability|job)))?"
                            rf"(?:\s+(?:{_PLACE}))?\s*", re.I)
-_KIT = r"(?:(?:such|cpu|gpu|\d+x) )?(?:device|hardware|card|chip|cpu|gpu|memory|board|run|path|\w*\d\w*)s?"
+_KIT = r"(?:(?:such|cpu|gpu|\d+x) )?(?:device|hardware|card|chip|cpu|gpu|memory|board|\w*\d\w*)s?"
 _LACKED = rf"(?:{_KIT}|support|way to \w+ (?:it|this|that))"
 _LACK_RE = re.compile(rf"\s*(?:(?:because|since|as|so|given|due to) )?(?:no|sorry|unfortunately|thanks?|thank you|"
                       rf"(?:we|i|it|(?:the|this|our|these) (?:project|box|machine|host|side|{_KIT})(?: here)?) (?:currently )?"
-                      rf"(?:only (?:has|have|supports?)(?: an?)?|(?:has|have|supports?) (?:no|only(?: an?)?)|"
+                      rf"(?:(?:only (?:has|have)(?: an?)?|(?:has|have|supports?) (?:no|only(?: an?)?)|"
                       rf"(?:lacks?|do(?:es)?(?: not|n't) have)(?: an?| the| any)?) {_LACKED}|"
+                      rf"only supports? (?:cpu |gpu )?runs)|"
                       rf"no {_LACKED}(?: for (?:it|this|that))?(?: exists)?|without (?:an? |any )?{_KIT}|"
                       rf"(?:please )?ask (?:another|a different) project(?: instead)?)(?: (?:{_PLACE}))?\s*", re.I)
 # What may stand before a refusal in its own clause: a joining word and the replier as its subject ("so we", "this
@@ -139,7 +140,7 @@ def closed(text: str) -> bool:
     a status line saying so, or (nothing still to come) a decline or withdrawal of the request, or a close
     followed at once by "without a run or result", in the first sentence of the reply or of a part after only
     a preamble (_PREAMBLE_RE: a reply leads with its verdict, and a decline after a result is about
-    something else), negated nowhere in its clause nor by a "No"/"Not" after it. A close beside a
+    something else), negated nowhere in its clause nor (but a refusal) by a "No"/"Not" after it. A close beside a
     result ("done, closing the request") is that result."""
     from .settinghold import SENTENCE_END
     text = _REPLY_MARK_RE.sub("", own_words(text))
@@ -164,7 +165,7 @@ def closed(text: str) -> bool:
             continue
         tail = re.split(r"[:,]", first[(no_run or m).end():], 1)[0]
         # a refusal is negated only in its own clause ("No, we cannot do this" refuses), and what follows it gives
-        # its reason ("because the box has no such chip", "No device here supports it")
+        # its reason ("because the box has no such chip")
         before = re.split(r"[,;:]", first[:m.start()])[-1] if refusal else first[:m.start()]
         if not (_NEGATION.search(before) or not refusal and (
                 _NEGATION.search(tail) or re.search(r"(?:^|[.!?;\n])\s*(?:no|not)\b", rest, re.I))):
