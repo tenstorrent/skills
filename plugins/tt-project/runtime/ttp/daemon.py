@@ -4391,7 +4391,7 @@ class Daemon:
                                 if session_mode == "new" else
                                 coordsession.restore(self.p, state, session_prompt.get("cached") or "", agent=agent,
                                                      room=int(coordsession.compact_target(
-                                                         self.cfg, state, model, compactturn.after_answer(self.cfg))
+                                                         self.cfg, state, model, prov.after_answer)
                                                               * coordsession.RESTORE_SHARE * CHARS_PER_TOKEN)))
                         prompt = lead + "\n\n" + prompt
                         pending = {k: v[0] for k, v in coordsession.memory_view(self.p).items()}

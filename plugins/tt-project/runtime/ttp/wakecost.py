@@ -214,10 +214,9 @@ def cold_cap(cfg: dict, db, runs_dir, session_state: dict, current: dict | None,
     usd = wake_usd(cfg)
     rate = None
     if usd > 0:
-        window = wakes(db, runs_dir, current, COLD_DAY_WAKES, time.time() - COLD_DAY_S, tools=False)
-        if len(window) <= COLD_MIN_WAKES:   # a day too quiet to judge: the last WINDOW wakes, however old
-            window = wakes(db, runs_dir, current, WINDOW, tools=False)
-        rate = cold_rate(window)
+        rate = cold_rate(wakes(db, runs_dir, current, COLD_DAY_WAKES, time.time() - COLD_DAY_S, tools=False))
+        if rate is None:   # a day too quiet to judge: the last WINDOW wakes, however old
+            rate = cold_rate(wakes(db, runs_dir, current, WINDOW, tools=False))
     if rate is None or rate < COLD_RATE:
         st.pop("cold_cap_tokens", None)
         return st
