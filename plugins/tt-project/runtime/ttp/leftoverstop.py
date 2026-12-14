@@ -1,9 +1,11 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
 """End the leftover processes of a task that has ended (done, failed, cancelled, exhausted), such as a
-test script its run started that still holds a checks slot or a `ttp lock` lane.
+test script its run started that still holds a checks slot or a `ttp lock` lane. On request only
+(`ttp leftover-procs --stop`, stop()), also the processes a waiting task (no run running) left behind: the
+daemon's own passes leave a waiting task's processes alone, since its driver may be one.
 
-A process is a not-running task's own only when all of these hold (attributed()): it runs as this user; its
+A process is an ended task's own only when all of these hold (attributed()): it runs as this user; its
 environment carries what the daemon set when it started the task's run, this project's TTP_PROJECT, the
 task's TTP_TASK and a TTP_RUN_DIR that is one of the task's own recorded runs (runs.dir), or the
 check-run folder `ttp checks` gave its commands, whose owner.json names that run's checks.pid; and no
@@ -174,16 +176,17 @@ def _task_runs(p: Project, task: int) -> tuple[set[str], bool]:
     return {_real(r["dir"]) for r in rows if r["dir"]}, any(r["status"] == "running" for r in rows)
 
 
-def _running(p: Project, task: int, status: str) -> tuple[set[str], bool]:
-    """(the task's recorded run dirs, whether it is running now: a run of it is running or its status says
-    so). A task that is not running has no live run to own its processes, ended or waiting."""
+def _running(p: Project, task: int, status: str, ended_only: bool) -> tuple[set[str], bool]:
+    """(the task's recorded run dirs, whether its processes are still its own: a run of it is running, its
+    status says so, or `ended_only` and it has not ended). A waiting task with no run running keeps
+    processes only the daemon's own rules (ended_only) leave alone; a stop on request may end them."""
     dirs, running = _task_runs(p, task)
-    return dirs, running or status == "running"
+    return dirs, running or status == "running" or (ended_only and status not in ENDED)
 
 
-def why_not(p: Project, task: int, pid: int, guarded: set[int] | None = None) -> str | None:
-    """None when live process `pid` is task `task`'s own to stop (the module's rules, the task not
-    running), else why not."""
+def why_not(p: Project, task: int, pid: int, guarded: set[int] | None = None, ended_only: bool = True) -> str | None:
+    """None when live process `pid` is task `task`'s own to stop (the module's rules, the task ended, or
+    with ended_only off, merely not running), else why not."""
     if _start(pid) is None:
         return "gone"
     if _uid(pid) != os.getuid():
@@ -201,9 +204,9 @@ def why_not(p: Project, task: int, pid: int, guarded: set[int] | None = None) ->
     row = p.db.one("SELECT status FROM tasks WHERE id=?", (int(task),))
     if not row:
         return f"no task #{task} in this project"
-    dirs, running = _running(p, task, row["status"])
+    dirs, running = _running(p, task, row["status"], ended_only)
     if running:
-        return f"task #{task} is running: its processes are its own to stop"
+        return f"task #{task} is {row['status'] if row['status'] not in ENDED else 'running a run'}: not ended"
     if _run_of(p, env["TTP_RUN_DIR"]) not in dirs:
         return f"its run dir is none of task #{task}'s recorded runs: not attributable"
     if pid in (guarded if guarded is not None else _guarded(p)):
@@ -288,7 +291,8 @@ def _uid_pids() -> list[int]:
     return [n for n in names if _uid(n) == me]
 
 
-def task_procs(p: Project, task: int, pids=None, guarded: set[int] | None = None) -> tuple[list[dict], list[dict]]:
+def task_procs(p: Project, task: int, pids=None, guarded: set[int] | None = None,
+               ended_only: bool = True) -> tuple[list[dict], list[dict]]:
     """(the task's own live processes, as {pid, start, cmd}; refusals, as {pid, why}). With `pids`, only
     those, each refused unless it is; else every live process of this user whose environment names the task."""
     guarded = _guarded(p) if guarded is None else guarded
@@ -300,7 +304,7 @@ def task_procs(p: Project, task: int, pids=None, guarded: set[int] | None = None
         cand = [int(x) for x in pids]
     own, refused = [], []
     for pid in cand:
-        why = why_not(p, task, pid, guarded)
+        why = why_not(p, task, pid, guarded, ended_only)
         if why == "gone" and pids is None:
             continue
         if why:
@@ -381,11 +385,11 @@ def stop(p: Project, task: int, pids=None, by: str = "ttp leftover-procs --stop"
     row = p.db.one("SELECT status FROM tasks WHERE id=?", (int(task),))
     if not row:
         return {"stopped": [], "refused": [], "error": f"no task #{task} in this project"}
-    if _running(p, task, row["status"])[1]:
+    if _running(p, task, row["status"], False)[1]:
         return {"stopped": [], "refused": [], "error": f"task #{task} is {row['status']}"
                 ": a running task's processes are its own to stop"}
     guarded = _guarded(p)
-    own, refused = task_procs(p, task, pids, guarded)
+    own, refused = task_procs(p, task, pids, guarded, ended_only=False)
     if pids is not None:
         for t in refused:
             if (t["why"] == DETACHED_REFUSAL and (rc := (_read_env(t["pid"]) or {}).get(jobstop.JOB_ENV))

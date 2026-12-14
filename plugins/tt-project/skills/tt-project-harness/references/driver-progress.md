@@ -51,7 +51,7 @@ A driver started some other way (`setsid` and a pid file, a project's own launch
 - Each live pid must run as you, carry the task's own `TTP_TASK` and the project's `TTP_PROJECT` in its environment, and still be the recorded process (its start token, else started no later than the file was last written). The caller, its ancestors, running workers and a process holding a lock slot for another holder are refused.
 - It sends SIGTERM, then SIGKILL after 10 s, only to the listed pids (their children are not looked up). A pid that is gone is skipped. Any refusal refuses the whole file (exit 3) and stops nothing. The command is Linux-only: it reads `/proc` for the pids' identity and start, so a host without `/proc` (macOS) refuses every listed pid as unreadable and stops nothing.
 
-## Ending an ended task's leftovers
+## Ending a task's leftovers
 
 `ttp leftover-procs --stop <task> [--pid N ...]` ends what a task with no run running (done, failed, cancelled or waiting) left behind, such as a test script still holding a checks slot or a lane. It stops only processes it can attribute to that task from what the harness set when the run started: your user, this project's `TTP_PROJECT`, the task's `TTP_TASK` and a `TTP_RUN_DIR` of one of its runs. A running task's, another task's, project's or user's process, a `ttp detach` job's, one using a device, and any without those markers are refused (exit 2). It never stops the daemon. A `ttp checks` command counts as its task's, and a stopped process-group leader takes its group with it unless a member is protected or not the task's (then only the leader goes, exit 2). It prints each pid stopped and the locks freed. The daemon does the same by itself once such processes are the only ones holding a lock.
 

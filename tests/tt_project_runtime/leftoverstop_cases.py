@@ -211,8 +211,9 @@ def test_stop_route_ends_an_ended_task_s_leftovers_and_refuses_what_it_cannot_at
 
 def test_stop_route_ends_the_leftovers_of_a_task_that_waits_with_no_run_running(env, tmp_path, capsys, monkeypatch):
     """A queued task whose only run ended still has no run to own a process it left behind: the route
-    stops it and the daemon's self-watch rules (why_not) agree. A task whose status says running keeps its
-    processes even when no run row is running yet."""
+    stops it, while the daemon's own rules (why_not by default: self-watch, sweep) leave a waiting task's
+    processes alone, its driver may be one. A task whose status says running keeps its processes even when
+    no run row is running yet."""
     from ttp import cli, leftoverstop
     p = make(env)
     monkeypatch.chdir(p.root)
@@ -221,8 +222,9 @@ def test_stop_route_ends_the_leftovers_of_a_task_that_waits_with_no_run_running(
     left = _ls_spawn(tmp_path, p.state / "locks" / "w.0.lock", _ls_marks(p, waiting, wait_dir), "w")
     mine = _ls_spawn(tmp_path, p.state / "locks" / "s.0.lock", _ls_marks(p, starting, start_dir), "s")
     try:
-        assert leftoverstop.why_not(p, waiting, left.pid) is None
-        assert "is running" in leftoverstop.why_not(p, starting, mine.pid)
+        assert "queued: not ended" in leftoverstop.why_not(p, waiting, left.pid)
+        assert leftoverstop.why_not(p, waiting, left.pid, ended_only=False) is None
+        assert "not ended" in leftoverstop.why_not(p, starting, mine.pid, ended_only=False)
         with pytest.raises(SystemExit) as e:
             cli.main(["leftover-procs", "--stop", str(starting)])
         assert e.value.code == 2 and "a running task's processes are its own" in capsys.readouterr().err
