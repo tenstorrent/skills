@@ -23,6 +23,10 @@ from typing import Any, Callable
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from environment import ROOT, DEPENDENCY_SKILLS, dependency_root, environment
 from telemetry_hooks import load_telemetry
+from bringup_isolation import verify_run_isolation
+from check_model_contract import (
+    ContractError, load_contract, validate_reference_checkout, validate_weight_identity,
+)
 
 
 MAX_GOAL_OBJECTIVE_CHARS = 4_000
@@ -240,6 +244,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("prompt_files", nargs="+", type=pathlib.Path)
     parser.add_argument("--repo", type=pathlib.Path, default=pathlib.Path.cwd())
+    parser.add_argument("--bringup-contract", type=pathlib.Path,
+                        help="Model contract. Defaults to MODEL_DIR/doc/model_contract.json when present.")
     parser.add_argument("--codex-home", type=pathlib.Path)
     parser.add_argument(
         "--codex-bin",
@@ -1300,9 +1306,31 @@ def main() -> int:
     )
     if model_dir and replacement_value(replacements, "MODEL_DIR") is None:
         replacements.append(("MODEL_DIR", model_dir))
+    recorded = manifest_values.get("bringup_contract")
+    contract_path = args.bringup_contract or (pathlib.Path(recorded) if recorded else None)
+    if contract_path is None and model_dir:
+        candidate = repo / model_dir / "doc/model_contract.json"
+        if candidate.exists() or candidate.is_symlink():
+            contract_path = candidate
+    if contract_path is not None:
+        contract_path = (repo / contract_path).resolve()
+        try:
+            if recorded and contract_path != pathlib.Path(recorded):
+                raise ContractError("resume requires the originally recorded model contract")
+            contract = load_contract(contract_path)
+            if not args.dry_run:
+                verify_run_isolation(contract, repo)
+            if contract["model"]["category"] == "vision":
+                validate_reference_checkout(contract, repo)
+                validate_weight_identity(contract, repo)
+        except (ContractError, OSError) as exc:
+            print(f"Model bring-up rejected: {exc}", file=sys.stderr)
+            return 2
     codex_bin = (args.codex_bin or "codex") if args.dry_run else resolve_codex_bin(args.codex_bin)
     if args.resume_stage is None:
         write_manifest_header(manifest, repo, home, codex_bin, args, replacements, model_dir)
+        if contract_path is not None:
+            append_manifest(manifest, [f"bringup_contract={contract_path}"])
     elif model_dir and not manifest_values.get("model_dir"):
         append_manifest(manifest, [f"model_dir={model_dir}"])
 
