@@ -22,15 +22,18 @@ from . import alerts, machines, relay
 KEY = "credential_classes"
 KINDS = {"box_local": "a key or credential made on or for the box itself, never copied from another machine"}
 BOX_TAGS = ("serving",)
-# A box-local key is "keys" with no qualifier of another kind (a gateway, deploy, access, api, signing, license or
-# shared key is another class), and no other class of credential the held rule (relay.held_match) finds, no account,
-# no copy.
+# A box-local key is a key whose qualifier is one of _OK_KEYS (or none), with no other class of credential the held
+# rule (relay.held_match) or _OTHER finds anywhere in the text (an account, a gateway, deploy or shared key, an
+# owner's or laptop's key), and no copy.
 _KEY = re.compile(r"(?:([\w'-]+)\s+)?\bkeys?\b", re.I)
-_OTHER_KEYS = {"gateway", "deploy", "deployment", "access", "api", "signing", "license", "licence", "shared", "team",
-               "org", "company", "master", "root", "cloud", "service", "registry", "vendor"}
+_OK_KEYS = {"a", "an", "the", "its", "own", "new", "ssh", "host", "tls", "filter", "test", "box-local", "local",
+            "serving", "box", "boxes", "create", "make", "generate", "mint", "add", "install", "use", "provision",
+            "and", "or", "more", "of", "any", "these", "those", "their", "box's", "needs", "need", "keys", "key"}
 _CRED = re.compile(r"\bcredentials?\b", re.I)
-_ACCOUNTS = re.compile(r"\b(?:git ?hub|gh|git ?lab|hugging ?face|hf|anthropic|claude|openai|aws|gcp|azure|"
-                       r"cloud (?:account|token|credential|key)s?|personal|accounts?|vendors?|slack|jira)\b", re.I)
+_OTHER = re.compile(r"\b(?:git ?hub|gh|git ?lab|hugging ?face|hf|anthropic|claude|openai|aws|gcp|azure|"
+                    r"cloud|personal|accounts?|vendors?|slack|jira|gateway|deploy\w*|access|api|signing|licen[cs]es?|"
+                    r"shared|team|org|company|master|root|registry|service|my|mine|laptops?|human)\b|\b(?:owner|user)'s",
+                    re.I)
 _COPY = re.compile(r"\b(?:cop(?:y|ies|ied|ying)|sync\w*|transfer\w*|forward\w*|mov(?:e|ed|es|ing)|mirror\w*)\b", re.I)
 
 
@@ -38,13 +41,13 @@ def screen(text: str) -> str:
     """Why `text` goes beyond a box-local key (another class of credential, money, or a copy between
     machines), else ""."""
     for m in _KEY.finditer(text):
-        if m[1] and m[1].lower() in _OTHER_KEYS:
+        if m[1] and m[1].lower() not in _OK_KEYS:
             return f"\"{m[0]}\" is another kind of key than a box-local one"
     cls, words = relay.held_match(_KEY.sub(" ", _CRED.sub(" ", text)))
     if cls:
         return f"\"{words}\" is {relay.HELD[cls]}, not a box-local key"
-    if m := _ACCOUNTS.search(text):
-        return f"\"{m[0]}\" is an account's credential, not a box-local key"
+    if m := _OTHER.search(text):
+        return f"\"{m[0]}\" is another class of credential or an owner's key, not a box-local one"
     if m := _COPY.search(text):
         return f"\"{m[0]}\" copies between machines, which a box-local class never covers"
     return ""
@@ -86,12 +89,18 @@ def covered_boxes(db, kind: str = "box_local") -> frozenset[str]:
     return frozenset(b for b in known if standing(db, b, kind, known))
 
 
+def named(text: str, names: set[str], known: dict | None = None) -> set[str]:
+    """The lower-case boxes `text` names: `names` (the scope names the caller found) and every registry box in it."""
+    known = machines.load() if known is None else known
+    return names | {b.lower() for b in known if re.search(rf"(?<![\w-]){re.escape(b)}(?![\w-])", text, re.I)}
+
+
 def member(db, text: str, names: set[str]) -> bool:
-    """Whether `text`, naming the boxes `names` (lower case, none: any box), is a box-local key step that a
+    """Whether `text`, naming the boxes `names` (the caller's scope names), is a box-local key step that a
     standing class covers (the hard gate (c) of relay.HELD does not hold it): a key step that goes no further
-    (keys_only), and every box it names is covered."""
+    (keys_only), naming only covered boxes."""
     covered = {b.lower() for b in covered_boxes(db)}
-    return keys_only(text) and bool(covered) and names <= covered
+    return keys_only(text) and bool(covered) and named(text, names) <= covered
 
 
 def answered(db, facts, text: str = "", names: set[str] = frozenset(), known: dict | None = None) -> str:
@@ -104,7 +113,7 @@ def answered(db, facts, text: str = "", names: set[str] = frozenset(), known: di
                     "it can be checked against it (kind `other` when it is no box-local key)")
         return ""
     rec = standing(db, str(facts.get("box") or ""), str(facts.get("kind") or ""), known)
-    if not rec or not keys_only(text) or not names <= {str(facts.get("box") or "").lower()}:
+    if not rec or not keys_only(text) or named(text, names, known) != {str(facts.get("box") or "").lower()}:
         return ""
     return (f"the owner answered this class ({rec['cite']}: \"{rec['words']}\"): {KINDS[rec['credential']]}, on any "
             f"box tagged {rec['boxes']}, and {facts['box']} is one. Proceed with the step from a task, memory_add "

@@ -167,7 +167,10 @@ def test_the_hard_gate_does_not_hold_a_key_step_of_a_standing_class_on_the_owner
     src = {"msg": mid, "quote": "it gets the ssh key and credentials it needs to serve"}
     base = {"type": "charter_update", "section": "Restrictions", "excepts": _CLASS_CLAUSE, "source": src}
     for text in ("Workers may create the ssh key and credentials box-n1 needs to serve.",
-                 "Workers may create the ssh key and a GitHub token box-s1 needs to serve."):
+                 "Workers may create the ssh key and a GitHub token box-s1 needs to serve.",
+                 "Workers may create the gateway and serving keys box-s1 needs to serve.",
+                 "Workers may create the openrouter key box-s1 needs to serve.",
+                 "Workers may install the owner's laptop ssh key on box-s1 so it can serve."):
         err = coord.apply(p, [{**base, "text": text}], turn=5, messages=[mid])
         assert len(err) == 1 and p.charter_path.read_text().count("Workers may create") == 1, (text, err)
     ok = {**base, "text": "Workers may create the ssh key and credentials box-s1 needs to serve."}
@@ -204,3 +207,6 @@ def test_the_owners_key_words_pass_both_gates_without_a_box_named_by_the_order(e
     elsewhere = {"type": "ask_user", "text": "May I create an ssh key on box-n1?", "blocking": "human",
                  "credential": {"kind": "box_local", "box": "box-s1"}}
     assert "answered this class" not in " ".join(coord.apply(p, [elsewhere], turn=5))
+    machines.add("gpuhost", tags="device")
+    plain = {**elsewhere, "text": "May I create an ssh key on gpuhost?"}
+    assert "answered this class" not in " ".join(coord.apply(p, [plain], turn=6)), "a plain hostname outside the class"
