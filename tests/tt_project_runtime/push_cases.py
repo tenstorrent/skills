@@ -12956,7 +12956,6 @@ def test_a_review_approved_at_run_end_asks_the_remote_before_the_transaction_nev
     s = _pq(env, monkeypatch)
     s.p.db.update_task(s.code, labels=json.dumps(["pr_branch:feature/x"]))   # the remote has no such branch
     pushq._remote_seen.clear()
-    pushq._remote_seen.clear()
     asked, real = [], pushq._git
 
     def git(p, *args, **kw):
