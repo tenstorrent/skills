@@ -1432,12 +1432,12 @@ def test_post_land_drive_budget_releases_slot_and_retries_spill(env, tmp_path, m
         slot = Slot()
         slot.record = checkcap.record_wait(p.state, p.name, None, granted, granted)
         return slot
-    def run_one(command, repo, env, say, seen, **kwargs):
-        if kwargs.get("slot_stop") is None:
+    def run_one(command, repo, env, say, seen, slot_stop=None):
+        if slot_stop is None:
             seen.update(rc=0, text=_PL_PASS)
             return 0
         load[0], clock[0] = later_load, clock[0] + 100.0
-        stop = kwargs["slot_stop"]()
+        stop = slot_stop()
         assert ("slot budget" in stop) if later_load else not stop
         checkcap.record_held(p.state, {"grant_id": "missing"}, 1)
         os.replace(p.state / checkcap.WAITS_LOG, p.state / checkcap.WAITS_OLD)
