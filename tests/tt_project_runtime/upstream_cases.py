@@ -1790,8 +1790,7 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We cannot support this; please ask another project instead.",
                  "[1/2] Acknowledged.\n[2/2] We cannot run this here.", "We cannot run this: the box has no N300s.",
                  "We cannot run this, the n150s here lack the memory.", "We cannot run that: no 8x T3K here.",
-                 "We cannot run this; we currently have no device.",
-                 "Cannot run that: no device. Ran it before on another project."):
+                 "We cannot run this; we currently have no device.", "Sorry, we cannot handle this request."):
         assert ackwait.terminal(text) is True and ackwait.closed(text), text
     # a refusal with more to come, a negated one, or one about something else after a result is no decline
     for text in ("I cannot run it yet; a result follows once the box is back.", "We cannot do this now, will retry later.",
@@ -1808,7 +1807,14 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We cannot run it today; retrying tomorrow.", "Not possible today, rerunning tomorrow.",
                  "We cannot do this before Friday.", "We cannot run it this week.",
                  "Cannot run this on Monday; Tuesday works.", "We cannot help with this at the moment.",
-                 "We cannot run it next week.", "We cannot run it before the card is back."):
+                 "We cannot run it next week.", "We cannot run it before the card is back.",
+                 "We cannot run it in the next 2 days.", "We cannot run it: the queue is full, try again in 2 days.",
+                 "We cannot run it for a while, the lab is closed.", "We cannot run this for another week or two.",
+                 "We cannot run this while the card is down.", "We cannot run it during the freeze.",
+                 "We cannot run it this sprint.", "We cannot take on this request this quarter.",
+                 "We cannot run it at present.", "We cannot run this before Christmas.",
+                 "We cannot run this: the box is down.", "We cannot run this: no device after the move.",
+                 "Cannot run that: no device. Ran it before on another project."):
         assert ackwait.terminal(text) is False and not ackwait.closed(text), text
     # a refusal of one route beside a result is that result, settled as asked
     for text in ("Passed: 41 s. We cannot run the extra rerun.", "Can't run on hardware; ran it in sim: passed.",
@@ -1821,7 +1827,12 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "I cannot run that on device, the CPU reference gives 0.98 PCC.",
                  "We cannot run the full model, the subset gives 95% accuracy.",
                  "Can't run it on device; on CPU it ran in 41s.", "We cannot run the big model; the small one: 120 tokens/s.",
-                 "We cannot run the full model; the subset took 2 hours."):
+                 "We cannot run the full model; the subset took 2 hours.",
+                 "We cannot run the full model; subset accuracy 0.95.",
+                 "We cannot run the full model; the subset reached 76.1 top-1 accuracy.",
+                 "We cannot run the full model; subset loss 0.42.", "We cannot run the full model; the subset works.",
+                 "We cannot run the full sweep; I ran the subset and it matches the reference.",
+                 "Cannot run on device; on CPU the output looks correct."):
         assert not ackwait.closed(text), text
         assert ackwait.handoff({"spec": text, "fp": "c" * 16}, "peer", "abc")["status"] == "done", text
 

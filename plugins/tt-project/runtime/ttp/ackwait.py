@@ -94,16 +94,27 @@ _TO_COME_RE = re.compile(r"\b(?:follows?|to come|yet|first|queued|once|later|soo
                          r"now|will(?! not| never))\b|'ll\b", re.I)
 _NO_RUN_RE = re.compile(r"\s*,?\s*(?:\w+\s+){0,3}?without (?:a |any )?(?:run|result|measurement)s?\b", re.I)
 # What leaves a refusal open: a question back, an offer, a condition, a time bound or a retry ("not today",
-# "not this week", "rerunning tomorrow").
-_OPEN_RE = re.compile(r"\?|\b(?:but|until|unless|if|happy to|today|tonight|tomorrow|(?:this|next) (?:week|month)|"
-                      r"before (?:the|a|my|our|your)|at the moment|"
-                      r"right now|(?:mon|tues|wednes|thurs|fri|satur|sun)day|weekend|"
-                      r"re(?:try|tries|trying|tried|run|runs|running))\b|\b(?:i|we) (?:can|could) (?!not\b)", re.I)
-# A result: a terminal word or a measured value ("0.99 PCC", "12.3 ms/iter", "41 s", "40/41"), never a card name
-# or count ("N300s", "8x").
-_RESULT_RE = re.compile(_TERMINAL_RE.pattern + r"|(?<![\w.])\d+(?:\.\d+)?\s*(?:%|(?:[mnuµ]?s|min(?:ute)?s?|h(?:ours?|rs?)?|pcc|fps|"
-                        r"t(?:ok(?:ens)?)?/s)\b)|\bpcc\b|(?<![\[\w])\d+/\d+\b(?!\])", re.I)
+# "not this sprint", "rerunning tomorrow").
+_OPEN_RE = re.compile(r"\?|\b(?:but|until|unless|if|while|during|before|after|next|happy to|to(?:day|night|morrow)|"
+                      r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:minute|hour|day|week(?:end)?|month|quarter|sprint|"
+                      r"year)s?|at (?:the )?(?:moment|present)|re(?:try|tries|trying|tried|run|runs|running))\b|"
+                      r"\b(?:i|we) (?:can|could) (?!not\b)", re.I)
+# A result: a terminal word or a measured value ("0.99 PCC", "12.3 ms/iter", "41s", "subset loss 0.42", "40/41"), never
+# a card name or count ("N300s", "8x") nor a part tag ("[1/2]").
+_RESULT_RE = re.compile(_TERMINAL_RE.pattern + r"|(?<![\w.\[/])\d+(?:\.\d+)?(?:\s*(?:%|(?:[mnuµ]?s|min(?:ute)?s?|h(?:ours?|rs?)?|"
+                        r"pcc|fps|t(?:ok(?:ens)?)?/s)\b)|(?![\w/\]]))|\bpcc\b|"
+                        r"(?<![\[\w])\d+/\d+\b(?!\])", re.I)
 _OTHER_ROUTE_RE = re.compile(r"\b(?:only|instead)\b", re.I)
+# A refusal declines only bare: its own clause names at most what and where ("cannot run this here", "not possible on
+# this project"), and each other clause gives its reason ("the box has no such chip") or is a courtesy. Anything more
+# (a time, a condition, a number, another route, a sentence that is neither) may be a deferral or a result: in doubt,
+# not terminal.
+_CLAUSE_RE = re.compile(r"[,;:.!?\n]+|(?=\b(?:because|since|as|so|without|given|due to)\b)", re.I)
+_BARE_TAIL_RE = re.compile(r"(?:\s+(?:it|this|that|(?:the|this|that|your|such an?) (?:request|task|capability|job)))?"
+                           r"(?:\s+(?:here|there|on device|(?:on|in|at) (?:this|our|the) (?:project|box|machine|host|side|"
+                           r"device|hardware)))?\s*", re.I)
+_REASON_RE = re.compile(r"\b(?:no|not|never|none|nothing|nor|without|only|instead|lack\w*|missing|sorry|unfortunately|"
+                        r"thanks?|thank you)\b|n't\b", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
 _PART_TAG_RE = re.compile(r"^\s*\[\d+/\d+\]\s*")
 # A part that says nothing yet: blank, a bare acknowledgement, or a short "re <ref>" heading.
@@ -135,11 +146,7 @@ def closed(text: str) -> bool:
         rest = "\n".join([line[end.end():] if end else ""] + lines[i + 1:])
         m = _CLOSED_RE.search(first)
         no_run = m and _NO_RUN_RE.match(first, m.end())
-        # a refusal beside a result ("can't run it on the device; in sim it passed"), or one left open is no decline,
-        # nor one naming another route in its own clause ("only the CPU reference"; a reason after its colon may say
-        # what a project only has)
-        refusal = m and m["refusal"] and not (_RESULT_RE.search(text) or _OPEN_RE.search(text)
-                                              or _OTHER_ROUTE_RE.search(first[m.start():].split(":")[0]))
+        refusal = m and m["refusal"] and _bare_refusal(text, first, m, rest)
         if not m or not (no_run or refusal or re.search(r"declin|withdr", m.group(0), re.I)):
             continue
         tail = re.split(r"[:,]", first[(no_run or m).end():], 1)[0]
@@ -150,6 +157,16 @@ def closed(text: str) -> bool:
                 _NEGATION.search(tail) or re.search(r"(?:^|[.!?;\n])\s*(?:no|not)\b", rest, re.I))):
             return True
     return False
+
+
+def _bare_refusal(text: str, first: str, m: re.Match, rest: str) -> bool:
+    """Whether refusal `m` in sentence `first` of reply `text` (`rest` follows it) is bare (_BARE_TAIL_RE), no route
+    named in its own sentence ("only the CPU reference"; a reason after its colon may say what a project only has)."""
+    if _RESULT_RE.search(text) or _OPEN_RE.search(text) or _OTHER_ROUTE_RE.search(first[m.start():].split(":")[0]):
+        return False
+    tail, *after = _CLAUSE_RE.split(first[m.end():] + "\n" + rest)
+    others = after + _CLAUSE_RE.split(first[:m.start()])[:-1]
+    return bool(_BARE_TAIL_RE.fullmatch(tail)) and all(_REASON_RE.search(c) or _PREAMBLE_RE.match(c) for c in others)
 
 
 _FACTS_RE = re.compile(r"\s*\[facts at send time from ", re.I)
