@@ -3288,33 +3288,39 @@ def _resolve_target(p: Project, repo: Path, own: bool = False) -> tuple[str, str
             p, task, _git(repo, "rev-parse", "HEAD").stdout.strip(), why,
             say=lambda m: print(m, file=sys.stderr)):
         raise ValueError(why)
-    if inline:
-        say = (f"ttp push: task #{task}'s inline review lands the head it reviewed, {s['head'][:10]}, on "
-               f"{remote}/{push_to}, as a review does (the push queue is off)")
-        print(say, file=sys.stderr)
-        post_run_note(say)
-    elif m and task and m.group(1) == task:
-        if (approved := (approval_marker(p, os.getpid()) or {}).get("sha")) and not task_may_self_land(p, task, p.config()) \
-                and approved == _git(repo, "rev-parse", "HEAD").stdout.strip() and approved_head(p, approved):
-            say = (f"ttp push: task #{task} lands its own branch {branch} on {remote}/{push_to}: an independent "
-                   f"review approved its head {approved[:10]}")
-            print(say, file=sys.stderr)
-            post_run_note(say)
-        elif os.environ.get(LAND_ENV):
-            if why := unreviewed_landing(p, repo, task, d):
-                raise ValueError(why)
-            say = (f"ttp push: --land: task #{task} lands its own branch {branch} on {remote}/{push_to} "
-                   f"(explicit override of the landing guard)")
-            print(say, file=sys.stderr)
-            post_run_note(say)
-        elif not _told_to_land(p, task, d):
-            raise ValueError(f"task #{task}'s spec does not ask it to land on {remote}/{push_to}, and a plain "
-                             f"`ttp push` from its own branch {branch} would. Publish {branch} under its own name "
-                             f"with `ttp push --own --detach`; only if the spec does ask to land on the push "
-                             f"branch, say so with `ttp push --land --detach`")
-        elif why := untested_landing(p, repo, task, d):
-            raise ValueError(why)
+    if inline or (m and task and m.group(1) == task):
+        _own_landing(p, repo, task, branch, f"{remote}/{push_to}", d, inline)
     return remote, push_to, False
+
+
+def _own_landing(p: Project, repo: Path, task: str, branch: str, upstream: str, d: dict, inline: bool) -> None:
+    """Raises ValueError unless a gate lets task `task`'s run land its own branch `branch` on `upstream`
+    (_resolve_target), saying which on stderr and in the run's notes: its carry inline review at the head
+    it pinned (`inline`) lands as a review does; else an approved head (approval_marker), `--land` with a
+    passed review (unreviewed_landing), or a spec that asks to land (_told_to_land) with tested work."""
+    def say(text):
+        print(text, file=sys.stderr)
+        post_run_note(text)
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    if inline:
+        say(f"ttp push: task #{task}'s inline review lands the head it reviewed, {head[:10]}, on {upstream}, "
+            f"as a review does (the push queue is off)")
+    elif (approved := (approval_marker(p, os.getpid()) or {}).get("sha")) and not task_may_self_land(p, task, p.config()) \
+            and approved == head and approved_head(p, approved):
+        say(f"ttp push: task #{task} lands its own branch {branch} on {upstream}: an independent "
+            f"review approved its head {approved[:10]}")
+    elif os.environ.get(LAND_ENV):
+        if why := unreviewed_landing(p, repo, task, d):
+            raise ValueError(why)
+        say(f"ttp push: --land: task #{task} lands its own branch {branch} on {upstream} "
+            f"(explicit override of the landing guard)")
+    elif not _told_to_land(p, task, d):
+        raise ValueError(f"task #{task}'s spec does not ask it to land on {upstream}, and a plain "
+                         f"`ttp push` from its own branch {branch} would. Publish {branch} under its own name "
+                         f"with `ttp push --own --detach`; only if the spec does ask to land on the push "
+                         f"branch, say so with `ttp push --land --detach`")
+    elif why := untested_landing(p, repo, task, d):
+        raise ValueError(why)
 
 
 def ponytail_landing(p: Project, task: str, upstream: str, d: dict, repo: Path) -> str:
