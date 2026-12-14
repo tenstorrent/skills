@@ -14941,7 +14941,7 @@ def test_the_spill_pre_run_hook_gets_as_long_as_the_widest_probe_window(env, mon
     assert seen == [checkspill.PROBE_TIMEOUT_S * checkspill.PROBE_TIMEOUT_TRIES] and seen[0] >= 90
 
 
-def _round_of(monkeypatch, tmp_path, cmds, rcs, spilled=True):
+def _round_of(monkeypatch, tmp_path, cmds, rcs, spilled=True, no_slot=False):
     """push._round_checks of `cmds` (the first sent to a spill host) with fake runs returning `rcs` by command:
     (the round's result, the events each run logged as ('start'|'end', cmd), the check slots taken here)."""
     import threading
@@ -14952,7 +14952,13 @@ def _round_of(monkeypatch, tmp_path, cmds, rcs, spilled=True):
     slot.spill = object() if spilled else None
     slot.close = lambda: None
     monkeypatch.setattr(push, "held_slot", lambda run, *a, **k: (slot, run))
-    monkeypatch.setattr(push, "check_slot", lambda *a, **k: slots.append(1) or checkcap.Slot())
+
+    def take(*a, **k):
+        if no_slot:
+            raise checkcap.Unavailable("no slot")
+        slots.append(1)
+        return checkcap.Slot()
+    monkeypatch.setattr(push, "check_slot", take)
     monkeypatch.setattr(push, "_gate_here", lambda *a, **k: push.CHECKS_FAILED)
     monkeypatch.setattr(push, "check_env", lambda *a, **k: {})
 
@@ -14966,7 +14972,7 @@ def _round_of(monkeypatch, tmp_path, cmds, rcs, spilled=True):
                 pass
         events.append(("end", str(cmd)))
         return cmd, rcs[str(cmd)]
-    overlap = spilled and cmds[1].parallel
+    overlap = spilled and cmds[1].parallel and not no_slot
     monkeypatch.setattr(push, "_run_or_here", run_one)
     monkeypatch.delenv("TTP_PROJECT", raising=False)
     got = push._round_checks(tmp_path, "origin", "main", list(cmds), "a" * 40, "b" * 40, None, lambda _l: None,
@@ -15022,3 +15028,19 @@ def test_parallel_with_previous_is_a_checked_boolean_key():
     assert "parallel_with_previous must be true or false" in push._form_problem(
         {"run": "true", "parallel_with_previous": "yes"})
     assert not push._as_check("make media").parallel
+
+
+def test_a_failed_check_is_not_hidden_behind_a_busy_overlapping_one(tmp_path, monkeypatch):
+    from ttp import push
+    far, near = _spilled_and_local(True)
+    got, _, _ = _round_of(monkeypatch, tmp_path, [far, near], {"make suite": push.BUSY, "make media": push.CHECKS_FAILED})
+    assert got[0] == push.CHECKS_FAILED
+    got, _, _ = _round_of(monkeypatch, tmp_path, [far, near], {"make suite": push.BUSY, "make media": 0})
+    assert got[0] == push.BUSY
+
+
+def test_an_overlapping_check_with_no_slot_fails_the_round(tmp_path, monkeypatch):
+    from ttp import push
+    far, near = _spilled_and_local(True)
+    got, events, _ = _round_of(monkeypatch, tmp_path, [far, near], {"make suite": 0, "make media": 0}, no_slot=True)
+    assert got[0] == push.CHECKS_FAILED and ("start", "make media") not in events

@@ -5110,14 +5110,18 @@ def _round_checks(repo: Path, remote: str, branch: str, run: list, head: str, ti
         env = {**check_env("target", tip, check_run_dir, branch), **slot.env()}
         excused: set = set()
         here = lambda: check_slot(head, say, priority=priority_key(repo, remote, branch), repo=repo)   # noqa: E731
+        own = (lambda c: run_slot([c], head, say, priority=priority_key(repo, remote, branch), repo=repo)) \
+            if getattr(slot, "spill", None) else None
         for group in _overlap_groups(run):
-            outcomes = _run_group(group, repo, env, say, head, tip, here, bool(getattr(slot, "spill", None)))
+            outcomes = _run_group(group, repo, env, say, head, tip, here, own)
             excused.update(*(e for _, _, e in outcomes))
-            for cmd, rc, _ in outcomes:
-                if rc != 0:
-                    if rc != BUSY:
-                        say(f"check failed on {head[:10]}: {cmd}{where(cmd)}; not pushing")
-                    return rc, started, env, excused
+            # a failed check outranks a busy one: its failure is never hidden behind a wait
+            bad = sorted((o for o in outcomes if o[1] != 0), key=lambda o: o[1] == BUSY)
+            if bad:
+                cmd, rc, _ = bad[0]
+                if rc != BUSY:
+                    say(f"check failed on {head[:10]}: {cmd}{where(cmd)}; not pushing")
+                return rc, started, env, excused
     return None, started, env, excused
 
 
@@ -5135,17 +5139,14 @@ def _overlap_groups(run: list) -> list[list]:
 
 
 def _run_group(group: list, repo: Path, env: dict, say: Callable[[str], None], head: str, tip: str,
-               here: Callable[[], Any], spilled: bool) -> list[tuple[Any, int, set]]:
+               here: Callable[[], Any], own: Callable[[Any], Any] | None) -> list[tuple[Any, int, set]]:
     """Each check of `group` run to its end (_overlap_groups; a lone one as always), in the order given:
-    (the check that ran last, its exit code, the checks the tests gate excused). `spilled`: the round holds no
-    slot here, so an overlapping heavy local check takes its own (`here`) and fails the round when it gets none."""
-    proj = Project(base) if (base := os.environ.get("TTP_PROJECT")) else None
-    pats = checklane.light_patterns(proj.config() if proj else {})
-    own = [spilled and not checklane.is_light(str(c), pats) and c is not group[0] for c in group]
-
-    def one(cmd: Any, own_slot: bool) -> tuple[Any, int, set]:
+    (the check that ran last, its exit code, the checks the tests gate excused). `own`: the round holds no slot
+    here (its checks went to a spill host), so each check after the first takes the slot `own(check)` gives it
+    and fails the round when it gets none."""
+    def one(cmd: Any, slot_of: Callable[[Any], Any] | None) -> tuple[Any, int, set]:
         try:
-            slot = here() if own_slot else checkcap.Slot()
+            slot = slot_of(cmd) if slot_of else checkcap.Slot()
         except checkcap.Unavailable as e:
             say(f"{e}; not pushing")
             return cmd, CHECKS_FAILED, set()
@@ -5159,9 +5160,10 @@ def _run_group(group: list, repo: Path, env: dict, say: Callable[[str], None], h
                     excused.add(str(cmd))
             return cmd, rc, excused
     if len(group) == 1:
-        return [one(group[0], False)]
+        return [one(group[0], None)]
     with concurrent.futures.ThreadPoolExecutor(len(group)) as pool:
-        futures = [pool.submit(contextvars.copy_context().run, one, c, o) for c, o in zip(group, own)]
+        futures = [pool.submit(contextvars.copy_context().run, one, c, own if i else None)
+                   for i, c in enumerate(group)]
         return [f.result() for f in futures]
 
 
