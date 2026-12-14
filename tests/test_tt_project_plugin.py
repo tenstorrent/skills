@@ -6864,19 +6864,6 @@ echo '{"device_info": [{"board_info": {"board_type": "n300 L"}}, {"board_info": 
 """
 
 
-def _real_ssh(path):
-    """OpenSSH's own ssh binary: the first ssh on `path` that is no script (a harness ssh wrapper or another
-    shim would exec ssh from PATH again and loop with the fake), else a standard install path."""
-    import os
-    for d in [*path.split(os.pathsep), "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]:
-        c = os.path.join(d, "ssh") if d else ""
-        if c and os.path.isfile(c) and os.access(c, os.X_OK):
-            with open(c, "rb") as f:
-                if f.read(2) != b"#!":
-                    return os.path.realpath(c)
-    return None
-
-
 def _e2e_run(argv, timeout, env, **kw):
     """subprocess.run for ird_e2e.sh in a process group of its own, ended whole when the run ends or
     times out, so no fake ssh or box.py call it started outlives the test."""
@@ -6901,7 +6888,8 @@ def _e2e(fake_ird, tmp_path, include=True, wrapper=None):
     import shutil
     import subprocess
     path = f"{wrapper}:{os.environ.get('PATH', '')}" if wrapper else os.environ.get("PATH", "")
-    real_ssh = _real_ssh(path)
+    import conftest
+    real_ssh = conftest.real_ssh(path)
     if not real_ssh:
         pytest.skip("needs OpenSSH's ssh for `ssh -G`")
     shims = tmp_path / "e2e-bin"

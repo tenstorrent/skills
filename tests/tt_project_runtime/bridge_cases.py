@@ -183,8 +183,8 @@ def test_bridge_hold_check_lifts_the_refusing_proxy_only_on_a_clear_not_held(tmp
     import pytest
     from ttp import bridge
     # the one test that needs the real client: `ssh -G -F <scratch config>` reads no other config and connects nowhere
-    stubs = os.path.dirname(shutil.which("ssh"))
-    ssh = shutil.which("ssh", path=os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep) if d != stubs))
+    import conftest
+    ssh = conftest.real_ssh(os.environ.get("PATH", ""))
     if not ssh:
         pytest.skip("no ssh client")
     home = tmp_path / "h"

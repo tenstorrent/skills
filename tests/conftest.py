@@ -358,6 +358,18 @@ def ssh_stub(name: str = "ssh", up: bool = False) -> str:
             f"host=$1; shift\n{act}\n")
 
 
+def real_ssh(path: str) -> str | None:
+    """OpenSSH's own ssh binary: the first ssh on `path` that is no script (a harness ssh wrapper or another
+    shim would exec ssh from PATH again and loop with the fake), else a standard install path."""
+    for d in [*path.split(os.pathsep), "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]:
+        c = os.path.join(d, "ssh") if d else ""
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            with open(c, "rb") as f:
+                if f.read(2) != b"#!":
+                    return os.path.realpath(c)
+    return None
+
+
 def _tool_stubs() -> str:
     """No test, and no process a test starts, reaches a real device broker, card tool or BMC tool: a folder
     of stubs for TOOL_STUBS goes first on PATH for the whole session (and is put back before every test), each
