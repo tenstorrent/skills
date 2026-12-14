@@ -15,9 +15,11 @@ class _MockChat:
 
     def __init__(self, replies):
         self.replies, self.seen = list(replies), []
+        self.delay, self.active, self.peak = 0.0, 0, 0   # answer delay; calls in progress now and at most
         self.models = None   # the ids GET /models lists; None: it answers 404
         self.get_headers = {}   # extra response headers on GET /models
         mock = self
+        self.lock = threading.Lock()
 
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -37,7 +39,13 @@ class _MockChat:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 mock.seen.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
-                status, reply, *hdrs = mock.replies.pop(0) if mock.replies else (200, {"choices": []})
+                with mock.lock:
+                    mock.active += 1
+                    mock.peak = max(mock.peak, mock.active)
+                    status, reply, *hdrs = mock.replies.pop(0) if mock.replies else (200, {"choices": []})
+                time.sleep(mock.delay)
+                with mock.lock:
+                    mock.active -= 1
                 if isinstance(reply, list):
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")

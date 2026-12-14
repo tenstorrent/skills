@@ -719,3 +719,50 @@ def test_chat_load_cli_prints_the_window_counts_as_json(env):
     got = json.loads(r.stdout)
     assert r.returncode == 0 and got["minutes"] == 10 and (got["calls"], got["refusal_pct"]) == (2, 50.0)
     assert set(got) >= {"since", "refusals", "errors", "by_class", "by_project"}
+
+
+def test_many_bridges_with_several_calls_in_flight_each_never_exceed_the_cap_together(env, mock_chat):
+    """A replay or bench cell's bridge takes its slots from the same host cap as every other chat caller."""
+    from ttp import inflight
+    from ttp.chatbridge import Bridge
+    cap, cells, calls = 3, 4, 3
+    _cap(cap)
+    ok = (200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+    up = mock_chat(*[ok] * (cells * calls))
+    up.delay = 0.15
+    hi = {"max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}
+    seen, stop = [], threading.Event()
+
+    def watch():
+        while not stop.is_set():
+            seen.append(inflight.held())
+            time.sleep(0.01)
+    codes = []
+    with contextlib.ExitStack() as stack:
+        bridges = [stack.enter_context(Bridge(up.url, _CB_KEY, "example/model")) for _ in range(cells)]
+        threading.Thread(target=watch, daemon=True).start()
+        workers = [threading.Thread(target=lambda b=b: codes.append(_post(b, hi)[0]))
+                   for b in bridges for _ in range(calls)]
+        [w.start() for w in workers]
+        [w.join(60) for w in workers]
+        stop.set()
+        waits = sum(b.stats()["inflight"]["waits"] for b in bridges)
+    assert codes == [200] * (cells * calls)
+    assert 1 < up.peak <= cap and max(seen) <= cap, "together, the cells' calls in flight stay within the cap"
+    assert waits > 0 and inflight.load(5)["calls"] == cells * calls
+
+
+def test_a_capacity_refusal_inside_a_cell_counts_in_the_host_refusal_rate_and_lowers_the_level(env, mock_chat):
+    from ttp import inflight
+    from ttp.chatbridge import Bridge
+    _cap(4)
+    ok = (200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+    hi = {"max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}
+    for _cell in range(2):
+        up = mock_chat((429, {"error": {"message": "at capacity"}}), ok)
+        with Bridge(up.url, _CB_KEY, "example/model") as b:
+            b._sleep, b._jitter = (lambda s: None), (lambda w: w)
+            assert _post(b, hi)[0] == 200
+    got = inflight.load(60)
+    assert (got["calls"], got["refusals"], got["refusal_pct"]) == (4, 2, 50.0)
+    assert got["by_model"]["example/model"]["refusals"] == 2 and inflight.allowed(model="example/model") < 4
