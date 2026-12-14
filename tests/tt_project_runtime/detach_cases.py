@@ -3994,6 +3994,19 @@ def test_a_job_a_coordinator_launches_for_a_task_is_stopped_by_that_task_and_its
         assert r.returncode == 0 and f"owning task #{owner}" in rc2.with_suffix(".lost").read_text(), r.stderr
     finally:
         _end_group(pgid)
+    r = _ttp_run(p, "detach", "nap3", "--task", str(owner), "--", "sleep", "60", env=coord)
+    assert r.returncode == 0, r.stderr
+    rc3 = (p.runs / "coord-1" / "nap3.rc").resolve()
+    assert _wait_for_path(rc3.with_suffix(".started"))
+    pgid = int(rc3.with_suffix(".started").read_text().split()[0])
+    try:
+        p.db.x("UPDATE tasks SET status='done' WHERE id=?", (owner,))
+        r = _ttp_run(p, "detach", "--stop", str(rc3), env=_as(other, runs[other]))
+        assert r.returncode == 3 and os.getpgid(pgid) == pgid, "the owner task having ended frees it for no one"
+        r = _ttp_run(p, "detach", "--stop", str(rc3), env=_as(heir, runs[heir]))
+        assert r.returncode == 0, r.stderr
+    finally:
+        _end_group(pgid)
     assert "the task is then the job's owner" in " ".join(_ttp_run(p, "detach", "--help").stdout.split())
 
 

@@ -1508,13 +1508,14 @@ def may_stop(p: Project, rc: Path, caller: str | None, caller_run: str | None = 
     launched = t is None and (t := launched_for(p, rc)) is not None
     if t is None:
         return False, f"no task of this project started the job at {rc}"
-    if t["status"] in STOPPABLE and (pre := precheck_task(p, Path(rc).parent)) is not None:
+    stoppable = t["status"] in STOPPABLE and not launched   # a launched job's task ending frees it for no one
+    if stoppable and (pre := precheck_task(p, Path(rc).parent)) is not None:
         # A review precheck of an ended task stays while a review still reads it (checklane.open_precheck).
         from . import checklane
         name = Path(rc).parent.name
         if checklane.open_precheck(p.db, str(pre), f"run {name}"):
             return False, f"refused: a queued, running or waiting review still reads task #{pre}'s precheck {name}"
-    if t["status"] in STOPPABLE:
+    if stoppable:
         return True, f"task #{t['id']} is {t['status']}"
     if (own := _own_stop(p, rc, t, caller, caller_run, launched)) is not None:
         return True, own
