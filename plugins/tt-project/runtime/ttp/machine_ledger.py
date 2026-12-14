@@ -347,10 +347,10 @@ def _undo_on_by(by: str) -> str:
 def check_order_end(p, user_msg, words: str = "", at: Any = None, probe: str | None = None,
                     now: float | None = None, where=None, msg: Any = None, made: float | None = None) -> dict:
     """The `order_end` of a user-ordered entry (message `user_msg`, read from project `p`'s chat log), fail
-    closed: `words` must stand in that message's own words (coordinator._verbatim_said, as ruleguard._norm
-    compares), with exactly one of `at` (a time; one already past is taken, the tend stamps it at once) or
-    `probe` (read-only, exit 0 = ended). `msg`: a later user (or, in agent mode, owner) message that ended the
-    order instead; the words are checked against it, it must be newer than the change (`made`), it is recorded
+    closed: `words` must stand in that message's own words, in agent mode the owner's agent's too
+    (coordinator._verbatim_said, as ruleguard._norm compares), with exactly one of `at` (a time; one already
+    past is taken, the tend stamps it at once) or `probe` (read-only, exit 0 = ended). `msg`: a later user (or
+    owner) message that ended the order instead; the words are checked against it, it must be newer than the change (`made`), it is recorded
     as `msg`, and with neither `at` nor `probe` its own time is the end."""
     from . import coordinator, relay, ruleguard
     if not user_msg:
@@ -363,7 +363,7 @@ def check_order_end(p, user_msg, words: str = "", at: Any = None, probe: str | N
                          'or --order-end-probe "<read-only cmd, exit 0 = ended>", or --order-end-msg <a later '
                          'message id> alone')
     try:
-        said = coordinator._verbatim_said(p.db, f"user msg #{int(cite)}", later and relay.agent_orders(p.config())) \
+        said = coordinator._verbatim_said(p.db, f"user msg #{int(cite)}", relay.agent_orders(p.config())) \
             if p is not None else ""
         sent = float(p.db.q("SELECT ts FROM messages WHERE id=?", (int(cite),))[0]["ts"]) if said and later else 0.0
     except Exception:   # no chat log here: unchecked words never unlock an undo

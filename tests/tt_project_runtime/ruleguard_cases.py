@@ -786,6 +786,32 @@ def test_order_ends_may_cite_a_later_message_newer_than_the_change_and_records_i
 
 
 
+def test_order_ends_reads_a_relayed_owner_order_of_the_change_itself_in_agent_mode_only(env):
+    """A change resting on the owner's order relayed by the owner's agent (its words only in the row's context)
+    takes an order end from those words with coordinator.agent_orders_as_user on, and only then; a plain user
+    message's own words count either way."""
+    from ttp import machine_ledger as ml
+    p, plain = _rg_ordered(env, "Hold the fan floor raised on box-a until the burn-in is done.")
+    relayed = p.db.x("INSERT INTO messages(ts, direction, kind, text, context) VALUES (?, 'in', 'finding', '', ?)",
+                     (time.time(), "The owner says: keep the fan floor raised until the burn-in is done."))
+    now = time.time()
+    end = {"words": "until the burn-in is done", "at": now + 3600}
+
+    def record(msg, **oe):
+        c = ml.add_change("box-a", "fan floor raised", "fanctl reset --floor default", p.name, expires=now + 60,
+                          now=now, extra={"user_msg": msg})
+        return ml.edit_change(c["id"], p.name, project=p, now=now, order_end={**end, **oe})
+
+    with pytest.raises(ValueError, match="cannot be read"):
+        record(relayed)
+    assert record(plain)
+    p.set_config("coordinator.agent_orders_as_user", True)
+    assert record(relayed)
+    with pytest.raises(ValueError, match="not in the user's own words"):
+        record(relayed, words="until the weekend is over")
+    assert record(plain)
+
+
 def test_change_edit_measures_a_later_message_from_since_and_records_undo_on(env, monkeypatch, capsys):
     """A backdated entry's --order-end-msg needs to be newer than its `since` only; `--undo-on` records the
     machine its undo runs on (a known alias only) and who set it."""
