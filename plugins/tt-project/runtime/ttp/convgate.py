@@ -47,6 +47,7 @@ import re
 
 from . import urgent
 from .project import USER_CITE
+from .rulecite import PUSH_KINDS
 
 LABEL = "start_safety"   # a kept gate's safety class (one of CLASSES' names); cleared with the deferral
 DEPENDENCY = "a dependency on another task's new file or symbol"   # the class of task_add's overlap chain
@@ -66,7 +67,7 @@ CLASSES = (   # the user's word and a Restriction first: a gate citing either fi
     ("the user's word", USER_CITE.pattern + r"|\btest -[ef] \S*/user-[\w.-]+|" + _OWNER_CITE),
     ("charter restriction", r"\brestrictions?\b|\bcharter\b|\bguard\w*"),
     # Only the structured token the coordinator prompt asks for: a bare "check" or "review" is a convenience.
-    (PUSH_GATE, r"\bsafety\s*:\s*(?:required checks?|review before push)\b"),
+    (PUSH_GATE, r"\bsafety\s*:\s*(?:" + PUSH_KINDS + r")\b"),
     ("data loss", r"\bdata[ -]?loss\b|\blos(?:e|es|ing|t) (?:data|work|state|results?)\b|\bcorrupt\w*|\bbackups?\b"),
     ("data that must accumulate", r"\bdata (?:that must|needs? to|has to|must) accumulate\b|\b(?:data|measurement) windows?\b"),
     ("spend cap or provider window", r"\bspend\w*|\bbudget\w*|\bcaps?\b|\bquotas?\b|\brate[ -]?limit\w*|\bcredits?\b"

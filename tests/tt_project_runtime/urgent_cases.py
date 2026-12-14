@@ -437,7 +437,7 @@ def test_an_urgent_gate_citing_a_safety_kind_token_is_kept_and_a_convenience_one
     p = make(env)
     _no_events(p)
     for kind, cls in (("Restriction on pushes", "charter restriction"),
-                      ("lock on the shared box", "shared device or machine"),
+                      ("lock", "shared device or machine"),
                       ("device hold", "shared device or machine"),
                       ("the user's pause", "shared device or machine"),
                       ("spend cap", "spend cap or provider window"),

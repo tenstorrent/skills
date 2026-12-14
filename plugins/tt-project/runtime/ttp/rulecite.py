@@ -49,11 +49,12 @@ RULE_WORDS = 3   # content words a correction shares with an index line to name 
 HOLD_STATUS = ("blocked", "waiting")
 _ID = re.compile(r"\b(?:[RPM]-[0-9a-f]{4}|o\d+|H-[A-Za-z0-9_.:@/-]+)")
 _MSG = re.compile(r"\b(?:msgs?|messages?)\s+#(\d+)", re.I)
+PUSH_KINDS = r"required checks?|review before push"   # the safety kinds that gate a push, not a resource
 # A safety rule, named the way the coordinator prompt asks for it (`safety: <kind>`) or in plain words.
 # A coordinator's own pause naming "pause" cites nothing: only a pause the user or another project set does.
 SAFETY = re.compile(r"\bsafety\s*:|\brestrictions?\b|\block(?:ed|s)?\b|\bdevice hold\b|"
                     r"\bpaused by (?:the user|another|project)\b|\b(?:user|project)(?:'s)? pause\b|"
-                    r"\b(?:spend|budget|dollar|daily) cap\b|\brequired checks?\b|\breview before push\b", re.I)
+                    r"\b(?:spend|budget|dollar|daily) cap\b|\b(?:" + PUSH_KINDS + r")\b", re.I)
 # A dependency whose output the work needs: a task id after a needs word, or a landed:#<id> wait.
 DEPENDS = re.compile(r"\b(?:needs?|output|results?|builds? on|uses?|waits? (?:on|for)|until)\b[^.;\n]{0,40}?#\d+|"
                      r"\blanded:#\d+", re.I)
