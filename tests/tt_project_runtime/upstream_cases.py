@@ -1821,7 +1821,8 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We cannot run this: no device this release.", "We cannot run this; these chips are booked.",
                  "We cannot run this: the card isn't back.", "We cannot run this here: no device ahead of the tapeout.",
                  "We cannot run this: no device mid-December.", "We cannot run this without your approval.",
-                 "We cannot run this without the weights."):
+                 "We cannot run this without the weights.", "Till January we cannot run this.",
+                 "This round we cannot run this.", "Pre-tapeout we cannot run this."):
         assert ackwait.terminal(text) is False and not ackwait.closed(text), text
     # a refusal of one route beside a result is that result, settled as asked
     for text in ("Passed: 41 s. We cannot run the extra rerun.", "Can't run on hardware; ran it in sim: passed.",
@@ -1845,7 +1846,8 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We cannot run it on device; nothing diverges.", "We cannot run it on device; no test fails.",
                  "We cannot run it on device; on CPU nothing breaks.", "We cannot run it on device; the CPU run does not diverge.",
                  "We cannot run it on device; the CPU run has no NaNs.", "We cannot run it on device; no mismatch against CPU.",
-                 "We cannot run it on device; no errors either way."):
+                 "We cannot run it on device; no errors either way.", "On CPU it matches and we cannot run it on device.",
+                 "The CPU run is clean and we cannot run it on device.", "We cannot run it on device. Re ran on CPU."):
         assert not ackwait.closed(text), text
         assert ackwait.handoff({"spec": text, "fp": "c" * 16}, "peer", "abc")["status"] == "done", text
 

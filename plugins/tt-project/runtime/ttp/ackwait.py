@@ -121,6 +121,9 @@ _LACK_RE = re.compile(rf"\s*(?:(?:because|since|as|so|given|due to) )?(?:no|sorr
                       rf"(?:has|have|lacks?|supports?|do(?:es)?(?: not|n't) have) (?:no |only |an? |the |any )?{_LACKED}|"
                       rf"no {_LACKED}(?: for (?:it|this|that))?(?: exists)?|without (?:an? |any )?{_KIT}|"
                       rf"(?:please )?ask (?:another|a different) project(?: instead)?)(?: (?:{_PLACE}))?\s*", re.I)
+# What may stand before a refusal in its own clause: a joining word and its subject ("so we", "this project", "we are").
+_SUBJECT_RE = re.compile(r"\s*(?:(?:so|because|since|as|and) )?(?:(?:we|i|it|this|that|(?:this|our|the) (?:project|box|"
+                         r"machine|host|side))(?: (?:are|is|am)|['’](?:re|m|s))? )?", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
 _PART_TAG_RE = re.compile(r"^\s*\[\d+/\d+\]\s*")
 # A part that says nothing yet: blank, a bare acknowledgement, or a short "re <ref>" heading.
@@ -166,14 +169,16 @@ def closed(text: str) -> bool:
 
 
 def _bare_refusal(text: str, first: str, m: re.Match, rest: str) -> bool:
-    """Whether refusal `m` in sentence `first` of reply `text` (`rest` follows it) is bare (_BARE_TAIL_RE), no route
-    named in its own sentence ("only the CPU reference"; a reason after its colon may say what a project only has)."""
+    """Whether refusal `m` in sentence `first` of reply `text` (`rest` follows it) is bare (_SUBJECT_RE before it,
+    _BARE_TAIL_RE after it, every other clause a lack reason or a leading preamble), no route named in its own
+    sentence ("only the CPU reference"; a reason after its colon may say what a project only has)."""
     if _RESULT_RE.search(text) or _OPEN_RE.search(text) or _OTHER_ROUTE_RE.search(first[m.start():].split(":")[0]):
         return False
     tail, *after = _CLAUSE_RE.split(first[m.end():] + "\n" + rest)
-    others = after + _CLAUSE_RE.split(first[:m.start()])[:-1]
-    return bool(_BARE_TAIL_RE.fullmatch(tail)) and all(
-        _PREAMBLE_RE.match(c) or _LACK_RE.fullmatch(c) for c in others)
+    *before, subject = _CLAUSE_RE.split(first[:m.start()])
+    return bool(_BARE_TAIL_RE.fullmatch(tail) and _SUBJECT_RE.fullmatch(subject)) and all(
+        _LACK_RE.fullmatch(c) for c in after if c.strip()) and all(
+        _PREAMBLE_RE.match(c) or _LACK_RE.fullmatch(c) for c in before)
 
 
 _FACTS_RE = re.compile(r"\s*\[facts at send time from ", re.I)
