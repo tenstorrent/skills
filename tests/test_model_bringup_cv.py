@@ -373,7 +373,8 @@ def test_isolated_workspace_rejects_visible_or_historical_port(tmp_path, monkeyp
         bringup_isolation.verify_run_isolation(contract, tmp_path)
 
 
-def test_reference_checkout_must_match_pinned_commit(tmp_path):
+@pytest.fixture
+def pinned_reference_checkout(tmp_path):
     reference = tmp_path / "upstream"
     reference.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=reference, check=True)
@@ -391,10 +392,27 @@ def test_reference_checkout_must_match_pinned_commit(tmp_path):
     contract = valid_contract()
     contract["model"]["source_revision"] = revision
     contract["paths"]["reference_root"] = str(reference)
+    return reference, contract
+
+
+def test_reference_checkout_must_match_pinned_commit(tmp_path, pinned_reference_checkout):
+    reference, contract = pinned_reference_checkout
     assert contract_module.validate_reference_checkout(contract, tmp_path) == reference
 
     contract["model"]["source_revision"] = "c" * 40
     with pytest.raises(contract_module.ContractError, match="Git check failed"):
+        contract_module.validate_reference_checkout(contract, tmp_path)
+
+
+@pytest.mark.parametrize("change", ["unstaged", "staged", "untracked"])
+def test_reference_checkout_must_be_clean(tmp_path, pinned_reference_checkout, change):
+    reference, contract = pinned_reference_checkout
+    file = reference / ("extra.py" if change == "untracked" else "model.py")
+    file.write_text("MODEL = False\n", encoding="utf-8")
+    if change == "staged":
+        subprocess.run(["git", "add", file.name], cwd=reference, check=True)
+
+    with pytest.raises(contract_module.ContractError, match="reference checkout must be clean"):
         contract_module.validate_reference_checkout(contract, tmp_path)
 
 

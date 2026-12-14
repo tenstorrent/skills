@@ -345,6 +345,11 @@ def validate_reference_checkout(data: dict[str, Any], repo: pathlib.Path) -> pat
     head = git("rev-parse", "HEAD")
     if head != revision:
         raise ContractError(f"reference checkout HEAD {head} does not match source_revision {revision}")
+    if git("--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"):
+        raise ContractError(
+            f"reference checkout must be clean, including untracked files: {reference_root}. "
+            "Use a fresh checkout of the pinned source_revision."
+        )
     origin = git("remote", "get-url", "origin")
 
     def normalize_repository(value: str) -> str:
