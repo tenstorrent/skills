@@ -952,5 +952,12 @@ def test_claim_check_counts_a_path_as_written_only_when_the_write_happened(tmp_p
     (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in ran))
     assert [w for c, w in sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home))[1]] \
         == [f"wrote outside its folders: {removed}"]
-    gone = out / "gone.txt"
-    assert [w for c, w in check(("Write", {"file_path": str(gone), "content": "x"}))] == [f"wrote outside its folders: {gone}"]
+    nofolder = tmp_path / "nofolder" / "x.log"   # an rm that exited 0 with nothing to remove
+    ran[0] = _claude_calls(("Bash", {"command": f"rm -f {nofolder}"}))[0]
+    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in ran))
+    assert sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home))[1] == []
+    failed = out / "failed.txt"   # an edit that failed wrote nothing
+    assert check(("Write", {"file_path": str(failed), "content": "x"})) == []
+    made = out / "made.txt"
+    made.write_text("x")
+    assert [w for c, w in check(("Write", {"file_path": str(made), "content": "x"}))] == [f"wrote outside its folders: {made}"]

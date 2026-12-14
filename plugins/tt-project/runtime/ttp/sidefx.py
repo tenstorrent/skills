@@ -917,7 +917,7 @@ def scan(run_dir: Path, cwd: str, home: str | None = None, spec: str = "") -> li
         for p, (cls, why) in _classes(it, home, cwd, rd).items():
             if _inside(p, roots):
                 continue
-            f = {"tool": it["tool"], "kind": it["kind"], "path": p, "class": cls, "why": why,
+            f = {"tool": it["tool"], "path": p, "class": cls, "why": why,
                  **{k: it[k] for k in ("status", "exit", "guard")}}
             if f["status"] != "refused":
                 f["guard"] = SEEN_BY   # no hook blocks a write outside the protected paths: say who saw it
@@ -1145,16 +1145,19 @@ def peer_effects(run_dir: Path, own_base, own_name: str) -> list[str]:
 
 
 def _happened(f: dict, since: float) -> bool:
-    """A scan() write finding that really happened: a file tool's edit (the record shows it), a path that exists
-    with a change time inside the run (ctime: a command cannot set it back, as `cp -p` or `touch -d` do the
-    mtime), or a path an `rm` or `mv` that exited 0 removed. A path only named in a command (an inline-code
-    argument, a fixture) is text, not a write."""
-    if f["kind"] == "file":
-        return True
+    """A scan() write finding that really happened: the path exists with a change time inside the run (ctime: a
+    command cannot set it back, as `cp -p` or `touch -d` do the mtime), or an `rm` or `mv` that exited 0 removed
+    it (its folder's change time is inside the run). A path only named in a command (an inline-code argument, a
+    fixture) or in an edit that failed is text, not a write."""
     try:
         return os.stat(f["path"]).st_ctime >= since
     except OSError:
-        return f["exit"] == 0 and re.match(r"(?:rm|rmdir|shred|unlink|mv) (?:target|source)$", f["why"]) is not None
+        pass
+    try:
+        return (f["exit"] == 0 and re.match(r"(?:rm|rmdir|shred|unlink|mv) (?:target|source)$", f["why"]) is not None
+                and os.stat(os.path.dirname(f["path"])).st_ctime >= since)
+    except OSError:
+        return False
 
 
 def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
