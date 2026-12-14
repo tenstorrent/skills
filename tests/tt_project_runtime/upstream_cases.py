@@ -1782,14 +1782,19 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
     for text in ("We are unable to provide this capability; no support for it exists.",
                  "Can't run that here: the box has no such chip.", "We are not able to support this request.",
                  "This project cannot take on that request, it has no device.",
+                 "We cannot run this because the box has no such chip.", "We cannot run this without a device.",
+                 "This is not possible on this project.", "No way to run that here: no device.",
                  "[1/2] Acknowledged.\n[2/2] We cannot run this here."):
         assert ackwait.terminal(text) is True and ackwait.closed(text), text
     # a refusal with more to come, a negated one, or one about something else after a result is no decline
     for text in ("I cannot run it yet; a result follows once the box is back.", "We cannot do this now, will retry later.",
-                 "I am not saying we cannot do this; measuring it today.", "Passed: 41 s. We cannot run the extra rerun.",
-                 "received, will run it soon"):
-        assert not ackwait.closed(text), text
-        assert not ackwait.terminal(text) or "Passed" in text, text
+                 "I am not saying we cannot do this; measuring it today.", "received, will run it soon"):
+        assert ackwait.terminal(text) is False and not ackwait.closed(text), text
+    # a refusal of one route beside a result is that result, settled as asked
+    for text in ("Passed: 41 s. We cannot run the extra rerun.", "Can't run on hardware; ran it in sim: passed.",
+                 "I cannot run the full sweep, so I ran the subset: passed 40/41."):
+        assert ackwait.terminal(text) is True and not ackwait.closed(text), text
+        assert ackwait.handoff({"spec": text, "fp": "c" * 16}, "peer", "abc")["status"] == "done", text
 
 
 def test_a_note_this_machine_only_sends_on_is_kept_handled_and_an_addressed_one_wakes(env, monkeypatch):

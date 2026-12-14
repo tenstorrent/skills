@@ -88,8 +88,8 @@ _CLOSED_STATUS = re.compile(r"^(?:closed|declined|withdrawn)\b", re.I)
 _CLOSED_RE = re.compile(r"\b(?:(?:closed|closes|closing|declined|declines|declining|withdrawn|withdrew|withdraws|"
                         r"withdrawing) (?:(?:the|this|that|your|my) )?(?:\w+ )?request|"
                         r"request (?:\([\w-]+\) )?(?:is |was |has been )?(?:closed|declined|withdrawn)|"
-                        r"(?P<refusal>(?:can ?not|can['’]t|unable to|not able to) (?:do|run|provide|support|serve|"
-                        r"handle|perform|take on|fulfil+)))\b", re.I)
+                        r"(?P<refusal>(?:can ?not|can['’]t|unable to|not able to|no way to) (?:do|run|provide|support|"
+                        r"serve|handle|perform|help|take on|fulfil+)|not possible))\b", re.I)
 _TO_COME_RE = re.compile(r"\b(?:follows?|to come|yet|first|queued|once|later|soon|pending|in progress|under ?way|"
                          r"now|will(?! not| never))\b|'ll\b", re.I)
 _NO_RUN_RE = re.compile(r"\s*,?\s*(?:\w+\s+){0,3}?without (?:a |any )?(?:run|result|measurement)s?\b", re.I)
@@ -124,12 +124,14 @@ def closed(text: str) -> bool:
         rest = "\n".join([line[end.end():] if end else ""] + lines[i + 1:])
         m = _CLOSED_RE.search(first)
         no_run = m and _NO_RUN_RE.match(first, m.end())
-        if not m or not (no_run or m["refusal"] or re.search(r"declin|withdr", m.group(0), re.I)):
+        # a refusal beside a result ("can't run it on the device; in sim it passed") is that result
+        refusal = m and m["refusal"] and not _TERMINAL_RE.search(text)
+        if not m or not (no_run or refusal or re.search(r"declin|withdr", m.group(0), re.I)):
             continue
         tail = re.split(r"[:,]", first[(no_run or m).end():], 1)[0]
-        # a sentence after a refusal opening "No" gives its reason ("no support for it exists")
-        if not (_NEGATION.search(first, 0, m.start()) or _NEGATION.search(tail)
-                or not m["refusal"] and re.search(r"(?:^|[.!?;\n])\s*(?:no|not)\b", rest, re.I)):
+        # what follows a refusal gives its reason ("because the box has no such chip", "No device here supports it")
+        if not (_NEGATION.search(first, 0, m.start()) or not refusal and (
+                _NEGATION.search(tail) or re.search(r"(?:^|[.!?;\n])\s*(?:no|not)\b", rest, re.I))):
             return True
     return False
 
