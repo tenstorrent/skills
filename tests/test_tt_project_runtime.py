@@ -483,7 +483,7 @@ def _run_wrapper_dir(d: str) -> bool:
 # check's scratch HOME, the pinned checks env's lock (runnerenv.LOCK_ENV), shipped to a remote check,
 # and what the check gates. Tests that need one set it themselves.
 CHECK_RUNNER_ENV = ("TTP_CHECKS_HOME_FILES", "TTP_CHECKS_PYTHON_LOCK", "TTP_CHECKS_PYTHON_ENV",
-                    "TTP_PUSH_MODE", "TTP_PUSH_TIP", "TTP_PUSH_BRANCH")
+                    "TTP_PUSH_MODE", "TTP_PUSH_TIP", "TTP_PUSH_BRANCH", "TTP_CHECK_BASE")
 
 
 def _no_bridge_watch(self) -> None:

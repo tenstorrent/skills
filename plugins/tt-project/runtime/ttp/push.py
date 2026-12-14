@@ -1457,7 +1457,8 @@ def check_env(mode: str, tip: str = "", run_dir: str | None = None, branch: str 
     as fetched before the checks; empty when there is none (a new branch, or `ttp checks`).
     TTP_PUSH_BRANCH is the name of that branch on the remote (or the local branch `ttp land` moves),
     short, without refs/heads/, so a check can refuse content by where it goes rather than by the
-    branch checked out; empty for `ttp checks`. TTP_LEAK_PATTERNS_FILE names the account's local
+    branch checked out; empty for `ttp checks`. TTP_CHECK_BASE is the commit the change starts from,
+    here the tip (`ttp checks` sets its own, _checks_change_base). TTP_LEAK_PATTERNS_FILE names the account's local
     leak-pattern file when it has one (leakfile). Every check runs in the pinned Python env built
     from `lock` (default runnerenv.LOCK), the user site off: runnerenv.Unavailable when it cannot be made.
     Every check also gets a throwaway HOME (in a guarded run's scratch, checkdirs.scratch), unless `cfg` (default
@@ -1473,7 +1474,8 @@ def check_env(mode: str, tip: str = "", run_dir: str | None = None, branch: str 
     # host-state stand-ins on PATH, after only the pinned env's bin (which holds none of their commands)
     env = hoststate.fake_env(env, Path(output) / "hoststate" if output else None)
     env = checkdirs.for_check({**env, "TTP_RUN_DIR": output, "TTP_PUSH_MODE": mode,
-                               "TTP_PUSH_TIP": tip or "", "TTP_PUSH_BRANCH": short_branch(branch)})
+                               "TTP_PUSH_TIP": tip or "", "TTP_CHECK_BASE": tip or "",
+                               "TTP_PUSH_BRANCH": short_branch(branch)})
     try:
         on, files = scratchhome.settings(cfg if cfg is not None else check_cfg)
     except ValueError:
@@ -3478,6 +3480,13 @@ def _commits_over(repo: Path, ref: str) -> int:
     return int(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip().isdigit() else -1
 
 
+def remote_default_refs(repo: Path, remote: str) -> list[str]:
+    """The refs that may hold `remote`'s default branch here, as last fetched: its HEAD when known,
+    else its main and master (each may be missing)."""
+    default = _git(repo, "symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD").stdout.strip()
+    return [default] if default else [f"{remote}/main", f"{remote}/master"]
+
+
 def base_candidates(p: Project, repo: Path, remote: str, push_to: str, branch: str) -> tuple[list[str], list[str]]:
     """(configured, other) refs that may be the checked-out `branch`'s base. Configured: the push
     target, `delivery.base_ref` (or the base worktrees start from without it), the flow work lands
@@ -3491,8 +3500,7 @@ def base_candidates(p: Project, repo: Path, remote: str, push_to: str, branch: s
             name = ref_name(repo, ref)
             configured.append(name if _commit_of(repo, name) else ref)
     other = [_git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}").stdout.strip()]
-    default = _git(repo, "symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD").stdout.strip()
-    other += [default] if default else [f"{remote}/main", f"{remote}/master"]
+    other += remote_default_refs(repo, remote)
     mine = {branch, f"{remote}/{branch}"}
 
     def keep(ref: str) -> bool:

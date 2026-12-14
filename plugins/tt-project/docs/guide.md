@@ -3275,6 +3275,12 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   that pass ran in mode `target` with that batch's tip, not `checks` with an empty tip.
   `env_id` does not cover CHECK_ENV_VARS (`PYTEST_ADDOPTS` and similar), so a reused
   push-queue pass ran under the daemon's values of those variables.
+  `TTP_CHECK_BASE` is the commit the change starts from, for a check that reads the change's own
+  commits (a commit-message lint, a diff): the tip pushed onto for `ttp push` and the push queue;
+  for `ttp checks` the tests gate's base (the task's fork point, the branch it is stacked on, its
+  merge base with `--target` or the push branch), else the merge base with a remote's default
+  branch, `upstream` first, then `origin` (a fork's `origin` may have no `main`). Empty when no
+  base is found (and for a new branch): such a check then fails, never reading the whole history.
 - Local leak patterns: when the account has a leak-pattern file (`TTP_LEAK_PATTERNS_FILE`, else
   `$XDG_CONFIG_HOME/tt-project/leak-patterns.txt`, `~/.config/tt-project/leak-patterns.txt`, or
   that file under the account's home from the password database when HOME is a temp one), local

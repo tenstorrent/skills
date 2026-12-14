@@ -5442,7 +5442,12 @@ def _cmd_checks(a) -> None:
                     "boot": boot_id(), "pidns": push.pid_ns(), "detached": bool(getattr(a, "own_group", False))})
             except OSError:
                 pass
-        child_env = {"PWD": top, **venv_vars, **(slot.env() if slot else {})}
+        change_base = _checks_change_base(p, top, head, base)
+        if not change_base:
+            out.write(f"ttp checks: no base found for {head[:12]} (no task fork point, push branch or remote default "
+                      f"branch it shares history with): TTP_CHECK_BASE is empty, and a check that reads the change's "
+                      f"own commits fails on that, never walking the whole history\n")
+        child_env = {"PWD": top, "TTP_CHECK_BASE": change_base, **venv_vars, **(slot.env() if slot else {})}
         run_env = {**push.check_env("checks", run_dir=getattr(a, "check_run_dir", None), lock=lock), **child_env}
         # The priority its checks run at here, with its settings, once per run (a remote host's: remotecheck).
         from . import testslots
@@ -7620,6 +7625,24 @@ def _checks_public_scan(p: Project | None, top: str, head: str, d: dict, target:
         print(f"ttp checks: the push scan of the change's commits could not run ({type(e).__name__}: "
               f"{str(e)[:200]}); the push queue still runs it", flush=True)
         return ""
+
+
+def _checks_change_base(p: Project | None, top: str, head: str, base: str) -> str:
+    """The commit `head`'s change starts from, for checks that read the change's own commits
+    (TTP_CHECK_BASE): the tests gate's base (_checks_judge_base: the task's fork point, the branch it is
+    stacked on, its merge base with `base`), else its merge base with a remote's default branch,
+    upstream first, then origin, then the others (a fork's origin may have no main). "" when none is
+    found: a check must then fail, never walk the whole history."""
+    from . import push
+    if p and (found := _checks_judge_base(p, top, head, base)[0]):
+        return found
+    remotes = gitmemo.run(["git", "-C", top, "remote"], capture_output=True, text=True).stdout.split()
+    for remote in sorted(remotes, key=lambda r: (r != "upstream", r != "origin", r)):
+        for ref in push.remote_default_refs(Path(top), remote):
+            r = gitmemo.run(["git", "-C", top, "merge-base", f"refs/remotes/{ref}", head], capture_output=True, text=True)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+    return ""
 
 
 def _checks_judge_base(p: Project, top: str, head: str, base: str) -> tuple[str, str]:

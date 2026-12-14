@@ -16511,6 +16511,40 @@ def _no_checkouts(repo, tmp):
     assert wts.count("worktree ") == 1, wts
 
 
+def test_ttp_checks_hand_a_fork_worktree_its_change_base_and_say_when_there_is_none(env, tmp_path, monkeypatch):
+    """A worktree whose origin is a fork with no main: no merge base with origin/main, and a commit
+    lint that fell back to the whole history read every commit. The checks get TTP_CHECK_BASE, the
+    merge base with the upstream default branch (or with --target), so a one-commit branch reads only
+    its own commit; with no base at all it is empty and the log says so."""
+    from ttp import cli
+    p, repo, run, git, tmp = _clean_repo(env, tmp_path, monkeypatch)
+    up, fork = tmp_path / "up.git", tmp_path / "fork.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(up)], check=True)
+    subprocess.run(["git", "init", "-q", "--bare", str(fork)], check=True)
+    subprocess.run([*git, "push", "-q", str(up), "HEAD:refs/heads/main"], check=True)
+    subprocess.run([*git, "push", "-q", str(fork), "HEAD:refs/heads/side-work"], check=True)
+    for name, url in (("origin", fork), ("upstream", up)):
+        subprocess.run([*git, "remote", "add", name, str(url)], check=True)
+        subprocess.run([*git, "fetch", "-q", name], check=True)
+    subprocess.run([*git, "checkout", "-qb", "one-fix"], check=True)
+    (repo / "fix.txt").write_text("fix\n")
+    subprocess.run([*git, "add", "fix.txt"], check=True)
+    subprocess.run([*git, "commit", "-qm", "the fix"], check=True)
+    seen = tmp_path / "seen"
+    lint = f"git log --format=%s ${{TTP_CHECK_BASE:?no base}}..HEAD > {seen}"
+    cli.main(["checks", "--fresh", "--", lint])
+    assert seen.read_text().splitlines() == ["the fix"]
+    first = subprocess.run([*git, "rev-list", "--max-parents=0", "HEAD"], capture_output=True, text=True).stdout.strip()
+    cli.main(["checks", "--fresh", "--target", first, "--", lint])
+    assert seen.read_text().splitlines() == ["the fix", "ignore logs"]
+    for name in ("origin", "upstream"):
+        subprocess.run([*git, "remote", "remove", name], check=True)
+    with pytest.raises(SystemExit):
+        cli.main(["checks", "--fresh", "--", lint])
+    assert "no base found for" in (run / "checks.log").read_text()
+    _no_checkouts(repo, tmp)
+
+
 def test_ttp_checks_fails_a_check_that_needs_an_ignored_file_only_on_disk_and_names_it(env, tmp_path, monkeypatch,
                                                                                          capsys):
     """A test fixture the `*.log` ignore rule covers was never committed but sat in the authoring
