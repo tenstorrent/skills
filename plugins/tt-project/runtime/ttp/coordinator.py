@@ -4502,7 +4502,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                     # a box-local key on a box a standing class covers is no hard-gate (c) step (credclass.member)
                     lift = _held_lift(section, text, quote, replaced, gone, ("gate",) * bool(
                         a.get("excepts") and credclass.member(
-                            db, text.rpartition(SCOPED_EXCEPTION.rpartition("}")[2])[2]))) if by_agent and restr else ("", "", "")
+                            db, keyclause := text.rpartition(SCOPED_EXCEPTION.rpartition("}")[2])[2],
+                            _scope_names(keyclause)))) if by_agent and restr else ("", "", "")
                     if lift[0]:
                         note = lift[0] == "people" and relay.agent_orders(cfg) and all(
                             new for (c, _), _, new in _held_hits(text, quote, replaced, gone) if c)

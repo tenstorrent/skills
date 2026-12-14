@@ -57,7 +57,7 @@
 - `ttp notify "<text>"` (`--severity low|normal`) only when your spec says to tell the user; say so
   in your hand-off. `high`: urgent, to the coordinator now (2/run).
 - A user-only step (a sign-in, a device code, a credential): `ttp notify --step <kind> --check
-  "<exits 0 once done>"`; hand off `waiting` with that check as `retry_when`, never "the user's next
+  "<exits 0 once done>"` (a box-local key: `--box <alias>`, refused if the owner already answered it); hand off `waiting` with that check as `retry_when`, never "the user's next
   message". A deadline: `ttp hours --check --for <seconds they need>` plus `--present 10` if under 10
   min; exit 1: never start or send it on a timer, wait on that check.
 - Make durable progress early (commit, or write outputs): a killed run keeps what's on disk.

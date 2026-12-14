@@ -33,6 +33,18 @@ def _owner_class(p):
     return mids[0]
 
 
+def test_the_owners_own_class_words_make_a_class_and_pass_the_key_check():
+    """The words as the owner states them (serving keys, a filter key, a test key in memory) are a class and
+    pass keys_only; other qualified keys and an account token do not."""
+    from ttp import credclass
+    owner = "box-local serving keys, the filter key and a test key kept in memory"
+    assert credclass.check({"credential": "box_local", "boxes": "serving"}, owner)["boxes"] == "serving"
+    for text in ("box-s1 gets its filter key", "create the test key box-s1 needs", "box-s1 needs its serving keys"):
+        assert credclass.keys_only(text), text
+    for text in ("box-s1 needs a gateway key", "box-s1 needs an API key", "box-s1 needs a Hugging Face key"):
+        assert not credclass.keys_only(text), text
+
+
 def test_a_standing_class_exception_in_the_owners_words_covers_a_new_serving_boxs_keys(env):
     """(a) The owner's own words make the class; a later scoped exception for a box tagged serving that
     the charter never named passes the gate, and the class names the cite and the words."""
@@ -68,6 +80,8 @@ def test_an_ask_for_another_box_local_key_on_a_covered_box_is_refused_as_answere
     err = coord.apply(p, [ask], turn=3)
     assert len(err) == 1 and "answered this class" in err[0], err
     assert f"(user msg #{mid})" in err[0] and _CLASS_WORDS in err[0] and "tell the relayer" in err[0], err
+    token = {**ask, "text": "May I add a GitHub token to box-s1?"}
+    assert "answered this class" not in " ".join(coord.apply(p, [token], turn=4)), "a token is no box-local key"
     for facts in ({"kind": "box_local", "box": "box-n1"}, {"kind": "copied", "box": "box-s1"}, {"kind": "box_local"}):
         assert "answered this class" not in " ".join(coord.apply(p, [{**ask, "credential": facts}], turn=4)), facts
 
@@ -148,6 +162,8 @@ def test_the_class_covers_only_a_key_step_never_another_action_on_a_covered_box(
         with pytest.raises(SystemExit):
             cli.cmd_notify(SimpleNamespace(text="need a key", severity="low", step="credential", box="box-s1",
                                            check=None, do=None, expires_in=None))
+        cli.cmd_notify(SimpleNamespace(text="need the GitHub token", severity="low", step="credential", box="box-s1",
+                                       check=None, do=None, expires_in=None))
         cli.cmd_notify(SimpleNamespace(text="need a key", severity="low", step="credential", box="box-n1",
                                        check=None, do=None, expires_in=None))
     finally:
@@ -172,3 +188,9 @@ def test_the_hard_gate_does_not_hold_a_key_step_of_a_standing_class_on_the_owner
     err = coord.apply(p, [ok], turn=6, messages=[mid])
     assert err == [], err[0][:700]
     assert "box-s1 needs to serve" in p.charter_path.read_text()
+    # An order naming a covered and an uncovered box is no word for the uncovered one: (c) still holds it.
+    both = "box-s1 and box-n1 get the ssh key and credentials they need to serve"
+    mid = _agent_order(p, f"make them serve: {both}")
+    act = {**base, "source": {"msg": mid, "quote": both}, "text": f"Workers may create the ssh key and credentials: {both}."}
+    err = coord.apply(p, [act], turn=7, messages=[mid])
+    assert len(err) == 1 and "(c) a hard gate" in err[0] and "box-n1" not in p.charter_path.read_text(), err

@@ -3481,7 +3481,8 @@ def cmd_notify(a) -> None:
             die("ttp notify --step is for the user (low or normal); a high notify goes to the coordinator")
         if a.step == "credential" and getattr(a, "box", None) and os.environ.get("TTP_PROJECT"):
             from . import credclass
-            if why := credclass.answered(Project(os.environ["TTP_PROJECT"]).db, {"kind": "box_local", "box": a.box}):
+            if why := credclass.answered(Project(os.environ["TTP_PROJECT"]).db, {"kind": "box_local", "box": a.box},
+                                              f"{text} {a.do or ''}"):
                 die(f"ttp notify: {why}")
         step = {"step": a.step, **({"check": a.check.strip()} if (a.check or "").strip() else {}),
                 **({"do": a.do.strip()} if (a.do or "").strip() else {}),

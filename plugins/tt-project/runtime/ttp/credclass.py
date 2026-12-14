@@ -22,12 +22,12 @@ from . import alerts, machines, relay
 KEY = "credential_classes"
 KINDS = {"box_local": "a key or credential made on or for the box itself, never copied from another machine"}
 BOX_TAGS = ("serving",)
-# A box-local key is "keys" with no qualifier of another kind (gateway, deploy or access keys are other classes),
-# and no other class of credential the held rule (relay.held_match) finds, no account, no copy.
+# A box-local key is "keys" with no qualifier of another kind (a gateway, deploy, access, api, signing, license or
+# shared key is another class), and no other class of credential the held rule (relay.held_match) finds, no account,
+# no copy.
 _KEY = re.compile(r"(?:([\w'-]+)\s+)?\bkeys?\b", re.I)
-_OK_BEFORE = {"a", "an", "the", "its", "own", "new", "ssh", "host", "box-local", "local", "serving", "box", "boxes",
-              "create", "make", "generate", "mint", "add", "install", "use", "provision", "and", "or", "more",
-              "of", "any", "these", "those", "their", "box's", "needs", "need", "keys", "key"}
+_OTHER_KEYS = {"gateway", "deploy", "deployment", "access", "api", "signing", "license", "licence", "shared", "team",
+               "org", "company", "master", "root", "cloud", "service", "registry", "vendor"}
 _CRED = re.compile(r"\bcredentials?\b", re.I)
 _ACCOUNTS = re.compile(r"\b(?:git ?hub|gh|git ?lab|hugging ?face|hf|anthropic|claude|openai|aws|gcp|azure|"
                        r"cloud (?:account|token|credential|key)s?|personal|accounts?|vendors?|slack|jira)\b", re.I)
@@ -38,7 +38,7 @@ def screen(text: str) -> str:
     """Why `text` goes beyond a box-local key (another class of credential, money, or a copy between
     machines), else ""."""
     for m in _KEY.finditer(text):
-        if m[1] and m[1].lower() not in _OK_BEFORE:
+        if m[1] and m[1].lower() in _OTHER_KEYS:
             return f"\"{m[0]}\" is another kind of key than a box-local one"
     cls, words = relay.held_match(_KEY.sub(" ", _CRED.sub(" ", text)))
     if cls:
@@ -86,11 +86,10 @@ def covered_boxes(db, kind: str = "box_local") -> frozenset[str]:
     return frozenset(b for b in known if standing(db, b, kind, known))
 
 
-def member(db, text: str) -> bool:
-    """Whether `text` is a box-local key step on a box a standing class covers (the hard gate (c) of
-    relay.HELD does not hold it): it names such a box, and it is a key step and goes no further (keys_only)."""
-    return keys_only(text) and any(re.search(rf"(?<![\w-]){re.escape(b)}(?![\w-])", text, re.I)
-                                   for b in covered_boxes(db))
+def member(db, text: str, names: set[str]) -> bool:
+    """Whether `text`, naming the boxes `names` (lower case), is a box-local key step on boxes a standing class
+    covers all of (the hard gate (c) of relay.HELD does not hold it): a key step that goes no further (keys_only)."""
+    return keys_only(text) and bool(names) and names <= {b.lower() for b in covered_boxes(db)}
 
 
 def answered(db, facts, text: str = "", known: dict | None = None) -> str:
@@ -103,7 +102,7 @@ def answered(db, facts, text: str = "", known: dict | None = None) -> str:
                     "it can be checked against it (kind `other` when it is no box-local key)")
         return ""
     rec = standing(db, str(facts.get("box") or ""), str(facts.get("kind") or ""), known)
-    if not rec:
+    if not rec or not keys_only(text):
         return ""
     return (f"the owner answered this class ({rec['cite']}: \"{rec['words']}\"): {KINDS[rec['credential']]}, on any "
             f"box tagged {rec['boxes']}, and {facts['box']} is one. Proceed with the step from a task, memory_add "
