@@ -668,6 +668,7 @@ def spec_keeps(task: dict, cfg: dict, db=None) -> str:
     if not deviceplan.on(cfg) and (_device(task, cfg) or db is not None and _follows_device(db, task, cfg)):
         return "device"   # with glm_device on, a device task runs on GLM under an Opus plan (deviceplan.py)
     for rx, keep, what in ((glmguard.SERVICE_RE, None, "a service stop, start or restart"),
+                           (glmguard.CONNECTOR_READ, None, "a read through a connector (Slack, Jira, a GitHub search)"),
                            (MACHINES_CALL, _ledger_write, "a machine-ledger write"),
                            (SCRATCH_TREE, None, "a bench or replay scratch tree"),
                            (HARNESS_PATH, lambda m: _foreign_harness(m, db), "another project's harness path")):

@@ -214,6 +214,31 @@ def test_glm_work_a_spec_that_writes_a_live_copy_keeps_the_run_on_core(env):
     assert kc("Fix the helper in your worktree; do not sync it into the live bin.") == ""
 
 
+def test_glm_work_a_spec_that_reads_through_a_connector_keeps_the_run_on_core(env):
+    """The GLM guard refuses every connector tool and a `gh search`, so a spec that tells the run to read Slack, Jira
+    or a GitHub code search, or to call a connector tool, runs on core; a passing mention, a negated read and a
+    file named after a service keep the GLM arm."""
+    from ttp import glmguard, glmwork
+    p = make(env)
+    cfg = _gw_cfg()
+    kc = lambda spec: glmwork.keeps_core(p.db, cfg, _gw_task(p, spec, kind="code"), "standard")
+    for spec in ("Search Slack for the thread about the flaky test, then fix the test.",
+                 "Read the Jira issue and its comments, then write the fix.",
+                 "Look up the callers with a GitHub code search and update them.",
+                 "Run `gh search code parse_args` to find the callers, then fix them.",
+                 "Call mcp__claude_ai_Slack__slack_search_public for the report, then fix the parser."):
+        assert kc(spec).startswith("guard: the task names a read through a connector"), spec
+    for spec in ("Fix the parser; the Slack report has the trace.",
+                 "Fix the Jira key format check in the parser and add a test.",
+                 "Fix the parser; do not search Slack, the trace is in the spec.",
+                 "Read slack_post.py and fix its parser.",
+                 "Fix how aitag labels mcp__claude_ai_Slack__ tools."):
+        assert kc(spec) == "", spec
+    payload = lambda tool: {"tool_name": tool, "tool_input": {}, "cwd": str(p.root)}
+    assert glmguard.tool_refusal(payload(glmguard.CONNECTOR + "claude_ai_Slack__slack_search_public"), {})
+    assert glmguard._gh_posts(["gh", "search", "code", "parse_args"]), "a gh search is no read the guard allows"
+
+
 def test_glm_work_bounce_keeps_the_task_on_core(env, monkeypatch):
     from ttp import codearm, glmwork
     p = make(env)

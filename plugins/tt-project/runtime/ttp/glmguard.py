@@ -91,6 +91,13 @@ LANDING = frozenset({"land", "express"})
 # `ttp note` flags that send a note on, or change a record beyond the run's own log: refused on the GLM arm.
 NOTE_ROUTES = ("--to", "--reply", "--urgent", "--severity", "--confirms")   # --status ID only reads
 GH_READS = frozenset({"view", "list", "diff", "status", "checks"})
+# Every tool of a connector server (`mcp__<server>__<tool>`) is refused, as is a `gh` call that is no read (GH_READS):
+# a spec step that reads through one (CONNECTOR_READ) would read nothing, so glmwork.spec_keeps keeps it on core.
+CONNECTOR = "mcp__"
+CONNECTOR_READ = re.compile(
+    r"(?i)\b(?:search(?:es|ed|ing)?|reads?|reading|fetch(?:es|ed|ing)?|pull(?:s|ed|ing)?|quer(?:y|ies|ied|ying)"
+    r"|look(?:s|ed|ing)?\s+up)\b[^\n.;]{0,40}?\b(?:slack|jira|confluence|github\s+code)\b"
+    rf"|\b(?:use|call|via|through|with)\s+`?{CONNECTOR}\w+|`?\bgh\s+search\b")
 # read-only ttp queries, by word prefix: the coordinator's reads and the machine ledger's list
 READS = READ_COMMANDS + (("machines", "change", "list"), ("machines", "change", "show"), ("occupancy",))
 # The machine-ledger calls a device run makes for itself, each with the only options it may give: no auto-undo, probe,
@@ -1986,7 +1993,7 @@ def tool_refusal(payload: dict, env=None) -> str | None:
     cwd, run_dir = str(payload.get("cwd") or os.getcwd()), str(e.get("TTP_RUN_DIR") or "")
     if tool == "Bash":
         return shell_refusal(str(args.get("command") or ""), cwd, run_dir, e)
-    if tool.startswith("mcp__"):
+    if tool.startswith(CONNECTOR):
         return "a connector tool reaches a person or a service outside the hand-off"
     if tool in WRITE_TOOLS:
         home, roots = os.path.expanduser("~"), _roots(cwd, run_dir, _scratch(run_dir, e), e)
@@ -2178,7 +2185,7 @@ def outward(payload: dict, env=None) -> dict | None:
     args = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     if tool == "Bash":
         return outward_shell(str(args.get("command") or ""), env)
-    if tool.startswith("mcp__"):
+    if tool.startswith(CONNECTOR):
         target = next((str(args[k]) for k in ("channel", "channel_id", "to", "issueKey", "issue_key", "page_id",
                                                "recipient", "user") if args.get(k)), "")
         text = next((str(args[k]) for k in ("text", "body", "message", "content", "comment") if args.get(k)), "")
