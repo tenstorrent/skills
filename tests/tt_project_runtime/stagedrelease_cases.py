@@ -147,8 +147,10 @@ def test_an_older_selector_after_the_expiry_repair_still_alerts_as_a_replacement
     assert "had replaced the installed release" in note[0]["text"]
 
 
-def test_the_daemon_acts_when_the_staged_release_is_older_than_its_harness(env, monkeypatch, tmp_path):
-    """A staged release that does not reach the harness's version does not excuse an older lib/current."""
+@pytest.mark.parametrize("fresh", [True, False])
+def test_the_daemon_acts_when_the_staged_release_is_older_than_its_harness(env, monkeypatch, tmp_path, fresh):
+    """A staged release that does not reach the harness's version does not excuse an older lib/current,
+    and its expiry is no repair of this harness's release."""
     from ttp import __version__, release
     p, d, lib = _staged_daemon(env, monkeypatch, tmp_path)
     (lib / "0.0.2").mkdir()
@@ -158,8 +160,12 @@ def test_the_daemon_acts_when_the_staged_release_is_older_than_its_harness(env, 
     init.write_text(init.read_text().replace(f'"{__version__}"', '"0.0.2"'))
     release.stage("0.0.2")
     assert release.staged() == lib / "0.0.2"
+    if not fresh:
+        (lib / release.STAGED).write_text(json.dumps({"version": "0.0.2", "until": time.time() - 1}))
     d.check_older_release()
     assert _current_name(env) == __version__
+    assert [m["ref"] for m in _release_alerts(p)] == ["release-restored"]
+    assert (release.stage_record() is None) is not fresh
 
 
 def test_prune_keeps_the_staged_release_by_name(tmp_path, monkeypatch):

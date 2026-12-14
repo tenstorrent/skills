@@ -244,6 +244,10 @@ def stage_record() -> tuple[str, float] | None:
     return (v, until) if re.fullmatch(r"\d+(\.\d+)*", v) else None
 
 
+def unstage() -> None:
+    (HOME_DIR / "lib" / STAGED).unlink(missing_ok=True)
+
+
 def staged() -> Path | None:
     """The release folder of a fresh staged release: complete, newer than lib/current, record not expired.
     While it exists, lib/current stays where it is (`ttp setup --promote` moves it); None otherwise."""

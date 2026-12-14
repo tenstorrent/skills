@@ -15538,7 +15538,7 @@ def cmd_setup(a) -> None:
             release.stage(__version__)
         else:
             release.point_current(lib)       # in one step: a `ttp` starting meanwhile finds the old release or this one
-            (HOME_DIR / "lib" / release.STAGED).unlink(missing_ok=True)     # a rollback leaves nothing staged
+            release.unstage()     # a rollback leaves nothing staged
         jr.unlink(missing_ok=True)
         if RUNTIME.resolve() != (lib / "runtime").resolve():
             # `ttp upgrade` compares the stable copy against this folder, so a newer pull there is not missed
@@ -15567,7 +15567,7 @@ def _setup_promote(a) -> None:
                 "the record expires after a while, then lib/current is free to move)", 1)
         release.point_current(rel)
         release.forced_mark().unlink(missing_ok=True)       # a forward move ends a forced downgrade
-        (release.HOME_DIR / "lib" / release.STAGED).unlink(missing_ok=True)
+        release.unstage()
         _prune_after_setup()
     finally:
         os.close(lock)
