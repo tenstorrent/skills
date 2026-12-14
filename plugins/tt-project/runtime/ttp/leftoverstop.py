@@ -76,15 +76,11 @@ def _start(pid: int) -> str | None:
         return None
 
 
-def _stat_int(pid: int, i: int) -> int | None:
+def _pgrp(pid: int) -> int | None:
     try:
-        return int((PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[i])
+        return int((PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[2])
     except (OSError, IndexError, ValueError):
         return None
-
-
-def _pgrp(pid: int) -> int | None:
-    return _stat_int(pid, 2)
 
 
 def _uid(pid: int) -> int | None:
@@ -598,12 +594,13 @@ def _outlives(env: dict, base: Path) -> bool:
 
 def _below(pid: int, kept: set[int], scope: set[int]) -> bool:
     """Whether pid or one of its ancestors within `scope` is in `kept`."""
+    from . import churnwatch
     seen = set()
     while pid in scope and pid not in seen:
         if pid in kept:
             return True
         seen.add(pid)
-        pid = _stat_int(pid, 1)
+        pid = churnwatch.ppid(pid, PROC)
     return False
 
 
