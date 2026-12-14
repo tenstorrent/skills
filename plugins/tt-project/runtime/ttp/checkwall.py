@@ -7,7 +7,9 @@ one starts. A command still running at the deadline is stopped (its process grou
 as any stopped check: cli._run_check), the run ends, its slots free with it, and the outcome is a
 timeout, never a pass: checks.json and check_failure.json say "timed_out", the project's TIMEOUTS file
 keeps it per task, and the task's next `ttp checks` says so first (last_timeout). The steps between
-commands (a clean checkout) are not under the cap. A run cut by a reboot, a kill or a crash frees its
+commands (a clean checkout) are not under the cap, nor is the run's admission wait before its first command
+(the checks queue, lanes, slots and CPU admission): `ttp checks --result` shows that wait as its own phase
+(cli._checks_phases). A run cut by a reboot, a kill or a crash frees its
 slots with its process (they are OS file locks); its next run starts afresh.
 
 The cap is on by default and needs no setup (cap()): FACTOR times the longest of the project's last

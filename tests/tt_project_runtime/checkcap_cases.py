@@ -2548,6 +2548,11 @@ def test_ttp_checks_past_the_wall_cap_is_stopped_releases_the_slot_and_records_a
     assert not locks.held_labels([testslots.suite_path(p.name)]) and checkcap.line() == "", "the slot is free"
     assert checkwall.last_timeout(p.state, "7")["head"] == rec["head"]
     assert not checkwall.recent(p.state), "a timed-out run is no sample for the default cap"
+    with pytest.raises(SystemExit):
+        cli.main(["checks", "--result", str(run), "--json"])
+    res = json.loads(capsys.readouterr().out)   # the terminal receipt: cut at the cap, its phases apart
+    assert res["phase"] == "cut_wall_cap" and set(res["phases"]) == {"admission_wait", "running"}, res
+    assert res["phases"]["running"]["s"] >= 2, res
     p.set_config("checks.wall_cap_s", 0)
     cli.main(["checks", "--", "true"])
     assert "this task's last checks run (run 41" in capsys.readouterr().out, "its next try says so"

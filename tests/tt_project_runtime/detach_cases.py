@@ -3007,6 +3007,41 @@ def test_detach_stop_stops_a_runs_detached_checks_named_by_their_json_pid_file(e
         _stop_checks_group(proc2)
 
 
+def test_checks_cancel_ends_only_the_named_run_keeps_its_output_and_refuses_a_reused_pid(env, tmp_path):
+    """`ttp checks --cancel <run id> --why` from the owning task ends that run's process group only, writes a
+    'cancelled' receipt with the why beside its partial log (phase cancelled), and leaves its other run alone;
+    a checks.pid whose start time no longer matches the live pid is refused, nothing signalled."""
+    from ttp import cli
+    p = make(env)
+    tid = p.db.add_task("soak", "s", kind="work", tier="light", origin="user")
+    p.db.update_task(tid, status="running")
+    nxt = p.db.one("SELECT COALESCE(MAX(id), 0) + 1 AS n FROM runs")["n"]   # run folders are named by run id
+    d, rid, proc = _json_checks_run(p, tid, str(nxt))
+    d2, rid2, proc2 = _json_checks_run(p, tid, str(nxt + 1))
+    assert (d.name, d2.name) == (str(rid), str(rid2))
+    (d / "checks.log").write_text("$ pytest -q\npartial line\n")
+    try:
+        r = _ttp_run(p, "checks", "--cancel", str(rid), env=_as(tid, rid))
+        assert r.returncode == 2 and "--why is required" in r.stderr and proc.poll() is None, r.stderr
+        r = _ttp_run(p, "checks", "--cancel", str(rid), "--why", "past its cap", env=_as(tid, rid))
+        assert r.returncode == 0 and f"stopped the detached checks of run {rid}" in r.stdout, (r.stdout, r.stderr)
+        assert proc.wait(timeout=10) == -signal.SIGTERM and proc2.poll() is None
+        log = (d / "checks.log").read_text()
+        assert log.startswith("$ pytest -q\npartial line\n") and "cancelled:" in log and "past its cap" in log, log
+        assert json.loads((d / "checks.dropped").read_text())["status"] == "cancelled"
+        assert (d / "checks.rc").exists() and cli._checks_phase(d) == "cancelled"
+        r = _ttp_run(p, "checks", "--result", str(d), env=_as(tid, rid))
+        assert "cancelled: " in r.stdout and "run `ttp checks --detach` again" not in r.stdout, r.stdout
+        info = json.loads((d2 / "checks.pid").read_text())
+        (d2 / "checks.pid").write_text(json.dumps({**info, "started": "1"}))
+        r = _ttp_run(p, "checks", "--cancel", str(d2), "--why", "stale", env=_as(tid, rid2))
+        assert r.returncode == 3 and "nothing was signalled" in r.stderr and proc2.poll() is None, r.stderr
+        assert not (d2 / "checks.dropped").exists() and not (d2 / "checks.rc").exists()
+    finally:
+        _stop_checks_group(proc)
+        _stop_checks_group(proc2)
+
+
 def test_detach_stop_of_checks_refuses_a_group_of_another_project_or_task(env, tmp_path):
     """may_stop allows a done task's checks, but a group carrying another project's TTP_PROJECT or another
     task's TTP_TASK is never signalled (exit 3), from the CLI or the daemon's queued request."""

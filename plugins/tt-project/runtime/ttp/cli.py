@@ -4814,6 +4814,8 @@ def _cmd_checks(a) -> None:
         sys.exit(0 if checkgaps.ready(p, a.gap, getattr(a, "gap_config", None)) else 1)
     if a.result:
         sys.exit(_checks_passed(Path(a.result)) if a.passed else _checks_result(Path(a.result), bool(getattr(a, "json", False))))
+    if getattr(a, "cancel", None):
+        sys.exit(_checks_cancel(a.cancel, getattr(a, "why", None)))
     if getattr(a, "reap", False):
         from . import leftoverchecks
         p = here()
@@ -5422,8 +5424,13 @@ def _cmd_checks(a) -> None:
         if todo and not hit and not handover:
             try:   # the checks run on a host now, past every queue (daemon.precheck_holds)
                 from .runner import boot_id, proc_start
+                from .util import read_dict
+                old = read_dict(Path(run_dir) / CHECKS_RUNNING)   # this run's own, before a requeue: its first start
+                first = old.get("first") or old.get("since") if old.get("pid") == os.getpid() and \
+                    old.get("started") == proc_start(os.getpid()) and "ended" not in old else None
                 write_json(Path(run_dir) / CHECKS_RUNNING, {
-                    "since": time.time(), "pid": os.getpid(), "started": proc_start(os.getpid()),
+                    "since": time.time(), "arrived": arrived, **({"first": first} if first else {}),
+                    "pid": os.getpid(), "started": proc_start(os.getpid()),
                     "boot": boot_id(), "pidns": push.pid_ns(), "detached": bool(getattr(a, "own_group", False))})
             except OSError:
                 pass
@@ -6436,19 +6443,21 @@ def _low_priority(argv: list) -> list:
     return testslots.low_priority(argv)
 
 
-def _checks_drop(run_dir: Path, why: str, rc: bool = True) -> None:
-    """Record that the run's checks left the queue without a result of their own: status 'dropped' with
-    `why`, a line in checks.out and checks.log, and exit code 1 in checks.rc. A removed ticket or request
-    otherwise writes nothing, and a probe waiting on that run would say "not yet" for ever. Without `rc`
-    only the status: the caller, the detached checks themselves, writes the rest as it exits."""
+def _checks_drop(run_dir: Path, why: str, rc: bool = True, status: str = "dropped") -> None:
+    """Record that the run's checks left the queue without a result of their own: `status` ('dropped', or
+    'cancelled' for a run stopped by name: jobstop.stop_checks) with `why`, a line in checks.out and
+    checks.log, and exit code 1 in checks.rc. A removed ticket or request otherwise writes nothing, and a probe
+    waiting on that run would say "not yet" for ever. Without `rc` only the status: the caller, the detached
+    checks themselves, writes the rest as it exits."""
     if rc:
-        line = f"ttp checks: dropped from the checks queue: {why}; run `ttp checks --detach` again\n"
+        line = (f"ttp checks: dropped from the checks queue: {why}; run `ttp checks --detach` again\n"
+                if status == "dropped" else f"ttp checks: {status}: {why}; its partial output is kept above\n")
         for name in (CHECKS_OUT, "checks.log"):
             try:
                 append_text(run_dir / name, line)
             except OSError:
                 pass
-    durable_write(run_dir / CHECKS_DROPPED, json.dumps({"status": "dropped", "why": why[:300], "at": time.time()}))
+    durable_write(run_dir / CHECKS_DROPPED, json.dumps({"status": status, "why": why[:300], "at": time.time()}))
     if rc:
         durable_write(run_dir / CHECKS_RC, "1\n")
 
@@ -6676,8 +6685,9 @@ def _checks_cmd_error(a) -> str:
         return (f"`status` takes only {', '.join(_CHECKS_STATUS_FLAGS)}; unknown: {' '.join(extra)}" if extra else "")
     if getattr(a, "slot_status", False):
         return f"--slot-status runs nothing and takes no command; got: {' '.join(cmd)}" if cmd else ""
-    if getattr(a, "preempt", None):
-        return f"--preempt runs nothing and takes no command; got: {' '.join(cmd)}" if cmd else ""
+    for flag in ("preempt", "cancel"):
+        if getattr(a, flag, None):
+            return f"--{flag} runs nothing and takes no command; got: {' '.join(cmd)}" if cmd else ""
     if not cmd or cmd[0] == "--":
         return ""
     first = cmd[0]
@@ -8840,7 +8850,8 @@ def _checks_wait_line(run_dir: Path, info: dict) -> str:
 def _checks_phase(run_dir: Path) -> str:
     """Where the run's checks are, read after _checks_report settled them: queued (for the daemon), not_started,
     parked, following, waiting_lane, waiting_spill, waiting_slot (admission), running, waiting_runner, finished,
-    cut_wall_cap, cut_silent (stopped by checks.wall_cap_s or a check's silence limit), dropped, killed or none."""
+    cut_wall_cap, cut_silent (stopped by checks.wall_cap_s or a check's silence limit), cancelled (stopped by
+    name: `ttp checks --cancel`, `ttp detach --stop`), dropped, killed or none."""
     from . import detach, envfault
     from .util import read_dict
     rc_file = run_dir / CHECKS_RC
@@ -8849,17 +8860,20 @@ def _checks_phase(run_dir: Path) -> str:
     rc = rc_file.read_text().strip() if rc_file.exists() else None
     if rc == "75" and envfault.marker_open(run_dir):
         return "waiting_runner"
-    if isinstance(cut := _checks_record(run_dir).get("timed_out") if rc is not None else None, dict):
-        return "cut_silent" if cut.get("silent_s") else "cut_wall_cap"   # checkwall: a timeout, not a verdict
+    def cut() -> str:   # checkwall: a timeout, not a verdict
+        rec = _checks_record(run_dir).get("timed_out")
+        return ("cut_silent" if rec.get("silent_s") else "cut_wall_cap") if isinstance(rec, dict) else ""
+    if rc is not None and (phase := cut()):
+        return phase
     if rc == "killed":
         return "not_started" if detach.lost(rc_file).exists() else "dropped" if _checks_dropped(run_dir) else "killed"
     if rc is not None:
-        return "finished"
+        return "cancelled" if read_dict(run_dir / CHECKS_DROPPED).get("status") == "cancelled" else "finished"
     info = _read_checks_pid(run_dir)
     if fg := _checks_fg(run_dir, info):   # a newer foreground run answers, as in _checks_foreground
         info = fg
         if "ended" in fg:
-            return "killed" if fg.get("rc") == "killed" else "finished"
+            return "killed" if fg.get("rc") == "killed" else cut() or "finished"
     if not info or _checks_old_boot(info) or not (_checks_elsewhere(info) or (
             _checks_alive(info) if info.get("started") else _pid_alive(info["pid"]))):
         return "none"
@@ -8870,9 +8884,29 @@ def _checks_phase(run_dir: Path) -> str:
     return "waiting_slot" if (run_dir / CHECKS_SLOT_WAIT).exists() else "running"
 
 
+def _checks_phases(run_dir: Path) -> dict:
+    """The run's phases, each {"since", "s"}, as far as recorded: admission_wait (from its arrival until it ran
+    on a host: the checks queue, lanes, slots and CPU admission), running (from then to its exit code, or now;
+    a requeue's wait included once it runs again) and, while a run that ran queues again (preempted, a spill
+    rerun), requeued_wait. The wall-time cap (checkwall) counts from the first check command, in running."""
+    from .util import read_dict
+    info, run = _read_checks_pid(run_dir), read_dict(run_dir / CHECKS_RUNNING)
+    newer = run.get("arrived") and (run.get("since") or 0) >= (info.get("ts") or 0)   # a foreground run after it
+    arrived = run["arrived"] if newer else info.get("arrived") or info.get("ts")
+    began = run.get("first") or run.get("since") if run.get("since") and run["since"] >= (arrived or 0) else None
+    rc, wait = run_dir / CHECKS_RC, read_dict(run_dir / CHECKS_SLOT_WAIT)
+    end = (run.get("ended") if began else None) or (rc.stat().st_mtime if rc.exists() else time.time())
+    out = {"admission_wait": {"since": arrived, "s": round(max(0.0, (began or end) - arrived))}} if arrived else {}
+    if began and (again := wait.get("since")) and again >= run["since"]:   # ran, now queued again
+        out["requeued_wait"] = {"since": again, "s": round(max(0.0, end - again))}
+        end = again
+    return {**out, **({"running": {"since": began, "s": round(max(0.0, end - began))}} if began else {})}
+
+
 def _checks_result(run_dir: Path, as_json: bool = False) -> int:
-    """_checks_report, then the run's phase (_checks_phase) and the project's effective checks timeouts
-    (checklane.limits): one line after the report, or with `as_json` one JSON object of them all."""
+    """_checks_report, then the run's phase (_checks_phase), its phases with their start (_checks_phases) and
+    the project's effective checks timeouts (checklane.limits): lines after the report, or with `as_json` one
+    JSON object of them all."""
     import contextlib
     import io
     from . import checklane
@@ -8882,13 +8916,49 @@ def _checks_result(run_dir: Path, as_json: bool = False) -> int:
             rc = _checks_report(run_dir)
     else:
         rc = _checks_report(run_dir)
-    lim = checklane.limits(here(run_dir) or here())
-    phase = _checks_phase(run_dir)
+    p = here(run_dir) or here()
+    lim = checklane.limits(p)
+    phase, phases = _checks_phase(run_dir), _checks_phases(run_dir)
     if as_json:
-        print(json.dumps({"exit": rc, "phase": phase, "limits": lim, "lines": buf.getvalue().splitlines()}, indent=2))
+        print(json.dumps({"exit": rc, "phase": phase, "phases": phases, "limits": lim,
+                          "lines": buf.getvalue().splitlines()}, indent=2))
     else:
         print(f"ttp checks: phase {phase}; {checklane.limits_line(lim)}")
+        from . import checkwall, timefmt
+        if phases:
+            print("ttp checks: phases: " + "; ".join(f"{k} {checkwall.span(v['s'])} from {timefmt.long(v['since'], p)}"
+                                                    for k, v in phases.items())
+                  + f" (wall_cap_s counts from the first check command, in running, extended by up to "
+                    f"{checkwall.EXTEND_FRAC:.0%} while tests progress; the admission wait is not under it)")
     return rc
+
+
+def _checks_cancel(target: str, why: str | None) -> int:
+    """`ttp checks --cancel <run id or folder> --why TEXT`: end that one run's detached checks as `ttp detach
+    --stop` does (_detach_stop_checks: may_stop, then its own process group only, checked by pid and start
+    time), with a 'cancelled' receipt and its why (_checks_drop) beside its partial output. A run that no
+    longer runs and left no exit code gets the receipt alone. 0 once ended, 1 still running, 2 or 3 refused."""
+    from . import checksqueue, jobstop
+    if not (why or "").strip():
+        print("ttp checks --cancel: --why is required", file=sys.stderr)
+        return 2
+    p = here()
+    if not p:
+        print("ttp checks --cancel: no project found here", file=sys.stderr)
+        return 2
+    try:
+        run_dir = checksqueue.resolve(p, target, "", "cancel")[0]
+    except ValueError as e:
+        print(f"ttp checks --cancel: {e}", file=sys.stderr)
+        return 3
+    if not (info := _read_checks_pid(run_dir)):
+        print(f"ttp checks --cancel: run {run_dir.name} has no detached checks (checks.pid)", file=sys.stderr)
+        return 3
+    code = _detach_stop_checks(run_dir / CHECKS_RC, f"cancelled: {why.strip()}")
+    if code == 0 and not (run_dir / CHECKS_RC).exists() and not _checks_elsewhere(info) and not _checks_alive(info) \
+            and jobstop.may_stop(p, run_dir / CHECKS_RC, os.environ.get("TTP_TASK"), os.environ.get("TTP_RUN_ID"))[0]:
+        _checks_drop(run_dir, f"cancelled: {why.strip()}", status="cancelled")
+    return code
 
 
 def _checks_harness_fault(run_dir: Path) -> bool:
@@ -8949,7 +9019,8 @@ def _checks_report(run_dir: Path) -> int:
         return 1
     if rc_file.exists():
         if why := _checks_dropped(run_dir):
-            print(f"ttp checks: dropped: {why}; nothing more runs, so run `ttp checks --detach` again")
+            print(f"ttp checks: cancelled: {why}; its partial output is kept" if _checks_phase(run_dir) == "cancelled"
+                  else f"ttp checks: dropped: {why}; nothing more runs, so run `ttp checks --detach` again")
         if rc_file.read_text().strip() == "75" and (lost := workerloss.marker(run_dir)):
             print(f"ttp checks: {workerloss.line(lost, lost['check'])}; run `ttp checks --detach` again")
         if rc_file.read_text().strip() == "killed" and (why := _checks_killed(run_dir)):
@@ -18168,7 +18239,10 @@ def ttp_parser():
     s.add_argument("--no-prestage", action="store_true",
                    help="skip delivery.check_prestage, the short run before the full checks queue for a host slot")
     s.add_argument("--result", metavar="RUN_DIR",
-                   help="run nothing: exit 0 once a run's detached checks finished or died, 1 while they run")
+                   help="run nothing: exit 0 once a run's detached checks finished or died, 1 while they run; "
+                        "prints its phase, its phases admission_wait and running with their start, and its limits. "
+                        "wall_cap_s counts from the first check command (extended by up to half while tests "
+                        "progress); the admission wait before it is not under the cap")
     s.add_argument("--passed", action="store_true",
                    help="with --result: exit 0 only when they finished and passed, 1 when they failed, died "
                         "or still run (for an on_pass_cmd; a wait keeps plain --result)")
@@ -18207,6 +18281,13 @@ def ttp_parser():
                    help="run nothing: ask run RUN's checks to give up their host-wide checks slot and queue again "
                         "at their place, as an urgent waiter would (logged with who asked); refused for push "
                         "checks, owed runs (their task owns an open obligation) and runs behind a lock")
+    s.add_argument("--cancel", metavar="RUN",
+                   help="run nothing: end run RUN's detached checks, waiting or running (a run id or folder; "
+                        "its owner, the coordinator or the user, as `ttp detach --stop`; `ttp checks cancel` "
+                        "takes another task's run out of the queue): only its own process group, refused when "
+                        "its pid or start time no longer match; writes a 'cancelled' receipt with --why and "
+                        "keeps its partial output")
+    s.add_argument("--why", metavar="TEXT", help="with --cancel: why (required)")
     s.add_argument("--rc", help=argparse.SUPPRESS)   # the detached process itself: where it writes its exit code
     s.add_argument("cmd", nargs=argparse.REMAINDER, help="extra check commands after --: one quoted string runs through the shell "
                         "(ttp checks -- 'FOO=1 pytest -q && ruff check'); several quoted strings run as "

@@ -871,11 +871,19 @@ def stop_checks(p: Project, run_dir: Path, caller: str | None, caller_run: str |
                 given: str | None = None) -> tuple[int, str, dict | None]:
     """`ttp detach --stop <run>/checks.rc`: stop the run's detached checks (end_checks) when may_stop allows
     it and checks_refused does not refuse it. (0, what, summary) once stopped or when they no longer run,
-    (3, why, None) when refused, (1, why, summary) when they still run after the stop."""
-    from .cli import CHECKS_RC, _checks_alive, _read_checks_pid
+    (3, why, None) when refused (a live pid whose start time is not the recorded one too), (1, why, summary)
+    when they still run after the stop. A stopped run keeps its output and gets a receipt with the why
+    (_checks_drop: 'cancelled', or 'dropped' for the coordinator's stop, whose task reruns them)."""
+    from .cli import CHECKS_RC, _checks_alive, _checks_drop, _read_checks_pid
+    from .runner import proc_start
     run_dir = Path(run_dir)
     rc = run_dir / CHECKS_RC
-    if not _checks_alive(_read_checks_pid(run_dir)):
+    info = _read_checks_pid(run_dir)
+    if not _checks_alive(info):
+        pid = info.get("pid")
+        if isinstance(pid, int) and info.get("started") and (now := proc_start(pid)) and now != info["started"]:
+            return 3, (f"refused: pid {pid} of run {run_dir.name}'s checks.pid is now another process (start "
+                       f"{now}, recorded {info['started']}); nothing was signalled"), None
         return 0, f"the checks of run {run_dir.name} no longer run; nothing to stop", None
     ok, why = may_stop(p, rc, caller, caller_run)
     if not ok:
@@ -889,9 +897,8 @@ def stop_checks(p: Project, run_dir: Path, caller: str | None, caller_run: str |
         return 0, f"the checks of run {run_dir.name} no longer run; nothing to stop", None
     if _checks_alive(_read_checks_pid(run_dir)):
         return 1, r["text"] + "; they still run", r
-    if why.startswith(COORD_STOP):   # the waiting task wakes on checks.rc, reads why and reruns its checks
-        from .cli import _checks_drop
-        _checks_drop(run_dir, text)
+    coord = why.startswith(COORD_STOP)   # the waiting task wakes on checks.rc, reads why and reruns its checks
+    _checks_drop(run_dir, text, rc=coord or not rc.exists(), status="dropped" if coord else "cancelled")
     return 0, r["text"], r
 
 

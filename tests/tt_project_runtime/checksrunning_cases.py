@@ -199,6 +199,39 @@ def test_checks_result_says_the_admission_phase_of_a_queued_a_running_and_a_cut_
     assert _result_json(run, capsys)[1]["phase"] == "cut_silent"
 
 
+def test_checks_result_shows_the_admission_wait_as_its_own_phase_apart_from_running(env, tmp_path, monkeypatch, capsys):
+    """--result gives admission_wait (arrival to the first check command) and running, each with its start;
+    the wall cap counts running only, and the text says so."""
+    from ttp.runner import proc_start
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    me, now = os.getpid(), time.time()
+    (run / "checks.pid").write_text(json.dumps({"pid": me, "started": proc_start(me), "ts": now - 100, "arrived": now - 100}))
+    (run / "checks-slot.wait").write_text(json.dumps({"since": now - 100, "pid": me}))
+    code, rec = _result_json(run, capsys)
+    assert rec["phase"] == "waiting_slot" and set(rec["phases"]) == {"admission_wait"}, rec
+    assert rec["phases"]["admission_wait"]["since"] == now - 100 and rec["phases"]["admission_wait"]["s"] >= 100, rec
+    (run / "checks-slot.wait").unlink()
+    (run / "checks.running").write_text(json.dumps({"since": now - 40, "pid": me}))
+    code, rec = _result_json(run, capsys)
+    ph = rec["phases"]
+    assert rec["phase"] == "running" and ph["admission_wait"]["s"] == 60 and ph["running"]["since"] == now - 40, rec
+    assert 40 <= ph["running"]["s"] < 100, rec
+    out = _result(run, capsys)[1]
+    assert "phases: admission_wait 1 min from " in out and "; running " in out, out
+    assert "wall_cap_s counts from the first check command" in out and "bounded by max_wait_s" not in out, out
+    # run again, queued again after it ran (preempted): running keeps its first start, the new wait is its own
+    (run / "checks.running").write_text(json.dumps({"since": now - 40, "first": now - 60, "pid": me}))
+    (run / "checks-slot.wait").write_text(json.dumps({"since": now - 10, "pid": me}))
+    ph = _result_json(run, capsys)[1]["phases"]
+    assert ph["admission_wait"]["s"] == 40 and ph["running"] == {"since": now - 60, "s": 50}, ph
+    assert ph["requeued_wait"]["since"] == now - 10 and ph["requeued_wait"]["s"] >= 10, ph
+    # an earlier run's ended record does not end this run's wait
+    (run / "checks-slot.wait").unlink()
+    (run / "checks.running").write_text(json.dumps({"since": now - 500, "pid": me, "ended": now - 400, "rc": 0}))
+    ph = _result_json(run, capsys)[1]["phases"]
+    assert set(ph) == {"admission_wait"} and ph["admission_wait"]["s"] >= 100, ph
+
+
 def test_checks_result_phase_follows_the_report_for_a_foreground_run(env, tmp_path, monkeypatch, capsys):
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
     me = os.getpid()
