@@ -230,6 +230,12 @@ def test_glm_work_a_spec_that_reads_through_a_connector_keeps_the_run_on_core(en
                  "Open the Confluence page with the format and update the parser to match.",
                  "Use the Slack connector to read the report, then fix the parser.",
                  "Search GitHub code for the callers and update them.",
+                 "Search GitHub for the callers and update them.",
+                 "Look at the Jira ticket PROJ-12 and fix it.",
+                 "Look in Slack for the crash report and fix it.",
+                 "Review the Slack thread about the crash and fix the bug.",
+                 "Summarize the Slack discussion about the format, then fix the parser.",
+                 "Using Slack search, find the report, then fix the parser.",
                  "Run `gh search code parse_args` to find the callers, then fix them.",
                  "Call mcp__claude_ai_Slack__slack_search_public for the report, then fix the parser."):
         assert kc(spec).startswith("guard: the task reads through a connector"), spec
@@ -246,6 +252,10 @@ def test_glm_work_a_spec_that_reads_through_a_connector_keeps_the_run_on_core(en
                  "Look up how the slack module formats messages and fix the wrap.",
                  "Read the Slack notifier code and fix its retry.",
                  "Update docs for `gh search` usage in README.",
+                 "Read the GitHub issue and fix it.",
+                 "Check the GitHub PR comments and address them.",
+                 "Get the Slack token check right in the config loader.",
+                 "Fix the parser. See the Slack thread link in the report.",
                  "Fix the parser.\n\nContext:\n- The report came from a Slack search; read the Jira issue for history."):
         assert kc(spec) == "", spec
     payload = lambda tool: {"tool_name": tool, "tool_input": {}, "cwd": str(p.root)}

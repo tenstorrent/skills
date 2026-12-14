@@ -90,13 +90,17 @@ _STEP = r"(?:^|[.;:!?]\s+|\b(?:run|then|and|use|via|with)\s+)[ \t>*\d.)-]*"
 # search (`search Slack for`, `read the Jira issue`, `find the thread on Slack`), a call of a connector tool or a
 # `gh search`. The GLM guard refuses each (glmguard.CONNECTOR, a `gh` call outside glmguard.GH_READS), so such a run
 # would read nothing. A service named as code (`slack.send`, `the Slack notifier`, `Jira keys`) is no read.
-_SERVICE = (r"(?:slack|jira|confluence|github(?:\s+code)?(?:\s+search)?)(?![\w./-])"
-            r"(?!\s+(?:notifier|module|helper|client|handler|parser|bot|integration|code|key|label|field|format|test)s?\b)")
-_READ = rf"{_STEP}(?:(?:first|then|also|please)\s+)*(?:search|read|fetch|pull|query|look\s+up|check|get|find|open|see|scan)\b"
+_SERVICE = (r"(?:slack|jira|confluence|github\s+code(?:\s+search)?|github\s+search)(?![\w./-])"
+            r"(?!\s+(?:notifier|module|helper|client|handler|parser|bot|integration|code|key|label|field|format|test"
+            r"|token|importer|api|formatter|webhook|config)s?\b)")
+_LEAD = rf"{_STEP}(?:(?:first|then|also|please)\s+)*"
+_READ = (rf"{_LEAD}(?:search|read|fetch|pull|query|look(?:\s+(?:at|in|into|through|up))?|go\s+through|check|get|find|open"
+         r"|review|scan|summari[sz]e)\b")
 CONNECTOR_READ = re.compile(
     rf"(?im){_READ}\s+(?:(?:the|its|a|an)\s+)?{_SERVICE}"
     rf"|{_READ}[^\n.;:]{{0,40}}?\b(?:in|on|from|through|via|using)\s+(?:(?:the|a|an)\s+)?{_SERVICE}"
-    rf"|\b(?:use|call|via|through)\s+(?:the\s+)?(?:`?{CONNECTOR}\w+|(?:slack|jira|confluence|github)\s+(?:connector|mcp)\b)"
+    rf"|{_LEAD}search\s+(?:on\s+)?github(?![\w./-])"
+    rf"|\b(?:use|using|call|via|through)\s+(?:the\s+)?(?:`?{CONNECTOR}\w+|(?:slack|jira|confluence|github)\s+(?:connector|mcp|search)\b)"
     rf"|{_STEP}`?gh\s+search\b")
 PUBLISH = re.compile(
     r"(?im)(?:^|[.;:!?]\s+|\b(?:run|then|and|use|via)\s+)[ \t>*\d.)-]*`?git\s+push\b"
