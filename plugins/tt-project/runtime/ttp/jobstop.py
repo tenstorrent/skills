@@ -1554,7 +1554,8 @@ def task_jobs(p: Project, task: int, now: float | None = None, check=None) -> li
     now = time.time() if now is None else now
     out = []
     runs = Path(os.path.realpath(p.runs))
-    for tid in [int(task), *ancestors(p, task)]:   # plus the jobs it took over from the tasks it continues
+    kin = ancestors(p, task)
+    for tid in [int(task), *kin]:   # plus the jobs it took over from the tasks it continues
         for run_id, d in _task_run_dirs(p, tid, now, check):
             d = Path(os.path.realpath(d))
             if d.parent != runs:
@@ -1566,7 +1567,7 @@ def task_jobs(p: Project, task: int, now: float | None = None, check=None) -> li
             out += [(run_id, j) for j in (jobs if isinstance(jobs, list) else [])
                     if isinstance(j, dict) and j.get("rc") and Path(os.path.realpath(j["rc"])).parent == d
                     and (tid == int(task) or str(j.get("task")) == str(task))]
-    ours = {int(task), *ancestors(p, task)}   # plus the jobs a coordinator run launched for it (`ttp detach --task`)
+    ours = {int(task), *kin}   # plus the jobs a coordinator run launched for it (`ttp detach --task`)
     out += [(run_id, j) for run_id, j in coord_jobs(p, now) if isinstance(j.get("task"), int) and j["task"] in ours]
     return out
 
@@ -1613,11 +1614,8 @@ def _own_stop(p: Project, rc: Path, t: dict, caller: str | None, caller_run: str
     job's task and TTP_RUN_ID a run the project records for that same task (an id alone, set by hand,
     or a run of another task never counts). For a job a coordinator launched for the task (`launched`,
     launched_for), a task that continues it counts too."""
-    if not (caller and str(caller).isdigit() and caller_run and str(caller_run).isdigit()):
-        return None
-    if int(caller) != int(t["id"]) and not (launched and int(t["id"]) in ancestors(p, int(caller))):
-        return None
-    if not p.db.one("SELECT id FROM runs WHERE id=? AND task=?", (int(caller_run), int(caller))):
+    me = caller_task(p, caller, caller_run)
+    if me is None or (me != int(t["id"]) and not (launched and int(t["id"]) in ancestors(p, me))):
         return None
     started = run_of(p, rc)
     when = "its current run" if started == int(caller_run) else "an earlier run"

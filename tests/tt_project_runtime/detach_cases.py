@@ -4020,6 +4020,8 @@ def test_a_job_a_coordinator_launched_for_a_task_is_listed_and_stopped_by_bare_n
     wake = _coord_wake_run(p, "coord-1")
     coord = {"TTP_RUN_DIR": str(p.runs / "coord-1"), "TTP_TASK": "", "TTP_TASK_ID": "", "TTP_RUN_ID": str(wake),
              "TTP_PIDNS": "", "TTP_CGROUP": ""}
+    r = _ttp_run(p, "detach", "--remote", "somehost", "relay", "--task", str(owner), "--", "sleep", "60", env=coord)
+    assert r.returncode != 0 and "cannot be combined with --remote" in r.stderr, r.stderr
     r = _ttp_run(p, "detach", "relay", "--task", str(owner), "--", "sleep", "60", env=coord)
     assert r.returncode == 0, r.stderr
     rc = (p.runs / "coord-1" / "relay.rc").resolve()

@@ -12344,6 +12344,8 @@ def _launch_task(a) -> int | None:
     p = _caller_coord()
     if p is None:
         die("ttp detach --task <id> at launch is for the project's coordinator run: a task run's jobs are its own")
+    if a.remote:
+        die("ttp detach --task cannot be combined with --remote: a remote job has no owner task")
     if p.db.task(a.task) is None:
         die(f"ttp detach --task: no task #{a.task} in this project")
     return a.task
