@@ -16602,6 +16602,8 @@ class Daemon:
                 rec = release.stage_record()
                 lapsed = rec and rec[1] < time.time() and not release.is_newer(o["harness"], rec[0])
                 release.point_current(back)
+                if lapsed:      # used up: a later older lib/current is a replacement again
+                    (release.HOME_DIR / "lib" / release.STAGED).unlink(missing_ok=True)
                 log(self.p, f"installed tt-project {o['installed']} was older than this harness "
                             f"({o['harness']}): lib/current now points at {back}"
                             + (" (the stage hold expired)" if lapsed else ""))

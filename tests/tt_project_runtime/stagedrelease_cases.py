@@ -110,15 +110,41 @@ def test_the_daemon_leaves_lib_current_while_a_fresh_staged_release_covers_its_h
     p, d, lib = _staged_daemon(env, monkeypatch, tmp_path)
     assert release.staged() == lib / __version__
     d.check_older_release()
-    assert _current_name(env) == "0.0.1" and not _release_older_alerts(p)
+    assert _current_name(env) == "0.0.1" and not _release_alerts(p)
 
 
-def test_the_daemon_points_lib_current_forward_once_the_staged_record_expires(env, monkeypatch, tmp_path):
+def _release_alerts(p):
+    return p.db.q("SELECT ref, text, severity FROM messages WHERE kind='alert' AND ref LIKE 'release-%'")
+
+
+def _expired_stage_repaired(env, monkeypatch, tmp_path):
     from ttp import __version__, release
     p, d, lib = _staged_daemon(env, monkeypatch, tmp_path)
     (lib / release.STAGED).write_text(json.dumps({"version": __version__, "until": time.time() - 1}))
     d.check_older_release()
-    assert _current_name(env) == __version__
+    return p, d, lib
+
+
+def test_the_daemon_points_lib_current_forward_once_the_staged_record_expires(env, monkeypatch, tmp_path):
+    """The planned end of a stage hold reads as an automatic repair, never as a replacement or downgrade."""
+    from ttp import __version__, release
+    p, d, lib = _expired_stage_repaired(env, monkeypatch, tmp_path)
+    note = _release_alerts(p)
+    assert _current_name(env) == __version__ and [m["ref"] for m in note] == ["release-stage-expired"]
+    assert note[0]["severity"] == "low" and "stage hold" in note[0]["text"] and "expired" in note[0]["text"]
+    assert "had replaced" not in note[0]["text"] and "Nothing was replaced or downgraded" in note[0]["text"]
+    assert release.stage_record() is None
+
+
+def test_an_older_selector_after_the_expiry_repair_still_alerts_as_a_replacement(env, monkeypatch, tmp_path):
+    p, d, lib = _expired_stage_repaired(env, monkeypatch, tmp_path)
+    (lib / "current").unlink()      # an older plugin's setup that leaves no stage record of its own
+    (lib / "current").symlink_to(lib / "0.0.1")
+    d._release_due = 0
+    d.check_release()
+    note = [m for m in _release_alerts(p) if m["ref"] == "release-restored"]
+    assert len(note) == 1 and "An older tt-project (0.0.1" in note[0]["text"]
+    assert "had replaced the installed release" in note[0]["text"]
 
 
 def test_the_daemon_acts_when_the_staged_release_is_older_than_its_harness(env, monkeypatch, tmp_path):
@@ -134,37 +160,6 @@ def test_the_daemon_acts_when_the_staged_release_is_older_than_its_harness(env, 
     assert release.staged() == lib / "0.0.2"
     d.check_older_release()
     assert _current_name(env) == __version__
-
-
-def _release_alerts(p):
-    return p.db.q("SELECT ref, text, severity FROM messages WHERE kind='alert' AND ref LIKE 'release-%'")
-
-
-def test_a_selector_kept_on_an_older_release_by_a_fresh_stage_raises_no_alert(env, monkeypatch, tmp_path):
-    p, d, _ = _staged_daemon(env, monkeypatch, tmp_path)
-    d.check_older_release()
-    assert _current_name(env) == "0.0.1" and not _release_alerts(p)
-
-
-def test_a_selector_moved_after_the_stage_hold_expired_reads_as_a_repair_not_a_replacement(env, monkeypatch, tmp_path):
-    from ttp import __version__, release
-    p, d, lib = _staged_daemon(env, monkeypatch, tmp_path)
-    (lib / release.STAGED).write_text(json.dumps({"version": __version__, "until": time.time() - 1}))
-    d.check_older_release()
-    note = _release_alerts(p)
-    assert _current_name(env) == __version__ and [m["ref"] for m in note] == ["release-stage-expired"]
-    assert note[0]["severity"] == "low" and "stage hold" in note[0]["text"] and "expired" in note[0]["text"]
-    assert "had replaced" not in note[0]["text"] and "Nothing was replaced or downgraded" in note[0]["text"]
-
-
-def test_a_selector_older_with_no_stage_behind_it_still_alerts_as_a_replacement(env, monkeypatch, tmp_path):
-    from ttp import __version__, release
-    p, d, lib = _staged_daemon(env, monkeypatch, tmp_path)
-    (lib / release.STAGED).unlink()        # an older plugin's plain setup clears the record as it replaces lib/current
-    d.check_older_release()
-    note = _release_alerts(p)
-    assert _current_name(env) == __version__ and [m["ref"] for m in note] == ["release-restored"]
-    assert "An older tt-project (0.0.1" in note[0]["text"] and "had replaced the installed release" in note[0]["text"]
 
 
 def test_prune_keeps_the_staged_release_by_name(tmp_path, monkeypatch):
