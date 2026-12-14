@@ -93,7 +93,7 @@ _CLOSED_RE = re.compile(r"\b(?:(?:closed|closes|closing|declined|declines|declin
 _TO_COME_RE = re.compile(r"\b(?:follows?|to come|yet|first|queued|once|later|soon|pending|in progress|under ?way|"
                          r"now|will(?! not| never))\b|'ll\b", re.I)
 _NO_RUN_RE = re.compile(r"\s*,?\s*(?:\w+\s+){0,3}?without (?:a |any )?(?:run|result|measurement)s?\b", re.I)
-_OFFER_RE = re.compile(r"\?|\b(?:but|until|unless|if|happy to)\b|\b(?:i|we) can (?!not\b)", re.I)
+_OFFER_RE = re.compile(r"\?|\b(?:but|until|unless|if|happy to)\b|\b(?:i|we) (?:can|could) (?!not\b)", re.I)
 _OTHER_ROUTE_RE = re.compile(r"\b(?:only|instead)\b", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
 _PART_TAG_RE = re.compile(r"^\s*\[\d+/\d+\]\s*")

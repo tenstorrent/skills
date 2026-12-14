@@ -1800,7 +1800,8 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We cannot run it on device, only the CPU reference: 0.98 PCC.",
                  "We cannot run this here. But I can do it on the CI box tomorrow.",
                  "Can't do it on device. Happy to run the CPU reference instead.",
-                 "We cannot run it: not until the card is back."):
+                 "We cannot run it: not until the card is back.",
+                 "We cannot run this here. We could try the CPU path tomorrow."):
         assert ackwait.terminal(text) is False and not ackwait.closed(text), text
     # a refusal of one route beside a result is that result, settled as asked
     for text in ("Passed: 41 s. We cannot run the extra rerun.", "Can't run on hardware; ran it in sim: passed.",
