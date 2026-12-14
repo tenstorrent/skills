@@ -3289,11 +3289,11 @@ def _resolve_target(p: Project, repo: Path, own: bool = False) -> tuple[str, str
             say=lambda m: print(m, file=sys.stderr)):
         raise ValueError(why)
     if inline or (m and task and m.group(1) == task):
-        _own_landing(p, repo, task, branch, f"{remote}/{push_to}", d, inline)
+        _land_own_branch(p, repo, task, branch, f"{remote}/{push_to}", d, inline)
     return remote, push_to, False
 
 
-def _own_landing(p: Project, repo: Path, task: str, branch: str, upstream: str, d: dict, inline: bool) -> None:
+def _land_own_branch(p: Project, repo: Path, task: str, branch: str, upstream: str, d: dict, inline: bool) -> None:
     """Raises ValueError unless a gate lets task `task`'s run land its own branch `branch` on `upstream`
     (_resolve_target), saying which on stderr and in the run's notes: its carry inline review at the head
     it pinned (`inline`) lands as a review does; else an approved head (approval_marker), `--land` with a
