@@ -927,6 +927,9 @@ def test_claim_check_counts_a_path_as_written_only_when_the_write_happened(tmp_p
         d.mkdir()
     monkeypatch.setattr(sidefx, "peer_effects", lambda *args: [])
     result = {"status": "done", "summary": "No side effects outside the worktree."}
+    old = out / "old.txt"   # written before the run started
+    old.write_text("before")
+    time.sleep(0.05)
     (rd / "run.json").write_text("{}")
 
     def check(*calls):
@@ -936,12 +939,18 @@ def test_claim_check_counts_a_path_as_written_only_when_the_write_happened(tmp_p
     code = "import re; print(re.search(r'x', open('/x/w2-job.log', 'w') and '/y/w2-job.log'))"
     assert check(("Bash", {"command": f"python3 -c \"{code}\""})) == []
     assert check(("Bash", {"command": "python3 -c \"open('/x/w2-job.log', 'w').write('a')\""})) == []
-    old = out / "old.txt"
-    old.write_text("before")
-    os.utime(old, (1, 1))
+    time.sleep(0.05)
     assert check(("Bash", {"command": f"echo a > {old}"})) == []
     new = out / "new.txt"
     new.write_text("after")
     assert [w for c, w in check(("Bash", {"command": f"echo a > {new}"}))] == [f"wrote outside its folders: {new}"]
+    kept = out / "kept.txt"   # an rm that never ran names a path it did not remove
+    assert check(("Bash", {"command": f"rm -f {kept}"})) == []
+    removed = out / "removed.txt"   # an rm that exited 0 removed what it names, though the path is gone
+    ran = _claude_calls(("Bash", {"command": f"rm -f {removed}"})) + [{"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t0", "content": "", "is_error": False}]}}]
+    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in ran))
+    assert [w for c, w in sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home))[1]] \
+        == [f"wrote outside its folders: {removed}"]
     gone = out / "gone.txt"
     assert [w for c, w in check(("Write", {"file_path": str(gone), "content": "x"}))] == [f"wrote outside its folders: {gone}"]

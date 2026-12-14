@@ -1145,13 +1145,16 @@ def peer_effects(run_dir: Path, own_base, own_name: str) -> list[str]:
 
 
 def _happened(f: dict, since: float) -> bool:
-    """A scan() write finding that really happened: a file tool's edit (the record shows it), or a path that exists
-    with a modification time inside the run. A path only named in a command (an inline-code argument, a fixture)
-    is text, not a write."""
+    """A scan() write finding that really happened: a file tool's edit (the record shows it), a path that exists
+    with a change time inside the run (ctime: a command cannot set it back, as `cp -p` or `touch -d` do the
+    mtime), or a path an `rm` or `mv` that exited 0 removed. A path only named in a command (an inline-code
+    argument, a fixture) is text, not a write."""
+    if f["kind"] == "file":
+        return True
     try:
-        return f["kind"] == "file" or os.stat(f["path"]).st_mtime >= since
+        return os.stat(f["path"]).st_ctime >= since
     except OSError:
-        return False
+        return f["exit"] == 0 and re.match(r"(?:rm|rmdir|shred|unlink|mv) (?:target|source)$", f["why"]) is not None
 
 
 def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
