@@ -4501,7 +4501,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                         _restriction_edit(p, section, quote, str(a.get("replaces") or "")))
                     # a box-local key on a box a standing class covers is no hard-gate (c) step (credclass.member)
                     lift = _held_lift(section, text, quote, replaced, gone, ("gate",) * bool(
-                        a.get("excepts") and credclass.member(
+                        credclass.member(
                             db, keyclause := text.rpartition(SCOPED_EXCEPTION.rpartition("}")[2])[2],
                             _scope_names(keyclause)))) if by_agent and restr else ("", "", "")
                     if lift[0]:
@@ -7653,7 +7653,7 @@ def _ordered_work(charter: str, text: str, names: set[str], unsaid: list[str], s
     if not said:
         return "and no order is cited in `source`"
     bare = restriction_source.bare(text)
-    free = bool(unsaid) and set(unsaid) <= covered and credclass.keys_only(bare)
+    free = bool(unsaid) and set(unsaid) <= covered and credclass.keys_only(bare, names)
     cls, words = relay.held_match(bare, ("gate",) if free else ())
     if cls:
         return (f"and \"{words}\" is a step only the user's own words naming it allow (someone else's work or data, "
@@ -7814,7 +7814,7 @@ def _class_exception(charter: str, section: str, text: str, clause: str, sourced
     if "\n" in text or not _may_lift(text) or not _overlaps(item, text):
         raise ValueError(head + "send one line that permits what that clause bans")
     try:
-        accepted.update(clause=restriction_source.bare(item).strip(), scope=[], covers=credclass.check(covers, text),
+        accepted.update(clause=restriction_source.bare(item).strip(), scope=[], covers=credclass.check(covers, text, said),
                         words=said)
     except ValueError as e:
         raise ValueError(head + str(e)) from None

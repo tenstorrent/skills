@@ -22,49 +22,76 @@ from . import alerts, machines, relay
 KEY = "credential_classes"
 KINDS = {"box_local": "a key or credential made on or for the box itself, never copied from another machine"}
 BOX_TAGS = ("serving",)
-# A box-local key is a key whose qualifier is one of _OK_KEYS (or none), with no other class of credential the held
-# rule (relay.held_match) or _OTHER finds anywhere in the text (an account, a gateway, deploy or shared key, an
-# owner's or laptop's key), and no copy.
+# A box-local key step is a sentence naming a key or credential made only of the words in _WORDS and registry
+# or scope names (an unknown word, a "from" or a possessive other than the box's own, fails closed), with no other
+# class of credential the held rule (relay.held_match) or _OTHER finds anywhere in the text, and no copy or money.
 _KEY = re.compile(r"(?:([\w'-]+)\s+)?\bkeys?\b", re.I)
-_OK_KEYS = {"a", "an", "the", "its", "own", "new", "ssh", "host", "tls", "filter", "test", "box-local", "local",
-            "serving", "box", "boxes", "create", "make", "generate", "mint", "add", "install", "use", "provision",
-            "and", "or", "more", "of", "any", "these", "those", "their", "box's", "needs", "need", "keys", "key"}
 _CRED = re.compile(r"\bcredentials?\b", re.I)
+_WORDS = frozenset("""a an the its their these those this that it them they we you i me and or but so because since
+as if when while then also still not no never cannot can't can may might must should will would could shall do does
+did is are was were be been to on in at for with without by into onto up out over under until before
+after need needs needed want wants require requires required serve serves serving served ordered order orders told
+go ahead yes ok okay please proceed approve approved make makes made making create creates created creating
+generate generates generated mint add adds added install installs installed installing provision
+provisions provisioned key keys credential credentials ssh tls host hosts box boxes box's machine machines node nodes
+server servers local box-local own new more any all every each other another same one two worker workers agent
+agents coordinator task tasks run running start boot work works working""".split())
 _OTHER = re.compile(r"\b(?:git ?hub|gh|git ?lab|hugging ?face|hf|anthropic|claude|openai|aws|gcp|azure|"
                     r"cloud|personal|accounts?|vendors?|slack|jira|gateway|deploy\w*|access|api|signing|licen[cs]es?|"
-                    r"shared|team|org|company|master|root|registry|service|my|mine|laptops?|human)\b|\b(?:owner|user)'s",
-                    re.I)
-_COPY = re.compile(r"\b(?:cop(?:y|ies|ied|ying)|sync\w*|transfer\w*|forward\w*|mov(?:e|ed|es|ing)|mirror\w*)\b", re.I)
+                    r"shared|team|org|company|master|root|registry|service|my|mine|laptops?|human|"
+                    r"buy|bought|pay\w*|charg\w*|cards?|purchas\w*|spen[dt]\w*|budgets?|costs?|funds?|usd|dollars?|"
+                    r"invoices?|subscri\w*|domains?)\b|\b(?:owner|user)'s|[$€£]", re.I)
+_COPY = re.compile(r"\b(?:cop(?:y|ies|ied|ying)|sync\w*|transfer\w*|forward\w*|mov(?:e|ed|es|ing)|mirror\w*|from)\b", re.I)
+_LIST = re.compile(r"\0(?:\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)\0)+")
+_SENTENCE = re.compile(r"[.;!?\n]+(?=\s|$)")
 
 
-def screen(text: str) -> str:
-    """Why `text` goes beyond a box-local key (another class of credential, money, or a copy between
-    machines), else ""."""
-    for m in _KEY.finditer(text):
-        if m[1] and m[1].lower() not in _OK_KEYS:
-            return f"\"{m[0]}\" is another kind of key than a box-local one"
+def _known(names, known: dict | None) -> frozenset[str]:
+    known = machines.load() if known is None else known
+    return frozenset(n.lower() for n in (*names, *known))
+
+
+def screen(text: str, names=frozenset(), known: dict | None = None, strict: bool = True) -> str:
+    """Why `text` goes beyond a box-local key (another class of credential, money, a copy between machines, or
+    a word a key sentence may not carry, unless not `strict`: the user's own free words), else ""."""
+    boxes = _known(names, known)
+    names_re = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, sorted(boxes, key=len, reverse=True))) +
+                          r")(?:'s)?(?![\w-])", re.I) if boxes else None
+    for sent in _SENTENCE.split(text):
+        if strict and (_KEY.search(sent) or _CRED.search(sent)):
+            sent = names_re.sub("\0", sent) if names_re else sent
+            if len(re.findall("\0", _LIST.sub("\0", sent))) > 1:
+                return "a key step names one box, or a plain list of them, never a key from one box on another"
+            for w in re.findall(r"[\w][\w'-]*", sent):
+                if w.lower() not in _WORDS and not w.isdigit():
+                    return f"\"{w}\" is a word a box-local key step does not carry"
     cls, words = relay.held_match(_KEY.sub(" ", _CRED.sub(" ", text)))
     if cls:
         return f"\"{words}\" is {relay.HELD[cls]}, not a box-local key"
     if m := _OTHER.search(text):
-        return f"\"{m[0]}\" is another class of credential or an owner's key, not a box-local one"
+        return f"\"{m[0]}\" is another class of credential, money or an owner's key, not a box-local one"
     if m := _COPY.search(text):
         return f"\"{m[0]}\" copies between machines, which a box-local class never covers"
     return ""
 
 
-def keys_only(text: str) -> bool:
+def keys_only(text: str, names=frozenset(), known: dict | None = None) -> bool:
     """Whether `text` is a box-local key step: it names a key or credential and goes no further (screen)."""
-    return bool(_KEY.search(text) or _CRED.search(text)) and not screen(text)
+    return bool(_KEY.search(text) or _CRED.search(text)) and not screen(text, names, known)
 
 
-def check(covers, text: str) -> dict:
-    """The validated `covers` facts of a class exception sending `text`, or ValueError."""
+def check(covers, text: str, said: str = "") -> dict:
+    """The validated `covers` facts of a class exception sending `text` on the user's words `said`, or
+    ValueError. The words themselves must name a key or credential and go to no other class (an owner's
+    "go ahead" makes no class)."""
     if not (isinstance(covers, dict) and covers.get("credential") in KINDS and covers.get("boxes") in BOX_TAGS):
         raise ValueError(f"`covers` must be {{credential: one of {', '.join(KINDS)}, boxes: one of "
                          f"{', '.join(BOX_TAGS)}}} (a registry tag)")
     if why := screen(text):
         raise ValueError(f"the text goes beyond that class: {why}")
+    if not (_KEY.search(said) or _CRED.search(said)) or (why := screen(said, strict=False)):
+        raise ValueError("the cited words of the user must name a key or credential and no other class of it"
+                         + (f": {why}" if said and why else ""))
     return {"credential": covers["credential"], "boxes": covers["boxes"]}
 
 
@@ -100,7 +127,7 @@ def member(db, text: str, names: set[str]) -> bool:
     standing class covers (the hard gate (c) of relay.HELD does not hold it): a key step that goes no further
     (keys_only), naming only covered boxes."""
     covered = {b.lower() for b in covered_boxes(db)}
-    return keys_only(text) and bool(covered) and named(text, names) <= covered
+    return keys_only(text, names) and bool(covered) and named(text, names) <= covered
 
 
 def answered(db, facts, text: str = "", names: set[str] = frozenset(), known: dict | None = None) -> str:
@@ -108,12 +135,12 @@ def answered(db, facts, text: str = "", names: set[str] = frozenset(), known: di
     answered, else "". Any other kind (a copied key, a token) is not covered. While a class stands, an ask
     in the credential class without the facts is sent back for them (kind `other` for any other credential)."""
     if not isinstance(facts, dict):
-        if (db.kv(KEY, []) or []) and (_KEY.search(text) or _CRED.search(text)) and relay.held_class(text) == "gate":
+        if (db.kv(KEY, []) or []) and keys_only(text, names, known) and relay.held_class(text) == "gate":
             return ("a credential ask needs `credential` {kind, box} while the owner's standing class exists, so "
                     "it can be checked against it (kind `other` when it is no box-local key)")
         return ""
     rec = standing(db, str(facts.get("box") or ""), str(facts.get("kind") or ""), known)
-    if not rec or not keys_only(text) or named(text, names, known) != {str(facts.get("box") or "").lower()}:
+    if not rec or not keys_only(text, names, known) or named(text, names, known) != {str(facts.get("box") or "").lower()}:
         return ""
     return (f"the owner answered this class ({rec['cite']}: \"{rec['words']}\"): {KINDS[rec['credential']]}, on any "
             f"box tagged {rec['boxes']}, and {facts['box']} is one. Proceed with the step from a task, memory_add "

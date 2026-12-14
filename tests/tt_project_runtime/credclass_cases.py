@@ -34,15 +34,15 @@ def _owner_class(p):
 
 
 def test_the_owners_own_class_words_make_a_class_and_pass_the_key_check():
-    """The words as the owner states them (serving keys, a filter key, a test key in memory) are a class and
+    """The words as the owner states them (box-local serving keys and tls keys) are a class and
     pass keys_only; other qualified keys and an account token do not."""
     from ttp import credclass
-    owner = "box-local serving keys, the filter key and a test key kept in memory"
-    assert credclass.check({"credential": "box_local", "boxes": "serving"}, owner)["boxes"] == "serving"
-    for text in ("box-s1 gets its filter key", "create the test key box-s1 needs", "box-s1 needs its serving keys"):
-        assert credclass.keys_only(text), text
+    owner = "box-local serving keys and tls keys"
+    assert credclass.check({"credential": "box_local", "boxes": "serving"}, owner, owner)["boxes"] == "serving"
+    for text in ("box-s1 needs its ssh key", "create the tls key box-s1 needs", "box-s1 needs its serving keys"):
+        assert credclass.keys_only(text, {"box-s1"}), text
     for text in ("box-s1 needs a gateway key", "box-s1 needs an API key", "box-s1 needs a Hugging Face key"):
-        assert not credclass.keys_only(text), text
+        assert not credclass.keys_only(text, {"box-s1"}), text
 
 
 def test_a_standing_class_exception_in_the_owners_words_covers_a_new_serving_boxs_keys(env):
@@ -70,12 +70,12 @@ def test_a_standing_class_exception_in_the_owners_words_covers_a_new_serving_box
 
 
 def test_an_ask_for_another_box_local_key_on_a_covered_box_is_refused_as_answered(env):
-    """(b) An ask for a fourth key (an edge VM's own ssh key) on a serving box is refused as already
+    """(b) An ask for a fourth key (the box's own ssh key) on a serving box is refused as already
     answered, citing the standing words; a box outside the class and a copied key are still asked."""
     from ttp import coordinator as coord
     p = _class_project(env)
     mid = _owner_class(p)
-    ask = {"type": "ask_user", "text": "May I create the edge VM's own ssh key on box-s1?", "blocking": "human",
+    ask = {"type": "ask_user", "text": "May I create the box's own ssh key on box-s1?", "blocking": "human",
            "credential": {"kind": "box_local", "box": "box-s1"}}
     err = coord.apply(p, [ask], turn=3)
     assert len(err) == 1 and "answered this class" in err[0], err
@@ -151,7 +151,7 @@ def test_the_class_covers_only_a_key_step_never_another_action_on_a_covered_box(
                            "covers": {"credential": "box_local", "boxes": "serving"}}], turn=3, user_turn=True,
                       messages=mids)
     assert len(err) == 1 and "`covers` goes with `excepts`" in err[0], err
-    plain = {"type": "ask_user", "text": "May I create an ssh key for the edge VM?", "blocking": "human"}
+    plain = {"type": "ask_user", "text": "May I create an ssh key for the box?", "blocking": "human"}
     err = coord.apply(p, [plain], turn=4)
     assert len(err) == 1 and "needs `credential`" in err[0], err
 
@@ -185,7 +185,7 @@ def test_the_hard_gate_does_not_hold_a_key_step_of_a_standing_class_on_the_owner
     assert len(err) == 1 and "(c) a hard gate" in err[0] and "box-n1" not in p.charter_path.read_text(), err
 
 
-_OWNER_KEYS = "serving keys, the filter key and a test key kept in memory"
+_OWNER_KEYS = "serving keys and tls keys"
 
 
 def test_the_owners_key_words_pass_both_gates_without_a_box_named_by_the_order(env):
@@ -210,3 +210,58 @@ def test_the_owners_key_words_pass_both_gates_without_a_box_named_by_the_order(e
     machines.add("gpuhost", tags="device")
     plain = {**elsewhere, "text": "May I create an ssh key on gpuhost?"}
     assert "answered this class" not in " ".join(coord.apply(p, [plain], turn=6)), "a plain hostname outside the class"
+
+
+_DODGES = ("Workers may install the ssh key from the build host on box-s1.",
+           "Workers may install box-s2's ssh key on box-s1.",
+           "Workers may install Alice's ssh key on box-s1.",
+           "Workers may create the docker hub credentials box-s1 needs to serve.",
+           "Workers may create the ssh key box-s1 needs and buy a domain for it.",
+           "Workers may create the ssh key box-s1 needs and charge the card for it.",
+           "Workers may create the ssh key box-s1 needs and raise the spend cap.",
+           "Workers may create the ssh key and a Hugging Face token box-s1 needs to serve.",
+           "Workers may create the ssh key and an Anthropic token box-s1 needs to serve.",
+           "Workers may create the ssh key and cloud credentials box-s1 needs to serve.",
+           "Workers may create the ssh key and a personal token box-s1 needs to serve.")
+
+
+def test_copied_other_class_and_money_steps_are_held_at_both_gates_for_a_covered_box(env):
+    """The same key steps that go beyond a box-local key (a key from another machine or person, another class of
+    credential, money) stay held through the scoped-exception gate on the user's turn, the hard gate (c) on the
+    agent's order (with or without `excepts`) and the ask gate, on a covered box."""
+    from ttp import coordinator as coord, machines
+    p = _class_project(env)
+    _owner_class(p)
+    machines.add("box-s2", tags="device,serving")
+    mid = _agent_order(p, "make box-s1 serve: it gets the ssh key and credentials it needs to serve")
+    src = {"msg": mid, "quote": "it gets the ssh key and credentials it needs to serve"}
+    users, usrc = _turn_said(p, "go ahead")
+    for turn, text in enumerate(_DODGES, 10):
+        base = {"type": "charter_update", "section": "Restrictions", "text": text}
+        for extra in ({"excepts": _CLASS_CLAUSE}, {}):
+            err = coord.apply(p, [{**base, **extra, "source": src}], turn=turn, messages=[mid])
+            assert len(err) == 1, (text, extra, err)
+        err = coord.apply(p, [{**base, "excepts": _CLASS_CLAUSE, "source": usrc}], turn=turn, user_turn=True,
+                          messages=users)
+        assert len(err) == 1, (text, err)
+        ask = {"type": "ask_user", "text": text.replace("Workers may", "May I"), "blocking": "human",
+               "credential": {"kind": "box_local", "box": "box-s1"}}
+        assert "answered this class" not in " ".join(coord.apply(p, [ask], turn=turn)), text
+    assert p.charter_path.read_text().count("Workers may") == 1, p.charter_path.read_text()
+
+
+def test_the_agent_order_for_a_covered_boxs_key_passes_gate_c_without_excepts_and_a_plain_go_ahead_makes_no_class(env):
+    """The order without `excepts` (the repaired form) is no (c) step for a covered box either; the user's
+    "go ahead" is no class: the cited words must name a key or credential."""
+    from ttp import coordinator as coord, credclass
+    p = _class_project(env)
+    p.charter_path.write_text(_CRED_BANS)
+    users, usrc = _turn_said(p, "go ahead")
+    err = coord.apply(p, [_class_act(usrc)], turn=1, user_turn=True, messages=users)
+    assert len(err) == 1 and "cited words" in err[0] and credclass.covered_boxes(p.db) == frozenset(), err
+    _owner_class(p)
+    mid = _agent_order(p, "make box-s1 serve: it gets the ssh key and credentials it needs to serve")
+    act = {"type": "charter_update", "section": "Restrictions", "source": {"msg": mid, "quote": "it gets the ssh key"},
+           "text": "Workers may create the ssh key and credentials box-s1 needs to serve."}
+    err = coord.apply(p, [act], turn=2, messages=[mid])
+    assert not any("(c) a hard gate" in e for e in err), err
