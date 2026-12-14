@@ -1119,9 +1119,11 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             if why:
                 _say(f"the mirror copy failed ({why}); sending the tree compressed instead")
         if not copied and not tree_copy:   # trees go box to box, never from here, unless the project allows it
-            return _fault(host, (f"its mirror path {odd_mirror[:200]!r} is not under {MIRRORS}/<16 hex>.git in the "
-                                 "host's tt-project folder, so it is not used" if odd_mirror else
-                                 "no usable git there for its mirror")
+            return _fault(host, (f"its mirror path {odd_mirror[:200]!r} " + (
+                                 "has a character other than letters, digits and . _ / + @ -, so it is not used"
+                                 if re.search(rf"/{MIRRORS}/[0-9a-f]{{16}}\.git", odd_mirror) else
+                                 f"is not under {MIRRORS}/<16 hex>.git in the host's tt-project folder, so it is not used")
+                                 if odd_mirror else "no usable git there for its mirror")
                           + ", and tree copies from here are off (TTP_REMOTE_TREE_COPY=1 allows them)"), ""
         if not copied:   # no mirror there (no usable git there), or it failed: the tree, compressed
             rc, why = _archive(host, top, head, q, direct, deadline)

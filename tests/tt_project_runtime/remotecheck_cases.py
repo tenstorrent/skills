@@ -5754,15 +5754,15 @@ def test_a_host_without_usable_git_gets_the_tree_over_a_compressed_ssh(tmp_path)
 
 def test_a_mirror_path_outside_the_check_mirrors_pattern_is_named_in_the_fault(tmp_path):
     """A mirror the host reports at a path that is not <folder>/check-mirrors/<16 hex>.git (here its tt-project
-    folder is a link to a folder with a space in its name) is not used; the fault names that path and the pattern,
-    never only 'no usable git there'."""
+    folder is a link to a folder with a space in its name) is not used; the fault names that path and the real
+    reason, never only 'no usable git there'."""
     from ttp import remotecheck
     repo = _rc_repo(tmp_path)
     (tmp_path / "odd home").mkdir()
     (tmp_path / "host-home").symlink_to(tmp_path / "odd home")
     rc, said = _rc_run(tmp_path, repo, "cat a.txt")
     assert rc == remotecheck.FAULT_RC and "no usable git" not in said, said
-    assert "odd home/check-mirrors/" in said and "is not under check-mirrors/<16 hex>.git" in said, said
+    assert "odd home/check-mirrors/" in said and "has a character other than letters, digits" in said, said
 
 
 def test_a_new_mirror_is_seeded_from_the_clone_on_the_host_that_checks_seed_names(tmp_path):

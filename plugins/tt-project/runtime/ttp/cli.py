@@ -5016,10 +5016,10 @@ def _cmd_checks(a) -> None:
             die(f"ttp checks: --host {pick}: {e}; nothing ran", 1)
         print(f"ttp checks: host: {pick} (from --host)", flush=True)
         from . import checkspill, remotecheck as _rc
-        for c in (own + mine if pick != _rc.LOCAL else []):   # force_host left it here (the natural spill's rule)
-            if not push.remote_host(c):
-                print(f"ttp checks: --host {pick}: {str(c)[:80]!r} stays on this machine "
-                      f"({checkspill.why_here(c, cfg)})", flush=True)
+        stay_lines = [f"ttp checks: --host {pick}: {str(c)[:80]!r} stays on this machine ({checkspill.why_here(c, cfg)})"
+                      for c in (own + mine if pick != _rc.LOCAL else []) if not push.remote_host(c)]   # the natural spill's rule
+        for line in stay_lines:
+            print(line, flush=True)
     # A program the commands after `--` run that is not installed: refused now, not an exit 127 later.
     from . import envfault
     for c in mine:
@@ -5145,6 +5145,7 @@ def _cmd_checks(a) -> None:
         out.write(f"ttp checks: {runnerenv.describe(pyenv)}\n")
         if pick:
             out.write(f"ttp checks: host: {pick} (from --host)\n")
+            out.writelines(f"{line}\n" for line in stay_lines)
         if warn:
             out.write(f"{warn}\n")
         for line in not_run:
@@ -5828,9 +5829,10 @@ def _cmd_checks(a) -> None:
                 except OSError:
                     pass
                 env_why = push.env_problem(ran_out, top) or ""
+                extra_failed = bool(env_why) and str(failed) in {str(c) for c in mine}
                 env_fault = ("the command after `--` ran there with the spill env's python, which lacks the tree's "
                              "packages: run it with the tree's python (a bare `pytest` is the spill env's); not a fault of the change"
-                             if env_why and str(failed) in {str(c) for c in mine} else
+                             if extra_failed else
                              "a fault of the spill env, not the change")
                 # Tests that also failed for a reason of their own make it the change's failure, never the env's.
                 real = push.assertion_failures(ran_out, top, push.one_pytest_run(failed or "")) if env_why else []
@@ -5874,7 +5876,8 @@ def _cmd_checks(a) -> None:
                 if slow:
                     how += f": {remotecheck.COPY_TIMEOUT}, so that host is kept off this run"
                 if env_why:
-                    checkspill.env_event(p.db, no_spill, env_cfg)
+                    if not extra_failed:   # an extra command's missing package is not the spill env's config fault
+                        checkspill.env_event(p.db, no_spill, env_cfg)
                 elif executed and not timed_out and rc != UPGRADE_BUSY:   # a strike there if the head then passes elsewhere
                     out.flush()
                     checkspill.strike_fail(p, spilled.host, head, remotecheck.fail_sig(_checks_log_tail(log), rc))
