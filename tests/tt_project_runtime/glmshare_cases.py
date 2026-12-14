@@ -971,17 +971,26 @@ def test_a_deep_hand_back_of_a_task_the_router_keeps_on_core_counts_as_no_bounce
 
 def test_a_refusal_of_a_write_in_the_tasks_own_worktree_of_another_repo_moves_no_bounce_pct(env, tmp_path):
     """The guard refused alternate runs a write in their task's own worktree of a second repository (the core arm is
-    never refused it): that bounce counts against no arm, while editing the run's identity or guard files and a write
-    in another task's worktree still count."""
+    never refused it): that bounce counts against no arm, as does one in such a worktree the run removed from a
+    scratch folder since; editing the run's identity or guard files, a write in another task's worktree and one in a
+    live folder still count."""
     from ttp import glmguard, glmshare, route
     p, now = make(env), 1_000_000_000.0 + 60 * 86400
-    t0, glm = _gs_waved(p, now, (1, 1, 1, 1))
-    area = tmp_path / "scratch"
-    area.mkdir()
-    whys = (f"it writes outside its worktree: {area}/t{glm[0]}-hwt/bin/tool (cp destination)",   # its removed worktree
-            f"refusal 3 in one run: it writes outside its worktree: {area}/demo-t{glm[1]}/a.txt",
+    t0, glm = _gs_waved(p, now, (1, 1, 1, 1, 1))
+    area, repo = tmp_path / "work", tmp_path / "second"
+    for d in (area / "tmp", area / "bin", repo):
+        d.mkdir(parents=True)
+
+    def git(*a):
+        subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)
+    git("init", "-q", "-b", "main")
+    git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base")
+    git("worktree", "add", "-q", "-b", f"ttp/t{glm[1]}-fix", str(area / "tmp/hwt"))
+    whys = (f"it writes outside its worktree: {area}/tmp/t{glm[0]}-hwt/bin/tool (cp destination)",   # since removed
+            f"refusal 3 in one run: it writes outside its worktree: {area}/tmp/hwt/a.txt",   # its own registered one
             glmguard.GUARD_WHY + f": {tmp_path}/run/glm_guard.on",
-            f"it writes outside its worktree: {area}/t{glm[0]}-hwt/a.txt (> target)")   # another task's worktree
+            f"it writes outside its worktree: {area}/tmp/hwt/a.txt (> target)",   # another task's worktree
+            f"it writes outside its worktree: {area}/bin/t{glm[4]}-tool/run.sh (> target)")   # a live folder
     for i, (tid, why) in enumerate(zip(glm, whys)):
         rd = tmp_path / f"run{i}"
         rd.mkdir()
@@ -990,7 +999,7 @@ def test_a_refusal_of_a_write_in_the_tasks_own_worktree_of_another_repo_moves_no
         p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(rd), rid))
     tasks, runs = p.db.tasks_by_ids(glm), glmshare._worker_runs(p.db, glm)
     q = glmshare.quality(p.db, _GS_CFG, glm, tasks, runs, {}, {}, set(), 1.0, now)
-    assert q["bounces"] == 2, q
+    assert q["bounces"] == 3, q
     assert glmshare.quality(p.db, _GS_CFG, glm[:2], tasks, runs, {}, {}, set(), 1.0, now)["bounces"] == 0
 
 

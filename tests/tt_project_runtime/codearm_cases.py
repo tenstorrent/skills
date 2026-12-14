@@ -3678,7 +3678,7 @@ def test_glm_guard_lets_a_run_write_in_its_own_registered_worktree_of_another_re
     home = tmp_path / "home"
     proj = home / "proj"
     rd, wt, repo = proj / "tt-project/state/runs/9", proj / "tt-project/worktrees/t5", tmp_path / "second"
-    for d in (rd / "tmp", wt, proj / "tmp", repo):
+    for d in (rd / "tmp", wt, proj / "tmp", tmp_path / "scratch", repo):
         d.mkdir(parents=True)
     for k, v in {"HOME": str(home), "TTP_RUN_DIR": str(rd), "TMPDIR": str(rd / "tmp"), "TTP_TASK": "5",
                  "TTP_PROJECT": str(proj), **_GG_RUN_ENV}.items():
@@ -3687,13 +3687,25 @@ def test_glm_guard_lets_a_run_write_in_its_own_registered_worktree_of_another_re
     glmguard.mark_run(rd, False, cwd=str(wt))
     git(repo, "init", "-q", "-b", "main")
     git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base")
-    mine, theirs, fake = proj / "tmp/t5-hwt", proj / "tmp/t6-hwt", proj / "tmp/t5-copy"
+    out = tmp_path / "scratch"   # outside the project's folder, where the guard lets git write already
+    mine, theirs, fake = out / "t5-hwt", out / "t6-hwt", proj / "tmp/t5-copy"
+    ask = lambda c: glmguard.shell_refusal(c, str(wt), str(rd))
+    assert ask(f"git -C {repo} worktree add -b ttp/t5-fix {mine}") is None, "the run makes its own worktree"
+    for c in (f"git -C {repo} worktree add -b ttp/t6-fix {theirs}", f"git -C {repo} worktree add -B main {mine}",
+              f"git -C {repo} worktree add -b ttp/t5-fix {proj}/tt-project/state/t5-x", f"git -C {repo} branch -f main HEAD"):
+        assert ask(c), c
     git(repo, "worktree", "add", "-q", "-b", "ttp/t5-fix", str(mine))
     git(repo, "worktree", "add", "-q", "-b", "ttp/t6-fix", str(theirs))
+    git(repo, "worktree", "add", "-q", "-b", "ttp/fix-t5", str(proj / "tmp/t5-b"))
     fake.mkdir()
     (fake / ".git").write_text(f"gitdir: {repo}/.git/worktrees/t5-hwt\n")   # names the run's worktree but is not it
-    ask = lambda c: glmguard.shell_refusal(c, str(wt), str(rd))
     assert ask(f"echo x > {mine}/bin/tool.sh") is None and ask(f"cp a {mine}/src/a.py") is None
+    for c in (f"git -C {mine} commit -qam x", f"cd {mine} && git reset --hard HEAD~1", f"git -C {repo} worktree remove {mine}",
+              f"echo x > {proj}/tmp/t5-b/a.py"):
+        assert ask(c) is None, c
+    for c in (f"git -C {mine} update-ref refs/heads/main HEAD", f"git -C {mine} checkout main", f"git -C {theirs} commit -qam x",
+              f"git -C {repo} worktree remove {theirs}"):
+        assert ask(c), c
     assert glmguard.task_worktree(f"{mine}/src/a.py", "5", str(rd)) == str(mine)
     assert glmguard.tool_refusal({"tool_name": "Write", "tool_input": {"file_path": f"{mine}/a.py"}, "cwd": str(wt)},
                                  dict(os.environ)) is None
@@ -3701,6 +3713,8 @@ def test_glm_guard_lets_a_run_write_in_its_own_registered_worktree_of_another_re
               f"echo x > {proj}/tt-project/harness/a.txt", f"rm {rd}/{glmguard.MARK}"):
         assert ask(c), c
     assert glmguard.task_worktree(f"{mine}/a.py", "6", str(rd)) == ""
+    monkeypatch.setenv("TTP_TASK", "7")   # the same worktree is another task's to a run of task 7
+    assert ask(f"echo x > {mine}/a.py") and ask(f"git -C {mine} commit -qam x") and ask(f"echo x > {proj}/tmp/t5-b/a.py")
 
 
 def test_glm_guard_redirect_refusals_never_undo_a_done_hand_off(tmp_path):

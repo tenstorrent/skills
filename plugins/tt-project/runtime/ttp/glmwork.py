@@ -116,12 +116,13 @@ REMOTE_CMD = re.compile(rf"(?i)(?<![\w/-])(?:ssh|scp)\s+(?:{_SSH_OPT})*(?:[\w.-]
 # glmguard.read_only does not call a read (a machine-ledger write), so such a run bounces too (_ledger_write).
 MACHINES_CALL = re.compile(r"\bttp\s+(machines\b(?:[^\n`;|&),.]|\.(?=\S))*)")
 
-# A bench or replay scratch tree a spec names under the harness's home folder: its runs clear it themselves, and the
-# guard refuses a delete there that the run did not make.
-LIVE_WRITE = re.compile(   # a step that writes the live copy a project runs from, which no run's worktree holds
+# A step that writes the live copy a project runs from (its live bin, checkout or refs), which no run's worktree holds.
+LIVE_WRITE = re.compile(
     r"(?i)\blive[- ]bin[- ]sync\b"
     r"|\b(?:sync|copy|install|deploy|update)\w*\b[^\n.;]{0,40}?\b(?:in)?to\s+(?:the\s+|its\s+)?live\s+(?:bin|harness|checkout|tree|copy)\b"
     r"|\bfast[- ]?forward\w*\b[^\n.;]{0,40}?\blive\b|\blive\s+(?:refs?|branch(?:es)?|checkout)\b[^\n.;]{0,40}?\bfast[- ]?forward")
+# A bench or replay scratch tree a spec names under the harness's home folder: its runs clear it themselves, and the
+# guard refuses a delete there that the run did not make.
 SCRATCH_TREE = re.compile(r"\.tt-project/(?:scratch|model-bench)/")
 # A path a spec names in a project's tt-project folder (its logs, records and rules): a write there is refused.
 HARNESS_PATH = re.compile(r"(?<![\w.-])((?:~|/)[\w.~/-]*?/tt-project)/(?:logs|state|memory|harness|CHARTER\.md|config\.json)\b")

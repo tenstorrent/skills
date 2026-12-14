@@ -401,8 +401,9 @@ def own_scratch_delete(run_dir) -> bool:
 def own_tree_write(run_dir, task) -> bool:
     """Whether the run's hand-back was the refusal of a write in task `task`'s own worktree of another repository,
     which the guard allows now (task_worktree) and the core arm is never refused: the worktree as it stands, or one the
-    run removed since, a task-named folder below the path that is gone. A write in another task's worktree, the
-    project's records or anywhere else still counts."""
+    run removed since, a task-named folder below the path that is gone and sat in a scratch place (a shared temp dir
+    or a `tmp` folder). A write in another task's worktree, the project's records, a live folder (its `bin`) or
+    anywhere else still counts."""
     got = re.fullmatch(rf"(?:refusal \d+ in one run: )?it writes {_OUTSIDE}: (.+?)(?: \(([^()]*)\))?",
                        hit_reason(run_dir))
     if not got or not str(task).isdigit() or records_write(got[1], os.path.expanduser("~")):
@@ -411,7 +412,9 @@ def own_tree_write(run_dir, task) -> bool:
         return True
     p = Path(os.path.normpath(got[1]))
     named = next((a for a in reversed((p, *p.parents)) if _task_named(a.name, str(task), prefixed=True)), None)
+    tmps = {d for t in _TMP for d in (t, os.path.realpath(t))}
     return named is not None and not os.path.lexists(named) \
+        and (str(named.parent) in tmps or named.parent.name == SCRATCH) \
         and not (_other_project(str(named.parent)) and not _own_tree(named.parent, str(run_dir)))
 
 
@@ -827,6 +830,30 @@ def _worktree_origin(tree: str) -> str:
     return os.path.dirname(common) if os.path.basename(common) == ".git" else common
 
 
+TASK_TREE_GIT = frozenset({"commit", "merge", "rebase", "cherry-pick", "revert", "am", "clean", "reset"})
+
+
+def _task_tree_git(sub: str, rest: list[str], target: str, expand, task: str, run_dir: str) -> bool:
+    """Whether `git <sub> <rest>` aimed at `target` (another repository than the run's own) only makes, works in or
+    removes task `task`'s own worktree of it (task_worktree): `worktree add -b <branch> <path>` with a task-named branch
+    and a path below a task-named folder in no project's folder but the run's own tree; a write that moves only the
+    checked-out task branch (TASK_TREE_GIT) inside that worktree; `worktree remove` of it. Any other ref, branch or
+    worktree of the repository stays refused: they are shared."""
+    ops = [w for w in rest if not w.startswith("-")]
+    if sub in TASK_TREE_GIT:
+        return bool(task_worktree(target, task, run_dir))
+    if sub != "worktree" or not ops:
+        return False
+    if ops[0] == "remove":
+        return len(ops) == 2 and bool(task_worktree(expand(ops[1]), task, run_dir))
+    if ops[0] != "add" or "-b" not in rest or rest.index("-b") + 1 >= len(rest) or len(ops) not in (3, 4):
+        return False
+    branch, path = rest[rest.index("-b") + 1], Path(os.path.realpath(expand(ops[2])))
+    return ops[1] == branch and _task_named(branch.rsplit("/", 1)[-1], task, prefixed=True) \
+        and any(_task_named(a.name, task, prefixed=True) for a in (path, *path.parents)) \
+        and not (_other_project(str(path)) and not _own_tree(path, run_dir)) and not records_write(str(path), "")
+
+
 def _git_scope_refusal(commands: str, cwd: str, run_dir: str, e) -> str | None:
     """Why a `git` write in `commands` (a `-C`, `--git-dir`, `--work-tree`, `GIT_DIR` or an earlier `cd` aims it) targets a
     repository outside the run's own worktree, its common git dir and its project's folder, else None."""
@@ -837,6 +864,7 @@ def _git_scope_refusal(commands: str, cwd: str, run_dir: str, e) -> str | None:
     tt = _tt_dir(run_dir)
     own += [c for c in (_worktree_origin(start), str(tt.parent) if tt else "", _scratch(run_dir, e)) if c]
     exported: dict[str, str] = {}
+    task = str(e.get("TTP_TASK") or "")
 
     def scan(text: str, cur: str, envs: dict) -> str | None:
         """Each simple command in `text`; a shell or eval body inherits its caller's env and cwd."""
@@ -877,7 +905,9 @@ def _git_scope_refusal(commands: str, cwd: str, run_dir: str, e) -> str | None:
         if i < len(args) and _git_writes(args[i], args[i + 1:]):
             targets = [os.path.realpath(sidefx._expand(w, home, base, run_dir)) for w in where.values() if w]
             for target in targets or [os.path.realpath(base)]:
-                if not any(target == r or target.startswith(r.rstrip("/") + "/") for r in own):
+                if not any(target == r or target.startswith(r.rstrip("/") + "/") for r in own) \
+                        and not _task_tree_git(args[i], args[i + 1:], target,
+                                               lambda w: sidefx._expand(w, home, base, run_dir), task, run_dir):
                     return (f"{GIT_REPO_WHY}, and `git {args[i]}` here aims at {target}: work in your own worktree, "
                             "and hand back saying which other repository the task needs")
         return None
@@ -951,7 +981,7 @@ def _harness_tree(run_dir: str, env=None) -> list[str]:
 def _task_named(name: str, task: str, prefixed: bool = False) -> bool:
     """Whether a folder or branch name is task `task`'s: `t<id>` or `harness-t<id>`, then an optional `-<slug>`
     (`prefixed`: after an optional `<word>-` too, as in `<project>-t<id>`)."""
-    pre = r"(?:[\w.]+-)?" if prefixed else ""
+    pre = r"(?:[\w.-]+-)?" if prefixed else ""
     return str(task).isdigit() and re.fullmatch(rf"{pre}(?:harness-)?t{task}(?:-[\w.-]+)?", name) is not None
 
 
@@ -961,6 +991,7 @@ def task_worktree(path: str, task: str, run_dir: str) -> str:
     registered there (that folder's `gitdir` file points back at it, as `git worktree list` reads it), checked out on a
     branch named for the task (_task_named) and in no project's folder but the run's own tree (_own_tree). The worker
     rules let any run make such a worktree of a second repository its task needs and work in it."""
+    from . import sidefx
     p = Path(os.path.normpath(path))
     tree = next((a for a in (p, *p.parents) if os.path.lexists(a / ".git")), None)
     if not str(task).isdigit() or tree is None or tree.is_symlink() or not (tree / ".git").is_file():
@@ -974,7 +1005,8 @@ def task_worktree(path: str, task: str, run_dir: str) -> str:
         return ""
     ref = "ref: refs/heads/"
     if not back or os.path.realpath(back) != os.path.realpath(tree / ".git") or not head.startswith(ref) \
-            or not _task_named(head[len(ref):].rsplit("/", 1)[-1], task) \
+            or not _task_named(head[len(ref):].rsplit("/", 1)[-1], task, prefixed=True) \
+            or not sidefx._inside(os.path.realpath(p), [os.path.realpath(tree)]) \
             or _other_project(str(tree)) and not _own_tree(tree, run_dir):
         return ""
     return str(tree)
