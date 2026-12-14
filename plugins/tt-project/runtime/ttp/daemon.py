@@ -16600,24 +16600,23 @@ class Daemon:
                     and release.installed().is_symlink() else None)
             if back:
                 rec = release.stage_record()
-                lapsed = rec and rec[1] < time.time() and not release.is_newer(o["harness"], rec[0])
+                expired = rec and rec[1] < time.time()
+                lapsed = expired and not release.is_newer(o["harness"], rec[0])
                 release.point_current(back)
-                if lapsed:      # used up: a later older lib/current is a replacement again
+                if expired:     # used up: a later older lib/current is a replacement again
                     (release.HOME_DIR / "lib" / release.STAGED).unlink(missing_ok=True)
                 log(self.p, f"installed tt-project {o['installed']} was older than this harness "
                             f"({o['harness']}): lib/current now points at {back}"
                             + (" (the stage hold expired)" if lapsed else ""))
-                if lapsed:
-                    self.alert("release-stage-expired",
-                               f"Automatic repair: the stage hold that kept lib/current on {o['installed']} "
-                               f"while {rec[0]} was staged expired, so lib/current now points at {back.name} "
-                               f"(this harness runs {o['harness']}). Nothing was replaced or downgraded.",
-                               severity="low", every_s=86400)
-                else:
-                    self.alert("release-restored",
-                               f"An older tt-project ({o['installed']}) had replaced the installed release; "
-                               f"lib/current points at {back.name} again, so `ttp` on PATH and automatic "
-                               f"upgrades use it.", severity="low", every_s=86400)
+                self.alert(*(("release-stage-expired",
+                              f"Automatic repair: the stage hold that kept lib/current on {o['installed']} "
+                              f"while {rec[0]} was staged expired, so lib/current now points at {back.name} "
+                              f"(this harness runs {o['harness']}). Nothing was replaced or downgraded.")
+                             if lapsed else
+                             ("release-restored",
+                              f"An older tt-project ({o['installed']}) had replaced the installed release; "
+                              f"lib/current points at {back.name} again, so `ttp` on PATH and automatic "
+                              f"upgrades use it.")), severity="low", every_s=86400)
                 o = release.older(self.p)
         except Exception as e:
             log(self.p, f"installed-release check failed: {type(e).__name__}: {e}")
