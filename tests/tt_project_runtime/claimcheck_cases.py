@@ -754,3 +754,10 @@ def test_a_past_perfect_line_about_an_ended_tasks_work_is_history_and_a_present_
     assert false(f"Task #{tid} had pushed the branch, and #{tid} is running.")
     assert false(f"Task #{tid}, which had written the runner, is running.") == [f"#{tid} is cancelled"]
     assert false(f"Task #{tid} was running the tests until it was cancelled.") == []
+    assert false(f"Task #{tid} had written the runner and is done.")
+    assert false(f"Task #{tid} is done: it had written the runner.")
+    assert false(f"Task #{tid} had written the runner, and #{never} finished.")
+    # A done or failed task that ran is history the same way.
+    for st in ("done", "failed"):
+        p.db.x("UPDATE tasks SET status=? WHERE id=?", (st, tid))
+        assert false(f"Task #{tid} had also written the runner.") == []

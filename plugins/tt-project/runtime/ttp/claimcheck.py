@@ -135,7 +135,8 @@ def _history(sentence: str) -> bool:
     s = _CODE.sub(" ", sentence)
     vs = _verbs(s)
     return bool(vs) and all(_PAST_PERFECT.search(s[:m.start()]) or _cls(m["v"].lower()) == "run"
-                            and _PAST_RUNNING.search(s[:m.start()]) for m in vs)
+                            and _PAST_RUNNING.search(s[:m.start()]) for m in vs) \
+        and all(_PAST_PERFECT.search(s[:m.start()]) for m in _ENDED.finditer(s))
 
 
 def _bound(sentence: str) -> list[tuple[str, int, str | None]]:
