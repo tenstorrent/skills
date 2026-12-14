@@ -1207,6 +1207,9 @@ def test_the_alternate_judge_counts_a_task_only_when_the_alternate_wrote_the_wor
     v = judge()
     assert (v["n"], v["glm_pct"]) == (5, 80.0), v
     assert "Claude baseline 4 with" in v["why"], v
+    tid = task(9, "done", "done", before=[("claude", "opus")])   # no deciding review yet: every run is the work so far
+    p.db.x("DELETE FROM tasks WHERE id=?", (tid + 1,))
+    assert judge()["n"] == 5, judge()   # Claude's run left it out of the count
 
 
 def test_a_glm_arm_task_a_non_glm_stand_in_served_without_a_quota_record_is_left_out_of_the_glm_side(env, monkeypatch):
