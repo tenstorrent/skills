@@ -2514,7 +2514,8 @@ running work is interrupted only by the preemption below:
   `start_after`, `start_when` or `landed:#<id>` chain stays only when the gate's `why` (or the probe)
   names a safety class: data loss, data that must accumulate (a data or measurement window), a spend cap or provider window, a shared device or machine (lock,
   hold, pause, a lull for a restart, upgrade, reboot or power cycle), a charter Restriction (a guard,
-  Restriction or charter rule), another person's work, the user's word (a cited user message or a
+  Restriction or charter rule), a required check or review before push (only as `safety: required check`
+  or `safety: review before push`), another person's work, the user's word (a cited user message or a
   `test -e <dir>/user-<x>` probe; it and a Restriction are filed before any device word), or a real dependency on another
   task's new file or symbol (task_add's own overlap chain always counts). A `start_when` made only of
   `landed:#<id>` and `ttp landed --task <id>` terms joined by `&&` waits on other tasks' landed work and

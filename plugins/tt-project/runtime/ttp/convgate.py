@@ -7,9 +7,10 @@ dependencies are met starts now. Its start gate (a `start_after` delay, a `start
 `landed:#<id>` chain) stays only when the gate's `why` (or the probe itself) names a safety class
 (CLASSES): the user's own word (a cited user message, project.USER_CITE, a cited message id or the
 owner's order, agent or quiet window, _OWNER_CITE, or a `test -e <dir>/user-<x>` probe; a bare "until
-the user's ok" cites none); a charter Restriction (a guard, Restriction or charter rule); data loss;
-data that must accumulate (a data or measurement window that fills on its own); a
-spend cap or provider window; a shared device or machine (a lock, hold or pause, a restart, upgrade,
+the user's ok" cites none); a charter Restriction (a guard, Restriction or charter rule); a required
+check or review before push (only as the token `safety: required check` or `safety: review before
+push`); data loss; data that must accumulate (a data or measurement window that fills on its
+own); a spend cap or provider window; a shared device or machine (a lock, hold or pause, a restart, upgrade,
 reboot or power cycle; a lull, live traffic or a neighbour alone is a convenience);
 another person's work; a real dependency on another task's new file or symbol. The user's word and a Restriction come first, so a gate citing either is filed
 under it before any device word. A probe made only of `landed:#<id>` and `ttp landed --task <id>`
@@ -49,6 +50,7 @@ from .project import USER_CITE
 
 LABEL = "start_safety"   # a kept gate's safety class (one of CLASSES' names); cleared with the deferral
 DEPENDENCY = "a dependency on another task's new file or symbol"   # the class of task_add's overlap chain
+PUSH_GATE = "a required check or review before push"   # the class of a `safety: required check` gate
 LANDED = "a dependency on other tasks' landed work"   # the class of a probe made only of landed checks
 _LANDED_TERM = re.compile(r"landed:\s*#?\d+|ttp\s+landed\s+--task(?:=|\s+)#?\d+")
 
@@ -63,6 +65,8 @@ CLASSES = (   # the user's word and a Restriction first: a gate citing either fi
     # theirs, so it files under another class it names or drops (selfblock.py raises the same wording).
     ("the user's word", USER_CITE.pattern + r"|\btest -[ef] \S*/user-[\w.-]+|" + _OWNER_CITE),
     ("charter restriction", r"\brestrictions?\b|\bcharter\b|\bguard\w*"),
+    # Only the structured token the coordinator prompt asks for: a bare "check" or "review" is a convenience.
+    (PUSH_GATE, r"\bsafety\s*:\s*(?:required checks?|review before push)\b"),
     ("data loss", r"\bdata[ -]?loss\b|\blos(?:e|es|ing|t) (?:data|work|state|results?)\b|\bcorrupt\w*|\bbackups?\b"),
     ("data that must accumulate", r"\bdata (?:that must|needs? to|has to|must) accumulate\b|\b(?:data|measurement) windows?\b"),
     ("spend cap or provider window", r"\bspend\w*|\bbudget\w*|\bcaps?\b|\bquotas?\b|\brate[ -]?limit\w*|\bcredits?\b"
@@ -166,7 +170,7 @@ def dropped_note(where: str, task: dict, after, when: str | None, why: str | Non
     """The reply note when an urgent task's convenience gate (its `why` quoted) was dropped."""
     return (f"{where}: dropped {gate_words(after, when)}: the task is urgent ({urgent.why(task) or 'priority 1'}) and "
             f"the gate's {why_words(why)} names no safety class (data loss, a spend cap or provider window, a shared device or "
-            f"machine, a charter Restriction, another person's work, the user's word, a dependency on another "
+            f"machine, a charter Restriction, a required check or review before push, another person's work, the user's word, a dependency on another "
             f"task's new file or symbol) and its probe is not only landed checks on other tasks, so it starts as soon as its dependencies are met; to keep a gate, give "
             f"`why` naming its class")
 

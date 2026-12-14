@@ -428,6 +428,39 @@ def test_convgate_keeps_user_cited_and_restriction_gates_before_device_words():
     assert convgate.safety_class("until the user says the device is free", None) == "shared device or machine"
 
 
+def test_an_urgent_gate_citing_a_safety_kind_token_is_kept_and_a_convenience_one_drops(env):
+    """Each `safety: <kind>` the coordinator prompt lists keeps an urgent task's gate through task_update
+    and the tick sweep; a bare check or review word, or an unlisted kind, is a convenience and drops."""
+    from ttp import coordinator as coord
+    from ttp.daemon import Daemon
+    from ttp.db import deferral
+    p = make(env)
+    _no_events(p)
+    for kind, cls in (("Restriction on pushes", "charter restriction"),
+                      ("lock on the shared box", "shared device or machine"),
+                      ("device hold", "shared device or machine"),
+                      ("the user's pause", "shared device or machine"),
+                      ("spend cap", "spend cap or provider window"),
+                      ("required check evidence for o145/o50/o2", "a required check or review before push"),
+                      ("review before push", "a required check or review before push")):
+        tid, _ = _gate_add(p, f"hot {kind}", 1)
+        notes = coord.apply(p, [{"type": "task_update", "id": tid, "start_when": "test -e /tmp/never-x",
+                                 "why": f"safety: {kind}"}]) + list(p.db.kv(coord.NOTES_KEY, []))
+        t = p.db.task(tid)
+        assert deferral(t).get("when") and f"start_safety:{cls}" in json.loads(t["labels"]), (kind, t["labels"])
+        assert not any(f"#{tid}" in n and "dropped" in n for n in notes), (kind, notes)
+    parked = _parked(p, "parked review", 1, when="test -e /tmp/never-x", why="safety: review before push")
+    for why in ("the required checks are tidier later", "after the review is quieter", "safety: tidier later"):
+        tid, _ = _gate_add(p, f"hot {why}", 1)
+        notes = coord.apply(p, [{"type": "task_update", "id": tid, "start_when": "test -e /tmp/never-x",
+                                 "why": why}]) + list(p.db.kv(coord.NOTES_KEY, []))
+        assert deferral(p.db.task(tid)) == {} and any(f"#{tid}" in n and "dropped" in n for n in notes), (why, notes)
+    d = Daemon(p.base)
+    d.cfg = p.config()
+    d.release_urgent_gates(time.time())
+    assert deferral(p.db.task(parked)).get("when"), "the sweep keeps a parked review-before-push gate"
+
+
 def test_convgate_files_owner_orders_and_cited_message_ids_under_the_users_word():
     """A gate why citing a message id ('msg #N', '(#N)' next to user or owner) or the owner's order,
     agent or quiet window is the user's word; a shared device or machine with a hold, quiet window or
