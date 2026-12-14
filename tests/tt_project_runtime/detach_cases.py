@@ -2616,8 +2616,8 @@ def test_stop_pids_escalates_to_sigkill_when_sigterm_is_ignored(env, tmp_path, m
 
 def test_stop_pids_takes_a_pid_left_by_an_ended_run_that_recorded_no_scope(env, tmp_path, monkeypatch):
     """A run that recorded no scope file is found by the runner pid its scope is named for: the latest run
-    with that pid started before the process. Refused while that run runs, when the process started after
-    it ended or before any such run (the pid was reused), when it carries another project's TTP_PROJECT, or
+    with that pid started before the process. Refused while that run runs, before any such run (the pid was
+    reused), when it started after the run ended without a TTP_PROJECT, when it carries another project's TTP_PROJECT, or
     when it uses a device. A pid file in the caller's own running run dir ($TTP_RUN_DIR) is under its results dirs."""
     from ttp import jobstop, leftoverstop
     p = make(env)
@@ -2647,11 +2647,18 @@ def test_stop_pids_takes_a_pid_left_by_an_ended_run_that_recorded_no_scope(env, 
         _, _, why = jobstop.plan_pids(p, f, str(tid))
         assert why and f"belongs to task #{other}" in why, why   # it recorded another scope
         (run / "worker-scope.txt").unlink()
-        for change in ("status='running'", f"ended={now - 30}", "ended=NULL", f"started={now + 30}"):
+        for change in ("status='running'", "ended=NULL", f"started={now + 30}"):
             p.db.x(f"UPDATE runs SET {change} WHERE id=?", (rid,))
             _, _, why = jobstop.plan_pids(p, f, str(tid))
             assert why and f"belongs to task #{other}" in why, (change, why)
             p.db.x("UPDATE runs SET status='ok', started=?, ended=? WHERE id=?", (now - 60, now + 60, rid))
+        # A scope outlives its run: a process started after the run ended is taken while it carries this project.
+        p.db.x("UPDATE runs SET ended=? WHERE id=?", (now - 30, rid))
+        targets, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why is None and [t[0] for t in targets] == [left.pid], why
+        monkeypatch.setattr(jobstop, "_environ", lambda pid: {"TTP_TASK": str(other)})
+        _, _, why = jobstop.plan_pids(p, f, str(tid))
+        assert why and "not started by this project" in why, why
     finally:
         for x in (left, foreign):
             x.kill()
@@ -2698,6 +2705,10 @@ def test_stop_pids_takes_a_detached_job_s_process_of_an_ended_task_once_its_job_
         p.db.x("UPDATE tasks SET status='queued' WHERE id=?", (other,))
         _, _, why = jobstop.plan_pids(p, f, str(tid))
         assert why and "ttp detach --stop" in why, why   # its task is open again (a retry)
+        # The open task itself may stop its own dead job's leftovers, from a pid file in its own results dir.
+        own = _pidfile(p.root / "results" / f"t{other}" / "own.pids", proc.pid)
+        targets, _, why = jobstop.plan_pids(p, own, str(other))
+        assert why is None and [t[0] for t in targets] == [proc.pid], why
         p.db.x("UPDATE tasks SET status='done' WHERE id=?", (other,))
         monkeypatch.setattr(leftoverstop, "_fds", lambda pid: [f"{leftoverstop.DEVICE_PREFIX}0"])
         _, _, why = jobstop.plan_pids(p, f, str(tid))

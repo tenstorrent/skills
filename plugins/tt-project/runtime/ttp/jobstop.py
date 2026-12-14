@@ -1877,8 +1877,9 @@ def ended_scope_run(p: Project, pid: int, env: dict[str, str]) -> str | None:
     """The run dir of this project's ended run whose worker scope pid sits in, else None (also while that
     run is running). The scope is the one the run recorded in workercpu.SCOPE_FILE; for a run that
     recorded none (it started before runs did), the run whose runner pid the scope is named for: the
-    latest of this project's runs with that pid started no later than pid, which started before that run
-    ended (an ended run with no end time is refused), and whose TTP_PROJECT, if set, is this project (else the runner pid was reused)."""
+    latest of this project's runs with that pid started no later than pid (an ended run with no end time is
+    refused), and whose TTP_PROJECT, if set, is this project (else the runner pid was reused). A pid that started
+    after that run ended (a scope outlives its run) needs TTP_PROJECT set."""
     from .workercpu import SCOPE_FILE
     if not (cg := _cgroup2(pid)) or not (m := re.fullmatch(r"ttp-worker-(\d+)-\d+\.scope", cg.rsplit("/", 1)[-1])):
         return None
@@ -1893,8 +1894,9 @@ def ended_scope_run(p: Project, pid: int, env: dict[str, str]) -> str | None:
     at = _started_at(pid)
     r = next((r for r in rows if at is not None and (r["started"] or 0) <= at + 1), None)
     if (r is None or r["status"] == "running" or (Path(r["dir"]) / SCOPE_FILE).exists()
-            or not r["ended"] or at > r["ended"] + 1
-            or ((there := env.get("TTP_PROJECT")) and Path(there).resolve() != p.base.resolve())):
+            or not r["ended"]
+            or ((there := env.get("TTP_PROJECT")) and Path(there).resolve() != p.base.resolve())
+            or (at > r["ended"] + 1 and not there)):
         return None
     return r["dir"]
 
@@ -1915,10 +1917,10 @@ def pid_refusal(p: Project, task: int, pid: int, token: str | None, written: flo
     from .leftoverstop import ENDED, _device_why, _outlives
     owner = env.get("TTP_TASK") or env.get("TTP_TASK_ID") or ""
     t = p.db.task(int(owner)) if owner.isdigit() else None
-    # A `ttp detach` job's process of an ended task whose job group is gone: `ttp detach --stop` finds
-    # nothing to stop.
-    lost = bool(env.get("TTP_DETACHED") and (rc := env.get(JOB_ENV)) and t and t["status"] in ENDED
-                and not group_of(Path(rc)))
+    # A `ttp detach` job's process of an ended task, or of the caller's own, whose job group is gone:
+    # `ttp detach --stop` finds nothing to stop.
+    lost = bool(env.get("TTP_DETACHED") and (rc := env.get(JOB_ENV)) and t
+                and (t["status"] in ENDED or owner == str(task)) and not group_of(Path(rc)))
     if ended_scope_run(p, pid, env):
         if _outlives(env, p.base.resolve()) and not lost:
             return "is a detached job's process (it outlives its run): stop it with `ttp detach --stop`"
