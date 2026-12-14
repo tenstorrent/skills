@@ -19773,7 +19773,7 @@ def main(argv: list[str] | None = None) -> None:
     from .project import NotAProject, RegistryRefused, SecretsUnreadable
     try:
         a.fn(a)
-    except (SecretsUnreadable, RegistryRefused, NotAProject) as e:   # a command that needs a secret, a row the registry refuses: a clear message, not a traceback
+    except (SecretsUnreadable, RegistryRefused, NotAProject) as e:   # a command that needs a secret, a row the registry refuses, a folder that holds no project: a clear message, not a traceback
         die(str(e))
 
 
