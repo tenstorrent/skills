@@ -39,6 +39,8 @@ import subprocess
 import zlib
 from pathlib import Path
 
+from . import testcover
+
 KEY, ALWAYS_KEY = "checks_targeted", "checks_targeted_always"   # delivery.<key>
 ALWAYS = ("tests/test_plugin_catalogue.py",)
 FILES_ENV = "TTP_PYTEST_SELECT_FILES"   # one unit per line: a source file, or <test file>::<test name>
@@ -495,14 +497,16 @@ def _closeness(key: str, text: str, hot: dict[str, int], stems: set[str], folder
     return min(near, default=FAR)
 
 
-def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX) -> tuple[list[str], str]:
+def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX,
+         cover: dict | None = None) -> tuple[list[str], str]:
     """The tests a smoke run adds for the diff base...head: (entries, note). First the change's own: each
     test function it adds or changes in a test or case file (the whole file would run hundreds). Then the
     units its other files reach (pick, in its push-queue form: a manifest, `__init__.py` or conftest widens
     nothing, where the whole check would run), the nearest first (the tests naming a function the change
     makes, then those naming its callers, then the rest), the lightest first within one, up to `cap` tests
-    in all. A case file reached through a changed function adds only the tests of it that name one. The
-    rest runs after landing."""
+    in all. A case file reached through a changed function adds only the tests of it that name one. With
+    `cover` (testcover.load) the tests that call a function the change makes join them, ranked by how few
+    tests call it: the tests no static link places. The rest runs after landing."""
     diff = _git(top, "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}")
     paths = [x for x in (diff or "").split("\0") if x]
     if not paths:
@@ -541,6 +545,11 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX)
             rank |= {f"{e}::{n}": (c, 1) for n, c in tests.items() if c < FAR}
         else:
             rank[e] = (near(e, us[e]), _weight(us, [e]))
+    changed = {str(p): {d for d in _touched(top, base, head, str(p)) if not d.startswith("test_")} for p in code}
+    for e, c in testcover.covering(cover or {}, changed).items():
+        f, _, name = e.partition("::")
+        if e not in own and (e in rank or e in us or (f in us and f.endswith("_cases.py") and name in _tests(us[f]))):
+            rank[e] = (min(c, rank[e][0]) if e in rank else c, 1)
     out, n, left = sorted(own), len(own), []
     for e, (_, w) in sorted(rank.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0])):
         if n + w > cap:

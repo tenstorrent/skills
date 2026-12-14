@@ -57,7 +57,7 @@ from pathlib import Path
 
 from . import (checkcap, checkdirs, checklane, checkspill, cleantree, conflictfix, cyclenotice, envfault, gatejudge, landmark, leakfile, locks, push, pushpass, runner, scopehold,
                setupfault, syntaxfault, testslots, workerloss, urgent,
-               sharedchecks, slowtests, suitecost, testpick, verdictcarry, worktree)
+               sharedchecks, slowtests, suitecost, testcover, testpick, verdictcarry, worktree)
 from .project import Project, command_env, durable_write, write_json
 from . import ghroute, gatetime, gitmemo, hoststate, outscan
 from .util import read_dict
@@ -1917,13 +1917,13 @@ class Batch:
         heads = [str(e.get("head") or "") for e in self.entries if e.get("head")]
         if not todo or not heads:
             return checks
-        out, notes = list(checks), []
+        out, notes, cover = list(checks), [], testcover.load(self.p.state)
         for i, files, mark in todo:
             got: list[str] = []
             try:
                 for head in heads:
                     self._checkout(head)   # the tests are read from the entry's own tree
-                    got += testpick.also(self.wt, tip, head, files, testpick.also_cap(cfg))[0]
+                    got += testpick.also(self.wt, tip, head, files, testpick.also_cap(cfg), cover)[0]
             except Exception as e:   # an optional addition: the plain smoke check still runs
                 say(f"smoke: no added tests ({e})")
                 got = []

@@ -38,12 +38,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
-from . import checkwall, gitmemo, landed, leakfile
+from . import checkwall, gitmemo, landed, leakfile, testcover
 from .db import without_deferral
 from .project import Project, durable_write
 from .liveness import pid_alive
@@ -434,7 +436,7 @@ def drive(p: Project, job: dict, say=print) -> dict:
             worktree.prepare(p, tree.path)
             got: dict = {}
             sel_env = gatejudge.select_env(sel, env, str(tree.path)) if sel else {}
-            claim, sent = (None, cmd) if sel or run.here else _spill(p, cmd, at, say, run.off)
+            claim, sent = (None, cmd) if sel or run.here or _records(p, cmd) else _spill(p, cmd, at, say, run.off)
             try:
                 if claim is None and not sel:   # no spill host took it: here, in a checks slot
                     ran, rc = cmd, _here_run(p, cmd, at, tree.path, {**env, "PWD": str(tree.path)}, say, got,
@@ -592,12 +594,20 @@ def _run_spilled(p: Project, claim, sent, cmd, repo: Path, env: dict, say, got: 
     return ran, rc
 
 
+def _records(p: Project, cmd) -> bool:
+    """Whether this pytest check's full run records which tests call what (testcover): when the map is old, on
+    this host, as a spill host cannot hand the record back, and not while the host is loaded."""
+    return "pytest" in str(cmd) and testcover.due(p.state) and not _local_load_why()
+
+
 def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, workers: int,
               off: str = "", spill: bool = True) -> int:
     """Run a spill-capable fallback here with a wall-clock slot budget under load; return BUSY to re-queue it.
     `spill` False (the rerun of a run a spill host cut short): never to a spill host again, here only."""
     from . import checkcap, checkspill, checkwall, gatejudge, push, testslots
     spillable = checkspill.check_spills(cmd, p.config())
+    record = spill and _records(p, cmd)
+    spillable = spillable and not record
     claim, sent = _spill_while_loaded(p, cmd, sha, say, off) if spillable and spill else (None, cmd)
     if claim is not None:
         try:
@@ -610,7 +620,7 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
             and (held := checkspill.hold_here(cmd, p.config())):
         say(f"{held}; re-queued to wait for a spill host")
         return gatejudge.BUSY
-    say(f"no spill host could run {cmd}: running it here in a checks slot")
+    say(f"{'recording which tests call what' if record else 'no spill host could run ' + str(cmd)}: running it here in a checks slot")
     try:
         slot = push.check_slot(sha, say, proj=p, repo=repo, most=_slot_most(p))
     except checkcap.Unavailable as e:
@@ -636,15 +646,24 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
         n = str(grant.get(testslots.SLOTS_ENV) or "")
         n = min(workers, int(n)) if workers and n.isdigit() and int(n) > 0 else min(workers, os.cpu_count() or 1)
         checkspill.note_here(p.name, "no spill host could run it", str(cmd), check=str(cmd))
+        run_env, cover = {**env, **grant, **checkspill.workers_env(n)}, None
+        if record:
+            cover = Path(tempfile.mkdtemp(prefix="ttp-cover-"))
+            run_env |= testcover.env(cover, run_env)
         try:
-            rc = push._run_one(cmd, repo, {**env, **grant, **checkspill.workers_env(n)}, say, got,
-                               slot_stop=slot_stop if budget is not None else None)
+            rc = push._run_one(cmd, repo, run_env, say, got, slot_stop=slot_stop if budget is not None else None)
         finally:
+            if cover is not None:
+                try:
+                    testcover.merge(p.state, cover, sha)
+                except Exception as e:   # noqa: BLE001 - a coverage note never changes the check's result
+                    say(f"coverage map not updated ({e})")
+                shutil.rmtree(cover, ignore_errors=True)
             held = time.monotonic() - started
             if (record := getattr(slot, "record", None)) is not None:
                 checkcap.record_held(p.state, record, held)
             checkspill.note_here(p.name, "", check=str(cmd))
-        if rc == 0:   # a spill host's first cap when it has no run yet: the run's own time, not its slot wait
+        if rc == 0 and cover is None:   # a spill host's first cap when it has no run yet: the run's own time, not its slot wait
             checkwall.record_spill(p.state, cmd, "this host", held)
         if stopped:
             say(f"local post-landing checks released their slot (a check waiting, or the {budget:g} s slot budget "

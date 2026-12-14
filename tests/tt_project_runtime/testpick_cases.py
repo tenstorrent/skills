@@ -1034,7 +1034,7 @@ def test_a_batch_widens_its_smoke_check_with_the_added_tests_unless_the_project_
         "from ttp import foo\n\n\ndef test_foo():\n    assert foo.foo_one()\n\n\ndef test_foo_new():\n    pass\n")})
     cfg: dict = {}
     me = types.SimpleNamespace(
-        wt=repo, entries=[{"head": head}], p=types.SimpleNamespace(config=lambda: cfg),
+        wt=repo, entries=[{"head": head}], p=types.SimpleNamespace(config=lambda: cfg, state=tmp_path / 'state'),
         _checkout=lambda sha: _pick_git(repo, "checkout", "-q", "--detach", sha))
     checks = [push.Check("python3 -m pytest -q -m tt_smoke tests/test_r.py tests/test_plugin_catalogue.py")]
     out = batch.Batch._smoke_also(me, base, checks)
@@ -1046,3 +1046,75 @@ def test_a_batch_widens_its_smoke_check_with_the_added_tests_unless_the_project_
     assert batch.Batch._smoke_also(me, base, checks) == checks
     assert batch.Batch._smoke_also(me, base, [push.Check("python3 -m pytest -q tests/test_r.py")]) \
         == [push.Check("python3 -m pytest -q tests/test_r.py")]
+
+
+def test_the_cover_map_keeps_each_test_its_newest_functions_and_drops_the_ones_most_tests_call(tmp_path):
+    import json
+    from ttp import testcover
+    state, rec = tmp_path / "state", tmp_path / "rec"
+    state.mkdir(), rec.mkdir()
+    assert testcover.load(state) == {} and testcover.due(state) and testcover.merge(state, rec) == 0
+    (rec / "1.json").write_text(json.dumps({"t.py::a": ["m.py:one", "m.py:all"], "t.py::b": ["m.py:all", "m.py:two"]}))
+    (rec / "2.json").write_text("not json")
+    assert testcover.merge(state, rec, "abc") == 2 and not testcover.due(state)
+    assert testcover.load(state) == {"m.py:one": ["t.py::a"], "m.py:all": ["t.py::a", "t.py::b"], "m.py:two": ["t.py::b"]}
+    (rec / "1.json").write_text(json.dumps({"t.py::a": ["m.py:three"]}))   # a re-run test replaces its functions
+    testcover.merge(state, rec)
+    got = testcover.load(state)
+    assert got["m.py:three"] == ["t.py::a"] and "m.py:one" not in got and got["m.py:two"] == ["t.py::b"], got
+    assert testcover.due(state, now=time.time() + testcover.MAX_AGE_S + 5)
+    (rec / "1.json").write_text(json.dumps({f"t.py::{i}": ["m.py:busy"] for i in range(testcover.MAX_TESTS + 1)}))
+    testcover.merge(state, rec)
+    assert "m.py:busy" not in testcover.load(state)   # no signal in a function that many tests call
+    (state / testcover.FILE).write_text("[1]")
+    assert testcover.load(state) == {}
+    cover = {"m.py:f": ["t::a", "t::b"], "m.py:g": ["t::b"]}
+    assert testcover.covering(cover, {"m.py": {"f", "g", "h"}, "o.py": {"f"}}) == {"t::a": 2, "t::b": 1}
+
+
+def test_a_cover_map_adds_the_tests_that_call_a_changed_function_though_nothing_links_them_statically(tmp_path):
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    head = _pick_change(repo, base, {"plugins/x/runtime/ttp/nobody.py": "def lonely():\n    return 1\n\n\ndef rare():\n    pass\n"})
+    assert testpick.also(repo, base, head, _PICK_FILES)[0] == []   # no map: the static pick, unchanged
+    cover = {"plugins/x/runtime/ttp/nobody.py:lonely": ["tests/r/other_cases.py::test_other_3", "tests/test_r.py::test_alone",
+                                                        "tests/r/other_cases.py::test_gone"],
+             "plugins/x/runtime/ttp/nobody.py:other": ["tests/r/foo_cases.py::test_foo"]}
+    got, _ = testpick.also(repo, base, head, _PICK_FILES, cover=cover)
+    assert sorted(got) == ["tests/r/other_cases.py::test_other_3", "tests/test_r.py::test_alone"], got   # not the unknown test
+    cover["plugins/x/runtime/ttp/nobody.py:lonely"] = ["tests/r/foo_cases.py::test_foo", "tests/test_r.py::test_alone"]
+    cover["plugins/x/runtime/ttp/nobody.py:rare"] = ["tests/test_r.py::test_alone"]
+    assert testpick.also(repo, base, head, _PICK_FILES, cap=1, cover=cover)[0] == ["tests/test_r.py::test_alone"]
+    assert testpick.also(repo, base, head, _PICK_FILES, cover={})[0] == []
+
+
+def test_the_cover_plugin_records_the_functions_each_test_calls_and_leaves_a_child_pytest_alone(tmp_path):
+    import json
+    from ttp import testcover
+    proj, rec = tmp_path / "proj", tmp_path / "rec"
+    (proj / "lib").mkdir(parents=True), (proj / "tests").mkdir(), rec.mkdir()
+    (proj / "lib/mod.py").write_text("def used():\n    return helper()\n\n\ndef helper():\n    return 1\n\n\ndef idle():\n    pass\n")
+    (proj / "tests/test_a.py").write_text(
+        "import sys\nimport pytest\nsys.path.insert(0, 'lib')\nimport mod\n\n\n"
+        "@pytest.mark.parametrize('n', [1, 2])\ndef test_a(n):\n    assert mod.used() == n or n == 2\n\n\n"
+        "def test_b():\n    pass\n\n\ndef test_child_has_no_plugin():\n    import os\n"
+        "    assert 'TTP_PYTEST_COVER' not in os.environ and 'ttp_pytest_cover' not in os.environ.get('PYTEST_ADDOPTS', '')\n")
+    env = {**os.environ, **testcover.env(rec, os.environ)}
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"], cwd=proj,
+                       capture_output=True, text=True, env=env)
+    assert "4 passed" in r.stdout, r.stdout
+    assert testcover.merge(tmp_path / "state", rec) == 3
+    got = testcover.load(tmp_path / "state")
+    assert got["lib/mod.py:used"] == ["tests/test_a.py::test_a"] and got["lib/mod.py:helper"] == ["tests/test_a.py::test_a"], got
+    assert "lib/mod.py:idle" not in got and not any(f.startswith("tests/") for f in got), got
+    assert not any("ttp_pytest_cover" in f for f in got), got
+    # Under xdist the controller keeps the variable for its workers, which record.
+    pytest.importorskip("xdist")
+    rec2 = tmp_path / "rec2"
+    rec2.mkdir()
+    env = {**os.environ, **testcover.env(rec2, os.environ)}
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "2", "tests/test_a.py"],
+                       cwd=proj, capture_output=True, text=True, env=env)
+    assert "4 passed" in r.stdout, r.stdout
+    assert testcover.merge(tmp_path / "state2", rec2) == 3
+    assert testcover.load(tmp_path / "state2")["lib/mod.py:used"] == ["tests/test_a.py::test_a"]

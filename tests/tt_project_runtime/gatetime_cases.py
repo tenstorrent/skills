@@ -1821,3 +1821,69 @@ def test_post_land_local_check_keeps_its_slot_when_nothing_waits_or_the_host_is_
         env, monkeypatch, load, waiter):
     stop, rc = _pl_local_run(env, monkeypatch, load=load, waiter=waiter)
     assert stop == "" and rc == 0, (stop, rc)
+
+
+def test_a_full_local_post_land_pytest_records_which_tests_call_what_when_the_map_is_old(env, monkeypatch):
+    import json
+    from ttp import postland, push, testcover
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", [])
+    (p.root / "tests").mkdir(exist_ok=True)
+    (p.root / "tests/test_x.py").write_text("def test_x():\n    pass\n")
+    monkeypatch.setattr(postland, "_local_load_why", lambda: "")
+    class Slot:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def env(self): return {}
+    monkeypatch.setattr(push, "check_slot", lambda *args, **kwargs: Slot())
+    seen = []
+    def run_one(cmd, repo, run_env, *args, **kwargs):
+        seen.append(run_env)
+        if "TTP_PYTEST_COVER" in run_env:
+            (pathlib.Path(run_env["TTP_PYTEST_COVER"]) / "1.json").write_text(json.dumps({"tests/test_x.py::test_x": ["a.py:f"]}))
+        return 0
+    monkeypatch.setattr(push, "_run_one", run_one)
+    cmd = push.check_list(["python3 -m pytest -q -m tt_smoke -n 4 tests/test_x.py"])[0]
+    assert postland._records(p, cmd)   # a marked or parallel run too: it records the tests it runs
+    assert postland._here_run(p, cmd, "a" * 40, p.root, {}, lambda _l: None, {}, 1) == 0
+    assert "-p ttp_pytest_cover" in seen[0]["PYTEST_ADDOPTS"], seen
+    assert not pathlib.Path(seen[0]["TTP_PYTEST_COVER"]).exists()   # its folder is cleaned up
+    assert testcover.load(p.state) == {"a.py:f": ["tests/test_x.py::test_x"]}
+    # A fresh map, or a check that is not a pytest run, records nothing.
+    assert not postland._records(p, cmd)
+    assert postland._here_run(p, cmd, "a" * 40, p.root, {}, lambda _l: None, {}, 1) == 0
+    other = push.check_list(["true"])[0]
+    os.utime(p.state / testcover.FILE, (1, 1))
+    assert postland._here_run(p, other, "a" * 40, p.root, {}, lambda _l: None, {}, 1) == 0
+    assert len(seen) == 3 and all("TTP_PYTEST_COVER" not in e for e in seen[1:]), seen
+    assert postland._records(p, cmd) and not postland._records(p, other)
+    monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
+    assert not postland._records(p, cmd)   # a loaded host leaves the run to the spill hosts
+
+
+def test_post_land_drive_runs_a_pytest_check_here_not_on_a_spill_host_while_the_cover_map_is_old(env, tmp_path, monkeypatch):
+    from ttp import postland, testcover
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, "echo '= 1 passed in 0.1s =' pytest")
+    monkeypatch.setattr(postland, "_local_load_why", lambda: "")
+    asked = []
+    monkeypatch.setattr(postland, "_spill", lambda *a, **k: asked.append(a) or (None, a[1]))
+    monkeypatch.setattr(postland, "_spill_while_loaded", lambda *a, **k: asked.append(a) or (None, a[1]))
+    postland.tend(p, p.config())
+    assert not asked, asked   # the map is missing: this host runs it and records
+
+
+def test_a_failing_cover_map_write_does_not_change_the_post_land_check_result(env, monkeypatch):
+    from ttp import postland, push, testcover
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", [])
+    monkeypatch.setattr(postland, "_local_load_why", lambda: "")
+    class Slot:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def env(self): return {}
+    monkeypatch.setattr(push, "check_slot", lambda *args, **kwargs: Slot())
+    monkeypatch.setattr(push, "_run_one", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(testcover, "merge", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+    said, cmd = [], push.check_list(["python3 -m pytest -q tests/test_x.py"])[0]
+    assert postland._here_run(p, cmd, "a" * 40, p.root, {}, said.append, {}, 1) == 0
+    assert any("coverage map not updated (disk full)" in line for line in said), said
