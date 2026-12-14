@@ -28,7 +28,7 @@ TIMEOUT_S = 600.0   # a compaction summarizes the whole history: far longer than
 
 def due(cfg: dict, state, model: str, provider) -> bool:
     """Whether the session just recorded is to be compacted before the next wake."""
-    return bool(getattr(provider, "after_answer", False)) and coordsession.compact_due(cfg, state, model)
+    return bool(getattr(provider, "after_answer", False)) and coordsession.compact_due(cfg, state, model, True)
 
 
 def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0) -> bool:

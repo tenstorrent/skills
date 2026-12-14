@@ -16106,6 +16106,36 @@ def test_a_cache_refresh_is_due_while_work_is_open_or_a_look_is_due_within_the_h
     assert idle_wake(p, d.cfg, {}, t0 + 3300 + cacherefresh.RETRY_S + 5)["due"] == "cache"
 
 
+def test_cache_refreshes_fill_an_idle_gap_before_a_turn_while_cheaper_than_the_cold_rewrite(env, monkeypatch):
+    """With nothing open and no look due, refreshes still keep the cache warm up to an idle wake that
+    starts a turn, while the gap needs no more of them in a row than cost less than the cold rewrite
+    (wakecost.refreshes_worth). An idle wake the quiet gate would settle gets none."""
+    from ttp.daemon import idle_wake
+    from ttp import cacherefresh, wakecost
+    p, d, clock, turns = _plain_hold_setup(env, monkeypatch, idle=6 * 3600)
+    t0 = clock[0]
+    p.db.x("INSERT INTO runs(role, started, ended, status) VALUES('coordinator', ?, ?, 'ok')", (t0, t0))
+    assert wakecost.refreshes_worth(d.cfg) == 19   # 2x input to rewrite, 0.1x to read
+    assert idle_wake(p, d.cfg, {}, t0 + 3030)["due"] is None, "all held: the idle wake is settled, no turn"
+    p.db.add_task("needs a turn", "s", kind="work", status="blocked")   # held by nothing a turn cannot lift
+    w = idle_wake(p, d.cfg, {}, t0 + 3030)
+    assert w["due"] == "cache" and w["at"] == t0 + 3000, w
+    p.db.set_kv(cacherefresh.KEY, {"at": t0 + 3000, "n": 2})   # past cache_wake_max: the gap needs 7
+    assert idle_wake(p, d.cfg, {}, t0 + 6030)["due"] == "cache"
+    p.db.set_kv(cacherefresh.KEY, {"at": t0 + 21000, "n": 7})   # the seventh: warm until the wake
+    assert idle_wake(p, d.cfg, {}, t0 + 21100)["at"] == t0 + 21600, "the wake itself reads the cache"
+    p.db.set_kv(cacherefresh.KEY, {"fail": t0 + 3000, "n": 19})   # an unfireable refresh stops them
+    assert idle_wake(p, d.cfg, {}, t0 + 3330)["due"] is None
+    p.db.set_kv(cacherefresh.KEY, {})
+    p.set_config("coordinator.idle_wake_s", 24 * 3600)   # 28 refreshes cost more than the rewrite
+    d.cfg = p.config()
+    assert idle_wake(p, d.cfg, {}, t0 + 3030)["due"] is None
+    p.set_config("coordinator.idle_wake_s", 6 * 3600)
+    p.set_config("coordinator.cache_wake_max", 0)   # refreshes off
+    d.cfg = p.config()
+    assert idle_wake(p, d.cfg, {}, t0 + 3030)["due"] is None
+
+
 def test_a_turn_between_two_gaps_starts_the_refresh_count_over(env):
     """Both refreshes of one gap, a turn, then the next gap's first refresh leaves room for a second."""
     from ttp import cacherefresh

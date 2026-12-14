@@ -19,6 +19,7 @@ import datetime
 import faulthandler
 import hashlib
 import json
+import math
 import os
 import re
 import select
@@ -7875,6 +7876,8 @@ class Daemon:
             costlevers.note_wake_tools(self.p, int(r["id"]), cur.get("tools"), time.time())
             state = wakecost.cold_cap(self.cfg, self.p.db, self.p.runs, state, cur, r.get("provider") or "",
                                       str(r.get("model") or ""))
+            if fixed := wakecost.fixed_over_cap(self.cfg, state):
+                self.alert("coord-cold-cap-fixed", fixed, "normal", every_s=7 * 86400)
         except Exception:   # bookkeeping: the next wake checks again
             log(self.p, "coordinator wake-cost check failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
             return state
@@ -13930,7 +13933,8 @@ class Daemon:
                     # nothing else wakes a turn, so an unfireable refresh stops the retries too.
                     fired = cacherefresh.refresh(self.p, self.cfg, lambda m: log(self.p, m))
                     if fired is False:   # None: one is already under way
-                        db.set_kv(cacherefresh.KEY, {"fail": now, "n": max(int(c.get("cache_wake_max", 2) or 0), 0)})
+                        db.set_kv(cacherefresh.KEY, {"fail": now, "n": max(int(c.get("cache_wake_max", 2) or 0),
+                                                                          wakecost.refreshes_worth(self.cfg), 0)})
                     return
                 if w["due"] == "starve":
                     db.set_kv("starve", w["starve"])
@@ -24972,7 +24976,8 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
 
     While tasks are queued or running, or a look is pending, there is no idle wake, but the cache refresh
     (cache_refresh_at) can come: a cheap replay of the last session wake's request just before the coordinator's
-    prompt cache expires, so the next turn reads it.
+    prompt cache expires, so the next turn reads it. Before an idle wake that starts a turn (one the quiet
+    gate would not settle), refreshes run through the idle gap while they cost less than the cold rewrite.
 
     Returns `at` (next wake, possibly past), `due` ("idle", "starve", "cache" or None at `now`), `held`
     (why the idle wake cannot come), and the `wake` / `starve` kv values a starting turn stores."""
@@ -25007,7 +25012,10 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
             idle_at = min(last + max(idle_s, backoff), cap)
         else:
             held = f"held by the budget gate ({gate['level']})"
-    cache_at = cache_refresh_at(db, c, gate, now, skipped)
+    # An idle wake the quiet gate would settle starts no turn: no cache to keep warm for it.
+    turn_at = idle_at if idle_at is not None and not (
+        quietgate.enabled(cfg) and quietgate.all_held(db, cfg, now)) else None
+    cache_at = cache_refresh_at(db, c, gate, now, skipped, turn_at, wakecost.refreshes_worth(cfg))
     starve = starve_state(db, cfg, gate, now)
     starve_at = min(last + max(backoff, starve["wait"]), cap) if starve else None
     due = "idle" if idle_at is not None and now > idle_at else \
@@ -25019,37 +25027,47 @@ def idle_wake(p: Project, cfg: dict, gates: dict[str, dict], now: float, db=None
             "wake": {"fp": fp, "n": repeats + 1}, "starve": starve}
 
 
-def cache_refresh_at(db, c: dict, gate: dict | None, now: float, skipped: float) -> float | None:
+def cache_refresh_at(db, c: dict, gate: dict | None, now: float, skipped: float,
+                     until: float | None = None, most: int = 0) -> float | None:
     """When a cheap refresh (cacherefresh.refresh) keeps the session's prompt cache warm, or None: only
     while the budget gate allows optional work and work is open or a look is due within the hour, so the
-    next wake reads its context instead of re-writing it. Work only waiting on its gates for hours, with
-    nothing due, may let the cache go cold."""
-    if (gate is None or gate["allow_optional"]) and (
-            db.one("SELECT id FROM tasks WHERE status IN ('queued','running')") or cachettl.due_soon(db, now)):
+    next wake reads its context instead of re-writing it. In an idle gap before a wake that starts a turn
+    (`until`), refreshes run up to it while the gap needs at most `most` of them in a row
+    (wakecost.refreshes_worth: together cheaper than the cold rewrite they spare). Work only waiting on its
+    gates for hours, with nothing due, may let the cache go cold."""
+    if gate is not None and not gate["allow_optional"]:
+        return None
+    if db.one("SELECT id FROM tasks WHERE status IN ('queued','running')") or cachettl.due_soon(db, now):
         return cache_wake_at(db, c, skipped)
-    return None
+    wait = float(c.get("cache_wake_s", 3000) or 0)
+    turn = cacherefresh.last_own_turn(db)
+    need = math.ceil((until - turn) / wait) - 1 if until is not None and wait > 0 and turn else 0
+    if not 0 < need <= most or not int(c.get("cache_wake_max", 2) or 0):
+        return None
+    at = cache_wake_at(db, c, skipped, max(int(c.get("cache_wake_max", 2) or 0), need))
+    return at if at is not None and at < until else None
 
 
 # A cache wake this late past its time no longer finds the cache: it is dropped (cache_wake_at).
 CACHE_WAKE_WINDOW_S = 600.0
 
 
-def cache_wake_at(db, c: dict, skipped: float) -> float | None:
+def cache_wake_at(db, c: dict, skipped: float, most: int | None = None) -> float | None:
     """When a cache refresh (cacherefresh.refresh) keeps the coordinator's prompt cache warm while
     work is open or a look is due within the hour, or None. The cache lives coord.cache_ttl_s
     after its last use, the later of the last turn's start, its end and the last refresh; a wake
     re-writing it costs ~40x one reading it (replay of 3 days: $1.09-1.40 cold vs $0.06-0.25 kept warm).
     So the refresh comes coordinator.cache_wake_s (default 3000, 0: off) after that use, inside the
     TTL with room for dispatch, and only within CACHE_WAKE_WINDOW_S of it (later, the cache is
-    likely gone). At most coordinator.cache_wake_max (default 2) refreshes run in a row; a
-    coordinator turn since the last one starts the count over."""
+    likely gone). At most coordinator.cache_wake_max (default 2; `most` when given) refreshes run in a
+    row; a coordinator turn since the last one starts the count over."""
     wait = float(c.get("cache_wake_s", 3000) or 0)
     if wait <= 0 or wait + CACHE_WAKE_WINDOW_S > coord.cache_ttl_s(c) + 1:
         return None
     ref = db.kv(cacherefresh.KEY) or {}
     turn = cacherefresh.last_own_turn(db)
     n = cacherefresh.in_a_row(ref, turn)
-    if n >= int(c.get("cache_wake_max", 2) or 0):
+    if n >= (int(c.get("cache_wake_max", 2) or 0) if most is None else most):
         return None
     used = max(turn, float(ref.get("at") or 0))
     if not used or skipped > used:

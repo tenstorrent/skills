@@ -337,6 +337,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     # is due within the hour (no idle wake), a cheap refresh of the coordinator's
                     # session prompt cache comes this long after its last use, at most cache_wake_max
                     # times in a row without a turn (daemon.cache_wake_at, cacherefresh.py; 0: off).
+                    # In an idle gap before a wake that starts a turn, as many as the gap needs while
+                    # they cost less than the cold rewrite they spare (wakecost.refreshes_worth).
                     # A user's or coordinator's value wins over these defaults.
                     "cache_wake_s": 3000, "cache_wake_max": 2,
                     # Routine event-only turns (task done, follow-ups, upstream notes, check-slot waits,

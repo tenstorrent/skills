@@ -11,13 +11,16 @@ threshold.
 
 Separately (cold_cap), a quiet project whose wake gaps outlive the prompt cache resumes its session cold:
 each such wake rewrites the whole context at the cache-write price. When at least COLD_RATE of the last
-WINDOW resumed wakes were cold, the session state carries "cold_cap_tokens", the context size whose cold
-rewrite costs waste.wake_usd at this project's measured rate, and the default compaction point
+day's resumed wakes, each weighted by the gap before it, were cold, the session state carries
+"cold_cap_tokens", the context size whose cold rewrite costs waste.wake_usd at this project's measured
+rate, and the default compaction point
 (coordsession.limit) stays under it, so the session compacts in place before its cold wakes get dear."""
 from __future__ import annotations
 
 import json
+import math
 import statistics
+import time
 
 from . import coordstats
 
@@ -30,6 +33,8 @@ CHARS_PER_TOKEN = 4
 COLD_SHARE = 0.5         # a resumed wake whose cache writes are at least this share of its context resumed cold
 COLD_RATE = 0.5          # the share of cold resumed wakes at which the compaction point is capped
 COLD_MIN_WAKES = 3       # resumed wakes in the window needed to judge the rate
+COLD_DAY_S = 86400.0     # the cold rate's window: by time, so a burst of warm follow-up wakes hides no cold day
+COLD_DAY_WAKES = 200     # the most wakes that window reads
 COLD_WRITE_INPUTS = 2.0  # a cold resume writes at 1h when a next wake looks likely (cachettl._cold): 2x input
 
 
@@ -57,12 +62,14 @@ def threshold_of(value) -> float:
     return got
 
 
-def wakes(db, runs_dir, current: dict | None = None, n: int = WINDOW) -> list[dict]:
-    """The newest `n` ended session wakes, oldest first: {"id", "usd", "context", "digest", "tools"}.
-    `current`: this wake's row as the caller knows it (its cost may not be stored yet)."""
+def wakes(db, runs_dir, current: dict | None = None, n: int = WINDOW, since: float = 0.0,
+          tools: bool = True) -> list[dict]:
+    """The newest `n` ended session wakes started at or after `since`, oldest first: {"id", "started", "usd",
+    "context", "digest", "tools"}. `current`: this wake's row as the caller knows it (its cost may not be
+    stored yet). `tools` False: no transcript is read for a wake whose context is known ("tools" 0)."""
     rows = db.q("SELECT id, started, status, cost_usd, input_tokens, cache_read_tokens, cache_write_tokens, "
                 "note, session_id, dir, provider FROM runs WHERE role='coordinator' AND note LIKE '%session%' "
-                "AND ended IS NOT NULL ORDER BY started DESC, id DESC LIMIT ?", (n * 4,))
+                "AND ended IS NOT NULL AND started >= ? ORDER BY started DESC, id DESC LIMIT ?", (since, n * 4))
     out = []
     cur = (current or {}).get("id")
     if current:
@@ -73,24 +80,26 @@ def wakes(db, runs_dir, current: dict | None = None, n: int = WINDOW) -> list[di
         s = coordstats.session_of(r)
         if not s or s.get("mode") not in ("new", "resume") or r["cost_usd"] is None:
             continue
-        out.append(_row(r, s, runs_dir))
+        out.append(_row(r, s, runs_dir, tools))
         if len(out) >= n:
             break
     return list(reversed(out[:n]))
 
 
-def _row(r, s: dict, runs_dir) -> dict:
-    tools = coordstats.tool_calls(r, runs_dir) or 0
+def _row(r, s: dict, runs_dir, tools: bool = True) -> dict:
+    first = coordstats._first_context(r)
+    tools = (coordstats.tool_calls(r, runs_dir) if tools or not first else 0) or 0
     total = sum(int(r[k] or 0) for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens"))
-    context = coordstats._first_context(r) or total // (tools + 1)
-    return {"id": r["id"], "usd": float(r["cost_usd"] or 0), "context": int(context),
+    context = first or total // (tools + 1)
+    return {"id": r["id"], "started": float(r["started"] or 0), "usd": float(r["cost_usd"] or 0),
+            "context": int(context),
             "digest": int(s.get("sent_chars") or 0) // CHARS_PER_TOKEN, "tools": int(tools),
             "mode": s.get("mode"), "write": int(r["cache_write_tokens"] or 0)}
 
 
 def current_row(r: dict, usage, session: dict, runs_dir) -> dict:
     """This wake's row from its usage, before the run's cost is stored."""
-    row = {k: r.get(k) for k in ("id", "dir", "provider")}
+    row = {k: r.get(k) for k in ("id", "started", "dir", "provider")}
     row.update({"cost_usd": float(getattr(usage, "cost_usd", 0) or 0), "note": json.dumps(
         {"cache_telemetry": (getattr(usage, "extra", None) or {}).get("cache_telemetry") or {}}),
         **{k: getattr(usage, k, 0) for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens")}})
@@ -158,22 +167,51 @@ def wake_usd(cfg: dict) -> float:
 
 
 def cold_rate(window: list[dict]) -> float | None:
-    """The share of the window's resumed wakes that resumed cold (cache writes at least COLD_SHARE of
-    their context); None with fewer than COLD_MIN_WAKES resumed wakes."""
-    resumed = [w for w in window if w.get("mode") == "resume" and w.get("context")]
-    if len(resumed) < COLD_MIN_WAKES:
+    """The share of the window's resumed wakes, each weighted by the gap since the wake before it, that
+    resumed cold (cache writes at least COLD_SHARE of their context); None with fewer than COLD_MIN_WAKES
+    weighted resumed wakes."""
+    gaps = [(w, w["started"] - prev["started"]) for prev, w in zip(window, window[1:])
+            if w.get("mode") == "resume" and w.get("context")]
+    total = sum(max(g, 0.0) for _, g in gaps)
+    if len(gaps) < COLD_MIN_WAKES or total <= 0:
         return None
-    return sum(1 for w in resumed if w.get("write", 0) >= COLD_SHARE * w["context"]) / len(resumed)
+    return sum(max(g, 0.0) for w, g in gaps if w.get("write", 0) >= COLD_SHARE * w["context"]) / total
+
+
+def fixed_over_cap(cfg: dict, session_state: dict) -> str:
+    """The warning when coordinator.session.compact_tokens pins the compaction point over the cold cap,
+    which then never applies (coordsession.limit returns the fixed value first); "" otherwise."""
+    from .coordsession import settings
+    from .util import as_float
+    cap = as_float((session_state or {}).get("cold_cap_tokens"), 0)
+    fixed = as_float(settings(cfg).get("compact_tokens"), 0)
+    if not cap or fixed <= cap:
+        return ""
+    return (f"Coordinator session: coordinator.session.compact_tokens is fixed at {int(fixed)}, over the "
+            f"{int(cap)}-token cold cap this quiet project's cold resumes call for, so each cold resume "
+            f"rewrites up to {int(fixed)} tokens, over waste.wake_usd ${wake_usd(cfg):.2f}. Set it to 0 to "
+            f"let the cold cap apply.")
+
+
+def refreshes_worth(cfg: dict) -> int:
+    """The most cache refreshes in a row that together cost less than the cold rewrite they spare: a
+    refresh reads the context at the cache-read weight, a cold resume writes it at COLD_WRITE_INPUTS x
+    input (budget.estimate_weights)."""
+    from .budget import TOKEN_WEIGHTS
+    w = {**TOKEN_WEIGHTS, **(((cfg or {}).get("budget") or {}).get("estimate_weights") or {})}
+    read = float(w["cache_read"])
+    return max(math.ceil(COLD_WRITE_INPUTS * float(w["input"]) / read) - 1, 0) if read > 0 else 0
 
 
 def cold_cap(cfg: dict, db, runs_dir, session_state: dict, current: dict | None, provider: str,
              model: str = "") -> dict:
     """The session state with "cold_cap_tokens" set to the context size whose cold rewrite costs
-    waste.wake_usd, while at least COLD_RATE of the last WINDOW resumed wakes were cold; cleared
+    waste.wake_usd, while at least COLD_RATE of the last COLD_DAY_S were cold (cold_rate); cleared
     otherwise (a warm project, waste.wake_usd 0, or no price known). coordsession.limit reads it."""
     st = dict(session_state or {})
     usd = wake_usd(cfg)
-    rate = cold_rate(wakes(db, runs_dir, current)) if usd > 0 else None
+    rate = cold_rate(wakes(db, runs_dir, current, COLD_DAY_WAKES, time.time() - COLD_DAY_S, tools=False)) \
+        if usd > 0 else None
     if rate is None or rate < COLD_RATE:
         st.pop("cold_cap_tokens", None)
         return st

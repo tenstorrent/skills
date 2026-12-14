@@ -3644,8 +3644,13 @@ def test_wakecost_cold_resumes_cap_the_default_compaction_point_at_a_wake_usd_re
     p = make(env)
     cfg = p.config()
     cfg["waste"]["wake_usd"] = 2.4
-    cold = lambda: _cstat_run(p, time.time(), 1.875, session="resume", fc=150000, write=150000)
-    warm = lambda: _cstat_run(p, time.time(), 0.1625, session="resume", fc=150000, read=150000, write=1000)
+    clock = [time.time() - 60000]
+
+    def at(gap):
+        clock[0] += gap
+        return clock[0]
+    cold = lambda: _cstat_run(p, at(7200), 1.875, session="resume", fc=150000, write=150000)
+    warm = lambda: _cstat_run(p, at(3000), 0.1625, session="resume", fc=150000, read=150000, write=1000)
     cold(), cold()
     assert "cold_cap_tokens" not in wakecost.cold_cap(cfg, p.db, p.runs, {"id": "s1"}, None, "claude")
     cold(), cold(), warm()   # 4 of 5 cold; $1e-5 per weighted token, a cold 1h write 2x input
@@ -3662,9 +3667,79 @@ def test_wakecost_cold_resumes_cap_the_default_compaction_point_at_a_wake_usd_re
     assert cs.limit(_cs_cfg(compact_tokens=200000), big) == 200000   # the user's fixed point wins
     assert "cold_cap_tokens" not in wakecost.cold_cap({**cfg, "waste": {"wake_usd": 0}}, p.db, p.runs, st, None,
                                                       "claude")
-    for _ in range(5):
+    for _ in range(8):   # warm for longer than the cold wakes were cold
         warm()
     assert "cold_cap_tokens" not in wakecost.cold_cap(cfg, p.db, p.runs, st, None, "claude")
+
+
+def test_wakecost_cold_rate_weighs_each_wake_by_the_gap_before_it(env):
+    """A burst of warm follow-up wakes after a day of cold ones hides no cold day: each resumed wake
+    counts by the time since the wake before it, over the last day."""
+    from ttp import wakecost
+    p = make(env)
+    cfg = p.config()
+    cfg["waste"]["wake_usd"] = 2.4
+    t = time.time() - 50000
+    for i in range(4):   # cold every two hours
+        _cstat_run(p, t + i * 7200, 1.875, session="resume", fc=150000, write=150000)
+    t += 3 * 7200
+    for i in range(1, 6):   # then five warm follow-ups a minute apart
+        _cstat_run(p, t + i * 60, 0.1625, session="resume", fc=150000, read=150000, write=1000)
+    assert wakecost.cold_cap(cfg, p.db, p.runs, {}, None, "claude")["cold_cap_tokens"] == 120000
+    t += 300
+    for i in range(1, 9):   # warm for longer than the cold wakes were cold
+        _cstat_run(p, t + i * 3000, 0.1625, session="resume", fc=150000, read=150000, write=1000)
+    assert "cold_cap_tokens" not in wakecost.cold_cap(cfg, p.db, p.runs, {}, None, "claude")
+    p.db.x("DELETE FROM runs")   # cold wakes over a day ago count no more
+    for i in range(6):
+        _cstat_run(p, time.time() - 2 * 86400 + i * 7200, 1.875, session="resume", fc=150000, write=150000)
+    assert "cold_cap_tokens" not in wakecost.cold_cap(cfg, p.db, p.runs, {}, None, "claude")
+
+
+def test_after_answer_compaction_holds_the_cold_cap_without_headroom_over_the_base():
+    """With the harness compacting after the answer (compactturn), the agent's own switch sits near the
+    window, so the cold cap needs no headroom over the base and no minimum context: a cold resume costs
+    what the cap intends. Still never under what a compaction frees (compact_min_free)."""
+    from types import SimpleNamespace
+    from ttp import compactturn, coordsession as cs
+    st = _cs_state(context_tokens=110000, base_tokens=79000, cold_cap_tokens=100000)
+    assert cs.limit(_cs_cfg(), st) == 79000 + cs.COMPACT_HEADROOM_TOKENS   # the agent's own switch: room kept
+    assert cs.limit(_cs_cfg(), st, after_answer=True) == 100000
+    assert cs.limit(_cs_cfg(), {**st, "compact_floor": 90000}, after_answer=True) == int(90000 / 0.7)
+    assert cs.limit(_cs_cfg(), {**st, "thrash": True}, after_answer=True) == 179000   # the cap lifted
+    assert compactturn.due(_cs_cfg(), st, "m", SimpleNamespace(after_answer=True))
+    assert not compactturn.due(_cs_cfg(), st, "m", SimpleNamespace(after_answer=False))
+    assert not compactturn.due(_cs_cfg(), {**st, "context_tokens": 95000}, "m", SimpleNamespace(after_answer=True))
+
+
+def test_a_fixed_compact_tokens_over_the_cold_cap_warns_once_a_week(env, monkeypatch):
+    """A fixed coordinator.session.compact_tokens wins over the cold cap: the daemon says so, naming the
+    setting and how to let the cap apply (0), which then holds the compaction point."""
+    from ttp import coordsession as cs, wakecost
+    from ttp.daemon import Daemon
+    p = make(env)
+    d = Daemon(p.base)
+    monkeypatch.setattr(wakecost, "current_row", lambda *a: {})
+    monkeypatch.setattr(wakecost, "check", lambda cfg, db, runs, st, cur: (st, ""))
+    monkeypatch.setattr(wakecost, "cold_cap", lambda cfg, db, runs, st, *a: {**st, "cold_cap_tokens": 100000})
+
+    def wake(fixed):
+        d.cfg = p.config()
+        d.cfg["coordinator"]["session"] = {**(d.cfg["coordinator"].get("session") or {}), "compact_tokens": fixed}
+        return d._wake_cost({"id": 1}, None, {}, {})
+    st = wake(200000)
+    sent = p.db.kv("alerts_sent", {})
+    assert "coord-cold-cap-fixed" in sent
+    text = wakecost.fixed_over_cap(d.cfg, st)
+    assert "compact_tokens" in text and "200000" in text and "100000" in text and "to 0" in text
+    wake(200000)
+    assert p.db.kv("alerts_sent", {})["coord-cold-cap-fixed"] == sent["coord-cold-cap-fixed"]   # once a week
+    p.db.set_kv("alerts_sent", {})
+    for fixed in (0, 90000):   # unset, or under the cap: nothing to warn about
+        st = wake(fixed)
+        assert "coord-cold-cap-fixed" not in p.db.kv("alerts_sent", {})
+    assert cs.limit(d.cfg | {"coordinator": {"session": {"compact_tokens": 0}}}, {**st, "base_tokens": 79000},
+                    after_answer=True) == 100000
 
 
 def test_wakecost_lean_digest_repeats_no_section_whose_only_change_is_an_age():

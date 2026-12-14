@@ -284,7 +284,7 @@ def decide(cfg: dict, state, prefix_key: str, model: str, effort: str, saved, no
         return "new", "session not saved since daemon restart" if restarted else "session not saved"
     if st.get("rerun"):   # a failed resume the provider did not reject (a crash, a lost process): same session
         return "resume", "rerun"
-    if compact_due(cfg, st, model) and (not after_answer or (
+    if compact_due(cfg, st, model, after_answer) and (not after_answer or (
             not switch and as_float(st.get("context_tokens"), 0) >= ceiling(cfg, st, model))):
         return "resume", "compact"   # the same session compacts in place (agent switch or session_note)
     return "resume", "prompt changed" if changed else "continued"
@@ -428,17 +428,19 @@ def refuse_long(cfg: dict, model: str, usage) -> bool:
     return True
 
 
-def limit(cfg: dict, state, model: str = "") -> float:
+def limit(cfg: dict, state, model: str = "", after_answer: bool = False) -> float:
     """The context size at which the session compacts in place: compact_tokens when above 0, else the
     session's first prompt (base_tokens) or its size after its last compaction (compact_floor), the
     larger, plus compact_growth_tokens, at most cold_cap_tokens while the session resumes cold
-    (wakecost.cold_cap; never under what a compaction frees, shrink_due's sizes), and at least compact_floor / (1 - compact_min_free), at most the
-    context window (session_window) less
-    compact_margin_tokens."""
+    (wakecost.cold_cap; never under what a compaction frees, shrink_due's sizes), and at least
+    compact_floor / (1 - compact_min_free), at most the context window (session_window) less
+    compact_margin_tokens. `after_answer`: the harness compacts after the wake's answer (compactturn.py),
+    so the agent's own switch sits at ceiling() and the cold cap needs no room over the floor for it.
+    A fixed compact_tokens wins over the cold cap (wakecost.fixed_over_cap warns)."""
     st = state if isinstance(state, dict) else {}
     if shrink_due(st):   # the agent's own switch fires at once (wakecost.py)
-        return min(_compact_limit(cfg, st, model), as_float(st.get("context_tokens"), 0))
-    return _compact_limit(cfg, st, model)
+        return min(_compact_limit(cfg, st, model, after_answer), as_float(st.get("context_tokens"), 0))
+    return _compact_limit(cfg, st, model, after_answer)
 
 
 def compact_target(cfg: dict, state, model: str = "") -> int:
@@ -456,14 +458,14 @@ def compaction_fault(row: dict, want: int) -> str:
     return f"it left {after} tokens, over the {want} target" if want and after > want else ""
 
 
-def compact_due(cfg: dict, state, model: str = "") -> bool:
+def compact_due(cfg: dict, state, model: str = "", after_answer: bool = False) -> bool:
     """Whether the session is over its compaction size (limit(), or a wake-cost shrink request): a
     wake's answer is followed by a compaction in place, or the wake that follows compacts first for an
     agent with no after-answer turn. After AFTER_TRIES failed tries in a row it waits for a compaction."""
     st = state if isinstance(state, dict) else {}
     if as_float(st.get("compact_fails"), 0) >= AFTER_TRIES:
         return False
-    return as_float(st.get("context_tokens"), 0) >= limit(cfg, st, model) or shrink_due(st)
+    return as_float(st.get("context_tokens"), 0) >= limit(cfg, st, model, after_answer) or shrink_due(st)
 
 
 def ceiling(cfg: dict, state, model: str = "") -> int:
@@ -498,28 +500,31 @@ def compacted_after(state, ok: bool, now: float, after: int = 0, session_id: str
     return st
 
 
-def _compact_limit(cfg: dict, st: dict, model: str) -> float:
+def _compact_limit(cfg: dict, st: dict, model: str, after_answer: bool = False) -> float:
     s = settings(cfg)
     fixed = as_float(s.get("compact_tokens"), 0)
     if fixed > 0:
         return fixed
     floor = as_float(st.get("compact_floor"), 0)
-    out = max(as_float(st.get("base_tokens"), 0), floor) \
-        + as_float(s.get("compact_growth_tokens"), DEFAULTS["compact_growth_tokens"])
-    cold = as_float(st.get("cold_cap_tokens"), 0)
-    if cold and not st.get("thrash"):   # quiet project resuming cold (wakecost.cold_cap): stay under a
-        out = min(out, max(cold, floor + SHRINK_MIN_TOKENS, SHRINK_MIN_CONTEXT))   # waste.wake_usd rewrite
-    # Never at or under what the wake itself fills: the agent would compact on every call (thrash).
-    out = max(out, max(as_float(st.get("base_tokens"), 0), floor) + COMPACT_HEADROOM_TOKENS)
+    top = max(as_float(st.get("base_tokens"), 0), floor)
+    out = top + as_float(s.get("compact_growth_tokens"), DEFAULTS["compact_growth_tokens"])
     # A compaction is expected to come back to about the size the last one left (compact_floor): one
     # sooner would free under compact_min_free of the context, so it waits. The window cap below still
     # forces one.
     free = min(max(as_float(s.get("compact_min_free"), DEFAULTS["compact_min_free"]), 0.0), 0.9)
-    out = max(out, int(floor / (1 - free)))
-    # Headroom: the next several wakes fit before the next compaction, so the size one leaves is at most
-    # compact_target_frac of this size (the window cap below still forces one).
-    if 0 < (frac := as_float(s.get("compact_target_frac"), DEFAULTS["compact_target_frac"])) < 1:
-        out = max(out, int(floor / frac))
+    cold = as_float(st.get("cold_cap_tokens"), 0) if not st.get("thrash") else 0
+    if cold and after_answer:   # quiet project resuming cold (wakecost.cold_cap), compacted after the answer:
+        # every cold resume rewrites the whole context, dearer than the compaction that keeps it under the cap
+        out = min(out, max(cold, top + SHRINK_MIN_TOKENS, int(floor / (1 - free))))
+    else:
+        if cold:   # resuming cold, the agent's own switch at this size: room over the floor for it
+            out = min(out, max(cold, floor + SHRINK_MIN_TOKENS, SHRINK_MIN_CONTEXT))
+        # Never at or under what the wake itself fills: the agent would compact on every call (thrash).
+        out = max(out, top + COMPACT_HEADROOM_TOKENS, int(floor / (1 - free)))
+        # Headroom: the next several wakes fit before the next compaction, so the size one leaves is at most
+        # compact_target_frac of this size (the window cap below still forces one).
+        if 0 < (frac := as_float(s.get("compact_target_frac"), DEFAULTS["compact_target_frac"])) < 1:
+            out = max(out, int(floor / frac))
     window = session_window(cfg, model)
     if window > 0:
         out = min(out, window - as_float(s.get("compact_margin_tokens"), DEFAULTS["compact_margin_tokens"]))
