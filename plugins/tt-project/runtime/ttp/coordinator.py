@@ -4090,7 +4090,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if why:
                     _count_refusal(db, key, why[0], text)
                     raise ValueError(f"ask_user rejected: {why[1]}")
-                if why := credclass.answered(db, a.get("credential")):
+                if why := credclass.answered(db, a.get("credential"), text):
                     _count_refusal(db, key, "answered class", text)
                     raise ValueError(f"ask_user rejected: {why}")
                 why = _held_route_ask(cfg, a, text)
@@ -4424,6 +4424,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                and not (uturn or ok or len(over) >= OVER_MIN))
                     excepts = " ".join(str(a.get("excepts") or "").split())
                     ordered_scope: dict = {}   # filled when an exception passes as ordered work (_scoped_exception)
+                    if a.get("covers") and not excepts:
+                        raise ValueError("`covers` goes with `excepts`, the clause of the ban the class narrows")
                     if excepts:   # a scoped exception to one standing ban, on the user's verbatim words
                         if quote or replaces or not (text and _DATED.sub("", section).lower().startswith("restriction")):
                             raise ValueError("`excepts` goes with new Restrictions `text` only, "
@@ -7643,7 +7645,7 @@ def _ordered_work(charter: str, text: str, names: set[str], unsaid: list[str], s
     if not said:
         return "and no order is cited in `source`"
     bare = restriction_source.bare(text)
-    free = bool(unsaid) and set(unsaid) <= covered and not credclass.screen(bare)
+    free = bool(unsaid) and set(unsaid) <= covered and credclass.keys_only(bare)
     cls, words = relay.held_match(bare, ("gate",) if free else ())
     if cls:
         return (f"and \"{words}\" is a step only the user's own words naming it allow (someone else's work or data, "
@@ -7652,11 +7654,11 @@ def _ordered_work(charter: str, text: str, names: set[str], unsaid: list[str], s
     known = _loose("\n".join(["\n".join([h, *b]) for h, b in charter_sections(charter)
                               if _DATED.sub("", h[3:]).strip().lower().startswith(("goal", "resource", "polic"))]
                              + [str(x) for x in own]))
-    unknown = [n for n in unsaid if re.search(r"[a-z]", n) and _loose(n) not in known and not free]
+    unknown = [n for n in unsaid if re.search(r"[a-z]", n) and _loose(n) not in known]
     if unknown and (m := _DISTURB_RE.search(bare)):
         return (f"and \"{m[0]}\" on {', '.join(unknown)}, which neither the order, the charter's Goals, Resources "
                 f"and Policies nor the project's own resources name, may disturb someone else's machine or job")
-    if unknown and not names - set(unsaid):
+    if unknown and not free and not names - set(unsaid):
         return (f"and the order names none of its scope, nor do the charter's Goals, Resources and Policies or the "
                 f"project's own resources name {', '.join(unknown)}")
     return ""

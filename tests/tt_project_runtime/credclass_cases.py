@@ -50,6 +50,11 @@ def test_a_standing_class_exception_in_the_owners_words_covers_a_new_serving_box
     act = {"type": "charter_update", "section": "Restrictions", "excepts": _CLASS_CLAUSE, "source": src,
            "text": "Workers may create box-local keys on box-s2."}
     assert coord.apply(p, [act], turn=2, user_turn=True, messages=mids) == []
+    # No new ask reaches the owner for it: the ask is refused as answered, and none is left open.
+    ask = {"type": "ask_user", "text": "May I create a key on box-s2?", "blocking": "human",
+           "credential": {"kind": "box_local", "box": "box-s2"}}
+    assert "answered this class" in " ".join(coord.apply(p, [ask], turn=3))
+    assert not p.db.q("SELECT 1 FROM events WHERE kind='ask' AND status='open'")
 
 
 def test_an_ask_for_another_box_local_key_on_a_covered_box_is_refused_as_answered(env):
@@ -78,7 +83,9 @@ def test_other_classes_of_credential_stay_with_the_owner(env):
                  "Workers may create keys and cloud credentials on any serving box.",
                  "Workers may create keys and use a personal access token on any serving box.",
                  "Workers may copy a key from one machine to a serving box.",
-                 "Workers may create keys and spend money on any serving box."):
+                 "Workers may create keys and spend money on any serving box.",
+                 "Workers may create gateway keys on any serving box.",
+                 "Workers may create deploy keys on any serving box."):
         mids, src = _turn_said(p, text)
         err = coord.apply(p, [_class_act(src, text=text)], turn=1, user_turn=True, messages=mids)
         assert len(err) == 1 and "beyond that class" in err[0], (text, err)
@@ -110,3 +117,38 @@ def test_a_box_outside_the_class_is_not_covered(env):
            "text": "Workers may create box-local keys on box-n1."}
     err = coord.apply(p, [act], turn=2, user_turn=True, messages=mids)
     assert len(err) == 1 and "box-n1" in err[0], err
+
+
+def test_the_class_covers_only_a_key_step_never_another_action_on_a_covered_box(env):
+    """A covered box needs no word naming it for a box-local key, and for nothing else: a power cycle there
+    is refused as before; `covers` without `excepts` is refused; a credential ask without its facts is sent
+    back while a class stands; a worker's credential step for a covered box is refused with the words."""
+    from types import SimpleNamespace
+    from ttp import cli, coordinator as coord
+    p = _class_project(env)
+    p.charter_path.write_text(_CRED_BANS + "- Never reboot or power cycle lab hosts.\n")
+    _owner_class(p)
+    mids, src = _turn_said(p, "go ahead")
+    act = {"type": "charter_update", "section": "Restrictions", "excepts": "Never reboot or power cycle lab hosts.",
+           "text": "Workers may power cycle box-s1.", "source": src}
+    err = coord.apply(p, [act], turn=2, user_turn=True, messages=mids)
+    assert len(err) == 1 and "box-s1" in err[0], err
+    mids, src = _turn_said(p, _CLASS_WORDS)
+    err = coord.apply(p, [{"type": "charter_update", "section": "Restrictions", "text": _CLASS_TEXT, "source": src,
+                           "covers": {"credential": "box_local", "boxes": "serving"}}], turn=3, user_turn=True,
+                      messages=mids)
+    assert len(err) == 1 and "`covers` goes with `excepts`" in err[0], err
+    plain = {"type": "ask_user", "text": "May I create an ssh key for the edge VM?", "blocking": "human"}
+    err = coord.apply(p, [plain], turn=4)
+    assert len(err) == 1 and "needs `credential`" in err[0], err
+    run = env["home"] / "run-cred"
+    run.mkdir(parents=True)
+    os.environ["TTP_RUN_DIR"], os.environ["TTP_PROJECT"] = str(run), str(p.base)
+    try:
+        with pytest.raises(SystemExit):
+            cli.cmd_notify(SimpleNamespace(text="need a key", severity="low", step="credential", box="box-s1",
+                                           check=None, do=None, expires_in=None))
+        cli.cmd_notify(SimpleNamespace(text="need a key", severity="low", step="credential", box="box-n1",
+                                       check=None, do=None, expires_in=None))
+    finally:
+        del os.environ["TTP_RUN_DIR"], os.environ["TTP_PROJECT"]
