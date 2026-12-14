@@ -82,9 +82,10 @@ report completeness; accuracy acceptance belongs to the bringup owner.
 
 ## CV path isolation (0.2.1)
 
-Every CV stage scopes Git commands and file inventories to the current generated model
-directory or an authorized upstream reference. Repository-wide discovery commands are
-forbidden because they can reveal pre-existing implementations under forbidden roots.
+CV stages scope Git status and diffs to the generated model directory. Functional implementation,
+fusion and optimization can inspect specific permitted TTNN ops, tests and model examples.
+Repository-wide discovery and reads under forbidden roots remain excluded. The pinned upstream
+runtime remains the source of reference outputs and metrics.
 
 ## CV contract and README disclosures (0.2.3)
 

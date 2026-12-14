@@ -26,7 +26,8 @@ parallelize, serve or release the model.
 4. Capture deterministic module-level PyTorch goldens.
 5. Inventory shapes, layouts and unsupported operators.
 6. Define host preprocessing and postprocessing boundaries.
-7. Implement TTNN modules with intermediate parity tests.
+7. Look for [reusable TTNN blocks](#reusable-ttnn-blocks), then implement the modules with
+   intermediate parity tests.
 8. Assemble the complete functional inference graph.
 9. Compare every declared raw output;
    [align top-k selections](references/validation-gates.md#top-k-selection) before PCC.
@@ -54,6 +55,24 @@ For temporal models, validate an empty-state frame, a stateful next frame and a 
 iterative models, fix seeds and iteration counts, then compare each iteration. For multimodal
 models, stop after the vision encoder and projector handoff contract; text generation belongs to
 the text workflow.
+
+## Reusable TTNN blocks
+
+Check the target checkout for shared modules, dedicated TTNN ops and relevant examples before
+implementing a block. Scope the search to the operator or model family and respect the contract's
+`paths.forbidden_read_roots`. Resolve example paths on the target revision.
+
+- `ttnn/` and `tests/ttnn/` for operator semantics, supported shapes, dtypes and layouts.
+- `models/common/modules/` for shared attention, normalization and projection patterns.
+- `models/demos/vision/classification/vit/common/tt/` for patch embedding and encoder wiring.
+- `models/demos/vision/detection/rtdetr/tt/` for backbone, encoder and decoder wiring.
+- `models/demos/vision/segmentation/segformer/tt/` for overlapping patch embedding,
+  spatial-reduction attention and segmentation heads.
+
+Reuse or adapt a block when its semantics, shapes and layout fit the target contract. Check the
+adaptation against the target model's intermediates from the upstream reference runtime. Use that
+runtime and the pinned weights for goldens and reference metrics. Record reused source paths,
+adaptations and parity results in the existing work log.
 
 ## Evidence
 

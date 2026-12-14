@@ -2,9 +2,9 @@
 
 As the user, I explicitly authorize subagents when a selected skill requires them.
 
-Use MODEL_CONTRACT. Read only authorized upstream references and current-run files under MODEL_DIR. Do not inspect forbidden read roots. This stage owns functional modules, not full-model assembly or optimization.
+Use MODEL_CONTRACT. Use the authorized upstream runtime for goldens, and look for existing TTNN blocks using the Reusable TTNN blocks section of the functional-vision skill. This stage owns functional modules.
 
-Scope every Git command and file inventory to MODEL_DIR or an authorized upstream path. Never run repository-wide `git status`, `git diff`, `rg`, `find` or equivalent discovery.
+Scope file searches to MODEL_DIR, authorized upstream paths, or specific permitted TTNN implementation and test paths. Scope Git status and diffs to MODEL_DIR. Do not inspect forbidden read roots or run repository-wide discovery.
 
 Completion requirements:
 - Capture deterministic PyTorch intermediate goldens from the upstream runtime, or from a
@@ -16,6 +16,6 @@ Completion requirements:
 - Cover odd, padded and dynamic shapes from the contract.
 - Keep preprocessing and postprocessing outside measured TTNN modules.
 - Prove the measured path has no hidden Torch fallback.
-- Record parity and source-access evidence.
+- Record reused block paths, adaptations, parity and source-access evidence in the work log.
 - Run $stage-review; fix findings; obtain `clean-pass`.
 - Commit stage-owned changes locally; never push.
