@@ -1042,11 +1042,15 @@ def rearm_refusal(a) -> tuple[str, dict]:
         from . import glmwork, project as project_mod
         registered = local_projects().get(name)
         raw = _raw(registered) if registered else {}
-        if "scope" not in glmwork._raw(raw):   # an arm cannot edit a scope the project's own config sets
+        account = project_mod.load_account_settings()
+        if all("scope" not in glmwork._raw(cfg) for cfg in (raw, account)):  # config-owned scope is not arm-owned
             cfg = glmwork.ring_gate(project_mod.layered(raw), name, raw)
             widening = glmwork.covered(cfg) and glmwork.scope(cfg) != "all"
     if not back and not widening:
         return f"{project} is not rolled back for {a.target}; nothing to re-arm", {}
+    not_before = float(back.get("ts") or 0) if back else narrowed_at(name, a.target)
+    if widening and not not_before:
+        return f"{name}'s narrowed scope has no arm timestamp to judge its replay against", {}
     why, p, target, commits, tid = _landed_fix(fix, name)
     if why:
         return why, {}
@@ -1058,7 +1062,6 @@ def rearm_refusal(a) -> tuple[str, dict]:
     from . import landed
     if not any(landed.on_branch(p.root, c, commit) for c in commits):
         return f"{name} runs {commit[:12]}, which does not contain fix task #{fix}", {}
-    not_before = float(back.get("ts") or 0) if back else narrowed_at(name, a.target)
     why, replay_file = rearm_replay(replay, target, p, not_before, tid)
     if why:
         return why, {}

@@ -2359,6 +2359,12 @@ def _glm_work_scope_replay(path, status=None, n=12):
     return str(path)
 
 
+def _glm_work_effective_scope(target):
+    from ttp import glmwork, project
+    raw = target.raw_config()
+    return glmwork.scope(glmwork.ring_gate(project.layered(raw), target.name, raw))
+
+
 def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(env, monkeypatch, capsys, tmp_path):
     from ttp import rollout
     _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys)
@@ -2366,7 +2372,7 @@ def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(env, 
     code, out = _roll(capsys, "arm", "glm_work", target.name, "--fix", str(fix),
                       "--replay", replay, "--scope", "all")
     assert code == 0 and "re-armed in " + target.name in out, out
-    assert rollout.scope("glm_work", target.name) == "all"
+    assert rollout.scope("glm_work", target.name) == "all" and _glm_work_effective_scope(target) == "all"
     assert rollout.on("glm_work", target.name) and rollout.level("glm_work") == 1
     assert target.name not in rollout.rolled_back("glm_work")
     rec = rollout.ledger("glm_work")[-1]
@@ -2383,7 +2389,8 @@ def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(env, 
 
 @pytest.mark.parametrize("kind, expected", [
     ("missing", "carries its evidence"), ("small", "1 graded alternate cells (need 12)"),
-    ("failed", "did not pass"), ("own_scope", "not rolled back"), ("own_off", "not rolled back")])
+    ("failed", "did not pass"), ("own_scope", "not rolled back"), ("own_off", "not rolled back"),
+    ("stale", "finished before the rollback")])
 def test_a_scope_widening_refuses_replay_evidence_that_does_not_meet_the_rearm_bar(
         env, monkeypatch, capsys, tmp_path, kind, expected):
     from ttp import rollout
@@ -2397,11 +2404,15 @@ def test_a_scope_widening_refuses_replay_evidence_that_does_not_meet_the_rearm_b
         replay = _glm_work_scope_replay(tmp_path / "result.json", status="failed" if kind == "failed" else None,
                                         n=1 if kind == "small" else 12)
         args += ["--replay", replay]
+        if kind == "stale":
+            os.utime(replay, (0, 0))
     before = len(rollout.ledger("glm_work"))
     raw = target.raw_config()
+    effective = _glm_work_effective_scope(target)
     code, out = _roll(capsys, *args)
     assert code == 2 and expected in out, out
     assert rollout.scope("glm_work", target.name) == "single_defect" and rollout.level("glm_work") == 1
+    assert _glm_work_effective_scope(target) == effective
     assert len(rollout.ledger("glm_work")) == before and target.raw_config() == raw
 
 
