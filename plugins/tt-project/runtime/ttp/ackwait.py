@@ -93,7 +93,7 @@ _CLOSED_RE = re.compile(r"\b(?:(?:closed|closes|closing|declined|declines|declin
 _TO_COME_RE = re.compile(r"\b(?:follows?|to come|yet|first|queued|once|later|soon|pending|in progress|under ?way|"
                          r"now|will(?! not| never))\b|'ll\b", re.I)
 _NO_RUN_RE = re.compile(r"\s*,?\s*(?:\w+\s+){0,3}?without (?:a |any )?(?:run|result|measurement)s?\b", re.I)
-_OFFER_RE = re.compile(r"\?|\b(?:but|instead|only|until|unless|if)\b", re.I)
+_OFFER_RE = re.compile(r"\b(?:but|instead|only|until|unless|if)\b", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|no|without|instead of|rather than|would)\b|n't\b", re.I)
 _PART_TAG_RE = re.compile(r"^\s*\[\d+/\d+\]\s*")
 # A part that says nothing yet: blank, a bare acknowledgement, or a short "re <ref>" heading.
@@ -125,16 +125,17 @@ def closed(text: str) -> bool:
         rest = "\n".join([line[end.end():] if end else ""] + lines[i + 1:])
         m = _CLOSED_RE.search(first)
         no_run = m and _NO_RUN_RE.match(first, m.end())
-        # a refusal beside a result ("can't run it on the device; in sim it passed"), an offer, a condition or a
-        # question back ("but", "until", "?") is no decline
-        refusal = m and m["refusal"] and not (_TERMINAL_RE.search(text) or _OFFER_RE.search(text))
+        # a refusal beside a result ("can't run it on the device; in sim it passed"), a question back, or an offer or
+        # condition in its own clause ("but", "until"; a reason after its colon may say "only") is no decline
+        refusal = m and m["refusal"] and not (_TERMINAL_RE.search(text) or "?" in text
+                                              or _OFFER_RE.search(first[m.start():].split(":")[0]))
         if not m or not (no_run or refusal or re.search(r"declin|withdr", m.group(0), re.I)):
             continue
         tail = re.split(r"[:,]", first[(no_run or m).end():], 1)[0]
         # a refusal is negated only in its own clause ("No, we cannot do this" refuses), and what follows it gives
         # its reason ("because the box has no such chip", "No device here supports it")
-        lead = re.split(r"[,;:]", first[:m.start()])[-1] if refusal else first[:m.start()]
-        if not (_NEGATION.search(lead) or not refusal and (
+        before = re.split(r"[,;:]", first[:m.start()])[-1] if refusal else first[:m.start()]
+        if not (_NEGATION.search(before) or not refusal and (
                 _NEGATION.search(tail) or re.search(r"(?:^|[.!?;\n])\s*(?:no|not)\b", rest, re.I))):
             return True
     return False

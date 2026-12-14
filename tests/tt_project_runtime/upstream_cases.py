@@ -1785,7 +1785,9 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We cannot run this because the box has no such chip.", "We cannot run this without a device.",
                  "This is not possible on this project.", "No way to run that here: no device.",
                  "No, we cannot do this.", "Sorry, no: we cannot provide this.",
-                 "We do not have the hardware, so we cannot run it.",
+                 "We do not have the hardware, so we cannot run it.", "We cannot run this: the box only has a CPU.",
+                 "Not possible here; this project only supports CPU runs.",
+                 "We cannot support this; please ask another project instead.",
                  "[1/2] Acknowledged.\n[2/2] We cannot run this here."):
         assert ackwait.terminal(text) is True and ackwait.closed(text), text
     # a refusal with more to come, a negated one, or one about something else after a result is no decline
@@ -1794,7 +1796,8 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "No way to run it here, but I can do it on the CI box tomorrow.",
                  "We cannot run that, can you send a smaller model?", "Is it not possible to run it on your side?",
                  "We cannot run this until you send the weights.", "We cannot run this unless you grant access.",
-                 "Can't run it on that card, ran it on the smaller one instead: 12.3 ms/iter."):
+                 "Can't run it on that card, ran it on the smaller one instead: 12.3 ms/iter.",
+                 "We cannot run it on device, only the CPU reference: 0.98 PCC."):
         assert ackwait.terminal(text) is False and not ackwait.closed(text), text
     # a refusal of one route beside a result is that result, settled as asked
     for text in ("Passed: 41 s. We cannot run the extra rerun.", "Can't run on hardware; ran it in sim: passed.",
