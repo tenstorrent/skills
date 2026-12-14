@@ -256,12 +256,13 @@ def force_host(checks: list, alias: str, cfg: dict | None) -> list:
         if isinstance(c, Check):
             c2.__dict__.update(c.__dict__)
         local = alias == remotecheck.LOCAL
+        wrap = spill_wrap_of(c2, cfg) if alias in spill_hosts else ()   # a wrapper that does not parse raises
         stays = alias in spill_hosts and _stays_here(c2, cfg)
         c2.host = (remotecheck.LOCAL if getattr(c, "host", "") == remotecheck.LOCAL else "") if local or stays \
             else alias
         c2.default_host = c2.spill_host = ""
         if alias in spill_hosts and not stays:
-            c2.remote_wrap = spill_wrap_of(c2, cfg)
+            c2.remote_wrap = wrap
         out.append(c2)
     return out
 
