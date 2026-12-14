@@ -1792,6 +1792,11 @@ def test_ack_wait_terminal_counts_an_explicit_capability_refusal_as_a_decline(en
                  "We cannot run this, the n150s here lack the memory.", "We cannot run that: no 8x T3K here.",
                  "We cannot run this; we currently have no device.", "Sorry, we cannot handle this request."):
         assert ackwait.terminal(text) is True and ackwait.closed(text), text
+
+
+def test_ack_wait_terminal_leaves_a_deferred_or_partial_refusal_open():
+    # A refusal declines only bare, with its reason: one with a time, a condition or a result beside it is no decline.
+    from ttp import ackwait
     # a refusal with more to come, a negated one, or one about something else after a result is no decline
     for text in ("I cannot run it yet; a result follows once the box is back.", "We cannot do this now, will retry later.",
                  "I am not saying we cannot do this; measuring it today.", "received, will run it soon",
