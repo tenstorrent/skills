@@ -6307,6 +6307,67 @@ def test_a_remote_check_run_removes_read_only_trees_in_its_folder_and_temp_root(
             shutil.rmtree(top, ignore_errors=True)
 
 
+@pytest.mark.skipif(not os.path.exists("/proc/self/stat") or not shutil.which("setsid"), reason="needs /proc and setsid")
+@pytest.mark.parametrize("end", ["pass", "fail", "timeout", "no-gpgconf"])
+def test_a_remote_check_run_ends_its_gpg_agent_and_session_and_nothing_else(tmp_path, monkeypatch, end):
+    """A run has a GNUPGHOME of its own in its temp root. At its end (a pass, a failure, a timeout, where ssh's
+    stdin closes) `gpgconf --homedir <that folder> --kill all` stops the gpg-agent git started there, in a
+    session of its own and outside the run's folders; with no gpgconf on the host, the agent ends because its
+    arguments name that folder. A process left in the run's session in a group of its own ends too. Another
+    run's agent and an unrelated process of the same user live on."""
+    from ttp import remotecheck
+    monkeypatch.setattr(remotecheck, "SCRATCH_BASE", str(tmp_path))
+    q = tmp_path / "ttp-check.gpg00001"
+    (q / ".git").mkdir(parents=True)
+    scratch = remotecheck.scratch_dir(str(q))
+    bin_, log = tmp_path / "bin", tmp_path / "gpgconf.log"
+    bin_.mkdir()
+    path = f"{bin_}{os.pathsep}{os.environ['PATH']}"
+    agent_pid, child_pid = tmp_path / "agent.pid", tmp_path / "child.pid"
+    if end != "no-gpgconf":
+        (bin_ / "gpgconf").write_text(f'#!/bin/sh\necho "$*" >> {log}\nkill $(cat {agent_pid})\n')
+        (bin_ / "gpgconf").chmod(0o755)
+        assert shutil.which("gpgconf", path=path) == str(bin_ / "gpgconf")
+    py = shlex.quote(sys.executable)
+    sleeper = "import os,sys,time; open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(60)"
+    # gpg-agent as git's gpg starts it: a session of its own, working in /; its arguments name its GNUPGHOME
+    # only in the no-gpgconf case, so elsewhere only gpgconf can stop it.
+    home = ' --homedir "$GNUPGHOME"' if end == "no-gpgconf" else ""
+    check = (f"test \"$GNUPGHOME\" = {shlex.quote(scratch)}/gnupg; cd /; "
+             f"setsid {py} -c {shlex.quote(sleeper)} {agent_pid}{home} >/dev/null 2>&1 & "
+             f"{py} -c {shlex.quote('import os; os.setpgid(0, 0); ' + sleeper)} {child_pid} >/dev/null 2>&1 & "
+             f"while [ ! -s {agent_pid} ] || [ ! -s {child_pid} ]; do sleep 0.05; done; "
+             + {"pass": "exit 0", "fail": "exit 3", "timeout": "exec sleep 60", "no-gpgconf": "exit 0"}[end])
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--homedir",
+                              f"{tmp_path}/ttp-rc-other/gnupg"], cwd="/", start_new_session=True)
+    bystander = subprocess.Popen(["sleep", "60"], cwd="/", start_new_session=True)
+    left = []
+    try:
+        proc = subprocess.Popen([shutil.which("dash") or "sh", "-c", remotecheck._run_script(shlex.quote(str(q)), "",
+                                                                                            check, "M:")],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                env={**os.environ, "PATH": path})
+        if end == "timeout":
+            assert _wait_for(lambda: agent_pid.exists() and child_pid.exists() and agent_pid.read_text()
+                             and child_pid.read_text()), "the check started"
+            proc.stdin.close()
+        proc.wait(timeout=60)   # stdin stays open, as ssh's does, until a timeout closes it
+        out = proc.stdout.read()
+        assert proc.returncode == {"pass": 0, "fail": 3, "timeout": 143, "no-gpgconf": 0}[end], out
+        left = [int(f.read_text()) for f in (agent_pid, child_pid)]
+        assert all(_rc_gone(n) for n in left), (out, log.read_text() if log.exists() else "")
+        assert (log.read_text() if log.exists() else "") == ("" if end == "no-gpgconf" else
+                                                             f"--homedir {scratch}/gnupg --kill all\n")
+        assert other.poll() is None and bystander.poll() is None, "the run's end stopped a process not its own"
+    finally:
+        for n in left:
+            with contextlib.suppress(OSError):
+                os.kill(n, signal.SIGKILL)
+        for pr in (other, bystander):
+            pr.kill()
+            pr.wait()
+
+
 def test_a_tree_copy_timeout_clears_only_once_a_test_copy_to_the_host_finishes_in_time(env, tmp_path, monkeypatch):
     """A check host whose tree copy timed out is a `staging` fault: `ttp checks --env-ok` on it stays 1 while ssh
     answers but a test copy there stalls or fails (else the waiting task wakes into the same timed-out upload),

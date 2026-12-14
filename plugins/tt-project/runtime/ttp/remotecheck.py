@@ -474,11 +474,16 @@ def _priority(prio: tuple[list, list] | None) -> str:
 
 
 # The host's end of a run (its EXIT trap; @Q@ is the run's directory, quoted): what the command left
-# behind ends with it. Its group, then (Linux /proc) every process of this user, bar this shell and its
-# ancestors, whose working directory or an argument is in that directory, the run's own; then the directory.
+# behind ends with it. The run's own gpg-agent and other GnuPG daemons (its GNUPGHOME, in its temp root), then
+# its group, then (Linux /proc) every process of this user, bar this shell and its ancestors, in the run's
+# session or whose working directory or an argument is in that directory, the run's own; then the directory.
 _END = RM_FN + """_ttp_end() {
   set +e
   cd / || :
+  if [ -d "$_ttp_s/gnupg" ] && command -v gpgconf >/dev/null 2>&1; then
+    t=; command -v timeout >/dev/null 2>&1 && t="timeout 10"
+    $t gpgconf --homedir "$_ttp_s/gnupg" --kill all >/dev/null 2>&1
+  fi
   [ -n "${pid:-}" ] && kill -KILL -"$pid" 2>/dev/null
   if [ -r /proc/self/status ]; then
     keep=" $$ " p=$$
@@ -489,6 +494,9 @@ _END = RM_FN + """_ttp_end() {
       n=${d#/proc/}
       case $keep in *" $n "*) continue ;; esac
       [ -O "$d" ] || continue
+      if [ -n "${pid:-}" ] && [ "$(sed 's/.*) //' "$d/stat" 2>/dev/null | cut -d ' ' -f 4)" = "$pid" ]; then
+        kill -KILL "$n" 2>/dev/null; continue
+      fi
       c=$(readlink "$d/cwd" 2>/dev/null) a=$(tr '\\0' / < "$d/cmdline" 2>/dev/null)
       for root in @Q@ "$_ttp_s"; do
         case $c in "$root"|"$root"/*) kill -KILL "$n" 2>/dev/null; continue 2 ;; esac
@@ -520,8 +528,9 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     if wrap:
         cmd = f"printf '\\n%s%s\\n' {mark} {WRAP_STARTED}\n" + REFRONT + cmd
     # The temp root comes in as $1 (_ttp_s below): a wrapper that resets the environment passes it on.
-    cmd = ('_ttp_t=$1; shift; mkdir -p "$_ttp_t"\nexport TMPDIR="$_ttp_t" TMP="$_ttp_t" TEMP="$_ttp_t" '
-           'PYTEST_DEBUG_TEMPROOT="$_ttp_t" GIT_CEILING_DIRECTORIES="${GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}'
+    # Its own GNUPGHOME there too: a gpg-agent git starts is the run's, and _END stops it by that folder.
+    cmd = ('_ttp_t=$1; shift; mkdir -p "$_ttp_t" && mkdir -p -m 700 "$_ttp_t/gnupg"\nexport TMPDIR="$_ttp_t" TMP="$_ttp_t" '
+           'TEMP="$_ttp_t" GNUPGHOME="$_ttp_t/gnupg" PYTEST_DEBUG_TEMPROOT="$_ttp_t" GIT_CEILING_DIRECTORIES="${GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}'
            f'$_ttp_t:"{q}/.git\n{cmd}')
     w = " ".join(map(shlex.quote, wrap))
     if wrap:   # the wrapper finds its own files under the account's real HOME; the check runs in the scratch one
