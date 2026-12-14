@@ -29,7 +29,6 @@ listed files one patch version above the tip's and adds a changeset, in one comm
 bump happens under the lock, so parallel pushes never race for one version."""
 from __future__ import annotations
 
-import concurrent.futures
 import contextvars
 import json
 import hashlib
@@ -5139,22 +5138,30 @@ def _overlap_groups(run: list) -> list[list]:
     return groups
 
 
+_OUT_TAG = threading.local()   # .tag: what leads each output line of the checks this thread runs (_run_group)
+
+
 def _run_group(group: list, repo: Path, env: dict, say: Callable[[str], None], head: str, tip: str,
                here: Callable[[], Any], own: Callable[[Any], Any] | None) -> list[tuple[Any, int, set]]:
     """Each check of `group` run to its end (_overlap_groups; a lone one as always), in the order given:
     (the check that ran last, its exit code, the checks the tests gate excused). `own`: the round holds no slot
     here (its checks went to a spill host), so each check after the first takes the slot `own(check)` gives it
     and fails the round when it gets none. The first runs in this thread, which a stop (run_detached's SIGTERM)
-    interrupts: the others end with it."""
+    interrupts: the others end with it, a wait for their slot too (their threads are daemons, never joined then).
+    Overlapping checks lead each output line with their command, so the push log tells them apart."""
     stop = threading.Event()
+    tag = len(group) > 1
 
     def one(cmd: Any, slot_of: Callable[[Any], Any] | None) -> tuple[Any, int, set]:
+        _OUT_TAG.tag = f"[{str(cmd)[:48]}] " if tag else ""
         try:
             slot = slot_of(cmd) if slot_of else checkcap.Slot()
         except checkcap.Unavailable as e:
             say(f"{e}; not pushing")
             return cmd, CHECKS_FAILED, set()
         with slot:
+            if stop.is_set():
+                return cmd, CHECKS_FAILED, set()
             e = {**env, **slot.env()}
             cmd, rc = _run_or_here(cmd, repo, e, say, seen := {}, here,
                                    slot_stop=lambda: "the push was stopped" if stop.is_set() else "")
@@ -5166,13 +5173,26 @@ def _run_group(group: list, repo: Path, env: dict, say: Callable[[str], None], h
             return cmd, rc, excused
     if len(group) == 1:
         return [one(group[0], None)]
-    with concurrent.futures.ThreadPoolExecutor(len(group) - 1) as pool:
+    done: dict[int, tuple[Any, int, set]] = {}
+
+    def work(i: int, cmd: Any) -> None:
         try:
-            futures = [pool.submit(contextvars.copy_context().run, one, c, own) for c in group[1:]]
-            return [one(group[0], None), *(f.result() for f in futures)]
-        except BaseException:
-            stop.set()
-            raise
+            done[i] = one(cmd, own)
+        except BaseException:   # no result: the round fails on it below
+            say(f"check {cmd} could not run: {traceback.format_exc(limit=1).strip().splitlines()[-1]}")
+
+    threads = [threading.Thread(target=contextvars.copy_context().run, args=(work, i, c), daemon=True)
+               for i, c in enumerate(group[1:], 1)]
+    try:
+        for t in threads:
+            t.start()
+        done[0] = one(group[0], None)
+        for t in threads:
+            t.join()
+    except BaseException:
+        stop.set()
+        raise
+    return [done.get(i, (c, CHECKS_FAILED, set())) for i, c in enumerate(group)]
 
 
 def _kill_tree(pid: int) -> None:
@@ -5208,9 +5228,9 @@ def _end_check_group(pgid: int) -> None:
         pass
 
 
-def _copy_out(stream, collect: workerloss.Collector, keep: deque | None = None) -> None:
-    """A check's output into this process's output (the push log), each line also to `collect` (and its
-    last lines to `keep`, for the tests gate: _tests_gate)."""
+def _copy_out(stream, collect: workerloss.Collector, keep: deque | None = None, tag: str = "") -> None:
+    """A check's output into this process's output (the push log, each line led by `tag`), each line also to
+    `collect` (and its last lines to `keep`, for the tests gate: _tests_gate)."""
     buf = b""
     try:
         for chunk in iter(lambda: stream.read1(65536), b""):   # not readline: output without a newline is growth too
@@ -5218,21 +5238,21 @@ def _copy_out(stream, collect: workerloss.Collector, keep: deque | None = None) 
             buf += chunk
             while b"\n" in buf:
                 raw, _, buf = buf.partition(b"\n")
-                _put_line(raw + b"\n", collect, keep)
+                _put_line(raw + b"\n", collect, keep, tag)
         if buf:
-            _put_line(buf, collect, keep)
+            _put_line(buf, collect, keep, tag)
     finally:
         stream.close()
 
 
-def _put_line(raw: bytes, collect: workerloss.Collector, keep: deque | None) -> None:
-    """One line of a check's output (_copy_out) to `collect`, `keep` and this process's output."""
+def _put_line(raw: bytes, collect: workerloss.Collector, keep: deque | None, tag: str = "") -> None:
+    """One line of a check's output (_copy_out) to `collect`, `keep` and, led by `tag`, this process's output."""
     line = raw.decode(errors="replace")
     collect.feed(line)
     if keep is not None:
         keep.append(line)
     try:
-        sys.stdout.write(line)
+        sys.stdout.write(tag + line)
         sys.stdout.flush()
     except (OSError, ValueError):
         pass
@@ -5528,7 +5548,7 @@ def _check_once(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], col
         if mark:
             mark.close()
         raise
-    reader = threading.Thread(target=_copy_out, args=(proc.stdout, collect, kept), daemon=True)
+    reader = threading.Thread(target=_copy_out, args=(proc.stdout, collect, kept, getattr(_OUT_TAG, "tag", "")), daemon=True)
     reader.start()
     try:
         rc = _timed_wait(proc, waits, cmd, say, collect, slot_stop)

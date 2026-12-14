@@ -15085,4 +15085,54 @@ def test_a_stop_ends_both_checks_of_an_overlapping_pair(tmp_path, monkeypatch):
         pass
     else:
         raise AssertionError("the stop did not reach the round")
-    assert told.is_set() and time.time() - t0 < 4
+    assert time.time() - t0 < 4 and told.wait(3)   # the other check, not joined, is told to end
+
+
+def test_a_stop_does_not_wait_for_an_overlapping_check_still_waiting_for_its_slot(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from ttp import checkcap, push
+    far, near = _spilled_and_local(True)
+    release = threading.Event()
+    ran = []
+
+    def take(_c):
+        release.wait(5)   # the slot comes only after the stop
+        return checkcap.Slot()
+
+    def run_one(cmd, repo, env, say, seen, here, *a, **k):
+        if str(cmd) == "make suite":
+            time.sleep(0.2)
+            raise push._Stopped("stop")
+        ran.append(str(cmd))
+        return cmd, 0
+    monkeypatch.setattr(push, "_run_or_here", run_one)
+    t0 = time.time()
+    try:
+        push._run_group([far, near], tmp_path, {}, lambda _l: None, "a" * 40, "b" * 40, lambda: checkcap.Slot(), take)
+    except push._Stopped:
+        pass
+    else:
+        raise AssertionError("the stop did not reach the round")
+    assert time.time() - t0 < 3   # not joined: its thread is a daemon
+    release.set()
+    time.sleep(0.3)
+    assert ran == []   # granted its slot after the stop, it does not start
+
+
+def test_overlapping_checks_lead_their_output_lines_with_their_command(tmp_path, monkeypatch, capsys):
+    from ttp import checkcap, push
+    far, near = _spilled_and_local(True)
+    seen = {}
+
+    def run_one(cmd, repo, env, say, seen_, here, *a, **k):
+        seen[str(cmd)] = push._OUT_TAG.tag
+        return cmd, 0
+    monkeypatch.setattr(push, "_run_or_here", run_one)
+    push._run_group([far, near], tmp_path, {}, lambda _l: None, "a" * 40, "b" * 40, lambda: checkcap.Slot(),
+                    lambda c: checkcap.Slot())
+    assert seen == {"make suite": "[make suite] ", "make media": "[make media] "}
+    push._run_group([near], tmp_path, {}, lambda _l: None, "a" * 40, "b" * 40, lambda: checkcap.Slot(), None)
+    assert seen["make media"] == "" and push._OUT_TAG.tag == ""
+
