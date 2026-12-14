@@ -4,7 +4,7 @@
 
 A project may list, in order, the ssh aliases of other machines its checks may run on. The account's
 pool, `checks.spill_hosts` in the account settings (`ttp config --account checks.spill_hosts '["pool-a"]'`,
-which a run never changes), follows that list in every project on this machine, so each spills
+which a run may only clear), follows that list in every project on this machine, so each spills
 without a list of its own. No machines-list tag adds a host. The account's ban list, `checks.no_spill_hosts`
 (`ttp config --account checks.no_spill_hosts '["host-x"]'`, ssh aliases or host names, which a run may only add
 to), keeps a host out of every project's spill on this machine: an alias, its machine or ssh host, or the

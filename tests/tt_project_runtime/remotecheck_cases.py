@@ -2671,13 +2671,12 @@ def test_ttp_config_account_sets_the_spill_pool_validated_and_a_run_may_only_cle
         assert "checks.spill_hosts" in capsys.readouterr().err, bad
     assert checkspill.account_hosts() == ["pool-a", "pool-b"]
     monkeypatch.setenv("TTP_RUN_ID", "7")
-    for value in ('["pool-c"]', "pool-c", "[]", ""):   # clearing is refused too
+    for value in ('["pool-c"]', "pool-c"):
         with pytest.raises(SystemExit) as e:
             cli.main(["config", "--account", "checks.spill_hosts", value])
         assert e.value.code == 2 and "only the user may change" in capsys.readouterr().err
     assert checkspill.account_hosts() == ["pool-a", "pool-b"]
-    monkeypatch.delenv("TTP_RUN_ID")
-    cli.main(["config", "--account", "checks.spill_hosts", "[]"])   # the user's own shell
+    cli.main(["config", "--account", "checks.spill_hosts", "[]"])   # clearing is the safe direction
     assert checkspill.account_hosts() == [] and "spill_hosts" not in (project.load_account_settings().get("checks") or {})
 
 

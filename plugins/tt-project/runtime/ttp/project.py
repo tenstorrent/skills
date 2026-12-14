@@ -3634,13 +3634,15 @@ ACCOUNT_KEYS = {"budget": {"global_daily_usd", "day_start", "timezone", "push_sp
                 "runner": {"host_cpu_pct"},   # all projects' worker runs and checks together, share of the host's cores (workercpu.host_pct)
                 "setup": {"keep_releases", "keep_releases_hours"},   # the newest releases, and how long a superseded one stays, that `ttp prune --releases` keeps (release.prunable_releases)
                 "machine": {"max_workers"}}   # the user's worker ceiling for all projects on the machine (machinecap.ceiling)
-# Account keys a run never writes (ttp config --account refuses every write inside a run, clearing included).
+# Account keys a run may only clear (ttp config --account refuses setting them inside a run): remove them
+# ('') or set them to their off value (ACCOUNT_OFF_VALUE), which only reduces their reach.
 # The ranking's source and key file too: the key goes to that source, so only the user names either.
 ACCOUNT_USER_ONLY = {"checks.spill_hosts", "providers.chat.ranking_source",
                      "providers.chat.ranking_key_file", "rollout.flags", "rollout.rings", "rollout.excluded",
                      "rollout.thresholds", "rollout.scratch_cap_usd", "rollout.waves", "rollout.wave_at",
                      "rollout.project_rollback", "rollout.project_scope", "rollout.run_rearm",
                      "rollout.coordinator_max_level"}
+ACCOUNT_OFF_VALUE = {"checks.spill_hosts": [], "rollout.flags": {}}
 # Host-wide account keys the runtime reads only from the account settings: a project's own copy would
 # show a value nothing uses, so layered() shows the account's in every project and set_config refuses one.
 # Account keys three deep, below a provider: never merged into a project's settings (a project that does not

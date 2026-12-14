@@ -3621,7 +3621,7 @@ def test_the_account_model_ranking_applies_under_a_projects_own(env, monkeypatch
         cli.main(["config", "--account", rankfresh.KEY, "3"])
     with pytest.raises(SystemExit):
         cli.main(["config", "--account", rankfresh.EVERY_KEY, "60"])
-    # The source and key file decide where the key goes: a run never changes them.
+    # The source and key file decide where the key goes: a run may only clear them.
     monkeypatch.setenv("TTP_RUN_ID", "1")
     for k, v in ((rankfresh.SOURCE_KEY, "https://example.invalid/x"), (rankfresh.KEY_FILE_KEY, "/tmp/k")):
         with pytest.raises(SystemExit):
