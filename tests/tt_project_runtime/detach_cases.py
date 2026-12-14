@@ -3010,7 +3010,8 @@ def test_detach_stop_stops_a_runs_detached_checks_named_by_their_json_pid_file(e
 def test_checks_cancel_ends_only_the_named_run_keeps_its_output_and_refuses_a_reused_pid(env, tmp_path):
     """`ttp checks --cancel <run id> --why` from the owning task ends that run's process group only, writes a
     'cancelled' receipt with the why beside its partial log (phase cancelled), and leaves its other run alone;
-    a checks.pid whose start time no longer matches the live pid is refused, nothing signalled."""
+    the receipt and `--result` name `ttp checks --cancel` and say 'cancelled' once. A checks.pid whose start
+    time no longer matches the live pid is refused, nothing signalled."""
     from ttp import cli
     p = make(env)
     tid = p.db.add_task("soak", "s", kind="work", tier="light", origin="user")
@@ -3025,16 +3026,22 @@ def test_checks_cancel_ends_only_the_named_run_keeps_its_output_and_refuses_a_re
         assert r.returncode == 2 and "--why is required" in r.stderr and proc.poll() is None, r.stderr
         r = _ttp_run(p, "checks", "--cancel", str(rid), "--why", "past its cap", env=_as(tid, rid))
         assert r.returncode == 0 and f"stopped the detached checks of run {rid}" in r.stdout, (r.stdout, r.stderr)
+        assert "via `ttp checks --cancel`: past its cap" in r.stdout and "ttp detach --stop" not in r.stdout, r.stdout
         assert proc.wait(timeout=10) == -signal.SIGTERM and proc2.poll() is None
         log = (d / "checks.log").read_text()
-        assert log.startswith("$ pytest -q\npartial line\n") and "cancelled:" in log and "past its cap" in log, log
+        assert log.startswith("$ pytest -q\npartial line\n") and "past its cap" in log, log
+        receipt = [x for x in log.splitlines() if x.startswith("ttp checks: cancelled: ")]
+        assert len(receipt) == 1 and receipt[0].count("cancelled") == 1, log
+        assert "via `ttp checks --cancel`: past its cap" in receipt[0] and "ttp detach --stop" not in log, log
         assert json.loads((d / "checks.dropped").read_text())["status"] == "cancelled"
         assert (d / "checks.rc").exists() and cli._checks_phase(d) == "cancelled"
         r = _ttp_run(p, "checks", "--result", str(d), env=_as(tid, rid))
-        assert "cancelled: " in r.stdout and "run `ttp checks --detach` again" not in r.stdout, r.stdout
+        line = next(x for x in r.stdout.splitlines() if x.startswith("ttp checks: cancelled: "))
+        assert line.count("cancelled") == 1 and "`ttp checks --cancel`" in line, r.stdout
+        assert "run `ttp checks --detach` again" not in r.stdout, r.stdout
         (d / "checks.rc").write_text("killed\n")   # a --result probe that saw the SIGKILL stop: still the owner's cancel
         r = _ttp_run(p, "checks", "--result", str(d), env=_as(tid, rid))
-        assert "cancelled: past its cap" in r.stdout and "again" not in r.stdout, r.stdout
+        assert "`ttp checks --cancel`: past its cap" in r.stdout and "again" not in r.stdout, r.stdout
         assert cli._checks_phase(d) == "cancelled"
         info = json.loads((d2 / "checks.pid").read_text())
         (d2 / "checks.pid").write_text(json.dumps({**info, "started": "1"}))
@@ -3042,6 +3049,44 @@ def test_checks_cancel_ends_only_the_named_run_keeps_its_output_and_refuses_a_re
         assert r.returncode == 3 and "nothing was signalled" in r.stderr and proc2.poll() is None, r.stderr
         assert r.stderr.startswith("ttp checks --cancel: ") and "ttp detach --stop" not in r.stderr, r.stderr
         assert not (d2 / "checks.dropped").exists() and not (d2 / "checks.rc").exists()
+    finally:
+        _stop_checks_group(proc)
+        _stop_checks_group(proc2)
+
+
+def _cancel_receipt(d):
+    """The one 'cancelled' receipt line of a run's checks.log."""
+    lines = [x for x in (d / "checks.log").read_text().splitlines() if x.startswith("ttp checks: cancelled: ")]
+    assert len(lines) == 1, lines
+    return lines[0]
+
+
+def test_a_queued_or_precheck_checks_cancel_names_its_own_command_and_says_cancelled_once(env, tmp_path):
+    """A `ttp checks --cancel` queued for the daemon (jobstop.request) and `ttp checks cancel` of a review
+    precheck past its verdict (checksqueue.act) write a receipt naming their own command, never
+    `ttp detach --stop`, with 'cancelled' once."""
+    from ttp import checklane, checksqueue, jobstop
+    p = make(env)
+    tid = p.db.add_task("soak", "s", kind="work", tier="light", origin="user")
+    p.db.update_task(tid, status="done")
+    d, _, proc = _json_checks_run(p, tid, "checks-queued")
+    code = p.db.add_task("c", "s", kind="code", tier="light", origin="user")
+    p.db.update_task(code, status="done")
+    d2, proc2 = _precheck_checks(p, code, "abc1234")
+    rev = p.db.add_task("r", "s", kind="review", tier="light", origin="user",
+                        labels=[f"{checklane.PRECHECK_LABEL}{d2.name}"])
+    p.db.update_task(rev, status="done")
+    try:
+        jobstop.request(p, d / "checks.rc", str(tid), "", "past its cap", "ttp checks --cancel")
+        assert jobstop.serve_requests(p) and proc.wait(timeout=10) == -signal.SIGTERM
+        line = _cancel_receipt(d)
+        assert line.count("cancelled") == 1 and "`ttp checks --cancel`" in line and "past its cap" in line, line
+        assert "ttp detach --stop" not in (d / "checks.log").read_text()
+        rc, text = checksqueue.act(p, Path(os.path.realpath(d2)), "cancel", "the user", "stale", "")
+        assert rc == 0 and "`ttp checks cancel`" in text and "ttp detach --stop" not in text, text
+        assert proc2.wait(timeout=10) == -signal.SIGTERM
+        line = _cancel_receipt(d2)
+        assert line.count("cancelled") == 1 and "`ttp checks cancel`" in line and "stale (asked by the user)" in line, line
     finally:
         _stop_checks_group(proc)
         _stop_checks_group(proc2)

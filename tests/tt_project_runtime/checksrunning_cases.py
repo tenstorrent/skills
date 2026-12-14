@@ -219,10 +219,10 @@ def test_checks_result_shows_the_admission_wait_as_its_own_phase_apart_from_runn
     out = _result(run, capsys)[1]
     assert "phases: admission_wait 1 min from " in out and "; running " in out, out
     assert "wall_cap_s counts from the first check command" in out and "bounded by max_wait_s" not in out, out
-    from ttp import checkwall, cli   # --help leaves the extension's share to this line, no copy of it
-    assert f"extended by up to {checkwall.EXTEND_FRAC:.0%} while tests progress" in out, out
+    from ttp import checkwall, cli   # --help and this line state the extension's share from one constant
+    share = f"extended by up to {checkwall.EXTEND_FRAC:.0%} while tests progress"
     hlp = " ".join(cli.ttp_parser()[1].choices["checks"].format_help().split())
-    assert "extended while tests progress, by up to the share its text output states" in hlp and "half" not in hlp, hlp
+    assert share in out and share in hlp and "half" not in hlp, (out, hlp)
     # run again, queued again after it ran (preempted): running keeps its first start, the new wait is its own
     (run / "checks.running").write_text(json.dumps({"since": now - 40, "first": now - 60, "pid": me}))
     (run / "checks-slot.wait").write_text(json.dumps({"since": now - 10, "pid": me}))

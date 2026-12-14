@@ -98,6 +98,7 @@ CANCEL_TERM_S = 5.0    # a cancelled task's checks: SIGKILL this long after SIGT
 QUEUE = "jobstop-queue"
 EVENT = "detached_job_stopped"
 BY = "jobstop"   # the sender component detach.signalled names
+STOP_CMD = "ttp detach --stop"   # the command a stop names when its caller gives none
 _PROC = Path("/proc/self/stat").exists()   # Linux; without it (macOS) procinfo reads sysctl and ps
 
 
@@ -868,12 +869,13 @@ def sweep_prechecks(p: Project, now: float | None = None) -> list[dict]:
 
 
 def stop_checks(p: Project, run_dir: Path, caller: str | None, caller_run: str | None = None,
-                given: str | None = None) -> tuple[int, str, dict | None]:
+                given: str | None = None, cmd: str = STOP_CMD) -> tuple[int, str, dict | None]:
     """`ttp detach --stop <run>/checks.rc`: stop the run's detached checks (end_checks) when may_stop allows
     it and checks_refused does not refuse it. (0, what, summary) once stopped or when they no longer run,
     (3, why, None) when refused (a live pid whose start time is not the recorded one too), (1, why, summary)
     when they still run after the stop. A stopped run keeps its output and gets a receipt with the why
-    (_checks_drop: 'cancelled', or 'dropped' for the coordinator's stop, whose task reruns them)."""
+    (_checks_drop: 'cancelled', or 'dropped' for the coordinator's stop, whose task reruns them); `cmd`, the
+    command that asked, is named in it."""
     from .cli import CHECKS_RC, _checks_alive, _checks_drop, _read_checks_pid
     from .runner import proc_start
     run_dir = Path(run_dir)
@@ -891,7 +893,7 @@ def stop_checks(p: Project, run_dir: Path, caller: str | None, caller_run: str |
     t = task_of(p, rc)
     if no := checks_refused(p, run_dir, t["id"] if t else None):
         return 3, f"refused: {no}; nothing was signalled", None
-    text = stop_why(why, given)
+    text = stop_why(why, given, cmd)
     r = end_checks(p, run_dir, text, t["id"] if t else None, fields=stop_fields(p, rc, caller, caller_run, text))
     if r is None:
         return 0, f"the checks of run {run_dir.name} no longer run; nothing to stop", None
@@ -1705,10 +1707,11 @@ def coord_jobs(p: Project, now: float | None = None) -> list[tuple[int, dict]]:
     return out
 
 
-def stop_why(why: str, given: str | None) -> str:
-    """The reason a stop records: may_stop's, plus the caller's own `--why` when given."""
+def stop_why(why: str, given: str | None, cmd: str = STOP_CMD) -> str:
+    """The reason a stop records: may_stop's, the command that asked for it, plus the caller's own `--why`
+    when given."""
     given = " ".join(str(given or "").split())[:300]
-    text = f"{why} via `ttp detach --stop`" if why.startswith("stopped by ") else f"stopped by `ttp detach --stop` ({why})"
+    text = f"{why} via `{cmd}`" if why.startswith("stopped by ") else f"stopped by `{cmd}` ({why})"
     return text + (f": {given}" if given else "")
 
 
@@ -1719,12 +1722,13 @@ def stop_fields(p: Project, rc: Path, caller: str | None, caller_run: str | None
             else None, "why": why}
 
 
-def request(p: Project, rc: Path, caller: str | None, caller_run: str | None = None, why: str | None = None) -> Path:
-    """Queue a stop for the daemon (a sandboxed caller cannot signal the job)."""
+def request(p: Project, rc: Path, caller: str | None, caller_run: str | None = None, why: str | None = None,
+            cmd: str = STOP_CMD) -> Path:
+    """Queue a stop for the daemon (a sandboxed caller cannot signal the job); `cmd` asked for it."""
     q = p.state / QUEUE / f"{Path(rc).parent.name}-{Path(rc).stem}.json"
     q.parent.mkdir(parents=True, exist_ok=True)
     from . import coordtools
-    write_json(q, {"rc": str(rc), "caller": caller or "", "run": caller_run or "", "why": why or "",
+    write_json(q, {"rc": str(rc), "caller": caller or "", "run": caller_run or "", "why": why or "", "cmd": cmd,
                    "project": os.environ.get("TTP_PROJECT") or "", "coordinator": coordtools.coordinator_run(),
                    "at": time.time()})
     return q
@@ -1752,7 +1756,7 @@ def serve_requests(p: Project) -> list[dict]:
         caller, run = m.get("caller"), m.get("run")
         from .cli import CHECKS_PID, CHECKS_RC
         if rc.name == CHECKS_RC and (rc.parent / CHECKS_PID).is_file() and not detach._entry(rc):
-            _, _, r = stop_checks(p, rc.parent, caller, run, m.get("why"))
+            _, _, r = stop_checks(p, rc.parent, caller, run, m.get("why"), str(m.get("cmd") or STOP_CMD))
             if r:
                 out.append(r)
             q.unlink(missing_ok=True)
@@ -1762,7 +1766,7 @@ def serve_requests(p: Project) -> list[dict]:
         if ok:
             t = task_of(p, rc)
             text = stop_why(why, m.get("why"))
-            r = end(p, rc, text, t["id"] if t else None, "ttp detach --stop",
+            r = end(p, rc, text, t["id"] if t else None, STOP_CMD,
                     fields=stop_fields(p, rc, caller, run, text))
             if r:
                 out.append(r)
