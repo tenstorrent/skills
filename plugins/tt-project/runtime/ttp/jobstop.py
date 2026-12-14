@@ -1599,6 +1599,8 @@ def own_job_group(p: Project, pgid: int, caller: str | None, caller_run: str | N
         return None
     for _, j in task_jobs(p, task):
         rc = Path(j["rc"])
+        if coord_job_run(p, rc) is not None:   # started by a coordinator run, not by a run of this task
+            continue
         if (str(j.get("pid")) != str(pgid) or str(j.get("pid_start") or "") != now
                 or (j.get("task") is not None and str(j.get("task")) != str(task))):
             continue
