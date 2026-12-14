@@ -3062,7 +3062,8 @@ def test_detach_stop_maps_a_review_precheck_folder_to_its_code_task(env, tmp_pat
         r = _ttp_run(p, "detach", "--stop", str(odd / "checks.rc"))
         assert r.returncode == 3 and "no task of this project" in r.stderr and proc.poll() is None, r.stderr
         r = _ttp_run(p, "detach", "--stop", str(loose / "checks.rc"))
-        assert r.returncode == 3 and proc.poll() is None, r.stderr
+        assert r.returncode == 2 and "is not a tt-project project" in r.stderr and proc.poll() is None, r.stderr
+        assert not (loose.parents[2] / "tt-project").exists()
         p.db.update_task(code, status="done")
         r = _ttp_run(p, "detach", "--stop", str(d / "checks.rc"))
         assert r.returncode == 0 and f"task #{code} is done" in r.stdout, (r.stdout, r.stderr)
