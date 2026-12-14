@@ -1857,13 +1857,34 @@ def test_a_full_local_post_land_pytest_records_which_tests_call_what_when_the_ma
     assert postland._here_run(p, other, "a" * 40, p.root, {}, lambda _l: None, {}, 1) == 0
     assert len(seen) == 3 and all("TTP_PYTEST_COVER" not in e for e in seen[1:]), seen
     assert postland._records(p, cmd) and not postland._records(p, other)
+    own = push.check_list(["PYTHONPATH=src python3 -m pytest -q tests/test_x.py"])[0]
+    assert not postland._records(p, own)   # a check that sets what loads the plugin never gets it
     monkeypatch.setattr(postland, "_local_load_why", lambda: "loaded")
     assert not postland._records(p, cmd)   # a loaded host leaves the run to the spill hosts
 
 
+def test_a_recording_post_land_run_still_yields_its_slot_to_a_waiting_check_when_spill_hosts_are_set(env, monkeypatch):
+    from ttp import postland, push
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["spill-a"])
+    monkeypatch.setattr(postland, "_local_load_why", lambda: "")
+    class Slot:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def env(self): return {}
+    monkeypatch.setattr(push, "check_slot", lambda *args, **kwargs: Slot())
+    monkeypatch.setattr(postland, "_spill_while_loaded", lambda *a, **k: pytest.fail("a recording run stays here"))
+    seen = []
+    monkeypatch.setattr(push, "_run_one", lambda cmd, repo, run_env, say, got, slot_stop=None: seen.append(slot_stop) or 0)
+    cmd = push.check_list(["python3 -m pytest -q tests/test_x.py"])[0]
+    assert postland._records(p, cmd)
+    assert postland._here_run(p, cmd, "a" * 40, p.root, {}, lambda _l: None, {}, 1) == 0
+    assert seen and callable(seen[0]), seen
+
+
 def test_post_land_drive_runs_a_pytest_check_here_not_on_a_spill_host_while_the_cover_map_is_old(env, tmp_path, monkeypatch):
     from ttp import postland, testcover
-    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, "echo '= 1 passed in 0.1s =' pytest")
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, "python3 -m pytest --version")
     monkeypatch.setattr(postland, "_local_load_why", lambda: "")
     asked = []
     monkeypatch.setattr(postland, "_spill", lambda *a, **k: asked.append(a) or (None, a[1]))

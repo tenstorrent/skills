@@ -595,9 +595,11 @@ def _run_spilled(p: Project, claim, sent, cmd, repo: Path, env: dict, say, got: 
 
 
 def _records(p: Project, cmd) -> bool:
-    """Whether this pytest check's full run records which tests call what (testcover): when the map is old, on
-    this host, as a spill host cannot hand the record back, and not while the host is loaded."""
-    return "pytest" in str(cmd) and testcover.due(p.state) and not _local_load_why()
+    """Whether this pytest check's full run records which tests call what (testcover): one plain pytest run
+    that sets none of what loads the plugin (pushpass.resumable), when the map is old, on this host, as a spill
+    host cannot hand the record back, and not while the host is loaded."""
+    from . import pushpass
+    return pushpass.resumable(cmd) and testcover.due(p.state) and not _local_load_why()
 
 
 def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, workers: int,
@@ -607,8 +609,7 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
     from . import checkcap, checkspill, checkwall, gatejudge, push, testslots
     spillable = checkspill.check_spills(cmd, p.config())
     record = spill and _records(p, cmd)
-    spillable = spillable and not record
-    claim, sent = _spill_while_loaded(p, cmd, sha, say, off) if spillable and spill else (None, cmd)
+    claim, sent = _spill_while_loaded(p, cmd, sha, say, off) if spillable and spill and not record else (None, cmd)
     if claim is not None:
         try:
             got["ran"], rc = _run_spilled(p, claim, sent, cmd, repo, env, say, got)
@@ -616,7 +617,7 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
             return rc
         finally:
             claim.close()
-    if spillable and (spill or not checkspill.local_fallback(p.config())) \
+    if spillable and not record and (spill or not checkspill.local_fallback(p.config())) \
             and (held := checkspill.hold_here(cmd, p.config())):
         say(f"{held}; re-queued to wait for a spill host")
         return gatejudge.BUSY

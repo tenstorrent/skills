@@ -54,6 +54,7 @@ RUNNER = ("testpick.py", "push.py", "pushpass.py", "pytest_resume/")   # under r
 RUNNER_DEFS = re.compile(r"cmd_checks\Z|_checks")
 GIT_TIMEOUT_S = 30
 ALSO_KEY, ALSO_MAX_KEY = "smoke_also", "smoke_also_max"   # delivery.<key>: false turns a landing's added tests off; the most it adds
+MAP_SHARE = 3       # a coverage map places at most 1/MAP_SHARE of a landing's added tests ahead of the static ranking
 ALSO_MAX = 150      # tests a landing adds to its smoke run, beside the change's own (about +50 s at 3 tests a second)
 ALSO_ENV = "TTP_PYTEST_SELECT_ALSO"   # as FILES_ENV, tests the select plugin adds to a marker-selected run
 ALSO_Z_ENV = ALSO_ENV + "_Z"
@@ -546,12 +547,20 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX,
         else:
             rank[e] = (near(e, us[e]), _weight(us, [e]))
     changed = {str(p): {d for d in _touched(top, base, head, str(p)) if not d.startswith("test_")} for p in code}
+    mapped = {}
     for e, c in testcover.covering(cover or {}, changed).items():
         f, _, name = e.partition("::")
         if e not in own and (e in rank or e in us or (f in us and f.endswith("_cases.py") and name in _tests(us[f]))):
+            mapped[e] = c
             rank[e] = (min(c, rank[e][0]) if e in rank else c, 1)
+    order = sorted(rank.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0]))
+    reserved, first = cap // MAP_SHARE, []   # the map's own band: its fewest-calling tests go first, whatever their static rank
+    for e in sorted(mapped, key=lambda e: (mapped[e], e)):
+        if rank[e][1] <= reserved:
+            first.append(e)
+            reserved -= rank[e][1]
     out, n, left = sorted(own), len(own), []
-    for e, (_, w) in sorted(rank.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0])):
+    for e, (_, w) in [(e, rank[e]) for e in first] + [kv for kv in order if kv[0] not in first]:
         if n + w > cap:
             left.append(e)
             continue

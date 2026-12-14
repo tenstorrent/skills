@@ -1088,6 +1088,20 @@ def test_a_cover_map_adds_the_tests_that_call_a_changed_function_though_nothing_
     assert testpick.also(repo, base, head, _PICK_FILES, cover={})[0] == []
 
 
+def test_a_cover_map_keeps_a_share_of_the_cap_for_its_tests_when_the_static_pick_fills_it(tmp_path):
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    head = _pick_change(repo, base, {
+        "plugins/x/runtime/ttp/foo.py": "def foo_one():\n    return 2\n",
+        "plugins/x/runtime/ttp/bar.py": "X = 1\n\n\ndef bar_one():\n    return 2\n\n\ndef bar_two():\n    return 3\n",
+        "plugins/x/runtime/ttp/nobody.py": "def lonely():\n    return 1\n"})
+    static, _ = testpick.also(repo, base, head, _PICK_FILES, cap=3)
+    assert sorted(static) == ["tests/r/bar_cases.py::test_bar_one", "tests/r/bar_cases.py::test_bar_two", "tests/r/foo_cases.py::test_foo"]
+    callers = ["tests/r/other_cases.py::test_other_3"] + [f"tests/x.py::t{i}" for i in range(19)]   # a function 20 tests call
+    got, _ = testpick.also(repo, base, head, _PICK_FILES, cap=3, cover={"plugins/x/runtime/ttp/nobody.py:lonely": callers})
+    assert "tests/r/other_cases.py::test_other_3" in got and len(got) == 3 and set(got) < set(static) | set(got), got
+
+
 def test_the_cover_plugin_records_the_functions_each_test_calls_and_leaves_a_child_pytest_alone(tmp_path):
     import json
     from ttp import testcover
