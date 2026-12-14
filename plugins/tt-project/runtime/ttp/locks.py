@@ -33,8 +33,9 @@ at most one command at a time is in the device phase, whatever name it locks by.
 
 An exclusive task that finds every slot held reserves the resource: new `ttp lock` commands wait
 until it has its slot, so commands that keep taking the lock in turn cannot starve it. Whoever
-reserves refreshes the reservation while it waits; one not refreshed for RESERVE_STALE_S no longer
-counts, so a crashed daemon or supervisor never wedges the resource.
+reserves refreshes the reservation while it waits; one not refreshed for RESERVE_STALE_S, past its
+expiry or whose keeper (the process that made it: the daemon, or the run's supervisor) is dead no
+longer counts, so a crashed daemon or supervisor never wedges the resource.
 """
 from __future__ import annotations
 
@@ -1123,9 +1124,8 @@ def held(locks_dir: Path, where=None) -> list[str]:
         out += [f"{res}: {h.get('holder')} since {timefmt.short(float(h.get('since') or 0), where)}"
                 for h in shared_holders([d.parent / f"{res}.0.lock"])]
     for path in marks:
-        who = reserved_by(path)
-        if who:
-            out.append(f"{path.name[:-len('.reserved')]}: reserved for {who}")
+        if r := reservation(path):
+            out.append(f"{path.name[:-len('.reserved')]}: reserved for {reservation_words(r, where)}")
     return out
 
 
@@ -1133,9 +1133,10 @@ def reserve_path(locks_dir: Path, resource: str) -> Path:
     return Path(locks_dir) / f"{resource}.reserved"
 
 
-def reserve(path: Path, holder: str, force: bool = False) -> None:
+def reserve(path: Path, holder: str, force: bool = False, run=None) -> None:
     """Reserve for holder, or refresh its reservation. A fresh one by another holder stays, unless force
-    (a user-ordered urgent task's lock yield: preempt.py)."""
+    (a user-ordered urgent task's lock yield: preempt.py). It records its keeper (this process: pid and
+    pidns), the holder's run when it has one, and when it expires unless refreshed (RESERVE_STALE_S on)."""
     other = reserved_by(path)
     if other and other != holder and not force:
         return
@@ -1144,21 +1145,51 @@ def reserve(path: Path, holder: str, force: bool = False) -> None:
     except (OSError, ValueError):
         since = None
     path.parent.mkdir(parents=True, exist_ok=True)
-    durable_write(path, json.dumps({"holder": holder, "since": since or time.time(), "ts": time.time()}))
+    now = time.time()
+    durable_write(path, json.dumps({"holder": holder, "since": since or now, "ts": now, "run": run,
+                                    "pid": os.getpid(), "pidns": liveness.pid_ns(),
+                                    "expires": now + RESERVE_STALE_S}))
 
 
-def reserved_by(path: Path) -> str | None:
-    """The holder of a live reservation; None when there is none or it went stale."""
+def _reservation_record(path: Path) -> dict:
     try:
         r = json.loads(path.read_text() or "{}")
     except (OSError, ValueError):
-        return None
+        return {}
+    return r if isinstance(r, dict) else {}
+
+
+def orphaned(r: dict, where=None) -> str:
+    """Why reservation record `r` no longer counts though it was refreshed lately: its keeper is dead
+    (a keeper in a PID namespace this process cannot see may live) or its expiry passed; "" otherwise."""
+    if r.get("pid") and liveness.pid_state(r["pid"], r.get("pidns")) == liveness.DEAD:
+        return f"its keeper (pid {r['pid']}) is gone"
+    if r.get("expires") and time.time() > float(r["expires"]):
+        return f"it expired at {timefmt.short(float(r['expires']), where)}"
+    return ""
+
+
+def reserved_by(path: Path) -> str | None:
+    """The holder of a live reservation; None when there is none, it went stale or it is orphaned."""
+    r = _reservation_record(path)
     age = time.time() - float(r.get("ts") or 0)
     # A stamp from the future means the clock went back; trusting it would hold the resource
     # until the clock caught up.
-    if age > RESERVE_STALE_S or age < -5:
+    if age > RESERVE_STALE_S or age < -5 or orphaned(r):
         return None
     return str(r.get("holder") or "") or None
+
+
+def drop_orphan(path: Path, where=None) -> tuple[dict, str] | None:
+    """Remove the reservation at path when it is orphaned (and not rewritten meanwhile): (its record, why)."""
+    r = _reservation_record(path)
+    if not r or not (why := orphaned(r, where)):
+        return None
+    if _reservation_record(path).get("ts") != r.get("ts"):
+        return None
+    with contextlib.suppress(OSError):
+        path.unlink()
+    return r, why
 
 
 def unreserve(path: Path, holder: str) -> None:
@@ -1464,14 +1495,25 @@ def ticket_info(ticket: Path) -> dict:
 
 
 def reservation(path: Path) -> dict | None:
-    """A live reservation (reserved_by) as {holder, waited_s: the seconds since it was made}; None when none."""
+    """A live reservation (reserved_by) as {id, holder, run, pid, alive: the keeper's liveness.pid_state,
+    since, expires, waited_s: the seconds since it was made}; None when none."""
     if not (holder := reserved_by(path)):
         return None
-    try:
-        since = float(json.loads(path.read_text()).get("since") or 0)
-    except (OSError, ValueError, AttributeError):
-        since = 0.0
-    return {"holder": holder, "waited_s": round(max(0.0, time.time() - since), 1) if since else 0.0}
+    r = _reservation_record(path)
+    since = float(r.get("since") or 0)
+    exp = min(float(r.get("expires") or "inf"), float(r.get("ts") or 0) + RESERVE_STALE_S)   # whichever is first
+    return {"id": hashlib.sha256(f"{holder}:{since}".encode()).hexdigest()[:8], "holder": holder,
+            "run": r.get("run"), "pid": r.get("pid"),
+            "alive": liveness.pid_state(r["pid"], r.get("pidns")) if r.get("pid") else liveness.UNKNOWN,
+            "since": since or None, "expires": exp or None,
+            "waited_s": round(max(0.0, time.time() - since), 1) if since else 0.0}
+
+
+def reservation_words(r: dict, where=None) -> str:
+    """A reservation() in words: holder, expiry, run, keeper pid and liveness, and id."""
+    run = f"run {r['run']}" if r.get("run") else "no run"
+    until = f" until {timefmt.short(r['expires'], where)}" if r.get("expires") else ""
+    return f"{r['holder']}{until} ({run}; kept by pid {r.get('pid') or '?'}, {r['alive']}; id {r['id']})"
 
 
 def _waits_for_run(env=None) -> str:

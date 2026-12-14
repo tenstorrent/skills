@@ -1362,7 +1362,7 @@ def _take_exclusive(run_dir: Path, wanted: list[dict], env: dict, deadline: floa
                     locks.unreserve(mark, mine)
                 return None
             if mark:
-                locks.reserve(mark, mine)
+                locks.reserve(mark, mine, run=env.get("TTP_RUN_ID"))
             _touch(run_dir / "lease")
             if time.time() - told >= 120:
                 with project.open_append(run_dir / "progress.md") as pf:

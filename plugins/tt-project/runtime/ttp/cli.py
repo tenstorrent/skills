@@ -10463,7 +10463,8 @@ def cmd_lock(a) -> None:
         if time.time() - told >= LOCK_TELL_S:
             def _why(L: dict, by) -> str:
                 if by:
-                    return f"{L['name']} (reserved for {by})"
+                    r = lk.reservation(L["mark"])
+                    return f"{L['name']} (reserved for {lk.reservation_words(r, p) if r else by})"
                 ahead = len(lk.queued(L["where"], L["res"])) - 1
                 recs = lk.holder_records(L["paths"], p)
                 kinds = "; ".join(map(lk.holder_kind, recs))
@@ -10484,7 +10485,11 @@ def cmd_lock(a) -> None:
             told = time.time()
         if timeout and time.time() - started > timeout:
             _end_wait()
-            die(f"{what} stayed busy for {timeout:.0f} s. Hand the task back now: result.json status "
+            # A refusal by a reservation names both sides: this taker and the reservation's holder and expiry.
+            kept = "; ".join(f"{L['name']} reserved for {lk.reservation_words(r, p)}" for L, by in blocked
+                             if by and (r := lk.reservation(L["mark"])))
+            die(f"{what} stayed busy for {timeout:.0f} s"
+                f"{f' ({kept}; refused {label}, pid {os.getpid()})' if kept else ''}. Hand the task back now: result.json status "
                 f"`waiting`, waiting_for `{what}`, retry_when "
                 f"`ttp lock --probe{mode} {what}`", UPGRADE_BUSY)
         # Each try also reaps what keeps a lock whose holder is dead (lockreap: the daemon does it too).

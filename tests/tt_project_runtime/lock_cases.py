@@ -442,7 +442,7 @@ def test_a_multi_lock_passes_only_its_own_tasks_reservations_all_or_nothing(env,
     other = _reserve_for(p, "rig-b", 9)
     r = subprocess.run([sys.executable, str(TTP), "lock", "--timeout", "1", "rig-a,rig-b", "--", "true"],
                        env=_lock_env(env, p, TTP_TASK="7"), capture_output=True, text=True, timeout=60)
-    assert r.returncode == 75 and "rig-b (reserved for task #9)" in r.stderr, (r.returncode, r.stderr)
+    assert r.returncode == 75 and "rig-b (reserved for task #9 until " in r.stderr, (r.returncode, r.stderr)
     assert "rig-a (reserved" not in r.stderr and locks.reserved_by(mark) == "task #7", r.stderr
     assert not shared.held(p) or all("reserved for" in x for x in shared.held(p)), "a subset was held"
     other.unlink()
@@ -2948,3 +2948,46 @@ def test_the_lock_wait_alert_names_the_kind_of_holder_that_blocks(tmp_path):
     h = {"holder": "task #1", "state": "alive", "why": "", "path": "x", "command": "make", "pid": 5}
     assert "blocked by an exclusive holder" in lockreap.wait_text({**base, "holders": [h]})
     assert "blocked by CPU-only or read-only holders" in lockreap.wait_text({**base, "holders": [{**h, "shared": True}]})
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    return proc.pid
+
+
+@pytest.mark.parametrize("case", ["keeper gone", "expired"])
+def test_an_orphaned_reservation_no_longer_holds_off_the_next_waiter(env, tmp_path, case):
+    """A reservation whose keeper (the run's supervisor, or the daemon) died, or whose expiry passed, is
+    not counted: the next `ttp lock` waiter is granted at once instead of waiting until it goes stale."""
+    from ttp import locks
+    p = make(env)
+    mark = _reserve_for(p, "rig", 7)
+    r = subprocess.run([sys.executable, str(TTP), "lock", "--timeout", "1", "rig", "--", "true"],
+                       env=_lock_env(env, p, TTP_TASK="9"), capture_output=True, text=True, timeout=60)
+    # The refusal names both sides: the reservation's holder and expiry, and the refused taker and its pid.
+    assert r.returncode == 75 and "rig reserved for task #7 until " in r.stderr, (r.returncode, r.stderr)
+    assert "refused task #9 (run " in r.stderr and ", pid " in r.stderr, r.stderr
+    rec = json.loads(mark.read_text())
+    rec.update({"pid": _dead_pid()} if case == "keeper gone" else {"expires": time.time() - 1})
+    mark.write_text(json.dumps(rec))
+    assert locks.reserved_by(mark) is None
+    r = subprocess.run([sys.executable, str(TTP), "lock", "--timeout", "5", "rig", "--", "true"],
+                       env=_lock_env(env, p, TTP_TASK="9"), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, (r.returncode, r.stderr)
+
+
+def test_lock_probe_shows_the_reservations_id_run_keeper_liveness_and_expiry(env, tmp_path):
+    from ttp import locks, shared
+    p = make(env)
+    mark = locks.reserve_path(shared.locks_dir(p, "rig", p.config()), "rig")
+    locks.reserve(mark, "task #7", run="42")
+    j = json.loads(_lock_probe(_lock_env(env, p), "rig", extra=("--json",)).stdout)
+    text = _lock_probe(_lock_env(env, p), "rig").stdout
+    got = j["reservation"]
+    assert j["reserved_for"] == "task #7" and got["holder"] == "task #7" and got["run"] == "42", j
+    assert got["pid"] == os.getpid() and got["alive"] == "alive", got
+    assert time.time() < got["expires"] <= time.time() + locks.RESERVE_STALE_S + 1, got
+    assert len(got["id"]) == 8, got
+    assert "busy" in text and "reserved for task #7 until " in text, text
+    assert f"(run 42; kept by pid {os.getpid()}, alive; id {got['id']})" in text, text

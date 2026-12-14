@@ -35,10 +35,10 @@ def line(resource: str, free: bool, locks_dir: Path, res: str, paths: list[Path]
     """"<resource>: free", or "<resource>: busy (held by <live holders>; N waiting[; reserved for X])"."""
     if free:
         return f"{resource}: free"
-    n, who_r = len(locks.queued(locks_dir, res)), locks.reserved_by(locks.reserve_path(locks_dir, res))
+    n, r = len(locks.queued(locks_dir, res)), locks.reservation(locks.reserve_path(locks_dir, res))
     modes = locks.holder_modes(locks.holder_records(paths, where))
     return (f"{resource}: busy (held by {', '.join(locks.holders_now(paths, where)) or 'nobody'}; {n} waiting"
-            f"{f'; holders: {modes}' if modes else ''}{f'; reserved for {who_r}' if who_r else ''})")
+            f"{f'; holders: {modes}' if modes else ''}{f'; reserved for {locks.reservation_words(r, where)}' if r else ''})")
 
 
 def cpu_gate(resource: str, paths: list[Path]) -> str:
@@ -55,12 +55,13 @@ def report(resource: str, said: str, free: bool, locks_dir: Path | None = None, 
     """`ttp lock --probe --json`: the probe's answer as data. holders are locks.holder_records: a slot a
     keeper of detached jobs holds names the keeper in pid (alive while it lives), the taker in taker_pid."""
     out = {"resource": resource, "free": bool(free) and paused is None, "paused": paused is not None,
-           "line": said, "holders": [], "waiting": 0, "reserved_for": None}
+           "line": said, "holders": [], "waiting": 0, "reserved_for": None, "reservation": None}
     if paused is not None:
         return {**out, "reason": paused.get("reason")}
     if locks_dir is not None:
         out.update(holders=locks.holder_records(paths or [], where), waiting=len(locks.queued(locks_dir, res)),
-                   reserved_for=locks.reserved_by(locks.reserve_path(locks_dir, res)))
+                   reservation=locks.reservation(locks.reserve_path(locks_dir, res)))
+        out["reserved_for"] = (out["reservation"] or {}).get("holder")
     return out
 
 

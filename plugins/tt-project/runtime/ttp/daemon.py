@@ -16383,8 +16383,7 @@ class Daemon:
         got = taskreap.reservations(self.p, dirs, now) + \
             taskreap.device_jobs(self.p, runners, call, now, state=self._taskreap_state)
         for r in got:
-            text = (f"Released the {r['kind']} {r['name']} kept for task #{r['task']}, which is {r['status']} "
-                    f"with no live run.")
+            text = f"Released the {r['kind']} {r['name']} kept for task #{r['task']}: {r['why']}."
             log(self.p, f"taskreap: {text}")
             self.p.db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
                         (now, "daemon", "task_record_released", "low", text[:500], "handled", r["task"]))

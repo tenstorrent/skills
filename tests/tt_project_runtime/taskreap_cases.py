@@ -164,3 +164,26 @@ def test_taskreap_a_job_submitted_through_ttp_devq_is_dropped_by_the_daemon_tick
         time.sleep(0.05)
     assert not _treap_pid_running(pid)
     assert any("device-queue job (running)" in m["text"] for m in _treap_alerts(p))
+
+
+@pytest.mark.parametrize("case", ["keeper gone", "expired", "other project"])
+def test_taskreap_drops_an_orphaned_reservation_of_its_own_open_task_with_a_receipt(env, devq_dir, case):
+    """A queued task's reservation whose keeper died or whose expiry passed is removed, with one alert
+    naming why; another project's reservation in a shared folder is never touched."""
+    from ttp import daemon as dm
+    p, tid, res = _treap_setup(env, devq_dir, "queued")
+    rec = json.loads(res.read_text())
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    rec.update({"keeper gone": {"pid": dead.pid}, "expired": {"expires": time.time() - 1},
+                "other project": {"pid": dead.pid, "holder": f"elsewhere task #{tid}"}}[case])
+    res.write_text(json.dumps(rec))
+    dm.Daemon(p.base).reap_task_records()
+    texts = [m["text"] for m in _treap_alerts(p)]
+    if case == "other project":
+        assert res.exists() and not texts, texts
+        return
+    assert not res.exists()
+    why = f"its keeper (pid {dead.pid}) is gone" if case == "keeper gone" else "it expired at"
+    assert len(texts) == 1 and "resource reservation board" in texts[0] and why in texts[0], texts
+    assert len(list((devq_dir / "queue").glob("*.json"))) == 1, "the open task's device job stays"

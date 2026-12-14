@@ -329,9 +329,8 @@ def _current(alias: str, owner: str, d: Path, view: dict, projects: dict | None 
                                         "pid": h.get("pid"), "alive": _holder_alive(h, owner, projects or {}),
                                         **{k: h[k] for k in ("via", "taker_pid") if k in h}})
         elif n.endswith(".reserved") and _names(alias, n[:-len(".reserved")]):
-            who = locks.reserved_by(path)
-            if who:
-                view["reservations"].append({"resource": n[:-len(".reserved")], "where": owner, "holder": who})
+            if r := locks.reservation(path):
+                view["reservations"].append({"resource": n[:-len(".reserved")], "where": owner, **r})
         elif n.endswith(".queue") and _names(alias, n[:-len(".queue")]):
             try:
                 tickets = sorted(t for t in os.listdir(path) if not t.startswith("."))
@@ -422,7 +421,7 @@ def span_line(s: dict, where=None) -> str:
 
 def lines(view: dict, where=None) -> list[str]:
     """`ttp machines activity` text."""
-    from . import timefmt
+    from . import locks, timefmt
     out = [f"{view['alias']}" + ("" if view["known"] else " (not in `ttp machines list`)")
            + f": activity since {timefmt.short(view['since'], where)}"]
     for h in view["holders"]:
@@ -432,7 +431,7 @@ def lines(view: dict, where=None) -> list[str]:
     for w in view["waiters"]:
         out.append(f"  waits for {w['resource']}: {w.get('holder') or '?'}")
     for r in view["reservations"]:
-        out.append(f"  reserved {r['resource']}: {r['holder']}")
+        out.append(f"  reserved {r['resource']}: {locks.reservation_words(r, where)}")
     for x in view["exclusive"]:
         out.append(f"  exclusive {x['resource']}: {x['project']} task #{x['task']} {x['title']}")
     for x in view.get("readers") or []:

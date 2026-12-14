@@ -6,7 +6,7 @@ Two records name a task rather than a live process, so the lock reaper (lockreap
 never frees them:
 - a reservation (`<lock>.reserved`, locks.reserve): dispatch reserves an exclusive resource for a ready
   task so new `ttp lock` commands wait. It lapses after locks.RESERVE_STALE_S unless refreshed; this
-  removes it at once.
+  removes it at once, and removes one whose keeper died or whose expiry passed (locks.orphaned).
 - a device-queue job (`ttp devq submit`): queued or running on a device runner's host under the task's
   id. Nothing else drops it when the task ends: it keeps the device until it ends or times out. Each
   submit records it here (LEDGER), and the sweep asks the runner's host to drop the task's jobs
@@ -66,8 +66,13 @@ def ended(db, tid: int, now: float, grace_s: float = GRACE_S) -> dict | None:
     return t
 
 
+def _ended_why(t: dict) -> str:
+    return f"the task is {t['status']} with no live run"
+
+
 def reservations(p, dirs: list[Path], now: float, grace_s: float = GRACE_S) -> list[dict]:
-    """Remove each live reservation in `dirs` held for an ended task of this project."""
+    """Remove each reservation in `dirs` held for a task of this project that ended, or whose keeper is
+    gone or whose expiry passed (locks.orphaned): another project's reservation is never touched."""
     out = []
     for d in dirs:
         try:
@@ -75,20 +80,25 @@ def reservations(p, dirs: list[Path], now: float, grace_s: float = GRACE_S) -> l
         except OSError:
             continue
         for path in marks:
-            who = locks.reserved_by(path)
-            tid = hold.task_of(hold.label(who, "?"), p.name) if who else None
-            t = ended(p.db, tid, now, grace_s) if tid is not None else None
-            if not t:
-                continue
             try:
-                since = json.loads(path.read_text()).get("since")
-            except (OSError, ValueError, AttributeError):
-                since = None
-            locks.unreserve(path, who)
+                r = json.loads(path.read_text() or "{}")
+            except (OSError, ValueError):
+                continue
+            who = str(r.get("holder") or "") if isinstance(r, dict) else ""
+            tid = hold.task_of(hold.label(who, "?"), p.name) if who else None
+            if tid is None:
+                continue
+            if got := locks.drop_orphan(path, p):
+                why = got[1]
+            elif locks.reserved_by(path) == who and (t := ended(p.db, tid, now, grace_s)):
+                locks.unreserve(path, who)
+                why = _ended_why(t)
+            else:
+                continue
             if not path.exists():
                 name = path.name[:-len(".reserved")]
-                out.append({"kind": "resource reservation", "name": name, "task": tid, "status": t["status"],
-                            "key": f"{name}:{tid}:{since}"})
+                out.append({"kind": "resource reservation", "name": name, "task": tid, "why": why,
+                            "key": f"{name}:{tid}:{r.get('since')}"})
     return out
 
 
@@ -160,5 +170,5 @@ def device_jobs(p, runners: dict, call, now: float, grace_s: float = GRACE_S, st
         for j in dropped:
             if isinstance(j, dict) and j.get("id") and str(j["id"]) not in kept:
                 out.append({"kind": f"device-queue job ({j.get('was', '?')})", "name": f"{runner}/{j['id']}",
-                            "task": tid, "status": t["status"], "key": f"{runner}/{j['id']}"})
+                            "task": tid, "why": _ended_why(t), "key": f"{runner}/{j['id']}"})
     return out
