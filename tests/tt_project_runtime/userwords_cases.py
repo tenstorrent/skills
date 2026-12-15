@@ -187,6 +187,10 @@ def test_ttp_said_finds_owner_agent_context_and_findings_only_in_agent_mode(env,
         chat=None, kind="user", provenance="cli-legacy")
     finding = p.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
                         context="report the nightly soak result")
+    p.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
+              context="task #7 failed during the nightly soak")
+    p.db.post("in", "status", chat=None, kind="user", provenance="cli-legacy",
+              context="task #8 is waiting on the nightly soak")
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
 
     assert _ttp_said("nightly", "soak") == 0
@@ -200,6 +204,7 @@ def test_ttp_said_finds_owner_agent_context_and_findings_only_in_agent_mode(env,
     assert lines[0].startswith(f"owner's agent #{finding} "), lines
     assert lines[1].startswith(f"owner's agent #{relayed} "), lines
     assert lines[2].startswith(f"#{own} "), lines
+    assert "task #7" not in lines and "task #8" not in lines, "record-bearing relayer text remains data"
 
     assert _ttp_said("nightly", "soak", "--json") == 0
     got = _json.loads(capsys.readouterr().out)
@@ -212,25 +217,22 @@ def test_ttp_said_finds_owner_agent_context_and_findings_only_in_agent_mode(env,
     assert all("Freeze the demo" not in line for line in cli._hold_words(p)), "the hold helper keeps its direct-owner search"
 
 
-def test_ttp_said_emits_one_best_match_per_message(env, capsys, monkeypatch):
-    """Direct and agent matches share one result; equal scores prefer direct, stronger agent context wins."""
+def test_ttp_said_emits_one_match_when_direct_and_agent_text_tie(env, capsys, monkeypatch):
+    """A direct and agent match in one message yields one result, preferring direct words on a tie."""
     import json as _json
     from ttp import relay
     p = make(env)
-    equal = p.db.post("in", "The nightly soak stays optional.", chat=None, kind="user",
-                      provenance="cli-legacy", context="Move the nightly soak to Monday.")
-    stronger = p.db.post("in", "The nightly soak stays optional.", chat=None, kind="user",
-                         provenance="cli-legacy", context="Move the nightly soak for #77.")
+    both = p.db.post("in", "The nightly soak stays optional.", chat=None, kind="user",
+                     provenance="cli-legacy", context="Move the nightly soak to Monday.")
     p.set_config(relay.AGENT_KEY, True)
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
     assert _ttp_said("nightly", "soak", "--json") == 0
     got = _json.loads(capsys.readouterr().out)
-    assert [m["id"] for m in got] == [stronger, equal] and not any(m.get("owner_agent") for m in got), got
-    assert _ttp_said("nightly", "soak", "#77", "--json") == 0
+    assert len(got) == 1 and got[0]["id"] == both and not got[0].get("owner_agent"), got
+    assert got[0]["quote"] == "The nightly soak stays optional."
+    assert _ttp_said("move", "nightly", "soak", "--json") == 0
     got = _json.loads(capsys.readouterr().out)
-    assert [m["id"] for m in got] == [stronger], got
-    assert got[0]["owner_agent"] is True and got[0]["quote"] == "Move the nightly soak for #77."
-    assert got[0]["text"] == "Move the nightly soak for #77."
+    assert len(got) == 1 and got[0]["id"] == both and got[0]["owner_agent"] is True, got
 
 
 def test_ttp_said_reads_another_projects_relayed_user_words_read_only(env, capsys, monkeypatch):

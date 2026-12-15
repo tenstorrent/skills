@@ -97,7 +97,9 @@ def _match(rows, hit, limit: int, skip: set[int] | frozenset = frozenset(), agen
         if mid in skip:
             continue
         said, relayer_context = relay.split(text or "", context)
-        parts = [(said, False)] + ([(relayer_context, True)] if agent and relayer_context else [])
+        parts = [(said, False)]
+        if agent and relayer_context and not relay.records(relayer_context):
+            parts.append((relayer_context, True))
         best, quote, words, owner_agent = 0, "", "", False
         for candidate, by_agent in parts:
             for s in reask._sentences(candidate):
@@ -116,7 +118,8 @@ def search(con, query: str, limit: int = 5, since: float = 0.0, agent: bool = Fa
     """The newest user messages matching `query` (every content word, or its anchors with half of
     them), newest first: id, ts, quote (the best sentence), text (the verbatim words), score.
     With `agent`, also the relayer context and findings counted as the owner's word, marked
-    `owner_agent`. A direct and agent match in one message yields one hit; ties prefer direct words.
+    `owner_agent`; record-bearing relayer text stays data. A direct and agent match in one message
+    yields one hit; ties prefer direct words.
     `con`: a sqlite3 connection or a DB."""
     qw, qa = reask.words(query), reask.anchors(query)
     if not qw and not qa:
