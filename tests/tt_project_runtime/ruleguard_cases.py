@@ -405,6 +405,7 @@ def test_slurm_nodes_refuses_new_job_actions_on_another_users_job(rule_home, act
     "ssh login 'scontrol update JobId=77,78 Partition=mine'",
 ])
 def test_slurm_nodes_checks_preemption_for_every_job_in_a_placement_update(rule_home, cmd):
+    from ttp import hook
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "job").write_text(f"77|{rule_home.me}|PENDING\n78|{rule_home.me}|PENDING\n")
     (rule_home.fake / "running").write_text("node3|someone-else|other\n")
@@ -414,12 +415,16 @@ def test_slurm_nodes_checks_preemption_for_every_job_in_a_placement_update(rule_
     (rule_home.fake / "jobinfo-77").write_text(safe)
     (rule_home.fake / "jobinfo-78").write_text(
         f"JobId=78 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) ExcNodeList=node[1-2]\n")
-    why = _rg_deny(cmd, rule_home.work)
-    assert why and "node3" in why and "--exclude" in why
+    out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(rule_home.work)})
+    decision = out["hookSpecificOutput"]
+    why = decision["permissionDecisionReason"]
+    assert decision["permissionDecision"] == "deny" and "node3" in why and "--exclude" in why
     log = (rule_home.fake / "scontrol.log").read_text()
     assert "show job 77" in log and "show job 78" in log
     (rule_home.fake / "jobinfo-78").write_text("")
-    assert "could not be read" in _rg_deny(cmd, rule_home.work)
+    out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(rule_home.work)})
+    decision = out["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny" and "could not be read" in decision["permissionDecisionReason"]
 
 
 def test_slurm_nodes_refuses_a_job_update_that_widens_onto_a_preemptable_node(rule_home):
