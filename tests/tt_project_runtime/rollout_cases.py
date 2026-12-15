@@ -1769,6 +1769,10 @@ def test_a_main_route_rearm_replay_must_use_the_model_the_route_is_configured_to
     target.set_config(setting, {"model": ""})
     code, out = attempt(main)
     assert code == 2 and "(none)" in out and target.name in rollout.rolled_back(flag), out
+    if flag == "glm_code":
+        target.set_config("route.glm_work", {"on": True, "model": main})
+        code, out = attempt(main)
+        assert code == 0, "the code arm serves the work route's model where that route covers the project: " + out
 
 
 def _rearm_declared_setup(env, monkeypatch, capsys):

@@ -1138,8 +1138,10 @@ def rearm_replay_model(target, p, replay_file: str, want: str = "", flag: str = 
     if want and model != want:
         return f"replay model {model or 'unrecorded'} is not the alternate {want} being re-armed", ""
     if flag in ("glm_work", "glm_code") and not want:
-        cfg = project_mod.layered(target.raw_config())
-        configured = glmwork.model(cfg) if flag == "glm_work" else codearm.configured_model(cfg)
+        raw = target.raw_config()
+        cfg = glmwork.ring_gate(project_mod.layered(raw), target.name, raw)
+        # the code arm serves the work route's model where that route covers the project (codearm.settings)
+        configured = glmwork.model(cfg) if flag == "glm_work" or glmwork.covered(cfg) else codearm.configured_model(cfg)
         if model != configured or not configured:
             return (f"replay model {model or 'unrecorded'} is not the model {configured or '(none)'} that {flag} "
                     f"is configured to serve in {target.name}"), ""
