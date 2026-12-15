@@ -5669,7 +5669,8 @@ def _reexec_check_command(tmp_path, scenario, ran, fds):
 
 
 def _wait_while_alive(pid, pred, timeout=250.0) -> bool:
-    """`pred`, waited on for as long as the detached checks `pid` live, up to `timeout`: their start and re-exec take as long as a loaded host makes them."""
+    """`pred`, waited on for as long as the detached checks `pid` live, up to `timeout`:
+    their start and re-exec take as long as a loaded host makes them."""
     return _wait_for(lambda: pred() or _gone_pid(pid), timeout) and pred()
 
 
