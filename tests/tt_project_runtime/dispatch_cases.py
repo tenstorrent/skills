@@ -3231,7 +3231,7 @@ def test_spec_change_wakes_handing_back_a_wait_count_as_waits_not_new_tries(env,
     assert runcap.check(p, p.config(), p.db.task(tid)) == ""
     rows, _ = runcap.runs(p.db, tid)
     assert sum(runcap.spec_wait(p, p.db.task(tid), r) for r in rows) == 12
-    assert sum(runcap.self_wait(p, p.db.task(tid), r) for r in rows) == 0
+    assert sum(runcap.self_wait(r) for r in rows) == 0
     _ended_runs(p, tid, 1, cost=0.1, handoff=SELF_WAIT)
     assert runcap.check(p, p.config(), p.db.task(tid)) == ""
     _ended_runs(p, tid, 11, cost=0.1, handoff=SELF_WAIT)

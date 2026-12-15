@@ -80,10 +80,10 @@ def _spec_wake(run: dict) -> bool:
 
 def spec_wait(p, task: dict, run: dict) -> bool:
     """Whether a spec-change wake handed the same wait back without a new commit."""
-    return handoff(run).get("status") == "waiting" and _spec_wake(run) and committed(p, task, run) == 0
+    return handoff(run).get("status") == "waiting" and _spec_wake(run) and committed(p, task, run) is False
 
 
-def self_wait(p, task: dict, run: dict) -> bool:
+def self_wait(run: dict) -> bool:
     """Whether `run` handed off `waiting` on the task's own progress (its checks, job or window)."""
     h = handoff(run)
     return (h.get("status") == "waiting" and not _spec_wake(run)
@@ -105,12 +105,12 @@ def committed(p, task: dict, run: dict) -> bool | None:
 def idle(p, task: dict, run: dict) -> bool:
     """Whether `run` spent money and made no progress; git unreadable is no proof it made nothing."""
     return (bool(float(run.get("cost_usd") or 0)) and handoff(run).get("status") not in PROGRESS
-            and committed(p, task, run) == 0)
+            and committed(p, task, run) is False)
 
 
 def why(p, cfg: dict, task: dict, rows: list[dict]) -> str:
     most, nidle, nself = limits(cfg)
-    own_waits = sum(1 for r in rows if self_wait(p, task, r))
+    own_waits = sum(1 for r in rows if self_wait(r))
     waits = own_waits + sum(1 for r in rows if spec_wait(p, task, r))
     tries = len(rows) - waits
     if most and tries >= most:
