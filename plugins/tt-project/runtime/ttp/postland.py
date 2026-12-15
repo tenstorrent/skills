@@ -54,6 +54,7 @@ KEY = "post_land"
 FOLDER = "post-land"
 EVENT = "post_land"
 BUSY_PASSES = 3   # passes a landing waits on a busy test lock (each after gatejudge's backoff) before it is unattributed
+CUT_RETRIES = 1   # reruns of a landing whose suite the wall cap or a stall ended (after the driver's own rerun) before it is reported as not run
 DEAD_RETRIES = 2  # reruns of a landing whose driver died without a result (a reboot, a kill) before it is an error
 
 FIXED_WHY = "fixed forward by the commits landed since the checked one: they pass at the current tip of the target"
@@ -128,9 +129,18 @@ def tend(p: Project, cfg: dict, now: float | None = None) -> str:
             again = retry(p, _renew(p, st, job, plc, d), busy)
             db.set_kv(KEY, {**st, "job": again, "busy": busy})
             return f"post-landing checks on {again['sha'][:10]}: busy, retried"
+        cut = int(st.get("cut") or 0) + 1 if got.get("outcome") == "interrupted" else 0
+        if cut and cut <= CUT_RETRIES:   # the suite never finished: rerun it (the load gate and spill hosts apply again)
+            again = retry(p, _renew(p, st, job, plc, d), f"c{cut}")
+            db.set_kv(KEY, {**st, "job": again, "cut": cut})
+            return f"post-landing checks on {again['sha'][:10]}: cut short, rerun {cut} of {CUT_RETRIES}"
+        if cut:
+            got = {**got, "why": f"not run to the end in {cut + 1} runs of the landing: {got.get('why') or ''}"}
+        elif st.get("cut") and got.get("outcome") == "pass":
+            got = {**got, "rerun": True}   # a run cut short earlier passed on its rerun
         if busy:
             got = {"outcome": "unattributed", "why": f"the test lock or every spill host stayed busy for {busy} passes"}
-        db.set_kv(KEY, {**st, "job": None, "busy": 0, "dead": 0, "since": job["ended"],
+        db.set_kv(KEY, {**st, "job": None, "busy": 0, "dead": 0, "cut": 0, "since": job["ended"],
                         "last": {**got, "sha": job["sha"]}})
         return apply(p, job, got)
     job = _range_job(p, st, plc, d, st.get("since") or 0, "since" not in st)
@@ -345,7 +355,8 @@ def apply(p: Project, job: dict, got: dict) -> str:
         return "flaky"
     if out != "guilty":   # not this landing's (pre_existing, fixed) is only recorded; the rest is the coordinator's
         own = out in ("pre_existing", "fixed")
-        _event(db, f"Post-landing checks on {sha}: {out}: {got.get('why') or ''} {ids}".strip() + mine,
+        label = "not run (interrupted)" if out == "interrupted" else out   # never read as a pass
+        _event(db, f"Post-landing checks on {sha}: {label}: {got.get('why') or ''} {ids}".strip() + mine,
                kind=EVENT if own else "observation", queued=not own)
         return str(out)
     texts = []
@@ -475,7 +486,8 @@ def _limits(p: Project) -> tuple[float | None, float, float | None]:
     """(run-time limit, grant wait, test-pool wait) in seconds of each post-landing check run (push._timed_wait):
     `delivery.push_checks_timeout_s` when set (0: none), else the checks wall cap (checkwall.cap), so a run that
     outlives what the project's runs take ends like a `ttp checks` run does. A timed-out run is cut short, not a
-    failure: _judge reruns it once and then reports it interrupted, reverting nothing."""
+    failure: _judge reruns it once and then reports it interrupted, reverting nothing; tend reruns the landing
+    CUT_RETRIES more times, then reports it as not run."""
     from . import checkwall, push
     d = p.config().get("delivery") or {}
     limit, pool = checkwall.cap(p)[0] or None, float(push.POOL_WAIT_S)
@@ -661,6 +673,9 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
                     testcover.merge(p.state, cover, sha)
                 except Exception as e:   # noqa: BLE001 - a coverage note never changes the check's result
                     say(f"coverage map not updated ({e})")
+                if testcover.due(p.state):   # cut short (limit, slot budget): the next landing runs without recording
+                    testcover.note_tried(p.state)
+                    say(f"no coverage map was recorded; recording is not tried again for {testcover.RETRY_S // 3600} h")
                 shutil.rmtree(cover, ignore_errors=True)
             held = time.monotonic() - started
             if (record := getattr(slot, "record", None)) is not None:

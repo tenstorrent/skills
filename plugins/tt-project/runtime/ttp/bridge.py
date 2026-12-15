@@ -796,6 +796,18 @@ def refresh_checked(platform: str | None = None, path: Path | None = None,
     return out, rc
 
 
+BANNER_READ = ("IFS= read -r -t $2 -n 255 b <&3 || exit 1; case \"$b\" in SSH-2.0-?*|SSH-1.99-?*) "
+               "printf %s \"$b\";; *) exit 1;; esac")
+
+
+def port_probe(port: int | str, timeout: int | str = 10) -> str:
+    """On a box, classify one loopback forward by its SSH banner, not merely a TCP connection."""
+    return (f"( b=$(timeout {timeout} bash -c 'exec 3<>/dev/tcp/127.0.0.1/$1 || exit 7; " + BANNER_READ +
+            f"' _ {port} {timeout} 2>/dev/null); rc=$?; "
+            f"if [ -n \"$b\" ]; then echo \"up {port}\"; elif [ $rc = 7 ]; then echo \"none {port}\"; "
+            f"else echo \"down {port}\"; fi )")
+
+
 def probe_script(cfg: dict, box: str) -> str:
     """Read-only, on the box: per agent whether its link answers and how many keys it offers; per
     forwarded host whether its port listens; the block's presence; what the socket dir holds. Each
@@ -808,23 +820,24 @@ def probe_script(cfg: dict, box: str) -> str:
         parts.append(f'if [ -S {s} ]; then n=$(SSH_AUTH_SOCK={s} $t ssh-add -l 2>/dev/null | grep -c SHA256); '
                      f'echo "agent {an} up $n"; else echo "agent {an} down 0"; fi')
         for h in a["forward"]:
-            parts.append(f'(exec 3<>/dev/tcp/127.0.0.1/{h["port"]}) 2>/dev/null && echo "port {h["port"]} up" '
-                         f'|| echo "port {h["port"]} down"')
+            parts.append(f'if [ -n "$t" ]; then {port_probe(h["port"])} & fi')
+    parts.append("wait")
     parts.append('for f in "$d"/* "$d"/.*; do [ -e "$f" ] || [ -L "$f" ] || continue; case "$f" in */.|*/..|*.sock.up|*.sock.up.[0-9]*) continue;; esac; '
                  'if [ -S "$f" ] || [ -L "$f" ]; then echo "file sock ${f##*/}"; else echo "file other ${f##*/}"; fi; done')
-    return "bash -c " + shlex.quote("; ".join(parts))
+    return "bash -c " + shlex.quote("\n".join(parts))
 
 
 def parse_probe(text: str) -> dict:
-    out: dict = {"block": False, "agents": {}, "ports": {}, "other_files": []}
+    out: dict = {"block": False, "agents": {}, "ports": {}, "port_state": {}, "other_files": []}
     for ln in text.splitlines():
         w = ln.split()
         if w[:1] == ["block"]:
             out["block"] = w[1:2] == ["yes"]
         elif w[:1] == ["agent"] and len(w) == 4:
             out["agents"][w[1]] = {"up": w[2] == "up", "keys": int(w[3]) if w[3].isdigit() else 0}
-        elif w[:1] == ["port"] and len(w) == 3 and w[1].isdigit():
-            out["ports"][int(w[1])] = w[2] == "up"
+        elif len(w) == 2 and w[0] in ("up", "down", "none") and w[1].isdigit():
+            out["ports"][int(w[1])] = w[0] == "up"
+            out["port_state"][int(w[1])] = w[0]
         elif w[:2] == ["file", "other"]:
             out["other_files"].append(" ".join(w[2:]))
     return out
@@ -846,6 +859,7 @@ def keep_awake_line(cfg: dict, boxes: list[str], platform: str | None = None) ->
 
 def status(cfg: dict, boxes: list[str], platform: str | None = None, deep: bool = False) -> tuple[list[str], int]:
     """One line per box and agent; deep (doctor): also what each problem means. rc 1 when any is down."""
+    from . import bridge_watch
     lines, bad = [], 0
     closed = held_boxes(boxes)
     for box in boxes:
@@ -881,7 +895,21 @@ def status(cfg: dict, boxes: list[str], platform: str | None = None, deep: bool 
             svc = "running" if running(box, an, platform) else ("stopped" if service_file(box, an, platform).is_file()
                                                                 else "not installed")
             ag = p["agents"].get(an, {"up": False, "keys": 0})
-            ports = [f"{h['name']}:{h['port']} {'up' if p['ports'].get(h['port']) else 'down'}" for h in a["forward"]]
+            ports = []
+            for h in a["forward"]:
+                probe = p["port_state"].get(h["port"], "unknown")
+                if probe == "up":
+                    state = "SSH banner ok"
+                elif probe == "unknown":
+                    state = "SSH banner unknown (box probe did not report)"
+                elif probe == "none":
+                    state = "no SSH banner (tunnel down)"
+                else:
+                    far = bridge_watch.dest_state(h) if bridge_watch.dest_resolves(h) else "unreachable"
+                    why = {"up": "tunnel down", "no banner": "far side unreachable from the bridge",
+                           "unreachable": "far side unreachable from the bridge"}.get(far, "far-side probe timed out")
+                    state = f"no SSH banner ({why})"
+                ports.append(f"{h['name']}:{h['port']} {state}")
             ok = svc == "running" and ag["up"] and ag["keys"] > 0 and all(p["ports"].get(h["port"]) for h in a["forward"])
             bad += not ok
             line = (f"{box} {an}: {'OK' if ok else 'DOWN'} (session {svc}; agent link "
@@ -906,7 +934,6 @@ def status(cfg: dict, boxes: list[str], platform: str | None = None, deep: bool 
                     lines.append("  the link answers but the agent holds no keys: load the key into it on this computer")
                 for t in tail:
                     lines.append(f"  log: {t[:200]}")
-    from . import bridge_watch
     lines += bridge_watch.heal_lines(platform)
     lines.append(keep_awake_line(cfg, boxes, platform))
     return lines, 1 if bad else 0

@@ -575,7 +575,7 @@ def test_post_land_run_cut_short_without_a_list_of_failing_tests_is_rerun_then_r
 def test_post_land_check_that_outlives_its_time_limit_is_ended_and_reported_interrupted_never_failed(
         env, tmp_path, monkeypatch):
     """The post-landing run has its own time limit (delivery.push_checks_timeout_s, else the checks wall cap):
-    a check that runs past it is ended, rerun once, and reported interrupted, with no revert and no fix task,
+    a check that runs past it is ended, rerun, and reported interrupted, with no revert and no fix task,
     instead of running on without a bound."""
     from ttp import postland, push
     p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, "sleep 30")
@@ -583,6 +583,7 @@ def test_post_land_check_that_outlives_its_time_limit_is_ended_and_reported_inte
     monkeypatch.setattr(push, "CHECK_POLL_S", 0.2)
     started = time.time()
     postland.tend(p, p.config())
+    assert "cut short, rerun" in postland.tend(p, p.config())
     assert postland.tend(p, p.config()) == "interrupted"
     assert time.time() - started < 20, "ended at its limit, not run to its end"
     assert "exited 124" in p.db.kv(postland.KEY)["last"]["why"]
@@ -601,14 +602,15 @@ def test_post_land_time_limit_defaults_to_the_checks_wall_cap(env, monkeypatch):
     assert postland._limits(p)[0] is None
 
 
-def test_post_land_run_cut_short_twice_is_reported_interrupted_never_failed_nor_reverted(env, tmp_path, monkeypatch):
+def test_post_land_run_cut_short_in_every_run_is_reported_not_run_never_failed_nor_reverted(env, tmp_path, monkeypatch):
     from ttp import postland
     p2, g2, pushed2, _ = _pl_land(env, tmp_path, monkeypatch, "sh -c \"echo 'collecting ...'; exit 2\"")
     postland.tend(p2, p2.config())
+    assert "cut short, rerun" in postland.tend(p2, p2.config())
     assert postland.tend(p2, p2.config()) == "interrupted"
     last = p2.db.kv(postland.KEY)["last"]
     assert last["outcome"] == "interrupted" and "exited 2 on this host, then 2 on this host on a rerun" in last["why"]
-    (ev,) = p2.db.q("SELECT * FROM events WHERE text LIKE ?", (f"Post-landing checks on {pushed2[:10]}: interrupted:%",))
+    (ev,) = p2.db.q("SELECT * FROM events WHERE text LIKE ?", (f"Post-landing checks on {pushed2[:10]}: not run (interrupted):%",))
     assert "cut short" in ev["text"] and "unattributed" not in ev["text"]
     assert not p2.db.q("SELECT id FROM tasks WHERE title LIKE 'Revert%' OR title LIKE 'Fix%'")
     assert not p2.db.q("SELECT id FROM push_queue WHERE status='approved'")
@@ -1867,6 +1869,32 @@ def test_a_full_local_post_land_pytest_records_which_tests_call_what_when_the_ma
     assert not postland._records(p, cmd)   # a loaded host leaves the run to the spill hosts
 
 
+def test_a_recording_run_cut_by_its_limit_is_not_tried_again_at_the_next_landing(env, monkeypatch):
+    """A recording full run that hit its wall limit left no map: every landing repeated that slow run for hours.
+    The next landing runs plain, and recording comes back once the back-off passes."""
+    from ttp import postland, push, testcover
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", [])
+    monkeypatch.setattr(postland, "_local_load_why", lambda: "")
+    class Slot:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def env(self): return {}
+    monkeypatch.setattr(push, "check_slot", lambda *args, **kwargs: Slot())
+    seen = []
+    monkeypatch.setattr(push, "_run_one", lambda cmd, repo, run_env, *a, **k: seen.append(run_env) or 124)
+    cmd = push.check_list(["python3 -m pytest -q tests/test_x.py"])[0]
+    assert postland._records(p, cmd)
+    assert postland._here_run(p, cmd, "a" * 40, p.root, {}, lambda _l: None, {}, 1) == 124
+    assert "TTP_PYTEST_COVER" in seen[0]
+    assert not postland._records(p, cmd)
+    assert postland._here_run(p, cmd, "a" * 40, p.root, {}, lambda _l: None, {}, 1) == 124
+    assert "TTP_PYTEST_COVER" not in seen[1], seen
+    old = time.time() - testcover.RETRY_S - 60
+    os.utime(p.state / testcover.TRIED, (old, old))
+    assert postland._records(p, cmd)
+
+
 def test_a_recording_post_land_run_still_yields_its_slot_to_a_waiting_check_when_spill_hosts_are_set(env, monkeypatch):
     from ttp import postland, push
     p = make(env)
@@ -1912,3 +1940,42 @@ def test_a_failing_cover_map_write_does_not_change_the_post_land_check_result(en
     said, cmd = [], push.check_list(["python3 -m pytest -q tests/test_x.py"])[0]
     assert postland._here_run(p, cmd, "a" * 40, p.root, {}, said.append, {}, 1) == 0
     assert any("coverage map not updated (disk full)" in line for line in said), said
+
+
+def _pl_cut_plan(monkeypatch, plan):
+    """spawn() stub: each call writes the next result of `plan` for that attempt's own file."""
+    import json as _json
+    from ttp import postland
+    spawned = []
+
+    def stub(p_, job):
+        spawned.append(job)
+        job.with_suffix(".result.json").write_text(_json.dumps(plan.pop(0)))
+        return 0
+    monkeypatch.setattr(postland, "spawn", stub)
+    return spawned
+
+
+def test_post_land_suite_cut_short_is_rerun_once_then_reported_as_not_run(env, tmp_path, monkeypatch):
+    from ttp import postland
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, _PL_PASS)
+    cut = {"outcome": "interrupted", "why": "cut at the wall cap"}
+    spawned = _pl_cut_plan(monkeypatch, [cut, cut])
+    postland.tend(p, p.config())
+    assert "cut short, rerun" in postland.tend(p, p.config()) and len(spawned) == 2, spawned
+    assert not p.db.q("SELECT id FROM events WHERE text LIKE '%Post-landing checks%'"), "no verdict while it reruns"
+    assert postland.tend(p, p.config()) == "interrupted"
+    st = p.db.kv(postland.KEY)
+    assert st["last"]["outcome"] == "interrupted" and st["job"] is None and st["cut"] == 0, st
+    text = p.db.q("SELECT text FROM events WHERE text LIKE '%Post-landing checks%'")[0]["text"]
+    assert "not run" in text and "passed" not in text, text
+
+
+def test_post_land_suite_cut_short_then_passing_on_its_rerun_is_a_pass(env, tmp_path, monkeypatch):
+    from ttp import postland
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, _PL_PASS)
+    _pl_cut_plan(monkeypatch, [{"outcome": "interrupted", "why": "cut"}, {"outcome": "pass"}])
+    postland.tend(p, p.config())
+    assert "cut short, rerun" in postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == f"post-landing checks passed on {pushed[:10]}; a run cut short passed on its rerun"
+    assert p.db.kv(postland.KEY)["cut"] == 0

@@ -142,11 +142,7 @@ def ahead(db, cfg: dict, now: float, have: set) -> list[dict]:
     from . import eventhold
     if not trim_on(cfg):
         return []
-    try:
-        gap = max(float((cfg.get("coordinator") or {}).get("wake_gap_s", eventhold.DEFAULT_S)), 0.0)
-    except (TypeError, ValueError):
-        gap = eventhold.DEFAULT_S
-    return [x for x in pending(db) if x["id"] not in have and x["at"] <= now + gap]
+    return [x for x in pending(db) if x["id"] not in have and x["at"] <= now + eventhold.gap_s(cfg)]
 
 
 def unchanged_since(db, t: float, kv: dict | None = None) -> list[dict]:

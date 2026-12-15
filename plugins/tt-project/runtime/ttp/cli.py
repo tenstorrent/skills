@@ -11597,6 +11597,15 @@ def cmd_detach(a) -> None:
     retry = [getattr(a, k, None) for k in ("retry", "retry_rc", "retry_delay")]
     if any(x is not None for x in retry) and (a.check is not None or not a.command):
         die("--retry, --retry-rc and --retry-delay go with the command that starts a job")
+    if a.check is None and a.command:
+        from . import jobscale
+        scale_env = os.environ
+        if caller := _caller_task():
+            p, tid = caller
+            scale_env = {**os.environ, jobscale.ENV: os.environ.get("TTP_RUN_DIR", "")
+                         if jobscale.needs_measurement_cost_check(p.db.task(tid)) else ""}
+        if jobscale.needs_measurement_cost_comparison(scale_env):
+            die("ttp detach: no cost comparison. " + jobscale.RULE)
     held_on = _detach_occupied(a, rhost) if a.check is None and a.command else []
     if a.remote:
         _detach_remote(a, _own_ttp())

@@ -442,10 +442,11 @@ def _probe_json(p, run_env, res):
     return r.returncode, json.loads(r.stdout)
 
 
-def test_detach_without_lock_prints_and_records_exactly_as_before(env, tmp_path):
+def test_detach_without_lock_or_scale_check_for_an_ordinary_launch(env, tmp_path):
     p = make(env)
     run_dir = p.runs / "7"
     run_dir.mkdir(parents=True)
+    assert p.db.task(41) is None, "the ordinary launch has no calling task"
     r = _ttp_run(p, "detach", "job1", "--", "true", env=_lock_job_env(env, p, run_dir))
     assert r.returncode == 0, r.stderr
     rc = (run_dir / "job1.rc").resolve()
@@ -4659,3 +4660,123 @@ def test_detach_set_progress_file_on_a_running_job_is_read_by_the_progress_reade
         _end_group(pgid)
     r = _ttp_run(p, "detach", "--progress-file", "x", "--set", "nap", env=mine, cwd=tmp_path)
     assert r.returncode == 2 and "not a live job" in r.stderr, "a finished job is refused"
+
+
+def test_scale_check_precedes_local_and_remote_measurements(env, tmp_path, monkeypatch):
+    """A worker can correct a missing comparison immediately. No process or registration before it."""
+    from ttp.daemon import Daemon
+    _ssh_on_path(tmp_path, monkeypatch)
+    p = make(env)
+    tid = p.db.add_task("Reference", "Compare outputs.\ncells: first-forward, full-run", kind="work")
+    Daemon(p.base)._dispatch({})
+    assert p.db.task(tid)["status"] == "running", p.db.task(tid)["blocked_reason"]
+    run, = p.runs.glob("*/run.json")
+    rd, rid = run.parent.resolve(), run.parent.name
+    assert "scale:" in (rd / "prompt.md").read_text()
+    job = json.loads(run.read_text())["env"]
+    assert job["TTP_SCALE_RUN"] == job["TTP_RUN_DIR"] == str(rd)
+    e = {**_lock_job_env(env, p, rd, task=str(tid), run=str(rid)), "TTP_SCALE_RUN": job["TTP_SCALE_RUN"]}
+    remote = tmp_path / "remote"
+    for args in [(), ("--remote", "box-m", "--dir", str(remote))]:
+        r = _ttp_run(p, "detach", *args, "render", "--", "true", env=e)
+        assert r.returncode and "scale:" in r.stderr, r
+        assert not (rd / "detached.json").exists() and not remote.exists()
+    r = _ttp_run(p, "note", "scale: 30s vs 26h | replay one block | expand only if drift starts later", env=e)
+    assert r.returncode == 0, r.stderr
+    r = _ttp_run(p, "detach", "pilot", "--", "true", env=e)
+    assert r.returncode == 0, r.stderr
+    rc = rd / "pilot.rc"
+    assert _wait_for_path(rc) and rc.read_text().strip() == "0"
+    # A probe never has to write a note, even in another run.
+    other = p.runs / "62"
+    other.mkdir()
+    e.update(TTP_RUN_DIR=str(other), TTP_SCALE_RUN=str(other), TTP_RUN_ID="62")
+    assert _ttp_run(p, "detach", "--check", str(rc), env=e).returncode == 0
+    assert "scale:" in _ttp_run(p, "detach", "render", "--", "true", env=e).stderr
+
+
+@pytest.mark.parametrize(("before", "after", "needs_note"), [
+    ("Read the saved results", "Compare outputs.\ncells: first-forward, full-run", True),
+    ("Compare outputs.\ncells: first-forward, full-run", "Read the saved results", False),
+], ids=["adding-cells", "removing-cells"])
+def test_scale_check_follows_task_updates(env, monkeypatch, before, after, needs_note):
+    """A mid-run spec update changes the launch gate, not the run's saved environment."""
+    from ttp.daemon import Daemon
+    from ttp.providers import codex
+    monkeypatch.setattr(codex.Codex, "binary", lambda self: "/usr/bin/true")
+    p = make(env)
+    tid = p.db.add_task("Reference", before, kind="work")
+    rid = Daemon(p.base).start_run("worker", "go", "codex", "light", str(p.root), task=p.db.task(tid))
+    rd = p.runs / str(rid)
+    (rd / "STOP").touch()
+    job = json.loads((rd / "run.json").read_text())["env"]
+    e = {**_lock_job_env(env, p, rd, task=str(tid), run=str(rid)), "TTP_SCALE_RUN": job["TTP_SCALE_RUN"]}
+    p.db.update_task(tid, spec=after)
+    r = _ttp_run(p, "detach", "render", "--", "true", env=e)
+    if not needs_note:
+        assert r.returncode == 0, r.stderr
+        assert _wait_for_path(rd / "render.rc")
+        return
+    assert r.returncode and "scale:" in r.stderr, r
+    r = _ttp_run(p, "note", "scale: 30s vs 26h | replay one block | expand on later drift", env=e)
+    assert r.returncode == 0, r.stderr
+    assert _ttp_run(p, "detach", "pilot", "--", "true", env=e).returncode == 0
+    assert _wait_for_path(rd / "pilot.rc")
+
+
+def test_scale_check_challenges_measurement_workers_before_fanout(env):
+    from ttp import jobscale, prompts
+    p = make(env)
+    for kind, spec, expected in (
+        ("work", "Run the CPU comparison.\ncells: fixture, first-forward, full-run", True),
+        ("work", "long_job: render one reference", True),
+        ("work", "Read the saved results", False),
+        ("code", "Run tests.\ncells: unit, smoke", False),
+        ("review", "Review the change.\ncells: unit, smoke", False),
+        ("question", "Compare the saved outputs.\ncells: unit, smoke", False),
+    ):
+        tid = p.db.add_task("compare", spec, kind=kind)
+        task = p.db.task(tid)
+        assert jobscale.needs_measurement_cost_check(task) is expected
+        assert ("scale:" in prompts.worker_task(p, task, str(p.root), None)) is expected
+        for lost in ({"cause": "dry_run"}, {"cause": "handoff"}, {"cause": "reboot", "ended": 0}):
+            assert ("scale:" in prompts.worker_resume(p, task, lost)) is expected
+    for role in (prompts.coordinator_role(p), prompts.coordinator_session_role(p)):
+        assert "smallest" in role and "total compute" in role
+        assert "free slots below the line" in role
+    assert "smallest" in prompts.worker_system(p)
+
+
+def test_scale_check_follows_a_lost_measurement_worker_through_dispatch(env, tmp_path, monkeypatch):
+    from ttp.daemon import Daemon
+    p = make(env)
+    _sessions(env, monkeypatch, "s1")
+    d = Daemon(p.base)
+    d.boot_at = time.time() - 300
+    tid = p.db.add_task("Measure", "Compare outputs.\ncells: first-forward, full-run", kind="work",
+                        tier="light", origin="user")
+    p.db.update_task(tid, attempts=1)
+    _lost_with_session(p, d, tmp_path, tid)
+    try:
+        d.dispatch(only={tid})
+        run = p.db.one("SELECT * FROM runs WHERE task=? ORDER BY id DESC LIMIT 1", (tid,))
+        assert json.loads(run["note"])["resumes"]["session"] == "s1"
+        rd = Path(run["dir"])
+        assert "scale:" in (rd / "prompt.md").read_text()
+        job = json.loads((rd / "run.json").read_text())["env"]
+        assert job["TTP_SCALE_RUN"] == job["TTP_RUN_DIR"] == str(rd)
+    finally:
+        _finish_runs(p, d)
+
+
+def test_scale_check_needs_two_estimates_a_probe_and_a_decision():
+    from ttp import jobscale
+    from ttp.jobscale import compared
+    for env in ({}, {jobscale.ENV: ""}, {jobscale.ENV: "one", "TTP_RUN_DIR": "two"}):
+        assert not jobscale.needs_measurement_cost_comparison(env)
+    assert compared("09:13:46 PST scale: 30s vs 26h | compare cached tensors | widen on a mismatch")
+    assert compared("19:15:03 +03 scale: 0.5m vs 30s | one unit | stop here")
+    for bad in ("later", "0s vs 1d | probe | stop", "1h vs 5m | probe | stop",
+                "5m vs 26h | | stop", "2m vs 2h | reuse saved data | ", "2h | probe | stop"):
+        assert not compared("09:13:46 PST scale: " + bad)
+    assert not compared("09:13:46 PST as in scale: 1s vs 3s | trial | stop")

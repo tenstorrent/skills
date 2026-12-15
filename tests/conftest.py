@@ -66,7 +66,6 @@ wait exits 128 + the signal) made a later signal test in the same worker pass or
 from __future__ import annotations
 
 import ast
-import functools
 import importlib
 import json
 import os
@@ -83,15 +82,10 @@ from pathlib import Path
 
 import pytest
 
-@functools.lru_cache(maxsize=256)
-def _source_tree_for(source: str, filename: str, feature_version):
-    return ast.parse(source, filename, feature_version=feature_version)
-
-
 def source_tree(path, feature_version=None):
-    """A read-only AST shared by source scans, keyed by the source's current content."""
+    """Parse a read-only AST from the file's current content."""
     path = Path(path)
-    return _source_tree_for(path.read_text(encoding="utf-8"), str(path), feature_version)
+    return ast.parse(path.read_text(encoding="utf-8"), str(path), feature_version=feature_version)
 
 
 MIN_ITEMS = 50

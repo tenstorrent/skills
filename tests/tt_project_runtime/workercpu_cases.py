@@ -391,15 +391,16 @@ def test_a_bench_cell_runs_in_a_process_cap_scope_else_under_rlimit_nproc_and_as
 @pytest.mark.skipif(not Path("/proc/self").exists(), reason="Linux /proc only")
 def test_a_cells_agent_keeps_a_task_cap_when_systemd_run_fails_at_run_time(env, tmp_path, monkeypatch):
     import resource
-    from ttp import runner
+    from ttp import leftoverstop, runner
     _fake_scope(tmp_path, monkeypatch)
     (tmp_path / "fakebin" / "systemd-run").write_text("#!/bin/sh\nexit 1\n")   # the scope never starts
+    # The user's live tasks on the host move with its load, and the cap counts them twice: count this test's own.
+    monkeypatch.setattr(leftoverstop, "_uid_pids", lambda: [os.getpid()])
     limits = resource.getrlimit(resource.RLIMIT_NPROC)
     runner.supervise(run := _cell_run(tmp_path, "failed", _NPROC, tasks_max=64))
     assert json.loads((run / "exit.json").read_text())["rc"] == 0
     soft, hard = _nproc(run)
     cap = runner._nproc_cap(64)
-    # the live task count moves between the two reads; with the live count as headroom it counts twice
     assert abs(soft - cap) <= 400 and (soft < limits[0] or limits[0] == resource.RLIM_INFINITY), \
         "unscoped, but capped at _nproc_cap: the user's live tasks, the cell's 64 and the headroom"
     assert hard == soft, "the hard limit too: the cell's commands cannot lift the cap"

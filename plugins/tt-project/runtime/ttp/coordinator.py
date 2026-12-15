@@ -3028,11 +3028,11 @@ def _deploy_checked(p: Project, text: str, notes: list, claims: list | None = No
         return text
 
 
-def _claims_checked(p: Project, a: dict, notes: list) -> tuple[str, list]:
+def _claims_checked(p: Project, a: dict, notes: list, fetched: str | None = None) -> tuple[str, list]:
     """A reply or notify as written, its status claims judged by claimcheck.check: one that did not
     hold raises claim_false; a failing `claims` item is counted in _deploy_checked's footer.
     Returns (text, the false claims)."""
-    text, false, unverified = claimcheck.check(p, a["text"], a.get("claims"), fetched=a.get("_fetched"))
+    text, false, unverified = claimcheck.check(p, a["text"], a.get("claims"), fetched=fetched)
     if false or unverified:
         notes.append(f"claimcheck: {len(false)} claim(s) did not hold and {unverified} could not be checked when "
                      f"sent; the message went as written. Check live state first and back each status claim with `claims`")
@@ -3166,7 +3166,8 @@ def _application_order(actions: list) -> list[tuple[int, dict]]:
 def apply(p: Project, actions: list[dict], default_chat: str | None = None, user_turn: bool = False,
           turn: int | None = None, messages: list[int] | None = None, lean: bool = False,
           applied: list | None = None, skip_actions: frozenset | set = frozenset(),
-          on_action=None, deferred_tries: int = 0, held: list | None = None) -> list[str]:
+          on_action=None, deferred_tries: int = 0, held: list | None = None,
+          fetched: str | None = None) -> list[str]:
     """Apply validated actions. Returns human-readable notes about rejected ones, fed back next turn.
     Notes on actions applied with a change (NOTES_KEY) reach the next digest as information only.
     `messages`: the user messages the daemon started this turn for (a charter change they approved
@@ -3266,7 +3267,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 a["text"], asks = _pending_checked(p, a["text"], notes, "reply")
                 if why := quotefull.refused(a["text"], "reply", later, asks):
                     raise ValueError(why)
-                a["text"], false = _claims_checked(p, a, notes)
+                a["text"], false = _claims_checked(p, a, notes, fetched)
                 a["text"] = links.link_checked(p, _deploy_checked(p, a["text"], notes, a.get("claims")), "reply", cites)
                 if (text := chatdigest.checked(db, cfg, a["text"], a, chat, notes, twins=(dup := []))) is None:
                     out = f"a near-repeat of #{dup[0][0]}, not posted" if dup else "held for the chat's digest"
@@ -4241,7 +4242,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 a["text"], asks = _pending_checked(p, a["text"], notes, "notify")
                 if why := quotefull.refused(a["text"], "notify", later, asks):
                     raise ValueError(why)
-                a["text"], false = _claims_checked(p, a, notes)
+                a["text"], false = _claims_checked(p, a, notes, fetched)
                 a["text"] = links.link_checked(p, _deploy_checked(p, a["text"], notes, a.get("claims")), "notify")
                 if (text := chatdigest.checked(db, cfg, a["text"], a, None, notes)) is None:
                     workernotify.handled(db, said)

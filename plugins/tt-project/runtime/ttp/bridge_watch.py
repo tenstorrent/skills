@@ -16,11 +16,11 @@ so the first pass after waking checks every box. A network change also opens a f
 watch` checks again every FAST_STEP_S, ignoring the backoff, until every box answers and no service still
 fails, for at most FAST_S; the steady interval and the backoff then apply again. A port whose forward's
 own destination does not answer from here (its host is off) is not a stale forward: nothing is ended or restarted for it, and it is logged
-once. Nor is a silent port of a bridge session another of whose ports answers: the session is live and its
-target only slow; unless that port failed while its destination was off (a session rebuilt then, after a VPN
-reconnect say, can stay broken for it): once the destination answers it gets one restart if it still fails,
-owed until a restart really runs. Nor is a bridge session none of whose ports has a listener yet while its
-login (its ssh, a relay reconnect included) is younger than LOGIN_S: the next pass decides. A service that
+once. Each forward is judged separately: one healthy forward does not excuse another that has lost its
+banner, and the session's bytes count against a restart only when none of its forwards answers (they include the
+healthy ones' traffic); otherwise only the failing ports' own connections on the box (release) keep it. One ssh carries
+all of a session's forwards, so its restart also cuts the healthy forwards' open connections; new ones use the
+restarted session. Nor is a bridge session none of whose ports has a listener yet while its login (its ssh, a relay reconnect included) is younger than LOGIN_S: the next pass decides. A service that
 keeps failing is restarted at most once per RESTART_GAP_S step.
 
 Besides the sessions `ttp bridge` installs, the config's "watch" list names ssh forward services made by
@@ -37,11 +37,13 @@ import json
 import os
 import re
 import shlex
+import socket
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .bridge import port_probe
 from .project import durable_append, durable_write
 
 LABEL = "com.tt-project.bridge-watch"
@@ -67,15 +69,14 @@ def _home() -> Path:
     from . import bridge
     return bridge.HOME_DIR
 
-# On the box: per port `up` (a byte came), `down` (it connected, no byte: a stale forward, or a live one whose
-# target is off) or `none` (no listener), then the done line; `nocheck` when it lacks the tools (nothing is restarted).
+# On the box: per port `up` (a valid SSH banner), `down` (it connected without one: a stale forward, or a live
+# one whose target is off) or `none` (no listener), then done; `nocheck` when it lacks bash (nothing is restarted).
 # `$1` is the probe's time limit in seconds (it grows with the measured round trip); `ttp-watch-took <ms>` is
 # how long the probes ran here, so the caller can tell the link's share of the check from theirs.
 CHECK = r"""command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 || { echo ttp-watch-nocheck; exit 0; }
 lim=$1; shift; t0=$(date +%s%N 2>/dev/null)
 for p in "$@"; do   # all ports at once, so the check takes one probe's time whatever their number
-  ( b=$(timeout "$lim" bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$0" || exit 7; head -c 1 <&3' "$p" 2>/dev/null); rc=$?
-    if [ -n "$b" ]; then echo "up $p"; elif [ $rc = 7 ]; then echo "none $p"; else echo "down $p"; fi ) &
+  """ + port_probe('"$p"', '"$lim"') + r""" &
 done
 wait
 t1=$(date +%s%N 2>/dev/null)
@@ -120,17 +121,22 @@ def _net_stamp(platform: str) -> float:
     return m
 
 
-def dest_answers(h: dict) -> bool:
-    """A forward's target answers (on port 22 unless "to" names another) from this computer, by the route the
-    relay itself takes (its name resolution is bounded: a destination whose name hangs a lookup here
-    is never waited on)."""
+def dest_state(h: dict) -> str:
+    """The target's SSH banner state by the relay's route: a connect that fails or does not finish in time is
+    unreachable; a connected target that sends no banner in time is unknown, not proof it is down."""
     from . import bridge_relay
     try:
         s = bridge_relay.bound_connect(h["target"], h["interface"], h.get("to", 22), timeout=5)
+    except (OSError, ValueError):   # socket.timeout and TimeoutError are OSErrors on every supported Python
+        return "unreachable"
+    try:
+        return "up" if bridge_relay.banner_ok(s) else "no banner"
+    except (TimeoutError, socket.timeout):   # two classes before Python 3.10, one after
+        return "unknown"
+    except OSError:
+        return "unreachable"
+    finally:
         s.close()
-        return True
-    except (OSError, ValueError):
-        return False
 
 
 def dest_resolves(h: dict) -> bool:
@@ -346,6 +352,7 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
     platform, now = platform or sys.platform, time.time() if now is None else now
     st, out = _load(), bridge.hold_pass(cfg, platform)   # first: a held box's sessions go, and targets() with them
     boxes, fails, off = st.setdefault("boxes", {}), st.setdefault("fail", {}), st.setdefault("unreachable", {})
+    quiet = st.setdefault("unknown", {})
     miss, pol = st.setdefault("miss", {}), policy(cfg)   # consecutive failing checks per service; the tuning
     net = _net_stamp(platform)
     event = "network change" if net and st.get("net") and net > st["net"] else ""
@@ -422,34 +429,36 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
             out.append(rec)
         down = {int(ln.split()[1]) for ln in r.stdout.splitlines() if ln.startswith("down ")}
         none = {int(ln.split()[1]) for ln in r.stdout.splitlines() if ln.startswith("none ")}
-        up = {int(ln.split()[1]) for ln in r.stdout.splitlines() if ln.startswith("up ")}
         down |= {p for t in mine for p in t["ports"] if (t["service"], p) in unresolved}
-        # a bridge session holds all its forwards or exits (ExitOnForwardFailure): one answering port shows it live,
-        # so a silent one whose target answers is only slow there, and a restart would only drop the others
-        live = {t["service"] for t in mine if t["agent"] and up & set(t["ports"])}
-        # a port with no listener is dead whatever its target does; one that connects but sends nothing may be a
+        # a port with no listener is dead whatever its target does; one that connects but sends no banner may be a
         # live forward whose target is off: its targets are asked all at once
         ask = [(t["service"], p, t["dests"][p]) for t in mine if t.get("dests") for p in t["ports"]
                if p in down and (t["service"], p) not in unresolved]
         with ThreadPoolExecutor(max(1, len(ask))) as ex:
-            answers = dict(zip([a[:2] for a in ask], ex.map(dest_answers, [a[2] for a in ask])))
-        answers.update({sp: False for sp in unresolved})   # never asked: its name does not resolve here
+            answers = dict(zip([a[:2] for a in ask], ex.map(dest_state, [a[2] for a in ask])))
+        answers.update({sp: "unreachable" for sp in unresolved})   # never asked: its name does not resolve here
         for t in mine:
             # a port that failed while its destination was off is not spared once it answers: a session (re)built
             # then can stay broken for it, so it gets one restart if the port still fails
             was_off = set(off.get(t["service"], []))
-            dead = [p for p in t["ports"] if p in none or p in down
-                    and not (t["service"] in live and answers[t["service"], p] and p not in was_off)]
+            dead = [p for p in t["ports"] if p in none or p in down]
             f = fails.get(t["service"])
-            bad = [p for p in dead if p in none or answers[t["service"], p]] if t.get("dests") else dead
-            gone = [p for p in dead if p not in bad]   # the forward is up; its destination does not answer
+            bad = [p for p in dead if p in none or answers[t["service"], p] == "up"] if t.get("dests") else dead
+            unknown = [p for p in dead if p not in none and answers[t["service"], p] == "unknown"] \
+                if t.get("dests") else []
+            gone = [p for p in dead if p not in bad and p not in unknown]
             owed = [p for p in bad if p in was_off]    # its one restart is owed: kept marked until it runs
             if gone and [p for p in off.get(t["service"], []) if p not in owed] != gone:
-                out.append(f"{t['service']}: port {', '.join(map(str, gone))} on {box}: its destination does not "
-                           "answer from here; nothing restarted")
+                out.append(f"{t['service']}: port {', '.join(map(str, gone))} on {box}: far side unreachable "
+                           "from the bridge; nothing restarted")
+            if unknown and quiet.get(t["service"]) != unknown:
+                out.append(f"{t['service']}: port {', '.join(map(str, unknown))} on {box}: far-side probe timed "
+                           "out; nothing restarted")
             off[t["service"]] = [p for p in t["ports"] if p in gone or p in owed]
+            quiet[t["service"]] = unknown
             if not bad:
-                if gone:
+                miss.pop(t["service"], None)
+                if gone or unknown:
                     continue
                 if f:
                     rec = {"service": t["service"], "box": box, "failed_at": f["at"], "event": f["event"],
@@ -479,14 +488,28 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
                 miss.pop(t["service"], None)
                 waiting = True
                 continue
-            # a slow link fails a check now and then: only several in a row, with no bytes moving on the
-            # session's ssh, make a dead forward (the byte count is sampled on every miss, so it has a baseline)
+            # a slow link fails a check now and then: only several in a row make a dead forward (the session's byte
+            # count is sampled on every miss, so it has a baseline)
             m = miss.setdefault(t["service"], {"n": 0})
-            m["n"] += 1
-            busy = moving(t, platform, now, st, pol)
-            if m["n"] < pol["misses"]:
-                out.append(f"{t['service']}: port {', '.join(map(str, bad))} on {box} did not answer "
-                           f"(miss {m['n']} of {pol['misses']}); not restarted")
+            if "ports" not in m:   # a service-wide count written by an older watch seeds the currently bad ports
+                m["ports"] = {str(p): m.get("n", 0) for p in bad}
+            counts = m["ports"]
+            for p in t["ports"]:
+                if p in bad:
+                    counts[str(p)] = counts.get(str(p), 0) + 1
+                else:
+                    counts.pop(str(p), None)
+            m["n"] = max(counts.get(str(p), 0) for p in bad)
+            # the session's byte count includes its healthy forwards' traffic: it speaks for the failing ones only
+            # when no forward answers; otherwise the box's per-port check in release() decides alone
+            busy = moving(t, platform, now, st, pol) and set(t["ports"]) <= set(dead)
+            early = [p for p in bad if counts[str(p)] < pol["misses"]]
+            if early:
+                n = max(counts[str(p)] for p in early)
+                out.append(f"{t['service']}: port {', '.join(map(str, early))} on {box} did not answer "
+                           f"(miss {n} of {pol['misses']}); not restarted")
+            bad = [p for p in bad if counts[str(p)] >= pol["misses"]]
+            if not bad:
                 continue
             if busy:
                 if not m.get("kept"):
@@ -521,6 +544,7 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
     st["miss"] = {k: v for k, v in miss.items() if k in names}
     st["io"] = {k: v for k, v in st.get("io", {}).items() if k in names}
     st["unreachable"] = {k: v for k, v in off.items() if k in names and v}
+    st["unknown"] = {k: v for k, v in quiet.items() if k in names and v}
     # the fast window ends once every box answers and no service still fails (one held for its check to change aside)
     if not fast or not (any(t["box"] in boxes for t in ts) or waiting or any(not f.get("said") for f in st["fail"].values())):
         st.pop("fast_until", None)

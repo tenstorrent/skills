@@ -4101,7 +4101,6 @@ def test_the_daemon_leaves_a_push_batch_marker_to_the_batch(env, monkeypatch):
     failed would race the batch's last write, and its deploy would run again."""
     from ttp import locks, push
     p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
-    p.set_config("delivery.after_push", ["true"])
     marker = _batch_marker(p, [_entry(repo, "e1", {"f1.txt": "1\n"})])
     from ttp.project import write_json
     ap_lock = p.state / "locks" / "after_push:run-b1.0.lock"

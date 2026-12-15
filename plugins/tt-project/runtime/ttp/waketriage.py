@@ -100,9 +100,33 @@ def state(db, ids: list[int]) -> str:
     return "\n".join(lines)[:6000]
 
 
+def never_fold(evs: list[dict], cfg: dict) -> str | None:
+    """The first configured never-fold kind or exact source in these events, if any."""
+    from . import project
+    coordinator = cfg.get("coordinator") or {}
+    kinds_sources = set(project.DEFAULT_CONFIG["coordinator"]["wake_triage_never_fold"])
+    kinds_sources.update(coordinator.get("wake_triage_never_fold") or ())
+    return next((value for e in evs for value in (e.get("kind"), e.get("source"))
+                 if isinstance(value, str) and value in kinds_sources), None)
+
+
+def look_due(db, cfg: dict, now: float) -> bool:
+    """Whether a pending look is due now or within the current wake gap."""
+    from . import eventhold, looks
+    at = looks.next_at(db)
+    return at is not None and at <= now + eventhold.gap_s(cfg)
+
+
 def fold(db, cfg: dict, evs: list[dict], now: float, ask=None, haiku=None, buckets=None) -> tuple[bool, str]:
     """(True, log line) when this batch folds into the next wake, else (False, log line or "").
     `buckets`: the state folder while glm_quota_alt is on, so the chat ask skips empty quota buckets."""
+    if not evs:
+        return False, ""
+    protected_value = never_fold(evs, cfg)
+    if protected_value is not None:
+        return False, f"coordinator wake: {protected_value} is never folded, waking"
+    if look_due(db, cfg, now):
+        return False, "coordinator wake: a look is due within the wake gap, waking"
     injected = ask is not None
     fallback = not injected and fallback_on(cfg)
     ask = ask or (_haiku_ask(haiku) if fallback else functools.partial(babysit.ask, buckets=buckets))

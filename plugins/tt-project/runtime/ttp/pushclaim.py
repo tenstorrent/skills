@@ -348,11 +348,19 @@ def said_live(text: str) -> bool:
     return any(_claimed(text, m) for m in _LIVE_CLAIM.finditer(text or ""))
 
 
+def landed_live_claim(text: str) -> bool:
+    """Whether `text` joins a live claim to a landed, deployed, pushed or merged claim."""
+    return said_live(text) and (
+        any(_claimed(text, m) for m in _LANDED_VERB.finditer(text))
+        or any(m.group(0).lower() == "deployed" and _claimed(text, m) for m in _LIVE_CLAIM.finditer(text)))
+
+
 def _claimed(text: str, m) -> bool:
     """Match `m` of `text` is neither negated nor hedged inside it or just before it, nor a word in code."""
     from . import claimcheck
     return not (re.search(r"\b(?:not|never|n't)\b", m.group(0))
                 or _NEGATED.search(text[max(0, m.start() - NEG_WINDOW):m.start()])
+                or claimcheck._HEDGE.search(text[:m.start()])
                 or not claimcheck.claim_word(text, m.start(), m.end()))
 
 
@@ -379,15 +387,23 @@ def commit_state(p, repo, full: str, running: dict | None, fetches: dict | None 
         held = [_in_running(repo, sha, known) if known else None for sha in alts]
         if True in held:
             return "ok", f"in running {version}"
+        if None in held:
+            return "unverified", "not checked"
         if gone := next((h for h in held if isinstance(h, str)), ""):
             return "false", f"reverted by {gone[:10]}, not in running {version}"
-        return ("unverified", "not checked") if None in held else ("false", f"not in running {version}")
+        return "false", f"not in running {version}"
     target = _default(p, repo)
     if not target:
         return "skip", "no push branch"
     got = [landed.check(p, repo, sha, fetch=False) for sha in alts]
     if fetches is not None and all(rc == landed.NOT_YET for rc, _ in got):
-        if not (fetches.get(PREFETCHED) if p.db.conn.in_transaction else _fetch_cached(Path(repo), *target, fetches)):
+        if p.db.conn.in_transaction:
+            from .push import tracking_ref
+            fetched = fetches.get(PREFETCHED)
+            track = tracking_ref(target[0], target[1][len("refs/heads/"):])
+            if not fetched or fetched != _commit(repo, track):
+                return "unverified", "not checked: the push branch moved after its fetch"
+        elif not _fetch_cached(Path(repo), *target, fetches):
             return "unverified", "not checked: cannot fetch the push branch"
         got = [landed.check(p, repo, sha, fetch=False) for sha in alts]
     if any(rc == 0 for rc, _ in got):
@@ -399,26 +415,41 @@ def commit_state(p, repo, full: str, running: dict | None, fetches: dict | None 
     return "false", f"not on {short_ref(*target)}"
 
 
+def claim_states(p, repo, named: dict, running: dict | None, landed_fallback: bool = False,
+                 fetches: dict | None = None) -> list:
+    """commit_state for each named commit, skipping another repository's releases; when none can be
+    judged there, a landed claim still judges the push branch."""
+    def judged(release):
+        got = [(sha, *commit_state(p, repo, full, release, fetches)) for full, sha in named.items()]
+        return [g for g in got if g[1] != "skip"]
+    got = judged(running)
+    if not got and running is not None and landed_fallback:
+        got = judged(None)
+    return got
+
+
 def reply_footer(p, text: str, repo, running: dict | None = None, extra=()) -> str:
     """`text` exactly as written, plus at most one footer line: when the message says something is
     live or landed (any _LIVE_CLAIM or landed word, not negated), each commit it names that this
     repository holds is checked once by commit_state, model-free and with no fetch: against the
     running release (`running`: identity.running's receipt) with a live word, else the push
-    branch's local tracking ref. Each failing commit is an item "<sha> <commit_state's words>".
-    `extra`: further items for the same line (claimcheck's count). The footer is
-    "\n\nUnverified: " and the items comma-joined; no failure, no footer. Accepted gap: with both a
-    live and a landed word, every commit is held to the running release."""
+    branch's local tracking ref; claim_states applies claimcheck's landed fallback. Each failing
+    commit is an item "<sha> <commit_state's words>". `extra`: further items for the same line
+    (claimcheck's count). The footer is "\n\nUnverified: " and the items comma-joined; no failure,
+    no footer."""
     from . import landed
     text, items = text or "", list(extra)
     live = said_live(text)
     said = live or any(_claimed(text, m) for m in _LANDED_VERB.finditer(text))
-    seen = set()
+    named = {}
     for tok in landed._LITERAL_SHA.findall(text) if said else ():
         full = _commit(repo, tok)
-        if not full or full in seen:
+        if not full or full in named:
             continue   # another repository's commit, or one already checked
-        seen.add(full)
-        state, words = commit_state(p, repo, full, (running or {}) if live else None)
+        named[full] = tok
+    fallback = landed_live_claim(text)
+    got = claim_states(p, repo, named, (running or {}) if live else None, fallback)
+    for tok, state, words in got:
         if state in ("false", "unverified"):
             items.append(f"{tok} {words}")
     return text + "\n\nUnverified: " + ", ".join(items) if items else text

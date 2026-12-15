@@ -12,9 +12,10 @@ alike) and the GLM shell (glmenv.refusal) ask it. RULES, with the setting each r
   another user's job; scancel of another user's job (by id or -u); and scontrol update of a node's
   state are refused, also inside ssh to a login host (the same ssh runs the query there). -u $USER
   (or ${USER}, $LOGNAME, $(whoami)) is the caller; a job id squeue no longer knows has no live
-  holder. A submit (or an scontrol update of a job's ExcNodeList, NodeList, ReqNodeList or Partition) that may
-  start on a node running another user's job in a partition of lower PriorityTier whose PreemptMode is
-  cancel, requeue or suspend is refused too: Slurm would stop that job to start this one (the nodes
+  holder. scancel, scontrol hold, release or update of explicit job ids needs squeue to confirm every job is the
+  caller's (one that ended passes), and still PENDING for an update of ExcNodeList, NodeList, ReqNodeList or
+  Partition. Such an update, or a submit, that may start on a node running another user's job in a partition of
+  lower PriorityTier whose PreemptMode is cancel, requeue or suspend is refused too: Slurm would stop that job to start this one (the nodes
   are the -w list, else the partition's, minus --exclude; an sbatch script's #SBATCH -p/-w/-x lines
   count where the command line leaves them open, SBATCH_* environment variables are not read). Any other
   query that fails or times out refuses: the rule never guesses. Set guards.slurm to true on a project that
@@ -77,7 +78,9 @@ SRUN_VALUE_OPTS = set(
     "--threads --threads-per-core --time --time-min --tmp --tres-per-task --uid --wait --wckey".split())
 PREEMPT_MODES = ("cancel", "requeue", "suspend")
 JOB_UPDATE_KEYS = {"excnodelist": "exclude", "nodelist": "nodes", "reqnodelist": "nodes", "partition": "partition"}
-SCANCEL_VALUE_OPTS = {"-A", "-M", "-n", "-p", "-q", "-R", "-s", "-t", "-u", "-w"}
+SCANCEL_VALUE_OPTS = {"-A": "--account", "-M": "--clusters", "-n": "--name", "-p": "--partition",
+                      "-q": "--qos", "-R": "--reservation", "-s": "--signal", "-t": "--state",
+                      "-u": "--user", "-w": "--nodelist"}
 QUERY_TIMEOUT_S = 15
 CALLER = {"$USER", "${USER}", "$LOGNAME", "${LOGNAME}", "$(whoami)", "`whoami`", "$(id -un)", "`id -un`"}   # -u forms naming the caller
 CALLER_SUBST = re.compile(r"(?:-u\s*|--user[=\s]+)\$\((?:whoami|id -un)\)")   # unquoted: split off as "$"
@@ -207,11 +210,94 @@ def _slurm_calls(segments: list[list[str]]):
 
 def _query(prefix: list[str], script: str, env, cwd: str | None = None) -> str:
     argv = [*prefix, script] if prefix else ["sh", "-c", script]
-    got = subprocess.run(argv, capture_output=True, text=True, timeout=QUERY_TIMEOUT_S, env=dict(env),
-                         cwd=None if prefix else cwd)
+    try:
+        got = subprocess.run(argv, capture_output=True, text=True, timeout=QUERY_TIMEOUT_S, env=dict(env),
+                             cwd=None if prefix else cwd)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"{shlex.join(argv)} timed out after {QUERY_TIMEOUT_S}s") from e
     if got.returncode:
-        raise RuntimeError("query failed")
+        first = next((ln.strip() for ln in got.stderr.splitlines() if ln.strip()), "no stderr")
+        raise RuntimeError(f"{shlex.join(argv)} exited {got.returncode}: {first}")
     return got.stdout
+
+
+def _scancel_jobs(args: list[str]) -> list[str]:
+    """Positional job ids, excluding every option and its separated or attached value."""
+    jobs = []
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+        elif a in SCANCEL_VALUE_OPTS or a in SCANCEL_VALUE_OPTS.values():
+            skip = True
+        elif not a.startswith("-") and re.match(r"\d", a):
+            jobs.extend(a.split(","))
+    return jobs
+
+
+def _scancel_filtered(args: list[str]) -> bool:
+    """Whether a scancel call adds a selection beyond its explicit job ids and user."""
+    return any(_opt(args, short, long) for short, long in SCANCEL_VALUE_OPTS.items()
+               if (short, long) not in (("-s", "--signal"), ("-u", "--user")))
+
+
+def _scontrol_args(args: list[str]) -> list[str]:
+    """Action and operands after scontrol's global output options."""
+    while args and args[0] in ("-o", "--oneliner"):
+        args = args[1:]
+    return args
+
+
+def _job_mutation(prog: str, args: list[str]) -> list[str] | None:
+    """Explicit job ids of a mutation, or None when it names no positional job id."""
+    if prog == "scancel":
+        return _scancel_jobs(args) or None   # user/name/node filters keep their existing checks below
+    if prog != "scontrol":
+        return None
+    args = _scontrol_args(args)
+    action = args[0].lower() if args else ""
+    if action in ("hold", "release", "requeue", "requeuehold", "resume", "suspend", "top", "uhold"):
+        return [j for a in args[1:] for j in a.split(",")]
+    if action == "update" and not any(a.lower().startswith("nodename=") for a in args[1:]):
+        return [j for a in args[1:] if "=" in a and a.split("=", 1)[0].lower() in ("job", "jobid")
+                for j in a.split("=", 1)[1].split(",")]
+    return None
+
+
+def _job_rows(job: str, fmt: str) -> str:
+    """A shell read of one job's squeue rows in `fmt`; a job that ended prints nothing ('Invalid job id': no live
+    holder), any other failure fails the read with squeue's error on stderr."""
+    q = shlex.quote
+    return (f"{{ squeue -h -j {q(job)} -o {q(fmt)} 2>/dev/null || {{ e=$(squeue -h -j {q(job)} 2>&1 >/dev/null); "
+            f"case $e in *'Invalid job id'*) ;; *) echo \"${{e:-no stderr}}\" >&2; false ;; esac; }}; }}")
+
+
+def _refuse_foreign_jobs(prefix: list[str], jobs: list[str], pending: bool, env, cwd: str | None = None) -> str | None:
+    """None only when one queue read confirms every explicit target is the caller's job, and still PENDING when
+    `pending` (a placement update); a job that ended has no holder and passes unless `pending`."""
+    if not jobs or any(not re.fullmatch(r"\d+(?:_\d+)?", j) for j in jobs):
+        return "slurm_nodes (guards.slurm): a job mutation must name each of its jobs by a numeric id"
+    script = "id -un" + "".join(f" && echo @@ && {_job_rows(j, '%i|%u|%T')}" for j in jobs)
+    try:
+        me, *tables = (p.strip() for p in _query(prefix, script, env, cwd).split("@@"))
+        if len(tables) != len(jobs):
+            raise ValueError("the job read returned a wrong number of answers")
+        bad = []
+        for j, table in zip(jobs, tables):
+            # a row that is not `id|user|state` fails the unpacking: a ValueError, so the read refuses
+            rows = [(re.sub(r"\[|\]", "", i), owner, state) for i, owner, state in (ln.split("|") for ln in table.splitlines())]
+            if any(i != j and not i.startswith(f"{j}_") for i, _, _ in rows):
+                raise ValueError(f"the read of job {j} returned other jobs' rows")
+            if (pending and not rows) or any(owner != me or (pending and state != "PENDING") for _, owner, state in rows):
+                bad.append(j)
+        if bad:
+            mine = "the caller's PENDING jobs; only those may change where they run" if pending else \
+                "the caller's jobs; only those may be held, released, updated or cancelled"
+            return f"slurm_nodes (guards.slurm): jobs {', '.join(bad)} are not all {mine}"
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as e:
+        return (f"slurm_nodes (guards.slurm): the owner and state of jobs {', '.join(jobs)} could not be read, "
+                f"so the mutation is refused ({type(e).__name__}: {e})")
+    return None
 
 
 def _hostlist(spec: str) -> list[str]:
@@ -250,10 +336,13 @@ def _preempt_spec(prog: str, args: list[str]) -> dict | None:
         csv = lambda short, long: [x for v in _opt(args, short, long) for x in v.split(",")]   # noqa: E731
         return {"partition": csv("-p", "--partition"), "nodes": csv("-w", "--nodelist"), "exclude": csv("-x", "--exclude"),
                 "script": [a for a in args if prog == "sbatch" and not a.startswith("-")]}
+    if prog == "scontrol":
+        args = _scontrol_args(args)
     pairs = [(a.split("=", 1)[0].lower(), a.split("=", 1)[1]) for a in args if "=" in a]
-    sets = {JOB_UPDATE_KEYS[k]: v for k, v in pairs if k in JOB_UPDATE_KEYS}
+    # scontrol takes a key's leading letters (Exc=, Part=) for the key: any such prefix counts as the key
+    sets = {f: v for k, v in pairs for name, f in JOB_UPDATE_KEYS.items() if len(k) > 1 and name.startswith(k)}
     job = next((v for k, v in pairs if k in ("job", "jobid")), "")
-    if args[:1] == ["update"] and job and sets:
+    if args[:1] and args[0].lower() == "update" and job and sets:
         return {"job": job, **{k: v.split(",") for k, v in sets.items()}}
     return None
 
@@ -320,9 +409,10 @@ def _preempts(prefix: list[str], spec: dict, env, cwd: str | None = None) -> str
                 if here and user != me and int(parts[part]["PriorityTier"]) < tier \
                         and any(m in parts[part]["PreemptMode"].lower() for m in PREEMPT_MODES):
                     hit.setdefault(part, set()).update(here)
-    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError):
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError) as e:
         return ("slurm_nodes (guards.slurm): the partitions and running jobs could not be read, so whether this call would "
-                "preempt another user's job is unknown and it is refused; retry, or name nodes the queue can confirm")
+                "preempt another user's job is unknown and it is refused; retry, or name nodes the queue can confirm "
+                f"({type(e).__name__}: {e})")
     if hit:
         nodes = sorted(set().union(*hit.values()))
         return (f"slurm_nodes (guards.slurm): this job may start on nodes {', '.join(nodes)} where another user runs jobs in "
@@ -342,18 +432,14 @@ def _scancel_callers(command) -> bool | None:
     return all(found) if found else None
 
 
-def _slurm(command, segments, cfg, cwd, env) -> str | None:
+def _slurm_assigned(command, env) -> dict[tuple, list]:
+    """Each Slurm call's environment; an empty dict means the call may have cleared it."""
     from . import hook, pathguard
-    g = cfg.get("guards") or {}
-    if not g.get("slurm"):
-        return None
-    own = _scancel_callers(command)
-    calls = list(_slurm_calls(segments))
     raws = [r for r in hook._segments(str(command), strip=False) if r]
     # another command that names SLURM_JOB_ID (unset, export, declare, a bare assignment) may have dropped it
     base = {} if any("SLURM_JOB_ID" in " ".join(r) and os.path.basename((hook._strip_prefix(r) or [""])[0]) not in SLURM_PROGS
                      for r in raws) else env
-    assigned: dict[tuple, list] = {}   # per call of these words: its env ({}: it may have cleared it, so a job step is not known)
+    assigned: dict[tuple, list] = {}
     for raw in raws:
         words = hook._strip_prefix(raw)
         lead = raw[:len(raw) - len(words)]
@@ -362,18 +448,40 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
                    or any(re.fullmatch(r"-\w*c\w*", w) for w in after("exec"))   # bash's exec -c: an empty env
                    or any(os.path.basename(w) in ("sudo", "doas", "su") for w in lead))   # sudo's env reset
         assigned.setdefault(tuple(words), []).append({} if cleared else pathguard._assigned(raw, base))
+    return assigned
+
+
+def _slurm(command, segments, cfg, cwd, env) -> str | None:
+    g = cfg.get("guards") or {}
+    if not g.get("slurm"):
+        return None
+    own = _scancel_callers(command)
+    calls = list(_slurm_calls(segments))
+    assigned = _slurm_assigned(command, env)
     for prefix, words in calls:
         extra = sum(w == words for _, w in calls) > len(assigned.get(tuple(words), []))   # a nested call: its env is unknown
         prog, args = os.path.basename(words[0]), words[1:]
         if prog == "scontrol":
+            args = _scontrol_args(args)
+            if args and args[0].startswith("-"):
+                return (f"slurm_nodes (guards.slurm): scontrol global option {args[0]} is not recognized, "
+                        "so its action is unknown and the call is refused; use a supported invocation")
             low = [a.lower() for a in args]
             if low[:1] == ["update"] and any(a.startswith("nodename=") for a in low) and any(a.startswith("state=") for a in low):
                 return ("slurm_nodes (guards.slurm): scontrol update of a node's state changes it for every user; "
                         "leave node states to the cluster's admins")
         envs = [*assigned.get(tuple(words), [env]), *([{}] * extra)]
-        if not _starts_a_step(prog, args, prefix, envs) and (spec := _preempt_spec(prog, args)) \
-                and (why := _preempts(prefix, spec, env, cwd)):
+        targets = _job_mutation(prog, args)
+        if prog == "scancel" and targets is not None and _scancel_filtered(args):
+            return ("slurm_nodes (guards.slurm): scancel combines explicit job ids with other selection filters, "
+                    "so the whole selection is unknown; name only the jobs whose owner and state can be confirmed")
+        spec = _preempt_spec(prog, args)
+        if targets is not None and (why := _refuse_foreign_jobs(prefix, targets, prog == "scontrol" and bool(spec), env, cwd)):
             return why
+        specs = [{**spec, "job": job} for job in targets] if spec and targets else [spec]
+        for item in specs:
+            if item and not _starts_a_step(prog, args, prefix, envs) and (why := _preempts(prefix, item, env, cwd)):
+                return why
         if prog == "scontrol":
             continue
         queued = prog == "sbatch" and not any(a == "-I" or a.startswith("--immediate") for a in args)
@@ -381,26 +489,27 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         if prog == "scancel":
             users = [u for u in _opt(args, "-u", "--user")
                      if u not in CALLER and not (u == "$" and own)] + ["$"] * (own is False)
-            jobs = [a for i, a in enumerate(args) if re.match(r"\d", a) and (i == 0 or args[i - 1] not in SCANCEL_VALUE_OPTS)]
-            nodes = ""
+            jobs, nodes = [], ""
         else:
             users = []
             jobs = _opt(args, "", "--jobid") + [j for d in _opt(args, "-d", "--dependency") for j in re.findall(r":(\d+)", d)]
         if not nodes and not jobs and not users:
+            if prog == "scancel" and targets is None and not _opt(args, "-u", "--user"):
+                return ("slurm_nodes (guards.slurm): scancel must name explicit job ids or restrict its selection "
+                        "to the caller, so every selected job can be checked")
             continue
         q = shlex.quote
         script = "id -un && echo @@"
         if nodes:
             script += f" && squeue -h -w {q(nodes)} -o '%u %i' && echo @@ && sinfo -h -N -n {q(nodes)} -o '%N %T'"
         for j in jobs:
-            # a job that ended is no longer listed: squeue -j exits 1 with 'Invalid job id', no live holder
-            script += (f" && echo @@ && {{ squeue -h -j {q(j)} -o '%u %i' 2>/dev/null"
-                       f" || squeue -h -j {q(j)} 2>&1 | grep -q 'Invalid job id'; }}")
+            script += f" && echo @@ && {_job_rows(j, '%u %i')}"
         try:
             parts = _query(prefix, script, env, cwd).split("@@")
-        except (OSError, RuntimeError, subprocess.SubprocessError):
+        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
             return (f"slurm_nodes (guards.slurm): squeue or sinfo could not tell who holds {nodes or ', '.join(jobs or users)}, "
-                    "so the call is refused; name free nodes the queue can confirm, or let the scheduler pick")
+                    "so the call is refused; name free nodes the queue can confirm, or let the scheduler pick "
+                    f"({type(e).__name__}: {e})")
         me, rest = parts[0].strip(), parts[1:]
         node_jobs, states, job_rows = (rest[0], rest[1], rest[2:]) if nodes else ("", "", rest)
         rows = [ln.split() for part in (node_jobs, *job_rows) for ln in part.splitlines()]

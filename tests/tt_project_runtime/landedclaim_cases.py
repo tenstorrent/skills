@@ -35,9 +35,23 @@ def _claimcheck_setup(env, monkeypatch, landed=True, running=True):
     return p, repo, head, tid
 
 
+def _superseded_claim_setup(env, monkeypatch):
+    """A landed replacement for an off-branch commit, with the running release at the replacement."""
+    from ttp import identity
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    other = env["tmp"] / "other"
+    _commit(other, "old.txt", "old\n")
+    old = _git_out(other, "rev-parse", "HEAD")
+    _git_out(p.root, "fetch", "-q", str(other), f"{old}:refs/heads/old")
+    p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?)",
+           (tid, old, head, time.time()))
+    return p, repo, head, old, tid, identity.running(p.state, os.getpid())
+
+
 def test_a_named_commit_is_landed_and_live_while_its_task_is_still_pushing(env, monkeypatch):
     from ttp import claimcheck
     p, _repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    p.set_config("links.repo", "example-org/example-repo")
     for text in (f"Task #{tid}'s fix landed as commit {head[:10]}.",
                  f"Task #{tid}'s fix is now live on 1.2.3 (landed as commit {head[:10]})."):
         assert claimcheck.check(p, text) == (text, [], 0), text
@@ -52,6 +66,11 @@ def test_a_named_commit_is_landed_and_live_while_its_task_is_still_pushing(env, 
     from ttp import coordinator as coord
     coord.apply(p, [{"type": "reply", "text": "The service is live.", "chat": "c1"}], turn=1)
     assert p.db.one("SELECT text FROM messages WHERE direction='out'")["text"] == "The service is live."
+    both = f"Task #{tid} is running and commit {head[:10]} is live."
+    assert claimcheck.check(p, both)[1] == [(both, f"#{tid} is pushing")]
+    coord.apply(p, [{"type": "reply", "text": both, "chat": "c1"}], turn=2)
+    false = p.db.one("SELECT text FROM events WHERE kind=?", (claimcheck.KIND,))
+    assert false and f"#{tid} is pushing" in false["text"], false
 
 
 def test_a_named_commit_off_the_push_branch_is_false_even_when_the_task_is_done(env, monkeypatch):
@@ -71,17 +90,14 @@ def test_a_landed_commit_must_also_be_in_the_running_version_for_a_live_claim(en
     live_text = f"Task #{tid}'s fix is now live on 1.2.3 (commit {head[:10]})."
     assert claimcheck.check(p, live_text) == (
         live_text, [(live_text, f"{head[:10]} not in running 1.2.3")], 0)
+    (p.state / "heartbeat").unlink()
+    assert claimcheck.check(p, live_text) == (live_text, [], 1)
 
 
 def test_a_task_landing_record_can_supersede_the_named_commit(env, monkeypatch):
     from ttp import claimcheck
-    p, _repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    p, _repo, head, old, tid, _running = _superseded_claim_setup(env, monkeypatch)
     other = env["tmp"] / "other"
-    _commit(other, "old.txt", "old\n")
-    old = _git_out(other, "rev-parse", "HEAD")
-    _git_out(p.root, "fetch", "-q", str(other), f"{old}:refs/heads/old")
-    p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?)",
-           (tid, old, head, time.time()))
     text = f"Task #{tid}'s fix is live on 1.2.3 (landed as commit {old[:10]})."
     assert claimcheck.check(p, text) == (text, [], 0)
     _commit(other, "unrelated.txt", "unrelated\n")
@@ -90,6 +106,30 @@ def test_a_task_landing_record_can_supersede_the_named_commit(env, monkeypatch):
     text = f"Task #{tid}'s fix landed as commit {unrelated[:10]}."
     assert claimcheck.check(p, text)[1] == [(
         text, f"{unrelated[:10]} not on origin/proj")]
+
+
+def test_prerun_uses_the_superseding_commit_before_deciding_to_fetch(env, monkeypatch):
+    from ttp import claimcheck, pushclaim
+    p, _repo, _head, old, _tid, _running = _superseded_claim_setup(env, monkeypatch)
+    fetches = []
+    monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: fetches.append(a) or "")
+    text = f"Commit {old[:10]} landed."
+    act = {"type": "reply", "text": text}
+    fetched = claimcheck.prerun(p, [act])
+    assert fetches == [] and fetched is None and "_fetched" not in act
+    with p.db.tx():
+        assert claimcheck.check(p, text, fetched=fetched) == (text, [], 0)
+
+
+def test_an_unknown_superseding_commit_makes_a_reverted_alternative_unverified(env, monkeypatch):
+    from ttp import claimcheck, pushclaim
+    p, repo, head, old, _tid, running = _superseded_claim_setup(env, monkeypatch)
+    monkeypatch.setattr(pushclaim, "_in_running",
+                        lambda _repo, sha, _known: head if sha == old else None)
+    text = f"Commit {old[:10]} is live."
+    assert claimcheck.check(p, text)[1:] == ([], 1)
+    assert pushclaim.reply_footer(p, text, repo, running) == (
+        text + f"\n\nUnverified: {old[:10]} not checked")
 
 
 def test_a_reverted_commit_is_false_for_a_live_claim_naming_its_revert(env, monkeypatch):
@@ -106,8 +146,9 @@ def test_a_reverted_commit_is_false_for_a_live_claim_naming_its_revert(env, monk
 
 
 def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monkeypatch):
-    from ttp import claimcheck, pushclaim
+    from ttp import claimcheck, coordinator as coord, pushclaim
     p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    p.set_config("links.repo", "example-org/example-repo")
     _commit(repo, "remote.txt", "remote\n")
     remote = _git_out(repo, "rev-parse", "HEAD")
     _git_out(repo, "push", "-q", "origin", "HEAD:proj")
@@ -117,14 +158,55 @@ def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monk
     assert claimcheck.check(p, text) == (text, [], 0)
     _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
     act = {"type": "reply", "text": text}
-    claimcheck.prerun(p, [act])   # before the finish transaction
+    fetched = claimcheck.prerun(p, [act])   # before the finish transaction
     with p.db.tx():
-        assert claimcheck.check(p, text, fetched=act["_fetched"]) == (text, [], 0)
+        coord.apply(p, [act], fetched=fetched)
+    assert p.db.one("SELECT text FROM messages WHERE direction='out'")
+    assert not p.db.q("SELECT id FROM events WHERE kind=?", (claimcheck.KIND,))
     _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
     monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: "")
-    claimcheck.prerun(p, [act])   # its fetch fails: the stale local ref cannot call the landing false
+    fetched = claimcheck.prerun(p, [act])   # its fetch fails: the stale local ref cannot call the landing false
+    assert fetched == ""
     with p.db.tx():
-        assert claimcheck.check(p, text, fetched=act["_fetched"]) == (text, [], 1)
+        assert claimcheck.check(p, text, fetched=fetched) == (text, [], 1)
+
+
+def test_a_model_fetched_key_cannot_supply_prefetch_evidence(env, monkeypatch):
+    """Only prerun's return feeds apply: an action's own `_fetched` string is ignored."""
+    from ttp import claimcheck, coordinator as coord
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    p.set_config("links.repo", "example-org/example-repo")
+    text = f"Task #{tid}'s fix landed as commit {head[:10]}."
+    act = {"type": "reply", "text": text, "chat": "c1", "_fetched": head}
+    assert claimcheck.prerun(p, [act]) is None   # the named commit is already on the local ref
+    _git_out(repo, "update-ref", "refs/remotes/origin/proj", f"{head}^")
+    with p.db.tx():
+        coord.apply(p, [act])
+    assert p.db.one("SELECT text FROM messages WHERE direction='out'")
+    assert not p.db.q("SELECT id FROM events WHERE kind=?", (claimcheck.KIND,))
+
+
+def test_a_tracking_ref_that_moves_after_the_prefetch_is_unverified(env, monkeypatch):
+    from ttp import claimcheck
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    _commit(repo, "remote.txt", "remote\n")
+    remote = _git_out(repo, "rev-parse", "HEAD")
+    _git_out(repo, "push", "-q", "origin", "HEAD:proj")
+    _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
+    text = f"Task #{tid}'s fix landed as commit {remote[:10]}."
+    fetched = claimcheck.prerun(p, [{"type": "reply", "text": text}])
+    assert fetched == remote
+    _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
+    with p.db.tx():
+        assert claimcheck.check(p, text, fetched=fetched) == (text, [], 1)
+
+
+def test_a_named_landed_commit_without_a_push_branch_is_unverified(env, monkeypatch):
+    from ttp import claimcheck
+    p, _repo, head, tid = _claimcheck_setup(env, monkeypatch, landed=False)
+    p.set_config("delivery.push_branch", "")
+    text = f"Task #{tid}'s fix landed as commit {head[:10]}."
+    assert claimcheck.check(p, text) == (text, [], 1)
 
 
 def test_the_adjective_live_before_a_task_id_keeps_the_claim_about_it_checked(env, monkeypatch):
@@ -139,13 +221,7 @@ def test_the_adjective_live_before_a_task_id_keeps_the_claim_about_it_checked(en
 
 def test_the_reply_footer_and_the_claim_check_judge_a_commit_alike(env, monkeypatch):
     from ttp import claimcheck, identity, pushclaim
-    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
-    other = env["tmp"] / "other"
-    _commit(other, "old.txt", "old\n")
-    old = _git_out(other, "rev-parse", "HEAD")
-    _git_out(p.root, "fetch", "-q", str(other), f"{old}:refs/heads/old")
-    p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?)", (tid, old, head, time.time()))
-    running = identity.running(p.state, os.getpid())
+    p, repo, head, old, tid, running = _superseded_claim_setup(env, monkeypatch)
     for text in (f"Task #{tid}'s fix is live on 1.2.3 (commit {old[:10]}).", f"Task #{tid}'s fix landed as {old[:10]}."):
         assert claimcheck.check(p, text) == (text, [], 0), text
         assert pushclaim.reply_footer(p, text, p.root, running) == text, text
@@ -178,7 +254,8 @@ def test_a_text_naming_several_off_branch_commits_fetches_the_push_branch_once(e
     assert claimcheck.check(p, text)[1:] == ([], 3), "a fetch that cannot run is unverified, never false"
     with p.db.tx():   # the daemon's finish round: no fetch under the write lock, prerun's stands in
         assert claimcheck.check(p, text)[1:] == ([], 3), "no fetch before the transaction: unverified"
-        got = claimcheck.check(p, text, fetched=shas[0])[1]
+        tracking = _git_out(repo, "rev-parse", "origin/proj")
+        got = claimcheck.check(p, text, fetched=tracking)[1]
         footer = pushclaim.reply_footer(p, text, p.root)[len(text) + len("\n\nUnverified: "):]
     assert [why for _s, why in got] == footer.split(", ") == [f"{sha[:10]} not on origin/proj" for sha in shas]
 
@@ -211,7 +288,13 @@ def test_a_landed_and_live_line_under_another_repository_s_release_is_judged_on_
     _commit(repo, "off.txt", "off\n")
     off = _git_out(repo, "rev-parse", "HEAD")
     monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: _git_out(repo, "rev-parse", "origin/proj"))
-    assert len(claimcheck.check(p, f"Task #{tid}'s fix landed and is live as {off[:10]}.")[1]) == 1
+    for verb in ("landed", "deployed", "pushed", "merged"):
+        text = f"Task #{tid}'s fix {verb} and is live as {off[:10]}."
+        assert len(claimcheck.check(p, text)[1]) == 1
+        assert pushclaim.reply_footer(p, text, p.root, running) == (
+            text + f"\n\nUnverified: {off[:10]} not on origin/proj")
+    live_only = f"Task #{tid}'s fix is live as {off[:10]}."
+    assert claimcheck.check(p, live_only) == (live_only, [], 0)
 
 
 def test_a_summary_claiming_a_landing_the_push_branch_lacks_reads_not_landed(env, monkeypatch):
@@ -614,6 +697,7 @@ def test_a_commit_named_by_a_prefix_without_a_letter_is_never_checked(env, monke
 def test_a_message_with_no_live_or_landed_word_is_never_checked(env, monkeypatch):
     """No live/landed word: nothing is checked, even a commit the running release lacks; a
     negated word is no claim either."""
+    from ttp import claimcheck
     p, repo, head = _claim_replay_setup(env, monkeypatch, landed=True)
     side = _side(repo, head)
     running = {"version": "0.1.1", "commit": head}
@@ -621,8 +705,11 @@ def test_a_message_with_no_live_or_landed_word_is_never_checked(env, monkeypatch
                  f"The fix ({side[:10]}) is not live yet.",
                  f"The fix ({side[:10]}) is not deployed yet.",
                  f"It will be live after the restart ({side[:10]}).",
+                 f"Commit {side[:10]} should be live soon.",
+                 f"If commit {side[:10]} is live, restart it.",
                  "The project's GLM code route is back on since 10:30 PST."):
         assert _footer(p, text, running) == text, text
+        assert claimcheck.check(p, text) == (text, [], 0), text
 
 
 def test_a_landed_reply_is_checked_against_the_push_branch(env, monkeypatch):

@@ -6,16 +6,21 @@ from __future__ import annotations
 
 
 RG_FAKE_SSH = '#!/bin/bash\necho "$@" >> "$FAKE_SLURM/ssh.log"\neval "${@: -1}"\n'
-RG_FAKE_SQUEUE = ('#!/bin/sh\ncase "$*" in *" -j "*)\n'
+RG_FAKE_SQUEUE = ('#!/bin/sh\necho "$@" >> "$FAKE_SLURM/squeue.log"\ncase "$*" in *" -j "*)\n'
+                  '  [ -e "$FAKE_SLURM/jobs-timeout" ] && sleep 3\n'
                   '  [ -e "$FAKE_SLURM/gone" ] && { echo "slurm_load_jobs error: Invalid job id specified" >&2; exit 1; }\n'
                   '  [ -e "$FAKE_SLURM/jobs-broken" ] && { echo "slurm_load_jobs error: Unable to contact slurm controller" >&2; exit 1; }\n'
-                  '  cat "$FAKE_SLURM/job" ;; *"%N|%u|%P"*) cat "$FAKE_SLURM/running" ;; *) cat "$FAKE_SLURM/nodes" ;; esac\n')
-RG_FAKE_SCONTROL = ('#!/bin/sh\n[ -e "$FAKE_SLURM/scontrol-broken" ] && exit 1\n'
-                    'case "$*" in *"show partition"*) cat "$FAKE_SLURM/partitions" ;; *"show job"*) cat "$FAKE_SLURM/jobinfo" ;; esac\n')
+                  # the rows of job $3 (an array's tasks too) of the `id|user|state` file, in format $5
+                  '  awk -F"|" -v j="$3" -v f="$5" \'{i = $1; gsub(/[][]/, "", i)} i == j || index(i, j "_") == 1 '
+                  '{print (f == "%u %i") ? $2 " " $1 : $0}\' "$FAKE_SLURM/job" ;; *"%N|%u|%P"*) cat "$FAKE_SLURM/running" ;; *) cat "$FAKE_SLURM/nodes" ;; esac\n')
+RG_FAKE_SCONTROL = ('#!/bin/sh\necho "$@" >> "$FAKE_SLURM/scontrol.log"\n[ -e "$FAKE_SLURM/scontrol-broken" ] && exit 1\n'
+                    'case "$*" in *"show partition"*) cat "$FAKE_SLURM/partitions" ;;\n'
+                    '  *"show job"*) if [ -e "$FAKE_SLURM/jobinfo-$4" ]; then cat "$FAKE_SLURM/jobinfo-$4"; '
+                    'else cat "$FAKE_SLURM/jobinfo"; fi ;; esac\n')
 RG_PARTITIONS = ("PartitionName=shared Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL Default=YES\n"
                  "PartitionName=other Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL\n"
                  "PartitionName=mine Nodes=node[1-9] PriorityTier=2 PreemptMode=CANCEL\n")
-RG_FAKE_SINFO = '#!/bin/sh\n[ -e "$FAKE_SLURM/broken" ] && exit 1\ncat "$FAKE_SLURM/sinfo"\n'
+RG_FAKE_SINFO = '#!/bin/sh\necho "$@" >> "$FAKE_SLURM/sinfo.log"\n[ -e "$FAKE_SLURM/broken" ] && exit 1\ncat "$FAKE_SLURM/sinfo"\n'
 
 
 @pytest.fixture
@@ -88,15 +93,15 @@ def test_slurm_nodes_refuses_a_drained_node_and_another_users_job(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "sinfo").write_text("node8 drained\n")
     assert "node8" in _rg_deny("salloc -w node8", rule_home.work)
-    (rule_home.fake / "job").write_text("someone-else 5150\n")
+    (rule_home.fake / "job").write_text("5150|someone-else|RUNNING\n")
     assert "5150" in _rg_deny("srun --jobid 5150 nvidia-smi", rule_home.work)
 
 
 def test_slurm_nodes_lets_free_nodes_and_own_jobs_pass(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
-    (rule_home.fake / "nodes").write_text(f"{rule_home.me} 4412\n")
+    (rule_home.fake / "nodes").write_text(f"4412|{rule_home.me}|RUNNING\n")
     (rule_home.fake / "sinfo").write_text("node7 mixed\nnode9 idle\n")
-    (rule_home.fake / "job").write_text(f"{rule_home.me} 4412\n")
+    (rule_home.fake / "job").write_text(f"4412|{rule_home.me}|RUNNING\n")
     assert _rg_deny("srun -w node7,node9 hostname", rule_home.work) is None
     assert _rg_deny("srun --jobid=4412 hostname", rule_home.work) is None
     assert _rg_deny("sbatch job.sh", rule_home.work) is None   # the scheduler picks: nothing to ask
@@ -114,27 +119,114 @@ def test_slurm_nodes_lets_a_queue_only_sbatch_name_busy_nodes_only_when_the_proj
     for cmd in ("sbatch -I -w node8 job.sh", "sbatch --immediate -w node8 job.sh", "srun -w node8 hostname",
                 "salloc -w node8"):
         assert "4411" in _rg_deny(cmd, rule_home.work), cmd
-    (rule_home.fake / "job").write_text("someone-else 5150\n")
+    (rule_home.fake / "job").write_text("5150|someone-else|RUNNING\n")
     for cmd in ("sbatch -w node8 --dependency=afterok:5150 job.sh", "sbatch -d afterany:5150+5 job.sh",
                 "srun --jobid=5150 hostname"):
         assert "5150" in _rg_deny(cmd, rule_home.work), cmd
-    (rule_home.fake / "job").write_text(f"{rule_home.me} 4412\n")
+    (rule_home.fake / "job").write_text(f"4412|{rule_home.me}|RUNNING\n")
     assert _rg_deny("sbatch -w node8 --dependency=afterany:4412 job.sh", rule_home.work) is None
+
+
+def test_slurm_nodes_checks_the_owner_of_each_job_mutation_and_keeps_placement_updates_pending(rule_home, monkeypatch):
+    from ttp import ruleguard
+    rule_home.cfg["guards"] = {"slurm": True}
+    for name in ("ssh", "squeue", "sinfo", "scontrol"):
+        assert shutil.which(name) == str(rule_home.fake / "bin" / name)
+    job = rule_home.fake / "job"
+    (rule_home.fake / "jobinfo").write_text(f"JobId=4412 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) "
+                                            "ExcNodeList=(null)\n")
+    placements = ("scontrol update JobId=4412 ExcNodeList=node-a01", "scontrol UPDATE JobId=4412 ExcNodeList=node-a01",
+                  "scontrol -o update JobId=4412 ExcNodeList=node-a01", "scontrol update JobId=4412 NodeList=node-a01",
+                  "scontrol update JobId=4412 ReqNodeList=node-a01", "scontrol update JobId=4412 Partition=shared")
+    others = ("scontrol --oneliner hold 4412", "scontrol hold 4412", "scontrol release 4412",
+              "scontrol update JobId=4412 TimeLimit=30", "scancel 4412", "scancel -s9 4412", "scancel --signal=9 4412")
+    job.write_text(f"4412|{rule_home.me}|PENDING\n")
+    for cmd in placements + others:
+        for name in ("squeue", "scontrol", "sinfo"):
+            (rule_home.fake / f"{name}.log").unlink(missing_ok=True)
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+        assert "-h -j 4412 -o %i|%u|%T" in (rule_home.fake / "squeue.log").read_text(), cmd
+        assert (rule_home.fake / "scontrol.log").exists() == (cmd in placements), cmd   # only a placement reads partitions
+    # the caller's running job may be held, released, retimed or cancelled, but not moved
+    job.write_text(f"4412|{rule_home.me}|RUNNING\n")
+    for cmd in others:
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    for cmd in (*placements, "ssh login 'scontrol update JobId=4412 ExcNodeList=node-a01'"):
+        assert "PENDING" in _rg_deny(cmd, rule_home.work), cmd
+    job.write_text("4412|someone-else|PENDING\n")
+    for cmd in ("ssh login 'scontrol update JobId=4412 ExcNodeList=node-a01'", "ssh login 'scancel 4412'",
+                "scontrol -o update JobId=4412 TimeLimit=30", "scontrol --oneliner hold 4412", "scancel 4412"):
+        assert "4412" in _rg_deny(cmd, rule_home.work), cmd
+    job.write_text(f"4412|{rule_home.me}|PENDING\n4413|{rule_home.me}|RUNNING\n")
+    for cmd in ("scancel 4412 4413", "scancel 4412,4413", "scontrol hold 4412,4413"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    assert "4413" in _rg_deny("scontrol update JobId=4412,4413 ExcNodeList=node-a01", rule_home.work)
+    job.write_text(f"4412|{rule_home.me}|PENDING\n4413|someone-else|PENDING\n")
+    assert "4413" in _rg_deny("scancel 4412 4413", rule_home.work)
+    assert "someone-else" in _rg_deny("scancel 4412 -u someone-else", rule_home.work)
+    (rule_home.fake / "jobs-broken").write_text("")
+    (rule_home.fake / "squeue.log").unlink(missing_ok=True)
+    for cmd in ("scancel -n 4412", "scancel -n4412", "scancel --name 4412", "scancel --name=4412"):
+        assert "explicit job ids" in _rg_deny(cmd, rule_home.work), cmd
+    assert not (rule_home.fake / "squeue.log").exists()
+    for cmd in ("scancel 4412 -n shared-name", "scancel -n4412 4412", "scancel --name=shared-name 4412"):
+        assert "selection filters" in _rg_deny(cmd, rule_home.work), cmd
+    why = _rg_deny("scontrol release 4412", rule_home.work)
+    assert why and "exited 1" in why and "Unable to contact slurm controller" in why and "squeue -h -j 4412" in why
+    (rule_home.fake / "jobs-broken").unlink()
+    for rows in ("4412|x\n", f"4412|{rule_home.me}|PENDING|extra\n"):
+        job.write_text(rows)
+        assert "could not be read" in _rg_deny("scontrol hold 4412", rule_home.work), rows
+    job.write_text(f"4412_[1]|{rule_home.me}|PENDING\n")
+    assert _rg_deny("scancel 4412_1", rule_home.work) is None
+    job.write_text("4412_[1]|someone-else|PENDING\n")
+    assert "4412_1" in _rg_deny("scancel 4412_1", rule_home.work)
+    monkeypatch.setattr(ruleguard, "QUERY_TIMEOUT_S", 1)
+    (rule_home.fake / "jobs-timeout").write_text("")
+    why = _rg_deny("scontrol release 4412", rule_home.work)
+    assert why and "timed out" in why and "squeue -h -j 4412" in why
+    time.sleep(3)   # let the timed-out fake squeue child exit before the fixture checks its processes
 
 
 def test_slurm_nodes_refuses_scancel_of_another_users_job_and_node_state_updates(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
-    (rule_home.fake / "job").write_text("someone-else 5150\n")
+    (rule_home.fake / "job").write_text("5150|someone-else|PENDING\n5150_2|someone-else|PENDING\n")
     for cmd in ("scancel 5150", "ssh login 'scancel -s 9 5150'", "scancel --signal=TERM 5150_2"):
         assert "5150" in _rg_deny(cmd, rule_home.work), cmd
     assert "someone-else" in _rg_deny("scancel -u someone-else", rule_home.work)
-    (rule_home.fake / "job").write_text(f"{rule_home.me} 4412\n")
+    (rule_home.fake / "job").write_text(f"4412|{rule_home.me}|PENDING\n")
+    assert "node's state" in _rg_deny(
+        "scontrol hold 4412; scontrol update NodeName=node8 State=DRAIN Reason=x", rule_home.work)
     assert _rg_deny("scancel 4412", rule_home.work) is None
     assert _rg_deny(f"scancel -u {rule_home.me} -s 9", rule_home.work) is None
-    for cmd in ("scontrol update NodeName=node8 State=DRAIN Reason=x", "ssh login 'scontrol update nodename=node8 state=resume'"):
+    for cmd in ("scontrol update NodeName=node8 State=DRAIN Reason=x", "scontrol -o update NodeName=node8 State=DRAIN Reason=x",
+                "ssh login 'scontrol update nodename=node8 state=resume'",
+                "scontrol update JobId=4412 NodeName=node8 State=DRAIN Reason=x"):
         assert "node's state" in _rg_deny(cmd, rule_home.work), cmd
     assert _rg_deny("scontrol show node node8", rule_home.work) is None
     assert _rg_deny("scontrol update JobId=4412 TimeLimit=30", rule_home.work) is None
+
+
+def test_slurm_nodes_refuses_unrecognized_scontrol_global_options(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    job = rule_home.fake / "job"
+    for owner, state, cmd in (
+            ("someone-else", "PENDING", "scontrol -a update JobId=4412 ExcNodeList=node-a01"),
+            (rule_home.me, "RUNNING", "ssh login 'scontrol --future update JobId=4412 ExcNodeList=node-a01'"),
+            (rule_home.me, "PENDING", "scontrol -o --future hold 4412"),
+            (rule_home.me, "PENDING", "scontrol -a update NodeName=node8 State=DRAIN Reason=x"),
+            (rule_home.me, "PENDING", "ssh login 'scontrol --future update NodeName=node8 State=DRAIN Reason=x'")):
+        job.write_text(f"4412|{owner}|{state}\n")
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "global option" in why, cmd
+    for name in ("ssh", "squeue", "sinfo", "scontrol"):
+        assert not (rule_home.fake / f"{name}.log").exists()
+    job.write_text("5150|someone-else|PENDING\n")
+    for cmd in ("scancel -u $USER -- 5150", "scancel --verbose 5150", "scancel --name 5150 4412",
+                "scontrol --oneliner update JobId=5150 --future ExcNodeList=node-a01",
+                "ssh login 'scontrol hold 5150 --future'"):
+        assert _rg_deny(cmd, rule_home.work), cmd
+    assert _rg_deny("scancel", rule_home.work)
 
 
 def test_slurm_nodes_reads_user_variables_as_the_caller_and_an_ended_job_as_held_by_nobody(rule_home):
@@ -154,13 +246,14 @@ def test_slurm_nodes_reads_user_variables_as_the_caller_and_an_ended_job_as_held
         assert _rg_deny(cmd, rule_home.work), cmd
     assert _rg_deny("squeue -u $(whoami); scancel -u $(whoami) --name x", rule_home.work) is None
     (rule_home.fake / "gone").write_text("")
-    for cmd in ("scancel 7001", "ssh login 'scancel 7001'", "sbatch --dependency=afterany:7001 job.sh"):
+    for cmd in ("scancel 7001", "ssh login 'scancel 7001'", "scontrol hold 7001", "sbatch --dependency=afterany:7001 job.sh"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
+    assert "PENDING" in _rg_deny("scontrol update JobId=7001 ExcNodeList=node1", rule_home.work)   # nothing to move
     (rule_home.fake / "gone").unlink()
-    (rule_home.fake / "job").write_text("someone-else 5150\n")
+    (rule_home.fake / "job").write_text("5150|someone-else|PENDING\n")
     assert "5150" in _rg_deny("scancel 5150", rule_home.work)
     (rule_home.fake / "jobs-broken").write_text("")
-    assert "could not tell who holds 7001" in _rg_deny("scancel 7001", rule_home.work)
+    assert "could not be read" in _rg_deny("scancel 7001", rule_home.work)
 
 
 def test_slurm_nodes_refuses_when_the_queue_cannot_be_read(rule_home):
@@ -210,7 +303,7 @@ def test_slurm_nodes_reads_the_batch_scripts_own_sbatch_lines_and_an_all_partiti
 def test_slurm_nodes_lets_an_srun_job_step_pass_the_preemption_check(rule_home, monkeypatch):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "running").write_text("node3|someone-else|other\n")
-    (rule_home.fake / "job").write_text(f"{rule_home.me} 4412\n")
+    (rule_home.fake / "job").write_text(f"4412|{rule_home.me}|RUNNING\n")
     assert "node3" in _rg_deny("srun -p mine hostname", rule_home.work)   # a new job is still checked
     assert _rg_deny("srun --jobid 4412 -p mine hostname", rule_home.work) is None
     assert _rg_deny("srun --jobid=4412 -p mine hostname", rule_home.work) is None
@@ -232,14 +325,14 @@ def test_slurm_nodes_lets_an_srun_job_step_pass_the_preemption_check(rule_home, 
                 "sudo srun -p mine hostname",
                 'SLURM_JOB_ID=4412 srun -p mine hostname; bash -c "srun -p mine hostname"'):   # a cleared env or a nested call starts a job
         assert "node3" in _rg_deny(cmd, rule_home.work), cmd
-    (rule_home.fake / "job").write_text("someone-else 5150\n")
+    (rule_home.fake / "job").write_text("5150|someone-else|RUNNING\n")
     assert "5150" in _rg_deny("srun --jobid 5150 -p mine hostname", rule_home.work)   # the held-job check stays
 
 
 def test_slurm_nodes_reads_every_srun_value_option_before_jobid(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "running").write_text("node3|someone-else|other\n")
-    (rule_home.fake / "job").write_text(f"{rule_home.me} 4412\n")
+    (rule_home.fake / "job").write_text(f"4412|{rule_home.me}|RUNNING\n")
     for opt in ("--ntasks-per-node 4", "--mem-per-cpu 2G", "-C gpu", "--constraint gpu", "-G 2", "--gpus 2",
                 "--export ALL", "--cpu-bind none", "--time-min 5", "--tmp 10G"):
         assert _rg_deny(f"srun {opt} --jobid 4412 -p mine hostname", rule_home.work) is None, opt
@@ -282,8 +375,61 @@ def test_slurm_nodes_ignores_a_lower_tier_job_whose_partition_is_not_preempted(r
     assert _rg_deny("sbatch -p mine job.sh", rule_home.work) is None
 
 
+@pytest.mark.parametrize("action", ["hold", "uhold", "release", "requeue", "requeuehold", "suspend", "resume", "top"])
+def test_slurm_nodes_refuses_new_job_actions_on_another_users_job(rule_home, action):
+    from ttp import hook
+    rule_home.cfg["guards"] = {"slurm": True}
+    job = rule_home.fake / "job"
+    job.write_text("4412|someone-else|RUNNING\n")
+    cmd = f"scontrol {action} 4412"
+    out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(rule_home.work)})
+    decision = out["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny" and "4412" in decision["permissionDecisionReason"], cmd
+    why = _rg_deny(f"ssh login 'scontrol {action} 4412'", rule_home.work)
+    assert why and "4412" in why
+    job.write_text(f"4412|{rule_home.me}|RUNNING\n")
+    for cmd in (f"scontrol {action} 4412", f"ssh login 'scontrol {action} 4412'"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    job.write_text(f"4412|{rule_home.me}|RUNNING\n4413|someone-else|RUNNING\n")
+    for cmd in (f"scontrol {action} 4412,4413", f"ssh login 'scontrol {action} 4412,4413'"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "4413" in why, cmd
+    (rule_home.fake / "jobs-broken").write_text("")
+    why = _rg_deny(f"scontrol {action} 4412", rule_home.work)
+    assert why and "could not be read" in why and "exited 1" in why
+
+
+@pytest.mark.parametrize("cmd", [
+    "scontrol update JobId=77,78 Partition=mine",
+    "scontrol update JobId=77 JobId=78 Partition=mine",
+    "ssh login 'scontrol update JobId=77,78 Partition=mine'",
+])
+def test_slurm_nodes_checks_preemption_for_every_job_in_a_placement_update(rule_home, cmd):
+    from ttp import hook
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "job").write_text(f"77|{rule_home.me}|PENDING\n78|{rule_home.me}|PENDING\n")
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    safe = (f"JobId=77 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) "
+            "ExcNodeList=node[1-4]\n")
+    (rule_home.fake / "jobinfo").write_text(safe)   # the first job is harmless
+    (rule_home.fake / "jobinfo-77").write_text(safe)
+    (rule_home.fake / "jobinfo-78").write_text(
+        f"JobId=78 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) ExcNodeList=node[1-2]\n")
+    out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(rule_home.work)})
+    decision = out["hookSpecificOutput"]
+    why = decision["permissionDecisionReason"]
+    assert decision["permissionDecision"] == "deny" and "node3" in why and "--exclude" in why
+    log = (rule_home.fake / "scontrol.log").read_text()
+    assert "show job 77" in log and "show job 78" in log
+    (rule_home.fake / "jobinfo-78").write_text("")
+    out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(rule_home.work)})
+    decision = out["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny" and "could not be read" in decision["permissionDecisionReason"]
+
+
 def test_slurm_nodes_refuses_a_job_update_that_widens_onto_a_preemptable_node(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "job").write_text(f"77|{rule_home.me}|PENDING\n")
     (rule_home.fake / "running").write_text("node3|someone-else|other\n")
     (rule_home.fake / "jobinfo").write_text(f"JobId=77 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) "
                                             "ExcNodeList=node[1-4] Command=/bin/job.sh a=b\n")
@@ -291,6 +437,8 @@ def test_slurm_nodes_refuses_a_job_update_that_widens_onto_a_preemptable_node(ru
     assert why and "node3" in why and "--exclude" in why
     assert "node3" in _rg_deny("ssh login 'scontrol update JobId=77 ExcNodeList=node1,node2,node4'", rule_home.work)
     assert "node3" in _rg_deny("scontrol update job=77 Partition=mine ExcNodeList=", rule_home.work)
+    for cmd in ("scontrol update jobid=77 Exc=node[1-2]", "scontrol update jobid=77 Part=mine Exc="):   # scontrol's short keys
+        assert "node3" in _rg_deny(cmd, rule_home.work), cmd
     assert _rg_deny("scontrol update jobid=77 ExcNodeList=node[1-4]", rule_home.work) is None   # narrowing keeps node3 out
     assert _rg_deny("scontrol update jobid=77 TimeLimit=10", rule_home.work) is None   # sets none of the fields
     assert _rg_deny("scontrol update jobid=77 Partition=other ExcNodeList=", rule_home.work) is None   # a same-tier partition
@@ -302,9 +450,10 @@ def test_slurm_nodes_refuses_a_job_update_that_widens_onto_a_preemptable_node(ru
 def test_slurm_nodes_refuses_a_preemption_check_the_cluster_cannot_answer(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "scontrol-broken").write_text("")
+    (rule_home.fake / "job").write_text(f"77|{rule_home.me}|PENDING\n")
     for cmd in ("sbatch -p mine job.sh", "scontrol update jobid=77 ExcNodeList=node1"):
         why = _rg_deny(cmd, rule_home.work)
-        assert why and "could not be read" in why, (cmd, why)
+        assert why and "could not be read" in why and "exited 1" in why and "no stderr" in why, (cmd, why)
     (rule_home.fake / "scontrol-broken").unlink()
     (rule_home.fake / "running").write_text("node3|someone-else|gone\n")   # a partition the table lacks
     assert "could not be read" in _rg_deny("sbatch -p mine job.sh", rule_home.work)

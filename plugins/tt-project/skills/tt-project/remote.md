@@ -46,15 +46,16 @@
 - Self-heal watch: `ttp bridge setup` (and every refresh) installs one watcher per workstation
   (launchd every 30 s and on a network change on macOS, a systemd user timer every 30 s on Linux)
   running `ttp bridge watch`. Each pass logs in once per box and checks every forwarded port end
-  to end (it reads the first byte the far service sends, so a watched port must speak first, like
-  sshd). A dead port on a service meant to run gets the same cleanup (only this account's sshd
+  to end (it requires a valid SSH banner, so a watched port must speak first, like sshd). Each forward
+  has its own consecutive-failure count. A dead port on a service meant to run gets the same cleanup (only this account's sshd
   session holding exactly that port, TERM then KILL; a listener `ss` hides is left alone and
   reported as an owner that cannot be identified, no other session is paused or signalled), then a
   restart (`launchctl kickstart -k` / `systemctl --user restart`, after `reset-failed` for a unit
   whose start limit was hit), paced 0, 60, 120, 300 s apart. A forward whose target does not
   answer from this computer is left alone (logged once; nothing ended or restarted); once it
   answers again, a port that still fails gets one restart, even while the session's other ports
-  answer (a session rebuilt while the target was off can stay broken for it). An
+  answer (a session rebuilt while the target was off can stay broken for it). Status reports each
+  forward's banner state and distinguishes tunnel failure from a far side unreachable from the bridge. An
   unreachable box is never left to a network change alone: it is checked again within 30-60 s, each
   attempt is logged, and its bridge services are restarted at most once per the same 0/60/120/300 s
   pace (each restart re-reads the ssh route and jump hosts and resolves the name again). A box

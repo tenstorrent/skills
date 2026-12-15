@@ -367,6 +367,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     # oldest event is wake_triage_hold_max_s old (waketriage.py).
                     "wake_triage": True,
                     "wake_triage_max_s": 1800, "wake_triage_hold_max_s": 14400,
+                    # These event kinds and exact event sources always wake. A project's list adds to
+                    # these defaults; use watcher:<name> to protect one watcher's observations.
+                    "wake_triage_never_fold": [
+                        "upstream_note", "task_done", "task_failed", "task_changes_needed",
+                        "task_cancelled", "cancelled_but_done", "reply_due", "stall",
+                    ],
                     # Without a chat provider, Claude Haiku (low effort, no tools) decides instead.
                     "wake_triage_fallback": True,
                     # High events within this long after the turn high events woke (from its end) start

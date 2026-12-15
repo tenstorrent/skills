@@ -13,7 +13,7 @@ from pathlib import Path
 from . import budget as bud
 from . import chaincap, conflictfix, ctxblock, overlap, relay, replymsg, settinghold, settled, taskfacts, tierfloor, timefmt, \
     untrusted
-from . import codearm, costlevers, knownpaths, preempt, route, sidefx, spans, specfold, streamguard
+from . import codearm, costlevers, jobscale, knownpaths, preempt, route, sidefx, spans, specfold, streamguard
 from .db import continues_id, load_result
 from .hook import unread_update
 from .ponytail import pinned, skill_file
@@ -1137,6 +1137,7 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
               "`ttp push --own` publishes only onto a branch the remote already has)")
            if own_push(cfg) != "on" and delivery.get("own_push") is not None else "") + "\n"
         f"{history}\n## Spec\n{specfold.for_prompt(p.state, task)}\n",
+        *([jobscale.RULE] if jobscale.needs_measurement_cost_check(task) else []),
         replymsg.prompt_block(dict(task)),
         settled.prompt_block(p, dict(task)),
         taskfacts.prompt_block(p, dict(task)),
@@ -1488,6 +1489,7 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
     daemon): what happened, what is gone, what changed since, then the pointer back at the restrictions
     (worker_system(), which holds them, comes with it again). The session already holds the task and its
     own work."""
+    rule = jobscale.RULE if jobscale.needs_measurement_cost_check(task) else ""
     at = lost.get("ended")
     when = timefmt.long(at, timefmt.home(p)) if isinstance(at, (int, float)) else "recently"
     if lost.get("cause") == "dry_run":   # its hand-off stands but its on_pass_cmd cannot run (onpassdry)
@@ -1503,7 +1505,7 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
         if changed := _resume_spec_update(p, task, lost):
             text += ("\nUpdate for your task from the project coordinator. Where it differs from the spec, it wins:\n"
                      + changed + "\n")
-        return "\n\n".join(x for x in (text, restrictions_pointer(p)) if x.strip())
+        return "\n\n".join(x for x in (text, rule, restrictions_pointer(p)) if x.strip())
     if lost.get("cause") == "handoff":   # it ended without a hand-off the daemon takes (Daemon._handoff_resume)
         text = (f"# Continue task #{task['id']}: {task['title']}\n"
                 f"Your run ended, but {lost.get('handoff')}\n"
@@ -1517,7 +1519,7 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
         if changed := _resume_spec_update(p, task, lost):
             text += ("\nUpdate for your task from the project coordinator. Where it differs from the spec, it wins:\n"
                      + changed + "\n")
-        return "\n\n".join(x for x in (text, restrictions_pointer(p)) if x.strip())
+        return "\n\n".join(x for x in (text, rule, restrictions_pointer(p)) if x.strip())
     why = {"reboot": "the host rebooted", "sleep": "the host slept",
            "network": "the network went away", "crash": "its process died without a result (a crash)",
            "auth": "its provider's login failed; a login check has passed since",
@@ -1544,4 +1546,4 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
     if update:
         text += ("\nUpdate for your task from the project coordinator. Where it differs from the spec, it wins:\n"
                  + "\n".join(update) + "\n")
-    return "\n\n".join(x for x in (text, restrictions_pointer(p)) if x.strip())
+    return "\n\n".join(x for x in (text, rule, restrictions_pointer(p)) if x.strip())

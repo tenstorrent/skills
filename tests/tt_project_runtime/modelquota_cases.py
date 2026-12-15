@@ -790,7 +790,7 @@ def test_model_quota_coordinator_wake_triage_skips_an_empty_bucket_while_the_fla
     for n, (buckets, want) in enumerate(((None, _RT_MODEL), (p.state, "alt-a"))):
         now = time.time()
         p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(?,?,?,?,?,?)",
-               (now, "test", "task_done", "normal", f"done {n}", "queued"))
+               (now, "test", "observation", "normal", f"routine {n}", "queued"))
         ev = dict(p.db.one("SELECT * FROM events ORDER BY id DESC LIMIT 1"))
         assert waketriage.fold(p.db, d.cfg, [ev], now, buckets=buckets)[0] and asked[-1] == want, asked
     assert d._quota_on(), "the daemon passes the state folder only while the flag is on"

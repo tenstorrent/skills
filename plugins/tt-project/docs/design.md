@@ -63,7 +63,10 @@ disk untouched, with no migration; nothing else is reclaimed by check recovery.
    (dispatch starts ready work without a model run meanwhile), and before that wake the watcher model
    (`babysit.ask`, target coordinator; without a chat provider Claude Haiku at low effort, on by default, off with
    `ttp config <project> coordinator.wake_triage_fallback false`, booked as `haiku:wake_decision`; it never answers in the coordinator's place) may fold it into the next wake: the events stay queued and ride
-   the next digest, at most `coordinator.wake_triage_max_s` (1800 s); a watcher error wakes and logs
+   the next digest, at most `coordinator.wake_triage_max_s` (1800 s). Actionable event kinds (upstream
+   notes, task results, replies due and stalls), sources listed in `coordinator.wake_triage_never_fold`
+   (which adds to those defaults, including exact `watcher:<name>` sources), and batches with a look due
+   within the wake gap always wake. A watcher error wakes and logs
    (eventhold.gap_until, waketriage.py). A ride-along event (data flag `ride_along`: a forgotten
    `continue:` follow-up, a repeat block of a non-urgent task) starts no turn alone: it joins the
    next turn something else starts, or starts one an hour after it was raised. It stays queued

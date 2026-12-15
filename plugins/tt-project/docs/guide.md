@@ -2857,7 +2857,21 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   lock and the wait that breaks the order; a lock wrapper outside `ttp lock` is invisible to it
   (skill reference resource-locks.md). Config `device.locks` (opt-in) names one device by several names: all share the first name's lock and pause, tasks that use one
   get the `needs_device` label, and at most `device.max_tasks` of them run at once (default: one per device resource the
-  project has, at most `budget.max_parallel_workers`, at least 2; a set value is kept). A worker starts
+  project has, at most `budget.max_parallel_workers`, at least 2; a set value is kept).
+
+- Before planning or repeating a measurement, decide what evidence would change the decision.
+  Reuse matching outputs and time the smallest faithful test. Count all repeats, even in parallel.
+  For example, compare saved tensors at the first divergent layer before rendering a whole clip.
+  A final playback check may still need the full duration.
+- Before the first local or remote `ttp detach` launch in a measurement run, record the comparison
+  in a progress note. This applies to `long_job:` tasks and tasks with a `cells:` list, except
+  ordinary code tests, questions and reviews. For example, use
+  `ttp note "scale: 30s vs 26h | replay one layer | expand only if the error first appears later"`.
+  Estimate the pilot and total times in s, m, h or d. For an unknown cost, estimate the bounded
+  pilot alone first. Reassess with measured cost before expanding. The launcher checks the two
+  estimates and the presence of a probe and decision rule. The worker judges whether the condition
+  holds. If the note is missing, write it and retry. Status probes and running jobs are unaffected.
+- A worker starts
   a long job with `ttp detach <name> -- <command>`; a run that ends without a hand-off, or waiting
   without a `retry_when`, then waits on `ttp detach --check`, which exits 0 once each job wrote exit
   code 0, 4 once all ended but one wrote another exit code or is gone without one (it prints `job
@@ -4043,7 +4057,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   `delivery.post_land_checks` runs the slower tests after landing, so nothing lands without its push
   checks passing. A change only the full suite covers adds the tests it can place,
   and the scope line ends `; the push batch runs the rest: <reasons>`. With the push queue off a
-  task's checks narrow and widen as before. Each checks run records its wall and CPU seconds
+  task's checks narrow and widen as before. A post-landing suite the wall cap or a stall ended is run once
+  more (through the load gate and spill hosts again), then reported as not run, never as passed. Each checks run records its wall and CPU seconds
   (`wall_s`, `cpu_s`) in `checks.json`; `ttp stats <name> --landing` shows per day the test runs and
   full suites, CPU-hours and $ per landed change, and approved to landed (median and p90), then over
   the last 24 h and 7 d the booked spend over the commits landed on the push branch (merges and
@@ -5082,17 +5097,21 @@ Workers can read Slack links you paste, using your Slack connector if you have o
   - The watcher never takes a slow link for a dead one. `ttp bridge watch` (every 30 s) checks each box's
     forwarded ports in one login. Its probe's time limit is five times the slowest of the last eight
     check logins' round trips, within `health.probe_floor_s` (6) and `health.probe_cap_s` (30) seconds.
-    A session is restarted only after `health.misses` (3, at least 2) checks in a row failed, never on one; an
-    answering check starts the count over. A box that cannot be reached counts the same way. A session
-    whose ssh moved more than a keepalive's bytes in the last `health.active_s` (60) seconds is never
-    restarted: the watcher reads the ssh process's byte count (Linux `/proc`, macOS `nettop`; unknown counts
+    Each forward must return a valid SSH banner, not merely accept a connection. A session is restarted only
+    after one forward fails `health.misses` (3, at least 2) checks in a row, never on one; an answering check
+    starts that forward's count over. A box that cannot be reached counts the same way. A session none of
+    whose forwards answers and whose ssh moved more than a keepalive's bytes in the last `health.active_s` (60)
+    seconds is not restarted (with some forwards answering, that count includes their traffic, so only the
+    box-side check below decides; the restart also cuts their open connections): the watcher reads the ssh process's byte count (Linux `/proc`, macOS `nettop`; unknown counts
     as moving), and the box-side cleanup (the relay's too) leaves a session whose established connections
     through the forwarded ports moved data that recently (`ss`; a flow under 4 KB in all, such as a probe or a
     client retrying a dead forward, does not count; without `ss`, or with one that prints no byte counts, the
     cleanup works as before). The first sample of a new ssh counts as moving, so recovery after a network change
     can take up to a minute.
     Each restart is one JSON line in `bridge-restarts.log` (time, service, box, reason, round trip seen,
-    probe limit), and `ttp bridge status` shows the restarts of the last hour with the latest reason.
+    probe limit), and `ttp bridge status` shows the restarts of the last hour with the latest reason. Its
+    per-forward banner state distinguishes a tunnel failure from `far side unreachable from the bridge`;
+    an indeterminate destination probe is reported as unknown rather than either failure.
   - Bridge sessions and kept tunnels wait a random 0-60 s before ssh on each restart by launchd or
     systemd, so many reconnecting after a wake do not trip the host's sshd `MaxStartups`; the start
     that installs or restarts one does not wait. `ttp setup` and the upgrade add the wait to
