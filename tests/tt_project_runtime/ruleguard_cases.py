@@ -7,6 +7,7 @@ from __future__ import annotations
 
 RG_FAKE_SSH = '#!/bin/bash\necho "$@" >> "$FAKE_SLURM/ssh.log"\neval "${@: -1}"\n'
 RG_FAKE_SQUEUE = ('#!/bin/sh\necho "$@" >> "$FAKE_SLURM/squeue.log"\ncase "$*" in *" -j "*)\n'
+                  '  [ -e "$FAKE_SLURM/jobs-timeout" ] && sleep 16\n'
                   '  [ -e "$FAKE_SLURM/gone" ] && { echo "slurm_load_jobs error: Invalid job id specified" >&2; exit 1; }\n'
                   '  [ -e "$FAKE_SLURM/jobs-broken" ] && { echo "slurm_load_jobs error: Unable to contact slurm controller" >&2; exit 1; }\n'
                   '  cat "$FAKE_SLURM/job" ;; *"%N|%u|%P"*) cat "$FAKE_SLURM/running" ;; *) cat "$FAKE_SLURM/nodes" ;; esac\n')
@@ -129,8 +130,9 @@ def test_slurm_nodes_allows_only_own_pending_job_mutations(rule_home):
     job = rule_home.fake / "job"
     job.write_text(f"4412|{rule_home.me}|PENDING\n")
     for cmd in ("scontrol update JobId=4412 ExcNodeList=node-a01", "scontrol UPDATE JobId=4412 ExcNodeList=node-a01",
-                "scontrol hold 4412", "scontrol release 4412", "scancel 4412", "scancel -n4412 4412",
-                "scancel --name=4412 4412"):
+                "scontrol update JobId=4412 NodeList=node-a01", "scontrol update JobId=4412 ReqNodeList=node-a01",
+                "scontrol update JobId=4412 Partition=shared", "scontrol hold 4412", "scontrol release 4412",
+                "scancel 4412", "scancel -s9 4412", "scancel --signal=9 4412"):
         for name in ("squeue", "scontrol", "sinfo"):
             (rule_home.fake / f"{name}.log").unlink(missing_ok=True)
         assert _rg_deny(cmd, rule_home.work) is None, cmd
@@ -157,8 +159,11 @@ def test_slurm_nodes_allows_only_own_pending_job_mutations(rule_home):
     (rule_home.fake / "jobs-broken").write_text("")
     (rule_home.fake / "squeue.log").unlink(missing_ok=True)
     for cmd in ("scancel -n 4412", "scancel -n4412", "scancel --name 4412", "scancel --name=4412"):
-        assert _rg_deny(cmd, rule_home.work) is None, cmd
+        assert "explicit job ids" in _rg_deny(cmd, rule_home.work), cmd
     assert not (rule_home.fake / "squeue.log").exists()
+    job.write_text(f"4412|{rule_home.me}|PENDING\n5150|someone-else|PENDING\n")
+    for cmd in ("scancel 4412 -n shared-name", "scancel -n4412 4412", "scancel --name=shared-name 4412"):
+        assert "selection filters" in _rg_deny(cmd, rule_home.work), cmd
     (rule_home.fake / "jobs-broken").unlink()
     job.write_text(f"4412|{rule_home.me}|PENDING\n")
     assert "4413" in _rg_deny("scancel 4412 4413", rule_home.work)
@@ -168,6 +173,15 @@ def test_slurm_nodes_allows_only_own_pending_job_mutations(rule_home):
     (rule_home.fake / "jobs-broken").write_text("")
     why = _rg_deny("scontrol release 4412", rule_home.work)
     assert why and "exited 1" in why and "Unable to contact slurm controller" in why and "squeue -h -j 4412" in why
+    (rule_home.fake / "jobs-broken").unlink()
+    job.write_text(f"4412_[1]|{rule_home.me}|PENDING\n")
+    assert _rg_deny("scancel 4412_1", rule_home.work) is None
+    job.write_text("4412_[1]|someone-else|PENDING\n")
+    assert "4412_1" in _rg_deny("scancel 4412_1", rule_home.work)
+    (rule_home.fake / "jobs-timeout").write_text("")
+    why = _rg_deny("scontrol release 4412", rule_home.work)
+    assert why and "timed out" in why and "squeue -h -j 4412" in why
+    time.sleep(2)   # let the timed-out fake squeue child exit before the fixture checks its processes
 
 
 def test_slurm_nodes_refuses_scancel_of_another_users_job_and_node_state_updates(rule_home):

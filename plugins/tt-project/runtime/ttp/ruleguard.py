@@ -77,9 +77,9 @@ SRUN_VALUE_OPTS = set(
     "--threads --threads-per-core --time --time-min --tmp --tres-per-task --uid --wait --wckey".split())
 PREEMPT_MODES = ("cancel", "requeue", "suspend")
 JOB_UPDATE_KEYS = {"excnodelist": "exclude", "nodelist": "nodes", "reqnodelist": "nodes", "partition": "partition"}
-SCANCEL_VALUE_OPTS = {"-A", "-M", "-n", "-p", "-q", "-R", "-s", "-t", "-u", "-w",
-                      "--account", "--clusters", "--name", "--partition", "--qos", "--reservation",
-                      "--signal", "--state", "--user", "--nodelist"}
+SCANCEL_VALUE_OPTS = {"-A": "--account", "-M": "--clusters", "-n": "--name", "-p": "--partition",
+                      "-q": "--qos", "-R": "--reservation", "-s": "--signal", "-t": "--state",
+                      "-u": "--user", "-w": "--nodelist"}
 QUERY_TIMEOUT_S = 15
 CALLER = {"$USER", "${USER}", "$LOGNAME", "${LOGNAME}", "$(whoami)", "`whoami`", "$(id -un)", "`id -un`"}   # -u forms naming the caller
 CALLER_SUBST = re.compile(r"(?:-u\s*|--user[=\s]+)\$\((?:whoami|id -un)\)")   # unquoted: split off as "$"
@@ -227,11 +227,17 @@ def _scancel_jobs(args: list[str]) -> list[str]:
     for a in args:
         if skip:
             skip = False
-        elif a in SCANCEL_VALUE_OPTS:
+        elif a in SCANCEL_VALUE_OPTS or a in SCANCEL_VALUE_OPTS.values():
             skip = True
         elif not a.startswith("-") and re.match(r"\d", a):
             jobs.extend(a.split(","))
     return jobs
+
+
+def _scancel_filtered(args: list[str]) -> bool:
+    """Whether a scancel call adds a selection beyond its explicit job ids and user."""
+    return any(_opt(args, short, long) for short, long in SCANCEL_VALUE_OPTS.items()
+               if (short, long) not in (("-s", "--signal"), ("-u", "--user")))
 
 
 def _job_mutation(prog: str, args: list[str]) -> list[str] | None:
@@ -260,7 +266,7 @@ def _own_pending(prefix: list[str], jobs: list[str], env, cwd: str | None = None
         if len(rows) != len(set(jobs)):
             raise ValueError("the job read returned missing or duplicate rows")
         try:
-            found = {job: (owner, state) for job, owner, state in rows}
+            found = {re.sub(r"_\[(\d+)\]$", r"_\1", job): (owner, state) for job, owner, state in rows}
         except ValueError as e:
             raise ValueError("the job read returned malformed rows") from e
         if set(found) != set(jobs):
@@ -434,6 +440,9 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
                         "leave node states to the cluster's admins")
         envs = [*assigned.get(tuple(words), [env]), *([{}] * extra)]
         targets = _job_mutation(prog, args)
+        if prog == "scancel" and targets is not None and _scancel_filtered(args):
+            return ("slurm_nodes (guards.slurm): scancel combines explicit job ids with other selection filters, "
+                    "so the whole selection is unknown; name only the jobs whose owner and state can be confirmed")
         if targets is not None and (why := _own_pending(prefix, targets, env, cwd)):
             return why
         if targets is not None and prog == "scontrol":
@@ -454,6 +463,9 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
             users = []
             jobs = _opt(args, "", "--jobid") + [j for d in _opt(args, "-d", "--dependency") for j in re.findall(r":(\d+)", d)]
         if not nodes and not jobs and not users:
+            if prog == "scancel" and targets is None and not _opt(args, "-u", "--user"):
+                return ("slurm_nodes (guards.slurm): scancel must name explicit job ids or restrict its selection "
+                        "to the caller, so every selected job can be checked")
             continue
         q = shlex.quote
         script = "id -un && echo @@"
