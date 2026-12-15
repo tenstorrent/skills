@@ -652,6 +652,28 @@ def guarded_tmp() -> str:
         return ""
 
 
+def probe_wrap(host: str, wrap: tuple[str, ...], build: bool) -> dict:
+    """Probe a host-side spill wrapper through the existing health path, before any tree copy. A wrapper
+    relative to the project cannot be probed until that project is copied."""
+    if not wrap or ("/" in wrap[0] and not wrap[0].startswith(("/", "~"))):
+        return {}
+    from . import spillhealth
+    return spillhealth.check(host, list(wrap), build)
+
+
+def _wrap_fact(spill: str, host: str, missing: bool) -> None:
+    """Keep at most one machine condition for a host-side wrapper missing on `host`; recovery clears it."""
+    from . import machine_ledger
+    text = "the checks spill wrapper is missing or not executable"
+    key = f"{host}:held"
+    current = machine_ledger.conditions().get(key) or {}
+    mine = current.get("text") == text
+    if missing and not current:
+        machine_ledger.report(Path(spill).name, host, "held", text)
+    elif not missing and mine:
+        machine_ledger.report(Path(spill).name, host, "held", cleared=True)
+
+
 def main(args: list[str]) -> int:
     if scratch := guarded_tmp():
         tempfile.tempdir = scratch   # this check's temporary files, in a folder the run's guard lets it write in
@@ -697,6 +719,21 @@ def main(args: list[str]) -> int:
     # long run starts only where the list still allows it (the fault reruns it elsewhere).
     if spill and (why := checkspill.off_list(spill, host) or checkspill.yield_why(spill, host, log=True)):
         return _fault(host, why)
+    if spill and wrap and (probe := probe_wrap(host, wrap, build)):
+        if probe["state"] == "busy":
+            _wrap_fact(spill, host, False)
+            return _fault(host, f"the spill wrapper {wrap[0]!r} refused the run there {WRAP_SETTING} (exit "
+                                f"{FAULT_RC} and {WRAP_REFUSED_ENV}), so the check did not run there")
+        if probe["state"] == "fail":
+            missing = "spill wrapper is missing" in probe.get("why", "")
+            _wrap_fact(spill, host, missing)
+            if missing:
+                return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
+                                    "so the check did not run there")
+            return _fault(host, f"the spill admission probe could not run there: {probe.get('why') or 'host unavailable'}, "
+                                "so the check did not run there")
+        _wrap_fact(spill, host, False)
+        checkspill.busy_clear(host)
     # The commit given, never the checkout's HEAD in its place: that may have moved since the run began.
     top = _git("rev-parse", "--show-toplevel")
     head = "" if commit.startswith("-") else _git("rev-parse", "--verify", "-q", f"{commit or 'HEAD'}^{{commit}}")
@@ -718,6 +755,8 @@ def main(args: list[str]) -> int:
                 raise
             return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:300]}")
         if not why:
+            if wrap:
+                checkspill.busy_clear(host)
             return rc
     return _fault(host, f"{why}; ssh's shared connection refused a session ({MUX_REFUSED}) on each of "
                         f"{1 + len(MUX_BACKOFF_S)} tries")

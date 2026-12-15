@@ -1845,32 +1845,59 @@ def down_why(host: str, now: float | None = None, move: bool = True) -> str:
             f"one run tries it again {max(1, int((DOWN_RETRY_S - (now - at)) // 60))} min from now")
 
 
+def _busy_record(host: str) -> dict:
+    from . import checkcap
+    try:
+        r = json.loads((checkcap.slot_dir() / "spill-busy" / _down_file(host).name).read_text() or "{}")
+        return r if isinstance(r, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
 def busy_add(host: str, why: str, now: float | None = None) -> None:
-    """Mark `host` busy for every project on this machine: its spill wrapper declined a run (its own workload,
-    remotecheck.wrap_busy), so pick skips it (busy_why) for BUSY_COOL_S. Neither the host's fault nor the change's."""
+    """Mark `host` busy for every project on this machine after its spill wrapper declines a run. Each
+    refusal in the current busy period doubles the next retry delay, capped at the spill backoff maximum."""
     from . import checkcap, project
+    now = time.time() if now is None else now
+    before = _busy_record(host)
+    try:
+        at = float(before.get("at") or 0)
+        until = float(before.get("until") or at + BUSY_COOL_S)
+        n = int(before.get("refusals") or 1) + 1 if now < until else 1
+    except (ValueError, TypeError, AttributeError):
+        n = 1
+    cool = min(BACKOFF_MAX_S, BUSY_COOL_S * 2 ** (n - 1))
     f = checkcap.slot_dir() / "spill-busy" / _down_file(host).name
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        project.durable_write(f, json.dumps({"host": host, "why": why[:300], "at": time.time() if now is None else now}),
-                              sync=False)
+        project.durable_write(f, json.dumps({"host": host, "why": why[:300], "at": now,
+                                             "until": now + cool, "refusals": n}), sync=False)
+    except OSError:
+        pass
+
+
+def busy_clear(host: str) -> None:
+    """End `host`'s busy backoff after its wrapper admits a run."""
+    from . import checkcap
+    try:
+        (checkcap.slot_dir() / "spill-busy" / _down_file(host).name).unlink(missing_ok=True)
     except OSError:
         pass
 
 
 def busy_why(host: str, now: float | None = None) -> str:
-    """Why pick skips `host` as busy (busy_add, within BUSY_COOL_S), or ""."""
-    from . import checkcap
+    """Why pick skips `host` as busy (busy_add, until its growing retry delay ends), or ""."""
     now = time.time() if now is None else now
+    r = _busy_record(host)
     try:
-        r = json.loads((checkcap.slot_dir() / "spill-busy" / _down_file(host).name).read_text() or "{}")
         at = float(r.get("at") or 0)
-    except (OSError, ValueError, TypeError, AttributeError):
+        until = float(r.get("until") or at + BUSY_COOL_S)   # a record from before attempt metadata
+    except (ValueError, TypeError, AttributeError):
         return ""
-    if now - at >= BUSY_COOL_S:
+    if now >= until:
         return ""
     return (f"busy: its spill wrapper declined a run {max(0, int(now - at))} s ago ({r.get('why') or 'its own workload'}); "
-            f"tried again {max(1, int(BUSY_COOL_S - (now - at)))} s from now")
+            f"tried again {max(1, int(until - now))} s from now")
 
 
 def skip_lines(now: float | None = None) -> list[str]:

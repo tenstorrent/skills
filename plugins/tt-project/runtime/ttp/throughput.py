@@ -746,6 +746,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
     # (checkcap.wait_start); an older record without one, overlapping the same task's earlier grant (a reboot's
     # relaunch), starts at that grant, or at the task's checks_relaunched event after it.
     slot_ran: dict[int, list[tuple[float, float]]] = {}
+    admission: list[tuple[float, float, int]] = []
     relaunched: dict[int, list[float]] = {}
     for e in db.q("SELECT ts, task FROM events WHERE kind='checks_relaunched' AND task IS NOT NULL AND ts>?",
                   (t0 - DAY,)):
@@ -769,6 +770,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                     run0 = max((g for g in grants[r["task"]] if q0 < g < q), default=q0)
                     slot_ran.setdefault(r["task"], []).append((run0, q))
                 r = {**r, "queued_at": q}
+                admission.append((q, g1, int(r.get("priority") or 3)))
                 slot_log.setdefault(r["task"], []).append((r["queued_at"], r["granted_at"]))
                 if isinstance(r.get("cap"), int) and not isinstance(r["cap"], bool) and r["cap"] >= 0:
                     slot_cap[(r["task"], r["queued_at"], r["granted_at"])] = r["cap"]
@@ -781,6 +783,13 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                   if g.get("project") and g.get("project") not in own_names]
     except Exception:
         pass
+    admission_lane = lane("checks_admission", None, None)
+    admission_lane["note"] = ("time acquiring local or spill checks admission before checks execute; spill wrapper "
+                              "refusals and host health have no project sizing limit for --apply to raise")
+    for q, g, prio in admission:
+        a, b = max(q, t0), min(g, now)
+        if b > a:
+            add(admission_lane, b - a, prio, a, b, None, False)
     try:
         from . import checkwall
         ck_runs = checkwall.run_spans(Path(db.path).parent, now, now - t0 + 2 * DAY)

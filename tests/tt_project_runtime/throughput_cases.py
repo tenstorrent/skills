@@ -534,12 +534,28 @@ def _tp_review(p, code_created, run_end, queued, started, labels=()):
     return code, rv
 
 
-def _tp_slot_wait(p, monkeypatch, task, queued_at, granted_at, **kw):
+def _tp_slot_wait(p, monkeypatch, task, queued_at, granted_at, priority=3, **kw):
     """A checks slot wait of `task`, logged by checkcap's own writer as the task's checks log it."""
     from ttp import checkcap
     monkeypatch.setenv("TTP_TASK", str(task))
-    checkcap.record_wait(Path(p.db.path).parent, p.name, 3, queued_at, granted_at, **kw)
+    checkcap.record_wait(Path(p.db.path).parent, p.name, priority, queued_at, granted_at, **kw)
     monkeypatch.delenv("TTP_TASK")
+
+
+def test_throughput_counts_checks_admission_inside_a_run_as_its_own_slow_lane(env, monkeypatch):
+    """A long admission wait inside a still-running task is visible even without a task_waiting hand-off."""
+    from ttp import throughput
+    p = make(env)
+    now = time.time()
+    task = _tp_task(p, "checks running", now - 3 * 3600, prio=1)
+    _tp_run(p, task, now - 3 * 3600)
+    _tp_slot_wait(p, monkeypatch, task, now - 2 * 3600, now - 60, priority=1)
+    rep = throughput.review(p, p.config(), since_s=4 * 3600, do_apply=True, now=now, gates={})
+    ln = _tp_lane(rep, "checks_admission")
+    assert ln["count"] == 1 and ln["p90_s"] >= 2 * 3600 - 60 and ln["slow"], ln
+    assert "- checks_admission" in throughput.text(rep) and "SLOW" in throughput.text(rep)
+    kept = next(k for k in rep["kept"] if k["lane"] == "checks_admission")
+    assert not kept["key"] and "spill" in kept["why"]
 
 
 def test_throughput_review_sweep_is_not_lowered_for_waits_the_checks_held(env, monkeypatch):
