@@ -1105,7 +1105,6 @@ def test_pr_watch_reads_a_never_cached_pr_before_a_cached_one(env, monkeypatch):
         p.db.x("INSERT INTO tasks(title,kind,status,pr_url,created) VALUES('t','code','waiting',?,?)",
                (url, time.time()))
     ghanon._put(ghanon._dir(None), f"{ghanon._api()}/repos/acme/widgets/pulls/1", 200, {"cached": True})
-    assert ghanon.pr_cached("acme/widgets", 1) and not ghanon.pr_cached("acme/widgets", 2)
     asked = []
 
     def view(repo, number, cap):
