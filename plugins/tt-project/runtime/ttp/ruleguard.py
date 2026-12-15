@@ -687,7 +687,9 @@ def undo_guarded(c: dict, guardable: bool = True) -> bool:
 
 
 def _scan_words(text: str) -> list[str]:
-    return [w for w in re.split(r"[\s,()\[\]{}`$<>]+", _norm(text)) if w]
+    """The words of `text`, split at blanks, brackets and `$`; a path joined to an expansion (`${d}/x`, `$(pwd)/x`)
+    is read as relative (`./x`), as the folder it names is unknown, never the root or a top folder."""
+    return [w for w in re.split(r"[\s,()\[\]{}`$<>]+", re.sub(r"(?<=[})`])/", "./", _norm(text))) if w]
 
 
 PART_SEP = r"[;&|\n]+"   # where a command is cut into the parts _undo reads
@@ -808,14 +810,16 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
 
 
 def _runs_on(runs: list, undo: str) -> set:
-    """Where `runs` (_commands_run) run, for an entry whose undo is `undo`: None this machine, "" one no word
-    names: a Slurm submit's node, or the target of another launcher (pdsh, a cluster shell) that runs the undo's
-    program from its arguments."""
+    """Where the runs of `runs` (_commands_run) that may run a step of undo `undo` run (all of them when none
+    does): None this machine, "" one no word names: a Slurm submit's node, or the target of another launcher
+    (pdsh, a cluster shell) that runs the undo's program from its arguments. Others (a `cd`, a `df`) run no step."""
     from . import hook
     progs = {os.path.basename(st[0][0]) for st in undo_steps(undo)}
     local = progs | hook.WRAPPERS | set(hook.SHELLS) | {"sudo"}
-    return {"" if a and (os.path.basename(a[0]) in SUBMIT_PROGS or os.path.basename(a[0]) not in local
-                         and any(os.path.basename(w) in progs for w in a[1:])) else h for h, a in runs} or {None}
+    far = lambda a: os.path.basename(a[0]) in SUBMIT_PROGS or os.path.basename(a[0]) not in local \
+        and any(os.path.basename(w) in progs for w in a[1:])
+    steps = [(h, a) for h, a in runs if a and (os.path.basename(a[0]) in progs or far(a))] or runs
+    return {"" if a and far(a) else h for h, a in steps} or {None}
 
 
 def _other_machine(c: dict, hosts: set, text: str) -> bool:
