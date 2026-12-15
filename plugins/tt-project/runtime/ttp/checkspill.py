@@ -1560,6 +1560,7 @@ LAST_BUSY: list[str] = []   # the hosts the last pick skipped only as busy (remo
 LAST_SKIPPED: list[str] = []   # each host the last pick skipped, "host (why)" (hold_here names them)
 _READ: dict[str, tuple[int, float | None]] = {}   # the last probe's (cores, load) per host: pick sizes a run's workers from it
 _CHECKS_RUNNING: dict[str, int] = {}   # the last probe's running checks per host: _claim counts in-flight claims beyond them
+SPILL_WAIT_TEXT_MAX = 20000   # characters of a held-host spill event before it is cut
 PINNED_POLL_S = 15.0   # how often a run pinned to a full host probes it again (admit_pinned)
 
 
@@ -1583,11 +1584,13 @@ def spill_wait_settle(p, since: float) -> None:
 
 def spill_wait_event(p, held: str, since: float) -> bool:
     """Tell the coordinator once why this process's held-host spill wait has no host; never stop the checks."""
-    reasons = ordered_refusals(LAST_SKIPPED)
+    reasons = LAST_SKIPPED   # pick already put the project hook's text first
     waited = max(0, int(time.time() - since))
     text = (f"Checks spill wait: the project host has been held for {waited} s and no spill host could take the "
             f"checks. Project host: {held}\nSpill host reasons (project hook output first):\n"
             + ("\n".join(reasons) if reasons else "No per-host refusal was recorded."))
+    if len(text) > SPILL_WAIT_TEXT_MAX:   # a hook may print a lot: the item shows in every coordinator prompt
+        text = text[:SPILL_WAIT_TEXT_MAX] + f"\n[cut: the reasons were longer than {SPILL_WAIT_TEXT_MAX} characters]"
     fp = f"checkspill:held-wait:{os.getpid()}:{int(since)}"
     task = os.environ.get("TTP_TASK") or ""
     tid = int(task) if task.isdigit() else None

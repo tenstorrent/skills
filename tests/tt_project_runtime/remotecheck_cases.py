@@ -8000,6 +8000,22 @@ def test_spill_refusals_put_complete_project_hook_output_first(env, tmp_path, mo
     got.close()
 
 
+def test_spill_wait_event_text_is_cut_at_a_generous_cap_with_a_note(env, monkeypatch):
+    """A hook that prints a lot does not fill every prompt that shows the item; the pick's order is kept."""
+    from ttp import checkspill
+    p = make(env)
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (its pre-run hook says: " + "x" * 50000 + ")"])
+    assert checkspill.spill_wait_event(p, "the project host is held", time.time() - 300)
+    text = p.db.one("SELECT text FROM events WHERE kind='queue_wait'")["text"]
+    cap = checkspill.SPILL_WAIT_TEXT_MAX
+    assert 15000 < cap <= 25000 and cap < len(text) < cap + 200
+    assert text.startswith("Checks spill wait:") and "[cut:" in text.splitlines()[-1]
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-b (banned)", "check-host-a (its pre-run hook says: go)"])
+    assert checkspill.spill_wait_event(p, "the project host is held", time.time() - 100)
+    short = p.db.one("SELECT text FROM events WHERE kind='queue_wait' ORDER BY id DESC")["text"]
+    assert "[cut:" not in short and short.index("check-host-b") < short.index("check-host-a"), "no second sort"
+
+
 def test_spill_reason_builders_keep_complete_ssh_and_health_text(env, monkeypatch):
     """Long transport reasons reach the refusal event whole, not only long project-hook output."""
     import subprocess as sp
@@ -8072,6 +8088,39 @@ def test_held_host_spill_wait_event_is_retired_when_an_earlier_branch_ends_the_w
         "the wait ended, so its event is retired"
 
 
+def test_held_host_spill_wait_event_settles_when_the_stream_ends_in_a_load_hold_and_a_returning_stream_is_a_new_hold(
+        env, tmp_path, monkeypatch):
+    """The stream ends while the run waits in the load-hold branch: the event is retired then, and the stream
+    coming back starts a new hold with its own event."""
+    import io
+    from ttp import checkspill, cli
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
+    p.set_config("checks.spill_wait_event_s", 15)
+    now, state, queued = [1000.0], {"n": 0}, []
+    monkeypatch.setattr(cli.time, "time", lambda: now[0])
+    monkeypatch.setattr(cli, "_cycle_notice", lambda project: None)
+    free = lambda: state["n"] in (3, 4)
+    monkeypatch.setattr(cli, "_occupancy_here", lambda project: "" if free() else "a live realtime stream holds the project host")
+    monkeypatch.setattr(checkspill, "held_here", lambda *args: "over the load limit" if free() else "")
+    monkeypatch.setattr(checkspill, "hold_here", lambda *args: "held here by the load limit")
+    monkeypatch.setattr(checkspill, "pick", lambda *args: None)
+    monkeypatch.setattr(cli, "_checks_slot_take", lambda *args, **kwargs: None)
+
+    def wait(*args):
+        now[0] += 15
+        state["n"] += 1
+        queued.append(len(p.db.q("SELECT id FROM events WHERE kind='queue_wait' AND status='queued'")))
+        return state["n"] < 8
+
+    monkeypatch.setattr(cli, "_spill_wait", wait)
+    run = tmp_path / "held-checks"
+    run.mkdir()
+    assert cli._checks_slot(p, run, io.StringIO(), "head", detached=True, cmds=["pytest -q"], spill=True) is None
+    assert queued == [0, 1, 1, 0, 0, 0, 1, 1], queued
+    assert len(p.db.q("SELECT id FROM events WHERE kind='queue_wait'")) == 2, "the returning stream is a new hold"
+
+
 def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tmp_path, monkeypatch):
     """Five minutes held here with every spill host refusing raises one complete queue-wait event per episode."""
     import io
@@ -8101,7 +8150,7 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
     hooked = f"check-host-b (its pre-run hook says not now (checks.spill_pre_cmd): {hook_text})"
 
     def refuse(*args):
-        checkspill.LAST_SKIPPED[:] = [banned, hooked]
+        checkspill.LAST_SKIPPED[:] = checkspill.ordered_refusals([banned, hooked])   # as pick leaves it
         return None
 
     monkeypatch.setattr(checkspill, "pick", refuse)

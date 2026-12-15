@@ -602,12 +602,27 @@ def _park_event(db, ep: str, parked: int | None = None) -> int | None:
     return ev["id"] if ev else None
 
 
+def sweep_dead_checks(db) -> None:
+    """Settle the unread held-host spill item of a checks process that is gone (checkspill.spill_wait_event; a
+    killed process never retires its own). A pid this process cannot judge keeps its item."""
+    from . import liveness
+    for ev in db.q("SELECT id, data FROM events WHERE kind=? AND status='queued' AND data LIKE ?",
+                   (KIND, '%"episode": "checks-spill:%')):
+        try:
+            pid = (json.loads(ev["data"])["must_act"]["episode"].split(":") + [""])[1]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if liveness.pid_state(pid) == liveness.DEAD:
+            db.x("UPDATE events SET status='handled' WHERE id=?", (ev["id"],))
+
+
 def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, device: set | None = None,
          cores: int = 0, hold=None) -> list[str]:
     """Raise, re-raise and clear queue-wait items; returns the fingerprints raised. `hold`: collect's."""
     from . import alerts, unstarted
     now = time.time() if now is None else now
     db, thr = p.db, threshold_s(cfg)
+    sweep_dead_checks(db)
     if thr <= 0:
         return []
     st = db.kv(KV) or {}

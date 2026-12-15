@@ -6952,6 +6952,10 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
         while True:
             limit = max(0.0, checkcap.FOREGROUND_WAIT_S - (time.time() - start)) if foreground and p else None
             spill_cfg = p.config() if spill_to else {}
+            live = _occupancy_here(p) if p is not None else ""   # decided once per pass, for every branch below
+            if not live and held_since is not None:   # the stream ended: its held-host event is retired
+                checkspill.spill_wait_settle(p, held_since)
+                held_since, held_event = None, False
             # While a power cycle of this host is announced (_cycle_notice_checks let the run in for this), a run
             # that may spill takes no place here: it tries the spill hosts and waits for one, holding nothing here.
             if spill_to and checkspill.hosts(spill_cfg) and (cyc := _cycle_notice(p)):
@@ -6992,7 +6996,7 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
             # A live realtime stream on this host (occupancy.py) holds new runs here: a run that may spill tries the
             # spill hosts (each asked the same, checkspill.pick); else, or with none free, it waits holding nothing
             # here and looks again about every 15 s, until the stream's quiet window passed.
-            if p is not None and (live := _occupancy_here(p)):
+            if live:
                 if held_since is None:
                     held_since = time.time()
                 if spill_to and checkspill.hosts(spill_cfg) and (claim := checkspill.pick(
@@ -7015,9 +7019,6 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
                                    start if foreground and p else None):
                     return None
                 continue
-            if held_since is not None:
-                checkspill.spill_wait_settle(p, held_since)
-            held_since, held_event = None, False
             # Spill first (checkspill.first), and while this host's disk is saturated by writes (diskgate, which
             # holds new local runs): the spill hosts are tried before any place here; after it, each bound below
             # tries them again, so a run held here by the load guard or a cap still goes to a host with room.
