@@ -60,6 +60,7 @@ from typing import Any
 from . import remoteload, sshagent, tailnet
 
 FAULT_RC = 75
+STOP_RC = 143
 GUARD_REFUSED = "the run's guard refused a command before it started"
 HARNESS_FAULT = "the checks' own spill code failed"
 # A failure line of a timing-sensitive test (a timeout, a deadline, an elapsed-time assert): such a failure on
@@ -724,7 +725,7 @@ def main(args: list[str]) -> int:
         try:
             rc, why = _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build, spill)
         except _Stop:
-            return 143
+            return STOP_RC
         except Exception as e:   # staging or cleanup here failed; the remote command's own exit is returned above
             if isinstance(e, PermissionError) and str(e).startswith("tt-project guard:"):
                 return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:300]}")
@@ -1242,7 +1243,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             return 1, ""
         return judged(host, rc, timing), ""
     except _Stop:
-        return 143, ""
+        return STOP_RC, ""
     finally:
         if slot is not None:
             slot.close()
