@@ -5889,7 +5889,8 @@ def _cmd_checks(a) -> None:
                 from . import checklane, checkspill, remotecheck
                 if (wrapped := remotecheck.wrap_fault(ran_out))[1]:   # every host refusing alike: one event (wrap_refused)
                     checkspill.wrap_refused(p, wrapped[0] or spilled.host, wrapped[1], checklane.scope_text(todo)[:300],
-                                            p.config())
+                                            p.config(), condition=remotecheck._wrap_condition(failed.remote_wrap)
+                                            if getattr(failed, "remote_wrap", ()) else "")
                 # The host's own fault: what failed there just before was likely the host's too, never the change's.
                 if declined:   # busy for every project here, asked again after BUSY_COOL_S (checkspill.pick)
                     checkspill.busy_add(spilled.host, declined)

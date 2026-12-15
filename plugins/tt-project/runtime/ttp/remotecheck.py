@@ -723,7 +723,7 @@ def _wrap_fact(spill: str, host: str, wrap: tuple[str, ...], missing: bool,
         current = machine_ledger.conditions().get(key) or {}
         if missing:
             machine_ledger.report(Path(spill).name, host, condition,
-                                  "the checks spill wrapper is missing or not executable")
+                                  f"the checks spill wrapper {shlex.join(wrap)!r} is missing or not executable")
         elif current and (admitted_at is None or float(current.get("last") or 0) <= admitted_at):
             machine_ledger.report(Path(spill).name, host, condition, cleared=True)
     except (OSError, TypeError, ValueError):

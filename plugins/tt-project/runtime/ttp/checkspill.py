@@ -2372,12 +2372,14 @@ def env_event(db, off: str, cfg: dict) -> bool:
     return True
 
 
-def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None) -> bool:
+def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None,
+                 condition: str = "") -> bool:
     """Record that `host`'s spill wrapper refused this run, or is missing there, for `why` (remotecheck.wrap_fault),
     in WRAP_ENV. Once every host that refused it gave the one reason and WRAP_SAME_HOSTS of them (or every
     spill host listed, two or more) did, it is the wrapper's setting, not the hosts: one limit line and one coordinator event
     (once per checks config and reason) name that reason and checks.spill_wrap_cmd. Else the host's own limit
-    line. True when it is the setting. The run still goes on elsewhere or here, as for any host fault."""
+    line, unless `condition` names this wrapper's active missing-wrapper fact. True when it is the setting.
+    The run still goes on elsewhere or here, as for any host fault."""
     try:
         seen = json.loads(os.environ.get(WRAP_ENV) or "{}")
         seen = seen if isinstance(seen, dict) else {}
@@ -2388,9 +2390,15 @@ def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None
     listed = set(hosts(cfg)) if cfg is not None else set()
     if len(set(seen.values())) != 1 or len(seen) < 2 or not (len(seen) >= WRAP_SAME_HOSTS or listed <= set(seen)):
         from . import machine_ledger
-        if not ("is missing or not executable there" in why and machine_ledger.wrapper_conditions(host)):
+        key = f"{host}:{condition}" if condition else ""
+        try:
+            reported = bool(condition) and key in machine_ledger.wrapper_conditions(host) \
+                and machine_ledger.condition_open(key)
+        except (OSError, AttributeError, TypeError, ValueError):
+            reported = False
+        if not ("is missing or not executable there" in why and reported):
             note_limit(p.name, f"spill host {host}: {why}; its checks run again on another host or here", what)
-        return False   # a missing wrapper's machine fact already reports it once, until the wrapper recovers
+        return False   # this wrapper's active machine fact already reports it once, until the wrapper recovers
     said = (f"the spill wrapper refused these checks on every spill host they went to ({len(seen)}: "
             f"{', '.join(seen)}) for one reason: {why}. That is the wrapper's setting (checks.spill_wrap_cmd), "
             "not the hosts")
@@ -2737,7 +2745,7 @@ def holders(project_name: str | None = None) -> list[dict]:
 
 
 def status_lines(project_name: str, now: float | None = None) -> list[str]:
-    """`ttp status` lines: this project's checks running on a spill host."""
+    """`ttp status` lines: this project's checks running on a spill host, and active missing-wrapper facts."""
     from .liveness import pid_state, UNKNOWN, FOREIGN
     now = time.time() if now is None else now
     out = []
@@ -2751,6 +2759,22 @@ def status_lines(project_name: str, now: float | None = None) -> list[str]:
                    + (f": {r['what']}" if r.get("what") else "")
                    + (f" (beside a device job, checks.{BESIDE_KEY}: {r['beside']})" if r.get("beside") else "")
                    + (f" (claim's pid {r.get('pid')}: {FOREIGN})" if pid_state(r.get("pid")) == UNKNOWN else ""))
+    from . import machine_ledger
+    try:
+        facts = sorted(machine_ledger.conditions().items())
+    except (OSError, AttributeError):
+        facts = []
+    for key, fact in facts:
+        try:
+            if not isinstance(fact, dict) or not str(fact.get("condition") or "").startswith(machine_ledger.WRAP_MISSING) \
+                    or not machine_ledger.condition_open(key, now):
+                continue
+            host, text = str(fact.get("alias") or ""), str(fact.get("text") or "")
+            if host and text:
+                out.append(f"spill host {host}: {text}; fix checks.spill_wrap_cmd "
+                           "(or the check's own spill_wrap_cmd)")
+        except (OSError, AttributeError, TypeError, ValueError):
+            continue
     return out
 
 
