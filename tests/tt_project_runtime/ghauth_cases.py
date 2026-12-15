@@ -1095,6 +1095,7 @@ def _anon_pr(env, monkeypatch, checks: dict, statuses: list, more: dict | None =
 
 
 def test_pr_watch_reads_a_never_cached_pr_before_a_cached_one(env, monkeypatch):
+    """An expired cached PR's conditional read waits behind a new PR when only its five reads fit."""
     from ttp import ghanon, watchers
     from ttp.daemon import Daemon
     _stub_gh(env, monkeypatch, rc=4, err="not logged into any GitHub hosts")
@@ -1104,17 +1105,32 @@ def test_pr_watch_reads_a_never_cached_pr_before_a_cached_one(env, monkeypatch):
     for url in urls:
         p.db.x("INSERT INTO tasks(title,kind,status,pr_url,created) VALUES('t','code','waiting',?,?)",
                (url, time.time()))
-    ghanon._put(ghanon._dir(None), f"{ghanon._api()}/repos/acme/widgets/pulls/1", 200, {"cached": True})
-    asked = []
+    sha = "a" * 40
 
-    def view(repo, number, cap):
-        asked.append(number)
-        return {"url": urls[number - 1], "state": "OPEN", "isDraft": True, "title": "t",
-                "author": {"login": "a"}, "headRefOid": "a" * 40, "statusCheckRollup": [], "reviews": []}
+    def pull(number):
+        return {"state": "open", "updated_at": "2026-01-01T00:00:00Z", "html_url": urls[number - 1],
+                "title": "t", "user": {"login": "a"}, "head": {"sha": sha}}
 
-    monkeypatch.setattr(ghanon, "pr_view", view)
-    assert watchers.watch_prs(Daemon(p.base)).startswith("ok (2 PRs read anonymously")
-    assert asked == [2, 1]
+    routes = {}
+    for number in (1, 2):
+        routes.update({
+            f"/repos/acme/widgets/pulls/{number}": (200, pull(number), {"ETag": '"v1"'}),
+            f"/repos/acme/widgets/issues/{number}/comments": (200, [], {}),
+            f"/repos/acme/widgets/pulls/{number}/reviews": (200, [], {}),
+            f"/repos/acme/widgets/commits/{sha}/check-runs": (200, {"check_runs": []}, {}),
+            f"/repos/acme/widgets/commits/{sha}/status": (200, {"statuses": []}, {})})
+    routes["/repos/acme/widgets/pulls/1"] = (304, {}, {"ETag": '"v1"'})
+    asked = _anon_github(env, monkeypatch, routes)
+    ghanon._put(ghanon._dir(None), f"{ghanon._api()}/repos/acme/widgets/pulls/1", 200, pull(1), '"v1"')
+    monkeypatch.setattr(ghanon, "head_sha", lambda *args: sha)
+    monkeypatch.setattr(ghanon, "TTL_OPEN", 0)
+    monkeypatch.setattr(ghanon, "CAP", 5)   # exactly the new PR's pull, findings, runs and status
+    status = watchers.watch_prs(Daemon(p.base))
+    assert status.startswith("ok ("), status
+    assert [path for path, _ in asked] == [
+        "/repos/acme/widgets/pulls/2", "/repos/acme/widgets/issues/2/comments?per_page=100",
+        "/repos/acme/widgets/pulls/2/reviews?per_page=100", f"/repos/acme/widgets/commits/{sha}/check-runs?per_page=100",
+        f"/repos/acme/widgets/commits/{sha}/status?per_page=100"], asked
 
 
 def test_an_anonymous_read_counts_a_failing_commit_status_as_failing_ci(env, monkeypatch):

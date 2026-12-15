@@ -29,7 +29,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from http import HTTPStatus
 from collections.abc import Callable
 from pathlib import Path
 
@@ -38,6 +37,8 @@ CAP = 30             # anonymous calls per rolling hour from this host (`watcher
 TASK_SHARE = 0.5     # the part of it a task run may spend (`watchers.gh_anon_task_share`); the daemon gets all
 FLOOR = 5            # GitHub's last few anonymous calls of its hour are never spent
 STALE_S = 6 * 3600   # what a spent budget may still serve
+NOT_FOUND = 404
+NOT_MODIFIED = 304
 TTL_OPEN = 25 * 60
 TTL_PINNED = 30 * 86400
 TTL_404 = 6 * 3600
@@ -167,7 +168,7 @@ def get(path: str, ttl: float, home: Path | None = None, cap: int = CAP, key: st
     if e is None:
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "tt-project",
                    "X-GitHub-Api-Version": "2022-11-28"}
-        if stale and stale["status"] != HTTPStatus.NOT_FOUND and stale.get("etag"):
+        if stale and stale["status"] != NOT_FOUND and stale.get("etag"):
             headers["If-None-Match"] = stale["etag"]
         req = urllib.request.Request(url, headers=headers)
         try:
@@ -176,7 +177,7 @@ def get(path: str, ttl: float, home: Path | None = None, cap: int = CAP, key: st
                 status, body = r.status, json.loads(r.read().decode("utf-8", "replace") or "null")
         except urllib.error.HTTPError as h:
             _note_limit(d, h.headers)
-            if h.code == HTTPStatus.NOT_MODIFIED and stale is not None:
+            if h.code == NOT_MODIFIED and stale is not None:
                 _refund(d, ticket)
                 _put(d, key, stale["status"], stale["body"], h.headers.get("ETag") or stale.get("etag"))
                 return stale["body"]
