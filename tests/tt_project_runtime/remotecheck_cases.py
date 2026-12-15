@@ -7973,3 +7973,74 @@ def test_spill_hosts_whose_loopback_forward_accepts_but_sends_no_ssh_banner_are_
     res.clear()
     assert round_(2) == hosts
     assert "tunnel is back" in events()[-1][1]
+
+
+def test_spill_refusals_put_complete_project_hook_output_first(env, tmp_path, monkeypatch):
+    """A banned host listed before the hooked host does not hide the hook's complete advice at the line's end."""
+    from ttp import checkspill, project
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    project.set_account_setting(checkspill.NO_SPILL_KEY, ["check-host-a"])
+    advice = "run the documented restore command before retrying: " + "complete-advice-" * 24
+    hook_text = advice + "\nsecond line of the project hook"
+    hook = tmp_path / "full-hook.sh"
+    hook.write_text(f"#!/bin/sh\nprintf '%s\\n' '{hook_text}'\nexit 75\n")
+    hook.chmod(0o755)
+    p.set_config("checks.spill_pre_cmd", str(hook))
+    told = []
+    assert checkspill.pick(p, p.config(), told.append, "pytest -q") is None
+    line = next(x for x in told if x.startswith("no spill host could take the checks"))
+    assert hook_text in line
+    assert line.index(hook_text) < line.index("check-host-a (banned")
+
+
+def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tmp_path, monkeypatch):
+    """Five minutes held here with every spill host refusing raises one complete queue-wait event per episode."""
+    import io
+    from ttp import checkspill, cli, occupancy
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["check-host-a", "check-host-b"])
+    assert checkspill.spill_wait_event_s(p.config()) == 300
+    now = [1000.0]
+    monkeypatch.setattr(cli.time, "time", lambda: now[0])
+    monkeypatch.setattr(cli.time, "sleep", lambda secs: now.__setitem__(0, now[0] + secs))
+    monkeypatch.setattr(cli, "_cycle_notice", lambda project: None)
+    monkeypatch.setattr(cli, "_occupancy_here", lambda project: "a live realtime stream holds the project host")
+    monkeypatch.setattr(checkspill, "held_here", lambda *args: "")
+    monkeypatch.setattr(cli, "poll_s", lambda secs: 15.0)
+    monkeypatch.setattr(occupancy, "POLL_S", 15.0)
+    advice = "restore the checks route with the documented command: " + "whole-hook-output-" * 24
+    hook_text = advice + "\nhook second line"
+    banned = "check-host-a (banned by the account's delivery.no_spill_hosts with its complete reason)"
+    hooked = f"check-host-b (its pre-run hook says not now (checks.spill_pre_cmd): {hook_text})"
+
+    def refuse(*args):
+        checkspill.LAST_SKIPPED[:] = [banned, hooked]
+        return None
+
+    monkeypatch.setattr(checkspill, "pick", refuse)
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def yielder():
+        rows = p.db.q("SELECT kind, text FROM events WHERE kind='queue_wait'")
+        seen.append((now[0], len(rows)))
+        if now[0] >= 1345:
+            raise Stop
+
+    run = tmp_path / "held-checks"
+    run.mkdir()
+    with pytest.raises(Stop):
+        cli._checks_slot(p, run, io.StringIO(), "head", detached=True, cmds=["pytest -q"], spill=True,
+                         yielder=yielder)
+    assert all(n == 0 for at, n in seen if at < 1300), seen
+    assert any(n == 1 for at, n in seen if at == 1300), seen
+    assert all(n == 1 for at, n in seen if at > 1300), seen
+    rows = p.db.q("SELECT kind, text, data FROM events WHERE kind='queue_wait'")
+    assert len(rows) == 1
+    from ttp import mustact
+    assert mustact.item(rows[0])["kind"] == "queue_wait"
+    text = rows[0]["text"]
+    assert banned in text and hooked in text
+    assert text.index(hook_text) < text.index(banned)

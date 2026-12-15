@@ -1018,3 +1018,16 @@ def test_occupancy_lock_marks_a_span_whose_inner_gate_refused(env, tmp_path):
     rel = [x for x in activity.entries(p.state) if x.get("ev") == "release"]
     assert [(x["rc"], x.get("gate_refused")) for x in rel] == [(75, True), (75, None)], rel
     assert not list(p.state.glob("gate-mark-*"))
+
+
+def test_occupancy_detach_default_local_wait_suggests_step_none(env, tmp_path, monkeypatch, capsys):
+    """The default local test wait tells a job with no local work how to avoid that wait."""
+    import argparse
+    from ttp import cli, occupancy, project
+    _occ_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(occupancy, "blocks_any", lambda targets, step="test", now=None:
+                        "the project host is held" if project.hostname() in targets else "")
+    a = argparse.Namespace(remote=None, lock=[], step=None)
+    assert cli._detach_occupied(a, None) == [project.hostname()]
+    err = capsys.readouterr().err
+    assert "--step none" in err and "runs nothing on this host" in err

@@ -165,6 +165,7 @@ HELD_BACKOFF_MIN_S = 60.0   # a run held off this host looks for a spill host ag
 HELD_BACKOFF_MAX_S = 600.0   # ... and at most this long between tries
 REMOTE_ONLY_ENV = "TTP_TEST_REMOTE_ONLY"   # tests: "1"/"0" instead of this machine's kind when the setting is unset
 SPILL_AFTER_S = 60.0
+SPILL_WAIT_EVENT_S = 300.0   # a held project host with no spill host takes this long to tell the coordinator
 OFF_ENV = "TTP_CHECKS_NO_SPILL"   # "1": these checks never spill; else the hosts a rerun keeps off (spill_off_add)
 HOST_FAULT_TRIES = 2   # a spill host whose own fault (exit 75) ended a run this often is kept off its rerun
 FAULT_RETRY_S = 600   # for this long, or until the checks config changes; then it is tried again
@@ -823,8 +824,8 @@ def pre_check(p, cfg: dict | None, alias: str) -> str:
         return f"its pre-run hook error: checks.{PRE_KEY} timed out after {PRE_TIMEOUT_S} s"
     except OSError as e:
         return f"its pre-run hook error: checks.{PRE_KEY} cannot run: {e}"
-    said = ((r.stdout or "").strip() or (r.stderr or "").strip()).splitlines()
-    said = f": {said[-1][:200]}" if said else ""
+    said = (r.stdout or "").strip() or (r.stderr or "").strip()
+    said = f": {said}" if said else ""
     if r.returncode == 0:
         return ""
     if r.returncode == PRE_SKIP_RC:
@@ -896,6 +897,16 @@ def after_s(cfg: dict | None) -> float:
     """How long a run waits here before it tries the spill hosts."""
     v = ((cfg or {}).get("delivery") or {}).get(AFTER_KEY)
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else SPILL_AFTER_S
+
+
+def spill_wait_event_s(cfg: dict | None) -> float:
+    """Seconds a held project host with no spill host waits before one event; 0 disables it."""
+    checks = (cfg or {}).get("checks")
+    try:
+        secs = float(checks.get("spill_wait_event_s") if isinstance(checks, dict) else None)
+    except (TypeError, ValueError):
+        return SPILL_WAIT_EVENT_S
+    return secs if secs >= 0 else SPILL_WAIT_EVENT_S
 
 
 def first_of(v: Any) -> bool:
@@ -1554,6 +1565,34 @@ LAST_SKIPPED: list[str] = []   # each host the last pick skipped, "host (why)" (
 _READ: dict[str, tuple[int, float | None]] = {}   # the last probe's (cores, load) per host: pick sizes a run's workers from it
 _CHECKS_RUNNING: dict[str, int] = {}   # the last probe's running checks per host: _claim counts in-flight claims beyond them
 PINNED_POLL_S = 15.0   # how often a run pinned to a full host probes it again (admit_pinned)
+
+
+def ordered_refusals(skipped: list[str]) -> list[str]:
+    """Spill refusals with the project hook's actionable text first, otherwise in pick order."""
+    return sorted(skipped, key=lambda why: "its pre-run hook" not in why)
+
+
+def spill_wait_event(p, held: str, since: float) -> bool:
+    """Tell the coordinator once why this process's held-host spill wait has no host; never stop the checks."""
+    reasons = ordered_refusals(LAST_SKIPPED)
+    waited = max(0, int(time.time() - since))
+    text = (f"Checks spill wait: the project host has been held for {waited} s and no spill host could take the "
+            f"checks. Project host: {held}\nSpill host reasons (project hook output first):\n"
+            + ("\n".join(reasons) if reasons else "No per-host refusal was recorded."))
+    fp = f"checkspill:held-wait:{os.getpid()}:{int(since)}"
+    try:
+        if p.db.one("SELECT 1 FROM events WHERE fingerprint=?", (fp,)):
+            return False
+        task = os.environ.get("TTP_TASK") or ""
+        tid = int(task) if task.isdigit() else None
+        data = {"must_act": {"key": f"qwait-checks-spill-{os.getpid()}-{int(since)}", "chat": "all",
+                             "tasks": [tid] if tid is not None else [], "kind": "queue_wait",
+                             "episode": f"checks-spill:{os.getpid()}:{int(since)}"}}
+        p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?,?)",
+               (time.time(), "checks", "queue_wait", fp, "normal", text, "queued", tid, json.dumps(data)))
+        return True
+    except Exception:   # an event is best-effort: a database fault never interrupts the checks wait
+        return False
 
 
 def claim_dir() -> Path:
@@ -2458,6 +2497,7 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
         skipped.append(f"{alias} ({why or 'this machine holds its free slots'}"
                        + (f"; {note}" if note else "") + ")")
     if skipped:
+        skipped = ordered_refusals(skipped)
         cap, rule = local_ceiling(cfg)
         held = (f"; the 1-min load ceiling here while a spill host is up but busy: {rule}"
                 if cap else "")

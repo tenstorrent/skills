@@ -6944,6 +6944,8 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
         lane_wait = {"s": 0.0, "pool": 0.0, "at": None}
     moved = _TaskEnded(p, run_dir, moved)   # and so does its task ending with nobody to adopt them
     held_tries = 0   # held off this host (checkspill.held_here): its waits for a spill host back off
+    held_since = None   # this occupancy-held episode, and whether its one coordinator event was attempted
+    held_event = False
     if p is not None and os.environ.get("TTP_RUN_ID", "").startswith("precheck-"):
         moved.queued = _QueuedHead(p, head)   # ... as does its review approving the head (a review precheck)
     while True:
@@ -6990,6 +6992,8 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
         # spill hosts (each asked the same, checkspill.pick); else, or with none free, it waits holding nothing
         # here and looks again about every 15 s, until the stream's quiet window passed.
         if p is not None and (live := _occupancy_here(p)):
+            if held_since is None:
+                held_since = time.time()
             if spill_to and checkspill.hosts(spill_cfg) and (claim := checkspill.pick(
                     p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)), what, spill_off,
                     f"this host is held: {live}")) is not None:
@@ -7001,10 +7005,16 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
             if line not in told:
                 told.add(line)
                 tell(line)
+            if spill_to and checkspill.hosts(spill_cfg) and not held_event \
+                    and (event_s := checkspill.spill_wait_event_s(spill_cfg)) > 0 \
+                    and time.time() - held_since >= event_s:
+                held_event = True
+                checkspill.spill_wait_event(p, live, held_since)
             if not _spill_wait(run_dir, out, occupancy.POLL_S, waiting, moved, yielder,
                                start if foreground and p else None):
                 return None
             continue
+        held_since, held_event = None, False
         # Spill first (checkspill.first), and while this host's disk is saturated by writes (diskgate, which
         # holds new local runs): the spill hosts are tried before any place here; after it, each bound below
         # tries them again, so a run held here by the load guard or a cap still goes to a host with room.
@@ -12459,8 +12469,10 @@ def _detach_occupied(a, rhost: str | None) -> list[str]:
         return []
     targets = [t for t in (project_mod.hostname(), rhost or "", *locks) if t]
     if why := occupancy.blocks_any(targets, step):
+        hint = (" If the job runs nothing on this host, use --step none."
+                if step == "test" and not rhost and not locks else "")
         print(f"ttp detach: {why}; the job waits for it before it starts, looking about every "
-              f"{occupancy.POLL_S:.0f} s (its log shows the wait)", file=sys.stderr)
+              f"{occupancy.POLL_S:.0f} s (its log shows the wait).{hint}", file=sys.stderr)
         return targets
     return []
 
