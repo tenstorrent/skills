@@ -1825,13 +1825,14 @@ def _named_owner(db, chat: str, text: str) -> int | None:
     return hits[0] if len(hits) == 1 else None
 
 
-def _update_promise(p, st: dict, same: dict, chat: str, mid: int, due, owners: list[int], named: int | None,
+def _update_promise(p, st: dict, same: dict, mid: int, due, owners: list[int], named: int | None,
                     links: list[str], said: str, plans: dict[str, str], now: float) -> list[str]:
     """record_promises for a message repeating open promise `same` in its chat: add its owners and links,
     and move it to a new due time the message names (`said`: its full text). Returns the notes."""
     from . import replan
     notes = []
     pr = same["promise"]
+    chat = pr["chat"]
     owners = [t for t in owners if not _detached(same, t)]
     if named is not None and pr["tasks"]:
         owners = []   # it has owners already
@@ -1897,8 +1898,7 @@ def record_promises(p, sent: list[tuple[int, str | None, str]], tasks: dict[int,
             same = next((o for o in st["items"].values() if _open(o) and o.get("promise")
                          and o["promise"]["chat"] == chat and o["text"] == text), None)
             if same:
-                notes += _update_promise(p, st, same, chat, mid, due, owners, named, links, full.get(mid, ""),
-                                         plans, now)
+                notes += _update_promise(p, st, same, mid, due, owners, named, links, full.get(mid, ""), plans, now)
                 continue
             notes += replan.flag_reply(p, st, chat, mid, due, owners, full.get(mid, ""), plans, now)
             oid = f"o{st['next']}"
@@ -3080,7 +3080,7 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
         return True
     mark = o.get("unverified")   # _unproven replaces it when its reason changes
     if detached := c.get("task") and _detached(o, int(c["task"])):   # it cannot close the claim; until the due
-        if now < pr["due"]:                                          # the coordinator may drop it or attach a task
+        if now < pr["due"]:                                          # the coordinator may drop it or attach it again
             return False
         miss, fp = f"#{c['task']} was detached: nothing backs this claim", f"{fp}:detached:{int(detached)}"  # per detach
     elif c.get("task"):
