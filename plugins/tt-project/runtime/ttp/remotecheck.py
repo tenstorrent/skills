@@ -81,6 +81,7 @@ WRAP_REFUSED_ENV = "TTP_WRAP_REFUSED"   # the file a wrapper writes before it ex
 WRAP_STARTED = "wrap-started"   # the marker's form the command prints first behind a wrapper: the wrapper started it
 CHECK_STARTED = "check-started"   # every command's actual start, after staging and wrapper admission
 NO_WRAPPER = "no spill wrapper"   # a chooser's refusal reason when it found no wrapper on the host: missing, not busy
+NOT_RUNNABLE_RCS = (126, 127)   # shell exits for a command that exists but cannot run, or is not found
 WRAP_PROBE_TIMEOUT_S = 15   # a cheap admission probe; past it the staged attempt decides
 REAL_HOME = "ttp_real_home"   # the remote shell variable scratchhome.remote_lines keeps the real HOME in
 # Behind a spill wrapper: the pinned checks env first on PATH again and the user site off (runnerenv.remote_lines)
@@ -691,7 +692,7 @@ def probe_wrap(host: str, wrap: tuple[str, ...], env: dict | None = None) -> dic
         if why.startswith(NO_WRAPPER):
             return {"state": "fail", "why": "the spill wrapper is missing"}
         return {"state": "busy", "why": why or "its spill wrapper refused the run"}
-    if missing in r.stdout.splitlines() or r.returncode in (126, 127):
+    if missing in r.stdout.splitlines() or r.returncode in NOT_RUNNABLE_RCS:
         return {"state": "fail", "why": "the spill wrapper is missing"}
     return {}
 
@@ -1293,7 +1294,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             from . import checkspill
             checkspill.down_clear(host)
             checkspill.clear_backoff(host)
-        if no_wrap or (rc in (126, 127) and not started):   # absent, or a chooser that found none there
+        if no_wrap or (rc in NOT_RUNNABLE_RCS and not started):   # absent, or a chooser that found none there
             if spill:
                 _wrap_fact(spill, host, wrap, True)
             return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "

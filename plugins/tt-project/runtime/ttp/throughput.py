@@ -154,6 +154,7 @@ FLOORS = {"review.sweep_after_s": 300, "delivery.push_batch_s": 60}
 # capacity: a blocked or execution lane is reported with its label, never slow, never a sign of idle capacity.
 BLOCKED_LANES = frozenset({"dependency", "deferral", "landed_chain", "provider_gate", "hold", "retry_wait",
                            "host_outage", "stream_hold"})
+ADMISSION_PRIO = 3   # the priority tier the checks admission wait is counted under
 EXECUTION_LANES = frozenset({"own_job"})
 
 
@@ -782,7 +783,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
     except Exception:
         pass
     # WAIT_LOG is written at the real checks start, after local admission and every spill attempt.
-    admission = [(ts - seconds, ts, 3) for ts, seconds in
+    admission = [(ts - seconds, ts, ADMISSION_PRIO) for ts, seconds in
                  gatetime._rows(Path(db.path).parent, gatetime.WAIT_LOG) if t0 <= ts <= now]
     from .cli import CHECKS_RUNNING
     for r in runs:
@@ -794,7 +795,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
             arrived = float(live["arrived"])
             if live.get("admission") and not live.get("ended") \
                     and not gatetime.admission_marker(out, arrived).exists():
-                admission.append((arrived, now, 3))
+                admission.append((arrived, now, ADMISSION_PRIO))
         except (OSError, ValueError, KeyError, TypeError):
             continue
     admission_lane = lane("checks_admission", None, None)
