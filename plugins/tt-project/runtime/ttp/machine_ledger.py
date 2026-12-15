@@ -208,9 +208,8 @@ ADD_PROBE_TIMEOUT_S = 10     # how long `change add` and `edit` wait for its unt
 CLOSED_KEPT_S = 30 * 86400   # closed entries kept this long
 SINCE_MAX_S = 7 * 86400      # `change add --since` backdates a start at most this far
 TEXT_CHARS = 300
-ROUTED_CONDITIONS = ("down", "held")
+CONDITIONS = ("down", "held")
 WRAP_MISSING = "checks_wrap_missing_"   # per-wrapper informational conditions; never routed or paged
-CONDITIONS = (*ROUTED_CONDITIONS, "checks_wrap_missing")   # the unsuffixed form reads legacy records
 # what a known outage explains (`ttp machines outage --covers`), besides a service's name; none given:
 # the whole machine
 OUTAGE_COVERS = ("host", "power", "network", "tray", "chip", "fabric")
@@ -1826,7 +1825,7 @@ class _Pager:
                 del conds[key]
                 continue
             targets = chain(c["alias"])
-            if c.get("condition") in ROUTED_CONDITIONS and targets \
+            if c.get("condition") in CONDITIONS and targets \
                     and self.now - float(c["first"]) >= float(c.get("grace_s", GRACE_S)):
                 self.condition(key, c, targets, doc, acts)
 
@@ -2816,7 +2815,7 @@ def digest_items(p, now: float | None = None) -> list[tuple[str, str]]:
     items += [(f"others:{a}", f"{a}: {n} more open change{'s' if n > 1 else ''} by other projects that end by "
                f"themselves (`ttp machines change list {a}`)") for a, n in sorted(quiet.items())]
     for key, c in conditions().items():
-        if c.get("condition") not in ROUTED_CONDITIONS:
+        if c.get("condition") not in CONDITIONS:
             continue   # informational facts have no recovery-owner action
         if c.get("alias") in mine:
             owner = (known.get(c["alias"]) or {}).get("recovery_owner")

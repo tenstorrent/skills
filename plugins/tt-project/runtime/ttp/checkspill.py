@@ -1821,9 +1821,12 @@ def down_add(host: str, why: str, now: float | None = None) -> None:
         pass
 
 
-def down_clear(host: str, admitted_at: float | None = None) -> None:
-    """Clear usability no newer than a successful probe or command start; a newer failure stands."""
-    _clear_older(_down_file(host), time.time() if admitted_at is None else admitted_at)
+def down_clear(host: str) -> None:
+    """`host` is usable again (a run there passed its env step, or a health probe of it passed)."""
+    try:
+        _down_file(host).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def down_why(host: str, now: float | None = None, move: bool = True) -> str:
@@ -2377,10 +2380,6 @@ def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None
     spill host listed, two or more) did, it is the wrapper's setting, not the hosts: one limit line and one coordinator event
     (once per checks config and reason) name that reason and checks.spill_wrap_cmd. Else the host's own limit
     line. True when it is the setting. The run still goes on elsewhere or here, as for any host fault."""
-    if "is missing or not executable there" in why:
-        from . import machine_ledger
-        if machine_ledger.wrapper_conditions(host):
-            return False   # its machine fact already reports this once, until the wrapper recovers
     try:
         seen = json.loads(os.environ.get(WRAP_ENV) or "{}")
         seen = seen if isinstance(seen, dict) else {}
@@ -2390,8 +2389,10 @@ def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None
     os.environ[WRAP_ENV] = json.dumps(seen)
     listed = set(hosts(cfg)) if cfg is not None else set()
     if len(set(seen.values())) != 1 or len(seen) < 2 or not (len(seen) >= WRAP_SAME_HOSTS or listed <= set(seen)):
-        note_limit(p.name, f"spill host {host}: {why}; its checks run again on another host or here", what)
-        return False
+        from . import machine_ledger
+        if not ("is missing or not executable there" in why and machine_ledger.wrapper_conditions(host)):
+            note_limit(p.name, f"spill host {host}: {why}; its checks run again on another host or here", what)
+        return False   # a missing wrapper's machine fact already reports it once, until the wrapper recovers
     said = (f"the spill wrapper refused these checks on every spill host they went to ({len(seen)}: "
             f"{', '.join(seen)}) for one reason: {why}. That is the wrapper's setting (checks.spill_wrap_cmd), "
             "not the hosts")

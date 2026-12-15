@@ -3799,7 +3799,7 @@ def test_a_host_local_check_that_opts_in_spills_behind_its_remote_wrapper_and_a_
     assert rec["passed"] is True and "spilled_to" not in rec, rec
     text = (run / "checks.log").read_text()
     assert "missing-wrap.sh' is missing or not executable there" in text and "did not pass on spill host" in text, text
-    # #8107 (wrap_refusal_in_status): status names the host and the wrapper's setting while the run goes on.
+    # #8107: while its machine fact is active, status shows no per-try limit line for the missing wrapper.
     lines = checkspill.limit_lines(p.name)
     assert not any("spill host check-host-a: the spill wrapper './missing-wrap.sh' is missing" in x
                    for x in lines), "the machine fact, not a per-try limit line, reports the missing wrapper"
@@ -8258,7 +8258,8 @@ def test_project_relative_and_home_wrappers_resolve_without_staging(tmp_path, mo
     home_wrap = tmp_path / "host-wrap.sh"
     home_wrap.write_text("#!/bin/sh\nexec \"$@\"\n")
     home_wrap.chmod(0o755)
-    assert remotecheck.probe_wrap("check-host-a", ("~/host-wrap.sh",))["state"] == "ok"
+    # quoted as the staged run quotes it: both read a literal "~/" the same, never "ok" here and missing there
+    assert remotecheck.probe_wrap("check-host-a", ("~/host-wrap.sh",))["state"] == "fail"
 
 
 def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypatch, capsys):
@@ -8274,7 +8275,7 @@ def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypat
                            "--spill", str(p.root), "--", "true"])
     out = capsys.readouterr().out
     assert rc == remotecheck.FAULT_RC and "refused the run there" in out, out
-    assert remotecheck.wrap_busy(out) == ("check-host-a", "its own workload")
+    assert remotecheck.wrap_busy(out) == ("check-host-a", "device job"), "the probe keeps the wrapper's reason"
     argv = ["--host", "check-host-a", "--wrap", json.dumps([str(wrap)]), "--spill", str(p.root), "--", "true"]
     for code in (126, 127):   # a chooser that found no wrapper there exits like a missing command
         wrap.write_text(f"#!/bin/sh\nexit {code}\n")
@@ -8344,16 +8345,13 @@ def test_one_wrapper_recovers_without_clearing_another_wrappers_fact_or_a_newer_
     a, b = ("./a-wrap",), ("./b-wrap",)
     remotecheck._wrap_fact(str(p.root), "check-host-a", a, True)
     remotecheck._wrap_fact(str(p.root), "check-host-a", b, True)
-    checkspill.down_add("check-host-a", "its checks spill wrapper is missing")
     remotecheck._wrap_fact(str(p.root), "check-host-a", a, False, time.time() - 1)
     assert len(machine_ledger.wrapper_conditions("check-host-a")) == 2, "a newer fact survives an old admission"
     remotecheck._command_started("check-host-a", str(p.root), a)
     assert [c["condition"] for c in machine_ledger.wrapper_conditions("check-host-a").values()] == [
         remotecheck._wrap_condition(b)]
-    assert checkspill.down_why("check-host-a", move=False), "the other missing wrapper keeps its down state"
     remotecheck._command_started("check-host-a", str(p.root), b)
     assert not machine_ledger.wrapper_conditions("check-host-a")
-    assert checkspill.down_why("check-host-a", move=False) == ""
 
 
 def test_remote_command_start_records_the_original_admission_arrival(env, tmp_path, monkeypatch):
@@ -8388,11 +8386,14 @@ def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_
     from ttp import checkspill
     limits = []
     monkeypatch.setattr(checkspill, "note_limit", lambda *a: limits.append(a))
+    monkeypatch.setenv(checkspill.WRAP_ENV, "{}")
     missing_why = "the spill wrapper './missing-wrap' is missing or not executable there"
     assert not checkspill.wrap_refused(p, "check-host-a", missing_why, "smoke", p.config())
     assert limits == [], "an active machine fact replaces repeated per-try limit lines"
-    assert "spill wrapper" in checkspill.down_why("check-host-a")
-    assert "checks_wrap_missing" not in machine_ledger.ROUTED_CONDITIONS
+    assert checkspill.wrap_refused(p, "check-host-b", missing_why, "smoke", p.config()), \
+        "the same wrapper missing on every spill host is still the setting"
+    assert checkspill.down_why("check-host-a") == "", "one project's missing wrapper takes the host from no other"
+    assert "checks_wrap_missing" not in machine_ledger.CONDITIONS
     assert not any(k.startswith("condition:check-host-a:checks_wrap_missing")
                    for k, line in machine_ledger.digest_items(p)), "informational facts assign no recovery work"
     machine_ledger.report(p.name, "check-host-a", "held", cleared=True)

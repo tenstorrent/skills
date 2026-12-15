@@ -664,8 +664,7 @@ def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
         return {}
     if "/" in wrap[0] and not wrap[0].startswith(("/", "~")):
         return {}   # only the staged commit supplies a project wrapper and its repository context
-    exe = (f'"$HOME"/{shlex.quote(wrap[0][2:])}' if wrap[0].startswith("~/")
-           else shlex.quote(wrap[0]))
+    exe = shlex.quote(wrap[0])   # quoted as the staged run quotes it, so both read one wrapper the same
     test = f"[ -f {exe} ] && [ -x {exe} ]" if "/" in wrap[0] else f"command -v {exe} >/dev/null 2>&1"
     run = " ".join([exe, *(shlex.quote(w) for w in wrap[1:]), "sh", "-c", ":"])
     refused = '"${TMPDIR:-/tmp}/ttp-wrap-probe.$$.refused"'
@@ -674,22 +673,21 @@ def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
               f"export {WRAP_REFUSED_ENV}={refused}; rm -f \"${WRAP_REFUSED_ENV}\"; "
               "trap 'rm -f \"$TTP_WRAP_REFUSED\"' EXIT\n"
               f"env HOME=\"${{{REAL_HOME}:-$HOME}}\" {run} >/dev/null 2>&1; rc=$?\n"
-              f"if [ \"$rc\" = {FAULT_RC} ] && [ -e \"${WRAP_REFUSED_ENV}\" ]; then exit {FAULT_RC}; fi\n"
+              f"if [ \"$rc\" = {FAULT_RC} ] && [ -e \"${WRAP_REFUSED_ENV}\" ]; then head -n 1 \"${WRAP_REFUSED_ENV}\"; "
+              f"exit {FAULT_RC}; fi\n"
               f"if [ \"$rc\" = {FAULT_RC} ]; then exit {FAULT_RC + 1}; fi\n"
               "exit $rc")
     try:
         r = subprocess.run(_ssh(host, script), capture_output=True, text=True, timeout=15)
-    except subprocess.TimeoutExpired:
-        return {"state": "fail", "why": "the wrapper probe gave no answer within 15s"}
-    except OSError as e:
-        return {"state": "fail", "why": f"ssh could not start: {e}"}
+    except (subprocess.TimeoutExpired, OSError):
+        return {}   # inconclusive: the staged attempt's link retries and guard handling decide
     if r.returncode == 0:
         return {"state": "ok", "why": ""}
     if r.returncode == FAULT_RC:
-        return {"state": "busy", "why": "its spill wrapper refused the run"}
+        return {"state": "busy", "why": r.stdout.strip() or "its spill wrapper refused the run"}
     if missing in r.stdout.splitlines() or r.returncode in (126, 127):
         return {"state": "fail", "why": "the spill wrapper is missing"}
-    return {"state": "fail", "why": "ssh failed"} if r.returncode == 255 else {}
+    return {}
 
 
 def _wrap_condition(wrap: tuple[str, ...]) -> str:
@@ -700,14 +698,12 @@ def _wrap_condition(wrap: tuple[str, ...]) -> str:
 
 def _command_started(host: str, spill: str, wrap: tuple[str, ...]) -> None:
     """The staged command really started: record admission and clear only state older than this start."""
-    from . import checkspill, gatetime, machine_ledger
+    from . import checkspill, gatetime
     now = time.time()
     gatetime.admission_started()
     checkspill.busy_clear(host, now)
     if spill:
         _wrap_fact(spill, host, wrap, False, now)
-        if not machine_ledger.wrapper_conditions(host) and "spill wrapper" in checkspill.down_why(host, move=False):
-            checkspill.down_clear(host, now)
 
 
 def _wrap_fact(spill: str, host: str, wrap: tuple[str, ...], missing: bool,
@@ -774,16 +770,11 @@ def main(args: list[str]) -> int:
         return _fault(host, why)
     if spill and wrap and (probe := probe_wrap(host, wrap)):
         if probe["state"] == "busy":
-            return _fault(host, f"the spill wrapper {wrap[0]!r} refused the run there {WRAP_SETTING} (exit "
-                                f"{FAULT_RC} and {WRAP_REFUSED_ENV}), so the check did not run there")
+            return _fault(host, f"the spill wrapper {wrap[0]!r} refused the run there {WRAP_SETTING}: {probe['why']} "
+                                f"(exit {FAULT_RC} and {WRAP_REFUSED_ENV}), so the check did not run there")
         if probe["state"] == "fail":
-            if "spill wrapper is missing" in probe.get("why", ""):
-                _wrap_fact(spill, host, wrap, True)
-                if not checkspill.down_why(host, move=False):
-                    checkspill.down_add(host, "its checks spill wrapper is missing or not executable")
-                return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
-                                    "so the check did not run there")
-            return _fault(host, f"the spill admission probe could not run there: {probe.get('why') or 'host unavailable'}, "
+            _wrap_fact(spill, host, wrap, True)
+            return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
                                 "so the check did not run there")
     # The commit given, never the checkout's HEAD in its place: that may have moved since the run began.
     top = _git("rev-parse", "--show-toplevel")
@@ -1296,11 +1287,9 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             from . import checkspill
             checkspill.down_clear(host)
             checkspill.clear_backoff(host)
-        if no_wrap:
+        if no_wrap or (rc in (126, 127) and not started):   # absent, or a chooser that found none there
             if spill:
                 _wrap_fact(spill, host, wrap, True)
-                if not checkspill.down_why(host, move=False):
-                    checkspill.down_add(host, "its checks spill wrapper is missing or not executable")
             return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
                                 "so the check did not run (never unwrapped)"), ""
         if rc is None:
