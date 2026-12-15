@@ -1747,15 +1747,32 @@ def test_a_main_route_rearm_accepts_its_configured_model_when_alternates_served_
     replay = _rearm_runs(target, "done")
     res = target.runs / replay / "result.json"
 
-    for model, expected in ((main, 0), ("glm-stale", 2)):
+    def attempt(model):
         res.write_text(json.dumps({"status": "done", "summary": "the replay", "replay_model": model}))
         after = time.time() + 1
         os.utime(res, (after, after))
         rollout.stop_project(flag, target.name, "a quality regression")
-        code, out = _roll(capsys, "arm", flag, target.name, "--fix", str(fix), "--replay", replay)
-        assert code == expected, out
-        if expected:
-            assert "configured to serve" in out and target.name in rollout.rolled_back(flag)
+        return _roll(capsys, "arm", flag, target.name, "--fix", str(fix), "--replay", replay)
+
+    code, out = attempt(main)
+    assert code == 0, out
+    code, out = attempt("glm-stale")
+    assert code == 2 and "configured to serve" in out and target.name in rollout.rolled_back(flag)
+
+    target.set_config(setting, {"model": ""})
+    code, out = attempt(main)
+    assert code == 0 and "skipped: 0 runs" in out, "no configured model keeps the small-sample skip"
+    target.set_config(setting, {"model": main})
+    route_key = "glm_work" if flag == "glm_work" else "code_arm"
+    for run_id in range(200, 205):
+        _rearm_tt_run(target, run_id, main)
+        target.db.x("UPDATE runs SET note=? WHERE id=?",
+                    (json.dumps({"route": {route_key: "glm"}}), run_id))
+    code, out = attempt(main)
+    assert code == 0, out
+    code, out = attempt("glm-stale")
+    assert code == 2 and "5 recent TT-model runs" in out and "glm-main (5)" in out, out
+    assert "alternate-model" not in out
 
 
 def _rearm_declared_setup(env, monkeypatch, capsys):
@@ -2399,9 +2416,14 @@ def _glm_work_effective_scope(target):
     return glmwork.scope(glmwork.ring_gate(project.layered(raw), target.name, raw))
 
 
-def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(env, monkeypatch, capsys, tmp_path):
-    from ttp import rollout
+@pytest.mark.parametrize("account_off", [False, True])
+def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(
+        env, monkeypatch, capsys, tmp_path, account_off):
+    from ttp import project, rollout
     _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys)
+    if account_off:
+        project.set_account_setting("route.glm_work", {"on": False, "model": "model-b"})
+        target.set_config("route.glm_work", {"on": True, "model": "model-b"})
     replay = _glm_work_scope_replay(tmp_path / "result.json")
     code, out = _roll(capsys, "arm", "glm_work", target.name, "--fix", str(fix),
                       "--replay", replay, "--scope", "all")

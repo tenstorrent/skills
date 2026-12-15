@@ -1044,7 +1044,8 @@ def rearm_refusal(a) -> tuple[str, dict]:
         raw = _raw(registered) if registered else {}
         account = project_mod.load_account_settings()
         if (all("scope" not in glmwork._raw(cfg) for cfg in (raw, account))
-                and glmwork._raw(account).get("on") is not False):  # config-owned scope or off is not arm-owned
+                and (glmwork._raw(account).get("on") is not False or glmwork._raw(raw).get("on") is True)):
+            # Config owns a scope or off unless the project's own on wins by the usual precedence.
             cfg = glmwork.ring_gate(project_mod.layered(raw), name, raw)
             widening = glmwork.covered(cfg) and glmwork.scope(cfg) != "all"
     if not back and not widening:
