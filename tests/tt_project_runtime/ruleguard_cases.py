@@ -140,7 +140,8 @@ def test_slurm_nodes_checks_the_owner_of_each_job_mutation_and_keeps_placement_u
     placements = ("scontrol update JobId=4412 ExcNodeList=node-a01", "scontrol UPDATE JobId=4412 ExcNodeList=node-a01",
                   "scontrol -o update JobId=4412 ExcNodeList=node-a01", "scontrol update JobId=4412 NodeList=node-a01",
                   "scontrol update JobId=4412 ReqNodeList=node-a01", "scontrol update JobId=4412 Partition=shared",
-                  "scontrol update JobId=4412 E=node-a01")
+                  "scontrol update JobId=4412 E=node-a01 State=DRAIN",
+                  "scontrol update JobId=4412 N=node-a01 State=DRAIN")
     others = ("scontrol --oneliner hold 4412", "scontrol hold 4412", "scontrol release 4412",
               "scontrol update JobId=4412 TimeLimit=30", "scancel 4412", "scancel -s9 4412", "scancel --signal=9 4412")
     job.write_text(f"4412|{rule_home.me}|PENDING\n")
@@ -494,21 +495,21 @@ def test_slurm_nodes_resolves_literal_loop_job_ids(rule_home):
                 "ssh login 'for j in 77; do scontrol update JobId=$j ExcNodeList=node-a01; done'"):
         out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(rule_home.work)})
         assert out is None, (cmd, out)
-    (rule_home.fake / "job").write_text("77|someone-else|PENDING\n")
-    assert "77" in _rg_deny("for j in 77; do scontrol update JobId=$j ExcNodeList=node-a01; done", rule_home.work)
-    (rule_home.fake / "job").write_text(f"77|{rule_home.me}|RUNNING\n")
-    assert "PENDING" in _rg_deny(
-        "ssh login 'for j in 77; do scontrol update JobId=$j ExcNodeList=node-a01; done'", rule_home.work)
+    for cmd in ("for j in 77; do scontrol update JobId=$j ExcNodeList=node-a01; done",
+                "ssh login 'for j in 77; do scontrol update JobId=$j ExcNodeList=node-a01; done'"):
+        (rule_home.fake / "job").write_text("77|someone-else|PENDING\n")
+        assert "77" in _rg_deny(cmd, rule_home.work)
+        (rule_home.fake / "job").write_text(f"77|{rule_home.me}|RUNNING\n")
+        assert "PENDING" in _rg_deny(cmd, rule_home.work)
 
 
 def test_slurm_nodes_unresolved_loop_job_id_names_the_literal_id_form(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
     why = _rg_deny("ssh login 'for j in $JOB_IDS; do scontrol update JobId=$j ExcNodeList=node-a01; done'", rule_home.work)
     assert why and "literal numeric job id" in why and "JobId=123" in why
-    (rule_home.work / "771").write_text("")
-    (rule_home.fake / "job").write_text(f"771|{rule_home.me}|RUNNING\n")
-    why = _rg_deny("ssh login 'for j in 77*; do scancel $j; done'", rule_home.work)
-    assert why and "literal numeric job id" in why and "JobId=123" in why
+    for cmd in ("for j in 77*; do scancel $j; done", "ssh login 'for j in 77*; do scancel $j; done'"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "literal numeric job id" in why and "JobId=123" in why
 
 
 def test_slurm_nodes_refuses_malformed_identity_output(rule_home):
@@ -555,13 +556,6 @@ def test_slurm_nodes_own_pending_update_reads_job_with_scontrol_options_first(ru
     (rule_home.fake / "job").write_text(f"77|{rule_home.me}|PENDING\n")
     (rule_home.fake / "running").write_text("node3|someone-else|mine\n")
     (rule_home.fake / "jobinfo").write_text(f"JobId=77 Partition=mine ReqNodeList=(null) ExcNodeList=(null)\n")
-    (rule_home.fake / "bin" / "scontrol").write_text(
-        '#!/bin/sh\necho "$@" >> "$FAKE_SLURM/scontrol.log"\n'
-        'case "$*" in\n'
-        '  "-a -o show partition") cat "$FAKE_SLURM/partitions" ;;\n'
-        '  "-a -o show job 77") cat "$FAKE_SLURM/jobinfo" ;;\n'
-        '  *) echo "invalid option combination" >&2; exit 1 ;;\n'
-        'esac\n')
     assert shutil.which("scontrol") == str(rule_home.fake / "bin" / "scontrol")
     for cmd in ("scontrol update JobId=77 ExcNodeList=node[1-4]",
                 "ssh login 'scontrol update JobId=77 Exc=node1,node2,node4'"):
