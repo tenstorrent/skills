@@ -245,17 +245,32 @@ def _own_session_sites(root: pathlib.Path) -> list[tuple[str, int, bool]]:
     return found
 
 
-def _own_session_violations(root: pathlib.Path, allowed: dict) -> list[str]:
-    return [f"{key} line {n}" for key, n, marked in _own_session_sites(root) if not marked and key not in allowed]
+def _own_session_violations(root: pathlib.Path, allowed: dict, sites=None) -> list[str]:
+    if sites is None:
+        sites = _own_session_sites(root)
+    return [f"{key} line {n}" for key, n, marked in sites if not marked and key not in allowed]
 
 
 def test_own_session_sites_are_marked_or_allowlisted_and_the_list_is_current():
     root = RUNTIME / "ttp"
-    assert not _own_session_violations(root, OWN_SESSION_ALLOWED), (
+    sites = _own_session_sites(root)
+    assert not _own_session_violations(root, OWN_SESSION_ALLOWED, sites), (
         "a new own-session child: run it through ttp.boundedchild, or mark it `# own session: <why>`")
-    keys = {key for key, _, marked in _own_session_sites(root) if not marked}
+    keys = {key for key, _, marked in sites if not marked}
     assert not set(OWN_SESSION_ALLOWED) - keys, "an allowlisted site is gone: drop it from the list"
     assert all(why.strip() for why in OWN_SESSION_ALLOWED.values())
+
+
+def test_the_own_session_inventory_is_scanned_once(monkeypatch):
+    calls = []
+
+    def sites(root):
+        calls.append(root)
+        return [(key, 1, False) for key in OWN_SESSION_ALLOWED]
+
+    monkeypatch.setitem(globals(), "_own_session_sites", sites)
+    test_own_session_sites_are_marked_or_allowlisted_and_the_list_is_current()
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("code", [
