@@ -23576,6 +23576,29 @@ def test_a_general_or_too_wide_exception_is_refused_naming_each_clause(env):
     assert len(err) == 1 and "`excepts` goes with new Restrictions `text` only" in err[0], err
 
 
+def test_an_exception_is_never_stored_against_a_sentence_of_another_exception(env):
+    """`excepts` must quote a standing ban: a sentence of an exception item (its own text may carry a ban of
+    its own) is refused, in every sentence of that item and for a clause spanning two of them, and the ban
+    that exception narrows still takes the next exception."""
+    p = make(env)
+    from ttp import coordinator as coord
+    base = {"type": "charter_update", "section": "Restrictions", "excepts": "Never power cycle a serving host."}
+    first = "Workers may power cycle host-a. Never power cycle host-a on weekends or at night."
+    p.charter_path.write_text(_SCOPED_BANS)
+    mids, src = _turn_said(p, "you may power cycle host-a and host-b")
+    assert coord.apply(p, [{**base, "text": first, "source": src}], turn=1, user_turn=True, messages=mids) == []
+    stored = p.charter_path.read_text()
+    for k, clause in enumerate(("Never power cycle host-a on weekends or at night.",
+                                "Never power cycle host-a on weekends or at night",
+                                "host-a. Never power cycle host-a on weekends")):
+        err = coord.apply(p, [{**base, "excepts": clause, "text": "Workers may power cycle host-a on weekends.",
+                               "source": src}], turn=2 + k, user_turn=True, messages=mids)
+        assert len(err) == 1 and "is no clause of a standing Restrictions item" in err[0], (clause, err)
+        assert p.charter_path.read_text() == stored
+    assert coord.apply(p, [{**base, "text": "Workers may power cycle host-b.", "source": src}], turn=6,
+                       user_turn=True, messages=mids) == []
+
+
 _ONLY_WRITE = ("# demo\n\n## Goals\n- Run the tray test with `run.sh` and `reliability.sh` on the test box.\n\n"
                "## Restrictions\n"
                "- The CLEAR_FAULTS write in `reliability.sh` is the only BMC write any run makes: never another "

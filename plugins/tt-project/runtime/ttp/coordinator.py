@@ -7617,13 +7617,21 @@ def _scope_names(text: str) -> set[str]:
     return out
 
 
+_NO_CLAUSE = ("`excepts` \"{clause}\" is no clause of a standing Restrictions item that bans something (a "
+              "sentence of an exception is none: name the ban that exception narrows); resend with `excepts` set "
+              "to that clause word for word")
+
+
 def _excepted_item(charter: str, clause: str) -> tuple[str, str] | None:
     """The standing Restrictions ban (item, section) whose text has `clause` (an `excepts`), or None."""
     want = _loose(restriction_source.bare(clause))
     want = want if len(want.split()) >= 3 else ""   # a clause, not a word every ban has
     mark = _loose(SCOPED_EXCEPTION.split("{clause}")[0])
-    found = [(s, sec) for s, sec, _ in _restriction_items(charter) if want and want in _loose(restriction_source.bare(s))
-             and _BAN_RE.search(s) and not _loose(s).startswith(mark)]
+    rows = _restriction_items(charter)
+    scoped = {n for s, _, n in rows if _loose(s).startswith(mark)}   # an exception is no ban to narrow
+    rows = [r for r in rows if r[2] not in scoped]                   # in any of its sentences
+    found = [(s, sec) for s, sec, _ in rows if want and want in _loose(restriction_source.bare(s))
+             and _BAN_RE.search(s)]
     # The ban itself before an item that only quotes it (an older exception "to 'Never ...': box-a may ...")
     if found or not want:
         return min(found, key=lambda f: (_loose(restriction_source.bare(f[0])).strip(" .") != want.strip(" ."),
@@ -7632,9 +7640,8 @@ def _excepted_item(charter: str, clause: str) -> tuple[str, str] | None:
     # sentences, joined, when exactly one item has it and a sentence it covers bans something.
     words = lambda x: " ".join(re.sub(r"\W+", " ", _loose(restriction_source.bare(x))).split())
     want, items, hits = words(clause), {}, []
-    for s, sec, n in _restriction_items(charter):
-        if not _loose(s).startswith(mark):
-            items.setdefault((n, sec), []).append(s)
+    for s, sec, n in rows:
+        items.setdefault((n, sec), []).append(s)
     for (_, sec), sents in items.items():
         at, pos, cover = f" {' '.join(words(s) for s in sents)} ".find(f" {want} "), 0, []
         for s in sents if at >= 0 else ():
@@ -7750,8 +7757,7 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
     found = _excepted_item(charter, clause)
     head = f"scoped exception {clip(text, 160)!r} refused: "
     if found is None:
-        raise ValueError(head + f"`excepts` \"{clip(clause, 160)}\" is no clause of a standing Restrictions "
-                         "item that bans something; resend with `excepts` set to that clause word for word")
+        raise ValueError(head + _NO_CLAUSE.format(clause=clip(clause, 160)))
     item, sec = found
     named = f"\"{clip(restriction_source.bare(item).strip(), 200)}\" (section {sec!r})"
     bullet = re.match(r"\s*(?:[-*+]|\d+[.)])\s+", text.strip())
@@ -7820,8 +7826,7 @@ def _class_exception(charter: str, section: str, text: str, clause: str, sourced
     credential (credclass.check). `accepted` receives the facts credclass.record stores."""
     head = f"class exception {clip(text, 160)!r} refused: "
     if (found := _excepted_item(charter, clause)) is None:
-        raise ValueError(head + f"`excepts` \"{clip(clause, 160)}\" is no clause of a standing Restrictions item "
-                         "that bans something; resend with `excepts` set to that clause word for word")
+        raise ValueError(head + _NO_CLAUSE.format(clause=clip(clause, 160)))
     item, sec = found
     text = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", text.strip())
     if sourced or not said:
