@@ -12,9 +12,10 @@ alike) and the GLM shell (glmenv.refusal) ask it. RULES, with the setting each r
   another user's job; scancel of another user's job (by id or -u); and scontrol update of a node's
   state are refused, also inside ssh to a login host (the same ssh runs the query there). -u $USER
   (or ${USER}, $LOGNAME, $(whoami)) is the caller; a job id squeue no longer knows has no live
-  holder. An explicit job mutation is allowed only when squeue confirms every target is the caller's PENDING job.
-  A submit that may start on a node running another user's job in a partition of lower PriorityTier whose PreemptMode is
-  cancel, requeue or suspend is refused too: Slurm would stop that job to start this one (the nodes
+  holder. scancel, scontrol hold, release or update of explicit job ids needs squeue to confirm every job is the
+  caller's (one that ended passes), and still PENDING for an update of ExcNodeList, NodeList, ReqNodeList or
+  Partition. Such an update, or a submit, that may start on a node running another user's job in a partition of
+  lower PriorityTier whose PreemptMode is cancel, requeue or suspend is refused too: Slurm would stop that job to start this one (the nodes
   are the -w list, else the partition's, minus --exclude; an sbatch script's #SBATCH -p/-w/-x lines
   count where the command line leaves them open, SBATCH_* environment variables are not read). Any other
   query that fails or times out refuses: the rule never guesses. Set guards.slurm to true on a project that
@@ -263,26 +264,36 @@ def _job_mutation(prog: str, args: list[str]) -> list[str] | None:
     return None
 
 
-def _own_pending(prefix: list[str], jobs: list[str], env, cwd: str | None = None) -> str | None:
-    """None only when one queue read confirms every explicit target is the caller's pending job."""
+def _job_rows(job: str, fmt: str) -> str:
+    """A shell read of one job's squeue rows in `fmt`; a job that ended prints nothing ('Invalid job id': no live
+    holder), any other failure fails the read with squeue's error on stderr."""
+    q = shlex.quote
+    return (f"{{ squeue -h -j {q(job)} -o {q(fmt)} 2>/dev/null || {{ e=$(squeue -h -j {q(job)} 2>&1 >/dev/null); "
+            f"case $e in *'Invalid job id'*) ;; *) echo \"${{e:-no stderr}}\" >&2; false ;; esac; }}; }}")
+
+
+def _own_jobs(prefix: list[str], jobs: list[str], pending: bool, env, cwd: str | None = None) -> str | None:
+    """None only when one queue read confirms every explicit target is the caller's job, and still PENDING when
+    `pending` (a placement update); a job that ended has no holder and passes unless `pending`."""
     if not jobs or any(not re.fullmatch(r"\d+(?:_\d+)?", j) for j in jobs):
         return "slurm_nodes (guards.slurm): a job mutation must name each of its jobs by a numeric id"
-    script = f"id -un && echo @@ && squeue -h -j {shlex.quote(','.join(jobs))} -o '%i|%u|%T'"
+    script = "id -un" + "".join(f" && echo @@ && {_job_rows(j, '%i|%u|%T')}" for j in jobs)
     try:
-        me, table = _query(prefix, script, env, cwd).split("@@")
-        rows = [ln.split("|") for ln in table.strip().splitlines()]
-        if len(rows) != len(set(jobs)):
-            raise ValueError("the job read returned missing or duplicate rows")
-        try:
-            found = {re.sub(r"_\[(\d+)\]$", r"_\1", job): (owner, state) for job, owner, state in rows}
-        except ValueError as e:
-            raise ValueError("the job read returned malformed rows") from e
-        if set(found) != set(jobs):
-            raise ValueError("the job read did not return exactly the requested ids")
-        bad = [j for j in jobs if found[j][0] != me.strip() or found[j][1] != "PENDING"]
+        me, *tables = (p.strip() for p in _query(prefix, script, env, cwd).split("@@"))
+        if len(tables) != len(jobs):
+            raise ValueError("the job read returned a wrong number of answers")
+        bad = []
+        for j, table in zip(jobs, tables):
+            rows = [ln.split("|") for ln in table.splitlines()]
+            ids = [re.sub(r"\[|\]", "", r[0]) for r in rows]
+            if any(len(r) != 3 for r in rows) or any(i != j and not i.startswith(f"{j}_") for i in ids):
+                raise ValueError(f"the read of job {j} returned malformed or other jobs' rows")
+            if (pending and not rows) or any(owner != me or (pending and state != "PENDING") for _, owner, state in rows):
+                bad.append(j)
         if bad:
-            return (f"slurm_nodes (guards.slurm): jobs {', '.join(bad)} are not all the caller's PENDING jobs; "
-                    "only those jobs may be held, released, updated or cancelled")
+            mine = "the caller's PENDING jobs; only those may change where they run" if pending else \
+                "the caller's jobs; only those may be held, released, updated or cancelled"
+            return f"slurm_nodes (guards.slurm): jobs {', '.join(bad)} are not all {mine}"
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as e:
         return (f"slurm_nodes (guards.slurm): the owner and state of jobs {', '.join(jobs)} could not be read, "
                 f"so the mutation is refused ({type(e).__name__}: {e})")
@@ -463,12 +474,10 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         if prog == "scancel" and targets is not None and _scancel_filtered(args):
             return ("slurm_nodes (guards.slurm): scancel combines explicit job ids with other selection filters, "
                     "so the whole selection is unknown; name only the jobs whose owner and state can be confirmed")
-        if targets is not None and (why := _own_pending(prefix, targets, env, cwd)):
+        spec = _preempt_spec(prog, args)
+        if targets is not None and (why := _own_jobs(prefix, targets, prog == "scontrol" and bool(spec), env, cwd)):
             return why
-        if targets is not None and prog == "scontrol":
-            continue
-        if not _starts_a_step(prog, args, prefix, envs) and (spec := _preempt_spec(prog, args)) \
-                and (why := _preempts(prefix, spec, env, cwd)):
+        if spec and not _starts_a_step(prog, args, prefix, envs) and (why := _preempts(prefix, spec, env, cwd)):
             return why
         if prog == "scontrol":
             continue
@@ -477,8 +486,7 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         if prog == "scancel":
             users = [u for u in _opt(args, "-u", "--user")
                      if u not in CALLER and not (u == "$" and own)] + ["$"] * (own is False)
-            jobs = [] if targets is not None else _scancel_jobs(args)
-            nodes = ""
+            jobs, nodes = [], ""
         else:
             users = []
             jobs = _opt(args, "", "--jobid") + [j for d in _opt(args, "-d", "--dependency") for j in re.findall(r":(\d+)", d)]
@@ -492,9 +500,7 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         if nodes:
             script += f" && squeue -h -w {q(nodes)} -o '%u %i' && echo @@ && sinfo -h -N -n {q(nodes)} -o '%N %T'"
         for j in jobs:
-            # a job that ended is no longer listed: squeue -j exits 1 with 'Invalid job id', no live holder
-            script += (f" && echo @@ && {{ squeue -h -j {q(j)} -o '%u %i' 2>/dev/null"
-                       f" || squeue -h -j {q(j)} 2>&1 | grep -q 'Invalid job id'; }}")
+            script += f" && echo @@ && {_job_rows(j, '%u %i')}"
         try:
             parts = _query(prefix, script, env, cwd).split("@@")
         except (OSError, RuntimeError, subprocess.SubprocessError) as e:
