@@ -175,6 +175,48 @@ def test_ttp_said_lists_the_newest_matching_user_words_read_only(env, capsys, mo
         con.close()
 
 
+
+def test_ttp_said_finds_only_labelled_owner_agent_orders_in_agent_mode(env, capsys, monkeypatch):
+    """Agent mode admits the labelled owner's-agent part of a relayed message, not its other context."""
+    import json as _json
+    from ttp import relay
+    p = make(env)
+    own = p.db.post("in", "The owner keeps the nightly soak unchanged.", chat=None, kind="user",
+                    provenance="web-session")
+    relayed = p.db.post(
+        "in", (f"An unrelated direct reply.\n{relay.MARK}\n"
+               f"{relay.AGENT}: move the nightly soak to Sunday\n"
+               f"{relay.FINDING}: delete the nightly soak records"),
+        chat=None, kind="user", provenance="cli-legacy",
+        context=f"{relay.CONTEXT}: cancel the nightly soak entirely")
+    p.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
+              context=f"{relay.FINDING}: the nightly soak finished")
+    agent_finding = p.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
+                              context=f"{relay.AGENT}: report the nightly soak result")
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+
+    assert _ttp_said("nightly", "soak") == 0
+    off = capsys.readouterr().out
+    assert off.splitlines()[0].startswith(f"#{own} ") and "owner's agent" not in off
+    assert "move the nightly soak" not in off and "cancel the nightly soak" not in off
+
+    p.set_config(relay.AGENT_KEY, True)
+    assert _ttp_said("nightly", "soak") == 0
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines[0].startswith(f"owner's agent #{agent_finding} "), lines
+    assert lines[1].startswith(f"owner's agent #{relayed} "), lines
+    assert lines[2].startswith(f"#{own} "), lines
+    assert "move the nightly soak to Sunday" in out and "report the nightly soak result" in out
+    assert all(x not in out for x in ("cancel the nightly soak", "delete the nightly soak", "finished"))
+
+    assert _ttp_said("nightly", "soak", "--json") == 0
+    got = _json.loads(capsys.readouterr().out)
+    assert [(m["id"], m.get("owner_agent")) for m in got] == [(agent_finding, True), (relayed, True), (own, None)]
+    assert got[1]["quote"] == "move the nightly soak to Sunday" and str(got[1]["when"]).strip()
+    assert "cancel the nightly soak" not in got[1]["text"] and "delete the nightly soak" not in got[1]["text"]
+
+
 def test_ttp_said_reads_another_projects_relayed_user_words_read_only(env, capsys, monkeypatch):
     """A user's lift relayed into another project looked unexplained from here: `--project <name>` and
     `--all-projects` read those projects' user words too, labelled by project, changing nothing there."""
@@ -201,6 +243,24 @@ def test_ttp_said_reads_another_projects_relayed_user_words_read_only(env, capsy
     assert _ttp_said("demo", "--project", "nosuchproj") != 0
     assert _ttp_said("demo", "--project", "otherproj", "--all-projects") != 0
     assert q.db.q("SELECT id, handled FROM messages ORDER BY id") == before
+
+
+def test_ttp_said_reads_foreign_owner_agent_orders_without_writes(env, capsys, monkeypatch):
+    """A foreign project's own agent-mode setting applies, and reading it changes no file there."""
+    from ttp import relay
+    p = make(env)
+    q = _second_project(env, "otherproj")
+    q.set_config(relay.AGENT_KEY, True)
+    said = q.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
+                     context=f"{relay.AGENT}: move the foreign soak to Sunday")
+    q.db.close()
+    q._db = None
+    before = _file_stamps(q.base)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    assert _ttp_said("foreign", "soak", "--project", "otherproj") == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[0].startswith(f"otherproj owner's agent msg #{said} "), out
+    assert _file_stamps(q.base) == before
 
 
 def test_ttp_said_notes_also_searches_notes_from_other_projects_labelled_as_data(env, capsys, monkeypatch):

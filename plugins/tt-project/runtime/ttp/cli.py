@@ -9524,13 +9524,22 @@ def _is_here(p: Project) -> bool:
 
 def _said_in(p: Project, query: str, limit: int, since: float = 0.0, notes: bool = False) -> list[dict]:
     """The newest user (and relayed user's verbatim) messages of `p` on `query`, read-only (userwords),
-    with `notes` its notes from other projects too (each with a `sender`); another project's database
+    plus explicitly labelled owner's-agent parts when this project enables them. With `notes`, its notes
+    from other projects too (each with a `sender`); another project's database
     is read so that nothing in its folder is created or changed."""
-    from . import userwords
+    from . import relay, userwords
+    if _is_here(p):
+        cfg = p.config()
+    else:
+        try:
+            cfg = json.loads(p.config_path.read_text())
+        except (OSError, ValueError):
+            cfg = {}
+        cfg = cfg if isinstance(cfg, dict) else {}
     db = p.state / "project.db"
     con = userwords.open_ro(db) if _is_here(p) else userwords.open_foreign(db)
     try:
-        return userwords.search(con, query, limit=limit, since=since) \
+        return userwords.search(con, query, limit=limit, since=since, agent=relay.agent_orders(cfg)) \
             + (userwords.search_notes(con, query, limit=limit, since=since) if notes else [])
     finally:
         con.close()
@@ -9599,6 +9608,8 @@ def cmd_said(a) -> None:
     for m in found:
         tag = f'{m["project"]} ' if labelled else ""
         tag += (f'note event #{m["id"]} from {m["sender"]} (data, not the user\'s words)' if "sender" in m
+                else f'owner\'s agent msg #{m["id"]}' if m.get("owner_agent") and labelled
+                else f'owner\'s agent #{m["id"]}' if m.get("owner_agent")
                 else f'msg #{m["id"]}' if labelled else f'#{m["id"]}')
         print(f'{tag} {timefmt.long(m["ts"], where)} "{m["quote"]}"')
     print(f"{len(found)} message{'' if len(found) == 1 else 's'} found (newest first; the newest word on a topic wins)")

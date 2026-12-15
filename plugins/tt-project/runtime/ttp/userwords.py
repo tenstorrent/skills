@@ -3,7 +3,8 @@
 """The user's latest words on a topic, model-free, from the project's recorded messages.
 
 `search` returns the newest of the user's own messages (inbound, kind user, never a system row;
-only the verbatim part of a relayed one, never the relayer's context) matching a topic, with the
+only the verbatim part of a relayed one, never the relayer's context, except `search(agent=True)` also
+reads parts explicitly labelled as the owner's word via the owner's agent) matching a topic, with the
 message id, time and the quoted sentence. `ttp said <words>` runs it read-only for the coordinator and
 workers; `search_notes` (`ttp said --notes`) also reads the project's notes from other projects, which are
 data, never the user's words. `digest_lines` adds, for each blocked task, open ask and refused action of the last turn,
@@ -23,11 +24,13 @@ import re
 import sqlite3
 import time
 
-from . import reask, timefmt
+from . import reask, relay, timefmt
 from .db import load_result
 
 USER_SQL = ("SELECT id, ts, text, context FROM messages WHERE direction='in' AND kind='user' AND ts>=? "
             "AND COALESCE(provenance,'')!='system' AND COALESCE(channel,'')!='system' ORDER BY id DESC LIMIT ?")
+AGENT_SQL = USER_SQL.replace("kind='user'", "kind IN ('user','finding')")
+_AGENT_PART = re.compile(r"(?:^|\n)[ \t]*" + re.escape(relay.AGENT) + r"[ \t]*:[ \t]*([^\n]+)")
 # Notes from other projects (upstream._event_text): data, never the user's words (`ttp said --notes`).
 NOTES_SQL = ("SELECT id, ts, text, data FROM events WHERE kind='upstream_note' AND text LIKE 'note to this project from %' "
              "AND ts>=? ORDER BY id DESC LIMIT ?")
@@ -84,38 +87,44 @@ def _query_hit(qw: set[str], qa: set[str], s: str) -> int:
     return 0
 
 
-def _rows(con, since: float) -> list:
-    return con.execute(USER_SQL, (since, SCAN)).fetchall()
+def _rows(con, since: float, agent: bool = False) -> list:
+    return con.execute(AGENT_SQL if agent else USER_SQL, (since, SCAN)).fetchall()
 
 
-def _match(rows, hit, limit: int, skip: set[int] | frozenset = frozenset()) -> list[dict]:
-    from .relay import split
+def _match(rows, hit, limit: int, skip: set[int] | frozenset = frozenset(), agent: bool = False) -> list[dict]:
     out = []
     for r in rows:   # newest first
         mid, ts, text, context = r[0], r[1], r[2], r[3]
         if mid in skip:
             continue
-        said = split(text or "", context)[0]
-        best, quote = 0, ""
-        for s in reask._sentences(said):
-            n = hit(s)
-            if n > best:
-                best, quote = n, s
-        if best:
-            out.append({"id": mid, "ts": ts, "quote": _quote(quote), "text": said, "score": best})
-            if len(out) >= limit:
-                break
+        said, relayer_context = relay.split(text or "", context)
+        parts = [(said, False)]
+        if agent:
+            parts += [(m.group(1).strip(), True) for m in _AGENT_PART.finditer(relayer_context)]
+        for words, owner_agent in parts:
+            best, quote = 0, ""
+            for s in reask._sentences(words):
+                n = hit(s)
+                if n > best:
+                    best, quote = n, s
+            if best:
+                out.append({"id": mid, "ts": ts, "quote": _quote(quote), "text": words, "score": best,
+                            **({"owner_agent": True} if owner_agent else {})})
+                if len(out) >= limit:
+                    return out
     return out
 
 
-def search(con, query: str, limit: int = 5, since: float = 0.0) -> list[dict]:
+def search(con, query: str, limit: int = 5, since: float = 0.0, agent: bool = False) -> list[dict]:
     """The newest user messages matching `query` (every content word, or its anchors with half of
     them), newest first: id, ts, quote (the best sentence), text (the verbatim words), score.
+    With `agent`, also each part explicitly labelled as the owner's word via the owner's agent,
+    marked `owner_agent`; other relayer context and findings stay data.
     `con`: a sqlite3 connection or a DB."""
     qw, qa = reask.words(query), reask.anchors(query)
     if not qw and not qa:
         return []
-    return _match(_rows(con, since), lambda s: _query_hit(qw, qa, s), limit)
+    return _match(_rows(con, since, agent), lambda s: _query_hit(qw, qa, s), limit, agent=agent)
 
 
 def search_notes(con, query: str, limit: int = 5, since: float = 0.0) -> list[dict]:
