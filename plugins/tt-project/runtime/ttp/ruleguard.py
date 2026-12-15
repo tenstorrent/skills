@@ -284,10 +284,10 @@ def _refuse_foreign_jobs(prefix: list[str], jobs: list[str], pending: bool, env,
             raise ValueError("the job read returned a wrong number of answers")
         bad = []
         for j, table in zip(jobs, tables):
-            rows = [ln.split("|") for ln in table.splitlines()]
-            ids = [re.sub(r"\[|\]", "", r[0]) for r in rows]
-            if any(len(r) != 3 for r in rows) or any(i != j and not i.startswith(f"{j}_") for i in ids):
-                raise ValueError(f"the read of job {j} returned malformed or other jobs' rows")
+            # a row that is not `id|user|state` fails the unpacking: a ValueError, so the read refuses
+            rows = [(re.sub(r"\[|\]", "", i), owner, state) for i, owner, state in (ln.split("|") for ln in table.splitlines())]
+            if any(i != j and not i.startswith(f"{j}_") for i, _, _ in rows):
+                raise ValueError(f"the read of job {j} returned other jobs' rows")
             if (pending and not rows) or any(owner != me or (pending and state != "PENDING") for _, owner, state in rows):
                 bad.append(j)
         if bad:
