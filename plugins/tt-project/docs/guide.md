@@ -656,7 +656,8 @@ coordinator with that evidence.
   the next wake resumes it), its transcript is gone (a host move or a provider-side expiry), or the provider
   rejected a resume. A full context never starts a new session: the session compacts in place and
   keeps its id. The context is the last model call's prompt and answer; the compaction point is the
-  session's first prompt (or its size after its last compaction, the larger) plus
+  session's first prompt (or the first call of the first wake after its last compaction, the larger,
+  measured like every wake, fixed system prompt included) plus
   `compact_growth_tokens` (225000), and never so soon that a compaction would free under
   `compact_min_free` (0.3) of the context, judged by the size the last one left, and so late that the size
   one leaves is at most `compact_target_frac` (0.5; 0 turns it off) of the point, so several wakes fit
@@ -676,7 +677,10 @@ coordinator with that evidence.
   While most of the last 5 resumed wakes were cold (their gap outlived the prompt cache, so each one
   rewrote the whole context), the default point is also kept under the context whose cold rewrite costs
   `waste.wake_usd` at the project's own measured rate, never under what a compaction frees.
-  `compact_tokens` above 0 (default 0) sets a fixed point instead. The older `rollover_tokens`,
+  `compact_tokens` above 0 (default 0) sets a fixed point instead. The harness's compaction turn asks
+  Claude Code's `/compact` for a summary of at most `compact_summary_tokens` (8000; 0 asks for no limit),
+  without the previous summary carried forward: orders, promises and decisions come back from disk, and a
+  long summary makes each later compaction slower. The older `rollover_tokens`,
   `rollover_growth_tokens` and `rollover_margin_tokens` names are still read for a project that sets
   no `compact_*` value. A resumed wake that fails is recorded as an event
   (`coord_session_resume_failed`) and its batch reruns at once in the same session, so each message

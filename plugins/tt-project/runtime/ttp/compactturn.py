@@ -54,6 +54,8 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
     if not (turn := prov.compact_turn(argv, sid)):
         return False
     argv, prompt = turn
+    if prov.compact_prompt:   # an agent's own /compact takes instructions; the others' turns fix their own prompt
+        prompt = f"{prompt} {coordsession.summary_instructions(cfg)}".strip()
     with cacherefresh._lock:
         if str(run_dir) in cacherefresh._inflight:
             return False
