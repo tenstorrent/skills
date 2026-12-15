@@ -4737,8 +4737,11 @@ def test_scale_check_challenges_measurement_workers_before_fanout(env):
         task = p.db.task(tid)
         assert jobscale.required(task) is expected
         assert ("scale:" in prompts.worker_task(p, task, str(p.root), None)) is expected
+        for lost in ({"cause": "dry_run"}, {"cause": "handoff"}, {"cause": "reboot", "ended": 0}):
+            assert ("scale:" in prompts.worker_resume(p, task, lost)) is expected
     for role in (prompts.coordinator_role(p), prompts.coordinator_session_role(p)):
         assert "smallest" in role and "total compute" in role
+        assert "free slots below the line" in role
     assert "smallest" in prompts.worker_system(p)
 
 

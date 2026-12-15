@@ -1489,6 +1489,7 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
     daemon): what happened, what is gone, what changed since, then the pointer back at the restrictions
     (worker_system(), which holds them, comes with it again). The session already holds the task and its
     own work."""
+    rule = jobscale.RULE if jobscale.required(task) else ""
     at = lost.get("ended")
     when = timefmt.long(at, timefmt.home(p)) if isinstance(at, (int, float)) else "recently"
     if lost.get("cause") == "dry_run":   # its hand-off stands but its on_pass_cmd cannot run (onpassdry)
@@ -1504,7 +1505,7 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
         if changed := _resume_spec_update(p, task, lost):
             text += ("\nUpdate for your task from the project coordinator. Where it differs from the spec, it wins:\n"
                      + changed + "\n")
-        return "\n\n".join(x for x in (text, restrictions_pointer(p)) if x.strip())
+        return "\n\n".join(x for x in (text, rule, restrictions_pointer(p)) if x.strip())
     if lost.get("cause") == "handoff":   # it ended without a hand-off the daemon takes (Daemon._handoff_resume)
         text = (f"# Continue task #{task['id']}: {task['title']}\n"
                 f"Your run ended, but {lost.get('handoff')}\n"
@@ -1518,7 +1519,7 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
         if changed := _resume_spec_update(p, task, lost):
             text += ("\nUpdate for your task from the project coordinator. Where it differs from the spec, it wins:\n"
                      + changed + "\n")
-        return "\n\n".join(x for x in (text, restrictions_pointer(p)) if x.strip())
+        return "\n\n".join(x for x in (text, rule, restrictions_pointer(p)) if x.strip())
     why = {"reboot": "the host rebooted", "sleep": "the host slept",
            "network": "the network went away", "crash": "its process died without a result (a crash)",
            "auth": "its provider's login failed; a login check has passed since",
@@ -1545,4 +1546,4 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
     if update:
         text += ("\nUpdate for your task from the project coordinator. Where it differs from the spec, it wins:\n"
                  + "\n".join(update) + "\n")
-    return "\n\n".join(x for x in (text, restrictions_pointer(p)) if x.strip())
+    return "\n\n".join(x for x in (text, rule, restrictions_pointer(p)) if x.strip())
