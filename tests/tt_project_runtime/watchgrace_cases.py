@@ -66,6 +66,10 @@ def test_watchgrace_now_alerts_bypass_keyed_grace_without_touching_clocks(env, m
     out["stdout"] = json.dumps({**alert, "key": "another-alert"})
     assert run() == "ok (1 observations)"
     assert p.db.kv("watch_grace:rt") == before, "an immediate line starts no clock and preserves others"
+    out["stdout"] = json.dumps({**alert, "key": "(check could not run)"})
+    assert run() == "ok (1 observations)"
+    assert _raised(p)[-1]["severity"] == "high"
+    assert p.db.kv("watch_grace:rt") == before, "a caller key never selects the error clock"
 
     out["stdout"] = json.dumps({"text": "the check could not run", "error": True, "now": True})
     assert run().startswith("retrying (1 lines: check could not run")

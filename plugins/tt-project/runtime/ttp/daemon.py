@@ -10996,7 +10996,7 @@ class Daemon:
             gkey = (watchgrace.ERROR_KEY if grace and error and not failed
                     else obs["key"].strip() if grace and not error and isinstance(obs.get("key"), str)
                     and (obs.get("now") is True or watchgrace.holds(obs.get("severity"))) else "")
-            if gkey == watchgrace.ERROR_KEY:   # the check could not run: a retry inside its grace
+            if error and gkey == watchgrace.ERROR_KEY:   # the check could not run: retry inside its grace
                 seen.add(gkey)
                 if watchgrace.step(graced, gkey, now, grace, "normal", sleeps)[0] == watchgrace.HOLD:
                     held_errs += 1
