@@ -208,7 +208,7 @@ ADD_PROBE_TIMEOUT_S = 10     # how long `change add` and `edit` wait for its unt
 CLOSED_KEPT_S = 30 * 86400   # closed entries kept this long
 SINCE_MAX_S = 7 * 86400      # `change add --since` backdates a start at most this far
 TEXT_CHARS = 300
-CONDITIONS = ("down", "held")
+CONDITIONS = ("down", "held", "checks_wrap_missing")
 # what a known outage explains (`ttp machines outage --covers`), besides a service's name; none given:
 # the whole machine
 OUTAGE_COVERS = ("host", "power", "network", "tray", "chip", "fabric")
@@ -1175,7 +1175,8 @@ def change_line(c: dict, now: float | None = None, where=None, clip: int | None 
 def report(by: str, alias: str, condition: str, text: str = "", grace_s: float | None = None,
            cleared: bool = False, now: float | None = None, known: str | None = None,
            escalate: str | None = None) -> bool:
-    """A co-tenant `by` sees `alias` `condition` (down or held), or no longer does (`cleared`). `known`: why
+    """A co-tenant `by` sees `alias` `condition` (down, held or a named machine fact), or no longer does
+    (`cleared`). `known`: why
     the reporter knows the fault (its heal check's known_fault); "" says it does not, None keeps it.
     `escalate`: who the reporting heal check escalates to ("coordinator" takes the user's page).
     Returns whether the alias is a known machine."""

@@ -1866,7 +1866,8 @@ def busy_add(host: str, why: str, now: float | None = None) -> None:
         n = int(before.get("refusals") or 1) + 1 if now < until else 1
     except (ValueError, TypeError, AttributeError):
         n = 1
-    cool = min(BACKOFF_MAX_S, BUSY_COOL_S * 2 ** (n - 1))
+    _, most = backoff_s()
+    cool = min(most, BUSY_COOL_S * 2 ** (n - 1))
     f = checkcap.slot_dir() / "spill-busy" / _down_file(host).name
     try:
         f.parent.mkdir(parents=True, exist_ok=True)

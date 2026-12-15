@@ -746,7 +746,6 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
     # (checkcap.wait_start); an older record without one, overlapping the same task's earlier grant (a reboot's
     # relaunch), starts at that grant, or at the task's checks_relaunched event after it.
     slot_ran: dict[int, list[tuple[float, float]]] = {}
-    admission: list[tuple[float, float, int]] = []
     relaunched: dict[int, list[float]] = {}
     for e in db.q("SELECT ts, task FROM events WHERE kind='checks_relaunched' AND task IS NOT NULL AND ts>?",
                   (t0 - DAY,)):
@@ -770,7 +769,6 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                     run0 = max((g for g in grants[r["task"]] if q0 < g < q), default=q0)
                     slot_ran.setdefault(r["task"], []).append((run0, q))
                 r = {**r, "queued_at": q}
-                admission.append((q, g1, int(r.get("priority") or 3)))
                 slot_log.setdefault(r["task"], []).append((r["queued_at"], r["granted_at"]))
                 if isinstance(r.get("cap"), int) and not isinstance(r["cap"], bool) and r["cap"] >= 0:
                     slot_cap[(r["task"], r["queued_at"], r["granted_at"])] = r["cap"]
@@ -783,6 +781,9 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                   if g.get("project") and g.get("project") not in own_names]
     except Exception:
         pass
+    # WAIT_LOG is written at the real checks start, after local admission and every spill attempt.
+    admission = [(ts - seconds, ts, 3) for ts, seconds in
+                 gatetime._rows(Path(db.path).parent, gatetime.WAIT_LOG) if t0 <= ts <= now]
     admission_lane = lane("checks_admission", None, None)
     admission_lane["note"] = ("time acquiring local or spill checks admission before checks execute; spill wrapper "
                               "refusals and host health have no project sizing limit for --apply to raise")
@@ -1250,8 +1251,10 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                 ln.update({f"{k}_count": len(v), f"{k}_p90_s": round(_pct(v, 0.9))})
         ln.update(count=len(w), median_s=round(_pct(w, 0.5)), p90_s=round(_pct(w, 0.9)),
                   p1_count=len(p1), p1_p90_s=round(_pct(p1, 0.9)))
+        # Admission is part of the run itself, so the run's median duration must not hide its own wait.
+        lane_s = WAIT_S if ln["lane"] == "checks_admission" else other_s
         ln["slow"] = bool(ln["measured"] and ln["kind"] == "eligible"
-                          and ((p1 and _pct(p1, 0.9) > p1_s) or (w and _pct(w, 0.9) > other_s)))
+                          and ((p1 and _pct(p1, 0.9) > p1_s) or (w and _pct(w, 0.9) > lane_s)))
         if ln["lane"] == "worker_slots":
             ln["peak"] = peak
             if gate and int(gate.get("max_parallel") or workers) < workers:

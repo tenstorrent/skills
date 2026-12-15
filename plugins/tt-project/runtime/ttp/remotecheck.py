@@ -652,26 +652,51 @@ def guarded_tmp() -> str:
         return ""
 
 
-def probe_wrap(host: str, wrap: tuple[str, ...], build: bool) -> dict:
-    """Probe a host-side spill wrapper through the existing health path, before any tree copy. A wrapper
+def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
+    """Probe a host-side spill wrapper without building an environment or copying the repository. A wrapper
     relative to the project cannot be probed until that project is copied."""
     if not wrap or ("/" in wrap[0] and not wrap[0].startswith(("/", "~"))):
         return {}
-    from . import spillhealth
-    return spillhealth.check(host, list(wrap), build)
+    exe = shlex.quote(wrap[0])
+    test = f"[ -f {exe} ] && [ -x {exe} ]" if "/" in wrap[0] else f"command -v {exe} >/dev/null 2>&1"
+    run = shlex.join([*wrap, "sh", "-c", ":"])
+    refused = '"${TMPDIR:-/tmp}/ttp-wrap-probe.$$.refused"'
+    script = (f"if ! {{ {test}; }}; then exit 127; fi\n"
+              f"export {WRAP_REFUSED_ENV}={refused}; rm -f \"${WRAP_REFUSED_ENV}\"; "
+              "trap 'rm -f \"$TTP_WRAP_REFUSED\"' EXIT\n"
+              f"env HOME=\"${{{REAL_HOME}:-$HOME}}\" {run} >/dev/null 2>&1; rc=$?\n"
+              f"if [ \"$rc\" = {FAULT_RC} ] && [ -e \"${WRAP_REFUSED_ENV}\" ]; then exit {FAULT_RC}; fi\n"
+              f"if [ \"$rc\" = {FAULT_RC} ]; then exit {FAULT_RC + 1}; fi\n"
+              "exit $rc")
+    try:
+        r = subprocess.run(_ssh(host, script), capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return {"state": "fail", "why": "the wrapper probe gave no answer within 15s"}
+    except OSError as e:
+        return {"state": "fail", "why": f"ssh could not start: {e}"}
+    if r.returncode == 0:
+        return {"state": "ok", "why": ""}
+    if r.returncode == FAULT_RC:
+        return {"state": "busy", "why": "its spill wrapper refused the run"}
+    why = {127: "the spill wrapper is missing", 255: "ssh failed"}.get(
+        r.returncode, f"the spill wrapper probe exited {r.returncode}")
+    return {"state": "fail", "why": why}
 
 
 def _wrap_fact(spill: str, host: str, missing: bool) -> None:
-    """Keep at most one machine condition for a host-side wrapper missing on `host`; recovery clears it."""
+    """Keep at most one machine condition for a host-side wrapper missing on `host`; a successful probe clears it."""
     from . import machine_ledger
     text = "the checks spill wrapper is missing or not executable"
-    key = f"{host}:held"
-    current = machine_ledger.conditions().get(key) or {}
-    mine = current.get("text") == text
-    if missing and not current:
-        machine_ledger.report(Path(spill).name, host, "held", text)
-    elif not missing and mine:
-        machine_ledger.report(Path(spill).name, host, "held", cleared=True)
+    condition = "checks_wrap_missing"
+    key = f"{host}:{condition}"
+    try:
+        current = machine_ledger.conditions().get(key) or {}
+        if missing and not current:
+            machine_ledger.report(Path(spill).name, host, condition, text)
+        elif not missing and current:
+            machine_ledger.report(Path(spill).name, host, condition, cleared=True)
+    except OSError:
+        pass
 
 
 def main(args: list[str]) -> int:
@@ -719,15 +744,13 @@ def main(args: list[str]) -> int:
     # long run starts only where the list still allows it (the fault reruns it elsewhere).
     if spill and (why := checkspill.off_list(spill, host) or checkspill.yield_why(spill, host, log=True)):
         return _fault(host, why)
-    if spill and wrap and (probe := probe_wrap(host, wrap, build)):
+    if spill and wrap and (probe := probe_wrap(host, wrap)):
         if probe["state"] == "busy":
-            _wrap_fact(spill, host, False)
             return _fault(host, f"the spill wrapper {wrap[0]!r} refused the run there {WRAP_SETTING} (exit "
                                 f"{FAULT_RC} and {WRAP_REFUSED_ENV}), so the check did not run there")
         if probe["state"] == "fail":
-            missing = "spill wrapper is missing" in probe.get("why", "")
-            _wrap_fact(spill, host, missing)
-            if missing:
+            if "spill wrapper is missing" in probe.get("why", ""):
+                _wrap_fact(spill, host, True)
                 return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
                                     "so the check did not run there")
             return _fault(host, f"the spill admission probe could not run there: {probe.get('why') or 'host unavailable'}, "
