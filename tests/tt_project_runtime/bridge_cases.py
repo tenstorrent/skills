@@ -177,6 +177,30 @@ def test_bridge_probe_reads_agents_ports_and_stray_files():
     assert bridge.parse_probe("up 2301\ndown 2302\nnone 2303\n")["ports"] == {2301: True, 2302: False, 2303: False}
 
 
+def test_bridge_status_probe_leaves_banners_unknown_without_timeout(tmp_path):
+    # cells: no-timeout-tool-banner-unknown
+    import shlex
+    import shutil
+    import subprocess
+    from ttp import bridge
+    bash = shutil.which("bash")
+    assert bash
+    empty = tmp_path / "bin"
+    empty.mkdir()
+    script = shlex.split(bridge.probe_script(_bridge_cfg(), "box-1"))[2]
+    r = subprocess.run([bash, "-c", script], env={"PATH": str(empty), "HOME": str(tmp_path)},
+                       capture_output=True, timeout=2)
+    assert r.returncode == 0 and b"agent auto down 0" in r.stdout
+    assert not any(ln.startswith((b"up ", b"down ", b"none ")) for ln in r.stdout.splitlines())
+    tool = empty / "timeout"
+    tool.write_text("#!/bin/sh\nprintf 'SSH-2.0-OpenSSH\\r\\n\\n'\n")
+    tool.chmod(0o755)
+    r = subprocess.run([bash, "-c", script], env={"PATH": str(empty), "HOME": str(tmp_path)},
+                       capture_output=True, timeout=2)
+    assert r.returncode == 0
+    assert {ln for ln in r.stdout.splitlines() if ln.startswith(b"up ")} == {b"up 2301", b"up 2302"}
+
+
 def test_bridge_banner_read_executes_real_bash_against_stub_input():
     # cells: valid-banner, fragmented-banner, non-banner, eof, read-timeout
     import shutil
@@ -2575,9 +2599,14 @@ def test_bridge_status_requires_a_banner_and_classifies_a_dead_forward(monkeypat
     probe["far"] = "up"
     lines, code = bridge.status(cfg, ["box-1"], platform=platform)
     assert code == 1 and "build-b:2302 no SSH banner (tunnel down)" in lines[0]
-    probe.update(text="none 2302", far="no banner")
-    lines, _ = bridge.status(cfg, ["box-1"], platform=platform)
-    assert "build-b:2302 no SSH banner (tunnel down)" in lines[0]
+    probe["text"] = "none 2302"
+    for far in ("up", "unreachable", "unknown"):
+        probe["far"] = far
+        resolutions.clear()
+        bound_calls.clear()
+        lines, _ = bridge.status(cfg, ["box-1"], platform=platform)
+        assert "build-b:2302 no SSH banner (tunnel down)" in lines[0]
+        assert not resolutions and not bound_calls
     probe.update(text="down 2302", far="unresolved")
     bound_calls.clear()
     lines, _ = bridge.status(cfg, ["box-1"], platform=platform)

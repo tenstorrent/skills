@@ -820,7 +820,7 @@ def probe_script(cfg: dict, box: str) -> str:
         parts.append(f'if [ -S {s} ]; then n=$(SSH_AUTH_SOCK={s} $t ssh-add -l 2>/dev/null | grep -c SHA256); '
                      f'echo "agent {an} up $n"; else echo "agent {an} down 0"; fi')
         for h in a["forward"]:
-            parts.append(port_probe(h["port"]) + " &")
+            parts.append(f'if [ -n "$t" ]; then {port_probe(h["port"])} & fi')
     parts.append("wait")
     parts.append('for f in "$d"/* "$d"/.*; do [ -e "$f" ] || [ -L "$f" ] || continue; case "$f" in */.|*/..|*.sock.up|*.sock.up.[0-9]*) continue;; esac; '
                  'if [ -S "$f" ] || [ -L "$f" ]; then echo "file sock ${f##*/}"; else echo "file other ${f##*/}"; fi; done')
