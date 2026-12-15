@@ -7688,6 +7688,11 @@ def test_a_spill_harness_fault_is_never_the_hosts_or_the_changes_test_failure(
         assert type(error).__name__ in said.out + said.err
         assert "Not the host and not the change" in said.out + said.err
         log.write_text(log.read_text() + said.out + said.err)
+
+    def stopped(*a, **k):
+        raise remotecheck._Stop()
+    monkeypatch.setattr(remotecheck, "_attempt", stopped)
+    assert remotecheck.main(["--host", "check-host-a", "--", "true"]) == 143
     cfg = {"delivery": {"checks_spill_hosts": ["check-host-a", "check-host-b"], "checks_remote_only": True}}
     cfg_p = SimpleNamespace(config=lambda: cfg)
     head, tail = (SimpleNamespace(host="check-host-a"), False, True, False), (None, [], "check-host-b:fail")

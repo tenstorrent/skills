@@ -723,6 +723,8 @@ def main(args: list[str]) -> int:
                  f"in {wait} s on a connection of its own")
         try:
             rc, why = _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build, spill)
+        except _Stop:
+            return 143
         except Exception as e:   # staging or cleanup here failed; the remote command's own exit is returned above
             if isinstance(e, PermissionError) and str(e).startswith("tt-project guard:"):
                 return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:300]}")
