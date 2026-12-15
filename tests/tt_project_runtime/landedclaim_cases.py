@@ -41,6 +41,8 @@ def test_a_named_commit_is_landed_and_live_while_its_task_is_still_pushing(env, 
     for text in (f"Task #{tid}'s fix landed as commit {head[:10]}.",
                  f"Task #{tid}'s fix is now live on 1.2.3 (landed as commit {head[:10]})."):
         assert claimcheck.check(p, text) == (text, [], 0), text
+    text = f"Task #{tid}'s fix landed as commit {head[:10]} (other repository 1a2b3c4)."
+    assert claimcheck.check(p, text) == (text, [], 0)
     # With no commit named, the existing task-status fallback still applies.
     text = f"Task #{tid}'s fix landed."
     assert claimcheck.check(p, text)[1] == [(text, f"#{tid} is pushing")]
@@ -88,6 +90,19 @@ def test_a_task_landing_record_can_supersede_the_named_commit(env, monkeypatch):
     text = f"Task #{tid}'s fix landed as commit {unrelated[:10]}."
     assert claimcheck.check(p, text)[1] == [(
         text, f"{unrelated[:10]} is not on the push branch: {unrelated[:10]} is not on origin/proj yet")]
+
+
+def test_a_reverted_commit_is_false_for_a_live_claim_with_the_running_version_reason(env, monkeypatch):
+    from ttp import claimcheck
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    _git_out(repo, "revert", "--no-edit", head)
+    tip = _git_out(repo, "rev-parse", "HEAD")
+    _git_out(repo, "push", "-q", "origin", "HEAD:proj")
+    (p.state / "heartbeat").write_text(json.dumps({
+        "pid": os.getpid(), "receipt": {"pid": os.getpid(), "version": "1.2.3", "commit": tip}}))
+    text = f"Task #{tid}'s fix is now live on 1.2.3 (commit {head[:10]})."
+    assert claimcheck.check(p, text) == (
+        text, [(text, f"{head[:10]} is not in running version 1.2.3")], 0)
 
 
 def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monkeypatch):

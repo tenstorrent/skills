@@ -268,7 +268,8 @@ def _commit_claim(p, sentence: str, verb: str) -> tuple[str, str] | None:
     live = any(m["v"].lower() in ("live", "deployed") for m in _verbs(_CODE.sub(" ", sentence)))
     if verb not in ("landed", "live", "deployed") and not live:
         return None
-    said = list(dict.fromkeys(landed._LITERAL_SHA.findall(sentence)))
+    said = [sha for sha in dict.fromkeys(landed._LITERAL_SHA.findall(sentence))
+            if landed._commit(p.root, sha)]
     if not said:
         return None
     tids = [i for kind, i, _c in _bound(sentence) if kind == "task"]
@@ -290,7 +291,7 @@ def _commit_claim(p, sentence: str, verb: str) -> tuple[str, str] | None:
                     break
         if rc == landed.CANNOT:
             return "unverified", why
-        if rc != 0:
+        if rc != 0 and not (live and " reverted by " in why):
             return "false", f"{sha} is not on the push branch: {why}"
         if live:
             version, tip = str(running.get("version") or "?"), str(running.get("commit") or "")
@@ -298,7 +299,7 @@ def _commit_claim(p, sentence: str, verb: str) -> tuple[str, str] | None:
                 return "unverified", f"{sha} has no running version commit to check"
             held = [pushclaim._in_running(p.root, candidate, tip) for candidate in candidates]
             if True not in held:
-                if None in held:
+                if not any(isinstance(h, str) for h in held) and None in held:
                     return "unverified", f"{sha} could not be checked against running version {version}"
                 return "false", f"{sha} is not in running version {version}"
     return "ok", "commit ancestry"
