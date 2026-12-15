@@ -1104,7 +1104,7 @@ def test_coordsession_the_wake_after_an_after_answer_compaction_restores_from_di
     ctx.update(first_context=400000, last_context=352000)
     fourth, _, _ = wake("fourth order")
     st = p.db.kv(coordsession.KEY)
-    assert fourth["mode"] == "resume" and len(st["compactions"]) == 2 and st["restore_tokens"] == 252000
+    assert fourth["mode"] == "resume" and len(st["compactions"]) == 2 and "restore_tokens" not in st
     cli.main(["stats", "demo", "--coord-session"])
     assert "2 compactions in place" in capsys.readouterr().out
 
