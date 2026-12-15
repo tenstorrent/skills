@@ -406,7 +406,8 @@ def test_slurm_nodes_counts_only_an_env_reset_as_a_cleared_env(rule_home, monkey
     for cmd in ("env -uSLURM_JOB_ID srun -p mine hostname", "env -i srun -p mine hostname",
                 "env --ignore-environment srun -p mine hostname", "nice env -u SLURM_JOB_ID srun -p mine hostname",
                 "env - srun -p mine hostname", "env --ignore-env srun -p mine hostname", "env -0i srun -p mine hostname",
-                "exec -c srun -p mine hostname", "exec -lc srun -p mine hostname"):
+                "exec -c srun -p mine hostname", "exec -lc srun -p mine hostname",
+                "nice -n srun env -i srun -p mine hostname"):   # the program's name also appears earlier, as a wrapper's option value
         assert "node3" in _rg_deny(cmd, rule_home.work), cmd
 
 

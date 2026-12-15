@@ -525,7 +525,7 @@ def _slurm_assigned(command, env) -> dict[tuple, list]:
     assigned: dict[tuple, list] = {}
     for raw in raws:
         words = hook._strip_prefix(raw)
-        lead = raw[:next((i for i, w in enumerate(raw) if words and w == words[0]), len(raw))]
+        lead = raw[:len(raw) - len(words)]   # _strip_prefix returns a tail of raw
         first_assignment = next((i for i, w in enumerate(lead) if re.match(r"[A-Za-z_]\w*=", w)), 0)
         after = lambda name: lead[next((i for i, w in enumerate(lead) if os.path.basename(w) == name), len(lead)):]
         cleared = (any(w.startswith("-") for w in after("env"))   # any env option (-u, -i, -, --unset)
@@ -541,6 +541,7 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         return None
     from . import glmguard, hook
     command = glmguard.literal_view(command, cwd, env) or command
+    # the hook already passes the literal view; this pass serves the other callers (glmenv, deviceplan, coordtools)
     segments = hook._all_segments(hook._split(command)[0])
     own = _scancel_callers(command)
     calls = list(_slurm_calls(segments, cwd))
