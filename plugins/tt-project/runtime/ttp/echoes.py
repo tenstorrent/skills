@@ -787,10 +787,14 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
     pristine: list[str] = []
     where = [(key, label, text, _flat(text)) for key, label, text in places(p, pristine)]   # flattened once
     vocab = set().union(*map(_vocab, pristine))
+    current = [(key, flat) for key, _, _, flat in where if key.startswith("memory:")
+               or key.startswith("file:") and "/prompts/" in "/" + key[5:]]
+    current += [(f"template:{n}", flat) for n, flat in enumerate(pristine)]
     try:
         charter = p.charter_path.read_text()
     except OSError:
         charter = ""
+    flat_charter = _flat(charter)
     from .project import _stamp_ts
     from .restriction_source import history_items
     units = _current(charter, history_items(p))
@@ -804,6 +808,11 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         kept = _superseders(rec, recs, live)
         own = [ph for ph in rec.get("phrases") or [] if (rec.get("negated") or not _generic(ph, vocab))
                and ph not in kept]
+        section = re.fullmatch(r"charter '[^']+' section replaced", rec.get("source") or "")
+        forget = not section and "explicit" in rec and bool(re.fullmatch(
+            r"memory \[[^\]]+\] withdrawn", rec.get("source") or ""))
+        if section or forget:
+            own = [ph for ph in own if not _says(flat_charter, ph)]
         if not own:
             continue
         stated = ""
@@ -839,6 +848,9 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
                 continue
             ph = _hit(rec, flat, [x for x in own if x not in okd]) or _hit(rec, flat, [x for x in own if x in okd])
             if ph:
+                # Another live memory entry or prompt makes this current; a place does not corroborate itself.
+                if forget and any(k != key for k, flat in current if _says(flat, ph)):
+                    continue
                 seen.add((rec["id"], key))
                 if key.startswith("file:"):
                     label += f":{_lineno(text, ph)}"

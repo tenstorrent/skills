@@ -1315,6 +1315,60 @@ def test_an_ack_survives_an_appended_line_that_re_quotes_the_acked_phrase(env):
     assert cls(rec) == "acknowledged" and cls(other) == "directive"
 
 
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_quote_moved_to_another_live_charter_section_is_no_echo_but_a_removed_quote_is(env, moved):
+    """Replacing a section does not retire a quote another live section still states; removing it does."""
+    from ttp import coordinator as coord, echoes
+    p = make(env)
+    quote = "Deployments wait for the documented approval path before release."
+    moved_quote = quote.upper().replace(" ", "  ")
+    p.charter_path.write_text("# demo\n\n## Policies\n" + quote + "\n\n## Goals\n"
+                              + (moved_quote if moved else "Ship each verified release.") + "\n")
+    copy = p.add_memory("Reminder: " + quote, kind="fact")
+    assert coord.apply(p, [{"type": "charter_update", "section": "Policies", "replaces": "Policies",
+                            "text": "Deployments follow the release checklist."}], turn=1) == []
+    hits = [h for h in echoes.scan(p) if h["label"] == f"memory [{copy.stem}]"]
+    if moved:
+        assert echoes._flat(quote) in echoes._flat(p.charter_path.read_text())
+        assert hits == [] and echoes.scan(p) == []
+        assert _echoes(p) == ""
+    else:
+        assert len(hits) == 1 and hits[0]["class"] == "directive", hits
+        assert f"memory [{copy.stem}]" in _echoes(p)
+
+
+def test_a_forgotten_decisions_quote_still_live_in_charter_memory_or_a_prompt_is_no_echo(env):
+    """Forgetting a decision note does not retire its quoted rule while live places still state it."""
+    from ttp import coordinator as coord, echoes
+    p = make(env)
+    quote = "Use the amber release window for every deployment."
+    task = p.db.add_task("copy", "Remember: " + quote)
+    prompt = p.harness / "prompts" / "worker.md"
+    original = prompt.read_text()
+
+    def scan_after_forget(live):
+        p.db.set_kv(echoes.RETIRED_KEY, [])
+        p.charter_path.write_text("# demo\n\n## Goals\n" + (quote if live else "Ship safely.") + "\n")
+        prompt.write_text(original + ("\n" + quote if live else ""))
+        other = p.add_memory("Current rule: " + quote, kind="fact") if live else None
+        old = p.add_memory('Coordinator note quoting "' + quote + '"', kind="decision")
+        said = _echo_said(p, quote)
+        assert coord.apply(p, [{"type": "memory_forget", "name": old.stem,
+                                "why": 'the user said "' + quote + '"'}],
+                           user_turn=True, turn=1, messages=[said]) == []
+        rec = echoes.records(p)[0]
+        hits = [h for h in echoes.scan(p) if h["retirement"] == rec["id"]]
+        if other:
+            p.forget_memory(other.stem)
+        return rec, hits
+
+    rec, hits = scan_after_forget(True)
+    assert hits == [], hits
+    assert _echoes(p) == ""
+    rec, hits = scan_after_forget(False)
+    assert [(h["label"], h["class"]) for h in hits] == [(f"task #{task} spec", "directive")], hits
+
+
 def test_a_charter_retirements_phrase_a_current_item_or_a_later_memory_entry_states_is_advisory(env):
     """A charter retirement never retires a phrase a current sourced Restrictions item states, or one a memory
     entry written after it holds whole (a rewording, that entry included). A memory copy older than the
