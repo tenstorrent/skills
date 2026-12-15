@@ -1051,6 +1051,22 @@ def test_pr_watch_reads_a_public_pr_anonymously_while_gh_is_logged_out(env, monk
     assert watchers.watch_prs(Daemon(p.base)).startswith("ok (1 PRs read anonymously") and len(asked) == 5, asked
 
 
+class _HTTPResponse:
+    status = 200
+
+    def __init__(self, body, headers=None):
+        self.body, self.headers = body, headers or {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def read(self):
+        return self.body
+
+
 def _anon_pr(env, monkeypatch, checks: dict, statuses: list, more: dict | None = None) -> tuple[str, str]:
     """A public PR acme/widgets#3 served anonymously (gh logged out) with these check runs and commit
     statuses on its head, plus `more` routes (a path with its query); returns (its URL, its head sha) and
@@ -1152,28 +1168,13 @@ def test_an_anonymous_conditional_refresh_reuses_its_body_without_spending_the_b
     from ttp import ghanon
     asked = []
 
-    class Response:
-        status = 200
-
-        def __init__(self, body, headers):
-            self.body, self.headers = body, headers
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def read(self):
-            return self.body
-
     def urlopen(req, timeout):
         asked.append(req)
         if len(asked) == 1:
-            return Response(b'{"version": 1}', {"ETag": '"v1"'})
+            return _HTTPResponse(b'{"version": 1}', {"ETag": '"v1"'})
         assert req.get_header("If-none-match") == '"v1"'
         if len(asked) == 2:
-            return Response(b'{"version": 2}', {})
+            return _HTTPResponse(b'{"version": 2}')
         raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)
 
     monkeypatch.setattr(ghanon.urllib.request, "urlopen", urlopen)
@@ -2221,12 +2222,28 @@ def test_an_anonymous_read_pages_a_head_with_over_100_statuses(env, monkeypatch)
 
 def test_an_anonymous_read_pins_an_empty_completed_combined_status(env, monkeypatch):
     from ttp import ghanon
-    _anon_pr(env, monkeypatch, {"check_runs": [{"name": "ci", "status": "completed",
-                                                "conclusion": "success"}]}, [])
+    sha = "a" * 40
+    routes = {
+        "repos/acme/widgets/pulls/3": {"state": "open", "updated_at": "2026-01-01T00:00:00Z"},
+        "repos/acme/widgets/issues/3/comments": [],
+        "repos/acme/widgets/pulls/3/reviews": [],
+        f"repos/acme/widgets/commits/{sha}/check-runs": {
+            "check_runs": [{"name": "ci", "status": "completed", "conclusion": "success"}]},
+        f"repos/acme/widgets/commits/{sha}/status": {"statuses": []},
+    }
+    asked = []
+
+    def urlopen(req, timeout):
+        path = req.full_url.removeprefix(ghanon._api() + "/").split("?")[0]
+        asked.append(path)
+        return _HTTPResponse(json.dumps(routes[path]).encode())
+
+    monkeypatch.setattr(ghanon.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ghanon, "head_sha", lambda *args: sha)
     ghanon.pr_view("acme/widgets", 3)
     monkeypatch.setattr(ghanon, "TTL_OPEN", 0)
     ghanon.pr_view("acme/widgets", 3)
-    statuses = [a for a, _ in env["asked"] if "/status" in a]
+    statuses = [a for a in asked if a.endswith("/status")]
     assert len(statuses) == 1, "a whole empty status on a completed head is pinned by sha"
 
 
