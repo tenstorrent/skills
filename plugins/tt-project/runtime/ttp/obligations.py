@@ -89,9 +89,10 @@ Specs naming one (spec_check): a coordinator task_add or task_update spec that n
 (`o6` on a line that says "obligation") must name one that exists. A new task is attached as an owner of
 each open one it names; an updated task must already own it, or an `obligation` action of the same batch
 attach it, else the action is refused, so no worker is told it owns an obligation its records refuse.
-Keys of closed obligations (receipt or dropped) and delivered ones are citations and pass: only an open key
-claims ownership. An order's or promise's owner tasks (its `tasks`) own it as its attached owners do. The
-coordinator's STATE shows each open task's open keys (open_keys_by_task), so it sees what a task owns.
+Keys of closed obligations (receipt or dropped) and freshly delivered ones are citations and pass: only an
+open key claims ownership. A reopened order whose delivery predates its latest reopen is open, not a citation.
+An order's or promise's owner tasks (its `tasks`) own it as its attached owners do. The coordinator's STATE
+shows each open task's open keys (open_keys_by_task), so it sees what a task owns.
 """
 from __future__ import annotations
 
@@ -1677,8 +1678,9 @@ def owned_open(db, tid: int) -> list[str]:
 
 
 def open_keys_by_task(db) -> dict[int, list[str]]:
-    """Task id -> the open, undelivered obligation keys it owns (attached, or an order's or promise's
-    task), in key order: the keys a task_update spec may name as its own (spec_check)."""
+    """Task id -> the open obligation keys it owns with no fresh delivery (attached, or an order's or
+    promise's task), in key order: a reopened order whose delivery predates its latest reopen is included.
+    These are the keys a task_update spec may name as its own (spec_check)."""
     out: dict[int, list[str]] = {}
     for o in _items_view(db):
         if _open(o) and (not o.get("delivered") or _stale_delivery(db, o, o["delivered"])):
