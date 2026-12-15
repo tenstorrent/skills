@@ -377,12 +377,16 @@ def test_slurm_nodes_ignores_a_lower_tier_job_whose_partition_is_not_preempted(r
 
 @pytest.mark.parametrize("action", ["hold", "uhold", "release", "requeue", "requeuehold", "suspend", "resume", "top"])
 def test_slurm_nodes_refuses_new_job_actions_on_another_users_job(rule_home, action):
+    from ttp import hook
     rule_home.cfg["guards"] = {"slurm": True}
     job = rule_home.fake / "job"
     job.write_text("4412|someone-else|RUNNING\n")
-    for cmd in (f"scontrol {action} 4412", f"ssh login 'scontrol {action} 4412'"):
-        why = _rg_deny(cmd, rule_home.work)
-        assert why and "4412" in why, cmd
+    cmd = f"scontrol {action} 4412"
+    out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(rule_home.work)})
+    decision = out["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny" and "4412" in decision["permissionDecisionReason"], cmd
+    why = _rg_deny(f"ssh login 'scontrol {action} 4412'", rule_home.work)
+    assert why and "4412" in why
     job.write_text(f"4412|{rule_home.me}|RUNNING\n")
     for cmd in (f"scontrol {action} 4412", f"ssh login 'scontrol {action} 4412'"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
