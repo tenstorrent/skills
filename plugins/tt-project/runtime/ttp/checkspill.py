@@ -1569,39 +1569,59 @@ def ordered_refusals(skipped: list[str]) -> list[str]:
     return sorted(skipped, key=lambda why: "its pre-run hook" not in why)
 
 
-def _wait_episode(since: float) -> str:
-    return f"checks-spill:{os.getpid()}:{int(since)}"
+def _waiter(since: float) -> str:
+    """This process's held-host wait, as its spill item lists it among its waiting runs."""
+    return f"{os.getpid()}:{int(since)}"
 
 
 def spill_wait_settle(p, since: float) -> None:
-    """Retire the unread item of a held-host wait that ended; never interrupt the checks run."""
+    """This held-host wait ended: it leaves its cause's item, which retires once no run waits for it; never
+    interrupt the checks run."""
     try:
         from . import queuewait
-        queuewait._settle(p.db, _wait_episode(since))
+        queuewait.leave_checks_spill(p.db, lambda w: w.get("id") == _waiter(since))
     except Exception:
         pass
 
 
 def spill_wait_event(p, held: str, since: float) -> bool:
-    """Tell the coordinator once why this process's held-host spill wait has no host; never stop the checks."""
+    """Tell the coordinator why this process's held-host spill wait has no host, once per cause: a run held for
+    the same project-host reason and the same spill refusals (counts and ages aside) joins the cause's open item
+    as another waiting run, and one an active `daemon` observation_mute covers is recorded muted. Whether it
+    queued a new item; never stop the checks."""
+    from . import locks, obligations, queuewait, screen
     reasons = LAST_SKIPPED   # pick already put the project hook's text first
-    waited = max(0, int(time.time() - since))
-    text = (f"Checks spill wait: the project host has been held for {waited} s and no spill host could take the "
-            f"checks. Project host: {held}\nSpill host reasons (project hook output first):\n"
+    now = time.time()
+    text = (f"Checks spill wait: the project host has been held for {max(0, int(now - since))} s and no spill host "
+            f"could take the checks. Project host: {held}\nSpill host reasons (project hook output first):\n"
             + ("\n".join(reasons) if reasons else "No per-host refusal was recorded."))
     if len(text) > SPILL_WAIT_TEXT_MAX:   # a hook may print a lot: the item shows in every coordinator prompt
         text = text[:SPILL_WAIT_TEXT_MAX] + f"\n[cut: the reasons were longer than {SPILL_WAIT_TEXT_MAX} characters]"
-    fp = f"checkspill:held-wait:{os.getpid()}:{int(since)}"
+    cause = hashlib.sha1("\n".join([screen.normalize(held), *sorted(map(screen.normalize, reasons))])
+                         .encode()).hexdigest()[:16]
+    ep = f"{queuewait.CHECKS_SPILL}{cause}"
     task = os.environ.get("TTP_TASK") or ""
     tid = int(task) if task.isdigit() else None
-    from . import locks, obligations
-    data = {"must_act": {"key": f"qwait-checks-spill-{os.getpid()}-{int(since)}", "chat": "all",
-                         "tasks": [tid] if tid is not None else [], "kind": "queue_wait",
-                         "episode": _wait_episode(since), "owner": locks.taker(), "whole_text": True,
-                         "once": True}}
+    me = {"id": _waiter(since), "owner": locks.taker(), "task": tid}
     try:
-        return obligations._raise(p.db, time.time(), fp, "queue_wait", text, tid, data, severity="normal",
-                                  limit=None)
+        with p.db.tx():
+            if ev := p.db.one("SELECT id, status, data FROM events WHERE kind=? AND data LIKE ? AND data LIKE ?",
+                              (queuewait.KIND, f'%"episode": "{ep}"%', queuewait.WAITED_LIKE)):
+                data = json.loads(ev["data"])
+                it = data["must_act"]
+                it["waiters"].append(me)
+                it["tasks"] = list(dict.fromkeys(it["tasks"] + ([tid] if tid is not None else [])))
+                p.db.x("UPDATE events SET data=? WHERE id=?", (json.dumps(data), ev["id"]))
+                if ev["status"] == "muted":   # the mute's clock (escalate_after_h) still sees the cause
+                    screen.count_muted(p.db, "daemon", text, "normal", now, key=ep)
+                return False
+            status = "muted" if screen.count_muted(p.db, "daemon", text, "normal", now, key=ep) else "queued"
+            data = {"must_act": {"key": f"qwait-checks-spill-{cause}-{int(now)}", "chat": "all",
+                                 "tasks": [tid] if tid is not None else [], "kind": "queue_wait", "episode": ep,
+                                 "waiters": [me], "whole_text": True, "once": True}}
+            return obligations._raise(p.db, now, f"checkspill:held-wait:{cause}:{_waiter(since)}", "queue_wait",
+                                      text, tid, data, severity="normal", status=status, limit=None) \
+                and status == "queued"
     except Exception:   # an event is best-effort: a database fault never interrupts the checks wait
         return False
 

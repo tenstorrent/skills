@@ -8062,7 +8062,7 @@ def test_spill_wait_event_text_is_cut_at_a_generous_cap_with_a_note(env, monkeyp
     assert checkspill.spill_wait_event(p, "the project host is held", time.time() - 300)
     row = p.db.one("SELECT text, data FROM events WHERE kind='queue_wait'")
     text, cap = row["text"], checkspill.SPILL_WAIT_TEXT_MAX
-    assert json.loads(row["data"])["must_act"]["owner"]["pid"] == os.getpid(), "the sweep judges this owner"
+    assert json.loads(row["data"])["must_act"]["waiters"][0]["owner"]["pid"] == os.getpid(), "the sweep judges this run"
     assert 15000 < cap <= 25000 and cap < len(text) < cap + 200
     assert text.startswith("Checks spill wait:") and "[cut:" in text.splitlines()[-1]
     monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-b (banned)", "check-host-a (its pre-run hook says: go)"])
