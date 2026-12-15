@@ -129,3 +129,15 @@ def test_check_tolerates_backfilled_stage_without_start(tmp_path):
     assert run(tmp_path, "check") == 0
     event(tmp_path, "stage_end", "committed", "--stage", "s9", "--status", "complete")
     assert run(tmp_path, "check") == 1
+
+
+def test_resumed_stage_counts_only_active_time(tmp_path):
+    run(tmp_path, "init")
+    for kind, at in (("stage_start", "2026-01-01T00:00:00Z"), ("stage_end", "2026-01-01T01:00:00Z"),
+                     ("stage_start", "2026-01-01T05:00:00Z"), ("stage_end", "2026-01-01T05:30:00Z")):
+        event(tmp_path, kind, "x", "--stage", "s1", "--at", at, "--status", "stopped" if kind == "stage_end" else "")
+    st = log.summarize(log.read_events(tmp_path))["stages"]["s1"]
+    assert st["wall_seconds"] == 5400.0 and st["start"] == "2026-01-01T00:00:00Z"
+    event(tmp_path, "stage_start", "x", "--stage", "s1", "--at", "2026-01-02T00:00:00Z")
+    st = log.summarize(log.read_events(tmp_path))["stages"]["s1"]
+    assert st["end"] is None and st["wall_seconds"] is None            # running again: open, no negative wall time

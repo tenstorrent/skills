@@ -172,9 +172,16 @@ def summarize(events: list[dict]) -> dict:
         stage = row(event.get('stage'))
         kind = event['type']
         if kind == 'stage_start':
-            stage['start'] = event['ts']
+            # A stage can be started again when a run resumes it: keep the first start, drop the old end,
+            # and count only the time between each start and the end that follows it.
+            stage['start'] = stage['start'] or event['ts']
+            stage['_open'] = event['ts']
+            stage['end'] = None
+            stage['status'] = None
         elif kind == 'stage_end':
             stage['end'] = event['ts']
+            if stage.get('_open'):
+                stage['_wall'] = stage.get('_wall', 0.0) + seconds_between(stage.pop('_open'), event['ts'])
             stage['status'] = (event.get('num') or {}).get('status_code') and None or event.get('status')
         elif kind == 'gate':
             stage['gates'][event.get('status', 'advisory')] += 1
@@ -199,7 +206,9 @@ def summarize(events: list[dict]) -> dict:
     totals = collections.Counter()
     for stage in stages.values():
         if stage['start'] and stage['end']:
-            stage['wall_seconds'] = round(seconds_between(stage['start'], stage['end']), 1)
+            stage['wall_seconds'] = round(stage.get('_wall', seconds_between(stage['start'], stage['end'])), 1)
+        stage.pop('_open', None)
+        stage.pop('_wall', None)
         stage['device_seconds'] = round(stage['device_seconds'], 1)
         stage['tokens'] = dict(stage['tokens'])
         for key, value in stage['tokens'].items():
