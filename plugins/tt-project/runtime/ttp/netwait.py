@@ -296,9 +296,11 @@ def shown(alias: str, rt: dict) -> str:
 
 
 def banner_silent(text: str) -> bool:
-    """ssh's output shows the connection was accepted and then sent no banner in time: a forward in front
-    of it is working, so only the far host's ssh or the forward's far side can be at fault."""
-    return "timed out during banner exchange" in (text or "").lower()
+    """ssh's output shows the connection was accepted and then sent no banner in time, with no refusal in it
+    (template/bin/lib/ttp-ssh decides the same): a forward in front of it is working, so only the far
+    host's ssh or the forward's far side can be at fault."""
+    low = (text or "").lower()
+    return "timed out during banner exchange" in low and "connection refused" not in low
 
 
 def far_side(outputs: list[str]) -> bool:

@@ -7043,9 +7043,15 @@ def test_every_spill_host_failing_to_connect_through_the_tunnel_is_one_low_bridg
     (sev, text), = events()
     assert sev == "low" and "workstation tunnel" not in text and "config fault" not in text
     assert "no banner" in text and "spill-a, spill-b, spill-c" in text and all(checkspill.quarantined(p, h) for h in hosts)
+    # the forward then really drops (a refusal beside the banner timeout): the tunnel event is still sent
+    res.update({h: {"state": "fail", "why": "ssh failed: Connection timed out during banner exchange\n"
+                                            "ssh: connect to host 127.0.0.1 port 2222: Connection refused"}
+                for h in hosts})
+    assert round_(t + 4 * (spillhealth.EVERY_S + 1)) == []
+    assert "workstation tunnel is down" in events()[-1][1]
     res.clear()
-    assert round_(t + 4 * (spillhealth.EVERY_S + 1)) == hosts
-    assert "tunnel" not in events()[-1][1] and "answer ssh again" in events()[-1][1]
+    assert round_(t + 5 * (spillhealth.EVERY_S + 1)) == hosts
+    assert "tunnel is back" in events()[-1][1]
 
 
 def test_spill_hosts_behind_loopback_forwards_failing_with_a_bare_ssh_failure_or_a_reset_are_the_tunnel(

@@ -215,10 +215,10 @@ def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None)
             # Every one accepted its connection and sent no ssh banner: the forward works, so the tunnel is not blamed.
             silent = bool(tun) and all(netwait.banner_silent(failing[h].get("why", "")) for h in tun)
             if tun:   # the workstation tunnel is down: its hosts go out quietly, one event per outage
-                since = float(was.get("since") or now)
+                since = float(was.get("since") or now) if bool(was.get("silent")) == silent else now
                 p.db.set_kv(BRIDGE_KV, {"since": since, "silent": silent})
                 long = now - since >= BRIDGE_NORMAL_S
-                fp = "spill-health-bridge:" + ("normal" if long else "low")
+                fp = "spill-health-bridge:" + ("silent:" if silent else "") + ("normal" if long else "low")
                 if not _told(p.db, fp, now):
                     for_min = f" for {(now - since) / 60:.0f} min" if long else ""
                     checkspill._event(p.db, now, fp, "normal" if long else "low",

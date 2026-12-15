@@ -5306,6 +5306,7 @@ def test_heal_unknown_clock_stays_paused_through_many_short_dark_wakes(env, monk
     ("Connection to localhost port 2247 timed out", "normal"),
     ("kex_exchange_identification: read: Connection reset by peer 127.0.0.1 port 2247", "normal"),
     ("Connection timed out during banner exchange\nConnection to 127.0.0.1 port 2247 timed out", "normal"),
+    ("Connection timed out during banner exchange\nssh: connect to host 127.0.0.1 port 2247: Connection refused", "normal"),
     ("user@127.0.0.1: Permission denied (publickey).", "high"),
     ("ssh: connect to host box-a.example port 22: Connection refused", "high"),
     ("chip 0 missing", "high"),
@@ -5320,9 +5321,10 @@ def test_heal_unknown_behind_the_workstation_tunnel_goes_to_the_coordinator_at_n
     assert "coordinator told" in heal.run(d, "svc", dark, now + 601)[0]
     (event,) = [e for e in _heal_told(p)[1] if ":unknown:" in e["fingerprint"]]
     assert event["severity"] == severity
+    silent = "banner" in route and "refused" not in route
     assert ("workstation tunnel is down" in event["text"] and "reconnects by itself" in event["text"]) == (
-        severity == "normal" and "banner" not in route)
-    assert ("no ssh banner through the forward" in event["text"]) == ("banner" in route)
+        severity == "normal" and not silent)
+    assert ("no ssh banner through the forward" in event["text"]) == silent
 
 
 def test_heal_unknown_service_refusing_on_localhost_stays_high(env):
