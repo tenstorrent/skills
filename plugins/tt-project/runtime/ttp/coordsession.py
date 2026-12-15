@@ -432,8 +432,8 @@ def refuse_long(cfg: dict, model: str, usage) -> bool:
 
 def limit(cfg: dict, state, model: str = "", after_answer: bool = False) -> float:
     """The context size at which the session compacts in place: compact_tokens when above 0, else the
-    session's first prompt (base_tokens) or its size after its last compaction (compact_floor), the
-    larger, plus compact_growth_tokens, at most cold_cap_tokens while the session resumes cold
+    session's first prompt (base_tokens), its size after its last compaction (compact_floor) or the first
+    call of the first wake after it (restore_tokens), the largest, plus compact_growth_tokens, at most cold_cap_tokens while the session resumes cold
     (wakecost.cold_cap; never under what a compaction frees, shrink_due's sizes), and at least
     compact_floor / (1 - compact_min_free), at most the context window (session_window) less
     compact_margin_tokens. `after_answer`: the harness compacts after the wake's answer (compactturn.py),
