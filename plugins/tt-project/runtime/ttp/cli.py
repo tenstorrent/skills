@@ -5957,17 +5957,17 @@ def _cmd_checks(a) -> None:
                             "this machine, whose result counts, never on another spill host")
                 if local_fault and guard_retried and not checkspill.local_fallback(p.config()):   # never here: another spill host
                     no_spill = checkspill.spill_off_add(no_spill, spilled.host, True)
-                    said = (f"{local_why.split(':', 1)[0]} on spill host {spilled.host} again: a fault of "
+                    said = (f"{local_why.partition(':')[0]} on spill host {spilled.host} again: a fault of "
                             "this run's environment, not the change; running the checks on another spill host "
                             "(delivery.checks_local_fallback is off: never on this machine)")
                 elif local_fault and guard_retried:   # refused again: it would never start there, so run them here, with their usual workers
                     no_spill = "1"
-                    said = (f"{local_why.split(':', 1)[0]} on spill host {spilled.host} again: a fault of "
+                    said = (f"{local_why.partition(':')[0]} on spill host {spilled.host} again: a fault of "
                             "this run's environment, not the host or the change; running the checks on this machine, "
                             "whose result counts")
                 elif local_fault:
                     os.environ[_GUARD_RETRY_ENV] = "1"
-                    said = (f"{local_why.split(':', 1)[0]} on spill host {spilled.host} before it started: "
+                    said = (f"{local_why.partition(':')[0]} on spill host {spilled.host} before it started: "
                             "a fault of this run's environment, not the host or the change; running the checks again")
                 out.write(f"ttp checks: {said}\n")
                 out.flush()
