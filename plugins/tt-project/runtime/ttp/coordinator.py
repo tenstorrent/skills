@@ -3032,7 +3032,7 @@ def _claims_checked(p: Project, a: dict, notes: list) -> tuple[str, list]:
     """A reply or notify as written, its status claims judged by claimcheck.check: one that did not
     hold raises claim_false; a failing `claims` item is counted in _deploy_checked's footer.
     Returns (text, the false claims)."""
-    text, false, unverified = claimcheck.check(p, a["text"], a.get("claims"), fetched=a.get("_fetched"))
+    text, false, unverified = claimcheck.check(p, a["text"], a.get("claims"))
     if false or unverified:
         notes.append(f"claimcheck: {len(false)} claim(s) did not hold and {unverified} could not be checked when "
                      f"sent; the message went as written. Check live state first and back each status claim with `claims`")

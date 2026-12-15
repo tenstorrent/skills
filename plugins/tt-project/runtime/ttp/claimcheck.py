@@ -35,7 +35,6 @@ the digest and its hand-off event. Any fault leaves the text as written: a messa
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import subprocess
 import time
@@ -89,9 +88,6 @@ def _verb(sentence: str) -> str | None:
         return None
     for m in _verbs(s):
         return m["v"].lower()
-    from . import landed, pushclaim
-    if landed._LITERAL_SHA.search(s) and pushclaim.said_live(s):
-        return "live"   # a commit said to be live: _commit_claim judges it
     return None
 
 
@@ -260,48 +256,10 @@ def claims_footer(p, claims: list | None, now: float | None = None) -> list[str]
             for n, what in ((got.count("false"), "did not hold"), (got.count("unverified"), "not checked")) if n]
 
 
-def _commit_words(sentence: str, verb: str | None) -> bool | None:
-    """None when `sentence` makes no landed or live claim _commit_claim judges by its commits; else
-    whether it says live."""
-    from . import pushclaim
-    live = pushclaim.said_live(_CODE.sub(" ", sentence))
-    return live if verb in ("landed", "deployed") or live else None
-
-
-def _commit_claim(p, sentence: str, verb: str, fetches: dict) -> tuple[str, str] | None:
-    """Judge a landed/live claim by the commits it names (pushclaim.commit_state, the reply footer's
-    rule; `fetches`: the text's one push-branch fetch); None when it names none this repository
-    holds, is neither claim, or no named commit can be judged here."""
-    from . import identity, landed, pushclaim
-    if (live := _commit_words(sentence, verb)) is None:
-        return None
-    running = (identity.running(p.state, os.getpid()) or {}) if live else None
-    named = {}
-    for sha in landed._LITERAL_SHA.findall(sentence):
-        if (full := landed._commit(p.root, sha)) and full not in named:
-            named[full] = sha
-
-    def judged(release):
-        got = [(sha, *pushclaim.commit_state(p, p.root, full, release, fetches)) for full, sha in named.items()]
-        return [g for g in got if g[1] != "skip"]
-    got = judged(running)
-    if not got and running is not None and verb in ("landed", "deployed"):
-        got = judged(None)   # the running release is another repository's: the landed word still holds the push branch
-    if not got:   # a live word is a claim only through its commits: none judged here, as the footer
-        return ("ok", "no commit to check here") if verb == "live" else None
-    for want in ("false", "unverified"):
-        if bad := [f"{sha} {words}" for sha, state, words in got if state == want]:
-            return want, "; ".join(bad)
-    return "ok", "commit ancestry"
-
-
-def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | None,
-           fetches: dict) -> tuple[str, str]:
+def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | None = None) -> tuple[str, str]:
     """('ok' | 'false' | 'unverified', what is true or why)."""
     cls = _cls(verb)
     if (c := _entry(sentence, claims)) and (got := _item(p, c, now))[0] != "unverified":
-        return got
-    if (got := _commit_claim(p, sentence, verb, fetches)) is not None:
         return got
     low = sentence.lower()
     keys = [k for k in _KEY.findall(sentence)] + [v for a, v in ALIASES.items() if a in low]
@@ -355,42 +313,28 @@ def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | No
     return "unverified", "nothing could check it"
 
 
-def _checked_sentences(text: str):
-    """The sentences check judges: the text before onhost's honest status lines (the harness's own),
-    split per segment."""
-    for chunk, _block in onhost.segments((text or "").partition(STATUS_TAIL)[0]):
-        yield from _SPLIT.split(chunk)[::2]
-
-
-def _names_unfetched_commit(p, text: str) -> bool:
-    """`text` makes a landed or live claim naming a commit the push branch's local ref lacks."""
-    from . import landed
-    return any((v := _verb(s)) and _commit_words(s, v) is not None
-               and any(landed._commit(p.root, sha) and landed.check(p, p.root, sha, fetch=False)[0] == landed.NOT_YET
-                       for sha in landed._LITERAL_SHA.findall(s))
-               for s in _checked_sentences(text))
-
-
 def check(p, text: str, claims: list | None = None, now: float | None = None,
-          own: dict | None = None, fetched: str | None = None) -> tuple[str, list[tuple[str, str]], int]:
+          own: dict | None = None) -> tuple[str, list[tuple[str, str]], int]:
     """(text, exactly as given, [(false sentence, what is true)], count nothing could check). `own`
     ({'task': id, 'run': id}): the writer's own task and run, whose state at the end of its run is not
-    what its notify claimed. `fetched`: the push-branch tip prerun's fetch read (its action's
-    '_fetched')."""
+    what its notify claimed."""
     now = time.time() if now is None else now
     try:
-        false, unverified, fetches = [], 0, {"prefetched": fetched}   # pushclaim.PREFETCHED
-        for s in _checked_sentences(text):
-            verb, cut_off = _verb(s), _reach(s)
-            if not verb and not cut_off:
-                continue
-            got = [_judge(p, s, verb, claims or [], now, own, fetches)] if verb else []
-            got += [_judge_reach(p, s, claims or [], now)] if cut_off else []
-            bad = [w for g, w in got if g == "false"]
-            if bad:
-                false.append((s.strip(), "; ".join(bad)))
-            elif not all(g == "ok" for g, _ in got):
-                unverified += 1
+        head = (text or "").partition(STATUS_TAIL)[0]   # onhost's honest status lines: the harness's own
+        false, unverified = [], 0
+        for chunk, _block in onhost.segments(head):
+            parts = _SPLIT.split(chunk)
+            for k in range(0, len(parts), 2):
+                verb, cut_off = _verb(parts[k]), _reach(parts[k])
+                if not verb and not cut_off:
+                    continue
+                got = [_judge(p, parts[k], verb, claims or [], now, own)] if verb else []
+                got += [_judge_reach(p, parts[k], claims or [], now)] if cut_off else []
+                bad = [w for g, w in got if g == "false"]
+                if bad:
+                    false.append((parts[k].strip(), "; ".join(bad)))
+                elif not all(g == "ok" for g, _ in got):
+                    unverified += 1
         return text, false, unverified
     except Exception:
         return text, [], 0
@@ -414,20 +358,9 @@ def raise_false(db, false: list, where: str, now: float | None = None) -> None:
 def prerun(p, actions: list, env: dict | None = None) -> None:
     """Run the `expect` probes of the batch's reply and notify claims now, before the batch is applied, and
     keep each exit code as the claim's `_rc` (check reads it). Skipped inside a database transaction: a
-    probe never holds the write lock. Bounded: PROBE_TIMEOUT_S each, PROBE_BUDGET_S in all. A batch whose
-    reply or notify claims a commit landed or live that the local push-branch ref lacks gets that branch
-    fetched once first, within a pushclaim.Budget, so check, inside the finish transaction, judges it by
-    a fresh local ref (pushclaim.commit_state)."""
+    probe never holds the write lock. Bounded: PROBE_TIMEOUT_S each, PROBE_BUDGET_S in all."""
     if p.db.conn.in_transaction:
         return
-    from . import pushclaim
-    if any(isinstance(a, dict) and a.get("type") in ("reply", "notify")
-           and _names_unfetched_commit(p, str(a.get("text") or ""))
-           for a in actions or []) and (target := pushclaim._default(p, p.root)):
-        tip = pushclaim._fetch_cached(p.root, *target, {pushclaim.Budget.KEY: pushclaim.Budget()})
-        for a in actions:
-            if isinstance(a, dict):
-                a["_fetched"] = tip   # check(fetched=...) reads it inside the transaction
     end = time.monotonic() + PROBE_BUDGET_S
     for a in actions or []:
         if not isinstance(a, dict) or a.get("type") not in ("reply", "notify") or not isinstance(a.get("claims"), list):
