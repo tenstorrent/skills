@@ -115,6 +115,10 @@ def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monk
     assert _git_out(repo, "rev-parse", "origin/proj") != remote
     text = f"Task #{tid}'s fix landed as commit {remote[:10]}."
     assert claimcheck.check(p, text) == (text, [], 0)
+    _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
+    claimcheck.prerun(p, [{"type": "reply", "text": text}])   # before the finish transaction
+    with p.db.tx():
+        assert claimcheck.check(p, text) == (text, [], 0)
 
 
 def test_the_adjective_live_before_a_task_id_keeps_the_claim_about_it_checked(env, monkeypatch):

@@ -388,9 +388,16 @@ def raise_false(db, false: list, where: str, now: float | None = None) -> None:
 def prerun(p, actions: list, env: dict | None = None) -> None:
     """Run the `expect` probes of the batch's reply and notify claims now, before the batch is applied, and
     keep each exit code as the claim's `_rc` (check reads it). Skipped inside a database transaction: a
-    probe never holds the write lock. Bounded: PROBE_TIMEOUT_S each, PROBE_BUDGET_S in all."""
+    probe never holds the write lock. Bounded: PROBE_TIMEOUT_S each, PROBE_BUDGET_S in all. A batch whose
+    reply or notify names a commit gets the push branch fetched once first, so check, inside the finish
+    transaction, judges it by a fresh local ref (pushclaim.commit_state)."""
     if p.db.conn.in_transaction:
         return
+    from . import landed, pushclaim
+    if any(isinstance(a, dict) and a.get("type") in ("reply", "notify")
+           and landed._LITERAL_SHA.search(str(a.get("text") or "")) for a in actions or []) \
+            and (target := pushclaim._default(p, p.root)):
+        pushclaim._fetch_cached(p.root, *target, {})
     end = time.monotonic() + PROBE_BUDGET_S
     for a in actions or []:
         if not isinstance(a, dict) or a.get("type") not in ("reply", "notify") or not isinstance(a.get("claims"), list):
