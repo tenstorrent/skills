@@ -88,7 +88,12 @@ def _verb(sentence: str) -> str | None:
     if not s.strip() or s.rstrip().endswith("?") or onhost.MARK in s or s.lstrip().startswith((FALSE_MARK, UNVERIFIED)):
         return None
     for m in _verbs(s):
-        return m["v"].lower()
+        verb = m["v"].lower()
+        if verb == "live" and not (_TASK.search(s) or _RUN.search(s)):
+            from . import landed
+            if not landed._LITERAL_SHA.search(s):
+                continue   # unrelated live prose gains no new status claim
+        return verb
     return None
 
 
@@ -260,7 +265,7 @@ def claims_footer(p, claims: list | None, now: float | None = None) -> list[str]
 def _commit_claim(p, sentence: str, verb: str) -> tuple[str, str] | None:
     """Judge a landed/live claim by its named commits; None when it names none or is neither claim."""
     from . import landed, pushclaim
-    live = bool(pushclaim._LIVE_CLAIM.search(sentence))
+    live = any(m["v"].lower() in ("live", "deployed") for m in _verbs(_CODE.sub(" ", sentence)))
     if verb not in ("landed", "live", "deployed") and not live:
         return None
     said = list(dict.fromkeys(landed._LITERAL_SHA.findall(sentence)))
@@ -273,13 +278,15 @@ def _commit_claim(p, sentence: str, verb: str) -> tuple[str, str] | None:
         running = identity.running(p.state, os.getpid()) or {}
     for sha in said:
         candidates = [sha]
-        rc, why = landed.check(p, p.root, sha, fetch=False)
+        rc, why = landed.check(p, p.root, sha)
         if rc == landed.NOT_YET:
-            for tid in tids:
-                task_rc, _task_why = landed.check(p, p.root, tid=tid, fetch=False)
-                if task_rc == 0:
-                    candidates, _src = landed.task_shas(p, tid)
-                    rc = 0
+            full = landed._commit(p.root, sha)
+            records = [r for tid in tids for r in landed.superseded_rows(p, tid)
+                       if landed._commit(p.root, r["head"]) == full]
+            for record in records:
+                rc, why = landed.check(p, p.root, record["sha"])
+                if rc == 0:
+                    candidates = [record["sha"]]
                     break
         if rc == landed.CANNOT:
             return "unverified", why
