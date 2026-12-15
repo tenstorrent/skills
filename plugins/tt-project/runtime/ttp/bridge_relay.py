@@ -167,8 +167,7 @@ def bound_connect(host: str, iface: str, port: int = 22, timeout: float | None =
 
 def banner_ok(s: socket.socket, timeout: float = 5, limit: int = 255) -> bool:
     """Whether a connected socket delivers an SSH identification line within the bounds."""
-    deadline = time.monotonic() + timeout
-    data = bytearray()
+    deadline, data = time.monotonic() + timeout, bytearray()
     while len(data) < limit and b"\n" not in data:
         left = deadline - time.monotonic()
         if left <= 0:

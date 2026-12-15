@@ -796,15 +796,13 @@ def refresh_checked(platform: str | None = None, path: Path | None = None,
     return out, rc
 
 
-def _banner_read(timeout: int | str) -> str:
-    """Bash for a bounded SSH identification read from descriptor 3."""
-    return (f"IFS= read -r -t {timeout} -n 255 b <&3 || exit 1; case \"$b\" in SSH-2.0-*|SSH-1.99-*) "
-            "printf %s \"$b\";; *) exit 1;; esac")
+BANNER_READ = ("IFS= read -r -t $2 -n 255 b <&3 || exit 1; case \"$b\" in SSH-2.0-*|SSH-1.99-*) "
+               "printf %s \"$b\";; *) exit 1;; esac")
 
 
 def port_probe(port: int | str, timeout: int | str = 10) -> str:
     """On a box, classify one loopback forward by its SSH banner, not merely a TCP connection."""
-    return ("( b=$(bash -c 'exec 3<>/dev/tcp/127.0.0.1/$1 || exit 7; " + _banner_read("$2") +
+    return (f"( b=$(timeout {timeout} bash -c 'exec 3<>/dev/tcp/127.0.0.1/$1 || exit 7; " + BANNER_READ +
             f"' _ {port} {timeout} 2>/dev/null); rc=$?; "
             f"if [ -n \"$b\" ]; then echo \"up {port}\"; elif [ $rc = 7 ]; then echo \"none {port}\"; "
             f"else echo \"down {port}\"; fi )")

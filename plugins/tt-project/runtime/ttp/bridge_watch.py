@@ -70,7 +70,7 @@ def _home() -> Path:
 # one whose target is off) or `none` (no listener), then done; `nocheck` when it lacks bash (nothing is restarted).
 # `$1` is the probe's time limit in seconds (it grows with the measured round trip); `ttp-watch-took <ms>` is
 # how long the probes ran here, so the caller can tell the link's share of the check from theirs.
-CHECK = r"""command -v bash >/dev/null 2>&1 || { echo ttp-watch-nocheck; exit 0; }
+CHECK = r"""command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 || { echo ttp-watch-nocheck; exit 0; }
 lim=$1; shift; t0=$(date +%s%N 2>/dev/null)
 for p in "$@"; do   # all ports at once, so the check takes one probe's time whatever their number
   """ + port_probe('"$p"', '"$lim"') + r""" &

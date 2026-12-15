@@ -183,15 +183,15 @@ def test_bridge_banner_read_executes_real_bash_against_stub_input():
     import subprocess
     from ttp import bridge
     assert shutil.which("bash")
-    command = "exec 3<&0; " + bridge._banner_read("0.05")
+    command = "exec 3<&0; " + bridge.BANNER_READ
     for payload in (b"SSH-2.0-OpenSSH\r\n", b"not ssh\n", b""):
-        r = subprocess.run(["bash", "-c", command], input=payload, capture_output=True, timeout=2)
+        r = subprocess.run(["bash", "-c", command, "_", "2301", "0.05"], input=payload, capture_output=True, timeout=2)
         assert (r.returncode, r.stdout) == ((0, b"SSH-2.0-OpenSSH\r") if payload.startswith(b"SSH-") else (1, b""))
     r = subprocess.run(["sh", "-c", "{ printf 'SSH-2.'; printf '0-OpenSSH\\r\\n'; } | bash -c " +
-                       repr("exec 3<&0; " + bridge._banner_read("1"))], capture_output=True, timeout=2)
+                       repr("exec 3<&0; " + bridge.BANNER_READ) + " _ 2301 1"], capture_output=True, timeout=2)
     assert r.returncode == 0 and r.stdout == b"SSH-2.0-OpenSSH\r"
     for payload in (b"", b"SSH-2.0-OpenSSH"):
-        p = subprocess.Popen(["bash", "-c", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        p = subprocess.Popen(["bash", "-c", command, "_", "2301", "0.05"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         p.stdin.write(payload)
         p.stdin.flush()
         assert p.wait(timeout=2) == 1 and p.stdout.read() == b""   # silence or a partial banner hits the deadline
@@ -3468,10 +3468,11 @@ def test_bridge_watch_never_probes_a_forward_whose_destination_does_not_resolve(
 
 
 def test_bridge_watch_check_distinguishes_a_banner_silence_and_no_listener_with_stubs(tmp_path, monkeypatch):
-    # cells: check-up, check-non-banner-down, check-eof-down, check-none, check-done
+    # cells: check-up, check-non-banner-down, check-eof-down, check-none, check-connect-deadline, check-done
     import os
     import shutil
     import subprocess
+    import time
     from ttp import bridge_watch
     fake = tmp_path / "bin" / "bash"
     fake.parent.mkdir()
@@ -3481,17 +3482,19 @@ case "$4" in
   2302) exit 1 ;;   # the real probe prints nothing when the data is not an SSH banner
   2303) exit 0 ;;
   2304) exit 7 ;;
+  2305) sleep 2 ;;   # the outer timeout bounds the whole probe, not only its banner read
 esac
 """)
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", str(fake.parent) + os.pathsep + os.environ["PATH"])
     assert shutil.which("bash") == str(fake)
-    r = subprocess.run(["sh", "-c", bridge_watch.CHECK, "x", "6", "2301", "2302", "2303", "2304"],
+    started = time.monotonic()
+    r = subprocess.run(["sh", "-c", bridge_watch.CHECK, "x", "0.1", "2301", "2302", "2303", "2304", "2305"],
                        capture_output=True, text=True, timeout=10)
     lines = r.stdout.splitlines()
     assert r.returncode == 0 and lines[-1] == "ttp-watch-done"
-    assert sorted(lines[:-2]) == ["down 2302", "down 2303", "none 2304", "up 2301"]
-    assert lines[-2].startswith("ttp-watch-took ")
+    assert sorted(lines[:-2]) == ["down 2302", "down 2303", "down 2305", "none 2304", "up 2301"]
+    assert lines[-2].startswith("ttp-watch-took ") and time.monotonic() - started < 1.5
 
 
 def test_bridge_watch_resets_a_failed_systemd_unit_before_restarting_it(tmp_path, monkeypatch):
