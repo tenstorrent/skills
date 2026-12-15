@@ -394,7 +394,7 @@ def _attach(p, o: dict, tids, now: float, automatic: bool = False) -> list[int]:
     return new
 
 
-def detach(p, oid: str, tid: int, why: str, now: float | None = None) -> str:
+def detach_owner(p, oid: str, tid: int, why: str, now: float | None = None) -> str:
     """Remove one mistakenly attached owner, keeping the obligation and every other owner unchanged."""
     why = " ".join(str(why or "").split())[:EVIDENCE_MAX]
     if not why:

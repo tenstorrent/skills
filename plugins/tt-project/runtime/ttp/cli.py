@@ -13803,7 +13803,7 @@ def cmd_obligation(a) -> None:
         elif a.action == "detach":
             if len(a.args) != 2 or not a.args[1].lstrip("#").isdigit():
                 die("usage: ttp obligation detach <id> <task> --why \"<why it was attached by mistake>\"")
-            print(ob.detach(p, a.args[0], int(a.args[1].lstrip("#")), a.why))
+            print(ob.detach_owner(p, a.args[0], int(a.args[1].lstrip("#")), a.why))
         elif a.action in ("progress", "receipt"):
             if len(a.args) != 2:
                 die(f"usage: ttp obligation {a.action} <id> \"<evidence>\" [--task <owner>]")

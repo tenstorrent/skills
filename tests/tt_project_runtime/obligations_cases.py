@@ -2488,7 +2488,7 @@ def test_obligation_detach_is_not_undone_by_automatic_adoption(env):
                           labels=[f"continues:{owner}"])
     oid = ob.add(p, "the urgent report", [owner], now=now)
     assert ob.attach(p, oid, [wrong], now=now) == [wrong]
-    ob.detach(p, oid, wrong, "attached by mistake", now=now + 10)
+    ob.detach_owner(p, oid, wrong, "attached by mistake", now=now + 10)
 
     assert ob.attach_carriers(p, now=now + 20) == []
     run_dir = env["tmp"] / "detached-record"
@@ -2501,7 +2501,7 @@ def test_obligation_detach_is_not_undone_by_automatic_adoption(env):
     assert wrong not in ob.open_keys_by_task(p.db)
 
     assert ob.attach(p, oid, [wrong], now=now + 40) == [wrong], "an explicit attach clears the detach"
-    ob.detach(p, oid, wrong, "still unrelated", now=now + 50)
+    ob.detach_owner(p, oid, wrong, "still unrelated", now=now + 50)
     ob.attach(p, oid, [wrong], now=now + 60)
     assert ob.attach_carriers(p, now=now + 70) == []
     assert str(wrong) in ob.get(p.db, oid)["owners"]
@@ -2520,7 +2520,7 @@ def test_detached_promise_owner_stays_out_of_named_attach_hand_over_and_adopt(en
     o = ob.open_promises(p.db)[0]
     oid = o["id"]
     ob.attach(p, oid, [heir], now=now + 1)
-    ob.detach(p, oid, heir, "unrelated task", now=now + 2)
+    ob.detach_owner(p, oid, heir, "unrelated task", now=now + 2)
     history = list(ob.get(p.db, oid)["history"])
 
     assert ob.hand_over(p, old, heir, "automatic hand-over", now=now + 3) == []
@@ -2528,7 +2528,7 @@ def test_detached_promise_owner_stays_out_of_named_attach_hand_over_and_adopt(en
     assert current["promise"]["tasks"] == [old] and str(heir) not in current["owners"]
     _, again = _footer_reply(p, now + 4, f"I'll post #{old}'s report here by 16:00 PST.", {old: "c1"})
     assert [x["id"] for x in again] == [oid]
-    ob.detach(p, oid, old, "old owner was wrong too", now=now + 5)
+    ob.detach_owner(p, oid, old, "old owner was wrong too", now=now + 5)
     _, blocked = _footer_reply(p, now + 5, f"I'll post #{old}'s report here by 16:00 PST.", {old: "c1"})
     assert [x["id"] for x in blocked] == [oid]
     current = ob.get(p.db, oid)
