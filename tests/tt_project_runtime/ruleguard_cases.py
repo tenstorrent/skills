@@ -926,7 +926,8 @@ def test_user_undo_guards_where_the_undo_runs_and_refuses_when_it_cannot_tell(ru
 
 
 def test_user_undo_matches_only_the_machine_and_path_of_the_change(rule_home, monkeypatch):
-    """Only the commands that may run an undo step say where it runs (a `cd` or `df` beside an ssh runs none),
+    """Only the commands that run an undo step say where it runs (a `cd`, `df` or `rm` of another path beside an
+    ssh runs none),
     and a path joined to an expansion names an unknown folder, never `/`: cleanup of other files on another box
     passes, while a replay of the undo on its own machine stays refused."""
     import json
@@ -944,12 +945,15 @@ def test_user_undo_matches_only_the_machine_and_path_of_the_change(rule_home, mo
     for cmd in (f"cd /srv; ssh box-c 'sudo rm {drop}; sudo systemctl daemon-reload'",
                 f"ttp lock --cpu box-c -- ssh -o BatchMode=yes box-c 'sudo rm {drop}; sudo systemctl daemon-reload'",
                 f"cd /srv; ttp lock --cpu box-c -- ssh -o BatchMode=yes box-c '{cleanup}'",
+                "rm -f /tmp/x; ssh box-c sudo rm -f /etc/app/warm-skip",
+                f"rm -f /tmp/scratch.log; ssh box-c 'sudo rm {drop}; sudo systemctl daemon-reload'",
+                f"sudo systemctl daemon-reload; ssh box-c 'sudo rm {drop}; sudo systemctl daemon-reload'",
                 'rm -rf "${B:?}/$n"', 'sudo rm -rf "${D}/etc/app"', 'rm -rf "$(pwd)/etc"', "rm -rf `pwd`/etc"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     for cmd, i in ((f"cd /srv; ssh box-b 'sudo rm {drop}; sudo systemctl daemon-reload'", 71),
                    (f"cd /srv; sudo rm {drop}; sudo systemctl daemon-reload", 71),
                    ("cd /tmp; sudo rm -f /etc/app/warm-skip", 72), ("ssh box-a sudo rm -f /etc/app/warm-skip", 72),
-                   ("ssh box-a sudo rm -rf /etc", 72),("sudo rm -rf /etc/app", 72)):
+                   ("ssh box-a sudo rm -rf /etc", 72), ("sudo rm -rf /etc/app", 72)):
         assert f"#{i} " in (_rg_deny(cmd, rule_home.work) or ""), cmd
 
 

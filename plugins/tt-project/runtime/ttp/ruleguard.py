@@ -772,7 +772,7 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
     printed text, a commit message) and the `--undo` value of `ttp machines change`. Text a program runs
     (inline code, a stdin script, `sbatch --wrap`, a launcher's argv) stays in and counts.
     An entry guards only the machines its undo runs on (_other_machine). Not read (accepted gaps): a partial undo (only some of
-    its steps), relative paths or globs in the undo."""
+    its steps), relative paths or globs in the undo, a path joined to an expansion (`${PREFIX}/etc/x`)."""
     from . import devq, hook, machine_ledger, pathguard
     words = None
     for c in machine_ledger.changes(open_only=False) if entries is None else entries:
@@ -799,7 +799,7 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
                                                        for o in itertools.takewhile(lambda o: o[:1] == "-", a[1:])) else [])}
         if all(any(_runs_undo(ws[i:], st, (fed, kind), ran) for ws, fed, kind in words for i, w in enumerate(ws)
                    if os.path.basename(w) == os.path.basename(st[0][0])) for st in undo_steps(undo)) \
-                and not _other_machine(c, _runs_on(runs, undo), text):
+                and not _other_machine(c, _runs_on(runs, undo, ran), text):
             return (f"user_undo (the machine-change ledger): this runs the undo of user-ordered change "
                     f"#{c.get('id')} on {c.get('alias')} ({c.get('what')}), `{undo}`, which reverts what the user ordered; only the user's word "
                     f"undoes it, or the end their order named once it passed: record it with `ttp machines change "
@@ -809,17 +809,23 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
     return None
 
 
-def _runs_on(runs: list, undo: str) -> set:
-    """Where the runs of `runs` (_commands_run) that may run a step of undo `undo` run (all of them when none
-    does): None this machine, "" one no word names: a Slurm submit's node, or the target of another launcher
-    (pdsh, a cluster shell) that runs the undo's program from its arguments. Others (a `cd`, a `df`) run no step."""
+def _runs_on(runs: list, undo: str, ran=frozenset()) -> set:
+    """The machines that may run every step of undo `undo`, from the runs of `runs` (_commands_run) that run
+    each step (_runs_undo): None this machine, "" one no word names: a Slurm submit's node, or the target of
+    another launcher (pdsh, a cluster shell) that runs the step from its arguments, which may be any of them.
+    A run of no step (a `cd`, an `rm` of another path) counts not; a step no run runs (it sits in inline code
+    or a `--wrap`) may run where any run naming its program runs, else anywhere the command runs."""
     from . import hook
-    progs = {os.path.basename(st[0][0]) for st in undo_steps(undo)}
-    local = progs | hook.WRAPPERS | set(hook.SHELLS) | {"sudo"}
-    far = lambda a: os.path.basename(a[0]) in SUBMIT_PROGS or os.path.basename(a[0]) not in local \
-        and any(os.path.basename(w) in progs for w in a[1:])
-    steps = [(h, a) for h, a in runs if a and (os.path.basename(a[0]) in progs or far(a))] or runs
-    return {"" if a and far(a) else h for h, a in steps} or {None}
+    steps = undo_steps(undo)
+    local = {os.path.basename(st[0][0]) for st in steps} | hook.WRAPPERS | set(hook.SHELLS) | {"sudo"}
+    far = lambda a, i: os.path.basename(a[0]) in SUBMIT_PROGS or i > 0 and os.path.basename(a[0]) not in local
+    every = {"" if a and far(a, 0) else h for h, a in runs} or {None}
+    per = []
+    for st in steps:
+        named = [(h, a, i) for h, a in runs for i, w in enumerate(a) if os.path.basename(w) == os.path.basename(st[0][0])]
+        per.append({"" if far(a, i) else h for h, a, i in named if _runs_undo(a[i:], st, ran=ran)}
+                   or {"" if far(a, i) else h for h, a, i in named} or every)
+    return set.intersection(*per) | ({""} & set.union(*per)) if per else every
 
 
 def _other_machine(c: dict, hosts: set, text: str) -> bool:
