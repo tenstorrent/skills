@@ -1276,22 +1276,23 @@ def test_queue_wait_an_urgent_wait_on_its_own_live_detached_job_is_quiet(env):
 
 def test_queue_wait_scan_settles_a_checks_spill_item_whose_process_is_gone(env, monkeypatch):
     """A checks process killed without its cleanup leaves its held-host item queued: the scan settles it once the
-    pid is dead, and keeps the item of a live pid, one it cannot judge and any other queue-wait item."""
+    pid is dead, and keeps the item of a live pid, one of another PID namespace and any other queue-wait item."""
     import json
     from ttp import liveness, queuewait
     p = make(env)
 
-    def add(fp, episode):
+    def add(fp, episode, pidns=None):
         p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?,?)",
                (time.time(), "daemon", "queue_wait", fp, "normal", "t", "queued", None,
-                json.dumps({"must_act": {"key": fp, "kind": "queue_wait", "episode": episode}})))
+                json.dumps({"must_act": {"key": fp, "kind": "queue_wait", "episode": episode, "pidns": pidns}})))
 
     add("gone", "checks-spill:111:1000")
     add("alive", "checks-spill:222:1000")
-    add("unknown", "checks-spill:333:1000")
     add("other", "checks:7:1000")
-    states = {111: liveness.DEAD, 222: liveness.ALIVE, 333: liveness.UNKNOWN}
-    monkeypatch.setattr(liveness, "pid_state", lambda pid, ns=None: states.get(int(pid), liveness.ALIVE))
+    add("foreign", "checks-spill:444:1000", "pid:[1]")   # recorded in a PID namespace this process is not in
+    monkeypatch.setattr(liveness, "pid_ns", lambda: "pid:[2]")
+    monkeypatch.setattr(liveness.os, "kill", lambda pid, sig: (_ for _ in ()).throw(ProcessLookupError())
+                        if pid in (111, 444) else None)
     queuewait.scan(p, QW_CFG, time.time(), {})
     left = {r["fingerprint"] for r in _qw_events(p, "queued")}
-    assert left == {"alive", "unknown", "other"}, left
+    assert left == {"alive", "foreign", "other"}, left

@@ -604,15 +604,16 @@ def _park_event(db, ep: str, parked: int | None = None) -> int | None:
 
 def sweep_dead_checks(db) -> None:
     """Settle the unread held-host spill item of a checks process that is gone (checkspill.spill_wait_event; a
-    killed process never retires its own). A pid this process cannot judge keeps its item."""
+    killed process never retires its own). A pid of another PID namespace keeps its item."""
     from . import liveness
     for ev in db.q("SELECT id, data FROM events WHERE kind=? AND status='queued' AND data LIKE ?",
                    (KIND, '%"episode": "checks-spill:%')):
         try:
-            pid = (json.loads(ev["data"])["must_act"]["episode"].split(":") + [""])[1]
-        except (ValueError, KeyError, TypeError):
+            must = json.loads(ev["data"])["must_act"]
+            pid = must["episode"].split(":")[1]
+        except (ValueError, KeyError, TypeError, IndexError):
             continue
-        if liveness.pid_state(pid) == liveness.DEAD:
+        if liveness.pid_state(pid, must.get("pidns")) == liveness.DEAD:
             db.x("UPDATE events SET status='handled' WHERE id=?", (ev["id"],))
 
 

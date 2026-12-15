@@ -1594,11 +1594,12 @@ def spill_wait_event(p, held: str, since: float) -> bool:
     fp = f"checkspill:held-wait:{os.getpid()}:{int(since)}"
     task = os.environ.get("TTP_TASK") or ""
     tid = int(task) if task.isdigit() else None
+    from . import liveness, obligations
     data = {"must_act": {"key": f"qwait-checks-spill-{os.getpid()}-{int(since)}", "chat": "all",
                          "tasks": [tid] if tid is not None else [], "kind": "queue_wait",
-                         "episode": _wait_episode(since), "whole_text": True, "once": True}}
+                         "episode": _wait_episode(since), "pidns": liveness.pid_ns(), "whole_text": True,
+                         "once": True}}
     try:
-        from . import obligations
         return obligations._raise(p.db, time.time(), fp, "queue_wait", text, tid, data, severity="normal",
                                   limit=None)
     except Exception:   # an event is best-effort: a database fault never interrupts the checks wait
