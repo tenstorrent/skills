@@ -810,8 +810,8 @@ def _undo(command, segments, cfg, cwd, env, entries=None) -> str | None:
 
 
 def _runs_on(runs: list, undo: str, ran=frozenset()) -> set:
-    """The machines that may run every step of undo `undo`, from the runs of `runs` (_commands_run) that run
-    each step (_runs_undo): None this machine, "" one no word names: a Slurm submit's node, or the target of
+    """The machines that may run every step of undo `undo` (each one a step runs on when none runs all), from
+    the runs of `runs` (_commands_run) that run each step (_runs_undo): None this machine, "" one no word names: a Slurm submit's node, or the target of
     another launcher (pdsh, a cluster shell) that runs the step from its arguments, which may be any of them.
     A run of no step (a `cd`, an `rm` of another path) counts not; a step no run runs (it sits in inline code
     or a `--wrap`) may run where any run naming its program runs, else anywhere the command runs."""
@@ -825,7 +825,8 @@ def _runs_on(runs: list, undo: str, ran=frozenset()) -> set:
         named = [(h, a, i) for h, a in runs for i, w in enumerate(a) if os.path.basename(w) == os.path.basename(st[0][0])]
         per.append({"" if far(a, i) else h for h, a, i in named if _runs_undo(a[i:], st, ran=ran)}
                    or {"" if far(a, i) else h for h, a, i in named} or every)
-    return set.intersection(*per) | ({""} & set.union(*per)) if per else every
+    some = set.union(*per) if per else every
+    return set.intersection(*per) | ({""} & some) or some if per else every
 
 
 def _other_machine(c: dict, hosts: set, text: str) -> bool:

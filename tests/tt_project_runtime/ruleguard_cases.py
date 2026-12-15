@@ -937,7 +937,11 @@ def test_user_undo_matches_only_the_machine_and_path_of_the_change(rule_home, mo
     drop = "/etc/systemd/system/svc.service.d/zz-old.conf"
     entries = [{"id": 71, "alias": "box-b", "what": "kept", "user_msg": 5,
                 "undo": f"ssh 10.0.0.14 'sudo rm {drop}; sudo systemctl daemon-reload'"},
-               {"id": 72, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": "sudo rm -f /etc/app/warm-skip"}]
+               {"id": 72, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": "sudo rm -f /etc/app/warm-skip"},
+               {"id": 73, "alias": "box-b", "what": "kept", "user_msg": 5,
+                "undo": "ssh 10.0.0.14 sudo rm -f /etc/x.conf; ssh 10.0.0.15 sudo rm -f /etc/y.conf"},
+               {"id": 74, "alias": "box-a", "what": "kept", "user_msg": 5,
+                "undo": "sudo rm -f /etc/app/x.conf; sudo systemctl restart app"}]
     monkeypatch.setattr("ttp.machine_ledger.changes", lambda aliases=None, open_only=True: entries)
     monkeypatch.setenv("TTP_HOST", "box-a")
     cleanup = ("set -eu; df -h /data | tail -1; B=/data/me/moved; for n in a b; do rm -rf \"${B:?}/$n\"; done; "
@@ -953,7 +957,8 @@ def test_user_undo_matches_only_the_machine_and_path_of_the_change(rule_home, mo
     for cmd, i in ((f"cd /srv; ssh box-b 'sudo rm {drop}; sudo systemctl daemon-reload'", 71),
                    (f"cd /srv; sudo rm {drop}; sudo systemctl daemon-reload", 71),
                    ("cd /tmp; sudo rm -f /etc/app/warm-skip", 72), ("ssh box-a sudo rm -f /etc/app/warm-skip", 72),
-                   ("ssh box-a sudo rm -rf /etc", 72), ("sudo rm -rf /etc/app", 72)):
+                   ("ssh box-a sudo rm -rf /etc", 72), ("ssh 10.0.0.14 sudo rm -f /etc/x.conf; ssh 10.0.0.15 sudo rm -f /etc/y.conf", 73),
+                   ("sudo rm -f /etc/app/x.conf; ssh box-c sudo systemctl restart app", 74), ("sudo rm -rf /etc/app", 72)):
         assert f"#{i} " in (_rg_deny(cmd, rule_home.work) or ""), cmd
 
 
