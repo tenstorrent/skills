@@ -1845,14 +1845,14 @@ def down_why(host: str, now: float | None = None, move: bool = True) -> str:
             f"one run tries it again {max(1, int((DOWN_RETRY_S - (now - at)) // 60))} min from now")
 
 
-def _busy_file(host: str) -> Path:
+def _spill_busy_file(host: str) -> Path:
     from . import checkcap
     return checkcap.slot_dir() / "spill-busy" / _down_file(host).name
 
 
 def _busy_record(host: str) -> dict:
     try:
-        r = json.loads(_busy_file(host).read_text() or "{}")
+        r = json.loads(_spill_busy_file(host).read_text() or "{}")
         return r if isinstance(r, dict) else {}
     except (OSError, ValueError, TypeError):
         return {}
@@ -1863,7 +1863,7 @@ def busy_add(host: str, why: str, now: float | None = None) -> None:
     refusal in the current busy period doubles the next retry delay, capped at the spill backoff maximum."""
     from . import project
     now = time.time() if now is None else now
-    f = _busy_file(host)
+    f = _spill_busy_file(host)
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         with open(f.with_suffix(".lock"), "a") as lk:
@@ -1886,7 +1886,7 @@ def busy_add(host: str, why: str, now: float | None = None) -> None:
 def busy_clear(host: str, admitted_at: float | None = None) -> None:
     """End a busy record no newer than the real wrapper admission; a later concurrent refusal stands."""
     admitted_at = time.time() if admitted_at is None else admitted_at
-    f = _busy_file(host)
+    f = _spill_busy_file(host)
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         with open(f.with_suffix(".lock"), "a") as lk:
