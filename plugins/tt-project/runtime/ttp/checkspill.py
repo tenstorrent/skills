@@ -1859,7 +1859,8 @@ def _busy_record(host: str) -> dict:
 
 def busy_add(host: str, why: str, now: float | None = None) -> None:
     """Mark `host` busy for every project on this machine after its spill wrapper declines a run. Each
-    refusal in the current busy period doubles the next retry delay, capped at the spill backoff maximum."""
+    refusal since a check last started there (busy_clear) doubles the next retry delay, capped at the spill
+    backoff maximum."""
     from . import project
     now = time.time() if now is None else now
     f = _spill_busy_file(host)
@@ -1869,10 +1870,8 @@ def busy_add(host: str, why: str, now: float | None = None) -> None:
             fcntl.flock(lk, fcntl.LOCK_EX)
             before = _busy_record(host)
             try:
-                at = float(before.get("at") or 0)
-                until = float(before.get("until") or at + BUSY_COOL_S)
-                n = int(before.get("refusals") or 1) + 1 if now < until else 1
-            except (ValueError, TypeError, AttributeError):
+                n = int(before.get("refusals") or 1) + 1 if before else 1
+            except (ValueError, TypeError):
                 n = 1
             _, most = backoff_s()
             most = max(BUSY_COOL_S, most)   # wrapper refusals never cool off less than their initial protocol

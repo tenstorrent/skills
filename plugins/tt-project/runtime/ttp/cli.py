@@ -4785,9 +4785,9 @@ def cmd_checks(a) -> None:
     an on_pass hand-off or `ttp push --own`; its failures open no check gap."""
     from . import checkcap
     # A preempted run's rerun (and a re-queue) passes its own state to itself in os.environ (RUN_ONLY_ENV,
-    # its arrival, its kept wait); none of it outlives the call, or a later call in this process would
+    # its arrival); none of it outlives the call, or a later call in this process would
     # resume from another run's passed files or log its wait as cut.
-    own = [k for k in (*checkcap.RUN_ONLY_ENV, checkcap.ARRIVED_ENV, _WAIT_KEPT_ENV, _GUARD_RETRY_ENV) if k not in os.environ]
+    own = [k for k in (*checkcap.RUN_ONLY_ENV, checkcap.ARRIVED_ENV, _GUARD_RETRY_ENV) if k not in os.environ]
     rc: int | str = "killed"   # however this call ends, the checks.running it wrote is finish-marked
     try:
         _cmd_checks(a)
@@ -5349,9 +5349,6 @@ def _cmd_checks(a) -> None:
                 and _checks_prestage_failed(a, p, d, own, top, head, cmds, pre_env, run_dir, skip=lambda: _prestage_held(p, todo)):
             sys.exit(1)
         arrived = _checks_arrived()
-        # This run's wait was already recorded by the run it reruns (set again only for that rerun),
-        # taken out of the environment so no check command or later in-process run inherits it.
-        wait_kept = os.environ.pop(_WAIT_KEPT_ENV, "")
         retry = _retry_ids_of(os.environ.pop(_RETRY_IDS_ENV, ""))
         guard_retried = os.environ.pop(_GUARD_RETRY_ENV, "")
         from . import checkjoin, checklane, checkspill, remotecheck
@@ -5434,10 +5431,9 @@ def _cmd_checks(a) -> None:
                 out.write(f"ttp checks: {said}\n")
         # The first actual command start records the wait once; a rerun here after a spill host keeps its arrival.
         admission_env = {}
-        if p and todo and not hit and not handover and not light and not wait_kept:
+        if p and todo and not hit and not handover and not light:
             from . import gatetime
             admission_env = gatetime.admission_env(p.state, arrived, Path(run_dir))
-            wait_kept = "1"
         if join_rec and todo and not hit and not handover:
             checkjoin.update(join_rec, phase=checkjoin.RUNNING, run_since=time.time())
         if todo and not hit and not handover:
@@ -5449,6 +5445,7 @@ def _cmd_checks(a) -> None:
                     old.get("started") == proc_start(os.getpid()) and "ended" not in old else None
                 write_json(Path(run_dir) / CHECKS_RUNNING, {
                     "since": time.time(), "arrived": arrived, **({"first": first} if first else {}),
+                    **({"admission": True} if admission_env else {}),
                     "pid": os.getpid(), "started": proc_start(os.getpid()),
                     "boot": boot_id(), "pidns": push.pid_ns(), "detached": bool(getattr(a, "own_group", False))})
             except OSError:
@@ -5792,8 +5789,6 @@ def _cmd_checks(a) -> None:
             if slot:
                 slot.close()
             os.environ[checkcap.ARRIVED_ENV] = str(arrived)
-            if wait_kept:
-                os.environ[_WAIT_KEPT_ENV] = wait_kept
             if no_spill:
                 os.environ[checkspill.OFF_ENV] = no_spill
             os.environ[_RERUN_HEAD_ENV] = head
@@ -5979,8 +5974,6 @@ def _cmd_checks(a) -> None:
                 print(f"ttp checks: {said}", flush=True)
                 os.environ[checkcap.ARRIVED_ENV] = str(arrived)
                 os.environ[checkcap.WAIT_FROM_ENV] = repr(time.time())   # its spill run was no slot wait
-                if wait_kept:
-                    os.environ[_WAIT_KEPT_ENV] = wait_kept
                 os.environ[checkspill.OFF_ENV] = no_spill
                 if not timed_out and not env_why and failed in todo and (ids := _spill_failed_ids(rc, own_out or ran_out, failed)):
                     os.environ[_RETRY_IDS_ENV] = json.dumps({"n": todo.index(failed), "ids": ids, "host": spilled.host})
@@ -6408,7 +6401,6 @@ CHECKS_DROPPED = "checks.dropped"
 # (not "checks.queued": detach.queued(checks.rc) is the daemon's launch marker)
 
 
-_WAIT_KEPT_ENV = "TTP_CHECKS_WAIT_KEPT"   # a rerun's wait is its first run's (cmd_checks; never inherited)
 # A rerun of checks that failed tests on a spill host runs only those tests (_spill_failed_ids; never inherited).
 _RETRY_IDS_ENV = "TTP_CHECKS_RETRY_IDS"
 _GUARD_RETRY_ENV = "TTP_CHECKS_GUARD_RETRY"   # set once the checks went again after the run's guard refused a spill ssh (never inherited)

@@ -5210,6 +5210,16 @@ def test_a_busy_spill_host_cools_off_briefly_and_is_kept_off_for_the_run(monkeyp
     checkspill.busy_add("check-host-b", "newer refusal", now=2000.0)
     checkspill.busy_clear("check-host-b", admitted_at=1999.0)
     assert "newer refusal" in checkspill.busy_why("check-host-b", now=2001.0)
+    # Pick skips a busy host until its delay ends, so the next refusal always comes after it: the count
+    # grows until a check starts there (busy_clear), not only within one window.
+    monkeypatch.setattr(checkspill, "backoff_s", lambda: (60.0, 3600.0))
+    cool = checkspill.BUSY_COOL_S
+    checkspill.busy_add("check-host-d", "its own soak", now=1000.0)
+    checkspill.busy_add("check-host-d", "its own soak", now=1000.0 + cool + 1)
+    assert checkspill.busy_why("check-host-d", now=1000.0 + 2 * cool + 2), "a refusal after the window still grows"
+    checkspill.busy_clear("check-host-d")
+    checkspill.busy_add("check-host-d", "its own soak", now=5000.0)
+    assert checkspill.busy_why("check-host-d", now=5000.0 + cool + 1) == "", "a check start resets the count"
     off = checkspill.spill_off_add("", "check-host-a", False, busy=True)
     assert "check-host-a" in checkspill.kept_off(off, {})
     refused = (f"environment fault {remotecheck.SIG}h1: the spill wrapper 'sh' refused the run there "
@@ -8265,11 +8275,14 @@ def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypat
     out = capsys.readouterr().out
     assert rc == remotecheck.FAULT_RC and "refused the run there" in out, out
     assert remotecheck.wrap_busy(out) == ("check-host-a", "its own workload")
-    monkeypatch.setattr(remotecheck, "_attempt", lambda *a: (3, ""))
-    for code in (75, 126, 127):
+    argv = ["--host", "check-host-a", "--wrap", json.dumps([str(wrap)]), "--spill", str(p.root), "--", "true"]
+    for code in (126, 127):   # a chooser that found no wrapper there exits like a missing command
         wrap.write_text(f"#!/bin/sh\nexit {code}\n")
-        argv = ["--host", "check-host-a", "--wrap", json.dumps([str(wrap)]),
-                "--spill", str(p.root), "--", "true"]
+        assert remotecheck.main(argv) == remotecheck.FAULT_RC
+        assert "is missing or not executable there" in capsys.readouterr().out
+    monkeypatch.setattr(remotecheck, "_attempt", lambda *a: (3, ""))
+    for code in (75, 1):
+        wrap.write_text(f"#!/bin/sh\nexit {code}\n")
         assert remotecheck.main(argv) == 3
         assert capsys.readouterr().out == "", "an inconclusive probe defers to the staged invocation"
 
@@ -8350,7 +8363,6 @@ def test_remote_command_start_records_the_original_admission_arrival(env, tmp_pa
     for k, v in gatetime.admission_env(p.state, time.time() - 90 * 60, run).items():
         monkeypatch.setenv(k, v)
     assert remotecheck.main(["--host", "check-host-a", "--spill", str(p.root), "--", "true"]) == 0
-    gatetime.admission_started()
     rows = gatetime._rows(p.state, gatetime.WAIT_LOG)
     assert len(rows) == 1 and rows[0][1] >= 89 * 60, rows
 
@@ -8359,6 +8371,7 @@ def test_remote_command_start_records_the_original_admission_arrival(env, tmp_pa
 def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_path, monkeypatch, relative):
     """Repeated failures refresh one per-wrapper fact until its staged command starts."""
     from ttp import machine_ledger, remotecheck
+    real_attempt = remotecheck._attempt
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
     monkeypatch.chdir(repo)
     machine_ledger.report(p.name, "check-host-a", "held", "an unrelated hold")
@@ -8402,10 +8415,7 @@ def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_
     monkeypatch.setattr(remotecheck, "_attempt", lambda *a: (143, ""))
     assert remotecheck.main(argv) == 143
     assert checkspill.busy_why("check-host-a"), "an interruption cannot erase another run's refusal"
-    def started(*a):
-        remotecheck._command_started("check-host-a", str(p.root), (shown,))
-        return 0, ""
-    monkeypatch.setattr(remotecheck, "_attempt", started)
+    monkeypatch.setattr(remotecheck, "_attempt", real_attempt)   # the staged command's own start clears them
     assert remotecheck.main(argv) == 0
     assert checkspill.busy_why("check-host-a") == "" and checkspill.down_why("check-host-a") == ""
     conditions = machine_ledger.conditions()

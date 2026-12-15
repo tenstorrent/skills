@@ -792,7 +792,8 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
         try:
             live = json.loads((out / CHECKS_RUNNING).read_text())
             arrived = float(live["arrived"])
-            if not live.get("ended") and not (out / gatetime.ADMISSION_MARK).exists():
+            if live.get("admission") and not live.get("ended") \
+                    and not gatetime.admission_marker(out, arrived).exists():
                 admission.append((arrived, now, 3))
         except (OSError, ValueError, KeyError, TypeError):
             continue

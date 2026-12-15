@@ -528,6 +528,7 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     Python's output is unbuffered there (UNBUFFERED, before the check's env, which may set it otherwise).
     Behind a wrapper the command first prints the marker's WRAP_STARTED form: a wrapper that fails before it
     starts the command (its own `set -e` step tripping on a busy host) is then a host fault, not the check's exit."""
+    cmd = f"printf '\\n%s%s\\n' {mark} {CHECK_STARTED}\n" + cmd
     if wrap:
         cmd = f"printf '\\n%s%s\\n' {mark} {WRAP_STARTED}\n" + REFRONT + cmd
     # The temp root comes in as $1 (_ttp_s below): a wrapper that resets the environment passes it on.
@@ -655,9 +656,10 @@ def guarded_tmp() -> str:
 
 
 def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
-    """Cheaply probe a host-resolved wrapper before staging. A project-relative wrapper has only a local
-    presence check: running it without its repository could give a false admission answer. Other nonzero exits
-    are inconclusive and keep the staged invocation's verdict semantics."""
+    """Cheaply probe a host-resolved wrapper before staging. A project-relative wrapper is not probed: only the
+    staged commit holds it and its repository context. A wrapper absent, or exiting 126/127 without starting the
+    command (a chooser that found no wrapper there), is missing; other nonzero exits are inconclusive and keep
+    the staged invocation's verdict semantics."""
     if not wrap:
         return {}
     if "/" in wrap[0] and not wrap[0].startswith(("/", "~")):
@@ -685,7 +687,7 @@ def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
         return {"state": "ok", "why": ""}
     if r.returncode == FAULT_RC:
         return {"state": "busy", "why": "its spill wrapper refused the run"}
-    if missing in r.stdout.splitlines():
+    if missing in r.stdout.splitlines() or r.returncode in (126, 127):
         return {"state": "fail", "why": "the spill wrapper is missing"}
     return {"state": "fail", "why": "ssh failed"} if r.returncode == 255 else {}
 

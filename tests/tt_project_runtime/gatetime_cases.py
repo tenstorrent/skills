@@ -103,7 +103,6 @@ def test_waits_line_gives_checks_wait_to_start_and_approved_to_landed_and_a_chec
     # A full `ttp checks` run keeps how long it waited from its arrival to its start.
     p2, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
     before = len(gatetime._rows(p2.state, gatetime.WAIT_LOG))
-    monkeypatch.delenv("TTP_CHECKS_WAIT_KEPT", raising=False)   # never inherited; the run keeps it to itself
     monkeypatch.setattr(cli, "_checks_arrived", lambda: time.time() - 120)
     cli.main(["checks", "--", "true"])
     rows = gatetime._rows(p2.state, gatetime.WAIT_LOG)
@@ -134,18 +133,19 @@ def test_slow_landing_check_advice_never_moves_tests_to_post_land_checks_while_n
     assert runs or not readers, readers
 
 
-def test_ttp_checks_keeps_its_wait_recorded_flag_out_of_check_commands_and_later_runs(env, tmp_path, monkeypatch):
-    # The flag that a rerun's wait was recorded is never inherited: not by the check commands, and not by a
-    # later `ttp checks` in the same process, which records its own wait.
+def test_ttp_checks_records_one_wait_per_arrival_and_keeps_its_arming_out_of_os_environ(env, tmp_path, monkeypatch):
+    # A rerun keeping its arrival records no second wait; a later run with its own arrival records its own,
+    # and the arming env reaches only the run's commands, never this process.
     from ttp import cli, gatetime
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
-    monkeypatch.delenv("TTP_CHECKS_WAIT_KEPT", raising=False)
+    arrived = time.time() - 60
+    monkeypatch.setattr(cli, "_checks_arrived", lambda: arrived)
+    cli.main(["checks", "--", "true"])
+    cli.main(["checks", "--fresh", "--", "true"])
+    assert gatetime.ADMISSION_ENV not in os.environ
+    assert len(gatetime._rows(p.state, gatetime.WAIT_LOG)) == 1
     monkeypatch.setattr(cli, "_checks_arrived", lambda: time.time() - 60)
-    seen = tmp_path / "seen"
-    cli.main(["checks", "--", f"sh -c 'echo \"[${{TTP_CHECKS_WAIT_KEPT:-}}]\" >> {seen}'"])
-    assert "TTP_CHECKS_WAIT_KEPT" not in os.environ
-    cli.main(["checks", "--", f"sh -c 'echo \"<${{TTP_CHECKS_WAIT_KEPT:-}}>\" >> {seen}'"])
-    assert seen.read_text().split() == ["[]", "<>"], seen.read_text()
+    cli.main(["checks", "--fresh", "--", "true"])
     assert len(gatetime._rows(p.state, gatetime.WAIT_LOG)) == 2
 
 

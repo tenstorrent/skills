@@ -571,7 +571,12 @@ def test_throughput_counts_a_live_admission_wait_before_any_command_starts(env, 
     rid = _tp_run(p, task, now - 2 * 3600)
     out = p.state / "runs" / str(rid)
     out.mkdir(parents=True)
-    (out / cli.CHECKS_RUNNING).write_text(json.dumps({"arrived": now - 90 * 60, "since": now - 90 * 60}))
+    (out / cli.CHECKS_RUNNING).write_text(json.dumps({"arrived": now - 90 * 60, "since": now - 90 * 60,
+                                                      "admission": True}))
+    # A light run, never armed for admission, is running checks, not waiting for them.
+    light = p.state / "runs" / str(_tp_run(p, _tp_task(p, "light checks", now - 3600), now - 3600))
+    light.mkdir(parents=True)
+    (light / cli.CHECKS_RUNNING).write_text(json.dumps({"arrived": now - 60 * 60, "since": now - 60 * 60}))
     rep = throughput.review(p, p.config(), since_s=3 * 3600, do_apply=True, now=now, gates={})
     ln = _tp_lane(rep, "checks_admission")
     assert ln["count"] == 1 and ln["p90_s"] == 90 * 60 and ln["slow"], ln
