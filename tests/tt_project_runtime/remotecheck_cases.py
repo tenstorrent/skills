@@ -3799,7 +3799,7 @@ def test_a_host_local_check_that_opts_in_spills_behind_its_remote_wrapper_and_a_
     assert rec["passed"] is True and "spilled_to" not in rec, rec
     text = (run / "checks.log").read_text()
     assert "missing-wrap.sh' is missing or not executable there" in text and "did not pass on spill host" in text, text
-    # #8107: while its machine fact is active, status shows no per-try limit line for the missing wrapper.
+    # while its machine fact is active, status shows no per-try limit line for the missing wrapper
     lines = checkspill.limit_lines(p.name)
     assert not any("spill host check-host-a: the spill wrapper './missing-wrap.sh' is missing" in x
                    for x in lines), "the machine fact, not a per-try limit line, reports the missing wrapper"

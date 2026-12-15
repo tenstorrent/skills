@@ -80,6 +80,7 @@ WRAP_REFUSED = "wrap-refused"   # ... and when the wrapper refused the run (WRAP
 WRAP_REFUSED_ENV = "TTP_WRAP_REFUSED"   # the file a wrapper writes before it exits FAULT_RC to refuse a run
 WRAP_STARTED = "wrap-started"   # the marker's form the command prints first behind a wrapper: the wrapper started it
 CHECK_STARTED = "check-started"   # every command's actual start, after staging and wrapper admission
+WRAP_PROBE_TIMEOUT_S = 15   # a cheap admission probe; past it the staged attempt decides
 REAL_HOME = "ttp_real_home"   # the remote shell variable scratchhome.remote_lines keeps the real HOME in
 # Behind a spill wrapper: the pinned checks env first on PATH again and the user site off (runnerenv.remote_lines)
 REFRONT = ('if [ -n "${TTP_CHECKS_ENV_BIN:-}" ]; then PATH="$TTP_CHECKS_ENV_BIN${PATH:+:$PATH}"; '
@@ -678,7 +679,7 @@ def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
               f"if [ \"$rc\" = {FAULT_RC} ]; then exit {FAULT_RC + 1}; fi\n"
               "exit $rc")
     try:
-        r = subprocess.run(_ssh(host, script), capture_output=True, text=True, timeout=15)
+        r = subprocess.run(_ssh(host, script), capture_output=True, text=True, timeout=WRAP_PROBE_TIMEOUT_S)
     except (subprocess.TimeoutExpired, OSError):
         return {}   # inconclusive: the staged attempt's link retries and guard handling decide
     if r.returncode == 0:
