@@ -486,7 +486,7 @@ def test_slurm_nodes_ended_job_does_not_hide_a_live_foreign_one(rule_home):
 
 
 def test_slurm_nodes_resolves_literal_loop_job_ids(rule_home):
-    from ttp import hook
+    from ttp import glmenv, hook
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "job").write_text(f"77|{rule_home.me}|PENDING\n")
     (rule_home.fake / "jobinfo").write_text(f"JobId=77 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) "
@@ -495,12 +495,15 @@ def test_slurm_nodes_resolves_literal_loop_job_ids(rule_home):
                 "ssh login 'for j in 77; do scontrol update JobId=$j ExcNodeList=node-a01; done'"):
         out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(rule_home.work)})
         assert out is None, (cmd, out)
+        assert glmenv.refusal(cmd, str(rule_home.work)) is None
     for cmd in ("for j in 77; do scontrol update JobId=$j ExcNodeList=node-a01; done",
                 "ssh login 'for j in 77; do scontrol update JobId=$j ExcNodeList=node-a01; done'"):
         (rule_home.fake / "job").write_text("77|someone-else|PENDING\n")
         assert "77" in _rg_deny(cmd, rule_home.work)
+        assert "77" in (glmenv.refusal(cmd, str(rule_home.work)) or "")
         (rule_home.fake / "job").write_text(f"77|{rule_home.me}|RUNNING\n")
         assert "PENDING" in _rg_deny(cmd, rule_home.work)
+        assert "PENDING" in (glmenv.refusal(cmd, str(rule_home.work)) or "")
 
 
 def test_slurm_nodes_unresolved_loop_job_id_names_the_literal_id_form(rule_home):

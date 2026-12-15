@@ -531,6 +531,9 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
     g = cfg.get("guards") or {}
     if not g.get("slurm"):
         return None
+    from . import glmguard, hook
+    command = glmguard.literal_view(command, cwd, env) or command
+    segments = hook._all_segments(hook._split(command)[0])
     own = _scancel_callers(command)
     calls = list(_slurm_calls(segments, cwd))
     assigned = _slurm_assigned(command, env)
