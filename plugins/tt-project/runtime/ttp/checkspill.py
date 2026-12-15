@@ -2371,6 +2371,10 @@ def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None
     spill host listed, two or more) did, it is the wrapper's setting, not the hosts: one limit line and one coordinator event
     (once per checks config and reason) name that reason and checks.spill_wrap_cmd. Else the host's own limit
     line. True when it is the setting. The run still goes on elsewhere or here, as for any host fault."""
+    if "is missing or not executable there" in why:
+        from . import machine_ledger
+        if machine_ledger.conditions().get(f"{host}:checks_wrap_missing"):
+            return False   # its machine fact already reports this once, until the wrapper recovers
     try:
         seen = json.loads(os.environ.get(WRAP_ENV) or "{}")
         seen = seen if isinstance(seen, dict) else {}

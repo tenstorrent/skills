@@ -653,29 +653,43 @@ def guarded_tmp() -> str:
 
 
 def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
-    """Probe a host-resolved wrapper without building an environment or copying the repository. A project-
-    relative wrapper is checked in the local tree; its device admission still needs the staged run."""
+    """Probe wrapper admission without staging the repository; a project-relative wrapper goes over stdin."""
     if not wrap:
         return {}
+    fed = None
+    setup = cleanup = ""
     if "/" in wrap[0] and not wrap[0].startswith(("/", "~")):
         local = Path(wrap[0])
         if not local.is_file() or not os.access(local, os.X_OK):
             return {"state": "fail", "why": "the spill wrapper is missing"}
-        return {}
-    exe = (f'"$HOME"/{shlex.quote(wrap[0][2:])}' if wrap[0].startswith("~/")
-           else shlex.quote(wrap[0]))
+        try:
+            fed = local.read_bytes()
+        except OSError as e:
+            return {"state": "fail", "why": f"the spill wrapper could not be read: {e}"}
+        exe = '"$probe_dir/wrapper"'
+        setup = ('probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/ttp-wrap-probe.XXXXXX") || exit 124\n')
+        cleanup = 'rm -rf "$probe_dir"; '
+        stage = ('cat > "$probe_dir/wrapper" || exit 124\n'
+                 'chmod 700 "$probe_dir/wrapper" || exit 124\n')
+    else:
+        exe = (f'"$HOME"/{shlex.quote(wrap[0][2:])}' if wrap[0].startswith("~/")
+               else shlex.quote(wrap[0]))
+        stage = ""
     test = f"[ -f {exe} ] && [ -x {exe} ]" if "/" in wrap[0] else f"command -v {exe} >/dev/null 2>&1"
     run = " ".join([exe, *(shlex.quote(w) for w in wrap[1:]), "sh", "-c", ":"])
     refused = '"${TMPDIR:-/tmp}/ttp-wrap-probe.$$.refused"'
-    script = (f"if ! {{ {test}; }}; then exit 127; fi\n"
+    missing = "ttp-wrap-probe-missing"
+    script = (f"{setup}"
               f"export {WRAP_REFUSED_ENV}={refused}; rm -f \"${WRAP_REFUSED_ENV}\"; "
-              "trap 'rm -f \"$TTP_WRAP_REFUSED\"' EXIT\n"
+              f"trap '{cleanup}rm -f \"$TTP_WRAP_REFUSED\"' EXIT\n"
+              f"{stage}"
+              f"if ! {{ {test}; }}; then printf '%s\\n' {missing}; exit 127; fi\n"
               f"env HOME=\"${{{REAL_HOME}:-$HOME}}\" {run} >/dev/null 2>&1; rc=$?\n"
               f"if [ \"$rc\" = {FAULT_RC} ] && [ -e \"${WRAP_REFUSED_ENV}\" ]; then exit {FAULT_RC}; fi\n"
               f"if [ \"$rc\" = {FAULT_RC} ]; then exit {FAULT_RC + 1}; fi\n"
               "exit $rc")
     try:
-        r = subprocess.run(_ssh(host, script), capture_output=True, text=True, timeout=15)
+        r = subprocess.run(_ssh(host, script), input=fed, capture_output=True, timeout=15)
     except subprocess.TimeoutExpired:
         return {"state": "fail", "why": "the wrapper probe gave no answer within 15s"}
     except OSError as e:
@@ -684,8 +698,9 @@ def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
         return {"state": "ok", "why": ""}
     if r.returncode == FAULT_RC:
         return {"state": "busy", "why": "its spill wrapper refused the run"}
-    why = {127: "the spill wrapper is missing", 255: "ssh failed"}.get(
-        r.returncode, f"the spill wrapper probe exited {r.returncode}")
+    if missing.encode() in r.stdout.splitlines():
+        return {"state": "fail", "why": "the spill wrapper is missing"}
+    why = "ssh failed" if r.returncode == 255 else f"the spill wrapper probe exited {r.returncode}"
     return {"state": "fail", "why": why}
 
 
@@ -788,7 +803,7 @@ def main(args: list[str]) -> int:
                 raise
             return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:300]}")
         if not why:
-            if wrap:
+            if rc != 143 and wrap:   # an interruption is not confirmed wrapper admission
                 checkspill.busy_clear(host, admitted_at)
                 if spill:
                     _wrap_fact(spill, host, False)
