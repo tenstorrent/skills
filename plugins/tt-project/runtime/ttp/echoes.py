@@ -789,7 +789,6 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
     vocab = set().union(*map(_vocab, pristine))
     current = [(key, flat) for key, _, _, flat in where if key.startswith("memory:")
                or key.startswith("file:") and "/prompts/" in "/" + key[5:]]
-    current += [(f"template:{n}", flat) for n, flat in enumerate(pristine)]
     try:
         charter = p.charter_path.read_text()
     except OSError:

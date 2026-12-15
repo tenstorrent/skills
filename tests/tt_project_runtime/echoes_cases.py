@@ -1367,6 +1367,12 @@ def test_a_forgotten_decisions_quote_still_live_in_charter_memory_or_a_prompt_is
         rec = echoes.records(p)[0]
         hits = [h for h in echoes.scan(p) if h["retirement"] == rec["id"]]
         digest = dict(coord.digest_parts(p, {}, [], [])[0]).get("retired_echoes", "")
+        if live in ("memory", "prompt"):
+            source = next(h for h in hits if h["label"].startswith(("memory [", "file ")))
+            assert echoes.acknowledge(p, rec["id"], source["label"])
+            match = next(m for m in echoes.export(p)["matches"]
+                         if m["retirement"] == rec["id"] and m["where"] == source["label"])
+            assert match["class"] == "acknowledged", (live, match)
         if other:
             p.forget_memory(other.stem)
         return hits, digest
