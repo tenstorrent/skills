@@ -6948,103 +6948,21 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
     held_event = False
     if p is not None and os.environ.get("TTP_RUN_ID", "").startswith("precheck-"):
         moved.queued = _QueuedHead(p, head)   # ... as does its review approving the head (a review precheck)
-    while True:
-        limit = max(0.0, checkcap.FOREGROUND_WAIT_S - (time.time() - start)) if foreground and p else None
-        spill_cfg = p.config() if spill_to else {}
-        # While a power cycle of this host is announced (_cycle_notice_checks let the run in for this), a run
-        # that may spill takes no place here: it tries the spill hosts and waits for one, holding nothing here.
-        if spill_to and checkspill.hosts(spill_cfg) and (cyc := _cycle_notice(p)):
-            from . import cyclenotice
-            if (claim := checkspill.pick(p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)),
-                                         what, spill_off, "a power cycle of this host is announced")) is not None:
-                slot = checkcap.Slot()
-                slot.spill = claim
-                return slot
-            line = (f"{cyclenotice.line(cyc, p)}: waiting for a spill host, not running here; it takes a place "
-                    "here once the cycle is no longer announced")
-            if line not in told:
-                told.add(line)
-                tell(line)
-            if not _spill_wait(run_dir, out, checkspill.after_s(spill_cfg), waiting, moved, yielder,
-                               start if foreground and p else None):
-                return None
-            continue
-        # delivery.checks_local_fallback false, or this host's load above delivery.checks_local_max_load: a check
-        # that can spill (checkspill.held_here) never takes a place here, it waits for a spill host (holding
-        # nothing here) and tries them again, backing off; one that cannot spill still runs here.
-        if spill_to and checkspill.hosts(spill_cfg) and (held := next(filter(None, (
-                checkspill.held_here(c, spill_cfg, prio) for c in cmds)), "")):
-            if (claim := checkspill.pick(p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)),
-                                         what, spill_off, held)) is not None:
-                slot = checkcap.Slot()
-                slot.spill = claim
-                return slot
-            if line := next(filter(None, (checkspill.hold_here(c, spill_cfg, prio) for c in cmds)), ""):
-                if line not in told:
-                    told.add(line)
-                    tell(line)
-                held_tries += 1
-                if not _spill_wait(run_dir, out, checkspill.held_backoff_s(held_tries - 1), waiting, moved,
-                                   yielder, start if foreground and p else None):
-                    return None
-                continue   # else no spill host is up and busy: over the load limit it goes on here
-        # A live realtime stream on this host (occupancy.py) holds new runs here: a run that may spill tries the
-        # spill hosts (each asked the same, checkspill.pick); else, or with none free, it waits holding nothing
-        # here and looks again about every 15 s, until the stream's quiet window passed.
-        if p is not None and (live := _occupancy_here(p)):
-            if held_since is None:
-                held_since = time.time()
-            if spill_to and checkspill.hosts(spill_cfg) and (claim := checkspill.pick(
-                    p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)), what, spill_off,
-                    f"this host is held: {live}")) is not None:
-                slot = checkcap.Slot()
-                slot.spill = claim
-                checkspill.spill_wait_settle(p, held_since)
-                return slot
-            from . import occupancy
-            line = f"not running here: {live}; looking again every {occupancy.POLL_S:.0f} s"
-            if line not in told:
-                told.add(line)
-                tell(line)
-            if spill_to and checkspill.hosts(spill_cfg) and not held_event \
-                    and (event_s := checkspill.spill_wait_event_s(spill_cfg)) > 0 \
-                    and time.time() - held_since >= event_s:
-                held_event = True
-                checkspill.spill_wait_event(p, live, held_since)
-            try:
-                waited = _spill_wait(run_dir, out, occupancy.POLL_S, waiting, moved, yielder,
-                                     start if foreground and p else None)
-            except BaseException:
-                checkspill.spill_wait_settle(p, held_since)
-                raise
-            if not waited:
-                checkspill.spill_wait_settle(p, held_since)
-                return None
-            continue
-        if held_since is not None:
-            checkspill.spill_wait_settle(p, held_since)
-        held_since, held_event = None, False
-        # Spill first (checkspill.first), and while this host's disk is saturated by writes (diskgate, which
-        # holds new local runs): the spill hosts are tried before any place here; after it, each bound below
-        # tries them again, so a run held here by the load guard or a cap still goes to a host with room.
-        if spill_to and first and checkspill.hosts(spill_cfg) and (
-                (disk := diskgate.saturated()) or checkspill.first(spill_cfg)):
-            why_here = (f"{disk}: trying the spill hosts first" if disk else
-                        f"spill first (delivery.{checkspill.FIRST_KEY}): this machine keeps only checks that cannot spill")
-            if disk:
-                tell(why_here)
-            if (claim := checkspill.pick(p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)),
-                                         what, spill_off, why_here)) is not None:
-                slot = checkcap.Slot()
-                slot.spill = claim
-                return slot
-            pool_first = False   # the pool was just tried: an urgent run takes its urgent slot here next
-            # On a workstation (checkspill.remote_only) a heavy run waits for a busy spill host, holding nothing
-            # here, and tries them again; it takes a place here only once none is busy (all out of reach).
-            if checkspill.LAST_BUSY and checkspill.remote_only(spill_cfg):
-                busy = ", ".join(checkspill.LAST_BUSY)
-                line = (f"this machine is a workstation (delivery.{checkspill.REMOTE_ONLY_KEY}): waiting for a "
-                        f"busy spill host ({busy}), not running here; it runs here only if every host is out of reach")
+    try:
+        while True:
+            limit = max(0.0, checkcap.FOREGROUND_WAIT_S - (time.time() - start)) if foreground and p else None
+            spill_cfg = p.config() if spill_to else {}
+            # While a power cycle of this host is announced (_cycle_notice_checks let the run in for this), a run
+            # that may spill takes no place here: it tries the spill hosts and waits for one, holding nothing here.
+            if spill_to and checkspill.hosts(spill_cfg) and (cyc := _cycle_notice(p)):
+                from . import cyclenotice
+                if (claim := checkspill.pick(p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)),
+                                             what, spill_off, "a power cycle of this host is announced")) is not None:
+                    slot = checkcap.Slot()
+                    slot.spill = claim
+                    return slot
+                line = (f"{cyclenotice.line(cyc, p)}: waiting for a spill host, not running here; it takes a place "
+                        "here once the cycle is no longer announced")
                 if line not in told:
                     told.add(line)
                     tell(line)
@@ -7052,52 +6970,131 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
                                    start if foreground and p else None):
                     return None
                 continue
-        first = False
-        if spill_to:   # a bounded wait here, then the spill hosts, then wait again in the same place
-            bound = 0.0 if pool_first else checkspill.after_s(spill_cfg)
-            limit = bound if limit is None else min(limit, bound)
-        try:
-            slot = _checks_slot_take(p, run_dir, out, head, tell, waiting, limit, arrived, same, done, prio, owns,
-                                     cfg, repo, cmds, what, top, lock, restart=detached, yielder=yielder,
-                                     moved=moved, urgent=urgent and not pool_first, lane_wait=lane_wait)
-        except checksqueue.Parked:
-            # Parked: it waits outside the queue holding nothing, then queues again at its first arrival.
-            arrived = start if arrived is None else arrived
-            checkjoin.update(join_rec, phase=checkjoin.PARKED)   # no run joins it while parked (checkjoin.target)
-            if why := checksqueue.hold(p, run_dir, head, checksqueue.request(run_dir) or {},
-                                       lambda: _checks_cancelled(run_dir) or (moved() or ""),
-                                       lambda d: write_json(run_dir / CHECKS_SLOT_WAIT, d)):
-                said = f"not run: stopped waiting while parked: {why}"
-                out.write(f"ttp checks: {said}\n")
-                out.flush()
-                (run_dir / CHECKS_SLOT_WAIT).unlink(missing_ok=True)
-                if _read_checks_pid(run_dir).get("pid") == os.getpid():
-                    _checks_drop(run_dir, why, rc=False)
-                die(f"ttp checks: {said}", 1)
-            checkjoin.update(join_rec, phase=checkjoin.WAITING)   # its record keeps its first arrival
-            tell(f"resumed from parking: queuing again at its first arrival ({timefmt.clock(now=arrived)})")
-            continue
-        except checkcap.Upgraded as e:
-            if p:   # its checkjoin record goes: the re-executed run registers again at the same arrival
-                checkjoin.forget(p.state)
-            os.environ[checkcap.LANE_WAIT_ENV] = json.dumps(lane_wait)
-            _checks_reexec(str(e), arrived, prio, spill, tell, out, getattr(e, "lanes", None),
-                           getattr(e, "slot", None), rerank=isinstance(e, checkcap.Reranked), spill_off=spill_off)
-            continue   # it could not re-execute: wait again with the code it runs
-        if slot is not None or not spill_to:
-            return slot
-        spill_cfg = p.config()   # as set now, not when the wait began
-        # The same hosts skipped for the same reasons are told once, not after every bound.
-        if checkspill.hosts(spill_cfg) and (claim := checkspill.pick(
-                p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)), what, spill_off)) is not None:
-            slot = checkcap.Slot()
-            slot.spill = claim
-            return slot
-        if pool_first:   # no pool host free: an urgent slot here next
-            pool_first = False
-            continue
-        if foreground and time.time() - start >= checkcap.FOREGROUND_WAIT_S:
-            return None
+            # delivery.checks_local_fallback false, or this host's load above delivery.checks_local_max_load: a check
+            # that can spill (checkspill.held_here) never takes a place here, it waits for a spill host (holding
+            # nothing here) and tries them again, backing off; one that cannot spill still runs here.
+            if spill_to and checkspill.hosts(spill_cfg) and (held := next(filter(None, (
+                    checkspill.held_here(c, spill_cfg, prio) for c in cmds)), "")):
+                if (claim := checkspill.pick(p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)),
+                                             what, spill_off, held)) is not None:
+                    slot = checkcap.Slot()
+                    slot.spill = claim
+                    return slot
+                if line := next(filter(None, (checkspill.hold_here(c, spill_cfg, prio) for c in cmds)), ""):
+                    if line not in told:
+                        told.add(line)
+                        tell(line)
+                    held_tries += 1
+                    if not _spill_wait(run_dir, out, checkspill.held_backoff_s(held_tries - 1), waiting, moved,
+                                       yielder, start if foreground and p else None):
+                        return None
+                    continue   # else no spill host is up and busy: over the load limit it goes on here
+            # A live realtime stream on this host (occupancy.py) holds new runs here: a run that may spill tries the
+            # spill hosts (each asked the same, checkspill.pick); else, or with none free, it waits holding nothing
+            # here and looks again about every 15 s, until the stream's quiet window passed.
+            if p is not None and (live := _occupancy_here(p)):
+                if held_since is None:
+                    held_since = time.time()
+                if spill_to and checkspill.hosts(spill_cfg) and (claim := checkspill.pick(
+                        p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)), what, spill_off,
+                        f"this host is held: {live}")) is not None:
+                    slot = checkcap.Slot()
+                    slot.spill = claim
+                    return slot
+                from . import occupancy
+                line = f"not running here: {live}; looking again every {occupancy.POLL_S:.0f} s"
+                if line not in told:
+                    told.add(line)
+                    tell(line)
+                if spill_to and checkspill.hosts(spill_cfg) and not held_event \
+                        and (event_s := checkspill.spill_wait_event_s(spill_cfg)) > 0 \
+                        and time.time() - held_since >= event_s:
+                    held_event = True
+                    checkspill.spill_wait_event(p, live, held_since)
+                if not _spill_wait(run_dir, out, occupancy.POLL_S, waiting, moved, yielder,
+                                   start if foreground and p else None):
+                    return None
+                continue
+            if held_since is not None:
+                checkspill.spill_wait_settle(p, held_since)
+            held_since, held_event = None, False
+            # Spill first (checkspill.first), and while this host's disk is saturated by writes (diskgate, which
+            # holds new local runs): the spill hosts are tried before any place here; after it, each bound below
+            # tries them again, so a run held here by the load guard or a cap still goes to a host with room.
+            if spill_to and first and checkspill.hosts(spill_cfg) and (
+                    (disk := diskgate.saturated()) or checkspill.first(spill_cfg)):
+                why_here = (f"{disk}: trying the spill hosts first" if disk else
+                            f"spill first (delivery.{checkspill.FIRST_KEY}): this machine keeps only checks that cannot spill")
+                if disk:
+                    tell(why_here)
+                if (claim := checkspill.pick(p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)),
+                                             what, spill_off, why_here)) is not None:
+                    slot = checkcap.Slot()
+                    slot.spill = claim
+                    return slot
+                pool_first = False   # the pool was just tried: an urgent run takes its urgent slot here next
+                # On a workstation (checkspill.remote_only) a heavy run waits for a busy spill host, holding nothing
+                # here, and tries them again; it takes a place here only once none is busy (all out of reach).
+                if checkspill.LAST_BUSY and checkspill.remote_only(spill_cfg):
+                    busy = ", ".join(checkspill.LAST_BUSY)
+                    line = (f"this machine is a workstation (delivery.{checkspill.REMOTE_ONLY_KEY}): waiting for a "
+                            f"busy spill host ({busy}), not running here; it runs here only if every host is out of reach")
+                    if line not in told:
+                        told.add(line)
+                        tell(line)
+                    if not _spill_wait(run_dir, out, checkspill.after_s(spill_cfg), waiting, moved, yielder,
+                                       start if foreground and p else None):
+                        return None
+                    continue
+            first = False
+            if spill_to:   # a bounded wait here, then the spill hosts, then wait again in the same place
+                bound = 0.0 if pool_first else checkspill.after_s(spill_cfg)
+                limit = bound if limit is None else min(limit, bound)
+            try:
+                slot = _checks_slot_take(p, run_dir, out, head, tell, waiting, limit, arrived, same, done, prio, owns,
+                                         cfg, repo, cmds, what, top, lock, restart=detached, yielder=yielder,
+                                         moved=moved, urgent=urgent and not pool_first, lane_wait=lane_wait)
+            except checksqueue.Parked:
+                # Parked: it waits outside the queue holding nothing, then queues again at its first arrival.
+                arrived = start if arrived is None else arrived
+                checkjoin.update(join_rec, phase=checkjoin.PARKED)   # no run joins it while parked (checkjoin.target)
+                if why := checksqueue.hold(p, run_dir, head, checksqueue.request(run_dir) or {},
+                                           lambda: _checks_cancelled(run_dir) or (moved() or ""),
+                                           lambda d: write_json(run_dir / CHECKS_SLOT_WAIT, d)):
+                    said = f"not run: stopped waiting while parked: {why}"
+                    out.write(f"ttp checks: {said}\n")
+                    out.flush()
+                    (run_dir / CHECKS_SLOT_WAIT).unlink(missing_ok=True)
+                    if _read_checks_pid(run_dir).get("pid") == os.getpid():
+                        _checks_drop(run_dir, why, rc=False)
+                    die(f"ttp checks: {said}", 1)
+                checkjoin.update(join_rec, phase=checkjoin.WAITING)   # its record keeps its first arrival
+                tell(f"resumed from parking: queuing again at its first arrival ({timefmt.clock(now=arrived)})")
+                continue
+            except checkcap.Upgraded as e:
+                if p:   # its checkjoin record goes: the re-executed run registers again at the same arrival
+                    checkjoin.forget(p.state)
+                os.environ[checkcap.LANE_WAIT_ENV] = json.dumps(lane_wait)
+                _checks_reexec(str(e), arrived, prio, spill, tell, out, getattr(e, "lanes", None),
+                               getattr(e, "slot", None), rerank=isinstance(e, checkcap.Reranked), spill_off=spill_off)
+                continue   # it could not re-execute: wait again with the code it runs
+            if slot is not None or not spill_to:
+                return slot
+            spill_cfg = p.config()   # as set now, not when the wait began
+            # The same hosts skipped for the same reasons are told once, not after every bound.
+            if checkspill.hosts(spill_cfg) and (claim := checkspill.pick(
+                    p, spill_cfg, lambda line: line in told or (told.add(line), tell(line)), what, spill_off)) is not None:
+                slot = checkcap.Slot()
+                slot.spill = claim
+                return slot
+            if pool_first:   # no pool host free: an urgent slot here next
+                pool_first = False
+                continue
+            if foreground and time.time() - start >= checkcap.FOREGROUND_WAIT_S:
+                return None
+    finally:   # every exit retires an unread held-host event (spill_wait_event)
+        if held_since is not None:
+            checkspill.spill_wait_settle(p, held_since)
 
 
 def _spill_fail_verdict(spilled, passed, executed, timed_out, rc, failed, todo, no_spill: str, log, start: int,

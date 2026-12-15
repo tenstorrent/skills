@@ -172,7 +172,11 @@ def block(db, ids, now: float | None = None) -> str:
         first = ((ev["text"] or "") if it.get("whole_text") else (ev["text"] or "").split("\n", 1)[0][:300])
         again = " (second wake: you did not act on it last turn)" if ev["kind"] == REWAKE_KIND else ""
         again += " (re-plan: missed twice)" if it.get("replan") else ""
-        if ev["kind"] == QUEUE_KIND:
+        if ev["kind"] == QUEUE_KIND and it.get("once"):
+            again = (" (queue wait: queue its fix now (config_set, task_add or task_update naming the key), or a "
+                     "noop whose `why` names the key and the safety rule that holds it; it is raised once and "
+                     "retired when the wait ends)")
+        elif ev["kind"] == QUEUE_KIND:
             again = (" (queue wait: queue its fix now (config_set, task_add or task_update naming the key or "
                      "updating the task), or a noop whose `why` names the key and the safety rule that holds it; "
                      "else it "

@@ -3466,7 +3466,9 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   else by kind) takes an extra lane beside them. A task's targeted checks (only the tests its diff reaches)
   are priced by that share of the full checks' run time and shown as `targeted: N tests`. A waiter says who holds the lanes and its place in the queue
   each minute; `ttp status` and the coordinator's digest list waits over 10 min, and the daemon records one
-  `checks_slot_wait` event per wait past `checks.wait_event_s` (default 900, 0 turns it off). Only one of them
+  `checks_slot_wait` event per wait past `checks.wait_event_s` (default 900, 0 turns it off); a run held off
+  this host by a live stream with no spill host free past `checks.spill_wait_event_s` (default 300, 0 turns it
+  off) raises one `queue_wait` item naming each host's reason in full, retired when that wait ends. Only one of them
   wakes the coordinator per queue incident (from the first waiter past that threshold until none is); the
   rest are recorded `coalesced` and show in the digest and `ttp status`. The incident wakes it again only when
   a decision is due: its longest wait passes `checks.wait_escalate_s` (default 7200, then once per as long
@@ -3538,7 +3540,7 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   run holds the machine's lock; single-host entries work as before. `checks.spill_pre_cmd` (user-set, no default)
   is the project's own read-only pre-run hook, run here before a run spills to a host, with the host as its last
   argument and `TTP_SPILL_HOST`, `TTP_SPILL_MACHINE`, `TTP_PROJECT` set (30 s bound): exit 0 goes, exit 75 skips
-  the host for now, any other exit is reported as a hook error and the host is skipped; the spill health probe
+  the host for now (its whole output is the reason, listed before every other host's), any other exit is reported as a hook error and the host is skipped; the spill health probe
   runs it too (in its own thread), so a skipped host is neither probed nor struck. It also runs on
   `checks.spill_beside_device` hosts, so there the hook decides; tt-project ships no neighbour, serving-state or
   site check (`ttp config <project> checks.spill_pre_cmd './tools/may-spill.sh'`). The account's pool, `checks.spill_hosts`

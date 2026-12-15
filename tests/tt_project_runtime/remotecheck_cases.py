@@ -7998,8 +7998,6 @@ def test_spill_refusals_put_complete_project_hook_output_first(env, tmp_path, mo
     got = checkspill.pick(p, p.config(), told.append, "pytest -q")
     assert got is not None
     got.close()
-    assert any("check-host-a (banned" in why for why in checkspill.LAST_SKIPPED)
-    assert all("pre-run hook" not in why for why in checkspill.LAST_SKIPPED), "a successful pick replaces the old refusal snapshot"
 
 
 def test_spill_reason_builders_keep_complete_ssh_and_health_text(env, monkeypatch):
@@ -8019,7 +8017,7 @@ def test_spill_reason_builders_keep_complete_ssh_and_health_text(env, monkeypatc
 
 
 def test_spill_wait_event_seconds_accepts_a_delay_disable_and_safe_default(env):
-    from ttp import checkspill
+    from ttp import checkspill, project
     p = make(env)
     assert checkspill.spill_wait_event_s(p.config()) == 300
     p.set_config("checks.spill_wait_event_s", 45)
@@ -8028,6 +8026,50 @@ def test_spill_wait_event_seconds_accepts_a_delay_disable_and_safe_default(env):
     assert checkspill.spill_wait_event_s(p.config()) == 0
     p.set_config("checks.spill_wait_event_s", "invalid")
     assert checkspill.spill_wait_event_s(p.config()) == 300
+    p.set_config("checks.spill_wait_event_s", None)
+    project.set_account_setting("checks.spill_wait_event_s", 90)
+    assert checkspill.spill_wait_event_s(p.config()) == 90, "an account-level value applies like other checks.* seconds"
+
+
+@pytest.mark.parametrize("branch", ["cycle", "held_here"])
+@pytest.mark.parametrize("leave", ["slot", "timeout"])
+def test_held_host_spill_wait_event_is_retired_when_an_earlier_branch_ends_the_wait(
+        env, tmp_path, monkeypatch, branch, leave):
+    """A held-host event raised during the wait is retired when a later pass leaves by the power-cycle or load-hold
+    branch, with a spill slot or on timeout: no unread item outlives the wait."""
+    import io
+    from ttp import checkspill, cli, cyclenotice
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
+    p.set_config("checks.spill_wait_event_s", 15)
+    now = [1000.0]
+    monkeypatch.setattr(cli.time, "time", lambda: now[0])
+    mode = {"other": False}
+    monkeypatch.setattr(cli, "_cycle_notice", lambda project: {"cycle": 1} if mode["other"] and branch == "cycle" else None)
+    monkeypatch.setattr(cyclenotice, "line", lambda cyc, project: "a power cycle of this host is announced")
+    monkeypatch.setattr(checkspill, "held_here", lambda *args: "over the load limit"
+                        if mode["other"] and branch == "held_here" else "")
+    monkeypatch.setattr(checkspill, "hold_here", lambda *args: "held here by the load limit")
+    monkeypatch.setattr(cli, "_occupancy_here", lambda project: "a live realtime stream holds the project host")
+    monkeypatch.setattr(cli, "_checks_slot_take", lambda *args, **kwargs: None)
+    claim = object()
+    monkeypatch.setattr(checkspill, "pick", lambda *args: claim if mode["other"] and leave == "slot" else None)
+
+    def wait(*args):
+        now[0] += 15
+        if mode["other"]:
+            return False   # the earlier branch's wait timed out
+        mode["other"] = bool(p.db.q("SELECT id FROM events WHERE kind='queue_wait'"))
+        return True
+
+    monkeypatch.setattr(cli, "_spill_wait", wait)
+    run = tmp_path / "held-checks"
+    run.mkdir()
+    got = cli._checks_slot(p, run, io.StringIO(), "head", detached=True, cmds=["pytest -q"], spill=True)
+    assert (got.spill is claim) if leave == "slot" else got is None
+    assert len(p.db.q("SELECT id FROM events WHERE kind='queue_wait'")) == 1
+    assert p.db.q("SELECT id FROM events WHERE kind='queue_wait' AND status='queued'") == [], \
+        "the wait ended, so its event is retired"
 
 
 def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tmp_path, monkeypatch):

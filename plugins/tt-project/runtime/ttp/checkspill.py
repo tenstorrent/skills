@@ -901,12 +901,8 @@ def after_s(cfg: dict | None) -> float:
 
 def spill_wait_event_s(cfg: dict | None) -> float:
     """Seconds a held project host with no spill host waits before one event; 0 disables it."""
-    checks = (cfg or {}).get("checks")
-    try:
-        secs = float(checks.get("spill_wait_event_s") if isinstance(checks, dict) else None)
-    except (TypeError, ValueError):
-        return SPILL_WAIT_EVENT_S
-    return secs if secs >= 0 else SPILL_WAIT_EVENT_S
+    from . import checklane
+    return checklane._seconds(cfg, "spill_wait_event_s", SPILL_WAIT_EVENT_S)
 
 
 def first_of(v: Any) -> bool:
@@ -1593,17 +1589,15 @@ def spill_wait_event(p, held: str, since: float) -> bool:
             f"checks. Project host: {held}\nSpill host reasons (project hook output first):\n"
             + ("\n".join(reasons) if reasons else "No per-host refusal was recorded."))
     fp = f"checkspill:held-wait:{os.getpid()}:{int(since)}"
+    task = os.environ.get("TTP_TASK") or ""
+    tid = int(task) if task.isdigit() else None
+    data = {"must_act": {"key": f"qwait-checks-spill-{os.getpid()}-{int(since)}", "chat": "all",
+                         "tasks": [tid] if tid is not None else [], "kind": "queue_wait",
+                         "episode": _wait_episode(since), "whole_text": True, "once": True}}
     try:
-        if p.db.one("SELECT 1 FROM events WHERE fingerprint=?", (fp,)):
-            return False
-        task = os.environ.get("TTP_TASK") or ""
-        tid = int(task) if task.isdigit() else None
-        data = {"must_act": {"key": f"qwait-checks-spill-{os.getpid()}-{int(since)}", "chat": "all",
-                             "tasks": [tid] if tid is not None else [], "kind": "queue_wait",
-                             "episode": _wait_episode(since), "whole_text": True}}
-        p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?,?)",
-               (time.time(), "checks", "queue_wait", fp, "normal", text, "queued", tid, json.dumps(data)))
-        return True
+        from . import obligations
+        return obligations._raise(p.db, time.time(), fp, "queue_wait", text, tid, data, severity="normal",
+                                  limit=None)
     except Exception:   # an event is best-effort: a database fault never interrupts the checks wait
         return False
 
@@ -2461,7 +2455,7 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
                      *(f"{h} (excluded by the project: delivery.{EXCLUDE_KEY})" for h in excluded_hosts(cfg))], kept_off(off, cfg)
     if env := env_off(off, cfg):
         tell(f"no spill host could take the checks, waiting here: {env}")
-        LAST_SKIPPED[:] = ordered_refusals([f"{alias} ({env})" for alias in hosts(cfg)])
+        LAST_SKIPPED[:] = [f"{alias} ({env})" for alias in hosts(cfg)]
         _note_pick(p.name, "", LAST_SKIPPED)
         return None
     mine = holders()
@@ -2503,7 +2497,6 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
                  + (f"; beside a device job (checks.{BESIDE_KEY} lists it): {dev}" if dev else "")
                  + (f"; skipped: {'; '.join(skipped)}" if skipped else ""))
             note_limit(p.name, f"spill host {alias}: {sized}", what)
-            LAST_SKIPPED[:] = skipped
             _note_pick(p.name, alias, skipped)
             return got
         if usable and not why.startswith(_OUT_OF_REACH):
