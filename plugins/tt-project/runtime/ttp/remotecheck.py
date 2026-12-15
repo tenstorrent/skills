@@ -80,8 +80,6 @@ WRAP_REFUSED = "wrap-refused"   # ... and when the wrapper refused the run (WRAP
 WRAP_REFUSED_ENV = "TTP_WRAP_REFUSED"   # the file a wrapper writes before it exits FAULT_RC to refuse a run
 WRAP_STARTED = "wrap-started"   # the marker's form the command prints first behind a wrapper: the wrapper started it
 CHECK_STARTED = "check-started"   # every command's actual start, after staging and wrapper admission
-NO_WRAPPER = "no spill wrapper"   # a chooser's refusal reason when it found no wrapper on the host: missing, not busy
-NOT_RUNNABLE_RCS = (126, 127)   # shell exits for a command that exists but cannot run, or is not found
 WRAP_PROBE_TIMEOUT_S = 15   # a cheap admission probe; past it the staged attempt decides
 REAL_HOME = "ttp_real_home"   # the remote shell variable scratchhome.remote_lines keeps the real HOME in
 # Behind a spill wrapper: the pinned checks env first on PATH again and the user site off (runnerenv.remote_lines)
@@ -660,10 +658,9 @@ def guarded_tmp() -> str:
 
 def probe_wrap(host: str, wrap: tuple[str, ...], env: dict | None = None) -> dict:
     """Cheaply probe a host-resolved wrapper before staging. A project-relative wrapper is not probed: only the
-    staged commit holds it and its repository context. A wrapper absent, or exiting 126/127 without starting the
-    command (a chooser that found no wrapper there), is missing; other nonzero exits are inconclusive and keep
-    the staged invocation's verdict semantics; a refusal starting `NO_WRAPPER` is missing too. `env`: the check's
-    exports, so a bare name resolves as there."""
+    staged commit holds it and its repository context. Only the probe's own absent-executable marker is missing;
+    a wrapper's own exit stays inconclusive unless it uses the refusal protocol, so staging gives its verdict.
+    `env`: the check's exports, so a bare name resolves as there."""
     if not wrap:
         return {}
     if "/" in wrap[0] and not wrap[0].startswith(("/", "~")):
@@ -689,10 +686,8 @@ def probe_wrap(host: str, wrap: tuple[str, ...], env: dict | None = None) -> dic
         return {"state": "ok", "why": ""}
     if r.returncode == FAULT_RC:
         why = r.stdout.strip()
-        if why.startswith(NO_WRAPPER):
-            return {"state": "fail", "why": "the spill wrapper is missing"}
         return {"state": "busy", "why": why or "its spill wrapper refused the run"}
-    if missing in r.stdout.splitlines() or r.returncode in NOT_RUNNABLE_RCS:
+    if missing in r.stdout.splitlines():
         return {"state": "fail", "why": "the spill wrapper is missing"}
     return {}
 
@@ -716,16 +711,15 @@ def _command_started(host: str, spill: str, wrap: tuple[str, ...]) -> None:
 def _wrap_fact(spill: str, host: str, wrap: tuple[str, ...], missing: bool,
                admitted_at: float | None = None) -> None:
     """Maintain one informational condition per host and wrapper; clear only a fact older than admission."""
-    from . import machine_ledger
+    from . import machine_ledger, project
     condition = _wrap_condition(wrap)
-    key = f"{host}:{condition}"
     try:
-        current = machine_ledger.conditions().get(key) or {}
+        by = project.Project(spill).name
         if missing:
-            machine_ledger.report(Path(spill).name, host, condition,
+            machine_ledger.report(by, host, condition,
                                   f"the checks spill wrapper {shlex.join(wrap)!r} is missing or not executable")
-        elif current and (admitted_at is None or float(current.get("last") or 0) <= admitted_at):
-            machine_ledger.report(Path(spill).name, host, condition, cleared=True)
+        else:
+            machine_ledger.report(by, host, condition, cleared=True, not_after=admitted_at)
     except (OSError, TypeError, ValueError):
         pass
 
@@ -1294,7 +1288,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             from . import checkspill
             checkspill.down_clear(host)
             checkspill.clear_backoff(host)
-        if no_wrap or (rc in NOT_RUNNABLE_RCS and not started):   # absent, or a chooser that found none there
+        if no_wrap:   # the staged script's own absent-executable marker, never a wrapper's exit code
             if spill:
                 _wrap_fact(spill, host, wrap, True)
             return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "

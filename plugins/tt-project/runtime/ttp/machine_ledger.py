@@ -1175,12 +1175,13 @@ def change_line(c: dict, now: float | None = None, where=None, clip: int | None 
 
 def report(by: str, alias: str, condition: str, text: str = "", grace_s: float | None = None,
            cleared: bool = False, now: float | None = None, known: str | None = None,
-           escalate: str | None = None) -> bool:
+           escalate: str | None = None, not_after: float | None = None) -> bool:
     """A co-tenant `by` sees `alias` `condition` (down, held or a named machine fact), or no longer does
     (`cleared`). `known`: why
     the reporter knows the fault (its heal check's known_fault); "" says it does not, None keeps it.
     `escalate`: who the reporting heal check escalates to ("coordinator" takes the user's page).
-    Returns whether the alias is a known machine."""
+    With `cleared`, `not_after` removes only a record last reported at or before that time, checked under the
+    same lock as the removal. Returns whether the alias is a known machine."""
     now = time.time() if now is None else now
     if (condition not in CONDITIONS and not condition.startswith(WRAP_MISSING)) or alias not in machines.load():
         return False
@@ -1189,6 +1190,9 @@ def report(by: str, alias: str, condition: str, text: str = "", grace_s: float |
         doc = _read(ROUTES, {"conditions": {}})
         conds = doc.setdefault("conditions", {})
         if cleared:
+            current = conds.get(key) or {}
+            if current and not_after is not None and float(current.get("last") or 0) > not_after:
+                return True
             if conds.pop(key, None) is None:
                 return True
         else:

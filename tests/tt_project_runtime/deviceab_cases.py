@@ -153,9 +153,13 @@ def test_device_ab_excludes_live_outage_work(env, monkeypatch):
     b = _dab_task(p, labels=("needs_device", "outage:box1:down@1000"))
     # 3) a resource machine with an open outage or machine condition when the task is first seen.
     monkeypatch.setattr(machine_ledger, "outages", lambda now=None, doc=None: {"box2": {"why": "repair"}})
-    monkeypatch.setattr(machine_ledger, "conditions", lambda: {"box3": {"condition": "unreachable"}})
+    monkeypatch.setattr(machine_ledger, "conditions", lambda: {
+        "box3:down": {"alias": "box3", "condition": "down"},
+        "box4:checks_wrap_missing_a": {"alias": "box4", "condition": "checks_wrap_missing_a"},
+    })
     c = _dab_task(p, labels=("needs_device", "resource:box2"))
     d = _dab_task(p, labels=("needs_device", "resource:box3"))
+    wrapper_only = _dab_task(p, labels=("needs_device", "resource:box4"))
     # 4) a high outage event naming the task.
     e = _dab_task(p)
     p.db.x("INSERT INTO events(ts,source,kind,severity,text,fingerprint,status) VALUES(?,?,?,?,?,?,?)",
@@ -171,6 +175,8 @@ def test_device_ab_excludes_live_outage_work(env, monkeypatch):
            (p.db.task(f)["created"], "watcher:box", "obs", "normal", f"outage over; #{f} may run", "outage:box1",
             "queued"))
     assert deviceab.assign(p.db, cfg, p.name, p.db.task(f), "claude", now=2000.0)
+    assert deviceab.assign(p.db, cfg, p.name, p.db.task(wrapper_only), "claude", now=2000.0), \
+        "an informational wrapper fact is not a machine outage"
     assert deviceab.report(p.db.q, lambda k: p.db.kv(k, ""), cfg)["excluded"] == {"outage": 5}
 
 

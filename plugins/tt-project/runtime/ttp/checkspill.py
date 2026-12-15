@@ -2745,7 +2745,7 @@ def holders(project_name: str | None = None) -> list[dict]:
 
 
 def status_lines(project_name: str, now: float | None = None) -> list[str]:
-    """`ttp status` lines: this project's checks running on a spill host, and active missing-wrapper facts."""
+    """`ttp status --verbose` lines: this project's checks running on a spill host."""
     from .liveness import pid_state, UNKNOWN, FOREIGN
     now = time.time() if now is None else now
     out = []
@@ -2759,22 +2759,6 @@ def status_lines(project_name: str, now: float | None = None) -> list[str]:
                    + (f": {r['what']}" if r.get("what") else "")
                    + (f" (beside a device job, checks.{BESIDE_KEY}: {r['beside']})" if r.get("beside") else "")
                    + (f" (claim's pid {r.get('pid')}: {FOREIGN})" if pid_state(r.get("pid")) == UNKNOWN else ""))
-    from . import machine_ledger
-    try:
-        facts = sorted(machine_ledger.conditions().items())
-    except (OSError, AttributeError):
-        facts = []
-    for key, fact in facts:
-        try:
-            if not isinstance(fact, dict) or not str(fact.get("condition") or "").startswith(machine_ledger.WRAP_MISSING) \
-                    or not machine_ledger.condition_open(key, now):
-                continue
-            host, text = str(fact.get("alias") or ""), str(fact.get("text") or "")
-            if host and text:
-                out.append(f"spill host {host}: {text}; fix checks.spill_wrap_cmd "
-                           "(or the check's own spill_wrap_cmd)")
-        except (OSError, AttributeError, TypeError, ValueError):
-            continue
     return out
 
 
@@ -2835,8 +2819,24 @@ def note_limit(project_name: str, line: str, what: str = "") -> None:
 
 
 def limit_lines(project_name: str) -> list[str]:
-    """`ttp status` and `ttp checks status` lines: the limit each live checks run of `project_name` is under."""
+    """The project's live checks limits and its active missing-wrapper facts, in status and the checks view."""
     out = []
+    from . import machine_ledger
+    try:
+        facts = sorted(machine_ledger.conditions().items())
+    except (OSError, AttributeError):
+        facts = []
+    for key, fact in facts:
+        try:
+            if not isinstance(fact, dict) or not str(fact.get("condition") or "").startswith(machine_ledger.WRAP_MISSING) \
+                    or project_name not in (fact.get("seen_by") or []) or not machine_ledger.condition_open(key):
+                continue
+            host, text = str(fact.get("alias") or ""), str(fact.get("text") or "")
+            if host and text:
+                out.append(f"spill host {host}: {text}; fix checks.spill_wrap_cmd "
+                           "(or the check's own spill_wrap_cmd)")
+        except (OSError, AttributeError, TypeError, ValueError):
+            continue
     for f in sorted(limit_dir().glob("*.json")) if limit_dir().is_dir() else []:
         try:
             r = json.loads(f.read_text() or "{}")
