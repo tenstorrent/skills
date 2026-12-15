@@ -653,13 +653,19 @@ def guarded_tmp() -> str:
 
 
 def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
-    """Probe an absolute-path or PATH-resolved wrapper without building an environment or copying the
-    repository. Project-relative and tilde paths keep the staged path: only the real run can resolve them."""
-    if not wrap or wrap[0].startswith("~") or ("/" in wrap[0] and not wrap[0].startswith("/")):
+    """Probe a host-resolved wrapper without building an environment or copying the repository. A project-
+    relative wrapper is checked in the local tree; its device admission still needs the staged run."""
+    if not wrap:
         return {}
-    exe = shlex.quote(wrap[0])
+    if "/" in wrap[0] and not wrap[0].startswith(("/", "~")):
+        local = Path(wrap[0])
+        if not local.is_file() or not os.access(local, os.X_OK):
+            return {"state": "fail", "why": "the spill wrapper is missing"}
+        return {}
+    exe = (f'"$HOME"/{shlex.quote(wrap[0][2:])}' if wrap[0].startswith("~/")
+           else shlex.quote(wrap[0]))
     test = f"[ -f {exe} ] && [ -x {exe} ]" if "/" in wrap[0] else f"command -v {exe} >/dev/null 2>&1"
-    run = shlex.join([*wrap, "sh", "-c", ":"])
+    run = " ".join([exe, *(shlex.quote(w) for w in wrap[1:]), "sh", "-c", ":"])
     refused = '"${TMPDIR:-/tmp}/ttp-wrap-probe.$$.refused"'
     script = (f"if ! {{ {test}; }}; then exit 127; fi\n"
               f"export {WRAP_REFUSED_ENV}={refused}; rm -f \"${WRAP_REFUSED_ENV}\"; "
@@ -784,6 +790,10 @@ def main(args: list[str]) -> int:
         if not why:
             if wrap:
                 checkspill.busy_clear(host, admitted_at)
+                if spill:
+                    _wrap_fact(spill, host, False)
+                    if "spill wrapper" in checkspill.down_why(host, move=False):
+                        checkspill.down_clear(host)
             return rc
     return _fault(host, f"{why}; ssh's shared connection refused a session ({MUX_REFUSED}) on each of "
                         f"{1 + len(MUX_BACKOFF_S)} tries")
@@ -1271,6 +1281,10 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             checkspill.down_clear(host)
             checkspill.clear_backoff(host)
         if no_wrap:
+            if spill:
+                _wrap_fact(spill, host, True)
+                if not checkspill.down_why(host, move=False):
+                    checkspill.down_add(host, "its checks spill wrapper is missing or not executable")
             return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
                                 "so the check did not run (never unwrapped)"), ""
         if rc is None:
