@@ -1291,7 +1291,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             from . import checkspill
             checkspill.down_clear(host)
             checkspill.clear_backoff(host)
-        if no_wrap:   # the staged script's own absent-executable marker, never a wrapper's exit code
+        if no_wrap and not started:   # a vanished wrapper matters only before its command started
             if spill:
                 _wrap_fact(spill, host, wrap, True)
             return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "

@@ -8358,6 +8358,24 @@ def test_staged_wrapper_refusals_grow_backoff_and_a_staged_missing_wrapper_keeps
     assert gatetime._rows(p.state, gatetime.WAIT_LOG) == [], "refusals and staging are still admission, not a start"
 
 
+@pytest.mark.parametrize("rc", [126, 127])
+def test_a_started_command_owns_its_exit_when_its_wrapper_vanishes(env, tmp_path, monkeypatch, capsys, rc):
+    """A wrapper recheck after a real command start cannot turn the command's exit into a host fault."""
+    from ttp import machine_ledger, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    monkeypatch.chdir(repo)
+    wrap = repo / "vanishing-after-start"
+    wrap.write_text("#!/bin/sh\nchmod -x \"$0\"\nexec \"$@\"\n")
+    wrap.chmod(0o755)
+    _commit(repo, wrap.name, wrap.read_text())
+    argv = ["--host", "check-host-a", "--wrap", '["./vanishing-after-start"]',
+            "--spill", str(p.root), "--", f"exit {rc}"]
+    assert remotecheck.main(argv) == rc
+    assert "is missing or not executable there" not in capsys.readouterr().out
+    assert f"check-host-a:{remotecheck._wrap_condition(('./vanishing-after-start',))}" \
+        not in machine_ledger.conditions()
+
+
 def test_project_wrapper_probes_defer_committed_and_worktree_differences_to_staging(env, tmp_path, monkeypatch):
     from ttp import machine_ledger, remotecheck
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
