@@ -80,6 +80,7 @@ WRAP_REFUSED = "wrap-refused"   # ... and when the wrapper refused the run (WRAP
 WRAP_REFUSED_ENV = "TTP_WRAP_REFUSED"   # the file a wrapper writes before it exits FAULT_RC to refuse a run
 WRAP_STARTED = "wrap-started"   # the marker's form the command prints first behind a wrapper: the wrapper started it
 CHECK_STARTED = "check-started"   # every command's actual start, after staging and wrapper admission
+NO_WRAPPER = "no spill wrapper"   # a chooser's refusal reason when it found no wrapper on the host: missing, not busy
 WRAP_PROBE_TIMEOUT_S = 15   # a cheap admission probe; past it the staged attempt decides
 REAL_HOME = "ttp_real_home"   # the remote shell variable scratchhome.remote_lines keeps the real HOME in
 # Behind a spill wrapper: the pinned checks env first on PATH again and the user site off (runnerenv.remote_lines)
@@ -660,7 +661,8 @@ def probe_wrap(host: str, wrap: tuple[str, ...], env: dict | None = None) -> dic
     """Cheaply probe a host-resolved wrapper before staging. A project-relative wrapper is not probed: only the
     staged commit holds it and its repository context. A wrapper absent, or exiting 126/127 without starting the
     command (a chooser that found no wrapper there), is missing; other nonzero exits are inconclusive and keep
-    the staged invocation's verdict semantics. `env`: the check's exports, so a bare name resolves as there."""
+    the staged invocation's verdict semantics; a refusal starting `NO_WRAPPER` is missing too. `env`: the check's
+    exports, so a bare name resolves as there."""
     if not wrap:
         return {}
     if "/" in wrap[0] and not wrap[0].startswith(("/", "~")):
@@ -685,7 +687,10 @@ def probe_wrap(host: str, wrap: tuple[str, ...], env: dict | None = None) -> dic
     if r.returncode == 0:
         return {"state": "ok", "why": ""}
     if r.returncode == FAULT_RC:
-        return {"state": "busy", "why": r.stdout.strip() or "its spill wrapper refused the run"}
+        why = r.stdout.strip()
+        if why.startswith(NO_WRAPPER):
+            return {"state": "fail", "why": "the spill wrapper is missing"}
+        return {"state": "busy", "why": why or "its spill wrapper refused the run"}
     if missing in r.stdout.splitlines() or r.returncode in (126, 127):
         return {"state": "fail", "why": "the spill wrapper is missing"}
     return {}

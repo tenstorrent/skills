@@ -8288,6 +8288,9 @@ def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypat
         wrap.write_text(f"#!/bin/sh\nexit {code}\n")
         assert remotecheck.main(argv) == remotecheck.FAULT_RC
         assert "is missing or not executable there" in capsys.readouterr().out
+    wrap.write_text("#!/bin/sh\necho 'no spill wrapper on this host' > \"$TTP_WRAP_REFUSED\"\nexit 75\n")
+    assert remotecheck.main(argv) == remotecheck.FAULT_RC   # a chooser that found none refuses with its reason
+    assert "is missing or not executable there" in capsys.readouterr().out
     monkeypatch.setattr(remotecheck, "_attempt", lambda *a: (3, ""))
     for code in (75, 1):
         wrap.write_text(f"#!/bin/sh\nexit {code}\n")
