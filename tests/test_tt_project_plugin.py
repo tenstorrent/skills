@@ -13,6 +13,8 @@ import sys
 import types
 
 import pytest
+
+from conftest import source_tree
 import yaml
 
 # pytester runs the scratch pytest sessions some tests need in this process, with the suite's own pytest.
@@ -237,7 +239,7 @@ def test_stdlib_check_tells_standard_library_from_installed_packages():
 def test_runtime_is_standard_library_only_and_python39_compatible():
     for py in RUNTIME.rglob("*.py"):
         src = py.read_text(encoding="utf-8")
-        tree = ast.parse(src, feature_version=(3, 9))   # rejects syntax newer than 3.9
+        tree = source_tree(py, feature_version=(3, 9))   # rejects syntax newer than 3.9
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names = [a.name.split(".")[0] for a in node.names]

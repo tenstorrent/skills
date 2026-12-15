@@ -9,8 +9,8 @@ tests/test_tt_project_runtime.py::test_an_unset_project_cap_uses_the_account_cap
 # One test per line (file::name, all its parametrizations); a renamed or removed test fails
 # test_smoke_list_lines_are_unique_ids_in_the_three_required_files. Each case file keeps at least one test here.
 # Left out (they fail on the base branch on the Mac too; they run after landing): test_the_sweep_leaves_a_running_sandbox_alone, test_kill_guard_allows_a_group_its_tasks_earlier_run_detached_and_nothing_forged, test_the_dry_run_can_be_switched_off. All of checkreap_cases fails on the Mac (needs /proc), so it has no entry here.
-# Left out as slow (they run after landing): test_runtime_has_no_walrus_python39_rejects_and_compiles_under_a_real_39, test_every_runtime_module_ending_in_an_import_ends_with_the_project_imports_marker, test_smoke_list_names_existing_tests_and_covers_each_area (area coverage only: the names are checked by the fast test). The leak scan stays.
-# Expensive whole-tree scans run after landing; their fast unit tests stay here. The leak scan stays before landing.
+# Left out as slow (they run after landing): test_runtime_has_no_walrus_python39_rejects_and_compiles_under_a_real_39, test_every_runtime_module_ending_in_an_import_ends_with_the_project_imports_marker. The leak scan stays.
+# Expensive whole-tree scans run after landing; their fast unit tests stay here.
 tests/test_plugin_catalogue.py::test_codex_manifests_have_complete_install_surfaces
 tests/test_plugin_catalogue.py::test_each_plugin_has_matching_host_manifests
 tests/test_plugin_catalogue.py::test_finder_catalogues_every_optional_plugin
@@ -79,6 +79,7 @@ tests/test_tt_project_plugin.py::test_the_git_wrapper_searches_only_scripts_for_
 tests/test_tt_project_plugin.py::test_the_no_device_pytest_plugin_deselects_device_tests_only_under_ttp_no_device
 tests/test_tt_project_plugin.py::test_the_test_runner_summary_line_is_stable_and_greppable
 tests/test_tt_project_plugin.py::test_stdlib_check_tells_standard_library_from_installed_packages
+tests/test_tt_project_plugin.py::test_corrected_claims_patterns_catch_the_claim_and_spare_the_true_practice
 tests/test_tt_project_plugin.py::test_the_test_runner_uses_half_the_cpus_up_to_4_off_ci_and_up_to_8_on_ci
 tests/test_tt_project_plugin.py::test_a_run_holding_a_test_slot_grant_starts_one_worker_per_slot_never_more
 tests/test_tt_project_plugin.py::test_the_local_test_runner_never_starts_more_workers_than_the_load_leaves_cpus_free
@@ -331,6 +332,11 @@ tests/test_tt_project_runtime.py::test_targeted_checks_run_the_case_files_naming
 tests/test_tt_project_runtime.py::test_task_add_warns_when_another_open_code_task_names_the_same_new_file
 tests/test_tt_project_runtime.py::test_testslots_acquire_keeps_its_ps_snapshot
 tests/test_tt_project_runtime.py::test_the_alert_site_scan_sees_every_bypass
+tests/test_tt_project_runtime.py::test_the_case_name_collision_check_sees_duplicate_top_level_names_and_file_changes
+tests/test_tt_project_runtime.py::test_the_git_call_scan_finds_literal_raw_and_routed_calls
+tests/test_tt_project_runtime.py::test_push_process_sibling_imports_are_module_level
+tests/test_tt_project_runtime.py::test_smoke_list_names_existing_tests_and_covers_each_area
+tests/test_tt_project_runtime.py::test_the_launcher_and_the_runtime_agree_on_the_hold_copy_names
 tests/test_tt_project_runtime.py::test_the_cross_module_attribute_check_sees_a_missing_attribute_and_respects_scope
 tests/test_tt_project_runtime.py::test_the_own_session_guard_fails_on_a_seeded_unmarked_site
 tests/test_tt_project_runtime.py::test_the_own_session_inventory_is_scanned_once

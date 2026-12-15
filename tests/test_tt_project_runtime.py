@@ -32,6 +32,8 @@ import urllib.request
 
 import pytest
 
+from conftest import source_tree
+
 
 def _check_plan_repo(tmp_path, purpose="harness"):
     import hashlib
@@ -44437,7 +44439,7 @@ def _sibling_imports(name: str, path: pathlib.Path) -> tuple[dict, list]:
     file), and [(lineno, sibling module, attr)] for each `from .x import attr`."""
     import ast
     aliases, froms = {}, []
-    for node in ast.walk(ast.parse(path.read_text(), str(path))):
+    for node in ast.walk(source_tree(path)):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             got = _imported_modules(name, path, node)
             aliases.update(got[0])
@@ -44469,7 +44471,7 @@ def _module_attribute_refs(name: str, path: pathlib.Path) -> list[tuple[int, str
     that scope: a function's own imports and local names (a parameter or variable called like a
     module) shadow the enclosing scope's."""
     import ast
-    tree = ast.parse(path.read_text(), str(path))
+    tree = source_tree(path)
     scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
     out = []
 
@@ -44538,24 +44540,25 @@ def test_the_cross_module_attribute_check_sees_a_missing_attribute_and_respects_
     assert refs == {(5, "no_such_name"): "ttp.push", (19, "DB"): "ttp.db"}
 
 
-def test_a_push_process_loads_every_module_of_its_push_and_after_push_path_at_start():
-    """An upgrade may replace runtime/ while a `ttp push` runs. A sibling module first imported late
-    (batch for after_push) would then be the new version calling into the old, already loaded push
-    module (batch calling a push.scalar_problem the old push lacked: AttributeError, after_push failed,
-    the mirror left behind). So push, pushq and batch import their sibling modules at module level,
-    never inside a function, and importing push alone loads them all."""
-    import ast
-    path_mods = ("push", "pushq", "batch")
+def test_push_process_sibling_imports_are_module_level():
     late = []
-    for mod in path_mods:
-        f = RUNTIME / "ttp" / f"{mod}.py"
-        tree = ast.parse(f.read_text(), str(f))
+    for mod in ("push", "pushq", "batch"):
+        tree = source_tree(RUNTIME / "ttp" / f"{mod}.py")
         top = {id(n) for n in tree.body}
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.level and id(node) not in top:
                 late.append(f"{mod}.py:{node.lineno}: from {'.' * node.level}{node.module or ''} import "
                             + ", ".join(a.name for a in node.names))
     assert not late, "sibling imports inside functions on the push path:\n" + "\n".join(late)
+
+
+def test_a_push_process_loads_every_module_of_its_push_and_after_push_path_at_start():
+    """An upgrade may replace runtime/ while a `ttp push` runs. A sibling module first imported late
+    (batch for after_push) would then be the new version calling into the old, already loaded push
+    module (batch calling a push.scalar_problem the old push lacked: AttributeError, after_push failed,
+    the mirror left behind). So push, pushq and batch import their sibling modules at module level,
+    never inside a function, and importing push alone loads them all."""
+    path_mods = ("push", "pushq", "batch")
     needs = {}   # each path module: the sibling modules it uses
     for mod in path_mods:
         aliases, froms = _sibling_imports(f"ttp.{mod}", RUNTIME / "ttp" / f"{mod}.py")
@@ -50075,20 +50078,32 @@ for _area in sorted(p.name[:-len("_cases.py")] for p in _CASES.glob("*_cases.py"
     _include_cases(_area)
 
 
-def test_case_files_run_once_under_this_file_with_rewritten_asserts():
-    import ast
-    files = sorted(_CASES.glob("*_cases.py"))
-    assert files and not list(_CASES.glob("test_*.py")) and not list(_CASES.glob("*_test.py"))
-    # A name a case file defines that this file or another case file also defines silently replaces
-    # the other one, and a test that is replaced never runs.
+def _case_name_collisions(paths):
     where = {}
-    for path in [pathlib.Path(__file__), *files]:
-        for st in ast.parse(path.read_text(encoding="utf-8")).body:
+    for path in paths:
+        for st in source_tree(path).body:
             targets = st.targets if isinstance(st, ast.Assign) else []
             for name in [getattr(st, "name", None), *(t.id for t in targets if isinstance(t, ast.Name))]:
                 if name:
                     where.setdefault(name, set()).add(path.name)
-    assert not {n: f for n, f in where.items() if len(f) > 1}
+    return {n: files for n, files in where.items() if len(files) > 1}
+
+
+def test_the_case_name_collision_check_sees_duplicate_top_level_names_and_file_changes(tmp_path):
+    one, two = tmp_path / "one_cases.py", tmp_path / "two_cases.py"
+    one.write_text("shared = 1\n")
+    two.write_text("def shared():\n    pass\n")
+    assert _case_name_collisions([one, two]) == {"shared": {"one_cases.py", "two_cases.py"}}
+    one.write_text("unique = 1\n")
+    assert _case_name_collisions([one, two]) == {}
+
+
+def test_case_files_run_once_under_this_file_with_rewritten_asserts():
+    files = sorted(_CASES.glob("*_cases.py"))
+    assert files and not list(_CASES.glob("test_*.py")) and not list(_CASES.glob("*_test.py"))
+    # A name a case file defines that this file or another case file also defines silently replaces
+    # the other one, and a test that is replaced never runs.
+    assert not _case_name_collisions([pathlib.Path(__file__), *files])
     from_cases = {}
     for name, f in globals().items():
         code = getattr(f, "__code__", None)

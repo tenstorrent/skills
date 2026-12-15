@@ -65,6 +65,8 @@ wait exits 128 + the signal) made a later signal test in the same worker pass or
 
 from __future__ import annotations
 
+import ast
+import functools
 import importlib
 import json
 import os
@@ -80,6 +82,18 @@ import warnings
 from pathlib import Path
 
 import pytest
+
+@functools.lru_cache(maxsize=256)
+def _source_tree_at(path: Path, mtime_ns: int, size: int, feature_version):
+    return ast.parse(path.read_text(encoding="utf-8"), str(path), feature_version=feature_version)
+
+
+def source_tree(path, feature_version=None):
+    """A read-only AST shared by source scans; file changes invalidate its cache entry."""
+    path = Path(path)
+    stat = path.stat()
+    return _source_tree_at(path, stat.st_mtime_ns, stat.st_size, feature_version)
+
 
 MIN_ITEMS = 50
 SLOWEST = 15           # the slowest test calls a full-suite run lists

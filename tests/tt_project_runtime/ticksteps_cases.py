@@ -1021,6 +1021,16 @@ def _git_calls(node, owner: str) -> list:
             and getattr(c.args[0].elts[0], "value", None) == "git"]
 
 
+def test_the_git_call_scan_finds_literal_raw_and_routed_calls(tmp_path):
+    path = tmp_path / "seeded.py"
+    path.write_text("subprocess.run([\"git\", \"status\"])\n"
+                    "gitmemo.run([\"git\", \"status\"])\n"
+                    "subprocess.run([\"echo\", \"git\"])\n")
+    tree = source_tree(path)
+    assert len(_git_calls(tree, "subprocess")) == 1
+    assert len(_git_calls(tree, "gitmemo")) == 1
+
+
 def test_every_git_helper_takes_gitmemos_cap():
     """Every runtime git helper (a function named git, _git or _git_* that runs git) runs it through
     gitmemo.run, the one choke point that caps its timeout and serves a finish round from the memo,
@@ -1030,7 +1040,7 @@ def test_every_git_helper_takes_gitmemos_cap():
     found, bad = set(), []
     for f in sorted((RUNTIME / "ttp").glob("*.py")):
         src = f.read_text()
-        tree = ast.parse(src)
+        tree = source_tree(f)
         for c in _git_calls(tree, "subprocess"):
             if f.name in GIT_TICK_MODULES:
                 bad.append(f"{f.name}:{c.lineno} raw subprocess git in a module tick steps reach (use gitmemo.run)")
