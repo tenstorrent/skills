@@ -1078,6 +1078,30 @@ def _anon_pr(env, monkeypatch, checks: dict, statuses: list, more: dict | None =
     return url, sha
 
 
+def test_pr_watch_reads_a_never_cached_pr_before_a_cached_one(env, monkeypatch):
+    from ttp import ghanon, watchers
+    from ttp.daemon import Daemon
+    _stub_gh(env, monkeypatch, rc=4, err="not logged into any GitHub hosts")
+    _logged_out()
+    p = make(env)
+    urls = [f"https://github.com/acme/widgets/pull/{n}" for n in (1, 2)]
+    for url in urls:
+        p.db.x("INSERT INTO tasks(title,kind,status,pr_url,created) VALUES('t','code','waiting',?,?)",
+               (url, time.time()))
+    ghanon._put(ghanon._dir(None), f"{ghanon._api()}/repos/acme/widgets/pulls/1", 200, {"cached": True})
+    assert ghanon.pr_cached("acme/widgets", 1) and not ghanon.pr_cached("acme/widgets", 2)
+    asked = []
+
+    def view(repo, number, cap):
+        asked.append(number)
+        return {"url": urls[number - 1], "state": "OPEN", "isDraft": True, "title": "t",
+                "author": {"login": "a"}, "headRefOid": "a" * 40, "statusCheckRollup": [], "reviews": []}
+
+    monkeypatch.setattr(ghanon, "pr_view", view)
+    assert watchers.watch_prs(Daemon(p.base)).startswith("ok (2 PRs read anonymously")
+    assert asked == [2, 1]
+
+
 def test_an_anonymous_read_counts_a_failing_commit_status_as_failing_ci(env, monkeypatch):
     """CI that reports only legacy commit statuses: the anonymous view scores a failing status as gh's
     statusCheckRollup does, never as no checks or passing."""
@@ -1122,6 +1146,38 @@ def test_anonymous_reads_hold_the_host_cap_and_githubs_last_calls(env, monkeypat
     with pytest.raises(ghanon.Spent):
         ghanon.get("x/3", 60, cap=10)
     assert len(asked) == 4, "a call went out with GitHub's last calls left"
+
+
+def test_an_anonymous_conditional_refresh_reuses_its_body_without_spending_the_budget(env, monkeypatch):
+    from ttp import ghanon
+    asked = []
+
+    class Response:
+        status = 200
+        headers = {"ETag": '"v1"'}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return b'{"version": 1}'
+
+    def urlopen(req, timeout):
+        asked.append(req)
+        if len(asked) == 1:
+            return Response()
+        assert req.get_header("If-none-match") == '"v1"'
+        raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)
+
+    monkeypatch.setattr(ghanon.urllib.request, "urlopen", urlopen)
+    assert ghanon.get("x", 60) == {"version": 1}
+    assert ghanon.get("x", 0) == {"version": 1}
+    assert ghanon.get("x", 60) == {"version": 1} and len(asked) == 2
+    calls = json.loads((ghanon._dir(None) / "budget.json").read_text())["calls"]
+    assert len(calls) == 1, "only the initial 200 response spends the anonymous budget"
 
 
 def test_a_task_run_stops_at_its_share_of_the_anonymous_budget_and_the_daemon_gets_the_rest(env, monkeypatch):
@@ -2156,6 +2212,17 @@ def test_an_anonymous_read_pages_a_head_with_over_100_statuses(env, monkeypatch)
     sig = watchers.pr_signature(ghanon.pr_view("acme/widgets", 3))
     assert sig["checks"] == "pending", sig
     assert len([a for a, _ in env["asked"] if "/status" in a]) == 2, env["asked"]
+
+
+def test_an_anonymous_read_pins_an_empty_completed_combined_status(env, monkeypatch):
+    from ttp import ghanon
+    _anon_pr(env, monkeypatch, {"check_runs": [{"name": "ci", "status": "completed",
+                                                "conclusion": "success"}]}, [])
+    ghanon.pr_view("acme/widgets", 3)
+    monkeypatch.setattr(ghanon, "TTL_OPEN", 0)
+    ghanon.pr_view("acme/widgets", 3)
+    statuses = [a for a, _ in env["asked"] if "/status" in a]
+    assert len(statuses) == 1, "a whole empty status on a completed head is pinned by sha"
 
 
 def test_an_anonymous_read_does_not_trust_a_pin_from_a_partial_read(env, monkeypatch):

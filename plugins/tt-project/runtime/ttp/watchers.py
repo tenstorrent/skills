@@ -795,7 +795,15 @@ def _read_anon(daemon, order: list[dict], results: dict[str, dict]) -> tuple[int
     raw = cfg.get("gh_anon_cap", ghanon.CAP)
     cap = int(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw >= 0 else ghanon.CAP
     n, unread, spent, heads = 0, set(), "", 0
-    for t in order:
+
+    def cached(t: dict) -> bool:
+        key = prguard.pr_key(t["pr_url"])
+        if not key:
+            return False
+        repo, number = key.split("#")
+        return ghanon.pr_cached(repo, int(number))
+
+    for t in sorted(order, key=cached):
         r = results.get(t["pr_url"])
         if r is not None and r["pr"] is not None:
             continue

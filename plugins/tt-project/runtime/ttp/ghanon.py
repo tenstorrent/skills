@@ -9,8 +9,9 @@ helpers off, no prompt). It never reads or prints a credential store.
 Anonymous calls are limited per IP (60 an hour), shared with every process on the host, so:
 - each answer is cached host-wide under the tt-project home (DIR, one file per URL): a PR 25 min, a
   sha-pinned read (check runs once all are done; comments and reviews per PR update time) 30 days, a 404 6 h;
+  an expired answer with an ETag is revalidated, and a 304 refreshes it without spending the call budget;
 - the PR's head is resolved to a sha with `git ls-remote` (no API call), so its check runs are read by sha;
-- at most `cap` calls (`watchers.gh_anon_cap`, default 30) go out per rolling hour, and none while GitHub's
+- at most `cap` budgeted calls (`watchers.gh_anon_cap`, default 30) go out per rolling hour, and none while GitHub's
   own X-RateLimit-Remaining is FLOOR or less before its reset. A task run (TTP_TASK, TTP_TASK_ID or
   TTP_RUN_DIR set) stops at its share of the cap (`watchers.gh_anon_task_share`), so a polling task never
   spends what the daemon's pr-watch needs. Over either, an answer up to STALE_S old is
@@ -73,11 +74,13 @@ def _cached(d: Path, key: str, ttl: float) -> dict | None:
     return e if isinstance(e, dict) and time.time() - float(e.get("t") or 0) <= ttl else None
 
 
-def _put(d: Path, key: str, status: int, body) -> None:
+def _put(d: Path, key: str, status: int, body, etag: str | None = None) -> None:
     from .project import durable_write
     # a cache: a power cut costs one more call at most, so no sync
-    durable_write(_path(d, key), json.dumps({"key": key, "t": time.time(), "status": status, "body": body}),
-                  sync=False)
+    entry = {"key": key, "t": time.time(), "status": status, "body": body}
+    if etag:
+        entry["etag"] = etag
+    durable_write(_path(d, key), json.dumps(entry), sync=False)
 
 
 def _budget(d: Path, fn):
@@ -97,17 +100,28 @@ def _budget(d: Path, fn):
         os.close(lk)
 
 
-def _take(d: Path, cap: int) -> bool:
-    """Reserve one call under the host cap and GitHub's own remaining count; False when spent."""
-    def take(b: dict) -> bool:
+def _take(d: Path, cap: int) -> float | None:
+    """Reserve one call, returning its ticket for a free 304 response, or None when spent."""
+    def take(b: dict) -> float | None:
         now = time.time()
         b["calls"] = [t for t in b.get("calls") or [] if now - float(t) < 3600]
         rem, reset = b.get("remaining"), float(b.get("reset") or 0)
         if len(b["calls"]) >= cap or (rem is not None and int(rem) <= FLOOR and now < reset):
-            return False
+            return None
         b["calls"].append(now)
-        return True
+        return now
     return _budget(d, take)
+
+
+def _refund(d: Path, ticket: float) -> None:
+    """Return one reservation when a conditional GET says its cached body is still current."""
+    def refund(b: dict) -> None:
+        calls = b.get("calls") or []
+        for i in range(len(calls) - 1, -1, -1):
+            if float(calls[i]) == ticket:
+                del calls[i]
+                break
+    _budget(d, refund)
 
 
 def _note_limit(d: Path, headers) -> None:
@@ -128,6 +142,12 @@ def _cap_here(cap: int) -> int:
     return int(cap * (raw if ok else TASK_SHARE))
 
 
+def pr_cached(repo: str, number: int, home: Path | None = None) -> bool:
+    """Whether this PR has an anonymous response fresh enough to serve if the budget is spent."""
+    url = f"{_api()}/repos/{repo}/pulls/{number}"
+    return _cached(_dir(home), url, STALE_S) is not None
+
+
 def get(path: str, ttl: float, home: Path | None = None, cap: int = CAP, key: str | None = None):
     """The JSON body of a GET of `path` (under the API base), from the cache while fresh enough. `key`
     names the cache entry (default: the URL), so a caller can pin it to a sha or an update time."""
@@ -136,31 +156,40 @@ def get(path: str, ttl: float, home: Path | None = None, cap: int = CAP, key: st
     e = _cached(d, key, ttl)
     if e is not None and e["status"] == 404 and time.time() - float(e["t"]) > TTL_404:
         e = None
+    stale = _cached(d, key, STALE_S) if e is None else None
     cap = _cap_here(cap)
-    if e is None and not _take(d, cap):
-        e = _cached(d, key, STALE_S)
+    ticket = _take(d, cap) if e is None else None
+    if e is None and ticket is None:
+        e = stale
         if e is None:
             raise Spent(f"anonymous GitHub budget spent ({cap} calls an hour from this host) and no cached answer")
     if e is None:
-        req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "tt-project",
-                                                   "X-GitHub-Api-Version": "2022-11-28"})
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "tt-project",
+                   "X-GitHub-Api-Version": "2022-11-28"}
+        if stale and stale["status"] != 404 and stale.get("etag"):
+            headers["If-None-Match"] = stale["etag"]
+        req = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
                 _note_limit(d, r.headers)
                 status, body = r.status, json.loads(r.read().decode("utf-8", "replace") or "null")
         except urllib.error.HTTPError as h:
             _note_limit(d, h.headers)
+            if h.code == 304 and stale is not None:
+                _refund(d, ticket)
+                _put(d, key, stale["status"], stale["body"], h.headers.get("ETag") or stale.get("etag"))
+                return stale["body"]
             if h.code in (403, 429) and h.headers.get("X-RateLimit-Remaining") == "0":
-                if (e := _cached(d, key, STALE_S)) is None:
+                if stale is None:
                     raise Spent(f"GitHub's anonymous rate limit is spent (HTTP {h.code})") from None
-                return e["body"]
+                return stale["body"]
             if h.code in (401, 403, 404):
                 _put(d, key, 404, None)
                 raise Unreadable(f"HTTP {h.code}") from None
             raise OSError(f"HTTP {h.code}") from None
         except ValueError as x:
             raise OSError(f"bad JSON: {x}") from None
-        _put(d, key, status, body)
+        _put(d, key, status, body, r.headers.get("ETag"))
         return body
     if e["status"] == 404:
         raise Unreadable("HTTP 404 (cached)")
@@ -275,7 +304,8 @@ def pr_view(repo: str, number: int, home: Path | None = None, cap: int = CAP) ->
             get_rows(_pager(f"repos/{repo}/commits/{sha}/check-runs", TTL_OPEN, home, cap, k), "check_runs")
         checks = [{"__typename": "CheckRun", "name": c.get("name") or "?", "status": str(c.get("status") or "").upper(),
                    "conclusion": str(c.get("conclusion") or "").upper()} for c in (runs or {}).get("check_runs") or []]
-        if whole and checks and all(c["status"] == "COMPLETED" for c in checks):
+        runs_done = whole and checks and all(c["status"] == "COMPLETED" for c in checks)
+        if runs_done:
             _put(_dir(home), k + " done", 200, runs)   # a finished head's runs no longer change
         # Legacy commit statuses (the combined status) count as gh's statusCheckRollup counts them.
         s = f"s {repo}@{sha}"
@@ -284,8 +314,8 @@ def pr_view(repo: str, number: int, home: Path | None = None, cap: int = CAP) ->
             get_rows(_pager(f"repos/{repo}/commits/{sha}/status", TTL_OPEN, home, cap, s), "statuses")
         statuses = [{"__typename": "StatusContext", "context": c.get("context") or "?",
                      "state": str(c.get("state") or "").upper()} for c in (combined or {}).get("statuses") or []]
-        if whole_s and statuses and all(c["state"] != "PENDING" for c in statuses):
-            _put(_dir(home), s + " done", 200, combined)   # every status final: pinned by sha
+        if whole_s and (statuses or runs_done) and all(c["state"] != "PENDING" for c in statuses):
+            _put(_dir(home), s + " done", 200, combined)   # final statuses, or none on a finished head
         checks += statuses
         if not (whole and whole_s):   # rows past the budget are unread: never a passing rollup
             checks.append({"__typename": "CheckRun", "name": "(more checks not read)",
