@@ -7991,6 +7991,12 @@ def test_spill_refusals_put_complete_project_hook_output_first(env, tmp_path, mo
     line = next(x for x in told if x.startswith("no spill host could take the checks"))
     assert hook_text in line
     assert line.index(hook_text) < line.index("check-host-a (banned")
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    got = checkspill.pick(p, p.config(), told.append, "pytest -q")
+    assert got is not None
+    got.close()
+    assert any("check-host-a (banned" in why for why in checkspill.LAST_SKIPPED)
+    assert all("pre-run hook" not in why for why in checkspill.LAST_SKIPPED), "a successful pick replaces the old refusal snapshot"
 
 
 def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tmp_path, monkeypatch):
@@ -8000,11 +8006,27 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
     p = make(env)
     p.set_config("delivery.checks_spill_hosts", ["check-host-a", "check-host-b"])
     assert checkspill.spill_wait_event_s(p.config()) == 300
+    p.set_config("checks.spill_wait_event_s", 45)
+    assert checkspill.spill_wait_event_s(p.config()) == 45
+    p.set_config("checks.spill_wait_event_s", 0)
+    assert checkspill.spill_wait_event_s(p.config()) == 0
+    p.set_config("checks.spill_wait_event_s", "invalid")
+    assert checkspill.spill_wait_event_s(p.config()) == 300
+    p.set_config("checks.spill_wait_event_s", 300)
     now = [1000.0]
     monkeypatch.setattr(cli.time, "time", lambda: now[0])
     monkeypatch.setattr(cli.time, "sleep", lambda secs: now.__setitem__(0, now[0] + secs))
     monkeypatch.setattr(cli, "_cycle_notice", lambda project: None)
-    monkeypatch.setattr(cli, "_occupancy_here", lambda project: "a live realtime stream holds the project host")
+    free_reads = [0]
+
+    def occupied(project):
+        if free_reads[0]:
+            free_reads[0] -= 1
+            return ""
+        return "a live realtime stream holds the project host"
+
+    monkeypatch.setattr(cli, "_occupancy_here", occupied)
+    monkeypatch.setattr(cli, "_checks_slot_take", lambda *args, **kwargs: None)
     monkeypatch.setattr(checkspill, "held_here", lambda *args: "")
     monkeypatch.setattr(cli, "poll_s", lambda secs: 15.0)
     monkeypatch.setattr(occupancy, "POLL_S", 15.0)
@@ -8019,6 +8041,7 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
 
     monkeypatch.setattr(checkspill, "pick", refuse)
     seen = []
+    released = set()
 
     class Stop(Exception):
         pass
@@ -8026,7 +8049,12 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
     def yielder():
         rows = p.db.q("SELECT kind, text FROM events WHERE kind='queue_wait'")
         seen.append((now[0], len(rows)))
-        if now[0] >= 1345:
+        if now[0] in (1315, 1645) and now[0] not in released:
+            released.add(now[0])
+            free_reads[0] = 1   # one free read ends this episode; the next read starts another
+        if now[0] == 1645:
+            p.set_config("checks.spill_wait_event_s", 0)
+        if now[0] >= 1945:
             raise Stop
 
     run = tmp_path / "held-checks"
@@ -8036,11 +8064,18 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
                          yielder=yielder)
     assert all(n == 0 for at, n in seen if at < 1300), seen
     assert any(n == 1 for at, n in seen if at == 1300), seen
-    assert all(n == 1 for at, n in seen if at > 1300), seen
+    assert all(n == 1 for at, n in seen if 1300 < at < 1615), seen
+    assert any(n == 2 for at, n in seen if at == 1615), seen
+    assert all(n == 2 for at, n in seen if at > 1615), seen   # a later disabled episode adds no event
     rows = p.db.q("SELECT kind, text, data FROM events WHERE kind='queue_wait'")
-    assert len(rows) == 1
+    assert len(rows) == 2, "one event for each enabled hold, not one per retry"
     from ttp import mustact
-    assert mustact.item(rows[0])["kind"] == "queue_wait"
-    text = rows[0]["text"]
-    assert banned in text and hooked in text
-    assert text.index(hook_text) < text.index(banned)
+    ids = p.db.q("SELECT id FROM events WHERE kind='queue_wait'")
+    prompt = mustact.block(p.db, [row["id"] for row in ids])
+    for row in rows:
+        assert mustact.item(row)["kind"] == "queue_wait"
+        text = row["text"]
+        assert banned in text and hooked in text
+        assert text.index(hook_text) < text.index(banned)
+    assert prompt.count(banned) == 2 and prompt.count(hooked) == 2
+    assert prompt.index(hook_text) < prompt.index(banned)

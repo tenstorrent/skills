@@ -169,7 +169,7 @@ def block(db, ids, now: float | None = None) -> str:
         it = item(ev)
         if not it:
             continue
-        first = (ev["text"] or "").split("\n", 1)[0][:300]
+        first = ((ev["text"] or "") if it.get("whole_text") else (ev["text"] or "").split("\n", 1)[0][:300])
         again = " (second wake: you did not act on it last turn)" if ev["kind"] == REWAKE_KIND else ""
         again += " (re-plan: missed twice)" if it.get("replan") else ""
         if ev["kind"] == QUEUE_KIND:

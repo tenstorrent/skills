@@ -1587,7 +1587,7 @@ def spill_wait_event(p, held: str, since: float) -> bool:
         tid = int(task) if task.isdigit() else None
         data = {"must_act": {"key": f"qwait-checks-spill-{os.getpid()}-{int(since)}", "chat": "all",
                              "tasks": [tid] if tid is not None else [], "kind": "queue_wait",
-                             "episode": f"checks-spill:{os.getpid()}:{int(since)}"}}
+                             "episode": f"checks-spill:{os.getpid()}:{int(since)}", "whole_text": True}}
         p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?,?)",
                (time.time(), "checks", "queue_wait", fp, "normal", text, "queued", tid, json.dumps(data)))
         return True
@@ -2448,7 +2448,7 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
                      *(f"{h} (excluded by the project: delivery.{EXCLUDE_KEY})" for h in excluded_hosts(cfg))], kept_off(off, cfg)
     if env := env_off(off, cfg):
         tell(f"no spill host could take the checks, waiting here: {env}")
-        LAST_SKIPPED[:] = [f"{alias} ({env})" for alias in hosts(cfg)]
+        LAST_SKIPPED[:] = ordered_refusals([f"{alias} ({env})" for alias in hosts(cfg)])
         _note_pick(p.name, "", LAST_SKIPPED)
         return None
     mine = holders()
@@ -2490,6 +2490,7 @@ def pick(p, cfg: dict, tell, what: str = "", off: str = "", why_here: str = "") 
                  + (f"; beside a device job (checks.{BESIDE_KEY} lists it): {dev}" if dev else "")
                  + (f"; skipped: {'; '.join(skipped)}" if skipped else ""))
             note_limit(p.name, f"spill host {alias}: {sized}", what)
+            LAST_SKIPPED[:] = skipped
             _note_pick(p.name, alias, skipped)
             return got
         if usable and not why.startswith(_OUT_OF_REACH):
