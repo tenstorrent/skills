@@ -2614,6 +2614,21 @@ def test_obligation_detach_last_order_owner_follows_the_unowned_path(env, capsys
     raised = ob.check(p, now + 2 * ob.ORDER_START_S + 3)
     assert len(raised) == 1 and raised[0].endswith(":1")
     assert p.db.one("SELECT status FROM events WHERE fingerprint=?", (first_late[0],))["status"] == "handled"
+    due_fp = f"obligation:{oid}:order:{int(after['promise']['due'])}"
+    assert due_fp in ob.check(p, after["promise"]["due"] + 1)
+    assert ob.check(p, after["promise"]["due"] + 2) == []
+    assert p.db.one("SELECT COUNT(*) n FROM events WHERE kind=?", (ob.PROMISE_SLACK_KIND,))["n"] == 0
+
+
+def test_obligation_detach_closed_owner_keeps_its_historical_spec(env):
+    from ttp import obligations as ob
+    p = make(env)
+    tid = p.db.add_task("build the deliverable", "build", kind="work", tier="light")
+    oid = ob.add(p, "the urgent report", [tid])
+    p.db.update_task(tid, status="done")
+    before = p.db.task(tid)["spec"]
+    ob.detach_owner(p, oid, tid, "attached by mistake")
+    assert ob.get(p.db, oid)["owners"] == {} and p.db.task(tid)["spec"] == before
 
 
 def test_obligation_show_without_a_list_line_still_prints_its_head_and_progress(env, monkeypatch):

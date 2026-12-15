@@ -416,11 +416,12 @@ def detach_owner(p, oid: str, tid: int, why: str, now: float | None = None) -> s
             o.setdefault("history", []).extend(
                 {"at": e["at"], "event": "progress", "task": int(tid), "evidence": e["text"]}
                 for e in (own.get("evidence") or []))
-            from .prompts import drop_section
-            spec = drop_section(t["spec"] or "", f"## Obligation {oid} ")
-            spec = drop_section(spec, f"### Obligation {oid} ")
-            if spec != (t["spec"] or ""):
-                p.db.update_task(tid, spec=spec)
+            if t["status"] not in CLOSED:
+                from .prompts import drop_section
+                spec = drop_section(t["spec"] or "", f"## Obligation {oid} ")
+                spec = drop_section(spec, f"### Obligation {oid} ")
+                if spec != (t["spec"] or ""):
+                    p.db.update_task(tid, spec=spec)
         if listed:
             pr["tasks"] = [t for t in pr["tasks"] if int(t) != int(tid)]
         if pr.get("order") is not None and not _owner_ids(o):
