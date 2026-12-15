@@ -7875,7 +7875,11 @@ class Daemon:
                     self.cfg, state, str(r.get("model") or ""), get_provider(self.cfg.get("core_provider") or "claude")):
                 core = self.cfg.get("core_provider") or "claude"
                 gate = self.gates.get(core) or bud.evaluate(db, self.cfg, core, bud.plan_windows(db))
-                if msgurgent.awaiting_turn(db, self.cfg):   # it holds the session for minutes: after the next answer
+                try:
+                    read = json.loads(r.get("note") or "{}").get("messages") or []
+                except (TypeError, ValueError):
+                    read = []
+                if msgurgent.awaiting_turn(db, self.cfg, read):   # it holds the session for minutes: after the next answer
                     log(self.p, "coordinator session compaction after the answer delayed: an urgent message waits for a turn")
                 elif gate.allow_optional:   # a paid turn, like the cache refresh: never past a cap or at red
                     compactturn.start(self.p, self.cfg, lambda m: log(self.p, m), r.get("dir") or self.p.runs / str(r["id"]),

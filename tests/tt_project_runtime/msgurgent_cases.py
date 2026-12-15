@@ -1019,18 +1019,18 @@ def _urg_compaction(env, monkeypatch, p, wakes):
     spec = (["agent", "--resume", "s"], {}, run_dir, str(cwd))
     recorded = []
 
-    class Prov:
-        compact_prompt = ""
-        def compact_turn(self, argv, sid):
-            return [sys.executable, "-c", "import time; time.sleep(60)"], "compact"
-
-    monkeypatch.setattr(providers, "get_provider", lambda name: Prov())
+    prov = type(providers.get_provider(p.config().get("core_provider") or "claude"))   # get_provider builds a new object per call: patch the class
+    monkeypatch.setattr(prov, "compact_prompt", "", raising=False)
+    monkeypatch.setattr(prov, "compact_turn",
+                        lambda self, argv, sid: ([sys.executable, "-c", "import time; time.sleep(60)"], "compact"),
+                        raising=False)
     monkeypatch.setattr(cacherefresh, "replay_spec", lambda *a, **k: spec)
     monkeypatch.setattr(cacherefresh, "_session_base", lambda *a, **k: 0)
     monkeypatch.setattr(cacherefresh, "_refresh_env", lambda cfg, e: dict(os.environ))
     monkeypatch.setattr(compactturn, "_record", lambda *a, **k: recorded.append(a[2]))
-    assert compactturn.start(p, p.config(), lambda m: None, run_dir, wake=lambda: wakes.append(time.time()))
-    assert cacherefresh.in_flight()
+    lines = []
+    assert compactturn.start(p, p.config(), lines.append, run_dir, wake=lambda: wakes.append(time.time()))
+    assert cacherefresh.in_flight(), lines
     return recorded
 
 
@@ -1081,20 +1081,20 @@ def test_urgent_a_compaction_after_an_answer_is_delayed_while_an_urgent_message_
     wake("first order")
     sid = p.db.kv(coordsession.KEY)["id"]
     monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", str(int(coordsession.limit(p.config(), p.db.kv(coordsession.KEY))) + 1000))
-    real = coordsession.record
+    real, posted = coordsession.record, []
 
     def record_with_an_urgent_message_arriving(*a, **k):   # it came in while the turn ran: no turn has read it
-        p.db.post("in", "urgent: the live stream is down for a customer", chat="c1")
+        if not posted:
+            posted.append(d.p.db.post("in", "urgent: the live stream is down for a customer", chat="c1"))
+            assert msgurgent.awaiting_turn(d.p.db, p.config())
         return real(*a, **k)
     monkeypatch.setattr(coordsession, "record", record_with_an_urgent_message_arriving)
     wake("second order")
-    assert msgurgent.awaiting_turn(p.db, p.config())
+    assert posted and "compaction after the answer delayed" in (p.state / "logs" / "daemon.log").read_text(), (p.state / "logs" / "daemon.log").read_text()[-1500:]
     assert _cs_compactions_asked(sessions, sid) == 0, "the compaction started with an urgent message waiting"
-    assert "compaction after the answer delayed" in (p.state / "logs" / "daemon.log").read_text()
-    monkeypatch.setattr(coordsession, "record", real)
-    wake("third order")   # the turn that read the message
+    wake("third order")   # the turn that reads the message, or one after it
     assert not msgurgent.awaiting_turn(p.db, p.config())
-    assert _cs_compactions_asked(sessions, sid) == 1, "the delayed compaction never ran after the answer"
+    assert _cs_compactions_asked(sessions, sid) == 1, (p.state / "logs" / "daemon.log").read_text()[-2500:]
 
 
 def test_urgent_a_record_waiting_for_the_next_turn_is_looked_at_again_and_the_alert_text_follows(env):

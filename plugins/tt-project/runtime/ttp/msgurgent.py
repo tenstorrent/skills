@@ -433,15 +433,15 @@ def next_turn_due(db, cfg: dict | None) -> bool:
     return not db.kv("paused", False) and not turn_running(db) and awaiting_turn(db, cfg)
 
 
-def awaiting_turn(db, cfg: dict | None) -> bool:
-    """An open urgent message no turn has read yet: a compaction after an answer is delayed for it."""
+def awaiting_turn(db, cfg: dict | None, read=()) -> bool:
+    """An urgent message no turn has read yet, acknowledged or not (one that came in during the turn waits
+    for the tick): a compaction after an answer is delayed for it. `read`: message ids the turn that just
+    ended read (not yet marked handled)."""
     if not config(cfg).get("enabled", True):
         return False
-    for rec in pending(db):
-        row = db.one("SELECT handled FROM messages WHERE id=?", (rec["mid"],))
-        if row and not row["handled"]:
-            return True
-    return False
+    rows = [m for m in db.q("SELECT id, text, context FROM messages WHERE direction='in' AND handled=0")
+            if m["id"] not in set(read)]
+    return bool(first(db, cfg, rows)[1])
 
 
 def turn_running(db) -> bool:

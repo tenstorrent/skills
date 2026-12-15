@@ -53,12 +53,11 @@ def cancel() -> bool:
     stopped = []
     with cacherefresh._lock:
         for h in _live.values():
-            proc = h["proc"]
-            if proc is None or proc.poll() is None:
-                h["cancelled"] = True
-                if proc is not None:
-                    proc.kill()
-                stopped.append(h)
+            proc = h["proc"]   # none yet, running, or the first try's, over: the second try then starts none
+            h["cancelled"] = True
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+            stopped.append(h)
     for h in stopped:
         h["done"].wait(CANCEL_WAIT_S)
     return bool(stopped)
@@ -66,6 +65,8 @@ def cancel() -> bool:
 
 def _run(h: dict, argv, prompt: str, cwd, env) -> subprocess.CompletedProcess:
     """The compaction turn as a process cancel() can kill; `h` its _live entry."""
+    if h["cancelled"]:
+        raise _Cancelled()
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             cwd=cwd, env=env)
     with cacherefresh._lock:   # a cancel() before this point finds no process: it is killed here
