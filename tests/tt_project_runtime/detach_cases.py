@@ -4694,6 +4694,35 @@ def test_scale_check_precedes_local_and_remote_measurements(env, tmp_path, monke
     assert "scale:" in _ttp_run(p, "detach", "render", "--", "true", env=e).stderr
 
 
+@pytest.mark.parametrize(("before", "after", "needs_note"), [
+    ("Read the saved results", "Compare outputs.\ncells: first-forward, full-run", True),
+    ("Compare outputs.\ncells: first-forward, full-run", "Read the saved results", False),
+], ids=["adding-cells", "removing-cells"])
+def test_scale_check_follows_task_updates(env, monkeypatch, before, after, needs_note):
+    """A mid-run spec update changes the launch gate, not the run's saved environment."""
+    from ttp.daemon import Daemon
+    from ttp.providers import codex
+    monkeypatch.setattr(codex.Codex, "binary", lambda self: "/usr/bin/true")
+    p = make(env)
+    tid = p.db.add_task("Reference", before, kind="work")
+    rid = Daemon(p.base).start_run("worker", "go", "codex", "light", str(p.root), task=p.db.task(tid))
+    rd = p.runs / str(rid)
+    (rd / "STOP").touch()
+    job = json.loads((rd / "run.json").read_text())["env"]
+    e = {**_lock_job_env(env, p, rd, task=str(tid), run=str(rid)), "TTP_SCALE_RUN": job["TTP_SCALE_RUN"]}
+    p.db.update_task(tid, spec=after)
+    r = _ttp_run(p, "detach", "render", "--", "true", env=e)
+    if not needs_note:
+        assert r.returncode == 0, r.stderr
+        assert _wait_for_path(rd / "render.rc")
+        return
+    assert r.returncode and "scale:" in r.stderr, r
+    r = _ttp_run(p, "note", "scale: 30s vs 26h | replay one block | expand on later drift", env=e)
+    assert r.returncode == 0, r.stderr
+    assert _ttp_run(p, "detach", "pilot", "--", "true", env=e).returncode == 0
+    assert _wait_for_path(rd / "pilot.rc")
+
+
 def test_scale_check_challenges_measurement_workers_before_fanout(env):
     from ttp import jobscale, prompts
     p = make(env)
