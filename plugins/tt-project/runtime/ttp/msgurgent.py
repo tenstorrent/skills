@@ -288,7 +288,8 @@ def _tick(p, cfg: dict | None, now: float | None, steer) -> list[str]:
         # A turn that had it and ended with no reply (cut, failed, lost): reached again, so the next turn
         # is started for it at once (next_turn_due). A record waiting for the next turn is looked at every
         # pass: a turn that started since has it (or is steered), and a compaction in the way is cancelled.
-        if rec.get("reached") in (None, "steer", "next") or rec.get("reached") in ("in_turn", "cut") and not turn_running(db):
+        if rec.get("reached") in (None, "steer", "next") or rec.get("reached") in ("in_turn", "cut") and (
+                not turn_running(db) or not _running(db) and _unhandled(db, rec["mid"])):
             how = reach(p, rec, c, now)
             if how != rec.get("reached"):
                 rec["reached"] = how
@@ -447,6 +448,13 @@ def awaiting_turn(db, cfg: dict | None, read=()) -> bool:
 def turn_running(db) -> bool:
     """Whether a coordinator turn runs now: a run row, or a session refresh or compaction (it has no row)."""
     return bool(_running(db)) or cacherefresh.in_flight()
+
+
+def _unhandled(db, mid: int) -> bool:
+    """A turn that read the message did not settle it (kept for its next turn): a compaction after that
+    answer is cancelled for it like for any open urgent message."""
+    row = db.one("SELECT handled FROM messages WHERE id=?", (mid,))
+    return bool(row) and not row["handled"]
 
 
 def _running(db):

@@ -1072,6 +1072,27 @@ def test_urgent_a_compaction_is_cancelled_at_most_once_per_cut_window(env, monke
         compactturn.cancel()
 
 
+def test_urgent_a_message_a_turn_read_but_kept_still_cancels_the_compaction_after_that_answer(env, monkeypatch):
+    """A turn read the message and its order was refused: the message stays unhandled for the next turn.
+    The compaction after that answer holds the session, so it is cancelled like for any open urgent message."""
+    from ttp import cacherefresh, compactturn, msgurgent
+    p, d, clock, starts, _ = _wg_setup(env, monkeypatch)
+    recorded = _urg_compaction(env, monkeypatch, p, [])
+    try:
+        p.db.set_kv(msgurgent.CUT_KV, time.time())   # a cut just now: the first pass leaves the compaction be
+        _wg_msg(p, clock, "urgent: the live stream is down for a customer")
+        mid = p.db.one("SELECT id FROM messages WHERE direction='in' ORDER BY id DESC LIMIT 1")["id"]
+        msgurgent.tick(p, d.cfg)
+        recs = msgurgent.records(p.db)
+        recs[str(mid)]["reached"] = "in_turn"   # the turn that ended had it
+        p.db.set_kv(msgurgent.KV, recs)
+        p.db.set_kv(msgurgent.CUT_KV, 0)
+        d.watch_urgent_messages()
+        assert not cacherefresh.in_flight() and len(starts) == 1, "the urgent turn waited for the compaction"
+    finally:
+        compactturn.cancel()
+
+
 def test_urgent_a_compaction_after_an_answer_is_delayed_while_an_urgent_message_waits(env, monkeypatch):
     """The answer that ended over the limit compacts at once; with an urgent message waiting for a turn it
     does not (the turn would wait for it), and the next answer compacts."""
