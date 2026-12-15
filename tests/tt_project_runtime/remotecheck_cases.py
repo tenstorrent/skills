@@ -7034,24 +7034,6 @@ def test_every_spill_host_failing_to_connect_through_the_tunnel_is_one_low_bridg
     assert round_(t + 2 * (spillhealth.EVERY_S + 1)) == []
     (sev, text), = events()
     assert sev == "high" and "workstation tunnel" not in text
-    # an accepted connection that sends no ssh banner through a loopback forward: not the tunnel either
-    p.db.x("DELETE FROM events")
-    loop.update({"spill-a": "127.0.0.1", "spill-b": "localhost", "spill-c": "127.0.0.1"})
-    res.update({h: {"state": "fail", "why": "ssh failed: Connection timed out during banner exchange"}
-                for h in hosts})
-    assert round_(t + 3 * (spillhealth.EVERY_S + 1)) == hosts
-    (sev, text), = events()
-    assert sev == "low" and "workstation tunnel" not in text and "config fault" not in text
-    assert "no banner" in text and "spill-a, spill-b, spill-c" in text and all(checkspill.quarantined(p, h) for h in hosts)
-    # the forward then really drops (a refusal beside the banner timeout): the tunnel event is still sent
-    res.update({h: {"state": "fail", "why": "ssh failed: Connection timed out during banner exchange\n"
-                                            "ssh: connect to host 127.0.0.1 port 2222: Connection refused"}
-                for h in hosts})
-    assert round_(t + 4 * (spillhealth.EVERY_S + 1)) == []
-    assert "workstation tunnel is down" in events()[-1][1]
-    res.clear()
-    assert round_(t + 5 * (spillhealth.EVERY_S + 1)) == hosts
-    assert "tunnel is back" in events()[-1][1]
 
 
 def test_spill_hosts_behind_loopback_forwards_failing_with_a_bare_ssh_failure_or_a_reset_are_the_tunnel(
@@ -7950,3 +7932,44 @@ def test_ttp_checks_whose_spill_gave_way_to_a_device_job_runs_here_with_no_fault
     assert "the host's own fault ended them" not in (run / "checks.log").read_text()
     assert not any(k.startswith("env:check-host:") for k in envfault.open_faults(p))
     assert (p.state / checkspill.YIELDS_FILE).exists()
+
+
+def test_spill_hosts_whose_loopback_forward_accepts_but_sends_no_ssh_banner_are_not_the_tunnel_unless_a_refusal_shows(
+        env, tmp_path, monkeypatch):
+    """cells: spill_bridge_down. Every spill host timing out in the banner exchange through a loopback forward is
+    one low event that does not blame the tunnel (hosts go out quietly); a refusal beside the timeout is the
+    tunnel being down, and answering hosts end that outage."""
+    from ttp import checkspill, machines, netwait, spillhealth
+    hosts = ["spill-a", "spill-b", "spill-c"]
+    p = _health_setup(env, tmp_path, monkeypatch, hosts)
+    for h in hosts:
+        machines.add(h)
+    loop = {h: "127.0.0.1" for h in hosts}
+    monkeypatch.setattr(netwait, "_ssh_config", lambda h: {"hostname": loop.get(h, h)})
+    res = {}
+    monkeypatch.setattr(spillhealth, "check", lambda h, w, *_: res.get(h, {"state": "ok", "why": ""}))
+    cfg, t = p.config(), time.time()
+
+    def round_(n):
+        spillhealth.probe(spillhealth.targets(cfg), t + n * (spillhealth.EVERY_S + 1))
+        return spillhealth.apply(p, cfg, t + n * (spillhealth.EVERY_S + 1))
+
+    def events():
+        return [(r["severity"], r["text"]) for r in p.db.q("SELECT severity, text FROM events WHERE fingerprint LIKE 'spill-health%'")]
+
+    # the forward accepts and says nothing
+    res.update({h: {"state": "fail", "why": "ssh failed: Connection timed out during banner exchange"}
+                for h in hosts})
+    assert round_(0) == hosts
+    (sev, text), = events()
+    assert sev == "low" and "workstation tunnel" not in text and "config fault" not in text
+    assert "no banner" in text and "spill-a, spill-b, spill-c" in text and all(checkspill.quarantined(p, h) for h in hosts)
+    # the forward then really drops (a refusal beside the banner timeout): the tunnel event is still sent
+    res.update({h: {"state": "fail", "why": "ssh failed: Connection timed out during banner exchange\n"
+                                            "ssh: connect to host 127.0.0.1 port 2222: Connection refused"}
+                for h in hosts})
+    assert round_(1) == []
+    assert "workstation tunnel is down" in events()[-1][1]
+    res.clear()
+    assert round_(2) == hosts
+    assert "tunnel is back" in events()[-1][1]
