@@ -1141,7 +1141,7 @@ def rearm_replay_model(target, p, replay_file: str, want: str = "", flag: str = 
     main = flag in ("glm_work", "glm_code") and not want
     cfg = project_mod.layered(target.raw_config()) if main else {}
     configured = (glmwork.model(cfg) if flag == "glm_work" else codearm.configured_model(cfg)) if main else ""
-    route_off = main and not on(flag, target.name, _raw(target))
+    route_off = main and target.name in rolled_back(flag)
     path = Path(replay_file)
     owner, run_id = _rearm_replay_owner(path, target, p)
     row = owner and owner.db.one("SELECT id, provider, model, note, dir FROM runs WHERE id=?",

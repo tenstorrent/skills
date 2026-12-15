@@ -1735,6 +1735,10 @@ def test_a_main_route_rearm_accepts_its_configured_model_when_alternates_served_
     main, alternate = "glm-main", "alternate-model"
     setting = "route.glm_work" if flag == "glm_work" else "route.code_sonnet.glm"
     target.set_config(setting, {"model": main})
+    if flag == "glm_work":
+        target.set_config("route.glm_work.on", True)
+    else:
+        target.set_config("route.code_sonnet.glm_share", 1)
     _roll(capsys, "set", flag, "2")
     _roll(capsys, "set", "glm_quota_alt", "2")
     project.set_account_setting("rollout.run_rearm", True)
@@ -1754,6 +1758,8 @@ def test_a_main_route_rearm_accepts_its_configured_model_when_alternates_served_
         rollout.stop_project(flag, target.name, "a quality regression")
         return _roll(capsys, "arm", flag, target.name, "--fix", str(fix), "--replay", replay)
 
+    code, out = attempt("glm-stale")
+    assert code == 2 and "configured to serve" in out, "an owned setting does not hide the project rollback"
     code, out = attempt(main)
     assert code == 0, out
     res.write_text(json.dumps({"status": "done", "summary": "the replay", "replay_model": "glm-stale"}))
@@ -2426,9 +2432,8 @@ def _glm_work_effective_scope(target):
 def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(
         env, monkeypatch, capsys, tmp_path, narrowing, account_off):
     from ttp import project, rollout
-    _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys)
+    _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys, dated=narrowing == "ledger")
     if narrowing != "ledger":
-        project.set_account_setting("rollout.project_scope", None)
         configured = {"on": True, "model": "model-b", "scope": "single_defect"}
         if narrowing == "project":
             target.set_config("route.glm_work", configured)
