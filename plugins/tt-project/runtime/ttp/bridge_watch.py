@@ -16,10 +16,8 @@ so the first pass after waking checks every box. A network change also opens a f
 watch` checks again every FAST_STEP_S, ignoring the backoff, until every box answers and no service still
 fails, for at most FAST_S; the steady interval and the backoff then apply again. A port whose forward's
 own destination does not answer from here (its host is off) is not a stale forward: nothing is ended or restarted for it, and it is logged
-once. Nor is a silent port of a bridge session another of whose ports answers: the session is live and its
-target only slow; unless that port failed while its destination was off (a session rebuilt then, after a VPN
-reconnect say, can stay broken for it): once the destination answers it gets one restart if it still fails,
-owed until a restart really runs. Nor is a bridge session none of whose ports has a listener yet while its
+once. Each forward is judged separately: one healthy forward does not excuse another that has lost its
+banner. Nor is a bridge session none of whose ports has a listener yet while its
 login (its ssh, a relay reconnect included) is younger than LOGIN_S: the next pass decides. A service that
 keeps failing is restarted at most once per RESTART_GAP_S step.
 
@@ -42,6 +40,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .bridge import port_probe
 from .project import durable_append, durable_write
 
 LABEL = "com.tt-project.bridge-watch"
@@ -67,15 +66,14 @@ def _home() -> Path:
     from . import bridge
     return bridge.HOME_DIR
 
-# On the box: per port `up` (a byte came), `down` (it connected, no byte: a stale forward, or a live one whose
-# target is off) or `none` (no listener), then the done line; `nocheck` when it lacks the tools (nothing is restarted).
+# On the box: per port `up` (a valid SSH banner), `down` (it connected without one: a stale forward, or a live
+# one whose target is off) or `none` (no listener), then done; `nocheck` when it lacks bash (nothing is restarted).
 # `$1` is the probe's time limit in seconds (it grows with the measured round trip); `ttp-watch-took <ms>` is
 # how long the probes ran here, so the caller can tell the link's share of the check from theirs.
-CHECK = r"""command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 || { echo ttp-watch-nocheck; exit 0; }
+CHECK = r"""command -v bash >/dev/null 2>&1 || { echo ttp-watch-nocheck; exit 0; }
 lim=$1; shift; t0=$(date +%s%N 2>/dev/null)
 for p in "$@"; do   # all ports at once, so the check takes one probe's time whatever their number
-  ( b=$(timeout "$lim" bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$0" || exit 7; head -c 1 <&3' "$p" 2>/dev/null); rc=$?
-    if [ -n "$b" ]; then echo "up $p"; elif [ $rc = 7 ]; then echo "none $p"; else echo "down $p"; fi ) &
+  """ + port_probe('"$p"', '"$lim"') + r""" &
 done
 wait
 t1=$(date +%s%N 2>/dev/null)
@@ -127,8 +125,10 @@ def dest_answers(h: dict) -> bool:
     from . import bridge_relay
     try:
         s = bridge_relay.bound_connect(h["target"], h["interface"], h.get("to", 22), timeout=5)
-        s.close()
-        return True
+        try:
+            return bridge_relay.banner_ok(s)
+        finally:
+            s.close()
     except (OSError, ValueError):
         return False
 
@@ -422,12 +422,8 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
             out.append(rec)
         down = {int(ln.split()[1]) for ln in r.stdout.splitlines() if ln.startswith("down ")}
         none = {int(ln.split()[1]) for ln in r.stdout.splitlines() if ln.startswith("none ")}
-        up = {int(ln.split()[1]) for ln in r.stdout.splitlines() if ln.startswith("up ")}
         down |= {p for t in mine for p in t["ports"] if (t["service"], p) in unresolved}
-        # a bridge session holds all its forwards or exits (ExitOnForwardFailure): one answering port shows it live,
-        # so a silent one whose target answers is only slow there, and a restart would only drop the others
-        live = {t["service"] for t in mine if t["agent"] and up & set(t["ports"])}
-        # a port with no listener is dead whatever its target does; one that connects but sends nothing may be a
+        # a port with no listener is dead whatever its target does; one that connects but sends no banner may be a
         # live forward whose target is off: its targets are asked all at once
         ask = [(t["service"], p, t["dests"][p]) for t in mine if t.get("dests") for p in t["ports"]
                if p in down and (t["service"], p) not in unresolved]
@@ -438,15 +434,14 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
             # a port that failed while its destination was off is not spared once it answers: a session (re)built
             # then can stay broken for it, so it gets one restart if the port still fails
             was_off = set(off.get(t["service"], []))
-            dead = [p for p in t["ports"] if p in none or p in down
-                    and not (t["service"] in live and answers[t["service"], p] and p not in was_off)]
+            dead = [p for p in t["ports"] if p in none or p in down]
             f = fails.get(t["service"])
             bad = [p for p in dead if p in none or answers[t["service"], p]] if t.get("dests") else dead
             gone = [p for p in dead if p not in bad]   # the forward is up; its destination does not answer
             owed = [p for p in bad if p in was_off]    # its one restart is owed: kept marked until it runs
             if gone and [p for p in off.get(t["service"], []) if p not in owed] != gone:
-                out.append(f"{t['service']}: port {', '.join(map(str, gone))} on {box}: its destination does not "
-                           "answer from here; nothing restarted")
+                out.append(f"{t['service']}: port {', '.join(map(str, gone))} on {box}: far side unreachable "
+                           "from the bridge; nothing restarted")
             off[t["service"]] = [p for p in t["ports"] if p in gone or p in owed]
             if not bad:
                 if gone:

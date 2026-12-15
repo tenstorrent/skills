@@ -171,7 +171,9 @@ def test_bridge_probe_reads_agents_ports_and_stray_files():
     assert p == {"block": True, "agents": {"auto": {"up": True, "keys": 1}, "git": {"up": False, "keys": 0}},
                  "ports": {2301: True, 2302: False}, "other_files": ["id_ed25519"]}
     script = bridge.probe_script(_bridge_cfg(), "box-1")
-    assert script.startswith("bash -c ") and "/dev/tcp/127.0.0.1/2301" in script and "ssh-add -l" in script
+    assert script.startswith("bash -c ") and "/dev/tcp/127.0.0.1/$1" in script and "ssh-add -l" in script
+    assert "read -r -t $2 -n 255" in script and "SSH-2.0-*" in script and "\nwait\n" in script
+    assert bridge.parse_probe("up 2301\ndown 2302\nnone 2303\n")["ports"] == {2301: True, 2302: False, 2303: False}
 
 
 def test_bridge_hold_check_lifts_the_refusing_proxy_only_on_a_clear_not_held(tmp_path):
@@ -2511,6 +2513,25 @@ def test_bridge_status_says_could_not_check_when_the_probe_did_not_run(monkeypat
         assert ("missing" in " ".join(lines)) == (out != "")
 
 
+def test_bridge_status_requires_a_banner_and_classifies_a_dead_forward(monkeypatch):
+    # cells: banner-ok, banner-missing-far-side-unreachable, banner-missing-tunnel-down
+    import subprocess
+    from ttp import bridge, bridge_watch
+    cfg = _bridge_cfg()
+    monkeypatch.setattr(bridge, "running", lambda *a, **k: True)
+    monkeypatch.setattr(bridge, "_box", lambda *a, **k: subprocess.CompletedProcess(
+        [], 0, "block yes\nagent auto up 1\nagent git up 1\nport 2301 up\nport 2302 down\n", ""))
+    answers = {"10.0.0.2": False}
+    monkeypatch.setattr(bridge_watch, "dest_answers", lambda h: answers[h["target"]])
+    lines, code = bridge.status(cfg, ["box-1"])
+    assert code == 1
+    assert "build-a:2301 SSH banner ok" in lines[0]
+    assert "build-b:2302 no SSH banner (far side unreachable from the bridge)" in lines[0]
+    answers["10.0.0.2"] = True
+    lines, code = bridge.status(cfg, ["box-1"])
+    assert code == 1 and "build-b:2302 no SSH banner (tunnel down)" in lines[0]
+
+
 class _FakeAwake:
     """A fake Popen for the relay's sleep assertion: records argv, and whether it was ended."""
     made: list = []
@@ -3080,7 +3101,7 @@ def test_bridge_watch_leaves_a_session_alone_when_a_forwards_destination_is_down
     out = bridge_watch.run_pass(cfg, "darwin", t0)
     assert [h["target"] for h in answered] == ["build-a.example.com"] and seen["release"] == []
     assert not any("kickstart" in c for c in seen["run"])
-    assert len(out) == 1 and "destination does not answer" in out[0]
+    assert len(out) == 1 and "far side unreachable from the bridge" in out[0]
     assert bridge_watch.run_pass(cfg, "darwin", t0 + 300) == [] and seen["release"] == []   # logged once
     cfg, seen = _watch_env(tmp_path / "b", monkeypatch, "darwin", [down])
     monkeypatch.setattr(bridge_watch, "dest_answers", lambda d: True)
@@ -3093,35 +3114,57 @@ def test_bridge_watch_leaves_a_session_alone_when_a_forwards_destination_is_down
     assert len(seen["release"]) == 1 and any("kickstart" in c for c in seen["run"]) and out[0].endswith("restarted")
 
 
-def test_bridge_watch_leaves_a_live_session_alone_when_one_forward_is_slow(tmp_path, monkeypatch):
-    # cells: live-session-slow-port-no-restart, all-silent-restarts, coming-up-not-judged-again, live-target-off-logged
+
+def test_bridge_watch_reopens_only_the_session_whose_forward_loses_its_banner(tmp_path, monkeypatch):
+    # cells: mixed-forward-misses, selective-reopen, recovery-resets-failure
+    from ttp import bridge, bridge_watch
+    mixed = "up 2301\ndown 2302\nttp-watch-done\n"
+    healthy = "up 2301\nup 2302\nttp-watch-done\n"
+    cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", [mixed, mixed, mixed, healthy], misses=3, busy=None)
+    cfg = bridge.parse({"boxes": {"box-1": {"login": {}, "agents": {"auto": {"agent": "env", "forward": [
+        {"name": "build-a", "target": "build-a.example.com", "port": 2301},
+        {"name": "build-b", "target": "build-b.example.com", "port": 2302}]}}}}})
+    monkeypatch.setattr(bridge_watch, "dest_answers", lambda d: True)
+    monkeypatch.setattr(bridge_watch, "moving", lambda *a, **k: False)
+    t0, svc = 1_000_000.0, bridge.label("box-1", "auto")
+    for i in (0, 1):
+        out = bridge_watch.run_pass(cfg, "darwin", t0 + i * bridge_watch.INTERVAL_S)
+        assert "2302" in out[0] and "not restarted" in out[0]
+        assert seen["release"] == []
+    out = bridge_watch.run_pass(cfg, "darwin", t0 + 2 * bridge_watch.INTERVAL_S)
+    assert out[0].endswith("restarted") and seen["release"] == [(svc, "auto", [2302])]
+    out = bridge_watch.run_pass(cfg, "darwin", t0 + 3 * bridge_watch.INTERVAL_S)
+    assert out == [f"{svc}: answers again after {bridge_watch.INTERVAL_S}s"]
+
+
+def test_bridge_watch_reopens_each_failed_forward_and_paces_restarts(tmp_path, monkeypatch):
+    # cells: mixed-forward-reopens-only-failed, restart-gap, all-silent-restarts, far-side-unreachable-kept
     from ttp import bridge, bridge_watch
     cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", ["up 2301\ndown 2302\nttp-watch-done\n",
-                           "down 2301\ndown 2302\nttp-watch-done\n", "none 2301\nnone 2302\nttp-watch-done\n"])
+                           "down 2301\ndown 2302\nttp-watch-done\n", "down 2301\ndown 2302\nttp-watch-done\n",
+                           "none 2301\nnone 2302\nttp-watch-done\n"])
     cfg = bridge.parse({"boxes": {"box-1": {"login": {}, "agents": {"auto": {"agent": "env", "forward": [
         {"name": "build-a", "target": "build-a.example.com", "port": 2301},
         {"name": "build-b", "target": "build-b.example.com", "port": 2302}]}}}}})
     asked = []
     monkeypatch.setattr(bridge_watch, "dest_answers", lambda d: asked.append(d) or True)
     t0, svc = 1_000_000.0, bridge.label("box-1", "auto")
-    # one forward answers, so the session is live: the other's banner is only slow, and a restart would drop both
-    assert bridge_watch.run_pass(cfg, "darwin", t0) == [] and seen["release"] == []
+    out = bridge_watch.run_pass(cfg, "darwin", t0)
+    assert seen["release"] == [(svc, "auto", [2302])] and out[0].endswith("restarted")
     assert [h["target"] for h in asked] == ["build-b.example.com"]
-    assert not any("kickstart" in c for c in seen["run"])
-    out = bridge_watch.run_pass(cfg, "darwin", t0 + 30)   # every forward silent: a stale session
-    assert seen["release"] == [(svc, "auto", [2301, 2302])] and out[0].endswith("restarted")
-    # still coming up after its restart (no listener yet): not judged again before RESTART_GAP_S
-    assert bridge_watch.run_pass(cfg, "darwin", t0 + 60) == [] and len(seen["release"]) == 1
-    # a live session's silent port whose target is off is logged once, as for any session
+    assert bridge_watch.run_pass(cfg, "darwin", t0 + 30) == []   # the failed forward's restart gap
+    out = bridge_watch.run_pass(cfg, "darwin", t0 + 60)   # every forward silent: reopen the same session once
+    assert seen["release"][-1] == (svc, "auto", [2301, 2302]) and out[0].endswith("restarted")
+    assert bridge_watch.run_pass(cfg, "darwin", t0 + 90) == [] and len(seen["release"]) == 2
     two = cfg
     cfg, seen = _watch_env(tmp_path / "b", monkeypatch, "darwin", ["up 2301\ndown 2302\nttp-watch-done\n"])
     monkeypatch.setattr(bridge_watch, "dest_answers", lambda d: False)
     out = bridge_watch.run_pass(two, "darwin", t0)
-    assert seen["release"] == [] and len(out) == 1 and "port 2302" in out[0] and "destination does not" in out[0]
+    assert seen["release"] == [] and len(out) == 1 and "port 2302" in out[0] and "far side unreachable from the bridge" in out[0]
 
 
 def test_bridge_watch_heals_a_session_rebuilt_while_a_destination_was_off(tmp_path, monkeypatch):
-    # cells: target-off-logged, target-back-still-failing-restarted, healed-next-pass, slow-port-spared-again
+    # cells: target-off-logged, target-back-still-failing-restarted, healed-next-pass, later-outage-reopened
     from ttp import bridge, bridge_watch
     mixed, both = "up 2301\ndown 2302\nttp-watch-done\n", "up 2301\nup 2302\nttp-watch-done\n"
     cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", [mixed, mixed, both, mixed, mixed])
@@ -3132,7 +3175,7 @@ def test_bridge_watch_heals_a_session_rebuilt_while_a_destination_was_off(tmp_pa
     monkeypatch.setattr(bridge_watch, "dest_answers", lambda d: d["target"] not in off)
     t0, svc = 1_000_000.0, bridge.label("box-1", "auto")
     out = bridge_watch.run_pass(cfg, "darwin", t0)
-    assert len(out) == 1 and "port 2302" in out[0] and "destination does not answer" in out[0]
+    assert len(out) == 1 and "port 2302" in out[0] and "far side unreachable from the bridge" in out[0]
     assert seen["release"] == []
     off.clear()   # its host answers again, but the session's forward to it still closes before the banner:
     #               the next pass restarts it, though the session's other port answers
@@ -3140,14 +3183,14 @@ def test_bridge_watch_heals_a_session_rebuilt_while_a_destination_was_off(tmp_pa
     assert seen["release"] == [(svc, "auto", [2302])] and out[0].endswith("restarted")
     out = bridge_watch.run_pass(cfg, "darwin", t0 + 2 * bridge_watch.INTERVAL_S)   # healed within 2 passes
     assert out == [f"{svc}: answers again after {bridge_watch.INTERVAL_S}s"]
-    # one restart for the outage only: a later silent port of the live session whose target answers is only slow
-    for i in (3, 4):
-        assert bridge_watch.run_pass(cfg, "darwin", t0 + i * bridge_watch.INTERVAL_S) == []
-    assert len(seen["release"]) == 1
+    # a later outage starts a new count: it reopens once, then observes the restart gap
+    assert bridge_watch.run_pass(cfg, "darwin", t0 + 3 * bridge_watch.INTERVAL_S)[0].endswith("restarted")
+    assert bridge_watch.run_pass(cfg, "darwin", t0 + 4 * bridge_watch.INTERVAL_S) == []
+    assert len(seen["release"]) == 2
 
 
 def test_bridge_watch_keeps_the_owed_restart_when_the_restart_is_refused(tmp_path, monkeypatch):
-    # cells: owed-restart-refused-stays-owed, restarted-on-a-later-pass, then-spared-as-slow
+    # cells: owed-restart-refused-stays-owed, restarted-on-a-later-pass, persistent-failure-paced
     from ttp import bridge, bridge_watch
     mixed = "up 2301\ndown 2302\nttp-watch-done\n"
     cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", [mixed] * 40)
@@ -3156,7 +3199,7 @@ def test_bridge_watch_keeps_the_owed_restart_when_the_restart_is_refused(tmp_pat
         {"name": "build-b", "target": "build-b.example.com", "port": 2302}]}}}}})
     off = {"build-b.example.com"}
     monkeypatch.setattr(bridge_watch, "dest_answers", lambda d: d["target"] not in off)
-    said = ["restart refused: service not loaded", "restarted"]
+    said = ["restart refused: service not loaded", "restarted", "restarted"]
     monkeypatch.setattr(bridge_watch, "restart", lambda t, platform: said.pop(0))
     t0, step = 1_000_000.0, bridge_watch.INTERVAL_S
     bridge_watch.run_pass(cfg, "darwin", t0)   # the session rebuilt while build-b's host was off
@@ -3167,10 +3210,11 @@ def test_bridge_watch_keeps_the_owed_restart_when_the_restart_is_refused(tmp_pat
     while len(seen["release"]) < 2 and t < t0 + 3600:   # the refused restart is still owed
         bridge_watch.run_pass(cfg, "darwin", t)
         t += step
-    assert len(seen["release"]) == 2 and said == []
-    for i in range(3):   # the restart ran: a still-silent port of the live session is only slow
-        bridge_watch.run_pass(cfg, "darwin", t + i * 4000)
+    assert len(seen["release"]) == 2 and said == ["restarted"]
+    bridge_watch.run_pass(cfg, "darwin", t)   # the second restart's gap is still in force
     assert len(seen["release"]) == 2
+    bridge_watch.run_pass(cfg, "darwin", t + 4000)   # a persistent tunnel failure is reopened after backoff
+    assert len(seen["release"]) == 3 and said == []
 
 
 def test_bridge_watch_keeps_the_owed_restart_through_the_restart_gap(tmp_path, monkeypatch):
@@ -3253,6 +3297,19 @@ def test_bridge_watch_dest_answers_by_the_route_the_relay_takes(monkeypatch):
     calls = []
 
     class Conn:
+        def __init__(self, chunks):
+            self.chunks = list(chunks)
+
+        def settimeout(self, timeout):
+            calls.append(("read timeout", timeout))
+
+        def recv(self, limit):
+            calls.append(("read", limit))
+            chunk = self.chunks.pop(0) if self.chunks else b""
+            if isinstance(chunk, Exception):
+                raise chunk
+            return chunk
+
         def close(self):
             calls.append("closed")
 
@@ -3260,13 +3317,25 @@ def test_bridge_watch_dest_answers_by_the_route_the_relay_takes(monkeypatch):
         calls.append((host, iface, port, timeout))
         if host == "h2":
             raise OSError("no route")
-        return Conn()
+        if host in ("h4", "h5", "h6"):
+            payload = b"HTTP/1.1 400\r\n" if host == "h4" else TimeoutError("no banner") if host == "h6" else b""
+            return Conn([payload])
+        return Conn([b"SSH-2.", b"0-OpenSSH\r\n"])
 
     monkeypatch.setattr(bridge_relay, "bound_connect", bound)
     assert bridge_watch.dest_answers({"target": "h1", "interface": ""})   # a bounded lookup, no interface
     assert not bridge_watch.dest_answers({"target": "h2", "interface": "en9"})
     assert bridge_watch.dest_answers({"target": "h3", "to": 8022, "interface": ""})   # a watch entry's target port
-    assert calls == [("h1", "", 22, 5), "closed", ("h2", "en9", 22, 5), ("h3", "", 8022, 5), "closed"]
+    assert not bridge_watch.dest_answers({"target": "h4", "interface": ""})   # TCP data that is not an SSH banner
+    assert not bridge_watch.dest_answers({"target": "h5", "interface": ""})   # a listener that closes without a banner
+    assert not bridge_watch.dest_answers({"target": "h6", "interface": ""})   # a bounded banner read times out
+    assert calls == [
+        ("h1", "", 22, 5), ("read timeout", 5), ("read", 64), ("read", 64), "closed",
+        ("h2", "en9", 22, 5),
+        ("h3", "", 8022, 5), ("read timeout", 5), ("read", 64), ("read", 64), "closed",
+        ("h4", "", 22, 5), ("read timeout", 5), ("read", 64), "closed",
+        ("h5", "", 22, 5), ("read timeout", 5), ("read", 64), "closed",
+        ("h6", "", 22, 5), ("read timeout", 5), ("read", 64), "closed"]
 
 def test_bridge_watch_resolves_a_destination_within_a_bound_before_probing_it(monkeypatch):
     # cells: resolve-ok, resolve-refused, resolve-bounded
@@ -3296,44 +3365,36 @@ def test_bridge_watch_never_probes_a_forward_whose_destination_does_not_resolve(
     out = bridge_watch.run_pass(cfg, "linux", 1_000_000.0)
     assert "2400" not in seen["box"][0]   # the port is never probed on the box
     assert asked == []                     # nor its destination: nothing connects to either end
-    assert len(out) == 1 and "destination does not answer" in out[0] and "nothing restarted" in out[0]
+    assert len(out) == 1 and "far side unreachable from the bridge" in out[0] and "nothing restarted" in out[0]
     assert seen["release"] == [] and not any("restart" in c for c in seen["run"])
     assert bridge_watch.run_pass(cfg, "linux", 1_050_000.0) == []   # logged once per state change
 
 
-def test_bridge_watch_check_tells_a_byte_from_silence_from_no_listener(tmp_path):
-    # cells: check-up, check-down, check-none, check-parallel, check-took
-    import re
+def test_bridge_watch_check_distinguishes_a_banner_silence_and_no_listener_with_stubs(tmp_path, monkeypatch):
+    # cells: check-up, check-non-banner-down, check-eof-down, check-none, check-done
+    import os
     import shutil
-    import socket
     import subprocess
-    import threading
-    import time
-    import pytest
     from ttp import bridge_watch
-    if not (shutil.which("bash") and shutil.which("timeout")):
-        pytest.skip("no bash or timeout here")
-    talk, closed, quiet = socket.socket(), socket.socket(), [socket.socket() for _ in range(10)]
-    try:
-        for sk in (talk, closed, *quiet):
-            sk.bind(("127.0.0.1", 0))
-        for sk in (talk, *quiet):
-            sk.listen(4)
-        up, none, down = talk.getsockname()[1], closed.getsockname()[1], [sk.getsockname()[1] for sk in quiet]
-        closed.close()
-        threading.Thread(target=lambda: talk.accept()[0].sendall(b"SSH-2.0"), daemon=True).start()
-        t = time.monotonic()
-        r = subprocess.run(["sh", "-c", bridge_watch.CHECK, "x", "6", *map(str, [up, *down, none])], capture_output=True,
-                           text=True, timeout=30)
-        took = time.monotonic() - t
-        lines = r.stdout.splitlines()
-        assert lines[-1] == "ttp-watch-done" and sorted(lines[:-2]) == sorted(
-            [f"up {up}", f"none {none}", *(f"down {p}" for p in down)]), r.stdout
-        assert re.fullmatch(r"ttp-watch-took \d+", lines[-2]) and 5500 <= int(lines[-2].split()[1]) < 12000   # the probes' own time
-        assert took < 15   # ten silent ports take one probe's 6 s, far inside the box login's 40 s, not 60 s
-    finally:
-        for sk in (talk, closed, *quiet):
-            sk.close()
+    fake = tmp_path / "bin" / "bash"
+    fake.parent.mkdir()
+    fake.write_text("""#!/bin/sh
+case "$4" in
+  2301) printf 'SSH-2.'; printf '0-OpenSSH\r\n' ;;
+  2302) exit 1 ;;   # the real probe prints nothing when the data is not an SSH banner
+  2303) exit 0 ;;
+  2304) exit 7 ;;
+esac
+""")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake.parent) + os.pathsep + os.environ["PATH"])
+    assert shutil.which("bash") == str(fake)
+    r = subprocess.run(["sh", "-c", bridge_watch.CHECK, "x", "6", "2301", "2302", "2303", "2304"],
+                       capture_output=True, text=True, timeout=10)
+    lines = r.stdout.splitlines()
+    assert r.returncode == 0 and lines[-1] == "ttp-watch-done"
+    assert sorted(lines[:-2]) == ["down 2302", "down 2303", "none 2304", "up 2301"]
+    assert lines[-2].startswith("ttp-watch-took ")
 
 
 def test_bridge_watch_resets_a_failed_systemd_unit_before_restarting_it(tmp_path, monkeypatch):
@@ -3439,7 +3500,7 @@ def test_bridge_watch_hand_made_service_with_a_target_heals_only_when_the_target
     out = bridge_watch.run_pass(cfg, "linux", t0)
     assert asked == [{"target": "host-9.example.com", "to": 8022, "interface": "en9"}]
     assert seen["release"] == [] and not any("restart" in c for c in seen["run"])
-    assert len(out) == 1 and "destination does not answer" in out[0]
+    assert len(out) == 1 and "far side unreachable from the bridge" in out[0]
     assert bridge_watch.run_pass(cfg, "linux", t0 + 60) == [] and seen["release"] == []   # logged once
     cfg, seen = _watch_env(tmp_path / "b", monkeypatch, "linux", [down, down], watch=watch, agents=False)
     monkeypatch.setattr(bridge_watch, "dest_answers", lambda d: True)

@@ -165,6 +165,19 @@ def bound_connect(host: str, iface: str, port: int = 22, timeout: float | None =
     raise err
 
 
+def banner_ok(s: socket.socket, timeout: float = 5, limit: int = 255) -> bool:
+    """Whether a connected socket delivers an SSH identification line within the bounds."""
+    s.settimeout(timeout)
+    data = bytearray()
+    while len(data) < limit and b"\n" not in data:
+        chunk = s.recv(min(64, limit - len(data)))
+        if not chunk:
+            break
+        data.extend(chunk)
+    line = bytes(data).split(b"\n", 1)[0].rstrip(b"\r")
+    return re.fullmatch(rb"SSH-(?:2\.0|1\.99)-[^\r\n]+", line) is not None
+
+
 def keepalive(s: socket.socket, platform: str | None = None) -> None:
     """Short TCP keepalive probes, each option only where the platform has it (never fails)."""
     idle_opt = getattr(socket, "TCP_KEEPIDLE", None)
