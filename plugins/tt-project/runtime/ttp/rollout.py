@@ -1026,7 +1026,7 @@ def rearm_refusal(a) -> tuple[str, dict]:
     PROJECT may be a `PROJECT:MODEL` member key (one rolled-back alternate model): the project part must be
     registered here and a model flag's replay must have used that MODEL. Unfreezing a whole flag, rings,
     waves and promotion stay with the user. An already-on glm_work project at a narrower scope may widen to
-    all on the same evidence, with the replay newer than that narrowing."""
+    all on the same evidence, with a graded bench slice as the replay, newer than that narrowing."""
     project = (a.value or "").strip()
     name, _, model = project.partition(":")
     fix, replay = getattr(a, "fix", None), (getattr(a, "replay", "") or "").strip()
@@ -1067,6 +1067,9 @@ def rearm_refusal(a) -> tuple[str, dict]:
     why, replay_file = rearm_replay(replay, target, p, not_before, tid)
     if why:
         return why, {}
+    if widening and not _replay_slice(_read_replay(replay_file)):
+        return (f"a scope widening needs a graded bench slice as its replay (k, n, bar and Claude's counts); "
+                f"{replay_file} has none"), {}
     if FLAGS[a.target].get("arm"):     # a flag routing work to a model: the replay must use a live one
         why, model_note = rearm_replay_model(target, p, replay_file, model, a.target)
     else:
@@ -1256,6 +1259,11 @@ def rearm_replay(ref: str, target, p, not_before: float = 0.0, fix: Any = None) 
         if not PERCENT * cut["k"] >= cut["bar"] * cut["n"]:
             return (f"no passing replay: {ref} did not pass ({cut['k']}/{cut['n']} is below its bar "
                     f"{cut['bar']}; read {path})"), ""
+        from . import glmshare, project as project_mod
+        margin = glmshare.settings(project_mod.layered(target.raw_config()))["rollback_pts"]
+        if PERCENT * cut["k"] * base["n"] < (PERCENT * base["k"] - margin * base["n"]) * cut["n"]:
+            return (f"no passing replay: {ref} is more than the rollback margin of {margin:g} points below Claude "
+                    f"({cut['k']}/{cut['n']} against {base['k']}/{base['n']}; read {path})"), ""
         status = "done"
     ended = path.stat().st_mtime
     owner, run_id = _rearm_replay_owner(path, target, p)

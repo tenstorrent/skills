@@ -2400,8 +2400,8 @@ def _glm_work_scope_setup(env, monkeypatch, capsys, dated=True):
     return p, target, fix
 
 
-def _glm_work_scope_replay(path, status=None, n=12):
-    data = {"class": "single_defect", "k": n, "n": n, "bar": 0.0, "model": "model-b",
+def _glm_work_scope_replay(path, status=None, n=12, k=None):
+    data = {"class": "single_defect", "k": n if k is None else k, "n": n, "bar": 0.0, "model": "model-b",
             "claude": {"k": 1, "n": 6}}
     if status:
         data = {"status": status, "summary": "the replay", "replay_model": "model-b"}
@@ -2450,7 +2450,8 @@ def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(
     ("missing", "carries its evidence"), ("small", "1 graded alternate cells (need 12)"),
     ("failed", "did not pass"), ("own_off", "not rolled back"),
     ("undated", "narrowed scope has no arm timestamp"), ("stale", "finished before the rollback"),
-    ("own_scope", "which a re-arm does not override"), ("account_scope", "which a re-arm does not override")])
+    ("own_scope", "which a re-arm does not override"), ("account_scope", "which a re-arm does not override"),
+    ("plain_done", "needs a graded bench slice"), ("margin", "more than the rollback margin of 15 points")])
 def test_a_scope_widening_refuses_replay_evidence_that_does_not_meet_the_rearm_bar(
         env, monkeypatch, capsys, tmp_path, kind, expected):
     from ttp import project, rollout
@@ -2463,8 +2464,9 @@ def test_a_scope_widening_refuses_replay_evidence_that_does_not_meet_the_rearm_b
         project.set_account_setting("route.glm_work", {"on": True, "model": "model-b", "scope": "single_defect"})
     args = ["arm", "glm_work", target.name, "--fix", str(fix), "--scope", "all"]
     if kind != "missing":
-        replay = _glm_work_scope_replay(tmp_path / "result.json", status="failed" if kind == "failed" else None,
-                                        n=1 if kind == "small" else 12)
+        status = {"failed": "failed", "plain_done": "done"}.get(kind)
+        replay = _glm_work_scope_replay(tmp_path / "result.json", status=status, n=1 if kind == "small" else 12,
+                                        k=0 if kind == "margin" else None)
         args += ["--replay", replay]
         if kind == "stale":
             os.utime(replay, (0, 0))
