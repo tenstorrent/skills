@@ -12905,8 +12905,8 @@ def test_the_push_priority_slot_counts_against_a_fixed_test_project_max(env, mon
 
 
 def test_a_push_checks_slot_shows_as_running_not_as_not_running_yet(env, monkeypatch):
-    """A push or post-landing run's lane holder is marked running once it holds its slot: status says so (and
-    the hang check can judge it) instead of 'not running yet: waits on no host queue' for as long as it runs."""
+    """A push or post-landing run's lane holder is marked running once it holds its slot: status says so
+    (with its child processes) instead of 'not running yet: waits on no host queue' for as long as it runs."""
     from ttp import checklane, locks, push, testslots
     p = make(env)
     monkeypatch.setenv("TTP_TEST_PROJECT_MAX", "1")
@@ -12916,7 +12916,7 @@ def test_a_push_checks_slot_shows_as_running_not_as_not_running_yet(env, monkeyp
         (lane,) = testslots.project_held(p.name)
         taken, rec = locks.slot_taken(lane)
         assert taken
-        assert isinstance(rec.get("run_since"), float), rec
+        assert isinstance(rec.get("run_since"), float) and rec.get("cap_s") == 0, rec
         text = checklane.holder_text(rec, time.time() + 60)
         assert "running 1 min" in text and "not running yet" not in text, text
     finally:
