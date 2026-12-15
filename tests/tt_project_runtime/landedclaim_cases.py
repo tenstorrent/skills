@@ -44,6 +44,12 @@ def test_a_named_commit_is_landed_and_live_while_its_task_is_still_pushing(env, 
     # With no commit named, the existing task-status fallback still applies.
     text = f"Task #{tid}'s fix landed."
     assert claimcheck.check(p, text)[1] == [(text, f"#{tid} is pushing")]
+    for text in (f"Task #{tid}'s fix landed as {head[:10]}, but is not live yet.",
+                 f"Task #{tid}'s fix landed as {head[:10]} and will be live soon."):
+        assert claimcheck.check(p, text) == (text, [], 0), text
+    from ttp import coordinator as coord
+    coord.apply(p, [{"type": "reply", "text": "The service is live.", "chat": "c1"}], turn=1)
+    assert p.db.one("SELECT text FROM messages WHERE direction='out'")["text"] == "The service is live."
 
 
 def test_a_named_commit_off_the_push_branch_is_false_even_when_the_task_is_done(env, monkeypatch):
@@ -75,6 +81,24 @@ def test_a_task_landing_record_can_supersede_the_named_commit(env, monkeypatch):
     p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?)",
            (tid, old, head, time.time()))
     text = f"Task #{tid}'s fix is live on 1.2.3 (landed as commit {old[:10]})."
+    assert claimcheck.check(p, text) == (text, [], 0)
+    _commit(other, "unrelated.txt", "unrelated\n")
+    unrelated = _git_out(other, "rev-parse", "HEAD")
+    _git_out(p.root, "fetch", "-q", str(other), f"{unrelated}:refs/heads/unrelated")
+    text = f"Task #{tid}'s fix landed as commit {unrelated[:10]}."
+    assert claimcheck.check(p, text)[1] == [(
+        text, f"{unrelated[:10]} is not on the push branch: {unrelated[:10]} is not on origin/proj yet")]
+
+
+def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monkeypatch):
+    from ttp import claimcheck
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    _commit(repo, "remote.txt", "remote\n")
+    remote = _git_out(repo, "rev-parse", "HEAD")
+    _git_out(repo, "push", "-q", "origin", "HEAD:proj")
+    _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
+    assert _git_out(repo, "rev-parse", "origin/proj") != remote
+    text = f"Task #{tid}'s fix landed as commit {remote[:10]}."
     assert claimcheck.check(p, text) == (text, [], 0)
 
 
