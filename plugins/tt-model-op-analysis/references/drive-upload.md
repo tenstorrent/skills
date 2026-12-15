@@ -25,7 +25,8 @@ configurability settings and each status count. Never assemble a tab's values by
    subfolder named after the model if the user wants one. With a `drive_url`, say which
    spreadsheet will be refreshed and skip the folder.
 2. One spreadsheet per run. Without a `drive_url` in `run.json`, create one named
-   `<Model> kernel op analysis (<impl-slug> on <source>, <sha7>)`; its first tab has id 0. With a
+   `<Model> kernel op analysis (<impl-slug> on <source>, <sha7>)`, with `<source> <grid size>`
+   on a reduced core grid (`p100 2x1`); its first tab has id 0. With a
    `drive_url` (a destination or measurement was added since the last upload), reuse that
    spreadsheet: read its tabs, and in the batch of step 3 first delete every tab but the first
    and clear the first (`updateCells` on its whole range with `fields: "*"`).

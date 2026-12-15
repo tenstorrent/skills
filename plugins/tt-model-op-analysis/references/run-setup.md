@@ -28,6 +28,11 @@ whole configuration in one message.
    from `<plugin-root>/references/targets.md` with each one's one-line question; recommend the
    probed local device's profile, since only it can be measured here, and say which profiles have
    no local device (static analysis only) or need TTsim.
+   Then ask for the core grid: the profiles' full grids (recommended by default), or one reduced
+   worker grid for every target (`targets.md`, "Reduced core grid"). Recommend a reduced grid when
+   the user names one, or when the destination runs on a small grid and the model picks its plan
+   from the device grid. A reduced grid fixes `core_grid` in `run.json`, with the source profile's
+   override now and each destination profile's override when that destination is added.
 3. Ask which model to analyse. Do no model-specific discovery before the answer. Then ask for the
    output root (or state the configured one) and list the model's runs with
    `python3 <plugin-root>/scripts/runs.py list <root> <model>`: implementation, source profile,
@@ -49,7 +54,7 @@ whole configuration in one message.
 6. Rank the whole-model (end-to-end) test candidates of the chosen implementation directory for the
    chosen source. Recommend the best candidate with a concrete reason, then ask which test to use.
    Measurements rerun this same test.
-7. If a run with this identity (model, implementation, entry test, source, commit) already exists,
+7. If a run with this identity (model, implementation, entry test, source, core grid, commit) already exists,
    say so and continue it; never trace it again.
 8. Search the open tt-metal issues that report the entry test failing, in any build or on any
    profile: `gh issue list --repo tenstorrent/tt-metal --state open --search "<model> in:title,body"`,
@@ -218,12 +223,15 @@ the run notes so a later comparison can detect a stale or divergent pin.
 
 Root: current working directory unless the user names one; never inside the tt-metal checkout.
 
-- Run: `<root>/op-analysis/<model>/<impl-slug>/<source>/<sha7>/`. `impl-slug` is the
+- Run: `<root>/op-analysis/<model>/<impl-slug>/<source>/<sha7>/`, or
+  `<root>/op-analysis/<model>/<impl-slug>/<source>-<grid size>/<sha7>/` (`p100-2x1`) on a reduced
+  core grid. `impl-slug` is the
   implementation module's directory name, or its parent's name when that directory is `tt`
   (`ttnn_resnet`, `quasar`). One directory holds the source trace, every destination and every
   measurement of that run.
-- Identity: model, implementation module, entry test, source profile and `tt_metal_commit`. The
-  same model, implementation and source on another commit is a new run. There is no overwrite or
+- Identity: model, implementation module, entry test, source profile, core grid and
+  `tt_metal_commit`. The same model, implementation and source on another commit or another core
+  grid is a new run. There is no overwrite or
   merge: a run with the same identity is continued.
 
 `run.json` fields:
@@ -235,6 +243,11 @@ Root: current working directory unless the user names one; never inside the tt-m
  "date": "YYYY-MM-DD", "drive_url": null, "entry_test_passes": {},
  "entry_test_ci": {"value": "yes", "evidence": "tests/pipeline_reorg/models.yaml: resnet50 (skus p150)"}}
 ```
+
+`core_grid`, written at setup only for a reduced grid (`targets.md`, "Reduced core grid"):
+`{"size": "2x1", "override": {"p100": "1,0", "quasar": "3,2"}}`, one
+`TT_METAL_CORE_GRID_OVERRIDE_TODEPRECATE` end coordinate per profile the run's targets use. Absent,
+every target runs on its full grid.
 
 `entry_test_ci`, written at setup: whether a CI workflow or pipeline list runs the entry test on the
 source profile at the pinned commit. `value` is `yes` or `no`; `evidence` names the workflow or

@@ -20,6 +20,26 @@ SOURCE_TARGETS = PROFILES
 LAUNCH_PROFILES = ("p100", "p150", "n150", "n300-1chip")
 TARGET_PROFILE = {t: t for t in PROFILES} | {"quasar-bf16": "quasar"}
 
+# run.json `core_grid` pins every target of a run to one reduced worker grid, so the source run and
+# the destination take the same grid-dependent branches: {"size": "2x1", "override": {profile: "x,y"}}.
+# The override is TT_METAL_CORE_GRID_OVERRIDE_TODEPRECATE: the inclusive end coordinate, which
+# core_descriptor.cpp counts from the start of compute_with_storage_grid_range, so the same size
+# needs a different value per architecture (Blackhole starts at [0, 0], Quasar's 8x4 at [2, 2]).
+CORE_GRID_KEY = "core_grid"
+GRID_SIZE = re.compile(r"(\d+)x(\d+)")
+GRID_END = re.compile(r"\d+,\s*\d+")
+
+
+def core_grid_size(run: dict) -> str:
+    """The run's reduced grid (`2x1`), or "" when every target uses its full grid."""
+    grid = run.get(CORE_GRID_KEY)
+    return grid.get("size", "") if isinstance(grid, dict) else ""
+
+
+def target_label(target: str, grid: str = "") -> str:
+    base = TARGET_LABELS.get(target, target)
+    return f"{base}, {grid} grid" if grid else base
+
 STATUS_VALUES = ("✅", "⚠️", "❌", "n/a")
 CONFIDENCE_VALUES = ("verified", "unverified")
 # How the sheet shows `confidence`: whether the code alone fixes the factory a call selects.
@@ -283,10 +303,10 @@ FIELD_WIDTHS = {
 DEFAULT_WIDTH = 160
 
 
-def display_header(column: str) -> str:
+def display_header(column: str, grid: str = "") -> str:
     if ":" in column:
         target, field = column.split(":", 1)
-        return f"{TARGET_LABELS.get(target, target)}: {TARGET_FIELD_LABELS.get(field, field.replace('_', ' '))}"
+        return f"{target_label(target, grid)}: {TARGET_FIELD_LABELS.get(field, field.replace('_', ' '))}"
     if column != column.lower():
         # Already a display name (the elfray cache columns).
         return column

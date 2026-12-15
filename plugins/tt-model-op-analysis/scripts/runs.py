@@ -9,6 +9,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import measurements  # noqa: E402
+from opa_schema import core_grid_size  # noqa: E402
 from validate_static import validate  # noqa: E402
 
 
@@ -39,7 +40,8 @@ def _entry(run_dir: pathlib.Path, run: dict) -> dict:
     entry = {"path": str(run_dir), "implementation": "", "source": run.get("source", ""),
              "commit": run.get("tt_metal_commit", "")[:7], "date": run.get("date", ""),
              "destinations": run.get("destinations") if isinstance(run.get("destinations"), list) else [],
-             "static": "", "measurements": [], "drive_url": run.get("drive_url") or ""}
+             "static": "", "measurements": [], "drive_url": run.get("drive_url") or "",
+             "grid": core_grid_size(run)}
     # Runs from plugin 0.3.0 and older (a `targets` list or a single `destination`) are listed
     # but cannot be extended.
     if "source" not in run or "destination" in run:
@@ -81,7 +83,7 @@ def main() -> int:
             print(f"{n}. {r['path']} (old format; cannot be extended)")
             continue
         pending = [m["item"] for m in r["measurements"] if m["state"] != "done"]
-        print(f"{n}. {r['implementation']} on {r['source']} @ {r['commit']} ({r['date']}): static {r['static']}; "
+        print(f"{n}. {r['implementation']} on {r['source']}{', ' + r['grid'] + ' grid' if r['grid'] else ''} @ {r['commit']} ({r['date']}): static {r['static']}; "
               f"destinations {', '.join(r['destinations']) or 'none'}; "
               f"measurements pending: {', '.join(pending) or 'none'}; "
               f"{'uploaded: ' + r['drive_url'] if r['drive_url'] else 'not uploaded'}")

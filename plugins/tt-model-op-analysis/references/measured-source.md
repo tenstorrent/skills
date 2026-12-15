@@ -53,6 +53,9 @@ another host, or open the cache in the extension ("Cache API Analyzer: Analyze a
 2. Probe the device: `python3 <plugin-root>/scripts/probe_device.py` through `tt-device-mcp`. The
    probed architecture and grid must equal the run's source profile in `run.json`; if the broker is
    unavailable, show the command and ask the user to run it in the built tt-metal environment.
+   On a reduced-grid run, probe again with the source profile's override
+   (`TT_METAL_CORE_GRID_OVERRIDE_TODEPRECATE=<core_grid.override[source]>`) and check that
+   `compute_grid` reports the run's size; every device run below sets the same variable.
 3. For `source:cache`, ask where the kernel cache goes: an empty directory outside the run
    directory (a cache holds hundreds of MB to GB). Recommend a per-run directory inside the
    existing tt-metal checkout's already-ignored cache tree at

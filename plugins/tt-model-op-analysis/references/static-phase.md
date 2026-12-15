@@ -6,7 +6,8 @@ Reads code only; never touches a device. Every count must survive
 ## Steps
 
 1. **Source and blocks.** Load `<plugin-root>/references/targets.md`, confirm the source profile's
-   values at the pinned SHA, and add `kind` (`static`), `destinations` (empty) and
+   values at the pinned SHA (on a reduced-grid run, the grid and every value derived from it at
+   the reduced size), and add `kind` (`static`), `destinations` (empty) and
    `profile_values` to the `run.json` written at setup, and `entry_test_passes` (`{}`) only when
    it is absent. Never overwrite what the preflight recorded (`entry_test_passes`,
    `entry_test_failure`, `graph_capture`, `kernel_cache`, `measurements`; run-setup.md, "Entry
@@ -105,6 +106,10 @@ listing every choice but the source, likely ones first: `p100`, `p150`, `n150`, 
 `quasar` (the code as written, on Quasar: block-float dtypes and mainline calls stay as they are) and,
 for a non-Quasar source, `quasar-bf16` (a BF16 projection: block-float dtypes become BF16 and
 mainline calls use their Quasar forks).
+
+On a reduced-grid run (`run.json` `core_grid`), add the destination profile's override to
+`core_grid.override` before its columns (`targets.md`, "Reduced core grid"); the destination is
+judged on that grid.
 
 A destination is always a projection of the source rows: one to one (the other profile, or `quasar`
 with the code as written) or with the BF16 change (`quasar-bf16`). Each row's kernel op, with the

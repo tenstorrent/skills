@@ -15,7 +15,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from opa_schema import (  # noqa: E402
     ALWAYS, BUILD_TYPES, CALL_SITE, CALL_TRACE_COLUMNS, CI_KEY, CI_VALUES, CONFIDENCE_VALUES, CONFIG_KEYS, CONFIG_VALUES,
-    GRID_KEYWORDS,
+    CORE_GRID_KEY, GRID_END, GRID_KEYWORDS, GRID_SIZE, TARGET_PROFILE,
     latest_entry_failure, HOST_OP_VALUES, HOST_OPS_COLUMNS, LAUNCH_PROFILES,
     LEGACY_RESULTS, NOT_CHECKED, NOT_TRACED, OP_SUPPORT_VALUES, ORIGIN_VALUES, PORT_BLOCKERS_COLUMNS, RESULT_STATUS, ROW_PREFIX,
     SOURCE_TARGETS, STATUS_VALUES, TARGETS, TEST_RESULT_VALUES, TEST_TARGETS, device_op_support_columns, op_key,
@@ -68,7 +68,23 @@ def _targets(run: dict, errors: list[str]) -> tuple[str, list[str]]:
         errors.append("run.json: destinations repeat")
     if not isinstance(run.get("stage_blocks"), list) or not run["stage_blocks"]:
         errors.append("run.json: stage_blocks must list the model's block names")
+    if CORE_GRID_KEY in run:
+        _check_core_grid(run[CORE_GRID_KEY], (source, *destinations), errors)
     return source, destinations
+
+
+def _check_core_grid(grid, targets: tuple[str, ...], errors: list[str]) -> None:
+    if not isinstance(grid, dict) or not GRID_SIZE.fullmatch(str(grid.get("size", ""))):
+        errors.append(f"run.json: {CORE_GRID_KEY} needs a size like '2x1'")
+        return
+    override = grid.get("override")
+    if not isinstance(override, dict):
+        errors.append(f"run.json: {CORE_GRID_KEY} needs an override per profile")
+        return
+    # Every target runs on the reduced grid, so each profile a target runs on needs its own end coordinate.
+    for profile in sorted({TARGET_PROFILE.get(t, t) for t in targets}):
+        if not GRID_END.fullmatch(str(override.get(profile, ""))):
+            errors.append(f"run.json: {CORE_GRID_KEY} override for {profile} must be an end coordinate like '1,0'")
 
 
 def _check_ids(name: str, rows: list[dict], errors: list[str]) -> None:

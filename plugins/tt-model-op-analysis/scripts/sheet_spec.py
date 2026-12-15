@@ -30,10 +30,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from sheet_notes import AGENT_NOTE, CI_NOTE, CONFIDENCE_NOTE, E2E_NOTE, ISSUES_NOTE, METHOD_NOTES, STATUS_NOTES, column_note, tab_description  # noqa: E402
 from opa_schema import (  # noqa: E402
     ALWAYS, CALL_SITE, CALL_TRACE_TAB, CI_KEY, ci_job, LLK_GAPS_TAB, CONFIDENCE_DISPLAY, DEVICE_OPS_TAB, GRID_KEYWORDS,
-    KERNEL_OPS_TAB, LAUNCH_PROFILES, METHOD_ITEMS, METHOD_LABELS, NOT_CHECKED, NOT_TRACED, OP_SUPPORT_LABELS, OP_TABLE_TAB,
+    CORE_GRID_KEY, KERNEL_OPS_TAB, LAUNCH_PROFILES, METHOD_ITEMS, METHOD_LABELS, NOT_CHECKED, NOT_TRACED, OP_SUPPORT_LABELS, OP_TABLE_TAB,
     ROW_PREFIX, SHEET_TABS, SOURCE_METHODS, STATUS_COUNT_FIELDS, STATUS_VALUES,
-    TAB_METHOD, TARGET_LABELS, TEST_TARGETS, TTSIM_TESTS_TAB, column_width, confidence, display_header,
-    build_label, latest_entry_failure, methods_used, read_csv, read_header, run_targets, split_evidence,
+    TAB_METHOD, TEST_TARGETS, target_label, TTSIM_TESTS_TAB, column_width, confidence, display_header,
+    build_label, core_grid_size, latest_entry_failure, methods_used, read_csv, read_header, run_targets, split_evidence,
 )
 
 HEADER_GREY = {"red": 0.9, "green": 0.9, "blue": 0.9}
@@ -95,8 +95,12 @@ def short_op(device_op: str) -> str:
     return device_op.removeprefix("ttnn::")
 
 
+# The run's reduced grid, set by spec(): every target of the run runs on it, so every label names it.
+GRID = ""
+
+
 def label(target: str) -> str:
-    return TARGET_LABELS.get(target, target)
+    return target_label(target, GRID)
 
 
 CONFIDENCE_TEXT = {
@@ -163,10 +167,10 @@ def op_table_view(rows: list[dict], header: list[str], targets: tuple[str, ...])
         if len(rows) > 1 and len(values) == 1 and field(column) not in KEPT_FIELDS and column != MERGED:
             text = values.pop()
             if text:
-                constant.append((display_header(column), view_text(column, text)))
+                constant.append((display_header(column, GRID), view_text(column, text)))
             continue
         columns.append(column)
-    headers = [MERGED_HEADER if c == MERGED else display_header(c) for c in columns]
+    headers = [MERGED_HEADER if c == MERGED else display_header(c, GRID) for c in columns]
     values = [headers] + [[cell(view_text(c, raw(r, c))) for c in columns] for r in rows]
     widths = [300 if c == MERGED else column_width(c) for c in columns]
     tab = new_tab(OP_TABLE_TAB, "op_table.csv", values, widths)
@@ -389,7 +393,7 @@ def csv_value(column: str, row: dict, source: str) -> str:
 
 def csv_view(path: pathlib.Path, title: str) -> dict:
     columns = read_header(path)
-    values = [[display_header(c) for c in columns]]
+    values = [[display_header(c, GRID) for c in columns]]
     values += [[cell(csv_value(c, r, path.name)) for c in columns] for r in read_csv(path)]
     tab = new_tab(title, path.name, values, [column_width(c) for c in columns])
     tab["notes"] = [column_note(title, c) for c in columns]
@@ -696,6 +700,16 @@ def config_notes(run: dict) -> dict[str, str]:
             "Configurable layer count": layer_note}
 
 
+def core_grid_state(run: dict) -> str:
+    """Empty for a full-grid run, so Info leaves the row out."""
+    size = core_grid_size(run)
+    if not size:
+        return ""
+    ends = ", ".join(f"{p} {end}" for p, end in run[CORE_GRID_KEY].get("override", {}).items())
+    return (f"{size} worker grid on every target, set with TT_METAL_CORE_GRID_OVERRIDE_TODEPRECATE "
+            f"(inclusive end coordinate: {ends})")
+
+
 def info_view(run_dir: pathlib.Path, run: dict, targets: tuple[str, ...], op_columns: list[str],
               constant: list[tuple[str, str]], ops: list[dict]):
     source, destinations = targets[0], targets[1:]
@@ -713,7 +727,8 @@ def info_view(run_dir: pathlib.Path, run: dict, targets: tuple[str, ...], op_col
     meta = [("Model", run.get("model")), ("Implementation", run.get("implementation")),
             ("Entry test", run.get("test")), ("Entry test in CI", run.get("test") and ci_state(run, source)),
             ("Source", label(source)),
-            ("Destinations", ", ".join(label(d) for d in destinations)), ("tt-metal commit", commit),
+            ("Destinations", ", ".join(label(d) for d in destinations)), ("Core grid", core_grid_state(run)),
+            ("tt-metal commit", commit),
             ("TTsim commit", run.get("ttsim_commit")), ("Analysed by", analysed_by_state(run))]
     rows += [[name, cell(str(v))] for name, v in meta if v]
 
@@ -849,7 +864,9 @@ def _bold(sheet_id: int, row: int, columns: int, grey: bool) -> dict:
 
 
 def spec(run_dir: pathlib.Path, info_id: int = 0, first_id: int = 1, max_tab_kb: int = 300) -> dict:
+    global GRID
     run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    GRID = core_grid_size(run)
     source, destinations = run_targets(run)
     targets = (source, *destinations)
     ops = read_csv(run_dir / "op_table.csv")

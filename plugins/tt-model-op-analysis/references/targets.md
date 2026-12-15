@@ -57,8 +57,26 @@ profile. Common ones:
 - Hardcoded `CoreGrid(...)` / `CoreCoord(...)` larger than a profile grid: record the value in
   `grid_dependency` and, for a destination, in `port_blockers.csv`.
 
-## Quasar grid override (measured mode, informational)
+## Reduced core grid
 
-`TT_METAL_CORE_GRID_OVERRIDE_TODEPRECATE` takes the inclusive END coordinate `[x, y]`, not a size.
-The 8x4 descriptor starts at `[2, 2]`, so `"3, 2"` gives a 2x1 grid. Always confirm the grid the
-device reports after the run.
+A run can pin every target to one reduced worker grid (`run.json` `core_grid`, set at setup):
+`{"size": "2x1", "override": {"p100": "1,0", "quasar": "3,2"}}`. Use it when the model picks its
+memory plan from the device grid and the destination runs on a small grid: on the full grid the
+source would take a branch the destination never takes, and every destination status would judge
+launches that do not happen there.
+
+- `TT_METAL_CORE_GRID_OVERRIDE_TODEPRECATE` takes the inclusive end coordinate `x,y`, not a size,
+  counted from `compute_with_storage_grid_range.start` in the profile's core descriptor
+  (`tt_metal/core_descriptors/<arch>.yaml` at the pinned SHA): end = start + (width - 1, height - 1).
+  Blackhole starts at `[0, 0]`, so 2x1 is `1,0`; Quasar's 8x4 starts at `[2, 2]`, so 2x1 is `3,2`.
+  Record one override per profile the run's targets use (`quasar-bf16` uses `quasar`'s).
+- Static analysis evaluates every grid predicate at the reduced size, for the source and every
+  destination (`compute_with_storage_grid_size()` returns the reduced grid).
+- Every device run of the source sets the source profile's override, and the probe and the test
+  log must report the reduced grid.
+- Kernel-op tests on TTsim keep their own grids: the reduced grid is the model's, not the tests'
+  (`ttsim.md`).
+- Launch counts on the reduced grid hold for that grid only. Ops that size their work from free L1
+  (sliced convolutions) can launch a different number of times on another architecture with the
+  same grid, since worker L1 differs (Blackhole 1.5 MiB, Quasar 4 MiB per `worker_l1_size` in the
+  SoC descriptors); say so in `summary.md` when such ops occur.
