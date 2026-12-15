@@ -107,10 +107,10 @@ def test_prerun_uses_the_superseding_commit_before_deciding_to_fetch(env, monkey
     monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: fetches.append(a) or "")
     text = f"Commit {old[:10]} landed."
     act = {"type": "reply", "text": text}
-    claimcheck.prerun(p, [act])
-    assert fetches == [] and "_fetched" not in act
+    fetched = claimcheck.prerun(p, [act])
+    assert fetches == [] and fetched is None and "_fetched" not in act
     with p.db.tx():
-        assert claimcheck.check(p, text, fetched=act.get("_fetched")) == (text, [], 0)
+        assert claimcheck.check(p, text, fetched=fetched) == (text, [], 0)
 
 
 def test_an_unknown_superseding_commit_makes_a_reverted_alternative_unverified(env, monkeypatch):
@@ -138,8 +138,9 @@ def test_a_reverted_commit_is_false_for_a_live_claim_naming_its_revert(env, monk
 
 
 def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monkeypatch):
-    from ttp import claimcheck, pushclaim
+    from ttp import claimcheck, coordinator as coord, pushclaim
     p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    p.set_config("links.repo", "example-org/example-repo")
     _commit(repo, "remote.txt", "remote\n")
     remote = _git_out(repo, "rev-parse", "HEAD")
     _git_out(repo, "push", "-q", "origin", "HEAD:proj")
@@ -149,14 +150,55 @@ def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monk
     assert claimcheck.check(p, text) == (text, [], 0)
     _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
     act = {"type": "reply", "text": text}
-    claimcheck.prerun(p, [act])   # before the finish transaction
+    fetched = claimcheck.prerun(p, [act])   # before the finish transaction
     with p.db.tx():
-        assert claimcheck.check(p, text, fetched=act["_fetched"]) == (text, [], 0)
+        coord.apply(p, [act], fetched=fetched)
+    assert p.db.one("SELECT text FROM messages WHERE direction='out'")
+    assert not p.db.q("SELECT id FROM events WHERE kind=?", (claimcheck.KIND,))
     _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
     monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: "")
-    claimcheck.prerun(p, [act])   # its fetch fails: the stale local ref cannot call the landing false
+    fetched = claimcheck.prerun(p, [act])   # its fetch fails: the stale local ref cannot call the landing false
+    assert fetched == ""
     with p.db.tx():
-        assert claimcheck.check(p, text, fetched=act["_fetched"]) == (text, [], 1)
+        assert claimcheck.check(p, text, fetched=fetched) == (text, [], 1)
+
+
+def test_a_model_fetched_key_cannot_supply_prefetch_evidence(env, monkeypatch):
+    """Only prerun's return feeds apply: an action's own `_fetched` string is ignored."""
+    from ttp import claimcheck, coordinator as coord
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    p.set_config("links.repo", "example-org/example-repo")
+    text = f"Task #{tid}'s fix landed as commit {head[:10]}."
+    act = {"type": "reply", "text": text, "chat": "c1", "_fetched": head}
+    assert claimcheck.prerun(p, [act]) is None   # the named commit is already on the local ref
+    _git_out(repo, "update-ref", "refs/remotes/origin/proj", f"{head}^")
+    with p.db.tx():
+        coord.apply(p, [act])
+    assert p.db.one("SELECT text FROM messages WHERE direction='out'")
+    assert not p.db.q("SELECT id FROM events WHERE kind=?", (claimcheck.KIND,))
+
+
+def test_a_tracking_ref_that_moves_after_the_prefetch_is_unverified(env, monkeypatch):
+    from ttp import claimcheck
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    _commit(repo, "remote.txt", "remote\n")
+    remote = _git_out(repo, "rev-parse", "HEAD")
+    _git_out(repo, "push", "-q", "origin", "HEAD:proj")
+    _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
+    text = f"Task #{tid}'s fix landed as commit {remote[:10]}."
+    fetched = claimcheck.prerun(p, [{"type": "reply", "text": text}])
+    assert fetched == remote
+    _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
+    with p.db.tx():
+        assert claimcheck.check(p, text, fetched=fetched) == (text, [], 1)
+
+
+def test_a_named_landed_commit_without_a_push_branch_is_unverified(env, monkeypatch):
+    from ttp import claimcheck
+    p, _repo, head, tid = _claimcheck_setup(env, monkeypatch, landed=False)
+    p.set_config("delivery.push_branch", "")
+    text = f"Task #{tid}'s fix landed as commit {head[:10]}."
+    assert claimcheck.check(p, text) == (text, [], 1)
 
 
 def test_the_adjective_live_before_a_task_id_keeps_the_claim_about_it_checked(env, monkeypatch):
@@ -204,7 +246,8 @@ def test_a_text_naming_several_off_branch_commits_fetches_the_push_branch_once(e
     assert claimcheck.check(p, text)[1:] == ([], 3), "a fetch that cannot run is unverified, never false"
     with p.db.tx():   # the daemon's finish round: no fetch under the write lock, prerun's stands in
         assert claimcheck.check(p, text)[1:] == ([], 3), "no fetch before the transaction: unverified"
-        got = claimcheck.check(p, text, fetched=shas[0])[1]
+        tracking = _git_out(repo, "rev-parse", "origin/proj")
+        got = claimcheck.check(p, text, fetched=tracking)[1]
         footer = pushclaim.reply_footer(p, text, p.root)[len(text) + len("\n\nUnverified: "):]
     assert [why for _s, why in got] == footer.split(", ") == [f"{sha[:10]} not on origin/proj" for sha in shas]
 

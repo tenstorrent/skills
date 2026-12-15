@@ -397,7 +397,13 @@ def commit_state(p, repo, full: str, running: dict | None, fetches: dict | None 
         return "skip", "no push branch"
     got = [landed.check(p, repo, sha, fetch=False) for sha in alts]
     if fetches is not None and all(rc == landed.NOT_YET for rc, _ in got):
-        if not (fetches.get(PREFETCHED) if p.db.conn.in_transaction else _fetch_cached(Path(repo), *target, fetches)):
+        if p.db.conn.in_transaction:
+            from .push import tracking_ref
+            fetched = fetches.get(PREFETCHED)
+            track = tracking_ref(target[0], target[1][len("refs/heads/"):])
+            if not fetched or fetched != _commit(repo, track):
+                return "unverified", "not checked: the push branch moved after its fetch"
+        elif not _fetch_cached(Path(repo), *target, fetches):
             return "unverified", "not checked: cannot fetch the push branch"
         got = [landed.check(p, repo, sha, fetch=False) for sha in alts]
     if any(rc == 0 for rc, _ in got):

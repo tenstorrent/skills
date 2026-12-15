@@ -7421,10 +7421,11 @@ class Daemon:
         if r["role"] == "worker" and status == "ok":
             self._prewrite(r, run_dir)
         answer = _coord_answer(usage, note) if r["role"] == "coordinator" else None
+        claim_prefetch = None
         if answer and isinstance(answer[0], dict) and (status == "ok" or answer[1] == "answer") \
                 and not coordroute.lane_of(note):   # a routine lane turn sends no reply of its own
             try:   # before the finish transaction: a claim's probe never holds the write lock
-                claimcheck.prerun(p, answer[0].get("actions"), self._probe_env())
+                claim_prefetch = claimcheck.prerun(p, answer[0].get("actions"), self._probe_env())
             except Exception:
                 log(p, "claimcheck: claim probes not run\n" + traceback.format_exc())
         # The run's end, its spend and what it did to its task commit together: a daemon stopped
@@ -7470,7 +7471,7 @@ class Daemon:
                                f"Log in once on that machine ({prov.login_hint}). Nothing starts on it until then; "
                                f"work resumes by itself once a login check passes, and queued work is kept.")
                 if r["role"] == "coordinator":
-                    self._finish_coordinator(r, usage, status, note, answer)
+                    self._finish_coordinator(r, usage, status, note, answer, claim_prefetch)
                 else:
                     # Before the hand-off, so its note on the root's dirty paths (_note_dirty_main) skips
                     # what this alert already reported.
@@ -7587,7 +7588,8 @@ class Daemon:
             log(self.p, f"run {r['id']}: coordinator write check failed\n" + traceback.format_exc())
 
     def _finish_coordinator(self, r: dict, usage, status: str, note: dict,
-                            answer: tuple[Any, str] | None = None) -> None:
+                            answer: tuple[Any, str] | None = None,
+                            claim_prefetch: str | None = None) -> None:
         db = self.p.db
         if status == "timeout":
             details = note.get("turn") or {}
@@ -7659,7 +7661,8 @@ class Daemon:
             problems = coord.apply(self.p, actions, default_chat=default_chat,
                                    user_turn=coord.user_turn(db, note.get("messages") or []),
                                    turn=r.get("id"), messages=note.get("messages") or [], lean=self._lean_reap,
-                                   applied=applied, skip_actions=skip, on_action=on_action, held=held)
+                                   applied=applied, skip_actions=skip, on_action=on_action, held=held,
+                                   fetched=claim_prefetch)
         except (Exception, gitmemo.GitMiss, StopRequested):
             # The live daemon left the apply (a round rolled back on a git miss, a stop, an error): no cut-off.
             # Only a reap the process died in leaves "on" set for the next reap to count.
