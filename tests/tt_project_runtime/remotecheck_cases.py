@@ -88,6 +88,10 @@ set -- "$(printf '%s' "$1" | sed -e "s#/proc/loadavg#${FAKE_SSH_LOADAVG:-$d/idle
 [ "$host" = "${FAKE_SSH_SLOW:-@none@}" ] && case "$1$fed" in *"tar -xf -"*) exec sleep 5;; esac
 case "$1$fed" in *"${FAKE_SSH_FAIL:-@none@}"*) echo "ssh: connection to $host lost" >&2; exit 255;; esac
 case "$1$fed" in *"${FAKE_SSH_DROP:-@none@}"*) run "$1" | sed '/ttp-remote-rc:/d'; exit 255;; esac
+if [ -n "${FAKE_SSH_RM_LOCAL_TMP:-}" ] && [ ! -e "${FAKE_SSH_RM_LOCAL_TMP}.removed" ]; then
+  rm -rf -- "$FAKE_SSH_RM_LOCAL_TMP"
+  : > "${FAKE_SSH_RM_LOCAL_TMP}.removed"
+fi
 [ -n "$end" ] || exec sh -c "$1"
 run "$1"
 '''
@@ -150,6 +154,20 @@ def _rc_run(tmp_path, repo, cmd, host="box1", env=None, wait=True, commit="", li
 
 def _rc_left(tmp_path):
     return sorted(p.name for p in (tmp_path / "remote").glob("ttp-check.*"))
+
+
+def test_a_remote_check_recreates_run_scratch_removed_during_staging(tmp_path):
+    """Another process removing the run's scratch during staging cannot turn a spill into a test failure."""
+    from ttp import pyaudit
+    repo = _rc_repo(tmp_path)
+    run = tmp_path / "run"
+    scratch = run / "tmp"
+    scratch.mkdir(parents=True)
+    policy = json.dumps({"glm": {"run_dir": str(run)}})
+    rc, said = _rc_run(tmp_path, repo, "test -d \"$TMPDIR\"", TMPDIR=str(scratch), PYTHONPATH="",
+                       FAKE_SSH_RM_LOCAL_TMP=str(scratch), **{pyaudit.POLICY_ENV: policy})
+    assert rc == 0, said
+    assert scratch.is_dir() and "Traceback" not in said, said
 
 
 def test_a_remote_check_runs_on_a_git_checkout_of_exactly_head_and_cleans_up(tmp_path):
@@ -7595,10 +7613,9 @@ def test_a_script_fed_on_ssh_s_stdin_runs_whole_keeps_stdin_as_its_stop_signal_a
             assert r.returncode == 97 and not (tmp_path / "out").exists(), (sh, cut[-30:])
 
 
-def test_a_spill_ssh_the_runs_guard_refuses_is_an_environment_fault_never_the_hosts_or_the_changes(
+def test_a_spill_harness_fault_is_never_the_hosts_or_the_changes_test_failure(
         env, tmp_path, monkeypatch, capsys):
-    """The run's guard refusing a Popen (a PermissionError before any ssh starts) ends the remote check as an
-    environment fault (FAULT_RC), and no failure verdict is drawn from it: not the host's, not the change's."""
+    """A guard refusal or another exception in the local spill harness ends as FAULT_RC, with no test verdict."""
     from types import SimpleNamespace
     from ttp import cli, remotecheck
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
@@ -7612,6 +7629,16 @@ def test_a_spill_ssh_the_runs_guard_refuses_is_an_environment_fault_never_the_ho
     log = tmp_path / "checks.log"
     log.write_text("ttp remote check: sending x\n" + said.out + said.err)
     assert remotecheck.GUARD_REFUSED in log.read_text() and "Not the host and not the change" in log.read_text()
+
+    for error in (FileNotFoundError("local spill scratch is gone"), PermissionError("local scratch is not writable")):
+        def crashed(*a, _error=error, **k):
+            raise _error
+        monkeypatch.setattr(remotecheck, "_attempt", crashed)
+        assert remotecheck.main(["--host", "check-host-a", "--", "true"]) == remotecheck.FAULT_RC
+        said = capsys.readouterr()
+        assert type(error).__name__ in said.out + said.err
+        assert "Not the host and not the change" in said.out + said.err
+        log.write_text(log.read_text() + said.out + said.err)
     cfg = {"delivery": {"checks_spill_hosts": ["check-host-a", "check-host-b"], "checks_remote_only": True}}
     cfg_p = SimpleNamespace(config=lambda: cfg)
     head, tail = (SimpleNamespace(host="check-host-a"), False, True, False), (None, [], "check-host-b:fail")

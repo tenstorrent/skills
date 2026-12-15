@@ -61,6 +61,7 @@ from . import remoteload, sshagent, tailnet
 
 FAULT_RC = 75
 GUARD_REFUSED = "the run's guard refused a command before it started"
+HARNESS_FAULT = "the checks' own spill code failed"
 # A failure line of a timing-sensitive test (a timeout, a deadline, an elapsed-time assert): such a failure on
 # a host whose CPU demand is near its cores at the end of the run is the host's load, not the change (_fault).
 TIMING = re.compile(r"Timeout(Error|Expired)?\b|timed out|took too long|too slow|deadline exceeded|\belapsed\b",
@@ -427,10 +428,10 @@ def _staged(why: str) -> str:
 
 
 def _fault(host: str, why: str) -> int:
-    # this run's own environment (the ssh agent here, its guard): neither the host nor the change
-    agent = sshagent.WHY in why or GUARD_REFUSED in why
+    # this run's own environment or harness (the ssh agent here, its guard): neither the host nor the change
+    here = sshagent.WHY in why or GUARD_REFUSED in why or HARNESS_FAULT in why
     _say(f"environment fault {SIG}{host}: {why}. "
-         + ("Not the host and not the change: the run waits and retries" if agent else "This is the host, not the change"))
+         + ("Not the host and not the change: the run waits and retries" if here else "This is the host, not the change"))
     return FAULT_RC
 
 
@@ -652,9 +653,14 @@ def guarded_tmp() -> str:
         return ""
 
 
-def main(args: list[str]) -> int:
+def _use_guarded_tmp() -> None:
+    """Point temporary allocations at the run's guarded scratch, recreating it if another process removed it."""
     if scratch := guarded_tmp():
-        tempfile.tempdir = scratch   # this check's temporary files, in a folder the run's guard lets it write in
+        tempfile.tempdir = scratch
+
+
+def main(args: list[str]) -> int:
+    _use_guarded_tmp()
     host, env, commit, wrap, py, literal, spill = "", {}, "", (), [], {}, ""
     while args and args[0] != "--":
         flag, value, args = args[0], args[1] if len(args) > 1 else "", args[2:]
@@ -713,10 +719,10 @@ def main(args: list[str]) -> int:
                  f"in {wait} s on a connection of its own")
         try:
             rc, why = _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build, spill)
-        except PermissionError as e:   # the run's guard refused a Popen: no ssh ran, so nothing says the host failed
-            if not str(e).startswith("tt-project guard:"):
-                raise
-            return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:300]}")
+        except Exception as e:   # staging or cleanup here failed; the remote command's own exit is returned above
+            if isinstance(e, PermissionError) and str(e).startswith("tt-project guard:"):
+                return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:300]}")
+            return _fault(host, f"{HARNESS_FAULT} ({type(e).__name__}: {str(e)[:300]})")
         if not why:
             return rc
     return _fault(host, f"{why}; ssh's shared connection refused a session ({MUX_REFUSED}) on each of "
@@ -839,6 +845,7 @@ def _tail(f) -> str:
 def _host_step(host: str, script: str, direct: bool, deadline: float, label: str, said: list | None = None) -> str:
     """Runs `script` on the host: "", or why it failed (LINK: ssh's, MUX: its shared connection refused).
     `said` gets what it printed."""
+    _use_guarded_tmp()
     with tempfile.TemporaryFile() as out:
         # own session: _watch's finally kills the group (os.killpg), so what ssh started goes with it
         proc = subprocess.Popen(_ssh(host, script, direct), stdin=subprocess.DEVNULL, stdout=out, stderr=out,
@@ -898,6 +905,7 @@ def _copy(host, source: list[str], script: str, direct: bool, deadline: float, l
     every PROGRESS_S s; killed at `deadline` or after STALL_S s with nothing sent. (source's exit, ssh's
     exit, LINK and why when killed else "", the host's output)."""
     sent = [0]
+    _use_guarded_tmp()
     with tempfile.TemporaryFile() as out:
         src = subprocess.Popen(source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         # own session: _watch's finally kills the group (os.killpg), so what ssh started goes with it
@@ -931,6 +939,7 @@ def _send_bundle(host, top, sha, dst, have, mirror, direct, deadline) -> str:
               f"git -C {m} fetch -q --no-tags --no-write-fetch-head \"$f\" refs/heads/ttp-send:{shlex.quote(dst)}"
               # another check seeding the same step got there first: its commit is what this one needs
               + (f" || git -C {m} cat-file -e {sha}^{{commit}}" if dst.startswith("refs/heads/base/") else ""))
+    _use_guarded_tmp()
     with tempfile.TemporaryDirectory(prefix="ttp-bundle.") as scratch:
         step, r = "init", subprocess.run(["git", "init", "-q", "--bare", scratch], capture_output=True, text=True)
         if not r.returncode:
@@ -1054,6 +1063,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
         signal.signal(s, _stop)
     direct = wait is not None
     tmp, proc, cleanup_ref, slot = "", None, None, None
+    _use_guarded_tmp()
     try:
         if direct:
             time.sleep(wait)
@@ -1148,6 +1158,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             return _fault(host, f"a device job holds the box's lock; {checkspill.GIVES_WAY}"), ""
         # stdin stays open after the script: its end on the host (we stopped, died or lost ssh) stops the command.
         argv, fed = _ssh_fed(host, script, direct)
+        _use_guarded_tmp()
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             proc.stdin.write(fed.encode())
