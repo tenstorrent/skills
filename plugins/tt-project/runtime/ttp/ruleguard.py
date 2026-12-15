@@ -293,19 +293,39 @@ def _scontrol_args(args: list[str]) -> list[str]:
     return args
 
 
+SCONTROL_ACTIONS = ("hold", "uhold", "release", "requeue", "requeuehold", "resume", "suspend", "top", "update")
+SCONTROL_ALIASES = {"holdu": "uhold"}
+REQUEUE_OPTIONS = {"incomplete", "state=specialexit"}   # words of requeue and requeuehold that are not job ids
+
+
+def _scontrol_actions(word: str) -> set[str]:
+    """Every job action scontrol may take `word` for: it accepts a command's leading letters and the alias holdu.
+    An ambiguous word gives each candidate, and the caller checks the call as all of them."""
+    word = word.lower()
+    if word in SCONTROL_ALIASES:
+        return {SCONTROL_ALIASES[word]}
+    return {a for a in SCONTROL_ACTIONS if word and a.startswith(word)}
+
+
 def _job_mutation(prog: str, args: list[str]) -> list[str] | None:
     """Explicit job ids of a mutation, or None when it names no positional job id."""
     if prog == "scancel":
         return _scancel_jobs(args) or None   # user/name/node filters keep their existing checks below
     if prog != "scontrol":
         return None
-    action = args[0].lower() if args else ""
-    if action in ("hold", "release", "requeue", "requeuehold", "resume", "suspend", "top", "uhold"):
-        return [j for a in args[1:] for j in a.split(",")]
-    if action == "update" and not _scontrol_node_update(args[1:]):
-        return [j for a in args[1:] if "=" in a and _scontrol_key(a, "jobid")
-                for j in a.split("=", 1)[1].split(",")]
-    return None
+    actions = _scontrol_actions(args[0]) if args else set()
+    jobs, found = [], False
+    if actions - {"update"}:
+        found = True
+        # an ambiguous word that may also be `update` leaves its KEY=value words to the update form
+        jobs += [j for a in args[1:] if not ("update" in actions and "=" in a) and a.lower() not in REQUEUE_OPTIONS
+                 for j in a.split(",")]
+    if "update" in actions:
+        ids = [j for a in args[1:] if "=" in a and _scontrol_key(a, "jobid") for j in a.split("=", 1)[1].split(",")]
+        if ids or not _scontrol_node_update(args[1:]):   # a node update naming no job is no job mutation
+            found = True
+            jobs += ids
+    return jobs if found else None
 
 
 def _job_rows(job: str, fmt: str) -> str:
@@ -383,7 +403,7 @@ def _preempt_spec(prog: str, args: list[str]) -> dict | None:
     # scontrol takes a key's leading letters (Exc=, Part=) for the key: any such prefix counts as the key
     sets = {f: v for k, v in pairs for name, f in JOB_UPDATE_KEYS.items() if k and name.startswith(k)}
     job = next((a.split("=", 1)[1] for a in args if "=" in a and _scontrol_key(a, "jobid")), "")
-    if args[:1] and args[0].lower() == "update" and job and sets:
+    if args[:1] and "update" in _scontrol_actions(args[0]) and job and sets:
         return {"job": job, **{k: v.split(",") for k, v in sets.items()}}
     return None
 
@@ -475,6 +495,18 @@ def _scancel_callers(command) -> bool | None:
     return all(found) if found else None
 
 
+def _lookups(command, words) -> int:
+    """How many segments of `command` only name `words` for a lookup: `command -v scontrol` runs nothing."""
+    from . import hook
+    n = 0
+    for raw in (r for r in hook._segments(str(command), strip=False) if r):
+        if hook._strip_prefix(raw) == words:
+            lead = raw[:len(raw) - len(words)]
+            i = next((i for i, w in enumerate(lead) if os.path.basename(w) == "command"), None)
+            n += i is not None and any(w in ("-v", "-V") for w in lead[i + 1:])
+    return n
+
+
 def _slurm_assigned(command, env) -> dict[tuple, list]:
     """Each Slurm call's environment; an empty dict means the call may have cleared it."""
     from . import hook, pathguard
@@ -506,11 +538,19 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         prog, args = os.path.basename(words[0]), words[1:]
         if prog == "scontrol":
             args = _scontrol_args(args)
-            if args and args[0].startswith("-"):
+            if not args and _lookups(command, words) >= sum(w == words for _, w in calls):
+                continue   # every such call is a lookup
+            if not args:
+                return ("slurm_nodes (guards.slurm): scontrol without an action reads its commands from stdin "
+                        "(a pipe, a here-document or a terminal), which cannot be checked; give the action as arguments")
+            if re.search(r"[$`]", args[0]):
+                return ("slurm_nodes (guards.slurm): the scontrol action comes from a shell expansion, so it is unknown "
+                        "and the call is refused; write the action out")
+            if args[0].startswith("-"):
                 return (f"slurm_nodes (guards.slurm): scontrol global option {args[0]} is not recognized, "
                         "so its action is unknown and the call is refused; use a supported invocation")
             low = [a.lower() for a in args]
-            if low[:1] == ["update"] and any(_scontrol_key(a, "nodename") for a in low) and \
+            if "update" in _scontrol_actions(low[0]) and any(_scontrol_key(a, "nodename") for a in low) and \
                     any(_scontrol_key(a, "state") for a in low):
                 return ("slurm_nodes (guards.slurm): scontrol update of a node's state changes it for every user; "
                         "leave node states to the cluster's admins")

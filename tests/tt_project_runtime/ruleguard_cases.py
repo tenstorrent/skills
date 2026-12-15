@@ -570,6 +570,108 @@ def test_slurm_nodes_own_pending_update_reads_job_with_scontrol_options_first(ru
     assert "-a -o show job 77" in (rule_home.fake / "scontrol.log").read_text()
 
 
+def test_slurm_nodes_refuses_scontrol_that_reads_its_commands_from_stdin(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "job").write_text("4412|someone-else|RUNNING\n")
+    for cmd in ("scontrol", "scontrol -o", "scontrol --oneliner", "scontrol < cmds.txt", "scontrol -o < cmds.txt",
+                "scontrol <<EOF\nupdate jobid=4412 hold\nEOF", "scontrol <<< 'hold 4412'",
+                "echo 'update NodeName=node8 State=DRAIN' | scontrol", "printf 'hold 4412' | scontrol -o",
+                "ssh login 'scontrol <<EOF\nhold 4412\nEOF'", "ssh login 'echo hold 4412 | scontrol'",
+                "command -v scontrol; scontrol <<EOF\nhold 4412\nEOF", "command -v scontrol && echo 'hold 4412' | scontrol",
+                "command -v scontrol && ssh login 'echo hold 4412 | scontrol'"):   # a lookup beside it is no cover
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "stdin" in why, cmd
+    for name in ("ssh", "squeue", "sinfo", "scontrol"):
+        assert not (rule_home.fake / f"{name}.log").exists(), name
+    for cmd in ("scontrol show job 4412", "scontrol -o show node node8", "command -v scontrol",
+                "command -V scontrol", "command -v scontrol >/dev/null && echo ok"):   # a lookup runs nothing
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+
+
+@pytest.mark.parametrize("word,form", [
+    ("sus", "{w} 4412"), ("susp", "{w} 4412"), ("holdu", "{w} 4412"), ("uh", "{w} 4412"), ("req", "{w} 4412"),
+    ("rel", "{w} 4412"), ("res", "{w} 4412"), ("requeueh", "{w} 4412"), ("to", "{w} 4412"), ("ho", "{w} 4412"),
+    ("u", "{w} 4412"), ("re", "{w} 4412"), ("HOLDU", "{w} 4412"),
+    ("up", "{w} JobId=4412 ExcNodeList=node-a01"), ("upd", "{w} JobId=4412 TimeLimit=30"),
+    ("u", "{w} JobId=4412 TimeLimit=30"),
+])
+def test_slurm_nodes_reads_a_shortened_scontrol_action_as_the_actions_it_may_be(rule_home, word, form):
+    rule_home.cfg["guards"] = {"slurm": True}
+    job = rule_home.fake / "job"
+    cmd = "scontrol " + form.format(w=word)
+    job.write_text("4412|someone-else|RUNNING\n")
+    why = _rg_deny(cmd, rule_home.work)
+    assert why and "4412" in why and "not all" in why, (cmd, why)
+    why = _rg_deny(f"ssh login '{cmd}'", rule_home.work)
+    assert why and "4412" in why, cmd
+    job.write_text(f"4412|{rule_home.me}|RUNNING\n")
+    if "ExcNodeList" not in cmd:
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "scontrol upd NodeName=node8 State=DRAIN Reason=x", "scontrol u NodeName=node8 State=DRAIN Reason=x",
+    "scontrol up nodename=node8 state=resume", "scontrol update NodeNam=node8 Sta=DOWN", "scontrol update Nod=node8 State=DRAIN",
+    "ssh login 'scontrol up JobId=4412 NodeName=node8 State=DRAIN'", "scontrol update NodeName=node8 S=DRAIN",
+    "scontrol update Node=node8 St=DOWN",
+])
+def test_slurm_nodes_refuses_node_state_updates_by_shortened_action_or_key(rule_home, cmd):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "job").write_text(f"4412|{rule_home.me}|PENDING\n")
+    assert "node's state" in _rg_deny(cmd, rule_home.work), cmd
+
+
+def test_slurm_nodes_checks_the_owner_of_a_job_named_by_a_shortened_key_or_beside_a_node_key(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "job").write_text(f"77|{rule_home.me}|RUNNING\n4412|someone-else|RUNNING\n")
+    for cmd in ("scontrol update JobId=77 JobI=4412 TimeLimit=5", "scontrol update Job=4412 TimeLimit=5",
+                "scontrol update NodeName=node8 JobId=4412 Weight=2", "scontrol update jobid=4412 Node=node8 Weight=2"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "4412" in why, cmd
+    assert _rg_deny("scontrol update JobId=77 TimeLimit=5", rule_home.work) is None
+    assert _rg_deny("scontrol update NodeName=node8 Weight=2", rule_home.work) is None   # a node update naming no job
+
+
+def test_slurm_nodes_refuses_a_scontrol_action_that_comes_from_a_shell_expansion(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "job").write_text("4412|someone-else|RUNNING\n")
+    for cmd in ("scontrol $(echo hold) 4412", "scontrol `echo hold` 4412", "scontrol ${A} 4412", "scontrol $A 4412"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "expansion" in why, cmd
+    assert "4412" in _rg_deny("A=hold; scontrol $A 4412", rule_home.work)   # a variable the call sets reads as its value
+
+
+def test_slurm_nodes_keeps_the_preemption_check_for_a_placement_update_by_shortened_action(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "job").write_text(f"77|{rule_home.me}|PENDING\n")
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    (rule_home.fake / "jobinfo").write_text(f"JobId=77 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) "
+                                            "ExcNodeList=node[1-4]\n")
+    for cmd in ("scontrol up jobid=77 ExcNodeList=node[1-2]", "scontrol upd JobId=77 Part=mine Exc=",
+                "ssh login 'scontrol -o u JobId=77 ExcNodeList=node[1-2]'"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "node3" in why and "--exclude" in why, cmd
+    (rule_home.fake / "job").write_text(f"77|{rule_home.me}|RUNNING\n")
+    assert "PENDING" in _rg_deny("scontrol up jobid=77 ExcNodeList=node[1-4]", rule_home.work)   # only a pending job moves
+    (rule_home.fake / "job").write_text(f"77|{rule_home.me}|PENDING\n")
+    assert _rg_deny("scontrol up jobid=77 ExcNodeList=node[1-4]", rule_home.work) is None
+
+
+@pytest.mark.parametrize("action,option", [("requeue", "Incomplete"), ("requeue", "State=SpecialExit"),
+                                           ("requeuehold", "State=SpecialExit"), ("requeuehold", "incomplete"),
+                                           ("req", "State=SpecialExit"), ("requeueh", "Incomplete")])
+def test_slurm_nodes_skips_a_requeue_option_word_when_it_collects_the_job_ids(rule_home, action, option):
+    rule_home.cfg["guards"] = {"slurm": True}
+    job = rule_home.fake / "job"
+    job.write_text(f"4412|{rule_home.me}|RUNNING\n")
+    for cmd in (f"scontrol {action} {option} 4412", f"scontrol {action} 4412 {option}", f"ssh login 'scontrol -o {action} {option} 4412'"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    job.write_text("4412|someone-else|RUNNING\n")
+    for cmd in (f"scontrol {action} {option} 4412", f"scontrol {action} 4412 {option}"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "4412" in why and "numeric id" not in why, (cmd, why)
+
+
 def test_slurm_nodes_refuses_a_preemption_check_the_cluster_cannot_answer(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "scontrol-broken").write_text("")
