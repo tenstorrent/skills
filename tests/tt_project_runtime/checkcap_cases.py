@@ -5668,9 +5668,9 @@ def _reexec_check_command(tmp_path, scenario, ran, fds):
     return ["sh", "-c", f"echo x >> {ran}; ls -l /proc/$$/fd > {fds} 2>&1; true"], False
 
 
-def _wait_while_alive(pid, pred, timeout=600.0) -> bool:
-    """`pred`, waited on for as long as the detached checks `pid` live: their start and re-exec take as long
-    as a loaded host makes them, so only the process ending (or a bound far past any load) fails the wait."""
+def _wait_while_alive(pid, pred, timeout=250.0) -> bool:
+    """`pred`, waited on for as long as the detached checks `pid` live, up to `timeout` (under the per-test
+    limit, so a stuck child fails here by name): their start and re-exec take as long as a loaded host makes them."""
     return _wait_for(lambda: pred() or _gone_pid(pid), timeout) and pred()
 
 
