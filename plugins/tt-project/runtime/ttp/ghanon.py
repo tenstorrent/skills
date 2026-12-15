@@ -189,7 +189,7 @@ def get(path: str, ttl: float, home: Path | None = None, cap: int = CAP, key: st
             raise OSError(f"HTTP {h.code}") from None
         except ValueError as x:
             raise OSError(f"bad JSON: {x}") from None
-        _put(d, key, status, body, r.headers.get("ETag"))
+        _put(d, key, status, body, r.headers.get("ETag") or (stale or {}).get("etag"))
         return body
     if e["status"] == 404:
         raise Unreadable("HTTP 404 (cached)")

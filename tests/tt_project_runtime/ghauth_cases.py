@@ -1154,7 +1154,9 @@ def test_an_anonymous_conditional_refresh_reuses_its_body_without_spending_the_b
 
     class Response:
         status = 200
-        headers = {"ETag": '"v1"'}
+
+        def __init__(self, body, headers):
+            self.body, self.headers = body, headers
 
         def __enter__(self):
             return self
@@ -1163,21 +1165,24 @@ def test_an_anonymous_conditional_refresh_reuses_its_body_without_spending_the_b
             pass
 
         def read(self):
-            return b'{"version": 1}'
+            return self.body
 
     def urlopen(req, timeout):
         asked.append(req)
         if len(asked) == 1:
-            return Response()
+            return Response(b'{"version": 1}', {"ETag": '"v1"'})
         assert req.get_header("If-none-match") == '"v1"'
+        if len(asked) == 2:
+            return Response(b'{"version": 2}', {})
         raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)
 
     monkeypatch.setattr(ghanon.urllib.request, "urlopen", urlopen)
     assert ghanon.get("x", 60) == {"version": 1}
-    assert ghanon.get("x", 0) == {"version": 1}
-    assert ghanon.get("x", 60) == {"version": 1} and len(asked) == 2
+    assert ghanon.get("x", 0) == {"version": 2}
+    assert ghanon.get("x", 0) == {"version": 2}
+    assert ghanon.get("x", 60) == {"version": 2} and len(asked) == 3
     calls = json.loads((ghanon._dir(None) / "budget.json").read_text())["calls"]
-    assert len(calls) == 1, "only the initial 200 response spends the anonymous budget"
+    assert len(calls) == 2, "only the two 200 responses spend the anonymous budget"
 
 
 def test_a_task_run_stops_at_its_share_of_the_anonymous_budget_and_the_daemon_gets_the_rest(env, monkeypatch):
