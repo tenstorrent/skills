@@ -243,10 +243,12 @@ def own_off(text: str) -> str:
 
 
 def drop_section(text: str, heading: str) -> str:
-    """`text` without the `## ` section whose heading line starts with `heading`."""
+    """`text` without the section whose heading line starts with `heading`."""
+    marker = heading.partition(" ")[0] + " "
+    boundaries = ("## ", "### ") if marker == "### " else (marker,)
     out, skip = [], False
     for line in text.splitlines(keepends=True):
-        if line.startswith("## "):
+        if line.startswith(boundaries):
             skip = line.startswith(heading)
         if not skip:
             out.append(line)

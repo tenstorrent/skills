@@ -413,13 +413,9 @@ def detach_owner(p, oid: str, tid: int, why: str, now: float | None = None) -> s
             raise ValueError(f"task #{tid} is not an owner of {oid}")
         if owned:
             o["owners"].pop(str(tid))
-            lines, cutting = [], False
-            for line in (t["spec"] or "").splitlines(keepends=True):
-                if re.match(r"^#{2,3} ", line):
-                    cutting = re.match(rf"^#{{2,3}} Obligation {re.escape(oid)} ", line) is not None
-                if not cutting:
-                    lines.append(line)
-            spec = "".join(lines)
+            from .prompts import drop_section
+            spec = drop_section(t["spec"] or "", f"## Obligation {oid} ")
+            spec = drop_section(spec, f"### Obligation {oid} ")
             if spec != (t["spec"] or ""):
                 p.db.update_task(tid, spec=spec)
         if listed:
