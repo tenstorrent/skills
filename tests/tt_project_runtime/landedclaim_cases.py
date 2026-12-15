@@ -24,6 +24,60 @@ def _claim_text(style, head=""):
     }[style]
 
 
+def _claimcheck_setup(env, monkeypatch, landed=True, running=True):
+    """A pushing task, a temporary push branch and a running receipt at the claimed commit or its parent."""
+    p, repo, head = _claim_replay_setup(env, monkeypatch, landed=landed)
+    tid = p.db.add_task("harden the runtime", "s", kind="code", origin="coordinator")
+    p.db.update_task(tid, status="pushing", branch="ttp/t1")
+    commit = head if running else _git_out(repo, "rev-parse", f"{head}^")
+    (p.state / "heartbeat").write_text(json.dumps({
+        "pid": os.getpid(), "receipt": {"pid": os.getpid(), "version": "1.2.3", "commit": commit}}))
+    return p, repo, head, tid
+
+
+def test_a_named_commit_is_landed_and_live_while_its_task_is_still_pushing(env, monkeypatch):
+    from ttp import claimcheck
+    p, _repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    for text in (f"Task #{tid}'s fix landed as commit {head[:10]}.",
+                 f"Task #{tid}'s fix is now live on 1.2.3 (landed as commit {head[:10]})."):
+        assert claimcheck.check(p, text) == (text, [], 0), text
+    # With no commit named, the existing task-status fallback still applies.
+    text = f"Task #{tid}'s fix landed."
+    assert claimcheck.check(p, text)[1] == [(text, f"#{tid} is pushing")]
+
+
+def test_a_named_commit_off_the_push_branch_is_false_even_when_the_task_is_done(env, monkeypatch):
+    from ttp import claimcheck
+    p, _repo, head, tid = _claimcheck_setup(env, monkeypatch, landed=False)
+    p.db.update_task(tid, status="done")
+    text = f"Task #{tid}'s fix landed as commit {head[:10]}."
+    assert claimcheck.check(p, text) == (
+        text, [(text, f"{head[:10]} is not on the push branch: {head[:10]} is not on origin/proj yet")], 0)
+
+
+def test_a_landed_commit_must_also_be_in_the_running_version_for_a_live_claim(env, monkeypatch):
+    from ttp import claimcheck
+    p, _repo, head, tid = _claimcheck_setup(env, monkeypatch, running=False)
+    landed_text = f"Task #{tid}'s fix landed as commit {head[:10]}."
+    assert claimcheck.check(p, landed_text) == (landed_text, [], 0)
+    live_text = f"Task #{tid}'s fix is now live on 1.2.3 (commit {head[:10]})."
+    assert claimcheck.check(p, live_text) == (
+        live_text, [(live_text, f"{head[:10]} is not in running version 1.2.3")], 0)
+
+
+def test_a_task_landing_record_can_supersede_the_named_commit(env, monkeypatch):
+    from ttp import claimcheck
+    p, _repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    other = env["tmp"] / "other"
+    _commit(other, "old.txt", "old\n")
+    old = _git_out(other, "rev-parse", "HEAD")
+    _git_out(p.root, "fetch", "-q", str(other), f"{old}:refs/heads/old")
+    p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?)",
+           (tid, old, head, time.time()))
+    text = f"Task #{tid}'s fix is live on 1.2.3 (landed as commit {old[:10]})."
+    assert claimcheck.check(p, text) == (text, [], 0)
+
+
 def test_a_summary_claiming_a_landing_the_push_branch_lacks_reads_not_landed(env, monkeypatch):
     """Replay of a hand-off that says its change landed while nothing was pushed: the stored text
     reads 'not landed' naming the push branch, and the task goes to its review, not failed."""
