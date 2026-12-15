@@ -142,7 +142,14 @@ def test_slurm_nodes_allows_only_own_pending_job_mutations(rule_home):
     job.write_text(f"4412|{rule_home.me}|RUNNING\n")
     assert "4412" in _rg_deny("ssh login 'scontrol update JobId=4412 ExcNodeList=node-a01'", rule_home.work)
     job.write_text(f"4412|{rule_home.me}|PENDING\n4413|{rule_home.me}|PENDING\n")
-    assert _rg_deny("scancel 4412 4413", rule_home.work) is None
+    for cmd in ("scancel 4412 4413", "scancel 4412,4413", "scontrol hold 4412,4413",
+                "scontrol update JobId=4412,4413 ExcNodeList=node-a01"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    job.write_text(f"4412|{rule_home.me}|PENDING\n")
+    assert "someone-else" in _rg_deny("scancel 4412 -u someone-else", rule_home.work)
+    (rule_home.fake / "jobs-broken").write_text("")
+    assert _rg_deny("scancel --name 4412", rule_home.work) is None
+    (rule_home.fake / "jobs-broken").unlink()
     job.write_text(f"4412|{rule_home.me}|PENDING\n")
     assert "4413" in _rg_deny("scancel 4412 4413", rule_home.work)
     job.write_text("malformed\n")

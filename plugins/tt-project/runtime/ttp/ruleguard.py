@@ -77,7 +77,9 @@ SRUN_VALUE_OPTS = set(
     "--threads --threads-per-core --time --time-min --tmp --tres-per-task --uid --wait --wckey".split())
 PREEMPT_MODES = ("cancel", "requeue", "suspend")
 JOB_UPDATE_KEYS = {"excnodelist": "exclude", "nodelist": "nodes", "reqnodelist": "nodes", "partition": "partition"}
-SCANCEL_VALUE_OPTS = {"-A", "-M", "-n", "-p", "-q", "-R", "-s", "-t", "-u", "-w"}
+SCANCEL_VALUE_OPTS = {"-A", "-M", "-n", "-p", "-q", "-R", "-s", "-t", "-u", "-w",
+                      "--account", "--clusters", "--name", "--partition", "--qos", "--reservation",
+                      "--signal", "--state", "--user", "--nodelist"}
 QUERY_TIMEOUT_S = 15
 CALLER = {"$USER", "${USER}", "$LOGNAME", "${LOGNAME}", "$(whoami)", "`whoami`", "$(id -un)", "`id -un`"}   # -u forms naming the caller
 CALLER_SUBST = re.compile(r"(?:-u\s*|--user[=\s]+)\$\((?:whoami|id -un)\)")   # unquoted: split off as "$"
@@ -221,17 +223,17 @@ def _query(prefix: list[str], script: str, env, cwd: str | None = None) -> str:
 def _job_mutation(prog: str, args: list[str]) -> list[str] | None:
     """Explicit job ids of a mutation that cannot allocate nodes, or None for another call."""
     if prog == "scancel":
-        jobs = [a for i, a in enumerate(args) if re.match(r"\d", a)
-                and (i == 0 or args[i - 1] not in SCANCEL_VALUE_OPTS)]
+        jobs = [j for i, a in enumerate(args) if re.match(r"\d", a)
+                and (i == 0 or args[i - 1] not in SCANCEL_VALUE_OPTS) for j in a.split(",")]
         return jobs or None   # user/name/node filters keep their existing checks below
     if prog != "scontrol":
         return None
     action = args[0].lower() if args else ""
     if action in ("hold", "release"):
-        return args[1:]
+        return [j for a in args[1:] for j in a.split(",")]
     if action == "update" and not any(a.lower().startswith("nodename=") for a in args[1:]):
-        return [a.split("=", 1)[1] for a in args[1:]
-                if "=" in a and a.split("=", 1)[0].lower() in ("job", "jobid")]
+        return [j for a in args[1:] if "=" in a and a.split("=", 1)[0].lower() in ("job", "jobid")
+                for j in a.split("=", 1)[1].split(",")]
     return None
 
 
@@ -416,11 +418,10 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
                 return ("slurm_nodes (guards.slurm): scontrol update of a node's state changes it for every user; "
                         "leave node states to the cluster's admins")
         envs = [*assigned.get(tuple(words), [env]), *([{}] * extra)]
-        if (targets := _job_mutation(prog, args)) is not None:
-            if why := _own_pending(prefix, targets, env, cwd):
-                return why
-            continue
-        if not _starts_a_step(prog, args, prefix, envs) and (spec := _preempt_spec(prog, args)) \
+        targets = _job_mutation(prog, args)
+        if targets is not None and (why := _own_pending(prefix, targets, env, cwd)):
+            return why
+        if targets is None and not _starts_a_step(prog, args, prefix, envs) and (spec := _preempt_spec(prog, args)) \
                 and (why := _preempts(prefix, spec, env, cwd)):
             return why
         if prog == "scontrol":
@@ -430,7 +431,8 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         if prog == "scancel":
             users = [u for u in _opt(args, "-u", "--user")
                      if u not in CALLER and not (u == "$" and own)] + ["$"] * (own is False)
-            jobs = [a for i, a in enumerate(args) if re.match(r"\d", a) and (i == 0 or args[i - 1] not in SCANCEL_VALUE_OPTS)]
+            jobs = [] if targets is not None else [a for i, a in enumerate(args) if re.match(r"\d", a)
+                                                  and (i == 0 or args[i - 1] not in SCANCEL_VALUE_OPTS)]
             nodes = ""
         else:
             users = []
