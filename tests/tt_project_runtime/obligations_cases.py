@@ -2521,6 +2521,33 @@ def test_detaching_a_claim_task_again_after_its_due_fails_the_claim_again(env, m
     assert [e["status"] for e in events()] == ["handled", "queued"]
 
 
+def test_a_claim_task_attached_again_after_its_detach_failed_the_claim_fails_it_anew(env, monkeypatch):
+    from ttp import obligations as ob
+    p, check, now, tid, oid, events = _claim_on_task(env, monkeypatch, due_in=600)
+    ob.detach_owner(p, oid, tid, "unrelated task", now=now + 10)
+    check(now + 700)
+    assert "nothing backs this claim" in events()[0]["text"]
+    p.db.update_task(tid, status="running")
+    ob.attach(p, oid, [tid], now=now + 800)
+    p.db.update_task(tid, status="failed")
+    check(now + 900)
+    evs = events()
+    assert [e["status"] for e in evs] == ["queued", "queued"] and evs[1]["task"] == tid
+    assert f"#{tid} is failed" in evs[1]["text"]
+
+
+def test_obligation_why_is_refused_for_every_action_but_detach(env, capsys):
+    from ttp import cli
+    p = make(env)
+    sub = cli.ttp_parser()[1].choices["obligation"]
+    actions = next(a.choices for a in sub._actions if a.dest == "action")
+    assert "detach" in actions and len(actions) > 1
+    for action in [a for a in actions if a != "detach"]:
+        with pytest.raises(SystemExit) as e:
+            cli.main(["obligation", action, "x", "--why", "a reason", "--project", p.name])
+        assert e.value.code == 2 and "--why is for detaching" in capsys.readouterr().err, action
+
+
 def test_obligation_detach_keeps_an_earlier_obligations_later_milestone(env):
     from ttp import obligations as ob
     p = make(env)

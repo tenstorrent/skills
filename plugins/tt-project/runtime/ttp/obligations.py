@@ -345,12 +345,20 @@ def attach(p, oid: str, tids: list[int], now: float | None = None) -> list[int]:
         new = _attach(p, o, tids, now)
         for tid in new:
             if _detached(o, tid):
+                if _backs_claim(o, tid):
+                    o["promise"]["raised"] = None   # its claim_failed covered the detach: a later miss is new
                 o.setdefault("history", []).append({"at": now, "event": "attached", "task": tid,
                                                     "why": "the coordinator explicitly attached it after the detach"})
         if (o.get("promise") or {}).get("order") is not None:   # an order's owners are its tasks (_kept_promise)
             o["promise"]["tasks"] = sorted(set(o["promise"]["tasks"]) | {int(t) for t in tids})
         p.db.set_kv(KV, st)
     return new
+
+
+def _backs_claim(o: dict, tid: int) -> bool:
+    """Whether task `tid` is the one a claim names to back it."""
+    task = ((o.get("promise") or {}).get("claim") or {}).get("task")
+    return task is not None and int(task) == int(tid)
 
 
 def _detached(o: dict, tid: int) -> float | None:
@@ -430,7 +438,7 @@ def detach_owner(p, oid: str, tid: int, why: str, now: float | None = None) -> s
             pr.pop("deferred", None)
             pr["start_episode"] = int(pr.get("start_episode") or 0) + 1
             _retire(p.db, now, "order owner detached", prefix=f"obligation:{oid}:order:late")
-        if (claim := pr.get("claim") or {}).get("task") and int(claim["task"]) == int(tid):
+        if _backs_claim(o, tid):
             pr["raised"] = None
             _retire(p.db, now, "claim owner detached", prefix=f"obligation:{oid}:claim")
         o.setdefault("history", []).append({"at": now, "event": "detached", "task": int(tid), "why": why})
@@ -1807,6 +1815,35 @@ def _named_owner(db, chat: str, text: str) -> int | None:
     return hits[0] if len(hits) == 1 else None
 
 
+def _update_promise(p, st: dict, same: dict, chat: str, mid: int, due, owners: list[int], named: int | None,
+                    links: list[str], said: str, plans: dict[str, str], now: float) -> list[str]:
+    """record_promises for a message repeating open promise `same` in its chat: add its owners and links,
+    and move it to a new due time the message names (`said`: its full text). Returns the notes."""
+    from . import replan
+    notes = []
+    pr = same["promise"]
+    owners = [t for t in owners if not _detached(same, t)]
+    if named is not None and pr["tasks"]:
+        owners = []   # it has owners already
+    elif named is not None and owners:
+        _auto_attach(p, same, named, mid, now)
+        notes.append(f"promise {same['id']}: #{named} attached as its owner (named in message #{mid})")
+    pr["tasks"] = sorted(set(pr["tasks"]) | set(owners))
+    pr["obligations"] = sorted(set(pr.get("obligations") or []) | set(links))
+    if pr["message"] == mid:
+        return notes   # the same turn applied again
+    pr["message"] = mid
+    notes += replan.flag_reply(p, st, chat, mid, due, owners, said, plans, now, skip=same["id"])
+    if due is not None and due != pr["due"]:
+        if replan.missed(pr, now):
+            replan.note_miss(pr, now)
+            replan.note_move(pr, due, now, plans.get(same["id"]), None, f"reply #{mid}")
+            notes += [] if plans.get(same["id"]) else replan.flag(p, same, mid, now)
+        pr.update(due=due, timed=True, raised=None, set_at=now)   # set_at: when this due was promised
+    notes.append(f"promise {same['id']} in chat {chat} updated from message #{mid}")
+    return notes
+
+
 def record_promises(p, sent: list[tuple[int, str | None, str]], tasks: dict[int, str | None],
                     obligations: list[str] = (), now: float | None = None, explicit=(),
                     plans: dict[str, str] | None = None, by_task: int | None = None) -> list[str]:
@@ -1843,33 +1880,15 @@ def record_promises(p, sent: list[tuple[int, str | None, str]], tasks: dict[int,
             cited = {int(m) for x in said for m in TASK_REF.findall(x)} & set(owners)
             owners = sorted(cited) or owners   # the batch task its own words name owns it, not every one
             named = None if owners or mid in explicit else _named_owner(p.db, chat, full.get(mid, ""))
-            if named is not None: owners = [named]
+            if named is not None:
+                owners = [named]
             links = sorted({oid for oid in obligations if (o := st["items"].get(oid)) and not o.get("promise")
                             and set(o["owners"]) & {str(t) for t in owners}})
             same = next((o for o in st["items"].values() if _open(o) and o.get("promise")
                          and o["promise"]["chat"] == chat and o["text"] == text), None)
             if same:
-                pr = same["promise"]
-                owners = [t for t in owners if not _detached(same, t)]
-                if named is not None and pr["tasks"]:
-                    owners = []   # it has owners already
-                elif named is not None and owners:
-                    _auto_attach(p, same, named, mid, now)
-                    notes.append(f"promise {same['id']}: #{named} attached as its owner (named in message #{mid})")
-                pr["tasks"] = sorted(set(pr["tasks"]) | set(owners))
-                pr["obligations"] = sorted(set(pr.get("obligations") or []) | set(links))
-                if pr["message"] == mid:
-                    continue   # the same turn applied again
-                pr["message"] = mid
-                notes += replan.flag_reply(p, st, chat, mid, due, owners, full.get(mid, ""), plans, now,
-                                           skip=same["id"])
-                if due is not None and due != pr["due"]:
-                    if replan.missed(pr, now):
-                        replan.note_miss(pr, now)
-                        replan.note_move(pr, due, now, plans.get(same["id"]), None, f"reply #{mid}")
-                        notes += [] if plans.get(same["id"]) else replan.flag(p, same, mid, now)
-                    pr.update(due=due, timed=True, raised=None, set_at=now)   # set_at: when this due was promised
-                notes.append(f"promise {same['id']} in chat {chat} updated from message #{mid}")
+                notes += _update_promise(p, st, same, chat, mid, due, owners, named, links, full.get(mid, ""),
+                                         plans, now)
                 continue
             notes += replan.flag_reply(p, st, chat, mid, due, owners, full.get(mid, ""), plans, now)
             oid = f"o{st['next']}"
