@@ -8629,8 +8629,40 @@ def test_a_missing_wrapper_fact_suppresses_only_its_own_refusal_line(env, tmp_pa
     for host in ("check-host-a", "check-host-b"):
         checkspill.wrap_refused(p, host, own_why, "smoke", p.config(),
                                 condition=remotecheck._wrap_condition(("./a-wrap",)))
-    assert len(limits) == 1, "active per-host facts replace the aggregate notification too"
-    assert not p.db.one("SELECT 1 FROM events WHERE fingerprint LIKE 'checkspill:wrap:%'")
+    assert len(limits) == 1, "active per-host facts replace the aggregate limit line"
+    monkeypatch.setenv(checkspill.WRAP_ENV, "{}")
+    for host in ("check-host-a", "check-host-b"):
+        checkspill.wrap_refused(p, host, own_why, "smoke", p.config(),
+                                condition=remotecheck._wrap_condition(("./a-wrap",)))
+    events = p.db.q("SELECT status FROM events WHERE fingerprint LIKE 'checkspill:wrap:%'")
+    assert len(events) == 1 and events[0]["status"] == "queued", \
+        "the wrapper missing on every spill host still raises one setting event per config and reason"
+    assert sorted(machine_ledger.wrapper_conditions("check-host-a")) == \
+        [f"check-host-a:{remotecheck._wrap_condition(('./a-wrap',))}"], "the per-host facts stay as they are"
+
+
+def test_a_spill_host_outside_the_machines_list_keeps_its_missing_wrapper_fact(env, tmp_path, monkeypatch):
+    """A spill host not in `ttp machines` still gets its one missing-wrapper fact; machine conditions stay listed-only."""
+    from ttp import checkspill, machine_ledger, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["unlisted-host-a"])
+    remotecheck._wrap_fact(str(p.root), "unlisted-host-a", ("./a-wrap",), True)
+    key = f"unlisted-host-a:{remotecheck._wrap_condition(('./a-wrap',))}"
+    assert key in machine_ledger.wrapper_conditions("unlisted-host-a")
+    assert any("unlisted-host-a" in line for line in checkspill.limit_lines(p.name))
+    assert not machine_ledger.report(p.name, "unlisted-host-a", "held", "a hold"), "only listed machines take conditions"
+    remotecheck._wrap_fact(str(p.root), "unlisted-host-a", ("./a-wrap",), False)
+    assert key not in machine_ledger.conditions()
+
+
+def test_only_a_missing_wrapper_fault_names_its_fact_condition():
+    """A refusal carries no missing-wrapper condition, so an open fact for that wrapper never hides it."""
+    from ttp import remotecheck
+    wrap = ("./a-wrap",)
+    missing = f"the spill wrapper './a-wrap' {remotecheck.WRAP_MISSING_SAID} {remotecheck.WRAP_SETTING}"
+    refused = f"the spill wrapper './a-wrap' refused the run there {remotecheck.WRAP_SETTING}: host busy"
+    assert remotecheck.missing_condition(missing, wrap) == remotecheck._wrap_condition(wrap)
+    assert remotecheck.missing_condition(refused, wrap) == ""
+    assert remotecheck.missing_condition(missing, ()) == ""
 
 
 

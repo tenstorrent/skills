@@ -1181,9 +1181,11 @@ def report(by: str, alias: str, condition: str, text: str = "", grace_s: float |
     the reporter knows the fault (its heal check's known_fault); "" says it does not, None keeps it.
     `escalate`: who the reporting heal check escalates to ("coordinator" takes the user's page).
     With `cleared`, `not_after` removes only a record last reported strictly before that time, checked under
-    the same lock as the removal. Returns whether the alias is a known machine."""
+    the same lock as the removal. A missing-wrapper fact (WRAP_MISSING) is kept for any spill host, listed in
+    `ttp machines` or not. Returns whether it was recorded."""
     now = time.time() if now is None else now
-    if (condition not in CONDITIONS and not condition.startswith(WRAP_MISSING)) or alias not in machines.load():
+    wrap = condition.startswith(WRAP_MISSING)
+    if (condition not in CONDITIONS and not wrap) or (not wrap and alias not in machines.load()):
         return False
     key = f"{alias}:{condition}"
     with _locked():
@@ -2182,8 +2184,12 @@ def release(page: dict) -> bool:
 
 def condition_open(key: str, now: float | None = None) -> bool:
     """Whether condition `key` (alias:condition) is still reported (alerts.holds)."""
+    return condition_live(conditions().get(key), now)
+
+
+def condition_live(c: Any, now: float | None = None) -> bool:
+    """Whether loaded condition `c` (a conditions() value) is still reported (condition_open)."""
     now = time.time() if now is None else now
-    c = conditions().get(key)
     return isinstance(c, dict) and now - float(c.get("last") or 0) < CONDITION_GONE_S \
         and not (c.get("page") or {}).get("quiet")
 

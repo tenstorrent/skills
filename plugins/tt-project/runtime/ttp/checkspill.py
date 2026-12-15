@@ -2392,13 +2392,26 @@ def env_event(db, off: str, cfg: dict) -> bool:
     return True
 
 
+def _wrap_facts_open(hosts_: Any, condition: str) -> bool:
+    """Whether each of `hosts_` has an active missing-wrapper fact for `condition` (false without one)."""
+    if not condition:
+        return False
+    from . import machine_ledger
+    try:
+        return all(machine_ledger.condition_live(machine_ledger.wrapper_conditions(h).get(f"{h}:{condition}"))
+                   for h in hosts_)
+    except (OSError, AttributeError, TypeError, ValueError):
+        return False
+
+
 def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None,
                  condition: str = "") -> bool:
     """Record that `host`'s spill wrapper refused this run, or is missing there, for `why` (remotecheck.wrap_fault),
     in WRAP_ENV. Once every host that refused it gave the one reason and WRAP_SAME_HOSTS of them (or every
     spill host listed, two or more) did, it is the wrapper's setting, not the hosts: one limit line and one coordinator event
     (once per checks config and reason) name that reason and checks.spill_wrap_cmd. Else the host's own limit
-    line, unless `condition` names this wrapper's active missing-wrapper fact. True when it is the setting.
+    line, unless `condition` (remotecheck.missing_condition: given only when the wrapper is missing) names this
+    wrapper's active missing-wrapper fact on each host; the event is raised all the same. True when it is the setting.
     The run still goes on elsewhere or here, as for any host fault."""
     try:
         seen = json.loads(os.environ.get(WRAP_ENV) or "{}")
@@ -2409,28 +2422,14 @@ def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None
     os.environ[WRAP_ENV] = json.dumps(seen)
     listed = set(hosts(cfg)) if cfg is not None else set()
     if len(set(seen.values())) != 1 or len(seen) < 2 or not (len(seen) >= WRAP_SAME_HOSTS or listed <= set(seen)):
-        from . import machine_ledger
-        key = f"{host}:{condition}" if condition else ""
-        try:
-            reported = bool(condition) and key in machine_ledger.wrapper_conditions(host) \
-                and machine_ledger.condition_open(key)
-        except (OSError, AttributeError, TypeError, ValueError):
-            reported = False
-        if not ("is missing or not executable there" in why and reported):
+        if not _wrap_facts_open([host], condition):
             note_limit(p.name, f"spill host {host}: {why}; its checks run again on another host or here", what)
         return False   # this wrapper's active machine fact already reports it once, until the wrapper recovers
     said = (f"the spill wrapper refused these checks on every spill host they went to ({len(seen)}: "
             f"{', '.join(seen)}) for one reason: {why}. That is the wrapper's setting (checks.spill_wrap_cmd), "
             "not the hosts")
-    if condition and "is missing or not executable there" in why:
-        from . import machine_ledger
-        try:
-            facts = {h: machine_ledger.wrapper_conditions(h) for h in seen}
-            if all(f"{h}:{condition}" in facts[h] and machine_ledger.condition_open(f"{h}:{condition}") for h in seen):
-                return True   # each active fact already names this host and wrapper once
-        except (OSError, AttributeError, TypeError, ValueError):
-            pass
-    note_limit(p.name, f"{said}; the checks run here or on another host", what)
+    if not _wrap_facts_open(seen, condition):   # else each host's active fact already shows in status
+        note_limit(p.name, f"{said}; the checks run here or on another host", what)
     import hashlib
     import sqlite3
     fp = f"checkspill:wrap:{_env_key(cfg)}:{hashlib.sha1(why.encode()).hexdigest()[:8]}"
@@ -2857,7 +2856,7 @@ def limit_lines(project_name: str) -> list[str]:
     for key, fact in facts:
         try:
             if not isinstance(fact, dict) or not str(fact.get("condition") or "").startswith(machine_ledger.WRAP_MISSING) \
-                    or project_name not in (fact.get("seen_by") or []) or not machine_ledger.condition_open(key):
+                    or project_name not in (fact.get("seen_by") or []) or not machine_ledger.condition_live(fact):
                 continue
             host, text = str(fact.get("alias") or ""), str(fact.get("text") or "")
             if host and text:

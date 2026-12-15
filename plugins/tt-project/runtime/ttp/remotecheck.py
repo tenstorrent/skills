@@ -374,6 +374,7 @@ def _say(msg: str) -> None:
     sys.stdout.flush()
 
 
+WRAP_MISSING_SAID = "is missing or not executable there"   # a wrapper fault's words for a missing wrapper
 WRAP_SETTING = "(checks.spill_wrap_cmd, or the check's own spill_wrap_cmd)"   # names the wrapper's setting
 
 
@@ -695,6 +696,11 @@ def probe_wrap(host: str, wrap: tuple[str, ...], env: dict | None = None) -> dic
     return {}
 
 
+def missing_condition(why: str, wrap: tuple[str, ...]) -> str:
+    """The missing-wrapper fact's condition when `why` (wrap_fault) says `wrap` is missing, else ""."""
+    return _wrap_condition(wrap) if wrap and WRAP_MISSING_SAID in why else ""
+
+
 def _wrap_condition(wrap: tuple[str, ...]) -> str:
     import hashlib
     from . import machine_ledger
@@ -778,7 +784,7 @@ def main(args: list[str]) -> int:
                                 f"(exit {FAULT_RC} and {WRAP_REFUSED_ENV}), so the check did not run there")
         if probe["state"] == "fail":
             _wrap_fact(spill, host, wrap, True)
-            return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
+            return _fault(host, f"the spill wrapper {wrap[0]!r} {WRAP_MISSING_SAID} {WRAP_SETTING}, "
                                 "so the check did not run there")
     # The commit given, never the checkout's HEAD in its place: that may have moved since the run began.
     top = _git("rev-parse", "--show-toplevel")
@@ -1294,7 +1300,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
         if no_wrap and not started:   # a vanished wrapper matters only before its command started
             if spill:
                 _wrap_fact(spill, host, wrap, True)
-            return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
+            return _fault(host, f"the spill wrapper {wrap[0]!r} {WRAP_MISSING_SAID} {WRAP_SETTING}, "
                                 "so the check did not run (never unwrapped)"), ""
         if rc is None:
             why = f"ssh ended before the command reported its exit code (ssh exit {proc.returncode})"
