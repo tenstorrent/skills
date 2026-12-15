@@ -232,6 +232,9 @@ def _same(live, said: str) -> bool:
 
 def _item(p, c: dict, now: float) -> tuple[str, str]:
     """A `claims` item's own verdict: ('ok' | 'false' | 'unverified', why)."""
+    from . import obligations
+    if obligations.memory_moot(p, c):
+        return "ok", "its memory entry is retired or superseded"
     if c.get("task") not in (None, "") or c.get("action") not in (None, ""):
         return "ok", "tracked by its task"
     if c.get("due") not in (None, ""):
@@ -420,7 +423,7 @@ def prerun(p, actions: list, env: dict | None = None) -> None:
     a fresh local ref (pushclaim.commit_state)."""
     if p.db.conn.in_transaction:
         return
-    from . import pushclaim
+    from . import obligations, pushclaim
     if any(isinstance(a, dict) and a.get("type") in ("reply", "notify")
            and _names_unfetched_commit(p, str(a.get("text") or ""))
            for a in actions or []) and (target := pushclaim._default(p, p.root)):
@@ -433,7 +436,7 @@ def prerun(p, actions: list, env: dict | None = None) -> None:
         if not isinstance(a, dict) or a.get("type") not in ("reply", "notify") or not isinstance(a.get("claims"), list):
             continue
         for c in a["claims"]:
-            if not isinstance(c, dict) or not str(c.get("expect") or "").strip():
+            if not isinstance(c, dict) or not str(c.get("expect") or "").strip() or obligations.memory_moot(p, c):
                 continue
             left = end - time.monotonic()
             if left <= 1:

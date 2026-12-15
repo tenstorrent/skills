@@ -1219,3 +1219,23 @@ def test_a_note_to_another_project_whose_landed_claim_does_not_check_out_is_refu
     assert e.value.code == cli.REFUSED_RC and not sent, err
     assert f"this project cannot check it ({head[:12]}: " in err and "marked" not in err, err
     assert not (tmp_path / "progress.md").exists()
+
+
+def test_a_retired_memory_claim_is_moot_on_the_real_reply_path(env, monkeypatch):
+    """A reply about an already-retired memory entry runs no probe, gets no false-claim footer and is
+    tracked as moot, without a successful verification receipt or a claim_failed event."""
+    from ttp import claimcheck, coordinator as coord, obligations
+    p = make(env)
+    entry = p.add_memory("The old decision applies.", title="Old decision")
+    p.forget_memory(entry.stem, why="the decision ended")
+    acts = [{"type": "reply", "chat": "c1", "text": "The old decision is no longer owed.",
+             "claims": [{"text": "the old memory claim holds", "expect": "false", "memory": entry.stem}]}]
+    monkeypatch.setattr(claimcheck, "_probe", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("a moot claim must not run its probe")))
+    claimcheck.prerun(p, acts)
+    assert coord.apply(p, acts) == []
+    sent = p.db.one("SELECT text FROM messages WHERE direction='out' AND kind='reply'")
+    assert sent["text"] == "The old decision is no longer owed."
+    [claim] = [o for o in obligations.items(p.db) if (o.get("promise") or {}).get("claim")]
+    assert claim["receipt"] is None and claim["dropped"]["why"].startswith("moot: "), claim
+    assert p.db.q("SELECT * FROM events WHERE kind=?", (obligations.CLAIM_KIND,)) == []

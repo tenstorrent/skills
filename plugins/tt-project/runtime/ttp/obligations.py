@@ -2834,6 +2834,20 @@ def claim_state(c: dict) -> str | None:
     return seen.pop() if len(seen) == 1 else None
 
 
+def memory_moot(p, claim: dict) -> str | None:
+    """The canonical name of an expect-backed claim's archived memory subject, else None.
+
+    Live, missing and ambiguous subjects keep the ordinary probe verdict.
+    """
+    if not claim.get("memory"):
+        return None
+    try:
+        name, archived = p._resolve_memory_name(str(claim["memory"]))
+    except ValueError:
+        return None
+    return name if archived else None
+
+
 def check_claims(claims, p, new_tasks=None) -> list[str]:
     """Static checks of a reply's or notify's `claims` before it is sent; raises on the first bad one.
     `new_tasks`: the action indexes of this batch's task_add actions, when known. A `state` that is an
@@ -2909,12 +2923,14 @@ def record_claims(p, sent: list[tuple[int, str | None, list]], new_tasks: dict[i
                 continue   # the same turn applied again
             oid = f"o{st['next']}"
             st["next"] += 1
-            st["items"][oid] = {
+            o = st["items"][oid] = {
                 "id": oid, "text": text, "by": "coordinator", "created": now, "owners": {}, "receipt": None,
                 "dropped": None, "episode": 0, "raised": None, "covered": [],
                 "promise": {"chat": chat, "message": mid, "due": due, "timed": timed,
                             "tasks": [task] if task else [], "obligations": [], "raised": None, "set_at": now,
                             "claim": {"task": task, "expect": expect, "memory": memory, "last": None, "at": None}}}
+            if memory_moot(p, o["promise"]["claim"]):
+                _check_claim(p, o, now, [])
             notes.append(f"claim {oid} from message #{mid} tracked: " + (f"#{task} ends done" if task else
                                                                          f"`{expect[:80]}` exits 0"))
         p.db.set_kv(KV, st)
@@ -2948,17 +2964,11 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
     from . import replan, timefmt
     pr = o["promise"]
     c, db, fp = pr["claim"], p.db, f"obligation:{o['id']}:claim"   # + its due: a new due can fail once more
-    if c.get("memory"):
-        try:
-            name, archived = p._resolve_memory_name(str(c["memory"]))
-        except ValueError:
-            pass   # missing or ambiguous: the ordinary probe verdict applies
-        else:
-            if archived:
-                o["dropped"] = {"at": now, "by": "daemon",
-                                "why": f"moot: memory entry [{name}] is retired or superseded"}
-                _retire(db, now, "claim moot", prefix=fp)
-                return True
+    if name := memory_moot(p, c):
+        o["dropped"] = {"at": now, "by": "daemon",
+                        "why": f"moot: memory entry [{name}] is retired or superseded"}
+        _retire(db, now, "claim moot", prefix=fp)
+        return True
     mark = o.get("unverified")   # _unproven replaces it when its reason changes
     if c.get("task"):
         t = db.task(int(c["task"]))

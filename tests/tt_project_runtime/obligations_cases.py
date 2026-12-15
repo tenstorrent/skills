@@ -348,13 +348,20 @@ def test_claim_expect_probe_miss_raises_claim_failed_once(env, monkeypatch):
 
 
 @pytest.mark.parametrize("ending", ["retired", "superseded"])
-def test_retired_and_superseded_memory_claims_resolve_as_moot(env, monkeypatch, ending):
+@pytest.mark.parametrize("before_record", [False, True])
+def test_retired_and_superseded_memory_claims_resolve_as_moot(env, monkeypatch, ending, before_record):
     """An expect-backed claim naming an archived memory entry closes moot without a receipt or failure;
     a live, missing or ambiguously named entry keeps the ordinary probe verdict."""
     from ttp import obligations as ob
     p, d, now, _, _ = _ob_setup(env, monkeypatch)
     old = p.add_memory("The old decision applies.", title="Old decision")
     live = p.add_memory("The live decision applies.", title="Live decision")
+    p.add_memory("Another old decision applies.", title="Old decision elsewhere")
+    if before_record:
+        if ending == "retired":
+            p.forget_memory(old.stem, why="the decision ended")
+        else:
+            p.supersede_memory("The replacement decision applies.", [old.stem])
     subjects = {"moot": old.stem, "live": live.stem, "missing": "fact-no-such-entry", "ambiguous": "fact-old"}
     ids = {}
     for key, subject in subjects.items():
@@ -363,10 +370,9 @@ def test_retired_and_superseded_memory_claims_resolve_as_moot(env, monkeypatch, 
         assert ob.check_claims([claim], p) == []
         [line] = ob.record_claims(p, [(out, "c1", [claim])], {}, now=now)
         ids[key] = line.split()[1]
-    p.add_memory("Another old decision applies.", title="Old decision elsewhere")
-    if ending == "retired":
+    if not before_record and ending == "retired":
         p.forget_memory(old.stem, why="the decision ended")
-    else:
+    elif not before_record:
         p.supersede_memory("The replacement decision applies.", [old.stem])
     monkeypatch.setattr(d, "_probe_now", lambda probe, key=None: 1)
     d._claims_at = 0.0
@@ -374,7 +380,7 @@ def test_retired_and_superseded_memory_claims_resolve_as_moot(env, monkeypatch, 
     moot = ob.get(p.db, ids["moot"])
     assert moot["receipt"] is None and moot["dropped"]["by"] == "daemon", moot
     assert moot["dropped"]["why"].startswith("moot: ") and old.stem in moot["dropped"]["why"], moot
-    assert moot["promise"]["claim"]["last"] == 1, "the real probe answer is not rewritten as success"
+    assert moot["promise"]["claim"]["last"] == (None if before_record else 1), "no success is fabricated"
     assert ids["moot"] not in [c[0] for c in ob.due_claims(p.db, now)]
     for key in ("live", "missing", "ambiguous"):
         claim = ob.get(p.db, ids[key])
