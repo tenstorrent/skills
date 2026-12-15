@@ -605,7 +605,8 @@ def _park_event(db, ep: str, parked: int | None = None) -> int | None:
 def sweep_dead_checks(db) -> None:
     """Settle the unread held-host spill item of a checks process that is gone (checkspill.spill_wait_event; a
     killed process never retires its own). Its owner is judged as a lock keeper is: another host or PID
-    namespace, or no owner, keeps the item."""
+    namespace, or no owner, keeps the item. From a sandboxed shell the owner is the run's agent (locks.taker),
+    so the item settles when that agent is gone."""
     from . import liveness, locks
     for ev in db.q("SELECT id, data FROM events WHERE kind=? AND status='queued' AND data LIKE ?",
                    (KIND, '%"episode": "checks-spill:%')):
