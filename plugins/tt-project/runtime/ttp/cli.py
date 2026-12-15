@@ -13762,6 +13762,18 @@ def cmd_heal(a) -> None:
     sys.exit(1 if heal.recovery_off(out) else 0 if rc == 0 or heal.known_run(rc, out) else 1 if rc == 1 or heal.finding(rc, out) else UPGRADE_BUSY)
 
 
+def _obligation_detach(p, a) -> None:
+    from . import obligations as ob
+    usage = "usage: ttp obligation detach <id> <task> --why \"<why it was attached by mistake>\""
+    try:
+        oid, task = a.args
+    except ValueError:
+        die(usage)
+    if not task.lstrip("#").isdigit():
+        die(usage)
+    print(ob.detach_owner(p, oid, int(task.lstrip("#")), a.why))
+
+
 def cmd_obligation(a) -> None:
     """`ttp obligation add|attach|detach|progress|receipt|drop|reopen|list`: urgent deliverables (obligations.py).
     Inside a run, progress and receipts go to the run's file and the daemon files them for its task; so
@@ -13801,9 +13813,7 @@ def cmd_obligation(a) -> None:
             new = ob.attach(p, a.args[0], [int(x.lstrip("#")) for x in a.args[1:]])
             print(f"attached to {', '.join('#' + str(t) for t in new)}" if new else "already attached")
         elif a.action == "detach":
-            if len(a.args) != 2 or not a.args[1].lstrip("#").isdigit():
-                die("usage: ttp obligation detach <id> <task> --why \"<why it was attached by mistake>\"")
-            print(ob.detach_owner(p, a.args[0], int(a.args[1].lstrip("#")), a.why))
+            _obligation_detach(p, a)
         elif a.action in ("progress", "receipt"):
             if len(a.args) != 2:
                 die(f"usage: ttp obligation {a.action} <id> \"<evidence>\" [--task <owner>]")

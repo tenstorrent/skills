@@ -2449,6 +2449,7 @@ def test_obligation_detach_removes_only_that_owner_and_keeps_delivery_state(env,
     keeper = p.db.add_task("build the deliverable", "build", kind="work", tier="light")
     oid = ob.add(p, "the urgent report", [wrong, keeper], now=now)
     other = ob.add(p, "a separate obligation", [wrong], now=now)
+    ob.add_milestones(p, other, [{"key": "other", "due": now + 3600, "evidence_required": "other draft"}])
     run_dir = env["tmp"] / "detach-run"
     run_dir.mkdir()
     p.db.update_task(wrong, status="running")
@@ -2472,6 +2473,7 @@ def test_obligation_detach_removes_only_that_owner_and_keeps_delivery_state(env,
         {"at": pytest.approx(time.time()), "event": "detached", "task": wrong, "why": "attached by mistake"}]
     spec = p.db.task(wrong)["spec"]
     assert f"## Obligation {oid} " not in spec and f"## Obligation {other} " in spec
+    assert f"### Obligation {oid} " not in spec and f"### Obligation {other} milestone other" in spec
     assert "## Keep this\nunrelated section" in spec
     assert f"Obligation {oid} was detached" in (run_dir / "steer.md").read_text()
     cli.main(["obligation", "show", oid, "--project", p.name])
