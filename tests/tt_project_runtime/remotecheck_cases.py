@@ -8296,6 +8296,7 @@ def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypat
     monkeypatch.setattr(remotecheck, "WRAP_PROBE_TIMEOUT_S", 0.5)
     for ssh in (["sh", "-c", "exit 255"], [str(tmp_path / "no-such-ssh")], ["sleep", "5"]):
         monkeypatch.setattr(remotecheck, "_ssh", lambda host, script, ssh=ssh: ssh)
+        assert remotecheck.probe_wrap("check-host-a", (str(wrap),)) == {}, ssh
         assert remotecheck.main(argv) == 3, f"a link fault in the probe ({ssh[0]}) leaves the verdict to staging"
 
 
