@@ -4765,7 +4765,8 @@ class Daemon:
             venv_vars = worktree.venv_env(venv, path) if venv else {}
             env = {**env, **venv_vars, **tmp_env, "TTP_RUN_DIR": str(run_dir), "TTP_PROJECT": str(self.p.base),
                    "TTP_RUN_ID": str(run_id), **task_env(task["id"] if task else ""), "PYTHONPATH": runtime_dir,
-                   jobscale.ENV: str(run_dir) if role == "worker" and task and jobscale.required(task) else "",
+                   jobscale.ENV: str(run_dir) if role == "worker" and task
+                   and jobscale.measurement_cost_check_required(task) else "",
                    **precheckbind.hand_over(self.p.db, task["id"] if task else None, run_dir),   # the evidence it was admitted on
                    **blindreview.env(task),   # a blind review's `ttp` masks the model (every provider)
                    **glmguard.arm_env(note),  # a run on the code arm's GLM side runs under glmguard (every provider)

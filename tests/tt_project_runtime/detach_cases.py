@@ -4735,7 +4735,7 @@ def test_scale_check_challenges_measurement_workers_before_fanout(env):
     ):
         tid = p.db.add_task("compare", spec, kind=kind)
         task = p.db.task(tid)
-        assert jobscale.required(task) is expected
+        assert jobscale.measurement_cost_check_required(task) is expected
         assert ("scale:" in prompts.worker_task(p, task, str(p.root), None)) is expected
         for lost in ({"cause": "dry_run"}, {"cause": "handoff"}, {"cause": "reboot", "ended": 0}):
             assert ("scale:" in prompts.worker_resume(p, task, lost)) is expected
