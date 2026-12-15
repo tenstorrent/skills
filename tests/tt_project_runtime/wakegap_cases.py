@@ -238,6 +238,20 @@ def test_waketriage_never_folds_actionable_kinds(env, kind):
     assert not folded and not calls, "one actionable event wakes its whole batch before a cached or new skip"
 
 
+def test_daemon_never_folds_an_actionable_event(env, monkeypatch):
+    from ttp import babysit
+    p, d, clock, starts, _ = _wg_setup(env, monkeypatch, chat=True)
+    asked = []
+    monkeypatch.setattr(babysit, "_post", lambda *a: (asked.append(a), {
+        "choices": [{"message": {"content": "skip"}}], "usage": {}})[1])
+    clock[0] += 1000
+    _event(p, clock, "upstream_note")
+    clock[0] += 20   # past the new-event debounce
+    d.maybe_coordinate()
+    assert starts == [clock[0]], "the production wake path folded an upstream note"
+    assert not asked, "an actionable event reached the watcher"
+
+
 def test_waketriage_config_adds_exact_watcher_sources_to_the_defaults(env):
     from ttp import waketriage
     p = make(env)
