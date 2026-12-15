@@ -272,7 +272,7 @@ def _job_rows(job: str, fmt: str) -> str:
             f"case $e in *'Invalid job id'*) ;; *) echo \"${{e:-no stderr}}\" >&2; false ;; esac; }}; }}")
 
 
-def _own_jobs(prefix: list[str], jobs: list[str], pending: bool, env, cwd: str | None = None) -> str | None:
+def _refuse_foreign_jobs(prefix: list[str], jobs: list[str], pending: bool, env, cwd: str | None = None) -> str | None:
     """None only when one queue read confirms every explicit target is the caller's job, and still PENDING when
     `pending` (a placement update); a job that ended has no holder and passes unless `pending`."""
     if not jobs or any(not re.fullmatch(r"\d+(?:_\d+)?", j) for j in jobs):
@@ -475,7 +475,7 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
             return ("slurm_nodes (guards.slurm): scancel combines explicit job ids with other selection filters, "
                     "so the whole selection is unknown; name only the jobs whose owner and state can be confirmed")
         spec = _preempt_spec(prog, args)
-        if targets is not None and (why := _own_jobs(prefix, targets, prog == "scontrol" and bool(spec), env, cwd)):
+        if targets is not None and (why := _refuse_foreign_jobs(prefix, targets, prog == "scontrol" and bool(spec), env, cwd)):
             return why
         if spec and not _starts_a_step(prog, args, prefix, envs) and (why := _preempts(prefix, spec, env, cwd)):
             return why
