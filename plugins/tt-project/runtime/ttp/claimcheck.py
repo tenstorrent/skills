@@ -39,6 +39,7 @@ import os
 import re
 import subprocess
 import time
+import traceback
 
 from . import jobstop, onhost
 
@@ -431,10 +432,14 @@ def prerun(p, actions: list, env: dict | None = None) -> str | None:
         return None
     from . import obligations, pushclaim
     fetched = None
-    if any(isinstance(a, dict) and a.get("type") in ("reply", "notify")
-           and _names_unfetched_commit(p, str(a.get("text") or ""))
-           for a in actions or []) and (target := pushclaim._default(p, p.root)):
-        fetched = pushclaim._fetch_cached(p.root, *target, {pushclaim.Budget.KEY: pushclaim.Budget()})
+    try:
+        if any(isinstance(a, dict) and a.get("type") in ("reply", "notify")
+               and _names_unfetched_commit(p, str(a.get("text") or ""))
+               for a in actions or []) and (target := pushclaim._default(p, p.root)):
+            fetched = pushclaim._fetch_cached(p.root, *target, {pushclaim.Budget.KEY: pushclaim.Budget()})
+    except Exception:   # the scan is one input of the commit check: the probes below still run
+        from .daemon import log   # daemon imports this module
+        log(p, "claimcheck: commit scan failed, claim probes still run\n" + traceback.format_exc())
     end = time.monotonic() + PROBE_BUDGET_S
     for a in actions or []:
         if not isinstance(a, dict) or a.get("type") not in ("reply", "notify") or not isinstance(a.get("claims"), list):

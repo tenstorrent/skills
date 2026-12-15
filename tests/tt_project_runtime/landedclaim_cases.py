@@ -1356,3 +1356,31 @@ def test_a_retired_memory_claim_is_moot_on_the_real_reply_path(env, monkeypatch)
     [claim] = [o for o in obligations.items(p.db) if (o.get("promise") or {}).get("claim")]
     assert claim["receipt"] is None and claim["dropped"]["why"].startswith("moot: "), claim
     assert p.db.q("SELECT * FROM events WHERE kind=?", (obligations.CLAIM_KIND,)) == []
+
+
+def test_an_off_ref_commit_in_a_transaction_says_whether_a_fetch_ran_failed_or_went_stale(env, monkeypatch):
+    from ttp import pushclaim
+    p, repo, head, _tid = _claimcheck_setup(env, monkeypatch)
+    _commit(repo, "off.txt", "off\n")
+    off = _git_out(repo, "rev-parse", "HEAD")
+    with p.db.tx():
+        assert pushclaim.commit_state(p, p.root, off, None, {}) == (
+            "unverified", "not checked: no fetch of the push branch ran")
+        assert pushclaim.commit_state(p, p.root, off, None, {pushclaim.PREFETCHED: ""}) == (
+            "unverified", "not checked: cannot fetch the push branch")
+        assert pushclaim.commit_state(p, p.root, off, None, {pushclaim.PREFETCHED: off}) == (
+            "unverified", "not checked: the push branch moved after its fetch")
+
+
+def test_a_failing_commit_scan_keeps_the_expect_probes_running_and_is_logged(env, monkeypatch):
+    from ttp import claimcheck, daemon
+    p, _repo, _head, _tid = _claimcheck_setup(env, monkeypatch)
+    lines = []
+    monkeypatch.setattr(daemon, "log", lambda _p, msg: lines.append(msg))
+    monkeypatch.setattr(claimcheck, "_names_unfetched_commit",
+                        lambda *_a: (_ for _ in ()).throw(RuntimeError("scan broke")))
+    acts = [{"type": "reply", "text": "Commit abcdef1234 landed.", "claims": [{"text": "x", "expect": "true"}]},
+            {"type": "notify", "text": "ok", "claims": [{"text": "y", "expect": "false"}]}]
+    assert claimcheck.prerun(p, acts) is None
+    assert [a["claims"][0]["_rc"] for a in acts] == [0, 1]
+    assert len(lines) == 1 and "commit scan failed" in lines[0] and "scan broke" in lines[0], lines

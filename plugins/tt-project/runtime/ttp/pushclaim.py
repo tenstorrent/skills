@@ -375,7 +375,7 @@ def commit_state(p, repo, full: str, running: dict | None, fetches: dict | None 
     cache, so the push branch is fetched at most once (_fetch_cached) when the local ref lacks the
     commit; a fetch that cannot run is 'unverified', never 'false'. Inside a database transaction (no
     network under the write lock) the fetch claimcheck.prerun made before it stands in
-    (fetches[PREFETCHED]: its tip, "" or None when none ran). No `fetches`: local refs only.
+    (fetches[PREFETCHED]: its tip, "" when it failed, None when none ran). No `fetches`: local refs only.
     'unverified' reads 'not checked'."""
     from . import landed
     alts = [full] + [r["sha"] for r in p.db.q("SELECT sha FROM task_superseded WHERE head=?", (full,))]
@@ -401,8 +401,11 @@ def commit_state(p, repo, full: str, running: dict | None, fetches: dict | None 
             from .push import tracking_ref
             fetched = fetches.get(PREFETCHED)
             track = tracking_ref(target[0], target[1][len("refs/heads/"):])
+            if fetched is None:
+                return "unverified", "not checked: no fetch of the push branch ran"
             if not fetched or fetched != _commit(repo, track):
-                return "unverified", "not checked: the push branch moved after its fetch"
+                return "unverified", ("not checked: cannot fetch the push branch" if not fetched
+                                      else "not checked: the push branch moved after its fetch")
         elif not _fetch_cached(Path(repo), *target, fetches):
             return "unverified", "not checked: cannot fetch the push branch"
         got = [landed.check(p, repo, sha, fetch=False) for sha in alts]
