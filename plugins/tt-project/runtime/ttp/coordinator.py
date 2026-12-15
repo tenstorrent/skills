@@ -319,6 +319,7 @@ ACTIONS_SCHEMA: dict[str, Any] = {
                 "text": {"type": "string"}, "task": {"type": "integer"}, "action": {"type": "integer"},
                 "expect": {"type": "string"}, "due": {"type": ["number", "string"]},
                 "state": {"type": "string", "enum": list(obligations.CLAIM_STATES)}}, "required": ["text"]}},
+            "_fetched": {"type": "string"},
             "no_order": {"type": "string"}, "cites": {"type": "array", "items": {"type": "integer"}},
             "repeat": {"type": "boolean"}},
             "required": ["type"]}},
