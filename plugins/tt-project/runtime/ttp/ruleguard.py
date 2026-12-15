@@ -281,7 +281,7 @@ def _scontrol_key(arg: str, name: str) -> bool:
 
 def _scontrol_node_update(args: list[str]) -> bool:
     """Whether a key names NodeName; an ambiguous prefix is a placement key only with a JobId."""
-    has_job = any(a.split("=", 1)[0].lower() in ("job", "jobid") for a in args)
+    has_job = any(_scontrol_key(a, "jobid") for a in args)
     return any(_scontrol_key(a, "nodename") and (not has_job or not any(
         _scontrol_key(a, key) for key in JOB_UPDATE_KEYS)) for a in args)
 
@@ -303,7 +303,7 @@ def _job_mutation(prog: str, args: list[str]) -> list[str] | None:
     if action in ("hold", "release", "requeue", "requeuehold", "resume", "suspend", "top", "uhold"):
         return [j for a in args[1:] for j in a.split(",")]
     if action == "update" and not _scontrol_node_update(args[1:]):
-        return [j for a in args[1:] if "=" in a and a.split("=", 1)[0].lower() in ("job", "jobid")
+        return [j for a in args[1:] if "=" in a and _scontrol_key(a, "jobid")
                 for j in a.split("=", 1)[1].split(",")]
     return None
 
@@ -322,16 +322,18 @@ def _refuse_foreign_jobs(prefix: list[str], jobs: list[str], pending: bool, env,
     if not jobs or any(not re.fullmatch(r"\d+(?:_\d+)?", j) for j in jobs):
         return ("slurm_nodes (guards.slurm): a job id the guard cannot resolve must be written as a literal numeric "
                 "job id (for example, JobId=123), so the owner and state read can confirm every target")
-    script = "id -un" + "".join(f" && echo @@ && {_job_rows(j, '%i|%u|%T')}" for j in jobs)
+    script = f"id -un && echo @@ && {_job_rows(','.join(jobs), '%i|%u|%T')}"
     try:
-        me, tables = _identity_tables(_query(prefix, script, env, cwd), len(jobs))
+        me, (table,) = _identity_tables(_query(prefix, script, env, cwd), 1)
+        # a row that is not `id|user|state` fails the unpacking: a ValueError, so the read refuses
+        rows = [(re.sub(r"\[|\]", "", i), owner, state) for i, owner, state in (ln.split("|") for ln in table.splitlines())]
+        if any(not any(i == j or i.startswith(f"{j}_") for j in jobs) for i, _, _ in rows):
+            raise ValueError("the job read returned other jobs' rows")
         bad = []
-        for j, table in zip(jobs, tables):
-            # a row that is not `id|user|state` fails the unpacking: a ValueError, so the read refuses
-            rows = [(re.sub(r"\[|\]", "", i), owner, state) for i, owner, state in (ln.split("|") for ln in table.splitlines())]
-            if any(i != j and not i.startswith(f"{j}_") for i, _, _ in rows):
-                raise ValueError(f"the read of job {j} returned other jobs' rows")
-            if (pending and not rows) or any(owner != me or (pending and state != "PENDING") for _, owner, state in rows):
+        for j in jobs:
+            selected = [row for row in rows if row[0] == j or row[0].startswith(f"{j}_")]
+            if (pending and not selected) or any(owner != me or (pending and state != "PENDING")
+                                                for _, owner, state in selected):
                 bad.append(j)
         if bad:
             mine = "the caller's PENDING jobs; only those may change where they run" if pending else \
@@ -382,7 +384,7 @@ def _preempt_spec(prog: str, args: list[str]) -> dict | None:
     pairs = [(a.split("=", 1)[0].lower(), a.split("=", 1)[1]) for a in args if "=" in a]
     # scontrol takes a key's leading letters (Exc=, Part=) for the key: any such prefix counts as the key
     sets = {f: v for k, v in pairs for name, f in JOB_UPDATE_KEYS.items() if k and name.startswith(k)}
-    job = next((v for k, v in pairs if k in ("job", "jobid")), "")
+    job = next((v for k, v in pairs if k and "jobid".startswith(k)), "")
     if args[:1] and args[0].lower() == "update" and job and sets:
         return {"job": job, **{k: v.split(",") for k, v in sets.items()}}
     return None
