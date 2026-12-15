@@ -27773,6 +27773,7 @@ DURABLE_EXEMPT = {
     ("devguard.py", '(root / "opener.py").write_text(OPENER)'): "a probe script in the self-test's own temp folder, gone when the self-test ends; never state",
     ("devguard.py", '(root / "dev" / "0").write_text("")'): "a fake device node in the self-test's own temp folder, gone when the self-test ends; never state",
     ("streamguard.py", "with open(run_dir / WARN_FILE, \"a\") as f:"): "appends one fsync'd warning line per refused call that had already finished; a cut last line is skipped on read (take_warnings), a lost one costs only that warning",
+    ("testcover.py", "(Path(state) / TRIED).write_text("): "a disposable retry stamp for optional coverage recording; losing it only permits another recording attempt and loses no recorded results",
 }
 
 
