@@ -1842,8 +1842,7 @@ def record_promises(p, sent: list[tuple[int, str | None, str]], tasks: dict[int,
             cited = {int(m) for x in said for m in TASK_REF.findall(x)} & set(owners)
             owners = sorted(cited) or owners   # the batch task its own words name owns it, not every one
             named = None if owners or mid in explicit else _named_owner(p.db, chat, full.get(mid, ""))
-            if named is not None:
-                owners = [named]
+            if named is not None: owners = [named]
             links = sorted({oid for oid in obligations if (o := st["items"].get(oid)) and not o.get("promise")
                             and set(o["owners"]) & {str(t) for t in owners}})
             same = next((o for o in st["items"].values() if _open(o) and o.get("promise")
@@ -1853,7 +1852,7 @@ def record_promises(p, sent: list[tuple[int, str | None, str]], tasks: dict[int,
                 owners = [t for t in owners if not _detached(same, t)]
                 if named is not None and pr["tasks"]:
                     owners = []   # it has owners already
-                elif named is not None and not _detached(same, named):
+                elif named is not None and owners:
                     _auto_attach(p, same, named, mid, now)
                     notes.append(f"promise {same['id']}: #{named} attached as its owner (named in message #{mid})")
                 pr["tasks"] = sorted(set(pr["tasks"]) | set(owners))
