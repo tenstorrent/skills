@@ -183,6 +183,37 @@ def test_a_text_naming_several_off_branch_commits_fetches_the_push_branch_once(e
     assert [why for _s, why in got] == footer.split(", ") == [f"{sha[:10]} not on origin/proj" for sha in shas]
 
 
+def test_prerun_fetches_only_for_a_commit_claim_the_local_ref_lacks_and_within_a_budget(env, monkeypatch):
+    from ttp import claimcheck, pushclaim
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    _commit(repo, "off.txt", "off\n")
+    off = _git_out(repo, "rev-parse", "HEAD")
+    budgets = []
+    monkeypatch.setattr(pushclaim, "_fetch_cached",
+                        lambda _r, _remote, _ref, cache: budgets.append(cache.get(pushclaim.Budget.KEY)) or "")
+    for text in (f"See commit {off[:10]} for the diff.", f"Task #{tid}'s fix landed as {head[:10]}."):
+        claimcheck.prerun(p, [{"type": "reply", "text": text}])
+    assert budgets == [], "no claim, or a commit the local ref holds: no fetch"
+    claimcheck.prerun(p, [{"type": "reply", "text": f"Task #{tid}'s fix landed as {off[:10]}."},
+                          {"type": "notify", "text": f"Commit {off[:10]} landed."}])
+    assert len(budgets) == 1 and isinstance(budgets[0], pushclaim.Budget)
+
+
+def test_a_landed_and_live_line_under_another_repository_s_release_is_judged_on_the_push_branch(env, monkeypatch):
+    from ttp import claimcheck, identity, pushclaim
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    (p.state / "heartbeat").write_text(json.dumps({"pid": os.getpid(), "receipt": {
+        "pid": os.getpid(), "version": "9.9.9", "commit": "0123456789abcdef0123456789abcdef01234567"}}))
+    running = identity.running(p.state, os.getpid())
+    text = f"Task #{tid}'s fix landed and is live as {head[:10]}."
+    assert claimcheck.check(p, text) == (text, [], 0)
+    assert pushclaim.reply_footer(p, text, p.root, running) == text
+    _commit(repo, "off.txt", "off\n")
+    off = _git_out(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: _git_out(repo, "rev-parse", "origin/proj"))
+    assert len(claimcheck.check(p, f"Task #{tid}'s fix landed and is live as {off[:10]}.")[1]) == 1
+
+
 def test_a_summary_claiming_a_landing_the_push_branch_lacks_reads_not_landed(env, monkeypatch):
     """Replay of a hand-off that says its change landed while nothing was pushed: the stored text
     reads 'not landed' naming the push branch, and the task goes to its review, not failed."""
