@@ -340,54 +340,82 @@ def _landed_fixes(p, text: str, repo, target, fetches: dict, head: str = "",
     return fixes
 
 
+def said_live(text: str) -> bool:
+    """`text` says something is live (a _LIVE_CLAIM match neither negated nor hedged, nor a word in code)."""
+    return any(_claimed(text, m) for m in _LIVE_CLAIM.finditer(text or ""))
+
+
+def _claimed(text: str, m) -> bool:
+    """Match `m` of `text` is neither negated nor hedged inside it or just before it, nor a word in code."""
+    from . import claimcheck
+    return not (re.search(r"\b(?:not|never|n't)\b", m.group(0))
+                or _NEGATED.search(text[max(0, m.start() - NEG_WINDOW):m.start()])
+                or not claimcheck.claim_word(text, m.start(), m.end()))
+
+
+def commit_state(p, repo, full: str, running: dict | None, fetches: dict | None = None) -> tuple[str, str]:
+    """('ok' | 'false' | 'unverified' | 'skip', words) for commit `full` a live or landed claim names:
+    the one rule reply_footer and claimcheck share. The commit holds when it, or the commit a
+    task_superseded record landed in its place, does. `running` (identity.running's receipt; None for
+    a landed claim): a live claim is held to the running release, 'not in running <version>' ('reverted
+    by <sha>, not in running <version>' when a later revert took it out); a release this repository
+    lacks is another repository's, 'skip'. A landed claim is held to the push branch's local tracking
+    ref (landed.check), 'not on <ref>' (or the revert); no push branch is 'skip'. `fetches`: one text's
+    cache, so the push branch is fetched at most once (_fetch_cached, never inside a database
+    transaction) when the local ref lacks the commit; a fetch that cannot run is 'unverified', never
+    'false'. No `fetches`: local refs only. 'unverified' reads 'not checked'."""
+    from . import landed
+    alts = [full] + [r["sha"] for r in p.db.q("SELECT sha FROM task_superseded WHERE head=?", (full,))]
+    if running is not None:
+        version, tip = str(running.get("version") or "?"), str(running.get("commit") or "")
+        known = _commit(repo, tip) if tip else ""
+        if tip and not known:
+            return "skip", "the running release is another repository's"
+        held = [_in_running(repo, sha, known) if known else None for sha in alts]
+        if True in held:
+            return "ok", f"in running {version}"
+        if gone := next((h for h in held if isinstance(h, str)), ""):
+            return "false", f"reverted by {gone[:10]}, not in running {version}"
+        return ("unverified", "not checked") if None in held else ("false", f"not in running {version}")
+    target = _default(p, repo)
+    if not target:
+        return "skip", "no push branch"
+    got = [landed.check(p, repo, sha, fetch=False) for sha in alts]
+    if fetches is not None and all(rc == landed.NOT_YET for rc, _ in got):
+        if p.db.conn.in_transaction or not _fetch_cached(Path(repo), *target, fetches):
+            return "unverified", "not checked: cannot fetch the push branch"
+        got = [landed.check(p, repo, sha, fetch=False) for sha in alts]
+    if any(rc == 0 for rc, _ in got):
+        return "ok", f"on {short_ref(*target)}"
+    if any(rc == landed.CANNOT for rc, _ in got):
+        return "unverified", "not checked"
+    if gone := re.search(r" reverted by ([0-9a-f]+) on ", got[0][1]):
+        return "false", f"reverted by {gone.group(1)}, not on {short_ref(*target)}"
+    return "false", f"not on {short_ref(*target)}"
+
+
 def reply_footer(p, text: str, repo, running: dict | None = None, extra=()) -> str:
     """`text` exactly as written, plus at most one footer line: when the message says something is
     live or landed (any _LIVE_CLAIM or landed word, not negated), each commit it names that this
-    repository holds is checked once, model-free and with no fetch. With a live word the check is
-    the running release (`running`: identity.running's receipt): a commit it lacks reads
-    "<sha> not in running <version>" ("<sha> reverted by <revert>, not in running <version>" when a
-    later revert took it out). With only a landed word it is the push branch's local
-    tracking ref (landed.check): "<sha> not on <ref>". A check that cannot run reads
-    "<sha> not checked". `extra`: further items for the same line (claimcheck's count). The
-    footer is "\n\nUnverified: " and the items comma-joined; no failure, no footer. Not checked
-    at all: a project whose repository lacks the running commit (another repo's release), and a
-    landed word where no push branch is set. Accepted gap: with both a live and a landed word,
-    every commit is held to the running release."""
-    from . import claimcheck, landed
+    repository holds is checked once by commit_state, model-free and with no fetch: against the
+    running release (`running`: identity.running's receipt) with a live word, else the push
+    branch's local tracking ref. Each failing commit is an item "<sha> <commit_state's words>".
+    `extra`: further items for the same line (claimcheck's count). The footer is
+    "\n\nUnverified: " and the items comma-joined; no failure, no footer. Accepted gap: with both a
+    live and a landed word, every commit is held to the running release."""
+    from . import landed
     text, items = text or "", list(extra)
-    def claimed(m):   # neither negated nor hedged inside the match or just before it, nor a word in code
-        return not (re.search(r"\b(?:not|never|n't)\b", m.group(0))
-                    or _NEGATED.search(text[max(0, m.start() - NEG_WINDOW):m.start()])
-                    or not claimcheck.claim_word(text, m.start(), m.end()))
-    live = any(map(claimed, _LIVE_CLAIM.finditer(text)))
-    said = live or any(map(claimed, _LANDED_VERB.finditer(text)))
-    target = _default(p, repo) if said and not live else None
-    version, tip = str((running or {}).get("version") or "?"), str((running or {}).get("commit") or "")
-    known = _commit(repo, tip) if live and tip else ""
+    live = said_live(text)
+    said = live or any(_claimed(text, m) for m in _LANDED_VERB.finditer(text))
     seen = set()
     for tok in landed._LITERAL_SHA.findall(text) if said else ():
         full = _commit(repo, tok)
         if not full or full in seen:
             continue   # another repository's commit, or one already checked
         seen.add(full)
-        if live:
-            if tip and not known:
-                continue   # the running release is another repository's: nothing here to check
-            where = _in_running(repo, full, known) if known else None
-            if where is None:
-                items.append(f"{tok} not checked")
-            elif isinstance(where, str):
-                items.append(f"{tok} reverted by {where[:10]}, not in running {version}")
-            elif not where:
-                items.append(f"{tok} not in running {version}")
-        elif target:
-            rc, why = landed.check(p, repo, full, fetch=False)
-            if rc == landed.NOT_YET and (gone := re.search(r" reverted by ([0-9a-f]+) on ", why)):
-                items.append(f"{tok} reverted by {gone.group(1)}, not on {short_ref(*target)}")
-            elif rc == landed.NOT_YET:
-                items.append(f"{tok} not on {short_ref(*target)}")
-            elif rc == landed.CANNOT:
-                items.append(f"{tok} not checked")
+        state, words = commit_state(p, repo, full, (running or {}) if live else None)
+        if state in ("false", "unverified"):
+            items.append(f"{tok} {words}")
     return text + "\n\nUnverified: " + ", ".join(items) if items else text
 
 

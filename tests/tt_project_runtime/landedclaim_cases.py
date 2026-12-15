@@ -60,7 +60,7 @@ def test_a_named_commit_off_the_push_branch_is_false_even_when_the_task_is_done(
     p.db.update_task(tid, status="done")
     text = f"Task #{tid}'s fix landed as commit {head[:10]}."
     assert claimcheck.check(p, text) == (
-        text, [(text, f"{head[:10]} is not on the push branch: {head[:10]} is not on origin/proj yet")], 0)
+        text, [(text, f"{head[:10]} not on origin/proj")], 0)
 
 
 def test_a_landed_commit_must_also_be_in_the_running_version_for_a_live_claim(env, monkeypatch):
@@ -70,7 +70,7 @@ def test_a_landed_commit_must_also_be_in_the_running_version_for_a_live_claim(en
     assert claimcheck.check(p, landed_text) == (landed_text, [], 0)
     live_text = f"Task #{tid}'s fix is now live on 1.2.3 (commit {head[:10]})."
     assert claimcheck.check(p, live_text) == (
-        live_text, [(live_text, f"{head[:10]} is not in running version 1.2.3")], 0)
+        live_text, [(live_text, f"{head[:10]} not in running 1.2.3")], 0)
 
 
 def test_a_task_landing_record_can_supersede_the_named_commit(env, monkeypatch):
@@ -89,10 +89,10 @@ def test_a_task_landing_record_can_supersede_the_named_commit(env, monkeypatch):
     _git_out(p.root, "fetch", "-q", str(other), f"{unrelated}:refs/heads/unrelated")
     text = f"Task #{tid}'s fix landed as commit {unrelated[:10]}."
     assert claimcheck.check(p, text)[1] == [(
-        text, f"{unrelated[:10]} is not on the push branch: {unrelated[:10]} is not on origin/proj yet")]
+        text, f"{unrelated[:10]} not on origin/proj")]
 
 
-def test_a_reverted_commit_is_false_for_a_live_claim_with_the_running_version_reason(env, monkeypatch):
+def test_a_reverted_commit_is_false_for_a_live_claim_naming_its_revert(env, monkeypatch):
     from ttp import claimcheck
     p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
     _git_out(repo, "revert", "--no-edit", head)
@@ -102,7 +102,7 @@ def test_a_reverted_commit_is_false_for_a_live_claim_with_the_running_version_re
         "pid": os.getpid(), "receipt": {"pid": os.getpid(), "version": "1.2.3", "commit": tip}}))
     text = f"Task #{tid}'s fix is now live on 1.2.3 (commit {head[:10]})."
     assert claimcheck.check(p, text) == (
-        text, [(text, f"{head[:10]} is not in running version 1.2.3")], 0)
+        text, [(text, f"{head[:10]} reverted by {tip[:10]}, not in running 1.2.3")], 0)
 
 
 def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monkeypatch):
@@ -115,6 +115,57 @@ def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monk
     assert _git_out(repo, "rev-parse", "origin/proj") != remote
     text = f"Task #{tid}'s fix landed as commit {remote[:10]}."
     assert claimcheck.check(p, text) == (text, [], 0)
+
+
+def test_the_adjective_live_before_a_task_id_keeps_the_claim_about_it_checked(env, monkeypatch):
+    from ttp import claimcheck
+    p, _repo, _head, tid = _claimcheck_setup(env, monkeypatch)
+    for status, text in (("running", f"The live run task #{tid} landed."),
+                         ("done", f"On the live host task #{tid} is running.")):
+        p.db.update_task(tid, status=status)
+        assert claimcheck._bound(text) == [("task", tid, "done" if status == "running" else "run")], text
+        assert len(claimcheck.check(p, text)[1]) == 1, text
+
+
+def test_the_reply_footer_and_the_claim_check_judge_a_commit_alike(env, monkeypatch):
+    from ttp import claimcheck, identity, pushclaim
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    other = env["tmp"] / "other"
+    _commit(other, "old.txt", "old\n")
+    old = _git_out(other, "rev-parse", "HEAD")
+    _git_out(p.root, "fetch", "-q", str(other), f"{old}:refs/heads/old")
+    p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?)", (tid, old, head, time.time()))
+    running = identity.running(p.state, os.getpid())
+    for text in (f"Task #{tid}'s fix is live on 1.2.3 (commit {old[:10]}).", f"Task #{tid}'s fix landed as {old[:10]}."):
+        assert claimcheck.check(p, text) == (text, [], 0), text
+        assert pushclaim.reply_footer(p, text, p.root, running) == text, text
+    _git_out(repo, "revert", "--no-edit", head)
+    tip = _git_out(repo, "rev-parse", "HEAD")
+    _git_out(repo, "push", "-q", "origin", "HEAD:proj")
+    _git_out(repo, "fetch", "-q", "origin")
+    for text, running in ((f"Task #{tid}'s fix is live on 1.2.3 (commit {head[:10]}).", {"version": "1.2.3", "commit": tip}),
+                          (f"Task #{tid}'s fix landed as {head[:10]}.", None)):
+        (p.state / "heartbeat").write_text(json.dumps({"pid": os.getpid(), "receipt": {"pid": os.getpid(), **(running or {})}}))
+        footer = pushclaim.reply_footer(p, text, p.root, running)[len(text):]
+        assert footer.startswith(f"\n\nUnverified: {head[:10]} reverted by {tip[:10]}, not "), (text, footer)
+        assert claimcheck.check(p, text)[1] == [(text, footer[len("\n\nUnverified: "):])], text
+
+
+def test_a_text_naming_several_off_branch_commits_fetches_the_push_branch_once(env, monkeypatch):
+    from ttp import claimcheck, landed, pushclaim
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch, landed=False)
+    shas = [head]
+    for k in range(2):
+        _commit(repo, f"more{k}.txt", "more\n")
+        shas.append(_git_out(repo, "rev-parse", "HEAD"))
+    fetches, net, tip = [], pushclaim._net, landed._tip
+    monkeypatch.setattr(pushclaim, "_net", lambda r, c, *a, **k: fetches.append(a[0]) or net(r, c, *a, **k))
+    monkeypatch.setattr(landed, "_tip", lambda r, onto, fetch: fetches.append("landed") if fetch else tip(r, onto, fetch))
+    text = " ".join(f"Task #{tid}'s part {k} landed as commit {sha[:10]}." for k, sha in enumerate(shas))
+    assert len(claimcheck.check(p, text)[1]) == 3
+    assert fetches == ["fetch"]
+    monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: "")
+    assert claimcheck.check(p, text)[1:] == ([], 3), "a fetch that cannot run is unverified, never false"
 
 
 def test_a_summary_claiming_a_landing_the_push_branch_lacks_reads_not_landed(env, monkeypatch):
