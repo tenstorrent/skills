@@ -2434,10 +2434,86 @@ def test_obligation_list_and_show_read_inside_a_run_writes_stay_refused(env, mon
     cli.main(["obligation", "progress", oid, "step done"])
     assert (run_dir / ob.RUN_FILE).exists()
     for args in (["obligation", "add", "more work"], ["obligation", "attach", oid, "99"],
-                 ["obligation", "drop", oid, "done elsewhere"], ["obligation", "reopen", oid, "a mistake"]):
+                 ["obligation", "drop", oid, "done elsewhere"], ["obligation", "reopen", oid, "a mistake"],
+                 ["obligation", "detach", oid, str(tid), "--why", "wrong owner"]):
         with pytest.raises(SystemExit) as e:
             cli.main(args)
         assert e.value.code == 2 and "not inside a run" in capsys.readouterr().err
+
+
+def test_obligation_detach_removes_only_that_owner_and_keeps_delivery_state(env, capsys):
+    from ttp import cli, obligations as ob
+    p = make(env)
+    now = time.time()
+    wrong = p.db.add_task("unrelated review", "review", kind="review", tier="light")
+    keeper = p.db.add_task("build the deliverable", "build", kind="work", tier="light")
+    oid = ob.add(p, "the urgent report", [wrong, keeper], now=now)
+    other = ob.add(p, "a separate obligation", [wrong], now=now)
+    run_dir = env["tmp"] / "detach-run"
+    run_dir.mkdir()
+    p.db.update_task(wrong, status="running")
+    p.db.x("INSERT INTO runs(task, role, status, started, dir) VALUES(?, 'worker', 'running', ?, ?)",
+           (wrong, now, str(run_dir)))
+    ob.add_milestones(p, oid, [{"key": "draft", "due": now + 3600, "evidence_required": "the draft"}])
+    ob.record(p, oid, "progress", "wrong task progress", wrong, now=now + 10)
+    ob.record(p, oid, "progress", "kept progress", keeper, now=now + 20)
+    ob.record(p, oid, "receipt", "keeper delivery", keeper, now=now + 30)
+    before = ob.get(p.db, oid)
+
+    cli.main(["obligation", "detach", oid, str(wrong), "--why", "attached by mistake", "--project", p.name])
+    assert f"detached #{wrong} from {oid}" in capsys.readouterr().out
+    after = ob.get(p.db, oid)
+    assert set(after["owners"]) == {str(keeper)}
+    assert after["owners"][str(keeper)] == before["owners"][str(keeper)]
+    assert after["milestones"] == before["milestones"] and after["receipt"] == before["receipt"]
+    assert [h for h in after["history"] if h["event"] == "detached"] == [
+        {"at": pytest.approx(time.time()), "event": "detached", "task": wrong, "why": "attached by mistake"}]
+    spec = p.db.task(wrong)["spec"]
+    assert f"## Obligation {oid} " not in spec and f"## Obligation {other} " in spec
+    assert f"Obligation {oid} was detached" in (run_dir / "steer.md").read_text()
+    cli.main(["obligation", "show", oid, "--project", p.name])
+    shown = capsys.readouterr().out
+    assert f"#{keeper}" in shown and f"#{wrong}" not in shown and "kept progress" in shown
+
+
+def test_obligation_detach_refuses_unknown_or_unattached_tasks_without_mutation(env, capsys):
+    from ttp import cli, obligations as ob
+    p = make(env)
+    owner = p.db.add_task("build the deliverable", "build", kind="work", tier="light")
+    stranger = p.db.add_task("unrelated work", "other", kind="work", tier="light")
+    oid = ob.add(p, "the urgent report", [owner])
+    before = ob.get(p.db, oid)
+    for key, tid in ((oid, 999999), (oid, stranger), ("o999", owner)):
+        with pytest.raises(SystemExit) as e:
+            cli.main(["obligation", "detach", key, str(tid), "--why", "wrong owner", "--project", p.name])
+        assert e.value.code == 2 and ob.get(p.db, oid) == before
+        capsys.readouterr()
+    with pytest.raises(SystemExit) as e:
+        cli.main(["obligation", "detach", oid, str(owner), "--project", p.name])
+    assert e.value.code == 2 and "needs a reason" in capsys.readouterr().err
+    assert ob.get(p.db, oid) == before
+
+
+def test_obligation_detach_last_order_owner_follows_the_unowned_path(env, capsys):
+    from ttp import cli, obligations as ob
+    p = make(env)
+    now = time.time()
+    wrong = p.db.add_task("unrelated review", "review", kind="review", tier="light", status="done")
+    mid = p.db.post("in", "please build the deliverable", chat="c1")
+    p.db.x("UPDATE messages SET ts=? WHERE id=?", (now, mid))
+    oid = ob.add_order(p, "the deliverable", mid, [wrong], due=now + 7200,
+                       action_class="read", now=now).split()[1]
+    before = ob.get(p.db, oid)
+    assert before["owners"] == {} and before["promise"]["tasks"] == [wrong]
+    events = p.db.one("SELECT COUNT(*) n FROM events")["n"]
+
+    cli.main(["obligation", "detach", oid, str(wrong), "--why", "unrelated task", "--project", p.name])
+    capsys.readouterr()
+    after = ob.get(p.db, oid)
+    assert after["owners"] == {} and after["promise"]["tasks"] == []
+    assert after["promise"]["due"] == before["promise"]["due"] and after["receipt"] == before["receipt"]
+    assert "no owner task" in ob.lines(p.db, now=now)[0]
+    assert p.db.one("SELECT COUNT(*) n FROM events")["n"] == events
 
 
 def test_obligation_show_without_a_list_line_still_prints_its_head_and_progress(env, monkeypatch):

@@ -13763,12 +13763,14 @@ def cmd_heal(a) -> None:
 
 
 def cmd_obligation(a) -> None:
-    """`ttp obligation add|attach|progress|receipt|drop|reopen|list`: urgent deliverables owed to the user (obligations.py).
+    """`ttp obligation add|attach|detach|progress|receipt|drop|reopen|list`: urgent deliverables (obligations.py).
     Inside a run, progress and receipts go to the run's file and the daemon files them for its task; so
     do a task's on_pass_cmd's (note-only context: the waiting run's directory)."""
     from . import obligations as ob
     if a.milestone and a.action != "receipt":
         die("--milestone is for a checked milestone receipt")
+    if a.why and a.action != "detach":
+        die("--why is for detaching an obligation owner")
     run_dir = os.environ.get("TTP_RUN_DIR") or os.environ.get(NOTE_RUN_ENV)
     if run_dir and a.action in ("progress", "receipt"):
         task = os.environ.get("TTP_TASK") or ""
@@ -13798,6 +13800,10 @@ def cmd_obligation(a) -> None:
                 die("usage: ttp obligation attach <id> <task>...")
             new = ob.attach(p, a.args[0], [int(x.lstrip("#")) for x in a.args[1:]])
             print(f"attached to {', '.join('#' + str(t) for t in new)}" if new else "already attached")
+        elif a.action == "detach":
+            if len(a.args) != 2 or not a.args[1].lstrip("#").isdigit():
+                die("usage: ttp obligation detach <id> <task> --why \"<why it was attached by mistake>\"")
+            print(ob.detach(p, a.args[0], int(a.args[1].lstrip("#")), a.why))
         elif a.action in ("progress", "receipt"):
             if len(a.args) != 2:
                 die(f"usage: ttp obligation {a.action} <id> \"<evidence>\" [--task <owner>]")
@@ -19432,10 +19438,11 @@ def ttp_parser():
 
     s = sub.add_parser("obligation", help="urgent deliverables owed to the user: add, attach owner tasks, "
                                           "record progress and receipts, drop one recorded by mistake, list")
-    s.add_argument("action", choices=["add", "attach", "progress", "receipt", "drop", "reopen", "list", "show"],
+    s.add_argument("action", choices=["add", "attach", "detach", "progress", "receipt", "drop", "reopen", "list", "show"],
                    help="what to do")
-    s.add_argument("args", nargs="*", help="add: the text; attach: <id> <task>...; progress/receipt: <id> <evidence>; "
-                                           "drop: <id> <why>; reopen: <id> <why> (a receipt filed by mistake); show: <id>")
+    s.add_argument("args", nargs="*", help="add: the text; attach/detach: <id> <task>; progress/receipt: "
+                                           "<id> <evidence>; drop/reopen: <id> <why>; show: <id>")
+    s.add_argument("--why", help="detach: why this task was attached by mistake")
     s.add_argument("--owner", type=int, action="append", help="add: a required owner task (repeatable)")
     s.add_argument("--milestone", help="receipt: the milestone key; leaves the obligation open")
     s.add_argument("--task", type=int, help="progress/receipt outside a run: the owner task it is for")

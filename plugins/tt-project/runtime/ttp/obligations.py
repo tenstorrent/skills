@@ -380,6 +380,48 @@ def _attach(p, o: dict, tids, now: float) -> list[int]:
     return new
 
 
+def detach(p, oid: str, tid: int, why: str, now: float | None = None) -> str:
+    """Remove one mistakenly attached owner, keeping the obligation and every other owner unchanged."""
+    why = " ".join(str(why or "").split())[:EVIDENCE_MAX]
+    if not why:
+        raise ValueError("detach needs a reason: why the owner was attached by mistake")
+    now = time.time() if now is None else now
+    with p.db.tx():
+        st = _load(p.db)
+        o = _need(st, oid)
+        t = p.db.task(int(tid))
+        if not t:
+            raise ValueError(f"no task #{tid}")
+        owned = str(tid) in o["owners"]
+        pr = o.get("promise") or {}
+        listed = int(tid) in (pr.get("tasks") or [])
+        if not owned and not listed:
+            raise ValueError(f"task #{tid} is not an owner of {oid}")
+        if owned:
+            o["owners"].pop(str(tid))
+            spec = t["spec"] or ""
+            for level in ("##", "###"):
+                marker = f"\n\n{level} Obligation {oid} "
+                while (start := spec.find(marker)) >= 0:
+                    end = spec.find("\n## ", start + 2)
+                    spec = spec[:start] + (spec[end:] if end >= 0 else "\n")
+            if spec != (t["spec"] or ""):
+                p.db.update_task(tid, spec=spec)
+        if listed:
+            pr["tasks"] = [t for t in pr["tasks"] if int(t) != int(tid)]
+        o.setdefault("history", []).append({"at": now, "event": "detached", "task": int(tid), "why": why})
+        p.db.set_kv(KV, st)
+        if owned:
+            from .coordinator import _append_update
+
+            def tell():
+                note = f"Obligation {oid} was detached from this task: {why}. Record no more progress or receipts for it."
+                for r in p.db.q("SELECT dir FROM runs WHERE task=? AND status='running' AND dir IS NOT NULL", (tid,)):
+                    _append_update(Path(r["dir"]) / "steer.md", note, f"obligation-{oid}-{tid}-detached")
+            p.db.after_commit(tell)
+    return f"detached #{tid} from {oid}: {why}"
+
+
 CARRY_LABELS = (("auto_review:", "reviews"), ("review_fix:", "fixes the review"),
                 ("continues:", "continues"), ("follows:", "follows up"))
 HOP_TITLE = re.compile(r"\s*(Review|Fix review|Re-review) #(\d+)\b")
