@@ -3043,21 +3043,18 @@ def _continuations(db, tid: int) -> list[dict]:
 
 
 def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
-    """Close a claim that holds, or raise its one claim_failed event. Returns whether `o` changed. A named
-    task that failed, was cancelled or is gone still holds through a task that continues it
-    (_continuations) and ended done, and waits for its due time while one is open."""
+    """Close a claim that holds, or raise its one claim_failed event; returns whether `o` changed. A named task
+    that failed, was cancelled or is gone holds through a done continuation (_continuations), waiting while one is open."""
     from . import replan, timefmt
     pr = o["promise"]
     c, db, fp = pr["claim"], p.db, f"obligation:{o['id']}:claim"   # + its due: a new due can fail once more
     if _drop_memory_moot(p, o, now):
         return True
     mark = o.get("unverified")   # _unproven replaces it when its reason changes
-    detached = c.get("task") and _detached(o, int(c["task"]))
-    if detached:   # it cannot close the claim; until the due the coordinator may drop it or attach another task
-        if now < pr["due"]:
+    if detached := c.get("task") and _detached(o, int(c["task"])):   # it cannot close the claim; until the due
+        if now < pr["due"]:                                          # the coordinator may drop it or attach a task
             return False
-        miss = f"#{c['task']} was detached: nothing backs this claim"
-        fp += f":detached:{int(detached)}"   # a fresh fingerprint per detach: the earlier alert was retired
+        miss, fp = f"#{c['task']} was detached: nothing backs this claim", f"{fp}:detached:{int(detached)}"  # per detach
     elif c.get("task"):
         t = db.task(int(c["task"]))
         status = t["status"] if t else "gone"
@@ -3124,8 +3121,7 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
             f"work. Then close it: `obligation` with key {o['id']} and `evidence` or `why`.")
     text += replan.REPLAN_TEXT.format(key=o["id"]) if twice else ""
     fp += f":{int(pr['due'])}"
-    if _raise(db, now, fp, CLAIM_KIND, text, int(c["task"]) if c.get("task") and not detached else None,
-              _must_act_data(o, twice)):
+    if _raise(db, now, fp, CLAIM_KIND, text, int(c["task"]) if c.get("task") and not detached else None, _must_act_data(o, twice)):
         raised.append(fp)
     return True
 

@@ -2540,6 +2540,14 @@ def test_obligation_detach_keeps_an_earlier_obligations_later_milestone(env):
     assert f"### Obligation {other} milestone other\n" in spec and "other draft" in spec
 
 
+def test_obligation_list_json_prints_every_obligation_record(env, capsys):
+    from ttp import cli, obligations as ob
+    p = make(env)
+    oid = ob.add(p, "the urgent report", [], now=time.time())
+    cli.main(["obligation", "list", "--json", "--project", p.name])
+    assert [o["id"] for o in json.loads(capsys.readouterr().out)] == [oid]
+
+
 def test_obligation_detach_is_not_undone_by_automatic_adoption(env):
     from ttp import obligations as ob
     p = make(env)
