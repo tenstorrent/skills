@@ -363,7 +363,7 @@ def _backs_claim(o: dict, tid: int) -> bool:
 
 
 def _owner_change(o: dict, tid: int) -> dict | None:
-    """The latest explicit owner change ("attached" or "detached" history entry) for `tid`."""
+    """The latest "attached" or "detached" history entry for `tid`."""
     return next((h for h in reversed(o.get("history") or [])
                  if h.get("task") == tid and h.get("event") in ("attached", "detached")), None)
 
@@ -581,8 +581,8 @@ def attach_carriers(p, tids=None, now: float | None = None) -> list[tuple[str, i
 
 
 def _candidates(db, o: dict, limit: int = 10) -> list[dict]:
-    """Open tasks, not owners, whose title or spec names a former owner of `o` as #<id>: the ones that may
-    carry its work on, for an obligation with no live owner left."""
+    """Open tasks, not owners and not detached from it, whose title or spec names a former owner of `o` as
+    #<id>: the ones that may carry its work on, for an obligation with no live owner left."""
     ids = sorted(o["owners"], key=int)
     if not ids:
         return []
@@ -592,7 +592,7 @@ def _candidates(db, o: dict, limit: int = 10) -> list[dict]:
     out = []
     for r in rows:
         named = set(TASK_REF.findall(r["title"] or "")) | set(TASK_REF.findall(r["spec"] or ""))
-        if str(r["id"]) not in o["owners"] and named & set(ids):
+        if str(r["id"]) not in o["owners"] and named & set(ids) and not _detached(o, r["id"]):
             out.append({"id": r["id"], "title": r["title"], "status": r["status"],
                         "names": sorted(named & set(ids), key=int)})
     return out[:limit]
@@ -3137,7 +3137,7 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
     if pr.get("raised") is not None:
         return o.get("unverified") is not mark
     if not detached and c.get("task") and (h := _owner_change(o, int(c["task"]))):
-        fp += f":attached:{int(h['at'])}"   # attached again after a detach: its miss is new
+        fp += f":attached:{int(h['at'])}"   # a miss after a later attach is new
     _claim_failed(p, o, miss, f"{fp}:{int(pr['due'])}", None if detached else c.get("task"), now, raised)
     return True
 

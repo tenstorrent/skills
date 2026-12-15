@@ -180,6 +180,21 @@ def test_stalegate_promise_whose_only_owner_is_stuck_is_repointed_or_raised(env,
     assert carrier in obligations._owner_ids(obligations.get(p.db, oid))
 
 
+def test_stalegate_never_repoints_a_promise_to_a_task_detached_from_it(env, monkeypatch):
+    from ttp import obligations, stalegates
+    _sg_env(monkeypatch)
+    p = make(env)
+    _sg_hold(p, "box-c")
+    owner = _sg_task(p, title="the promised work", labels=["resource:box-c"])
+    review = _sg_task(p, title=f"Review #{owner}", kind="review")
+    now = time.time()
+    oid = obligations.add(p, "ship the promised work", [owner, review], now=now)
+    obligations.detach_owner(p, oid, review, "a review of it, not its producer", now=now)
+    stalegates.sweep(p, _SG_CFG, now + _SG_OLD)
+    o = obligations.get(p.db, oid)
+    assert obligations._owner_ids(o) == [owner] and obligations._detached(o, review)
+
+
 def test_stalegate_torn_obligations_state_gives_no_promise_findings_and_the_rest_still_runs(env, monkeypatch):
     """A torn obligation (any error while reading its owners) gives no promise findings; the task findings and
     the Course check's stale-gate line still come out."""
