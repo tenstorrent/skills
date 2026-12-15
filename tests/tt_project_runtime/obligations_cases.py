@@ -797,6 +797,7 @@ def test_reopened_order_refuses_pre_reopen_receipts_but_accepts_new_evidence(env
     p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
     oid = ob.add_order(p, "build the deliverable", mid, [tid], due=now + 7200, action_class="read",
                        now=now).split()[1]
+    ob.add_milestones(p, oid, [{"key": "answer", "due": now + 7200, "evidence_required": "accepted answer"}])
     ob.record(p, oid, "receipt", "the first answer", None, now=now + 10)
     ob.reopen(p, oid, "the answer was not accepted", now=now + 20)
     assert "stays owed" in ob.record(p, oid, "receipt", "the stale answer", None, now=now + 20)
@@ -807,12 +808,17 @@ def test_reopened_order_refuses_pre_reopen_receipts_but_accepts_new_evidence(env
     p.db.update_task(tid, spec=p.db.task(tid)["spec"] + f"\nObligation {oid}")
     monkeypatch.setattr(time, "time", lambda: now + 10)
     run_dir = _obform_run(p, tid, oid, "receipt", "the old worker answer")
+    ob.append_run(run_dir, oid, "receipt", "the old milestone answer", str(tid), milestone="answer")
     assert ob.file_runs(p, now + 50) == []
-    assert ob.get(p.db, oid)["receipt"] is None
-    assert "stays owed" in (run_dir / "progress.md").read_text()
+    o = ob.get(p.db, oid)
+    assert o["receipt"] is None and o["milestones"]["answer"]["receipt"] is None
+    assert (run_dir / "progress.md").read_text().count("stays owed") == 2
     assert ob.file_runs(p, now + 60) == []
-    assert (run_dir / "progress.md").read_text().count("stays owed") == 1, "the stale line is not retried"
+    assert (run_dir / "progress.md").read_text().count("stays owed") == 2, "stale lines are not retried"
     assert ob.open_promises(p.db)[0]["id"] == oid
+    assert "milestone answer" in ob.record(p, oid, "receipt", "the fresh milestone answer", tid,
+                                           milestone="answer", now=now + 70)
+    assert ob.get(p.db, oid)["milestones"]["answer"]["receipt"]["at"] == now + 70
 
 
 def test_a_continuation_cycle_never_loops_and_a_chain_of_failures_does_not_hold(env, monkeypatch):

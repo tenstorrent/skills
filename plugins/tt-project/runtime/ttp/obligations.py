@@ -628,9 +628,6 @@ def _record_receipt(p, o: dict, oid: str, own: dict | None, evidence: str, task:
                     landing: tuple[str, str] | None, now: float) -> tuple[str, str]:
     """record's receipt branch (inside its transaction): (what was done, the note for the run's record, or
     "" for none). Only a receipt that nothing leaves open closes `o`."""
-    if o.get("reopened") and now <= float(o["reopened"][-1]["at"]):
-        msg = f"{oid}: receipt recorded at or before its latest reopen; it stays owed"
-        return msg, f"obligation receipt on {oid}: {msg}"
     if _accepts(o) and (why := _receipt_unmet(p.db, o, evidence, task)):
         # Partial work is kept as progress; the obligation stays owed, never closed on work short of it.
         _file_progress(o, own, evidence, now)
@@ -693,7 +690,10 @@ def record(p, oid: str, kind: str, evidence: str, task: int | None, now: float |
             raise ValueError(f"task #{task} is not a required owner of {oid}")
         if own is not None and now < float(own["since"]):
             return f"{oid}: record from before #{task} owned it ignored"
-        if milestone is not None:
+        if kind == "receipt" and o.get("reopened") and now <= float(o["reopened"][-1]["at"]):
+            msg = f"{oid}: receipt recorded at or before its latest reopen; it stays owed"
+            run_note = f"obligation receipt on {oid}: {msg}"
+        elif milestone is not None:
             if kind != "receipt":
                 raise ValueError("a milestone requires a receipt, not general progress")
             msg = _record_milestone(p, o, oid, own, milestone, evidence, task, now)
