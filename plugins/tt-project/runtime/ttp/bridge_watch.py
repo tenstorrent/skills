@@ -488,8 +488,8 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
                 miss.pop(t["service"], None)
                 waiting = True
                 continue
-            # a slow link fails a check now and then: only several in a row, with no bytes moving on the
-            # session's ssh, make a dead forward (the byte count is sampled on every miss, so it has a baseline)
+            # a slow link fails a check now and then: only several in a row make a dead forward (the session's byte
+            # count is sampled on every miss, so it has a baseline)
             m = miss.setdefault(t["service"], {"n": 0})
             if "ports" not in m:   # a service-wide count written by an older watch seeds the currently bad ports
                 m["ports"] = {str(p): m.get("n", 0) for p in bad}

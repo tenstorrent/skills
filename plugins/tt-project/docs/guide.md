@@ -5099,9 +5099,10 @@ Workers can read Slack links you paste, using your Slack connector if you have o
     check logins' round trips, within `health.probe_floor_s` (6) and `health.probe_cap_s` (30) seconds.
     Each forward must return a valid SSH banner, not merely accept a connection. A session is restarted only
     after one forward fails `health.misses` (3, at least 2) checks in a row, never on one; an answering check
-    starts that forward's count over. A box that cannot be reached counts the same way. A session
-    whose ssh moved more than a keepalive's bytes in the last `health.active_s` (60) seconds is never
-    restarted: the watcher reads the ssh process's byte count (Linux `/proc`, macOS `nettop`; unknown counts
+    starts that forward's count over. A box that cannot be reached counts the same way. A session none of
+    whose forwards answers and whose ssh moved more than a keepalive's bytes in the last `health.active_s` (60)
+    seconds is not restarted (with some forwards answering, that count includes their traffic, so only the
+    box-side check below decides; the restart also cuts their open connections): the watcher reads the ssh process's byte count (Linux `/proc`, macOS `nettop`; unknown counts
     as moving), and the box-side cleanup (the relay's too) leaves a session whose established connections
     through the forwarded ports moved data that recently (`ss`; a flow under 4 KB in all, such as a probe or a
     client retrying a dead forward, does not count; without `ss`, or with one that prints no byte counts, the
