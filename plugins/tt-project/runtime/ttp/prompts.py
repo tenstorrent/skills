@@ -242,10 +242,11 @@ def own_off(text: str) -> str:
     return "".join(out)
 
 
-def drop_section(text: str, heading: str) -> str:
-    """`text` without the section whose heading line starts with `heading`."""
+def drop_section(text: str, heading: str, upto_subsection: bool = False) -> str:
+    """`text` without the section whose heading line starts with `heading`; a `### ` heading, or
+    `upto_subsection`, also ends it at the next `### ` line."""
     marker = heading.partition(" ")[0] + " "
-    boundaries = ("## ", "### ") if marker == "### " else (marker,)
+    boundaries = ("## ", "### ") if marker == "### " or upto_subsection else (marker,)
     out, skip = [], False
     for line in text.splitlines(keepends=True):
         if line.startswith(boundaries):

@@ -2483,27 +2483,61 @@ def test_obligation_detach_removes_only_that_owner_and_keeps_delivery_state(env,
     assert f"#{wrong}" in next(line for line in shown.splitlines() if "wrong task part receipt" in line)
 
 
-def test_detached_task_backed_claim_neither_closes_nor_alerts(env, monkeypatch):
+def test_detached_task_backed_claim_never_closes_and_fails_once_at_its_due(env, monkeypatch):
     from ttp import obligations as ob
     p, check, now, tid, oid, events = _claim_on_task(env, monkeypatch)
-    check(now + 7300)
+    check(now + 600)
     assert len(events()) == 1
 
-    ob.detach_owner(p, oid, tid, "unrelated task", now=now + 7301)
+    ob.detach_owner(p, oid, tid, "unrelated task", now=now + 601)
     assert [e["status"] for e in events()] == ["handled"]
     assert ob.get(p.db, oid)["promise"]["raised"] is None
-    check(now + 7400)
-    assert [e["status"] for e in events()] == ["handled"] and ob.get(p.db, oid)["receipt"] is None
     p.db.update_task(tid, status="done")
-    check(now + 7500)
+    check(now + 700)
     assert [e["status"] for e in events()] == ["handled"] and ob.get(p.db, oid)["receipt"] is None
+    check(now + 7300)
+    check(now + 7400)
+    evs = events()
+    assert [e["status"] for e in evs] == ["handled", "queued"] and ob.get(p.db, oid)["receipt"] is None
+    assert evs[1]["task"] is None and f"#{tid} was detached: nothing backs this claim" in evs[1]["text"]
 
     p.db.update_task(tid, status="running")
-    ob.attach(p, oid, [tid], now=now + 7600)
+    ob.attach(p, oid, [tid], now=now + 7500)
     p.db.update_task(tid, status="done")
     check(now + 7600)
     assert ob.get(p.db, oid)["receipt"]["task"] == tid
-    assert [e["status"] for e in events()] == ["handled"]
+    assert [e["status"] for e in events()] == ["handled", "handled"]
+
+
+def test_detaching_a_claim_task_again_after_its_due_fails_the_claim_again(env, monkeypatch):
+    from ttp import obligations as ob
+    p, check, now, tid, oid, events = _claim_on_task(env, monkeypatch, due_in=600)
+    ob.detach_owner(p, oid, tid, "unrelated task", now=now + 10)
+    check(now + 700)
+    p.db.update_task(tid, status="running")
+    ob.attach(p, oid, [tid], now=now + 800)
+    ob.detach_owner(p, oid, tid, "still unrelated", now=now + 900)
+    check(now + 1000)
+    assert [e["status"] for e in events()] == ["handled", "queued"]
+
+
+def test_obligation_detach_keeps_an_earlier_obligations_later_milestone(env):
+    from ttp import obligations as ob
+    p = make(env)
+    now = time.time()
+    tid = p.db.add_task("unrelated review", "review", kind="review", tier="light")
+    other = ob.add(p, "a separate obligation", [tid], now=now)
+    oid = ob.add(p, "the urgent report", [tid], now=now)
+    ob.add_milestones(p, oid, [{"key": "draft", "due": now + 3600, "evidence_required": "the draft"}])
+    ob.add_milestones(p, other, [{"key": "other", "due": now + 3600, "evidence_required": "other draft"}])
+    spec = p.db.task(tid)["spec"]
+    assert spec.index(f"## Obligation {other} ") < spec.index(f"## Obligation {oid} ") \
+        < spec.index(f"### Obligation {other} milestone other")
+
+    ob.detach_owner(p, oid, tid, "attached by mistake", now=now + 10)
+    spec = p.db.task(tid)["spec"]
+    assert f"Obligation {oid} " not in spec and f"## Obligation {other} " in spec
+    assert f"### Obligation {other} milestone other\n" in spec and "other draft" in spec
 
 
 def test_obligation_detach_is_not_undone_by_automatic_adoption(env):

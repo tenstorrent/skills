@@ -353,12 +353,13 @@ def attach(p, oid: str, tids: list[int], now: float | None = None) -> list[int]:
     return new
 
 
-def _detached(o: dict, tid: int) -> bool:
-    """Whether the latest explicit owner change for `tid` detached it, so automatic adoption leaves it out."""
+def _detached(o: dict, tid: int) -> float | None:
+    """When the latest explicit owner change for `tid` detached it (None: it did not), so automatic
+    adoption leaves it out."""
     for h in reversed(o.get("history") or []):
         if h.get("task") == tid and h.get("event") in ("attached", "detached"):
-            return h["event"] == "detached"
-    return False
+            return h["at"] if h["event"] == "detached" else None
+    return None
 
 
 def _attach(p, o: dict, tids, now: float, automatic: bool = False) -> list[int]:
@@ -418,7 +419,7 @@ def detach_owner(p, oid: str, tid: int, why: str, now: float | None = None) -> s
                 for e in (own.get("evidence") or []))
             if t["status"] not in CLOSED:
                 from .prompts import drop_section
-                spec = drop_section(t["spec"] or "", f"## Obligation {oid} ")
+                spec = drop_section(t["spec"] or "", f"## Obligation {oid} ", upto_subsection=True)
                 spec = drop_section(spec, f"### Obligation {oid} ")
                 if spec != (t["spec"] or ""):
                     p.db.update_task(tid, spec=spec)
@@ -3051,9 +3052,13 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
     if _drop_memory_moot(p, o, now):
         return True
     mark = o.get("unverified")   # _unproven replaces it when its reason changes
-    if c.get("task") and _detached(o, int(c["task"])):
-        return False   # a detached task cannot close its claim or own its alert; do not run it as a probe claim
-    if c.get("task"):
+    detached = c.get("task") and _detached(o, int(c["task"]))
+    if detached:   # it cannot close the claim; until the due the coordinator may drop it or attach another task
+        if now < pr["due"]:
+            return False
+        miss = f"#{c['task']} was detached: nothing backs this claim"
+        fp += f":detached:{int(detached)}"   # a fresh fingerprint per detach: the earlier alert was retired
+    elif c.get("task"):
         t = db.task(int(c["task"]))
         status = t["status"] if t else "gone"
         if status == "done" and not _unproven(db, o, [int(c["task"])], now):
@@ -3119,7 +3124,8 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
             f"work. Then close it: `obligation` with key {o['id']} and `evidence` or `why`.")
     text += replan.REPLAN_TEXT.format(key=o["id"]) if twice else ""
     fp += f":{int(pr['due'])}"
-    if _raise(db, now, fp, CLAIM_KIND, text, int(c["task"]) if c.get("task") else None, _must_act_data(o, twice)):
+    if _raise(db, now, fp, CLAIM_KIND, text, int(c["task"]) if c.get("task") and not detached else None,
+              _must_act_data(o, twice)):
         raised.append(fp)
     return True
 
