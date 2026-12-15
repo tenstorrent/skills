@@ -2568,9 +2568,11 @@ def test_obligation_detach_last_order_owner_follows_the_unowned_path(env, capsys
     p.db.x("UPDATE messages SET ts=? WHERE id=?", (now, mid))
     oid = ob.add_order(p, "the deliverable", mid, [wrong], due=now + 7200,
                        action_class="read", now=now).split()[1]
+    first_late = ob.check(p, now + ob.ORDER_START_S + 1)
+    assert len(first_late) == 1
     p.db.x("INSERT INTO runs(task, role, status, started, ended) VALUES(?, 'worker', 'done', ?, ?)",
            (wrong, now, now + 1))
-    ob.check(p, now + 1)
+    ob.check(p, now + ob.ORDER_START_S + 2)
     before = ob.get(p.db, oid)
     assert before["owners"] == {} and before["promise"]["tasks"] == [wrong]
     assert before["promise"]["started"] == now
@@ -2584,8 +2586,9 @@ def test_obligation_detach_last_order_owner_follows_the_unowned_path(env, capsys
     assert after["promise"]["started"] is None and after["promise"]["late"] is None
     assert "no owner task" in ob.lines(p.db, now=now)[0]
     assert p.db.one("SELECT COUNT(*) n FROM events")["n"] == events
-    raised = ob.check(p, now + ob.ORDER_START_S + 2)
-    assert any(f"obligation:{oid}:order:late:" in fp for fp in raised)
+    raised = ob.check(p, now + 2 * ob.ORDER_START_S + 3)
+    assert len(raised) == 1 and raised[0].endswith(":1")
+    assert p.db.one("SELECT status FROM events WHERE fingerprint=?", (first_late[0],))["status"] == "handled"
 
 
 def test_obligation_show_without_a_list_line_still_prints_its_head_and_progress(env, monkeypatch):

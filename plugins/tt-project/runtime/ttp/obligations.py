@@ -427,6 +427,8 @@ def detach(p, oid: str, tid: int, why: str, now: float | None = None) -> str:
         if pr.get("order") is not None and not _owner_ids(o):
             pr["started"] = pr["late"] = None
             pr.pop("deferred", None)
+            pr["start_episode"] = int(pr.get("start_episode") or 0) + 1
+            _retire(p.db, now, "order owner detached", prefix=f"obligation:{oid}:order:late")
         o.setdefault("history", []).append({"at": now, "event": "detached", "task": int(tid), "why": why})
         p.db.set_kv(KV, st)
         if owned:
@@ -2865,7 +2867,8 @@ def _check_order(p, o: dict, now: float, raised: list[str]) -> bool:
         pr["deferred"], changed = now, True   # kept: a deferral label goes once the probe passes
     if pr.get("started") is None and now >= pr["start_by"] and pr.get("late") is None:
         pr["late"], changed = now, True
-        fp = f"obligation:{o['id']}:order:late:{int(pr['start_by'])}"
+        episode = f":{int(pr['start_episode'])}" if pr.get("start_episode") else ""
+        fp = f"obligation:{o['id']}:order:late:{int(pr['start_by'])}{episode}"
         text = (_order_line(o) + f"\nNo owner run started by {timefmt.long(pr['start_by'], p)}. Start it now "
                 f"(`task_update` with `wake_now` on its owner, or `task_add` naming {o['id']}; `obligation` with key "
                 f"{o['id']} and `owners` attaches it), or tell the user in that chat why it waits and until when.")
