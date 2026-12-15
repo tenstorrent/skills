@@ -140,7 +140,7 @@ def test_slurm_nodes_checks_the_owner_of_each_job_mutation_and_keeps_placement_u
     placements = ("scontrol update JobId=4412 ExcNodeList=node-a01", "scontrol UPDATE JobId=4412 ExcNodeList=node-a01",
                   "scontrol -o update JobId=4412 ExcNodeList=node-a01", "scontrol update JobId=4412 NodeList=node-a01",
                   "scontrol update JobId=4412 ReqNodeList=node-a01", "scontrol update JobId=4412 Partition=shared",
-                  "scontrol update JobId=4412 E=node-a01 State=DRAIN",
+                  "scontrol update JobId=4412 E=node-a01", "scontrol update JobId=4412 E=node-a01 State=DRAIN",
                   "scontrol update JobId=4412 N=node-a01 State=DRAIN")
     others = ("scontrol --oneliner hold 4412", "scontrol hold 4412", "scontrol release 4412",
               "scontrol update JobId=4412 TimeLimit=30", "scancel 4412", "scancel -s9 4412", "scancel --signal=9 4412")
@@ -511,9 +511,12 @@ def test_slurm_nodes_unresolved_loop_job_id_names_the_literal_id_form(rule_home)
     rule_home.cfg["guards"] = {"slurm": True}
     why = _rg_deny("ssh login 'for j in $JOB_IDS; do scontrol update JobId=$j ExcNodeList=node-a01; done'", rule_home.work)
     assert why and "literal numeric job id" in why and "JobId=123" in why
-    for cmd in ("for j in 77*; do scancel $j; done", "ssh login 'for j in 77*; do scancel $j; done'"):
-        why = _rg_deny(cmd, rule_home.work)
-        assert why and "literal numeric job id" in why and "JobId=123" in why
+    why = _rg_deny("for j in 77*; do scancel $j; done", rule_home.work)
+    assert why and "literal numeric job id" in why and "JobId=123" in why
+    (rule_home.work / "771").write_text("")
+    (rule_home.fake / "job").write_text(f"771|{rule_home.me}|RUNNING\n")
+    why = _rg_deny("ssh login 'for j in 77*; do scancel $j; done'", rule_home.work)
+    assert why and "literal numeric job id" in why and "JobId=123" in why
 
 
 def test_slurm_nodes_refuses_malformed_identity_output(rule_home):
