@@ -106,7 +106,7 @@ def test_a_reverted_commit_is_false_for_a_live_claim_naming_its_revert(env, monk
 
 
 def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monkeypatch):
-    from ttp import claimcheck
+    from ttp import claimcheck, pushclaim
     p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
     _commit(repo, "remote.txt", "remote\n")
     remote = _git_out(repo, "rev-parse", "HEAD")
