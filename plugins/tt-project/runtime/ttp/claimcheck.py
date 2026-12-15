@@ -298,8 +298,7 @@ def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | No
     cls = _cls(verb)
     if (c := _entry(sentence, claims)) and (got := _item(p, c, now))[0] != "unverified":
         return got
-    if (got := _commit_claim(p, sentence, verb, fetches)) is not None:
-        return got
+    commit = _commit_claim(p, sentence, verb, fetches)
     low = sentence.lower()
     keys = [k for k in _KEY.findall(sentence)] + [v for a, v in ALIASES.items() if a in low]
     cfg = p.config()
@@ -312,6 +311,8 @@ def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | No
     own = own or {}
     bad, good, open_ = [], 0, 0
     for kind, i, c in _bound(sentence):
+        if commit and c == "done":
+            continue   # the named commit judges this claim instead of the task's status
         if kind == "task":
             t = p.db.task(i)
             if not t:
@@ -347,8 +348,12 @@ def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | No
             bad.append(state)
     if bad:
         return "false", "; ".join(bad)
+    if commit and commit[0] != "ok":
+        return commit
     if good and not open_:
         return "ok", "task and run records"
+    if commit:
+        return commit
     return "unverified", "nothing could check it"
 
 

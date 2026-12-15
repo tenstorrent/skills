@@ -51,6 +51,7 @@ def _superseded_claim_setup(env, monkeypatch):
 def test_a_named_commit_is_landed_and_live_while_its_task_is_still_pushing(env, monkeypatch):
     from ttp import claimcheck
     p, _repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    p.set_config("links.repo", "example-org/example-repo")
     for text in (f"Task #{tid}'s fix landed as commit {head[:10]}.",
                  f"Task #{tid}'s fix is now live on 1.2.3 (landed as commit {head[:10]})."):
         assert claimcheck.check(p, text) == (text, [], 0), text
@@ -65,6 +66,11 @@ def test_a_named_commit_is_landed_and_live_while_its_task_is_still_pushing(env, 
     from ttp import coordinator as coord
     coord.apply(p, [{"type": "reply", "text": "The service is live.", "chat": "c1"}], turn=1)
     assert p.db.one("SELECT text FROM messages WHERE direction='out'")["text"] == "The service is live."
+    both = f"Task #{tid} is running and commit {head[:10]} is live."
+    assert claimcheck.check(p, both)[1] == [(both, f"#{tid} is pushing")]
+    coord.apply(p, [{"type": "reply", "text": both, "chat": "c1"}], turn=2)
+    false = p.db.one("SELECT text FROM events WHERE kind=?", (claimcheck.KIND,))
+    assert false and f"#{tid} is pushing" in false["text"], false
 
 
 def test_a_named_commit_off_the_push_branch_is_false_even_when_the_task_is_done(env, monkeypatch):
@@ -84,6 +90,8 @@ def test_a_landed_commit_must_also_be_in_the_running_version_for_a_live_claim(en
     live_text = f"Task #{tid}'s fix is now live on 1.2.3 (commit {head[:10]})."
     assert claimcheck.check(p, live_text) == (
         live_text, [(live_text, f"{head[:10]} not in running 1.2.3")], 0)
+    (p.state / "heartbeat").unlink()
+    assert claimcheck.check(p, live_text) == (live_text, [], 1)
 
 
 def test_a_task_landing_record_can_supersede_the_named_commit(env, monkeypatch):
@@ -285,6 +293,8 @@ def test_a_landed_and_live_line_under_another_repository_s_release_is_judged_on_
         assert len(claimcheck.check(p, text)[1]) == 1
         assert pushclaim.reply_footer(p, text, p.root, running) == (
             text + f"\n\nUnverified: {off[:10]} not on origin/proj")
+    live_only = f"Task #{tid}'s fix is live as {off[:10]}."
+    assert claimcheck.check(p, live_only) == (live_only, [], 0)
 
 
 def test_a_summary_claiming_a_landing_the_push_branch_lacks_reads_not_landed(env, monkeypatch):
