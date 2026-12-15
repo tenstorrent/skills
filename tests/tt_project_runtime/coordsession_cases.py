@@ -2816,7 +2816,6 @@ def test_coordsession_an_agent_without_call_usage_or_hooks_keeps_its_session_siz
     across a restart, its size comes from the agent's saved session, a compacted history leaves no
     digest acknowledged, the runner holds the wake's budget, and a protected file it wrote is put back."""
     from ttp import coordsession
-    from ttp import db as dbm
     from ttp.daemon import Daemon
     from ttp.providers.base import RunUsage
     from ttp.providers.fake import Fake
@@ -2831,34 +2830,10 @@ def test_coordsession_an_agent_without_call_usage_or_hooks_keeps_its_session_siz
     assert argv[-2:] == ["--resume", sid] and s1["mode"] == "resume" and r["session_id"] == sid
     assert json.loads((p.runs / str(r["id"]) / "run.json").read_text())["budget_usd"] == 3.0
     d, row = holder["d"], dict(r)
-    usage = RunUsage(session_id=sid)
-    saved = p.db.kv(coordsession.KEY)
-    p.db.set_kv(coordsession.KEY, {**saved, "restore": True,
-                                   "base_tokens": 131018, "compact_floor": 20000})
-    ctx.update(first_context=252000, last_context=260000)
-    restoring = {**s1, "restore": True}
-    assert d._coord_session_end(row, usage, restoring, False, {}, [])
-    st = p.db.kv(coordsession.KEY)
-    assert st["restore"] is True and st["base_tokens"] == 131018
-    d._coord_session_end(row, usage, restoring, True, {"actions": []}, [])
-    st = p.db.kv(coordsession.KEY)
-    assert "restore" not in st and st["base_tokens"] == 252000
-    p.db.set_kv(coordsession.KEY, saved)
     for compacted, acked in ((False, True), (True, False)):
         ctx["compacted"] = compacted
         d._coord_session_end(row, RunUsage(session_id=sid), {**s1, "digest": {"seen": {}}}, True, {"actions": []}, [])
         assert (coordsession.DIGEST in p.db.kv(coordsession.KEY)) is acked
-    before = p.db.kv(coordsession.KEY), p.db.kv(coordsession.HISTORY_KEY)
-    set_kv = dbm.DB.set_kv
-
-    def fail_history(self, key, value):
-        if key == coordsession.HISTORY_KEY:
-            raise RuntimeError("history write failed")
-        set_kv(self, key, value)
-
-    monkeypatch.setattr(dbm.DB, "set_kv", fail_history)
-    d._coord_session_end(row, RunUsage(session_id=sid), s1, True, {"actions": []}, [])
-    assert (p.db.kv(coordsession.KEY), p.db.kv(coordsession.HISTORY_KEY)) == before
     # The whole-wake guard: a charter change no ttp writer logged is put back and reported.
     run_dir = p.runs / str(r["id"])
     before = p.charter_path.read_text()
@@ -2867,6 +2842,44 @@ def test_coordsession_an_agent_without_call_usage_or_hooks_keeps_its_session_siz
     d._coord_writes(row, run_dir)
     assert p.charter_path.read_text() == before
     assert p.db.q("SELECT id FROM events WHERE kind='coord_protected_write'")
+
+
+def test_coordsession_a_restore_retry_and_history_write_failure_keep_the_real_session_state(env, monkeypatch):
+    from ttp import coordsession
+    from ttp import db as dbm
+    from ttp.providers.base import RunUsage
+    from ttp.providers.fake import Fake
+    p, holder, _, turn, _, _ = _cs_daemon(env, monkeypatch)
+    ctx = {"first_context": 40000, "last_context": 42000, "compacted": False}
+    monkeypatch.setattr(Fake, "session_context", lambda self, sid, since, env=None: dict(ctx))
+    first, _, _, _ = turn("EVENTS 1")
+    sid = first["session_id"]
+    row, _, _, resumed = turn("EVENTS 2")
+    st = p.db.kv(coordsession.KEY)
+    p.db.set_kv(coordsession.KEY, {**st, "restore": True, "base_tokens": 131018, "compact_floor": 20000})
+    ctx.update(first_context=252000, last_context=260000)
+    restoring = {**resumed, "restore": True}
+    assert holder["d"]._coord_session_end(row, RunUsage(session_id=sid), restoring, False, {}, [])
+    st = p.db.kv(coordsession.KEY)
+    assert st["restore"] is True and st["base_tokens"] == 131018
+    third, _, _, session = turn("EVENTS 3")
+    assert session["restore"] is True and p.db.one("SELECT status FROM runs WHERE id=?", (third["id"],))["status"] == "ok"
+    st = p.db.kv(coordsession.KEY)
+    assert "restore" not in st and (st["base_tokens"], st["context_tokens"]) == (252000, 260000)
+    before = st, p.db.kv(coordsession.HISTORY_KEY)
+    ctx["compacted"] = True
+    set_kv = dbm.DB.set_kv
+
+    def fail_history(self, key, value):
+        if key == coordsession.HISTORY_KEY:
+            raise RuntimeError("history write failed")
+        set_kv(self, key, value)
+
+    monkeypatch.setattr(dbm.DB, "set_kv", fail_history)
+    fourth, _, _, _ = turn("EVENTS 4")
+    assert p.db.one("SELECT status FROM runs WHERE id=?", (fourth["id"],))["status"] == "ok"
+    assert (p.db.kv(coordsession.KEY), p.db.kv(coordsession.HISTORY_KEY)) == before
+
 
 
 def test_coordsession_a_provider_without_a_session_runs_each_wake_stateless_with_its_reason(env, monkeypatch):

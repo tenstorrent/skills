@@ -485,14 +485,14 @@ def ceiling(cfg: dict, state, model: str = "") -> int:
 def save_state(db, state: dict, now: float) -> None:
     """Save session state and append the compaction made at `now`, if any, to durable stats history."""
     with db.tx():
-        db.set_kv(KEY, state)
         c = (state.get("compactions") or [{}])[-1]
-        if c.get("at") != now:
-            return
-        rows = db.kv(HISTORY_KEY)
-        rows = rows if isinstance(rows, list) else []
-        if not rows or rows[-1] != c:
-            db.set_kv(HISTORY_KEY, [*rows, c])
+        if c.get("at") == now:
+            rows = db.kv(HISTORY_KEY)
+            rows = rows if isinstance(rows, list) else []
+            if not rows or rows[-1] != c:
+                db.set_kv(HISTORY_KEY, [*rows, c])
+        # The daemon may already be in a transaction: a failed history write must precede the visible row.
+        db.set_kv(KEY, state)
 
 
 def compacted_after(state, ok: bool, now: float, after: int = 0, session_id: str = "") -> dict:
