@@ -1357,6 +1357,45 @@ def test_a_run_with_no_spill_hosts_keeps_waiting_here_in_bounds(env, tmp_path, m
     assert len(reads) >= 4, "the spill settings are read again at each bound"
 
 
+def test_a_local_spill_exception_tries_the_next_host_without_a_test_failure(env, tmp_path, monkeypatch):
+    """An exception in the first remote check's local harness is a host fault, never an exit-1 test verdict."""
+    from ttp import checkspill, cli
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    p.set_config("delivery.push_checks", ["true"])
+    site = tmp_path / "fault-site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(
+        "import sys, tempfile\n"
+        "if '--host' in sys.argv and sys.argv[sys.argv.index('--host') + 1] == 'check-host-a':\n"
+        "    def fail(*args, **kw):\n"
+        "        raise FileNotFoundError('injected local spill fault')\n"
+        "    tempfile.TemporaryFile = fail\n")
+    monkeypatch.setenv("PYTHONPATH", str(site) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    real_off = checkspill.spill_off_add
+    off_calls = []
+
+    def record_off(off, host, fault, *args, **kw):
+        result = real_off(off, host, fault, *args, **kw)
+        off_calls.append((host, fault, result))
+        return result
+
+    monkeypatch.setattr(checkspill, "spill_off_add", record_off)
+    lane = _spill_lane(p, repo)
+    _close_when_back(lane, run)   # on the broken route, let its local rerun finish rather than wait forever
+    try:
+        cli.main(["checks", "--fresh"])
+    finally:
+        lane.close()
+    rec = json.loads((run / "checks.json").read_text())
+    assert rec["passed"] is True and rec["spilled_to"] == "check-host-b", rec
+    text = (run / "checks.log").read_text()
+    assert "spilling to check-host-b" in text and "on this machine only" not in text, text
+    first = [call for call in off_calls if call[0] == "check-host-a"]
+    assert first and all(call[1] for call in first), off_calls
+    assert all(not checkspill.fail_hosts(call[2]) for call in first), off_calls
+    assert all(not checkspill.kept_off(call[2]) for call in first), off_calls
+
+
 def test_a_run_that_does_not_pass_on_a_spill_host_runs_again_here(env, tmp_path, monkeypatch):
     """A spill host's own environment never fails a change: a fault there (ssh lost mid-run) or a
     failure there reruns the checks here, without spilling again, and only that result counts; no
