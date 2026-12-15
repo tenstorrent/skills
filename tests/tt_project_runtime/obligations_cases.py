@@ -730,6 +730,21 @@ def test_a_claim_reopened_after_its_done_owner_or_naming_a_due_time_it_missed_st
     assert o["receipt"] is None and "ended after the due time it names" in o["unverified"]["why"]
 
 
+def test_unproven_uses_the_latest_of_multiple_reopens(env, monkeypatch):
+    from ttp import obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    oid = ob.add_order(p, "the report", mid, [tid], due=now + 7200, action_class="read", now=now).split()[1]
+    p.db.update_task(tid, status="done")
+    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (now + 30, tid))
+    with p.db.tx():
+        st = ob._load(p.db)
+        st["items"][oid]["reopened"] = [{"at": now + 20, "why": "first"}, {"at": now + 40, "why": "latest"}]
+        p.db.set_kv(ob.KV, st)
+    check(now + 50)
+    o = ob.get(p.db, oid)
+    assert o["receipt"] is None and "reopened after" in o["unverified"]["why"]
+
+
 def test_the_coordinator_reopens_an_obligation_received_by_mistake_and_refuses_an_unknown_key(env, monkeypatch):
     from ttp import coordinator as coord
     from ttp import obligations as ob
@@ -793,28 +808,24 @@ def test_reopened_orders_ignore_pre_reopen_deliveries_until_a_new_reply(env, mon
 def test_reopened_obligation_with_stale_delivery_still_attaches_carriers(env, monkeypatch):
     from ttp import obligations as ob
     p, d, now, tid, check = _ob_setup(env, monkeypatch)
-    oid = ob.add(p, "the deliverable", [tid], now=now)
-    mid = p.db.post("out", "the first answer", chat="c1", kind="reply")
-    p.db.x("UPDATE messages SET ts=? WHERE id=?", (now + 10, mid))
+    oids = [ob.add(p, f"deliverable {n}", [tid], now=now) for n in range(3)]
+    # Either a stale association or a stale reply makes the whole association stale.
+    cases = [(now + 10, now + 30), (now + 30, now + 10), (now + 30, now + 30)]
     with p.db.tx():   # an old ledger can retain the association across the reopen fix
         st = ob._load(p.db)
-        st["items"][oid].update(reopened=[{"at": now + 20, "why": "the answer was not accepted"}],
-                                delivered={"message": mid, "chat": "c1", "at": now + 30})
+        for oid, (delivered_at, reply_at) in zip(oids, cases):
+            mid = p.db.post("out", "an answer", chat="c1", kind="reply")
+            p.db.x("UPDATE messages SET ts=? WHERE id=?", (reply_at, mid))
+            st["items"][oid].update(reopened=[{"at": now + 20, "why": "not accepted"}],
+                                    delivered={"message": mid, "chat": "c1", "at": delivered_at})
         p.db.set_kv(ob.KV, st)
-    p.db.x("UPDATE messages SET ts=? WHERE id=?", (now + 30, mid))
-    carrier = p.db.add_task(f"Review #{tid}: carry it on", "check it", kind="review", tier="light")
-    assert ob.spec_check(p.db, f"finish obligation {oid}") == []
-    assert ob.open_keys_by_task(p.db) == {}
-    assert ob.attach_carriers(p, now=now + 30) == []
+    carrier = p.db.add_task(f"Review #{tid}: carry them on", "check them", kind="review", tier="light")
+    stale = oids[:2]
+    assert ob.spec_check(p.db, f"finish obligation {oids[2]}") == []
+    assert [oid for oid in oids if ob.spec_check(p.db, f"finish obligation {oid}")] == stale
+    assert ob.open_keys_by_task(p.db) == {tid: stale}
+    assert ob.attach_carriers(p, now=now + 40) == [(oid, carrier) for oid in stale]
 
-    with p.db.tx():
-        st = ob._load(p.db)
-        st["items"][oid]["delivered"]["at"] = now + 10
-        p.db.set_kv(ob.KV, st)
-    p.db.x("UPDATE messages SET ts=? WHERE id=?", (now + 10, mid))
-    assert ob.spec_check(p.db, f"finish obligation {oid}") == [oid]
-    assert ob.open_keys_by_task(p.db) == {tid: [oid]}
-    assert ob.attach_carriers(p, now=now + 40) == [(oid, carrier)]
 
 
 def test_reopened_order_refuses_pre_reopen_receipts_but_accepts_new_evidence(env, monkeypatch):
@@ -832,6 +843,8 @@ def test_reopened_order_refuses_pre_reopen_receipts_but_accepts_new_evidence(env
     assert "no longer owed" in ob.record(p, oid, "receipt", "the new answer", None, now=now + 30)
 
     ob.reopen(p, oid, "the new answer was not accepted either", now=now + 40)
+    assert "stays owed" in ob.record(p, oid, "receipt", "the intermediate answer", None, now=now + 30)
+    assert ob.get(p.db, oid)["receipt"] is None
     p.db.update_task(tid, spec=p.db.task(tid)["spec"] + f"\nObligation {oid}")
     monkeypatch.setattr(time, "time", lambda: now + 10)
     run_dir = _obform_run(p, tid, oid, "receipt", "the old worker answer")
