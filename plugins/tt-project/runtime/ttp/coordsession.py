@@ -111,7 +111,7 @@ DEFAULTS = {"compact_tokens": 0, "compact_growth_tokens": 225000, "context_windo
 HISTORY_KEY = KEY + "-compactions"   # durable rows for coordstats; KEY keeps only the recent hot state
 LEGACY = {"rollover_tokens": "compact_tokens", "rollover_growth_tokens": "compact_growth_tokens",
           "rollover_margin_tokens": "compact_margin_tokens"}   # read when a project has no compact_* value
-HISTORY_DAYS = 90   # HISTORY_KEY keeps this many days: it drops older rows at each save (`stats --coord-session` reads 7 by default)
+HISTORY_S = 90 * 86400   # HISTORY_KEY keeps this many seconds: it drops older rows at each save (`stats --coord-session` reads 7 by default)
 COMPACTIONS_KEPT = 50   # KEY's `compactions`: the newest kept; HISTORY_KEY retains the stats history
 DEFAULT_WINDOW = 200_000   # the window ceiling() assumes for a model with no configured or "[1m]" window
 CLI_WINDOWS: dict[str, int] = {}   # model id -> the window its agent gives it as run (probe_window); 0: it did not say
@@ -491,7 +491,7 @@ def save_state(db, state: dict, now: float) -> None:
             rows = db.kv(HISTORY_KEY)
             rows = rows if isinstance(rows, list) else []
             if not rows or rows[-1] != c:
-                keep = now - HISTORY_DAYS * 86400
+                keep = now - HISTORY_S
                 db.set_kv(HISTORY_KEY, [*(x for x in rows if not isinstance(x, dict) or as_float(x.get("at"), 0) >= keep), c])
         # The daemon may already be in a transaction: a failed history write must precede the visible row.
         db.set_kv(KEY, state)

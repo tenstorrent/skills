@@ -188,7 +188,7 @@ def report(db, runs_dir, tz: str, days: float = 7, now: float | None = None) -> 
     noted = [r for r in db.q(f"SELECT {cols} FROM runs WHERE role='coordinator' AND note LIKE '%session%' "
                              "ORDER BY started, id") if session_of(r)]
     first = next((r["started"] for r in noted if session_of(r).get("mode") in ("resume", "new")), None)
-    since = now - min(days, coordsession.HISTORY_DAYS) * 86400   # older compactions are no longer kept
+    since = now - min(days * 86400, coordsession.HISTORY_S)   # older compactions are no longer kept
     prev, by_day, off = {}, {}, {}
     from .coordroute import OWN_SQL   # a routine lane or shadow turn is stateless by design, not a session off
     for r in db.q("SELECT started, note FROM runs WHERE role='coordinator' AND started>=? AND " + OWN_SQL, (since,)):

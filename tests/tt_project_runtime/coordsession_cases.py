@@ -371,7 +371,7 @@ def test_coord_session_history_drops_rows_older_than_its_retention_on_the_next_s
     from ttp import coordsession, coordstats
     p = make(env)
     now, day = 1793750400.0, 86400
-    old = now - (coordsession.HISTORY_DAYS + 1) * day
+    old = now - coordsession.HISTORY_S - day
     recent = now - 6 * day
     st = {"id": "s1", "context_tokens": 151000}
     for at in (old, recent, now):
@@ -382,7 +382,7 @@ def test_coord_session_history_drops_rows_older_than_its_retention_on_the_next_s
     assert sum(len(d["compactions"]) for d in report["by_day"]) == 2
     # A window longer than the retention reports only what is kept, wakes and compactions alike.
     _cstat_run(p, old, 0.1, "new", "s1", 50000)
-    wide = coordstats.report(p.db, p.runs, "UTC", coordsession.HISTORY_DAYS + 30, now=now + 60)
+    wide = coordstats.report(p.db, p.runs, "UTC", coordsession.HISTORY_S / day + 30, now=now + 60)
     assert all(d["day"] > coordstats.timefmt.today(old, "UTC") for d in wide["by_day"])
 
 
