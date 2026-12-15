@@ -332,3 +332,20 @@ def test_queuetrim_merge_keeps_the_request_reply_chat_priority_and_obligations(e
     coord.apply(p, [{"type": "task_add", "title": "power table summary", "kind": "work", "priority": 4,
                      "spec": "Add the idle column."}])
     assert db.task(q2)["priority"] == 2 and "idle column" in db.task(q2)["spec"]
+
+
+def test_queuetrim_never_merges_into_a_task_detached_from_an_obligation_the_request_names(env):
+    """A queued report task detached from obligation o<N> by mistake stays detached: a new request naming
+    o<N> is added as its own task, which owns the key."""
+    from ttp import coordinator as coord, obligations
+    p = make(env)
+    db = p.db
+    q = db.add_task("Soak run status report", "Read the soak logs and post the table.", kind="work")
+    oid = obligations.add(p, "post the soak table", [q], by="coordinator")
+    obligations.detach_owner(p, oid, q, "attached to the wrong report")
+    got = coord.apply(p, [{"type": "task_add", "title": "Status of the soak run", "kind": "work",
+                           "spec": f"Collect the counts per host (obligation {oid})."}])
+    assert not any("merged into queued task" in g for g in got), got
+    new = db.one("SELECT id FROM tasks WHERE id!=?", (q,))["id"]
+    assert obligations._owner_ids(obligations.get(db, oid)) == [new]
+    assert obligations._detached(obligations.get(db, oid), q)
