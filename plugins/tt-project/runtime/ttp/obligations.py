@@ -2848,6 +2848,16 @@ def memory_moot(p, claim: dict) -> str | None:
     return name if archived else None
 
 
+def _drop_memory_moot(p, o: dict, now: float) -> bool:
+    """Retire an expect-backed claim whose memory subject is archived; leave every other claim open."""
+    if not (name := memory_moot(p, o["promise"]["claim"])):
+        return False
+    o["dropped"] = {"at": now, "by": "daemon",
+                    "why": f"moot: memory entry [{name}] is retired or superseded"}
+    _retire(p.db, now, "claim moot", prefix=f'obligation:{o["id"]}:claim')
+    return True
+
+
 def check_claims(claims, p, new_tasks=None) -> list[str]:
     """Static checks of a reply's or notify's `claims` before it is sent; raises on the first bad one.
     `new_tasks`: the action indexes of this batch's task_add actions, when known. A `state` that is an
@@ -2964,10 +2974,7 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
     from . import replan, timefmt
     pr = o["promise"]
     c, db, fp = pr["claim"], p.db, f"obligation:{o['id']}:claim"   # + its due: a new due can fail once more
-    if name := memory_moot(p, c):
-        o["dropped"] = {"at": now, "by": "daemon",
-                        "why": f"moot: memory entry [{name}] is retired or superseded"}
-        _retire(db, now, "claim moot", prefix=fp)
+    if _drop_memory_moot(p, o, now):
         return True
     mark = o.get("unverified")   # _unproven replaces it when its reason changes
     if c.get("task"):
