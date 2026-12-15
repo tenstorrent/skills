@@ -4101,6 +4101,7 @@ def test_the_daemon_leaves_a_push_batch_marker_to_the_batch(env, monkeypatch):
     failed would race the batch's last write, and its deploy would run again."""
     from ttp import locks, push
     p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    p.set_config("delivery.after_push", ["true"])
     marker = _batch_marker(p, [_entry(repo, "e1", {"f1.txt": "1\n"})])
     from ttp.project import write_json
     ap_lock = p.state / "locks" / "after_push:run-b1.0.lock"
@@ -4172,6 +4173,26 @@ def test_a_push_batch_finds_the_push_lock_busy_and_touches_nothing(env, monkeypa
     m = read_dict(marker)
     assert m["outcome"] == "busy" and _statuses(m) == ["requeued"] and "someone else" in m["message"], m
     assert _git_out(repo, "worktree", "list") == worktrees and not (p.worktrees / "push").exists()
+
+
+def test_a_successful_push_batch_option_reaches_the_real_batch_entry_point(env, monkeypatch):
+    """The CLI's --batch route runs the batch and records its completed outcome."""
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    p.set_config("delivery.after_push", ["true"])
+    marker = _batch_marker(p, [_entry(repo, "e1", {"f1.txt": "1\n"})])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setenv("TTP_RUN_DIR", read_dict(marker)["check_report_dir"])
+    from ttp import batch, cli, push
+    ap = cli.ttp_parser()[0]
+    args = ap.parse_args(["push", "--batch", str(marker)])
+    with pytest.raises(SystemExit) as e:
+        cli._cmd_push(args, push)
+    assert e.value.code == 0
+    m = read_dict(marker)
+    assert m["outcome"] == "pushed" and _statuses(m) == ["pushed"], m
+    assert (m["status"], m["phase"]) == ("finished", "finished"), m
+    assert m["after_push"].get("ended") and "after" in Path(m["lock"]).name, m
+    assert not batch.alive(marker), "completion released both the push and after-push locks"
 
 
 def test_the_default_push_wait_outlasts_the_measured_check_run(env, monkeypatch):
