@@ -343,19 +343,33 @@ def attach(p, oid: str, tids: list[int], now: float | None = None) -> list[int]:
         if why := unfit_owner(p.db, (o.get("promise") or {}).get("class"), tids):
             raise ValueError(f"order {oid}: {why}")
         new = _attach(p, o, tids, now)
+        for tid in new:
+            if _detached(o, tid):
+                o.setdefault("history", []).append({"at": now, "event": "attached", "task": tid,
+                                                    "why": "the coordinator explicitly attached it after the detach"})
         if (o.get("promise") or {}).get("order") is not None:   # an order's owners are its tasks (_kept_promise)
             o["promise"]["tasks"] = sorted(set(o["promise"]["tasks"]) | {int(t) for t in tids})
         p.db.set_kv(KV, st)
     return new
 
 
-def _attach(p, o: dict, tids, now: float) -> list[int]:
+def _detached(o: dict, tid: int) -> bool:
+    """Whether the latest explicit owner change for `tid` detached it, so automatic adoption leaves it out."""
+    for h in reversed(o.get("history") or []):
+        if h.get("task") == tid and h.get("event") in ("attached", "detached"):
+            return h["event"] == "detached"
+    return False
+
+
+def _attach(p, o: dict, tids, now: float, automatic: bool = False) -> list[int]:
     """attach() inside the caller's transaction: every owner is checked before anything is written, and
-    running owners hear it only once the transaction commits."""
+    running owners hear it only once the transaction commits. Automatic adoption respects a detach."""
     from .coordinator import _append_update
     db, oid = p.db, o["id"]
     tasks = {}
     for tid in tids:
+        if automatic and _detached(o, int(tid)):
+            continue
         t = db.task(int(tid))
         if not t:
             raise ValueError(f"no task #{tid}")
@@ -399,16 +413,20 @@ def detach(p, oid: str, tid: int, why: str, now: float | None = None) -> str:
             raise ValueError(f"task #{tid} is not an owner of {oid}")
         if owned:
             o["owners"].pop(str(tid))
-            spec = t["spec"] or ""
-            for level in ("##", "###"):
-                marker = f"\n\n{level} Obligation {oid} "
-                while (start := spec.find(marker)) >= 0:
-                    end = spec.find("\n## ", start + 2)
-                    spec = spec[:start] + (spec[end:] if end >= 0 else "\n")
+            lines, cutting = [], False
+            for line in (t["spec"] or "").splitlines(keepends=True):
+                if re.match(r"^#{2,3} ", line):
+                    cutting = re.match(rf"^#{{2,3}} Obligation {re.escape(oid)} ", line) is not None
+                if not cutting:
+                    lines.append(line)
+            spec = "".join(lines)
             if spec != (t["spec"] or ""):
                 p.db.update_task(tid, spec=spec)
         if listed:
             pr["tasks"] = [t for t in pr["tasks"] if int(t) != int(tid)]
+        if pr.get("order") is not None and not _owner_ids(o):
+            pr["started"] = pr["late"] = None
+            pr.pop("deferred", None)
         o.setdefault("history", []).append({"at": now, "event": "detached", "task": int(tid), "why": why})
         p.db.set_kv(KV, st)
         if owned:
@@ -522,7 +540,8 @@ def _attach_carriers(p, st: dict, now: float, tids=None) -> list[tuple[str, int]
                 via = sorted((s for s in carriers[tid] if s in o["owners"]), key=int)
                 if tid in o["owners"] or not via:
                     continue
-                _attach(p, o, [int(tid)], now)
+                if not _attach(p, o, [int(tid)], now, automatic=True):
+                    continue
                 o.setdefault("history", []).append({
                     "at": now, "event": "attached", "task": int(tid),
                     "why": f"#{tid} {carriers[tid][via[0]]} #{via[0]}, an owner: it carries that work on"})
@@ -627,10 +646,12 @@ def _adopt_owner(p, oid: str, task: int, now: float) -> None:
     with db.tx():
         st = _load(db)
         o = _need(st, oid)
+        if _detached(o, task):
+            return
         if t["status"] in CLOSED:   # its run's records are filed after it ended: nothing to tell it
             o["owners"].setdefault(str(task), {"since": now, "progress": None, "evidence": []})
         else:
-            _attach(p, o, [task], now)
+            _attach(p, o, [task], now, automatic=True)
         o.setdefault("history", []).append({"at": now, "event": "attached", "task": task,
                                             "why": f"#{task} {why}: its run's record is filed"})
         db.set_kv(KV, st)
@@ -1505,6 +1526,8 @@ def detail(db, oid: str, where=None) -> list[str]:
     rows = [(e["at"], f"#{tid}", e["text"]) for tid, own in o["owners"].items()
             for e in (own.get("evidence") or [])]
     rows += [(h["at"], "coordinator", h["evidence"]) for h in (o.get("history") or []) if h.get("evidence")]
+    rows += [(h["at"], "coordinator", f"detached #{h['task']}: {h['why']}")
+             for h in (o.get("history") or []) if h.get("event") == "detached"]
     out += [f"{who} {timefmt.short(at, where)}: {text}" for at, who, text in sorted(rows)]
     return out
 
@@ -1880,7 +1903,7 @@ def adopt(p, tasks: dict[int, str | None], now: float | None = None) -> list[str
         for o in st["items"].values():
             pr = o.get("promise")
             if (not pr or not _open(o) or not pr.get("by_task") or pr.get("order") is not None or pr.get("claim")
-                    or not (mine := [t for t in chats.get(pr["chat"], []) if t in live])):
+                    or not (mine := [t for t in chats.get(pr["chat"], []) if t in live and not _detached(o, t)])):
                 continue
             had = [int(t) for t in pr["tasks"]] + [int(t) for t in o["owners"]]
             if had and p.db.one(f"SELECT 1 FROM tasks WHERE status NOT IN ({','.join('?' * len(CLOSED))}) AND id IN "
@@ -1908,7 +1931,9 @@ def hand_over(p, old: int, new: int, why: str, now: float | None = None) -> list
             if not _open(o) or old not in _owner_ids(o):
                 continue
             if str(old) in o["owners"]:
-                _attach(p, o, [new], now)
+                if _detached(o, new):
+                    continue
+                _attach(p, o, [new], now, automatic=True)
             if pr := o.get("promise"):
                 pr["tasks"] = sorted((set(pr.get("tasks") or []) - {old}) | {new})
             o.setdefault("history", []).append({"at": now, "event": "attached", "task": new, "why": why})
@@ -1921,7 +1946,8 @@ def hand_over(p, old: int, new: int, why: str, now: float | None = None) -> list
 def _auto_attach(p, o: dict, tid: int, mid: int, now: float) -> None:
     """Attach the task a promise's reply named (_named_owner) as a manual attach does, and keep it in the
     promise's history."""
-    _attach(p, o, [tid], now)
+    if not _attach(p, o, [tid], now, automatic=True):
+        return
     o.setdefault("history", []).append({"at": now, "event": "attached", "task": tid,
                                         "why": f"message #{mid} names #{tid}, an open task replying to chat "
                                                f"{o['promise']['chat']}"})
