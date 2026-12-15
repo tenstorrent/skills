@@ -412,7 +412,10 @@ def detach_owner(p, oid: str, tid: int, why: str, now: float | None = None) -> s
         if not owned and not listed:
             raise ValueError(f"task #{tid} is not an owner of {oid}")
         if owned:
-            o["owners"].pop(str(tid))
+            own = o["owners"].pop(str(tid))
+            o.setdefault("history", []).extend(
+                {"at": e["at"], "event": "progress", "task": int(tid), "evidence": e["text"]}
+                for e in (own.get("evidence") or []))
             from .prompts import drop_section
             spec = drop_section(t["spec"] or "", f"## Obligation {oid} ")
             spec = drop_section(spec, f"### Obligation {oid} ")
@@ -425,6 +428,9 @@ def detach_owner(p, oid: str, tid: int, why: str, now: float | None = None) -> s
             pr.pop("deferred", None)
             pr["start_episode"] = int(pr.get("start_episode") or 0) + 1
             _retire(p.db, now, "order owner detached", prefix=f"obligation:{oid}:order:late")
+        if (claim := pr.get("claim") or {}).get("task") and int(claim["task"]) == int(tid):
+            pr["raised"] = None
+            _retire(p.db, now, "claim owner detached", prefix=f"obligation:{oid}:claim")
         o.setdefault("history", []).append({"at": now, "event": "detached", "task": int(tid), "why": why})
         p.db.set_kv(KV, st)
         if owned:
@@ -1523,7 +1529,8 @@ def detail(db, oid: str, where=None) -> list[str]:
     out = [next((l for l in lines(db, where=where) if l.startswith(f"{oid}  ")), f"{oid}  {o['text'][:100]}")]
     rows = [(e["at"], f"#{tid}", e["text"]) for tid, own in o["owners"].items()
             for e in (own.get("evidence") or [])]
-    rows += [(h["at"], "coordinator", h["evidence"]) for h in (o.get("history") or []) if h.get("evidence")]
+    rows += [(h["at"], f"#{h['task']}" if h.get("task") else "coordinator", h["evidence"])
+             for h in (o.get("history") or []) if h.get("evidence")]
     rows += [(h["at"], "coordinator", f"detached #{h['task']}: {h['why']}")
              for h in (o.get("history") or []) if h.get("event") == "detached"]
     out += [f"{who} {timefmt.short(at, where)}: {text}" for at, who, text in sorted(rows)]
@@ -3044,6 +3051,8 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
     if _drop_memory_moot(p, o, now):
         return True
     mark = o.get("unverified")   # _unproven replaces it when its reason changes
+    if c.get("task") and _detached(o, int(c["task"])):
+        return False   # a detached task cannot close its claim or own its alert; do not run it as a probe claim
     if c.get("task"):
         t = db.task(int(c["task"]))
         status = t["status"] if t else "gone"

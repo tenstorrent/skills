@@ -2457,7 +2457,8 @@ def test_obligation_detach_removes_only_that_owner_and_keeps_delivery_state(env,
     ob.add_milestones(p, oid, [{"key": "draft", "due": now + 3600, "evidence_required": "the draft"}])
     ob.record(p, oid, "progress", "wrong task progress", wrong, now=now + 10)
     ob.record(p, oid, "progress", "kept progress", keeper, now=now + 20)
-    ob.record(p, oid, "receipt", "keeper delivery", keeper, now=now + 30)
+    assert "part of" in ob.record(p, oid, "receipt", "wrong task part receipt", wrong, now=now + 25)
+    ob.record(p, oid, "receipt", "keeper delivery", keeper, now=now + 30, milestone="draft")
     p.db.update_task(wrong, spec=p.db.task(wrong)["spec"] + "\n## Keep this\nunrelated section\n")
     before = ob.get(p.db, oid)
 
@@ -2477,6 +2478,30 @@ def test_obligation_detach_removes_only_that_owner_and_keeps_delivery_state(env,
     shown = capsys.readouterr().out
     assert f"#{keeper}" in shown.splitlines()[0] and f"#{wrong}" not in shown.splitlines()[0]
     assert "kept progress" in shown and f"detached #{wrong}: attached by mistake" in shown
+    assert f"#{wrong}" in next(line for line in shown.splitlines() if "wrong task part receipt" in line)
+
+
+def test_detached_task_backed_claim_neither_closes_nor_alerts(env, monkeypatch):
+    from ttp import obligations as ob
+    p, check, now, tid, oid, events = _claim_on_task(env, monkeypatch)
+    check(now + 7300)
+    assert len(events()) == 1
+
+    ob.detach_owner(p, oid, tid, "unrelated task", now=now + 7301)
+    assert [e["status"] for e in events()] == ["handled"]
+    assert ob.get(p.db, oid)["promise"]["raised"] is None
+    check(now + 7400)
+    assert [e["status"] for e in events()] == ["handled"] and ob.get(p.db, oid)["receipt"] is None
+    p.db.update_task(tid, status="done")
+    check(now + 7500)
+    assert [e["status"] for e in events()] == ["handled"] and ob.get(p.db, oid)["receipt"] is None
+
+    p.db.update_task(tid, status="running")
+    ob.attach(p, oid, [tid], now=now + 7600)
+    p.db.update_task(tid, status="done")
+    check(now + 7600)
+    assert ob.get(p.db, oid)["receipt"]["task"] == tid
+    assert [e["status"] for e in events()] == ["handled"]
 
 
 def test_obligation_detach_is_not_undone_by_automatic_adoption(env):
