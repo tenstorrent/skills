@@ -103,11 +103,11 @@ def why(p, cfg: dict, task: dict, rows: list[dict]) -> str:
     waits = sum(1 for r in rows if self_wait(r))
     tries = len(rows) - waits
     if most and tries >= most:
-        also = f", not counting {waits} waits on its own checks or jobs" if waits else ""
+        also = f", not counting {waits} waits on its own checks, jobs or spec changes" if waits else ""
         return (f"it already ran {tries} times since its last explicit requeue{also} "
                 f"(chains.max_task_runs {most})")
     if nself and waits >= nself:
-        return (f"it handed off {waits} waits on its own checks or jobs since its last explicit requeue "
+        return (f"it handed off {waits} waits on its own checks, jobs or spec changes since its last explicit requeue "
                 f"(chains.max_self_waits {nself})")
     tail = rows[-nidle:] if nidle else []
     if tail and len(tail) == nidle and all(idle(p, task, r) for r in tail):
