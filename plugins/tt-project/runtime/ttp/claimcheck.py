@@ -355,20 +355,20 @@ def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | No
     return "unverified", "nothing could check it"
 
 
-def _sentences(text: str):
+def _checked_sentences(text: str):
     """The sentences check judges: the text before onhost's honest status lines (the harness's own),
     split per segment."""
     for chunk, _block in onhost.segments((text or "").partition(STATUS_TAIL)[0]):
         yield from _SPLIT.split(chunk)[::2]
 
 
-def _stale(p, text: str) -> bool:
+def _names_unfetched_commit(p, text: str) -> bool:
     """`text` makes a landed or live claim naming a commit the push branch's local ref lacks."""
     from . import landed
     return any((v := _verb(s)) and _commit_words(s, v) is not None
                and any(landed._commit(p.root, sha) and landed.check(p, p.root, sha, fetch=False)[0] == landed.NOT_YET
                        for sha in landed._LITERAL_SHA.findall(s))
-               for s in _sentences(text))
+               for s in _checked_sentences(text))
 
 
 def check(p, text: str, claims: list | None = None, now: float | None = None,
@@ -380,7 +380,7 @@ def check(p, text: str, claims: list | None = None, now: float | None = None,
     now = time.time() if now is None else now
     try:
         false, unverified, fetches = [], 0, {"prefetched": fetched}   # pushclaim.PREFETCHED
-        for s in _sentences(text):
+        for s in _checked_sentences(text):
             verb, cut_off = _verb(s), _reach(s)
             if not verb and not cut_off:
                 continue
@@ -421,7 +421,8 @@ def prerun(p, actions: list, env: dict | None = None) -> None:
     if p.db.conn.in_transaction:
         return
     from . import pushclaim
-    if any(isinstance(a, dict) and a.get("type") in ("reply", "notify") and _stale(p, str(a.get("text") or ""))
+    if any(isinstance(a, dict) and a.get("type") in ("reply", "notify")
+           and _names_unfetched_commit(p, str(a.get("text") or ""))
            for a in actions or []) and (target := pushclaim._default(p, p.root)):
         tip = pushclaim._fetch_cached(p.root, *target, {pushclaim.Budget.KEY: pushclaim.Budget()})
         for a in actions:
