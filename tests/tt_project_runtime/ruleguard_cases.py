@@ -386,6 +386,10 @@ def test_slurm_nodes_refuses_new_job_actions_on_another_users_job(rule_home, act
     job.write_text(f"4412|{rule_home.me}|RUNNING\n")
     for cmd in (f"scontrol {action} 4412", f"ssh login 'scontrol {action} 4412'"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
+    job.write_text(f"4412|{rule_home.me}|RUNNING\n4413|someone-else|RUNNING\n")
+    for cmd in (f"scontrol {action} 4412,4413", f"ssh login 'scontrol {action} 4412,4413'"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "4413" in why, cmd
     (rule_home.fake / "jobs-broken").write_text("")
     why = _rg_deny(f"scontrol {action} 4412", rule_home.work)
     assert why and "could not be read" in why and "exited 1" in why
