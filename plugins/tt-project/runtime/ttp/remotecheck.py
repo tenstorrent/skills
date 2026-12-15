@@ -541,12 +541,14 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     if wrap:   # the wrapper finds its own files under the account's real HOME; the check runs in the scratch one
         w = f'env HOME="${{{REAL_HOME}:-$HOME}}" {w} env HOME="$HOME" GIT_CEILING_DIRECTORIES="$GIT_CEILING_DIRECTORIES"'
     run = f"{w} bash -e -o pipefail -c {shlex.quote(cmd)} ttp \"$_ttp_s\"".lstrip()
-    has = ""
+    has, gone = "", ""
     if wrap:
         exe = shlex.quote(wrap[0])
         test = f"[ -f {exe} ] && [ -x {exe} ]" if "/" in wrap[0] else f"command -v {exe} >/dev/null 2>&1"
         has = (f"if ! {{ {test}; }}; then printf '\\n%s%s\\n' {mark} {NO_WRAP}; exit 96; fi\n"
                f"export {WRAP_REFUSED_ENV}={q}/.git/ttp-wrap-refused\n")
+        gone = (f"if [ \"$rc\" = 126 ] || [ \"$rc\" = 127 ]; then if ! {{ {test}; }}; then "
+                f"printf '\\n%s%s\\n' {mark} {NO_WRAP}; fi; fi\n")
     refused = (f"if [ \"$rc\" = {FAULT_RC} ] && [ -e \"${WRAP_REFUSED_ENV}\" ]; then "
                f"printf '\\n%s%s %s\\n' {mark} {WRAP_REFUSED} \"$(head -n 1 \"${WRAP_REFUSED_ENV}\" | "
                "tr -d '\\r' | cut -c 1-200)\"; fi\n") if wrap else ""
@@ -582,7 +584,7 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
             f"sleep {STOP_GRACE_S}; kill -KILL -$pid 2>/dev/null || kill -KILL $pid 2>/dev/null) >/dev/null 2>&1 &\n"
             "watch=$!\nexec 3<&-\n"
             "wait $pid\nrc=$?\nkill $watch 2>/dev/null\ntrap '' PIPE\n"
-            f"{refused}printf '\\n%s%s\\n' {mark} \"$rc\"\nexit $rc\n")
+            f"{gone}{refused}printf '\\n%s%s\\n' {mark} \"$rc\"\nexit $rc\n")
 
 
 class _Stop(Exception):
@@ -658,8 +660,8 @@ def guarded_tmp() -> str:
 
 def probe_wrap(host: str, wrap: tuple[str, ...], env: dict | None = None) -> dict:
     """Cheaply probe a host-resolved wrapper before staging. A project-relative wrapper is not probed: only the
-    staged commit holds it and its repository context. Only the probe's own absent-executable marker is missing;
-    a wrapper's own exit stays inconclusive unless it uses the refusal protocol, so staging gives its verdict.
+    staged commit holds it and its repository context. Only an absent-executable marker, checked again after a
+    126/127 exit, is missing; another exit stays inconclusive unless it uses the refusal protocol.
     `env`: the check's exports, so a bare name resolves as there."""
     if not wrap:
         return {}
@@ -674,6 +676,7 @@ def probe_wrap(host: str, wrap: tuple[str, ...], env: dict | None = None) -> dic
               f"export {WRAP_REFUSED_ENV}={refused}; rm -f \"${WRAP_REFUSED_ENV}\"; "
               "trap 'rm -f \"$TTP_WRAP_REFUSED\"' EXIT\n"
               f"env HOME=\"${{{REAL_HOME}:-$HOME}}\" {run} >/dev/null 2>&1; rc=$?\n"
+              f"if [ \"$rc\" = 126 ] || [ \"$rc\" = 127 ]; then if ! {{ {test}; }}; then printf '%s\n' {missing}; fi; fi\n"
               f"if [ \"$rc\" = {FAULT_RC} ] && [ -e \"${WRAP_REFUSED_ENV}\" ]; then head -n 1 \"${WRAP_REFUSED_ENV}\"; "
               f"exit {FAULT_RC}; fi\n"
               f"if [ \"$rc\" = {FAULT_RC} ]; then exit {FAULT_RC + 1}; fi\n"

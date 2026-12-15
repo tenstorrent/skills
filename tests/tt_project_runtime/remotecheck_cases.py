@@ -8271,7 +8271,7 @@ def test_project_relative_and_home_wrappers_resolve_without_staging(tmp_path, mo
 
 def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypatch, capsys):
     """A host-side wrapper that declines admission stops the run before any repository staging."""
-    from ttp import remotecheck
+    from ttp import machine_ledger, remotecheck
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
     monkeypatch.chdir(repo)
     wrap = tmp_path / "busy-wrap"
@@ -8288,6 +8288,11 @@ def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypat
         wrap.write_text(f"#!/bin/sh\nexit {code}\n")
         assert remotecheck.probe_wrap("check-host-a", (str(wrap),)) == {}, \
             "a wrapper's own exit is not the probe's missing-executable marker"
+    wrap.write_text("#!/bin/sh\nchmod -x \"$0\"\nexit 127\n")
+    assert remotecheck.main(argv) == remotecheck.FAULT_RC
+    assert "is missing or not executable there" in capsys.readouterr().out
+    assert f"check-host-a:{remotecheck._wrap_condition((str(wrap),))}" in machine_ledger.conditions()
+    wrap.chmod(0o755)
     wrap.write_text("#!/bin/sh\necho 'no spill wrapper on this host' > \"$TTP_WRAP_REFUSED\"\nexit 75\n")
     assert remotecheck.main(argv) == remotecheck.FAULT_RC
     out = capsys.readouterr().out
@@ -8341,6 +8346,15 @@ def test_staged_wrapper_refusals_grow_backoff_and_a_staged_missing_wrapper_keeps
     assert "exited 127 before it started the check" in capsys.readouterr().out
     assert f"check-host-a:{remotecheck._wrap_condition(('./chooser',))}" not in machine_ledger.conditions(), \
         "a real wrapper's own exit is not a missing-wrapper fact"
+    vanishing = repo / "vanishing"
+    vanishing.write_text("#!/bin/sh\nchmod -x \"$0\"\nexit 127\n")
+    vanishing.chmod(0o755)
+    _commit(repo, "vanishing", vanishing.read_text())
+    assert remotecheck.main(["--host", "check-host-a", "--wrap", '["./vanishing"]',
+                             "--spill", str(p.root), "--", "true"]) == remotecheck.FAULT_RC
+    assert "is missing or not executable there" in capsys.readouterr().out
+    assert f"check-host-a:{remotecheck._wrap_condition(('./vanishing',))}" in machine_ledger.conditions(), \
+        "the post-exit probe catches an executable that disappeared after its pre-check"
     assert gatetime._rows(p.state, gatetime.WAIT_LOG) == [], "refusals and staging are still admission, not a start"
 
 
@@ -8515,7 +8529,7 @@ def test_wrapper_recovery_cannot_clear_a_fact_refreshed_during_its_lock(env, tmp
         assert entered.wait(5)
         with real_locked():
             doc = machine_ledger._read(machine_ledger.ROUTES, {"conditions": {}})
-            doc["conditions"][key]["last"] = admitted + 1
+            doc["conditions"][key]["last"] = admitted
             machine_ledger._write(machine_ledger.ROUTES, doc)
         refreshed.set()
         clear.join(10)

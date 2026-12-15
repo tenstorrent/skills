@@ -1180,8 +1180,8 @@ def report(by: str, alias: str, condition: str, text: str = "", grace_s: float |
     (`cleared`). `known`: why
     the reporter knows the fault (its heal check's known_fault); "" says it does not, None keeps it.
     `escalate`: who the reporting heal check escalates to ("coordinator" takes the user's page).
-    With `cleared`, `not_after` removes only a record last reported at or before that time, checked under the
-    same lock as the removal. Returns whether the alias is a known machine."""
+    With `cleared`, `not_after` removes only a record last reported strictly before that time, checked under
+    the same lock as the removal. Returns whether the alias is a known machine."""
     now = time.time() if now is None else now
     if (condition not in CONDITIONS and not condition.startswith(WRAP_MISSING)) or alias not in machines.load():
         return False
@@ -1191,7 +1191,7 @@ def report(by: str, alias: str, condition: str, text: str = "", grace_s: float |
         conds = doc.setdefault("conditions", {})
         if cleared:
             current = conds.get(key) or {}
-            if current and not_after is not None and float(current.get("last") or 0) > not_after:
+            if current and not_after is not None and float(current.get("last") or 0) >= not_after:
                 return True
             if conds.pop(key, None) is None:
                 return True
