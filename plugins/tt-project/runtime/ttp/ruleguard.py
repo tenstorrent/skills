@@ -256,7 +256,7 @@ def _job_mutation(prog: str, args: list[str]) -> list[str] | None:
         return None
     args = _scontrol_args(args)
     action = args[0].lower() if args else ""
-    if action in ("hold", "release"):
+    if action in ("hold", "release", "requeue", "requeuehold", "resume", "suspend", "top", "uhold"):
         return [j for a in args[1:] for j in a.split(",")]
     if action == "update" and not any(a.lower().startswith("nodename=") for a in args[1:]):
         return [j for a in args[1:] if "=" in a and a.split("=", 1)[0].lower() in ("job", "jobid")
@@ -478,8 +478,10 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         spec = _preempt_spec(prog, args)
         if targets is not None and (why := _refuse_foreign_jobs(prefix, targets, prog == "scontrol" and bool(spec), env, cwd)):
             return why
-        if spec and not _starts_a_step(prog, args, prefix, envs) and (why := _preempts(prefix, spec, env, cwd)):
-            return why
+        specs = [{**spec, "job": job} for job in targets] if spec and targets else [spec]
+        for item in specs:
+            if item and not _starts_a_step(prog, args, prefix, envs) and (why := _preempts(prefix, item, env, cwd)):
+                return why
         if prog == "scontrol":
             continue
         queued = prog == "sbatch" and not any(a == "-I" or a.startswith("--immediate") for a in args)

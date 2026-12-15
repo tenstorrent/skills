@@ -14,7 +14,9 @@ RG_FAKE_SQUEUE = ('#!/bin/sh\necho "$@" >> "$FAKE_SLURM/squeue.log"\ncase "$*" i
                   '  awk -F"|" -v j="$3" -v f="$5" \'{i = $1; gsub(/[][]/, "", i)} i == j || index(i, j "_") == 1 '
                   '{print (f == "%u %i") ? $2 " " $1 : $0}\' "$FAKE_SLURM/job" ;; *"%N|%u|%P"*) cat "$FAKE_SLURM/running" ;; *) cat "$FAKE_SLURM/nodes" ;; esac\n')
 RG_FAKE_SCONTROL = ('#!/bin/sh\necho "$@" >> "$FAKE_SLURM/scontrol.log"\n[ -e "$FAKE_SLURM/scontrol-broken" ] && exit 1\n'
-                    'case "$*" in *"show partition"*) cat "$FAKE_SLURM/partitions" ;; *"show job"*) cat "$FAKE_SLURM/jobinfo" ;; esac\n')
+                    'case "$*" in *"show partition"*) cat "$FAKE_SLURM/partitions" ;;\n'
+                    '  *"show job"*) if [ -e "$FAKE_SLURM/jobinfo-$4" ]; then cat "$FAKE_SLURM/jobinfo-$4"; '
+                    'else cat "$FAKE_SLURM/jobinfo"; fi ;; esac\n')
 RG_PARTITIONS = ("PartitionName=shared Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL Default=YES\n"
                  "PartitionName=other Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL\n"
                  "PartitionName=mine Nodes=node[1-9] PriorityTier=2 PreemptMode=CANCEL\n")
@@ -371,6 +373,45 @@ def test_slurm_nodes_ignores_a_lower_tier_job_whose_partition_is_not_preempted(r
                                                                      "other Nodes=node[1-9] PriorityTier=1 PreemptMode=OFF"))
     (rule_home.fake / "running").write_text("node3|someone-else|other\n")
     assert _rg_deny("sbatch -p mine job.sh", rule_home.work) is None
+
+
+@pytest.mark.parametrize("action", ["hold", "uhold", "release", "requeue", "requeuehold", "suspend", "resume", "top"])
+def test_slurm_nodes_refuses_new_job_actions_on_another_users_job(rule_home, action):
+    rule_home.cfg["guards"] = {"slurm": True}
+    job = rule_home.fake / "job"
+    job.write_text("4412|someone-else|RUNNING\n")
+    for cmd in (f"scontrol {action} 4412", f"ssh login 'scontrol {action} 4412'"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "4412" in why, cmd
+    job.write_text(f"4412|{rule_home.me}|RUNNING\n")
+    for cmd in (f"scontrol {action} 4412", f"ssh login 'scontrol {action} 4412'"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    (rule_home.fake / "jobs-broken").write_text("")
+    why = _rg_deny(f"scontrol {action} 4412", rule_home.work)
+    assert why and "could not be read" in why and "exited 1" in why
+
+
+@pytest.mark.parametrize("cmd", [
+    "scontrol update JobId=77,78 Partition=mine",
+    "scontrol update JobId=77 JobId=78 Partition=mine",
+    "ssh login 'scontrol update JobId=77,78 Partition=mine'",
+])
+def test_slurm_nodes_checks_preemption_for_every_job_in_a_placement_update(rule_home, cmd):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "job").write_text(f"77|{rule_home.me}|PENDING\n78|{rule_home.me}|PENDING\n")
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    safe = (f"JobId=77 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) "
+            "ExcNodeList=node[1-4]\n")
+    (rule_home.fake / "jobinfo").write_text(safe)   # the first job is harmless
+    (rule_home.fake / "jobinfo-77").write_text(safe)
+    (rule_home.fake / "jobinfo-78").write_text(
+        f"JobId=78 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) ExcNodeList=node[1-2]\n")
+    why = _rg_deny(cmd, rule_home.work)
+    assert why and "node3" in why and "--exclude" in why
+    log = (rule_home.fake / "scontrol.log").read_text()
+    assert "show job 77" in log and "show job 78" in log
+    (rule_home.fake / "jobinfo-78").write_text("")
+    assert "could not be read" in _rg_deny(cmd, rule_home.work)
 
 
 def test_slurm_nodes_refuses_a_job_update_that_widens_onto_a_preemptable_node(rule_home):
