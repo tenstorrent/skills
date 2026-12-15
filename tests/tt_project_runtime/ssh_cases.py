@@ -960,7 +960,9 @@ def test_a_refused_connection_start_backs_off_for_every_caller_and_doubles_per_s
 
 
 def test_a_refused_start_on_a_loopback_forward_reads_route_down_and_starts_no_backoff(tmp_path, short_cm):
-    for err in (_REFUSED, "ssh: connect to host 127.0.0.1 port 2222: Connection refused"):
+    for err in (_REFUSED, "ssh: connect to host 127.0.0.1 port 2222: Connection refused",
+                "Connection timed out during banner exchange\n"
+                "ssh: connect to host 127.0.0.1 port 2222: Connection refused"):
         out, log = _spawn_wrappers(tmp_path, short_cm, 3, args=("127.0.0.1", "true"), FAKE_RC=255,
                                    FAKE_OPEN_ERR=err, FAKE_OPEN_DELAY=0.3)
         assert [rc for rc, _ in out] == [255] * 3 and len(_opens(log)) == 1
@@ -974,6 +976,24 @@ def test_a_refused_start_on_a_loopback_forward_reads_route_down_and_starts_no_ba
 
 
 _FENCED = "kex_exchange_identification: Connection closed by remote host\nConnection closed by UNKNOWN port 65535"
+_NO_BANNER = ("no ssh banner through the forward: the far host's ssh or the forward's far side does not answer; "
+              "cannot tell which from here")
+
+
+def test_a_loopback_start_accepted_without_an_ssh_banner_is_not_route_down(tmp_path, short_cm):
+    for err in ("Connection timed out during banner exchange",
+                "Connection timed out during banner exchange\nConnection to UNKNOWN port 65535 timed out"):
+        out, _ = _spawn_wrappers(tmp_path, short_cm, 1, args=("127.0.0.1", "true"), FAKE_RC=255,
+                                 FAKE_OPEN_ERR=err)
+        assert out[0][0] == 255
+        assert _NO_BANNER in out[0][1] and "route (bridge or tunnel) down" not in out[0][1], out
+        assert "backing off" not in out[0][1]
+        assert not (tmp_path / "home" / ".tt-project" / "ssh-backoff").exists()
+        fail = next(short_cm.glob("*.fail")).read_text()
+        assert _NO_BANNER in fail and "route (bridge or tunnel) down" not in fail
+        (tmp_path / "log").unlink()
+        for f in short_cm.glob("*.fail"):
+            f.unlink()
 
 
 def test_a_start_a_proxy_command_or_config_fence_refused_is_named_so_not_route_down(tmp_path, short_cm):
@@ -986,10 +1006,8 @@ def test_a_start_a_proxy_command_or_config_fence_refused_is_named_so_not_route_d
     fail = next(short_cm.glob("*.fail")).read_text()
     assert "ssh config fence" in fail and "route (bridge or tunnel) down" not in fail
     assert not (tmp_path / "home" / ".tt-project" / "ssh-backoff").exists()
-    # A ProxyJump hop whose own loopback forward refused, reset or closed, or could not open the next hop, or a
-    # proxy command that hung to ssh's timeout: route down.
-    for hop in ("Connection timed out during banner exchange\nConnection to UNKNOWN port 65535 timed out",
-                "ssh: connect to host 127.0.0.1 port 2222: Connection refused",
+    # A ProxyJump hop whose own loopback forward refused, reset or closed, or could not open the next hop: route down.
+    for hop in ("ssh: connect to host 127.0.0.1 port 2222: Connection refused",
                 "channel 0: open failed: connect failed: Connection refused\nstdio forwarding failed",
                 "kex_exchange_identification: read: Connection reset by peer\nConnection reset by 127.0.0.1 port 2222",
                 "kex_exchange_identification: Connection closed by remote host\nConnection closed by 127.0.0.1 port 2222"):

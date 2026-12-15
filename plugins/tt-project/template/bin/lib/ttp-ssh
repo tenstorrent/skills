@@ -218,7 +218,11 @@ if [ -n "$dest" ]; then
         if [ $rc -eq 255 ] && [ -n "$loop" ] && grep -qiE "$refusal|Connection refused" "$err"; then
             # ssh names a ProxyCommand's end "UNKNOWN port 65535": with no line from a connection a hop made, the
             # command (or an ssh config fence running it) refused before any forward was reached.
-            if grep -q 'Connection closed by UNKNOWN port 65535' "$err" && ! grep -v 'UNKNOWN port 65535' "$err" |
+            if grep -qi 'Connection timed out during banner exchange' "$err" &&
+                ! grep -qi 'Connection refused' "$err"; then
+                # Its wording is read by command schedules (runtime/ttp/schedrun.py ROUTE_NO_BANNER): keep it.
+                msg="ssh $dest: no ssh banner through the forward: the far host's ssh or the forward's far side does not answer; cannot tell which from here; no host-limit backoff"
+            elif grep -q 'Connection closed by UNKNOWN port 65535' "$err" && ! grep -v 'UNKNOWN port 65535' "$err" |
                 grep -qiE 'Connection refused|connect to host|Connection reset|open failed|port [0-9]'; then
                 msg="ssh $dest: refused by a proxy command or ssh config fence (not the forward); no host-limit backoff"
             else

@@ -310,6 +310,8 @@ def test_a_watcher_issue_and_its_episode_stay_open_across_a_detected_host_sleep(
 
 _ROUTE_LINE = ("ssh box-a: route (bridge or tunnel) down: the loopback forward refused the connection; "
                "no host-limit backoff")
+_NO_BANNER_LINE = ("ssh box-a: no ssh banner through the forward: the far host's ssh or the forward's far side "
+                   "does not answer; cannot tell which from here; no host-limit backoff")
 
 
 def _route_watcher(env, monkeypatch):
@@ -353,6 +355,29 @@ def test_a_command_schedule_whose_ssh_route_is_down_waits_for_it_without_failing
     out.update(rc=255, stderr=_ROUTE_LINE)
     assert run().startswith("route down (box-a")
     assert len([r for r in _raised(p) if "route" in r["text"]]) == 2
+
+
+def test_an_ssh_banner_timeout_through_a_forward_waits_without_blaming_the_forward(env, monkeypatch):
+    from ttp import schedule as sched
+    p, d, clock, out, run = _route_watcher(env, monkeypatch)
+    out.update(stdout="", rc=255, stderr="Connection timed out during banner exchange\n" + _NO_BANNER_LINE)
+    first = run()
+    assert first.startswith("route wait (box-a: no ssh banner, since ") and not sched.failing(first)
+    assert "down" not in first and "reconnect" not in first
+    assert _grace_ran(p, d, first) == []
+    said = _raised(p)
+    assert len(said) == 1 and "no ssh banner through the forward" in said[0]["text"], said
+    assert "down" not in said[0]["text"] and "reconnect" not in said[0]["text"]
+    clock["t"] += 1800
+    out.update(stdout=json.dumps({"text": _NO_BANNER_LINE, "error": True}) + "\n", rc=0, stderr="")
+    assert run() == first and _raised(p) == said
+    out.update(stdout="", rc=255, stderr=_ROUTE_LINE)
+    assert run().startswith("route down (box-a") and "is down" in _raised(p)[-1]["text"]
+    out.update(stderr=_NO_BANNER_LINE)
+    assert run().startswith("route wait (box-a: no ssh banner, since ")
+    assert p.db.kv("watch_route_down:rt")["kind"] == "no_banner"
+    out.update(stdout="", rc=0, stderr="")
+    assert run() == "ok (0 observations)" and not p.db.kv("watch_route_down:rt")
 
 
 def test_an_ssh_start_a_proxy_command_or_config_fence_refused_reads_no_route_down(env, monkeypatch):

@@ -25,7 +25,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import machine_ledger as ml, machines, netwait, project, redact, sshmux, timefmt
+from . import machine_ledger as ml, machines, netwait, project, redact, schedrun, sshmux, timefmt
 
 STATE = "machine-reach.json"
 LOCK = "machine-reach.lock"
@@ -164,7 +164,11 @@ def _lookup(r: dict) -> bool:
 def _why(r: dict) -> str:
     """A failed probe's exit code, seconds and stderr end, as its digest line shows them."""
     rc = "no exit (stopped)" if r.get("rc") is None else f"exit {r['rc']}"
-    return f"{rc} after {r['s']}s" + (f": {r['err']}" if r.get("err") else "")
+    err = str(r.get("err") or "")
+    wait = schedrun.route_wait(err)
+    if wait and wait[1] == "no_banner":
+        err = schedrun.ROUTE_NO_BANNER_WHY
+    return f"{rc} after {r['s']}s" + (f": {err}" if err else "")
 
 
 # 'From X, ... cannot reach Y' or '... unreachable from X': reach seen from X, not from this host.

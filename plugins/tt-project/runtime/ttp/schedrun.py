@@ -35,6 +35,9 @@ GROUPS_KEY = "schedule_groups"   # kv: pgid -> {schedule, start}: live process g
 # tunnel) down: ..." (template/bin/lib/ttp-ssh). A command schedule whose run could not run and carries it
 # is down with its route, not broken (Daemon._command_watcher).
 ROUTE_DOWN = "route (bridge or tunnel) down"
+ROUTE_NO_BANNER = "no ssh banner through the forward"
+ROUTE_NO_BANNER_WHY = (f"{ROUTE_NO_BANNER}: the far host's ssh or the forward's far side does not answer; "
+                       "cannot tell which from here")
 
 _local = threading.local()
 
@@ -201,12 +204,13 @@ def kill_all(db: Any) -> list[str]:
     return lines
 
 
-def route_down(*texts: str) -> str:
-    """The route ttp-ssh's route-down line in `texts` names (its ssh destination), or ''."""
+def route_wait(*texts: str) -> tuple[str, str] | None:
+    """(ssh destination, kind) from ttp-ssh's route-down or no-banner line in `texts`, else None."""
     for line in "\n".join(texts).splitlines():
-        if (at := line.find(ROUTE_DOWN)) >= 0:
-            return line[:at].rstrip(": ").rsplit("ssh ", 1)[-1].strip() or "?"
-    return ""
+        for kind, marker in (("down", ROUTE_DOWN), ("no_banner", ROUTE_NO_BANNER)):
+            if (at := line.find(marker)) >= 0:
+                return line[:at].rstrip(": ").rsplit("ssh ", 1)[-1].strip() or "?", kind
+    return None
 
 
 def run_group(cmd: str, *, cwd: str, timeout: float, env: dict | None) -> subprocess.CompletedProcess:

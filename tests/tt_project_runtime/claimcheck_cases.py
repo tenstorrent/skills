@@ -442,6 +442,27 @@ def test_a_failed_reach_probe_keeps_its_exit_code_seconds_and_redacted_stderr_en
     assert reach.digest_lines(p, now)[0].endswith("(no exit (stopped) after 30.0s: no answer, ssh stopped)")
 
 
+def test_machine_reach_distinguishes_forward_refusal_banner_silence_and_auth_failure(env):
+    from ttp import machines, reach
+    p = make(env)
+    now = time.time()
+    machines.add("box-a")
+    refused = ("ssh box-a: route (bridge or tunnel) down: the loopback forward refused the connection; "
+               "no host-limit backoff")
+    silent = ("Connection timed out during banner exchange\nssh box-a: no ssh banner through the forward: "
+              "the far host's ssh or the forward's far side does not answer; cannot tell which from here; "
+              "no host-limit backoff")
+    for err, expected in ((refused, refused),
+                          (silent, "no ssh banner through the forward: the far host's ssh or the forward's far side "
+                                   "does not answer; cannot tell which from here"),
+                          ("box-a: Permission denied (publickey).", "box-a: Permission denied (publickey).")):
+        reach.record({"box-a": False}, now, {"box-a": {"rc": 255, "s": 1.0, "err": err}})
+        line = reach.digest_lines(p, now)[0]
+        assert line.endswith(f"(exit 255 after 1.0s: {expected})"), line
+        if err == silent:
+            assert "down" not in line and "reconnect" not in line
+
+
 def test_a_reach_probe_that_failed_only_on_name_lookup_shows_not_tested_and_never_backs_a_down_claim(env):
     """ssh's 'Could not resolve hostname' means the machine was never tried: its digest line says it was not
     tested by ssh name, and a claim that it cannot be reached stays unverified, never true; a probe that

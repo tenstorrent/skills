@@ -808,7 +808,7 @@ MEMORY_ARCHIVED_KEY = "memory_archived_at"   # kv: when the daemon last archived
 HOST_CYCLE_SEEN_KEY = "host_cycle_seen"   # kv: power-cycle intent id -> held or lapsed, each logged or posted once
 ROOT_RECHECK_S = 300   # an open root-checkout alert's condition is looked at again this often
 PAGED_KEY = "watch_paged:"   # kv per command schedule: {"<project>\t<line key>": {at, first, n, seen}} (pageto)
-ROUTE_DOWN_KEY = "watch_route_down:"   # kv per command schedule: {route, since} while its route is down
+ROUTE_DOWN_KEY = "watch_route_down:"   # kv per command schedule: {route, kind, since} while its route waits
 PAGED_TTL_S = 24 * 3600   # a filed key is remembered this long after it was last reported, or until cleared
 PROGRESS_KEY = "progress_raised"   # kv: driver key -> its stalled streak's first report (watch_progress)
 STALL_KEY = "stall"   # kv: {"run": the last worker run when a stall was raised} (Daemon.check_stall)
@@ -11061,29 +11061,37 @@ class Daemon:
 
     def _route_outage(self, name: str, source: str, stderr: str, text: str, ok: bool, failed: bool) -> str:
         """A run that could not run and only through its route, an access bridge or tunnel, waits on it:
-        a failed run whose stderr carries ttp-ssh's route-down line (schedrun.ROUTE_DOWN), or one whose
-        every line carries it, each an "error": true line or, at an exit outside 0 and 1, stderr merged
-        into stdout. No error status, failure count, grace clock or fix task, however long. Said once
-        while any route of it is down; it ends at the next run without that line. Its status, or ''."""
-        routes = [schedrun.route_down(str(o.get("text", ""))) if o.get("error") is True or not ok else ""
+        a failed run whose stderr carries ttp-ssh's route-wait line, or one whose every line carries it,
+        each an "error": true line or, at an exit outside 0 and 1, stderr merged into stdout. No error
+        status, failure count, grace clock or fix task, however long. Said once while it lasts; it ends
+        at the next run without that line. Its status, or ''."""
+        routes = [schedrun.route_wait(str(o.get("text", ""))) if o.get("error") is True or not ok else None
                   for o in ([] if failed else _observations(text))]
-        down = schedrun.route_down(stderr) if failed else routes[0] if routes and all(routes) else ""
+        wait = schedrun.route_wait(stderr) if failed else routes[0] if routes and all(routes) else None
         db, key = self.p.db, ROUTE_DOWN_KEY + name
         was = db.kv(key) or {}
-        if not down:
+        if not wait:
             if was:
                 db.set_kv(key, {})
             return ""
-        if not was:
-            was = {"route": down, "since": time.time()}
+        route, kind = wait
+        if not was or was.get("kind", "down") != kind:
+            was = {"route": route, "kind": kind, "since": time.time()}
             db.set_kv(key, was)
-            self.observe(source, f"schedule {name}: its route to {down} (an access bridge or tunnel) is down since "
-                                 f"{timefmt.short(was['since'], self.p)}; its runs wait for the route, no fix needed",
-                         "normal", whole=True)
+            if kind == "no_banner":
+                self.observe(source, f"schedule {name}: {schedrun.ROUTE_NO_BANNER_WHY} to {route} since "
+                                     f"{timefmt.short(was['since'], self.p)}; its runs wait for the route, no fix needed",
+                             "normal", whole=True)
+            else:
+                self.observe(source, f"schedule {name}: its route to {route} (an access bridge or tunnel) is down since "
+                                     f"{timefmt.short(was['since'], self.p)}; its runs wait for the route, no fix needed",
+                             "normal", whole=True)
         graced = db.kv(watchgrace.KV + name) or {}
         if watchgrace.ERROR_KEY in graced:   # a could-not-run clock from before it starts afresh after it
             db.set_kv(watchgrace.KV + name, {k: v for k, v in graced.items() if k != watchgrace.ERROR_KEY})
-        return f"route down ({down}, since {timefmt.short(was['since'], self.p)})"
+        since = timefmt.short(was["since"], self.p)
+        return (f"route wait ({route}: no ssh banner, since {since})" if kind == "no_banner" else
+                f"route down ({route}, since {since})")
 
     def _page_target(self, name: str, obs: dict) -> str | None:
         """The other local project a line's `to` names (pageto.resolve), else None: the line is then a
