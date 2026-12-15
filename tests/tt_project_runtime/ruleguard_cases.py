@@ -383,6 +383,8 @@ def test_slurm_nodes_refuses_a_job_update_that_widens_onto_a_preemptable_node(ru
     assert why and "node3" in why and "--exclude" in why
     assert "node3" in _rg_deny("ssh login 'scontrol update JobId=77 ExcNodeList=node1,node2,node4'", rule_home.work)
     assert "node3" in _rg_deny("scontrol update job=77 Partition=mine ExcNodeList=", rule_home.work)
+    for cmd in ("scontrol update jobid=77 Exc=node[1-2]", "scontrol update jobid=77 Part=mine Exc="):   # scontrol's short keys
+        assert "node3" in _rg_deny(cmd, rule_home.work), cmd
     assert _rg_deny("scontrol update jobid=77 ExcNodeList=node[1-4]", rule_home.work) is None   # narrowing keeps node3 out
     assert _rg_deny("scontrol update jobid=77 TimeLimit=10", rule_home.work) is None   # sets none of the fields
     assert _rg_deny("scontrol update jobid=77 Partition=other ExcNodeList=", rule_home.work) is None   # a same-tier partition

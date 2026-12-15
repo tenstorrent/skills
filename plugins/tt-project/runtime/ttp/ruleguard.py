@@ -339,7 +339,8 @@ def _preempt_spec(prog: str, args: list[str]) -> dict | None:
     if prog == "scontrol":
         args = _scontrol_args(args)
     pairs = [(a.split("=", 1)[0].lower(), a.split("=", 1)[1]) for a in args if "=" in a]
-    sets = {JOB_UPDATE_KEYS[k]: v for k, v in pairs if k in JOB_UPDATE_KEYS}
+    # scontrol takes a key's leading letters (Exc=, Part=) for the key: any such prefix counts as the key
+    sets = {f: v for k, v in pairs for name, f in JOB_UPDATE_KEYS.items() if len(k) > 1 and name.startswith(k)}
     job = next((v for k, v in pairs if k in ("job", "jobid")), "")
     if args[:1] and args[0].lower() == "update" and job and sets:
         return {"job": job, **{k: v.split(",") for k, v in sets.items()}}
