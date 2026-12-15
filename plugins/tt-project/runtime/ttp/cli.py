@@ -6944,6 +6944,7 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
     held_tries = 0   # held off this host (checkspill.held_here): its waits for a spill host back off
     held_since = None   # this occupancy-held episode, and the cause its coordinator event was attempted for
     held_cause = None
+    seen = (None, 0.0)   # the cause the last pass saw, and since when
     if p is not None and os.environ.get("TTP_RUN_ID", "").startswith("precheck-"):
         moved.queued = _QueuedHead(p, head)   # ... as does its review approving the head (a review precheck)
     try:
@@ -6953,7 +6954,7 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
             live = _occupancy_here(p) if p is not None else ""   # decided once per pass, for every branch below
             if not live and held_since is not None:   # the stream ended: its held-host event is retired
                 checkspill.spill_wait_settle(p, held_since)
-                held_since, held_cause = None, None
+                held_since, held_cause, seen = None, None, (None, 0.0)
             # While a power cycle of this host is announced (_cycle_notice_checks let the run in for this), a run
             # that may spill takes no place here: it tries the spill hosts and waits for one, holding nothing here.
             if spill_to and checkspill.hosts(spill_cfg) and (cyc := _cycle_notice(p)):
@@ -7009,13 +7010,16 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
                     told.add(line)
                     tell(line)
                 if spill_to and checkspill.hosts(spill_cfg) \
-                        and (event_s := checkspill.spill_wait_event_s(spill_cfg)) > 0 \
-                        and time.time() - held_since >= event_s \
-                        and (cause := checkspill.spill_wait_cause(live)) != held_cause:
-                    if held_cause is not None:   # the cause changed: this run moves to the new cause's item
-                        checkspill.spill_wait_settle(p, held_since)
-                    held_cause = cause
-                    checkspill.spill_wait_event(p, live, held_since)
+                        and (event_s := checkspill.spill_wait_event_s(spill_cfg)) > 0:
+                    if (cause := checkspill.spill_wait_cause(live)) != seen[0]:
+                        seen = (cause, time.time())
+                    # The first event waits event_s from the hold; a changed cause moves this run to the new cause's
+                    # item once it has held event_s itself, so a flapping refusal raises nothing.
+                    if cause != held_cause and time.time() - (held_since if held_cause is None else seen[1]) >= event_s:
+                        if held_cause is not None:
+                            checkspill.spill_wait_settle(p, held_since)
+                        held_cause = cause
+                        checkspill.spill_wait_event(p, live, held_since)
                 if not _spill_wait(run_dir, out, occupancy.POLL_S, waiting, moved, yielder,
                                    start if foreground and p else None):
                     return None

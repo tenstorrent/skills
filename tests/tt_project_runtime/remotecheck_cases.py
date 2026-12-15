@@ -8174,9 +8174,11 @@ def test_held_host_spill_wait_under_a_daemon_mute_wakes_nobody_and_keeps_its_esc
     assert len(_spill_items(p)) == 1 and len(mustact.events(p.db)) == 1
 
 
-def test_held_host_spill_wait_moves_a_waiting_run_to_the_item_of_its_changed_cause(env, tmp_path, monkeypatch):
+@pytest.mark.parametrize("flap", [False, True])
+def test_held_host_spill_wait_moves_a_waiting_run_to_the_item_of_its_changed_cause(env, tmp_path, monkeypatch, flap):
     """A run already waiting whose spill refusals change mid-wait leaves its old item (retired, as it was the
-    last waiter) and raises the new cause's item; an unchanged cause on later passes raises nothing."""
+    last waiter) and raises the new cause's item once the new cause has held checks.spill_wait_event_s; a
+    refusal that flips on every pass, or an unchanged cause, raises nothing more."""
     import io
     from ttp import checkspill, cli
     p = make(env)
@@ -8196,14 +8198,15 @@ def test_held_host_spill_wait_moves_a_waiting_run_to_the_item_of_its_changed_cau
         now[0] += 15
         seen.append([(s, len(i["waiters"])) for s, i in _spill_items(p)])
         if len(seen[-1]) == 1:
-            checkspill.LAST_SKIPPED[:] = ["check-host-a (banned)"]
-        return len(seen) < 6
+            checkspill.LAST_SKIPPED[:] = ["check-host-a (banned)" if not flap or len(seen) % 2 else
+                                          "check-host-a (ssh route down)"]
+        return len(seen) < 8
 
     monkeypatch.setattr(cli, "_spill_wait", wait)
     run = tmp_path / "held-checks"
     run.mkdir()
     assert cli._checks_slot(p, run, io.StringIO(), "head", detached=True, cmds=["pytest -q"], spill=True) is None
-    assert seen[-1] == [("handled", 0), ("queued", 1)]
+    assert seen[-1] == ([("queued", 1)] if flap else [("handled", 0), ("queued", 1)])
 
 
 def test_spill_reason_builders_keep_complete_ssh_and_health_text(env, monkeypatch):
