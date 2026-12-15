@@ -281,7 +281,7 @@ def _commit_claim(p, sentence: str, verb: str, fetches: dict) -> tuple[str, str]
         if (full := landed._commit(p.root, sha)) and full not in named:
             named[full] = sha
 
-    got = pushclaim.claim_states(p, p.root, named, running, verb in ("landed", "deployed"), fetches)
+    got = pushclaim.claim_states(p, p.root, named, running, pushclaim.landed_live_claim(sentence), fetches)
     if not got:   # a live word is a claim only through its commits: none judged here, as the footer
         return ("ok", "no commit to check here") if verb == "live" else None
     for want in ("false", "unverified"):

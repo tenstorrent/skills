@@ -348,11 +348,19 @@ def said_live(text: str) -> bool:
     return any(_claimed(text, m) for m in _LIVE_CLAIM.finditer(text or ""))
 
 
+def landed_live_claim(text: str) -> bool:
+    """Whether `text` joins a live claim to a landed, deployed, pushed or merged claim."""
+    return said_live(text) and (
+        any(_claimed(text, m) for m in _LANDED_VERB.finditer(text))
+        or any(m.group(0).lower() == "deployed" and _claimed(text, m) for m in _LIVE_CLAIM.finditer(text)))
+
+
 def _claimed(text: str, m) -> bool:
     """Match `m` of `text` is neither negated nor hedged inside it or just before it, nor a word in code."""
     from . import claimcheck
     return not (re.search(r"\b(?:not|never|n't)\b", m.group(0))
                 or _NEGATED.search(text[max(0, m.start() - NEG_WINDOW):m.start()])
+                or claimcheck._HEDGE.search(text[:m.start()])
                 or not claimcheck.claim_word(text, m.start(), m.end()))
 
 
@@ -433,8 +441,7 @@ def reply_footer(p, text: str, repo, running: dict | None = None, extra=()) -> s
         if not full or full in named:
             continue   # another repository's commit, or one already checked
         named[full] = tok
-    fallback = live and any(m.group(1).lower() == "landed" and _claimed(text, m)
-                            for m in _LANDED_VERB.finditer(text))
+    fallback = landed_live_claim(text)
     got = claim_states(p, repo, named, (running or {}) if live else None, fallback)
     for tok, state, words in got:
         if state in ("false", "unverified"):

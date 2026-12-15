@@ -237,10 +237,11 @@ def test_a_landed_and_live_line_under_another_repository_s_release_is_judged_on_
     _commit(repo, "off.txt", "off\n")
     off = _git_out(repo, "rev-parse", "HEAD")
     monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: _git_out(repo, "rev-parse", "origin/proj"))
-    text = f"Task #{tid}'s fix landed and is live as {off[:10]}."
-    assert len(claimcheck.check(p, text)[1]) == 1
-    assert pushclaim.reply_footer(p, text, p.root, running) == (
-        text + f"\n\nUnverified: {off[:10]} not on origin/proj")
+    for verb in ("landed", "deployed", "pushed", "merged"):
+        text = f"Task #{tid}'s fix {verb} and is live as {off[:10]}."
+        assert len(claimcheck.check(p, text)[1]) == 1
+        assert pushclaim.reply_footer(p, text, p.root, running) == (
+            text + f"\n\nUnverified: {off[:10]} not on origin/proj")
 
 
 def test_a_summary_claiming_a_landing_the_push_branch_lacks_reads_not_landed(env, monkeypatch):
@@ -643,6 +644,7 @@ def test_a_commit_named_by_a_prefix_without_a_letter_is_never_checked(env, monke
 def test_a_message_with_no_live_or_landed_word_is_never_checked(env, monkeypatch):
     """No live/landed word: nothing is checked, even a commit the running release lacks; a
     negated word is no claim either."""
+    from ttp import claimcheck
     p, repo, head = _claim_replay_setup(env, monkeypatch, landed=True)
     side = _side(repo, head)
     running = {"version": "0.1.1", "commit": head}
@@ -650,8 +652,11 @@ def test_a_message_with_no_live_or_landed_word_is_never_checked(env, monkeypatch
                  f"The fix ({side[:10]}) is not live yet.",
                  f"The fix ({side[:10]}) is not deployed yet.",
                  f"It will be live after the restart ({side[:10]}).",
+                 f"Commit {side[:10]} should be live soon.",
+                 f"If commit {side[:10]} is live, restart it.",
                  "The project's GLM code route is back on since 10:30 PST."):
         assert _footer(p, text, running) == text, text
+        assert claimcheck.check(p, text) == (text, [], 0), text
 
 
 def test_a_landed_reply_is_checked_against_the_push_branch(env, monkeypatch):
