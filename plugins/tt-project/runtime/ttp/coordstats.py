@@ -162,6 +162,25 @@ def _mean(xs: list) -> float | None:
     return round(sum(xs) / len(xs), 1) if xs else None
 
 
+def _compactions_by_day(db, tz: str, since: float) -> dict:
+    """Durable and legacy hot-state compaction rows in the window, deduplicated by their values."""
+    from . import coordsession
+    kept = db.kv(coordsession.KEY)
+    kept = kept.get("compactions") if isinstance(kept, dict) else None
+    saved = db.kv(coordsession.HISTORY_KEY)
+    out, seen = {}, set()
+    for c in [*(saved if isinstance(saved, list) else []), *(kept if isinstance(kept, list) else [])]:
+        if not isinstance(c, dict) or not isinstance(c.get("at"), (int, float)) or c["at"] < since:
+            continue
+        identity = tuple(c.get(k) for k in ("at", "session", "before", "after", "how", "post"))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        out.setdefault(timefmt.today(c["at"], tz), []).append(
+            {k: c.get(k) for k in ("at", "session", "before", "after", "how", "post") if k != "post" or c.get(k)})
+    return out
+
+
 def report(db, runs_dir, tz: str, days: float = 7, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     cols = "id, started, status, cost_usd, input_tokens, cache_read_tokens, cache_write_tokens, note, session_id, dir, provider"
@@ -187,20 +206,7 @@ def report(db, runs_dir, tz: str, days: float = 7, now: float | None = None) -> 
         if sid and s.get("mode") in ("resume", "new"):
             prev[sid] = fc
     from . import coordsession
-    kept = db.kv(coordsession.KEY)
-    kept = kept.get("compactions") if isinstance(kept, dict) else None
-    saved = db.kv(coordsession.HISTORY_KEY)
-    compactions: dict = {}   # durable and legacy hot-state rows in the window, by day
-    seen = set()
-    for c in [*(saved if isinstance(saved, list) else []), *(kept if isinstance(kept, list) else [])]:
-        if not isinstance(c, dict) or not isinstance(c.get("at"), (int, float)) or c["at"] < since:
-            continue
-        identity = tuple(c.get(k) for k in ("at", "session", "before", "after", "how", "post"))
-        if identity in seen:
-            continue
-        seen.add(identity)
-        compactions.setdefault(timefmt.today(c["at"], tz), []).append(
-            {k: c.get(k) for k in ("at", "session", "before", "after", "how", "post") if k != "post" or c.get(k)})
+    compactions = _compactions_by_day(db, tz, since)
     out = []
     today = timefmt.today(now, tz)
     for day in sorted(set(by_day) | set(compactions)):

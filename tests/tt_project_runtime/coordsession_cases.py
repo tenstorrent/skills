@@ -341,24 +341,20 @@ def test_coordsession_first_wake_after_compaction_measures_the_growth_floor():
 def test_coord_session_stats_count_every_recorded_compaction(env):
     from ttp import coordsession, coordstats
     p = make(env)
-    t0 = 1793750400.0
-    day = 86400
+    t0, day = 1793750400.0, 86400
     _cstat_run(p, t0 + 3600, 0.1, "new", "s1", 50000)
     st = {"id": "s1", "context_tokens": 151000}
-    for n in range(51):
-        at = t0 + 7200 + n
+    for n in range(52):
+        # The last row is on a day with no coordinator wake.
+        at = t0 + 7200 + n + (day if n == 51 else 0)
         st = coordsession.compacted_after(st, True, at, 52000)
         coordsession.save_state(p.db, st, at)
-    # A compaction-only day is reported even when no coordinator wake qualifies for that day.
-    at = t0 + day + 7200
-    st = coordsession.compacted_after(st, True, at, 52000)
-    coordsession.save_state(p.db, st, at)
     p.db.set_kv(coordsession.KEY, st)
     assert len(st["compactions"]) == coordsession.COMPACTIONS_KEPT
     report = coordstats.report(p.db, p.runs, "UTC", 7, now=t0 + day + 10800)
     first, second = report["by_day"]
-    assert len(first["compactions"]) == 51
-    assert (second["wakes"], len(second["compactions"])) == (0, 1)
+    assert (len(first["compactions"]), len(second["compactions"])) == (51, 1)
+    assert second["wakes"] == 0
     out = coordstats.text(report)
     assert "51 compactions in place" in out and "1 compactions in place" in out
     assert "0 wakes (0 resumed, 0 new" in out
@@ -1048,8 +1044,19 @@ def test_coordsession_the_session_compacts_after_its_answer_only_over_the_limit(
     assert p.db.kv(coordsession.HISTORY_KEY) == st["compactions"]
 
 
+def _cs_assert_restored_wake(p, wake, oid, sid):
+    from ttp import coordsession
+    third, _, prompt = wake("third order")
+    assert (third["mode"], third["restore"]) == ("resume", True) and coordsession.RESTORE_HEAD in prompt
+    pinned = prompt.split(coordsession.RESTORE_HEAD, 1)[1]
+    st = p.db.kv(coordsession.KEY)
+    assert oid in pinned and "second order" in pinned and st["id"] == sid
+    assert "restore" not in st and len(st["compactions"]) == 1
+
+
 def test_coordsession_the_wake_after_an_after_answer_compaction_restores_from_disk_as_before(env, monkeypatch):
     from ttp import coordsession, obligations
+    from ttp.providers.fake import Fake
     p, d, sessions, wake = _cs_session_project(env, monkeypatch)
     monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", "1")
     monkeypatch.setenv("TTP_FAKE_POST_TOKENS", "20000")
@@ -1060,11 +1067,12 @@ def test_coordsession_the_wake_after_an_after_answer_compaction_restores_from_di
     monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", str(int(coordsession.limit(p.config(), st)) + 1000))
     wake("second order")
     monkeypatch.delenv("TTP_FAKE_USAGE_CONTEXT")
-    third, _, prompt3 = wake("third order")
-    assert (third["mode"], third["restore"]) == ("resume", True) and coordsession.RESTORE_HEAD in prompt3
-    pinned = prompt3.split(coordsession.RESTORE_HEAD, 1)[1]
-    assert oid in pinned and "second order" in pinned and p.db.kv(coordsession.KEY)["id"] == sid
-    assert "restore" not in p.db.kv(coordsession.KEY) and len(p.db.kv(coordsession.KEY)["compactions"]) == 1
+    ctx = {"first_context": 252000, "last_context": 260000}
+    monkeypatch.setattr(Fake, "session_context", lambda self, sid, since, env=None: dict(ctx))
+    _cs_assert_restored_wake(p, wake, oid, sid)
+    st = p.db.kv(coordsession.KEY)
+    assert (st["base_tokens"], st["context_tokens"]) == (252000, 260000)
+    assert _cs_compactions_asked(sessions, sid) == 1, "the measured 100k growth floor allows the next wake"
 
 
 def test_coordsession_a_failed_after_answer_compaction_is_retried_once_and_keeps_the_session(env, monkeypatch):
