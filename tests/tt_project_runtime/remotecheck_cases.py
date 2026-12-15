@@ -156,16 +156,25 @@ def _rc_left(tmp_path):
     return sorted(p.name for p in (tmp_path / "remote").glob("ttp-check.*"))
 
 
-def test_a_remote_check_recreates_run_scratch_removed_during_staging(tmp_path):
-    """Another process removing the run's scratch during staging cannot turn a spill into a test failure."""
+@pytest.mark.parametrize("guarded", [True, False])
+def test_a_remote_check_recreates_run_scratch_removed_during_staging(tmp_path, guarded):
+    """Removing configured run scratch during staging cannot turn a spill into a test failure."""
     from ttp import pyaudit
     repo = _rc_repo(tmp_path)
     run = tmp_path / "run"
     scratch = run / "tmp"
     scratch.mkdir(parents=True)
     policy = json.dumps({"glm": {"run_dir": str(run)}})
-    rc, said = _rc_run(tmp_path, repo, "test -d \"$TMPDIR\"", TMPDIR=str(scratch), PYTHONPATH="",
-                       FAKE_SSH_RM_LOCAL_TMP=str(scratch), **{pyaudit.POLICY_ENV: policy})
+    env = {"PYTHONPATH": ""}
+    if guarded:
+        env[pyaudit.POLICY_ENV] = policy
+    else:
+        site = tmp_path / "site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text("import os, tempfile\ntempfile.tempdir = os.environ['TMPDIR']\n")
+        env["PYTHONPATH"] = str(site)
+    rc, said = _rc_run(tmp_path, repo, "test -d \"$TMPDIR\"", TMPDIR=str(scratch),
+                       FAKE_SSH_RM_LOCAL_TMP=str(scratch), **env)
     assert rc == 0, said
     assert scratch.is_dir() and "Traceback" not in said, said
 
@@ -1362,6 +1371,7 @@ def test_a_local_spill_exception_tries_the_next_host_without_a_test_failure(env,
     from ttp import checkspill, cli
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
     p.set_config("delivery.push_checks", ["true"])
+    p.set_config("delivery.checks_local_fallback", False)
     site = tmp_path / "fault-site"
     site.mkdir()
     (site / "sitecustomize.py").write_text(

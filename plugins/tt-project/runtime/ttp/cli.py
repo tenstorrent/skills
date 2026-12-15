@@ -5880,12 +5880,14 @@ def _cmd_checks(a) -> None:
                 # Its tree copy timed out: that host is kept off now, never a second full timeout there.
                 from . import remotecheck
                 slow = rc == remotecheck.FAULT_RC and not env_why and remotecheck.COPY_TIMEOUT in ran_out
-                guard = rc == remotecheck.FAULT_RC and \
-                    remotecheck.said_why(ran_out, spilled.host).startswith(remotecheck.GUARD_REFUSED)
+                local_why = remotecheck.said_why(ran_out, spilled.host) if rc == remotecheck.FAULT_RC else ""
+                guard = local_why.startswith(remotecheck.GUARD_REFUSED)
+                local_fault = guard or local_why.startswith(remotecheck.HARNESS_FAULT)
+                local_what = ("the run's guard refused the ssh command" if guard else "the checks' own spill code failed")
                 gave_way = rc == remotecheck.FAULT_RC and remotecheck.yielded(ran_out, spilled.host)   # to a device job: busy, not a fault
                 declined = (remotecheck.wrap_busy(ran_out)[1] if rc == remotecheck.FAULT_RC else "") \
                     or ("a device job needs the box" if gave_way else "")
-            if rc == UPGRADE_BUSY and not timed_out and not guard:   # its spill wrapper refused it or is missing: status names it (a limit line)
+            if rc == UPGRADE_BUSY and not timed_out and not local_fault:   # its spill wrapper refused it or is missing: status names it (a limit line)
                 from . import checklane, checkspill, remotecheck
                 if (wrapped := remotecheck.wrap_fault(ran_out))[1]:   # every host refusing alike: one event (wrap_refused)
                     checkspill.wrap_refused(p, wrapped[0] or spilled.host, wrapped[1], checklane.scope_text(todo)[:300],
@@ -5915,7 +5917,7 @@ def _cmd_checks(a) -> None:
                 out.flush()
                 print(f"ttp checks: {said}", flush=True)
             else:
-                if not (guard or declined):   # no ssh ran, or the host only declined (busy_add): the host stays in use
+                if not (local_fault or declined):   # no ssh ran, or the host only declined (busy_add): the host stays in use
                     no_spill = checkspill.spill_off_add(no_spill, spilled.host, rc == UPGRADE_BUSY and not timed_out,
                                                         env_cfg, cfg=p.config(), slow=slow, hang=hang)
                 if slow:
@@ -5955,19 +5957,19 @@ def _cmd_checks(a) -> None:
                     said = (f"the checks failed at import on spill host {spilled.host} again "
                             f"({env_why.partition(';')[0]}): {env_fault}; running them on "
                             "this machine, whose result counts, never on another spill host")
-                if guard and guard_retried and not checkspill.local_fallback(p.config()):   # never here: another spill host
+                if local_fault and guard_retried and not checkspill.local_fallback(p.config()):   # never here: another spill host
                     no_spill = checkspill.spill_off_add(no_spill, spilled.host, True)
-                    said = (f"the run's guard refused the ssh command to spill host {spilled.host} again: a fault of "
+                    said = (f"{local_what} on spill host {spilled.host} again: a fault of "
                             "this run's environment, not the change; running the checks on another spill host "
                             "(delivery.checks_local_fallback is off: never on this machine)")
-                elif guard and guard_retried:   # refused again: it would never start there, so run them here, with their usual workers
+                elif local_fault and guard_retried:   # refused again: it would never start there, so run them here, with their usual workers
                     no_spill = "1"
-                    said = (f"the run's guard refused the ssh command to spill host {spilled.host} again: a fault of "
+                    said = (f"{local_what} on spill host {spilled.host} again: a fault of "
                             "this run's environment, not the host or the change; running the checks on this machine, "
                             "whose result counts")
-                elif guard:
+                elif local_fault:
                     os.environ[_GUARD_RETRY_ENV] = "1"
-                    said = (f"the run's guard refused the ssh command to spill host {spilled.host} before it started: "
+                    said = (f"{local_what} on spill host {spilled.host} before it started: "
                             "a fault of this run's environment, not the host or the change; running the checks again")
                 out.write(f"ttp checks: {said}\n")
                 out.flush()

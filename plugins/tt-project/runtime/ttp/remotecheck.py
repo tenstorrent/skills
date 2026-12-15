@@ -654,8 +654,12 @@ def guarded_tmp() -> str:
 
 
 def _use_guarded_tmp() -> None:
-    """Point temporary allocations at the run's guarded scratch, recreating it if another process removed it."""
-    if scratch := guarded_tmp():
+    """Point temporary allocations at their run scratch, recreating it if another process removed it."""
+    scratch = guarded_tmp()
+    if not scratch and tempfile.tempdir:
+        Path(tempfile.tempdir).mkdir(exist_ok=True)
+        scratch = tempfile.tempdir
+    if scratch:
         tempfile.tempdir = scratch
 
 
