@@ -141,7 +141,8 @@ def test_slurm_nodes_checks_the_owner_of_each_job_mutation_and_keeps_placement_u
                   "scontrol -o update JobId=4412 ExcNodeList=node-a01", "scontrol update JobId=4412 NodeList=node-a01",
                   "scontrol update JobId=4412 ReqNodeList=node-a01", "scontrol update JobId=4412 Partition=shared",
                   "scontrol update JobId=4412 E=node-a01", "scontrol update JobId=4412 E=node-a01 State=DRAIN",
-                  "scontrol update JobId=4412 N=node-a01 State=DRAIN")
+                  "scontrol update JobId=4412 N=node-a01 State=DRAIN",
+                  "scontrol update JobId=4412 N=node-a01 Partition=other")
     others = ("scontrol --oneliner hold 4412", "scontrol hold 4412", "scontrol release 4412",
               "scontrol update JobId=4412 TimeLimit=30", "scancel 4412", "scancel -s9 4412", "scancel --signal=9 4412")
     job.write_text(f"4412|{rule_home.me}|PENDING\n")
@@ -201,6 +202,7 @@ def test_slurm_nodes_refuses_scancel_of_another_users_job_and_node_state_updates
         "command": "scontrol update JobId=5150 Node=node1"}, "cwd": str(rule_home.work)})
     reason = ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "")
     assert "5150" in reason, out
+    assert "-h -j 5150 -o %i|%u|%T" in (rule_home.fake / "squeue.log").read_text()
     for cmd in ("scancel 5150", "ssh login 'scancel -s 9 5150'", "scancel --signal=TERM 5150_2"):
         assert "5150" in _rg_deny(cmd, rule_home.work), cmd
     assert "someone-else" in _rg_deny("scancel -u someone-else", rule_home.work)
@@ -268,7 +270,7 @@ def test_slurm_nodes_scancel_flag_options_and_option_terminator(rule_home):
         assert _rg_deny(f"scancel {option} 4412", rule_home.work) is None
     (rule_home.fake / "job").write_text("4412|someone-else|PENDING\n")
     assert "4412" in _rg_deny("scancel --verbose 4412", rule_home.work)
-    for cmd in ("scancel --name", "scancel -n"):
+    for cmd in ("scancel --name", "scancel -n", "scancel --verbose -s -v 4412", "scancel -n --verbose 4412"):
         why = _rg_deny(cmd, rule_home.work)
         assert why and "needs a value" in why, (cmd, why)
     for cmd in ("scancel -z 4412", "scancel --not-an-option 4412"):
@@ -276,6 +278,7 @@ def test_slurm_nodes_scancel_flag_options_and_option_terminator(rule_home):
         assert why and "unknown scancel option" in why, (cmd, why)
     why = _rg_deny("scancel --verbose=yes 4412", rule_home.work)
     assert why and "takes no value" in why
+    assert _rg_deny("scancel --verbose -u someone-else 4412", rule_home.work)
     (rule_home.fake / "job").write_text(f"4412|{rule_home.me}|PENDING\n")
     assert _rg_deny("scancel -- 4412", rule_home.work) is None
     why = _rg_deny("scancel -- not-a-job", rule_home.work)
@@ -515,6 +518,16 @@ def test_slurm_nodes_resolves_literal_loop_job_ids(rule_home):
         (rule_home.fake / "job").write_text(f"77|{rule_home.me}|RUNNING\n")
         assert "PENDING" in _rg_deny(cmd, rule_home.work)
         assert "PENDING" in (glmenv.refusal(cmd, str(rule_home.work)) or "")
+    (rule_home.fake / "scontrol.log").unlink(missing_ok=True)
+    cmd = "for j in 77; do SLURM_JOB_ID=$j srun hostname; done"
+    out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(rule_home.work)})
+    assert out is None, out
+    assert not (rule_home.fake / "scontrol.log").exists()
+    cmd = "ssh login 'for j in 5150_2; do scancel $j; done'"
+    (rule_home.fake / "job").write_text(f"5150_2|{rule_home.me}|PENDING\n")
+    assert _rg_deny(cmd, rule_home.work) is None
+    (rule_home.fake / "job").write_text("5150_2|someone-else|PENDING\n")
+    assert "5150_2" in _rg_deny(cmd, rule_home.work)
 
 
 def test_slurm_nodes_unresolved_loop_job_id_names_the_literal_id_form(rule_home):

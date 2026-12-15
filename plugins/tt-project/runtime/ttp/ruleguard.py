@@ -208,7 +208,8 @@ def _slurm_calls(segments: list[list[str]], cwd: str | None):
             prefix = s[:len(s) - len(remote)]
             text = " ".join(remote)
             loops = list(glmguard._FOR_HEAD.finditer(glmguard._unquoted(text)[0]))
-            if loops and all(re.fullmatch(r"(?:\d+\s*)+", m[2]) for m in loops):
+            if loops and all(re.fullmatch(r"(?:\d+(?:_\d+)?\s*)+", m[2]) for m in loops):
+                # Remote literal job ids expand; a remote path glob must not read the local filesystem.
                 text = glmguard.literal_view(text, cwd) or text
             for r in hook._segments(text):
                 if r and os.path.basename(r[0]) in SLURM_PROGS:
@@ -256,7 +257,7 @@ def _scancel_jobs(args: list[str]) -> list[str]:
                 raise ValueError(f"unknown scancel option {option}")
             elif not equals:
                 i += 1
-                if i == len(args):
+                if i == len(args) or args[i].startswith("-"):
                     raise ValueError(f"scancel option {option} needs a value")
         elif a.startswith("-") and a != "-":
             option = next((o for o in SCANCEL_VALUE_OPTS if o and a.startswith(o)), "")
@@ -265,7 +266,7 @@ def _scancel_jobs(args: list[str]) -> list[str]:
                     raise ValueError(f"unknown scancel option {a}")
                 if a == option:
                     i += 1
-                    if i == len(args):
+                    if i == len(args) or args[i].startswith("-"):
                         raise ValueError(f"scancel option {option} needs a value")
         else:
             jobs.extend(a.split(","))
@@ -524,12 +525,13 @@ def _slurm_assigned(command, env) -> dict[tuple, list]:
     assigned: dict[tuple, list] = {}
     for raw in raws:
         words = hook._strip_prefix(raw)
-        lead = raw[:len(raw) - len(words)]
+        lead = raw[:next((i for i, w in enumerate(raw) if words and w == words[0]), len(raw))]
+        first_assignment = next((i for i, w in enumerate(lead) if re.match(r"[A-Za-z_]\w*=", w)), 0)
         after = lambda name: lead[next((i for i, w in enumerate(lead) if os.path.basename(w) == name), len(lead)):]
         cleared = (any(w.startswith("-") for w in after("env"))   # any env option (-u, -i, -, --unset)
                    or any(re.fullmatch(r"-\w*c\w*", w) for w in after("exec"))   # bash's exec -c: an empty env
                    or any(os.path.basename(w) in ("sudo", "doas", "su") for w in lead))   # sudo's env reset
-        assigned.setdefault(tuple(words), []).append({} if cleared else pathguard._assigned(raw, base))
+        assigned.setdefault(tuple(words), []).append({} if cleared else pathguard._assigned(lead[first_assignment:], base))
     return assigned
 
 
