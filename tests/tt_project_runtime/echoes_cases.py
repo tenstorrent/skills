@@ -1368,7 +1368,7 @@ def test_a_user_withdrawn_decisions_quote_still_in_the_live_charter_is_no_echo(e
 
 
 @pytest.mark.parametrize("where", ["memory", "prompt"])
-def test_a_user_withdrawn_quoted_decision_still_flags_a_stale_copy(env, where):
+def test_zz_probe_withdrawn_quoted_decision_still_flags_a_stale_copy(env, where):
     """A stale copy of a user-withdrawn rule in live memory or a prompt stays a fix order: the retired entry's
     own quote of it never vouches for the copy."""
     from ttp import coordinator as coord, echoes

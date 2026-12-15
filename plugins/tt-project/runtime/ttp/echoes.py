@@ -817,7 +817,7 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         mem = bool(_MEMORY_RETIRED.match(rec.get("source") or ""))
         chart = not mem and (rec.get("source") or "").lower().startswith("charter ")
         # A replaced section's or a forgotten entry's quote the live charter still states was moved, not retired.
-        moved = (re.fullmatch(r"charter '[^']+' section replaced", rec.get("source") or "")
+        moved = (chart and (rec.get("source") or "").endswith(" section replaced")
                  or mem and "explicit" in rec and (rec.get("source") or "").endswith(" withdrawn"))
         live_charter = {ph for ph in own if moved and _says(flat_charter, ph)}
         stated_now = {ph: who for ph in own if (who := _states(units, ph))} if mem or chart else {}
