@@ -360,23 +360,6 @@ def test_coord_session_stats_count_every_recorded_compaction(env):
     assert "0 wakes (0 resumed, 0 new" in out
 
 
-def test_coordsession_compaction_state_and_history_commit_together(env, monkeypatch):
-    from ttp import coordsession
-    p = make(env)
-    st = coordsession.compacted_after({"id": "s1", "context_tokens": 151000}, True, 10.0, 52000)
-    set_kv = p.db.set_kv
-
-    def fail_history(key, value):
-        if key == coordsession.HISTORY_KEY:
-            raise RuntimeError("history write failed")
-        set_kv(key, value)
-
-    monkeypatch.setattr(p.db, "set_kv", fail_history)
-    with pytest.raises(RuntimeError, match="history write failed"):
-        coordsession.save_state(p.db, st, 10.0)
-    assert p.db.kv(coordsession.KEY) is None and p.db.kv(coordsession.HISTORY_KEY) is None
-
-
 def test_coordsession_skips_a_compaction_that_would_free_under_compact_min_free_unless_the_window_forces_it(
         tmp_path):
     """A session whose last compaction left 260k would compact again at 360k and free under 30%: it waits
@@ -2833,6 +2816,7 @@ def test_coordsession_an_agent_without_call_usage_or_hooks_keeps_its_session_siz
     across a restart, its size comes from the agent's saved session, a compacted history leaves no
     digest acknowledged, the runner holds the wake's budget, and a protected file it wrote is put back."""
     from ttp import coordsession
+    from ttp import db as dbm
     from ttp.daemon import Daemon
     from ttp.providers.base import RunUsage
     from ttp.providers.fake import Fake
@@ -2847,10 +2831,34 @@ def test_coordsession_an_agent_without_call_usage_or_hooks_keeps_its_session_siz
     assert argv[-2:] == ["--resume", sid] and s1["mode"] == "resume" and r["session_id"] == sid
     assert json.loads((p.runs / str(r["id"]) / "run.json").read_text())["budget_usd"] == 3.0
     d, row = holder["d"], dict(r)
+    usage = RunUsage(session_id=sid)
+    saved = p.db.kv(coordsession.KEY)
+    p.db.set_kv(coordsession.KEY, {**saved, "restore": True,
+                                   "base_tokens": 131018, "compact_floor": 20000})
+    ctx.update(first_context=252000, last_context=260000)
+    restoring = {**s1, "restore": True}
+    assert d._coord_session_end(row, usage, restoring, False, {}, [])
+    st = p.db.kv(coordsession.KEY)
+    assert st["restore"] is True and st["base_tokens"] == 131018
+    d._coord_session_end(row, usage, restoring, True, {"actions": []}, [])
+    st = p.db.kv(coordsession.KEY)
+    assert "restore" not in st and st["base_tokens"] == 252000
+    p.db.set_kv(coordsession.KEY, saved)
     for compacted, acked in ((False, True), (True, False)):
         ctx["compacted"] = compacted
         d._coord_session_end(row, RunUsage(session_id=sid), {**s1, "digest": {"seen": {}}}, True, {"actions": []}, [])
         assert (coordsession.DIGEST in p.db.kv(coordsession.KEY)) is acked
+    before = p.db.kv(coordsession.KEY), p.db.kv(coordsession.HISTORY_KEY)
+    set_kv = dbm.DB.set_kv
+
+    def fail_history(self, key, value):
+        if key == coordsession.HISTORY_KEY:
+            raise RuntimeError("history write failed")
+        set_kv(self, key, value)
+
+    monkeypatch.setattr(dbm.DB, "set_kv", fail_history)
+    d._coord_session_end(row, RunUsage(session_id=sid), s1, True, {"actions": []}, [])
+    assert (p.db.kv(coordsession.KEY), p.db.kv(coordsession.HISTORY_KEY)) == before
     # The whole-wake guard: a charter change no ttp writer logged is put back and reported.
     run_dir = p.runs / str(r["id"])
     before = p.charter_path.read_text()
@@ -4203,11 +4211,12 @@ def test_cursor_compact_turn_resumes_the_chat_and_reads_the_summary_from_its_ans
     assert cursor.compact_note(stream("done")) == "" and cursor.compact_result(stream("done"), "chat-1", 0.0) is None
 
 
-def test_a_summary_turn_ending_while_the_daemon_writes_its_wake_keeps_the_wake_size_and_fields(env):
+def test_a_summary_turn_ending_while_the_daemon_writes_its_wake_keeps_the_wake_size_and_fields(env, monkeypatch):
     """The compaction turn's thread records only its own fields over what the daemon wrote last: the
     wake's size is the floor of a provider that reports none, and no wake field is lost."""
     from types import SimpleNamespace
     from ttp import compactturn, coordsession
+    from ttp import db as dbm
     from ttp.providers import get_provider
     p = make(env)
     stale = {"id": "chat-1", "wakes": 1, "context_tokens": 0, "pending": {"# STANDING": "x"}}
@@ -4225,6 +4234,19 @@ def test_a_summary_turn_ending_while_the_daemon_writes_its_wake_keeps_the_wake_s
     st = p.db.kv(coordsession.KEY)
     assert not t.is_alive() and st["wakes"] == 2 and "pending" not in st and st["base_tokens"] == 500
     assert st["compact_floor"] == st["context_tokens"] == 101000 and st["compactions"][-1]["before"] == 101000
+    assert p.db.kv(coordsession.HISTORY_KEY) == st["compactions"]
+    set_kv = dbm.DB.set_kv
+
+    def fail_history(self, key, value):
+        if key == coordsession.HISTORY_KEY:
+            raise RuntimeError("history write failed")
+        set_kv(self, key, value)
+
+    monkeypatch.setattr(dbm.DB, "set_kv", fail_history)
+    with pytest.raises(RuntimeError, match="history write failed"):
+        compactturn._record(p, p.config(), True, 0, get_provider("cursor"), proc, lambda m: None, 101000)
+    assert p.db.kv(coordsession.KEY) == st
+    assert p.db.kv(coordsession.HISTORY_KEY) == st["compactions"]
 
 
 def test_chat_keeps_no_coordinator_session_so_no_wake_of_it_is_compacted():
