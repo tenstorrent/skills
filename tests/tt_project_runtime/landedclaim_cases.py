@@ -116,9 +116,15 @@ def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monk
     text = f"Task #{tid}'s fix landed as commit {remote[:10]}."
     assert claimcheck.check(p, text) == (text, [], 0)
     _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
-    claimcheck.prerun(p, [{"type": "reply", "text": text}])   # before the finish transaction
+    act = {"type": "reply", "text": text}
+    claimcheck.prerun(p, [act])   # before the finish transaction
     with p.db.tx():
-        assert claimcheck.check(p, text) == (text, [], 0)
+        assert claimcheck.check(p, text, fetched=act["_fetched"]) == (text, [], 0)
+    _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
+    monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: "")
+    claimcheck.prerun(p, [act])   # its fetch fails: the stale local ref cannot call the landing false
+    with p.db.tx():
+        assert claimcheck.check(p, text, fetched=act["_fetched"]) == (text, [], 1)
 
 
 def test_the_adjective_live_before_a_task_id_keeps_the_claim_about_it_checked(env, monkeypatch):
@@ -170,8 +176,9 @@ def test_a_text_naming_several_off_branch_commits_fetches_the_push_branch_once(e
     assert fetches == ["fetch"]
     monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: "")
     assert claimcheck.check(p, text)[1:] == ([], 3), "a fetch that cannot run is unverified, never false"
-    with p.db.tx():   # the daemon's finish round: no fetch under the write lock, the local ref decides
-        got = claimcheck.check(p, text)[1]
+    with p.db.tx():   # the daemon's finish round: no fetch under the write lock, prerun's stands in
+        assert claimcheck.check(p, text)[1:] == ([], 3), "no fetch before the transaction: unverified"
+        got = claimcheck.check(p, text, fetched=shas[0])[1]
         footer = pushclaim.reply_footer(p, text, p.root)[len(text) + len("\n\nUnverified: "):]
     assert [why for _s, why in got] == footer.split(", ") == [f"{sha[:10]} not on origin/proj" for sha in shas]
 
