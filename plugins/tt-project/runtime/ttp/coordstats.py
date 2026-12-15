@@ -182,12 +182,13 @@ def _compactions_by_day(db, tz: str, since: float) -> dict:
 
 
 def report(db, runs_dir, tz: str, days: float = 7, now: float | None = None) -> dict:
+    from . import coordsession
     now = time.time() if now is None else now
     cols = "id, started, status, cost_usd, input_tokens, cache_read_tokens, cache_write_tokens, note, session_id, dir, provider"
     noted = [r for r in db.q(f"SELECT {cols} FROM runs WHERE role='coordinator' AND note LIKE '%session%' "
                              "ORDER BY started, id") if session_of(r)]
     first = next((r["started"] for r in noted if session_of(r).get("mode") in ("resume", "new")), None)
-    since = now - days * 86400
+    since = now - min(days, coordsession.HISTORY_DAYS) * 86400   # older compactions are no longer kept
     prev, by_day, off = {}, {}, {}
     from .coordroute import OWN_SQL   # a routine lane or shadow turn is stateless by design, not a session off
     for r in db.q("SELECT started, note FROM runs WHERE role='coordinator' AND started>=? AND " + OWN_SQL, (since,)):
@@ -205,7 +206,6 @@ def report(db, runs_dir, tz: str, days: float = 7, now: float | None = None) -> 
                 d["growth"].append(fc - last)
         if sid and s.get("mode") in ("resume", "new"):
             prev[sid] = fc
-    from . import coordsession
     compactions = _compactions_by_day(db, tz, since)
     out = []
     today = timefmt.today(now, tz)

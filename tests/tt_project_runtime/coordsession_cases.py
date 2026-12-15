@@ -380,6 +380,10 @@ def test_coord_session_history_drops_rows_older_than_its_retention_on_the_next_s
     assert [c["at"] for c in p.db.kv(coordsession.HISTORY_KEY)] == [recent, now]
     report = coordstats.report(p.db, p.runs, "UTC", 7, now=now + 60)
     assert sum(len(d["compactions"]) for d in report["by_day"]) == 2
+    # A window longer than the retention reports only what is kept, wakes and compactions alike.
+    _cstat_run(p, old, 0.1, "new", "s1", 50000)
+    wide = coordstats.report(p.db, p.runs, "UTC", coordsession.HISTORY_DAYS + 30, now=now + 60)
+    assert all(d["day"] > coordstats.timefmt.today(old, "UTC") for d in wide["by_day"])
 
 
 def test_coordsession_skips_a_compaction_that_would_free_under_compact_min_free_unless_the_window_forces_it(
