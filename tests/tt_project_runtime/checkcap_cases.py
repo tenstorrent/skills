@@ -6127,6 +6127,7 @@ def test_a_checks_queue_incident_rewakes_for_a_likely_hung_holder_and_for_an_own
     p = make(env)
     _lane_env(monkeypatch)
     p.set_config("checks.slots", 3)
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "3")   # both holders get a host-wide slot, whatever this host's cores and load
     for _ in range(checkwall.MIN_RUNS):   # runs of the holder's own command list (_RUN_HOLDER's): its baseline
         checkwall.record_run(p.state, 600.0, True, key=cli._commands_hash(["true"]))
     work = p.db.add_task("w", "s", kind="code")
