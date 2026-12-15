@@ -2507,6 +2507,40 @@ def test_obligation_detach_is_not_undone_by_automatic_adoption(env):
     assert str(wrong) in ob.get(p.db, oid)["owners"]
 
 
+def test_detached_promise_owner_stays_out_of_named_attach_hand_over_and_adopt(env):
+    from ttp import obligations as ob
+    p = make(env)
+    now = time.time()
+    old = p.db.add_task("old owner", "s", kind="work", reply_chat="c1")
+    heir = p.db.add_task("detached heir", "s", kind="work", reply_chat="c1")
+    valid = p.db.add_task("valid heir", "s", kind="work", reply_chat="c1")
+    text = f"I'll post #{old}'s report here by 16:00 PST."
+    mid = p.db.post("out", text, chat="c1", kind="reply")
+    ob.record_promises(p, [(mid, "c1", text)], {old: "c1"}, now=now, by_task=old)
+    o = ob.open_promises(p.db)[0]
+    oid = o["id"]
+    ob.attach(p, oid, [heir], now=now + 1)
+    ob.detach(p, oid, heir, "unrelated task", now=now + 2)
+    history = list(ob.get(p.db, oid)["history"])
+
+    assert ob.hand_over(p, old, heir, "automatic hand-over", now=now + 3) == []
+    current = ob.get(p.db, oid)
+    assert current["promise"]["tasks"] == [old] and str(heir) not in current["owners"]
+    _, again = _footer_reply(p, now + 4, f"I'll post #{old}'s report here by 16:00 PST.", {old: "c1"})
+    assert [x["id"] for x in again] == [oid]
+    ob.detach(p, oid, old, "old owner was wrong too", now=now + 5)
+    _, blocked = _footer_reply(p, now + 5, f"I'll post #{old}'s report here by 16:00 PST.", {old: "c1"})
+    assert [x["id"] for x in blocked] == [oid]
+    current = ob.get(p.db, oid)
+    assert str(old) not in current["owners"] and old not in current["promise"]["tasks"]
+    assert not [h for h in current["history"][len(history):] if h["event"] == "attached"]
+
+    notes = ob.adopt(p, {heir: "c1", valid: "c1"}, now=now + 7)
+    current = ob.get(p.db, oid)
+    assert current["promise"]["tasks"] == [valid] and str(heir) not in current["owners"]
+    assert len(notes) == 1
+
+
 def test_obligation_detach_refuses_unknown_or_unattached_tasks_without_mutation(env, capsys):
     from ttp import cli, obligations as ob
     p = make(env)

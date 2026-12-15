@@ -1844,9 +1844,10 @@ def record_promises(p, sent: list[tuple[int, str | None, str]], tasks: dict[int,
                          and o["promise"]["chat"] == chat and o["text"] == text), None)
             if same:
                 pr = same["promise"]
+                owners = [t for t in owners if not _detached(same, t)]
                 if named is not None and pr["tasks"]:
                     owners = []   # it has owners already
-                elif named is not None:
+                elif named is not None and not _detached(same, named):
                     _auto_attach(p, same, named, mid, now)
                     notes.append(f"promise {same['id']}: #{named} attached as its owner (named in message #{mid})")
                 pr["tasks"] = sorted(set(pr["tasks"]) | set(owners))
@@ -1928,11 +1929,9 @@ def hand_over(p, old: int, new: int, why: str, now: float | None = None) -> list
     with p.db.tx():
         st = _load(p.db)
         for o in st["items"].values():
-            if not _open(o) or old not in _owner_ids(o):
+            if not _open(o) or old not in _owner_ids(o) or _detached(o, new):
                 continue
             if str(old) in o["owners"]:
-                if _detached(o, new):
-                    continue
                 _attach(p, o, [new], now, automatic=True)
             if pr := o.get("promise"):
                 pr["tasks"] = sorted((set(pr.get("tasks") or []) - {old}) | {new})
