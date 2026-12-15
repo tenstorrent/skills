@@ -1605,15 +1605,16 @@ def spill_wait_event(p, held: str, since: float) -> bool:
     me = {"id": _waiter(since), "owner": locks.taker(), "task": tid}
     try:
         with p.db.tx():
-            if ev := p.db.one("SELECT id, status, data FROM events WHERE kind=? AND data LIKE ? AND data LIKE ?",
-                              (queuewait.KIND, f'%"episode": "{ep}"%', queuewait.WAITED_LIKE)):
+            ev = p.db.one("SELECT id, status, data FROM events WHERE kind=? AND data LIKE ? AND data LIKE ? "
+                          "ORDER BY id DESC LIMIT 1", (queuewait.KIND, f'%"episode": "{ep}"%', queuewait.WAITED_LIKE))
+            # A muted item is joined only while its mute holds (its clock, escalate_after_h, counts the cause):
+            # once the mute ends, the cause raises a new item that wakes the coordinator.
+            if ev and (ev["status"] != "muted" or screen.count_muted(p.db, "daemon", text, "normal", now, key=ep)):
                 data = json.loads(ev["data"])
                 it = data["must_act"]
                 it["waiters"].append(me)
                 it["tasks"] = list(dict.fromkeys(it["tasks"] + ([tid] if tid is not None else [])))
                 p.db.x("UPDATE events SET data=? WHERE id=?", (json.dumps(data), ev["id"]))
-                if ev["status"] == "muted":   # the mute's clock (escalate_after_h) still sees the cause
-                    screen.count_muted(p.db, "daemon", text, "normal", now, key=ep)
                 return False
             status = "muted" if screen.count_muted(p.db, "daemon", text, "normal", now, key=ep) else "queued"
             data = {"must_act": {"key": f"qwait-checks-spill-{cause}-{int(now)}", "chat": "all",

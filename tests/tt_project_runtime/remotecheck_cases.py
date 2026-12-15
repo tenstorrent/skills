@@ -8143,7 +8143,8 @@ def test_held_host_spill_item_leaves_only_dead_runs_and_retires_with_the_last(en
 
 def test_held_host_spill_wait_under_a_daemon_mute_wakes_nobody_and_keeps_its_escalation(env, monkeypatch):
     """An active `daemon` observation_mute covering the item's text records a new item for the cause muted
-    (no must-act wake); runs joining it count on the mute, so its escalate_after_h still fires."""
+    (no must-act wake); runs joining it count on the mute, so its escalate_after_h still fires. Once the mute
+    ends, the cause raises a new item that wakes."""
     from ttp import checkspill, mustact, screen
     p = make(env)
     now = [10000.0]
@@ -8158,6 +8159,12 @@ def test_held_host_spill_wait_under_a_daemon_mute_wakes_nobody_and_keeps_its_esc
     assert screen.mutes(p.db, now[0])[0]["count"] == 2
     assert p.db.one("SELECT id FROM events WHERE kind='observation' AND severity='high' AND text LIKE ?",
                     (f"%{screen.MUTE_PERSISTS}%",)), "the mute's escalation still fires"
+    now[0] += 4 * 3600
+    assert checkspill.spill_wait_event(p, "a live realtime stream holds the project host", now[0] - 300), \
+        "once the mute ends, a run waiting for the same cause raises a new item that wakes the coordinator"
+    assert [s for s, _ in _spill_items(p)] == ["muted", "queued"] and len(mustact.events(p.db)) == 1
+    assert not checkspill.spill_wait_event(p, "a live realtime stream holds the project host", now[0] - 200)
+    assert [len(i["waiters"]) for _, i in _spill_items(p)] == [2, 2], "the next run joins the new item"
 
 
 def test_spill_reason_builders_keep_complete_ssh_and_health_text(env, monkeypatch):
