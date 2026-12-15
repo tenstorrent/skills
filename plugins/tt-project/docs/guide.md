@@ -2857,7 +2857,21 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   lock and the wait that breaks the order; a lock wrapper outside `ttp lock` is invisible to it
   (skill reference resource-locks.md). Config `device.locks` (opt-in) names one device by several names: all share the first name's lock and pause, tasks that use one
   get the `needs_device` label, and at most `device.max_tasks` of them run at once (default: one per device resource the
-  project has, at most `budget.max_parallel_workers`, at least 2; a set value is kept). A worker starts
+  project has, at most `budget.max_parallel_workers`, at least 2; a set value is kept).
+
+- Before planning or repeating a measurement, decide what evidence would change the decision.
+  Reuse matching outputs and time the smallest faithful test. Count all repeats, even in parallel.
+  For example, compare saved tensors at the first divergent layer before rendering a whole clip.
+  A final playback check may still need the full duration.
+- Before the first local or remote `ttp detach` launch in a measurement run, record the comparison
+  in a progress note. This applies to `long_job:` tasks and tasks with a `cells:` list, except
+  ordinary code tests, questions and reviews. For example, use
+  `ttp note "scale: 30s vs 26h | replay one layer | expand only if the error first appears later"`.
+  Estimate the pilot and total times in s, m, h or d. For an unknown cost, estimate the bounded
+  pilot alone first. Reassess with measured cost before expanding. The launcher checks the two
+  estimates and the presence of a probe and decision rule. The worker judges whether the condition
+  holds. If the note is missing, write it and retry. Status probes and running jobs are unaffected.
+- A worker starts
   a long job with `ttp detach <name> -- <command>`; a run that ends without a hand-off, or waiting
   without a `retry_when`, then waits on `ttp detach --check`, which exits 0 once each job wrote exit
   code 0, 4 once all ended but one wrote another exit code or is gone without one (it prints `job

@@ -13,7 +13,7 @@ from pathlib import Path
 from . import budget as bud
 from . import chaincap, conflictfix, ctxblock, overlap, relay, replymsg, settinghold, settled, taskfacts, tierfloor, timefmt, \
     untrusted
-from . import codearm, costlevers, knownpaths, preempt, route, sidefx, spans, specfold, streamguard
+from . import codearm, costlevers, jobscale, knownpaths, preempt, route, sidefx, spans, specfold, streamguard
 from .db import continues_id, load_result
 from .hook import unread_update
 from .ponytail import pinned, skill_file
@@ -1137,6 +1137,7 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
               "`ttp push --own` publishes only onto a branch the remote already has)")
            if own_push(cfg) != "on" and delivery.get("own_push") is not None else "") + "\n"
         f"{history}\n## Spec\n{specfold.for_prompt(p.state, task)}\n",
+        *([jobscale.RULE] if jobscale.required(task) else []),
         replymsg.prompt_block(dict(task)),
         settled.prompt_block(p, dict(task)),
         taskfacts.prompt_block(p, dict(task)),
