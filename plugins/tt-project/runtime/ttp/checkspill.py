@@ -2402,6 +2402,14 @@ def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None
     said = (f"the spill wrapper refused these checks on every spill host they went to ({len(seen)}: "
             f"{', '.join(seen)}) for one reason: {why}. That is the wrapper's setting (checks.spill_wrap_cmd), "
             "not the hosts")
+    if condition and "is missing or not executable there" in why:
+        from . import machine_ledger
+        try:
+            facts = {h: machine_ledger.wrapper_conditions(h) for h in seen}
+            if all(f"{h}:{condition}" in facts[h] and machine_ledger.condition_open(f"{h}:{condition}") for h in seen):
+                return True   # each active fact already names this host and wrapper once
+        except (OSError, AttributeError, TypeError, ValueError):
+            pass
     note_limit(p.name, f"{said}; the checks run here or on another host", what)
     import hashlib
     import sqlite3

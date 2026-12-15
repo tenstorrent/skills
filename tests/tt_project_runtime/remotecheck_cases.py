@@ -1117,6 +1117,19 @@ def _spill_setup(env, tmp_path, monkeypatch, hosts, charter=("check-host-a", "ch
     return p, repo, run, remote
 
 
+def _checks_status(capsys) -> str:
+    """Run the real checks-status dispatcher and return what its operator reads."""
+    import types
+    from ttp import cli
+    capsys.readouterr()
+    args = types.SimpleNamespace(dry_run=False, reap=False, target=None, gap=None, result="", passed=False,
+                                 cancel=None, settle=None, cmd=["status"], slot_status=False, json=False)
+    with pytest.raises(SystemExit) as exited:
+        cli._cmd_checks(args)
+    assert exited.value.code == 0
+    return capsys.readouterr().out
+
+
 def _spill_lane(p, repo):
     """Hold the project's only checks lane for `repo`, as another run of the project would."""
     from ttp import testslots
@@ -8396,20 +8409,23 @@ def test_project_wrapper_probes_defer_committed_and_worktree_differences_to_stag
     assert f"check-host-a:{remotecheck._wrap_condition(('./untracked-wrap',))}" in machine_ledger.conditions()
 
 
-def test_one_wrapper_recovers_without_clearing_another_wrappers_fact_or_a_newer_record(env, tmp_path, monkeypatch):
-    from ttp import checkspill, machine_ledger, remotecheck
+def test_one_wrapper_recovers_without_clearing_another_wrappers_fact_or_a_newer_record(
+        env, tmp_path, monkeypatch, capsys):
+    from ttp import machine_ledger, remotecheck
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
     a, b = ("./a-wrap",), ("./b-wrap",)
+    admitted = time.time()
     remotecheck._wrap_fact(str(p.root), "check-host-a", a, True)
     remotecheck._wrap_fact(str(p.root), "check-host-a", b, True)
-    lines = checkspill.limit_lines(p.name)
-    assert len(lines) == 2 and all("check-host-a" in line for line in lines), lines
-    assert [line for line in lines if "./a-wrap" in line] and [line for line in lines if "./b-wrap" in line], lines
-    remotecheck._wrap_fact(str(p.root), "check-host-a", a, False, time.time() - 1)
+    lines = _checks_status(capsys).splitlines()
+    assert sum("./a-wrap" in line for line in lines) == 1 and sum("./b-wrap" in line for line in lines) == 1, lines
+    remotecheck._wrap_fact(str(p.root), "check-host-a", a, False, admitted)
     assert len(machine_ledger.wrapper_conditions("check-host-a")) == 2, "a newer fact survives an old admission"
     remotecheck._command_started("check-host-a", str(p.root), a)
     assert [c["condition"] for c in machine_ledger.wrapper_conditions("check-host-a").values()] == [
         remotecheck._wrap_condition(b)]
+    lines = _checks_status(capsys).splitlines()
+    assert not any("./a-wrap" in line for line in lines) and sum("./b-wrap" in line for line in lines) == 1, lines
     remotecheck._command_started("check-host-a", str(p.root), b)
     assert not machine_ledger.wrapper_conditions("check-host-a")
 
@@ -8428,7 +8444,6 @@ def test_remote_command_start_records_the_original_admission_arrival(env, tmp_pa
 @pytest.mark.parametrize("relative", [False, True])
 def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_path, monkeypatch, capsys, relative):
     """Repeated failures refresh one per-wrapper fact until its staged command starts."""
-    import types
     from ttp import machine_ledger, remotecheck
     from ttp.daemon import Daemon
     real_attempt = remotecheck._attempt
@@ -8436,6 +8451,7 @@ def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_
     monkeypatch.chdir(repo)
     observer = Daemon(p.base)
     observer._machine_condition({"machine": "check-host-a", "condition": "held"}, "an unrelated hold")
+    observer._machine_condition({"machine": "check-host-a", "condition": "held"}, "an unrelated hold refreshed")
     wrap = repo / "missing-wrap" if relative else tmp_path / "missing-wrap"
     shown = "./missing-wrap" if relative else str(wrap)
     argv = ["--host", "check-host-a", "--wrap", json.dumps([shown]), "--spill", str(p.root), "--", "true"]
@@ -8448,13 +8464,7 @@ def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_
     assert len(conditions) == 2 and "spill wrapper" in conditions[key]["text"], conditions
     from ttp import checkspill, cli
     assert conditions[key]["seen_by"] == [p.name]
-    capsys.readouterr()
-    args = types.SimpleNamespace(dry_run=False, reap=False, target=None, gap=None, result="", passed=False,
-                                 cancel=None, settle=None, cmd=["status"], slot_status=False, json=False)
-    with pytest.raises(SystemExit) as exited:
-        cli._cmd_checks(args)
-    assert exited.value.code == 0
-    visible = capsys.readouterr().out
+    visible = _checks_status(capsys)
     status = [line.strip() for line in visible.splitlines() if "spill wrapper" in line]
     assert len(status) == 1 and "checks_wrap_missing" not in status[0], (visible, conditions[key])
     assert not any("spill wrapper" in line for line in checkspill.limit_lines("another-project")), \
@@ -8510,7 +8520,7 @@ def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_
 def test_a_missing_wrapper_fact_suppresses_only_its_own_refusal_line(env, tmp_path, monkeypatch):
     """A host's fact for one wrapper leaves another wrapper's per-try diagnosis visible."""
     from ttp import checkspill, machine_ledger, remotecheck
-    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
     remotecheck._wrap_fact(str(p.root), "check-host-a", ("./a-wrap",), True)
     assert machine_ledger.wrapper_conditions("check-host-a")
     monkeypatch.setenv(checkspill.WRAP_ENV, "{}")
@@ -8525,7 +8535,35 @@ def test_a_missing_wrapper_fact_suppresses_only_its_own_refusal_line(env, tmp_pa
     assert not checkspill.wrap_refused(p, "check-host-a", own_why, "smoke", p.config(),
                                        condition=remotecheck._wrap_condition(("./a-wrap",)))
     assert len(limits) == 1, "only the matching active fact replaces its per-try line"
+    remotecheck._wrap_fact(str(p.root), "check-host-b", ("./a-wrap",), True)
+    monkeypatch.setenv(checkspill.WRAP_ENV, "{}")
+    for host in ("check-host-a", "check-host-b"):
+        checkspill.wrap_refused(p, host, own_why, "smoke", p.config(),
+                                condition=remotecheck._wrap_condition(("./a-wrap",)))
+    assert len(limits) == 1, "active per-host facts replace the aggregate notification too"
+    assert not p.db.one("SELECT 1 FROM events WHERE fingerprint LIKE 'checkspill:wrap:%'")
 
+
+
+def test_a_real_spill_missing_its_wrapper_suppresses_the_cli_per_try_line(env, tmp_path, monkeypatch):
+    """The checks verdict passes the failed command's wrapper key to the aggregate refusal reporter."""
+    from ttp import checkspill, cli, machine_ledger, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    missing = tmp_path / "no-wrapper"
+    p.set_config("delivery.push_checks", [{"run": "true", "host": "local", "spill": True,
+                                           "spill_wrap_cmd": str(missing)}])
+    limits = []
+    monkeypatch.setattr(checkspill, "note_limit", lambda *a: limits.append(a))
+    lane = _spill_lane(p, repo)
+    _close_when_back(lane, run)
+    try:
+        cli.main(["checks", "--fresh"])
+    finally:
+        lane.close()
+    assert not [x for x in limits if "is missing or not executable there" in str(x)], limits
+    key = f"check-host-a:{remotecheck._wrap_condition((str(missing),))}"
+    fact = machine_ledger.conditions()[key]
+    assert fact["seen_by"] == [p.name], fact
 
 
 def test_wrapper_recovery_cannot_clear_a_fact_refreshed_during_its_lock(env, tmp_path, monkeypatch):
