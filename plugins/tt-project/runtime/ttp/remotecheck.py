@@ -656,11 +656,11 @@ def guarded_tmp() -> str:
         return ""
 
 
-def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
+def probe_wrap(host: str, wrap: tuple[str, ...], env: dict | None = None) -> dict:
     """Cheaply probe a host-resolved wrapper before staging. A project-relative wrapper is not probed: only the
     staged commit holds it and its repository context. A wrapper absent, or exiting 126/127 without starting the
     command (a chooser that found no wrapper there), is missing; other nonzero exits are inconclusive and keep
-    the staged invocation's verdict semantics."""
+    the staged invocation's verdict semantics. `env`: the check's exports, so a bare name resolves as there."""
     if not wrap:
         return {}
     if "/" in wrap[0] and not wrap[0].startswith(("/", "~")):
@@ -670,7 +670,7 @@ def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
     run = " ".join([exe, *(shlex.quote(w) for w in wrap[1:]), "sh", "-c", ":"])
     refused = '"${TMPDIR:-/tmp}/ttp-wrap-probe.$$.refused"'
     missing = "ttp-wrap-probe-missing"
-    script = (f"if ! {{ {test}; }}; then printf '%s\\n' {missing}; exit 127; fi\n"
+    script = (exports(env or {}) + f"if ! {{ {test}; }}; then printf '%s\\n' {missing}; exit 127; fi\n"
               f"export {WRAP_REFUSED_ENV}={refused}; rm -f \"${WRAP_REFUSED_ENV}\"; "
               "trap 'rm -f \"$TTP_WRAP_REFUSED\"' EXIT\n"
               f"env HOME=\"${{{REAL_HOME}:-$HOME}}\" {run} >/dev/null 2>&1; rc=$?\n"
@@ -769,7 +769,7 @@ def main(args: list[str]) -> int:
     # long run starts only where the list still allows it (the fault reruns it elsewhere).
     if spill and (why := checkspill.off_list(spill, host) or checkspill.yield_why(spill, host, log=True)):
         return _fault(host, why)
-    if spill and wrap and (probe := probe_wrap(host, wrap)):
+    if spill and wrap and (probe := probe_wrap(host, wrap, env)):
         if probe["state"] == "busy":
             return _fault(host, f"the spill wrapper {wrap[0]!r} refused the run there {WRAP_SETTING}: {probe['why']} "
                                 f"(exit {FAULT_RC} and {WRAP_REFUSED_ENV}), so the check did not run there")

@@ -1813,10 +1813,8 @@ def down_add(host: str, why: str, now: float | None = None) -> None:
     f = _down_file(host)
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        with open(f.with_suffix(".lock"), "a") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
-            project.durable_write(f, json.dumps({"host": host, "why": why[:300], "at": time.time() if now is None else now,
-                                                 "project": Path(os.environ.get("TTP_PROJECT") or "").name}), sync=False)
+        project.durable_write(f, json.dumps({"host": host, "why": why[:300], "at": time.time() if now is None else now,
+                                             "project": Path(os.environ.get("TTP_PROJECT") or "").name}), sync=False)
     except OSError:
         pass
 

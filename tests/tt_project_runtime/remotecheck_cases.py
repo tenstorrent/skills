@@ -8260,6 +8260,13 @@ def test_project_relative_and_home_wrappers_resolve_without_staging(tmp_path, mo
     home_wrap.chmod(0o755)
     # quoted as the staged run quotes it: both read a literal "~/" the same, never "ok" here and missing there
     assert remotecheck.probe_wrap("check-host-a", ("~/host-wrap.sh",))["state"] == "fail"
+    bare = tmp_path / "env-bin"
+    bare.mkdir()
+    (bare / "env-only-wrap").write_text("#!/bin/sh\nexec \"$@\"\n")
+    (bare / "env-only-wrap").chmod(0o755)
+    assert remotecheck.probe_wrap("check-host-a", ("env-only-wrap",))["state"] == "fail"
+    assert remotecheck.probe_wrap("check-host-a", ("env-only-wrap",), {"PATH": f"{bare}:$PATH"})["state"] == "ok", \
+        "a bare name resolves with the check's exports, as in the staged run"
 
 
 def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypatch, capsys):
@@ -8286,6 +8293,10 @@ def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypat
         wrap.write_text(f"#!/bin/sh\nexit {code}\n")
         assert remotecheck.main(argv) == 3
         assert capsys.readouterr().out == "", "an inconclusive probe defers to the staged invocation"
+    monkeypatch.setattr(remotecheck, "WRAP_PROBE_TIMEOUT_S", 0.5)
+    for ssh in (["sh", "-c", "exit 255"], [str(tmp_path / "no-such-ssh")], ["sleep", "5"]):
+        monkeypatch.setattr(remotecheck, "_ssh", lambda host, script, ssh=ssh: ssh)
+        assert remotecheck.main(argv) == 3, f"a link fault in the probe ({ssh[0]}) leaves the verdict to staging"
 
 
 def test_staged_wrapper_refusals_grow_backoff_and_a_staged_missing_wrapper_keeps_its_fact(
@@ -8316,6 +8327,13 @@ def test_staged_wrapper_refusals_grow_backoff_and_a_staged_missing_wrapper_keeps
     monkeypatch.setattr(remotecheck, "probe_wrap", lambda *a: {})   # the wrapper disappears after its probe
     assert remotecheck.main(argv) == remotecheck.FAULT_RC
     assert f"check-host-a:{remotecheck._wrap_condition((str(missing),))}" in machine_ledger.conditions()
+    chooser = repo / "chooser"   # a staged chooser that finds no wrapper there exits 127 before the start
+    chooser.write_text("#!/bin/sh\nexit 127\n")
+    chooser.chmod(0o755)
+    _commit(repo, "chooser", chooser.read_text())
+    assert remotecheck.main(["--host", "check-host-a", "--wrap", '["./chooser"]',
+                             "--spill", str(p.root), "--", "true"]) == remotecheck.FAULT_RC
+    assert f"check-host-a:{remotecheck._wrap_condition(('./chooser',))}" in machine_ledger.conditions()
     assert gatetime._rows(p.state, gatetime.WAIT_LOG) == [], "refusals and staging are still admission, not a start"
 
 
