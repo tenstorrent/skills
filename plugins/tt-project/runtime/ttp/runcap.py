@@ -23,7 +23,7 @@ import json
 import time
 from pathlib import Path
 
-from . import chaincap, probewake, routinedefault, unblock
+from . import chaincap, probewake, routinedefault, unblock, waketier
 from .db import load_result
 from .carry import ROLE as CARRY_ROLE
 from .dispatchguard import EXPLICIT_SOURCES, REQUEUED
@@ -73,9 +73,11 @@ def handoff(run: dict) -> dict:
 
 
 def self_wait(run: dict) -> bool:
-    """Whether `run` handed off `waiting` on the task's own progress (its checks, job or window)."""
+    """Whether `run` handed back one try's wait: its own progress or a spec-change wake still waiting."""
     h = handoff(run)
-    return h.get("status") == "waiting" and unblock.classify_wait(h)[0] == "self"
+    wake = load_result(run.get("note")).get("wake")
+    reason = wake.get("reason") if isinstance(wake, dict) else None
+    return h.get("status") == "waiting" and (reason in waketier.JUDGE or unblock.classify_wait(h)[0] == "self")
 
 
 def committed(p, task: dict, run: dict) -> bool | None:

@@ -347,6 +347,47 @@ def test_claim_expect_probe_miss_raises_claim_failed_once(env, monkeypatch):
     assert ob.get(p.db, n2[0].split()[1])["receipt"]
 
 
+@pytest.mark.parametrize("ending", ["retired", "superseded"])
+def test_retired_and_superseded_memory_claims_resolve_as_moot(env, monkeypatch, ending):
+    """An expect-backed claim naming an archived memory entry closes moot without a receipt or failure;
+    a live, missing or ambiguously named entry keeps the ordinary probe verdict."""
+    from ttp import obligations as ob
+    p, d, now, _, _ = _ob_setup(env, monkeypatch)
+    old = p.add_memory("The old decision applies.", title="Old decision")
+    live = p.add_memory("The live decision applies.", title="Live decision")
+    subjects = {"moot": old.stem, "live": live.stem, "missing": "fact-no-such-entry", "ambiguous": "fact-old"}
+    ids = {}
+    for key, subject in subjects.items():
+        out = p.db.post("out", f"{key} memory claim", chat="c1", kind="reply")
+        claim = {"text": f"the {key} memory claim holds", "expect": "false", "memory": subject}
+        assert ob.check_claims([claim], p) == []
+        [line] = ob.record_claims(p, [(out, "c1", [claim])], {}, now=now)
+        ids[key] = line.split()[1]
+    p.add_memory("Another old decision applies.", title="Old decision elsewhere")
+    if ending == "retired":
+        p.forget_memory(old.stem, why="the decision ended")
+    else:
+        p.supersede_memory("The replacement decision applies.", [old.stem])
+    monkeypatch.setattr(d, "_probe_now", lambda probe, key=None: 1)
+    d._claims_at = 0.0
+    d.check_claims()
+    moot = ob.get(p.db, ids["moot"])
+    assert moot["receipt"] is None and moot["dropped"]["by"] == "daemon", moot
+    assert moot["dropped"]["why"].startswith("moot: ") and old.stem in moot["dropped"]["why"], moot
+    assert moot["promise"]["claim"]["last"] == 1, "the real probe answer is not rewritten as success"
+    assert ids["moot"] not in [c[0] for c in ob.due_claims(p.db, now)]
+    for key in ("live", "missing", "ambiguous"):
+        claim = ob.get(p.db, ids[key])
+        assert claim["receipt"] is None and claim["dropped"] is None, (key, claim)
+        assert claim["promise"]["raised"] is not None, (key, claim)
+    events = p.db.q("SELECT * FROM events WHERE kind=?", (ob.CLAIM_KIND,))
+    assert len(events) == 3 and all(ids["moot"] not in e["text"] for e in events), events
+    d._claims_at = 0.0
+    d.check_claims()
+    assert len(p.db.q("SELECT * FROM events WHERE kind=?", (ob.CLAIM_KIND,))) == 3
+    assert ob.get(p.db, ids["moot"])["dropped"] == moot["dropped"]
+
+
 def test_a_claim_probe_whose_host_did_not_answer_is_unchecked_and_retried(env, monkeypatch):
     """Upstream note b8cfa86d5ff92f74: a claim probe that exits 255 (ssh could not reach its host, as
     while it reboots) is "could not check", never "does not hold": no claim_failed even past

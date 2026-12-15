@@ -3085,7 +3085,7 @@ def test_a_landing_record_from_before_a_run_began_never_stops_it(env, tmp_path):
     assert not p.db.q("SELECT 1 FROM events WHERE task=? AND kind=?", (tid, supersede.STOPPED))
 
 
-def _ended_runs(p, tid, n, cost=0.5, status="error", handoff=None):
+def _ended_runs(p, tid, n, cost=0.5, status="error", handoff=None, note=None):
     """`n` ended worker runs of task `tid`, each spending `cost`, with `handoff` (a result.json) or none."""
     for i in range(n):
         run_dir = p.base / f"run-{tid}-{time.time_ns()}"
@@ -3094,7 +3094,7 @@ def _ended_runs(p, tid, n, cost=0.5, status="error", handoff=None):
             (run_dir / "result.json").write_text(json.dumps(handoff))
         p.db.x("INSERT INTO runs(task,role,provider,effort,status,started,ended,cost_usd,dir,note) "
                "VALUES(?,?,?,?,?,?,?,?,?,?)", (tid, "worker", "claude", "high", status, time.time(),
-                                               time.time() + 1, cost, str(run_dir), json.dumps({"error": f"boom {i}"})))
+                                               time.time() + 1, cost, str(run_dir), json.dumps({"error": f"boom {i}", **(note or {})})))
 
 
 def test_a_task_at_its_run_cap_is_blocked_and_the_coordinator_told_once(env, monkeypatch):
@@ -3215,6 +3215,19 @@ def test_waits_on_a_tasks_own_checks_or_jobs_do_not_count_toward_its_run_cap(env
         "ttp detach --check /tmp/run/suite")))   # classified self by its own probe
     assert runcap.check(p, p.config(), p.db.task(tid)) == ""
     assert p.db.task(tid)["status"] != "blocked"
+
+
+def test_spec_change_wakes_handing_back_a_wait_count_as_waits_not_new_tries(env):
+    """A spec-change wake that returns to waiting is part of the same try even when its wait is external."""
+    from ttp import runcap
+    p = make(env)
+    tid = p.db.add_task("long wait", "s", kind="work", tier="light", origin="user")
+    _ended_runs(p, tid, 1, handoff={"status": "failed", "summary": "first try"})
+    handoff = {"status": "waiting", "wait_kind": "external", "retry_when": "probe-the-wait"}
+    _ended_runs(p, tid, 3, cost=0.1, handoff=handoff, note={"wake": {"reason": "spec_change"}})
+    assert runcap.check(p, p.config(), p.db.task(tid)) == ""
+    rows, _ = runcap.runs(p.db, tid)
+    assert sum(runcap.self_wait(r) for r in rows) == 3
 
 
 def test_real_tries_and_external_waits_still_reach_the_run_cap_and_self_waits_have_their_own(env):

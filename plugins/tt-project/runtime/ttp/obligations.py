@@ -2867,6 +2867,8 @@ def check_claims(claims, p, new_tasks=None) -> list[str]:
                                  f"({str(c['text'])[:80]}): state its status from the record")
         if c.get("expect") not in (None, ""):
             check_start_when(str(c["expect"]), p)
+        if c.get("memory") not in (None, "") and c.get("expect") in (None, ""):
+            raise ValueError("claim `memory` names the entry an `expect`-backed claim is about")
         if c.get("due") not in (None, ""):
             _when(c["due"], "claim due", p)
     return notes
@@ -2894,13 +2896,14 @@ def record_claims(p, sent: list[tuple[int, str | None, list]], new_tasks: dict[i
             expect = str(c["expect"]) if c.get("expect") not in (None, "") else None
             due = _when(c["due"], "claim due", p) if c.get("due") not in (None, "") else \
                 now if expect else now + _promise_hours(p) * 3600
+            memory = str(c["memory"]) if c.get("memory") not in (None, "") else None
             todo.append((mid, _chat(chat), " ".join(str(c["text"]).split())[:TEXT_MAX], task, expect, due,
-                         c.get("due") not in (None, "")))
+                         c.get("due") not in (None, ""), memory))
     if not todo:
         return notes
     with p.db.tx():
         st = _load(p.db)
-        for mid, chat, text, task, expect, due, timed in todo:
+        for mid, chat, text, task, expect, due, timed, memory in todo:
             if any(_open(x) and (x.get("promise") or {}).get("claim") and x["promise"]["message"] == mid
                    and x["text"] == text for x in st["items"].values()):
                 continue   # the same turn applied again
@@ -2911,7 +2914,7 @@ def record_claims(p, sent: list[tuple[int, str | None, list]], new_tasks: dict[i
                 "dropped": None, "episode": 0, "raised": None, "covered": [],
                 "promise": {"chat": chat, "message": mid, "due": due, "timed": timed,
                             "tasks": [task] if task else [], "obligations": [], "raised": None, "set_at": now,
-                            "claim": {"task": task, "expect": expect, "last": None, "at": None}}}
+                            "claim": {"task": task, "expect": expect, "memory": memory, "last": None, "at": None}}}
             notes.append(f"claim {oid} from message #{mid} tracked: " + (f"#{task} ends done" if task else
                                                                          f"`{expect[:80]}` exits 0"))
         p.db.set_kv(KV, st)
@@ -2945,6 +2948,17 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
     from . import replan, timefmt
     pr = o["promise"]
     c, db, fp = pr["claim"], p.db, f"obligation:{o['id']}:claim"   # + its due: a new due can fail once more
+    if c.get("memory"):
+        try:
+            name, archived = p._resolve_memory_name(str(c["memory"]))
+        except ValueError:
+            pass   # missing or ambiguous: the ordinary probe verdict applies
+        else:
+            if archived:
+                o["dropped"] = {"at": now, "by": "daemon",
+                                "why": f"moot: memory entry [{name}] is retired or superseded"}
+                _retire(db, now, "claim moot", prefix=fp)
+                return True
     mark = o.get("unverified")   # _unproven replaces it when its reason changes
     if c.get("task"):
         t = db.task(int(c["task"]))
