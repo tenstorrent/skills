@@ -18,6 +18,7 @@ import contextlib
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -395,11 +396,29 @@ def cmd_devrun(args):
             lock = stack.enter_context(open(lock_dir / f'ttdev{dev}.lock', 'w'))
             fcntl.flock(lock, fcntl.LOCK_EX)
         acquired = time.time()
-        code = subprocess.call(command, env=env)
+        proc = subprocess.Popen(command, env=env, start_new_session=True)
+        timed_out = False
+        try:
+            code = proc.wait(timeout=args.timeout)
+        except subprocess.TimeoutExpired:
+            # A run that does not return holds the board; kill its whole process group so the lock is released.
+            timed_out = True
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(proc.pid, sig)
+                except ProcessLookupError:
+                    break
+                try:
+                    proc.wait(timeout=20)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            code = 124
+            print(f'devrun: command exceeded --timeout {args.timeout}s and was killed (exit 124)', file=sys.stderr)
         released = time.time()
     if args.model_dir:
         append_event(args.model_dir, {'type': 'device_run', 'stage': args.stage, 'text': ' '.join(command)[:200],
-                                      'num': {'device': devices[0], 'n_devices': len(devices), 'wait_seconds': round(acquired - asked, 1),
+                                      'num': {'device': devices[0], 'n_devices': len(devices), 'timed_out': int(timed_out), 'wait_seconds': round(acquired - asked, 1),
                                               'hold_seconds': round(released - acquired, 1), 'exit_code': code}})
         render(args.model_dir)
     return code
@@ -459,6 +478,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--device', required=True, help='device id, or comma-separated ids for a multi-chip run (all locks held)')
     p.add_argument('--model-dir')
     p.add_argument('--stage')
+    p.add_argument('--timeout', type=float, help='kill the command (and release the locks) after this many seconds; exit 124')
     p.add_argument('--lock-dir', help='default /localdev/$USER')
     p.add_argument('command', nargs=argparse.REMAINDER)
     p.set_defaults(func=cmd_devrun)

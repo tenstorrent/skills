@@ -56,7 +56,8 @@ PREAMBLE = """You are running unattended as stage {index} ("{name}") of a model 
 RUNNER RULES
 - Repository root and working directory: {repo}. Target directory (MODEL_DIR): {model_dir}.
 - Run every command that touches a Tenstorrent device through the shared lock wrapper, never directly:
-    python {scripts}/bringup_log.py devrun --device {devices} --model-dir {model_dir} --stage {name} -- <command>
+    python {scripts}/bringup_log.py devrun --device {devices} --timeout {devrun_timeout} --model-dir {model_dir} --stage {name} -- <command>
+  Size --timeout (seconds) to the test, raise it only with a reason, and design tests so that one device run ends well inside it: a run that does not return holds the boards and can wedge them. A killed run exits 124.
   Do not reserve, release or extend machines, do not reset boards other than by the tt-device-usage skill's recovery steps.
 - Commit locally with the repository hooks. Never push, never add remotes, never commit weights or checkpoints.
 - Do not read these roots (forbidden by the model contract): {forbidden}
@@ -247,6 +248,10 @@ class Runner:
             return ""
         return "\nRUN-SPECIFIC INSTRUCTIONS\n" + f.read_text().rstrip() + "\n"
 
+    def resume_note(self) -> str:
+        f = self.args.resume_note
+        return "\n\n" + f.read_text().rstrip() + "\n" if f else ""
+
     def save(self) -> None:
         self.state_path.write_text(json.dumps(self.state, indent=2))
 
@@ -321,7 +326,7 @@ class Runner:
             return "complete"
         goal = load_goal(path, self.replacements)
         prompt = PREAMBLE.format(index=index, name=name, repo=self.repo, model_dir=self.model_dir or "<MODEL_DIR>",
-                                 scripts=SCRIPTS, devices=a.devices, scratch=a.scratch or self.log_dir / "scratch",
+                                 scripts=SCRIPTS, devices=a.devices, devrun_timeout=a.devrun_timeout, scratch=a.scratch or self.log_dir / "scratch",
                                  forbidden=", ".join(self.denied) or "none", complete=COMPLETE, blocked=BLOCKED,
                                  extra=self.extra_instructions()) + goal
         (self.log_dir / "prompts").mkdir(exist_ok=True)
@@ -329,7 +334,7 @@ class Runner:
         self.blog("event", "stage_start", f"stage {name} started by claude_multigoal", "--stage", name, "--by", "runner")
         st["status"] = "running"
         resume = st["sessions"][-1] if st["sessions"] else None
-        text = prompt if not resume else CONTINUE
+        text = prompt if not resume else CONTINUE + self.resume_note()
         outcome = "failed"
         tag_n = len(st["sessions"])
         for _ in range(a.max_continues + 1):
@@ -482,6 +487,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--devices", default="0", help="device ids the agent must lock together, comma-separated (default 0)")
     p.add_argument("--env", action="append", default=[], metavar="NAME=VALUE", help="environment variable for the agent and the checks (repeatable)")
     p.add_argument("--instructions-file", type=pathlib.Path, help="text appended to the runner preamble of every stage (e.g. where the local weights are)")
+    p.add_argument("--devrun-timeout", type=int, default=3600, help="seconds the agent is told to pass to devrun --timeout (default 3600)")
+    p.add_argument("--resume-note", type=pathlib.Path, help="text appended to the first message of a resumed stage (e.g. the machine changed)")
     p.add_argument("--scratch", type=pathlib.Path, help="scratch directory told to the agent")
     p.add_argument("--plugin-dir", action="append", type=pathlib.Path, default=None, help="plugin directory for the session (default: this plugin and tt-autodebug)")
     p.add_argument("--claude-bin", default="claude")

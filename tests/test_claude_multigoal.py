@@ -218,3 +218,28 @@ def test_instructions_file_and_env_reach_the_agent(env):
     assert "RUN-SPECIFIC INSTRUCTIONS\nWeights are at /w." in (env["log"] / "prompts/01-first.txt").read_text()
     runner = cm.Runner(cm.parse_args(argv(env, "01-first.txt", extra=["--env", "HF_HUB_OFFLINE=1"])))
     assert runner.env["HF_HUB_OFFLINE"] == "1"
+
+
+def test_devrun_timeout_kills_and_releases(tmp_path):
+    spec2 = importlib.util.spec_from_file_location("bringup_log", PLUGIN / "scripts" / "bringup_log.py")
+    bl = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(bl)
+    import time
+    t0 = time.time()
+    code = bl.main(["devrun", "--device", "0", "--timeout", "1", "--lock-dir", str(tmp_path), "--", sys.executable, "-c", "import time; time.sleep(60)"])
+    assert code == 124 and time.time() - t0 < 30
+    import fcntl
+    with open(tmp_path / "ttdev0.lock", "w") as f:                      # the lock is free again
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_prompt_tells_agent_the_devrun_timeout_and_resume_note_is_sent(env):
+    (env["tmp"] / "note.txt").write_text("The machine changed.")
+    plan(env, [{"say": "still\nworking"}, {"say": "ok\nSTAGE_COMPLETE"}])
+    assert cm.main(argv(env, "01-first.txt", extra=["--no-log", "--devrun-timeout", "1800"])) == 0
+    assert "--timeout 1800" in (env["log"] / "prompts/01-first.txt").read_text()
+    # second invocation of a rerun carries the note: simulate a blocked stage being resumed
+    st = state(env); st["stages"]["01-first"]["status"] = "blocked"; (env["log"] / "state.json").write_text(json.dumps(st))
+    plan(env, [{"say": "ok\nSTAGE_COMPLETE"}])
+    assert cm.main(argv(env, "01-first.txt", extra=["--no-log", "--resume-note", str(env["tmp"] / "note.txt")])) == 0
+    assert (env["tmp"] / "calls.prompts").read_text().splitlines()[-1].startswith("The runner has not seen")

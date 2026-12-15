@@ -33,8 +33,12 @@ Add `--dry-run` first: it expands every prompt and lists the stages and check sc
 ## Hardware
 `--devices` lists every device the agent must lock together; the preamble tells the agent to run device commands with
 `bringup_log.py devrun --device <list> ...`, which takes the per-device locks in ascending order and sets
-`TT_VISIBLE_DEVICES`. The agent may not reserve, release or extend machines. Pass `--keepalive-cmd` (run every
+`TT_VISIBLE_DEVICES`. `devrun --timeout SECONDS` kills a command (whole process group) that does not return and releases the locks (exit 124); the preamble tells the agent to pass it (`--devrun-timeout`, default 3600) because a device run that never returns holds the boards and can wedge them. The agent may not reserve, release or extend machines. Pass `--keepalive-cmd` (run every
 `--keepalive-min` minutes, default 60) for a command that extends the reservation; failures go to `keepalive.log` and never stop the run.
+
+## Moving a run to another machine
+Copy the log directory (without `scratch/`) to the same path on the new host and rerun the same command there with `--resume-note FILE`
+saying what changed. A stage that ended `blocked` is resumed in its recorded session (the transcripts live in the shared home).
 
 ## Limits
 - The deny rules and the audit block the obvious routes; there is no filesystem sandbox.
