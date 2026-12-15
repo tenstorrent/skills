@@ -4357,8 +4357,9 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 notes.append(settle_conflicts(p, str(a.get("key") or "")))
             elif t == "charter_update":
                 section = " ".join((a.get("section") or "Notes").lstrip("#").split()) or "Notes"
-                text = (a.get("text") or "").strip()
-                quote = _strip_ban_id((a.get("quote") or "").strip())
+                text, quote = (a.get("text") or "").strip(), (a.get("quote") or "").strip()
+                if quote and _DATED.sub("", section).lower().startswith("restriction"):
+                    quote = _strip_ban_id(quote)
                 if not (text or quote or a.get("replaces")):
                     raise ValueError("charter_update: give `text`, or `quote` (with empty text) to remove an item")
                 # agent mode: the owner's own agent's words are the owner's, Restrictions too (relay.HELD aside)

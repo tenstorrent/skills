@@ -2731,6 +2731,16 @@ def test_charter_quote_accepts_a_rendered_ban_id(env):
         assert "Never merge" not in p.charter_path.read_text() and "user msg" not in p.charter_path.read_text()
 
 
+def test_a_literal_ban_id_outside_restrictions_still_quotes_as_stored(env):
+    p = make(env)
+    from ttp import coordinator as coord
+    p.charter_path.write_text("# demo\n\n## Policies\n- [B3] Keep this literal.\n")
+    act = {"type": "charter_update", "section": "Policies", "quote": "- [B3] Keep this literal.",
+           "text": "Keep this literal.", "both_hold": True}
+    assert coord.apply(p, [act], turn=1) == []
+    assert p.charter_path.read_text().endswith("\nKeep this literal.\n")
+
+
 def test_a_rendered_ban_id_quote_is_normalized_before_agent_mode_conflict_checks(env):
     p = make(env)
     from ttp import coordinator as coord
