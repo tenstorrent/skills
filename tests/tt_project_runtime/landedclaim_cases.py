@@ -35,6 +35,19 @@ def _claimcheck_setup(env, monkeypatch, landed=True, running=True):
     return p, repo, head, tid
 
 
+def _superseded_claim_setup(env, monkeypatch):
+    """A landed replacement for an off-branch commit, with the running release at the replacement."""
+    from ttp import identity
+    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    other = env["tmp"] / "other"
+    _commit(other, "old.txt", "old\n")
+    old = _git_out(other, "rev-parse", "HEAD")
+    _git_out(p.root, "fetch", "-q", str(other), f"{old}:refs/heads/old")
+    p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?)",
+           (tid, old, head, time.time()))
+    return p, repo, head, old, tid, identity.running(p.state, os.getpid())
+
+
 def test_a_named_commit_is_landed_and_live_while_its_task_is_still_pushing(env, monkeypatch):
     from ttp import claimcheck
     p, _repo, head, tid = _claimcheck_setup(env, monkeypatch)
@@ -75,13 +88,8 @@ def test_a_landed_commit_must_also_be_in_the_running_version_for_a_live_claim(en
 
 def test_a_task_landing_record_can_supersede_the_named_commit(env, monkeypatch):
     from ttp import claimcheck
-    p, _repo, head, tid = _claimcheck_setup(env, monkeypatch)
+    p, _repo, head, old, tid, _running = _superseded_claim_setup(env, monkeypatch)
     other = env["tmp"] / "other"
-    _commit(other, "old.txt", "old\n")
-    old = _git_out(other, "rev-parse", "HEAD")
-    _git_out(p.root, "fetch", "-q", str(other), f"{old}:refs/heads/old")
-    p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?)",
-           (tid, old, head, time.time()))
     text = f"Task #{tid}'s fix is live on 1.2.3 (landed as commit {old[:10]})."
     assert claimcheck.check(p, text) == (text, [], 0)
     _commit(other, "unrelated.txt", "unrelated\n")
@@ -90,6 +98,30 @@ def test_a_task_landing_record_can_supersede_the_named_commit(env, monkeypatch):
     text = f"Task #{tid}'s fix landed as commit {unrelated[:10]}."
     assert claimcheck.check(p, text)[1] == [(
         text, f"{unrelated[:10]} not on origin/proj")]
+
+
+def test_prerun_uses_the_superseding_commit_before_deciding_to_fetch(env, monkeypatch):
+    from ttp import claimcheck, pushclaim
+    p, _repo, _head, old, _tid, _running = _superseded_claim_setup(env, monkeypatch)
+    fetches = []
+    monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: fetches.append(a) or "")
+    text = f"Commit {old[:10]} landed."
+    act = {"type": "reply", "text": text}
+    claimcheck.prerun(p, [act])
+    assert fetches == [] and "_fetched" not in act
+    with p.db.tx():
+        assert claimcheck.check(p, text, fetched=act.get("_fetched")) == (text, [], 0)
+
+
+def test_an_unknown_superseding_commit_makes_a_reverted_alternative_unverified(env, monkeypatch):
+    from ttp import claimcheck, pushclaim
+    p, repo, head, old, _tid, running = _superseded_claim_setup(env, monkeypatch)
+    monkeypatch.setattr(pushclaim, "_in_running",
+                        lambda _repo, sha, _known: head if sha == old else None)
+    text = f"Commit {old[:10]} is live."
+    assert claimcheck.check(p, text)[1:] == ([], 1)
+    assert pushclaim.reply_footer(p, text, repo, running) == (
+        text + f"\n\nUnverified: {old[:10]} not checked")
 
 
 def test_a_reverted_commit_is_false_for_a_live_claim_naming_its_revert(env, monkeypatch):
@@ -139,13 +171,7 @@ def test_the_adjective_live_before_a_task_id_keeps_the_claim_about_it_checked(en
 
 def test_the_reply_footer_and_the_claim_check_judge_a_commit_alike(env, monkeypatch):
     from ttp import claimcheck, identity, pushclaim
-    p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
-    other = env["tmp"] / "other"
-    _commit(other, "old.txt", "old\n")
-    old = _git_out(other, "rev-parse", "HEAD")
-    _git_out(p.root, "fetch", "-q", str(other), f"{old}:refs/heads/old")
-    p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?)", (tid, old, head, time.time()))
-    running = identity.running(p.state, os.getpid())
+    p, repo, head, old, tid, running = _superseded_claim_setup(env, monkeypatch)
     for text in (f"Task #{tid}'s fix is live on 1.2.3 (commit {old[:10]}).", f"Task #{tid}'s fix landed as {old[:10]}."):
         assert claimcheck.check(p, text) == (text, [], 0), text
         assert pushclaim.reply_footer(p, text, p.root, running) == text, text
@@ -211,7 +237,10 @@ def test_a_landed_and_live_line_under_another_repository_s_release_is_judged_on_
     _commit(repo, "off.txt", "off\n")
     off = _git_out(repo, "rev-parse", "HEAD")
     monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: _git_out(repo, "rev-parse", "origin/proj"))
-    assert len(claimcheck.check(p, f"Task #{tid}'s fix landed and is live as {off[:10]}.")[1]) == 1
+    text = f"Task #{tid}'s fix landed and is live as {off[:10]}."
+    assert len(claimcheck.check(p, text)[1]) == 1
+    assert pushclaim.reply_footer(p, text, p.root, running) == (
+        text + f"\n\nUnverified: {off[:10]} not on origin/proj")
 
 
 def test_a_summary_claiming_a_landing_the_push_branch_lacks_reads_not_landed(env, monkeypatch):

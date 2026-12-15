@@ -281,12 +281,7 @@ def _commit_claim(p, sentence: str, verb: str, fetches: dict) -> tuple[str, str]
         if (full := landed._commit(p.root, sha)) and full not in named:
             named[full] = sha
 
-    def judged(release):
-        got = [(sha, *pushclaim.commit_state(p, p.root, full, release, fetches)) for full, sha in named.items()]
-        return [g for g in got if g[1] != "skip"]
-    got = judged(running)
-    if not got and running is not None and verb in ("landed", "deployed"):
-        got = judged(None)   # the running release is another repository's: the landed word still holds the push branch
+    got = pushclaim.claim_states(p, p.root, named, running, verb in ("landed", "deployed"), fetches)
     if not got:   # a live word is a claim only through its commits: none judged here, as the footer
         return ("ok", "no commit to check here") if verb == "live" else None
     for want in ("false", "unverified"):
@@ -363,10 +358,11 @@ def _checked_sentences(text: str):
 
 
 def _names_unfetched_commit(p, text: str) -> bool:
-    """`text` makes a landed or live claim naming a commit the push branch's local ref lacks."""
-    from . import landed
+    """`text` makes a landed or live claim whose named commit and replacements are off the push branch."""
+    from . import landed, pushclaim
     return any((v := _verb(s)) and _commit_words(s, v) is not None
-               and any(landed._commit(p.root, sha) and landed.check(p, p.root, sha, fetch=False)[0] == landed.NOT_YET
+               and any((full := landed._commit(p.root, sha))
+                       and pushclaim.commit_state(p, p.root, full, None)[0] == "false"
                        for sha in landed._LITERAL_SHA.findall(s))
                for s in _checked_sentences(text))
 

@@ -379,9 +379,11 @@ def commit_state(p, repo, full: str, running: dict | None, fetches: dict | None 
         held = [_in_running(repo, sha, known) if known else None for sha in alts]
         if True in held:
             return "ok", f"in running {version}"
+        if None in held:
+            return "unverified", "not checked"
         if gone := next((h for h in held if isinstance(h, str)), ""):
             return "false", f"reverted by {gone[:10]}, not in running {version}"
-        return ("unverified", "not checked") if None in held else ("false", f"not in running {version}")
+        return "false", f"not in running {version}"
     target = _default(p, repo)
     if not target:
         return "skip", "no push branch"
@@ -399,26 +401,42 @@ def commit_state(p, repo, full: str, running: dict | None, fetches: dict | None 
     return "false", f"not on {short_ref(*target)}"
 
 
+def claim_states(p, repo, named: dict, running: dict | None, landed_fallback: bool = False,
+                 fetches: dict | None = None) -> list:
+    """commit_state for each named commit, skipping another repository's releases; when none can be
+    judged there, a landed claim still judges the push branch."""
+    def judged(release):
+        got = [(sha, *commit_state(p, repo, full, release, fetches)) for full, sha in named.items()]
+        return [g for g in got if g[1] != "skip"]
+    got = judged(running)
+    if not got and running is not None and landed_fallback:
+        got = judged(None)
+    return got
+
+
 def reply_footer(p, text: str, repo, running: dict | None = None, extra=()) -> str:
     """`text` exactly as written, plus at most one footer line: when the message says something is
     live or landed (any _LIVE_CLAIM or landed word, not negated), each commit it names that this
     repository holds is checked once by commit_state, model-free and with no fetch: against the
     running release (`running`: identity.running's receipt) with a live word, else the push
-    branch's local tracking ref. Each failing commit is an item "<sha> <commit_state's words>".
-    `extra`: further items for the same line (claimcheck's count). The footer is
-    "\n\nUnverified: " and the items comma-joined; no failure, no footer. Accepted gap: with both a
-    live and a landed word, every commit is held to the running release."""
+    branch's local tracking ref; claim_states applies claimcheck's landed fallback. Each failing
+    commit is an item "<sha> <commit_state's words>". `extra`: further items for the same line
+    (claimcheck's count). The footer is "\n\nUnverified: " and the items comma-joined; no failure,
+    no footer."""
     from . import landed
     text, items = text or "", list(extra)
     live = said_live(text)
     said = live or any(_claimed(text, m) for m in _LANDED_VERB.finditer(text))
-    seen = set()
+    named = {}
     for tok in landed._LITERAL_SHA.findall(text) if said else ():
         full = _commit(repo, tok)
-        if not full or full in seen:
+        if not full or full in named:
             continue   # another repository's commit, or one already checked
-        seen.add(full)
-        state, words = commit_state(p, repo, full, (running or {}) if live else None)
+        named[full] = tok
+    fallback = live and any(m.group(1).lower() == "landed" and _claimed(text, m)
+                            for m in _LANDED_VERB.finditer(text))
+    got = claim_states(p, repo, named, (running or {}) if live else None, fallback)
+    for tok, state, words in got:
         if state in ("false", "unverified"):
             items.append(f"{tok} {words}")
     return text + "\n\nUnverified: " + ", ".join(items) if items else text
