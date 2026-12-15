@@ -361,9 +361,9 @@ def commit_state(p, repo, full: str, running: dict | None, fetches: dict | None 
     by <sha>, not in running <version>' when a later revert took it out); a release this repository
     lacks is another repository's, 'skip'. A landed claim is held to the push branch's local tracking
     ref (landed.check), 'not on <ref>' (or the revert); no push branch is 'skip'. `fetches`: one text's
-    cache, so the push branch is fetched at most once (_fetch_cached, never inside a database
-    transaction) when the local ref lacks the commit; a fetch that cannot run is 'unverified', never
-    'false'. No `fetches`: local refs only. 'unverified' reads 'not checked'."""
+    cache, so the push branch is fetched at most once (_fetch_cached) when the local ref lacks the
+    commit; a fetch that cannot run is 'unverified', never 'false'. No `fetches`, or inside a database
+    transaction (no network under the write lock): local refs only. 'unverified' reads 'not checked'."""
     from . import landed
     alts = [full] + [r["sha"] for r in p.db.q("SELECT sha FROM task_superseded WHERE head=?", (full,))]
     if running is not None:
@@ -381,8 +381,8 @@ def commit_state(p, repo, full: str, running: dict | None, fetches: dict | None 
     if not target:
         return "skip", "no push branch"
     got = [landed.check(p, repo, sha, fetch=False) for sha in alts]
-    if fetches is not None and all(rc == landed.NOT_YET for rc, _ in got):
-        if p.db.conn.in_transaction or not _fetch_cached(Path(repo), *target, fetches):
+    if fetches is not None and not p.db.conn.in_transaction and all(rc == landed.NOT_YET for rc, _ in got):
+        if not _fetch_cached(Path(repo), *target, fetches):
             return "unverified", "not checked: cannot fetch the push branch"
         got = [landed.check(p, repo, sha, fetch=False) for sha in alts]
     if any(rc == 0 for rc, _ in got):

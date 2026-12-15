@@ -166,6 +166,10 @@ def test_a_text_naming_several_off_branch_commits_fetches_the_push_branch_once(e
     assert fetches == ["fetch"]
     monkeypatch.setattr(pushclaim, "_fetch_cached", lambda *a: "")
     assert claimcheck.check(p, text)[1:] == ([], 3), "a fetch that cannot run is unverified, never false"
+    with p.db.tx():   # the daemon's finish round: no fetch under the write lock, the local ref decides
+        got = claimcheck.check(p, text)[1]
+        footer = pushclaim.reply_footer(p, text, p.root)[len(text) + len("\n\nUnverified: "):]
+    assert [why for _s, why in got] == footer.split(", ") == [f"{sha[:10]} not on origin/proj" for sha in shas]
 
 
 def test_a_summary_claiming_a_landing_the_push_branch_lacks_reads_not_landed(env, monkeypatch):
