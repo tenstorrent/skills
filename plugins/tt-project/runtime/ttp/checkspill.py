@@ -1845,10 +1845,14 @@ def down_why(host: str, now: float | None = None, move: bool = True) -> str:
             f"one run tries it again {max(1, int((DOWN_RETRY_S - (now - at)) // 60))} min from now")
 
 
-def _busy_record(host: str) -> dict:
+def _busy_file(host: str) -> Path:
     from . import checkcap
+    return checkcap.slot_dir() / "spill-busy" / _down_file(host).name
+
+
+def _busy_record(host: str) -> dict:
     try:
-        r = json.loads((checkcap.slot_dir() / "spill-busy" / _down_file(host).name).read_text() or "{}")
+        r = json.loads(_busy_file(host).read_text() or "{}")
         return r if isinstance(r, dict) else {}
     except (OSError, ValueError, TypeError):
         return {}
@@ -1857,32 +1861,39 @@ def _busy_record(host: str) -> dict:
 def busy_add(host: str, why: str, now: float | None = None) -> None:
     """Mark `host` busy for every project on this machine after its spill wrapper declines a run. Each
     refusal in the current busy period doubles the next retry delay, capped at the spill backoff maximum."""
-    from . import checkcap, project
+    from . import project
     now = time.time() if now is None else now
-    before = _busy_record(host)
-    try:
-        at = float(before.get("at") or 0)
-        until = float(before.get("until") or at + BUSY_COOL_S)
-        n = int(before.get("refusals") or 1) + 1 if now < until else 1
-    except (ValueError, TypeError, AttributeError):
-        n = 1
-    _, most = backoff_s()
-    cool = min(most, BUSY_COOL_S * 2 ** (n - 1))
-    f = checkcap.slot_dir() / "spill-busy" / _down_file(host).name
+    f = _busy_file(host)
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        project.durable_write(f, json.dumps({"host": host, "why": why[:300], "at": now,
-                                             "until": now + cool, "refusals": n}), sync=False)
+        with open(f.with_suffix(".lock"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            before = _busy_record(host)
+            try:
+                at = float(before.get("at") or 0)
+                until = float(before.get("until") or at + BUSY_COOL_S)
+                n = int(before.get("refusals") or 1) + 1 if now < until else 1
+            except (ValueError, TypeError, AttributeError):
+                n = 1
+            _, most = backoff_s()
+            cool = min(most, BUSY_COOL_S * 2 ** (n - 1))
+            project.durable_write(f, json.dumps({"host": host, "why": why[:300], "at": now,
+                                                 "until": now + cool, "refusals": n}), sync=False)
     except OSError:
         pass
 
 
-def busy_clear(host: str) -> None:
-    """End `host`'s busy backoff after its wrapper admits a run."""
-    from . import checkcap
+def busy_clear(host: str, admitted_at: float | None = None) -> None:
+    """End a busy record no newer than the real wrapper admission; a later concurrent refusal stands."""
+    admitted_at = time.time() if admitted_at is None else admitted_at
+    f = _busy_file(host)
     try:
-        (checkcap.slot_dir() / "spill-busy" / _down_file(host).name).unlink(missing_ok=True)
-    except OSError:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f.with_suffix(".lock"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            if float(_busy_record(host).get("at") or 0) <= admitted_at:
+                f.unlink(missing_ok=True)
+    except (OSError, ValueError, TypeError):
         pass
 
 

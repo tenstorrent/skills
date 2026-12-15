@@ -13302,7 +13302,8 @@ class Daemon:
         paused = db.paused_resources()
         out = {locks.canonical(self.cfg, str(n)) for n in (
             *paused, *(db.kv("resource_trouble") or {}),
-            *(c.get("alias") or "" for c in machine_ledger.conditions().values() if isinstance(c, dict)),
+            *(c.get("alias") or "" for c in machine_ledger.conditions().values()
+              if isinstance(c, dict) and c.get("condition") in machine_ledger.ROUTED_CONDITIONS),
             *(c.get("alias") or "" for c in machine_ledger.changes() if idlecap.holds_work(c)))}
         used = {n for t in open_tasks for n in idlecap.task_names(t, self.cfg)}
         used |= {locks.canonical(self.cfg, str(r.get("resource"))) for h in hold.holding(self.p.state / "holds")

@@ -208,7 +208,8 @@ ADD_PROBE_TIMEOUT_S = 10     # how long `change add` and `edit` wait for its unt
 CLOSED_KEPT_S = 30 * 86400   # closed entries kept this long
 SINCE_MAX_S = 7 * 86400      # `change add --since` backdates a start at most this far
 TEXT_CHARS = 300
-CONDITIONS = ("down", "held", "checks_wrap_missing")
+ROUTED_CONDITIONS = ("down", "held")
+CONDITIONS = (*ROUTED_CONDITIONS, "checks_wrap_missing")
 # what a known outage explains (`ttp machines outage --covers`), besides a service's name; none given:
 # the whole machine
 OUTAGE_COVERS = ("host", "power", "network", "tray", "chip", "fabric")
@@ -1818,7 +1819,8 @@ class _Pager:
                 del conds[key]
                 continue
             targets = chain(c["alias"])
-            if targets and self.now - float(c["first"]) >= float(c.get("grace_s", GRACE_S)):
+            if c.get("condition") in ROUTED_CONDITIONS and targets \
+                    and self.now - float(c["first"]) >= float(c.get("grace_s", GRACE_S)):
                 self.condition(key, c, targets, doc, acts)
 
     def held_note(self, key: str, c: dict, page: dict, who: str, checks: list[str]) -> None:

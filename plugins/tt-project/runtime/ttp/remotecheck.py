@@ -653,9 +653,9 @@ def guarded_tmp() -> str:
 
 
 def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
-    """Probe a host-side spill wrapper without building an environment or copying the repository. A wrapper
-    relative to the project cannot be probed until that project is copied."""
-    if not wrap or ("/" in wrap[0] and not wrap[0].startswith(("/", "~"))):
+    """Probe an absolute-path or PATH-resolved wrapper without building an environment or copying the
+    repository. Project-relative and tilde paths keep the staged path: only the real run can resolve them."""
+    if not wrap or wrap[0].startswith("~") or ("/" in wrap[0] and not wrap[0].startswith("/")):
         return {}
     exe = shlex.quote(wrap[0])
     test = f"[ -f {exe} ] && [ -x {exe} ]" if "/" in wrap[0] else f"command -v {exe} >/dev/null 2>&1"
@@ -751,12 +751,15 @@ def main(args: list[str]) -> int:
         if probe["state"] == "fail":
             if "spill wrapper is missing" in probe.get("why", ""):
                 _wrap_fact(spill, host, True)
+                if not checkspill.down_why(host, move=False):
+                    checkspill.down_add(host, "its checks spill wrapper is missing or not executable")
                 return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
                                     "so the check did not run there")
             return _fault(host, f"the spill admission probe could not run there: {probe.get('why') or 'host unavailable'}, "
                                 "so the check did not run there")
         _wrap_fact(spill, host, False)
-        checkspill.busy_clear(host)
+        if "spill wrapper" in checkspill.down_why(host, move=False):
+            checkspill.down_clear(host)
     # The commit given, never the checkout's HEAD in its place: that may have moved since the run began.
     top = _git("rev-parse", "--show-toplevel")
     head = "" if commit.startswith("-") else _git("rev-parse", "--verify", "-q", f"{commit or 'HEAD'}^{{commit}}")
@@ -771,6 +774,7 @@ def main(args: list[str]) -> int:
         if wait is not None:
             _say(f"ssh's shared connection to {host} refused a session ({MUX_REFUSED}): trying again "
                  f"in {wait} s on a connection of its own")
+        admitted_at = time.time()
         try:
             rc, why = _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build, spill)
         except PermissionError as e:   # the run's guard refused a Popen: no ssh ran, so nothing says the host failed
@@ -779,7 +783,7 @@ def main(args: list[str]) -> int:
             return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:300]}")
         if not why:
             if wrap:
-                checkspill.busy_clear(host)
+                checkspill.busy_clear(host, admitted_at)
             return rc
     return _fault(host, f"{why}; ssh's shared connection refused a session ({MUX_REFUSED}) on each of "
                         f"{1 + len(MUX_BACKOFF_S)} tries")
