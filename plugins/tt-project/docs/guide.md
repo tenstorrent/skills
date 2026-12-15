@@ -4057,7 +4057,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   `delivery.post_land_checks` runs the slower tests after landing, so nothing lands without its push
   checks passing. A change only the full suite covers adds the tests it can place,
   and the scope line ends `; the push batch runs the rest: <reasons>`. With the push queue off a
-  task's checks narrow and widen as before. Each checks run records its wall and CPU seconds
+  task's checks narrow and widen as before. A post-landing suite the wall cap or a stall ended is run once
+  more (through the load gate and spill hosts again), then reported as not run, never as passed. Each checks run records its wall and CPU seconds
   (`wall_s`, `cpu_s`) in `checks.json`; `ttp stats <name> --landing` shows per day the test runs and
   full suites, CPU-hours and $ per landed change, and approved to landed (median and p90), then over
   the last 24 h and 7 d the booked spend over the commits landed on the push branch (merges and
