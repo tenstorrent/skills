@@ -1572,6 +1572,19 @@ def ordered_refusals(skipped: list[str]) -> list[str]:
     return sorted(skipped, key=lambda why: "its pre-run hook" not in why)
 
 
+def _wait_episode(since: float) -> str:
+    return f"checks-spill:{os.getpid()}:{int(since)}"
+
+
+def spill_wait_settle(p, since: float) -> None:
+    """Retire the unread item of a held-host wait that ended; never interrupt the checks run."""
+    try:
+        from . import queuewait
+        queuewait._settle(p.db, _wait_episode(since))
+    except Exception:
+        pass
+
+
 def spill_wait_event(p, held: str, since: float) -> bool:
     """Tell the coordinator once why this process's held-host spill wait has no host; never stop the checks."""
     reasons = ordered_refusals(LAST_SKIPPED)
@@ -1587,7 +1600,7 @@ def spill_wait_event(p, held: str, since: float) -> bool:
         tid = int(task) if task.isdigit() else None
         data = {"must_act": {"key": f"qwait-checks-spill-{os.getpid()}-{int(since)}", "chat": "all",
                              "tasks": [tid] if tid is not None else [], "kind": "queue_wait",
-                             "episode": f"checks-spill:{os.getpid()}:{int(since)}", "whole_text": True}}
+                             "episode": _wait_episode(since), "whole_text": True}}
         p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?,?)",
                (time.time(), "checks", "queue_wait", fp, "normal", text, "queued", tid, json.dumps(data)))
         return True

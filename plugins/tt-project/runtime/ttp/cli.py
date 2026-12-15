@@ -6999,6 +6999,7 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
                     f"this host is held: {live}")) is not None:
                 slot = checkcap.Slot()
                 slot.spill = claim
+                checkspill.spill_wait_settle(p, held_since)
                 return slot
             from . import occupancy
             line = f"not running here: {live}; looking again every {occupancy.POLL_S:.0f} s"
@@ -7014,6 +7015,8 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
                                start if foreground and p else None):
                 return None
             continue
+        if held_since is not None:
+            checkspill.spill_wait_settle(p, held_since)
         held_since, held_event = None, False
         # Spill first (checkspill.first), and while this host's disk is saturated by writes (diskgate, which
         # holds new local runs): the spill hosts are tried before any place here; after it, each bound below

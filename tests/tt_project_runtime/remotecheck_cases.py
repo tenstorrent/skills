@@ -7991,6 +7991,9 @@ def test_spill_refusals_put_complete_project_hook_output_first(env, tmp_path, mo
     line = next(x for x in told if x.startswith("no spill host could take the checks"))
     assert hook_text in line
     assert line.index(hook_text) < line.index("check-host-a (banned")
+    assert checkspill.spill_wait_event(p, "the project host is held", time.time() - 300)
+    event = p.db.one("SELECT text FROM events WHERE kind='queue_wait'")
+    assert hook_text in event["text"] and "check-host-a (banned" in event["text"]
     hook.write_text("#!/bin/sh\nexit 0\n")
     got = checkspill.pick(p, p.config(), told.append, "pytest -q")
     assert got is not None
@@ -8079,3 +8082,6 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
         assert text.index(hook_text) < text.index(banned)
     assert prompt.count(banned) == 2 and prompt.count(hooked) == 2
     assert prompt.index(hook_text) < prompt.index(banned)
+    active = p.db.q("SELECT id FROM events WHERE kind='queue_wait' AND status='queued'")
+    assert active == [], "each release retires that episode's unread event"
+    assert mustact.block(p.db, [row["id"] for row in active]) == ""
