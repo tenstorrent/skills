@@ -8018,12 +8018,9 @@ def test_spill_reason_builders_keep_complete_ssh_and_health_text(env, monkeypatc
     assert health_text in checkspill.route_down_why("check-host-a")
 
 
-def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tmp_path, monkeypatch):
-    """Five minutes held here with every spill host refusing raises one complete queue-wait event per episode."""
-    import io
-    from ttp import checkspill, cli, occupancy
+def test_spill_wait_event_seconds_accepts_a_delay_disable_and_safe_default(env):
+    from ttp import checkspill
     p = make(env)
-    p.set_config("delivery.checks_spill_hosts", ["check-host-a", "check-host-b"])
     assert checkspill.spill_wait_event_s(p.config()) == 300
     p.set_config("checks.spill_wait_event_s", 45)
     assert checkspill.spill_wait_event_s(p.config()) == 45
@@ -8031,7 +8028,14 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
     assert checkspill.spill_wait_event_s(p.config()) == 0
     p.set_config("checks.spill_wait_event_s", "invalid")
     assert checkspill.spill_wait_event_s(p.config()) == 300
-    p.set_config("checks.spill_wait_event_s", 300)
+
+
+def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tmp_path, monkeypatch):
+    """Five minutes held here with every spill host refusing raises one complete queue-wait event per episode."""
+    import io
+    from ttp import checkspill, cli, occupancy
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["check-host-a", "check-host-b"])
     now = [1000.0]
     monkeypatch.setattr(cli.time, "time", lambda: now[0])
     monkeypatch.setattr(cli.time, "sleep", lambda secs: now.__setitem__(0, now[0] + secs))
