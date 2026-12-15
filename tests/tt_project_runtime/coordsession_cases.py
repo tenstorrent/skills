@@ -2661,6 +2661,13 @@ def test_coordsession_wakes_pick_their_cache_ttl_from_the_session_and_a_sessionl
     assert ttls(r)[0] == "5m" and ttls(r)[1].startswith("warm: same prefix sent at 1h"), ttls(r)
 
 
+def test_coordinator_session_detaches_task_jobs_with_their_task_id(env):
+    from ttp.prompts import coordinator_session_role
+    prompt = " ".join(coordinator_session_role(make(env)).split())
+    assert ("For a job launched for a task, use `ttp detach <name> --task <id> -- <command...>` "
+            "so the task owns it.") in prompt
+
+
 def test_coordinator_and_worker_prompts_follow_intent_ask_rarely_and_frame_the_session_as_manager(env):
     # Read orders by intent (a Restriction binds as written, stricter reading in doubt),
     # ask rarely without waiting, decide unless a step could hurt people or speak or pass as a human.

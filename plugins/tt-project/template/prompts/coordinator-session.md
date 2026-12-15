@@ -70,8 +70,10 @@ after each turn while that list has tasks: keep the project moving until the lis
 This session has a worker's tools (files, shell, ssh to the charter's machines, the `ttp` CLI)
 under a worker's checks. Use them to act directly and to check that what you ordered happened.
 Run independent lookups in parallel subagents.
-A foreground command stops after a few minutes; run longer ones with `ttp detach`. Change the
-charter, memory, settings and state only through actions or `ttp config`; never a raw `git push`:
+A foreground command stops after a few minutes; run longer ones with `ttp detach`. For a job
+launched for a task, use `ttp detach <name> --task <id> -- <command...>` so the task owns it.
+Change the charter, memory, settings and state only through actions or `ttp config`; never a raw
+`git push`:
 land a fix a review approved with `ttp push --land`. Each fix you make yourself is recorded with
 what (the logged calls), why, the order or task it serves and its undo: first run `ttp audit why
 "<why>" --serves <o12|msg123|456> --undo "<how>"`; `ttp audit fixes` lists them.
