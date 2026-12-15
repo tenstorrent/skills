@@ -423,11 +423,10 @@ def ring_gate(cfg: dict, project: str, raw: dict | None) -> dict:
 
 
 def _scoped(cfg: dict, project: str) -> dict:
-    """`cfg` with a re-arm's explicit scope, else its own scope, else the rollout's default scope."""
+    """`cfg` with the scope a re-arm gave `project` (rollout.scope) unless its own `route.glm_work.scope` is set."""
     from . import rollout
-    override = rollout.scope_override(KEY, project)
-    if covered(cfg) and (override or "scope" not in _raw(cfg)):
-        cfg["route"] = {**cfg["route"], KEY: {**_raw(cfg), "scope": override or "all"}}
+    if covered(cfg) and "scope" not in _raw(cfg):
+        cfg["route"] = {**cfg["route"], KEY: {**_raw(cfg), "scope": rollout.scope(KEY, project)}}
     return cfg
 
 

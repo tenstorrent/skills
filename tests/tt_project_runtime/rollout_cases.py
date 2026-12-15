@@ -1728,8 +1728,10 @@ def test_a_rearm_replay_must_use_a_model_that_served_recent_tt_runs(env, monkeyp
 
 
 @pytest.mark.parametrize("flag", ["glm_work", "glm_code"])
-def test_a_main_route_rearm_accepts_its_configured_model_when_alternates_served_recent_runs(
+def test_a_main_route_rearm_replay_must_use_the_model_the_route_is_configured_to_serve(
         env, monkeypatch, capsys, flag):
+    """A rolled-back main route whose recent TT runs all went to the alternate re-arms on a replay of its
+    configured model; a replay of any other model is refused, even one five recent runs of the route served."""
     from ttp import project, rollout
     p, target, fix, head, _ = _rearm_setup(env, monkeypatch)
     main, alternate = "glm-main", "alternate-model"
@@ -1746,8 +1748,6 @@ def test_a_main_route_rearm_accepts_its_configured_model_when_alternates_served_
     monkeypatch.setenv("TTP_RUN_DIR", str(p.state / "runs" / "55"))
     for run_id in range(100, 105):
         _rearm_tt_run(target, run_id, alternate)
-        note = {"route": {"quota_alt": {"from": main, "to": alternate}}}
-        target.db.x("UPDATE runs SET note=? WHERE id=?", (json.dumps(note), run_id))
     replay = _rearm_runs(target, "done")
     res = target.runs / replay / "result.json"
 
@@ -1758,31 +1758,17 @@ def test_a_main_route_rearm_accepts_its_configured_model_when_alternates_served_
         rollout.stop_project(flag, target.name, "a quality regression")
         return _roll(capsys, "arm", flag, target.name, "--fix", str(fix), "--replay", replay)
 
-    code, out = attempt("glm-stale")
-    assert code == 2 and "configured to serve" in out, "an owned setting does not hide the project rollback"
+    code, out = attempt(alternate)
+    assert code == 2 and f"not the model {main} that {flag} is configured to serve" in out, out
     code, out = attempt(main)
-    assert code == 0, out
-    res.write_text(json.dumps({"status": "done", "summary": "the replay", "replay_model": "glm-stale"}))
-    why, note = rollout.rearm_replay_model(target, p, str(res), flag=flag)
-    assert not why and note.startswith("recent TT-model check skipped: 0 runs"), \
-        "an enabled route keeps the small-sample rule instead of the rolled-back configured-model fallback"
+    assert code == 0 and target.name not in rollout.rolled_back(flag), out
+    for run_id in range(200, 205):
+        _rearm_tt_run(target, run_id, "glm-stale")
     code, out = attempt("glm-stale")
-    assert code == 2 and "configured to serve" in out and target.name in rollout.rolled_back(flag)
-
+    assert code == 2 and "configured to serve" in out and target.name in rollout.rolled_back(flag), out
     target.set_config(setting, {"model": ""})
     code, out = attempt(main)
-    assert code == 2 and "no model configured" in out and target.name in rollout.rolled_back(flag)
-    target.set_config(setting, {"model": main})
-    route_key = "glm_work" if flag == "glm_work" else "code_arm"
-    for run_id in range(200, 205):
-        _rearm_tt_run(target, run_id, main)
-        target.db.x("UPDATE runs SET note=? WHERE id=?",
-                    (json.dumps({"route": {route_key: "glm"}}), run_id))
-    code, out = attempt(main)
-    assert code == 0, out
-    code, out = attempt("glm-stale")
-    assert code == 2 and "5 recent TT-model runs" in out and "glm-main (5)" in out, out
-    assert "alternate-model" not in out
+    assert code == 2 and "(none)" in out and target.name in rollout.rolled_back(flag), out
 
 
 def _rearm_declared_setup(env, monkeypatch, capsys):
@@ -2427,18 +2413,11 @@ def _glm_work_effective_scope(target):
     return glmwork.scope(glmwork.ring_gate(project.layered(raw), target.name, raw))
 
 
-@pytest.mark.parametrize("narrowing, account_off", [
-    ("ledger", False), ("ledger", True), ("project", False), ("account", False)])
+@pytest.mark.parametrize("account_off", [False, True])
 def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(
-        env, monkeypatch, capsys, tmp_path, narrowing, account_off):
+        env, monkeypatch, capsys, tmp_path, account_off):
     from ttp import project, rollout
-    _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys, dated=narrowing == "ledger")
-    if narrowing != "ledger":
-        configured = {"on": True, "model": "model-b", "scope": "single_defect"}
-        if narrowing == "project":
-            target.set_config("route.glm_work", configured)
-        else:
-            project.set_account_setting("route.glm_work", configured)
+    _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys)
     if account_off:
         project.set_account_setting("route.glm_work", {"on": False, "model": "model-b"})
         target.set_config("route.glm_work", {"on": True, "model": "model-b"})
@@ -2465,16 +2444,19 @@ def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(
 
 @pytest.mark.parametrize("kind, expected", [
     ("missing", "carries its evidence"), ("small", "1 graded alternate cells (need 12)"),
-    ("failed", "did not pass"), ("own_off", "not rolled back"), ("account_off", "not rolled back"),
-    ("undated", "narrowed scope has no arm timestamp"), ("stale", "finished before the rollback")])
+    ("failed", "did not pass"), ("own_off", "not rolled back"),
+    ("undated", "narrowed scope has no arm timestamp"), ("stale", "finished before the rollback"),
+    ("own_scope", "which a re-arm does not override"), ("account_scope", "which a re-arm does not override")])
 def test_a_scope_widening_refuses_replay_evidence_that_does_not_meet_the_rearm_bar(
         env, monkeypatch, capsys, tmp_path, kind, expected):
     from ttp import project, rollout
     _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys, dated=kind != "undated")
     if kind == "own_off":
         target.set_config("route.glm_work", {"on": False, "model": "model-b"})
-    elif kind == "account_off":
-        project.set_account_setting("route.glm_work", {"on": False, "model": "model-b"})
+    elif kind == "own_scope":
+        target.set_config("route.glm_work", {"on": True, "model": "model-b", "scope": "single_defect"})
+    elif kind == "account_scope":
+        project.set_account_setting("route.glm_work", {"on": True, "model": "model-b", "scope": "single_defect"})
     args = ["arm", "glm_work", target.name, "--fix", str(fix), "--scope", "all"]
     if kind != "missing":
         replay = _glm_work_scope_replay(tmp_path / "result.json", status="failed" if kind == "failed" else None,

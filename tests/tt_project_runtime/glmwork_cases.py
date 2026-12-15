@@ -958,14 +958,14 @@ def test_a_rearm_scope_reaches_the_route_through_the_ring_gate(env):
     assert glmwork.scope(gate()) == "all"
 
 
-def test_an_explicit_rearm_scope_overrides_a_projects_own_scope(env):
+def test_a_rearm_scope_applies_to_a_project_with_its_own_glm_work_setting_too(env):
     from ttp import glmwork, rollout
     rollout.arm("glm_work", "fix landed", "user", "alpha", scope_to="single_defect")
     own = {"route": {"glm_work": {"on": True, "model": _GW_MODEL}}}
     raw = {"route": {"glm_work": {"on": True, "model": _GW_MODEL}}}
     assert glmwork.scope(glmwork.ring_gate(own, "alpha", raw)) == "single_defect"
     own = {"route": {"glm_work": {"on": True, "model": _GW_MODEL, "scope": "all"}}}
-    assert glmwork.scope(glmwork.ring_gate(own, "alpha", own)) == "single_defect", "the explicit re-arm scope wins"
+    assert glmwork.scope(glmwork.ring_gate(own, "alpha", own)) == "all", "the project's own scope wins"
 
 
 class _OwnDb:
