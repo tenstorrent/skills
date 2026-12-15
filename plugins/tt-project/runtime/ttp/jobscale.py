@@ -26,7 +26,11 @@ def needs_measurement_cost_check(task: dict) -> bool:
 # Only timestamped progress entries from this run. Plain mentions in a spec or note do not count.
 _TIME = r"([0-9]{1,9}(?:\.[0-9]+)?)\s*([smhd])"
 _COST = re.compile(rf"\d\d:\d\d:\d\d \S+ scale:\s*{_TIME}\s+vs\s+{_TIME}")
-_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+_SECOND = 1
+_MINUTE = 60 * _SECOND
+_HOUR = 60 * _MINUTE
+_DAY = 24 * _HOUR
+_SECONDS = {"s": _SECOND, "m": _MINUTE, "h": _HOUR, "d": _DAY}
 
 
 def compared(line: str) -> bool:

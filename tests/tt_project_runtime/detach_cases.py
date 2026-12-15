@@ -4733,6 +4733,7 @@ def test_scale_check_challenges_measurement_workers_before_fanout(env):
         ("work", "Read the saved results", False),
         ("code", "Run tests.\ncells: unit, smoke", False),
         ("review", "Review the change.\ncells: unit, smoke", False),
+        ("question", "Compare the saved outputs.\ncells: unit, smoke", False),
     ):
         tid = p.db.add_task("compare", spec, kind=kind)
         task = p.db.task(tid)
@@ -4769,7 +4770,10 @@ def test_scale_check_follows_a_lost_measurement_worker_through_dispatch(env, tmp
 
 
 def test_scale_check_needs_two_estimates_a_probe_and_a_decision():
+    from ttp import jobscale
     from ttp.jobscale import compared
+    for env in ({}, {jobscale.ENV: ""}, {jobscale.ENV: "one", "TTP_RUN_DIR": "two"}):
+        assert not jobscale.needs_measurement_cost_comparison(env)
     assert compared("09:13:46 PST scale: 30s vs 26h | compare cached tensors | widen on a mismatch")
     assert compared("19:15:03 +03 scale: 0.5m vs 30s | one unit | stop here")
     for bad in ("later", "0s vs 1d | probe | stop", "1h vs 5m | probe | stop",
