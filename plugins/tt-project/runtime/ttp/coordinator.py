@@ -7183,6 +7183,15 @@ def _restriction_items(charter: str) -> list[tuple[str, str, int]]:
     return out
 
 
+def _scoped_item_numbers(items: list[tuple[str, str, int]]) -> set[int]:
+    """The numbers of the `_restriction_items` rows that are scoped exceptions (SCOPED_EXCEPTION), whole."""
+    whole: dict[int, str] = {}
+    for x, _, n in items:
+        whole[n] = whole.get(n, "") + " " + _loose(x)
+    head, tail = (_loose(x) for x in (SCOPED_EXCEPTION.split("{clause}")[0], SCOPED_EXCEPTION.split("{section}")[1]))
+    return {n for n, t in whole.items() if t.lstrip().startswith(head) and tail in t}
+
+
 def restriction_pairs(charter: str) -> list[dict]:
     """Model-free lint: pairs of Restrictions items, across every Restrictions section, where one has
     a word that bans (_BAN_RE) and the other one that permits (_PERMIT_RE), about the same thing
@@ -7192,11 +7201,7 @@ def restriction_pairs(charter: str) -> list[dict]:
     that names its own exception (_OWN_EXCEPTION_RE). A scoped exception (SCOPED_EXCEPTION) is never the
     permitting side: its scope was checked when it was added (_scoped_exception)."""
     items = _restriction_items(charter)
-    whole: dict[int, str] = {}
-    for x, _, n in items:
-        whole[n] = whole.get(n, "") + " " + _loose(x)
-    head, tail = (_loose(x) for x in (SCOPED_EXCEPTION.split("{clause}")[0], SCOPED_EXCEPTION.split("{section}")[1]))
-    scoped = {n for n, t in whole.items() if t.lstrip().startswith(head) and tail in t}
+    scoped = _scoped_item_numbers(items)
     out, seen = [], set()
     permits = [x for x in items if _PERMIT_RE.search(x[0]) and x[2] not in scoped]
     for f, fsec, fn in items:
@@ -7626,10 +7631,9 @@ def _excepted_item(charter: str, clause: str) -> tuple[str, str] | None:
     """The standing Restrictions ban (item, section) whose text has `clause` (an `excepts`), or None."""
     want = _loose(restriction_source.bare(clause))
     want = want if len(want.split()) >= 3 else ""   # a clause, not a word every ban has
-    mark = _loose(SCOPED_EXCEPTION.split("{clause}")[0])
     rows = _restriction_items(charter)
-    scoped = {n for s, _, n in rows if _loose(s).startswith(mark)}   # an exception is no ban to narrow
-    rows = [r for r in rows if r[2] not in scoped]                   # in any of its sentences
+    scoped = _scoped_item_numbers(rows)   # an exception is no ban to narrow, in any of its sentences
+    rows = [r for r in rows if r[2] not in scoped]
     found = [(s, sec) for s, sec, _ in rows if want and want in _loose(restriction_source.bare(s))
              and _BAN_RE.search(s)]
     # The ban itself before an item that only quotes it (an older exception "to 'Never ...': box-a may ...")

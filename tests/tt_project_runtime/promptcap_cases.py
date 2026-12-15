@@ -274,38 +274,42 @@ def test_final_cuts_weighs_the_whole_prompt_and_is_empty_within_the_cap(env):
 
 
 def test_each_banned_clause_an_exception_narrows_is_printed_once_and_each_exception_cites_its_ids(env):
-    """The charter stores a scoped exception once per ban it narrows; the BINDING block quotes each such ban
-    once, with an id, and prints each exception once, where its first copy stood, citing the ids of its bans
-    (a ban stored twice for it, in one section, is cited once). The other items keep their text and order."""
+    """The charter stores a scoped exception once per ban it narrows; the BINDING block states each such ban
+    once: on its own item when that item is exactly the ban, else in a list, either way under an id. Each
+    exception is printed once, where its first copy stood, citing the ids of its bans (a ban stored twice for
+    it is cited once; a ban two exceptions narrow keeps one id). The other items keep their text and order."""
     from ttp.coordinator import SCOPED_EXCEPTION
     from ttp.prompts import restrictions_block
     p = make(env)
     sec = ["Restrictions", "Restrictions (added 2026-01-02, turn 5.0)"]   # a dated section names itself in parentheses
     bans = [f"Never touch box {i} (rule {i})." for i in range(9)]
-    items = [f"- {b} (user msg #{10 + i})" for i, b in enumerate(bans)]
+    items = [f"- {b} (user msg #{10 + i})" if i < 6 else f"- {b} Keep it tidy. (user msg #{10 + i})"
+             for i, b in enumerate(bans)]   # a ban that is a whole item, and one that is a sentence of an item
 
     def stored(text, pairs):
         return ["- " + SCOPED_EXCEPTION.format(clause=bans[i], section=sec[i % 2]) + text for i in pairs]
 
     soak = "Exception (user msg #4): the nightly soak may use every box for one hour. " + "x" * 400 + " (user msg #4)"
-    solo = "Exception (user msg #5): the audit may read box 7. (user msg #5)"
-    body = "\n".join(items[:3] + stored(soak, [0, 1, 1, 2, 3, 4, 5, 6, 8])[:4]
-                    + ["- Keep content generic: no hostnames. (user msg #2)"] + stored(soak, [0, 1, 1, 2, 3, 4, 5, 6, 8])[4:]
-                    + stored(solo, [7]) + items[3:])
+    solo = "Exception (user msg #5): the audit may read boxes 0 and 7. (user msg #5)"
+    cites = stored(soak, [0, 1, 1, 2, 3, 4, 5, 6, 8])
+    body = "\n".join(items[:3] + cites[:4] + ["- Keep content generic: no hostnames. (user msg #2)"] + cites[4:]
+                    + stored(solo, [7, 0]) + items[3:])
     p.charter_path.write_text("# demo\n\n## Restrictions\n" + body + "\n")
     block = restrictions_block(p)
+    lines = block.split("\n")
     assert block.count(soak) == 1 and block.count(solo) == 1
     ids = {}
-    for i in range(9):   # each ban quoted once, as an id'd line, in the section its exception named
-        legend = [x for x in block.split("\n") if x.endswith(f'"{bans[i]}" ({sec[i % 2]})') and x.startswith("- [B")]
-        assert len(legend) == 1, (i, legend)
-        ids[i] = legend[0].split()[1]
-        assert block.count(f'"{bans[i]}"') == 1 and f"- {bans[i]} (user msg #" in block   # its own item stays
-    lines = block.split("\n")
-    first = lines.index(items[2]) + 1
+    for i, b in enumerate(bans):   # a whole-item ban is stated once, with its id; a sentence of an item is listed too
+        assert block.count(b) == (1 if i < 6 else 2), (i, block.count(b))
+        line = next(x for x in lines if x.startswith("- [B") and b in x)
+        assert (f'"{b}" ({sec[i % 2]})' in line) == (i >= 6), line
+        ids[i] = line.split()[1]
+    assert len(set(ids.values())) == 9
+    tagged = lambda i: f"- {ids[i]} " + items[i][2:] if i < 6 else items[i]
+    first = lines.index(tagged(2)) + 1
     assert lines[first] == f"- Exception to {', '.join(ids[i] for i in (0, 1, 2, 3, 4, 5, 6, 8))}: {soak}"
     assert lines[first + 1:] == ["- Keep content generic: no hostnames. (user msg #2)",
-                                 f"- Exception to {ids[7]}: {solo}"] + items[3:]
+                                 f"- Exception to {ids[7]}, {ids[0]}: {solo}"] + [tagged(i) for i in range(3, 9)]
     assert len(body) - len(block) > 7 * len(soak)   # the 8 extra stored copies of soak are gone
 
 
