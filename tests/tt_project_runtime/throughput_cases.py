@@ -2171,10 +2171,11 @@ def test_throughput_classes_a_wait_from_the_cap_and_ready_state_kept_at_its_star
         assert f"classes: 1 {cls.replace('_', ' ')}" in txt, (cls, txt)
 
 
-def test_throughput_plan_never_raises_the_slots_for_a_wait_held_above_them(env):
+def test_throughput_plan_never_raises_the_slots_for_a_wait_held_above_them(env, monkeypatch):
     """A wait held by the provider's window or the machine's workers is capacity contention, but free project
     slots mean a raise of budget.max_parallel_workers cannot help; a wait at the project's own cap still raises."""
     from ttp import throughput
+    monkeypatch.setattr(throughput, "cpu_free", lambda: (True, ""))   # the host's real load must not decide it
     p = make(env)
     now = time.time()
     p.set_config("budget.max_parallel_workers", 2)
