@@ -50094,7 +50094,9 @@ def test_the_case_name_collision_check_sees_duplicate_top_level_names_and_file_c
     one.write_text("shared = 1\n")
     two.write_text("def shared():\n    pass\n")
     assert _case_name_collisions([one, two]) == {"shared": {"one_cases.py", "two_cases.py"}}
-    one.write_text("unique = 1\n")
+    modified = one.stat().st_mtime_ns
+    one.write_text("unique = 1\n")   # same length, with the timestamp restored: content still changes
+    os.utime(one, ns=(modified, modified))
     assert _case_name_collisions([one, two]) == {}
 
 

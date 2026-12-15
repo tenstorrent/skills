@@ -84,15 +84,14 @@ from pathlib import Path
 import pytest
 
 @functools.lru_cache(maxsize=256)
-def _source_tree_at(path: Path, mtime_ns: int, size: int, feature_version):
-    return ast.parse(path.read_text(encoding="utf-8"), str(path), feature_version=feature_version)
+def _source_tree_for(source: str, filename: str, feature_version):
+    return ast.parse(source, filename, feature_version=feature_version)
 
 
 def source_tree(path, feature_version=None):
-    """A read-only AST shared by source scans; file changes invalidate its cache entry."""
+    """A read-only AST shared by source scans, keyed by the source's current content."""
     path = Path(path)
-    stat = path.stat()
-    return _source_tree_at(path, stat.st_mtime_ns, stat.st_size, feature_version)
+    return _source_tree_for(path.read_text(encoding="utf-8"), str(path), feature_version)
 
 
 MIN_ITEMS = 50
