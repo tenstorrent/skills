@@ -5643,7 +5643,7 @@ def _reexec_retry_released(run, pid, p):
     take them again, nor once it takes them and parks: another process can take both, and none of its
     descriptors still refers to them while it waits."""
     from ttp import checkcap, locks, testslots
-    assert _wait_for(lambda: (run / "retry-waiting").exists())
+    assert _wait_while_alive(pid, lambda: (run / "retry-waiting").exists())
     paths = [*testslots.lane_paths(p.name, None, None), *checkcap.all_paths(1)]
     held = {os.path.realpath(x) for x in paths}
     fds = [os.path.realpath(f"/proc/{pid}/fd/{fd}") for fd in os.listdir(f"/proc/{pid}/fd")]
@@ -5668,6 +5668,12 @@ def _reexec_check_command(tmp_path, scenario, ran, fds):
     return ["sh", "-c", f"echo x >> {ran}; ls -l /proc/$$/fd > {fds} 2>&1; true"], False
 
 
+def _wait_while_alive(pid, pred, timeout=600.0) -> bool:
+    """`pred`, waited on for as long as the detached checks `pid` live: their start and re-exec take as long
+    as a loaded host makes them, so only the process ending (or a bound far past any load) fails the wait."""
+    return _wait_for(lambda: pred() or _gone_pid(pid), timeout) and pred()
+
+
 def _reexec_holders(scenario, monkeypatch, checkcap, testslots):
     if scenario != "parked":
         return [checkcap.acquire("other")]
@@ -5690,7 +5696,7 @@ def _park_reexec(run, pid, p, held, go=None):
             return json.loads((run / cli.CHECKS_SLOT_WAIT).read_text()).get("parked")
         except (OSError, ValueError):   # between its waits
             return False
-    assert _wait_for(parked)
+    assert _wait_while_alive(pid, parked)
     lane_probe = locks.try_take(testslots.lane_paths(p.name, None, None), "lane probe")
     slot_probe = locks.try_take(checkcap.all_paths(1), "slot probe")
     assert lane_probe is not None and slot_probe is not None, "a parked re-exec holds no lane or host slot"
@@ -5822,13 +5828,13 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
         if scenario in ("startup-failure", "granted-startup-failure", "cleanup-failure"):
             monkeypatch.setenv("TTP_TASK", "7")   # re-entry must not join its own first registration
         pid = _detached_checks(run, capsys, *command)
-        assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
+        assert _wait_while_alive(pid, lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
         selected = _reexec_selected_runtime(rt, scenario, run, pid)
-        assert _wait_for(lambda: "re-executing with it" in (run / "checks.log").read_text())
+        assert _wait_while_alive(pid, lambda: "re-executing with it" in (run / "checks.log").read_text())
         if scenario == "deleted-cwd":
             _reexec_without_cwd(monkeypatch, tmp_path, repo)
         if scenario != "persistent-startup-failure":
-            assert _wait_for(lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
+            assert _wait_while_alive(pid, lambda: (run / cli.CHECKS_SLOT_WAIT).exists())
             assert json.loads((run / "checks.pid").read_text())["pid"] == pid and not (run / cli.CHECKS_RC).exists()
             assert "holding no checks lane or host-wide checks slot" in (run / "checks.log").read_text()
             waited = json.loads((run / cli.CHECKS_SLOT_WAIT).read_text())
@@ -5839,7 +5845,7 @@ def test_a_real_detached_checks_child_reexecutes_through_its_launcher_and_still_
                 pathlib.Path(command[0]).unlink()   # this OSError is after checks.running, in the check itself
         _reexec_free_holders(scenario, run, pid, p, held)
         held = []
-        assert _wait_for(lambda: (run / cli.CHECKS_RC).exists())
+        assert _wait_while_alive(pid, lambda: (run / cli.CHECKS_RC).exists())
         want = {"cleanup-failure": "75", "persistent-startup-failure": "75", "removed-runtime": "1", "check-oserror": "1"}.get(scenario, "0")
         assert (run / cli.CHECKS_RC).read_text().strip() == want, {x.name: x.read_text(errors="replace")[-1500:] for x in run.iterdir() if x.is_file() and x.name.startswith("checks")}
         assert ran.exists() is (want == "0")

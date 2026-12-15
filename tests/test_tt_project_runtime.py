@@ -4770,7 +4770,6 @@ def test_say_on_a_database_locked_past_its_retries_exits_75_without_a_traceback(
 
 def test_every_db_connection_waits_for_a_busy_database(env, tmp_path):
     """No code path opens the project database without a busy timeout, and it runs in WAL mode."""
-    import ast
     from ttp import db as dbm
     d = dbm.DB(tmp_path / "x.db")
     assert d.conn.execute("PRAGMA busy_timeout").fetchone()[0] >= 1000
@@ -10670,7 +10669,6 @@ def test_upgrade_refuses_when_a_lost_runtime_file_cannot_be_restored(env, monkey
 
 def _drop_top_level(path, name):
     """`path` without the top-level definition of `name`, plus an unrelated local edit."""
-    import ast
     src = path.read_text()
     node = next(n for n in ast.parse(src).body if name in {getattr(n, "name", None)}
                 | {getattr(t, "id", None) for t in getattr(n, "targets", [])})
@@ -24823,7 +24821,7 @@ def test_a_long_tick_tells_both_watchdogs_it_still_moves(env, monkeypatch):
     d = dm.Daemon(p.base)
     d._notify = addr
     # The tick's steps, read from the daemon itself, so a new step needs no change here.
-    import ast, inspect, textwrap
+    import inspect, textwrap
     tick_src = ast.parse(textwrap.dedent(inspect.getsource(dm.Daemon.tick)))
     loop_steps = [e.attr for n in ast.walk(tick_src) if isinstance(n, ast.For) and isinstance(n.iter, ast.Tuple)
                   for e in n.iter.elts if isinstance(e, ast.Attribute)]
@@ -28473,7 +28471,6 @@ def test_ttp_checks_keeps_a_bounded_record_of_passes(env, tmp_path, monkeypatch)
 def test_the_push_never_reads_the_recorded_passes_of_ttp_checks():
     """Only `ttp push --own` (the task's own branch) may reuse a `ttp checks` pass: the push to the
     push branch and the push queue never read one."""
-    import ast
     for name in ("push.py", "batch.py"):
         src = (RUNTIME / "ttp" / name).read_text()
         assert "CHECK_PASSES" not in src.replace("(cli.CHECK_PASSES)", ""), name
@@ -44440,7 +44437,6 @@ def _ttp_sources() -> list[tuple[str, pathlib.Path]]:
 def _sibling_imports(name: str, path: pathlib.Path, tree) -> tuple[dict, list]:
     """For one ttp module: {local name: sibling module} for its `from . import x` (anywhere in the
     file), and [(lineno, sibling module, attr)] for each `from .x import attr`."""
-    import ast
     aliases, froms = {}, []
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -44451,7 +44447,6 @@ def _sibling_imports(name: str, path: pathlib.Path, tree) -> tuple[dict, list]:
 
 
 def _imported_modules(name: str, path: pathlib.Path, node) -> tuple[dict, list]:
-    import ast
     import importlib.util
     pkg = name if path.name == "__init__.py" else name.rpartition(".")[0]
     aliases, froms = {}, []
@@ -44473,7 +44468,6 @@ def _module_attribute_refs(name: str, path: pathlib.Path, tree) -> list[tuple[in
     """[(lineno, local name, sibling module, attr)] for each `x.attr` where x names a sibling module in
     that scope: a function's own imports and local names (a parameter or variable called like a
     module) shadow the enclosing scope's."""
-    import ast
     scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
     out = []
 
@@ -50047,7 +50041,6 @@ _CASES = pathlib.Path(__file__).resolve().parent / "tt_project_runtime"
 
 
 def _include_cases(area: str) -> None:
-    import ast
     import hashlib
     import marshal
     path = _CASES / f"{area}_cases.py"
