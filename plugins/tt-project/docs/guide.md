@@ -5097,8 +5097,9 @@ Workers can read Slack links you paste, using your Slack connector if you have o
   - The watcher never takes a slow link for a dead one. `ttp bridge watch` (every 30 s) checks each box's
     forwarded ports in one login. Its probe's time limit is five times the slowest of the last eight
     check logins' round trips, within `health.probe_floor_s` (6) and `health.probe_cap_s` (30) seconds.
-    A session is restarted only after `health.misses` (3, at least 2) checks in a row failed, never on one; an
-    answering check starts the count over. A box that cannot be reached counts the same way. A session
+    Each forward must return a valid SSH banner, not merely accept a connection. A session is restarted only
+    after one forward fails `health.misses` (3, at least 2) checks in a row, never on one; an answering check
+    starts that forward's count over. A box that cannot be reached counts the same way. A session
     whose ssh moved more than a keepalive's bytes in the last `health.active_s` (60) seconds is never
     restarted: the watcher reads the ssh process's byte count (Linux `/proc`, macOS `nettop`; unknown counts
     as moving), and the box-side cleanup (the relay's too) leaves a session whose established connections
@@ -5107,7 +5108,9 @@ Workers can read Slack links you paste, using your Slack connector if you have o
     cleanup works as before). The first sample of a new ssh counts as moving, so recovery after a network change
     can take up to a minute.
     Each restart is one JSON line in `bridge-restarts.log` (time, service, box, reason, round trip seen,
-    probe limit), and `ttp bridge status` shows the restarts of the last hour with the latest reason.
+    probe limit), and `ttp bridge status` shows the restarts of the last hour with the latest reason. Its
+    per-forward banner state distinguishes a tunnel failure from `far side unreachable from the bridge`;
+    an indeterminate destination probe is reported as unknown rather than either failure.
   - Bridge sessions and kept tunnels wait a random 0-60 s before ssh on each restart by launchd or
     systemd, so many reconnecting after a wake do not trip the host's sshd `MaxStartups`; the start
     that installs or restarts one does not wait. `ttp setup` and the upgrade add the wait to

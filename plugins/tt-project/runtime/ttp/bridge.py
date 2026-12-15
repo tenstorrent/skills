@@ -796,11 +796,16 @@ def refresh_checked(platform: str | None = None, path: Path | None = None,
     return out, rc
 
 
+def _banner_read(timeout: int | str) -> str:
+    """Bash for a bounded SSH identification read from descriptor 3."""
+    return (f"IFS= read -r -t {timeout} -n 255 b <&3; case \"$b\" in SSH-2.0-*|SSH-1.99-*) "
+            "printf %s \"$b\";; *) exit 1;; esac")
+
+
 def port_probe(port: int | str, timeout: int | str = 10) -> str:
     """On a box, classify one loopback forward by its SSH banner, not merely a TCP connection."""
-    return ("( b=$(bash -c 'exec 3<>/dev/tcp/127.0.0.1/$1 || exit 7; "
-            "IFS= read -r -t $2 -n 255 b <&3; case \"$b\" in SSH-2.0-*|SSH-1.99-*) "
-            f"printf %s \"$b\";; *) exit 1;; esac' _ {port} {timeout} 2>/dev/null); rc=$?; "
+    return ("( b=$(bash -c 'exec 3<>/dev/tcp/127.0.0.1/$1 || exit 7; " + _banner_read("$2") +
+            f"' _ {port} {timeout} 2>/dev/null); rc=$?; "
             f"if [ -n \"$b\" ]; then echo \"up {port}\"; elif [ $rc = 7 ]; then echo \"none {port}\"; "
             f"else echo \"down {port}\"; fi )")
 
@@ -825,7 +830,7 @@ def probe_script(cfg: dict, box: str) -> str:
 
 
 def parse_probe(text: str) -> dict:
-    out: dict = {"block": False, "agents": {}, "ports": {}, "other_files": []}
+    out: dict = {"block": False, "agents": {}, "ports": {}, "port_state": {}, "other_files": []}
     for ln in text.splitlines():
         w = ln.split()
         if w[:1] == ["block"]:
@@ -834,8 +839,10 @@ def parse_probe(text: str) -> dict:
             out["agents"][w[1]] = {"up": w[2] == "up", "keys": int(w[3]) if w[3].isdigit() else 0}
         elif w[:1] == ["port"] and len(w) == 3 and w[1].isdigit():
             out["ports"][int(w[1])] = w[2] == "up"
+            out["port_state"][int(w[1])] = w[2] if w[2] in ("up", "down", "none") else "unknown"
         elif len(w) == 2 and w[0] in ("up", "down", "none") and w[1].isdigit():
             out["ports"][int(w[1])] = w[0] == "up"
+            out["port_state"][int(w[1])] = w[0]
         elif w[:2] == ["file", "other"]:
             out["other_files"].append(" ".join(w[2:]))
     return out
@@ -895,10 +902,15 @@ def status(cfg: dict, boxes: list[str], platform: str | None = None, deep: bool 
             ag = p["agents"].get(an, {"up": False, "keys": 0})
             ports = []
             for h in a["forward"]:
-                if p["ports"].get(h["port"]):
+                probe = p["port_state"].get(h["port"], "unknown")
+                if probe == "up":
                     state = "SSH banner ok"
+                elif probe == "unknown":
+                    state = "SSH banner unknown (box probe did not report)"
                 else:
-                    why = "tunnel down" if bridge_watch.dest_answers(h) else "far side unreachable from the bridge"
+                    far = bridge_watch.dest_state(h)
+                    why = {"up": "tunnel down", "no banner": "far side unreachable from the bridge",
+                           "unreachable": "far side unreachable from the bridge"}.get(far, "far-side probe timed out")
                     state = f"no SSH banner ({why})"
                 ports.append(f"{h['name']}:{h['port']} {state}")
             ok = svc == "running" and ag["up"] and ag["keys"] > 0 and all(p["ports"].get(h["port"]) for h in a["forward"])

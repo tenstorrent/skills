@@ -118,19 +118,23 @@ def _net_stamp(platform: str) -> float:
     return m
 
 
-def dest_answers(h: dict) -> bool:
-    """A forward's target answers (on port 22 unless "to" names another) from this computer, by the route the
-    relay itself takes (its name resolution is bounded: a destination whose name hangs a lookup here
-    is never waited on)."""
+def dest_state(h: dict) -> str:
+    """The target's SSH banner state by the relay's route; a timeout is unknown, not proof it is down."""
     from . import bridge_relay
     try:
         s = bridge_relay.bound_connect(h["target"], h["interface"], h.get("to", 22), timeout=5)
         try:
-            return bridge_relay.banner_ok(s)
+            return "up" if bridge_relay.banner_ok(s) else "no banner"
         finally:
             s.close()
+    except TimeoutError:
+        return "unknown"
     except (OSError, ValueError):
-        return False
+        return "unreachable"
+
+
+def dest_answers(h: dict) -> bool:
+    return dest_state(h) == "up"
 
 
 def dest_resolves(h: dict) -> bool:
@@ -426,7 +430,7 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
         # a port with no listener is dead whatever its target does; one that connects but sends no banner may be a
         # live forward whose target is off: its targets are asked all at once
         ask = [(t["service"], p, t["dests"][p]) for t in mine if t.get("dests") for p in t["ports"]
-               if p in down and (t["service"], p) not in unresolved]
+               if p in (down | none) and (t["service"], p) not in unresolved]
         with ThreadPoolExecutor(max(1, len(ask))) as ex:
             answers = dict(zip([a[:2] for a in ask], ex.map(dest_answers, [a[2] for a in ask])))
         answers.update({sp: False for sp in unresolved})   # never asked: its name does not resolve here
@@ -436,7 +440,7 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
             was_off = set(off.get(t["service"], []))
             dead = [p for p in t["ports"] if p in none or p in down]
             f = fails.get(t["service"])
-            bad = [p for p in dead if p in none or answers[t["service"], p]] if t.get("dests") else dead
+            bad = [p for p in dead if answers[t["service"], p]] if t.get("dests") else dead
             gone = [p for p in dead if p not in bad]   # the forward is up; its destination does not answer
             owed = [p for p in bad if p in was_off]    # its one restart is owed: kept marked until it runs
             if gone and [p for p in off.get(t["service"], []) if p not in owed] != gone:
@@ -444,6 +448,7 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
                            "from the bridge; nothing restarted")
             off[t["service"]] = [p for p in t["ports"] if p in gone or p in owed]
             if not bad:
+                miss.pop(t["service"], None)
                 if gone:
                     continue
                 if f:
@@ -477,12 +482,24 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
             # a slow link fails a check now and then: only several in a row, with no bytes moving on the
             # session's ssh, make a dead forward (the byte count is sampled on every miss, so it has a baseline)
             m = miss.setdefault(t["service"], {"n": 0})
-            m["n"] += 1
-            busy = moving(t, platform, now, st, pol)
-            if m["n"] < pol["misses"]:
-                out.append(f"{t['service']}: port {', '.join(map(str, bad))} on {box} did not answer "
-                           f"(miss {m['n']} of {pol['misses']}); not restarted")
+            if "ports" not in m:   # a service-wide count written by an older watch seeds the currently bad ports
+                m["ports"] = {str(p): m.get("n", 0) for p in bad}
+            counts = m["ports"]
+            for p in t["ports"]:
+                if p in bad:
+                    counts[str(p)] = counts.get(str(p), 0) + 1
+                else:
+                    counts.pop(str(p), None)
+            m["n"] = max(counts.get(str(p), 0) for p in bad)
+            early = [p for p in bad if counts[str(p)] < pol["misses"]]
+            if early:
+                n = max(counts[str(p)] for p in early)
+                out.append(f"{t['service']}: port {', '.join(map(str, early))} on {box} did not answer "
+                           f"(miss {n} of {pol['misses']}); not restarted")
+            bad = [p for p in bad if counts[str(p)] >= pol["misses"]]
+            if not bad:
                 continue
+            busy = moving(t, platform, now, st, pol)
             if busy:
                 if not m.get("kept"):
                     m["kept"] = True
