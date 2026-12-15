@@ -158,7 +158,9 @@ def test_a_remote_landing_is_refreshed_before_a_named_commit_is_judged(env, monk
     assert claimcheck.check(p, text) == (text, [], 0)
     _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
     act = {"type": "reply", "text": text}
-    fetched = claimcheck.prerun(p, [act])   # before the finish transaction
+    acts = [act, {"type": "notify", "text": text}, {"type": "noop", "why": "no model prefetch evidence"}]
+    fetched = claimcheck.prerun(p, acts)   # before the finish transaction
+    assert all("_fetched" not in a for a in acts)
     with p.db.tx():
         coord.apply(p, [act], fetched=fetched)
     assert p.db.one("SELECT text FROM messages WHERE direction='out'")
@@ -1306,6 +1308,20 @@ def test_a_note_to_another_project_whose_landed_claim_does_not_check_out_is_refu
     assert e.value.code == cli.REFUSED_RC and not sent, err
     assert f"this project cannot check it ({head[:12]}: " in err and "marked" not in err, err
     assert not (tmp_path / "progress.md").exists()
+
+
+def test_the_writeup_claim_check_uses_a_bounded_fetch_cache(env, monkeypatch, tmp_path):
+    """The write-up's real claim-check path gives all its commit judgements one network budget."""
+    from ttp import claimcheck, pushclaim, writeup
+    p = make(env)
+    seen = []
+    monkeypatch.setattr(claimcheck, "_judge", lambda *a: seen.append(a[-1]) or ("ok", "checked"))
+    runner = lambda *a: {"result": "The first fix landed. The second fix landed."}
+    row = writeup.write(p, p.config(), {"id": 1, "title": "write", "spec": "s"}, {},
+                        {"id": 2}, "done", "the answer", tmp_path, runner=runner, binary="claude")
+    assert row["ok"] and len(seen) == 2
+    assert all(isinstance(c.get(pushclaim.Budget.KEY), pushclaim.Budget) for c in seen)
+    assert seen[0] is seen[1]
 
 
 def test_a_retired_memory_claim_is_moot_on_the_real_reply_path(env, monkeypatch):

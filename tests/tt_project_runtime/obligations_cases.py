@@ -347,6 +347,19 @@ def test_claim_expect_probe_miss_raises_claim_failed_once(env, monkeypatch):
     assert ob.get(p.db, n2[0].split()[1])["receipt"]
 
 
+def test_a_memory_subject_requires_an_expect_backed_claim(env):
+    """The coordinator entry point rejects a memory subject on a task-backed claim before posting it."""
+    from ttp import coordinator as coord, obligations as ob
+    p = make(env)
+    tid = p.db.add_task("work", "s")
+    claim = {"text": "the work holds", "task": tid, "memory": "fact-old"}
+    with pytest.raises(ValueError, match="memory.*expect"):
+        ob.check_claims([claim], p)
+    notes = coord.apply(p, [{"type": "reply", "chat": "c1", "text": "The work holds.", "claims": [claim]}])
+    assert any("memory" in n and "expect" in n for n in notes), notes
+    assert p.db.q("SELECT * FROM messages WHERE direction='out'") == []
+
+
 @pytest.mark.parametrize("ending", ["retired", "superseded"])
 @pytest.mark.parametrize("before_record", [False, True])
 def test_retired_and_superseded_memory_claims_resolve_as_moot(env, monkeypatch, ending, before_record):

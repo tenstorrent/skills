@@ -384,8 +384,10 @@ def check(p, text: str, claims: list | None = None, now: float | None = None,
     what its notify claimed. `fetched`: the push-branch tip prerun returned and the daemon passed
     directly to coordinator.apply; action keys never supply it."""
     now = time.time() if now is None else now
+    from . import pushclaim
     try:
-        false, unverified, fetches = [], 0, {"prefetched": fetched}   # pushclaim.PREFETCHED
+        false, unverified, fetches = [], 0, {
+            pushclaim.PREFETCHED: fetched, pushclaim.Budget.KEY: pushclaim.Budget()}
         for s in _checked_sentences(text):
             verb, cut_off = _verb(s), _reach(s)
             if not verb and not cut_off:
