@@ -809,10 +809,10 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         own = [ph for ph in rec.get("phrases") or [] if (rec.get("negated") or not _generic(ph, vocab))
                and ph not in kept]
         section = re.fullmatch(r"charter '[^']+' section replaced", rec.get("source") or "")
+        decision = re.fullmatch(r"memory \[decision-[^\]]+\] withdrawn", rec.get("source") or "")
         forget = not section and "explicit" in rec and bool(re.fullmatch(
             r"memory \[[^\]]+\] withdrawn", rec.get("source") or ""))
-        if section or forget:
-            own = [ph for ph in own if not _says(flat_charter, ph)]
+        live_charter = {ph for ph in own if (section or forget) and _says(flat_charter, ph)}
         if not own:
             continue
         stated = ""
@@ -838,7 +838,8 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         restated = {ph: name for ph in own if mem and ph not in stated_now
                     for name in sorted(n for n, flat in later.items() if _hit({"old": rec.get("old")}, flat, [ph]))[:1]}
         repeated = {ph: mid for ph in own if (mid := _repeated(said, ph, rec.get("at", 0), rec.get("old") or ""))}
-        cur = set(stated_now) | cites | {ph for ph, keys in held.items() if keys} | set(restated) | set(repeated)
+        cur = (set(stated_now) | cites | {ph for ph, keys in held.items() if keys} | set(restated)
+               | set(repeated) | live_charter)
         own.sort(key=lambda ph: ph in weak or ph in cur)   # a governing phrase first: a hit rests on it when it can
         skip = set(rec.get("skip") or ())
         mine = _own_decision(rec)
@@ -848,13 +849,16 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
                 continue
             ph = _hit(rec, flat, [x for x in own if x not in okd]) or _hit(rec, flat, [x for x in own if x in okd])
             if ph:
-                # Another live memory entry or prompt makes this current; a place does not corroborate itself.
-                if forget and any(k != key for k, flat in current if _says(flat, ph)):
-                    continue
+                old = rec.get("old") or ""
+                quoted_decision = decision and ('"' in old or "“" in old)
+                live_current = forget and any((k != key or quoted_decision) and _says(flat, ph)
+                                              for k, flat in current)
                 seen.add((rec["id"], key))
                 if key.startswith("file:"):
                     label += f":{_lineno(text, ph)}"
                 why = (f"still stated in {stated}: no action" if stated else
+                       "still stated in the live charter: no action" if ph in live_charter else
+                       "still stated in live memory or a live prompt: no action" if live_current else
                        f"still stated by {stated_now[ph]}: no action" if ph in stated_now else
                        f"repeated by user msg #{repeated[ph]} after it was retired: no action" if ph in repeated else
                        f"still stated by memory [{_holder(live, held[ph], rec, key)}]: no action"

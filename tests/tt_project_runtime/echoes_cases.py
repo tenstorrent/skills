@@ -1327,19 +1327,25 @@ def test_a_quote_moved_to_another_live_charter_section_is_no_echo_but_a_removed_
     copy = p.add_memory("Reminder: " + quote, kind="fact")
     assert coord.apply(p, [{"type": "charter_update", "section": "Policies", "replaces": "Policies",
                             "text": "Deployments follow the release checklist."}], turn=1) == []
-    hits = [h for h in echoes.scan(p) if h["label"] == f"memory [{copy.stem}]"]
+    rec = echoes.records(p)[0]
+    where = f"memory [{copy.stem}]"
+    hits = [h for h in echoes.scan(p) if h["label"] == where]
     digest = dict(coord.digest_parts(p, {}, [], [])[0]).get("retired_echoes", "")
     if moved:
         assert echoes._flat(quote) in echoes._flat(p.charter_path.read_text())
-        assert hits == [] and echoes.scan(p) == []
+        assert len(hits) == 1 and hits[0]["class"] == "advisory", hits
         assert digest == ""
+        assert echoes.acknowledge(p, rec["id"], where)
+        match = next(m for m in echoes.export(p)["matches"]
+                     if m["retirement"] == rec["id"] and m["where"] == where)
+        assert match["class"] == "acknowledged", match
     else:
         assert len(hits) == 1 and hits[0]["class"] == "directive", hits
-        assert f"memory [{copy.stem}]" in digest
+        assert where in digest
 
 
 def test_a_forgotten_decisions_quote_still_live_in_charter_memory_or_a_prompt_is_no_echo(env):
-    """Forgetting a decision note does not retire its quoted rule while live places still state it."""
+    """Forgetting a decision note does not retire its quoted rule while any one live place states it."""
     from ttp import coordinator as coord, echoes
     p = make(env)
     quote = "Use the amber release window for every deployment."
@@ -1349,9 +1355,10 @@ def test_a_forgotten_decisions_quote_still_live_in_charter_memory_or_a_prompt_is
 
     def scan_after_forget(live):
         p.db.set_kv(echoes.RETIRED_KEY, [])
-        p.charter_path.write_text("# demo\n\n## Goals\n" + (quote if live else "Ship safely.") + "\n")
-        prompt.write_text(original + ("\n" + quote if live else ""))
-        other = p.add_memory("Current rule: " + quote, kind="fact") if live else None
+        p.charter_path.write_text("# demo\n\n## Goals\n"
+                                  + (quote if live == "charter" else "Ship safely.") + "\n")
+        prompt.write_text(original + ("\n" + quote if live == "prompt" else ""))
+        other = p.add_memory("Current rule: " + quote, kind="fact") if live == "memory" else None
         old = p.add_memory('Coordinator note quoting "' + quote + '"', kind="decision")
         said = _echo_said(p, quote)
         assert coord.apply(p, [{"type": "memory_forget", "name": old.stem,
@@ -1359,15 +1366,16 @@ def test_a_forgotten_decisions_quote_still_live_in_charter_memory_or_a_prompt_is
                            user_turn=True, turn=1, messages=[said]) == []
         rec = echoes.records(p)[0]
         hits = [h for h in echoes.scan(p) if h["retirement"] == rec["id"]]
+        digest = dict(coord.digest_parts(p, {}, [], [])[0]).get("retired_echoes", "")
         if other:
             p.forget_memory(other.stem)
-        return rec, hits
+        return hits, digest
 
-    rec, hits = scan_after_forget(True)
-    assert hits == [], hits
-    digest = dict(coord.digest_parts(p, {}, [], [])[0]).get("retired_echoes", "")
-    assert digest == ""
-    rec, hits = scan_after_forget(False)
+    for live in ("charter", "memory", "prompt"):
+        hits, digest = scan_after_forget(live)
+        assert hits and {h["class"] for h in hits} == {"advisory"}, (live, hits)
+        assert digest == "", (live, digest)
+    hits, digest = scan_after_forget(None)
     assert [(h["label"], h["class"]) for h in hits] == [(f"task #{task} spec", "directive")], hits
 
 
