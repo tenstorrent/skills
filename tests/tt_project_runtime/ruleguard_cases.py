@@ -8,7 +8,9 @@ from __future__ import annotations
 RG_FAKE_SSH = '#!/bin/bash\necho "$@" >> "$FAKE_SLURM/ssh.log"\neval "${@: -1}"\n'
 RG_FAKE_SQUEUE = ('#!/bin/sh\necho "$@" >> "$FAKE_SLURM/squeue.log"\ncase "$*" in *" -j "*)\n'
                   '  [ -e "$FAKE_SLURM/jobs-timeout" ] && sleep 3\n'
-                  '  [ -e "$FAKE_SLURM/gone" ] && { echo "slurm_load_jobs error: Invalid job id specified" >&2; exit 1; }\n'
+                  '  [ -e "$FAKE_SLURM/gone" ] && { if [ -s "$FAKE_SLURM/gone" ]; then case "$3" in '
+                  '*"$(cat "$FAKE_SLURM/gone")"*) echo "slurm_load_jobs error: Invalid job id specified" >&2; exit 1 ;; esac; '
+                  'else echo "slurm_load_jobs error: Invalid job id specified" >&2; exit 1; fi; }\n'
                   '  [ -e "$FAKE_SLURM/jobs-broken" ] && { echo "slurm_load_jobs error: Unable to contact slurm controller" >&2; exit 1; }\n'
                   # the rows of jobs $3 (an array's tasks too) of the `id|user|state` file, in format $5
                   '  awk -F"|" -v j="$3" -v f="$5" \'BEGIN {n = split(j, ids, ",")} {i = $1; gsub(/[][]/, "", i); keep = 0; '
@@ -213,6 +215,11 @@ def test_slurm_nodes_refuses_scancel_of_another_users_job_and_node_state_updates
                 "scontrol update JobId=4412 NodeName=node8 State=DRAIN Reason=x"):
         assert "node's state" in _rg_deny(cmd, rule_home.work), cmd
     assert _rg_deny("scontrol show node node8", rule_home.work) is None
+    (rule_home.fake / "jobinfo").write_text(f"JobId=4412 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) "
+                                            "ExcNodeList=(null) Command=/bin/job.sh\n")
+    for cmd in ("scontrol update JobId=4412 NodeName=node8 State=DRAIN ReqNodeList=node1",
+                "scontrol update JobId=4412 Node=node8 State=DRAIN ReqNodeList=node1"):
+        assert "node's state" in _rg_deny(cmd, rule_home.work), cmd
     assert _rg_deny("scontrol update JobId=4412 TimeLimit=30", rule_home.work) is None
 
 
@@ -477,6 +484,14 @@ def test_slurm_nodes_multi_job_owner_read_is_batched(rule_home):
     reads = (rule_home.fake / "squeue.log").read_text().splitlines()
     assert len(reads) == 1
     assert "-j 77,78" in reads[0]
+
+
+def test_slurm_nodes_batch_read_keeps_a_live_foreign_job_with_an_ended_one(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "job").write_text("4412|someone-else|PENDING\n")
+    (rule_home.fake / "gone").write_text("7001")
+    why = _rg_deny("scancel 4412,7001", rule_home.work)
+    assert why and "4412" in why and "not all the caller's jobs" in why
 
 
 def test_slurm_nodes_resolves_literal_loop_job_ids(rule_home):

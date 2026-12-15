@@ -280,10 +280,13 @@ def _scontrol_key(arg: str, name: str) -> bool:
 
 
 def _scontrol_node_update(args: list[str]) -> bool:
-    """Whether a key names NodeName; an ambiguous prefix is a placement key only with a JobId."""
+    """Whether a key names NodeName; an ambiguous prefix is a placement key only without a node state."""
+    nodes = [a for a in args if _scontrol_key(a, "nodename")]
+    if any(a.split("=", 1)[0].lower() == "nodename" for a in nodes) or \
+            nodes and any(_scontrol_key(a, "state") for a in args):
+        return True
     has_job = any(_scontrol_key(a, "jobid") for a in args)
-    return any(_scontrol_key(a, "nodename") and (not has_job or not any(
-        _scontrol_key(a, key) for key in JOB_UPDATE_KEYS)) for a in args)
+    return any(not has_job or not any(_scontrol_key(a, key) for key in JOB_UPDATE_KEYS) for a in nodes)
 
 
 def _scontrol_args(args: list[str]) -> list[str]:
@@ -316,21 +319,39 @@ def _job_rows(job: str, fmt: str) -> str:
             f"case $e in *'Invalid job id'*) ;; *) echo \"${{e:-no stderr}}\" >&2; false ;; esac; }}; }}")
 
 
+def _jobs_rows(jobs: list[str], fmt: str) -> str:
+    """One batched queue read, with one section per job only when an ended id makes the batch invalid."""
+    read = f"squeue -h -j {shlex.quote(','.join(jobs))} -o {shlex.quote(fmt)}"
+    each = "; ".join(f"{'echo @@; ' if i else ''}{_job_rows(j, fmt)}" for i, j in enumerate(jobs))
+    return (f"{{ {read} 2>/dev/null || {{ e=$({read} 2>&1 >/dev/null); "
+            f"case $e in *'Invalid job id'*) {each} ;; *) echo \"${{e:-no stderr}}\" >&2; false ;; esac; }}; }}")
+
+
 def _refuse_foreign_jobs(prefix: list[str], jobs: list[str], pending: bool, env, cwd: str | None = None) -> str | None:
     """None only when the queue confirms every explicit target is the caller's job, and still PENDING when
     `pending` (a placement update); a job that ended has no holder and passes unless `pending`."""
     if not jobs or any(not re.fullmatch(r"\d+(?:_\d+)?", j) for j in jobs):
         return ("slurm_nodes (guards.slurm): a job id the guard cannot resolve must be written as a literal numeric "
                 "job id (for example, JobId=123), so the owner and state read can confirm every target")
-    script = f"id -un && echo @@ && {_job_rows(','.join(jobs), '%i|%u|%T')}"
+    script = f"id -un && echo @@ && {_jobs_rows(jobs, '%i|%u|%T')}"
     try:
-        me, (table,) = _identity_tables(_query(prefix, script, env, cwd), 1)
-        # a row that is not `id|user|state` fails the unpacking: a ValueError, so the read refuses
-        rows = [(re.sub(r"\[|\]", "", i), owner, state) for i, owner, state in (ln.split("|") for ln in table.splitlines())]
-        if any(not any(i == j or i.startswith(f"{j}_") for j in jobs) for i, _, _ in rows):
-            raise ValueError("the job read returned other jobs' rows")
+        output = _query(prefix, script, env, cwd)
+        sections = output.count("@@")
+        if sections == 1:
+            me, (table,) = _identity_tables(output, 1)
+            tables = [table] * len(jobs)
+        elif sections == len(jobs):
+            me, tables = _identity_tables(output, len(jobs))
+        else:
+            raise ValueError("the caller identity or answer sections could not be read")
         bad = []
-        for j in jobs:
+        for j, table in zip(jobs, tables):
+            # a row that is not `id|user|state` fails the unpacking: a ValueError, so the read refuses
+            rows = [(re.sub(r"\[|\]", "", i), owner, state)
+                    for i, owner, state in (ln.split("|") for ln in table.splitlines())]
+            allowed = jobs if sections == 1 else [j]
+            if any(not any(i == wanted or i.startswith(f"{wanted}_") for wanted in allowed) for i, _, _ in rows):
+                raise ValueError(f"the read of job {j} returned other jobs' rows")
             selected = [row for row in rows if row[0] == j or row[0].startswith(f"{j}_")]
             if (pending and not selected) or any(owner != me or (pending and state != "PENDING")
                                                 for _, owner, state in selected):
