@@ -5305,6 +5305,7 @@ def test_heal_unknown_clock_stays_paused_through_many_short_dark_wakes(env, monk
     ("ssh: connect to host 127.0.0.1 port 2247: Connection refused", "normal"),
     ("Connection to localhost port 2247 timed out", "normal"),
     ("kex_exchange_identification: read: Connection reset by peer 127.0.0.1 port 2247", "normal"),
+    ("Connection timed out during banner exchange\nConnection to 127.0.0.1 port 2247 timed out", "high"),
     ("user@127.0.0.1: Permission denied (publickey).", "high"),
     ("ssh: connect to host box-a.example port 22: Connection refused", "high"),
     ("chip 0 missing", "high"),

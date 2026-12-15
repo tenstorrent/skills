@@ -11078,14 +11078,10 @@ class Daemon:
         if not was or was.get("kind", "down") != kind:
             was = {"route": route, "kind": kind, "since": time.time()}
             db.set_kv(key, was)
-            if kind == "no_banner":
-                self.observe(source, f"schedule {name}: {schedrun.ROUTE_NO_BANNER_WHY} to {route} since "
-                                     f"{timefmt.short(was['since'], self.p)}; its runs wait for the route, no fix needed",
-                             "normal", whole=True)
-            else:
-                self.observe(source, f"schedule {name}: its route to {route} (an access bridge or tunnel) is down since "
-                                     f"{timefmt.short(was['since'], self.p)}; its runs wait for the route, no fix needed",
-                             "normal", whole=True)
+            what = (f"{schedrun.ROUTE_NO_BANNER_WHY} (route {route})" if kind == "no_banner" else
+                    f"its route to {route} (an access bridge or tunnel) is down")
+            self.observe(source, f"schedule {name}: {what} since {timefmt.short(was['since'], self.p)}; "
+                                 "its runs wait for the route, no fix needed", "normal", whole=True)
         graced = db.kv(watchgrace.KV + name) or {}
         if watchgrace.ERROR_KEY in graced:   # a could-not-run clock from before it starts afresh after it
             db.set_kv(watchgrace.KV + name, {k: v for k, v in graced.items() if k != watchgrace.ERROR_KEY})

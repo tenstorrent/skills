@@ -295,6 +295,12 @@ def shown(alias: str, rt: dict) -> str:
     return f"{alias} ({name})" if name and name != alias and not loopback(name) else alias
 
 
+def banner_silent(text: str) -> bool:
+    """ssh's output shows the connection was accepted and then sent no banner in time: a forward in front
+    of it is working, so only the far host's ssh or the forward's far side can be at fault."""
+    return "timed out during banner exchange" in (text or "").lower()
+
+
 def far_side(outputs: list[str]) -> bool:
     """A probe's ssh output shows its connection was made and then closed, reset or left silent."""
     return any(_FAR_SIDE.search(o or "") for o in outputs)

@@ -1667,10 +1667,10 @@ def _heal_observe(db: Any, fp: str, text: str, now: float, severity: str = "high
 
 def _via_tunnel(spec: dict, rc: int, out: str) -> bool:
     """An ssh connect failure (not a login or service one) through a loopback forward: the workstation's tunnel,
-    which reconnects by itself."""
-    from . import spillhealth   # checkspill imports this module, so not at the top
+    which reconnects by itself. A banner timeout (netwait.banner_silent) is not the tunnel."""
+    from . import netwait, spillhealth   # checkspill imports this module, so not at the top
     out = out or ""
-    return rc == ROUTE_RC and spillhealth._CONNECT.search(out) is not None and (
+    return rc == ROUTE_RC and spillhealth._CONNECT.search(out) is not None and not netwait.banner_silent(out) and (
         spillhealth._LOOP.search(out) is not None or bool(spec.get("host")) and spillhealth._loopback(spec["host"], out))
 
 
