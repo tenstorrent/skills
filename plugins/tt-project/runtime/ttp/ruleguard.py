@@ -425,10 +425,10 @@ def _starts_a_step(prog: str, args: list[str], prefix: list[str], call_envs: lis
 
 def _preempts(prefix: list[str], spec: dict, env, cwd: str | None = None) -> str | None:
     """The nodes where the job could start by stopping another user's lower-tier job, or None. A query
-    or a table that cannot be read refuses: the rule never guesses. The per-job read puts scontrol's output
-    option before `show job`, whose command form rejects a trailing output option."""
+    or a table that cannot be read refuses: the rule never guesses. Both reads put scontrol's global
+    options before `show`, the command form used by the Slurm examples."""
     q = shlex.quote
-    script = "id -un && echo @@ && scontrol -a show partition -o && echo @@ && squeue -a -h -t R -o '%N|%u|%P'"
+    script = "id -un && echo @@ && scontrol -a -o show partition && echo @@ && squeue -a -h -t R -o '%N|%u|%P'"
     if spec.get("job"):
         script += f" && echo @@ && scontrol -a -o show job {q(spec['job'])}"
     elif spec.get("script"):   # the batch script's own #SBATCH lines, where the command line leaves a choice open

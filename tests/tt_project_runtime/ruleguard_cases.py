@@ -558,7 +558,7 @@ def test_slurm_nodes_own_pending_update_reads_job_with_scontrol_options_first(ru
     (rule_home.fake / "bin" / "scontrol").write_text(
         '#!/bin/sh\necho "$@" >> "$FAKE_SLURM/scontrol.log"\n'
         'case "$*" in\n'
-        '  "-a show partition -o") cat "$FAKE_SLURM/partitions" ;;\n'
+        '  "-a -o show partition") cat "$FAKE_SLURM/partitions" ;;\n'
         '  "-a -o show job 77") cat "$FAKE_SLURM/jobinfo" ;;\n'
         '  *) echo "invalid option combination" >&2; exit 1 ;;\n'
         'esac\n')
@@ -567,7 +567,8 @@ def test_slurm_nodes_own_pending_update_reads_job_with_scontrol_options_first(ru
                 "ssh login 'scontrol update JobId=77 Exc=node1,node2,node4'"):
         out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(rule_home.work)})
         assert out is None, (cmd, out)
-    assert "-a -o show job 77" in (rule_home.fake / "scontrol.log").read_text()
+    log = (rule_home.fake / "scontrol.log").read_text().splitlines()
+    assert log == ["-a -o show partition", "-a -o show job 77"] * 2
 
 
 def test_slurm_nodes_refuses_scontrol_that_reads_its_commands_from_stdin(rule_home):
