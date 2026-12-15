@@ -8408,13 +8408,16 @@ def test_remote_command_start_records_the_original_admission_arrival(env, tmp_pa
 
 
 @pytest.mark.parametrize("relative", [False, True])
-def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_path, monkeypatch, relative):
+def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_path, monkeypatch, capsys, relative):
     """Repeated failures refresh one per-wrapper fact until its staged command starts."""
+    import types
     from ttp import machine_ledger, remotecheck
+    from ttp.daemon import Daemon
     real_attempt = remotecheck._attempt
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
     monkeypatch.chdir(repo)
-    machine_ledger.report(p.name, "check-host-a", "held", "an unrelated hold")
+    observer = Daemon(p.base)
+    observer._machine_condition({"machine": "check-host-a", "condition": "held"}, "an unrelated hold")
     wrap = repo / "missing-wrap" if relative else tmp_path / "missing-wrap"
     shown = "./missing-wrap" if relative else str(wrap)
     argv = ["--host", "check-host-a", "--wrap", json.dumps([shown]), "--spill", str(p.root), "--", "true"]
@@ -8427,13 +8430,18 @@ def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_
     assert len(conditions) == 2 and "spill wrapper" in conditions[key]["text"], conditions
     from ttp import checkspill, cli
     assert conditions[key]["seen_by"] == [p.name]
-    status = checkspill.limit_lines(p.name)
-    assert sum("checks_wrap_missing" not in line and "spill wrapper" in line for line in status) == 1, \
-        (status, p.name, p.root, conditions[key])
+    capsys.readouterr()
+    args = types.SimpleNamespace(dry_run=False, reap=False, target=None, gap=None, result="", passed=False,
+                                 cancel=None, settle=None, cmd=["status"], slot_status=False, json=False)
+    with pytest.raises(SystemExit) as exited:
+        cli._cmd_checks(args)
+    assert exited.value.code == 0
+    visible = capsys.readouterr().out
+    status = [line.strip() for line in visible.splitlines() if "spill wrapper" in line]
+    assert len(status) == 1 and "checks_wrap_missing" not in status[0], (visible, conditions[key])
     assert not any("spill wrapper" in line for line in checkspill.limit_lines("another-project")), \
         "another project does not inherit this project's wrapper diagnosis"
     assert shown in status[0] and "check-host-a" in status[0] and "checks.spill_wrap_cmd" in status[0], status
-    visible = cli.status_text(p)
     assert sum("spill wrapper" in line and shown in line for line in visible.splitlines()) == 1, visible
     limits = []
     monkeypatch.setattr(checkspill, "note_limit", lambda *a: limits.append(a))
@@ -8451,7 +8459,7 @@ def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_
     assert "checks_wrap_missing" not in machine_ledger.CONDITIONS
     assert not any(k.startswith("condition:check-host-a:checks_wrap_missing")
                    for k, line in machine_ledger.digest_items(p)), "informational facts assign no recovery work"
-    machine_ledger.report(p.name, "check-host-a", "held", cleared=True)
+    observer._machine_condition({"machine": "check-host-a", "condition": "held", "cleared": True}, "")
     from ttp import ttr
     assert ttr.down_now(p, time.time(), {"check-host-a"}) == {}
     stale = time.time() - machine_ledger.CONDITION_GONE_S - 10
