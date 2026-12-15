@@ -204,7 +204,7 @@ def test_ttp_said_finds_owner_agent_context_and_findings_only_in_agent_mode(env,
     assert lines[0].startswith(f"owner's agent #{finding} "), lines
     assert lines[1].startswith(f"owner's agent #{relayed} "), lines
     assert lines[2].startswith(f"#{own} "), lines
-    assert "task #7" not in lines and "task #8" not in lines, "record-bearing relayer text remains data"
+    assert not any("task #7" in line or "task #8" in line for line in lines), "record-bearing relayer text remains data"
 
     assert _ttp_said("nightly", "soak", "--json") == 0
     got = _json.loads(capsys.readouterr().out)
