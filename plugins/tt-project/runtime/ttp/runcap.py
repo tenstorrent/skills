@@ -9,7 +9,8 @@ stalled run, a waiting wake, a restart) all count; runs that never reached the m
 A run that handed off `waiting` on its own progress (unblock.classify_wait 'self': its detached checks, a
 batch or Slurm job, a planned window) is a step of one try, not a retry: it counts toward
 `chains.max_self_waits` (12) instead, so a task mid-gate is not blocked while a fix-and-recheck loop still
-ends; the idle rule and the task's budget bound it too.
+ends; a spec-change wake that hands the wait back is also part of that try but is not a self-wait.
+The idle rule and the task's budget bound it too.
 Progress is a hand-off of done or waiting, or a commit made inside the run (chaincap.code_commits).
 The task is blocked, and the coordinator gets one RUN_CAP_EVENT per requeue with a model-free summary:
 each run's tier, end, spend and what it handed off, and the last error. The coordinator decides (a new
@@ -72,12 +73,18 @@ def handoff(run: dict) -> dict:
         return {}
 
 
-def self_wait(run: dict) -> bool:
-    """Whether `run` handed back one try's wait: its own progress or a spec-change wake still waiting."""
+def spec_wait(run: dict) -> bool:
+    """Whether a spec-change wake handed the same wait back, rather than doing new work."""
     h = handoff(run)
     wake = load_result(run.get("note")).get("wake")
     reason = wake.get("reason") if isinstance(wake, dict) else None
-    return h.get("status") == "waiting" and (reason in waketier.JUDGE or unblock.classify_wait(h)[0] == "self")
+    return h.get("status") == "waiting" and reason in waketier.JUDGE
+
+
+def self_wait(run: dict) -> bool:
+    """Whether `run` handed off `waiting` on the task's own progress (its checks, job or window)."""
+    h = handoff(run)
+    return h.get("status") == "waiting" and unblock.classify_wait(h)[0] == "self"
 
 
 def committed(p, task: dict, run: dict) -> bool | None:
@@ -100,14 +107,15 @@ def idle(p, task: dict, run: dict) -> bool:
 
 def why(p, cfg: dict, task: dict, rows: list[dict]) -> str:
     most, nidle, nself = limits(cfg)
-    waits = sum(1 for r in rows if self_wait(r))
+    own_waits = sum(1 for r in rows if self_wait(r))
+    waits = own_waits + sum(1 for r in rows if spec_wait(r))
     tries = len(rows) - waits
     if most and tries >= most:
         also = f", not counting {waits} waits on its own checks, jobs or spec changes" if waits else ""
         return (f"it already ran {tries} times since its last explicit requeue{also} "
                 f"(chains.max_task_runs {most})")
-    if nself and waits >= nself:
-        return (f"it handed off {waits} waits on its own checks, jobs or spec changes since its last explicit requeue "
+    if nself and own_waits >= nself:
+        return (f"it handed off {own_waits} waits on its own checks or jobs since its last explicit requeue "
                 f"(chains.max_self_waits {nself})")
     tail = rows[-nidle:] if nidle else []
     if tail and len(tail) == nidle and all(idle(p, task, r) for r in tail):

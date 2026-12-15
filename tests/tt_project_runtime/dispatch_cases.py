@@ -3218,20 +3218,25 @@ def test_waits_on_a_tasks_own_checks_or_jobs_do_not_count_toward_its_run_cap(env
 
 
 def test_spec_change_wakes_handing_back_a_wait_count_as_waits_not_new_tries(env):
-    """A spec-change wake that returns to waiting is part of the same try even when its wait is external."""
+    """Spec-change rewaits are neither new tries nor self-waits; a later self-wait loop keeps its own cap."""
     from ttp import runcap
     p = make(env)
     tid = p.db.add_task("long wait", "s", kind="work", tier="light", origin="user")
     _ended_runs(p, tid, 1, handoff={"status": "failed", "summary": "first try"})
     handoff = {"status": "waiting", "wait_kind": "external", "retry_when": "probe-the-wait"}
-    _ended_runs(p, tid, 3, cost=0.1, handoff=handoff, note={"wake": {"reason": "spec_change"}})
+    _ended_runs(p, tid, 12, cost=0.1, handoff=handoff, note={"wake": {"reason": "spec_change"}})
     assert runcap.check(p, p.config(), p.db.task(tid)) == ""
     rows, _ = runcap.runs(p.db, tid)
-    assert sum(runcap.self_wait(r) for r in rows) == 3
+    assert sum(runcap.spec_wait(r) for r in rows) == 12
+    assert sum(runcap.self_wait(r) for r in rows) == 0
+    _ended_runs(p, tid, 1, cost=0.1, handoff=SELF_WAIT)
+    assert runcap.check(p, p.config(), p.db.task(tid)) == ""
+    _ended_runs(p, tid, 11, cost=0.1, handoff=SELF_WAIT)
+    assert "chains.max_self_waits 12" in runcap.check(p, p.config(), p.db.task(tid))
 
 
 def test_real_tries_and_external_waits_still_reach_the_run_cap_and_self_waits_have_their_own(env):
-    """Only waits on the task's own progress are left out: 4 real tries, or 4 waits on something outside
+    """Only own-progress and spec-change rewaits are left out: 4 real tries, or 4 waits on something outside
     the task (a lock, another task's landing), still block it; a loop of self-waits stops at
     chains.max_self_waits (0 turns that off), and the idle rule still sees the runs around them."""
     from ttp import dispatchguard, runcap
