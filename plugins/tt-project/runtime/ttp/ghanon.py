@@ -9,9 +9,9 @@ helpers off, no prompt). It never reads or prints a credential store.
 Anonymous calls are limited per IP (60 an hour), shared with every process on the host, so:
 - each answer is cached host-wide under the tt-project home (DIR, one file per URL): a PR 25 min, a
   sha-pinned read (check runs once all are done; comments and reviews per PR update time) 30 days, a 404 6 h;
-  an expired answer with an ETag is revalidated, and a 304 refreshes it without spending the call budget;
+  an expired answer with an ETag is revalidated, and a 304 refreshes it (still one call: anonymous 304s count);
 - the PR's head is resolved to a sha with `git ls-remote` (no API call), so its check runs are read by sha;
-- at most `cap` budgeted calls (`watchers.gh_anon_cap`, default 30) go out per rolling hour, and none while GitHub's
+- at most `cap` calls (`watchers.gh_anon_cap`, default 30) go out per rolling hour, and none while GitHub's
   own X-RateLimit-Remaining is FLOOR or less before its reset. A task run (TTP_TASK, TTP_TASK_ID or
   TTP_RUN_DIR set) stops at its share of the cap (`watchers.gh_anon_task_share`), so a polling task never
   spends what the daemon's pr-watch needs. Over either, an answer up to STALE_S old is
@@ -102,28 +102,17 @@ def _budget(d: Path, fn):
         os.close(lk)
 
 
-def _take(d: Path, cap: int) -> float | None:
-    """Reserve one call, returning its ticket for a free 304 response, or None when spent."""
-    def take(b: dict) -> float | None:
+def _take(d: Path, cap: int) -> bool:
+    """Reserve one call under the host cap and GitHub's own remaining count; False when spent."""
+    def take(b: dict) -> bool:
         now = time.time()
         b["calls"] = [t for t in b.get("calls") or [] if now - float(t) < 3600]
         rem, reset = b.get("remaining"), float(b.get("reset") or 0)
         if len(b["calls"]) >= cap or (rem is not None and int(rem) <= FLOOR and now < reset):
-            return None
+            return False
         b["calls"].append(now)
-        return now
+        return True
     return _budget(d, take)
-
-
-def _refund(d: Path, ticket: float) -> None:
-    """Return one reservation when a conditional GET says its cached body is still current."""
-    def refund(b: dict) -> None:
-        calls = b.get("calls") or []
-        for i in range(len(calls) - 1, -1, -1):
-            if float(calls[i]) == ticket:
-                del calls[i]
-                break
-    _budget(d, refund)
 
 
 def _note_limit(d: Path, headers) -> None:
@@ -156,12 +145,11 @@ def get(path: str, ttl: float, home: Path | None = None, cap: int = CAP, key: st
     d, url = _dir(home), _api() + "/" + path.lstrip("/")
     key = key or url
     e = _cached(d, key, ttl)
-    if e is not None and e["status"] == 404 and time.time() - float(e["t"]) > TTL_404:
+    if e is not None and e["status"] == NOT_FOUND and time.time() - float(e["t"]) > TTL_404:
         e = None
     stale = _cached(d, key, STALE_S) if e is None else None
     cap = _cap_here(cap)
-    ticket = _take(d, cap) if e is None else None
-    if e is None and ticket is None:
+    if e is None and not _take(d, cap):
         e = stale
         if e is None:
             raise Spent(f"anonymous GitHub budget spent ({cap} calls an hour from this host) and no cached answer")
@@ -178,7 +166,6 @@ def get(path: str, ttl: float, home: Path | None = None, cap: int = CAP, key: st
         except urllib.error.HTTPError as h:
             _note_limit(d, h.headers)
             if h.code == NOT_MODIFIED and stale is not None:
-                _refund(d, ticket)
                 _put(d, key, stale["status"], stale["body"], h.headers.get("ETag") or stale.get("etag"))
                 return stale["body"]
             if h.code in (403, 429) and h.headers.get("X-RateLimit-Remaining") == "0":
@@ -186,14 +173,14 @@ def get(path: str, ttl: float, home: Path | None = None, cap: int = CAP, key: st
                     raise Spent(f"GitHub's anonymous rate limit is spent (HTTP {h.code})") from None
                 return stale["body"]
             if h.code in (401, 403, 404):
-                _put(d, key, 404, None)
+                _put(d, key, NOT_FOUND, None)
                 raise Unreadable(f"HTTP {h.code}") from None
             raise OSError(f"HTTP {h.code}") from None
         except ValueError as x:
             raise OSError(f"bad JSON: {x}") from None
         _put(d, key, status, body, r.headers.get("ETag"))
         return body
-    if e["status"] == 404:
+    if e["status"] == NOT_FOUND:
         raise Unreadable("HTTP 404 (cached)")
     return e["body"]
 

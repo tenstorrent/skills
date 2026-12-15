@@ -1051,22 +1051,6 @@ def test_pr_watch_reads_a_public_pr_anonymously_while_gh_is_logged_out(env, monk
     assert watchers.watch_prs(Daemon(p.base)).startswith("ok (1 PRs read anonymously") and len(asked) == 5, asked
 
 
-class _HTTPResponse:
-    status = 200
-
-    def __init__(self, body, headers=None):
-        self.body, self.headers = body, headers or {}
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        pass
-
-    def read(self):
-        return self.body
-
-
 def _anon_pr(env, monkeypatch, checks: dict, statuses: list, more: dict | None = None) -> tuple[str, str]:
     """A public PR acme/widgets#3 served anonymously (gh logged out) with these check runs and commit
     statuses on its head, plus `more` routes (a path with its query); returns (its URL, its head sha) and
@@ -1179,31 +1163,24 @@ def test_anonymous_reads_hold_the_host_cap_and_githubs_last_calls(env, monkeypat
     assert len(asked) == 4, "a call went out with GitHub's last calls left"
 
 
-def test_an_anonymous_conditional_refresh_reuses_its_body_without_spending_the_budget(env, monkeypatch):
+def test_an_anonymous_conditional_refresh_reuses_its_body_and_counts_as_a_call(env, monkeypatch):
+    """An expired answer is revalidated with its ETag; a 304 keeps the cached body and refreshes its time,
+    but still counts against the host cap (GitHub charges anonymous 304s)."""
     from ttp import ghanon
-    asked = []
-
-    def urlopen(req, timeout):
-        asked.append(req)
-        if len(asked) == 1:
-            return _HTTPResponse(b'{"version": 1}', {"ETag": '"v1"'})
-        if len(asked) == 2:
-            assert req.get_header("If-none-match") == '"v1"'
-            return _HTTPResponse(b'{"version": 2}')
-        if len(asked) == 3:
-            assert req.get_header("If-none-match") is None, "a 200 without an ETag replaces the old validator"
-            return _HTTPResponse(b'{"version": 3}', {"ETag": '"v3"'})
-        assert req.get_header("If-none-match") == '"v3"'
-        raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)
-
-    monkeypatch.setattr(ghanon.urllib.request, "urlopen", urlopen)
-    assert ghanon.get("x", 60) == {"version": 1}
-    assert ghanon.get("x", 0) == {"version": 2}
-    assert ghanon.get("x", 0) == {"version": 3}
-    assert ghanon.get("x", 0) == {"version": 3}
-    assert ghanon.get("x", 60) == {"version": 3} and len(asked) == 4
-    calls = json.loads((ghanon._dir(None) / "budget.json").read_text())["calls"]
-    assert len(calls) == 3, "only the three 200 responses spend the anonymous budget"
+    routes = {"/x": (200, {"version": 1}, {"ETag": '"v1"'})}
+    asked = _anon_github(env, monkeypatch, routes)
+    etag = lambda i: {k.lower(): v for k, v in asked[i][1].items()}.get("if-none-match")
+    assert ghanon.get("x", 60, cap=4) == {"version": 1}
+    routes["/x"] = (304, None, {})
+    assert ghanon.get("x", 0, cap=4) == {"version": 1} and etag(1) == '"v1"'
+    assert ghanon.get("x", 60, cap=4) == {"version": 1} and len(asked) == 2, "a 304 refreshes the cache time"
+    routes["/x"] = (200, {"version": 2}, {})
+    assert ghanon.get("x", 0, cap=4) == {"version": 2}
+    routes["/x"] = (200, {"version": 3}, {})
+    assert ghanon.get("x", 0, cap=4) == {"version": 3} and etag(3) is None, "a 200 without an ETag drops the old one"
+    with pytest.raises(ghanon.Spent):
+        ghanon.get("y", 60, cap=4)
+    assert len(asked) == 4, "the 304 counted as one of the four calls"
 
 
 def test_a_task_run_stops_at_its_share_of_the_anonymous_budget_and_the_daemon_gets_the_rest(env, monkeypatch):
@@ -2241,30 +2218,14 @@ def test_an_anonymous_read_pages_a_head_with_over_100_statuses(env, monkeypatch)
 
 
 def test_an_anonymous_read_pins_an_empty_completed_combined_status(env, monkeypatch):
+    """A whole, empty combined status on a head whose check runs are all done is pinned by sha."""
     from ttp import ghanon
-    sha = "a" * 40
-    routes = {
-        "repos/acme/widgets/pulls/3": {"state": "open", "updated_at": "2026-01-01T00:00:00Z"},
-        "repos/acme/widgets/issues/3/comments": [],
-        "repos/acme/widgets/pulls/3/reviews": [],
-        f"repos/acme/widgets/commits/{sha}/check-runs": {
-            "check_runs": [{"name": "ci", "status": "completed", "conclusion": "success"}]},
-        f"repos/acme/widgets/commits/{sha}/status": {"statuses": []},
-    }
-    asked = []
-
-    def urlopen(req, timeout):
-        path = req.full_url.removeprefix(ghanon._api() + "/").split("?")[0]
-        asked.append(path)
-        return _HTTPResponse(json.dumps(routes[path]).encode())
-
-    monkeypatch.setattr(ghanon.urllib.request, "urlopen", urlopen)
-    monkeypatch.setattr(ghanon, "head_sha", lambda *args: sha)
+    _anon_pr(env, monkeypatch, {"total_count": 1, "check_runs": [{"name": "ci", "status": "completed",
+                                                                   "conclusion": "success"}]}, [])
     ghanon.pr_view("acme/widgets", 3)
     monkeypatch.setattr(ghanon, "TTL_OPEN", 0)
     ghanon.pr_view("acme/widgets", 3)
-    statuses = [a for a in asked if a.endswith("/status")]
-    assert len(statuses) == 1, "a whole empty status on a completed head is pinned by sha"
+    assert len([a for a, _ in env["asked"] if "/status" in a]) == 1, env["asked"]
 
 
 def test_an_anonymous_read_does_not_trust_a_pin_from_a_partial_read(env, monkeypatch):
