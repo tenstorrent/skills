@@ -35,6 +35,7 @@ the digest and its hand-off event. Any fault leaves the text as written: a messa
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 import time
@@ -52,7 +53,7 @@ ALIASES = {"daily cap": "budget.daily_usd", "daily budget": "budget.daily_usd", 
 
 _RUN_V = r"running|restarted|rebooted"
 _STOP_V = r"stopped|killed|disabled"
-_VERB = re.compile(rf"(?i)\b(?P<v>{_RUN_V}|started|{_STOP_V}|raised|lowered|increased|written|landed|deployed|"
+_VERB = re.compile(rf"(?i)\b(?P<v>{_RUN_V}|started|{_STOP_V}|raised|lowered|increased|written|landed|live|deployed|"
                    r"pushed|enabled|(?:(?<=\bis )|(?<=\bare )|(?<=\bwas )|(?<=\bwere )|(?<=\bnow )|(?<=\bbeen ))set|set(?= to\b))\b")
 # Words before the verb (same clause) that make it a plan, condition or negation, not a claim.
 _HEDGE = re.compile(r"(?i)(?:\b(?:will|shall|going to|plan(?:s|ned)? to|about to|want to|needs? to|to be|to get|"
@@ -256,10 +257,52 @@ def claims_footer(p, claims: list | None, now: float | None = None) -> list[str]
             for n, what in ((got.count("false"), "did not hold"), (got.count("unverified"), "not checked")) if n]
 
 
+def _commit_claim(p, sentence: str, verb: str) -> tuple[str, str] | None:
+    """Judge a landed/live claim by its named commits; None when it names none or is neither claim."""
+    from . import landed, pushclaim
+    live = bool(pushclaim._LIVE_CLAIM.search(sentence))
+    if verb not in ("landed", "live", "deployed") and not live:
+        return None
+    said = list(dict.fromkeys(landed._LITERAL_SHA.findall(sentence)))
+    if not said:
+        return None
+    tids = [i for kind, i, _c in _bound(sentence) if kind == "task"]
+    running = None
+    if live:
+        from . import identity
+        running = identity.running(p.state, os.getpid()) or {}
+    for sha in said:
+        candidates = [sha]
+        rc, why = landed.check(p, p.root, sha, fetch=False)
+        if rc == landed.NOT_YET:
+            for tid in tids:
+                task_rc, _task_why = landed.check(p, p.root, tid=tid, fetch=False)
+                if task_rc == 0:
+                    candidates, _src = landed.task_shas(p, tid)
+                    rc = 0
+                    break
+        if rc == landed.CANNOT:
+            return "unverified", why
+        if rc != 0:
+            return "false", f"{sha} is not on the push branch: {why}"
+        if live:
+            version, tip = str(running.get("version") or "?"), str(running.get("commit") or "")
+            if not tip:
+                return "unverified", f"{sha} has no running version commit to check"
+            held = [pushclaim._in_running(p.root, candidate, tip) for candidate in candidates]
+            if True not in held:
+                if None in held:
+                    return "unverified", f"{sha} could not be checked against running version {version}"
+                return "false", f"{sha} is not in running version {version}"
+    return "ok", "commit ancestry"
+
+
 def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | None = None) -> tuple[str, str]:
     """('ok' | 'false' | 'unverified', what is true or why)."""
     cls = _cls(verb)
     if (c := _entry(sentence, claims)) and (got := _item(p, c, now))[0] != "unverified":
+        return got
+    if (got := _commit_claim(p, sentence, verb)) is not None:
         return got
     low = sentence.lower()
     keys = [k for k in _KEY.findall(sentence)] + [v for a, v in ALIASES.items() if a in low]
