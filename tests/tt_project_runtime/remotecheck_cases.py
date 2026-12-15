@@ -8071,6 +8071,95 @@ def test_spill_wait_event_text_is_cut_at_a_generous_cap_with_a_note(env, monkeyp
     assert "[cut:" not in short and short.index("check-host-b") < short.index("check-host-a"), "no second sort"
 
 
+def _spill_items(p, status=None):
+    rows = p.db.q("SELECT status, data FROM events WHERE kind='queue_wait'" + (" AND status=?" if status else "")
+                  + " ORDER BY id", (status,) if status else ())
+    return [(r["status"], json.loads(r["data"])["must_act"]) for r in rows]
+
+
+def test_held_host_spill_waits_for_one_cause_share_one_item_until_the_last_leaves(env, monkeypatch):
+    """Five runs held for the same cause (ages and counts aside) raise one item, each joining it as an owner;
+    the item retires when the last of them leaves, and the next wait for that cause raises a new one."""
+    from ttp import checkspill, mustact
+    p = make(env)
+    route = "check-host-a (ssh route down: its health check failed {} s ago (ssh failed: connection refused))"
+    held = "a live realtime stream holds the project host (quiet for {} s)"
+    raised = []
+    for n, tid in enumerate([41, 42, 41, 43, 44]):
+        monkeypatch.setenv("TTP_TASK", str(tid))
+        monkeypatch.setattr(checkspill, "LAST_SKIPPED", [route.format(10 + n * 7), "check-host-b (banned)"])
+        raised.append(checkspill.spill_wait_event(p, held.format(n), 1000.0 + n))
+    assert raised == [True, False, False, False, False]
+    (status, it), = _spill_items(p)
+    assert status == "queued" and it["tasks"] == [41, 42, 43, 44] and len(it["waiters"]) == 5
+    assert len(mustact.events(p.db)) == 1, "one coordinator item, not one per waiting run"
+    for n in range(4):
+        checkspill.spill_wait_settle(p, 1000.0 + n)
+    assert [s for s, _ in _spill_items(p)] == ["queued"], "a run still waits for the cause"
+    checkspill.spill_wait_settle(p, 1004.0)
+    assert [(s, i["waiters"]) for s, i in _spill_items(p)] == [("handled", [])]
+    assert checkspill.spill_wait_event(p, held.format(9), 2000.0), "a new wait after the item retired is raised"
+
+
+@pytest.mark.parametrize("change", ["host back", "other refusal", "other hold"])
+def test_held_host_spill_wait_with_a_changed_cause_raises_a_new_item(env, monkeypatch, change):
+    from ttp import checkspill
+    p = make(env)
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (busy (held by a lock; 2 waiting))",
+                                                     "check-host-b (banned)"])
+    assert checkspill.spill_wait_event(p, "a live realtime stream holds the project host", 1000.0)
+    reasons = {"host back": ["check-host-b (banned)"],
+               "other refusal": ["check-host-a (its probe failed)", "check-host-b (banned)"],
+               "other hold": list(checkspill.LAST_SKIPPED)}[change]
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", reasons)
+    hold = "the project host is over its load line" if change == "other hold" else \
+        "a live realtime stream holds the project host"
+    assert checkspill.spill_wait_event(p, hold, 1001.0)
+    assert [s for s, _ in _spill_items(p)] == ["queued", "queued"]
+
+
+def test_held_host_spill_item_leaves_only_dead_runs_and_retires_with_the_last(env):
+    """The daemon's sweep drops a killed run from the item it waited on; the item stays while a live run waits
+    and retires once every waiter is gone."""
+    import subprocess
+    from ttp import checkspill, locks, queuewait
+    p = make(env)
+    assert checkspill.spill_wait_event(p, "a live realtime stream holds the project host", 1000.0)
+    checkspill.spill_wait_event(p, "a live realtime stream holds the project host", 1001.0)
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    row = p.db.one("SELECT id, data FROM events WHERE kind='queue_wait'")
+    data = json.loads(row["data"])
+    data["must_act"]["waiters"][0]["owner"] = {**locks._owner(os.getpid()), "pid": gone.pid, "pid_start": None}
+    p.db.x("UPDATE events SET data=? WHERE id=?", (json.dumps(data), row["id"]))
+    queuewait.sweep_dead_checks(p.db)
+    (status, it), = _spill_items(p)
+    assert status == "queued" and [w["id"] for w in it["waiters"]] == [f"{os.getpid()}:1001"]
+    it["waiters"][0]["owner"] = {**locks._owner(os.getpid()), "pid": gone.pid, "pid_start": None}
+    p.db.x("UPDATE events SET data=? WHERE id=?", (json.dumps({"must_act": it}), row["id"]))
+    queuewait.sweep_dead_checks(p.db)
+    assert [s for s, _ in _spill_items(p)] == ["handled"]
+
+
+def test_held_host_spill_wait_under_a_daemon_mute_wakes_nobody_and_keeps_its_escalation(env, monkeypatch):
+    """An active `daemon` observation_mute covering the item's text records a new item for the cause muted
+    (no must-act wake); runs joining it count on the mute, so its escalate_after_h still fires."""
+    from ttp import checkspill, mustact, screen
+    p = make(env)
+    now = [10000.0]
+    monkeypatch.setattr(checkspill.time, "time", lambda: now[0])
+    screen.mute(p.db, "daemon", "Checks spill wait", 4, why="the stream's fail-safe holds the host",
+                now=now[0], escalate_after_h=0.5)
+    assert not checkspill.spill_wait_event(p, "a live realtime stream holds the project host", now[0] - 300)
+    assert [s for s, _ in _spill_items(p)] == ["muted"] and mustact.events(p.db) == []
+    now[0] += 3600
+    assert not checkspill.spill_wait_event(p, "a live realtime stream holds the project host", now[0] - 300)
+    assert [len(i["waiters"]) for _, i in _spill_items(p)] == [2], "the second run joined the muted item"
+    assert screen.mutes(p.db, now[0])[0]["count"] == 2
+    assert p.db.one("SELECT id FROM events WHERE kind='observation' AND severity='high' AND text LIKE ?",
+                    (f"%{screen.MUTE_PERSISTS}%",)), "the mute's escalation still fires"
+
+
 def test_spill_reason_builders_keep_complete_ssh_and_health_text(env, monkeypatch):
     """Long transport reasons reach the refusal event whole, not only long project-hook output."""
     import subprocess as sp
