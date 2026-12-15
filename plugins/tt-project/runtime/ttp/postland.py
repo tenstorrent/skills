@@ -54,6 +54,7 @@ KEY = "post_land"
 FOLDER = "post-land"
 EVENT = "post_land"
 BUSY_PASSES = 3   # passes a landing waits on a busy test lock (each after gatejudge's backoff) before it is unattributed
+CUT_RETRIES = 2   # reruns of a landing whose suite was cut short (the wall cap, a stall) before it is reported as not run
 DEAD_RETRIES = 2  # reruns of a landing whose driver died without a result (a reboot, a kill) before it is an error
 
 FIXED_WHY = "fixed forward by the commits landed since the checked one: they pass at the current tip of the target"
@@ -128,9 +129,16 @@ def tend(p: Project, cfg: dict, now: float | None = None) -> str:
             again = retry(p, _renew(p, st, job, plc, d), busy)
             db.set_kv(KEY, {**st, "job": again, "busy": busy})
             return f"post-landing checks on {again['sha'][:10]}: busy, retried"
+        cut = int(st.get("cut") or 0) + 1 if got.get("outcome") == "interrupted" else 0
+        if cut and cut <= CUT_RETRIES:   # the suite never finished: rerun it (the load gate and spill hosts apply again)
+            again = retry(p, _renew(p, st, job, plc, d), f"c{cut}")
+            db.set_kv(KEY, {**st, "job": again, "cut": cut})
+            return f"post-landing checks on {again['sha'][:10]}: cut short, rerun {cut} of {CUT_RETRIES}"
+        if cut:
+            got = {**got, "why": f"not run to the end after {cut} tries: {got.get('why') or ''}"}
         if busy:
             got = {"outcome": "unattributed", "why": f"the test lock or every spill host stayed busy for {busy} passes"}
-        db.set_kv(KEY, {**st, "job": None, "busy": 0, "dead": 0, "since": job["ended"],
+        db.set_kv(KEY, {**st, "job": None, "busy": 0, "dead": 0, "cut": 0, "since": job["ended"],
                         "last": {**got, "sha": job["sha"]}})
         return apply(p, job, got)
     job = _range_job(p, st, plc, d, st.get("since") or 0, "since" not in st)
@@ -345,7 +353,8 @@ def apply(p: Project, job: dict, got: dict) -> str:
         return "flaky"
     if out != "guilty":   # not this landing's (pre_existing, fixed) is only recorded; the rest is the coordinator's
         own = out in ("pre_existing", "fixed")
-        _event(db, f"Post-landing checks on {sha}: {out}: {got.get('why') or ''} {ids}".strip() + mine,
+        label = "not run (interrupted)" if out == "interrupted" else out   # never read as a pass
+        _event(db, f"Post-landing checks on {sha}: {label}: {got.get('why') or ''} {ids}".strip() + mine,
                kind=EVENT if own else "observation", queued=not own)
         return str(out)
     texts = []

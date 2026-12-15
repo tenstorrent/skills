@@ -1938,3 +1938,25 @@ def test_a_failing_cover_map_write_does_not_change_the_post_land_check_result(en
     said, cmd = [], push.check_list(["python3 -m pytest -q tests/test_x.py"])[0]
     assert postland._here_run(p, cmd, "a" * 40, p.root, {}, said.append, {}, 1) == 0
     assert any("coverage map not updated (disk full)" in line for line in said), said
+
+
+def test_post_land_suite_cut_short_is_rerun_then_reported_as_not_run(env, tmp_path, monkeypatch):
+    import json as _json
+    from ttp import postland
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, _PL_PASS)
+    spawned = []
+
+    def stub(p_, job):
+        spawned.append(job)
+        job.with_suffix(".result.json").write_text(_json.dumps({"outcome": "interrupted", "why": "cut at the wall cap"}))
+        return 0
+    monkeypatch.setattr(postland, "spawn", stub)
+    postland.tend(p, p.config())
+    outs = [postland.tend(p, p.config()) for _ in range(postland.CUT_RETRIES)]
+    assert all("cut short, rerun" in o for o in outs) and len(spawned) == 1 + postland.CUT_RETRIES, (outs, spawned)
+    assert not p.db.q("SELECT id FROM events WHERE text LIKE '%Post-landing checks%'"), "no verdict while it reruns"
+    assert postland.tend(p, p.config()) == "interrupted"
+    st = p.db.kv(postland.KEY)
+    assert st["last"]["outcome"] == "interrupted" and st["job"] is None and st["cut"] == 0, st
+    text = p.db.q("SELECT text FROM events WHERE text LIKE '%Post-landing checks%'")[0]["text"]
+    assert "not run" in text and "passed" not in text, text
