@@ -181,9 +181,10 @@ def _loopback(host: str, why: str) -> bool:
 
 
 def tunnel(host: str, why: str) -> bool:
-    """`host` failed to connect (a timeout, refusal or reset, a bare ssh failure or no answer) through a
-    loopback route: the workstation tunnel dropped, which heals itself, so it goes out quietly (the one tunnel event
-    covers it)."""
+    """`host` failed to connect (a timeout, refusal or reset, a banner wait, a bare ssh failure or no
+    answer) through a loopback route: the workstation tunnel dropped, which heals itself, so it goes out
+    quietly (the one tunnel event covers it). A banner timeout still classifies here through _CONNECT;
+    apply() words that case through netwait.banner_silent instead of calling it a dropped tunnel."""
     down = why.strip() == "ssh failed" or why.startswith("ssh gave no answer") \
         or why.startswith("ssh failed") and bool(_CONNECT.search(why))
     return down and _loopback(host, why)

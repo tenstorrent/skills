@@ -789,6 +789,25 @@ def test_reopened_orders_ignore_pre_reopen_deliveries_until_a_new_reply(env, mon
     assert ob.get(p.db, oids[1])["receipt"] is None
     assert [o["id"] for o in ob.open_promises(p.db)] == [oids[1]]
 
+    # Every open-obligation reader ignores the old ledger's stale delivery association.
+    assert ob.spec_check(p.db, f"finish obligation {oids[1]}") == [oids[1]]
+    assert ob.open_keys_by_task(p.db) == {tid: [oids[1]]}
+
+
+def test_reopened_obligation_with_stale_delivery_still_attaches_carriers(env, monkeypatch):
+    from ttp import obligations as ob
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    oid = ob.add(p, "the deliverable", [tid], now=now)
+    mid = p.db.post("out", "the first answer", chat="c1", kind="reply")
+    p.db.x("UPDATE messages SET ts=? WHERE id=?", (now + 10, mid))
+    with p.db.tx():   # an old ledger can retain the association across the reopen fix
+        st = ob._load(p.db)
+        st["items"][oid].update(reopened=[{"at": now + 20, "why": "the answer was not accepted"}],
+                                delivered={"message": mid, "chat": "c1", "at": now + 10})
+        p.db.set_kv(ob.KV, st)
+    carrier = p.db.add_task(f"Review #{tid}: carry it on", "check it", kind="review", tier="light")
+    assert ob.attach_carriers(p, now=now + 30) == [(oid, carrier)]
+
 
 def test_reopened_order_refuses_pre_reopen_receipts_but_accepts_new_evidence(env, monkeypatch):
     """A direct receipt and a worker-run receipt timestamped before the latest reopen are ignored; the run

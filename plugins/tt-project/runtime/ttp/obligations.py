@@ -151,7 +151,7 @@ def spec_check(db, text: str, tid: int | None = None, attaching=(), adopt: bool 
         o = st["items"].get(oid)
         if not o:
             unknown.append(oid)
-        elif not _open(o) or o.get("delivered"):
+        elif not _open(o) or (o.get("delivered") and not _stale_delivery(db, o, o["delivered"])):
             continue   # a closed or delivered key is a citation: no owner is told to work on it
         elif tid is None:
             attach.append(oid)
@@ -454,10 +454,10 @@ def _change_tasks(db, t: dict) -> list[int]:
 def _attach_carriers(p, st: dict, now: float, tids=None) -> list[tuple[str, int]]:
     """Attach the open tasks (or only `tids`) that carry an owner's work on (_carried_tags) to each open
     obligation it owns, inside the caller's transaction, and note each in the obligation's history. A
-    carrier of a carrier is attached too. Promises and delivered obligations are left as they are: their
-    closing waits on their owners finishing."""
+    carrier of a carrier is attached too. Promises and freshly delivered obligations are left as they are:
+    their closing waits on their owners finishing."""
     obs = [o for o in st["items"].values() if _open(o) and o["owners"] and not o.get("promise")
-           and not o.get("delivered")]
+           and (not o.get("delivered") or _stale_delivery(p.db, o, o["delivered"]))]
     if not obs:
         return []
     sql = f"SELECT id, title, labels, parent FROM tasks WHERE status NOT IN ({_CLOSED_QS})"
@@ -690,7 +690,7 @@ def record(p, oid: str, kind: str, evidence: str, task: int | None, now: float |
             raise ValueError(f"task #{task} is not a required owner of {oid}")
         if own is not None and now < float(own["since"]):
             return f"{oid}: record from before #{task} owned it ignored"
-        if kind == "receipt" and o.get("reopened") and now <= float(o["reopened"][-1]["at"]):
+        if kind == "receipt" and (reopened := _latest_reopen(o)) is not None and now <= reopened:
             msg = f"{oid}: receipt recorded at or before its latest reopen; it stays owed"
             run_note = f"obligation receipt on {oid}: {msg}"
         elif milestone is not None:
@@ -1648,6 +1648,11 @@ def _chat(c) -> str:
     return "all" if c in (None, "", "all") else str(c)
 
 
+def _latest_reopen(o: dict) -> float | None:
+    """The latest reopen time, or None when the obligation has never been reopened."""
+    return float(o["reopened"][-1]["at"]) if o.get("reopened") else None
+
+
 def _open(o: dict) -> bool:
     return not (o["receipt"] or o.get("dropped"))
 
@@ -1676,7 +1681,7 @@ def open_keys_by_task(db) -> dict[int, list[str]]:
     task), in key order: the keys a task_update spec may name as its own (spec_check)."""
     out: dict[int, list[str]] = {}
     for o in _items_view(db):
-        if _open(o) and not o.get("delivered"):
+        if _open(o) and (not o.get("delivered") or _stale_delivery(db, o, o["delivered"])):
             for t in _owner_ids(o):
                 out.setdefault(t, []).append(o["id"])
     return out
@@ -1898,7 +1903,7 @@ def _unproven(db, o: dict, tids, now: float) -> bool:
     rows = db.q(f"SELECT updated FROM tasks WHERE id IN ({','.join('?' * len(tids))})", [int(t) for t in tids])
     ended, due = max((float(r["updated"] or 0) for r in rows), default=0.0), (o.get("promise") or {}).get("due")
     ids = "#" + ", #".join(map(str, tids))
-    if o.get("reopened") and ended <= o["reopened"][-1]["at"]:
+    if (reopened := _latest_reopen(o)) is not None and ended <= reopened:
         why = f"it was reopened after {ids} ended"
     elif _NAMES_LANDING.search(o["text"]) and not any(landed.recorded(db, int(t))[0] for t in tids):
         why = f"{ids} ended, but no landed commit is recorded for what it names"
@@ -2285,9 +2290,9 @@ def live_owner_ids(db, o: dict) -> list[int]:
 
 def _stale_delivery(db, o: dict, dv: dict) -> bool:
     """A delivery association or its reply predates the latest reopen, so neither can close `o` again."""
-    if not o.get("reopened"):
+    cutoff = _latest_reopen(o)
+    if cutoff is None:
         return False
-    cutoff = float(o["reopened"][-1]["at"])
     row = db.one("SELECT ts FROM messages WHERE id=?", (int(dv["message"]),))
     return float(dv.get("at") or 0) <= cutoff or bool(row and float(row["ts"]) <= cutoff)
 

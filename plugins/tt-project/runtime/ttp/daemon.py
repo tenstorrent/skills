@@ -10995,12 +10995,14 @@ class Daemon:
             main_errs += error and not side
             gkey = (watchgrace.ERROR_KEY if grace and error and not failed
                     else obs["key"].strip() if grace and not error and isinstance(obs.get("key"), str)
-                    and watchgrace.holds(obs.get("severity")) else "")
+                    and (obs.get("now") is True or watchgrace.holds(obs.get("severity"))) else "")
             if gkey == watchgrace.ERROR_KEY:   # the check could not run: a retry inside its grace
                 seen.add(gkey)
                 if watchgrace.step(graced, gkey, now, grace, "normal", sleeps)[0] == watchgrace.HOLD:
                     held_errs += 1
                     continue
+            elif gkey and obs.get("now") is True:
+                seen.add(gkey)   # report now at its own severity; leave any existing clock untouched
             elif gkey and (obs.get("cleared") is True
                          or any(c for _s, _c, c in scr.watcher_conditions(source, body, whole=True) or ())):
                 graced.pop(gkey, None)   # a clear always goes through, and ends the key's clock

@@ -6,7 +6,9 @@ With `grace_min` set, a keyed line (one with a JSON `"key"`) at `normal` or abov
 severity) is held until that key has been reported for that long: before then nothing is observed,
 paged or counted. Every run past the grace reports it at the line's own severity but at least
 `normal`; the screen decides what that wakes (its open issue reminds by its rewake rule). Keyed `low`
-and `info` lines (a routine "in sync") are never held: they pass through as rated (holds).
+and `info` lines (a routine "in sync") are never held: they pass through as rated (holds). A non-error
+keyed JSON line with `"now": true` is also never held: it passes at its own severity and neither starts
+nor resets a grace clock, including one already stored for its key.
 
 Error lines (`"error": true` or `"side"`: the check could not run) share one clock, ERROR_KEY: inside
 the grace they are a retry, held like a keyed line, so the run is not a failed run and the schedule's
