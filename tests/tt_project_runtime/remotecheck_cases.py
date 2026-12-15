@@ -7036,11 +7036,16 @@ def test_every_spill_host_failing_to_connect_through_the_tunnel_is_one_low_bridg
     assert sev == "high" and "workstation tunnel" not in text
     # an accepted connection that sends no ssh banner through a loopback forward: not the tunnel either
     p.db.x("DELETE FROM events")
-    loop.update({"spill-a": "127.0.0.1", "spill-b": "localhost"})
+    loop.update({"spill-a": "127.0.0.1", "spill-b": "localhost", "spill-c": "127.0.0.1"})
     res.update({h: {"state": "fail", "why": "ssh failed: Connection timed out during banner exchange"}
-                for h in hosts[:2]})
-    assert round_(t + 3 * (spillhealth.EVERY_S + 1)) == []
-    assert all("workstation tunnel" not in text for _, text in events())
+                for h in hosts})
+    assert round_(t + 3 * (spillhealth.EVERY_S + 1)) == hosts
+    (sev, text), = events()
+    assert sev == "low" and "workstation tunnel" not in text and "config fault" not in text
+    assert "no banner" in text and "spill-a, spill-b, spill-c" in text and all(checkspill.quarantined(p, h) for h in hosts)
+    res.clear()
+    assert round_(t + 4 * (spillhealth.EVERY_S + 1)) == hosts
+    assert "tunnel" not in events()[-1][1] and "answer ssh again" in events()[-1][1]
 
 
 def test_spill_hosts_behind_loopback_forwards_failing_with_a_bare_ssh_failure_or_a_reset_are_the_tunnel(

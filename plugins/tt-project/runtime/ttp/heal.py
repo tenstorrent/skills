@@ -204,7 +204,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from . import alerts, outagemsg, pageto, schedrun, schedule, screen, sshagent, sshfail, timefmt
+from . import alerts, netwait, outagemsg, pageto, schedrun, schedule, screen, sshagent, sshfail, timefmt
 from .db import DB
 from .project import command_env, durable_write
 from .util import task_labels
@@ -1667,10 +1667,10 @@ def _heal_observe(db: Any, fp: str, text: str, now: float, severity: str = "high
 
 def _via_tunnel(spec: dict, rc: int, out: str) -> bool:
     """An ssh connect failure (not a login or service one) through a loopback forward: the workstation's tunnel,
-    which reconnects by itself. A banner timeout (netwait.banner_silent) is not the tunnel."""
-    from . import netwait, spillhealth   # checkspill imports this module, so not at the top
+    which reconnects by itself."""
+    from . import spillhealth   # checkspill imports this module, so not at the top
     out = out or ""
-    return rc == ROUTE_RC and spillhealth._CONNECT.search(out) is not None and not netwait.banner_silent(out) and (
+    return rc == ROUTE_RC and spillhealth._CONNECT.search(out) is not None and (
         spillhealth._LOOP.search(out) is not None or bool(spec.get("host")) and spillhealth._loopback(spec["host"], out))
 
 
@@ -1679,8 +1679,10 @@ def _tell_unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str,
     with its last output and what blocks it. Returns who was told."""
     last = next((ln.strip() for ln in reversed((out or "").splitlines()) if ln.strip()), "")
     tunnel = bool(st.get("route_only")) and _via_tunnel(spec, rc, out)
+    silent = tunnel and netwait.banner_silent(out)   # the forward accepted: the tunnel is not what is down
     blocker = (f"exit {rc}" + (", only its route failing" if st.get("route_only") else "")
-               + (": the workstation tunnel is down" if tunnel else "") + (f": {last[:200]}" if last else ""))
+               + (f": {schedrun.ROUTE_NO_BANNER_WHY}" if silent else ": the workstation tunnel is down" if tunnel else "")
+               + (f": {last[:200]}" if last else ""))
     text = (f"Heal check {name} could not tell for {_dark_s(host.p.db, st, now) / MINUTE_S:.0f} min ({blocker}); "
             f"nothing is fixed or escalated on it until it can. Last check: {(out or '(no output)')[-300:]}")
     paged = _heal_page(host, name, spec, st, "paged_unknown", text.replace(
@@ -1690,7 +1692,8 @@ def _tell_unknown(host: Any, name: str, spec: dict, st: dict, rc: int, out: str,
         return f"{paged} told"
     if escalate_to(host, spec) == "coordinator":
         _heal_observe(host.p.db, f"{STATE_KEY}{name}:unknown:{float(st['unknown_since']):.0f}",
-                      text + (" The tunnel reconnects by itself and the check resumes when it does; nothing here can repair it."
+                      text + (" Nothing here can repair it; the check resumes when the far host answers." if silent else
+                              " The tunnel reconnects by itself and the check resumes when it does; nothing here can repair it."
                               if tunnel else " Repair the check or what blocks it within the charter."),
                       now, "normal" if tunnel else "high")
         return "coordinator told"

@@ -183,10 +183,10 @@ def _loopback(host: str, why: str) -> bool:
 def tunnel(host: str, why: str) -> bool:
     """`host` failed to connect (a timeout, refusal or reset, a bare ssh failure or no answer) through a
     loopback route: the workstation tunnel dropped, which heals itself, so it goes out quietly (the one tunnel event
-    covers it). A banner timeout (netwait.banner_silent) is not the tunnel."""
+    covers it)."""
     down = why.strip() == "ssh failed" or why.startswith("ssh gave no answer") \
         or why.startswith("ssh failed") and bool(_CONNECT.search(why))
-    return down and not netwait.banner_silent(why) and _loopback(host, why)
+    return down and _loopback(host, why)
 
 
 def _told(db, fp: str, now: float) -> bool:
@@ -212,20 +212,28 @@ def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None)
         tun = {h for h, r in failing.items() if tunnel(h, r.get("why", ""))}   # ssh -G here, outside the tx
         with p.db.tx():
             was = p.db.kv(BRIDGE_KV) or {}
+            # Every one accepted its connection and sent no ssh banner: the forward works, so the tunnel is not blamed.
+            silent = bool(tun) and all(netwait.banner_silent(failing[h].get("why", "")) for h in tun)
             if tun:   # the workstation tunnel is down: its hosts go out quietly, one event per outage
                 since = float(was.get("since") or now)
-                p.db.set_kv(BRIDGE_KV, {"since": since})
+                p.db.set_kv(BRIDGE_KV, {"since": since, "silent": silent})
                 long = now - since >= BRIDGE_NORMAL_S
                 fp = "spill-health-bridge:" + ("normal" if long else "low")
                 if not _told(p.db, fp, now):
+                    for_min = f" for {(now - since) / 60:.0f} min" if long else ""
                     checkspill._event(p.db, now, fp, "normal" if long else "low",
-                                      f"The workstation tunnel is down{f' for {(now - since) / 60:.0f} min' if long else ''}: "
-                                      f"the spill hosts it reaches failed to connect ({', '.join(sorted(tun))}). It "
-                                      f"reconnects by itself; they stay out of {p.name}'s spill pool until they answer.")
+                                      (f"The spill hosts' ssh does not answer{for_min}: the forward accepts "
+                                       f"connections but sends no banner; the far host's ssh or the forward's far "
+                                       f"side is at fault, cannot tell which from here ({', '.join(sorted(tun))}). "
+                                       f"They stay out of {p.name}'s spill pool until they answer." if silent else
+                                       f"The workstation tunnel is down{for_min}: the spill hosts it reaches failed "
+                                       f"to connect ({', '.join(sorted(tun))}). It reconnects by itself; they stay "
+                                       f"out of {p.name}'s spill pool until they answer."))
             elif was:
                 p.db.set_kv(BRIDGE_KV, {})
                 if not _told(p.db, "spill-health-bridge:back", now):   # a tunnel that keeps dropping: told once
                     checkspill._event(p.db, now, "spill-health-bridge:back", "low",
+                                      f"{p.name}'s spill hosts behind the forward answer ssh again." if was.get("silent") else
                                       f"The workstation tunnel is back: {p.name}'s spill hosts behind it can be "
                                       f"reached again.")
         rest = {h: r for h, r in failing.items() if h not in tun}
