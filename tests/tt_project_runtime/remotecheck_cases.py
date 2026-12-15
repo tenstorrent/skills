@@ -8002,6 +8002,22 @@ def test_spill_refusals_put_complete_project_hook_output_first(env, tmp_path, mo
     assert all("pre-run hook" not in why for why in checkspill.LAST_SKIPPED), "a successful pick replaces the old refusal snapshot"
 
 
+def test_spill_reason_builders_keep_complete_ssh_and_health_text(env, monkeypatch):
+    """Long transport reasons reach the refusal event whole, not only long project-hook output."""
+    import subprocess as sp
+    from ttp import checkspill, machine_ledger, spillhealth, sshagent
+    monkeypatch.setattr(machine_ledger, "no_ssh", lambda hosts: {})
+    monkeypatch.setattr(sshagent, "locked", lambda text: False)
+    ssh_text = "ssh failed with the complete transport detail " + "whole-ssh-" * 40
+    monkeypatch.setattr(checkspill.subprocess, "run", lambda *args, **kwargs:
+                        sp.CompletedProcess(args[0], 255, "", ssh_text + "\n"))
+    assert ssh_text in checkspill.probe("check-host-a")[1]
+    health_text = "ssh failed with the complete health detail " + "whole-health-" * 40
+    monkeypatch.setattr(spillhealth, "newest", lambda alias:
+                        {"state": "fail", "at": time.time(), "why": health_text})
+    assert health_text in checkspill.route_down_why("check-host-a")
+
+
 def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tmp_path, monkeypatch):
     """Five minutes held here with every spill host refusing raises one complete queue-wait event per episode."""
     import io
@@ -8044,7 +8060,7 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
 
     monkeypatch.setattr(checkspill, "pick", refuse)
     seen = []
-    released = set()
+    transitions = set()
 
     class Stop(Exception):
         pass
@@ -8052,13 +8068,16 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
     def yielder():
         rows = p.db.q("SELECT kind, text FROM events WHERE kind='queue_wait'")
         seen.append((now[0], len(rows)))
-        if now[0] in (1315, 1645) and now[0] not in released:
-            released.add(now[0])
-            free_reads[0] = 1   # one free read ends this episode; the next read starts another
-        if now[0] == 1645:
+        if len(rows) == 1 and now[0] >= 1315 and "disable" not in transitions:
+            transitions.add("disable")
             p.set_config("checks.spill_wait_event_s", 0)
+            free_reads[0] = 1   # release the first event, then hold again with events disabled
+        if "disable" in transitions and now[0] >= 1615 and "enable" not in transitions:
+            transitions.add("enable")
+            p.set_config("checks.spill_wait_event_s", 300)
+            free_reads[0] = 1   # no second event existed; release and start another enabled episode
         if now[0] >= 1945:
-            raise Stop
+            raise Stop   # an interrupted wait retires the second event too
 
     run = tmp_path / "held-checks"
     run.mkdir()
@@ -8067,9 +8086,9 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
                          yielder=yielder)
     assert all(n == 0 for at, n in seen if at < 1300), seen
     assert any(n == 1 for at, n in seen if at == 1300), seen
-    assert all(n == 1 for at, n in seen if 1300 < at < 1615), seen
-    assert any(n == 2 for at, n in seen if at == 1615), seen
-    assert all(n == 2 for at, n in seen if at > 1615), seen   # a later disabled episode adds no event
+    assert all(n == 1 for at, n in seen if 1300 < at < 1915), seen   # the disabled hold adds no event
+    assert any(n == 2 for at, n in seen if at == 1915), seen
+    assert all(n == 2 for at, n in seen if at > 1915), seen
     rows = p.db.q("SELECT kind, text, data FROM events WHERE kind='queue_wait'")
     assert len(rows) == 2, "one event for each enabled hold, not one per retry"
     from ttp import mustact

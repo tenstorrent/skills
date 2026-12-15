@@ -7011,8 +7011,14 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
                     and time.time() - held_since >= event_s:
                 held_event = True
                 checkspill.spill_wait_event(p, live, held_since)
-            if not _spill_wait(run_dir, out, occupancy.POLL_S, waiting, moved, yielder,
-                               start if foreground and p else None):
+            try:
+                waited = _spill_wait(run_dir, out, occupancy.POLL_S, waiting, moved, yielder,
+                                     start if foreground and p else None)
+            except BaseException:
+                checkspill.spill_wait_settle(p, held_since)
+                raise
+            if not waited:
+                checkspill.spill_wait_settle(p, held_since)
                 return None
             continue
         if held_since is not None:

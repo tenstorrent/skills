@@ -1495,7 +1495,7 @@ def probe(alias: str, beside_device: bool = False) -> tuple[int, str, str]:
         from . import sshagent
         if sshagent.locked(r.stderr or ""):
             return 0, f"ssh cannot reach it: {sshagent.WHY}", ""   # this machine's agent, not the host
-        last = (r.stderr.strip().splitlines() or ["exit 255"])[-1][:200]
+        last = (r.stderr.strip().splitlines() or ["exit 255"])[-1]
         if re.search(r"Connection (reset|closed) by\b", last):   # a cut link, not a refusal by the host
             return 0, f"its link was cut: {last} (not held against it)", ""
         return _failed(alias, f"ssh cannot reach it: {last}")
@@ -1624,7 +1624,7 @@ def route_down_why(alias: str, now: float | None = None) -> str:
     age = now - float(r.get("at") or 0)
     if r.get("state") != "fail" or not str(r.get("why") or "").startswith("ssh failed") or age >= ROUTE_FRESH_S:
         return ""
-    return f"ssh route down: its health check failed {max(0, int(age))} s ago ({str(r['why'])[:160]})"
+    return f"ssh route down: its health check failed {max(0, int(age))} s ago ({r['why']})"
 
 
 def lock_busy(p, cfg: dict, alias: str) -> str:
