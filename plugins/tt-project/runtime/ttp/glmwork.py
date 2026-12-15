@@ -208,7 +208,7 @@ def model(cfg: dict) -> str:
     if got:
         return got
     from . import codearm
-    return codearm.model(cfg)
+    return codearm.configured_model(cfg)
 
 
 SCOPES = ("all", "single_defect")
