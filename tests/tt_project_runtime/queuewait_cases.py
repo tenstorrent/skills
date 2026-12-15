@@ -1274,25 +1274,31 @@ def test_queue_wait_an_urgent_wait_on_its_own_live_detached_job_is_quiet(env):
     assert [e for e in _qw_events(p) if f"qwait-{own}-own" in e["text"]]
 
 
-def test_queue_wait_scan_settles_a_checks_spill_item_whose_process_is_gone(env, monkeypatch):
-    """A checks process killed without its cleanup leaves its held-host item queued: the scan settles it once the
-    pid is dead, and keeps the item of a live pid, one of another PID namespace and any other queue-wait item."""
-    import json
-    from ttp import liveness, queuewait
+def test_daemon_settles_a_checks_spill_item_whose_process_is_gone_even_with_escalation_off(env):
+    """A checks process killed without its cleanup leaves its held-host item queued: the daemon settles it once
+    the owner is dead (or its pid is another process's), and keeps the item of a live owner, one of another PID
+    namespace, one with no owner and any other queue-wait item, whatever coordinator.queue_wait_escalate_min is."""
+    import subprocess
+    from ttp import daemon as dm, locks
     p = make(env)
+    p.set_config("coordinator.queue_wait_escalate_min", 0)
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    live = locks._owner(os.getpid())
 
-    def add(fp, episode, pidns=None):
+    def add(fp, owner, episode="checks-spill:1:1000"):
         p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task,data) VALUES(?,?,?,?,?,?,?,?,?)",
                (time.time(), "daemon", "queue_wait", fp, "normal", "t", "queued", None,
-                json.dumps({"must_act": {"key": fp, "kind": "queue_wait", "episode": episode, "pidns": pidns}})))
+                json.dumps({"must_act": {"key": fp, "kind": "queue_wait", "episode": episode, "owner": owner}})))
 
-    add("gone", "checks-spill:111:1000")
-    add("alive", "checks-spill:222:1000")
-    add("other", "checks:7:1000")
-    add("foreign", "checks-spill:444:1000", "pid:[1]")   # recorded in a PID namespace this process is not in
-    monkeypatch.setattr(liveness, "pid_ns", lambda: "pid:[2]")
-    monkeypatch.setattr(liveness.os, "kill", lambda pid, sig: (_ for _ in ()).throw(ProcessLookupError())
-                        if pid in (111, 444) else None)
-    queuewait.scan(p, QW_CFG, time.time(), {})
+    add("gone", {**live, "pid": gone.pid, "pid_start": None})
+    add("reused", {**live, "pid_start": "Thu Jan  1 00:00:00 1970"})
+    add("alive", live)
+    add("foreign", {**live, "pid": gone.pid, "pidns": "pid:[1]"})
+    add("none", None)
+    add("other", {**live, "pid": gone.pid}, "checks:7:1000")
+    d = dm.Daemon(p.base)
+    d.cfg = p.config()
+    d.check_queue_waits(every_s=0)
     left = {r["fingerprint"] for r in _qw_events(p, "queued")}
-    assert left == {"alive", "foreign", "other"}, left
+    assert left == {"alive", "foreign", "none", "other"}, left

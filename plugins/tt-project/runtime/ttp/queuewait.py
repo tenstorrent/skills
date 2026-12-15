@@ -604,16 +604,16 @@ def _park_event(db, ep: str, parked: int | None = None) -> int | None:
 
 def sweep_dead_checks(db) -> None:
     """Settle the unread held-host spill item of a checks process that is gone (checkspill.spill_wait_event; a
-    killed process never retires its own). A pid of another PID namespace keeps its item."""
-    from . import liveness
+    killed process never retires its own). Its owner is judged as a lock keeper is: another host or PID
+    namespace, or no owner, keeps the item."""
+    from . import liveness, locks
     for ev in db.q("SELECT id, data FROM events WHERE kind=? AND status='queued' AND data LIKE ?",
                    (KIND, '%"episode": "checks-spill:%')):
         try:
-            must = json.loads(ev["data"])["must_act"]
-            pid = must["episode"].split(":")[1]
-        except (ValueError, KeyError, TypeError, IndexError):
+            owner = json.loads(ev["data"])["must_act"].get("owner") or {}
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue
-        if liveness.pid_state(pid, must.get("pidns")) == liveness.DEAD:
+        if locks.keeper_state(owner) == liveness.DEAD:
             db.x("UPDATE events SET status='handled' WHERE id=?", (ev["id"],))
 
 
@@ -623,7 +623,6 @@ def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, devic
     from . import alerts, unstarted
     now = time.time() if now is None else now
     db, thr = p.db, threshold_s(cfg)
-    sweep_dead_checks(db)
     if thr <= 0:
         return []
     st = db.kv(KV) or {}

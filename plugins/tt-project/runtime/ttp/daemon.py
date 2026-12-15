@@ -12966,6 +12966,7 @@ class Daemon:
             return
         self._queue_waits_checked = now
         from . import checkcap, queuewait
+        queuewait.sweep_dead_checks(self.p.db)   # whatever the escalation setting: the item is raised by checks
         if queuewait.threshold_s(self.cfg) <= 0 or self.settling():
             return
         try:
