@@ -11002,8 +11002,7 @@ class Daemon:
                     held_errs += 1
                     continue
             elif gkey and obs.get("now") is True:
-                seen.update(graced)   # an immediate line resets no existing key's clock
-                seen.add(gkey)   # report now at its own severity
+                seen.add(gkey)   # preserve its own clock, start none; absent unrelated clocks end normally
             elif gkey and (obs.get("cleared") is True
                          or any(c for _s, _c, c in scr.watcher_conditions(source, body, whole=True) or ())):
                 graced.pop(gkey, None)   # a clear always goes through, and ends the key's clock

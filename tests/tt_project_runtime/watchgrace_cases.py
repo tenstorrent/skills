@@ -63,18 +63,26 @@ def test_watchgrace_now_alerts_bypass_keyed_grace_without_touching_clocks(env, m
     assert run() == "ok (1 observations)"
     assert p.db.one("SELECT severity FROM issues")["severity"] == "low"
     assert p.db.kv("watch_grace:rt") == before
+    out["stdout"] = "\n".join((json.dumps({k: v for k, v in alert.items() if k != "now"}),
+                               json.dumps({"text": "route degraded", "severity": "normal", "key": "route"})))
+    assert run() == "ok (0 observations, 2 held in their grace)"
+    before = p.db.kv("watch_grace:rt")
+    out["stdout"] = json.dumps(alert)
+    assert run() == "ok (1 observations)"
+    assert p.db.kv("watch_grace:rt") == {"safety": before["safety"]}, (
+        "an immediate line preserves only its own clock; an absent unrelated key is over")
+
     out["stdout"] = json.dumps({**alert, "key": "another-alert"})
     assert run() == "ok (1 observations)"
-    assert p.db.kv("watch_grace:rt") == before, "an immediate line starts no clock and preserves others"
+    assert p.db.kv("watch_grace:rt") == {}, "an immediate line starts no clock or preserves an absent one"
     out["stdout"] = json.dumps({**alert, "key": "(check could not run)"})
     assert run() == "ok (1 observations)"
     assert _raised(p)[-1]["severity"] == "high"
-    assert p.db.kv("watch_grace:rt") == before, "a caller key never selects the error clock"
+    assert p.db.kv("watch_grace:rt") == {}, "a caller key never selects the error clock"
 
     out["stdout"] = json.dumps({"text": "the check could not run", "error": True, "now": True})
     assert run().startswith("retrying (1 lines: check could not run")
     assert "(check could not run)" in p.db.kv("watch_grace:rt")
-
 
 
 def test_watchgrace_a_check_failing_past_its_grace_raises_one_normal_line_then_quiet_repeats(env, monkeypatch):
