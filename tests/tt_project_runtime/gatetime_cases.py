@@ -1940,23 +1940,40 @@ def test_a_failing_cover_map_write_does_not_change_the_post_land_check_result(en
     assert any("coverage map not updated (disk full)" in line for line in said), said
 
 
-def test_post_land_suite_cut_short_is_rerun_then_reported_as_not_run(env, tmp_path, monkeypatch):
+def _pl_cut_plan(monkeypatch, plan):
+    """spawn() stub: each call writes the next result of `plan` for that attempt's own file."""
     import json as _json
     from ttp import postland
-    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, _PL_PASS)
     spawned = []
 
     def stub(p_, job):
         spawned.append(job)
-        job.with_suffix(".result.json").write_text(_json.dumps({"outcome": "interrupted", "why": "cut at the wall cap"}))
+        job.with_suffix(".result.json").write_text(_json.dumps(plan.pop(0)))
         return 0
     monkeypatch.setattr(postland, "spawn", stub)
+    return spawned
+
+
+def test_post_land_suite_cut_short_is_rerun_once_then_reported_as_not_run(env, tmp_path, monkeypatch):
+    from ttp import postland
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, _PL_PASS)
+    cut = {"outcome": "interrupted", "why": "cut at the wall cap"}
+    spawned = _pl_cut_plan(monkeypatch, [cut, cut])
     postland.tend(p, p.config())
-    outs = [postland.tend(p, p.config()) for _ in range(postland.CUT_RETRIES)]
-    assert all("cut short, rerun" in o for o in outs) and len(spawned) == 1 + postland.CUT_RETRIES, (outs, spawned)
+    assert "cut short, rerun" in postland.tend(p, p.config()) and len(spawned) == 2, spawned
     assert not p.db.q("SELECT id FROM events WHERE text LIKE '%Post-landing checks%'"), "no verdict while it reruns"
     assert postland.tend(p, p.config()) == "interrupted"
     st = p.db.kv(postland.KEY)
     assert st["last"]["outcome"] == "interrupted" and st["job"] is None and st["cut"] == 0, st
     text = p.db.q("SELECT text FROM events WHERE text LIKE '%Post-landing checks%'")[0]["text"]
     assert "not run" in text and "passed" not in text, text
+
+
+def test_post_land_suite_cut_short_then_passing_on_its_rerun_is_a_pass(env, tmp_path, monkeypatch):
+    from ttp import postland
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, _PL_PASS)
+    _pl_cut_plan(monkeypatch, [{"outcome": "interrupted", "why": "cut"}, {"outcome": "pass"}])
+    postland.tend(p, p.config())
+    assert "cut short, rerun" in postland.tend(p, p.config())
+    assert postland.tend(p, p.config()) == f"post-landing checks passed on {pushed[:10]}"
+    assert p.db.kv(postland.KEY)["cut"] == 0

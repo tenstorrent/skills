@@ -54,7 +54,7 @@ KEY = "post_land"
 FOLDER = "post-land"
 EVENT = "post_land"
 BUSY_PASSES = 3   # passes a landing waits on a busy test lock (each after gatejudge's backoff) before it is unattributed
-CUT_RETRIES = 2   # reruns of a landing whose suite was cut short (the wall cap, a stall) before it is reported as not run
+CUT_RETRIES = 1   # reruns of a landing whose suite the wall cap or a stall ended (after the driver's own rerun) before it is reported as not run
 DEAD_RETRIES = 2  # reruns of a landing whose driver died without a result (a reboot, a kill) before it is an error
 
 FIXED_WHY = "fixed forward by the commits landed since the checked one: they pass at the current tip of the target"
@@ -484,7 +484,8 @@ def _limits(p: Project) -> tuple[float | None, float, float | None]:
     """(run-time limit, grant wait, test-pool wait) in seconds of each post-landing check run (push._timed_wait):
     `delivery.push_checks_timeout_s` when set (0: none), else the checks wall cap (checkwall.cap), so a run that
     outlives what the project's runs take ends like a `ttp checks` run does. A timed-out run is cut short, not a
-    failure: _judge reruns it once and then reports it interrupted, reverting nothing."""
+    failure: _judge reruns it once and then reports it interrupted, reverting nothing; tend reruns the landing
+    CUT_RETRIES more times, then reports it as not run."""
     from . import checkwall, push
     d = p.config().get("delivery") or {}
     limit, pool = checkwall.cap(p)[0] or None, float(push.POOL_WAIT_S)
