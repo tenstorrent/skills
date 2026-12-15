@@ -19,7 +19,7 @@ RULE = ('Before this run’s first `ttp detach` launch, write '
         'Reuse evidence or time one small case. Stop there unless the result warrants more.')
 
 
-def measurement_cost_check_required(task: dict) -> bool:
+def needs_measurement_cost_check(task: dict) -> bool:
     return task.get("kind") not in ("question", "review") and eta.long_job(task) is not None
 
 
@@ -40,7 +40,7 @@ def compared(line: str) -> bool:
     return 0 < float(small) * _SECONDS[unit] <= float(total) * _SECONDS[full_unit]
 
 
-def cost_comparison_absent(env: dict) -> bool:
+def needs_measurement_cost_comparison(env: dict) -> bool:
     run = env.get(ENV)
     if not run or run != env.get("TTP_RUN_DIR"):
         return False

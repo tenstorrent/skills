@@ -11603,8 +11603,8 @@ def cmd_detach(a) -> None:
         if caller := _caller_task():
             p, tid = caller
             scale_env = {**os.environ, jobscale.ENV: os.environ.get("TTP_RUN_DIR", "")
-                         if jobscale.measurement_cost_check_required(p.db.task(tid)) else ""}
-        if jobscale.cost_comparison_absent(scale_env):
+                         if jobscale.needs_measurement_cost_check(p.db.task(tid)) else ""}
+        if jobscale.needs_measurement_cost_comparison(scale_env):
             die("ttp detach: no cost comparison. " + jobscale.RULE)
     held_on = _detach_occupied(a, rhost) if a.check is None and a.command else []
     if a.remote:

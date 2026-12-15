@@ -1137,7 +1137,7 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
               "`ttp push --own` publishes only onto a branch the remote already has)")
            if own_push(cfg) != "on" and delivery.get("own_push") is not None else "") + "\n"
         f"{history}\n## Spec\n{specfold.for_prompt(p.state, task)}\n",
-        *([jobscale.RULE] if jobscale.measurement_cost_check_required(task) else []),
+        *([jobscale.RULE] if jobscale.needs_measurement_cost_check(task) else []),
         replymsg.prompt_block(dict(task)),
         settled.prompt_block(p, dict(task)),
         taskfacts.prompt_block(p, dict(task)),
@@ -1489,7 +1489,7 @@ def worker_resume(p: Project, task: dict, lost: dict) -> str:
     daemon): what happened, what is gone, what changed since, then the pointer back at the restrictions
     (worker_system(), which holds them, comes with it again). The session already holds the task and its
     own work."""
-    rule = jobscale.RULE if jobscale.measurement_cost_check_required(task) else ""
+    rule = jobscale.RULE if jobscale.needs_measurement_cost_check(task) else ""
     at = lost.get("ended")
     when = timefmt.long(at, timefmt.home(p)) if isinstance(at, (int, float)) else "recently"
     if lost.get("cause") == "dry_run":   # its hand-off stands but its on_pass_cmd cannot run (onpassdry)
