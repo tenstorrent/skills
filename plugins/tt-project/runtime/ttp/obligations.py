@@ -3069,7 +3069,6 @@ def _continuations(db, tid: int) -> list[dict]:
 def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
     """Close a claim that holds, or raise its one claim_failed event; returns whether `o` changed. A named task
     that failed, was cancelled or is gone holds through a done continuation (_continuations), waiting while one is open."""
-    from . import replan, timefmt
     pr = o["promise"]
     c, db, fp = pr["claim"], p.db, f"obligation:{o['id']}:claim"   # + its due: a new due can fail once more
     if _drop_memory_moot(p, o, now):
@@ -3137,6 +3136,16 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
                      f"{CLAIM_WAIT_S // 60} min after its due time")
     if pr.get("raised") is not None:
         return o.get("unverified") is not mark
+    if not detached and c.get("task") and (h := _owner_change(o, int(c["task"]))):
+        fp += f":attached:{int(h['at'])}"   # attached again after a detach: its miss is new
+    _claim_failed(p, o, miss, f"{fp}:{int(pr['due'])}", None if detached else c.get("task"), now, raised)
+    return True
+
+
+def _claim_failed(p, o: dict, miss: str, fp: str, task, now: float, raised: list[str]) -> None:
+    """Raise claim `o`'s claim_failed event `fp` (why it does not hold: `miss`), for its backing `task` if any."""
+    from . import replan, timefmt
+    pr = o["promise"]
     pr["raised"] = now
     twice = now >= pr["due"] and replan.note_miss(pr, now) >= 2
     text = (f"Claim {o['id']} you told the user (chat {pr['chat']}, message #{pr['message']}, due "
@@ -3144,12 +3153,8 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
             f"Correct it in that chat now (what is true, what is being done, by when), and fix or re-order the "
             f"work. Then close it: `obligation` with key {o['id']} and `evidence` or `why`.")
     text += replan.REPLAN_TEXT.format(key=o["id"]) if twice else ""
-    fp += f":{int(pr['due'])}"
-    if not detached and c.get("task") and (h := _owner_change(o, int(c["task"]))):
-        fp += f":attached:{int(h['at'])}"   # attached again after a detach: its miss is new
-    if _raise(db, now, fp, CLAIM_KIND, text, int(c["task"]) if c.get("task") and not detached else None, _must_act_data(o, twice)):
+    if _raise(p.db, now, fp, CLAIM_KIND, text, int(task) if task else None, _must_act_data(o, twice)):
         raised.append(fp)
-    return True
 
 
 def due_claims(db, now: float | None = None) -> list[tuple[str, str, str]]:
