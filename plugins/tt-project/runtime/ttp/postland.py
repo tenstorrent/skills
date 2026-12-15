@@ -135,7 +135,9 @@ def tend(p: Project, cfg: dict, now: float | None = None) -> str:
             db.set_kv(KEY, {**st, "job": again, "cut": cut})
             return f"post-landing checks on {again['sha'][:10]}: cut short, rerun {cut} of {CUT_RETRIES}"
         if cut:
-            got = {**got, "why": f"not run to the end after {cut} tries: {got.get('why') or ''}"}
+            got = {**got, "why": f"not run to the end in {cut + 1} runs of the landing: {got.get('why') or ''}"}
+        elif st.get("cut") and got.get("outcome") == "pass":
+            got = {**got, "rerun": True}   # a run cut short earlier passed on its rerun
         if busy:
             got = {"outcome": "unattributed", "why": f"the test lock or every spill host stayed busy for {busy} passes"}
         db.set_kv(KEY, {**st, "job": None, "busy": 0, "dead": 0, "cut": 0, "since": job["ended"],
