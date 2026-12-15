@@ -1867,6 +1867,32 @@ def test_a_full_local_post_land_pytest_records_which_tests_call_what_when_the_ma
     assert not postland._records(p, cmd)   # a loaded host leaves the run to the spill hosts
 
 
+def test_a_recording_run_cut_by_its_limit_is_not_tried_again_at_the_next_landing(env, monkeypatch):
+    """A recording full run that hit its wall limit left no map: every landing repeated that slow run for hours.
+    The next landing runs plain, and recording comes back once the back-off passes."""
+    from ttp import postland, push, testcover
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", [])
+    monkeypatch.setattr(postland, "_local_load_why", lambda: "")
+    class Slot:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def env(self): return {}
+    monkeypatch.setattr(push, "check_slot", lambda *args, **kwargs: Slot())
+    seen = []
+    monkeypatch.setattr(push, "_run_one", lambda cmd, repo, run_env, *a, **k: seen.append(run_env) or 124)
+    cmd = push.check_list(["python3 -m pytest -q tests/test_x.py"])[0]
+    assert postland._records(p, cmd)
+    assert postland._here_run(p, cmd, "a" * 40, p.root, {}, lambda _l: None, {}, 1) == 124
+    assert "TTP_PYTEST_COVER" in seen[0]
+    assert not postland._records(p, cmd)
+    assert postland._here_run(p, cmd, "a" * 40, p.root, {}, lambda _l: None, {}, 1) == 124
+    assert "TTP_PYTEST_COVER" not in seen[1], seen
+    old = time.time() - testcover.RETRY_S - 60
+    os.utime(p.state / testcover.TRIED, (old, old))
+    assert postland._records(p, cmd)
+
+
 def test_a_recording_post_land_run_still_yields_its_slot_to_a_waiting_check_when_spill_hosts_are_set(env, monkeypatch):
     from ttp import postland, push
     p = make(env)

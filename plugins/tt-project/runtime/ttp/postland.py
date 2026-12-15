@@ -661,6 +661,9 @@ def _here_run(p: Project, cmd, sha: str, repo: Path, env: dict, say, got: dict, 
                     testcover.merge(p.state, cover, sha)
                 except Exception as e:   # noqa: BLE001 - a coverage note never changes the check's result
                     say(f"coverage map not updated ({e})")
+                if testcover.due(p.state):   # cut short (limit, slot budget): the next landing runs without recording
+                    testcover.note_tried(p.state)
+                    say(f"no coverage map was recorded; recording is not tried again for {testcover.RETRY_S // 3600} h")
                 shutil.rmtree(cover, ignore_errors=True)
             held = time.monotonic() - started
             if (record := getattr(slot, "record", None)) is not None:

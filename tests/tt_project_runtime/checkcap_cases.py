@@ -12904,6 +12904,25 @@ def test_the_push_priority_slot_counts_against_a_fixed_test_project_max(env, mon
     assert testslots.project_held(p.name) == []
 
 
+def test_a_push_checks_slot_shows_as_running_not_as_not_running_yet(env, monkeypatch):
+    """A push or post-landing run's lane holder is marked running once it holds its slot: status says so (and
+    the hang check can judge it) instead of 'not running yet: waits on no host queue' for as long as it runs."""
+    from ttp import checklane, locks, push, testslots
+    p = make(env)
+    monkeypatch.setenv("TTP_TEST_PROJECT_MAX", "1")
+    monkeypatch.setenv("TTP_CHECKS_HOST_MAX", "4")
+    slot = push.check_slot("abc", lambda s: None, priority="branch-key", proj=p, repo=p.root)
+    try:
+        (lane,) = testslots.project_held(p.name)
+        taken, rec = locks.slot_taken(lane)
+        assert taken
+        assert isinstance(rec.get("run_since"), float), rec
+        text = checklane.holder_text(rec, time.time() + 60)
+        assert "running 1 min" in text and "not running yet" not in text, text
+    finally:
+        slot.close()
+
+
 def test_remoteload_parses_two_proc_stat_samples():
     from ttp import remoteload
     def stat(busy, idle, running, cores=4):

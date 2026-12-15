@@ -1112,6 +1112,7 @@ def check_slot(head: str, say: Callable[[str], None], who: str = "", priority: s
         lane is not None and lane.close()
         raise
     _with_lane(slot, lane)
+    testslots.suite_running(slot.tests, check_limit_s or 0)   # the lane shows as running, so status and the hang check see it
     return slot
 
 

@@ -20,6 +20,8 @@ from pathlib import Path
 PLUGIN_DIR = Path(__file__).resolve().parent / "pytest_resume"
 FILE, PLUGIN = "test-cover.json", "ttp_pytest_cover"
 MAX_AGE_S = 12 * 3600   # a map older than this is recorded again by the next full local run
+TRIED = "test-cover.tried"
+RETRY_S = 6 * 3600      # after a recording run left no fresh map (cut by a limit, say), no new one starts for this long
 MAX_TESTS = 1000        # a function more tests than this call is left out
 
 
@@ -31,11 +33,27 @@ def _read(state: Path) -> dict:
         return {}
 
 
-def due(state: Path, now: float | None = None) -> bool:
+def _age(path: Path, now: float | None) -> float | None:
     try:
-        return (now or time.time()) - (Path(state) / FILE).stat().st_mtime > MAX_AGE_S
+        return (now or time.time()) - path.stat().st_mtime
     except OSError:
-        return True
+        return None
+
+
+def due(state: Path, now: float | None = None) -> bool:
+    age = _age(Path(state) / FILE, now)
+    if age is not None and age <= MAX_AGE_S:
+        return False
+    tried = _age(Path(state) / TRIED, now)   # a recording that never finishes must not repeat at every landing
+    return tried is None or tried > RETRY_S
+
+
+def note_tried(state: Path) -> None:
+    """Note that a recording run ended without leaving a fresh map: `due` stays false for RETRY_S."""
+    try:
+        (Path(state) / TRIED).write_text(str(time.time()))
+    except OSError:
+        pass
 
 
 def env(folder: Path, env: dict) -> dict:
