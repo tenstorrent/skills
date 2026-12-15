@@ -66,11 +66,12 @@ def cancel() -> bool:
 
 def _run(h: dict, argv, prompt: str, cwd, env) -> subprocess.CompletedProcess:
     """The compaction turn as a process cancel() can kill; `h` its _live entry."""
-    with cacherefresh._lock:
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            cwd=cwd, env=env)
+    with cacherefresh._lock:   # a cancel() before this point finds no process: it is killed here
+        h["proc"] = proc
         if h["cancelled"]:
-            raise _Cancelled()
-        h["proc"] = proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                            stderr=subprocess.PIPE, cwd=cwd, env=env)
+            proc.kill()
     try:
         out, err = proc.communicate((prompt + "\n").encode(), timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired:
