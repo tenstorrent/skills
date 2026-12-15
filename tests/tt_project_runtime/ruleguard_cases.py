@@ -130,6 +130,7 @@ def test_slurm_nodes_allows_only_own_pending_job_mutations(rule_home):
     job = rule_home.fake / "job"
     job.write_text(f"4412|{rule_home.me}|PENDING\n")
     for cmd in ("scontrol update JobId=4412 ExcNodeList=node-a01", "scontrol UPDATE JobId=4412 ExcNodeList=node-a01",
+                "scontrol -o update JobId=4412 ExcNodeList=node-a01", "scontrol --oneliner hold 4412",
                 "scontrol update JobId=4412 NodeList=node-a01", "scontrol update JobId=4412 ReqNodeList=node-a01",
                 "scontrol update JobId=4412 Partition=shared", "scontrol hold 4412", "scontrol release 4412",
                 "scancel 4412", "scancel -s9 4412", "scancel --signal=9 4412"):
@@ -147,9 +148,13 @@ def test_slurm_nodes_allows_only_own_pending_job_mutations(rule_home):
     assert "squeue -h -j 4412" in log and "%i|%u|%T" in log
     (rule_home.fake / "scontrol-broken").unlink()
     job.write_text("4412|someone-else|PENDING\n")
-    assert "4412" in _rg_deny("ssh login 'scontrol update JobId=4412 ExcNodeList=node-a01'", rule_home.work)
+    for cmd in ("ssh login 'scontrol update JobId=4412 ExcNodeList=node-a01'",
+                "scontrol -o update JobId=4412 ExcNodeList=node-a01", "scontrol --oneliner hold 4412"):
+        assert "4412" in _rg_deny(cmd, rule_home.work)
     job.write_text(f"4412|{rule_home.me}|RUNNING\n")
-    assert "4412" in _rg_deny("ssh login 'scontrol update JobId=4412 ExcNodeList=node-a01'", rule_home.work)
+    for cmd in ("ssh login 'scontrol update JobId=4412 ExcNodeList=node-a01'",
+                "scontrol -o update JobId=4412 ExcNodeList=node-a01", "scontrol --oneliner hold 4412"):
+        assert "4412" in _rg_deny(cmd, rule_home.work)
     job.write_text(f"4412|{rule_home.me}|PENDING\n4413|{rule_home.me}|PENDING\n")
     for cmd in ("scancel 4412 4413", "scancel 4412,4413", "scontrol hold 4412,4413",
                 "scontrol update JobId=4412,4413 ExcNodeList=node-a01"):
@@ -195,7 +200,8 @@ def test_slurm_nodes_refuses_scancel_of_another_users_job_and_node_state_updates
         "scontrol hold 4412; scontrol update NodeName=node8 State=DRAIN Reason=x", rule_home.work)
     assert _rg_deny("scancel 4412", rule_home.work) is None
     assert _rg_deny(f"scancel -u {rule_home.me} -s 9", rule_home.work) is None
-    for cmd in ("scontrol update NodeName=node8 State=DRAIN Reason=x", "ssh login 'scontrol update nodename=node8 state=resume'",
+    for cmd in ("scontrol update NodeName=node8 State=DRAIN Reason=x", "scontrol -o update NodeName=node8 State=DRAIN Reason=x",
+                "ssh login 'scontrol update nodename=node8 state=resume'",
                 "scontrol update JobId=4412 NodeName=node8 State=DRAIN Reason=x"):
         assert "node's state" in _rg_deny(cmd, rule_home.work), cmd
     assert _rg_deny("scontrol show node node8", rule_home.work) is None

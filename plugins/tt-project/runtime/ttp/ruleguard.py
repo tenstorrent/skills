@@ -240,12 +240,20 @@ def _scancel_filtered(args: list[str]) -> bool:
                if (short, long) not in (("-s", "--signal"), ("-u", "--user")))
 
 
+def _scontrol_args(args: list[str]) -> list[str]:
+    """Action and operands after scontrol's global output options."""
+    while args and args[0] in ("-o", "--oneliner"):
+        args = args[1:]
+    return args
+
+
 def _job_mutation(prog: str, args: list[str]) -> list[str] | None:
     """Explicit job ids of a mutation, or None when it names no positional job id."""
     if prog == "scancel":
         return _scancel_jobs(args) or None   # user/name/node filters keep their existing checks below
     if prog != "scontrol":
         return None
+    args = _scontrol_args(args)
     action = args[0].lower() if args else ""
     if action in ("hold", "release"):
         return [j for a in args[1:] for j in a.split(",")]
@@ -317,6 +325,8 @@ def _preempt_spec(prog: str, args: list[str]) -> dict | None:
         csv = lambda short, long: [x for v in _opt(args, short, long) for x in v.split(",")]   # noqa: E731
         return {"partition": csv("-p", "--partition"), "nodes": csv("-w", "--nodelist"), "exclude": csv("-x", "--exclude"),
                 "script": [a for a in args if prog == "sbatch" and not a.startswith("-")]}
+    if prog == "scontrol":
+        args = _scontrol_args(args)
     pairs = [(a.split("=", 1)[0].lower(), a.split("=", 1)[1]) for a in args if "=" in a]
     sets = {JOB_UPDATE_KEYS[k]: v for k, v in pairs if k in JOB_UPDATE_KEYS}
     job = next((v for k, v in pairs if k in ("job", "jobid")), "")
@@ -410,18 +420,14 @@ def _scancel_callers(command) -> bool | None:
     return all(found) if found else None
 
 
-def _slurm(command, segments, cfg, cwd, env) -> str | None:
+def _slurm_assigned(command, env) -> dict[tuple, list]:
+    """Each Slurm call's environment; an empty dict means the call may have cleared it."""
     from . import hook, pathguard
-    g = cfg.get("guards") or {}
-    if not g.get("slurm"):
-        return None
-    own = _scancel_callers(command)
-    calls = list(_slurm_calls(segments))
     raws = [r for r in hook._segments(str(command), strip=False) if r]
     # another command that names SLURM_JOB_ID (unset, export, declare, a bare assignment) may have dropped it
     base = {} if any("SLURM_JOB_ID" in " ".join(r) and os.path.basename((hook._strip_prefix(r) or [""])[0]) not in SLURM_PROGS
                      for r in raws) else env
-    assigned: dict[tuple, list] = {}   # per call of these words: its env ({}: it may have cleared it, so a job step is not known)
+    assigned: dict[tuple, list] = {}
     for raw in raws:
         words = hook._strip_prefix(raw)
         lead = raw[:len(raw) - len(words)]
@@ -430,10 +436,21 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
                    or any(re.fullmatch(r"-\w*c\w*", w) for w in after("exec"))   # bash's exec -c: an empty env
                    or any(os.path.basename(w) in ("sudo", "doas", "su") for w in lead))   # sudo's env reset
         assigned.setdefault(tuple(words), []).append({} if cleared else pathguard._assigned(raw, base))
+    return assigned
+
+
+def _slurm(command, segments, cfg, cwd, env) -> str | None:
+    g = cfg.get("guards") or {}
+    if not g.get("slurm"):
+        return None
+    own = _scancel_callers(command)
+    calls = list(_slurm_calls(segments))
+    assigned = _slurm_assigned(command, env)
     for prefix, words in calls:
         extra = sum(w == words for _, w in calls) > len(assigned.get(tuple(words), []))   # a nested call: its env is unknown
         prog, args = os.path.basename(words[0]), words[1:]
         if prog == "scontrol":
+            args = _scontrol_args(args)
             low = [a.lower() for a in args]
             if low[:1] == ["update"] and any(a.startswith("nodename=") for a in low) and any(a.startswith("state=") for a in low):
                 return ("slurm_nodes (guards.slurm): scontrol update of a node's state changes it for every user; "
