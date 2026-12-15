@@ -280,13 +280,10 @@ def _scontrol_key(arg: str, name: str) -> bool:
 
 
 def _scontrol_node_update(args: list[str]) -> bool:
-    """Whether a key names NodeName; an ambiguous prefix is a placement key only without a node state."""
-    nodes = [a for a in args if _scontrol_key(a, "nodename")]
-    if any(a.split("=", 1)[0].lower() == "nodename" for a in nodes) or \
-            nodes and any(_scontrol_key(a, "state") for a in args):
-        return True
+    """Whether a key names NodeName; an ambiguous prefix is a placement key only with a JobId."""
     has_job = any(_scontrol_key(a, "jobid") for a in args)
-    return any(not has_job or not any(_scontrol_key(a, key) for key in JOB_UPDATE_KEYS) for a in nodes)
+    return any(_scontrol_key(a, "nodename") and (not has_job or not any(
+        _scontrol_key(a, key) for key in JOB_UPDATE_KEYS)) for a in args)
 
 
 def _scontrol_args(args: list[str]) -> list[str]:
@@ -513,7 +510,8 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
                 return (f"slurm_nodes (guards.slurm): scontrol global option {args[0]} is not recognized, "
                         "so its action is unknown and the call is refused; use a supported invocation")
             low = [a.lower() for a in args]
-            if low[:1] == ["update"] and _scontrol_node_update(low) and any(_scontrol_key(a, "state") for a in low):
+            if low[:1] == ["update"] and any(_scontrol_key(a, "nodename") for a in low) and \
+                    any(_scontrol_key(a, "state") for a in low):
                 return ("slurm_nodes (guards.slurm): scontrol update of a node's state changes it for every user; "
                         "leave node states to the cluster's admins")
         envs = [*assigned.get(tuple(words), [env]), *([{}] * extra)]
