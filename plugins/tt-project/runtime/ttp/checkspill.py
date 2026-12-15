@@ -1813,18 +1813,17 @@ def down_add(host: str, why: str, now: float | None = None) -> None:
     f = _down_file(host)
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        project.durable_write(f, json.dumps({"host": host, "why": why[:300], "at": time.time() if now is None else now,
-                                             "project": Path(os.environ.get("TTP_PROJECT") or "").name}), sync=False)
+        with open(f.with_suffix(".lock"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            project.durable_write(f, json.dumps({"host": host, "why": why[:300], "at": time.time() if now is None else now,
+                                                 "project": Path(os.environ.get("TTP_PROJECT") or "").name}), sync=False)
     except OSError:
         pass
 
 
-def down_clear(host: str) -> None:
-    """`host` is usable again (a run there passed its env step, or a health probe of it passed)."""
-    try:
-        _down_file(host).unlink(missing_ok=True)
-    except OSError:
-        pass
+def down_clear(host: str, admitted_at: float | None = None) -> None:
+    """Clear usability no newer than a successful probe or command start; a newer failure stands."""
+    _clear_older(_down_file(host), time.time() if admitted_at is None else admitted_at)
 
 
 def down_why(host: str, now: float | None = None, move: bool = True) -> str:
@@ -1876,6 +1875,7 @@ def busy_add(host: str, why: str, now: float | None = None) -> None:
             except (ValueError, TypeError, AttributeError):
                 n = 1
             _, most = backoff_s()
+            most = max(BUSY_COOL_S, most)   # wrapper refusals never cool off less than their initial protocol
             cool = min(most, BUSY_COOL_S * 2 ** (n - 1))
             project.durable_write(f, json.dumps({"host": host, "why": why[:300], "at": now,
                                                  "until": now + cool, "refusals": n}), sync=False)
@@ -1883,18 +1883,25 @@ def busy_add(host: str, why: str, now: float | None = None) -> None:
         pass
 
 
-def busy_clear(host: str, admitted_at: float | None = None) -> None:
-    """End a busy record no newer than the real wrapper admission; a later concurrent refusal stands."""
-    admitted_at = time.time() if admitted_at is None else admitted_at
-    f = _spill_busy_file(host)
+def _clear_older(f: Path, admitted_at: float) -> None:
+    """Unlink one host-state record no newer than admission, under the writer's lock."""
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         with open(f.with_suffix(".lock"), "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
-            if float(_busy_record(host).get("at") or 0) <= admitted_at:
+            try:
+                at = float(json.loads(f.read_text() or "{}").get("at") or 0)
+            except (OSError, ValueError, TypeError, AttributeError):
+                return   # an unreadable record is not proof it is old
+            if at <= admitted_at:
                 f.unlink(missing_ok=True)
     except (OSError, ValueError, TypeError):
         pass
+
+
+def busy_clear(host: str, admitted_at: float | None = None) -> None:
+    """End a busy record no newer than the real wrapper admission; a later concurrent refusal stands."""
+    _clear_older(_spill_busy_file(host), time.time() if admitted_at is None else admitted_at)
 
 
 def busy_why(host: str, now: float | None = None) -> str:
@@ -2373,7 +2380,7 @@ def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None
     line. True when it is the setting. The run still goes on elsewhere or here, as for any host fault."""
     if "is missing or not executable there" in why:
         from . import machine_ledger
-        if machine_ledger.conditions().get(f"{host}:checks_wrap_missing"):
+        if machine_ledger.wrapper_conditions(host):
             return False   # its machine fact already reports this once, until the wrapper recovers
     try:
         seen = json.loads(os.environ.get(WRAP_ENV) or "{}")

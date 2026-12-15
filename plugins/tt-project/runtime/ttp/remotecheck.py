@@ -661,9 +661,7 @@ def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
     if not wrap:
         return {}
     if "/" in wrap[0] and not wrap[0].startswith(("/", "~")):
-        local = Path(wrap[0])
-        return {} if local.is_file() and os.access(local, os.X_OK) else {
-            "state": "fail", "why": "the spill wrapper is missing"}
+        return {}   # only the staged commit supplies a project wrapper and its repository context
     exe = (f'"$HOME"/{shlex.quote(wrap[0][2:])}' if wrap[0].startswith("~/")
            else shlex.quote(wrap[0]))
     test = f"[ -f {exe} ] && [ -x {exe} ]" if "/" in wrap[0] else f"command -v {exe} >/dev/null 2>&1"
@@ -692,31 +690,38 @@ def probe_wrap(host: str, wrap: tuple[str, ...]) -> dict:
     return {"state": "fail", "why": "ssh failed"} if r.returncode == 255 else {}
 
 
-def _command_started(host: str, spill: str) -> None:
+def _wrap_condition(wrap: tuple[str, ...]) -> str:
+    import hashlib
+    from . import machine_ledger
+    return machine_ledger.WRAP_MISSING + hashlib.sha1(shlex.join(wrap).encode()).hexdigest()[:12]
+
+
+def _command_started(host: str, spill: str, wrap: tuple[str, ...]) -> None:
     """The staged command really started: record admission and clear only state older than this start."""
-    from . import checkspill, gatetime
+    from . import checkspill, gatetime, machine_ledger
     now = time.time()
     gatetime.admission_started()
     checkspill.busy_clear(host, now)
     if spill:
-        _wrap_fact(spill, host, False)
-        if "spill wrapper" in checkspill.down_why(host, move=False):
-            checkspill.down_clear(host)
+        _wrap_fact(spill, host, wrap, False, now)
+        if not machine_ledger.wrapper_conditions(host) and "spill wrapper" in checkspill.down_why(host, move=False):
+            checkspill.down_clear(host, now)
 
 
-def _wrap_fact(spill: str, host: str, missing: bool) -> None:
-    """Keep at most one machine condition for a host-side wrapper missing on `host`; a command start clears it."""
+def _wrap_fact(spill: str, host: str, wrap: tuple[str, ...], missing: bool,
+               admitted_at: float | None = None) -> None:
+    """Maintain one informational condition per host and wrapper; clear only a fact older than admission."""
     from . import machine_ledger
-    text = "the checks spill wrapper is missing or not executable"
-    condition = "checks_wrap_missing"
+    condition = _wrap_condition(wrap)
     key = f"{host}:{condition}"
     try:
         current = machine_ledger.conditions().get(key) or {}
         if missing:
-            machine_ledger.report(Path(spill).name, host, condition, text)
-        elif not missing and current:
+            machine_ledger.report(Path(spill).name, host, condition,
+                                  "the checks spill wrapper is missing or not executable")
+        elif current and (admitted_at is None or float(current.get("last") or 0) <= admitted_at):
             machine_ledger.report(Path(spill).name, host, condition, cleared=True)
-    except OSError:
+    except (OSError, TypeError, ValueError):
         pass
 
 
@@ -771,7 +776,7 @@ def main(args: list[str]) -> int:
                                 f"{FAULT_RC} and {WRAP_REFUSED_ENV}), so the check did not run there")
         if probe["state"] == "fail":
             if "spill wrapper is missing" in probe.get("why", ""):
-                _wrap_fact(spill, host, True)
+                _wrap_fact(spill, host, wrap, True)
                 if not checkspill.down_why(host, move=False):
                     checkspill.down_add(host, "its checks spill wrapper is missing or not executable")
                 return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
@@ -1256,7 +1261,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
                 continue
             if text == mark + CHECK_STARTED:
                 held = b""
-                _command_started(host, spill)
+                _command_started(host, spill, wrap)
                 continue
             if text in (mark + NO_WRAP, mark + NO_ENV):
                 no_wrap, held = text[len(mark):], b""
@@ -1291,7 +1296,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             checkspill.clear_backoff(host)
         if no_wrap:
             if spill:
-                _wrap_fact(spill, host, True)
+                _wrap_fact(spill, host, wrap, True)
                 if not checkspill.down_why(host, move=False):
                     checkspill.down_add(host, "its checks spill wrapper is missing or not executable")
             return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "

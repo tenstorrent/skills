@@ -539,7 +539,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
     t0 = now - since_s
     if hist is None:
         hist = _config_hist(db, t0 - 7 * DAY)
-    runs = db.q("SELECT task, started, ended, status, note FROM runs WHERE role!='coordinator' AND started IS NOT NULL "
+    runs = db.q("SELECT id, task, started, ended, status, note FROM runs WHERE role!='coordinator' AND started IS NOT NULL "
                 "AND (ended IS NULL OR ended>?) ORDER BY started DESC LIMIT ?", (t0 - DAY, ROWS))
     spans = [(float(r["started"]), float(r["ended"] or now)) for r in runs]
     outages = [(float(b["last_heartbeat"]), float(b["ts"])) for b in db.boots(t0 - DAY)
@@ -784,6 +784,18 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
     # WAIT_LOG is written at the real checks start, after local admission and every spill attempt.
     admission = [(ts - seconds, ts, 3) for ts, seconds in
                  gatetime._rows(Path(db.path).parent, gatetime.WAIT_LOG) if t0 <= ts <= now]
+    from .cli import CHECKS_RUNNING
+    for r in runs:
+        if r.get("ended") is not None:
+            continue
+        out = Path(db.path).parent / "runs" / str(r["id"])
+        try:
+            live = json.loads((out / CHECKS_RUNNING).read_text())
+            arrived = float(live["arrived"])
+            if not live.get("ended") and not (out / gatetime.ADMISSION_MARK).exists():
+                admission.append((arrived, now, 3))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
     admission_lane = lane("checks_admission", None, None)
     admission_lane["note"] = ("time acquiring local or spill checks admission before checks execute; spill wrapper "
                               "refusals and host health have no project sizing limit for --apply to raise")

@@ -109,12 +109,13 @@ def record_wait(state: Path | None, seconds: float, now: float | None = None) ->
 
 
 ADMISSION_ENV = "TTP_CHECKS_ADMISSION"   # json: state, arrival and the run's once-only marker
+ADMISSION_MARK = "checks.admission"
 
 
 def admission_env(state: Path, arrived: float, run_dir: Path) -> dict:
     """Arm the first actual command start to record its admission wait, in this process or remotecheck's."""
     return {ADMISSION_ENV: json.dumps({"state": str(state), "arrived": arrived,
-                                      "marker": str(Path(run_dir) / "checks.admission")})}
+                                      "marker": str(Path(run_dir) / ADMISSION_MARK)})}
 
 
 def admission_started(env: dict | None = None) -> None:

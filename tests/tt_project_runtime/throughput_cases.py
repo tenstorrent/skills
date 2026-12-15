@@ -563,6 +563,20 @@ def test_throughput_counts_checks_admission_inside_a_run_as_its_own_slow_lane(en
     assert not kept["key"] and "spill" in kept["why"]
 
 
+def test_throughput_counts_a_live_admission_wait_before_any_command_starts(env, tmp_path):
+    from ttp import cli, throughput
+    p = make(env)
+    now = time.time()
+    task = _tp_task(p, "checks refused everywhere", now - 2 * 3600)
+    rid = _tp_run(p, task, now - 2 * 3600)
+    out = p.state / "runs" / str(rid)
+    out.mkdir(parents=True)
+    (out / cli.CHECKS_RUNNING).write_text(json.dumps({"arrived": now - 90 * 60, "since": now - 90 * 60}))
+    rep = throughput.review(p, p.config(), since_s=3 * 3600, do_apply=True, now=now, gates={})
+    ln = _tp_lane(rep, "checks_admission")
+    assert ln["count"] == 1 and ln["p90_s"] == 90 * 60 and ln["slow"], ln
+
+
 def test_throughput_review_sweep_is_not_lowered_for_waits_the_checks_held(env, monkeypatch):
     from ttp import checkcap, throughput
     p = make(env)

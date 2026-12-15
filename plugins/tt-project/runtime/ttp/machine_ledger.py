@@ -209,7 +209,8 @@ CLOSED_KEPT_S = 30 * 86400   # closed entries kept this long
 SINCE_MAX_S = 7 * 86400      # `change add --since` backdates a start at most this far
 TEXT_CHARS = 300
 ROUTED_CONDITIONS = ("down", "held")
-CONDITIONS = (*ROUTED_CONDITIONS, "checks_wrap_missing")
+WRAP_MISSING = "checks_wrap_missing_"   # per-wrapper informational conditions; never routed or paged
+CONDITIONS = (*ROUTED_CONDITIONS, "checks_wrap_missing")   # the unsuffixed form reads legacy records
 # what a known outage explains (`ttp machines outage --covers`), besides a service's name; none given:
 # the whole machine
 OUTAGE_COVERS = ("host", "power", "network", "tray", "chip", "fabric")
@@ -1182,7 +1183,7 @@ def report(by: str, alias: str, condition: str, text: str = "", grace_s: float |
     `escalate`: who the reporting heal check escalates to ("coordinator" takes the user's page).
     Returns whether the alias is a known machine."""
     now = time.time() if now is None else now
-    if condition not in CONDITIONS or alias not in machines.load():
+    if (condition not in CONDITIONS and not condition.startswith(WRAP_MISSING)) or alias not in machines.load():
         return False
     key = f"{alias}:{condition}"
     with _locked():
@@ -1215,6 +1216,12 @@ def report(by: str, alias: str, condition: str, text: str = "", grace_s: float |
 
 def conditions() -> dict[str, dict]:
     return _read(ROUTES, {"conditions": {}}).get("conditions", {})
+
+
+def wrapper_conditions(alias: str) -> dict[str, dict]:
+    """The informational missing-wrapper facts of one host, independently keyed by wrapper."""
+    prefix = f"{alias}:{WRAP_MISSING}"
+    return {k: c for k, c in conditions().items() if k.startswith(prefix)}
 
 
 # known outages ------------------------------------------------------------------------------------
@@ -2809,6 +2816,8 @@ def digest_items(p, now: float | None = None) -> list[tuple[str, str]]:
     items += [(f"others:{a}", f"{a}: {n} more open change{'s' if n > 1 else ''} by other projects that end by "
                f"themselves (`ttp machines change list {a}`)") for a, n in sorted(quiet.items())]
     for key, c in conditions().items():
+        if c.get("condition") not in ROUTED_CONDITIONS:
+            continue   # informational facts have no recovery-owner action
         if c.get("alias") in mine:
             owner = (known.get(c["alias"]) or {}).get("recovery_owner")
             held = (c.get("page") or {}).get("held")
