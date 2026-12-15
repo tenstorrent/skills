@@ -1343,14 +1343,16 @@ def test_a_retired_memory_claim_is_moot_on_the_real_reply_path(env, monkeypatch)
     p = make(env)
     entry = p.add_memory("The old decision applies.", title="Old decision")
     p.forget_memory(entry.stem, why="the decision ended")
-    acts = [{"type": "reply", "chat": "c1", "text": "The old decision is no longer owed.",
-             "claims": [{"text": "the old memory claim holds", "expect": "false", "memory": entry.stem}]}]
+    text = f"The old memory entry [{entry.stem}] is disabled."
+    acts = [{"type": "reply", "chat": "c1", "text": text,
+             "claims": [{"text": text, "expect": "false"}]}]
     monkeypatch.setattr(claimcheck, "_probe", lambda *a, **k: (_ for _ in ()).throw(
         AssertionError("a moot claim must not run its probe")))
     claimcheck.prerun(p, acts)
+    assert claimcheck.check(p, text, acts[0]["claims"]) == (text, [], 0)
     assert coord.apply(p, acts) == []
     sent = p.db.one("SELECT text FROM messages WHERE direction='out' AND kind='reply'")
-    assert sent["text"] == "The old decision is no longer owed."
+    assert sent["text"] == text
     [claim] = [o for o in obligations.items(p.db) if (o.get("promise") or {}).get("claim")]
     assert claim["receipt"] is None and claim["dropped"]["why"].startswith("moot: "), claim
     assert p.db.q("SELECT * FROM events WHERE kind=?", (obligations.CLAIM_KIND,)) == []

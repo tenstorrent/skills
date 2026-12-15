@@ -3244,6 +3244,7 @@ def test_a_spec_change_rewait_with_a_new_commit_still_counts_as_a_try(env, monke
     p = make(env)
     tid = p.db.add_task("changed spec", "s", kind="code", tier="standard", origin="user")
     monkeypatch.setattr(chaincap, "code_commits", lambda *a, **k: 1)
+    p.set_config("chains.max_idle_runs", 0)
     _ended_runs(p, tid, 4, cost=0.1, handoff=SELF_WAIT, note={"wake": {"reason": "spec_change"}})
     assert "chains.max_task_runs 4" in runcap.check(p, p.config(), p.db.task(tid))
 

@@ -2834,15 +2834,18 @@ def claim_state(c: dict) -> str | None:
     return seen.pop() if len(seen) == 1 else None
 
 
-def memory_moot(p, claim: dict) -> str | None:
-    """The canonical name of an expect-backed claim's archived memory subject, else None.
+_MEMORY_SUBJECT = re.compile(r"(?i)\bmemory entry\s+\[([^\[\]]+)\]")
 
-    Live, missing and ambiguous subjects keep the ordinary probe verdict.
-    """
-    if not claim.get("memory") or not str(claim.get("expect") or "").strip():
+
+def memory_moot(p, claim: dict) -> str | None:
+    """The archived entry an expect-backed claim names as `memory entry [name]`, else None."""
+    if not str(claim.get("expect") or "").strip():
+        return None
+    subject = _MEMORY_SUBJECT.search(str(claim.get("text") or ""))
+    if not subject:
         return None
     try:
-        name, archived = p._resolve_memory_name(str(claim["memory"]))
+        name, archived = p._resolve_memory_name(Path(subject.group(1)).stem)
     except ValueError:
         return None
     return name if archived else None
@@ -2850,7 +2853,8 @@ def memory_moot(p, claim: dict) -> str | None:
 
 def _drop_memory_moot(p, o: dict, now: float) -> bool:
     """Retire an expect-backed claim whose memory subject is archived; leave every other claim open."""
-    if not (name := memory_moot(p, o["promise"]["claim"])):
+    claim = {**o["promise"]["claim"], "text": o["text"]}
+    if not (name := memory_moot(p, claim)):
         return False
     o["dropped"] = {"at": now, "by": "daemon",
                     "why": f"moot: memory entry [{name}] is retired or superseded"}
@@ -2891,8 +2895,6 @@ def check_claims(claims, p, new_tasks=None) -> list[str]:
                                  f"({str(c['text'])[:80]}): state its status from the record")
         if c.get("expect") not in (None, ""):
             check_start_when(str(c["expect"]), p)
-        if c.get("memory") not in (None, "") and c.get("expect") in (None, ""):
-            raise ValueError("claim `memory` names the entry an `expect`-backed claim is about")
         if c.get("due") not in (None, ""):
             _when(c["due"], "claim due", p)
     return notes
@@ -2920,14 +2922,13 @@ def record_claims(p, sent: list[tuple[int, str | None, list]], new_tasks: dict[i
             expect = str(c["expect"]) if c.get("expect") not in (None, "") else None
             due = _when(c["due"], "claim due", p) if c.get("due") not in (None, "") else \
                 now if expect else now + _promise_hours(p) * 3600
-            memory = str(c["memory"]) if c.get("memory") not in (None, "") else None
             todo.append((mid, _chat(chat), " ".join(str(c["text"]).split())[:TEXT_MAX], task, expect, due,
-                         c.get("due") not in (None, ""), memory))
+                         c.get("due") not in (None, "")))
     if not todo:
         return notes
     with p.db.tx():
         st = _load(p.db)
-        for mid, chat, text, task, expect, due, timed, memory in todo:
+        for mid, chat, text, task, expect, due, timed in todo:
             if any(_open(x) and (x.get("promise") or {}).get("claim") and x["promise"]["message"] == mid
                    and x["text"] == text for x in st["items"].values()):
                 continue   # the same turn applied again
@@ -2938,7 +2939,7 @@ def record_claims(p, sent: list[tuple[int, str | None, list]], new_tasks: dict[i
                 "dropped": None, "episode": 0, "raised": None, "covered": [],
                 "promise": {"chat": chat, "message": mid, "due": due, "timed": timed,
                             "tasks": [task] if task else [], "obligations": [], "raised": None, "set_at": now,
-                            "claim": {"task": task, "expect": expect, "memory": memory, "last": None, "at": None}}}
+                            "claim": {"task": task, "expect": expect, "last": None, "at": None}}}
             moot = _drop_memory_moot(p, o, now)
             verdict = "moot: its memory entry is retired or superseded" if moot else (
                 f"#{task} ends done" if task else f"`{expect[:80]}` exits 0")

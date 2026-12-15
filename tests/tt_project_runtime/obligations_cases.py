@@ -347,23 +347,22 @@ def test_claim_expect_probe_miss_raises_claim_failed_once(env, monkeypatch):
     assert ob.get(p.db, n2[0].split()[1])["receipt"]
 
 
-def test_a_memory_subject_requires_an_expect_backed_claim(env):
-    """The coordinator entry point rejects a memory subject on a task-backed claim before posting it."""
+def test_a_task_claim_naming_a_memory_entry_keeps_its_task_verdict(env):
+    """A memory subject changes only expect-backed claims; the stored claim keeps its original fields."""
     from ttp import coordinator as coord, obligations as ob
     p = make(env)
     tid = p.db.add_task("work", "s")
-    claim = {"text": "the work holds", "task": tid, "memory": "fact-old"}
-    with pytest.raises(ValueError, match="memory.*expect"):
-        ob.check_claims([claim], p)
-    notes = coord.apply(p, [{"type": "reply", "chat": "c1", "text": "The work holds.", "claims": [claim]}])
-    assert any("memory" in n and "expect" in n for n in notes), notes
-    assert p.db.q("SELECT * FROM messages WHERE direction='out'") == []
     entry = p.add_memory("The old decision applies.", title="Old decision")
     p.forget_memory(entry.stem, why="the decision ended")
+    text = f"memory entry [{entry.stem}] is disabled"
+    claim = {"text": text, "task": tid}
+    assert ob.memory_moot(p, claim) is None
+    assert coord.apply(p, [{"type": "reply", "chat": "c1", "text": text, "claims": [claim]}]) == []
     out = p.db.post("out", "legacy task claim", chat="c1", kind="reply")
     [note] = ob.record_claims(p, [(out, "c1", [claim])], {})
     stored = ob.get(p.db, note.split()[1])
     assert stored["receipt"] is None and stored["dropped"] is None, stored
+    assert "memory" not in stored["promise"]["claim"], stored
 
 
 @pytest.mark.parametrize("ending", ["retired", "superseded"])
@@ -386,7 +385,7 @@ def test_retired_and_superseded_memory_claims_resolve_as_moot(env, monkeypatch, 
     ids = {}
     for key, subject in subjects.items():
         out = p.db.post("out", f"{key} memory claim", chat="c1", kind="reply")
-        claim = {"text": f"the {key} memory claim holds", "expect": "false", "memory": subject}
+        claim = {"text": f"the {key} memory entry [{subject}] holds", "expect": "false"}
         assert ob.check_claims([claim], p) == []
         [line] = ob.record_claims(p, [(out, "c1", [claim])], {}, now=now)
         ids[key] = line.split()[1]
