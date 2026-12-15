@@ -221,10 +221,15 @@ def own_rollbacks(project: str, cfg: dict | None = None) -> list[tuple[str, str,
             if k.partition(":")[0] == project]
 
 
+def scope_override(flag: str, project: str, cfg: dict | None = None) -> str:
+    """The scope a re-arm explicitly gave `flag` in `project`, or an empty string when it gave none."""
+    got = (((cfg if cfg is not None else settings()).get("project_scope") or {}).get(flag) or {}).get(project)
+    return str(got) if got else ""
+
+
 def scope(flag: str, project: str, cfg: dict | None = None) -> str:
     """The scope a re-arm gave `flag` in `project` (glmwork.SCOPES; `all`: none)."""
-    got = (((cfg if cfg is not None else settings()).get("project_scope") or {}).get(flag) or {}).get(project)
-    return str(got) if got else "all"
+    return scope_override(flag, project, cfg) or "all"
 
 
 def stop_project(flag: str, project: str, why: str, by: str = "daemon") -> bool:
@@ -643,8 +648,8 @@ def arm(flag: str, reason: str = "", by: str = "user", project: str = "", eviden
             name, _, model = project.partition(":")
             if scope_to:
                 kept = dict(settings().get("project_scope", {}).get(flag) or {})
-                kept.pop(name, None) if scope_to == "all" else kept.update({name: scope_to})
-                _put("project_scope", flag, kept or None)
+                kept.update({name: scope_to})
+                _put("project_scope", flag, kept)
             _op("project_arm", flag, reason or "fix landed", by, project=name, **({"model": model} if model else {}),
                 **({"scope": scope_to} if scope_to else {}), **(evidence or {}))
         note = (evidence or {}).get("model_check")
@@ -1043,14 +1048,23 @@ def rearm_refusal(a) -> tuple[str, dict]:
         registered = local_projects().get(name)
         raw = _raw(registered) if registered else {}
         account = project_mod.load_account_settings()
-        if (all("scope" not in glmwork._raw(cfg) for cfg in (raw, account))
-                and (glmwork._raw(account).get("on") is not False or glmwork._raw(raw).get("on") is True)):
-            # Config owns a scope or off unless the project's own on wins by the usual precedence.
-            cfg = glmwork.ring_gate(project_mod.layered(raw), name, raw)
-            widening = glmwork.covered(cfg) and glmwork.scope(cfg) != "all"
+        account_off = glmwork._raw(account).get("on") is False and glmwork._raw(raw).get("on") is not True
+        cfg = glmwork.ring_gate(project_mod.layered(raw), name, raw)
+        widening = not account_off and glmwork.covered(cfg) and glmwork.scope(cfg) != "all"
     if not back and not widening:
         return f"{project} is not rolled back for {a.target}; nothing to re-arm", {}
     not_before = float(back.get("ts") or 0) if back else narrowed_at(name, a.target)
+    if widening and not not_before:
+        # A raw-config narrowing predates no ledger arm; its own file is the replay cutoff.
+        registered = local_projects().get(name)
+        raw = _raw(registered) if registered else {}
+        own_scope = "scope" in glmwork._raw(raw)
+        account_scope = "scope" in glmwork._raw(account)
+        path = registered.config_path if own_scope else project_mod.account_settings_path() if account_scope else None
+        try:
+            not_before = path.stat().st_mtime if path else 0
+        except OSError:
+            pass
     if widening and not not_before:
         return f"{name}'s narrowed scope has no arm timestamp to judge its replay against", {}
     why, p, target, commits, tid = _landed_fix(fix, name)
@@ -1127,6 +1141,7 @@ def rearm_replay_model(target, p, replay_file: str, want: str = "", flag: str = 
     main = flag in ("glm_work", "glm_code") and not want
     cfg = project_mod.layered(target.raw_config()) if main else {}
     configured = (glmwork.model(cfg) if flag == "glm_work" else codearm.configured_model(cfg)) if main else ""
+    route_off = main and not on(flag, target.name, _raw(target))
     path = Path(replay_file)
     owner, run_id = _rearm_replay_owner(path, target, p)
     row = owner and owner.db.one("SELECT id, provider, model, note, dir FROM runs WHERE id=?",
@@ -1147,7 +1162,9 @@ def rearm_replay_model(target, p, replay_file: str, want: str = "", flag: str = 
             served = glmshare.served_model(r["model"], r["note"], r["dir"])
             counts[served] = counts.get(served, 0) + 1
     total = sum(counts.values())
-    if main and not total and configured:
+    if main and not total and route_off:
+        if not configured:
+            return f"cannot check the replay model: {flag} has no model configured to serve now", ""
         if model != configured:
             return (f"replay model {model or 'unrecorded'} is not the model {configured} that {flag} "
                     "is configured to serve now"), ""

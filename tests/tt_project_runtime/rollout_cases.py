@@ -1756,12 +1756,16 @@ def test_a_main_route_rearm_accepts_its_configured_model_when_alternates_served_
 
     code, out = attempt(main)
     assert code == 0, out
+    res.write_text(json.dumps({"status": "done", "summary": "the replay", "replay_model": "glm-stale"}))
+    why, note = rollout.rearm_replay_model(target, p, str(res), flag=flag)
+    assert not why and note.startswith("recent TT-model check skipped: 0 runs"), \
+        "an enabled route keeps the small-sample rule instead of the rolled-back configured-model fallback"
     code, out = attempt("glm-stale")
     assert code == 2 and "configured to serve" in out and target.name in rollout.rolled_back(flag)
 
     target.set_config(setting, {"model": ""})
     code, out = attempt(main)
-    assert code == 0 and "skipped: 0 runs" in out, "no configured model keeps the small-sample skip"
+    assert code == 2 and "no model configured" in out and target.name in rollout.rolled_back(flag)
     target.set_config(setting, {"model": main})
     route_key = "glm_work" if flag == "glm_work" else "code_arm"
     for run_id in range(200, 205):
@@ -2386,6 +2390,7 @@ def _glm_work_scope_setup(env, monkeypatch, capsys, dated=True):
     p, target, fix, head, _ = _rearm_setup(env, monkeypatch)
     _roll(capsys, "ring", target.name, "1")
     _roll(capsys, "set", "glm_work", "1")
+    project.set_account_setting("route.glm_work", {"model": "model-b"})
     if dated:
         code, out = _roll(capsys, "arm", "glm_work", target.name, "--scope", "single_defect")
         assert code == 0, out
@@ -2416,11 +2421,19 @@ def _glm_work_effective_scope(target):
     return glmwork.scope(glmwork.ring_gate(project.layered(raw), target.name, raw))
 
 
-@pytest.mark.parametrize("account_off", [False, True])
+@pytest.mark.parametrize("narrowing, account_off", [
+    ("ledger", False), ("ledger", True), ("project", False), ("account", False)])
 def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(
-        env, monkeypatch, capsys, tmp_path, account_off):
+        env, monkeypatch, capsys, tmp_path, narrowing, account_off):
     from ttp import project, rollout
     _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys)
+    if narrowing != "ledger":
+        project.set_account_setting("rollout.project_scope", None)
+        configured = {"on": True, "model": "model-b", "scope": "single_defect"}
+        if narrowing == "project":
+            target.set_config("route.glm_work", configured)
+        else:
+            project.set_account_setting("route.glm_work", configured)
     if account_off:
         project.set_account_setting("route.glm_work", {"on": False, "model": "model-b"})
         target.set_config("route.glm_work", {"on": True, "model": "model-b"})
@@ -2436,6 +2449,8 @@ def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(
     assert rec["fix"] == fix and rec["replay"] == replay
 
     rollout.stop_project("glm_work", target.name, "a quality regression")
+    assert target.name in rollout.rolled_back("glm_work") and not rollout.on("glm_work", target.name)
+    assert _glm_work_effective_scope(target) == "all", "rollback does not restore the narrower scope"
     os.utime(replay, (time.time() + 2, time.time() + 2))
     code, out = _roll(capsys, "arm", "glm_work", target.name, "--fix", str(fix),
                       "--replay", replay, "--scope", "all")
@@ -2445,19 +2460,14 @@ def test_an_evidenced_scope_widening_rearms_an_already_on_glm_work_project(
 
 @pytest.mark.parametrize("kind, expected", [
     ("missing", "carries its evidence"), ("small", "1 graded alternate cells (need 12)"),
-    ("failed", "did not pass"), ("own_scope", "not rolled back"), ("own_off", "not rolled back"),
-    ("account_scope", "not rolled back"), ("account_off", "not rolled back"),
+    ("failed", "did not pass"), ("own_off", "not rolled back"), ("account_off", "not rolled back"),
     ("undated", "narrowed scope has no arm timestamp"), ("stale", "finished before the rollback")])
 def test_a_scope_widening_refuses_replay_evidence_that_does_not_meet_the_rearm_bar(
         env, monkeypatch, capsys, tmp_path, kind, expected):
     from ttp import project, rollout
     _, target, fix = _glm_work_scope_setup(env, monkeypatch, capsys, dated=kind != "undated")
-    if kind == "own_scope":
-        target.set_config("route.glm_work", {"on": True, "model": "model-b", "scope": "single_defect"})
-    elif kind == "own_off":
+    if kind == "own_off":
         target.set_config("route.glm_work", {"on": False, "model": "model-b"})
-    elif kind == "account_scope":
-        project.set_account_setting("route.glm_work", {"on": True, "model": "model-b", "scope": "single_defect"})
     elif kind == "account_off":
         project.set_account_setting("route.glm_work", {"on": False, "model": "model-b"})
     args = ["arm", "glm_work", target.name, "--fix", str(fix), "--scope", "all"]
