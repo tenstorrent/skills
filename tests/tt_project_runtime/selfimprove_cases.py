@@ -7,8 +7,8 @@ from __future__ import annotations
 
 def _si_wake(p, ended, **metrics):
     """A finished coordinator run carrying a wake record."""
-    rec = {"cost_usd": 1.0, "tool_calls": 4, "rejected": 0, "claims_failed": 0, "orders_late": 0,
-           "order_to_start_min": None, **metrics}
+    rec = {"cost_usd": 1.0, "tool_calls": 4, "rejected": 0, "claims_failed": 0, "announced_not_started": 0,
+           "orders_late": 0, "order_to_start_min": None, **metrics}
     p.db.x("INSERT INTO runs(role, status, started, ended, note) VALUES('coordinator', 'ok', ?, ?, ?)",
            (ended - 60, ended, json.dumps({"decided": 1, "wake": rec})))
 
@@ -79,8 +79,8 @@ def test_selfimprove_wake_record_counts_cost_tools_rejections_claims_late_orders
     now = time.time()
     from ttp import unstarted
     p.db.set_kv(selfimprove.LAST_WAKE_KEY, now - 600)
-    # claims_failed: work a reply announced that the daemon found not started (unstarted.announced),
-    # counted only when raised since the last wake.
+    # announced_not_started: work a reply announced that the daemon found not started (unstarted.announced),
+    # counted only when raised since the last wake; claims_failed counts the claims that did not hold.
     early = p.db.add_task("announced long ago", "s", reply_chat="c1")
     p.db.x("UPDATE tasks SET created=? WHERE id=?", (now - 3000, early))
     assert len(unstarted.announced(p, now - 900)) == 1, "raised before the last wake"
@@ -94,13 +94,56 @@ def test_selfimprove_wake_record_counts_cost_tools_rejections_claims_late_orders
     p.db.x("INSERT INTO runs(task, role, status, started) VALUES(?, 'worker', 'running', ?)", (old, now - 5000))
     p.db.x("INSERT INTO runs(task, role, status, started) VALUES(?, 'worker', 'running', ?)", (old, now - 100))
     use = SimpleNamespace(cost_usd=0.42, extra={"tool_calls": 7})
+    from ttp import obligations
+    obligations._raise(p.db, now - 200, "obligation:o91:claim", obligations.CLAIM_KIND, "task 5 is queued: false", None)
+    obligations._raise(p.db, now - 900, "obligation:o92:claim", obligations.CLAIM_KIND, "before the last wake", None)
+    from ttp import claimcheck   # a sentence of a sent reply checked false at send counts; a worker's hand-off does not
+    claimcheck.raise_false(p.db, [("task 5 is queued", "it runs")], "your reply #3 (chat c1)", now - 100)
+    claimcheck.raise_false(p.db, [("task 6 is queued", "it runs")], "task #6 hand-off (run 9)", now - 100)
+    # a claim of that same message, tracked and failing at its due, is the same false claim: counted once
+    obligations.record_claims(p, [(3, "c1", [{"text": "the check passes", "expect": "false"}])], {}, now - 150)
+    oid = obligations.items(p.db)[-1]["id"]
+    obligations._raise(p.db, now - 90, f"obligation:{oid}:claim:1", obligations.CLAIM_KIND, "same claim: false", None)
     rec = selfimprove.wake(p.db, use, [{"type": "noop"}], ["task_add: refused"], now - 120, now)
-    assert rec == {"cost_usd": 0.42, "tool_calls": 7, "rejected": 1, "claims_failed": 1, "orders_late": 0,
-                   "order_to_start_min": 25.0, "starts": 1}, rec
+    assert rec == {"cost_usd": 0.42, "tool_calls": 7, "rejected": 1, "claims_failed": 2,
+                   "announced_not_started": 1, "orders_late": 0, "order_to_start_min": 25.0, "starts": 1}, rec
     assert p.db.kv(selfimprove.LAST_WAKE_KEY) == now
     # The daemon keeps it on the coordinator run's note; wakes() reads it back.
     _si_wake(p, now - 10, cost_usd=2.0)
     assert [w["cost_usd"] for w in selfimprove.wakes(p.db, now - 60, now)] == [2.0]
+
+
+def test_selfimprove_wake_records_from_before_the_split_read_their_claims_as_announced_work(env, monkeypatch):
+    from ttp import selfimprove
+    from ttp.coordinator import settable
+    _si_home(env, monkeypatch)
+    p = make(env)
+    now = time.time()
+
+    def old_wake(ended, failed):   # the shape the daemon stored before the split
+        rec = {"cost_usd": 1.0, "tool_calls": 4, "rejected": 0, "claims_failed": failed, "orders_late": 0,
+               "order_to_start_min": None}
+        p.db.x("INSERT INTO runs(role, status, started, ended, note) VALUES('coordinator', 'ok', ?, ?, ?)",
+               (ended - 60, ended, json.dumps({"decided": 1, "wake": rec})))
+
+    old_wake(now - 7200, 3)
+    old = selfimprove.wakes(p.db, now - 86400, now)
+    assert selfimprove.mean(old, "announced_not_started") == 3.0 and selfimprove.mean(old, "claims_failed") is None
+    # A change recorded then named claims_failed for that count: it reads and prints as announced_not_started.
+    legacy = {"ts": now - 5000, "check_at": now - 60, "metric": "claims_failed", "baseline": 3.0, "status": "open",
+              "id": "s1", "kind": "prompt", "target": "x", "change": "c", "miss": "m", "cls": "k", "undo": "u",
+              "files": [], "generic": False}
+    p.db.set_kv(selfimprove.KEY, {"next": 2, "items": [legacy]})
+    _si_wake(p, now - 3600, claims_failed=5, announced_not_started=1)
+    assert selfimprove.review(p, now) == ["s1 announced_not_started 3.0 -> 1.0 (1 wakes): kept"]
+    # A change recorded now measures claims_failed itself.
+    a = {"kind": "memory", "name": "fact", "text": "check a status before claiming it", "metric": "claims_failed",
+         "evidence": "false claim", "key": "status-claim", "command": "ttp memory --forget fact"}
+    selfimprove.add(p, a, now + 86400, settable=settable, now=now)
+    new = [r for r in selfimprove.items(p.db) if r["id"] != "s1"][0]
+    assert new["baseline"] == 5.0 and new["metric"] == "claims_failed"
+    out = "\n".join(selfimprove.summary(p.db, now))
+    assert "claims_failed: 5.0" in out and "announced_not_started: 2.0" in out, out
 
 
 def test_selfimprove_a_helping_change_is_kept_and_one_that_did_not_is_reverted(env, monkeypatch):

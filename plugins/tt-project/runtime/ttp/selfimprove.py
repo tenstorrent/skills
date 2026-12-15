@@ -4,8 +4,11 @@
 only general fixes go upstream to tt-project). Model-free throughout:
 
 - wake(): the per-wake record, kept on the coordinator run's row (runs.note "wake"): cost, tool calls,
-  rejected actions, claims failed (work a reply announced that the daemon found not started:
-  unstarted.announced's events since the last wake), orders late (open
+  rejected actions, claims failed (a status or task claim that did not hold since the last wake: a sentence
+  of the coordinator's own reply or notify checked false at send, claimcheck.KIND's events, and each
+  obligations.CLAIM_KIND event, once: one for a message already judged false at send is not counted again),
+  announced not started (work a reply announced that the
+  daemon found not started: unstarted.announced's events since the last wake), orders late (open
   obligations past a deadline) and the minutes from order to first start (tasks a chat asked for whose
   first run started since the last wake, the median, each counted from when it could start, less any pause or lend of its resources: _wait). The daily review reads them (`ttp selfchange`).
 - classify(): a fix is general when it needs a plugin file (runtime, template, skill) or the miss would
@@ -48,7 +51,8 @@ from .util import task_labels
 
 KEY = "self_changes"               # kv: {"next": n, "items": [record, ...]}
 LAST_WAKE_KEY = "self_wake_last"   # kv: when the last wake record was taken
-METRICS = ("cost_usd", "tool_calls", "rejected", "claims_failed", "orders_late", "order_to_start_min")
+METRICS = ("cost_usd", "tool_calls", "rejected", "claims_failed", "announced_not_started", "orders_late",
+           "order_to_start_min")
 LOCAL_KINDS = ("prompt", "memory", "charter_note", "schedule", "config", "script", "code")
 ACTION_UNDO = ("memory", "config")             # reverted here by the coordinator's own gated action
 COORD_UNDO = ("charter_note", "schedule")      # the coordinator reverts it (no CLI edits either)
@@ -149,13 +153,27 @@ def _ready(r) -> float:
                                          if v is not None and float(v) <= first])
 
 
+def _false_claims(db, prev: float, now: float) -> int:
+    """The claims that did not hold in (prev, now]: the coordinator's own sentences checked false at send
+    (claimcheck.KIND for its reply or notify), and the claim obligations that failed (obligations.CLAIM_KIND)
+    except those of a message already judged false at send, so one claim counts once."""
+    from . import claimcheck, obligations
+    rows = lambda kind: db.q(   # noqa: E731
+        "SELECT fingerprint FROM events WHERE kind = ? AND source = 'daemon' AND ts > ? AND ts <= ?", (kind, prev, now))
+    judged = [r["fingerprint"] for r in rows(claimcheck.KIND) if r["fingerprint"].startswith(f"{claimcheck.KIND}:your ")]
+    sent = {re.search(r"#(\d+)", fp).group(1) for fp in judged}   # "your reply #3 ..."/"your notify #3"
+    message = {o["id"]: str((o.get("promise") or {}).get("message")) for o in obligations.items(db)}
+    return len(judged) + sum(message.get(r["fingerprint"].split(":")[1]) not in sent
+                             for r in rows(obligations.CLAIM_KIND))
+
+
 def wake(db, usage, actions, problems, started: float, now: float | None = None) -> dict:
     """The per-wake record (module doc), saved by the caller on the run's note."""
     from . import db as dbmod, obligations
     now = time.time() if now is None else now
     prev = _since_last(db, started)
-    failed = int(db.one("SELECT COUNT(*) n FROM events WHERE kind = ? AND source = 'daemon' AND ts > ? AND ts <= ?",
-                        (ANNOUNCED_KIND, prev, now))["n"])
+    announced = int(db.one("SELECT COUNT(*) n FROM events WHERE kind = ? AND source = 'daemon' AND ts > ? AND ts <= ?",
+                           (ANNOUNCED_KIND, prev, now))["n"])
     late = 0
     for o in obligations.items(db):
         if o.get("receipt") is None and o.get("dropped") is None:
@@ -177,8 +195,9 @@ def wake(db, usage, actions, problems, started: float, now: float | None = None)
     db.set_kv(LAST_WAKE_KEY, now)
     return {"cost_usd": round(float(getattr(usage, "cost_usd", 0) or 0), 4),
             "tool_calls": int((getattr(usage, "extra", None) or {}).get("tool_calls") or 0),
-            "rejected": len(problems or []), "claims_failed": failed,
-            "orders_late": late, "order_to_start_min": round(statistics.median(starts), 1) if starts else None,
+            "rejected": len(problems or []), "claims_failed": _false_claims(db, prev, now),
+            "announced_not_started": announced, "orders_late": late,
+            "order_to_start_min": round(statistics.median(starts), 1) if starts else None,
             "starts": len(starts)}
 
 
@@ -192,6 +211,8 @@ def wakes(db, since: float, until: float) -> list[dict]:
         except (TypeError, ValueError, AttributeError):
             continue
         if isinstance(w, dict):
+            if "announced_not_started" not in w:   # before the split, claims_failed counted announced work
+                w = {**w, "announced_not_started": w.get("claims_failed"), "claims_failed": None}
             out.append({**w, "ended": float(r["ended"])})
     return out
 
@@ -203,7 +224,10 @@ def mean(recs: list[dict], metric: str) -> float | None:
 
 def _load(db) -> dict:
     st = db.kv(KEY) or {}
-    return {"next": int(st.get("next") or 1), "items": list(st.get("items") or [])}
+    # a change recorded before the split named claims_failed for announced work that did not start
+    old = lambda i: i.get("metric") == "claims_failed" and not i.get("split")   # noqa: E731
+    return {"next": int(st.get("next") or 1),
+            "items": [{**i, "metric": "announced_not_started", "split": True} if old(i) else i for i in st.get("items") or []]}
 
 
 def items(db) -> list[dict]:
@@ -281,7 +305,7 @@ def add(p, a: dict, check_at: float | None, settable=None, now: float | None = N
         task = None
     before = wakes(p.db, now - (check_at - now), now)
     rec = {"ts": now, "kind": kind, "target": target, "change": change[:300], "miss": miss[:600], "cls": cls,
-           "metric": metric, "baseline": mean(before, metric), "n_before": len(before), "check_at": check_at,
+           "metric": metric, "split": True, "baseline": mean(before, metric), "n_before": len(before), "check_at": check_at,
            "undo": undo[:500], "files": [str(f) for f in files][:10], "generic": bool(a.get("generic")),
            "status": "open", **({"task": int(task)} if task is not None else {})}
     with p.db.tx():
