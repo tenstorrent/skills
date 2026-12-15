@@ -173,7 +173,7 @@ def test_bridge_probe_reads_agents_ports_and_stray_files():
                  "other_files": ["id_ed25519"]}
     script = bridge.probe_script(_bridge_cfg(), "box-1")
     assert script.startswith("bash -c ") and "/dev/tcp/127.0.0.1/$1" in script and "ssh-add -l" in script
-    assert "read -r -t $2 -n 255" in script and "SSH-2.0-*" in script and "\nwait\n" in script
+    assert "read -r -t $2 -n 255" in script and "SSH-2.0-?*" in script and "\nwait\n" in script
     assert bridge.parse_probe("up 2301\ndown 2302\nnone 2303\n")["ports"] == {2301: True, 2302: False, 2303: False}
 
 
@@ -184,9 +184,9 @@ def test_bridge_banner_read_executes_real_bash_against_stub_input():
     from ttp import bridge
     assert shutil.which("bash")
     command = "exec 3<&0; " + bridge.BANNER_READ
-    for payload in (b"SSH-2.0-OpenSSH\r\n", b"not ssh\n", b""):
+    for payload in (b"SSH-2.0-OpenSSH\r\n", b"SSH-2.0-\n", b"not ssh\n", b""):
         r = subprocess.run(["bash", "-c", command, "_", "2301", "0.05"], input=payload, capture_output=True, timeout=2)
-        assert (r.returncode, r.stdout) == ((0, b"SSH-2.0-OpenSSH\r") if payload.startswith(b"SSH-") else (1, b""))
+        assert (r.returncode, r.stdout) == ((0, b"SSH-2.0-OpenSSH\r") if payload.startswith(b"SSH-") and payload != b"SSH-2.0-\n" else (1, b""))
     r = subprocess.run(["sh", "-c", "{ printf 'SSH-2.'; printf '0-OpenSSH\\r\\n'; } | bash -c " +
                        repr("exec 3<&0; " + bridge.BANNER_READ) + " _ 2301 1"], capture_output=True, timeout=2)
     assert r.returncode == 0 and r.stdout == b"SSH-2.0-OpenSSH\r"
@@ -2530,15 +2530,16 @@ def test_bridge_status_says_could_not_check_when_the_probe_did_not_run(monkeypat
             (0, "block no\nagent auto up 1\nport 2301 up\nport 2302 up\nagent git up 1\n", "",
              "box-1: the ssh config block is missing")):
         monkeypatch.setattr(bridge, "_box", lambda *a, **k: subprocess.CompletedProcess([], rc, out, err))
-        lines, code = bridge.status(cfg, ["box-1"])
+        lines, code = bridge.status(cfg, ["box-1"], platform=platform)
         assert code == 1 and lines[0].startswith(want), lines
         assert ("missing" in " ".join(lines)) == (out != "")
 
 
-def test_bridge_status_requires_a_banner_and_classifies_a_dead_forward(monkeypatch):
+@pytest.mark.parametrize("platform", [None, "linux", "darwin"])
+def test_bridge_status_requires_a_banner_and_classifies_a_dead_forward(monkeypatch, platform):
     # cells: banner-ok, far-side-unreachable, tunnel-down, no-listener, destination-timeout, missing-probe
     import subprocess
-    from ttp import bridge, bridge_relay
+    from ttp import bridge, bridge_relay, bridge_watch
     cfg = _bridge_cfg()
     monkeypatch.setattr(bridge, "running", lambda *a, **k: True)
     probe = {"text": "down 2302", "far": "unreachable"}
@@ -2554,7 +2555,12 @@ def test_bridge_status_requires_a_banner_and_classifies_a_dead_forward(monkeypat
         def close(self):
             pass
 
+    resolutions = []
+    monkeypatch.setattr(bridge_watch, "dest_resolves", lambda h: resolutions.append(h) or probe["far"] != "unresolved")
+    bound_calls = []
+
     def bound(*args, **kwargs):
+        bound_calls.append(args)
         if probe["far"] == "unreachable":
             raise OSError("no route")
         if probe["far"] == "unknown":
@@ -2562,20 +2568,24 @@ def test_bridge_status_requires_a_banner_and_classifies_a_dead_forward(monkeypat
         return Conn()
 
     monkeypatch.setattr(bridge_relay, "bound_connect", bound)
-    lines, code = bridge.status(cfg, ["box-1"])
+    lines, code = bridge.status(cfg, ["box-1"], platform=platform)
     assert code == 1 and "build-a:2301 SSH banner ok" in lines[0]
     assert "build-b:2302 no SSH banner (far side unreachable from the bridge)" in lines[0]
     probe["far"] = "up"
-    lines, code = bridge.status(cfg, ["box-1"])
+    lines, code = bridge.status(cfg, ["box-1"], platform=platform)
     assert code == 1 and "build-b:2302 no SSH banner (tunnel down)" in lines[0]
     probe.update(text="none 2302", far="no banner")
-    lines, _ = bridge.status(cfg, ["box-1"])
+    lines, _ = bridge.status(cfg, ["box-1"], platform=platform)
     assert "build-b:2302 no SSH banner (tunnel down)" in lines[0]
+    probe.update(text="down 2302", far="unresolved")
+    bound_calls.clear()
+    lines, _ = bridge.status(cfg, ["box-1"], platform=platform)
+    assert "far side unreachable from the bridge" in lines[0] and not bound_calls and resolutions
     probe.update(text="down 2302", far="unknown")
-    lines, _ = bridge.status(cfg, ["box-1"])
+    lines, _ = bridge.status(cfg, ["box-1"], platform=platform)
     assert "build-b:2302 no SSH banner (far-side probe timed out)" in lines[0]
     probe["text"] = ""
-    lines, _ = bridge.status(cfg, ["box-1"])
+    lines, _ = bridge.status(cfg, ["box-1"], platform=platform)
     assert "build-b:2302 SSH banner unknown (box probe did not report)" in lines[0]
 
 
@@ -3392,8 +3402,9 @@ def test_bridge_watch_dest_state_by_the_route_the_relay_takes(monkeypatch):
         calls.append((host, iface, port, timeout))
         if host == "h2":
             raise OSError("no route")
-        if host in ("h4", "h5", "h6"):
-            payload = b"HTTP/1.1 400\r\n" if host == "h4" else TimeoutError("no banner") if host == "h6" else b""
+        if host in ("h4", "h5", "h6", "h7"):
+            payload = (b"HTTP/1.1 400\r\n" if host == "h4" else TimeoutError("no banner") if host == "h6"
+                       else b"SSH-2.0-\n" if host == "h7" else b"")
             return Conn([payload])
         return Conn([b"SSH-2.", b"0-OpenSSH\r\n"])
 
@@ -3404,13 +3415,15 @@ def test_bridge_watch_dest_state_by_the_route_the_relay_takes(monkeypatch):
     assert bridge_watch.dest_state({"target": "h4", "interface": ""}) == "no banner"
     assert bridge_watch.dest_state({"target": "h5", "interface": ""}) == "no banner"   # EOF without a banner
     assert bridge_watch.dest_state({"target": "h6", "interface": ""}) == "unknown"   # a bounded read times out
+    assert bridge_watch.dest_state({"target": "h7", "interface": ""}) == "no banner"   # nonempty software version
     assert calls == [
         ("h1", "", 22, 5), ("read timeout", 5), ("read", 64), ("read timeout", 5), ("read", 64), "closed",
         ("h2", "en9", 22, 5),
         ("h3", "", 8022, 5), ("read timeout", 5), ("read", 64), ("read timeout", 5), ("read", 64), "closed",
         ("h4", "", 22, 5), ("read timeout", 5), ("read", 64), "closed",
         ("h5", "", 22, 5), ("read timeout", 5), ("read", 64), "closed",
-        ("h6", "", 22, 5), ("read timeout", 5), ("read", 64), "closed"]
+        ("h6", "", 22, 5), ("read timeout", 5), ("read", 64), "closed",
+        ("h7", "", 22, 5), ("read timeout", 5), ("read", 64), "closed"]
 
 def test_bridge_banner_read_has_one_overall_deadline(monkeypatch):
     # cells: fragmented-input-cannot-extend-deadline
