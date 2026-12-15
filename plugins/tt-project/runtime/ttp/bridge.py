@@ -835,9 +835,6 @@ def parse_probe(text: str) -> dict:
             out["block"] = w[1:2] == ["yes"]
         elif w[:1] == ["agent"] and len(w) == 4:
             out["agents"][w[1]] = {"up": w[2] == "up", "keys": int(w[3]) if w[3].isdigit() else 0}
-        elif w[:1] == ["port"] and len(w) == 3 and w[1].isdigit():
-            out["ports"][int(w[1])] = w[2] == "up"
-            out["port_state"][int(w[1])] = w[2] if w[2] in ("up", "down", "none") else "unknown"
         elif len(w) == 2 and w[0] in ("up", "down", "none") and w[1].isdigit():
             out["ports"][int(w[1])] = w[0] == "up"
             out["port_state"][int(w[1])] = w[0]
