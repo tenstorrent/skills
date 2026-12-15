@@ -31,8 +31,10 @@ updates over. A working turn is never cut: one that holds an urgent message in i
 in place or has read the update (a tool call since) keeps the steered message and the next turn, started
 the moment it ends, answers what is still open. Only a turn that has not read the update within `read_s`
 (5 min) and is none of those is cut, and at most once per `cut_window_s` (30 min), so a burst of urgent
-messages cannot livelock the coordinator. A cut turn's successor starts past the batching holds and reads
-the urgent message first. With no turn running (a cut turn ended, a failed one, none yet) the daemon starts
+messages cannot livelock the coordinator. A compaction after an answer (compactturn.py) holds the session and has no run row: none
+starts while an urgent message waits, and one under way is cancelled (`_free_session`, within the same
+`cut_window_s` limit), so the next turn starts at once. A cut turn's successor starts past the batching
+holds and reads the urgent message first. With no turn running (a cut turn ended, a failed one, none yet) the daemon starts
 that next turn in the same pass, past the coordinator's failure backoff (`next_turn_due`), not at the end
 of a full daemon pass."""
 from __future__ import annotations
@@ -284,8 +286,9 @@ def _tick(p, cfg: dict | None, now: float | None, steer) -> list[str]:
             changed = True
             out.append(f"ack {key}")
         # A turn that had it and ended with no reply (cut, failed, lost): reached again, so the next turn
-        # is started for it at once (next_turn_due).
-        if rec.get("reached") in (None, "steer") or rec.get("reached") in ("in_turn", "cut") and not turn_running(db):
+        # is started for it at once (next_turn_due). A record waiting for the next turn is looked at every
+        # pass: a turn that started since has it (or is steered), and a compaction in the way is cancelled.
+        if rec.get("reached") in (None, "steer", "next") or rec.get("reached") in ("in_turn", "cut") and not turn_running(db):
             how = reach(p, rec, c, now)
             if how != rec.get("reached"):
                 rec["reached"] = how
@@ -427,7 +430,12 @@ def next_turn_due(db, cfg: dict | None) -> bool:
     """An open urgent message no turn has yet and no coordinator turn running: the daemon starts the next
     turn now, in the same pass and past its failure backoff, not at the end of a full daemon pass. A paused
     project starts none."""
-    if not config(cfg).get("enabled", True) or db.kv("paused", False) or turn_running(db):
+    return not db.kv("paused", False) and not turn_running(db) and awaiting_turn(db, cfg)
+
+
+def awaiting_turn(db, cfg: dict | None) -> bool:
+    """An open urgent message no turn has read yet: a compaction after an answer is delayed for it."""
+    if not config(cfg).get("enabled", True):
         return False
     for rec in pending(db):
         row = db.one("SELECT handled FROM messages WHERE id=?", (rec["mid"],))
@@ -465,7 +473,7 @@ def reach(p, rec: dict, c: dict, now: float) -> str | None:
     db = p.db
     run = _running(db)
     if not run or not run["dir"]:
-        return "next"
+        return _free_session(db, c, now)
     row = db.one("SELECT handled FROM messages WHERE id=?", (rec["mid"],))
     if _in_turn(run, rec["mid"]) or (row and row["handled"]):   # a turn read it already
         return "in_turn"
@@ -499,6 +507,17 @@ def reach(p, rec: dict, c: dict, now: float) -> str | None:
     db.set_kv(CUT_KV, now)
     rec["cut"] = now
     return _cut(run_dir)
+
+
+def _free_session(db, c: dict, now: float) -> str:
+    """No turn has a run row: a compaction after an answer may hold the session, and a turn cannot read
+    an update meanwhile. It is cancelled (compactturn.cancel), at most once per `cut_window_s` like a turn
+    cut, so the next turn starts now; its answer's due check compacts again."""
+    if cacherefresh.in_flight() and now - float(db.kv(CUT_KV, 0) or 0) >= float(c["cut_window_s"]):
+        from . import compactturn
+        if compactturn.cancel():
+            db.set_kv(CUT_KV, now)
+    return "next"
 
 
 def _output_recent(run_dir: Path, now: float, c: dict) -> bool:

@@ -9,7 +9,10 @@ digest's own turn. For a provider whose CLI runs a compaction prompt on a resume
 and the session is over coordsession.limit(), this replays the answer's own recorded request (the
 cache refresh's mechanism, cacherefresh.py) with that prompt, on the same session, before the next
 wake. The agent's own switch then sits at coordsession.ceiling(), near the window, as a safety net.
-The turn is retried once; a failure leaves the session as it was (coordsession.compacted_after).
+The turn is retried once; a failure leaves the session as it was (coordsession.compacted_after). An
+urgent message does not wait behind it: the daemon starts none while one waits (the next answer starts it),
+and msgurgent.reach cancels one under way (cancel): the session stays as it was and the next answer's
+due check tries again.
 The next wake leads with the restore from disk (coordsession.restore), as after any compaction.
 Its spend is booked in the ledger under the "compaction" source, netted against the session's total."""
 from __future__ import annotations
@@ -22,6 +25,12 @@ from types import SimpleNamespace
 from . import cacherefresh, coordsession, db as dbm
 
 SOURCE = "compaction"
+CANCEL_WAIT_S = 5.0   # cancel() waits this long for the stopped compaction to release the session
+_live: dict[str, dict] = {}   # run dir -> {"proc", "cancelled", "done"} of each compaction under way (cacherefresh._lock)
+
+
+class _Cancelled(Exception):
+    pass
 CLOCK_SLACK_S = 1.0   # a record stamped just before the turn's own start still counts as its
 TIMEOUT_S = 600.0   # a compaction summarizes the whole history: far longer than a one-word cache refresh
 
@@ -37,10 +46,47 @@ def due(cfg: dict, state, model: str, provider) -> bool:
     return bool(getattr(provider, "after_answer", False)) and coordsession.compact_due(cfg, state, model, True)
 
 
-def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0) -> bool:
+def cancel() -> bool:
+    """Stop the compaction under way, so a coordinator turn can resume the session now. It counts as a
+    try that changed nothing: no failure is recorded and the next answer's due check compacts again.
+    Waits up to CANCEL_WAIT_S for its thread to let go of the session. True when one was stopped."""
+    stopped = []
+    with cacherefresh._lock:
+        for h in _live.values():
+            proc = h["proc"]
+            if proc is None or proc.poll() is None:
+                h["cancelled"] = True
+                if proc is not None:
+                    proc.kill()
+                stopped.append(h)
+    for h in stopped:
+        h["done"].wait(CANCEL_WAIT_S)
+    return bool(stopped)
+
+
+def _run(h: dict, argv, prompt: str, cwd, env) -> subprocess.CompletedProcess:
+    """The compaction turn as a process cancel() can kill; `h` its _live entry."""
+    with cacherefresh._lock:
+        if h["cancelled"]:
+            raise _Cancelled()
+        h["proc"] = proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, cwd=cwd, env=env)
+    try:
+        out, err = proc.communicate((prompt + "\n").encode(), timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise
+    if h["cancelled"]:
+        raise _Cancelled()
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0, wake=None) -> bool:
     """Compact the session after the wake whose run dir this is, in the background (the next wake
     waits for it: cacherefresh.in_flight). `context_tokens` is the size the wake recorded: the floor
-    of a provider whose turn reports none. False when the wake's request cannot be replayed."""
+    of a provider whose turn reports none. `wake()` is called when the compaction ends, so the daemon
+    loop acts on the freed session at once. False when the wake's request cannot be replayed."""
     from .providers import get_provider
     prov = get_provider(cfg.get("core_provider") or "claude")
     got = cacherefresh.replay_spec(run_dir, resumes=bool(prov.compact_prompt))
@@ -60,6 +106,7 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
         if str(run_dir) in cacherefresh._inflight:
             return False
         cacherefresh._inflight[str(run_dir)] = time.time()
+        _live[str(run_dir)] = h = {"proc": None, "cancelled": False, "done": threading.Event()}
     log(f"coordinator session turn: start role=coordinator kind=compaction run_dir={run_dir}")
 
     def work():
@@ -67,8 +114,10 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
             for attempt in (1, 2):
                 began = time.time() - CLOCK_SLACK_S
                 try:
-                    proc = subprocess.run(argv, input=(prompt + "\n").encode(), capture_output=True, timeout=TIMEOUT_S,
-                                          cwd=cwd, env=cacherefresh._refresh_env(cfg, recorded_env))
+                    proc = _run(h, argv, prompt, cwd, cacherefresh._refresh_env(cfg, recorded_env))
+                except _Cancelled:
+                    log("session compaction cancelled for an urgent message: the session is kept; the next answer compacts again")
+                    return
                 except (OSError, subprocess.SubprocessError) as e:
                     log(f"session compaction try {attempt} failed: {type(e).__name__}: {e}"[:400])
                     continue
@@ -83,6 +132,10 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
         finally:
             with cacherefresh._lock:
                 cacherefresh._inflight.pop(str(run_dir), None)
+                _live.pop(str(run_dir), None)
+            h["done"].set()
+            if wake:
+                wake()
 
     if background:
         threading.Thread(target=work, name="coord-compaction", daemon=True).start()

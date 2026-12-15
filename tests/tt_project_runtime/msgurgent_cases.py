@@ -622,7 +622,7 @@ def test_a_session_compaction_and_a_cache_refresh_each_log_a_coordinator_turn_st
     monkeypatch.setattr(cacherefresh, "_argv_for", lambda argv, db: argv)
     monkeypatch.setattr(cacherefresh, "_refresh_env", lambda cfg, e: {})
     monkeypatch.setattr(compactturn, "_record", lambda *a, **k: None)
-    monkeypatch.setattr(cacherefresh.subprocess, "run", run)
+    monkeypatch.setattr(compactturn.subprocess, "Popen", run)
     assert compactturn.start(p, p.config(), lines.append, run_dir, background=False)
     assert cacherefresh.refresh(p, p.config(), lines.append, background=False)
     starts = [ln for ln in lines if " start role=coordinator" in ln]
@@ -1007,3 +1007,110 @@ def test_urgent_ack_now_leaves_the_ack_to_the_tick_while_a_tick_pass_holds_the_r
     assert not p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")
     d.watch_urgent_messages()
     assert len(p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")) == 1
+
+
+def _urg_compaction(env, monkeypatch, p, wakes):
+    """A session compaction after an answer under way in the background: its turn is a child process that
+    sleeps until killed. Returns the list `compactturn._record` is called with."""
+    import sys
+    from ttp import cacherefresh, compactturn
+    import ttp.providers as providers
+    run_dir, cwd = Path(env["tmp"]) / "a-run-dir", Path(env["tmp"])
+    spec = (["agent", "--resume", "s"], {}, run_dir, str(cwd))
+    recorded = []
+
+    class Prov:
+        compact_prompt = ""
+        def compact_turn(self, argv, sid):
+            return [sys.executable, "-c", "import time; time.sleep(60)"], "compact"
+
+    monkeypatch.setattr(providers, "get_provider", lambda name: Prov())
+    monkeypatch.setattr(cacherefresh, "replay_spec", lambda *a, **k: spec)
+    monkeypatch.setattr(cacherefresh, "_session_base", lambda *a, **k: 0)
+    monkeypatch.setattr(cacherefresh, "_refresh_env", lambda cfg, e: dict(os.environ))
+    monkeypatch.setattr(compactturn, "_record", lambda *a, **k: recorded.append(a[2]))
+    assert compactturn.start(p, p.config(), lambda m: None, run_dir, wake=lambda: wakes.append(time.time()))
+    assert cacherefresh.in_flight()
+    return recorded
+
+
+def test_urgent_message_cancels_a_running_compaction_and_its_turn_starts_in_the_same_pass(env, monkeypatch):
+    """An urgent message that arrives while a compaction after an answer runs (it has no run row and no
+    stop handle) waited for its end, minutes. It stops the compaction and the next turn starts in the same
+    urgent pass; the session is kept (nothing recorded) for the next answer to compact again."""
+    from ttp import cacherefresh, compactturn, msgurgent
+    p, d, clock, starts, _ = _wg_setup(env, monkeypatch)
+    wakes = []
+    recorded = _urg_compaction(env, monkeypatch, p, wakes)
+    try:
+        _wg_msg(p, clock, "urgent: the live stream is down for a customer")
+        mid = p.db.one("SELECT id FROM messages WHERE direction='in' ORDER BY id DESC LIMIT 1")["id"]
+        assert not msgurgent.next_turn_due(p.db, d.cfg), "a compaction runs: no turn is due"
+        d.watch_urgent_messages()
+        assert not cacherefresh.in_flight() and recorded == [], "the compaction was cancelled, not recorded as done or failed"
+        assert len(starts) == 1, "the turn waited for the end of the compaction"
+        assert wakes, "the daemon loop was not woken when the compaction ended"
+        assert msgurgent.records(p.db)[str(mid)]["reached"] == "next"
+        assert p.db.kv(msgurgent.CUT_KV)
+    finally:
+        compactturn.cancel()
+
+
+def test_urgent_a_compaction_is_cancelled_at_most_once_per_cut_window(env, monkeypatch):
+    from ttp import cacherefresh, compactturn, msgurgent
+    p, d, clock, starts, _ = _wg_setup(env, monkeypatch)
+    recorded = _urg_compaction(env, monkeypatch, p, [])
+    try:
+        p.db.set_kv(msgurgent.CUT_KV, time.time() - 60)   # a turn was cut a minute ago
+        _wg_msg(p, clock, "urgent: the live stream is down for a customer")
+        d.watch_urgent_messages()
+        assert cacherefresh.in_flight() and not starts, "a second cut inside the window livelocks the coordinator"
+        p.db.set_kv(msgurgent.CUT_KV, time.time() - msgurgent.DEFAULTS["cut_window_s"] - 1)
+        d.watch_urgent_messages()   # the record waiting for the next turn is looked at again
+        assert not cacherefresh.in_flight() and len(starts) == 1
+    finally:
+        compactturn.cancel()
+
+
+def test_urgent_a_compaction_after_an_answer_is_delayed_while_an_urgent_message_waits(env, monkeypatch):
+    """The answer that ended over the limit compacts at once; with an urgent message waiting for a turn it
+    does not (the turn would wait for it), and the next answer compacts."""
+    from ttp import coordsession, msgurgent
+    p, d, sessions, wake = _cs_session_project(env, monkeypatch)
+    monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", "turn")
+    wake("first order")
+    sid = p.db.kv(coordsession.KEY)["id"]
+    monkeypatch.setenv("TTP_FAKE_USAGE_CONTEXT", str(int(coordsession.limit(p.config(), p.db.kv(coordsession.KEY))) + 1000))
+    real = coordsession.record
+
+    def record_with_an_urgent_message_arriving(*a, **k):   # it came in while the turn ran: no turn has read it
+        p.db.post("in", "urgent: the live stream is down for a customer", chat="c1")
+        return real(*a, **k)
+    monkeypatch.setattr(coordsession, "record", record_with_an_urgent_message_arriving)
+    wake("second order")
+    assert msgurgent.awaiting_turn(p.db, p.config())
+    assert _cs_compactions_asked(sessions, sid) == 0, "the compaction started with an urgent message waiting"
+    assert "compaction after the answer delayed" in (p.state / "logs" / "daemon.log").read_text()
+    monkeypatch.setattr(coordsession, "record", real)
+    wake("third order")   # the turn that read the message
+    assert not msgurgent.awaiting_turn(p.db, p.config())
+    assert _cs_compactions_asked(sessions, sid) == 1, "the delayed compaction never ran after the answer"
+
+
+def test_urgent_a_record_waiting_for_the_next_turn_is_looked_at_again_and_the_alert_text_follows(env):
+    """A record marked "next" stayed so for good: a turn that started since (for another reason) and has the
+    message was still reported as waiting for the next turn."""
+    from ttp import msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    mid = _urg_inbound(p, "urgent: the live stream is down", ts=now)
+    msgurgent.tick(p, p.config(), now=now + 2)
+    assert msgurgent.records(p.db)[str(mid)]["reached"] == "next"
+    _urg_turn(p, env["tmp"], started=now + 3, messages=(mid,))
+    msgurgent.tick(p, p.config(), now=now + 5)
+    assert msgurgent.records(p.db)[str(mid)]["reached"] == "in_turn"
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + 1)
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + c["second_s"] + 1)
+    text = _urg_outs(p, "alert")[0]["text"]
+    assert "a turn has it in its prompt" in text and "waits for the next turn" not in text, text
