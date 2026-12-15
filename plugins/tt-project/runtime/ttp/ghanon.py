@@ -37,6 +37,7 @@ CAP = 30             # anonymous calls per rolling hour from this host (`watcher
 TASK_SHARE = 0.5     # the part of it a task run may spend (`watchers.gh_anon_task_share`); the daemon gets all
 FLOOR = 5            # GitHub's last few anonymous calls of its hour are never spent
 STALE_S = 6 * 3600   # what a spent budget may still serve
+PER_PAGE = 100       # rows requested from each paginated REST endpoint
 TTL_OPEN = 25 * 60
 TTL_PINNED = 30 * 86400
 TTL_404 = 6 * 3600
@@ -276,7 +277,7 @@ def _pager(path: str, ttl: float, home: Path | None, cap: int, key: str) -> Call
     def read(page: int) -> dict | None:
         suffix, k = ("", key) if page == 1 else (f"&page={page}", f"{key} p{page}")
         try:
-            return get(f"{path}?per_page=100{suffix}", ttl, home, cap, key=k)
+            return get(f"{path}?per_page={PER_PAGE}{suffix}", ttl, home, cap, key=k)
         except (Spent, Unreadable, OSError):
             if page == 1:
                 raise
@@ -290,10 +291,10 @@ def pr_view(repo: str, number: int, home: Path | None = None, cap: int = CAP) ->
     moves. A call over the budget raises Spent: the PR is then unread, never read as passing."""
     p = get(f"repos/{repo}/pulls/{number}", TTL_OPEN, home, cap)
     stamp = f"{repo}#{number}@{p.get('updated_at')}"
-    comments = get(f"repos/{repo}/issues/{number}/comments?per_page=100", TTL_PINNED, home, cap, key="c " + stamp)
+    comments = get(f"repos/{repo}/issues/{number}/comments?per_page={PER_PAGE}", TTL_PINNED, home, cap, key="c " + stamp)
     reviews = [{"id": r.get("node_id") or r.get("id"), "author": _who(r.get("user")), "state": r.get("state") or "",
                 "body": r.get("body") or "", "submittedAt": r.get("submitted_at") or ""}
-               for r in get(f"repos/{repo}/pulls/{number}/reviews?per_page=100", TTL_PINNED, home, cap,
+               for r in get(f"repos/{repo}/pulls/{number}/reviews?per_page={PER_PAGE}", TTL_PINNED, home, cap,
                             key="r " + stamp)]
     sha = head_sha(repo, f"refs/pull/{number}/head") or (p.get("head") or {}).get("sha") or ""
     checks = []
