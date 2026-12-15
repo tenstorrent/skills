@@ -798,7 +798,7 @@ def refresh_checked(platform: str | None = None, path: Path | None = None,
 
 def _banner_read(timeout: int | str) -> str:
     """Bash for a bounded SSH identification read from descriptor 3."""
-    return (f"IFS= read -r -t {timeout} -n 255 b <&3; case \"$b\" in SSH-2.0-*|SSH-1.99-*) "
+    return (f"IFS= read -r -t {timeout} -n 255 b <&3 || exit 1; case \"$b\" in SSH-2.0-*|SSH-1.99-*) "
             "printf %s \"$b\";; *) exit 1;; esac")
 
 
@@ -907,6 +907,8 @@ def status(cfg: dict, boxes: list[str], platform: str | None = None, deep: bool 
                     state = "SSH banner ok"
                 elif probe == "unknown":
                     state = "SSH banner unknown (box probe did not report)"
+                elif probe == "none":
+                    state = "no SSH banner (tunnel down)"
                 else:
                     far = bridge_watch.dest_state(h)
                     why = {"up": "tunnel down", "no banner": "far side unreachable from the bridge",

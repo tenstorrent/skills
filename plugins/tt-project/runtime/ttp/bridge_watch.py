@@ -133,10 +133,6 @@ def dest_state(h: dict) -> str:
         return "unreachable"
 
 
-def dest_answers(h: dict) -> bool:
-    return dest_state(h) == "up"
-
-
 def dest_resolves(h: dict) -> bool:
     """Whether a destination's name resolves from here within a bound: one that does not is never
     probed, so a probe can never set off the frozen name lookup of a raw ssh forward."""
@@ -432,24 +428,29 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
         ask = [(t["service"], p, t["dests"][p]) for t in mine if t.get("dests") for p in t["ports"]
                if p in (down | none) and (t["service"], p) not in unresolved]
         with ThreadPoolExecutor(max(1, len(ask))) as ex:
-            answers = dict(zip([a[:2] for a in ask], ex.map(dest_answers, [a[2] for a in ask])))
-        answers.update({sp: False for sp in unresolved})   # never asked: its name does not resolve here
+            answers = dict(zip([a[:2] for a in ask], ex.map(dest_state, [a[2] for a in ask])))
+        answers.update({sp: "unreachable" for sp in unresolved})   # never asked: its name does not resolve here
         for t in mine:
             # a port that failed while its destination was off is not spared once it answers: a session (re)built
             # then can stay broken for it, so it gets one restart if the port still fails
             was_off = set(off.get(t["service"], []))
             dead = [p for p in t["ports"] if p in none or p in down]
             f = fails.get(t["service"])
-            bad = [p for p in dead if answers[t["service"], p]] if t.get("dests") else dead
-            gone = [p for p in dead if p not in bad]   # the forward is up; its destination does not answer
+            bad = [p for p in dead if p in none or answers[t["service"], p] == "up"] if t.get("dests") else dead
+            unknown = [p for p in dead if p not in none and answers[t["service"], p] == "unknown"] \
+                if t.get("dests") else []
+            gone = [p for p in dead if p not in bad and p not in unknown]
             owed = [p for p in bad if p in was_off]    # its one restart is owed: kept marked until it runs
             if gone and [p for p in off.get(t["service"], []) if p not in owed] != gone:
                 out.append(f"{t['service']}: port {', '.join(map(str, gone))} on {box}: far side unreachable "
                            "from the bridge; nothing restarted")
+            if unknown:
+                out.append(f"{t['service']}: port {', '.join(map(str, unknown))} on {box}: far-side probe timed "
+                           "out; nothing restarted")
             off[t["service"]] = [p for p in t["ports"] if p in gone or p in owed]
             if not bad:
                 miss.pop(t["service"], None)
-                if gone:
+                if gone or unknown:
                     continue
                 if f:
                     rec = {"service": t["service"], "box": box, "failed_at": f["at"], "event": f["event"],
