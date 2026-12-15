@@ -3249,6 +3249,17 @@ def test_a_spec_change_rewait_with_a_new_commit_still_counts_as_a_try(env, monke
     assert "chains.max_task_runs 4" in runcap.check(p, p.config(), p.db.task(tid))
 
 
+def test_a_spec_change_rewait_with_unreadable_commit_evidence_counts_as_a_try(env, monkeypatch):
+    """Unknown git evidence is not proof of a no-commit rewait, nor converted into a self-wait."""
+    from ttp import chaincap, runcap
+    p = make(env)
+    tid = p.db.add_task("unknown worktree", "s", kind="code", tier="standard", origin="user")
+    monkeypatch.setattr(chaincap, "code_commits", lambda *a, **k: (_ for _ in ()).throw(OSError("no worktree")))
+    p.set_config("chains.max_idle_runs", 0)
+    _ended_runs(p, tid, 4, cost=0.1, handoff=SELF_WAIT, note={"wake": {"reason": "spec_change"}})
+    assert "chains.max_task_runs 4" in runcap.check(p, p.config(), p.db.task(tid))
+
+
 def test_real_tries_and_external_waits_still_reach_the_run_cap_and_self_waits_have_their_own(env):
     """Only own-progress and spec-change rewaits are left out: 4 real tries, or 4 waits on something outside
     the task (a lock, another task's landing), still block it; a loop of self-waits stops at

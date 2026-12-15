@@ -1343,7 +1343,7 @@ def test_a_retired_memory_claim_is_moot_on_the_real_reply_path(env, monkeypatch)
     p = make(env)
     entry = p.add_memory("The old decision applies.", title="Old decision")
     p.forget_memory(entry.stem, why="the decision ended")
-    text = f"The old memory entry [{entry.stem}] is disabled."
+    text = f"The old decision [{entry.stem}] is disabled."
     acts = [{"type": "reply", "chat": "c1", "text": text,
              "claims": [{"text": text, "expect": "false"}]}]
     monkeypatch.setattr(claimcheck, "_probe", lambda *a, **k: (_ for _ in ()).throw(

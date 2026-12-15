@@ -2834,21 +2834,21 @@ def claim_state(c: dict) -> str | None:
     return seen.pop() if len(seen) == 1 else None
 
 
-_MEMORY_SUBJECT = re.compile(r"(?i)\bmemory entry\s+\[([^\[\]]+)\]")
+_MEMORY_SUBJECT = re.compile(r"\[([a-z0-9][a-z0-9_.-]*)\]", re.I)
 
 
 def memory_moot(p, claim: dict) -> str | None:
-    """The archived entry an expect-backed claim names as `memory entry [name]`, else None."""
+    """The one archived entry an expect-backed claim names in brackets, else None."""
     if not str(claim.get("expect") or "").strip():
         return None
-    subject = _MEMORY_SUBJECT.search(str(claim.get("text") or ""))
-    if not subject:
-        return None
-    try:
-        name, archived = p._resolve_memory_name(Path(subject.group(1)).stem)
-    except ValueError:
-        return None
-    return name if archived else None
+    found = {}
+    for subject in _MEMORY_SUBJECT.findall(str(claim.get("text") or "")):
+        try:
+            name, archived = p._resolve_memory_name(Path(subject).stem)
+            found[name] = archived
+        except ValueError:
+            continue
+    return next(iter(found)) if len(found) == 1 and next(iter(found.values())) else None
 
 
 def _drop_memory_moot(p, o: dict, now: float) -> bool:

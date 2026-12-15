@@ -80,7 +80,7 @@ def _spec_wake(run: dict) -> bool:
 
 def spec_wait(p, task: dict, run: dict) -> bool:
     """Whether a spec-change wake handed the same wait back without a new commit."""
-    return handoff(run).get("status") == "waiting" and _spec_wake(run) and committed(p, task, run) is False
+    return handoff(run).get("status") == "waiting" and _spec_wake(run) and committed(p, task, run) == 0
 
 
 def self_wait(p, task: dict, run: dict) -> bool:
@@ -105,7 +105,7 @@ def committed(p, task: dict, run: dict) -> bool | None:
 def idle(p, task: dict, run: dict) -> bool:
     """Whether `run` spent money and made no progress; git unreadable is no proof it made nothing."""
     return (bool(float(run.get("cost_usd") or 0)) and handoff(run).get("status") not in PROGRESS
-            and committed(p, task, run) is False)
+            and committed(p, task, run) == 0)
 
 
 def why(p, cfg: dict, task: dict, rows: list[dict]) -> str:
