@@ -8146,6 +8146,7 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
         assert banned in text and hooked in text
         assert text.index(hook_text) < text.index(banned)
     assert prompt.count(banned) == 2 and prompt.count(hooked) == 2
+    assert "retired when the wait ends" in prompt and "the wait doubles" not in prompt
     assert prompt.index(hook_text) < prompt.index(banned)
     active = p.db.q("SELECT id FROM events WHERE kind='queue_wait' AND status='queued'")
     assert active == [], "each release retires that episode's unread event"
