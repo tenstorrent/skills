@@ -53,7 +53,7 @@ ALIASES = {"daily cap": "budget.daily_usd", "daily budget": "budget.daily_usd", 
 
 _RUN_V = r"running|restarted|rebooted"
 _STOP_V = r"stopped|killed|disabled"
-_VERB = re.compile(rf"(?i)\b(?P<v>{_RUN_V}|started|{_STOP_V}|raised|lowered|increased|written|landed|live|deployed|"
+_VERB = re.compile(rf"(?i)\b(?P<v>{_RUN_V}|started|{_STOP_V}|raised|lowered|increased|written|landed|deployed|"
                    r"pushed|enabled|(?:(?<=\bis )|(?<=\bare )|(?<=\bwas )|(?<=\bwere )|(?<=\bnow )|(?<=\bbeen ))set|set(?= to\b))\b")
 # Words before the verb (same clause) that make it a plan, condition or negation, not a claim.
 _HEDGE = re.compile(r"(?i)(?:\b(?:will|shall|going to|plan(?:s|ned)? to|about to|want to|needs? to|to be|to get|"
@@ -88,12 +88,10 @@ def _verb(sentence: str) -> str | None:
     if not s.strip() or s.rstrip().endswith("?") or onhost.MARK in s or s.lstrip().startswith((FALSE_MARK, UNVERIFIED)):
         return None
     for m in _verbs(s):
-        verb = m["v"].lower()
-        if verb == "live" and not (_TASK.search(s) or _RUN.search(s)):
-            from . import landed
-            if not landed._LITERAL_SHA.search(s):
-                continue   # unrelated live prose gains no new status claim
-        return verb
+        return m["v"].lower()
+    from . import landed, pushclaim
+    if landed._LITERAL_SHA.search(s) and pushclaim.said_live(_CODE.sub(" ", s)):
+        return "live"   # a commit said to be live: _commit_claim judges it
     return None
 
 
@@ -262,55 +260,36 @@ def claims_footer(p, claims: list | None, now: float | None = None) -> list[str]
             for n, what in ((got.count("false"), "did not hold"), (got.count("unverified"), "not checked")) if n]
 
 
-def _commit_claim(p, sentence: str, verb: str) -> tuple[str, str] | None:
-    """Judge a landed/live claim by its named commits; None when it names none or is neither claim."""
-    from . import landed, pushclaim
-    live = any(m["v"].lower() in ("live", "deployed") for m in _verbs(_CODE.sub(" ", sentence)))
-    if verb not in ("landed", "live", "deployed") and not live:
+def _commit_claim(p, sentence: str, verb: str, fetches: dict) -> tuple[str, str] | None:
+    """Judge a landed/live claim by the commits it names (pushclaim.commit_state, the reply footer's
+    rule; `fetches`: the text's one push-branch fetch); None when it names none this repository
+    holds, is neither claim, or no named commit can be judged here."""
+    from . import identity, landed, pushclaim
+    live = pushclaim.said_live(_CODE.sub(" ", sentence))
+    if verb not in ("landed", "deployed") and not live:
         return None
-    said = [sha for sha in dict.fromkeys(landed._LITERAL_SHA.findall(sentence))
-            if landed._commit(p.root, sha)]
-    if not said:
-        return None
-    tids = [i for kind, i, _c in _bound(sentence) if kind == "task"]
-    running = None
-    if live:
-        from . import identity
-        running = identity.running(p.state, os.getpid()) or {}
-    for sha in said:
-        candidates = [sha]
-        rc, why = landed.check(p, p.root, sha)
-        if rc == landed.NOT_YET:
-            full = landed._commit(p.root, sha)
-            records = [r for tid in tids for r in landed.superseded_rows(p, tid)
-                       if landed._commit(p.root, r["head"]) == full]
-            for record in records:
-                rc, why = landed.check(p, p.root, record["sha"])
-                if rc == 0:
-                    candidates = [record["sha"]]
-                    break
-        if rc == landed.CANNOT:
-            return "unverified", why
-        if rc != 0 and not (live and " reverted by " in why):
-            return "false", f"{sha} is not on the push branch: {why}"
-        if live:
-            version, tip = str(running.get("version") or "?"), str(running.get("commit") or "")
-            if not tip:
-                return "unverified", f"{sha} has no running version commit to check"
-            held = [pushclaim._in_running(p.root, candidate, tip) for candidate in candidates]
-            if True not in held:
-                if not any(isinstance(h, str) for h in held) and None in held:
-                    return "unverified", f"{sha} could not be checked against running version {version}"
-                return "false", f"{sha} is not in running version {version}"
+    running = (identity.running(p.state, os.getpid()) or {}) if live else None
+    named = {}
+    for sha in landed._LITERAL_SHA.findall(sentence):
+        if (full := landed._commit(p.root, sha)) and full not in named:
+            named[full] = sha
+    got = [(sha, *pushclaim.commit_state(p, p.root, full, running, fetches)) for full, sha in named.items()]
+    got = [g for g in got if g[1] != "skip"]
+    if not got:   # a live word is a claim only through its commits: none judged here, as the footer
+        return ("ok", "no commit to check here") if verb == "live" else None
+    for want in ("false", "unverified"):
+        if bad := [f"{sha} {words}" for sha, state, words in got if state == want]:
+            return want, "; ".join(bad)
     return "ok", "commit ancestry"
 
 
-def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | None = None) -> tuple[str, str]:
+def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | None,
+           fetches: dict) -> tuple[str, str]:
     """('ok' | 'false' | 'unverified', what is true or why)."""
     cls = _cls(verb)
     if (c := _entry(sentence, claims)) and (got := _item(p, c, now))[0] != "unverified":
         return got
-    if (got := _commit_claim(p, sentence, verb)) is not None:
+    if (got := _commit_claim(p, sentence, verb, fetches)) is not None:
         return got
     low = sentence.lower()
     keys = [k for k in _KEY.findall(sentence)] + [v for a, v in ALIASES.items() if a in low]
@@ -372,14 +351,14 @@ def check(p, text: str, claims: list | None = None, now: float | None = None,
     now = time.time() if now is None else now
     try:
         head = (text or "").partition(STATUS_TAIL)[0]   # onhost's honest status lines: the harness's own
-        false, unverified = [], 0
+        false, unverified, fetches = [], 0, {}
         for chunk, _block in onhost.segments(head):
             parts = _SPLIT.split(chunk)
             for k in range(0, len(parts), 2):
                 verb, cut_off = _verb(parts[k]), _reach(parts[k])
                 if not verb and not cut_off:
                     continue
-                got = [_judge(p, parts[k], verb, claims or [], now, own)] if verb else []
+                got = [_judge(p, parts[k], verb, claims or [], now, own, fetches)] if verb else []
                 got += [_judge_reach(p, parts[k], claims or [], now)] if cut_off else []
                 bad = [w for g, w in got if g == "false"]
                 if bad:
