@@ -1367,6 +1367,46 @@ def test_a_user_withdrawn_decisions_quote_still_in_the_live_charter_is_no_echo(e
             assert hits == [(f"task #{task} spec", "directive")], hits
 
 
+def test_a_brief_only_quote_does_not_keep_a_user_withdrawn_decision_current(env):
+    """The Brief records a withdrawn rule's context; only another live charter section keeps it current."""
+    from ttp import coordinator as coord, echoes
+    p = make(env)
+    quote = "Use the amber release window for every deployment."
+    task = p.db.add_task("copy", "Remember: " + quote)
+    p.charter_path.write_text("# demo\n\n## Brief\n" + quote + "\n\n## Goals\nShip safely.\n")
+    old = p.add_memory('Coordinator note quoting "' + quote + '"', kind="decision")
+    said = _echo_said(p, "drop the amber release window note")
+    assert coord.apply(p, [{"type": "memory_forget", "name": old.stem, "why": f"user msg #{said} dropped it"}],
+                       user_turn=True, turn=1, messages=[said]) == []
+    rec = echoes.records(p)[0]
+    hits = [(h["label"], h["class"]) for h in echoes.scan(p) if h["retirement"] == rec["id"]]
+    assert hits == [(f"task #{task} spec", "directive")], hits
+    assert f"task #{task} spec" in _echoes(p)
+
+
+def test_a_live_charter_quote_keeps_a_legacy_withdrawn_decision_current(env):
+    """A withdrawal recorded before the explicit flag still recognizes a moved quote."""
+    from ttp import coordinator as coord, echoes
+    p = make(env)
+    quote = "Use the amber release window for every deployment."
+    p.db.add_task("copy", "Remember: " + quote)
+    p.charter_path.write_text("# demo\n\n## Goals\n" + quote + "\n")
+    old = p.add_memory('Coordinator note quoting "' + quote + '" (user msg #41)', kind="decision")
+    said = _echo_said(p, "drop the amber release window note")
+    assert coord.apply(p, [{"type": "memory_forget", "name": old.stem, "why": f"user msg #{said} dropped it"}],
+                       user_turn=True, turn=1, messages=[said]) == []
+    stored = p.db.kv(echoes.RETIRED_KEY)
+    stored[0].pop("kind")
+    stored[0].pop("explicit")
+    p.db.set_kv(echoes.RETIRED_KEY, stored)
+    rec = echoes.records(p)[0]
+    hits = [h for h in echoes.scan(p) if h["retirement"] == rec["id"]]
+    assert hits and {h["class"] for h in hits} == {"advisory"}, hits
+    assert all(h["why"] == "still stated in the live charter: no action" for h in hits), hits
+    assert _echoes(p) == ""
+
+
+
 @pytest.mark.parametrize("where", ["memory", "prompt"])
 def test_zz_probe_withdrawn_quoted_decision_still_flags_a_stale_copy(env, where):
     """A stale copy of a user-withdrawn rule in live memory or a prompt stays a fix order: the retired entry's

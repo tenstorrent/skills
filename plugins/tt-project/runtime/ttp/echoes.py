@@ -791,7 +791,8 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         charter = p.charter_path.read_text()
     except OSError:
         charter = ""
-    flat_charter = _flat(charter)
+    from .prompts import brief_lines
+    flat_charter = _flat("\n".join(ln for ln, brief in zip(charter.splitlines(), brief_lines(charter)) if not brief))
     from .project import _stamp_ts
     from .restriction_source import history_items
     units = _current(charter, history_items(p))
@@ -818,7 +819,7 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         chart = not mem and (rec.get("source") or "").lower().startswith("charter ")
         # A replaced section's or a forgotten entry's quote the live charter still states was moved, not retired.
         moved = (chart and (rec.get("source") or "").endswith(" section replaced")
-                 or mem and "explicit" in rec and (rec.get("source") or "").endswith(" withdrawn"))
+                 or mem and (rec.get("source") or "").endswith(" withdrawn"))
         live_charter = {ph for ph in own if moved and _says(flat_charter, ph)}
         stated_now = {ph: who for ph in own if (who := _states(units, ph))} if mem or chart else {}
         later = {n: flat for n, flat in live.items() if born.get(n, 0) > rec.get("at", 0)}
