@@ -1243,7 +1243,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             return 1, ""
         return judged(host, rc, timing), ""
     except _Stop:
-        return STOP_RC, ""
+        return 143, ""
     finally:
         if slot is not None:
             slot.close()
