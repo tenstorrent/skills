@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from . import cacherefresh, coordsession, db as dbm
 
 SOURCE = "compaction"
-CANCEL_WAIT_S = 5.0   # cancel() waits this long for the stopped compaction to release the session
+CANCEL_WAIT_S = 5.0   # cancel_running() waits this long for the stopped compaction to release the session
 _live: dict[str, dict] = {}   # run dir -> {"proc", "cancelled", "done"} of each compaction under way (cacherefresh._lock)
 
 
@@ -46,7 +46,7 @@ def due(cfg: dict, state, model: str, provider) -> bool:
     return bool(getattr(provider, "after_answer", False)) and coordsession.compact_due(cfg, state, model, True)
 
 
-def cancel() -> bool:
+def cancel_running() -> bool:
     """Stop the compaction under way, so a coordinator turn can resume the session now. It counts as a
     try that changed nothing: no failure is recorded and the next answer's due check compacts again.
     Waits up to CANCEL_WAIT_S for its thread to let go of the session. True when one was stopped."""
@@ -63,13 +63,13 @@ def cancel() -> bool:
     return bool(stopped)
 
 
-def _run(h: dict, argv, prompt: str, cwd, env) -> subprocess.CompletedProcess:
-    """The compaction turn as a process cancel() can kill; `h` its _live entry."""
+def _run_compaction(h: dict, argv, prompt: str, cwd, env) -> subprocess.CompletedProcess:
+    """The compaction turn as a process cancel_running() can kill; `h` its _live entry."""
     if h["cancelled"]:
         raise _Cancelled()
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             cwd=cwd, env=env)
-    with cacherefresh._lock:   # a cancel() before this point finds no process: it is killed here
+    with cacherefresh._lock:   # a cancel_running() before this point finds no process: it is killed here
         h["proc"] = proc
         if h["cancelled"]:
             proc.kill()
@@ -116,7 +116,7 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
             for attempt in (1, 2):
                 began = time.time() - CLOCK_SLACK_S
                 try:
-                    proc = _run(h, argv, prompt, cwd, cacherefresh._refresh_env(cfg, recorded_env))
+                    proc = _run_compaction(h, argv, prompt, cwd, cacherefresh._refresh_env(cfg, recorded_env))
                 except _Cancelled:
                     log("session compaction cancelled for an urgent message: the session is kept; the next answer compacts again")
                     return

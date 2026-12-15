@@ -1053,7 +1053,7 @@ def test_urgent_message_cancels_a_running_compaction_and_its_turn_starts_in_the_
         assert msgurgent.records(p.db)[str(mid)]["reached"] == "next"
         assert p.db.kv(msgurgent.CUT_KV)
     finally:
-        compactturn.cancel()
+        compactturn.cancel_running()
 
 
 def test_urgent_a_compaction_is_cancelled_at_most_once_per_cut_window(env, monkeypatch):
@@ -1069,7 +1069,7 @@ def test_urgent_a_compaction_is_cancelled_at_most_once_per_cut_window(env, monke
         d.watch_urgent_messages()   # the record waiting for the next turn is looked at again
         assert not cacherefresh.in_flight() and len(starts) == 1
     finally:
-        compactturn.cancel()
+        compactturn.cancel_running()
 
 
 def test_urgent_a_message_a_turn_read_but_kept_still_cancels_the_compaction_after_that_answer(env, monkeypatch):
@@ -1090,7 +1090,7 @@ def test_urgent_a_message_a_turn_read_but_kept_still_cancels_the_compaction_afte
         d.watch_urgent_messages()
         assert not cacherefresh.in_flight() and len(starts) == 1, "the urgent turn waited for the compaction"
     finally:
-        compactturn.cancel()
+        compactturn.cancel_running()
 
 
 def test_urgent_a_compaction_after_an_answer_is_delayed_while_an_urgent_message_waits(env, monkeypatch):

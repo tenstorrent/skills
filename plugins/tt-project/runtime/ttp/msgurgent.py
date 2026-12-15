@@ -289,7 +289,7 @@ def _tick(p, cfg: dict | None, now: float | None, steer) -> list[str]:
         # is started for it at once (next_turn_due). A record waiting for the next turn is looked at every
         # pass: a turn that started since has it (or is steered), and a compaction in the way is cancelled.
         if rec.get("reached") in (None, "steer", "next") or rec.get("reached") in ("in_turn", "cut") and (
-                not turn_running(db) or not _running(db) and _unhandled(db, rec["mid"])):
+                not turn_running(db) or not _running(db) and _kept_open(db, rec["mid"])):
             how = reach(p, rec, c, now)
             if how != rec.get("reached"):
                 rec["reached"] = how
@@ -450,7 +450,7 @@ def turn_running(db) -> bool:
     return bool(_running(db)) or cacherefresh.in_flight()
 
 
-def _unhandled(db, mid: int) -> bool:
+def _kept_open(db, mid: int) -> bool:
     """A turn that read the message did not settle it (kept for its next turn): a compaction after that
     answer is cancelled for it like for any open urgent message."""
     row = db.one("SELECT handled FROM messages WHERE id=?", (mid,))
@@ -519,11 +519,11 @@ def reach(p, rec: dict, c: dict, now: float) -> str | None:
 
 def _free_session(db, c: dict, now: float) -> str:
     """No turn has a run row: a compaction after an answer may hold the session, and a turn cannot read
-    an update meanwhile. It is cancelled (compactturn.cancel), at most once per `cut_window_s` like a turn
+    an update meanwhile. It is cancelled (compactturn.cancel_running), at most once per `cut_window_s` like a turn
     cut, so the next turn starts now; its answer's due check compacts again."""
     if cacherefresh.in_flight() and now - float(db.kv(CUT_KV, 0) or 0) >= float(c["cut_window_s"]):
         from . import compactturn
-        if compactturn.cancel():
+        if compactturn.cancel_running():
             db.set_kv(CUT_KV, now)
     return "next"
 
