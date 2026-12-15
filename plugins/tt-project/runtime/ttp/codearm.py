@@ -152,6 +152,13 @@ def ring_gate(cfg: dict, project: str, raw: dict | None) -> dict:
     return cfg
 
 
+def model(cfg: dict) -> str:
+    """The code arm's configured model, whether its rollout flag is on or off."""
+    got = (cfg.get("route") or {}).get("code_sonnet")
+    arm = got.get("glm") if isinstance(got, dict) and isinstance(got.get("glm"), dict) else {}
+    return str(arm.get("model") or "").strip()
+
+
 def harness(cfg: dict) -> str:
     """The harness the arm's live runs use (`route.code_sonnet.glm.harness`, default claude-code)."""
     got = (cfg.get("route") or {}).get("code_sonnet")

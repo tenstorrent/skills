@@ -1043,7 +1043,8 @@ def rearm_refusal(a) -> tuple[str, dict]:
         registered = local_projects().get(name)
         raw = _raw(registered) if registered else {}
         account = project_mod.load_account_settings()
-        if all("scope" not in glmwork._raw(cfg) for cfg in (raw, account)):  # config-owned scope is not arm-owned
+        if (all("scope" not in glmwork._raw(cfg) for cfg in (raw, account))
+                and glmwork._raw(account).get("on") is not False):  # config-owned scope or off is not arm-owned
             cfg = glmwork.ring_gate(project_mod.layered(raw), name, raw)
             widening = glmwork.covered(cfg) and glmwork.scope(cfg) != "all"
     if not back and not widening:
@@ -1066,7 +1067,7 @@ def rearm_refusal(a) -> tuple[str, dict]:
     if why:
         return why, {}
     if FLAGS[a.target].get("arm"):     # a flag routing work to a model: the replay must use a live one
-        why, model_note = rearm_replay_model(target, p, replay_file, model)
+        why, model_note = rearm_replay_model(target, p, replay_file, model, a.target)
     else:
         why, model_note = rearm_replay_checks(target, p, replay_file, tid, commits, commit)
     if why:
@@ -1114,14 +1115,17 @@ def _rearm_replay_owner(path, target, p):
     return owner, path.parent.name if owner else ""
 
 
-def rearm_replay_model(target, p, replay_file: str, want: str = "") -> tuple[str, str]:
+def rearm_replay_model(target, p, replay_file: str, want: str = "", flag: str = "") -> tuple[str, str]:
     """(why, skip notice): a replay must use a model that served the target's recent TT runs. The replay
     itself is excluded from those runs, so it cannot make its otherwise unused model look live. The model
     a result declares it replayed (`replay_model`, or a slice's `model`) is the replay's model; else the
     model that served the run which drove it. Re-arming one alternate (`want`), the replay must have used it."""
     from pathlib import Path
-    from . import glmshare
+    from . import codearm, glmshare, glmwork, project as project_mod, rollout_health
     now = time.time()
+    main = flag in ("glm_work", "glm_code") and not want
+    cfg = project_mod.layered(target.raw_config()) if main else {}
+    configured = (glmwork.model(cfg) if flag == "glm_work" else codearm.model(cfg)) if main else ""
     path = Path(replay_file)
     owner, run_id = _rearm_replay_owner(path, target, p)
     row = owner and owner.db.one("SELECT id, provider, model, note, dir FROM runs WHERE id=?",
@@ -1138,10 +1142,16 @@ def rearm_replay_model(target, p, replay_file: str, want: str = "") -> tuple[str
                        "AND status!='running' AND model!='' AND id!=? ORDER BY id",
                        (now - REARM_LOOKBACK_S, now, replay_id))
     for r in rows:
-        if glmshare.row_on_tt(r):
+        if glmshare.row_on_tt(r) and (not main or rollout_health.flag_routed(flag, r)):
             served = glmshare.served_model(r["model"], r["note"], r["dir"])
             counts[served] = counts.get(served, 0) + 1
     total = sum(counts.values())
+    if main and not total and configured:
+        if model != configured:
+            return (f"replay model {model or 'unrecorded'} is not the model {configured} that {flag} "
+                    "is configured to serve now"), ""
+        return ("", f"recent {flag} route check skipped: its own route served no runs in the last 2 days; "
+                    "replay uses its configured model")
     if total < REARM_MIN_RUNS:
         return ("", f"recent TT-model check skipped: {total} runs in the last 2 days "
                 f"(need {REARM_MIN_RUNS})")

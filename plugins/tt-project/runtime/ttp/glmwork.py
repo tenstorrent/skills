@@ -207,9 +207,8 @@ def model(cfg: dict) -> str:
     got = str(_raw(cfg).get("model") or "").strip()
     if got:
         return got
-    cs = (cfg.get("route") or {}).get("code_sonnet")
-    arm = cs.get("glm") if isinstance(cs, dict) and isinstance(cs.get("glm"), dict) else {}
-    return str(arm.get("model") or "").strip()
+    from . import codearm
+    return codearm.model(cfg)
 
 
 SCOPES = ("all", "single_defect")
