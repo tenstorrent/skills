@@ -1328,13 +1328,14 @@ def test_a_quote_moved_to_another_live_charter_section_is_no_echo_but_a_removed_
     assert coord.apply(p, [{"type": "charter_update", "section": "Policies", "replaces": "Policies",
                             "text": "Deployments follow the release checklist."}], turn=1) == []
     hits = [h for h in echoes.scan(p) if h["label"] == f"memory [{copy.stem}]"]
+    digest = dict(coord.digest_parts(p, {}, [], [])[0]).get("retired_echoes", "")
     if moved:
         assert echoes._flat(quote) in echoes._flat(p.charter_path.read_text())
         assert hits == [] and echoes.scan(p) == []
-        assert _echoes(p) == ""
+        assert digest == ""
     else:
         assert len(hits) == 1 and hits[0]["class"] == "directive", hits
-        assert f"memory [{copy.stem}]" in _echoes(p)
+        assert f"memory [{copy.stem}]" in digest
 
 
 def test_a_forgotten_decisions_quote_still_live_in_charter_memory_or_a_prompt_is_no_echo(env):
@@ -1364,7 +1365,8 @@ def test_a_forgotten_decisions_quote_still_live_in_charter_memory_or_a_prompt_is
 
     rec, hits = scan_after_forget(True)
     assert hits == [], hits
-    assert _echoes(p) == ""
+    digest = dict(coord.digest_parts(p, {}, [], [])[0]).get("retired_echoes", "")
+    assert digest == ""
     rec, hits = scan_after_forget(False)
     assert [(h["label"], h["class"]) for h in hits] == [(f"task #{task} spec", "directive")], hits
 
