@@ -78,7 +78,9 @@ SRUN_VALUE_OPTS = set(
     "--relative --reservation --signal --slurmd-debug --sockets-per-node --task-epilog --task-prolog --thread-spec "
     "--threads --threads-per-core --time --time-min --tmp --tres-per-task --uid --wait --wckey".split())
 PREEMPT_MODES = ("cancel", "requeue", "suspend")
+PREEMPT_BASE_TABLES = 2   # the partition and running-job answers before any job or batch-script answer
 JOB_UPDATE_KEYS = {"excnodelist": "exclude", "nodelist": "nodes", "reqnodelist": "nodes", "partition": "partition"}
+SCANCEL_FLAG_OPTS = {"-v", "--verbose"}
 SCANCEL_VALUE_OPTS = {"": "--wckey", "-A": "--account", "-M": "--clusters", "-n": "--name", "-p": "--partition",
                       "-q": "--qos", "-R": "--reservation", "-s": "--signal", "-t": "--state",
                       "-u": "--user", "-w": "--nodelist"}
@@ -247,20 +249,24 @@ def _scancel_jobs(args: list[str]) -> list[str]:
             options = False
         elif a.startswith("--"):
             option, equals, _ = a.partition("=")
-            if option not in SCANCEL_VALUE_OPTS.values():
+            if option in SCANCEL_FLAG_OPTS:
+                if equals:
+                    raise ValueError(f"scancel option {option} takes no value")
+            elif option not in SCANCEL_VALUE_OPTS.values():
                 raise ValueError(f"unknown scancel option {option}")
-            if not equals:
+            elif not equals:
                 i += 1
                 if i == len(args):
                     raise ValueError(f"scancel option {option} needs a value")
         elif a.startswith("-") and a != "-":
             option = next((o for o in SCANCEL_VALUE_OPTS if o and a.startswith(o)), "")
-            if not option:
-                raise ValueError(f"unknown scancel option {a}")
-            if a == option:
-                i += 1
-                if i == len(args):
-                    raise ValueError(f"scancel option {option} needs a value")
+            if a not in SCANCEL_FLAG_OPTS:
+                if not option:
+                    raise ValueError(f"unknown scancel option {a}")
+                if a == option:
+                    i += 1
+                    if i == len(args):
+                        raise ValueError(f"scancel option {option} needs a value")
         else:
             jobs.extend(a.split(","))
         i += 1
@@ -434,7 +440,7 @@ def _preempts(prefix: list[str], spec: dict, env, cwd: str | None = None) -> str
     elif spec.get("script"):   # the batch script's own #SBATCH lines, where the command line leaves a choice open
         script += f" && echo @@ && {{ grep -hs '^#SBATCH' {' '.join(map(q, spec['script']))}; true; }}"
     try:
-        me, tables = _identity_tables(_query(prefix, script, env, cwd), 2 + bool(spec.get("job") or spec.get("script")))
+        me, tables = _identity_tables(_query(prefix, script, env, cwd), PREEMPT_BASE_TABLES + bool(spec.get("job") or spec.get("script")))
         table, running, *job = tables
         parts = {f["PartitionName"]: f for f in map(_fields, table.splitlines()) if "PartitionName" in f}
         every = {n for f in parts.values() for n in _hostlist(f.get("Nodes", "")) if n != "ALL"}

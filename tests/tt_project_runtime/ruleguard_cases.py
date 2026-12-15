@@ -261,12 +261,22 @@ def test_slurm_nodes_scancel_value_options_do_not_become_job_ids(rule_home):
         assert why and ("explicit job ids" in why or "selection filters" in why), (cmd, why)
 
 
-def test_slurm_nodes_scancel_unknown_options_and_option_terminator(rule_home):
+def test_slurm_nodes_scancel_flag_options_and_option_terminator(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "job").write_text(f"4412|{rule_home.me}|PENDING\n")
-    why = _rg_deny("scancel --verbose -u $USER 4412", rule_home.work)
-    assert why and "unknown scancel option --verbose" in why
-    assert not (rule_home.fake / "squeue.log").exists()
+    for option in ("-v", "--verbose"):
+        assert _rg_deny(f"scancel {option} 4412", rule_home.work) is None
+    (rule_home.fake / "job").write_text("4412|someone-else|PENDING\n")
+    assert "4412" in _rg_deny("scancel --verbose 4412", rule_home.work)
+    for cmd in ("scancel --name", "scancel -n"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "needs a value" in why, (cmd, why)
+    for cmd in ("scancel -z 4412", "scancel --not-an-option 4412"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "unknown scancel option" in why, (cmd, why)
+    why = _rg_deny("scancel --verbose=yes 4412", rule_home.work)
+    assert why and "takes no value" in why
+    (rule_home.fake / "job").write_text(f"4412|{rule_home.me}|PENDING\n")
     assert _rg_deny("scancel -- 4412", rule_home.work) is None
     why = _rg_deny("scancel -- not-a-job", rule_home.work)
     assert why and "literal numeric job id" in why
