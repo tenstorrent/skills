@@ -462,8 +462,9 @@ def test_slurm_nodes_checks_preemption_for_every_job_in_a_placement_update(rule_
     decision = out["hookSpecificOutput"]
     why = decision["permissionDecisionReason"]
     assert decision["permissionDecision"] == "deny" and "node3" in why and "--exclude" in why
-    log = (rule_home.fake / "scontrol.log").read_text()
-    assert "show job 77" in log and "show job 78" in log
+    log = (rule_home.fake / "scontrol.log").read_text().splitlines()
+    assert log == ["-a -o show partition", "-a -o show job 77",
+                   "-a -o show partition", "-a -o show job 78"]
     (rule_home.fake / "jobinfo-78").write_text("")
     out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(rule_home.work)})
     decision = out["hookSpecificOutput"]
