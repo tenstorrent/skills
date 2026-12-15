@@ -1592,11 +1592,19 @@ def _reason_cause(reason: str) -> str:
     return alias + sep + screen.normalize(why) if sep else screen.normalize(reason)
 
 
+def spill_wait_cause(held: str) -> str:
+    """A held-host spill wait's cause: the project-host hold `held` and the last pick's spill refusals, counts and
+    ages aside."""
+    from . import screen
+    return hashlib.sha1("\n".join([screen.normalize(held), *sorted(map(_reason_cause, LAST_SKIPPED))])
+                        .encode()).hexdigest()[:16]
+
+
 def spill_wait_event(p, held: str, since: float) -> bool:
-    """Tell the coordinator why this process's held-host spill wait has no host, once per cause: a run held for
-    the same project-host reason and the same spill refusals (counts and ages aside) joins the cause's open item
-    as another waiting run, and one an active `daemon` observation_mute covers is recorded muted. Whether it
-    queued a new item; never stop the checks."""
+    """Tell the coordinator why this process's held-host spill wait has no host, once per cause
+    (spill_wait_cause): a run joins the cause's open item as another waiting run, and a new item an active
+    `daemon` observation_mute covers is recorded muted (queuewait.hold_muted_checks_spill keeps counting it).
+    Whether it queued a new item; never stop the checks."""
     from . import locks, obligations, queuewait, screen
     reasons = LAST_SKIPPED   # pick already put the project hook's text first
     now = time.time()
@@ -1605,8 +1613,7 @@ def spill_wait_event(p, held: str, since: float) -> bool:
             + ("\n".join(reasons) if reasons else "No per-host refusal was recorded."))
     if len(text) > SPILL_WAIT_TEXT_MAX:   # a hook may print a lot: the item shows in every coordinator prompt
         text = text[:SPILL_WAIT_TEXT_MAX] + f"\n[cut: the reasons were longer than {SPILL_WAIT_TEXT_MAX} characters]"
-    cause = hashlib.sha1("\n".join([screen.normalize(held), *sorted(map(_reason_cause, reasons))])
-                         .encode()).hexdigest()[:16]
+    cause = spill_wait_cause(held)
     ep = f"{queuewait.CHECKS_SPILL}{cause}"
     task = os.environ.get("TTP_TASK") or ""
     tid = int(task) if task.isdigit() else None
@@ -1615,9 +1622,7 @@ def spill_wait_event(p, held: str, since: float) -> bool:
         with p.db.tx():
             ev = p.db.one("SELECT id, status, data FROM events WHERE kind=? AND data LIKE ? AND data LIKE ? "
                           "ORDER BY id DESC LIMIT 1", (queuewait.KIND, f'%"episode": "{ep}"%', queuewait.WAITED_LIKE))
-            # A muted item is joined only while its mute holds (its clock, escalate_after_h, counts the cause):
-            # once the mute ends, the cause raises a new item that wakes the coordinator.
-            if ev and (ev["status"] != "muted" or screen.count_muted(p.db, "daemon", text, "normal", now, key=ep)):
+            if ev:
                 data = json.loads(ev["data"])
                 it = data["must_act"]
                 it["waiters"].append(me)

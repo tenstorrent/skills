@@ -621,6 +621,8 @@ def leave_checks_spill(db, gone) -> None:
                 continue
             if len(keep) < len(waiters):
                 it["waiters"] = keep
+                if all("task" in w for w in keep):   # the item names only the tasks still waiting on it
+                    it["tasks"] = list(dict.fromkeys(w["task"] for w in keep if w["task"] is not None))
                 db.x("UPDATE events SET data=?, status=? WHERE id=?", (json.dumps(data), "handled" if not keep and
                                                                        ev["status"] == "queued" else ev["status"], ev["id"]))
 
@@ -631,6 +633,22 @@ def sweep_dead_checks(db) -> None:
     it. From a sandboxed shell the owner is the run's agent (locks.taker), so it leaves when that agent is gone."""
     from . import liveness, locks
     leave_checks_spill(db, lambda w: locks.keeper_state(w.get("owner") or {}) == liveness.DEAD)
+    hold_muted_checks_spill(db)
+
+
+def hold_muted_checks_spill(db, now: float | None = None) -> None:
+    """Count each muted held-host spill item some run still waits on toward the `daemon` mute covering it, so
+    the mute's escalate_after_h runs while the wait lasts; once no mute covers it, the item is queued (a wake)."""
+    from . import screen
+    now = time.time() if now is None else now
+    for ev in db.q("SELECT id, text, data FROM events WHERE kind=? AND status='muted' AND data LIKE ? AND data LIKE ?",
+                   (KIND, f'%"episode": "{CHECKS_SPILL}%', WAITED_LIKE)):
+        try:
+            ep = json.loads(ev["data"])["must_act"]["episode"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if not screen.count_muted(db, "daemon", ev["text"], "normal", now, key=ep):
+            db.x("UPDATE events SET status='queued' WHERE id=? AND status='muted'", (ev["id"],))
 
 
 def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, device: set | None = None,

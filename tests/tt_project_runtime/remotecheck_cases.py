@@ -8095,7 +8095,7 @@ def test_held_host_spill_waits_for_one_cause_share_one_item_until_the_last_leave
     assert len(mustact.events(p.db)) == 1, "one coordinator item, not one per waiting run"
     for n in range(4):
         checkspill.spill_wait_settle(p, 1000.0 + n)
-    assert [s for s, _ in _spill_items(p)] == ["queued"], "a run still waits for the cause"
+    assert [(s, i["tasks"]) for s, i in _spill_items(p)] == [("queued", [44])], "only the task still waiting"
     checkspill.spill_wait_settle(p, 1004.0)
     assert [(s, i["waiters"]) for s, i in _spill_items(p)] == [("handled", [])]
     assert checkspill.spill_wait_event(p, held.format(9), 2000.0), "a new wait after the item retired is raised"
@@ -8147,29 +8147,63 @@ def test_held_host_spill_item_leaves_only_dead_runs_and_retires_with_the_last(en
 
 
 def test_held_host_spill_wait_under_a_daemon_mute_wakes_nobody_and_keeps_its_escalation(env, monkeypatch):
-    """An active `daemon` observation_mute covering the item's text records a new item for the cause muted
-    (no must-act wake); runs joining it count on the mute, so its escalate_after_h still fires. Once the mute
-    ends, the cause raises a new item that wakes."""
-    from ttp import checkspill, mustact, screen
+    """An active `daemon` observation_mute covering the item's text records a new item for the cause muted (no
+    must-act wake). While even one run waits, the daemon's sweep counts the item on the mute, so its
+    escalate_after_h fires; once the mute ends, the sweep queues the item and the coordinator is woken once."""
+    from ttp import checkspill, mustact, queuewait, screen
     p = make(env)
+    held = "a live realtime stream holds the project host"
     now = [10000.0]
     monkeypatch.setattr(checkspill.time, "time", lambda: now[0])
     screen.mute(p.db, "daemon", "Checks spill wait", 4, why="the stream's fail-safe holds the host",
                 now=now[0], escalate_after_h=0.5)
-    assert not checkspill.spill_wait_event(p, "a live realtime stream holds the project host", now[0] - 300)
+    assert not checkspill.spill_wait_event(p, held, now[0] - 300)
     assert [s for s, _ in _spill_items(p)] == ["muted"] and mustact.events(p.db) == []
     now[0] += 3600
-    assert not checkspill.spill_wait_event(p, "a live realtime stream holds the project host", now[0] - 300)
-    assert [len(i["waiters"]) for _, i in _spill_items(p)] == [2], "the second run joined the muted item"
-    assert screen.mutes(p.db, now[0])[0]["count"] == 2
+    queuewait.sweep_dead_checks(p.db)
+    assert [s for s, _ in _spill_items(p)] == ["muted"] and screen.mutes(p.db, now[0])[0]["count"] == 2
     assert p.db.one("SELECT id FROM events WHERE kind='observation' AND severity='high' AND text LIKE ?",
-                    (f"%{screen.MUTE_PERSISTS}%",)), "the mute's escalation still fires"
+                    (f"%{screen.MUTE_PERSISTS}%",)), "the mute's escalation fires for one long wait"
+    assert not checkspill.spill_wait_event(p, held, now[0] - 200)
+    assert [len(i["waiters"]) for _, i in _spill_items(p)] == [2], "a second run joins the muted item"
     now[0] += 4 * 3600
-    assert checkspill.spill_wait_event(p, "a live realtime stream holds the project host", now[0] - 300), \
-        "once the mute ends, a run waiting for the same cause raises a new item that wakes the coordinator"
-    assert [s for s, _ in _spill_items(p)] == ["muted", "queued"] and len(mustact.events(p.db)) == 1
-    assert not checkspill.spill_wait_event(p, "a live realtime stream holds the project host", now[0] - 200)
-    assert [len(i["waiters"]) for _, i in _spill_items(p)] == [2, 2], "the next run joins the new item"
+    queuewait.sweep_dead_checks(p.db)
+    assert [s for s, _ in _spill_items(p)] == ["queued"] and len(mustact.events(p.db)) == 1, \
+        "once the mute ends, the still-waited item wakes the coordinator"
+    assert not checkspill.spill_wait_event(p, held, now[0] - 100)
+    assert len(_spill_items(p)) == 1 and len(mustact.events(p.db)) == 1
+
+
+def test_held_host_spill_wait_moves_a_waiting_run_to_the_item_of_its_changed_cause(env, tmp_path, monkeypatch):
+    """A run already waiting whose spill refusals change mid-wait leaves its old item (retired, as it was the
+    last waiter) and raises the new cause's item; an unchanged cause on later passes raises nothing."""
+    import io
+    from ttp import checkspill, cli
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
+    p.set_config("checks.spill_wait_event_s", 15)
+    now = [1000.0]
+    monkeypatch.setattr(cli.time, "time", lambda: now[0])
+    monkeypatch.setattr(cli, "_cycle_notice", lambda project: None)
+    monkeypatch.setattr(checkspill, "held_here", lambda *args: "")
+    monkeypatch.setattr(cli, "_occupancy_here", lambda project: "a live realtime stream holds the project host")
+    monkeypatch.setattr(cli, "_checks_slot_take", lambda *args, **kwargs: None)
+    monkeypatch.setattr(checkspill, "pick", lambda *args: None)
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (ssh route down)"])
+    seen = []
+
+    def wait(*args):
+        now[0] += 15
+        seen.append([(s, len(i["waiters"])) for s, i in _spill_items(p)])
+        if len(seen[-1]) == 1:
+            checkspill.LAST_SKIPPED[:] = ["check-host-a (banned)"]
+        return len(seen) < 6
+
+    monkeypatch.setattr(cli, "_spill_wait", wait)
+    run = tmp_path / "held-checks"
+    run.mkdir()
+    assert cli._checks_slot(p, run, io.StringIO(), "head", detached=True, cmds=["pytest -q"], spill=True) is None
+    assert seen[-1] == [("handled", 0), ("queued", 1)]
 
 
 def test_spill_reason_builders_keep_complete_ssh_and_health_text(env, monkeypatch):

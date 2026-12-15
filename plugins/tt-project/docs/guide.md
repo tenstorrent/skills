@@ -3486,7 +3486,9 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   each minute; `ttp status` and the coordinator's digest list waits over 10 min, and the daemon records one
   `checks_slot_wait` event per wait past `checks.wait_event_s` (default 900, 0 turns it off); a run held off
   this host by a live stream with no spill host free past `checks.spill_wait_event_s` (default 300, 0 turns it
-  off) raises one `queue_wait` item naming each host's reason in full, retired when that wait ends. Only one of them
+  off) raises one `queue_wait` item per cause (the hold reason and each host's refusal, given in full); a run
+  waiting for the same cause joins it, a run whose cause changes moves to the new cause's item, and an item
+  retires when its last waiting run ends. Only one of them
   wakes the coordinator per queue incident (from the first waiter past that threshold until none is); the
   rest are recorded `coalesced` and show in the digest and `ttp status`. The incident wakes it again only when
   a decision is due: its longest wait passes `checks.wait_escalate_s` (default 7200, then once per as long
