@@ -3785,7 +3785,7 @@ def test_a_host_local_check_that_opts_in_spills_behind_its_remote_wrapper_and_a_
         lane.close()
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", rec
-    assert REMOTE_MARK in log.read_text() and wlog.read_text() == "pool-wrapped\npool-wrapped\n"
+    assert REMOTE_MARK in log.read_text() and wlog.read_text() == "pool-wrapped\n"
     assert "on check-host-a the checks run behind their spill wrapper ./pool-wrap.sh" in (run / "checks.log").read_text()
     # The remote wrapper missing there: a host fault, the run goes on here and its pass counts.
     log.unlink()
@@ -5116,8 +5116,7 @@ def test_a_spill_wrapper_giving_the_run_back_mid_run_reruns_it_elsewhere_and_a_b
     from ttp import checkspill, envfault, push, remotecheck
     p, repo, checks, log = _busy_push(env, tmp_path, monkeypatch, always=False)
     mark = tmp_path / "gave-back"
-    (repo / "refuse.sh").write_text(f'#!/bin/sh\n[ "$3" != : ] || exec "$@"\ntest -e {mark} && exec "$@"\n'
-                                    f'touch {mark}\n"$@" & pid=$!\n'
+    (repo / "refuse.sh").write_text(f'#!/bin/sh\ntest -e {mark} && exec "$@"\ntouch {mark}\n"$@" & pid=$!\n'
                                     f'until grep -q . {log} 2>/dev/null; do sleep 0.05; done\nkill $pid\n'
                                     'echo "spill-wrap: busy: a device test began" > "$TTP_WRAP_REFUSED"\nexit 75\n')
     _commit(repo, "refuse.sh", (repo / "refuse.sh").read_text())
@@ -8242,39 +8241,77 @@ def test_project_relative_and_home_wrappers_resolve_without_staging(tmp_path, mo
     bin_, remote = _rc_fake_ssh(tmp_path)
     monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert remotecheck.probe_wrap("check-host-a", ("./project-wrap.sh",))["state"] == "ok"
+    assert remotecheck.probe_wrap("check-host-a", ("./project-wrap.sh",)) == {}
     home_wrap = tmp_path / "host-wrap.sh"
     home_wrap.write_text("#!/bin/sh\nexec \"$@\"\n")
     home_wrap.chmod(0o755)
     assert remotecheck.probe_wrap("check-host-a", ("~/host-wrap.sh",))["state"] == "ok"
 
 
-@pytest.mark.parametrize("relative", [False, True])
-def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypatch, capsys, relative):
+def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypatch, capsys):
     """A host-side wrapper that declines admission stops the run before any repository staging."""
     from ttp import remotecheck
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
     monkeypatch.chdir(repo)
-    wrap = (repo if relative else tmp_path) / "busy-wrap"
-    shown = "./busy-wrap" if relative else str(wrap)
+    wrap = tmp_path / "busy-wrap"
     wrap.write_text("#!/bin/sh\necho 'device job' > \"$TTP_WRAP_REFUSED\"\nexit 75\n")
     wrap.chmod(0o755)
     monkeypatch.setattr(remotecheck, "_attempt", lambda *a: pytest.fail("repository staging started"))
-    rc = remotecheck.main(["--host", "check-host-a", "--wrap", json.dumps([shown]),
+    rc = remotecheck.main(["--host", "check-host-a", "--wrap", json.dumps([str(wrap)]),
                            "--spill", str(p.root), "--", "true"])
     out = capsys.readouterr().out
     assert rc == remotecheck.FAULT_RC and "refused the run there" in out, out
     assert remotecheck.wrap_busy(out) == ("check-host-a", "its own workload")
-    wrap.write_text("#!/bin/sh\nexit 75\n")
-    assert remotecheck.main(["--host", "check-host-a", "--wrap", json.dumps([shown]),
-                             "--spill", str(p.root), "--", "true"]) == remotecheck.FAULT_RC
-    out = capsys.readouterr().out
-    assert "probe exited 76" in out and remotecheck.wrap_busy(out) == ("", ""), out
-    wrap.write_text("#!/bin/sh\nexit 127\n")
-    assert remotecheck.main(["--host", "check-host-a", "--wrap", json.dumps([shown]),
-                             "--spill", str(p.root), "--", "true"]) == remotecheck.FAULT_RC
-    out = capsys.readouterr().out
-    assert "probe exited 127" in out and "missing or not executable" not in out, out
+    monkeypatch.setattr(remotecheck, "_attempt", lambda *a: (3, ""))
+    for code in (75, 126, 127):
+        wrap.write_text(f"#!/bin/sh\nexit {code}\n")
+        argv = ["--host", "check-host-a", "--wrap", json.dumps([str(wrap)]),
+                "--spill", str(p.root), "--", "true"]
+        assert remotecheck.main(argv) == 3
+        assert capsys.readouterr().out == "", "an inconclusive probe defers to the staged invocation"
+
+
+def test_staged_wrapper_refusals_grow_backoff_and_a_staged_missing_wrapper_keeps_its_fact(
+        env, tmp_path, monkeypatch, capsys):
+    """Real staged wrapper outcomes never clear the host state their caller then records."""
+    from ttp import machine_ledger, push, remotecheck, checkspill, gatetime
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    monkeypatch.chdir(repo)
+    for k, v in gatetime.admission_env(p.state, time.time() - 90 * 60, run).items():
+        monkeypatch.setenv(k, v)
+    wrap = repo / "busy-wrap"
+    wrap.write_text("#!/bin/sh\necho 'device job' > \"$TTP_WRAP_REFUSED\"\nexit 75\n")
+    wrap.chmod(0o755)
+    _commit(repo, "busy-wrap", wrap.read_text())
+    argv = ["--host", "check-host-a", "--wrap", json.dumps(["./busy-wrap"]),
+            "--spill", str(p.root), "--", "true"]
+    for expected in (1, 2):
+        assert remotecheck.main(argv) == remotecheck.FAULT_RC
+        out = capsys.readouterr().out
+        cmd = _spilled_cmd()
+        said = []
+        assert push._host_verdict(cmd, remotecheck.FAULT_RC, repo, out, said.append) == push.BUSY
+        rec = checkspill._busy_record("check-host-a")
+        assert rec.get("refusals") == expected, (out, said, rec, checkspill._spill_busy_file("check-host-a"))
+    missing = tmp_path / "missing-on-arrival"
+    argv = ["--host", "check-host-a", "--wrap", json.dumps([str(missing)]),
+            "--spill", str(p.root), "--", "true"]
+    monkeypatch.setattr(remotecheck, "probe_wrap", lambda *a: {})   # the wrapper disappears after its probe
+    assert remotecheck.main(argv) == remotecheck.FAULT_RC
+    assert "check-host-a:checks_wrap_missing" in machine_ledger.conditions()
+    assert gatetime._rows(p.state, gatetime.WAIT_LOG) == [], "refusals and staging are still admission, not a start"
+
+
+def test_remote_command_start_records_the_original_admission_arrival(env, tmp_path, monkeypatch):
+    from ttp import gatetime, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    monkeypatch.chdir(repo)
+    for k, v in gatetime.admission_env(p.state, time.time() - 90 * 60, run).items():
+        monkeypatch.setenv(k, v)
+    assert remotecheck.main(["--host", "check-host-a", "--spill", str(p.root), "--", "true"]) == 0
+    gatetime.admission_started()
+    rows = gatetime._rows(p.state, gatetime.WAIT_LOG)
+    assert len(rows) == 1 and rows[0][1] >= 89 * 60, rows
 
 
 @pytest.mark.parametrize("relative", [False, True])
@@ -8304,6 +8341,11 @@ def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_
     machine_ledger.report(p.name, "check-host-a", "held", cleared=True)
     from ttp import ttr
     assert ttr.down_now(p, time.time(), {"check-host-a"}) == {}
+    stale = time.time() - machine_ledger.CONDITION_GONE_S - 10
+    machine_ledger.report(p.name, "check-host-a", "checks_wrap_missing", now=stale)
+    assert remotecheck.main(argv) == remotecheck.FAULT_RC
+    refreshed = machine_ledger.conditions()[key]
+    assert refreshed["last"] > refreshed["first"] > stale, refreshed
     machine_ledger.report(p.name, "check-host-a", "held", "an unrelated hold")
     wrap.write_text("#!/bin/sh\nexec \"$@\"\n")
     wrap.chmod(0o755)
@@ -8314,7 +8356,10 @@ def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_
     monkeypatch.setattr(remotecheck, "_attempt", lambda *a: (143, ""))
     assert remotecheck.main(argv) == 143
     assert checkspill.busy_why("check-host-a"), "an interruption cannot erase another run's refusal"
-    monkeypatch.setattr(remotecheck, "_attempt", lambda *a: (0, ""))
+    def started(*a):
+        remotecheck._command_started("check-host-a", str(p.root))
+        return 0, ""
+    monkeypatch.setattr(remotecheck, "_attempt", started)
     assert remotecheck.main(argv) == 0
     assert checkspill.busy_why("check-host-a") == "" and checkspill.down_why("check-host-a") == ""
     conditions = machine_ledger.conditions()

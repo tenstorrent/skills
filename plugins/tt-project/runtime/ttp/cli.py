@@ -5432,10 +5432,11 @@ def _cmd_checks(a) -> None:
                 said = f"on {spilled.host} the checks run behind their spill wrapper {shlex.join(w)}"
                 print(f"ttp checks: {said}", flush=True)
                 out.write(f"ttp checks: {said}\n")
-        # How long it queued (`ttp status` waits), once per run: a rerun here after a spill host keeps its arrival.
+        # The first actual command start records the wait once; a rerun here after a spill host keeps its arrival.
+        admission_env = {}
         if p and todo and not hit and not handover and not light and not wait_kept:
             from . import gatetime
-            gatetime.record_wait(p.state, time.time() - arrived)
+            admission_env = gatetime.admission_env(p.state, arrived, Path(run_dir))
             wait_kept = "1"
         if join_rec and todo and not hit and not handover:
             checkjoin.update(join_rec, phase=checkjoin.RUNNING, run_since=time.time())
@@ -5452,7 +5453,8 @@ def _cmd_checks(a) -> None:
                     "boot": boot_id(), "pidns": push.pid_ns(), "detached": bool(getattr(a, "own_group", False))})
             except OSError:
                 pass
-        child_env = {"PWD": top, "TTP_CHECK_BASE": change_base, **venv_vars, **(slot.env() if slot else {})}
+        child_env = {"PWD": top, "TTP_CHECK_BASE": change_base, **venv_vars, **admission_env,
+                     **(slot.env() if slot else {})}
         run_env = {**push.check_env("checks", run_dir=getattr(a, "check_run_dir", None), lock=lock), **child_env}
         # The priority its checks run at here, with its settings, once per run (a remote host's: remotecheck).
         from . import testslots
@@ -5588,6 +5590,9 @@ def _cmd_checks(a) -> None:
                             pass
                     runs[0] += 1
                     try:
+                        if not push.remote_host(c):
+                            from . import gatetime
+                            gatetime.admission_started(env)
                         return _run_check(_low_priority(push.check_argv(c, cwd, env, commit=head)), group, record=reap_rec, cwd=cwd,
                                           stdout=out,
                                           stderr=subprocess.STDOUT, env=env, timeout=checkwall.deadline_left(deadline),
