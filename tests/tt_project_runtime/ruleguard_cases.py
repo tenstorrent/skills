@@ -167,6 +167,8 @@ def test_slurm_nodes_refuses_scancel_of_another_users_job_and_node_state_updates
         assert "5150" in _rg_deny(cmd, rule_home.work), cmd
     assert "someone-else" in _rg_deny("scancel -u someone-else", rule_home.work)
     (rule_home.fake / "job").write_text(f"4412|{rule_home.me}|PENDING\n")
+    assert "node's state" in _rg_deny(
+        "scontrol hold 4412; scontrol update NodeName=node8 State=DRAIN Reason=x", rule_home.work)
     assert _rg_deny("scancel 4412", rule_home.work) is None
     assert _rg_deny(f"scancel -u {rule_home.me} -s 9", rule_home.work) is None
     for cmd in ("scontrol update NodeName=node8 State=DRAIN Reason=x", "ssh login 'scontrol update nodename=node8 state=resume'",

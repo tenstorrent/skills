@@ -245,9 +245,12 @@ def _own_pending(prefix: list[str], jobs: list[str], env, cwd: str | None = None
     try:
         me, table = _query(prefix, script, env, cwd).split("@@")
         rows = [ln.split("|") for ln in table.strip().splitlines()]
-        if len(rows) != len(set(jobs)) or any(len(r) != 3 for r in rows):
-            raise ValueError("the job read returned missing, duplicate or malformed rows")
-        found = {r[0]: (r[1], r[2]) for r in rows}
+        if len(rows) != len(set(jobs)):
+            raise ValueError("the job read returned missing or duplicate rows")
+        try:
+            found = {job: (owner, state) for job, owner, state in rows}
+        except ValueError as e:
+            raise ValueError("the job read returned malformed rows") from e
         if set(found) != set(jobs):
             raise ValueError("the job read did not return exactly the requested ids")
         bad = [j for j in jobs if found[j][0] != me.strip() or found[j][1] != "PENDING"]
@@ -421,7 +424,9 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         targets = _job_mutation(prog, args)
         if targets is not None and (why := _own_pending(prefix, targets, env, cwd)):
             return why
-        if targets is None and not _starts_a_step(prog, args, prefix, envs) and (spec := _preempt_spec(prog, args)) \
+        if targets is not None and prog == "scontrol":
+            continue
+        if not _starts_a_step(prog, args, prefix, envs) and (spec := _preempt_spec(prog, args)) \
                 and (why := _preempts(prefix, spec, env, cwd)):
             return why
         if prog == "scontrol":
