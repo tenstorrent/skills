@@ -12,10 +12,9 @@ RG_FAKE_SQUEUE = ('#!/bin/sh\necho "$@" >> "$FAKE_SLURM/squeue.log"\ncase "$*" i
                   '*"$(cat "$FAKE_SLURM/gone")"*) echo "slurm_load_jobs error: Invalid job id specified" >&2; exit 1 ;; esac; '
                   'else echo "slurm_load_jobs error: Invalid job id specified" >&2; exit 1; fi; }\n'
                   '  [ -e "$FAKE_SLURM/jobs-broken" ] && { echo "slurm_load_jobs error: Unable to contact slurm controller" >&2; exit 1; }\n'
-                  # the rows of jobs $3 (an array's tasks too) of the `id|user|state` file, in format $5
-                  '  awk -F"|" -v j="$3" -v f="$5" \'BEGIN {n = split(j, ids, ",")} {i = $1; gsub(/[][]/, "", i); keep = 0; '
-                  'for (k = 1; k <= n; k++) if (i == ids[k] || index(i, ids[k] "_") == 1) keep = 1} '
-                  'keep {print (f == "%u %i") ? $2 " " $1 : $0}\' "$FAKE_SLURM/job" ;; *"%N|%u|%P"*) cat "$FAKE_SLURM/running" ;; *) cat "$FAKE_SLURM/nodes" ;; esac\n')
+                  # the rows of job $3 (an array's tasks too) of the `id|user|state` file, in format $5
+                  '  awk -F"|" -v j="$3" -v f="$5" \'{i = $1; gsub(/[][]/, "", i)} i == j || index(i, j "_") == 1 '
+                  '{print (f == "%u %i") ? $2 " " $1 : $0}\' "$FAKE_SLURM/job" ;; *"%N|%u|%P"*) cat "$FAKE_SLURM/running" ;; *) cat "$FAKE_SLURM/nodes" ;; esac\n')
 RG_FAKE_SCONTROL = ('#!/bin/sh\necho "$@" >> "$FAKE_SLURM/scontrol.log"\n[ -e "$FAKE_SLURM/scontrol-broken" ] && exit 1\n'
                     'case "$*" in *"show partition"*) cat "$FAKE_SLURM/partitions" ;;\n'
                     '  *"show job"*) if [ -e "$FAKE_SLURM/jobinfo-$5" ]; then cat "$FAKE_SLURM/jobinfo-$5"; '
@@ -477,16 +476,7 @@ def test_slurm_nodes_abbreviated_jobid_checks_the_owner(rule_home):
     assert why and "not all the caller's PENDING jobs" in why
 
 
-def test_slurm_nodes_multi_job_owner_read_is_batched(rule_home):
-    rule_home.cfg["guards"] = {"slurm": True}
-    (rule_home.fake / "job").write_text(f"77|{rule_home.me}|RUNNING\n78|{rule_home.me}|RUNNING\n")
-    assert _rg_deny("scontrol update JobId=77,78 TimeLimit=30", rule_home.work) is None
-    reads = (rule_home.fake / "squeue.log").read_text().splitlines()
-    assert len(reads) == 1
-    assert "-j 77,78" in reads[0]
-
-
-def test_slurm_nodes_batch_read_keeps_a_live_foreign_job_with_an_ended_one(rule_home):
+def test_slurm_nodes_ended_job_does_not_hide_a_live_foreign_one(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "job").write_text("4412|someone-else|PENDING\n")
     (rule_home.fake / "gone").write_text("7001")

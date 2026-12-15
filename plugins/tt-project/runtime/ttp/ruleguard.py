@@ -319,42 +319,22 @@ def _job_rows(job: str, fmt: str) -> str:
             f"case $e in *'Invalid job id'*) ;; *) echo \"${{e:-no stderr}}\" >&2; false ;; esac; }}; }}")
 
 
-def _jobs_rows(jobs: list[str], fmt: str) -> str:
-    """One batched queue read, with one section per job only when an ended id makes the batch invalid."""
-    read = f"squeue -h -j {shlex.quote(','.join(jobs))} -o {shlex.quote(fmt)}"
-    each = "; ".join(f"{'echo @@; ' if i else ''}{_job_rows(j, fmt)}" for i, j in enumerate(jobs))
-    return (f"{{ {read} 2>/dev/null || {{ e=$({read} 2>&1 >/dev/null); "
-            f"case $e in *'Invalid job id'*) {each} ;; *) echo \"${{e:-no stderr}}\" >&2; false ;; esac; }}; }}")
-
-
 def _refuse_foreign_jobs(prefix: list[str], jobs: list[str], pending: bool, env, cwd: str | None = None) -> str | None:
     """None only when the queue confirms every explicit target is the caller's job, and still PENDING when
     `pending` (a placement update); a job that ended has no holder and passes unless `pending`."""
     if not jobs or any(not re.fullmatch(r"\d+(?:_\d+)?", j) for j in jobs):
         return ("slurm_nodes (guards.slurm): a job id the guard cannot resolve must be written as a literal numeric "
                 "job id (for example, JobId=123), so the owner and state read can confirm every target")
-    script = f"id -un && echo @@ && {_jobs_rows(jobs, '%i|%u|%T')}"
+    script = "id -un" + "".join(f" && echo @@ && {_job_rows(j, '%i|%u|%T')}" for j in jobs)
     try:
-        output = _query(prefix, script, env, cwd)
-        sections = output.count("@@")
-        if sections == 1:
-            me, (table,) = _identity_tables(output, 1)
-            tables = [table] * len(jobs)
-        elif sections == len(jobs):
-            me, tables = _identity_tables(output, len(jobs))
-        else:
-            raise ValueError("the caller identity or answer sections could not be read")
+        me, tables = _identity_tables(_query(prefix, script, env, cwd), len(jobs))
         bad = []
         for j, table in zip(jobs, tables):
             # a row that is not `id|user|state` fails the unpacking: a ValueError, so the read refuses
-            rows = [(re.sub(r"\[|\]", "", i), owner, state)
-                    for i, owner, state in (ln.split("|") for ln in table.splitlines())]
-            allowed = jobs if sections == 1 else [j]
-            if any(not any(i == wanted or i.startswith(f"{wanted}_") for wanted in allowed) for i, _, _ in rows):
+            rows = [(re.sub(r"\[|\]", "", i), owner, state) for i, owner, state in (ln.split("|") for ln in table.splitlines())]
+            if any(i != j and not i.startswith(f"{j}_") for i, _, _ in rows):
                 raise ValueError(f"the read of job {j} returned other jobs' rows")
-            selected = [row for row in rows if row[0] == j or row[0].startswith(f"{j}_")]
-            if (pending and not selected) or any(owner != me or (pending and state != "PENDING")
-                                                for _, owner, state in selected):
+            if (pending and not rows) or any(owner != me or (pending and state != "PENDING") for _, owner, state in rows):
                 bad.append(j)
         if bad:
             mine = "the caller's PENDING jobs; only those may change where they run" if pending else \
@@ -405,7 +385,7 @@ def _preempt_spec(prog: str, args: list[str]) -> dict | None:
     pairs = [(a.split("=", 1)[0].lower(), a.split("=", 1)[1]) for a in args if "=" in a]
     # scontrol takes a key's leading letters (Exc=, Part=) for the key: any such prefix counts as the key
     sets = {f: v for k, v in pairs for name, f in JOB_UPDATE_KEYS.items() if k and name.startswith(k)}
-    job = next((v for k, v in pairs if k and "jobid".startswith(k)), "")
+    job = next((a.split("=", 1)[1] for a in args if "=" in a and _scontrol_key(a, "jobid")), "")
     if args[:1] and args[0].lower() == "update" and job and sets:
         return {"job": job, **{k: v.split(",") for k, v in sets.items()}}
     return None
