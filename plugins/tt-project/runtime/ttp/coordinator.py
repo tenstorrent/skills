@@ -7629,7 +7629,7 @@ _NO_CLAUSE = ("`excepts` \"{clause}\" is no clause of a standing Restrictions it
 
 def _excepted_item(charter: str, clause: str) -> tuple[str, str] | None:
     """The standing Restrictions ban (item, section) whose text has `clause` (an `excepts`), or None."""
-    want = _loose(restriction_source.bare(clause))
+    want = _loose(restriction_source.bare(re.sub(r"^\s*\[B\d+\]\s*", "", clause)))   # minus the block's ban id
     want = want if len(want.split()) >= 3 else ""   # a clause, not a word every ban has
     rows = _restriction_items(charter)
     scoped = _scoped_item_numbers(rows)   # an exception is no ban to narrow, in any of its sentences

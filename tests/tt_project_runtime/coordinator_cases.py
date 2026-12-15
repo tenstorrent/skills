@@ -23579,7 +23579,7 @@ def test_a_general_or_too_wide_exception_is_refused_naming_each_clause(env):
 def test_an_exception_is_never_stored_against_a_sentence_of_another_exception(env):
     """`excepts` must quote a standing ban: a sentence of an exception item (its own text may carry a ban of
     its own) is refused, in every sentence of that item and for a clause spanning two of them, and the ban
-    that exception narrows still takes the next exception."""
+    that exception narrows still takes the next exception, cited as the BINDING block ids it (`[B1] ...`)."""
     p = make(env)
     from ttp import coordinator as coord
     base = {"type": "charter_update", "section": "Restrictions", "excepts": "Never power cycle a serving host."}
@@ -23595,7 +23595,8 @@ def test_an_exception_is_never_stored_against_a_sentence_of_another_exception(en
                                "source": src}], turn=2 + k, user_turn=True, messages=mids)
         assert len(err) == 1 and "is no clause of a standing Restrictions item" in err[0], (clause, err)
         assert p.charter_path.read_text() == stored
-    assert coord.apply(p, [{**base, "text": "Workers may power cycle host-b.", "source": src}], turn=6,
+    assert coord.apply(p, [{**base, "excepts": "[B1] " + base["excepts"], "text": "Workers may power cycle host-b.",
+                            "source": src}], turn=6,
                        user_turn=True, messages=mids) == []
 
 
