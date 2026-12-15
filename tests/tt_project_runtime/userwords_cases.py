@@ -175,46 +175,62 @@ def test_ttp_said_lists_the_newest_matching_user_words_read_only(env, capsys, mo
         con.close()
 
 
-
-def test_ttp_said_finds_only_labelled_owner_agent_orders_in_agent_mode(env, capsys, monkeypatch):
-    """Agent mode admits the labelled owner's-agent part of a relayed message, not its other context."""
+def test_ttp_said_finds_owner_agent_context_and_findings_only_in_agent_mode(env, capsys, monkeypatch):
+    """Agent mode searches real stored context and findings, while direct-owner output stays unchanged."""
     import json as _json
     from ttp import relay
     p = make(env)
     own = p.db.post("in", "The owner keeps the nightly soak unchanged.", chat=None, kind="user",
                     provenance="web-session")
     relayed = p.db.post(
-        "in", (f"An unrelated direct reply.\n{relay.MARK}\n"
-               f"{relay.AGENT}: move the nightly soak to Sunday\n"
-               f"{relay.FINDING}: delete the nightly soak records"),
-        chat=None, kind="user", provenance="cli-legacy",
-        context=f"{relay.CONTEXT}: cancel the nightly soak entirely")
-    p.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
-              context=f"{relay.FINDING}: the nightly soak finished")
-    agent_finding = p.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
-                              context=f"{relay.AGENT}: report the nightly soak result")
+        "in", f"An unrelated direct reply.\n{relay.MARK}\nmove the nightly soak to Sunday\nand keep its report",
+        chat=None, kind="user", provenance="cli-legacy")
+    finding = p.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
+                        context="report the nightly soak result")
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
 
     assert _ttp_said("nightly", "soak") == 0
     off = capsys.readouterr().out
     assert off.splitlines()[0].startswith(f"#{own} ") and "owner's agent" not in off
-    assert "move the nightly soak" not in off and "cancel the nightly soak" not in off
+    assert "move the nightly soak" not in off and "report the nightly soak" not in off
 
     p.set_config(relay.AGENT_KEY, True)
     assert _ttp_said("nightly", "soak") == 0
-    out = capsys.readouterr().out
-    lines = out.splitlines()
-    assert lines[0].startswith(f"owner's agent #{agent_finding} "), lines
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(f"owner's agent #{finding} "), lines
     assert lines[1].startswith(f"owner's agent #{relayed} "), lines
     assert lines[2].startswith(f"#{own} "), lines
-    assert "move the nightly soak to Sunday" in out and "report the nightly soak result" in out
-    assert all(x not in out for x in ("cancel the nightly soak", "delete the nightly soak", "finished"))
 
     assert _ttp_said("nightly", "soak", "--json") == 0
     got = _json.loads(capsys.readouterr().out)
-    assert [(m["id"], m.get("owner_agent")) for m in got] == [(agent_finding, True), (relayed, True), (own, None)]
+    assert [(m["id"], m.get("owner_agent")) for m in got] == [(finding, True), (relayed, True), (own, None)]
     assert got[1]["quote"] == "move the nightly soak to Sunday" and str(got[1]["when"]).strip()
-    assert "cancel the nightly soak" not in got[1]["text"] and "delete the nightly soak" not in got[1]["text"]
+    assert got[1]["text"] == "move the nightly soak to Sunday\nand keep its report", "the whole multiline context"
+    held = p.db.post("in", "status", chat=None, kind="user", provenance="cli-legacy",
+                     context="Freeze the demo on the owner's agent's order.")
+    from ttp import cli
+    assert all("Freeze the demo" not in line for line in cli._hold_words(p)), "the hold helper keeps its direct-owner search"
+
+
+def test_ttp_said_emits_one_best_match_per_message(env, capsys, monkeypatch):
+    """Direct and agent matches share one result; equal scores prefer direct, stronger agent context wins."""
+    import json as _json
+    from ttp import relay
+    p = make(env)
+    equal = p.db.post("in", "The nightly soak stays optional.", chat=None, kind="user",
+                      provenance="cli-legacy", context="Move the nightly soak to Monday.")
+    stronger = p.db.post("in", "The nightly soak stays optional.", chat=None, kind="user",
+                         provenance="cli-legacy", context="Move the nightly soak for #77.")
+    p.set_config(relay.AGENT_KEY, True)
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    assert _ttp_said("nightly", "soak", "--json") == 0
+    got = _json.loads(capsys.readouterr().out)
+    assert [m["id"] for m in got] == [stronger, equal] and not any(m.get("owner_agent") for m in got), got
+    assert _ttp_said("nightly", "soak", "#77", "--json") == 0
+    got = _json.loads(capsys.readouterr().out)
+    assert [m["id"] for m in got] == [stronger], got
+    assert got[0]["owner_agent"] is True and got[0]["quote"] == "Move the nightly soak for #77."
+    assert got[0]["text"] == "Move the nightly soak for #77."
 
 
 def test_ttp_said_reads_another_projects_relayed_user_words_read_only(env, capsys, monkeypatch):
@@ -252,7 +268,7 @@ def test_ttp_said_reads_foreign_owner_agent_orders_without_writes(env, capsys, m
     q = _second_project(env, "otherproj")
     q.set_config(relay.AGENT_KEY, True)
     said = q.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
-                     context=f"{relay.AGENT}: move the foreign soak to Sunday")
+                     context="move the foreign soak to Sunday")
     q.db.close()
     q._db = None
     before = _file_stamps(q.base)

@@ -9522,10 +9522,11 @@ def _is_here(p: Project) -> bool:
     return h is not None and h.base.resolve() == p.base.resolve()
 
 
-def _said_in(p: Project, query: str, limit: int, since: float = 0.0, notes: bool = False) -> list[dict]:
+def _said_in(p: Project, query: str, limit: int, since: float = 0.0, notes: bool = False,
+             agent: bool = True) -> list[dict]:
     """The newest user (and relayed user's verbatim) messages of `p` on `query`, read-only (userwords),
-    plus explicitly labelled owner's-agent parts when this project enables them. With `notes`, its notes
-    from other projects too (each with a `sender`); another project's database
+    plus owner-agent context and findings when this project enables them and `agent` is true. With
+    `notes`, its notes from other projects too (each with a `sender`); another project's database
     is read so that nothing in its folder is created or changed."""
     from . import relay, userwords
     if _is_here(p):
@@ -9539,7 +9540,7 @@ def _said_in(p: Project, query: str, limit: int, since: float = 0.0, notes: bool
     db = p.state / "project.db"
     con = userwords.open_ro(db) if _is_here(p) else userwords.open_foreign(db)
     try:
-        return userwords.search(con, query, limit=limit, since=since, agent=relay.agent_orders(cfg)) \
+        return userwords.search(con, query, limit=limit, since=since, agent=agent and relay.agent_orders(cfg)) \
             + (userwords.search_notes(con, query, limit=limit, since=since) if notes else [])
     finally:
         con.close()
@@ -15774,7 +15775,7 @@ def _hold_words(p: Project) -> list[str]:
     found: dict[int, dict] = {}
     for word in HOLD_TOPICS:
         try:
-            for m in _said_in(p, word, 2):
+            for m in _said_in(p, word, 2, agent=False):
                 found.setdefault(m["id"], m)
         except sqlite3.Error:
             return []
