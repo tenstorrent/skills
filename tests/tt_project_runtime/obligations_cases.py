@@ -743,6 +743,78 @@ def test_the_coordinator_reopens_an_obligation_received_by_mistake_and_refuses_a
     assert any("o999" in x for x in out), out
 
 
+
+def test_reopened_orders_ignore_pre_reopen_deliveries_until_a_new_reply(env, monkeypatch):
+    """Two orders reopen after one diagnostic reply delivered both: neither that reply, a later plain reply,
+    nor replaying the old association closes them again. The digest agrees, and a new delivers reply does."""
+    from ttp import coordinator as coord
+    from ttp import obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    other_mid = p.db.post("in", "please build the second deliverable", chat="c1")
+    p.db.x("UPDATE messages SET ts=? WHERE id=?", (now, other_mid))
+    oids = [ob.add_order(p, text, message, [tid], due=now + 7200, action_class="read", now=now).split()[1]
+            for text, message in (("build the first deliverable", mid), ("build the second deliverable", other_mid))]
+    _ob_handoff(p, tid, "both diagnoses are ready")
+    monkeypatch.setattr(time, "time", lambda: now + 10)
+    assert coord.apply(p, [{"type": "reply", "chat": "c1", "text": "The diagnosis is ready.",
+                            "delivers": oids}]) == []
+    r1 = ob.get(p.db, oids[0])["delivered"]["message"]
+    assert all(ob.get(p.db, oid)["receipt"]["evidence"].startswith(f"reply #{r1} ") for oid in oids)
+    assert ob.open_promises(p.db) == []
+
+    monkeypatch.setattr(time, "time", lambda: now + 20)
+    assert coord.apply(p, [{"type": "obligation", "key": oid, "why": "reopen: diagnosis is not acceptance"}
+                           for oid in oids]) == []
+    assert {o["id"] for o in ob.open_promises(p.db)} == set(oids)
+    assert all(ob.get(p.db, oid)["receipt"] is None for oid in oids)
+    with p.db.tx():   # an existing ledger can still carry the old marker after upgrading
+        st = ob._load(p.db)
+        st["items"][oids[1]]["delivered"] = {"message": r1, "chat": "c1", "at": now + 10}
+        p.db.set_kv(ob.KV, st)
+
+    monkeypatch.setattr(time, "time", lambda: now + 30)
+    assert coord.apply(p, [{"type": "reply", "chat": "c1", "text": "A later diagnostic update."}]) == []
+    check(now + 40)
+    ob.deliver(p, [(r1, "c1", oids)], now=now + 50)   # replaying the old association is not new evidence
+    check(now + 60)
+    assert {o["id"] for o in ob.open_promises(p.db)} == set(oids)
+    assert all(ob.get(p.db, oid)["receipt"] is None for oid in oids)
+    digest = ob.promise_lines(p.db, now + 60)
+    assert all(any(line.startswith(f"- {oid} ") for line in digest) for oid in oids), digest
+
+    monkeypatch.setattr(time, "time", lambda: now + 70)
+    assert coord.apply(p, [{"type": "reply", "chat": "c1", "text": "The first deliverable is now accepted.",
+                            "delivers": [oids[0]]}]) == []
+    assert ob.get(p.db, oids[0])["receipt"] is not None
+    assert ob.get(p.db, oids[1])["receipt"] is None
+    assert [o["id"] for o in ob.open_promises(p.db)] == [oids[1]]
+
+
+def test_reopened_order_refuses_pre_reopen_receipts_but_accepts_new_evidence(env, monkeypatch):
+    """A direct receipt and a worker-run receipt timestamped before the latest reopen are ignored; the run
+    offset advances, and evidence recorded after the reopen still closes the order."""
+    from ttp import obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    oid = ob.add_order(p, "build the deliverable", mid, [tid], due=now + 7200, action_class="read",
+                       now=now).split()[1]
+    ob.record(p, oid, "receipt", "the first answer", None, now=now + 10)
+    ob.reopen(p, oid, "the answer was not accepted", now=now + 20)
+    assert "stays owed" in ob.record(p, oid, "receipt", "the stale answer", None, now=now + 20)
+    assert ob.get(p.db, oid)["receipt"] is None
+    assert "no longer owed" in ob.record(p, oid, "receipt", "the new answer", None, now=now + 30)
+
+    ob.reopen(p, oid, "the new answer was not accepted either", now=now + 40)
+    p.db.update_task(tid, spec=p.db.task(tid)["spec"] + f"\nObligation {oid}")
+    monkeypatch.setattr(time, "time", lambda: now + 10)
+    run_dir = _obform_run(p, tid, oid, "receipt", "the old worker answer")
+    assert ob.file_runs(p, now + 50) == []
+    assert ob.get(p.db, oid)["receipt"] is None
+    assert "stays owed" in (run_dir / "progress.md").read_text()
+    assert ob.file_runs(p, now + 60) == []
+    assert (run_dir / "progress.md").read_text().count("stays owed") == 1, "the stale line is not retried"
+    assert ob.open_promises(p.db)[0]["id"] == oid
+
+
 def test_a_continuation_cycle_never_loops_and_a_chain_of_failures_does_not_hold(env, monkeypatch):
     import json
     p, check, now, tid, oid, events = _claim_on_task(env, monkeypatch)

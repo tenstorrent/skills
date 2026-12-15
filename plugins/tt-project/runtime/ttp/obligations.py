@@ -628,6 +628,9 @@ def _record_receipt(p, o: dict, oid: str, own: dict | None, evidence: str, task:
                     landing: tuple[str, str] | None, now: float) -> tuple[str, str]:
     """record's receipt branch (inside its transaction): (what was done, the note for the run's record, or
     "" for none). Only a receipt that nothing leaves open closes `o`."""
+    if o.get("reopened") and now <= float(o["reopened"][-1]["at"]):
+        msg = f"{oid}: receipt recorded at or before its latest reopen; it stays owed"
+        return msg, f"obligation receipt on {oid}: {msg}"
     if _accepts(o) and (why := _receipt_unmet(p.db, o, evidence, task)):
         # Partial work is kept as progress; the obligation stays owed, never closed on work short of it.
         _file_progress(o, own, evidence, now)
@@ -748,6 +751,7 @@ def reopen(p, oid: str, why: str, now: float | None = None) -> str:
             return f"{oid} has no receipt; nothing to reopen"
         o.setdefault("reopened", []).append({"at": now, "why": why, "receipt": o["receipt"], "parts": parts})
         o["receipt"] = None
+        o.pop("delivered", None)   # only evidence after the reopen can close it again
         o.pop("unverified", None)   # the mark of the receipt being undone goes with it
         for own in o["owners"].values():
             own["progress"] = max(float(own.get("progress") or 0), now)
@@ -2279,11 +2283,20 @@ def live_owner_ids(db, o: dict) -> list[int]:
     return sorted(out)
 
 
+def _stale_delivery(db, o: dict, dv: dict) -> bool:
+    """A delivery association or its reply predates the latest reopen, so neither can close `o` again."""
+    if not o.get("reopened"):
+        return False
+    cutoff = float(o["reopened"][-1]["at"])
+    row = db.one("SELECT ts FROM messages WHERE id=?", (int(dv["message"]),))
+    return float(dv.get("at") or 0) <= cutoff or bool(row and float(row["ts"]) <= cutoff)
+
+
 def _delivered_change(db, o: dict) -> str | None:
     """Evidence that a coordinator reply delivered `o` (its `delivers` named it) and every owner finished,
     none leaving the acceptance unmet (unmet_handoff; a plain promise's report is its deliverable)."""
     dv = o.get("delivered")
-    if not dv or not _open(o):
+    if not dv or not _open(o) or _stale_delivery(db, o, dv):
         return None
     ids = _owner_ids(o)
     if ids:
@@ -2336,7 +2349,12 @@ def deliver(p, sent: list[tuple[int, str | None, list]], now: float | None = Non
                 if not hits:
                     notes.append(f"delivers {str(ref)[:40]}: no open obligation")
                 for o in hits:
-                    o["delivered"] = {"message": mid, "chat": chat, "at": now, **({"via": via} if via else {})}
+                    dv = {"message": mid, "chat": chat, "at": now, **({"via": via} if via else {})}
+                    if _stale_delivery(p.db, o, dv):
+                        notes.append(f"{o['id']} not closed by reply #{mid}: the reply predates its latest reopen; "
+                                     "it stays owed")
+                        continue
+                    o["delivered"] = dv
                     ev = _delivered_change(p.db, o)
                     if ev:
                         _close_order(p.db, o, now, ev)
