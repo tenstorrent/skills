@@ -8108,6 +8108,8 @@ def test_held_host_spill_wait_with_a_changed_cause_raises_a_new_item(env, monkey
     monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (busy (held by a lock; 2 waiting))",
                                                      "check-host-b (banned)", "spill-01 (ssh route down)"])
     assert checkspill.spill_wait_event(p, "a live realtime stream holds the project host", 1000.0)
+    assert not checkspill.spill_wait_event(p, "a live realtime stream holds the project host", 1002.0), \
+        "the unchanged cause joins"
     reasons = {"host back": ["check-host-b (banned)", "spill-01 (ssh route down)"],
                "numbered host swap": ["check-host-a (busy (held by a lock; 2 waiting))", "check-host-b (banned)",
                                       "spill-02 (ssh route down)"],
