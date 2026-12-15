@@ -345,8 +345,9 @@ def attach(p, oid: str, tids: list[int], now: float | None = None) -> list[int]:
         new = _attach(p, o, tids, now)
         for tid in new:
             if _detached(o, tid):
-                if _backs_claim(o, tid):
-                    o["promise"]["raised"] = None   # its claim_failed covered the detach: a later miss is new
+                if _backs_claim(o, tid):   # its claim_failed covered the detach: a later miss is new
+                    o["promise"]["raised"] = None
+                    _retire(p.db, now, "claim owner attached again", prefix=f"obligation:{oid}:claim:detached")
                 o.setdefault("history", []).append({"at": now, "event": "attached", "task": tid,
                                                     "why": "the coordinator explicitly attached it after the detach"})
         if (o.get("promise") or {}).get("order") is not None:   # an order's owners are its tasks (_kept_promise)
@@ -361,13 +362,17 @@ def _backs_claim(o: dict, tid: int) -> bool:
     return task is not None and int(task) == int(tid)
 
 
+def _owner_change(o: dict, tid: int) -> dict | None:
+    """The latest explicit owner change ("attached" or "detached" history entry) for `tid`."""
+    return next((h for h in reversed(o.get("history") or [])
+                 if h.get("task") == tid and h.get("event") in ("attached", "detached")), None)
+
+
 def _detached(o: dict, tid: int) -> float | None:
     """When the latest explicit owner change for `tid` detached it (None: it did not), so automatic
     adoption leaves it out."""
-    for h in reversed(o.get("history") or []):
-        if h.get("task") == tid and h.get("event") in ("attached", "detached"):
-            return h["at"] if h["event"] == "detached" else None
-    return None
+    h = _owner_change(o, tid)
+    return h["at"] if h and h["event"] == "detached" else None
 
 
 def _attach(p, o: dict, tids, now: float, automatic: bool = False) -> list[int]:
@@ -3140,6 +3145,8 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
             f"work. Then close it: `obligation` with key {o['id']} and `evidence` or `why`.")
     text += replan.REPLAN_TEXT.format(key=o["id"]) if twice else ""
     fp += f":{int(pr['due'])}"
+    if not detached and c.get("task") and (h := _owner_change(o, int(c["task"]))):
+        fp += f":attached:{int(h['at'])}"   # attached again after a detach: its miss is new
     if _raise(db, now, fp, CLAIM_KIND, text, int(c["task"]) if c.get("task") and not detached else None, _must_act_data(o, twice)):
         raised.append(fp)
     return True

@@ -2532,8 +2532,37 @@ def test_a_claim_task_attached_again_after_its_detach_failed_the_claim_fails_it_
     p.db.update_task(tid, status="failed")
     check(now + 900)
     evs = events()
-    assert [e["status"] for e in evs] == ["queued", "queued"] and evs[1]["task"] == tid
+    assert [e["status"] for e in evs] == ["handled", "queued"] and evs[1]["task"] == tid
     assert f"#{tid} is failed" in evs[1]["text"]
+
+
+def test_a_claim_task_that_missed_its_due_then_was_detached_and_attached_again_fails_it_anew(env, monkeypatch):
+    """Its own miss for that due was already raised before the detach: the re-attached task's miss is new."""
+    from ttp import obligations as ob
+    p, check, now, tid, oid, events = _claim_on_task(env, monkeypatch, due_in=600)
+    p.db.update_task(tid, status="running")
+    check(now + 700)
+    assert "still running at its due time" in events()[0]["text"]
+    ob.detach_owner(p, oid, tid, "unrelated task", now=now + 710)
+    ob.attach(p, oid, [tid], now=now + 720)
+    p.db.update_task(tid, status="failed")
+    check(now + 800)
+    evs = events()
+    assert [e["status"] for e in evs] == ["handled", "queued"] and f"#{tid} is failed" in evs[1]["text"]
+
+
+def test_a_claim_task_attached_again_past_the_due_while_still_running_fails_the_claim_at_once(env, monkeypatch):
+    """The claim told the user it holds by its due: a backing task still running past it does not."""
+    from ttp import obligations as ob
+    p, check, now, tid, oid, events = _claim_on_task(env, monkeypatch, due_in=600)
+    ob.detach_owner(p, oid, tid, "unrelated task", now=now + 10)
+    check(now + 700)
+    p.db.update_task(tid, status="running")
+    ob.attach(p, oid, [tid], now=now + 800)
+    check(now + 900)
+    evs = events()
+    assert [e["status"] for e in evs] == ["handled", "queued"] and evs[1]["task"] == tid
+    assert f"#{tid} is still running at its due time" in evs[1]["text"]
 
 
 def test_obligation_why_is_refused_for_every_action_but_detach(env, capsys):
