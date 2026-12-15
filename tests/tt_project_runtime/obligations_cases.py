@@ -370,7 +370,8 @@ def test_a_memory_subject_requires_an_expect_backed_claim(env):
 @pytest.mark.parametrize("before_record", [False, True])
 def test_retired_and_superseded_memory_claims_resolve_as_moot(env, monkeypatch, ending, before_record):
     """An expect-backed claim naming an archived memory entry closes moot without a receipt or failure;
-    a live, missing or ambiguously named entry keeps the ordinary probe verdict."""
+    a live, missing or ambiguously named entry keeps the ordinary probe verdict. Archiving after recording
+    allows one due probe before its result is judged; archiving first skips the probe."""
     from ttp import obligations as ob
     p, d, now, _, _ = _ob_setup(env, monkeypatch)
     old = p.add_memory("The old decision applies.", title="Old decision")
@@ -389,6 +390,8 @@ def test_retired_and_superseded_memory_claims_resolve_as_moot(env, monkeypatch, 
         assert ob.check_claims([claim], p) == []
         [line] = ob.record_claims(p, [(out, "c1", [claim])], {}, now=now)
         ids[key] = line.split()[1]
+        if before_record and key == "moot":
+            assert "tracked: moot:" in line, line
     if not before_record and ending == "retired":
         p.forget_memory(old.stem, why="the decision ended")
     elif not before_record:
@@ -399,7 +402,8 @@ def test_retired_and_superseded_memory_claims_resolve_as_moot(env, monkeypatch, 
     moot = ob.get(p.db, ids["moot"])
     assert moot["receipt"] is None and moot["dropped"]["by"] == "daemon", moot
     assert moot["dropped"]["why"].startswith("moot: ") and old.stem in moot["dropped"]["why"], moot
-    assert moot["promise"]["claim"]["last"] == (None if before_record else 1), "no success is fabricated"
+    assert moot["promise"]["claim"]["last"] == (None if before_record else 1), (
+        "an after-recording archive may record its one probe result, never a fabricated success")
     assert ids["moot"] not in [c[0] for c in ob.due_claims(p.db, now)]
     for key in ("live", "missing", "ambiguous"):
         claim = ob.get(p.db, ids[key])

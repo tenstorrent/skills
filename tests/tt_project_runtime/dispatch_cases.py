@@ -3230,12 +3230,22 @@ def test_spec_change_wakes_handing_back_a_wait_count_as_waits_not_new_tries(env,
     _ended_runs(p, tid, 12, cost=0.1, handoff=handoff, note={"wake": {"reason": "spec_change"}})
     assert runcap.check(p, p.config(), p.db.task(tid)) == ""
     rows, _ = runcap.runs(p.db, tid)
-    assert sum(runcap.spec_wait(r) for r in rows) == 12
-    assert sum(runcap.self_wait(r) for r in rows) == 0
+    assert sum(runcap.spec_wait(p, p.db.task(tid), r) for r in rows) == 12
+    assert sum(runcap.self_wait(p, p.db.task(tid), r) for r in rows) == 0
     _ended_runs(p, tid, 1, cost=0.1, handoff=SELF_WAIT)
     assert runcap.check(p, p.config(), p.db.task(tid)) == ""
     _ended_runs(p, tid, 11, cost=0.1, handoff=SELF_WAIT)
     assert "chains.max_self_waits 12" in runcap.check(p, p.config(), p.db.task(tid))
+
+
+def test_a_spec_change_rewait_with_a_new_commit_still_counts_as_a_try(env, monkeypatch):
+    """A spec wake that produced code is new work, not a no-progress rewait exempt from the run cap."""
+    from ttp import chaincap, runcap
+    p = make(env)
+    tid = p.db.add_task("changed spec", "s", kind="code", tier="standard", origin="user")
+    monkeypatch.setattr(chaincap, "code_commits", lambda *a, **k: 1)
+    _ended_runs(p, tid, 4, cost=0.1, handoff=SELF_WAIT, note={"wake": {"reason": "spec_change"}})
+    assert "chains.max_task_runs 4" in runcap.check(p, p.config(), p.db.task(tid))
 
 
 def test_real_tries_and_external_waits_still_reach_the_run_cap_and_self_waits_have_their_own(env):

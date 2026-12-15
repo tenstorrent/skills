@@ -2939,10 +2939,10 @@ def record_claims(p, sent: list[tuple[int, str | None, list]], new_tasks: dict[i
                 "promise": {"chat": chat, "message": mid, "due": due, "timed": timed,
                             "tasks": [task] if task else [], "obligations": [], "raised": None, "set_at": now,
                             "claim": {"task": task, "expect": expect, "memory": memory, "last": None, "at": None}}}
-            if memory_moot(p, o["promise"]["claim"]):
-                _check_claim(p, o, now, [])
-            notes.append(f"claim {oid} from message #{mid} tracked: " + (f"#{task} ends done" if task else
-                                                                         f"`{expect[:80]}` exits 0"))
+            moot = _drop_memory_moot(p, o, now)
+            verdict = "moot: its memory entry is retired or superseded" if moot else (
+                f"#{task} ends done" if task else f"`{expect[:80]}` exits 0")
+            notes.append(f"claim {oid} from message #{mid} tracked: {verdict}")
         p.db.set_kv(KV, st)
     return notes
 

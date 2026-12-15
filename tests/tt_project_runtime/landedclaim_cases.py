@@ -1312,11 +1312,13 @@ def test_a_note_to_another_project_whose_landed_claim_does_not_check_out_is_refu
 
 def test_the_writeup_claim_check_uses_a_bounded_fetch_cache(env, monkeypatch, tmp_path):
     """Two commit claims in one write-up share the real fetch path's single network budget."""
-    from ttp import pushclaim, writeup
+    from ttp import claimcheck, pushclaim, writeup
     p, repo, head, tid = _claimcheck_setup(env, monkeypatch)
     _commit(repo, "remote.txt", "remote\n")
     remote = _git_out(repo, "rev-parse", "HEAD")
     _git_out(repo, "push", "-q", "origin", "HEAD:proj")
+    _commit(repo, "remote.txt", "second\n")
+    second = _git_out(repo, "rev-parse", "HEAD")
     _git_out(repo, "update-ref", "refs/remotes/origin/proj", head)
     calls = []
     original = pushclaim.Budget.call
@@ -1324,12 +1326,14 @@ def test_the_writeup_claim_check_uses_a_bounded_fetch_cache(env, monkeypatch, tm
         calls.append(self)
         return original(self, *args, **kwargs)
     monkeypatch.setattr(pushclaim.Budget, "call", call)
-    text = f"The first fix landed as commit {remote[:10]}. The second fix landed as commit {remote[:10]}."
+    text = f"The first fix landed as commit {remote[:10]}. The second fix landed as commit {second[:10]}."
     runner = lambda *a: {"result": text}
     row = writeup.write(p, p.config(), {"id": tid, "title": "write", "spec": "s"}, {},
                         {"id": 2}, "done", "the answer", tmp_path, runner=runner, binary="claude")
     assert row["ok"] and row["unverified"] == 0, row
-    assert len(calls) == 1, "both sentences use one bounded fetch"
+    assert len(calls) == 1, "the exhausted budget denies the second commit's fetch"
+    false = p.db.q("SELECT * FROM events WHERE kind=?", (claimcheck.KIND,))
+    assert len(false) == 1 and second[:10] in false[0]["text"], false
 
 
 def test_a_retired_memory_claim_is_moot_on_the_real_reply_path(env, monkeypatch):
