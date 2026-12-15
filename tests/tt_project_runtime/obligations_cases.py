@@ -2577,6 +2577,19 @@ def test_obligation_why_is_refused_for_every_action_but_detach(env, capsys):
         assert e.value.code == 2 and "--why is for detaching" in capsys.readouterr().err, action
 
 
+def test_a_spec_update_naming_an_obligation_its_task_was_detached_from_keeps_it_detached(env):
+    """The detach drops only the task's obligation section; its spec may still name the key, and a later
+    spec update naming it is a citation: the task stays detached, and the update is not refused."""
+    from ttp import coordinator as coord, obligations as ob
+    p = make(env)
+    tid = p.db.add_task("make the report", "Post the table.", kind="work")
+    oid = ob.add(p, "the urgent report", [tid])
+    ob.detach_owner(p, oid, tid, "attached to the wrong report")
+    out = coord.apply(p, [{"type": "task_update", "id": tid, "spec": f"Also cite obligation {oid} in the table."}])
+    assert out == [] and "Also cite obligation" in p.db.task(tid)["spec"], out
+    assert ob._owner_ids(ob.get(p.db, oid)) == [] and ob.detached_from(p.db, oid, tid)
+
+
 def test_obligation_detach_keeps_an_earlier_obligations_later_milestone(env):
     from ttp import obligations as ob
     p = make(env)

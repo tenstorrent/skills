@@ -145,8 +145,8 @@ def named(text: str) -> list[str]:
 def spec_check(db, text: str, tid: int | None = None, attaching=(), adopt: bool = False) -> list[str]:
     """For a coordinator task_add (`tid` None) or task_update spec: the open obligations it names that a new
     task is to be attached to. Raises ValueError for a key that does not exist, or one an updated task does
-    not own and no `(key, tid)` in `attaching` (the same batch's obligation actions) attaches; with `adopt`,
-    returns those instead, for the caller to attach (the meaning is clear)."""
+    not own, was not detached from, and no `(key, tid)` in `attaching` (the same batch's obligation actions)
+    attaches; with `adopt`, returns those instead, for the caller to attach (the meaning is clear)."""
     st, attach, unknown, unowned = _load(db), [], [], []
     for oid in named(text):
         o = st["items"].get(oid)
@@ -156,7 +156,11 @@ def spec_check(db, text: str, tid: int | None = None, attaching=(), adopt: bool 
             continue   # a closed or delivered key is a citation: no owner is told to work on it
         elif tid is None:
             attach.append(oid)
-        elif int(tid) not in _owner_ids(o) and (oid, int(tid)) not in attaching:
+        elif (oid, int(tid)) in attaching:
+            continue
+        elif _detached(o, int(tid)):
+            continue   # detached from it: its spec's mention is a citation, not a claim to own it
+        elif int(tid) not in _owner_ids(o):
             unowned.append(oid)
     if unknown:
         raise ValueError(f"its spec names obligation {', '.join(unknown)}, which does not exist: record it first "
