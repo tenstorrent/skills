@@ -99,6 +99,8 @@ RERUN_IDS = 10                     # a check failing more tests than this is not
 TIP_IDS = 100                      # ...but up to this many still rerun on the tip alone: those it fails are its own (_tip_ids)
 TIP_RERUNS = 3                     # reruns on the tip alone of a blamed failure's failing tests: one failing clears the entry
 TIP_RESEARCH = 3                   # searches run again in one round once the tip alone fails more tests (_research)
+GIT_ERROR_TAIL = 3                 # lines of git stderr quoted in a batch error
+PUSH_ERROR_TAIL = 5                # lines of push stderr quoted in a refusal or detail
 ENTRY_CHECK_S = 300.0              # the time limit of one delivery.push_entry_checks command on one entry (_entry_check)
 HARD_TESTS = r"leak"               # delivery.push_hard_tests: failing test ids never excused as the tip's own (the leak scan)
 HOST_FAULTS = (envfault.Fault, workerloss.Infra, syntaxfault.Infra, setupfault.Infra)   # the host's, never an entry's
@@ -570,9 +572,9 @@ def merge3(ours: str, base: str, theirs: str, py: bool = False, taken_in: bool =
     (_superseded). With `near`, both sides' added lines are not kept (by the added or hunks rule)
     when one nearly repeats the other (_near). With `imports`, a Python conflict made only of import
     statements keeps every name each side imports (_imports). With `cells`, a conflict of Markdown
-    table rows where the two sides changed different cells takes both (_cells). With `counters`, a
+    table rows where the two sides changed different cells takes both (_merge_cells). With `counters`, a
     conflict of lines where both sides only raised numbers and added comment parts adds both raises
-    (_counters). None when any other conflict
+    (_merge_counters). None when any other conflict
     remains, or when keeping both could be wrong (_clash). `kinds` collects how each conflict was
     settled ("added", "taken_in", "hunks", "cells"). The conflict markers carry a random tag, so file content
     never passes for one; a hunk whose base-to-end part holds more than one separator line is not read.
@@ -637,10 +639,10 @@ def merge3(ours: str, base: str, theirs: str, py: bool = False, taken_in: bool =
         elif old and imports and py and (both := _imports(mine, old, theirs_lines)) is not None:
             res += both
             how = "imports"
-        elif old and cells and (both := _cells(mine, old, theirs_lines)) is not None:
+        elif old and cells and (both := _merge_cells(mine, old, theirs_lines)) is not None:
             res += both
             how = "cells"
-        elif old and counters and (both := _counters(mine, old, theirs_lines)) is not None:
+        elif old and counters and (both := _merge_counters(mine, old, theirs_lines)) is not None:
             res += both
             how = "counters"
         else:                           # a real conflict
@@ -662,7 +664,7 @@ def _hunks(mine: list[str], old: list[str], theirs: list[str], py: bool, near: b
     of the other or where the other inserts too (the order would be a guess). An insertion at the
     edge of the other's edit goes before or after it (_edge_ok), every line of both sides as written:
     a block added next to a line the other side changed no longer sends an approval back. None on an
-    overlap, or when the lines the two sides added share one (_said: the result would hold it twice),
+    overlap, or when the lines the two sides added share one (_meaningful_lines: the result would hold it twice),
     or with `near`, when one nearly repeats the other (_near)."""
     def edits(side: list[str]) -> list[tuple[int, int, list[str]]]:
         sm = difflib.SequenceMatcher(None, old, side, autojunk=False)
@@ -677,7 +679,7 @@ def _hunks(mine: list[str], old: list[str], theirs: list[str], py: bool, near: b
             if (i1 == i2 and not _edge_ok(i1, x, j1, j2, y, old)) or (j1 == j2 and not _edge_ok(j1, y, i1, i2, x, old)):
                 return None                             # an insertion where the other edits
     new_a, new_b = [x for *_, new in a for x in new], [x for *_, new in b for x in new]
-    if _said(new_a, py) & _said(new_b, py) or near and _near(new_a, new_b, py):
+    if _meaningful_lines(new_a, py) & _meaningful_lines(new_b, py) or near and _near(new_a, new_b, py):
         return None
     out, pos = [], 0
     for i1, i2, new in sorted(a + b, key=lambda e: e[:2]):
@@ -689,7 +691,7 @@ def _hunks(mine: list[str], old: list[str], theirs: list[str], py: bool, near: b
 _CELL_SEP = re.compile(r"(?<!\\)\|")   # a Markdown table's cell separator: a `|` not escaped as `\|`
 
 
-def _cells(mine: list[str], old: list[str], theirs: list[str]) -> list[str] | None:
+def _merge_cells(mine: list[str], old: list[str], theirs: list[str]) -> list[str] | None:
     """Both sides' changes of one conflict's Markdown table rows, when they changed different cells:
     the same rows on each side (same count, each a `|`-delimited row with as many cells as its old
     row), and no cell both sides changed to different text. A row only one side changed is taken
@@ -722,7 +724,7 @@ def _cells(mine: list[str], old: list[str], theirs: list[str]) -> list[str] | No
 _NUM = re.compile(r"(?<![\w.])\d[\d_]*(?![\w.])")   # an integer literal (not part of a name or a float)
 
 
-def _counters(mine: list[str], old: list[str], theirs: list[str]) -> list[str] | None:
+def _merge_counters(mine: list[str], old: list[str], theirs: list[str]) -> list[str] | None:
     """Both sides' raises of the numbers on one conflict's lines, as when two changes each raise a
     test's prompt size cap by what their own text needs: per line, each side kept the code around
     the numbers and only raised numbers, so each number becomes old + both raises, and each side
@@ -741,7 +743,7 @@ def _counters(mine: list[str], old: list[str], theirs: list[str]) -> list[str] |
             continue
         eol = o[len(o.rstrip("\r\n")):]
         (co, mo), (cb, mb), (ct, mt) = (_code_comment(x.rstrip("\r\n")) for x in (o, b, t))
-        spans = [_numbers(x) for x in (co, cb, ct)]
+        spans = [_integer_spans(x) for x in (co, cb, ct)]
         if not _skeleton(co, spans[0]) == _skeleton(cb, spans[1]) == _skeleton(ct, spans[2]):
             return None
         code, at = [], 0
@@ -760,7 +762,7 @@ def _counters(mine: list[str], old: list[str], theirs: list[str]) -> list[str] |
     return out if raised else None
 
 
-def _numbers(code: str) -> list[tuple[int, int]]:
+def _integer_spans(code: str) -> list[tuple[int, int]]:
     """The spans of the integer literals (_NUM) in `code` outside quoted strings."""
     out, quote, i = [], "", 0
     while i < len(code):
@@ -781,7 +783,7 @@ def _numbers(code: str) -> list[tuple[int, int]]:
 
 
 def _skeleton(code: str, spans: list[tuple[int, int]]) -> str:
-    """`code` with each number span (_numbers) replaced by a 0."""
+    """`code` with each number span (_integer_spans) replaced by a 0."""
     out, at = [], 0
     for i, j in spans:
         out += [code[at:i], "0"]
@@ -873,13 +875,7 @@ def _imports(mine: list[str], old: list[str], theirs: list[str]) -> list[str] | 
     o, b, t = (_import_stmts(x) for x in (mine, old, theirs))
     if o is None or b is None or t is None:
         return None
-
-    def names(stmts: list) -> dict[tuple, list[str]]:
-        out: dict[tuple, list[str]] = {}
-        for key, ns, _, _ in stmts:
-            out.setdefault(key, []).extend(ns)
-        return out
-    on, bn, tn = names(o), names(b), names(t)
+    on, bn, tn = (_import_names(x) for x in (o, b, t))
     segs = [["".join(mine[i:j + 1]), key] for key, _, i, j in o]   # each statement of ours, edited in place
     before = mine[:o[0][2]]
     between = [mine[o[k][3] + 1:o[k + 1][2]] for k in range(len(o) - 1)] + [mine[o[-1][3] + 1:]]
@@ -948,12 +944,25 @@ def _imports(mine: list[str], old: list[str], theirs: list[str]) -> list[str] | 
     for (seg, _), gap in zip(segs, between):
         out += seg.splitlines(keepends=True) + gap
     out += tail
+    return _valid_import_resolution(out, on, bn, tn)
+
+
+def _import_names(stmts: list) -> dict[tuple, list[str]]:
+    """Each imported name, grouped by its statement's module key."""
+    out: dict[tuple, list[str]] = {}
+    for key, ns, _, _ in stmts:
+        out.setdefault(key, []).extend(ns)
+    return out
+
+
+def _valid_import_resolution(out: list[str], on: dict, bn: dict, tn: dict) -> list[str] | None:
+    """The rebuilt import statements, when they bind each intended name once and have no other edits."""
     got = _import_stmts(out)
     if got is None:
         return None
     want = {key: {n for n in on.get(key, []) if not (n in bn.get(key, []) and n not in tn.get(key, []))}
             | {n for n in tn.get(key, []) if n not in bn.get(key, [])} for key in on.keys() | tn.keys()}
-    have = {key: set(ns) for key, ns in names(got).items()}
+    have = {key: set(ns) for key, ns in _import_names(got).items()}
     # a name bound twice (both sides re-aliased one import, or imported it from two places) is an edit
     bound = [n.split(" as ")[-1].split(".")[0] for _, ns, _, _ in got for n in ns]
     source = [(key, n.split(" as ")[0]) for key, ns, _, _ in got for n in ns]
@@ -1019,7 +1028,7 @@ def _superseded(mine: list[str], old: list[str], theirs: list[str], py: bool,
     local fix that upstream shipped in its own words, or a local edit of comments alone. A line ours
     removed must be gone from theirs, not reworded: not when it is close to a line theirs added that
     ours did not (_reworded; in Python the body of a def or class theirs opens is new as a whole,
-    _said), and, when ours only removed lines, each must sit in a stretch theirs only deleted. Big
+    _meaningful_lines), and, when ours only removed lines, each must sit in a stretch theirs only deleted. Big
     sections are left for judgment."""
     cut = (lambda s: (no_comments or {}).get(s, s)) if py else (lambda s: " ".join(s.split()))
     m, o, t = ([s for line in x if (s := cut(line.rstrip())).strip()] for x in (mine, old, theirs))
@@ -1036,7 +1045,7 @@ def _superseded(mine: list[str], old: list[str], theirs: list[str], py: bool,
     for x in added:
         if x in new:
             new.remove(x)
-    return not any(_reworded(o[i].strip(), x) for i in removed for x in _said(new, py))
+    return not any(_reworded(o[i].strip(), x) for i in removed for x in _meaningful_lines(new, py))
 
 
 def _opcodes(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
@@ -1050,10 +1059,10 @@ def _reworded(a: str, b: str) -> bool:
 
 def _clash(mine: list[str], theirs: list[str], py: bool) -> bool:
     """Whether keeping both added sections, ours first, could be wrong without anyone seeing it: they
-    share a line (_said), so the result would hold it twice (two changes adding one import, or one
+    share a line (_meaningful_lines), so the result would hold it twice (two changes adding one import, or one
     change replayed onto a tip that holds it already); or theirs opens indented, inside the block it
     was written for, while ours holds a line indented less, which ends that block before theirs."""
-    if _said(mine, py) & _said(theirs, py):
+    if _meaningful_lines(mine, py) & _meaningful_lines(theirs, py):
         return True
     def indent(line: str) -> int:
         return len(line) - len(line.lstrip(" \t"))
@@ -1063,11 +1072,11 @@ def _clash(mine: list[str], theirs: list[str], py: bool) -> bool:
 
 
 def _near(mine: list[str], theirs: list[str], py: bool) -> bool:
-    """Whether a line one side added nearly repeats one the other added (lines as _said reads them):
+    """Whether a line one side added nearly repeats one the other added (lines as _meaningful_lines reads them):
     the same leading key (`"key":`, `key =`, `key:`) or most of the text alike (difflib ratio above
     0.8). Keeping both would then likely hold two versions of one line, such as a key given twice.
     In Python a def or class line is not compared by its text: settle refuses a repeated name."""
-    a, b = _said(mine, py), _said(theirs, py)
+    a, b = _meaningful_lines(mine, py), _meaningful_lines(theirs, py)
     keys = {m.group(1) for y in b if (m := LEAD_KEY.match(y))}
     for x in a:
         if (m := LEAD_KEY.match(x)) and m.group(1) in keys:
@@ -1083,7 +1092,7 @@ def _near(mine: list[str], theirs: list[str], py: bool) -> bool:
     return False
 
 
-def _said(lines: list[str], py: bool) -> set[str]:
+def _meaningful_lines(lines: list[str], py: bool) -> set[str]:
     """The lines of one side's addition that the other's must not repeat, stripped: those holding a
     letter or digit (brackets, punctuation or quotes alone repeat nothing). In Python, the decorators
     and body of a top-level def or class that the addition opens are left out: the block is new as a
@@ -1424,8 +1433,8 @@ def _carries(repo: Path, c: str, landed: str, files: frozenset, resolved: list[s
     holding all its words (a rewrite that only adds; a blank line is like none): nothing can be lost
     there, so nobody is asked to check it."""
     def holds(a: bytes, b: bytes) -> bool:
-        wa = _words(a)
-        return bool(wa) and wa <= _words(b)
+        wa = _line_tokens(a)
+        return bool(wa) and wa <= _line_tokens(b)
     try:
         for path in files:
             mine, got = _blob(repo, c, path), _blob(repo, landed, path)
@@ -1547,7 +1556,7 @@ _PAIRS_MAX = 40000      # missing x rewritten lines compared at most; more keeps
 _SIMILAR = 0.6          # difflib ratio from which two lines count as one rewritten
 
 
-def _words(ln: bytes) -> Counter:
+def _line_tokens(ln: bytes) -> Counter:
     """The words and punctuation marks of line `ln`."""
     return Counter(re.findall(rb"\w+|[^\w\s]", ln))
 
@@ -1555,7 +1564,7 @@ def _words(ln: bytes) -> Counter:
 def _similar(a: bytes, b: bytes) -> bool:
     """Whether line `b` reads as line `a` rewritten: one holds every word and mark of the other, or
     difflib rates them at least _SIMILAR alike. A blank line is like none."""
-    wa, wb = _words(a), _words(b)
+    wa, wb = _line_tokens(a), _line_tokens(b)
     if not wa or not wb:
         return False
     return wa <= wb or wb <= wa or difflib.SequenceMatcher(None, a.strip(), b.strip(), autojunk=False).ratio() >= _SIMILAR
@@ -1975,7 +1984,7 @@ class Batch:
             wt.parent.mkdir(parents=True, exist_ok=True)
             r = _git(self.repo, "worktree", "add", "-q", "--detach", str(wt), tip)
             if r.returncode != 0:
-                raise RuntimeError(f"cannot make the push worktree {wt}: {_last(r.stderr, 3)}")
+                raise RuntimeError(f"cannot make the push worktree {wt}: {_last(r.stderr, GIT_ERROR_TAIL)}")
         worktree.prepare(self.p, wt, self.repo)   # the .venv a check like `.venv/bin/python ...` runs
 
     def _claim_tree(self) -> None:
@@ -2012,7 +2021,7 @@ class Batch:
     def _checkout(self, head: str) -> None:
         r = _git(self.wt, "checkout", "-q", "--detach", "--force", head)
         if r.returncode != 0 or _git(self.wt, "clean", "-fdq").returncode != 0:
-            raise RuntimeError(f"cannot check out {head[:10]} in {self.wt}: {_last(r.stderr, 3)}")
+            raise RuntimeError(f"cannot check out {head[:10]} in {self.wt}: {_last(r.stderr, GIT_ERROR_TAIL)}")
 
     def _round(self, tip: str, checks: list[str]) -> str:
         """One round on `tip`: replay, bump, check, push. "moved" when the tip moved meanwhile."""
@@ -2060,7 +2069,7 @@ class Batch:
             if hint := ghroute.push_hint(r.stderr):   # no GitHub login here: the host, not the batch
                 return self._all("requeued", "env_fault", f"push to {self.target} waits: {hint}",
                                  keep=("landed", "refused"))
-            self.message = f"push to {self.target} was rejected: {_last(r.stderr, 5)}"
+            self.message = f"push to {self.target} was rejected: {_last(r.stderr, PUSH_ERROR_TAIL)}"
             say(self.message)
             return self._close(0, "rejected", carried)
         self.pushed_sha = head
@@ -2092,7 +2101,7 @@ class Batch:
             if ids:
                 found = True
                 self.scopes.append({**need, "entries": ids, "check": scopehold.check_cmd(self.d, need["scope"]),
-                                    "stderr": _last(stderr, 5)})
+                                    "stderr": _last(stderr, PUSH_ERROR_TAIL)})
         return found
 
     def _mark_pushing(self, tip: str, head: str, k: int, carried: list, failed: tuple | None) -> None:
@@ -2577,7 +2586,7 @@ class Batch:
                         f"is clean: carrying that merge as one commit {new[:10]}")
                     self._checkout(new)
                     return new, None
-                return onto, real or [f"(the rebase stopped: {_last(r.stderr or r.stdout, 3)})"]
+                return onto, real or [f"(the rebase stopped: {_last(r.stderr or r.stdout, GIT_ERROR_TAIL)})"]
             how = ", ".join(SETTLED_WORDS.get(k, k) for k in sorted(kinds)) or "a clean three-way merge"
             say(f"settled {', '.join(files)} ({how})")
             self._settling[0].extend(files)
@@ -2640,7 +2649,7 @@ class Batch:
         r = _git(self.wt, "commit", "-q", "-m", f"{title}\n\n{push.BUMP_TRAILER}: {new}")
         if r.returncode != 0:
             self._checkout(h)
-            raise Refused(f"delivery.version_bump: the bump commit failed ({_last(r.stderr, 3)}); not pushing")
+            raise Refused(f"delivery.version_bump: the bump commit failed ({_last(r.stderr, GIT_ERROR_TAIL)}); not pushing")
         say(f"bumped {package or 'the version'} to {new} for {k} entr{'y' if k == 1 else 'ies'}"
             + (" with a batch changeset" if wrote else ""))
         bumped = _git(self.wt, "rev-parse", "HEAD").stdout.strip()
@@ -3909,7 +3918,7 @@ def after_push(p: Project, marker: Path, m: dict) -> dict:
             wt.parent.mkdir(parents=True, exist_ok=True)
             cleantree.clone(repo, wt, sha)
         except (cleantree.Error, OSError, subprocess.SubprocessError) as e:
-            say(f"after_push: cannot check out {sha[:10]}: {_last(str(e), 3)}")
+            say(f"after_push: cannot check out {sha[:10]}: {_last(str(e), GIT_ERROR_TAIL)}")
             return {"status": "failed", "exit": None, "cmd": "git clone --shared", "started": started,
                     "ended": time.time(), "tail": _last(str(e))}
         worktree.prepare(p, wt, repo)
@@ -4198,6 +4207,12 @@ def run_batch(p: Project, marker: Path) -> int:
             say(f"the runtime was upgraded to {upgraded} under this batch: a harness fault, not its entries'")
     finally:
         _disarm_stop(marker, stop)
+    return _complete_batch(p, marker, m, bid, b, run_lock_path, run_lock, outcome, asked, upgraded)
+
+
+def _complete_batch(p: Project, marker: Path, m: dict, bid: str, b: Batch, run_lock_path: Path,
+                    run_lock, outcome: str, asked: dict | None, upgraded: str) -> int:
+    """Record a finished push phase, hand its deploy to the after_push lock, and release its resources."""
     ff = []
     if b.pushed_sha and (also := push.fast_forward_list(b.d.get("fast_forward_also"))):
         try:                    # still under the target's push lock; a failure never undoes the push
