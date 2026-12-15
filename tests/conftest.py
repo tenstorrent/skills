@@ -83,7 +83,11 @@ from pathlib import Path
 
 import pytest
 
-@functools.lru_cache(maxsize=256)
+# Two entries allow both parse modes for one file without retaining a whole-tree scan.
+_SOURCE_TREE_CACHE_SIZE = 2
+
+
+@functools.lru_cache(maxsize=_SOURCE_TREE_CACHE_SIZE)
 def _source_tree_for(source: str, filename: str, feature_version):
     return ast.parse(source, filename, feature_version=feature_version)
 

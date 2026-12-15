@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import collections
 import atexit
 import contextlib
@@ -32,7 +33,7 @@ import urllib.request
 
 import pytest
 
-from conftest import source_tree
+from conftest import _source_tree_for, source_tree
 
 
 def _check_plan_repo(tmp_path, purpose="harness"):
@@ -44436,12 +44437,12 @@ def _ttp_sources() -> list[tuple[str, pathlib.Path]]:
     return out
 
 
-def _sibling_imports(name: str, path: pathlib.Path) -> tuple[dict, list]:
+def _sibling_imports(name: str, path: pathlib.Path, tree) -> tuple[dict, list]:
     """For one ttp module: {local name: sibling module} for its `from . import x` (anywhere in the
     file), and [(lineno, sibling module, attr)] for each `from .x import attr`."""
     import ast
     aliases, froms = {}, []
-    for node in ast.walk(source_tree(path)):
+    for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             got = _imported_modules(name, path, node)
             aliases.update(got[0])
@@ -44468,12 +44469,11 @@ def _imported_modules(name: str, path: pathlib.Path, node) -> tuple[dict, list]:
     return aliases, froms
 
 
-def _module_attribute_refs(name: str, path: pathlib.Path) -> list[tuple[int, str, str, str]]:
+def _module_attribute_refs(name: str, path: pathlib.Path, tree) -> list[tuple[int, str, str, str]]:
     """[(lineno, local name, sibling module, attr)] for each `x.attr` where x names a sibling module in
     that scope: a function's own imports and local names (a parameter or variable called like a
     module) shadow the enclosing scope's."""
     import ast
-    tree = source_tree(path)
     scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
     out = []
 
@@ -44519,12 +44519,13 @@ def test_every_cross_module_attribute_between_ttp_modules_resolves():
     import importlib.util
     missing, checked = [], 0
     for name, path in _ttp_sources():
-        for lineno, mod, attr in _sibling_imports(name, path)[1]:
+        tree = source_tree(path)
+        for lineno, mod, attr in _sibling_imports(name, path, tree)[1]:
             m = importlib.import_module(mod)
             checked += 1
             if not hasattr(m, attr) and importlib.util.find_spec(f"{mod}.{attr}") is None:
                 missing.append(f"{path.name}:{lineno}: from {mod} import {attr}")
-        for lineno, local, mod, attr in _module_attribute_refs(name, path):
+        for lineno, local, mod, attr in _module_attribute_refs(name, path, tree):
             checked += 1
             if not hasattr(importlib.import_module(mod), attr):
                 missing.append(f"{path.name}:{lineno}: {local}.{attr}")
@@ -44538,7 +44539,7 @@ def test_the_cross_module_attribute_check_sees_a_missing_attribute_and_respects_
     src.write_text("from . import push\n\n\ndef a():\n    return push.no_such_name\n\n\n"
                    "def b(push):\n    return push.get\n\n\ndef c():\n    push = {}\n    return push.get\n\n\n"
                    "def d():\n    from . import db as push\n    return push.DB\n")
-    refs = {(ln, attr): mod for ln, _, mod, attr in _module_attribute_refs("ttp.fake", src)}
+    refs = {(ln, attr): mod for ln, _, mod, attr in _module_attribute_refs("ttp.fake", src, source_tree(src))}
     assert refs == {(5, "no_such_name"): "ttp.push", (19, "DB"): "ttp.db"}
 
 
@@ -44563,7 +44564,8 @@ def test_a_push_process_loads_every_module_of_its_push_and_after_push_path_at_st
     path_mods = ("push", "pushq", "batch")
     needs = {}   # each path module: the sibling modules it uses
     for mod in path_mods:
-        aliases, froms = _sibling_imports(f"ttp.{mod}", RUNTIME / "ttp" / f"{mod}.py")
+        path = RUNTIME / "ttp" / f"{mod}.py"
+        aliases, froms = _sibling_imports(f"ttp.{mod}", path, source_tree(path))
         names = set(aliases.values()) | {m for _, m, _ in froms}   # modules only: `from . import __version__`
         needs[f"ttp.{mod}"] = sorted(n for n in names if (RUNTIME / f"{n.replace('.', '/')}.py").is_file()
                                      or (RUNTIME / n.replace(".", "/") / "__init__.py").is_file())
@@ -50089,6 +50091,25 @@ def _case_name_collisions(paths):
                 if name:
                     where.setdefault(name, set()).add(path.name)
     return {n: files for n, files in where.items() if len(files) > 1}
+
+
+def test_source_tree_cache_is_bounded_and_reuses_unchanged_files(tmp_path):
+    _source_tree_for.cache_clear()
+    try:
+        path = tmp_path / "one.py"
+        path.write_text("shared = 1\n")
+        tree = source_tree(path)
+        assert source_tree(path) is tree
+        assert _source_tree_for.cache_info().hits == 1
+        assert source_tree(path, feature_version=(3, 9)) is not tree
+        assert _source_tree_for.cache_info().currsize == 2
+        for index in range(3):
+            path = tmp_path / f"{index}.py"
+            path.write_text(f"value = {index}\n")
+            source_tree(path)
+        assert _source_tree_for.cache_info().currsize <= 2
+    finally:
+        _source_tree_for.cache_clear()
 
 
 def test_the_case_name_collision_check_sees_duplicate_top_level_names_and_file_changes(tmp_path):
