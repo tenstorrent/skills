@@ -7938,7 +7938,7 @@ def test_spill_hosts_whose_loopback_forward_accepts_but_sends_no_ssh_banner_are_
         env, tmp_path, monkeypatch):
     """cells: spill_bridge_down. Every spill host timing out in the banner exchange through a loopback forward is
     one low event that does not blame the tunnel (hosts go out quietly); a refusal beside the timeout is the
-    tunnel being down, and answering hosts end that outage."""
+    tunnel being down; hosts answering again end it."""
     from ttp import checkspill, machines, netwait, spillhealth
     hosts = ["spill-a", "spill-b", "spill-c"]
     p = _health_setup(env, tmp_path, monkeypatch, hosts)
