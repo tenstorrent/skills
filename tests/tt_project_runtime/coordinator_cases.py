@@ -2714,6 +2714,16 @@ def test_charter_quote_names_one_whole_item_or_text_inside_one(env):
     assert "closest" not in coord.apply(p, [{**act, "quote": "Completely unrelated words here."}], turn=10)[0]
 
 
+def test_charter_quote_accepts_a_rendered_ban_id(env):
+    p = make(env)
+    from ttp import coordinator as coord
+    p.charter_path.write_text("# demo\n\n## Restrictions\n- Never merge.\n")
+    act = {"type": "charter_update", "section": "Restrictions", "quote": "- [B3] Never merge.",
+           "text": "Never merge without approval.", "source": {"origin": "gate"}}
+    assert coord.apply(p, [act], turn=1, user_turn=True) == []
+    assert p.charter_path.read_text().endswith("- Never merge without approval. (origin: harness gate)\n")
+
+
 def test_charter_item_quote_hits_take_one_item_and_nothing_across_items():
     from ttp.coordinator import _item_quote_hits, _quote_hits
     body = ("- Never push to main.\n- Keep content generic.\n- Never push to main.\n"
@@ -23590,13 +23600,18 @@ def test_an_exception_is_never_stored_against_a_sentence_of_another_exception(en
     stored = p.charter_path.read_text()
     for k, clause in enumerate(("Never power cycle host-a on weekends or at night.",
                                 "Never power cycle host-a on weekends or at night",
-                                "host-a. Never power cycle host-a on weekends")):
+                                "host-a. Never power cycle host-a on weekends",
+                                "Exception to [B1]: Workers may power cycle host-a.")):
         err = coord.apply(p, [{**base, "excepts": clause, "text": "Workers may power cycle host-a on weekends.",
                                "source": src}], turn=2 + k, user_turn=True, messages=mids)
         assert len(err) == 1 and "is no clause of a standing Restrictions item" in err[0], (clause, err)
         assert p.charter_path.read_text() == stored
     assert coord.apply(p, [{**base, "excepts": "[B1] " + base["excepts"], "text": "Workers may power cycle host-b.",
                             "source": src}], turn=6,
+                       user_turn=True, messages=mids) == []
+    across = "Never power cycle a serving host. Keep content generic."
+    assert coord.apply(p, [{**base, "excepts": "- [B1] " + across, "text": "Workers may power cycle host-b.",
+                            "source": src}], turn=7,
                        user_turn=True, messages=mids) == []
 
 

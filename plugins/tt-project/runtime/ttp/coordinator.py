@@ -7629,9 +7629,16 @@ _NO_CLAUSE = ("`excepts` \"{clause}\" is no clause of a standing Restrictions it
               "to that clause word for word")
 
 
+def _strip_ban_id(text: str) -> str:
+    """A quote of a rendered restriction without its optional bullet and BINDING-block ban id."""
+    text = re.sub(r"^\s*" + _BULLET, "", text, count=1)
+    return re.sub(r"^\[B\d+\]\s*", "", text, count=1)
+
+
 def _excepted_item(charter: str, clause: str) -> tuple[str, str] | None:
     """The standing Restrictions ban (item, section) whose text has `clause` (an `excepts`), or None."""
-    want = _loose(restriction_source.bare(re.sub(r"^\s*\[B\d+\]\s*", "", clause)))   # minus the block's ban id
+    clause = _strip_ban_id(clause)
+    want = _loose(restriction_source.bare(clause))
     want = want if len(want.split()) >= 3 else ""   # a clause, not a word every ban has
     rows = _restriction_items(charter)
     scoped = _scoped_item_numbers(rows)   # an exception is no ban to narrow, in any of its sentences
@@ -9477,14 +9484,14 @@ def _use_charter_approval(p: Project, rid: str, key: str | None) -> None:
 # with it: a test fails when the source of CHARTER_GUARD_FUNCS no longer has CHARTER_GUARD_PIN's
 # sha256. A user's change that failed under an older guard for another reason than the guard
 # (reraise_charter_changes) is then raised at once.
-CHARTER_GUARD_VERSION = 28
+CHARTER_GUARD_VERSION = 29
 CHARTER_GUARD_FUNCS = ("_reject_contradicting_append", "_append_conflicts", "_overlaps", "_on_object", "_quote_hits",
                        "_item_quote_hits", "_items", "_norm", "_may_lift", "_lifts_item", "_companion_clause",
                        "_ref_ids", "_companion_exception", "_changed_sentences", "_quoted_news",
                        "_charter_approval", "_ask_charter_approval", "_conflict_reason", "_scope_names",
-                       "_scoped_exception", "_excepted_item", "_orders_banned",
+                       "_scoped_exception", "_strip_ban_id", "_excepted_item", "_orders_banned",
                        "_same_target", "_delivery_names", "_undelivered", "_edit_overlaps", "_bans_in_scope", "_near_scope")
-CHARTER_GUARD_PIN = (28, "69d3da128c791ec5cbcc0428d1f4231bda58162acfece668198254c1523049ef")
+CHARTER_GUARD_PIN = (29, "09098b966c2b61658c7cada284f719b9112ebed597082164b2687a71d32ead0c")
 CHARTER_RERAISE_KEY = "charter_reraise"   # kv: {"version", "ts"} of the last re-raise pass
 
 
@@ -9937,7 +9944,7 @@ def _item_quote_hits(body: str, quote: str) -> list[tuple[int, int]]:
     own, so a span never reaches across items. Anything else (no item, several, text spanning
     items) matches nothing, and the rejection names the closest items. Known gap, by design: a
     quote that spans several items needs their exact text, or `replaces`."""
-    want = _norm(re.sub(r"^\s*" + _BULLET, "", quote))[0]
+    want = _norm(_strip_ban_id(quote))[0]
     if not want:
         return []
     items = [(s, e, *_norm(body[s:e])) for s, e, _ in _items(body)]

@@ -418,8 +418,8 @@ def group_exceptions(binding: str) -> str:
 
 
 def restrictions_block(p: Project, advisory: bool = True) -> str:
-    """The charter's sourced Restrictions items as the BINDING block (a repeated scoped exception once:
-    group_exceptions), then (`advisory`) its unsourced ones apart, marked not binding (restriction_source)."""
+    """The charter's sourced Restrictions items as the BINDING block (each scoped exception and each
+    excepted ban once: group_exceptions), then (`advisory`) unsourced ones apart (restriction_source)."""
     from .restriction_source import history_items, partition
     charter = p.charter_path.read_text() if p.charter_path.exists() else ""
     binding, loose = partition(charter_restrictions(charter), brief_restrictions(charter), history_items(p))
