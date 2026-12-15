@@ -1172,18 +1172,23 @@ def test_an_anonymous_conditional_refresh_reuses_its_body_without_spending_the_b
         asked.append(req)
         if len(asked) == 1:
             return _HTTPResponse(b'{"version": 1}', {"ETag": '"v1"'})
-        assert req.get_header("If-none-match") == '"v1"'
         if len(asked) == 2:
+            assert req.get_header("If-none-match") == '"v1"'
             return _HTTPResponse(b'{"version": 2}')
+        if len(asked) == 3:
+            assert req.get_header("If-none-match") is None, "a 200 without an ETag replaces the old validator"
+            return _HTTPResponse(b'{"version": 3}', {"ETag": '"v3"'})
+        assert req.get_header("If-none-match") == '"v3"'
         raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)
 
     monkeypatch.setattr(ghanon.urllib.request, "urlopen", urlopen)
     assert ghanon.get("x", 60) == {"version": 1}
     assert ghanon.get("x", 0) == {"version": 2}
-    assert ghanon.get("x", 0) == {"version": 2}
-    assert ghanon.get("x", 60) == {"version": 2} and len(asked) == 3
+    assert ghanon.get("x", 0) == {"version": 3}
+    assert ghanon.get("x", 0) == {"version": 3}
+    assert ghanon.get("x", 60) == {"version": 3} and len(asked) == 4
     calls = json.loads((ghanon._dir(None) / "budget.json").read_text())["calls"]
-    assert len(calls) == 2, "only the two 200 responses spend the anonymous budget"
+    assert len(calls) == 3, "only the three 200 responses spend the anonymous budget"
 
 
 def test_a_task_run_stops_at_its_share_of_the_anonymous_budget_and_the_daemon_gets_the_rest(env, monkeypatch):
