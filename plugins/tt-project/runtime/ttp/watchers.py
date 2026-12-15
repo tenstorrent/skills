@@ -784,9 +784,6 @@ def _read_prs(order: list[dict], root: str, workers: int, pr_timeout: float) -> 
     return results
 
 
-ANON_ERROR_CHARS = 120   # one bounded line per failed anonymous read
-
-
 def _read_anon(daemon, order: list[dict], results: dict[str, dict]) -> tuple[int, set[str], str, int]:
     """Read anonymously (ghanon) each PR of `order` gh did not read, into `results`, before the run's
     deadline. No GraphQL, so bot findings keep their last value (data None). Each repo it cannot read is
@@ -835,7 +832,7 @@ def _read_anon(daemon, order: list[dict], results: dict[str, dict]) -> tuple[int
                 heads += 1
             continue
         except OSError as e:
-            results[t["pr_url"]] = {"pr": None, "data": None, "calls": [f"anonymous: {e}"[:ANON_ERROR_CHARS]], "cut": None}
+            results[t["pr_url"]] = {"pr": None, "data": None, "calls": [f"anonymous: {e}"[:120]], "cut": None}
             continue
         results[t["pr_url"]] = {"pr": pr, "data": None, "calls": [f"anonymous {_now() - t0:.1f} s"], "cut": None}
         n += 1
