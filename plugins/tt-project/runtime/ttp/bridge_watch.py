@@ -492,6 +492,7 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
                 else:
                     counts.pop(str(p), None)
             m["n"] = max(counts.get(str(p), 0) for p in bad)
+            busy = moving(t, platform, now, st, pol)
             early = [p for p in bad if counts[str(p)] < pol["misses"]]
             if early:
                 n = max(counts[str(p)] for p in early)
@@ -500,7 +501,6 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
             bad = [p for p in bad if counts[str(p)] >= pol["misses"]]
             if not bad:
                 continue
-            busy = moving(t, platform, now, st, pol)
             if busy:
                 if not m.get("kept"):
                     m["kept"] = True

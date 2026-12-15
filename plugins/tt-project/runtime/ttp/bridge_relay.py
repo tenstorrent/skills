@@ -171,7 +171,7 @@ def banner_ok(s: socket.socket, timeout: float = 5, limit: int = 255) -> bool:
     while len(data) < limit and b"\n" not in data:
         left = deadline - time.monotonic()
         if left <= 0:
-            return False
+            raise TimeoutError("SSH banner read timed out")
         s.settimeout(left)
         chunk = s.recv(min(64, limit - len(data)))
         if not chunk:
