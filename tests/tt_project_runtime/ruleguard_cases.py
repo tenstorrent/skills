@@ -208,6 +208,28 @@ def test_slurm_nodes_refuses_scancel_of_another_users_job_and_node_state_updates
     assert _rg_deny("scontrol update JobId=4412 TimeLimit=30", rule_home.work) is None
 
 
+def test_slurm_nodes_refuses_unrecognized_scontrol_global_options(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    job = rule_home.fake / "job"
+    for owner, state, cmd in (
+            ("someone-else", "PENDING", "scontrol -a update JobId=4412 ExcNodeList=node-a01"),
+            (rule_home.me, "RUNNING", "ssh login 'scontrol --future update JobId=4412 ExcNodeList=node-a01'"),
+            (rule_home.me, "PENDING", "scontrol -o --future hold 4412"),
+            (rule_home.me, "PENDING", "scontrol -a update NodeName=node8 State=DRAIN Reason=x"),
+            (rule_home.me, "PENDING", "ssh login 'scontrol --future update NodeName=node8 State=DRAIN Reason=x'")):
+        job.write_text(f"4412|{owner}|{state}\n")
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "global option" in why, cmd
+    for name in ("ssh", "squeue", "sinfo", "scontrol"):
+        assert not (rule_home.fake / f"{name}.log").exists()
+    job.write_text("5150|someone-else|PENDING\n")
+    for cmd in ("scancel -u $USER -- 5150", "scancel --verbose 5150", "scancel --name 5150 4412",
+                "scontrol --oneliner update JobId=5150 --future ExcNodeList=node-a01",
+                "ssh login 'scontrol hold 5150 --future'"):
+        assert _rg_deny(cmd, rule_home.work), cmd
+    assert _rg_deny("scancel", rule_home.work)
+
+
 def test_slurm_nodes_reads_user_variables_as_the_caller_and_an_ended_job_as_held_by_nobody(rule_home):
     """`scancel -u $USER` (also over ssh, also ${USER}, $LOGNAME, $(whoami)) names the caller; a
     --dependency of a job squeue no longer lists ('Invalid job id') has no live holder and runs. An ended

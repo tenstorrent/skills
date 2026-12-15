@@ -451,6 +451,9 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         prog, args = os.path.basename(words[0]), words[1:]
         if prog == "scontrol":
             args = _scontrol_args(args)
+            if args and args[0].startswith("-"):
+                return (f"slurm_nodes (guards.slurm): scontrol global option {args[0]} is not recognized, "
+                        "so its action is unknown and the call is refused; use a supported invocation")
             low = [a.lower() for a in args]
             if low[:1] == ["update"] and any(a.startswith("nodename=") for a in low) and any(a.startswith("state=") for a in low):
                 return ("slurm_nodes (guards.slurm): scontrol update of a node's state changes it for every user; "
