@@ -4664,15 +4664,15 @@ def test_detach_set_progress_file_on_a_running_job_is_read_by_the_progress_reade
 def test_scale_check_precedes_local_and_remote_measurements(env, tmp_path, monkeypatch):
     """A worker can correct a missing comparison immediately. No process or registration before it."""
     from ttp.daemon import Daemon
-    from ttp.providers import codex
-    monkeypatch.setattr(codex.Codex, "binary", lambda self: "/usr/bin/true")
     _ssh_on_path(tmp_path, monkeypatch)
     p = make(env)
     tid = p.db.add_task("Reference", "Compare outputs.\ncells: first-forward, full-run", kind="work")
-    rid = Daemon(p.base).start_run("worker", "go", "codex", "light", str(p.root), task=p.db.task(tid))
-    rd = p.runs / str(rid)
-    (rd / "STOP").touch()
-    job = json.loads((rd / "run.json").read_text())["env"]
+    Daemon(p.base)._dispatch({})
+    assert p.db.task(tid)["status"] == "running", p.db.task(tid)["blocked_reason"]
+    run, = p.runs.glob("*/run.json")
+    rd, rid = run.parent.resolve(), run.parent.name
+    assert "scale:" in (rd / "prompt.md").read_text()
+    job = json.loads(run.read_text())["env"]
     assert job["TTP_SCALE_RUN"] == job["TTP_RUN_DIR"] == str(rd)
     e = {**_lock_job_env(env, p, rd, task=str(tid), run=str(rid)), "TTP_SCALE_RUN": job["TTP_SCALE_RUN"]}
     remote = tmp_path / "remote"
