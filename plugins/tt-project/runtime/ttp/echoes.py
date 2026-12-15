@@ -787,8 +787,6 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
     pristine: list[str] = []
     where = [(key, label, text, _flat(text)) for key, label, text in places(p, pristine)]   # flattened once
     vocab = set().union(*map(_vocab, pristine))
-    current = [(key, flat) for key, _, _, flat in where if key.startswith("memory:")
-               or key.startswith("file:") and "/prompts/" in "/" + key[5:]]
     try:
         charter = p.charter_path.read_text()
     except OSError:
@@ -807,11 +805,6 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         kept = _superseders(rec, recs, live)
         own = [ph for ph in rec.get("phrases") or [] if (rec.get("negated") or not _generic(ph, vocab))
                and ph not in kept]
-        section = re.fullmatch(r"charter '[^']+' section replaced", rec.get("source") or "")
-        decision = re.fullmatch(r"memory \[decision-[^\]]+\] withdrawn", rec.get("source") or "")
-        forget = not section and "explicit" in rec and bool(re.fullmatch(
-            r"memory \[[^\]]+\] withdrawn", rec.get("source") or ""))
-        live_charter = {ph for ph in own if (section or forget) and _says(flat_charter, ph)}
         if not own:
             continue
         stated = ""
@@ -823,6 +816,10 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         # a charter one, what a current cited Restrictions item or a memory entry written after it states.
         mem = bool(_MEMORY_RETIRED.match(rec.get("source") or ""))
         chart = not mem and (rec.get("source") or "").lower().startswith("charter ")
+        # A replaced section's or a forgotten entry's quote the live charter still states was moved, not retired.
+        moved = (re.fullmatch(r"charter '[^']+' section replaced", rec.get("source") or "")
+                 or mem and "explicit" in rec and (rec.get("source") or "").endswith(" withdrawn"))
+        live_charter = {ph for ph in own if moved and _says(flat_charter, ph)}
         stated_now = {ph: who for ph in own if (who := _states(units, ph))} if mem or chart else {}
         later = {n: flat for n, flat in live.items() if born.get(n, 0) > rec.get("at", 0)}
         held = ({ph: _live_holds(live, ph, rec) for ph in own if ph not in stated_now} if mem else
@@ -848,17 +845,12 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
                 continue
             ph = _hit(rec, flat, [x for x in own if x not in okd]) or _hit(rec, flat, [x for x in own if x in okd])
             if ph:
-                old = rec.get("old") or ""
-                quoted_decision = decision and ('"' in old or "“" in old)
-                live_current = forget and any((k != key or quoted_decision) and _says(flat, ph)
-                                              for k, flat in current)
                 seen.add((rec["id"], key))
                 if key.startswith("file:"):
                     label += f":{_lineno(text, ph)}"
                 why = (f"still stated in {stated}: no action" if stated else
-                       "still stated in the live charter: no action" if ph in live_charter else
-                       "still stated in live memory or a live prompt: no action" if live_current else
                        f"still stated by {stated_now[ph]}: no action" if ph in stated_now else
+                       "still stated in the live charter: no action" if ph in live_charter else
                        f"repeated by user msg #{repeated[ph]} after it was retired: no action" if ph in repeated else
                        f"still stated by memory [{_holder(live, held[ph], rec, key)}]: no action"
                        if held.get(ph, set()) - {key} else

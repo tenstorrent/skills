@@ -1344,45 +1344,49 @@ def test_a_quote_moved_to_another_live_charter_section_is_no_echo_but_a_removed_
         assert where in digest
 
 
-def test_a_forgotten_decisions_quote_still_live_in_charter_memory_or_a_prompt_is_no_echo(env):
-    """Forgetting a decision note does not retire its quoted rule while any one live place states it."""
+def test_a_user_withdrawn_decisions_quote_still_in_the_live_charter_is_no_echo(env):
+    """A user's withdrawal of a decision note does not retire its quoted rule while the live charter states it."""
     from ttp import coordinator as coord, echoes
     p = make(env)
     quote = "Use the amber release window for every deployment."
     task = p.db.add_task("copy", "Remember: " + quote)
-    prompt = p.harness / "prompts" / "worker.md"
-    original = prompt.read_text()
-
-    def scan_after_forget(live):
+    for live in (True, False):
         p.db.set_kv(echoes.RETIRED_KEY, [])
-        p.charter_path.write_text("# demo\n\n## Goals\n"
-                                  + (quote if live == "charter" else "Ship safely.") + "\n")
-        prompt.write_text(original + ("\n" + quote if live == "prompt" else ""))
-        other = p.add_memory("Current rule: " + quote, kind="fact") if live == "memory" else None
+        p.charter_path.write_text("# demo\n\n## Goals\n" + (quote if live else "Ship safely.") + "\n")
         old = p.add_memory('Coordinator note quoting "' + quote + '"', kind="decision")
-        said = _echo_said(p, quote)
-        assert coord.apply(p, [{"type": "memory_forget", "name": old.stem,
-                                "why": 'the user said "' + quote + '"'}],
+        said = _echo_said(p, "drop the amber release window note")
+        assert coord.apply(p, [{"type": "memory_forget", "name": old.stem, "why": f"user msg #{said} dropped it"}],
                            user_turn=True, turn=1, messages=[said]) == []
         rec = echoes.records(p)[0]
-        hits = [h for h in echoes.scan(p) if h["retirement"] == rec["id"]]
+        assert rec["kind"] == echoes.WITHDRAWN and rec["explicit"] is True
+        hits = [(h["label"], h["class"]) for h in echoes.scan(p) if h["retirement"] == rec["id"]]
         digest = dict(coord.digest_parts(p, {}, [], [])[0]).get("retired_echoes", "")
-        if live in ("memory", "prompt"):
-            source = next(h for h in hits if h["label"].startswith(("memory [", "file ")))
-            assert echoes.acknowledge(p, rec["id"], source["label"])
-            match = next(m for m in echoes.export(p)["matches"]
-                         if m["retirement"] == rec["id"] and m["where"] == source["label"])
-            assert match["class"] == "acknowledged", (live, match)
-        if other:
-            p.forget_memory(other.stem)
-        return hits, digest
+        if live:
+            assert hits and {c for _, c in hits} == {"advisory"} and digest == "", (hits, digest)
+        else:
+            assert hits == [(f"task #{task} spec", "directive")], hits
 
-    for live in ("charter", "memory", "prompt"):
-        hits, digest = scan_after_forget(live)
-        assert hits and {h["class"] for h in hits} == {"advisory"}, (live, hits)
-        assert digest == "", (live, digest)
-    hits, digest = scan_after_forget(None)
-    assert [(h["label"], h["class"]) for h in hits] == [(f"task #{task} spec", "directive")], hits
+
+@pytest.mark.parametrize("where", ["memory", "prompt"])
+def test_a_user_withdrawn_quoted_decision_still_flags_a_stale_copy(env, where):
+    """A stale copy of a user-withdrawn rule in live memory or a prompt stays a fix order: the retired entry's
+    own quote of it never vouches for the copy."""
+    from ttp import coordinator as coord, echoes
+    p = make(env)
+    quote = "Use the amber release window for every deployment."
+    if where == "memory":
+        p.add_memory("Reminder: " + quote, kind="fact")
+    else:
+        prompt = p.harness / "prompts" / "worker.md"
+        prompt.write_text(prompt.read_text() + "\n" + quote)
+    old = p.add_memory('Coordinator note quoting "' + quote + '"', kind="decision")
+    said = _echo_said(p, "drop the amber release window rule")
+    assert coord.apply(p, [{"type": "memory_forget", "name": old.stem, "why": f"user msg #{said} dropped it"}],
+                       user_turn=True, turn=1, messages=[said]) == []
+    rec = echoes.records(p)[0]
+    assert rec["kind"] == echoes.WITHDRAWN and rec["explicit"] is True
+    hits = [(h["label"], h["class"], h["why"]) for h in echoes.scan(p) if h["retirement"] == rec["id"]]
+    assert hits and all(c == "directive" for _, c, _ in hits), hits
 
 
 def test_a_charter_retirements_phrase_a_current_item_or_a_later_memory_entry_states_is_advisory(env):
