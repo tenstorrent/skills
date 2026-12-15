@@ -344,14 +344,15 @@ def _judge(p, sentence: str, verb: str, claims: list, now: float, own: dict | No
 
 
 def check(p, text: str, claims: list | None = None, now: float | None = None,
-          own: dict | None = None) -> tuple[str, list[tuple[str, str]], int]:
+          own: dict | None = None, fetched: str | None = None) -> tuple[str, list[tuple[str, str]], int]:
     """(text, exactly as given, [(false sentence, what is true)], count nothing could check). `own`
     ({'task': id, 'run': id}): the writer's own task and run, whose state at the end of its run is not
-    what its notify claimed."""
+    what its notify claimed. `fetched`: the push-branch tip prerun's fetch read (its action's
+    '_fetched')."""
     now = time.time() if now is None else now
     try:
         head = (text or "").partition(STATUS_TAIL)[0]   # onhost's honest status lines: the harness's own
-        false, unverified, fetches = [], 0, {}
+        false, unverified, fetches = [], 0, {"prefetched": fetched}   # pushclaim.PREFETCHED
         for chunk, _block in onhost.segments(head):
             parts = _SPLIT.split(chunk)
             for k in range(0, len(parts), 2):
@@ -397,7 +398,10 @@ def prerun(p, actions: list, env: dict | None = None) -> None:
     if any(isinstance(a, dict) and a.get("type") in ("reply", "notify")
            and landed._LITERAL_SHA.search(str(a.get("text") or "")) for a in actions or []) \
             and (target := pushclaim._default(p, p.root)):
-        pushclaim._fetch_cached(p.root, *target, {})
+        tip = pushclaim._fetch_cached(p.root, *target, {})
+        for a in actions:
+            if isinstance(a, dict):
+                a["_fetched"] = tip   # check(fetched=...) reads it inside the transaction
     end = time.monotonic() + PROBE_BUDGET_S
     for a in actions or []:
         if not isinstance(a, dict) or a.get("type") not in ("reply", "notify") or not isinstance(a.get("claims"), list):
