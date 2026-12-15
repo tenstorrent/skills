@@ -104,11 +104,11 @@ def test_waketriage_skip_folds_the_batch_into_the_next_wake(env, monkeypatch):
     monkeypatch.setattr(babysit, "_post", lambda s, messages, timeout: (asked.append(messages), {
         "choices": [{"message": {"content": "skip"}}], "usage": {"prompt_tokens": 40, "completion_tokens": 1}})[1])
     clock[0] += 1000   # past the wake gap
-    _event(p, clock, "task_done")
+    _event(p, clock, "observation")
     eid = p.db.one("SELECT MAX(id) n FROM events")["n"]
     assert not _turn_within(d, clock, starts, 300), "a watcher skip still woke the coordinator"
     assert len(asked) == 1, "the same folded batch was asked again"
-    assert "task_done happened" in asked[0][1]["content"]
+    assert "observation happened" in asked[0][1]["content"]
     assert p.db.one("SELECT COUNT(*) n FROM ledger WHERE source='babysit:coordinator_wake'")["n"] == 1
     assert p.db.one("SELECT status FROM events WHERE id=?", (eid,))["status"] == "queued"   # kept on disk
     p.db.x("INSERT INTO messages(ts,direction,chat,text,handled) VALUES(?,?,?,?,0)", (clock[0], "in", "web", "hi"))
@@ -121,7 +121,7 @@ def test_waketriage_skip_folds_the_batch_into_the_next_wake(env, monkeypatch):
     d.cfg = p.config()
     asked.clear()
     clock[0] += 1000
-    _event(p, clock, "task_done")
+    _event(p, clock, "observation")
     assert not _turn_within(d, clock, starts, 1900, step=20), "a batch the watcher skipped woke at max_s"
     assert len(asked) == 2, "the folded batch was not asked again after max_s"
     assert _turn_within(d, clock, starts, 3300, step=20), "a folded batch never woke the coordinator"
@@ -138,7 +138,7 @@ def test_waketriage_a_watcher_error_wakes_and_logs_the_model(env, monkeypatch, c
         raise babysit.Unavailable("HTTP 503")
     monkeypatch.setattr(babysit, "_post", down)
     clock[0] += 1000
-    _event(p, clock, "task_done")
+    _event(p, clock, "observation")
     assert _turn_within(d, clock, starts, 60), "a watcher error held the wake"
     assert any("triage failed" in t and "example-org/small-model" in t and "HTTP 503" in t for t in lines), lines
 
@@ -163,18 +163,18 @@ def test_waketriage_without_a_chat_provider_haiku_holds_routine_events_until_max
     p, d, clock, starts, notes = _wg_setup(env, monkeypatch, haiku=True)
     assert not (d.cfg.get("providers") or {}).get("chat") and waketriage.on(d.cfg)
     clock[0] += 1000   # past the wake gap
-    _event(p, clock, "task_done")
-    _event(p, clock, "upstream_note")
+    _event(p, clock, "observation")
+    _event(p, clock, "observation")
     assert not _turn_within(d, clock, starts, 600), "a Haiku skip still woke the coordinator"
     assert len(calls) == 1 and "--model" in calls[0][0] and "low" in calls[0][0]
-    assert "task_done happened" in calls[0][1] and "upstream_note happened" in calls[0][1]
+    assert "observation happened" in calls[0][1]
     assert p.db.one("SELECT COUNT(*) n FROM ledger WHERE source='haiku:wake_decision'")["n"] == 1
     assert not _turn_within(d, clock, starts, 1300), "a batch Haiku skipped again woke at max_s"
     assert len(calls) == 2, "Haiku was not asked again after max_s"
     # A user message wakes at once, without asking.
     p, d, clock, starts, notes = _wg_setup(env, monkeypatch, haiku=True)
     clock[0] += 1000
-    _event(p, clock, "task_done")
+    _event(p, clock, "observation")
     assert not _turn_within(d, clock, starts, 60)
     n = len(calls)
     p.db.x("INSERT INTO messages(ts,direction,chat,text,handled) VALUES(?,?,?,?,0)", (clock[0], "in", "web", "hi"))
@@ -193,7 +193,7 @@ def test_waketriage_haiku_wake_answer_wakes_and_the_fallback_switch_turns_it_off
     calls = _wg_haiku(monkeypatch, answer="wake: yes")
     p, d, clock, starts, _ = _wg_setup(env, monkeypatch, haiku=True)
     clock[0] += 1000
-    _event(p, clock, "task_done")
+    _event(p, clock, "observation")
     assert _turn_within(d, clock, starts, 60) and len(calls) == 1
     p.set_config("coordinator.wake_triage_fallback", False, by=configwho.by("user", via="cli"))
     assert not waketriage.on(p.config())
@@ -207,7 +207,7 @@ def test_waketriage_haiku_fallback_is_on_by_default_and_its_off_switch_wakes_wit
     p, d, clock, starts, _ = _wg_setup(env, monkeypatch)
     assert waketriage.fallback_on(d.cfg)
     clock[0] += 1000   # past the wake gap
-    _event(p, clock, "task_done")
+    _event(p, clock, "observation")
     assert not _turn_within(d, clock, starts, 60) and len(calls) == 1
     # Off-switch: coordinator.wake_triage_fallback false wakes without asking Haiku.
     p, d, clock, starts, _ = _wg_setup(env, monkeypatch)
@@ -219,6 +219,55 @@ def test_waketriage_haiku_fallback_is_on_by_default_and_its_off_switch_wakes_wit
     _event(p, clock, "task_done")
     assert _turn_within(d, clock, starts, 60) and len(calls) == n, "Haiku decided a wake after its off-switch"
 
+
+@pytest.mark.parametrize("kind", ("upstream_note", "task_done", "task_failed", "task_changes_needed",
+                                  "task_cancelled", "cancelled_but_done", "reply_due", "stall"))
+def test_waketriage_never_folds_actionable_kinds(env, kind):
+    from ttp import coordinator, project, waketriage
+    assert set(coordinator.HANDOFF_KINDS) <= set(project.DEFAULT_CONFIG["coordinator"]["wake_triage_never_fold"])
+    p = make(env)
+    for event_kind in (kind, "observation"):
+        p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(100,'watcher:routine',?,"
+               "'normal','x','queued')", (event_kind,))
+    evs = [dict(r) for r in p.db.q("SELECT * FROM events")]
+    ids = sorted(e["id"] for e in evs)
+    p.db.set_kv(waketriage.KEY, {"ids": ids, "verb": "skip", "at": 159})
+    calls = []
+    folded, _ = waketriage.fold(p.db, p.config(), evs, 160,
+                                ask=lambda *a, **k: (calls.append(a), {"verb": "skip"})[1])
+    assert not folded and not calls, "one actionable event wakes its whole batch before a cached or new skip"
+
+
+def test_waketriage_config_adds_exact_watcher_sources_to_the_defaults(env):
+    from ttp import waketriage
+    p = make(env)
+    p.set_config("coordinator.wake_triage_never_fold", ["watcher:deploy"])
+    calls = []
+    ask = lambda *a, **k: (calls.append(a), {"verb": "skip"})[1]
+    assert waketriage.fold(p.db, p.config(), [], 160, ask=ask) == (False, "")
+    for source, kind, want in (("watcher:deploy", "observation", False),
+                               ("watcher:other", "observation", True), ("task:1", "task_done", False)):
+        p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(100,?,?,'normal','x','queued')",
+               (source, kind))
+        ev = dict(p.db.one("SELECT * FROM events ORDER BY id DESC LIMIT 1"))
+        folded, _ = waketriage.fold(p.db, p.config(), [ev], 160, ask=ask)
+        assert folded is want
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("at,gap,want", ((1000, 900, False), (1900, 900, False), (1901, 900, True),
+                                          (1000, 0, False), (1001, 0, True)))
+def test_waketriage_never_folds_a_look_due_within_the_wake_gap(env, at, gap, want):
+    from ttp import looks, waketriage
+    p = make(env)
+    p.set_config("coordinator.wake_gap_s", gap)
+    p.set_config("coordinator.look_trim", False)
+    looks.add(p.db, at, "check the scheduled work", now=1000)
+    p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(1000,'watcher:routine',"
+           "'observation','normal','x','queued')")
+    ev = dict(p.db.one("SELECT * FROM events"))
+    folded, _ = waketriage.fold(p.db, p.config(), [ev], 1000, ask=lambda *a, **k: {"verb": "skip"})
+    assert folded is want
 
 def test_waketriage_haiku_is_asked_yes_or_no_only_and_its_no_folds_the_batch(env, monkeypatch):
     """Haiku's question carries only ASK's yes/no form: the chat provider's skip/wake schema words in it let
@@ -234,7 +283,7 @@ def test_waketriage_haiku_is_asked_yes_or_no_only_and_its_no_folds_the_batch(env
             p = make(env)
             p.db.x("DELETE FROM kv WHERE key=?", (waketriage.KEY,))
             p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) "
-                   "VALUES(100,'task:1','task_done','normal','x','queued')")
+                   "VALUES(100,'watcher:routine','observation','normal','x','queued')")
             evs = [dict(r) for r in p.db.q("SELECT * FROM events")][-1:]
             folded, line = waketriage.fold(p.db, dict(p.config(), providers={}), evs, 160)
         assert len(calls) == 1 and not re.search(r"(?i)answer skip|wake coordinator", calls[0][1]), calls
@@ -244,7 +293,7 @@ def test_waketriage_haiku_is_asked_yes_or_no_only_and_its_no_folds_the_batch(env
 def test_waketriage_haiku_pending_holds_the_batch_but_never_past_max_s(env):
     from ttp import waketriage
     p = make(env)
-    p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(100,'task:1','task_done','normal','x','queued')")
+    p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) VALUES(100,'watcher:routine','observation','normal','x','queued')")
     evs = [dict(r) for r in p.db.q("SELECT * FROM events")]
 
     class Pending:
@@ -273,7 +322,7 @@ def _wg_fold_chat(env, cfg_extra=None):
 
     def batch():
         p.db.x("INSERT INTO events(ts,source,kind,severity,text,status) "
-               "VALUES(100,'task:1','task_done','normal','x','queued')")
+               "VALUES(100,'watcher:routine','observation','normal','x','queued')")
         return [dict(r) for r in p.db.q("SELECT * FROM events")][-1:]
     return p, p.config(), batch
 
@@ -487,6 +536,52 @@ def test_look_explicit_precheck_still_decides_and_look_trim_turns_it_off(env):
     assert len(looks.screen(p.db, p.root, looks.pending(p.db), now + 3600, p)) == 1, "off: the look fires"
     assert looks.ahead(p.db, p.config(), now, set()) == []
 
+
+@pytest.mark.parametrize("kind", ("observation", "upstream_note"))
+def test_waketriage_a_due_soon_look_joins_its_early_turn_with_look_trim_off(env, monkeypatch, kind):
+    from ttp import babysit, looks
+    p, d, clock, starts, _ = _wg_setup(env, monkeypatch, chat=True)
+    p.set_config("coordinator.look_trim", False)
+    d.cfg = p.config()
+    asked = []
+    monkeypatch.setattr(babysit, "_post", lambda *a: (asked.append(a), {
+        "choices": [{"message": {"content": "skip"}}], "usage": {}})[1])
+    clock[0] += 1000
+    looks.add(p.db, clock[0] + 600, "check the scheduled work")
+    _event(p, clock, kind)
+    assert _turn_within(d, clock, starts, 60), "an event folded despite the look inside the wake gap"
+    woke = [x for x in p.db.kv(looks.DONE_KEY) or [] if x["status"] == "woken"]
+    assert [x["text"] for x in woke] == ["check the scheduled work"] and not looks.pending(p.db)
+    assert not asked, "the due-soon look wakes before the watcher"
+
+def test_waketriage_a_due_soon_look_ends_the_current_wake_gap(env, monkeypatch):
+    from ttp import babysit, looks
+    p, d, clock, starts, _ = _wg_setup(env, monkeypatch, chat=True)
+    p.set_config("coordinator.look_trim", False)
+    d.cfg = p.config()
+    asked = []
+    monkeypatch.setattr(babysit, "_post", lambda *a: (asked.append(a), {
+        "choices": [{"message": {"content": "skip"}}], "usage": {}})[1])
+    looks.add(p.db, clock[0] + 600, "check the scheduled work")
+    clock[0] += 10
+    _event(p, clock, "observation")
+    assert _turn_within(d, clock, starts, 60), "the wake gap held an event while a look was due inside it"
+    assert not looks.pending(p.db) and not asked
+
+
+def test_waketriage_protection_covers_events_beyond_the_turn_batch(env, monkeypatch):
+    from ttp import babysit
+    p, d, clock, starts, _ = _wg_setup(env, monkeypatch, chat=True)
+    p.set_config("coordinator.max_events_per_turn", 1)
+    d.cfg = p.config()
+    asked = []
+    monkeypatch.setattr(babysit, "_post", lambda *a: (asked.append(a), {
+        "choices": [{"message": {"content": "skip"}}], "usage": {}})[1])
+    clock[0] += 1000
+    _event(p, clock, "observation")
+    _event(p, clock, "upstream_note")
+    assert _turn_within(d, clock, starts, 60), "an overflow upstream note was left folded with the visible batch"
+    assert not asked
 
 def test_looks_due_within_the_wake_gap_share_one_wake(env, monkeypatch):
     """Two looks 9 minutes apart start one turn, which reads both; with look_trim off each wakes."""

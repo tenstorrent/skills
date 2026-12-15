@@ -70,12 +70,17 @@ def can_wait(evs: list[dict]) -> bool:
     return bool(evs) and not any(immediate(e) for e in evs)
 
 
+def gap_s(cfg: dict) -> float:
+    """The configured coordinator wake gap, or its default when the value is not a number."""
+    try:
+        return max(float((cfg.get("coordinator") or {}).get("wake_gap_s", DEFAULT_S)), 0.0)
+    except (TypeError, ValueError):
+        return DEFAULT_S
+
+
 def gap_until(cfg: dict, evs: list[dict], last_end: float | None, now: float) -> float | None:
     """When the wake gap over this event-only batch ends, or None when the turn may start now."""
-    try:
-        gap = max(float((cfg.get("coordinator") or {}).get("wake_gap_s", DEFAULT_S)), 0.0)
-    except (TypeError, ValueError):
-        gap = DEFAULT_S
+    gap = gap_s(cfg)
     if gap <= 0 or not last_end or not can_wait(evs):
         return None
     end = float(last_end) + gap

@@ -14037,8 +14037,13 @@ class Daemon:
                 log(self.p, "coordinator turn gate failed: " + traceback.format_exc().replace("\n", " | ")[:1500])
                 seen_now = {}
         triage = [e for e in evs if not alerts.rides_along(e)]
+        look_cfg = self.cfg
+        if evs and not msgs and waketriage.on(self.cfg) and waketriage.look_due(db, self.cfg, now):
+            # A look that blocks folding must ride this early turn, even with automatic look merging off.
+            look_cfg = dict(self.cfg, coordinator={**c, "look_trim": True})
         if triage and not msgs and not rerun and not hot and w is None and waketriage.on(self.cfg) and \
-                eventhold.can_wait(triage) and not any(e["kind"] in coord.UNBLOCK_KINDS for e in triage):
+                eventhold.can_wait(triage) and not any(e["kind"] in coord.UNBLOCK_KINDS for e in triage) and \
+                not waketriage.never_fold(queued, self.cfg):
             try:   # the watcher model decides whether this routine batch needs the coordinator now
                 folded, line = waketriage.fold(db, self.cfg, triage, now,
                                                    buckets=self.p.state if self._quota_on() else None)
@@ -14114,7 +14119,7 @@ class Daemon:
             parts = urgent_lead + ([(mustact.SECTION, must)] if must else []) + parts
             parts += [(slowcomplaint.SECTION, speed)] if speed else []
             # Looks due within the wake gap ride this turn, so none starts a wake of its own (look_trim).
-            fire = fire + looks.ahead(db, self.cfg, now, {x["id"] for x in fire})
+            fire = fire + looks.ahead(db, look_cfg, now, {x["id"] for x in fire})
             quiet_looks = looks.unchanged_since(db, float(snap.get("last_coordinator_turn", 0)), snap)
             seen_looks = [("looks", looks.digest(fire, lambda t: timefmt.short(t, self.p), now, quiet_looks))] \
                 if fire or quiet_looks else []
@@ -14333,6 +14338,8 @@ class Daemon:
         one turn reads the events that arrive meanwhile (eventhold.py), unless a worker slot is free with
         no ready task to fill it."""
         try:
+            if waketriage.on(self.cfg) and waketriage.look_due(self.p.db, self.cfg, now):
+                return False   # the due look rides this turn instead of waiting out the event holds
             row = self.p.db.one("SELECT MAX(ended) t FROM runs WHERE role='coordinator'")
             last_end = row["t"] if row else None
             gap = eventhold.gap_until(self.cfg, evs, last_end, now)
