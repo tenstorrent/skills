@@ -4357,7 +4357,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 notes.append(settle_conflicts(p, str(a.get("key") or "")))
             elif t == "charter_update":
                 section = " ".join((a.get("section") or "Notes").lstrip("#").split()) or "Notes"
-                text, quote = (a.get("text") or "").strip(), (a.get("quote") or "").strip()
+                text = (a.get("text") or "").strip()
+                quote = _strip_ban_id((a.get("quote") or "").strip())
                 if not (text or quote or a.get("replaces")):
                     raise ValueError("charter_update: give `text`, or `quote` (with empty text) to remove an item")
                 # agent mode: the owner's own agent's words are the owner's, Restrictions too (relay.HELD aside)
@@ -7630,9 +7631,11 @@ _NO_CLAUSE = ("`excepts` \"{clause}\" is no clause of a standing Restrictions it
 
 
 def _strip_ban_id(text: str) -> str:
-    """A quote of a rendered restriction without its optional bullet and BINDING-block ban id."""
+    """A rendered ban quote as stored: no bullet or [Bn], and no legend's quotes and section."""
     text = re.sub(r"^\s*" + _BULLET, "", text, count=1)
-    return re.sub(r"^\[B\d+\]\s*", "", text, count=1)
+    text, identified = re.subn(r"^\[B\d+\]\s*", "", text, count=1)
+    legend = re.fullmatch(r'"(.*)" \((.*)\)', text, re.S) if identified else None
+    return legend[1] if legend else text
 
 
 def _excepted_item(charter: str, clause: str) -> tuple[str, str] | None:
@@ -9489,9 +9492,9 @@ CHARTER_GUARD_FUNCS = ("_reject_contradicting_append", "_append_conflicts", "_ov
                        "_item_quote_hits", "_items", "_norm", "_may_lift", "_lifts_item", "_companion_clause",
                        "_ref_ids", "_companion_exception", "_changed_sentences", "_quoted_news",
                        "_charter_approval", "_ask_charter_approval", "_conflict_reason", "_scope_names",
-                       "_scoped_exception", "_strip_ban_id", "_excepted_item", "_orders_banned",
+                       "_scoped_exception", "_scoped_item_numbers", "_strip_ban_id", "_excepted_item", "_orders_banned",
                        "_same_target", "_delivery_names", "_undelivered", "_edit_overlaps", "_bans_in_scope", "_near_scope")
-CHARTER_GUARD_PIN = (29, "09098b966c2b61658c7cada284f719b9112ebed597082164b2687a71d32ead0c")
+CHARTER_GUARD_PIN = (29, "d84cd50216eef8f85896187013dc93254e5046515e7a3448102d903e13b798ed")
 CHARTER_RERAISE_KEY = "charter_reraise"   # kv: {"version", "ts"} of the last re-raise pass
 
 

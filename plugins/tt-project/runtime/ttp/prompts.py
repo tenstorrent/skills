@@ -400,7 +400,7 @@ def group_exceptions(binding: str) -> str:
     legend = []
     for (clause, sec), i in ids.items():
         own = [k for k, (it, m) in enumerate(zip(items, parsed)) if not m
-               and bare(re.sub(r"^\s*(?:[-*+]\s+)?", "", it)).strip() == clause]
+               and " ".join(bare(re.sub(r"^\s*(?:[-*+]\s+)?", "", it)).split()) == clause]
         if len(own) == 1 and sum(c == clause for c, _ in ids) == 1:
             items[own[0]] = re.sub(r"^(\s*(?:[-*+]\s+)?)", lambda b: f"{b[1]}{i} ", items[own[0]], count=1)
         else:

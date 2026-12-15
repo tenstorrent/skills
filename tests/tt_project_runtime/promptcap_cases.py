@@ -313,6 +313,18 @@ def test_each_banned_clause_an_exception_narrows_is_printed_once_and_each_except
     assert len(body) - len(block) > 7 * len(soak)   # the 8 extra stored copies of soak are gone
 
 
+def test_a_multiline_excepted_ban_is_tagged_on_its_own_item():
+    from ttp.coordinator import SCOPED_EXCEPTION
+    from ttp.prompts import group_exceptions
+    clause = "Never touch box 0 (rule 0)."
+    exception = "- " + SCOPED_EXCEPTION.format(clause=clause, section="Restrictions") + \
+                "the audit may inspect box 0. (user msg #4)"
+    block = group_exceptions("- Never touch box 0\n  (rule 0). (user msg #3)\n" + exception)
+    assert block.count("Never touch box 0") == 1, block
+    assert "- [B1] Never touch box 0\n  (rule 0)." in block, block
+    assert '[B1] "Never touch box 0' not in block, block
+
+
 def test_a_charter_without_scoped_exceptions_renders_its_restrictions_as_stored(env):
     from ttp.prompts import restrictions_block
     p = make(env)
