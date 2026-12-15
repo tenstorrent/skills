@@ -84,7 +84,8 @@ def spec_wait(run: dict) -> bool:
 def self_wait(run: dict) -> bool:
     """Whether `run` handed off `waiting` on the task's own progress (its checks, job or window)."""
     h = handoff(run)
-    return h.get("status") == "waiting" and unblock.classify_wait(h)[0] == "self"
+    return (h.get("status") == "waiting" and not spec_wait(run)
+            and unblock.classify_wait(h)[0] == "self")
 
 
 def committed(p, task: dict, run: dict) -> bool | None:

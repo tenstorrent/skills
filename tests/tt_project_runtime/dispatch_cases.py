@@ -3217,13 +3217,16 @@ def test_waits_on_a_tasks_own_checks_or_jobs_do_not_count_toward_its_run_cap(env
     assert p.db.task(tid)["status"] != "blocked"
 
 
-def test_spec_change_wakes_handing_back_a_wait_count_as_waits_not_new_tries(env):
+@pytest.mark.parametrize("handoff", [
+    {"status": "waiting", "wait_kind": "external", "retry_when": "probe-the-wait"},
+    pytest.param(SELF_WAIT, id="own-detached-job"),
+])
+def test_spec_change_wakes_handing_back_a_wait_count_as_waits_not_new_tries(env, handoff):
     """Spec-change rewaits are neither new tries nor self-waits; a later self-wait loop keeps its own cap."""
     from ttp import runcap
     p = make(env)
     tid = p.db.add_task("long wait", "s", kind="work", tier="light", origin="user")
     _ended_runs(p, tid, 1, handoff={"status": "failed", "summary": "first try"})
-    handoff = {"status": "waiting", "wait_kind": "external", "retry_when": "probe-the-wait"}
     _ended_runs(p, tid, 12, cost=0.1, handoff=handoff, note={"wake": {"reason": "spec_change"}})
     assert runcap.check(p, p.config(), p.db.task(tid)) == ""
     rows, _ = runcap.runs(p.db, tid)

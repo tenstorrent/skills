@@ -358,6 +358,12 @@ def test_a_memory_subject_requires_an_expect_backed_claim(env):
     notes = coord.apply(p, [{"type": "reply", "chat": "c1", "text": "The work holds.", "claims": [claim]}])
     assert any("memory" in n and "expect" in n for n in notes), notes
     assert p.db.q("SELECT * FROM messages WHERE direction='out'") == []
+    entry = p.add_memory("The old decision applies.", title="Old decision")
+    p.forget_memory(entry.stem, why="the decision ended")
+    out = p.db.post("out", "legacy task claim", chat="c1", kind="reply")
+    [note] = ob.record_claims(p, [(out, "c1", [claim])], {})
+    stored = ob.get(p.db, note.split()[1])
+    assert stored["receipt"] is None and stored["dropped"] is None, stored
 
 
 @pytest.mark.parametrize("ending", ["retired", "superseded"])

@@ -2839,7 +2839,7 @@ def memory_moot(p, claim: dict) -> str | None:
 
     Live, missing and ambiguous subjects keep the ordinary probe verdict.
     """
-    if not claim.get("memory"):
+    if not claim.get("memory") or not str(claim.get("expect") or "").strip():
         return None
     try:
         name, archived = p._resolve_memory_name(str(claim["memory"]))
