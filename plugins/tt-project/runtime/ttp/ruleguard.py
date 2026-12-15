@@ -503,7 +503,8 @@ def _lookups(command, words) -> int:
         if hook._strip_prefix(raw) == words:
             lead = raw[:len(raw) - len(words)]
             i = next((i for i, w in enumerate(lead) if os.path.basename(w) == "command"), None)
-            n += i is not None and any(w in ("-v", "-V") for w in lead[i + 1:])
+            opts = lead[i + 1:] if i is not None else []   # only command's own options: a later -v is another wrapper's
+            n += all(w.startswith("-") for w in opts) and any(w in ("-v", "-V") for w in opts)
     return n
 
 

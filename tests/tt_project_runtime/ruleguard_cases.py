@@ -578,7 +578,9 @@ def test_slurm_nodes_refuses_scontrol_that_reads_its_commands_from_stdin(rule_ho
                 "echo 'update NodeName=node8 State=DRAIN' | scontrol", "printf 'hold 4412' | scontrol -o",
                 "ssh login 'scontrol <<EOF\nhold 4412\nEOF'", "ssh login 'echo hold 4412 | scontrol'",
                 "command -v scontrol; scontrol <<EOF\nhold 4412\nEOF", "command -v scontrol && echo 'hold 4412' | scontrol",
-                "command -v scontrol && ssh login 'echo hold 4412 | scontrol'"):   # a lookup beside it is no cover
+                "command -v scontrol && ssh login 'echo hold 4412 | scontrol'",   # a lookup beside it is no cover
+                "command time -v scontrol < cmds.txt", "command env -v scontrol < cmds.txt",
+                "command timeout -v 10 scontrol <<EOF\nhold 4412\nEOF"):   # another wrapper's -v is no lookup
         why = _rg_deny(cmd, rule_home.work)
         assert why and "stdin" in why, cmd
     for name in ("ssh", "squeue", "sinfo", "scontrol"):
