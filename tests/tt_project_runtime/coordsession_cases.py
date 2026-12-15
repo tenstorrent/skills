@@ -286,7 +286,7 @@ def test_coordsession_a_last_call_over_the_limit_compacts_in_place(tmp_path):
                    {**turn, "mode": "resume", "why": "continued"}, True, 45.0, compacted={"pre_tokens": 151000})
     assert st["id"] == "s1" and st["restore"] is True and st["compact_floor"] == 52100
     assert st["compactions"][-1] == {"at": 45.0, "session": "s1", "before": 151000, "after": 52100, "how": "agent"}
-    # A failed run records no compaction; only the last COMPACTIONS_KEPT rows stay.
+    # A failed run records no compaction; the hot state keeps only the newest rows.
     n = len(st["compactions"])
     st = cs.record(st, Claude().parse(_cs_stream(tmp_path / "f.jsonl", [(53000, 100)])), "s1",
                    {**turn, "mode": "resume", "why": "compact"}, False, 50.0)
@@ -313,6 +313,55 @@ def test_coordsession_a_last_call_over_the_limit_compacts_in_place(tmp_path):
     use = SimpleNamespace(session_id="s", input_tokens=60000, cache_read_tokens=50000, cache_write_tokens=0,
                           output_tokens=0, extra={"cache_telemetry": {"last_context": True}})
     assert cs.context_tokens(use) == 110000
+
+
+def test_coordsession_first_wake_after_compaction_measures_the_growth_floor():
+    from types import SimpleNamespace
+    from ttp import coordsession as cs
+    turn = {"mode": "resume", "why": "continued", "key": "k1", "model": "m", "effort": "high",
+            "provider": "claude", "restore": True}
+    st = {**_cs_state(), "base_tokens": 131018, "compact_floor": 28000, "restore": True}
+    use = SimpleNamespace(session_id="s1", input_tokens=0, cache_read_tokens=0, cache_write_tokens=0,
+                          output_tokens=0, extra={"cache_telemetry": {"first_context": 252000,
+                                                                        "last_context": 260000}})
+    st = cs.record(st, use, "s1", turn, True, 20.0)
+    cfg = _cs_cfg(compact_growth_tokens=100000)
+    assert st["base_tokens"] == 252000 and st["context_tokens"] == 260000
+    assert not cs.compact_due(cfg, st, "m")
+    assert not cs.compact_due(cfg, {**st, "context_tokens": 351999}, "m")
+    assert cs.compact_due(cfg, {**st, "context_tokens": 352000}, "m")
+    # Only the restoring wake measures the floor; later calls and smaller measurements do not move it.
+    later = {**turn, "restore": False}
+    use.extra["cache_telemetry"] = {"first_context": 400000, "last_context": 261000}
+    assert cs.record(st, use, "s1", later, True, 21.0)["base_tokens"] == 252000
+    use.extra["cache_telemetry"]["first_context"] = 200000
+    assert cs.record(st, use, "s1", turn, True, 22.0)["base_tokens"] == 252000
+
+
+def test_coord_session_stats_count_every_recorded_compaction(env):
+    from ttp import coordsession, coordstats
+    p = make(env)
+    t0 = 1793750400.0
+    day = 86400
+    _cstat_run(p, t0 + 3600, 0.1, "new", "s1", 50000)
+    st = {"id": "s1", "context_tokens": 151000}
+    for n in range(51):
+        at = t0 + 7200 + n
+        st = coordsession.compacted_after(st, True, at, 52000)
+        coordsession.save_state(p.db, st, at)
+    # A compaction-only day is reported even when no coordinator wake qualifies for that day.
+    at = t0 + day + 7200
+    st = coordsession.compacted_after(st, True, at, 52000)
+    coordsession.save_state(p.db, st, at)
+    p.db.set_kv(coordsession.KEY, st)
+    assert len(st["compactions"]) == coordsession.COMPACTIONS_KEPT
+    report = coordstats.report(p.db, p.runs, "UTC", 7, now=t0 + day + 10800)
+    first, second = report["by_day"]
+    assert len(first["compactions"]) == 51
+    assert (second["wakes"], len(second["compactions"])) == (0, 1)
+    out = coordstats.text(report)
+    assert "51 compactions in place" in out and "1 compactions in place" in out
+    assert "0 wakes (0 resumed, 0 new" in out
 
 
 def test_coordsession_skips_a_compaction_that_would_free_under_compact_min_free_unless_the_window_forces_it(
@@ -876,6 +925,7 @@ def test_coordsession_compacts_in_place_with_its_summary_and_restores_the_pinned
     st = p.db.kv(coordsession.KEY)
     assert st["id"] == sid and st["restore"] is True
     assert [(c["session"], c["before"], c["how"]) for c in st["compactions"]] == [(sid, 150000, "summary")]
+    assert p.db.kv(coordsession.HISTORY_KEY) == st["compactions"]
     # The next wake continues the same session, led by the pinned record restored from disk.
     fourth, system4, prompt4 = wake("fourth order")
     assert (fourth["mode"], fourth["why"], fourth["restore"]) == ("resume", "continued", True), fourth
@@ -995,6 +1045,7 @@ def test_coordsession_the_session_compacts_after_its_answer_only_over_the_limit(
     assert st["id"] == sid, "the compaction made another session"
     assert [(c["session"], c["after"], c["how"]) for c in st["compactions"]] == [(sid, 20000, "after-answer")]
     assert st["context_tokens"] == 20000 and st["restore"] is True and not st.get("compact_fails")
+    assert p.db.kv(coordsession.HISTORY_KEY) == st["compactions"]
 
 
 def test_coordsession_the_wake_after_an_after_answer_compaction_restores_from_disk_as_before(env, monkeypatch):
@@ -1029,6 +1080,7 @@ def test_coordsession_a_failed_after_answer_compaction_is_retried_once_and_keeps
     st = p.db.kv(coordsession.KEY)
     assert _cs_compactions_asked(sessions, sid) == 2, "one try and its one retry"
     assert st["id"] == sid and not st.get("compactions") and "restore" not in st
+    assert not p.db.kv(coordsession.HISTORY_KEY)
     third, _, _ = wake("third order")   # the session is usable, and no third try follows
     assert third["mode"] == "resume" and _cs_compactions_asked(sessions, sid) == 2
 

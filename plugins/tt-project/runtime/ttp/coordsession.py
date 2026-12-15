@@ -108,9 +108,10 @@ DEFAULTS = {"compact_tokens": 0, "compact_growth_tokens": 225000, "context_windo
             # once the copy is half worker_fork_copy_age_s old, unusable past worker_fork_copy_bytes of growth
             "worker_fork_copy": True, "worker_fork_copy_bytes": 16_000_000, "worker_fork_copy_age_s": 3600,
             "worker_lane": True, "worker_lane_idle_s": 240, "worker_lane_max": 8}
+HISTORY_KEY = KEY + "-compactions"   # durable rows for coordstats; KEY keeps only the recent hot state
 LEGACY = {"rollover_tokens": "compact_tokens", "rollover_growth_tokens": "compact_growth_tokens",
           "rollover_margin_tokens": "compact_margin_tokens"}   # read when a project has no compact_* value
-COMPACTIONS_KEPT = 50   # KEY's `compactions`: the newest kept
+COMPACTIONS_KEPT = 50   # KEY's `compactions`: the newest kept; HISTORY_KEY retains the stats history
 DEFAULT_WINDOW = 200_000   # the window ceiling() assumes for a model with no configured or "[1m]" window
 CLI_WINDOWS: dict[str, int] = {}   # model id -> the window its agent gives it as run (probe_window); 0: it did not say
 PROBE_MISSES: dict[str, float] = {}   # model id -> when a probe last got no window
@@ -481,6 +482,18 @@ def ceiling(cfg: dict, state, model: str = "") -> int:
     return int(max(near, _compact_limit(cfg, st, model) + COMPACT_HEADROOM_TOKENS))
 
 
+def save_state(db, state: dict, now: float) -> None:
+    """Save session state and append the compaction made at `now`, if any, to durable stats history."""
+    db.set_kv(KEY, state)
+    c = (state.get("compactions") or [{}])[-1]
+    if c.get("at") != now:
+        return
+    rows = db.kv(HISTORY_KEY)
+    rows = rows if isinstance(rows, list) else []
+    if not rows or rows[-1] != c:
+        db.set_kv(HISTORY_KEY, [*rows, c])
+
+
 def compacted_after(state, ok: bool, now: float, after: int = 0, session_id: str = "") -> dict:
     """kv KEY after the harness's compaction turn between wakes (compactturn.py) ended: `after` is
     the history's size right after, when the agent gave it. A success is recorded like the agent's own
@@ -597,6 +610,8 @@ def record(state, usage, session_id: str, turn: dict, ok: bool, now: float, summ
         st["context_tokens"] = context_tokens(usage)
         if mode == "new":   # the fresh session's prompt: limit() allows growth over it
             st["base_tokens"] = _telemetry(usage, "first_context")
+        elif turn.get("restore"):   # the first call after a compaction measures its real context floor
+            st["base_tokens"] = max(int(as_float(st.get("base_tokens"), 0)), _telemetry(usage, "first_context"))
         if isinstance(pending, dict):
             st["sent"] = pending
         if turn.get("restore"):   # the pinned record went out after the last compaction

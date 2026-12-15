@@ -103,8 +103,9 @@ def _record(p, cfg, ok: bool, post: int, prov, proc, log, wake_tokens: int = 0) 
         if note and not post:   # the chat is not shrunk: the wake's size stays the floor, or the next wake compacts again
             post = wake_tokens
         with d.tx():   # waits for the daemon's own write of the wake: only the compaction's fields go over a fresh read
-            state = coordsession.compacted_after(d.kv(coordsession.KEY), ok, time.time(), post, sid)
-            d.set_kv(coordsession.KEY, state)
+            now = time.time()
+            state = coordsession.compacted_after(d.kv(coordsession.KEY), ok, now, post, sid)
+            coordsession.save_state(d, state, now)
         if note:   # no switch: the answer is the summary
             from .relay import agent_orders
             if path := coordsession.save_note(SimpleNamespace(db=d, state=p.state), sid or state["id"], note, agent_orders(cfg)):

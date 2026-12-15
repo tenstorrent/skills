@@ -189,14 +189,22 @@ def report(db, runs_dir, tz: str, days: float = 7, now: float | None = None) -> 
     from . import coordsession
     kept = db.kv(coordsession.KEY)
     kept = kept.get("compactions") if isinstance(kept, dict) else None
-    compactions: dict = {}   # coordsession.record's rows in the window, by day
-    for c in kept if isinstance(kept, list) else []:
-        if isinstance(c, dict) and isinstance(c.get("at"), (int, float)) and c["at"] >= since:
-            compactions.setdefault(timefmt.today(c["at"], tz), []).append(
-                {k: c.get(k) for k in ("at", "session", "before", "after", "how", "post") if k != "post" or c.get(k)})
+    saved = db.kv(coordsession.HISTORY_KEY)
+    compactions: dict = {}   # durable and legacy hot-state rows in the window, by day
+    seen = set()
+    for c in [*(saved if isinstance(saved, list) else []), *(kept if isinstance(kept, list) else [])]:
+        if not isinstance(c, dict) or not isinstance(c.get("at"), (int, float)) or c["at"] < since:
+            continue
+        identity = tuple(c.get(k) for k in ("at", "session", "before", "after", "how", "post"))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        compactions.setdefault(timefmt.today(c["at"], tz), []).append(
+            {k: c.get(k) for k in ("at", "session", "before", "after", "how", "post") if k != "post" or c.get(k)})
     out = []
     today = timefmt.today(now, tz)
-    for day, d in sorted(by_day.items()):
+    for day in sorted(set(by_day) | set(compactions)):
+        d = by_day.get(day) or {"runs": [], "growth": []}
         rs = [r for r, _ in d["runs"]]
         modes = [s.get("mode") for _, s in d["runs"]]
         calls = [c for c in (tool_calls(r, runs_dir) for r in rs) if c is not None]
@@ -220,10 +228,10 @@ def report(db, runs_dir, tz: str, days: float = 7, now: float | None = None) -> 
         out.append({"day": day, "partial": day == today, "wakes": len(rs), "resumed": modes.count("resume"),
                     "rollovers": modes.count("new"), "stateless": modes.count("stateless"),
                     "handoffs": sum(s.get("mode") == "new" and s.get("why") != "no session" for _, s in d["runs"]),
-                    "usd": round(cost, 2), "usd_per_wake": round(cost / len(rs), 3),
+                    "usd": round(cost, 2), "usd_per_wake": round(cost / len(rs), 3) if rs else 0.0,
                     "reasons": dict(sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))),
                     "prefix_parts": dict(sorted(parts.items(), key=lambda kv: (-kv[1], kv[0]))),
-                    "fallback_rate": round(modes.count("stateless") / len(rs), 3),
+                    "fallback_rate": round(modes.count("stateless") / len(rs), 3) if rs else 0.0,
                     "rollover_tokens": round(sum(sizes) / len(sizes)) if sizes else None,
                     "failed_wakes": errors[:5], "mode_off": off.get(day, {}),
                     "compactions": compactions.get(day, []),

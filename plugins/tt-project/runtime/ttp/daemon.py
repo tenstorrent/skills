@@ -7858,7 +7858,7 @@ class Daemon:
                 if bad := coordsession.compaction_fault(c, coordsession.compact_target(
                         self.cfg, state, session.get("model") or "", compactturn.after_answer(self.cfg))):
                     log(self.p, f"coordinator run {r['id']}: compaction fault: {bad}")
-            db.set_kv(coordsession.KEY, state)
+            coordsession.save_state(db, state, now)
             if ok and session.get("mode") in ("new", "resume") and compactturn.due(
                     self.cfg, state, str(r.get("model") or ""), get_provider(self.cfg.get("core_provider") or "claude")):
                 core = self.cfg.get("core_provider") or "claude"
