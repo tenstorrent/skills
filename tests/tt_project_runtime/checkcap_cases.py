@@ -5740,12 +5740,12 @@ def _reexec_selected_runtime(rt, scenario, run, pid):
                  "            arrived = _checks_replace(p, join_rec, out, arrived)")
         selected_cli.write_text(selected_cli.read_text().replace(where, where + "\n" + injection, 1))
         if scenario == "granted-startup-failure":   # the retry waits here before it queues again
-            where = "            slot = _checks_slot_take("
+            where = "                slot = _checks_slot_take("
             selected_cli.write_text(selected_cli.read_text().replace(where, f"""\
-            if Path({str(run / "startup-retried")!r}).exists() and not Path({str(run / "retry-waiting")!r}).exists():
-                Path({str(run / "retry-waiting")!r}).touch()
-                while not Path({str(run / "retry-go")!r}).exists():
-                    time.sleep(0.05)
+                if Path({str(run / "startup-retried")!r}).exists() and not Path({str(run / "retry-waiting")!r}).exists():
+                    Path({str(run / "retry-waiting")!r}).touch()
+                    while not Path({str(run / "retry-go")!r}).exists():
+                        time.sleep(0.05)
 """ + where, 1))
         if scenario == "cleanup-failure":
             cap = selected / "ttp" / "checkcap.py"
