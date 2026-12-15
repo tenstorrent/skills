@@ -45,8 +45,8 @@ def _stale_smoke_names(ids, runtime_tests, tests):
 
 
 def test_smoke_list_lines_are_unique_ids_in_the_three_required_files():
-    """The fast stand-in for this file: every listed name still exists, independently of the slower
-    area coverage scan above."""
+    """The fast smoke stand-in for this file: every listed name still exists, so a rename fails before
+    landing; the area coverage scan above (seconds of ast parsing) runs after landing."""
     import conftest
     text = conftest.SMOKE_LIST.read_text()
     ids = [s for line in text.splitlines() if (s := line.split("#", 1)[0].strip())]

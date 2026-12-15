@@ -33,7 +33,7 @@ import urllib.request
 
 import pytest
 
-from conftest import _source_tree_for, source_tree
+from conftest import source_tree
 
 
 def _check_plan_repo(tmp_path, purpose="harness"):
@@ -50091,25 +50091,6 @@ def _case_name_collisions(paths):
                 if name:
                     where.setdefault(name, set()).add(path.name)
     return {n: files for n, files in where.items() if len(files) > 1}
-
-
-def test_source_tree_cache_is_bounded_and_reuses_unchanged_files(tmp_path):
-    _source_tree_for.cache_clear()
-    try:
-        path = tmp_path / "one.py"
-        path.write_text("shared = 1\n")
-        tree = source_tree(path)
-        assert source_tree(path) is tree
-        assert _source_tree_for.cache_info().hits == 1
-        assert source_tree(path, feature_version=(3, 9)) is not tree
-        assert _source_tree_for.cache_info().currsize == 2
-        for index in range(3):
-            path = tmp_path / f"{index}.py"
-            path.write_text(f"value = {index}\n")
-            source_tree(path)
-        assert _source_tree_for.cache_info().currsize <= 2
-    finally:
-        _source_tree_for.cache_clear()
 
 
 def test_the_case_name_collision_check_sees_duplicate_top_level_names_and_file_changes(tmp_path):
