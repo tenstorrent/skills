@@ -1101,6 +1101,7 @@ def test_pr_watch_reads_a_never_cached_pr_before_a_cached_one(env, monkeypatch):
     _stub_gh(env, monkeypatch, rc=4, err="not logged into any GitHub hosts")
     _logged_out()
     p = make(env)
+    p.set_config("watchers.gh_anon_cap", 5)   # exactly the new PR's pull, findings, runs and status
     urls = [f"https://github.com/acme/widgets/pull/{n}" for n in (1, 2)]
     for url in urls:
         p.db.x("INSERT INTO tasks(title,kind,status,pr_url,created) VALUES('t','code','waiting',?,?)",
@@ -1122,11 +1123,10 @@ def test_pr_watch_reads_a_never_cached_pr_before_a_cached_one(env, monkeypatch):
     routes["/repos/acme/widgets/pulls/1"] = (304, {}, {"ETag": '"v1"'})
     asked = _anon_github(env, monkeypatch, routes)
     ghanon._put(ghanon._dir(None), f"{ghanon._api()}/repos/acme/widgets/pulls/1", 200, pull(1), '"v1"')
-    monkeypatch.setattr(ghanon, "head_sha", lambda *args: sha)
+    monkeypatch.setattr(ghanon, "head_sha", lambda *args, **kwargs: sha)
     monkeypatch.setattr(ghanon, "TTL_OPEN", 0)
-    monkeypatch.setattr(ghanon, "CAP", 5)   # exactly the new PR's pull, findings, runs and status
     status = watchers.watch_prs(Daemon(p.base))
-    assert status.startswith("ok ("), status
+    assert "1 of 2 PRs read anonymously" in status and "1 head read only" in status, status
     assert [path for path, _ in asked] == [
         "/repos/acme/widgets/pulls/2", "/repos/acme/widgets/issues/2/comments?per_page=100",
         "/repos/acme/widgets/pulls/2/reviews?per_page=100", f"/repos/acme/widgets/commits/{sha}/check-runs?per_page=100",
