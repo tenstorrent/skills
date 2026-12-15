@@ -6,16 +6,16 @@ from __future__ import annotations
 
 
 RG_FAKE_SSH = '#!/bin/bash\necho "$@" >> "$FAKE_SLURM/ssh.log"\neval "${@: -1}"\n'
-RG_FAKE_SQUEUE = ('#!/bin/sh\ncase "$*" in *" -j "*)\n'
+RG_FAKE_SQUEUE = ('#!/bin/sh\necho "$@" >> "$FAKE_SLURM/squeue.log"\ncase "$*" in *" -j "*)\n'
                   '  [ -e "$FAKE_SLURM/gone" ] && { echo "slurm_load_jobs error: Invalid job id specified" >&2; exit 1; }\n'
                   '  [ -e "$FAKE_SLURM/jobs-broken" ] && { echo "slurm_load_jobs error: Unable to contact slurm controller" >&2; exit 1; }\n'
                   '  cat "$FAKE_SLURM/job" ;; *"%N|%u|%P"*) cat "$FAKE_SLURM/running" ;; *) cat "$FAKE_SLURM/nodes" ;; esac\n')
-RG_FAKE_SCONTROL = ('#!/bin/sh\n[ -e "$FAKE_SLURM/scontrol-broken" ] && exit 1\n'
+RG_FAKE_SCONTROL = ('#!/bin/sh\necho "$@" >> "$FAKE_SLURM/scontrol.log"\n[ -e "$FAKE_SLURM/scontrol-broken" ] && exit 1\n'
                     'case "$*" in *"show partition"*) cat "$FAKE_SLURM/partitions" ;; *"show job"*) cat "$FAKE_SLURM/jobinfo" ;; esac\n')
 RG_PARTITIONS = ("PartitionName=shared Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL Default=YES\n"
                  "PartitionName=other Nodes=node[1-9] PriorityTier=1 PreemptMode=CANCEL\n"
                  "PartitionName=mine Nodes=node[1-9] PriorityTier=2 PreemptMode=CANCEL\n")
-RG_FAKE_SINFO = '#!/bin/sh\n[ -e "$FAKE_SLURM/broken" ] && exit 1\ncat "$FAKE_SLURM/sinfo"\n'
+RG_FAKE_SINFO = '#!/bin/sh\necho "$@" >> "$FAKE_SLURM/sinfo.log"\n[ -e "$FAKE_SLURM/broken" ] && exit 1\ncat "$FAKE_SLURM/sinfo"\n'
 
 
 @pytest.fixture
@@ -128,9 +128,16 @@ def test_slurm_nodes_allows_only_own_pending_job_mutations(rule_home):
         assert shutil.which(name) == str(rule_home.fake / "bin" / name)
     job = rule_home.fake / "job"
     job.write_text(f"4412|{rule_home.me}|PENDING\n")
-    for cmd in ("scontrol update JobId=4412 ExcNodeList=node-a01", "scontrol hold 4412",
-                "scontrol release 4412", "scancel 4412"):
+    for cmd in ("scontrol update JobId=4412 ExcNodeList=node-a01", "scontrol UPDATE JobId=4412 ExcNodeList=node-a01",
+                "scontrol hold 4412", "scontrol release 4412", "scancel 4412", "scancel -n4412 4412",
+                "scancel --name=4412 4412"):
+        for name in ("squeue", "scontrol", "sinfo"):
+            (rule_home.fake / f"{name}.log").unlink(missing_ok=True)
         assert _rg_deny(cmd, rule_home.work) is None, cmd
+        queries = (rule_home.fake / "squeue.log").read_text().splitlines()
+        assert len(queries) == 1 and "-h -j 4412" in queries[0] and "%i|%u|%T" in queries[0]
+        assert not (rule_home.fake / "scontrol.log").exists()
+        assert not (rule_home.fake / "sinfo.log").exists()
     # A pending update does not need the broad partition read, only this one narrow SSH read.
     (rule_home.fake / "scontrol-broken").write_text("")
     assert _rg_deny("ssh login 'scontrol update JobId=4412 ExcNodeList=node-a01'", rule_home.work) is None
@@ -148,7 +155,10 @@ def test_slurm_nodes_allows_only_own_pending_job_mutations(rule_home):
     job.write_text(f"4412|{rule_home.me}|PENDING\n")
     assert "someone-else" in _rg_deny("scancel 4412 -u someone-else", rule_home.work)
     (rule_home.fake / "jobs-broken").write_text("")
-    assert _rg_deny("scancel --name 4412", rule_home.work) is None
+    (rule_home.fake / "squeue.log").unlink(missing_ok=True)
+    for cmd in ("scancel -n 4412", "scancel -n4412", "scancel --name 4412", "scancel --name=4412"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    assert not (rule_home.fake / "squeue.log").exists()
     (rule_home.fake / "jobs-broken").unlink()
     job.write_text(f"4412|{rule_home.me}|PENDING\n")
     assert "4413" in _rg_deny("scancel 4412 4413", rule_home.work)
@@ -196,7 +206,9 @@ def test_slurm_nodes_reads_user_variables_as_the_caller_and_an_ended_job_as_held
     assert _rg_deny("squeue -u $(whoami); scancel -u $(whoami) --name x", rule_home.work) is None
     (rule_home.fake / "gone").write_text("")
     for cmd in ("scancel 7001", "ssh login 'scancel 7001'"):
-        assert "could not be read" in _rg_deny(cmd, rule_home.work), cmd
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "could not be read" in why and "7001" in why and "squeue -h -j 7001" in why
+        assert "exited 1" in why and "Invalid job id" in why
     assert _rg_deny("sbatch --dependency=afterany:7001 job.sh", rule_home.work) is None
     (rule_home.fake / "gone").unlink()
     (rule_home.fake / "job").write_text("5150|someone-else|PENDING\n")

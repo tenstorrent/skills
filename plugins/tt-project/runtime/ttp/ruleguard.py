@@ -220,12 +220,24 @@ def _query(prefix: list[str], script: str, env, cwd: str | None = None) -> str:
     return got.stdout
 
 
+def _scancel_jobs(args: list[str]) -> list[str]:
+    """Positional job ids, excluding every option and its separated or attached value."""
+    jobs = []
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+        elif a in SCANCEL_VALUE_OPTS:
+            skip = True
+        elif not a.startswith("-") and re.match(r"\d", a):
+            jobs.extend(a.split(","))
+    return jobs
+
+
 def _job_mutation(prog: str, args: list[str]) -> list[str] | None:
-    """Explicit job ids of a mutation that cannot allocate nodes, or None for another call."""
+    """Explicit job ids of a mutation, or None when it names no positional job id."""
     if prog == "scancel":
-        jobs = [j for i, a in enumerate(args) if re.match(r"\d", a)
-                and (i == 0 or args[i - 1] not in SCANCEL_VALUE_OPTS) for j in a.split(",")]
-        return jobs or None   # user/name/node filters keep their existing checks below
+        return _scancel_jobs(args) or None   # user/name/node filters keep their existing checks below
     if prog != "scontrol":
         return None
     action = args[0].lower() if args else ""
@@ -302,7 +314,7 @@ def _preempt_spec(prog: str, args: list[str]) -> dict | None:
     pairs = [(a.split("=", 1)[0].lower(), a.split("=", 1)[1]) for a in args if "=" in a]
     sets = {JOB_UPDATE_KEYS[k]: v for k, v in pairs if k in JOB_UPDATE_KEYS}
     job = next((v for k, v in pairs if k in ("job", "jobid")), "")
-    if args[:1] == ["update"] and job and sets:
+    if args[:1] and args[0].lower() == "update" and job and sets:
         return {"job": job, **{k: v.split(",") for k, v in sets.items()}}
     return None
 
@@ -436,8 +448,7 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         if prog == "scancel":
             users = [u for u in _opt(args, "-u", "--user")
                      if u not in CALLER and not (u == "$" and own)] + ["$"] * (own is False)
-            jobs = [] if targets is not None else [a for i, a in enumerate(args) if re.match(r"\d", a)
-                                                  and (i == 0 or args[i - 1] not in SCANCEL_VALUE_OPTS)]
+            jobs = [] if targets is not None else _scancel_jobs(args)
             nodes = ""
         else:
             users = []
