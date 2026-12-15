@@ -40,7 +40,7 @@ def compared(line: str) -> bool:
     return 0 < float(small) * _SECONDS[unit] <= float(total) * _SECONDS[full_unit]
 
 
-def measurement_cost_comparison_missing(env: dict) -> bool:
+def cost_comparison_absent(env: dict) -> bool:
     run = env.get(ENV)
     if not run or run != env.get("TTP_RUN_DIR"):
         return False

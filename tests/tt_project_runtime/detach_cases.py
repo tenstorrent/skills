@@ -442,10 +442,11 @@ def _probe_json(p, run_env, res):
     return r.returncode, json.loads(r.stdout)
 
 
-def test_detach_without_lock_prints_and_records_exactly_as_before(env, tmp_path):
+def test_detach_without_lock_or_scale_check_for_an_ordinary_launch(env, tmp_path):
     p = make(env)
     run_dir = p.runs / "7"
     run_dir.mkdir(parents=True)
+    assert p.db.task(41) is None, "the ordinary launch has no calling task"
     r = _ttp_run(p, "detach", "job1", "--", "true", env=_lock_job_env(env, p, run_dir))
     assert r.returncode == 0, r.stderr
     rc = (run_dir / "job1.rc").resolve()
@@ -4743,6 +4744,28 @@ def test_scale_check_challenges_measurement_workers_before_fanout(env):
         assert "smallest" in role and "total compute" in role
         assert "free slots below the line" in role
     assert "smallest" in prompts.worker_system(p)
+
+
+def test_scale_check_follows_a_lost_measurement_worker_through_dispatch(env, tmp_path, monkeypatch):
+    from ttp.daemon import Daemon
+    p = make(env)
+    _sessions(env, monkeypatch, "s1")
+    d = Daemon(p.base)
+    d.boot_at = time.time() - 300
+    tid = p.db.add_task("Measure", "Compare outputs.\ncells: first-forward, full-run", kind="work",
+                        tier="light", origin="user")
+    p.db.update_task(tid, attempts=1)
+    _lost_with_session(p, d, tmp_path, tid)
+    try:
+        d.dispatch(only={tid})
+        run = p.db.one("SELECT * FROM runs WHERE task=? ORDER BY id DESC LIMIT 1", (tid,))
+        assert json.loads(run["note"])["resumes"]["session"] == "s1"
+        rd = Path(run["dir"])
+        assert "scale:" in (rd / "prompt.md").read_text()
+        job = json.loads((rd / "run.json").read_text())["env"]
+        assert job["TTP_SCALE_RUN"] == job["TTP_RUN_DIR"] == str(rd)
+    finally:
+        _finish_runs(p, d)
 
 
 def test_scale_check_needs_two_estimates_a_probe_and_a_decision():
