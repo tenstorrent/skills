@@ -326,16 +326,23 @@ def test_coordsession_first_wake_after_compaction_measures_the_growth_floor():
                                                                         "last_context": 260000}})
     st = cs.record(st, use, "s1", turn, True, 20.0)
     cfg = _cs_cfg(compact_growth_tokens=100000)
-    assert st["base_tokens"] == 252000 and st["context_tokens"] == 260000
+    assert (st["base_tokens"], st["restore_tokens"], st["context_tokens"]) == (131018, 252000, 260000)
     assert not cs.compact_due(cfg, st, "m")
     assert not cs.compact_due(cfg, {**st, "context_tokens": 351999}, "m")
     assert cs.compact_due(cfg, {**st, "context_tokens": 352000}, "m")
-    # Only the restoring wake measures the floor; later calls and smaller measurements do not move it.
+    # Only the restoring wake measures the floor; later calls do not move it.
     later = {**turn, "restore": False}
     use.extra["cache_telemetry"] = {"first_context": 400000, "last_context": 261000}
-    assert cs.record(st, use, "s1", later, True, 21.0)["base_tokens"] == 252000
-    use.extra["cache_telemetry"]["first_context"] = 200000
-    assert cs.record(st, use, "s1", turn, True, 22.0)["base_tokens"] == 252000
+    assert cs.record(st, use, "s1", later, True, 21.0)["restore_tokens"] == 252000
+    # A later compaction that restores smaller replaces the floor: the limit follows the latest one.
+    compacted = cs.compacted_after({**st, "context_tokens": 352000}, True, 30.0, after=140000)
+    assert "restore_tokens" not in compacted
+    use.extra["cache_telemetry"] = {"first_context": 140000, "last_context": 141000}
+    st = cs.record(compacted, use, "s1", turn, True, 31.0)
+    assert st["restore_tokens"] == 140000 and cs.limit(cfg, st, "m") == 240000
+    # An agent compaction on a wake clears the floor the earlier restore measured.
+    assert "restore_tokens" not in cs.record({**st, "restore_tokens": 252000}, use, "s1", later, True, 32.0,
+                                             compacted=True)
 
 
 def test_coord_session_stats_count_every_recorded_compaction(env):
@@ -358,6 +365,21 @@ def test_coord_session_stats_count_every_recorded_compaction(env):
     out = coordstats.text(report)
     assert "51 compactions in place" in out and "1 compactions in place" in out
     assert "0 wakes (0 resumed, 0 new" in out
+
+
+def test_coord_session_history_drops_rows_older_than_its_retention_on_the_next_save(env):
+    from ttp import coordsession, coordstats
+    p = make(env)
+    now, day = 1793750400.0, 86400
+    old = now - (coordsession.HISTORY_DAYS + 1) * day
+    recent = now - 6 * day
+    st = {"id": "s1", "context_tokens": 151000}
+    for at in (old, recent, now):
+        st = coordsession.compacted_after(st, True, at, 52000)
+        coordsession.save_state(p.db, st, at)
+    assert [c["at"] for c in p.db.kv(coordsession.HISTORY_KEY)] == [recent, now]
+    report = coordstats.report(p.db, p.runs, "UTC", 7, now=now + 60)
+    assert sum(len(d["compactions"]) for d in report["by_day"]) == 2
 
 
 def test_coordsession_skips_a_compaction_that_would_free_under_compact_min_free_unless_the_window_forces_it(
@@ -1073,12 +1095,12 @@ def test_coordsession_the_wake_after_an_after_answer_compaction_restores_from_di
     monkeypatch.setattr(Fake, "session_context", lambda self, sid, since, env=None: dict(ctx))
     _cs_assert_restored_wake(p, wake, oid, sid)
     st = p.db.kv(coordsession.KEY)
-    assert (st["base_tokens"], st["context_tokens"]) == (252000, 260000)
+    assert (st["restore_tokens"], st["context_tokens"]) == (252000, 260000)
     assert _cs_compactions_asked(sessions, sid) == 1, "the measured 100k growth floor allows the next wake"
     ctx.update(first_context=400000, last_context=352000)
     fourth, _, _ = wake("fourth order")
     st = p.db.kv(coordsession.KEY)
-    assert fourth["mode"] == "resume" and len(st["compactions"]) == 2 and st["base_tokens"] == 252000
+    assert fourth["mode"] == "resume" and len(st["compactions"]) == 2 and st["restore_tokens"] == 252000
     cli.main(["stats", "demo", "--coord-session"])
     assert "2 compactions in place" in capsys.readouterr().out
 
@@ -2865,7 +2887,7 @@ def test_coordsession_a_restore_retry_and_history_write_failure_keep_the_real_se
     third, _, _, session = turn("EVENTS 3")
     assert session["restore"] is True and p.db.one("SELECT status FROM runs WHERE id=?", (third["id"],))["status"] == "ok"
     st = p.db.kv(coordsession.KEY)
-    assert "restore" not in st and (st["base_tokens"], st["context_tokens"]) == (252000, 260000)
+    assert "restore" not in st and (st["restore_tokens"], st["context_tokens"]) == (252000, 260000)
     before = st, p.db.kv(coordsession.HISTORY_KEY)
     ctx["compacted"] = True
     set_kv = dbm.DB.set_kv
@@ -2879,7 +2901,6 @@ def test_coordsession_a_restore_retry_and_history_write_failure_keep_the_real_se
     fourth, _, _, _ = turn("EVENTS 4")
     assert p.db.one("SELECT status FROM runs WHERE id=?", (fourth["id"],))["status"] == "ok"
     assert (p.db.kv(coordsession.KEY), p.db.kv(coordsession.HISTORY_KEY)) == before
-
 
 
 def test_coordsession_a_provider_without_a_session_runs_each_wake_stateless_with_its_reason(env, monkeypatch):

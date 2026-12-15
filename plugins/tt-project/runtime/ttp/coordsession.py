@@ -111,6 +111,7 @@ DEFAULTS = {"compact_tokens": 0, "compact_growth_tokens": 225000, "context_windo
 HISTORY_KEY = KEY + "-compactions"   # durable rows for coordstats; KEY keeps only the recent hot state
 LEGACY = {"rollover_tokens": "compact_tokens", "rollover_growth_tokens": "compact_growth_tokens",
           "rollover_margin_tokens": "compact_margin_tokens"}   # read when a project has no compact_* value
+HISTORY_DAYS = 90   # HISTORY_KEY keeps this many days: it drops older rows at each save (`stats --coord-session` reads 7 by default)
 COMPACTIONS_KEPT = 50   # KEY's `compactions`: the newest kept; HISTORY_KEY retains the stats history
 DEFAULT_WINDOW = 200_000   # the window ceiling() assumes for a model with no configured or "[1m]" window
 CLI_WINDOWS: dict[str, int] = {}   # model id -> the window its agent gives it as run (probe_window); 0: it did not say
@@ -365,7 +366,7 @@ def shrink_due(state) -> bool:
     SHRINK_MIN_CONTEXT tokens and has grown SHRINK_MIN_TOKENS since its first prompt or last compaction,
     so a compaction frees something."""
     st = state if isinstance(state, dict) else {}
-    floor = max(as_float(st.get("base_tokens"), 0), as_float(st.get("compact_floor"), 0))
+    floor = max(as_float(st.get(k), 0) for k in ("base_tokens", "compact_floor", "restore_tokens"))
     size = as_float(st.get("context_tokens"), 0)
     return bool(st.get("shrink")) and size >= max(floor + SHRINK_MIN_TOKENS, SHRINK_MIN_CONTEXT)
 
@@ -490,7 +491,8 @@ def save_state(db, state: dict, now: float) -> None:
             rows = db.kv(HISTORY_KEY)
             rows = rows if isinstance(rows, list) else []
             if not rows or rows[-1] != c:
-                db.set_kv(HISTORY_KEY, [*rows, c])
+                keep = now - HISTORY_DAYS * 86400
+                db.set_kv(HISTORY_KEY, [*(x for x in rows if not isinstance(x, dict) or as_float(x.get("at"), 0) >= keep), c])
         # The daemon may already be in a transaction: a failed history write must precede the visible row.
         db.set_kv(KEY, state)
 
@@ -507,6 +509,7 @@ def compacted_after(state, ok: bool, now: float, after: int = 0, session_id: str
     before = int(as_float(st.get("context_tokens"), 0))
     after = int(after) or int(max(as_float(st.get("base_tokens"), 0), as_float(st.get("compact_floor"), 0)))
     st.pop("compact_fails", None)
+    st.pop("restore_tokens", None)
     st.pop("shrink", None)
     st["compactions"] = [*(st.get("compactions") or []), {"at": now, "session": st.get("id") or "", "before": before,
                                                           "after": after, "how": "after-answer"}][-COMPACTIONS_KEPT:]
@@ -521,7 +524,7 @@ def _compact_limit(cfg: dict, st: dict, model: str, after_answer: bool = False) 
     if fixed > 0:
         return fixed
     floor = as_float(st.get("compact_floor"), 0)
-    top = max(as_float(st.get("base_tokens"), 0), floor)
+    top = max(as_float(st.get("base_tokens"), 0), floor, as_float(st.get("restore_tokens"), 0))
     out = top + as_float(s.get("compact_growth_tokens"), DEFAULTS["compact_growth_tokens"])
     # A compaction is expected to come back to about the size the last one left (compact_floor): one
     # sooner would free under compact_min_free of the context, so it waits. The window cap below still
@@ -596,7 +599,7 @@ def record(state, usage, session_id: str, turn: dict, ok: bool, now: float, summ
         st.pop(k, None)
     if mode == "new":   # failed-resume times stay: fail() bounds them to the hour across sessions
         st.update({"started": now, "wakes": 0, "prev": st.get("id") or ""})
-        for k in ("base_tokens", "compact_floor", "restore", "compact_fails"):
+        for k in ("base_tokens", "compact_floor", "restore_tokens", "restore", "compact_fails"):
             st.pop(k, None)
     sid = str(getattr(usage, "session_id", "") or session_id or "")
     st.update({"id": sid or st.get("id") or "", "provider": turn.get("provider", ""),
@@ -611,8 +614,8 @@ def record(state, usage, session_id: str, turn: dict, ok: bool, now: float, summ
         st["context_tokens"] = context_tokens(usage)
         if mode == "new":   # the fresh session's prompt: limit() allows growth over it
             st["base_tokens"] = _telemetry(usage, "first_context")
-        elif turn.get("restore"):   # the first call after a compaction measures its real context floor
-            st["base_tokens"] = max(int(as_float(st.get("base_tokens"), 0)), _telemetry(usage, "first_context"))
+        elif turn.get("restore"):   # the first call after a compaction measures what it really restored
+            st["restore_tokens"] = _telemetry(usage, "first_context")
         if isinstance(pending, dict):
             st["sent"] = pending
         if turn.get("restore"):   # the pinned record went out after the last compaction
@@ -628,6 +631,7 @@ def record(state, usage, session_id: str, turn: dict, ok: bool, now: float, summ
                 row["post"] = post
             st["compactions"] = [*(st.get("compactions") or []), row][-COMPACTIONS_KEPT:]
             st.update({"restore": True, "compact_floor": st["context_tokens"]})
+            st.pop("restore_tokens", None)
             st.pop("compact_fails", None)
         # A wake-cost shrink request lasts one wake: it compacted, or the session had too little to free.
         st.pop("shrink", None)
