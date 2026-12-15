@@ -360,6 +360,23 @@ def test_coord_session_stats_count_every_recorded_compaction(env):
     assert "0 wakes (0 resumed, 0 new" in out
 
 
+def test_coordsession_compaction_state_and_history_commit_together(env, monkeypatch):
+    from ttp import coordsession
+    p = make(env)
+    st = coordsession.compacted_after({"id": "s1", "context_tokens": 151000}, True, 10.0, 52000)
+    set_kv = p.db.set_kv
+
+    def fail_history(key, value):
+        if key == coordsession.HISTORY_KEY:
+            raise RuntimeError("history write failed")
+        set_kv(key, value)
+
+    monkeypatch.setattr(p.db, "set_kv", fail_history)
+    with pytest.raises(RuntimeError, match="history write failed"):
+        coordsession.save_state(p.db, st, 10.0)
+    assert p.db.kv(coordsession.KEY) is None and p.db.kv(coordsession.HISTORY_KEY) is None
+
+
 def test_coordsession_skips_a_compaction_that_would_free_under_compact_min_free_unless_the_window_forces_it(
         tmp_path):
     """A session whose last compaction left 260k would compact again at 360k and free under 30%: it waits
@@ -890,11 +907,11 @@ def _cs_session_project(env, monkeypatch):
     return p, d, sessions, wake
 
 
-def test_coordsession_compacts_in_place_with_its_summary_and_restores_the_pinned_record(env, monkeypatch):
+def test_coordsession_compacts_in_place_with_its_summary_and_restores_the_pinned_record(env, monkeypatch, capsys):
     """A full context compacts inside the running session, never a new one. Where the
     agent has no compaction switch (the fake without TTP_FAKE_AGENT_COMPACTS, like Cursor) the wake asks
     for its session_note; the next wake restores the ledger, the note and the chat from disk."""
-    from ttp import coordsession, obligations
+    from ttp import cli, coordsession, obligations
     from ttp.prompts import restrictions_block
     p, d, sessions, wake = _cs_session_project(env, monkeypatch)
     monkeypatch.setenv("TTP_FAKE_SESSION_NOTE", "1. Open threads: task #7 waits on its review (msg #2).")
@@ -922,6 +939,8 @@ def test_coordsession_compacts_in_place_with_its_summary_and_restores_the_pinned
     assert st["id"] == sid and st["restore"] is True
     assert [(c["session"], c["before"], c["how"]) for c in st["compactions"]] == [(sid, 150000, "summary")]
     assert p.db.kv(coordsession.HISTORY_KEY) == st["compactions"]
+    cli.main(["stats", "demo", "--coord-session"])
+    assert "1 compactions in place" in capsys.readouterr().out
     # The next wake continues the same session, led by the pinned record restored from disk.
     fourth, system4, prompt4 = wake("fourth order")
     assert (fourth["mode"], fourth["why"], fourth["restore"]) == ("resume", "continued", True), fourth
@@ -1054,8 +1073,8 @@ def _cs_assert_restored_wake(p, wake, oid, sid):
     assert "restore" not in st and len(st["compactions"]) == 1
 
 
-def test_coordsession_the_wake_after_an_after_answer_compaction_restores_from_disk_as_before(env, monkeypatch):
-    from ttp import coordsession, obligations
+def test_coordsession_the_wake_after_an_after_answer_compaction_restores_from_disk_as_before(env, monkeypatch, capsys):
+    from ttp import cli, coordsession, obligations
     from ttp.providers.fake import Fake
     p, d, sessions, wake = _cs_session_project(env, monkeypatch)
     monkeypatch.setenv("TTP_FAKE_AGENT_COMPACTS", "1")
@@ -1073,6 +1092,12 @@ def test_coordsession_the_wake_after_an_after_answer_compaction_restores_from_di
     st = p.db.kv(coordsession.KEY)
     assert (st["base_tokens"], st["context_tokens"]) == (252000, 260000)
     assert _cs_compactions_asked(sessions, sid) == 1, "the measured 100k growth floor allows the next wake"
+    ctx.update(first_context=400000, last_context=352000)
+    fourth, _, _ = wake("fourth order")
+    st = p.db.kv(coordsession.KEY)
+    assert fourth["mode"] == "resume" and len(st["compactions"]) == 2 and st["base_tokens"] == 252000
+    cli.main(["stats", "demo", "--coord-session"])
+    assert "2 compactions in place" in capsys.readouterr().out
 
 
 def test_coordsession_a_failed_after_answer_compaction_is_retried_once_and_keeps_the_session(env, monkeypatch):
