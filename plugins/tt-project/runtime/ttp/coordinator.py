@@ -3366,9 +3366,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                         owes = obligations.spec_check(db, a.get("spec") or "")
                     except ValueError:
                         owes, cover = [], None   # refused with its reason below, never merged away
-                    if cover and any(obligations._detached(obligations.get(db, oid) or {}, cover["id"])
-                                     for oid in owes):
-                        cover = None   # detached from a key it would own: a new task owns it instead
+                    if cover and any(obligations.detached_from(db, oid, cover["id"]) for oid in owes):
+                        cover = None   # detached from a key it would own: never merged or refused, a new task owns it
                 if cover:
                     if queuetrim.merge(db, cover, title, a.get("spec") or "", a.get("reply_chat"), a.get("priority")):
                         batch_tasks[cover["id"]] = db.task(cover["id"])["reply_chat"]

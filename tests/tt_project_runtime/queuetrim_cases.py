@@ -335,8 +335,8 @@ def test_queuetrim_merge_keeps_the_request_reply_chat_priority_and_obligations(e
 
 
 def test_queuetrim_never_merges_into_a_task_detached_from_an_obligation_the_request_names(env):
-    """A queued report task detached from obligation o<N> by mistake stays detached: a new request naming
-    o<N> is added as its own task, which owns the key."""
+    """A queued or running report task detached from obligation o<N> by mistake stays detached: a new request
+    naming o<N> is neither merged into it nor refused as covered, but added as its own task, which owns the key."""
     from ttp import coordinator as coord, obligations
     p = make(env)
     db = p.db
@@ -348,4 +348,13 @@ def test_queuetrim_never_merges_into_a_task_detached_from_an_obligation_the_requ
     assert not any("merged into queued task" in g for g in got), got
     new = db.one("SELECT id FROM tasks WHERE id!=?", (q,))["id"]
     assert obligations._owner_ids(obligations.get(db, oid)) == [new]
-    assert obligations._detached(obligations.get(db, oid), q)
+    assert obligations.detached_from(db, oid, q)
+    # The same with the covering task running, which would otherwise refuse the request as covered.
+    db.update_task(q, status="cancelled")
+    db.update_task(new, status="running")
+    obligations.detach_owner(p, oid, new, "attached to the wrong report")
+    got = coord.apply(p, [{"type": "task_add", "title": "Soak run status", "kind": "work",
+                           "spec": f"Post the soak table (obligation {oid})."}])
+    assert not any("covers the same report target" in g for g in got), got
+    last = db.one("SELECT id FROM tasks WHERE id NOT IN (?,?)", (q, new))["id"]
+    assert obligations._owner_ids(obligations.get(db, oid)) == [last]

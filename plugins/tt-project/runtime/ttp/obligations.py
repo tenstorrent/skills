@@ -368,6 +368,11 @@ def _owner_change(o: dict, tid: int) -> dict | None:
                  if h.get("task") == tid and h.get("event") in ("attached", "detached")), None)
 
 
+def detached_from(db, oid: str, tid: int) -> bool:
+    """Whether task `tid` was detached from obligation `oid` and not attached again."""
+    return _detached(get(db, oid) or {}, int(tid)) is not None
+
+
 def _detached(o: dict, tid: int) -> float | None:
     """When the latest explicit owner change for `tid` detached it (None: it did not), so automatic
     adoption leaves it out."""
@@ -3137,7 +3142,7 @@ def _check_claim(p, o: dict, now: float, raised: list[str]) -> bool:
     if pr.get("raised") is not None:
         return o.get("unverified") is not mark
     if not detached and c.get("task") and (h := _owner_change(o, int(c["task"]))):
-        fp += f":attached:{int(h['at'])}"   # a miss after a later attach is new
+        fp += f":attached:{int(h['at'])}"   # a miss after any later attach is new
     _claim_failed(p, o, miss, f"{fp}:{int(pr['due'])}", None if detached else c.get("task"), now, raised)
     return True
 
