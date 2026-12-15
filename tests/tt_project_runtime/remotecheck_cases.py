@@ -8101,15 +8101,18 @@ def test_held_host_spill_waits_for_one_cause_share_one_item_until_the_last_leave
     assert checkspill.spill_wait_event(p, held.format(9), 2000.0), "a new wait after the item retired is raised"
 
 
-@pytest.mark.parametrize("change", ["host back", "other refusal", "other hold"])
+@pytest.mark.parametrize("change", ["host back", "other refusal", "other hold", "numbered host swap"])
 def test_held_host_spill_wait_with_a_changed_cause_raises_a_new_item(env, monkeypatch, change):
     from ttp import checkspill
     p = make(env)
     monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (busy (held by a lock; 2 waiting))",
-                                                     "check-host-b (banned)"])
+                                                     "check-host-b (banned)", "spill-01 (ssh route down)"])
     assert checkspill.spill_wait_event(p, "a live realtime stream holds the project host", 1000.0)
-    reasons = {"host back": ["check-host-b (banned)"],
-               "other refusal": ["check-host-a (its probe failed)", "check-host-b (banned)"],
+    reasons = {"host back": ["check-host-b (banned)", "spill-01 (ssh route down)"],
+               "numbered host swap": ["check-host-a (busy (held by a lock; 2 waiting))", "check-host-b (banned)",
+                                      "spill-02 (ssh route down)"],
+               "other refusal": ["check-host-a (its probe failed)", "check-host-b (banned)",
+                                 "spill-01 (ssh route down)"],
                "other hold": list(checkspill.LAST_SKIPPED)}[change]
     monkeypatch.setattr(checkspill, "LAST_SKIPPED", reasons)
     hold = "the project host is over its load line" if change == "other hold" else \

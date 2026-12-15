@@ -1584,6 +1584,14 @@ def spill_wait_settle(p, since: float) -> None:
         pass
 
 
+def _reason_cause(reason: str) -> str:
+    """A spill host's refusal `reason` ("<alias> (<why>)") as part of a wait's cause: the alias as written
+    (screen.normalize would read spill-01 and spill-02 as one host), the rest normalized."""
+    from . import screen
+    alias, sep, why = reason.partition(" (")
+    return alias + sep + screen.normalize(why) if sep else screen.normalize(reason)
+
+
 def spill_wait_event(p, held: str, since: float) -> bool:
     """Tell the coordinator why this process's held-host spill wait has no host, once per cause: a run held for
     the same project-host reason and the same spill refusals (counts and ages aside) joins the cause's open item
@@ -1597,7 +1605,7 @@ def spill_wait_event(p, held: str, since: float) -> bool:
             + ("\n".join(reasons) if reasons else "No per-host refusal was recorded."))
     if len(text) > SPILL_WAIT_TEXT_MAX:   # a hook may print a lot: the item shows in every coordinator prompt
         text = text[:SPILL_WAIT_TEXT_MAX] + f"\n[cut: the reasons were longer than {SPILL_WAIT_TEXT_MAX} characters]"
-    cause = hashlib.sha1("\n".join([screen.normalize(held), *sorted(map(screen.normalize, reasons))])
+    cause = hashlib.sha1("\n".join([screen.normalize(held), *sorted(map(_reason_cause, reasons))])
                          .encode()).hexdigest()[:16]
     ep = f"{queuewait.CHECKS_SPILL}{cause}"
     task = os.environ.get("TTP_TASK") or ""

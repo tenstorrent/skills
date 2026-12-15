@@ -1182,7 +1182,7 @@ def report(by: str, alias: str, condition: str, text: str = "", grace_s: float |
     `escalate`: who the reporting heal check escalates to ("coordinator" takes the user's page).
     With `cleared`, `not_after` removes only a record last reported strictly before that time, checked under
     the same lock as the removal. A missing-wrapper fact (WRAP_MISSING) is kept for any spill host, listed in
-    `ttp machines` or not. Returns whether it was recorded."""
+    `ttp machines` or not. False only for an unknown condition, or another condition on an unlisted machine."""
     now = time.time() if now is None else now
     wrap = condition.startswith(WRAP_MISSING)
     if (condition not in CONDITIONS and not wrap) or (not wrap and alias not in machines.load()):
