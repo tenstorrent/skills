@@ -837,6 +837,12 @@ def main(args: list[str]) -> int:
         return 2
     from . import gitmemo
     gitmemo.forget_repo()   # every later git call names `top` or its scratch repository
+    return _run_tries(host, top, head, env, extra, cmd, mark, wrap, build, spill)
+
+
+def _run_tries(host, top, head, env, extra, cmd, mark, wrap, build, spill) -> int:
+    """Runs the check there: again on a connection of its own when ssh's shared one refuses a session (MUX_BACKOFF_S),
+    and once from the start when ssh ended mid-run; the last failed try is the one environment fault."""
     why, waits, dropped = "", [None, *MUX_BACKOFF_S], False
     while waits:
         try:
