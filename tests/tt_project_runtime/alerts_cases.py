@@ -2988,7 +2988,7 @@ def test_network_outage_sees_real_start_when_probe_verdicts_and_clears_once_they
     stub.write_text("echo 'ssh: connect to host gw.example port 22: Connection timed out' >&2; exit 255\n")
     probe = f"sh {stub}"
     from ttp import netwait
-    monkeypatch.setattr(netwait, "_ssh_config", lambda alias, p=None: {})
+    monkeypatch.setattr(netwait, "_ssh_config", lambda alias, env=None, p=None: {})
     d = Daemon(p.base)
     for i in range(2):
         assert coord.apply(p, [{"type": "task_add", "title": f"device job {i}", "spec": "s",
@@ -3038,7 +3038,7 @@ def test_a_script_file_probe_255_names_the_hosts_of_its_ssh_calls(env, monkeypat
     p = make(env)
     _no_events(p)
     _ssh_255(p)
-    monkeypatch.setattr(netwait, "_ssh_config", lambda alias, p=None: {})
+    monkeypatch.setattr(netwait, "_ssh_config", lambda alias, env=None, p=None: {})
     (p.root / "probe.sh").write_text("for h in box-a; do\n  ssh -o BatchMode=yes $h stat /x 2>/dev/null || exit 255\ndone\n")
     d = dmod.Daemon(p.base)
     assert coord.apply(p, [{"type": "task_add", "title": "device job", "spec": "s", "start_when": "bash probe.sh"}]) == []
@@ -3071,7 +3071,7 @@ def test_a_probe_255_is_a_network_outage_only_when_its_host_does_not_answer(env,
     p = make(env)
     _no_events(p)
     _ssh_255(p, up=up)
-    monkeypatch.setattr(netwait, "_ssh_config", lambda alias, p=None: {})
+    monkeypatch.setattr(netwait, "_ssh_config", lambda alias, env=None, p=None: {})
     probe = "m=$(ssh -o BatchMode=yes box-a stat /x) || exit 255"
     d = dmod.Daemon(p.base)
     assert coord.apply(p, [{"type": "task_add", "title": "device job", "spec": "s", "start_when": probe}]) == []

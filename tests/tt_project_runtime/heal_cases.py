@@ -5203,7 +5203,8 @@ def test_own_host_reads_the_ssh_route_and_never_counts_a_tunnel_proxy_or_other_u
               "as-other": {"hostname": "testhost", "user": "someone-else"},
               "unknown": {}}
     asked: list = []
-    monkeypatch.setattr(netwait, "_ssh_config", lambda a: asked.append(a) or {"port": "22", "user": me, **routes[a]})
+    monkeypatch.setattr(netwait, "_ssh_config",
+                        lambda a, env=None, p=None: asked.append(a) or {"port": "22", "user": me, **routes[a]})
     monkeypatch.setattr(mm, "_local_address", lambda name, timeout: name == "10.9.8.7")
     monkeypatch.setattr(mm, "_OWN", {})
     got = {a: mm.own_host(a, known={}) for a in routes}

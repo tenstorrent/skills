@@ -41941,7 +41941,7 @@ def _net_setup(env, monkeypatch, n=2, probe=NET_PROBE, out=NET_OUT, ssh_config=N
     from ttp import coordinator as coord
     from ttp.daemon import Daemon
     from ttp.db import deferral
-    monkeypatch.setattr(netwait, "_ssh_config", lambda alias: dict((ssh_config or {}).get(alias) or {}))
+    monkeypatch.setattr(netwait, "_ssh_config", lambda alias, env=None, p=None: dict((ssh_config or {}).get(alias) or {}))
     monkeypatch.setattr(netwait, "workstation", lambda cfg=None: workstation)
     p = make(env)
     _no_events(p)
@@ -42012,7 +42012,7 @@ def test_network_outage_classes_loopback_proxyjump_and_proxycommand_routes_as_tu
             "box-g": {"hostname": "box-g.example", "proxyjump": "gw.example"},
             "box-h": {"hostname": "box-h.example", "proxycommand": "nc %h %p"},
             "loop": {"hostname": "box-x.example", "proxyjump": "loop"}}
-    monkeypatch.setattr(netwait, "_ssh_config", lambda alias: dict(conf.get(alias) or {}))
+    monkeypatch.setattr(netwait, "_ssh_config", lambda alias, env=None, p=None: dict(conf.get(alias) or {}))
     for alias in ("box-a", "box-b", "box-c", "box-d", "box-e", "box-f", "127.0.0.1", "localhost"):
         assert netwait.route(alias)["tunnel"], alias
     for alias in ("box-g", "box-h", "gw.example", "loop"):
