@@ -7871,6 +7871,14 @@ class Daemon:
                         self.cfg, state, session.get("model") or "", compactturn.after_answer(self.cfg))):
                     log(self.p, f"coordinator run {r['id']}: compaction fault: {bad}")
             coordsession.save_state(db, state, now)
+            if ok and session.get("mode") in ("new", "resume") and (why := coordsession.stalled(
+                    self.cfg, state, str(r.get("model") or ""), compactturn.after_answer(self.cfg))):
+                later = coordsession.retry_wait(state, now)
+                self.observe("daemon:coord-session",
+                             f"The persistent coordinator session is not being kept down: {why}. "
+                             + (f"Its next compaction try is in {timefmt.dur(later)}." if later else
+                                "It compacts after this answer or the next."),
+                             "normal", whole=True, key="coord-session-compaction-stalled")
             if ok and session.get("mode") in ("new", "resume") and compactturn.due(
                     self.cfg, state, str(r.get("model") or ""), get_provider(self.cfg.get("core_provider") or "claude")):
                 core = self.cfg.get("core_provider") or "claude"

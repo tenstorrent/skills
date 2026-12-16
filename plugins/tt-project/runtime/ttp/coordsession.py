@@ -120,6 +120,9 @@ PROBE_RETRY_S = 600
 RUN_MODELS: dict[str, str] = {}    # model id -> the id the agent runs it as (Provider.long_form), once probed
 LONG_REFUSED: set[str] = set()   # model ids whose "[1m]" form a failed wake was refused on (refuse_long)
 AFTER_TRIES = 2        # a compaction turn between wakes: one try and its one retry
+RETRY_COOLDOWN_S = 1800   # after a failed pair of tries: the wait before the next pair, doubled by each repeat
+RETRY_COOLDOWN_MAX_S = 7200
+STALL_CEILING_SHARE = 0.95   # of ceiling(): a session this large is not being kept down (stalled())
 FAIL_ALERT = 3        # failed resumes within an hour that raise an issue (the wakes still run as sessions)
 REJECT_AFTER = 3      # failed resumes of one session in a row, the agent doing no work in any, that start the next
 # A failed resume's error that says the provider rejected the session id (lost or expired on its side).
@@ -286,7 +289,7 @@ def decide(cfg: dict, state, prefix_key: str, model: str, effort: str, saved, no
         return "new", "session not saved since daemon restart" if restarted else "session not saved"
     if st.get("rerun"):   # a failed resume the provider did not reject (a crash, a lost process): same session
         return "resume", "rerun"
-    if compact_due(cfg, st, model, after_answer) and (not after_answer or (
+    if compact_due(cfg, st, model, after_answer, now) and (not after_answer or (
             not switch and as_float(st.get("context_tokens"), 0) >= ceiling(cfg, st, model))):
         return "resume", "compact"   # the same session compacts in place (agent switch or session_note)
     return "resume", "prompt changed" if changed else "continued"
@@ -461,14 +464,37 @@ def compaction_fault(row: dict, want: int) -> str:
     return f"it left {after} tokens, over the {want} target" if want and after > want else ""
 
 
-def compact_due(cfg: dict, state, model: str = "", after_answer: bool = False) -> bool:
+def retry_wait(state, now: float) -> float:
+    """Seconds until a session whose compaction tries failed may try again (0: it may): RETRY_COOLDOWN_S
+    after the first failed pair, doubled by each repeat up to RETRY_COOLDOWN_MAX_S."""
+    st = state if isinstance(state, dict) else {}
+    pairs = int(as_float(st.get("compact_fails"), 0)) // AFTER_TRIES
+    if pairs < 1:
+        return 0.0
+    wait = min(RETRY_COOLDOWN_S * 2 ** (pairs - 1), RETRY_COOLDOWN_MAX_S)
+    return max(0.0, as_float(st.get("compact_fails_at"), 0) + wait - now)
+
+
+def compact_due(cfg: dict, state, model: str = "", after_answer: bool = False, now: float | None = None) -> bool:
     """Whether the session is over its compaction size (limit(), or a wake-cost shrink request): a
     wake's answer is followed by a compaction in place, or the wake that follows compacts first for an
-    agent with no after-answer turn. After AFTER_TRIES failed tries in a row it waits for a compaction."""
+    agent with no after-answer turn. After a failed pair of tries (AFTER_TRIES) it waits out retry_wait()."""
     st = state if isinstance(state, dict) else {}
-    if as_float(st.get("compact_fails"), 0) >= AFTER_TRIES:
+    if retry_wait(st, time.time() if now is None else now):
         return False
     return as_float(st.get("context_tokens"), 0) >= limit(cfg, st, model, after_answer) or shrink_due(st)
+
+
+def stalled(cfg: dict, state, model: str = "", after_answer: bool = False) -> str:
+    """Why a session is not being kept down, else "": over limit() with a failed compaction pair on
+    record, or within STALL_CEILING_SHARE of ceiling() (the agent's own switch is next)."""
+    st = state if isinstance(state, dict) else {}
+    size, cap, near = int(as_float(st.get("context_tokens"), 0)), limit(cfg, st, model, after_answer), ceiling(cfg, st, model)
+    if size >= max(cap, near * STALL_CEILING_SHARE):
+        return f"{size} tokens, at {STALL_CEILING_SHARE:.0%} of its {near} ceiling"
+    if as_float(st.get("compact_fails"), 0) and size >= cap:
+        return f"{size} tokens, over its {int(cap)} limit after {int(as_float(st.get('compact_fails'), 0))} failed compaction tries"
+    return ""
 
 
 def ceiling(cfg: dict, state, model: str = "") -> int:
@@ -512,14 +538,16 @@ def compacted_after(state, ok: bool, now: float, after: int = 0, session_id: str
     """kv KEY after the harness's compaction turn between wakes (compactturn.py) ended: `after` is
     the history's size right after, when the agent gave it. A success is recorded like the agent's own
     compaction (the next wake leads with restore()); a failure leaves the session as it was and counts
-    its AFTER_TRIES tries."""
+    its AFTER_TRIES tries and when the pair ended (retry_wait())."""
     st = dict(state) if isinstance(state, dict) else {}
     if not ok:
         st["compact_fails"] = int(as_float(st.get("compact_fails"), 0)) + AFTER_TRIES
+        st["compact_fails_at"] = now
         return st
     before = int(as_float(st.get("context_tokens"), 0))
     after = int(after) or int(max(as_float(st.get("base_tokens"), 0), as_float(st.get("compact_floor"), 0)))
     st.pop("compact_fails", None)
+    st.pop("compact_fails_at", None)
     st.pop("restore_tokens", None)
     st.pop("shrink", None)
     st["compactions"] = [*(st.get("compactions") or []), {"at": now, "session": st.get("id") or "", "before": before,
@@ -610,7 +638,7 @@ def record(state, usage, session_id: str, turn: dict, ok: bool, now: float, summ
         st.pop(k, None)
     if mode == "new":   # failed-resume times stay: fail() bounds them to the hour across sessions
         st.update({"started": now, "wakes": 0, "prev": st.get("id") or ""})
-        for k in ("base_tokens", "compact_floor", "restore_tokens", "restore", "compact_fails"):
+        for k in ("base_tokens", "compact_floor", "restore_tokens", "restore", "compact_fails", "compact_fails_at"):
             st.pop(k, None)
     sid = str(getattr(usage, "session_id", "") or session_id or "")
     st.update({"id": sid or st.get("id") or "", "provider": turn.get("provider", ""),
@@ -644,6 +672,7 @@ def record(state, usage, session_id: str, turn: dict, ok: bool, now: float, summ
             st.update({"restore": True, "compact_floor": st["context_tokens"]})
             st.pop("restore_tokens", None)
             st.pop("compact_fails", None)
+            st.pop("compact_fails_at", None)
         # A wake-cost shrink request lasts one wake: it compacted, or the session had too little to free.
         st.pop("shrink", None)
     elif mode == "new" and st["id"]:   # a kept first wake (its cap, its timeout): its rerun resumes it

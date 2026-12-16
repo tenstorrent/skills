@@ -1191,8 +1191,43 @@ def test_coordsession_a_failed_after_answer_compaction_is_retried_once_and_keeps
     assert _cs_compactions_asked(sessions, sid) == 2, "one try and its one retry"
     assert st["id"] == sid and not st.get("compactions") and "restore" not in st
     assert not p.db.kv(coordsession.HISTORY_KEY)
+    seen = []
+    monkeypatch.setattr(d, "observe", lambda source, text, *a, **k: seen.append((source, text, k.get("key"))))
     third, _, _ = wake("third order")   # the session is usable, and no third try follows
     assert third["mode"] == "resume" and _cs_compactions_asked(sessions, sid) == 2
+    assert seen and seen[-1][2] == "coord-session-compaction-stalled" and "next compaction try is in" in seen[-1][1]
+    st = p.db.kv(coordsession.KEY)   # the pair ended long ago: the next answer starts a new one
+    p.db.set_kv(coordsession.KEY, {**st, "compact_fails_at": st["compact_fails_at"] - coordsession.RETRY_COOLDOWN_S})
+    wake("fourth order")
+    assert _cs_compactions_asked(sessions, sid) == 4, "a third and fourth try after the cooldown"
+
+
+def test_coordsession_a_failed_pair_of_tries_is_retried_after_a_growing_cooldown_and_a_stalled_session_alerts():
+    """Two timed-out tries, then wakes growing to 925k: a new pair starts after the cooldown, the next
+    after a longer one (capped), and the session is reported stalled while it stays over its limit."""
+    from ttp import coordsession as cs
+    cfg, at, m = _cs_cfg(), 1000.0, "claude-x[1m]"
+    st = _cs_state(base_tokens=30000, context_tokens=200000)
+    assert not cs.stalled(cfg, st, m, True)
+    st = cs.compacted_after(st, False, at)
+    assert st["compact_fails"] == cs.AFTER_TRIES and st["compact_fails_at"] == at
+    assert "failed compaction tries" in cs.stalled(cfg, st, m, True)
+    for grown in (300000, 600000, 925000):
+        st["context_tokens"] = grown
+        assert not cs.compact_due(cfg, st, m, True, at + cs.RETRY_COOLDOWN_S - 1), "inside the cooldown"
+        assert cs.compact_due(cfg, st, m, True, at + cs.RETRY_COOLDOWN_S), "a third try after it"
+    assert "ceiling" in cs.stalled(cfg, st, m, True)
+    st = cs.compacted_after(st, False, at + 2 * cs.RETRY_COOLDOWN_S)
+    later = at + 2 * cs.RETRY_COOLDOWN_S
+    assert st["compact_fails"] == 2 * cs.AFTER_TRIES
+    assert not cs.compact_due(cfg, st, m, True, later + cs.RETRY_COOLDOWN_S)
+    assert cs.compact_due(cfg, st, m, True, later + 2 * cs.RETRY_COOLDOWN_S)
+    for _ in range(4):
+        st = cs.compacted_after(st, False, later)
+    assert cs.retry_wait(st, later) == cs.RETRY_COOLDOWN_MAX_S, "capped"
+    ok = cs.compacted_after(st, True, later, after=30000)
+    assert "compact_fails_at" not in ok and "compact_fails" not in ok and not cs.retry_wait(ok, later)
+    assert not cs.stalled(cfg, ok, m, True)
 
 
 def test_coordsession_decide_never_compacts_before_the_answer_when_the_provider_compacts_after_it():
@@ -1201,7 +1236,8 @@ def test_coordsession_decide_never_compacts_before_the_answer_when_the_provider_
     assert cs.decide(_cs_cfg(), st, "k1", "m", "high", lambda s: True, 1000.0) == ("resume", "compact")
     assert cs.decide(_cs_cfg(), st, "k1", "m", "high", lambda s: True, 1000.0, after_answer=True) == ("resume", "continued")
     assert cs.compact_due(_cs_cfg(), st) and not cs.compact_due(_cs_cfg(), _cs_state())
-    assert not cs.compact_due(_cs_cfg(), {**st, "compact_fails": cs.AFTER_TRIES}), "a failed pair of tries goes on"
+    failed = {**st, "compact_fails": cs.AFTER_TRIES, "compact_fails_at": time.time()}
+    assert not cs.compact_due(_cs_cfg(), failed), "a failed pair of tries goes on until its cooldown ends"
     assert cs.ceiling(_cs_cfg(), st) >= cs.limit(_cs_cfg(), st) + cs.COMPACT_HEADROOM_TOKENS
 
 
