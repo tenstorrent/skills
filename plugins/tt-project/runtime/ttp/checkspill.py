@@ -319,12 +319,13 @@ LOAD_LINE_KEY = "max_load"   # a host entry's own 1-minute load line (a number, 
 SSH_CONFIG_KEY = "ssh_config"   # a host entry's own ssh config file, for a host the account's ssh config cannot reach
 
 
-def entries_of(v: Any) -> list:
+def entries_of(v: Any, files: bool = True) -> list:
     """A `delivery.checks_spill_hosts` (or checks.spill_hosts) value set by `ttp config`, normalized: a list (or
     a JSON-encoded list) of ssh aliases, each either a string or a table `{"host": "<alias>", "max_runs": N,
     "jobs": N, "max_load": L, "ssh_config": "<path>"}` giving that host its own limits (all optional; positive
     integers, and a positive number for max_load) and the ssh config file every ssh to it reads (ssh_config_of;
-    _config_file). ValueError for
+    _config_file; `files` false, as on a read of the stored list: only a non-empty string, so a file gone bad since
+    keeps only its own host out, untrusted_hosts). ValueError for
     anything else: a scalar or a table is refused, never read as one host; so is an unknown key in an entry."""
     if isinstance(v, str) and v.strip().startswith("["):
         try:
@@ -352,7 +353,8 @@ def entries_of(v: Any) -> list:
             elif extra:
                 bad.append(f"{alias!r}: unknown key(s) {', '.join(map(repr, extra))} (allowed: host, "
                            + ", ".join((*LIMIT_KEYS, LOAD_LINE_KEY, SSH_CONFIG_KEY)) + ")")
-            elif SSH_CONFIG_KEY in x and not _config_file(x[SSH_CONFIG_KEY]):
+            elif SSH_CONFIG_KEY in x and not (_config_file(x[SSH_CONFIG_KEY]) if files
+                                              else isinstance(x[SSH_CONFIG_KEY], str) and x[SSH_CONFIG_KEY].strip()):
                 bad.append(f"{alias!r}: {SSH_CONFIG_KEY} {x[SSH_CONFIG_KEY]!r} is not an existing absolute file of this user "
                            "that only this user may write")
             elif nums:
@@ -386,7 +388,23 @@ def _config_file(path: Any) -> str:
 
 def hosts_of(v: Any) -> list[str]:
     """The ssh aliases of a spill-host list (entries_of), in order: the limits of a table entry left out."""
-    return [e["host"] if isinstance(e, dict) else e for e in entries_of(v)]
+    return [e["host"] if isinstance(e, dict) else e for e in entries_of(v, files=False)]
+
+
+def untrusted_hosts(cfg: dict | None) -> list[str]:
+    """The listed spill hosts (the project's list, then the account's pool) whose entry names an ssh_config that
+    is no longer an absolute file only this user may write (moved, removed or loosened since it was set): left
+    out of every route until it is fixed, never reached without that file."""
+    from . import project
+    out = []
+    for v in (((cfg or {}).get("delivery") or {}).get(KEY) or [],
+              (project.load_account_settings().get("checks") or {}).get("spill_hosts") or []):
+        try:
+            got = entries_of(v, files=False)
+        except ValueError:
+            continue
+        out += [e["host"] for e in got if isinstance(e, dict) and e.get(SSH_CONFIG_KEY) and not _config_file(e[SSH_CONFIG_KEY])]
+    return list(dict.fromkeys(out))
 
 
 def _entry(cfg: dict | None, alias: str) -> dict:
@@ -397,7 +415,7 @@ def _entry(cfg: dict | None, alias: str) -> dict:
              (project.load_account_settings().get("checks") or {}).get("spill_hosts") or []]
     for v in lists:
         try:
-            for e in entries_of(v):
+            for e in entries_of(v, files=False):
                 if isinstance(e, dict) and e["host"] == alias:
                     return e
                 if e == alias:
@@ -418,15 +436,17 @@ def limits(cfg: dict | None, alias: str) -> dict:
 
 def ssh_config_of(cfg: dict | None, alias: str) -> str:
     """The ssh config file spill host `alias`'s entry names (`~` expanded), else "": remotecheck._ssh reads it
-    with -F for every ssh to that host."""
-    return _config_file(_entry(cfg, alias).get(SSH_CONFIG_KEY))
+    with -F for every ssh to that host. Named but gone bad since (untrusted_hosts): still that path, so ssh
+    refuses it rather than reaching the host without it."""
+    named = _entry(cfg, alias).get(SSH_CONFIG_KEY)
+    return os.path.expanduser(named) if isinstance(named, str) and named.strip() else ""
 
 
 def config_pairs(v: Any) -> set[tuple[str, str]]:
     """The (host, ssh_config) pairs of spill host list `v`'s entries that name a config file; empty for a list
     entries_of refuses."""
     try:
-        got = entries_of(v)
+        got = entries_of(v, files=False)
     except ValueError:
         return set()
     return {(e["host"], str(e[SSH_CONFIG_KEY])) for e in got if isinstance(e, dict) and e.get(SSH_CONFIG_KEY)}
@@ -710,9 +730,12 @@ def settable_hosts(v: Any) -> list:
 
 
 def no_spill_lines(cfg: dict | None = None) -> list[str]:
-    """`ttp checks status` lines: the account's ban list, then the listed hosts tagged serving."""
+    """`ttp checks status` lines: the account's ban list, then the listed hosts tagged serving or whose ssh config
+    went bad."""
     return ([f"spill hosts banned for every project ({NO_SPILL_KEY}): {', '.join(b)}"] if (b := no_spill()) else []) + \
-        ([f"spill hosts skipped (tagged serving in the machines list): {', '.join(t)}"] if (t := serving_listed(cfg)) else [])
+        ([f"spill hosts skipped (tagged serving in the machines list): {', '.join(t)}"] if (t := serving_listed(cfg)) else []) + \
+        ([f"spill hosts skipped (their {SSH_CONFIG_KEY} is no longer an absolute file only this user may write): "
+          f"{', '.join(u)}"] if (u := untrusted_hosts(cfg)) else [])
 
 
 def account_hosts() -> list[str]:
@@ -742,7 +765,8 @@ def _listed_hosts(cfg: dict | None) -> list[str]:
         return []
     from . import machines
     known, ban = machines.load(), no_spill()
-    return [h for h in listed if not (ban and banned(h, known, ban)) and not serving(h, known)]
+    bad = untrusted_hosts(cfg)
+    return [h for h in listed if not (ban and banned(h, known, ban)) and not serving(h, known) and h not in bad]
 
 
 def off_list(project_dir: str, alias: str) -> str:

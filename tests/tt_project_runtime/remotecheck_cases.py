@@ -4902,6 +4902,26 @@ def test_only_the_user_adds_or_changes_a_spill_hosts_ssh_config(env, tmp_path, m
     assert p.raw_config()["delivery"]["checks_spill_hosts"][1]["ssh_config"] == str(other)
 
 
+def test_a_spill_hosts_ssh_config_gone_bad_after_it_was_set_keeps_only_that_host_out(env, tmp_path, monkeypatch):
+    """A named ssh_config loosened or removed after it was set leaves only its own host out of the spill hosts (the
+    rest still take checks), named in `ttp checks status`; any ssh to it still reads that path with -F, so ssh
+    refuses it and never reaches the host without it."""
+    from ttp import checkspill, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [], charter=("plain-a", "own-b"))
+    conf = tmp_path / "ssh_config"
+    conf.write_text("Host *\n  StrictHostKeyChecking accept-new\n")
+    conf.chmod(0o600)
+    p.set_config("delivery.checks_spill_hosts", ["plain-a", {"host": "own-b", "ssh_config": str(conf)}])
+    assert checkspill.hosts(p.config()) == ["plain-a", "own-b"] and not checkspill.untrusted_hosts(p.config())
+    for spoil in (lambda: conf.chmod(0o620), conf.unlink):
+        spoil()
+        assert checkspill.hosts(p.config()) == ["plain-a"]
+        assert checkspill.untrusted_hosts(p.config()) == ["own-b"]
+        assert any("own-b" in line and "ssh_config" in line for line in checkspill.no_spill_lines(p.config()))
+        argv = remotecheck._ssh("own-b", "true")
+        assert argv[argv.index("-F") + 1] == str(conf) and "StrictHostKeyChecking=yes" in argv
+
+
 def test_an_excluded_or_banned_spill_host_is_skipped_with_or_without_an_ssh_config(env, tmp_path, monkeypatch):
     """delivery.checks_spill_exclude (a plain alias or a window) and the account's checks.no_spill_hosts match an
     entry by its host name, as they match a plain alias."""
