@@ -28364,7 +28364,25 @@ def test_ttp_checks_makes_a_gone_inherited_tmpdir_and_faults_on_one_it_cannot_ma
     with pytest.raises(SystemExit) as e:
         cli.main(["checks", "--fresh", "--", "true"])
     assert e.value.code == cli.UPGRADE_BUSY and "harness fault" in capsys.readouterr().out
+    assert "harness fault" in (run / "checks.log").read_text(), "the fault line goes to the checks log too"
     assert not (run / "checks.json").exists()
+
+
+def test_a_recorded_pass_with_an_unmakeable_inherited_tmpdir_still_reports_the_pass(env, tmp_path, monkeypatch, capsys):
+    """The inherited TMPDIR is made for commands this machine runs, so a run whose checks a recorded pass
+    already covers reports that pass even when its TMPDIR cannot be made: a reused pass never turns into
+    a harness fault."""
+    from ttp import cli
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    monkeypatch.delenv("TTP_CHECKS_TMP_FD", raising=False)
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp-root"))
+    cli.main(["checks", "--", "true"])
+    assert (tmp_path / "tmp-root").is_dir() and json.loads((run / "checks.json").read_text())["passed"] is True
+    (tmp_path / "file").write_text("x\n")
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "file" / "tmp"))
+    cli.main(["checks", "--", "true"])
+    assert "harness fault" not in capsys.readouterr().out
+    assert json.loads((run / "checks.json").read_text())["passed"] is True
 
 
 def _checks_repo(env, tmp_path, monkeypatch):

@@ -12,7 +12,8 @@ REMOTE_MARK = "/remote/ttp-check."
 def _keep_tempfile_tempdir(monkeypatch):
     """remotecheck.guarded_tmp points tempfile at a run's scratch for the rest of the process, and prefers that
     cached root to TMPDIR: each test starts with none cached and the value it found is back after it, so a later
-    test never gets a removed test folder as its temp root."""
+    test never gets a removed test folder as its temp root. It runs before every test of the file these case
+    files are exec'd into (test_tt_project_runtime.py), not only the ones this file defines."""
     monkeypatch.setattr(tempfile, "tempdir", None)
 
 
@@ -3644,6 +3645,33 @@ def test_a_check_naming_a_path_of_this_machine_never_spills_and_splits_off_to_ru
     assert not checkspill.spillable(push.check_list(["make lint"]) + [suite]), "a suite naming one keeps the run here"
     out = cli._spill_to(push.check_list([test, scan]), "check-host-a")
     assert push.remote_host(out[0]) == "check-host-a" and push.remote_host(out[1]) == "" and push.where(out[1]) == ""
+
+
+def test_the_harness_plan_step_never_spills_and_splits_off_to_run_here_beside_the_spilled_suite(env):
+    """The harness's own check-plan step (`ttp check-plan --purpose harness ...`, the only shape a
+    `purpose: harness` check may take) needs this machine's installed runtime and the change's base
+    env, which no spill host has, so it never spills, not even with `"spill": true`; a cheap unwrapped
+    one splits off to run here while the rest of the run spills."""
+    from ttp import checkspill, cli, push
+    plan = "ttp check-plan --purpose harness --definition-at-head --definition-path checks/harness.json"
+    test = "python3 -m pytest -q tests/"
+    for cmd in (plan, "ttp check-plan --purpose harness --definition-commit " + "1" * 40 + " --definition-path p.json"):
+        assert checkspill.needs_runtime(cmd), cmd
+        c = push.check_list([cmd])[0]
+        assert not checkspill.check_spills(c) and checkspill.stays_here(c), cmd
+    for cmd in (test, "ttp check-plan --purpose candidate --definition-path p.json", "claude plugin validate .",
+                "git diff --check", "true"):
+        assert not checkspill.needs_runtime(cmd), cmd
+    forced = push.check_list([{"run": plan, "spill": True}])[0]
+    assert checkspill.needs_runtime(forced) and not checkspill.check_spills(forced)
+    assert not checkspill.stays_here(forced), "an explicit spill keeps the whole run here, as with any other check"
+    c = push.check_list([test, plan])
+    assert checkspill.spillable(c) and checkspill.here_why(c) == "", "the plan step splits off and the rest spills"
+    assert checkspill.why_here(c[1]) == \
+        "it runs the harness's own check-plan, which needs this machine's runtime and the change's base"
+    out = cli._spill_to(push.check_list([test, plan]), "check-host-a")
+    assert push.remote_host(out[0]) == "check-host-a" and push.remote_host(out[1]) == "" \
+        and push.where(out[1]) == ""
 
 
 @pytest.mark.needs_forked_runner
@@ -8383,8 +8411,9 @@ def test_held_host_spill_item_leaves_only_dead_runs_and_retires_with_the_last(en
 
 def test_held_host_spill_wait_under_a_daemon_mute_wakes_nobody_and_keeps_its_escalation(env, monkeypatch):
     """An active `daemon` observation_mute covering the item's text records a new item for the cause muted (no
-    must-act wake). While even one run waits, the daemon's sweep counts the item on the mute, so its
-    escalate_after_h fires; once the mute ends, the sweep queues the item and the coordinator is woken once."""
+    must-act wake). While even one run waits, the daemon's sweep keeps the item's mute clock running without
+    counting another sighting, so its escalate_after_h fires; once the mute ends, the sweep queues the item
+    and the coordinator is woken once."""
     from ttp import checkspill, mustact, queuewait, screen
     p = make(env)
     held = "a live realtime stream holds the project host"
@@ -8396,7 +8425,8 @@ def test_held_host_spill_wait_under_a_daemon_mute_wakes_nobody_and_keeps_its_esc
     assert [s for s, _ in _spill_items(p)] == ["muted"] and mustact.events(p.db) == []
     now[0] += 3600
     queuewait.sweep_dead_checks(p.db)
-    assert [s for s, _ in _spill_items(p)] == ["muted"] and screen.mutes(p.db, now[0])[0]["count"] == 2
+    assert [s for s, _ in _spill_items(p)] == ["muted"] and screen.mutes(p.db, now[0])[0]["count"] == 1, \
+        "the sweep rechecks the item without counting it: only its raising counted"
     assert p.db.one("SELECT id FROM events WHERE kind='observation' AND severity='high' AND text LIKE ?",
                     (f"%{screen.MUTE_PERSISTS}%",)), "the mute's escalation fires for one long wait"
     assert not checkspill.spill_wait_event(p, held, now[0] - 200)

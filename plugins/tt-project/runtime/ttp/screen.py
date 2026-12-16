@@ -842,9 +842,11 @@ def clip_match(match: str, n: int = 40) -> str:
 
 
 def count_muted(db: DB, source: str, text: str, severity: str, now: float | None = None,
-                whole: bool = False, key: str | None = None) -> dict | None:
+                whole: bool = False, key: str | None = None, count: bool = True) -> dict | None:
     """The active mute covering this observation, after counting it there and tracking how long each
-    of its conditions has persisted; None when none does."""
+    of its conditions has persisted; None when none does. `count` False only asks whether a mute
+    still covers: its conditions' clocks keep running, but no sighting is counted (a held item a
+    sweep rechecks, not a new observation)."""
     now = time.time() if now is None else now
     rank, low = SEVERITY_RANK.get(severity, 1), text.lower()
     if not db.kv(MUTES_KEY):
@@ -854,8 +856,9 @@ def count_muted(db: DB, source: str, text: str, severity: str, now: float | None
         for m in active:
             if (float(m["until"]) > now and m["source"].lower() == source.lower() and m["match"].lower() in low
                     and rank < SEVERITY_RANK[m["below"]]):
-                m["count"], m["last_at"] = int(m["count"]) + 1, now
-                throughmute.tally(m, now)
+                if count:
+                    m["count"], m["last_at"] = int(m["count"]) + 1, now
+                    throughmute.tally(m, now)
                 _track(db, m, source, text, now, whole, key)
                 db.set_kv(MUTES_KEY, active)
                 return m

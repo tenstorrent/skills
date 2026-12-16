@@ -125,6 +125,9 @@ its sign-in.
 A check whose command names a path of this machine (host_path: an absolute, `~` or `$HOME` path outside
 the system folders, such as a project's own harness scripts) cannot run on a spill host, which
 gets a copy of the commit only, so it never spills either; it splits off to run here the same way.
+The harness's own check-plan step (needs_runtime: `ttp check-plan --purpose harness ...`) needs the
+runtime installed here and the change's base env, which no spill host has, so it never spills either,
+not even with `"spill": true`; it splits off the same way.
 """
 from __future__ import annotations
 
@@ -1246,6 +1249,8 @@ def check_spills(c: Any, cfg: dict | None = None) -> bool:
         return False
     if host_path(c):   # `"spill": true` cannot make a path of this machine exist there
         return False
+    if needs_runtime(c):   # nor can it install the runtime the plan step runs
+        return False
     try:
         remote_wrap = push.spill_wrap_of(c, cfg)
     except ValueError:
@@ -1274,6 +1279,8 @@ def why_here(c: Any, cfg: dict | None = None) -> str:
     if host_path(c):
         return ("it names a path of this machine (outside the system folders), which a spill host, "
                 "given a copy of the commit only, lacks")
+    if needs_runtime(c):
+        return "it runs the harness's own check-plan, which needs this machine's runtime and the change's base"
     if check_spills(c, cfg):
         return ""
     return "it runs behind a wrapper that has no spill wrapper (checks.spill_wrap_cmd) for spill hosts"
@@ -1350,10 +1357,19 @@ def host_path(c: Any) -> bool:
     return False
 
 
+def needs_runtime(c: Any) -> bool:
+    """Whether check `c` is the harness's own check-plan step (`ttp check-plan --purpose harness ...`,
+    the exact shape push.harness_plan_problem allows): it needs the runtime installed on this machine
+    and the change's base env (TTP_CHECK_BASE), which no spill host has, so it never spills."""
+    from . import push
+    return not push.harness_plan_problem(str(c))
+
+
 def stays_here(c: Any, cfg: dict | None = None) -> bool:
     """Whether check `c` runs on this machine while the rest of its run spills: it may not spill only because
-    it says `"host": "local"`, runs an agent CLI (needs_cli), reads commits with git (needs_history) or names a path of
-    this machine (host_path), and it is cheap enough to run beside the
+    it says `"host": "local"`, runs an agent CLI (needs_cli), reads commits with git (needs_history), names
+    a path of this machine (host_path) or is the plan step itself (needs_runtime), and it is cheap enough
+    to run beside the
     spilled part without a checks slot here (no test suite or build: checklane.run_class), unwrapped and in a
     clean checkout."""
     from . import checklane, cleantree, push
@@ -1361,7 +1377,7 @@ def stays_here(c: Any, cfg: dict | None = None) -> bool:
             or cleantree.authoring(c) or getattr(c, "wrap", ()):
         return False
     if getattr(c, "host", "") != remotecheck.LOCAL and not needs_cli(c) and not needs_history(c) \
-            and not host_path(c):
+            and not host_path(c) and not needs_runtime(c):
         return False
     return checklane.run_class([c], cfg) != checklane.SUITE
 
@@ -1604,7 +1620,7 @@ def spill_wait_cause(held: str) -> str:
 def spill_wait_event(p, held: str, since: float) -> bool:
     """Tell the coordinator why this process's held-host spill wait has no host, once per cause
     (spill_wait_cause): a run joins the cause's open item as another waiting run, and a new item an active
-    `daemon` observation_mute covers is recorded muted (queuewait.hold_muted_checks_spill keeps counting it).
+    `daemon` observation_mute covers is recorded muted (queuewait.hold_muted_checks_spill keeps its mute clock running).
     Whether it queued a new item; never stop the checks."""
     from . import locks, obligations, queuewait, screen
     reasons = LAST_SKIPPED   # pick already put the project hook's text first

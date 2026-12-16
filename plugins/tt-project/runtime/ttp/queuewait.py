@@ -637,8 +637,9 @@ def sweep_dead_checks(db) -> None:
 
 
 def hold_muted_checks_spill(db, now: float | None = None) -> None:
-    """Count each muted held-host spill item some run still waits on toward the `daemon` mute covering it, so
-    the mute's escalate_after_h runs while the wait lasts; once no mute covers it, the item is queued (a wake)."""
+    """Keep the clock of the `daemon` mute covering each muted held-host spill item some run still
+    waits on running toward its escalate_after_h, counting no sighting: the sweep only rechecks an
+    item spill_wait_event already counted. Once no mute covers it, the item is queued (a wake)."""
     from . import screen
     now = time.time() if now is None else now
     for ev in db.q("SELECT id, text, data FROM events WHERE kind=? AND status='muted' AND data LIKE ? AND data LIKE ?",
@@ -647,7 +648,7 @@ def hold_muted_checks_spill(db, now: float | None = None) -> None:
             ep = json.loads(ev["data"])["must_act"]["episode"]
         except (ValueError, KeyError, TypeError):
             continue
-        if not screen.count_muted(db, "daemon", ev["text"], "normal", now, key=ep):
+        if not screen.count_muted(db, "daemon", ev["text"], "normal", now, key=ep, count=False):
             db.x("UPDATE events SET status='queued' WHERE id=? AND status='muted'", (ev["id"],))
 
 
