@@ -438,10 +438,13 @@ def awaiting_turn(db, cfg: dict | None, read=()) -> bool:
     """An urgent message no turn has read yet, acknowledged or not (one that came in during the turn waits
     for the tick): a compaction after an answer is delayed for it. `read`: message ids the turn that just
     ended read (not yet marked handled)."""
-    if not config(cfg).get("enabled", True):
+    c = config(cfg)
+    if not c.get("enabled", True):
         return False
-    rows = [m for m in db.q("SELECT id, text, context FROM messages WHERE direction='in' AND handled=0")
-            if m["id"] not in set(read)]
+    recs, now = records(db), time.time()
+    rows = [m for m in db.q("SELECT id, ts, text, context FROM messages WHERE direction='in' AND handled=0")
+            if m["id"] not in set(read)
+            and (str(m["id"]) in recs or now - float(m["ts"]) <= float(c["stale_s"]))]
     return bool(first(db, cfg, rows)[1])
 
 

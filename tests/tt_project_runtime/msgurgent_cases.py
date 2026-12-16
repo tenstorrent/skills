@@ -168,6 +168,8 @@ def test_a_backlog_older_than_the_stale_window_is_not_acked(env):
     now = time.time()
     _urg_inbound(p, "urgent: old news", ts=now - 3600)
     assert msgurgent.tick(p, p.config(), now=now) == [] and not _urg_outs(p)
+    assert not msgurgent.awaiting_turn(p.db, p.config())
+    assert not msgurgent.next_turn_due(p.db, p.config())
 
 
 def test_ttp_say_urgent_marks_the_message(env, monkeypatch, capsys):
@@ -1009,6 +1011,22 @@ def test_urgent_ack_now_leaves_the_ack_to_the_tick_while_a_tick_pass_holds_the_r
     assert len(p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")) == 1
 
 
+def _hold_compaction_thread(monkeypatch):
+    """Capture the compaction thread so a test controls where cancellation interleaves."""
+    from ttp import compactturn
+    held = []
+
+    class HeldThread:
+        def __init__(self, target, **_kwargs):
+            self.target = target
+
+        def start(self):
+            held.append(self)
+
+    monkeypatch.setattr(compactturn.threading, "Thread", HeldThread)
+    return held
+
+
 def _urg_compaction(env, monkeypatch, p, wakes, child="import time; time.sleep(60)"):
     """A session compaction after an answer under way in the background; its child defaults to sleeping
     until killed. Returns the list `compactturn._record` is called with."""
@@ -1060,6 +1078,62 @@ def test_urgent_a_compaction_finishing_as_it_is_cancelled_records_its_boundary(e
     assert cancelled == [True]
     assert recorded == [True], "the successful boundary was discarded by its concurrent cancellation"
     assert wakes and not cacherefresh.in_flight()
+
+
+def test_urgent_a_compaction_killed_after_writing_its_boundary_records_it(env, monkeypatch):
+    """A boundary already written is a successful compaction even when cancellation kills the child."""
+    from ttp import compactturn
+    p = _urgent_project(env)
+    marker = Path(env["tmp"]) / "boundary-written"
+    child = ('import json, time; from pathlib import Path; '
+             'print(json.dumps({"type": "system", "subtype": "compact_boundary", '
+             '"compact_metadata": {"post_tokens": 12}}), flush=True); '
+             f'Path({str(marker)!r}).touch(); time.sleep(60)')
+    recorded = _urg_compaction(env, monkeypatch, p, [], child=child)
+    deadline = time.monotonic() + 5
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert marker.exists(), "the child did not write its boundary"
+    assert compactturn.cancel_running()
+    assert recorded == [True], "the boundary written before the kill was discarded"
+
+
+def test_urgent_a_compaction_cancelled_before_its_child_starts_spawns_none(env, monkeypatch):
+    from ttp import cacherefresh, compactturn
+    p = _urgent_project(env)
+    held = _hold_compaction_thread(monkeypatch)
+    monkeypatch.setattr(compactturn, "CANCEL_WAIT_S", 0)
+
+    def no_child(*_args, **_kwargs):
+        raise AssertionError("a cancelled compaction spawned a child")
+
+    monkeypatch.setattr(compactturn.subprocess, "Popen", no_child)
+    wakes = []
+    recorded = _urg_compaction(env, monkeypatch, p, wakes)
+    assert compactturn.cancel_running()
+    held[0].target()
+    assert recorded == [] and not cacherefresh.in_flight() and wakes
+
+
+def test_urgent_a_compaction_cancelled_before_its_child_is_published_kills_it(env, monkeypatch):
+    from ttp import cacherefresh, compactturn
+    p = _urgent_project(env)
+    held = _hold_compaction_thread(monkeypatch)
+    monkeypatch.setattr(compactturn, "CANCEL_WAIT_S", 0)
+    real_popen = compactturn.subprocess.Popen
+    children = []
+
+    def spawn_then_cancel(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        children.append(proc)
+        assert compactturn.cancel_running()
+        return proc
+
+    monkeypatch.setattr(compactturn.subprocess, "Popen", spawn_then_cancel)
+    recorded = _urg_compaction(env, monkeypatch, p, [])
+    held[0].target()
+    assert len(children) == 1 and children[0].poll() is not None
+    assert recorded == [] and not cacherefresh.in_flight()
 
 
 def test_urgent_message_cancels_a_running_compaction_and_its_turn_starts_in_the_same_pass(env, monkeypatch):

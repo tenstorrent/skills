@@ -117,7 +117,8 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
                 began = time.time() - CLOCK_SLACK_S
                 try:
                     proc = _run_compaction(h, argv, prompt, cwd, cacherefresh._refresh_env(cfg, recorded_env))
-                    post = prov.compact_result(proc.stdout, sid, began, recorded_env) if proc.returncode == 0 else None
+                    post = (prov.compact_result(proc.stdout, sid, began, recorded_env)
+                            if proc.returncode == 0 or h["cancelled"] else None)
                     if h["cancelled"] and post is None:
                         raise _Cancelled()
                 except _Cancelled:
