@@ -467,6 +467,23 @@ def test_readers_reserved_in_turn_each_pass_their_own_probe_and_wake_and_take_th
     assert locks.reserved_by(mark) == f"task #{readers[0]}"
 
 
+def test_a_probe_that_calls_gh_runs_as_its_own_task_so_a_refused_queued_write_reaches_it(env, monkeypatch):
+    """A wait probe that reads a PR through gh carries its task's id, as a lock probe does, and is not shared
+    with another task's run of the same command: the bridge tells the task its refused write on that read."""
+    from ttp import daemon as dmod, probespawn
+    p = make(env)
+    seen = []
+    monkeypatch.setattr(probespawn, "Pending", lambda cmd, cwd, env: seen.append((cmd, env.get("TTP_TASK"))) or object())
+    probe = "gh pr view 3 --repo acme/widgets --json state | grep -q CLOSED"
+    tids = [_due_waiting_task(p, probe) for _ in range(2)]
+    d = dmod.Daemon(p.base)
+    for t in tids:
+        d._start_probe(t, probe, time.time())
+    assert [t for _, t in seen] == [str(t) for t in tids], seen
+    d._start_probe(tids[0], "test -e nothing-here || exit 1", time.time())
+    assert seen[-1][1] is None, "a probe with no gh or lock call stays shareable"
+
+
 def test_a_multi_lock_passes_only_its_own_tasks_reservations_all_or_nothing(env, tmp_path):
     from ttp import locks, shared
     p = make(env)
