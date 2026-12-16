@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from . import billing, redact
+from .util import task_labels
 
 SCHEMA_VERSION = 1
 STUCK_STATUSES = "('blocked','waiting','review')"   # task statuses a stuck episode spans (tasks.stuck_since)
@@ -1635,12 +1636,8 @@ def pin_of(task: dict | None) -> dict:
 def continues_id(task: dict) -> int | None:
     """The task this one continues (from its `continues:<id>` label), or None. A dict without a
     `labels` key (a coordinator draft review) has none."""
-    try:
-        labels = json.loads(task.get("labels") or "[]")
-    except ValueError:
-        return None
-    for lb in labels if isinstance(labels, list) else []:
-        if isinstance(lb, str) and lb.startswith("continues:") and lb[10:].isdigit():
+    for lb in task_labels(task):
+        if lb.startswith("continues:") and lb[10:].isdigit():
             return int(lb[10:])
     return None
 

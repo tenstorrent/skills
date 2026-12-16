@@ -437,6 +437,18 @@ def test_a_dedupe_on_the_users_turn_is_no_withdrawal_unless_it_cites_or_quotes_t
     assert coord._withdrawn(p.db, dup, False, "duplicate", messages=[said]) is False
 
 
+def test_forgetting_an_entry_with_a_cite_of_older_user_messages_is_no_withdrawal(env):
+    from ttp import coordinator as coord, echoes
+    p = make(env)
+    older = _echo_said(p, "Hold deploys during the quiet-window.")   # where the rule came from
+    __import__("time").sleep(0.01)
+    own = p.add_memory("Hold deploys during the `quiet-window` each Friday.", kind="decision")
+    p.db.set_kv(echoes.RETIRED_KEY, [])
+    assert coord.apply(p, [{"type": "memory_forget", "name": own.stem,
+                            "why": f"replaced by the charter item (user msg #{older})"}]) == []
+    assert not [r for r in echoes.records(p) if r["kind"] == echoes.WITHDRAWN]
+
+
 def test_a_coordinator_refile_is_advisory_but_a_cited_user_withdrawal_stays_a_fix(env):
     from ttp import coordinator as coord, echoes
     p = make(env)

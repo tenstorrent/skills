@@ -25403,6 +25403,45 @@ def test_blocker_sweep_skips_a_fleet_hold_this_project_checks_while_its_probe_sa
     assert eid, "a broken probe needs a turn"
 
 
+def test_continues_id_accepts_labels_already_decoded_from_an_update():
+    from ttp.db import continues_id
+    labels = ["other", "continues:3"]
+    assert continues_id({"labels": json.dumps(labels)}) == 3
+    assert continues_id({"labels": labels}) == 3
+
+
+@pytest.mark.parametrize("change", [{"resources": ["box-b"]}, {"start_after": "2h"}])
+def test_task_update_with_spec_and_labels_change_accepts_decoded_labels(env, change):
+    from ttp import coordinator as coord
+    p = make(env)
+    p.set_config("delivery.push_branch", "dev-x")
+    p.set_config("delivery.code_tasks_may_push", True)
+    p.set_config("delivery.own_push", "on")
+    tid = p.db.add_task("plain", "Fix it.", kind="code", labels=["continues:3"])
+    before = time.time()
+    assert coord.apply(p, [{"type": "task_update", "id": tid, "spec": "Fix it completely.", **change}]) == []
+    task = p.db.task(tid)
+    assert task["spec"].endswith("## Update\nFix it completely.")
+    labels = json.loads(task["labels"])
+    assert "continues:3" in labels
+    if "resources" in change:
+        assert "resource:box-b" in labels
+    else:
+        assert task["not_before"] >= before + 7100
+
+
+def test_task_update_with_spec_and_resources_reads_a_decoded_branch_label(env):
+    from ttp import coordinator as coord
+    p = make(env)
+    p.set_config("delivery.push_branch", "dev-x")
+    p.set_config("delivery.code_tasks_may_push", True)
+    p.set_config("delivery.own_push", "on")
+    tid = p.db.add_task("plain", "Fix it.", kind="code", labels=["pr_branch:dev-x"])
+    assert coord.apply(p, [{"type": "task_update", "id": tid, "resources": ["box-b"],
+                            "spec": "Landing step: land it after review."}]) == []
+    assert not any("reads no landing step" in n for n in p.db.kv(coord.NOTES_KEY, []))
+
+
 def test_task_add_and_update_note_a_landing_step_ttp_push_does_not_read(env):
     """A code task told to land its own branch whose spec opens a landing step that `ttp push` reads as
     none gets a note at once; a step that reads, or own pushes off (nothing is refused), gets none."""

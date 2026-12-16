@@ -3941,7 +3941,10 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                      f"cancel it and task_add a code task with continues={task['id']}")
                     if hit := settled.turn_note(p, spec, f"task_update: #{task['id']}"):
                         notes.append(hit)
-                    notes.extend(_landing_note(p, cfg, {**task, **upd}, f"task_update: #{task['id']}"))
+                    landing = {**task, **upd}
+                    if isinstance(landing.get("labels"), list):
+                        landing["labels"] = json.dumps(landing["labels"])
+                    notes.extend(_landing_note(p, cfg, landing, f"task_update: #{task['id']}"))
                     if urgent.new_line(task["spec"], upd["spec"]):   # dated, so a stale one shows its age
                         upd["labels"] = urgent.dated(upd.get("labels", json.loads(task["labels"] or "[]")), time.time())
                     # A `pr_branch:` line it appends sets the branch as the field does: its label follows,
@@ -9093,6 +9096,7 @@ def _users_withdrawal(p: Project, name: str, user_turn: bool, why: str | None,
     stem = Path(name.strip().strip("[]")).stem
     entry = next((e for e in p._memory_entries() if e["name"] == stem), None) if stem else None
     return entry if entry and _withdrawn(p.db, entry["body"], user_turn, why, messages=messages,
+                                         since=_stamp_ts(entry["created"]),
                                          inferred=not _is_own_decision(entry)) else None
 
 
