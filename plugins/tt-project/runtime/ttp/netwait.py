@@ -69,8 +69,11 @@ DEBOUNCE_S = 600.0
 TUNNEL_PAGE_S = 3600.0         # a tunnel route's outage stays a low feed line this long
 UNREACHABLE_RC = 255           # ssh: the host could not be reached
 HOSTS_MAX = 4
-_OUT_HOST = re.compile(r"(?:connect to host|resolve hostname|[Cc]onnection to|connection to host) "
+_OUT_HOST = re.compile(r"(?:connect to host|resolve hostname|[Cc]onnection to|connection to host|ssh to(?= [A-Za-z0-9_.\-]+ failed)) "
                        r"([A-Za-z0-9_.\-]+)")
+_NOT_A_CALL = re.compile(r"\s*(#|echo\b|printf\b)")   # a script line that only prints or comments
+_COMMENT = re.compile(r"\s#.*")
+_FOR_LIST = re.compile(r"^\s*for\s+(\w+)\s+in\s+([^;#\n]+)", re.M)
 _SSH_ARG_OPTS = set("BbcDEeFIiJLlmOoPpQRSWw")   # ssh options that take a value
 _SUBST = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=)?(?:\$\(|`)+")   # `x=$(`, `$(` or a backtick before ssh
 REACH_THREADS = 32             # hosts checked at once in one reach() pass
@@ -119,9 +122,7 @@ def _ssh_target(words: list[str]) -> str:
     return ""
 
 
-def hosts(probe: str, output: str = "") -> list[str]:
-    """The hosts an unreachable probe names: its ssh target or `--host` alias, else those in ssh's own
-    error (which shows the address it resolved)."""
+def _ssh_targets(probe: str) -> list[str]:
     try:
         words = shlex.split(str(probe or ""))
     except ValueError:
@@ -138,6 +139,30 @@ def hosts(probe: str, output: str = "") -> list[str]:
             continue
         if target and target not in out:
             out.append(target)
+    return out
+
+
+def _script_hosts(probe: str, cwd: str | None) -> list[str]:
+    """The hosts of the script files a probe runs (hook._scripts: `bash x.sh`, `sh x.sh`): their ssh targets, a
+    `$x` target read through the script's `for x in a b` list. No `cwd`, missing or unreadable: none."""
+    from . import hook
+    out = []
+    for f in hook._scripts(hook._all_segments(str(probe or "")), cwd) if cwd else []:
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        loops = {v: [x for x in items.split() if re.fullmatch(r"[\w.@\-]+", x)] for v, items in _FOR_LIST.findall(text)}
+        for target in (t for line in text.splitlines() if not _NOT_A_CALL.match(line) for t in _ssh_targets(_COMMENT.sub("", line))):
+            var = re.fullmatch(r"\$\{?(\w+)\}?", target)
+            out += loops.get(var.group(1), []) if var else [target]
+    return out
+
+
+def hosts(probe: str, output: str = "", cwd: str | None = None) -> list[str]:
+    """The hosts an unreachable probe names: its ssh target or `--host` alias (also in a script file it runs
+    with bash or sh, found from `cwd`), else those in ssh's own error (which shows the address it resolved)."""
+    out = list(dict.fromkeys([*_ssh_targets(probe), *_script_hosts(probe, cwd)]))
     return out or list(dict.fromkeys(_OUT_HOST.findall(output or "")))
 
 
@@ -199,13 +224,13 @@ def reach(aliases: list[str], env: dict | None = None, details: dict | None = No
         return dict(zip(names, ex.map(lambda h: answers(h, env, details[h]), names)))
 
 
-def confirm(probe: str, output: str = "", answered=None) -> str:
+def confirm(probe: str, output: str = "", answered=None, cwd: str | None = None) -> str:
     """Why a probe's exit 255 is not ssh's own ("" when every host it names is unreachable; AGENT_WHY,
     "not yet", when the ssh agent here is locked or waiting): it names
     no ssh host, or this machine itself (own: it is up), or one answers, so its own remote command
     failed, or ssh says a name it needs does not exist (sshfail.unresolved). `answered(alias)` checks
     one host."""
-    names = hosts(probe, output)[:HOSTS_MAX]
+    names = hosts(probe, output, cwd)[:HOSTS_MAX]
     self_ = [h for h in names if own(h)]
     if self_:   # ssh from this machine to itself failed: it is up, the probe's route is what is broken
         return (f"exit 255 from ssh to {', '.join(self_)}, this machine itself, which is up: check it here "

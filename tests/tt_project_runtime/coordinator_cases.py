@@ -25472,3 +25472,21 @@ def test_task_add_and_update_note_a_landing_step_ttp_push_does_not_read(env):
     p.set_config("delivery.code_tasks_may_push", True)
     p.set_config("delivery.own_push", "off")
     assert coord._landing_note(p, p.config(), task, "x") == []
+
+
+def test_an_end_when_255_from_a_script_file_names_the_hosts_it_runs_ssh_to(env, monkeypatch):
+    """`bash <file>` whose script runs ssh over a `for` list of aliases stays a network wait while those hosts
+    are silent; an unreadable script names no host, as before."""
+    p = make(env)
+    from ttp import coordinator as coord, netwait, pauseends
+    asked = []
+    monkeypatch.setattr(netwait, "answers", lambda h, env=None, detail=None: asked.append(h) or False)
+    (p.root / "probe.sh").write_text("ssh() { return 255; }\n# ssh into commentbox\nfor h in boxa boxb; do\n  echo ssh to $h failed\n  ssh -o BatchMode=yes $h true || exit 255  # ssh needs the agent\ndone\n")
+    assert coord.apply(p, [{"type": "resource_pause", "resource": "board", "paused": True,
+                            "end_when": "bash probe.sh; exit 255", "reason": "flaky"}]) == []
+    pe = pauseends.PauseEnds(p)
+    assert _settle_end_probes(pe, time.time()) == [] and sorted(asked) == ["boxa", "boxb"]
+    assert not p.db.one("SELECT id FROM events WHERE kind='pause_end_due'")
+    assert netwait.hosts("bash missing.sh", cwd=str(p.root)) == []
+    assert netwait.hosts("bash missing.sh", "ssh to boxc failed", cwd=str(p.root)) == ["boxc"]
+    assert netwait.hosts("bash missing.sh", "could not ssh to the gateway", cwd=str(p.root)) == []

@@ -3032,6 +3032,33 @@ def test_network_outage_sees_real_start_when_probe_verdicts_and_clears_once_they
     assert len(p.db.q("SELECT id FROM messages WHERE kind='resolved' AND ref='network:unreachable'")) == 1
 
 
+def test_a_script_file_probe_255_names_the_hosts_of_its_ssh_calls(env, monkeypatch):
+    """A `bash <file>` probe that exits 255 from its script's ssh calls names those hosts in the network alert."""
+    from ttp import alerts, coordinator as coord, daemon as dmod, netwait
+    p = make(env)
+    _no_events(p)
+    _ssh_255(p)
+    monkeypatch.setattr(netwait, "_ssh_config", lambda alias: {})
+    (p.root / "probe.sh").write_text("for h in box-a; do\n  ssh -o BatchMode=yes $h stat /x 2>/dev/null || exit 255\ndone\n")
+    d = dmod.Daemon(p.base)
+    assert coord.apply(p, [{"type": "task_add", "title": "device job", "spec": "s", "start_when": "bash probe.sh"}]) == []
+    tid = _added(p, "device job")
+    clock = {"now": time.time()}
+    monkeypatch.setattr(time, "time", lambda: clock["now"])
+    at = start = clock["now"]
+    while at < start + 1200:
+        clock["now"] = at
+        d.probe_waiting()
+        for proc, _, _ in list(d._probes.values()):
+            proc.wait(timeout=30)
+        d.probe_waiting()
+        d._net_checked = 0.0
+        d.check_unreachable()
+        alerts.sweep(p.db, at)
+        at += dmod.PROBE_EVERY_S + 20
+    sent = p.db.q("SELECT * FROM messages WHERE kind='alert' AND ref='network:unreachable'")
+    assert len(sent) == 1 and "box-a" in sent[0]["text"] and not _events(p, tid, "deferral_probe_broken"), sent
+
 
 @pytest.mark.parametrize("up", [True, False])
 def test_a_probe_255_is_a_network_outage_only_when_its_host_does_not_answer(env, monkeypatch, up):

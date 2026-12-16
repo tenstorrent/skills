@@ -13486,7 +13486,7 @@ class Daemon:
             if probe and got and got[0] == netwait.UNREACHABLE_RC and got[2] == probe \
                     and now - got[1] <= 3 * PROBE_EVERY_S:
                 out = self._probe_out.get(t["id"])
-                unreachable.append((t["id"], netwait.hosts(probe, out[0] if out and out[2] == probe else "")))
+                unreachable.append((t["id"], netwait.hosts(probe, out[0] if out and out[2] == probe else "", str(self.p.root))))
             elif not when and (t["not_before"] or 0) <= now:
                 ready.append(t)
         for t in ready if unreachable else []:   # dispatch's checks only while a probe says unreachable
@@ -13525,7 +13525,7 @@ class Daemon:
             if probe and got and isinstance(got[0], int) and got[0] != netwait.UNREACHABLE_RC \
                     and got[2] == probe and got[1] >= since and now - got[1] <= 3 * PROBE_EVERY_S \
                     and not (out and out[2] == probe and netwait.ssh_failed(out[0])):
-                answering += netwait.hosts(probe)
+                answering += netwait.hosts(probe, cwd=str(self.p.root))
         try:
             for r, spec in heal.checks(self.p.db):
                 s = heal.state(self.p.db, r["name"])
@@ -17793,7 +17793,7 @@ class Daemon:
                     log(self.p, f"task {tid}: ssh agent failure not noted: {type(e).__name__}: {e}")
         # Every 255's hosts at once: in an outage the tick waits out one ssh timeout, not one per probe.
         self._check_hosts([h for _, proc, probe, rc in done if rc == netwait.UNREACHABLE_RC
-                           for h in netwait.hosts(probe, outs[id(proc)])[:netwait.HOSTS_MAX]], now)
+                           for h in netwait.hosts(probe, outs[id(proc)], str(self.p.root))[:netwait.HOSTS_MAX]], now)
         self._end_down_episodes()
         # Each verdict can finish a task (and review it), so the loop keeps its place: past the step's
         # budget the rest wait, texts and all, for the next tick, which handles them first.
@@ -18084,7 +18084,7 @@ class Daemon:
         """A probe's 255 means "host unreachable" only when it is ssh's own: each host it names is
         checked (netwait.confirm). One that names none, or whose host answers, failed its own remote
         command: why it is broken, which takes the broken-probe path, never the network outage."""
-        why = netwait.confirm(probe, out, lambda h: self._host_answers(h, now))
+        why = netwait.confirm(probe, out, lambda h: self._host_answers(h, now), str(self.p.root))
         if why == netwait.AGENT_WHY:   # the agent here, not the host: "not yet", noted once per episode
             try:
                 sshagent.seen(self, f"task #{tid}'s probe", out, now)
@@ -18120,14 +18120,14 @@ class Daemon:
             if rc != netwait.UNREACHABLE_RC:
                 self._down_n.pop(tid, None)
                 if rc is not None and downwait.episodes(self.p.db):
-                    for h in netwait.hosts(probe)[:netwait.HOSTS_MAX]:
+                    for h in netwait.hosts(probe, cwd=str(self.p.root))[:netwait.HOSTS_MAX]:
                         alias = h.rsplit("@", 1)[-1]
                         if downwait.clear(self.p.db, alias):
                             log(self.p, f"machine {alias}: answers again (task {tid}'s probe); its down episode ended")
                 return
             self._down_n[tid] = self._down_n.get(tid, 0) + 1
             known = machines.load()
-            down = [a for h in netwait.hosts(probe, out)[:netwait.HOSTS_MAX]
+            down = [a for h in netwait.hosts(probe, out, str(self.p.root))[:netwait.HOSTS_MAX]
                     if (a := downwait.machine_of(h, known)) and not self._host_up.get(h, (True, 0))[0]
                     and not netwait.own(h)]   # ssh to this machine itself failing never makes it down
             if not down:
