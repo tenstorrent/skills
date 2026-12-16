@@ -855,10 +855,9 @@ def _git_out(cwd: str | None, *args: str) -> str:
 
 def candidate_record(rec: object) -> bool:
     """A `ttp checks` record that can be candidate or publication evidence: one written for the
-    candidate purpose (or before purposes existed), never a `--purpose harness` qualification, a
-    fast-path run (docs/data-only diff: the project's checks did not run) nor a narrow `--tests` run."""
-    return isinstance(rec, dict) and rec.get("purpose", "candidate") == "candidate" \
-        and not rec.get("fast_path") and not rec.get("narrow")
+    candidate purpose (or before purposes existed), never a `--purpose harness` qualification nor a
+    fast-path run (docs/data-only diff: the project's checks did not run)."""
+    return isinstance(rec, dict) and rec.get("purpose", "candidate") == "candidate" and not rec.get("fast_path")
 
 
 def _task_pass(head: str, cwd: str | None) -> dict | None:
@@ -931,9 +930,6 @@ def _checks_problem(cwd: str | None = None) -> str | None:
         return ("refused: the checks recorded for this run are a fast-path pass (docs/data-only diff; the "
                 "project's checks did not run), which never counts for a PR. Run `ttp checks --fresh`, "
                 "or set delivery.checks_fast_globs to [] to turn the fast path off. " + CHECKS_HOW)
-    if rec.get("narrow"):
-        return ("refused: the checks recorded for this run are a narrow `ttp checks --tests` run, which never "
-                "counts for a PR. " + CHECKS_HOW)
     if not candidate_record(rec):
         return ("refused: the checks recorded for this run are a harness qualification (`ttp checks --purpose "
                 "harness`), which never counts for a PR. " + CHECKS_HOW)

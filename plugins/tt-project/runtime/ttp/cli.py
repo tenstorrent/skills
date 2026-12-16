@@ -4819,6 +4819,7 @@ def _cmd_checks(a) -> None:
             "commands after `--`")
     if getattr(a, "base", None) and (not getattr(a, "tests", None) or getattr(a, "detach", False)):
         die("ttp checks: --base goes with --tests, in the foreground (it runs each entry on the base and the head)")
+    rec_file = prguard.NARROW_FILE if getattr(a, "tests", None) else prguard.CHECKS_FILE
     spent0 = (time.monotonic(), os.times())   # wall_s, cpu_s in checks.json (ttp stats' CPU-hours per landing)
     a.target = getattr(a, "target", None) or ""   # --target: the branch the head is judged against
     if getattr(a, "gap", None):
@@ -5103,7 +5104,7 @@ def _cmd_checks(a) -> None:
         print(f"ttp checks: not running {c!r} after `--` again: {by}")
     if tests := getattr(a, "tests", None):   # a narrow run: only the named tests, the project's lint left out
         from . import testpick
-        own, why = testpick.named(Path(top), own, tests)
+        own, why = testpick.named(Path(top), head, own, tests)
         if why:
             die(f"ttp checks: --tests: {why}", 1)
         a.no_prestage = True
@@ -5350,7 +5351,7 @@ def _cmd_checks(a) -> None:
             envfault.write_marker(run_dir, fault)
             said = f"{envfault.line(fault)}. Hand off `waiting`; retry_when: {envfault.retry_when(p, fault)}"
             out.write(f"ttp checks: {said}\n")
-            write_json(Path(run_dir) / prguard.CHECKS_FILE, {"head": head, "worktree": top, "passed": False,
+            write_json(Path(run_dir) / rec_file, {"head": head, "worktree": top, "passed": False,
                                                              "commands": todo, "skipped": skipped, "ts": time.time(),
                                                              "purpose": purpose, "env_fault": fault["sig"]})
             print(f"ttp checks: {said}", file=sys.stderr)
@@ -5417,7 +5418,7 @@ def _cmd_checks(a) -> None:
             if slot is None or not slot.served:
                 break
         if joined and joined[0] != "handover":
-            _checks_report_joined(join_rec, Path(run_dir), out, joined, head, str(top), todo, skipped, purpose)
+            _checks_report_joined(join_rec, Path(run_dir), out, joined, head, str(top), todo, skipped, purpose, rec_file)
             return
         # Every host-wide slot stayed busy: a tool call must not block for the whole queue.
         handover = bool(todo) and not hit and slot is None
@@ -5461,6 +5462,7 @@ def _cmd_checks(a) -> None:
                 write_json(Path(run_dir) / CHECKS_RUNNING, {
                     "since": time.time(), "arrived": arrived, **({"first": first} if first else {}),
                     **({"admission": True} if admission_env else {}),
+                    **({"tests": a.tests} if getattr(a, "tests", None) else {}),
                     "pid": os.getpid(), "started": proc_start(os.getpid()),
                     "boot": boot_id(), "pidns": push.pid_ns(), "detached": bool(getattr(a, "own_group", False))})
             except OSError:
@@ -6015,7 +6017,7 @@ def _cmd_checks(a) -> None:
         # Its clean checkout went while a check ran (its TMPDIR removed, a sweep): the run was killed,
         # so the waits run the checks again; no test it reports failed says anything of the change.
         if tree_gone and not passed and not _CHECK_STOP.get("stopped"):
-            write_json(Path(run_dir) / prguard.CHECKS_FILE, {"head": head, "worktree": top, "passed": False,
+            write_json(Path(run_dir) / rec_file, {"head": head, "worktree": top, "passed": False,
                                                              "commands": todo, "skipped": skipped, "ts": time.time(),
                                                              "purpose": purpose, "killed": tree_gone})
             print(f"ttp checks: {tree_gone}", file=sys.stderr)
@@ -6028,7 +6030,7 @@ def _cmd_checks(a) -> None:
             said = (f"{workerloss.line(worker_loss, str(failed))}. Run the checks again later (a quieter host); "
                     "the change is neither passed nor failed")
             out.write(f"ttp checks: {said}\n")
-            write_json(Path(run_dir) / prguard.CHECKS_FILE, {"head": head, "worktree": top, "passed": False,
+            write_json(Path(run_dir) / rec_file, {"head": head, "worktree": top, "passed": False,
                                                              "commands": todo, "skipped": skipped, "ts": time.time(),
                                                              "purpose": purpose, "infra_fault": "test-worker-lost"})
             print(f"ttp checks: {said}", file=sys.stderr)
@@ -6037,7 +6039,7 @@ def _cmd_checks(a) -> None:
         if torn is not None and not passed and not _CHECK_STOP.get("stopped"):
             said = f"{syntaxfault.line(torn['scripts'], torn['check'])}. Run the checks again later; the change is neither passed nor failed"
             out.write(f"ttp checks: {said}\n")
-            write_json(Path(run_dir) / prguard.CHECKS_FILE, {"head": head, "worktree": top, "passed": False,
+            write_json(Path(run_dir) / rec_file, {"head": head, "worktree": top, "passed": False,
                                                              "commands": todo, "skipped": skipped, "ts": time.time(),
                                                              "purpose": purpose, "infra_fault": syntaxfault.INFRA})
             print(f"ttp checks: {said}", file=sys.stderr)
@@ -6046,7 +6048,7 @@ def _cmd_checks(a) -> None:
         if setup is not None and not passed and not _CHECK_STOP.get("stopped"):
             said = f"{setupfault.line(setup, setup['check'])}. Run the checks again later"
             out.write(f"ttp checks: {said}\n")
-            write_json(Path(run_dir) / prguard.CHECKS_FILE, {"head": head, "worktree": top, "passed": False,
+            write_json(Path(run_dir) / rec_file, {"head": head, "worktree": top, "passed": False,
                                                              "commands": todo, "skipped": skipped, "ts": time.time(),
                                                              "purpose": purpose, "infra_fault": setupfault.INFRA})
             print(f"ttp checks: {said}", file=sys.stderr)
@@ -6054,7 +6056,7 @@ def _cmd_checks(a) -> None:
         # Behind checks.wrap_cmd, stopped at the wall-time cap before any test started: no verdict (checkwall).
         if timed_out and timed_out.get("queued") and not passed and not _CHECK_STOP.get("stopped"):
             said = checkwall.said_for(timed_out)
-            write_json(Path(run_dir) / prguard.CHECKS_FILE, {"head": head, "worktree": top, "passed": False,
+            write_json(Path(run_dir) / rec_file, {"head": head, "worktree": top, "passed": False,
                                                              "commands": todo, "skipped": skipped, "ts": time.time(),
                                                              "purpose": purpose, "timed_out": timed_out,
                                                              "infra_fault": checkwall.QUEUED_INFRA})
@@ -6066,7 +6068,7 @@ def _cmd_checks(a) -> None:
                     "free slot on this host after its retries. Run the checks again later; the change is neither "
                     "passed nor failed")
             out.write(f"ttp checks: {said}\n")
-            write_json(Path(run_dir) / prguard.CHECKS_FILE, {"head": head, "worktree": top, "passed": False,
+            write_json(Path(run_dir) / rec_file, {"head": head, "worktree": top, "passed": False,
                                                              "commands": todo, "skipped": skipped, "ts": time.time(),
                                                              "purpose": purpose, "infra_fault": "gate-rerun-busy"})
             print(f"ttp checks: {said}", file=sys.stderr)
@@ -6078,7 +6080,7 @@ def _cmd_checks(a) -> None:
             envfault.write_marker(run_dir, fault)
             said = f"{envfault.line(fault)}. Hand off `waiting`; retry_when: {envfault.retry_when(p, fault)}"
             out.write(f"ttp checks: {said}\n")
-            write_json(Path(run_dir) / prguard.CHECKS_FILE, {"head": head, "worktree": top, "passed": False,
+            write_json(Path(run_dir) / rec_file, {"head": head, "worktree": top, "passed": False,
                                                              "commands": todo, "skipped": skipped, "ts": time.time(),
                                                              "purpose": purpose, "env_fault": fault["sig"],
                                                              "hosts": push.hosts_of(todo)})
@@ -6095,7 +6097,7 @@ def _cmd_checks(a) -> None:
             said = (f"held by pause on {first}: {failed!r} ran behind {push.WRAP_KEY}, whose lock is paused{also_on}; the "
                     f"change is neither passed nor failed. Hand off `waiting`; retry_when: ttp lock --probe {shlex.quote(probe)}")
             out.write(f"ttp checks: {said}\n")
-            write_json(Path(run_dir) / prguard.CHECKS_FILE, {"head": head, "worktree": top, "passed": False,
+            write_json(Path(run_dir) / rec_file, {"head": head, "worktree": top, "passed": False,
                                                              "commands": todo, "skipped": skipped, "ts": time.time(),
                                                              "purpose": purpose, "held_by_pause": first,
                                                              **({"fallback_lane": {**fell_back, "held_by_pause": held}}
@@ -6152,7 +6154,7 @@ def _cmd_checks(a) -> None:
             # Tests failed on their own too: a test failure of the change, its missing package only a note.
             **({"env_note" if also else "env_problem": env_problem} if env_problem else {}),
             **({"flaky": rerun.get("flaky") or []} if rerun and rerun_bad else {})})
-    write_json(Path(run_dir) / (prguard.NARROW_FILE if getattr(a, "tests", None) else prguard.CHECKS_FILE),
+    write_json(Path(run_dir) / rec_file,
                {"head": head, "worktree": top, "passed": passed, "commands": todo, "skipped": skipped, "ts": time.time(),
                                                      **({"verified": verified_cmds, "verified_through": mark["sha"]}
                                                         if verified_cmds else {}),
@@ -6698,7 +6700,7 @@ def _checks_follow(p: Project, run_dir: Path, out, head: str, me: Path | None, y
 
 
 def _checks_report_joined(me: Path | None, run_dir: Path, out, joined: tuple, head: str, top: str, todo: list,
-                          skipped: list, purpose: str) -> None:
+                          skipped: list, purpose: str, rec_file: str) -> None:
     """Report the outcome of the run this one followed (_checks_follow) as this run's: its checks.json
     names the head that ran and how this run joined, its own record passes the outcome on, and a failure
     or timeout exits 1. A joined run's outcome is its own head's (the same tree, commands and environment
@@ -6718,7 +6720,7 @@ def _checks_report_joined(me: Path | None, run_dir: Path, out, joined: tuple, he
     line = checkjoin.result_line(how, head, lead, not_run)
     # A lead in this same run folder wrote its own true checks.json: this follower leaves it as is.
     if not (mine and str(lead.get("run") or "") and str(lead.get("run")) == str(mine.get("run") or "")):
-        write_json(run_dir / prguard.CHECKS_FILE, {"head": ran, "worktree": top, "passed": passed, "commands": cmds,
+        write_json(run_dir / rec_file, {"head": ran, "worktree": top, "passed": passed, "commands": cmds,
                                                    "skipped": skipped, "ts": time.time(), "purpose": purpose,
                                                    "joined": {"how": how, "run": lead.get("run"), "pid": lead.get("pid"),
                                                               "own_head": head},
@@ -8816,7 +8818,8 @@ def _checks_passed(run_dir: Path) -> int:
     if _checks_result(run_dir) != 0:
         return 1
     rc = _checks_exit(run_dir)
-    if rc == "0" and _read_checks_pid(run_dir).get("tests"):
+    info = _read_checks_pid(run_dir)
+    if rc == "0" and (_checks_fg(run_dir, info) or info).get("tests"):
         print("ttp checks: not passed: a narrow --tests run is no pass of the project's checks")
         return 1
     if rc == "0" and (why := _checks_release_excused(run_dir)):

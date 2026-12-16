@@ -1139,15 +1139,15 @@ def test_named_narrows_every_plain_pytest_check_to_the_entries_and_refuses_what_
     repo, _ = _pick_repo(tmp_path)
     smoke = "python3 -m pytest -q -m slow tests/test_r.py"
     own = push.check_list([_PICK_CMD, "python3 -m pytest -q -k foo tests/test_r.py", smoke, "ruff check ."])
-    todo, why = testpick.named(repo, own, ["tests/test_r.py", "tests/test_plugin_catalogue.py::test_cat"])
+    todo, why = testpick.named(repo, "HEAD", own, ["tests/test_r.py", "tests/test_plugin_catalogue.py::test_cat"])
     assert not why and [str(c) for c in todo] == [_PICK_CMD, smoke]   # a -k run and a lint command are left out
     assert todo[0].targeted and dict(todo[0].env)[testpick.FILES_ENV] == \
         "tests/test_r.py\ntests/test_plugin_catalogue.py::test_cat"
     assert cli._command_key(todo[0]) != cli._command_key(own[0])   # never the full check's pass
     assert todo[0].scope == {"tests": 3, "of": 18} and "of" in todo[1].scope   # priced by its own size
     assert dict(todo[1].env)["TTP_PYTEST_SELECT_ALSO_MARK"] == "slow"   # a smoke check runs the named tests too
-    assert "no such test file here: tests/nope.py" in testpick.named(repo, own, ["tests/nope.py"])[1]
-    assert "no plain local pytest run" in testpick.named(repo, [own[1], own[3]], ["tests/test_r.py"])[1]
+    assert "(commit it first): tests/nope.py" in testpick.named(repo, "HEAD", own, ["tests/nope.py"])[1]
+    assert "no plain local pytest check of the project holds" in testpick.named(repo, "HEAD", [own[1], own[3]], ["tests/test_r.py"])[1]
 
 
 @pytest.mark.parametrize("flags", [["--full"], ["--release"], ["--purpose", "harness"], ["--", "true"]])
@@ -1179,13 +1179,54 @@ def test_ttp_checks_tests_runs_the_named_file_and_keeps_its_record_apart_from_th
     assert "1 passed, 1 deselected" in (run / "checks.log").read_text()   # only t ran, u was deselected
     with pytest.raises(SystemExit):
         cli.main(["checks", "--tests", "tests/nope.py"])
-    assert "no such test file here: tests/nope.py" in capsys.readouterr().err
+    assert "(commit it first): tests/nope.py" in capsys.readouterr().err
 
 
-def test_a_narrow_record_is_never_candidate_evidence():
+def test_a_narrow_run_that_ends_without_a_verdict_leaves_the_full_pass_record_alone(env, tmp_path, monkeypatch, capsys):
     from ttp import prguard
-    rec = {"head": "a" * 40, "passed": True, "commands": ["x"], "purpose": "candidate"}
-    assert prguard.candidate_record(rec) and not prguard.candidate_record({**rec, "narrow": ["tests/t.py"]})
+    from ttp import cli
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "t.py").write_text("def test_t():\n    pass\n")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "t"], check=True)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    stub, ran = _fake_python(tmp_path, find_rc=3)   # the checks' python cannot import pytest: no verdict
+    _as_checks_python_env(tmp_path, monkeypatch, stub)
+    monkeypatch.setenv("PATH", f"{stub}{os.pathsep}{os.environ['PATH']}")
+    (run / "checks.json").write_text('{"passed": true}')
+    with pytest.raises(SystemExit) as e:
+        cli.main(["checks", "--fresh", "--tests", "tests/t.py"])
+    assert e.value.code == 75 and json.loads((run / "checks.json").read_text()) == {"passed": True}
+    assert json.loads((run / prguard.NARROW_FILE).read_text())["env_fault"] == "env:missing-runner:pytest"
+    capsys.readouterr()
+
+
+def test_a_foreground_narrow_run_is_no_pass_for_result_passed(tmp_path):
+    from ttp import cli
+    (tmp_path / "checks.running").write_text(json.dumps({"since": 5.0, "pid": os.getpid(), "ended": 6.0, "rc": 0,
+                                                        "tests": ["tests/t.py"]}))
+    assert cli._checks_passed(tmp_path) == 1
+
+
+def test_ttp_checks_tests_refuses_a_test_file_the_head_does_not_hold(env, tmp_path, monkeypatch, capsys):
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {"tests/t.py": "def test_t():\n    pass\n"}, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
+    Path("tests/new.py").write_text("def test_n():\n    pass\n")   # not committed
+    for extra in ([], ["--base", "HEAD"]):
+        with pytest.raises(SystemExit):
+            cli.main(["checks", "--tests", "tests/new.py", *extra])
+        got = capsys.readouterr()
+        assert "(commit it first): tests/new.py" in got.err + got.out
+
+
+def test_named_gives_each_check_only_the_entries_it_holds(tmp_path):
+    from ttp import push, testpick
+    repo, _ = _pick_repo(tmp_path)
+    one = push.check_list(["python3 -m pytest -q tests/test_r.py", "python3 -m pytest -q tests/test_plugin_catalogue.py"])
+    todo, why = testpick.named(repo, "HEAD", one, ["tests/test_r.py"])
+    assert not why and [str(c) for c in todo] == [str(one[0])]   # the other check would collect nothing (rc 5)
 
 
 def test_ttp_checks_tests_base_runs_each_entry_on_the_base_and_the_head(env, tmp_path, monkeypatch, capsys):
@@ -1203,6 +1244,19 @@ def test_ttp_checks_tests_base_runs_each_entry_on_the_base_and_the_head(env, tmp
                             "tests/w.py": {"base": "pass", "head": "pass"}} and got["proven_new"] is False
     assert "tests/t.py: base fail, head pass: fails on the base" in out and "tests/w.py: base pass, head pass: NOT" in out
     assert subprocess.run(["git", "worktree", "list"], capture_output=True, text=True).stdout.count("\n") == 1
+
+
+def test_ttp_checks_tests_base_proves_a_new_test_and_refuses_a_ref_that_names_no_commit(env, tmp_path, monkeypatch,
+                                                                                    capsys):
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
+        "fix.txt": "x\n", "tests/t.py": "import os\n\n\ndef test_t():\n    assert os.path.exists('fix.txt')\n"}, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
+    with pytest.raises(SystemExit) as r:
+        cli.main(["checks", "--tests", "tests/t.py", "--base", "no-such-ref"])
+    assert r.value.code == 2 and "names no commit here" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as r:   # fix.txt is new in the head: t fails on the base, passes on the head
+        cli.main(["checks", "--tests", "tests/t.py", "--base", "HEAD~1"])
+    assert r.value.code == 0 and json.loads((run / "checks-compare.json").read_text())["proven_new"] is True
 
 
 @pytest.mark.parametrize("flags", [[], ["--detach"]])

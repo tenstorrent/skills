@@ -618,13 +618,19 @@ def _targeted(c, top: Path, entries: list[str], sizes: dict, mark: str = ""):
     return c2
 
 
-def named(top: Path, own: list, entries: list[str]) -> tuple[list, str]:
-    """(each plain local pytest check of `own` (a smoke check selecting by one marker too) narrowed to the
-    named `entries` (a test file, or <file>::<test name>), "") for `ttp checks --tests`; ([], why) when an
-    entry names no file here or no check can be narrowed."""
-    if missing := [e for e in entries if not (top / e.partition("::")[0]).is_file()]:
-        return [], f"no such test file here: {', '.join(missing)}"
-    got = []
+def _not_committed(top: Path, head: str, entries: list[str]) -> str:
+    """The entries whose test file `head` does not hold (the checks run on a clean checkout of it), else ""."""
+    gone = [e for e in entries if _git(top, "cat-file", "-e", f"{head}:{e.partition('::')[0]}") is None]
+    return f"no such test file in {head[:12]} (commit it first): {', '.join(gone)}" if gone else ""
+
+
+def named(top: Path, head: str, own: list, entries: list[str]) -> tuple[list, str]:
+    """(each plain local pytest check of `own` (a smoke check selecting by one marker too) narrowed to those of
+    the named `entries` (a test file, or <file>::<test name>) it holds, "") for `ttp checks --tests`; ([], why)
+    when `head` lacks an entry's file, no check holds an entry or no check can be narrowed."""
+    if why := _not_committed(top, head, entries):
+        return [], why
+    got, held = [], set()
     for c in own:
         if getattr(c, "env", ()) or getattr(c, "host", ""):
             continue
@@ -632,11 +638,16 @@ def named(top: Path, own: list, entries: list[str]) -> tuple[list, str]:
         files, mark = (files, mark) if files else marker_files(str(c), top)
         if files:
             us = units(top, files)
-            hit = [k for k in us if any(k == e or k.startswith(e + "::") for e in entries)]
-            got.append(_targeted(c, top, entries, {"tests": max(1, _weight(us, hit)), "of": max(1, _weight(us, us))},
-                                 mark))
-    return got, "" if got else ("the project's checks hold no plain local pytest run to narrow (one with -k, "
-                                "its own env or host is left whole)")
+            mine = [e for e in entries if any(k == e or k.startswith(e + "::") or e.startswith(k + "::") for k in us)]
+            if mine:
+                hit = [k for k in us if any(k == e or k.startswith(e + "::") or e.startswith(k + "::") for e in mine)]
+                held.update(mine)
+                got.append(_targeted(c, top, mine, {"tests": max(1, _weight(us, hit)), "of": max(1, _weight(us, us))},
+                                     mark))
+    if not got:
+        return [], ("no plain local pytest check of the project holds the named tests (one with -k, its own env "
+                    "or host is left whole)")
+    return (got, "") if held == set(entries) else ([], f"no check of the project runs: {', '.join(sorted(set(entries) - held))}")
 
 
 def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | None,
@@ -684,9 +695,13 @@ def compare(top: str, head: str, ref: str, entries: list[str], run_dir: Path) ->
     if not base:
         print(f"ttp checks: --base {ref} names no commit here (fetch it first)")
         return 2
+    if why := _not_committed(Path(top), head, entries):
+        print(f"ttp checks: {why}")
+        return 2
     files = sorted({e.partition("::")[0] for e in entries})
     wt = run_dir / "compare" / "base"
     git = ["git", "-C", str(wt), "-c", "user.name=ttp", "-c", "user.email=ttp@localhost", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "-C", top, "worktree", "remove", "--force", str(wt)], capture_output=True)   # a killed run's
     subprocess.run(["git", "-C", top, "worktree", "add", "-q", "--detach", str(wt), base], check=True)
     got: dict[str, dict] = {}
     try:
