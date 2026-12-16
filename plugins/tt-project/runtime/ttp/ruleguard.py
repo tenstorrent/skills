@@ -1078,15 +1078,18 @@ def _reboot(command, segments, cfg, *_) -> str | None:   # cwd and env: unused
 
 def listing(cfg: dict) -> list[str]:
     """One line per rule: on or off, and what it reads (`ttp guards`)."""
-    from . import machine_ledger, pathguard
+    from . import checkspill, machine_ledger, pathguard
     dead = off(cfg)
+    ssh_cfg = checkspill.config_paths(cfg)   # a spill host's ssh config: protected by the rule itself
     extra = [x for x in pathguard.paths(cfg) if x not in pathguard.DEFAULT_PATHS]
     branches, tags = targets(cfg)
     try:
         ordered = [str(c.get("id")) for c in machine_ledger.changes(open_only=False) if undo_guarded(c)]
     except Exception:
         ordered = []
-    src = {"protected_paths": f"guards.protected_paths: {', '.join(extra) or 'none'} (credential folders always)",
+    src = {"protected_paths": "guards.protected_paths: " + (', '.join(x for x in extra if x not in ssh_cfg) or "none")
+                             + " (credential folders always)"
+                             + (f"; spill hosts' ssh configs: {', '.join(ssh_cfg)}" if ssh_cfg else ""),
            "slurm_nodes": f"guards.slurm: {'on' if (cfg.get('guards') or {}).get('slurm') else 'unset'}"
                           + ("; slurm_queue_pinned: on" if (cfg.get('guards') or {}).get('slurm_queue_pinned') else ""),
            "landing_push": "delivery.push_branch, fast_forward_also, mirror_remotes, channel_tags: "

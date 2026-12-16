@@ -187,8 +187,9 @@ def _config_args(host: str, p=None) -> list[str]:
     """`-F <file>` for a spill host whose entry names its own ssh config (checkspill.ssh_config_of), read in the
     project this process runs in, with the options that file must not loosen: no agent forwarding, and only a
     host key already trusted (a config may say accept-new; the command line wins); [] for any other host or when
-    that project cannot be read. `p`: the project a caller knows (else project.here()). A named file that is no longer one only this user may write (moved or loosened
-    since it was set; ssh would still read a loosened one) is not read at all, and that ssh connects nowhere."""
+    that project cannot be read. `p`: the project a caller knows (else project.here()). A named file that is
+    no longer one only this user may write (moved or loosened since it was set; ssh would still read a loosened
+    one) is not read at all, and that ssh connects nowhere."""
     from . import checkspill, project
     try:
         p = p or project.here()

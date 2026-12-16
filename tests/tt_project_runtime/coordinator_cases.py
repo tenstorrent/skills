@@ -9983,7 +9983,7 @@ def test_an_end_when_255_is_not_yet_only_when_ssh_cannot_reach_its_host(env, mon
     p = make(env)
     from ttp import coordinator as coord, ends, netwait, pauseends
     up, asked = set(), []
-    monkeypatch.setattr(netwait, "answers", lambda h, env=None, detail=None: asked.append(h) or h in up)
+    monkeypatch.setattr(netwait, "answers", lambda h, env=None, detail=None, p=None: asked.append(h) or h in up)
     probe = "true || ssh -o BatchMode=yes boxa 'test -e /tmp/ready'; exit 255"
     assert coord.apply(p, [{"type": "resource_pause", "resource": "board", "paused": True,
                             "end_when": probe, "reason": "flaky"}]) == []
@@ -25488,7 +25488,7 @@ def test_an_end_when_255_from_a_script_file_names_the_hosts_it_runs_ssh_to(env, 
     p = make(env)
     from ttp import coordinator as coord, netwait, pauseends
     asked = []
-    monkeypatch.setattr(netwait, "answers", lambda h, env=None, detail=None: asked.append(h) or False)
+    monkeypatch.setattr(netwait, "answers", lambda h, env=None, detail=None, p=None: asked.append(h) or False)
     (p.root / "probe.sh").write_text("ssh() { return 255; }\n# ssh into commentbox\nfor h in boxa boxb; do\n  echo ssh to $h failed\n  ssh -o BatchMode=yes $h true || exit 255  # ssh needs the agent\ndone\n")
     assert coord.apply(p, [{"type": "resource_pause", "resource": "board", "paused": True,
                             "end_when": "bash probe.sh; exit 255", "reason": "flaky"}]) == []

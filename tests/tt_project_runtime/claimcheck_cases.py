@@ -395,7 +395,7 @@ def test_the_digest_shows_each_machines_reach_and_the_daemon_probes_due_machines
     assert "## Machine reach" in d and "- box-a: answered ssh at " in d
     # The daemon's step probes only the due machines, in a thread, with a harmless `true`.
     asked = []
-    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None: asked.append(list(names)) or {n: False for n in names})
+    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None, p=None: asked.append(list(names)) or {n: False for n in names})
     monkeypatch.setenv("TTP_TEST_REACH", "1")
     d = dm.Daemon(p.base)
     d.check_reach()
@@ -405,7 +405,7 @@ def test_the_digest_shows_each_machines_reach_and_the_daemon_probes_due_machines
     assert d._reach is None or not d._reach.is_alive() and asked == [["box-b"]]
     # The daemon's own probe of a waiting task's host is kept too.
     d._host_up.clear()
-    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None: {n: True for n in names})
+    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None, p=None: {n: True for n in names})
     d._check_hosts(["box-b"], time.time())
     assert reach.read()["box-b"]["ok"] is True
 
@@ -486,7 +486,7 @@ def test_the_reach_probe_makes_no_ssh_to_a_held_or_out_machine_and_shows_it_held
     assert lines[0].startswith("- box-a: held, not probed (") and "lent to another team" in lines[0]
     assert lines[1] == "- box-b: never probed"
     asked = []
-    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None: asked.append(list(names)) or {n: True for n in names})
+    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None, p=None: asked.append(list(names)) or {n: True for n in names})
     monkeypatch.setenv("TTP_TEST_REACH", "1")
     d = dm.Daemon(p.base)
     d.check_reach()
@@ -530,7 +530,7 @@ def test_a_machine_with_a_reach_cmd_is_probed_by_that_command_and_never_by_ssh(e
     assert reach.read()["box-a"]["ok"] is True
     # The daemon's own check of a waiting task's host honours the command too, and records its answer.
     from ttp import daemon as dm, netwait
-    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None: {n: True for n in names})
+    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None, p=None: {n: True for n in names})
     p.set_config("ssh.reach_cmd", {"box-a": "exit 3"})
     d = dm.Daemon(p.base)
     d._check_hosts(["box-a", "user@box-a"], time.time() + 1)
@@ -546,7 +546,7 @@ def test_a_machine_backing_off_after_a_refused_start_is_not_probed_and_reads_as_
     from ttp import netwait
     p = make(env)
     asked = []
-    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None: asked.append(list(names)) or {n: True for n in names})
+    monkeypatch.setattr(netwait, "reach", lambda names, env=None, details=None, p=None: asked.append(list(names)) or {n: True for n in names})
     for h in ("box-a", "box-b"):
         machines.add(h)
     now = time.time()

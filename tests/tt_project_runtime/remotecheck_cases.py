@@ -7977,7 +7977,7 @@ def test_spill_host_observations_honour_an_observation_mute(env, tmp_path, monke
     checkspill._event(p.db, now, "spill-health:none", "low", "Spill host down failed its health check (ssh failed)")
     assert status("spill-health:none") == "queued"
     screen.mute(p.db, "checks", "Spill host", 4, below="normal", now=now)
-    monkeypatch.setattr(spillhealth, "tunnel", lambda h, why: True)   # a tunnel flap: low
+    monkeypatch.setattr(spillhealth, "tunnel", lambda h, why, p=None: True)   # a tunnel flap: low
     spillhealth.probe(spillhealth.targets(cfg), now)
     assert spillhealth.apply(p, cfg, now) == ["down"]
     row = p.db.q("SELECT status, severity FROM events WHERE fingerprint LIKE 'spill-health-bridge:%'")[0]

@@ -1498,6 +1498,18 @@ def test_a_closed_user_ordered_change_can_take_its_order_end_and_is_stamped(env,
     assert ruleguard.undo_refusal(undo) is None
 
 
+def test_the_guards_listing_names_a_spill_hosts_ssh_config_apart_from_protected_paths():
+    """`ttp guards` reads what each rule protects: a spill host's ssh config file is protected by the
+    rule itself, so the listing names it apart from the guards.protected_paths entries, which stay the
+    user's own."""
+    from ttp import ruleguard
+    cfg = {"guards": {"protected_paths": ["/srv/keys"]},
+           "delivery": {"checks_spill_hosts": [{"host": "check-host-a", "ssh_config": "/home/me/ssh-check-host-a.conf"}]}}
+    line = next(x for x in ruleguard.listing(cfg) if x.startswith("protected_paths"))
+    assert "guards.protected_paths: /srv/keys" in line and "spill hosts' ssh configs:" in line \
+        and "/home/me/ssh-check-host-a.conf" in line
+
+
 def test_machine_change_list_shows_a_closed_entry_whose_undo_the_guard_still_refuses(env, monkeypatch, capsys):
     """The guard refuses the undo of a closed user-ordered entry until its order ends, so the default list
     shows it, marked; a closed entry that is not guarded stays off it. With the rule off, neither is marked."""
