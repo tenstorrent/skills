@@ -384,3 +384,19 @@ def test_a_batch_leads_prompt_holds_a_scoped_restriction_whole_when_any_member_m
     batchrun.record(p.db, lead, [member], "ttp/b", {})
     assert detail in worker_memory_block(p, lead)
     assert detail not in worker_memory_block(p, other)
+
+
+def test_the_worker_memory_metric_lines_count_a_scoped_restriction_whole(env, monkeypatch):
+    """The over-budget line and the doctor's pinned line count a restriction with
+    `applies_to` whole, as the room warning does: a task it applies to gets that much of its prompt."""
+    from ttp import coordinator as coord, machines
+    from ttp.prompts import worker_context
+    monkeypatch.setattr(machines, "load", lambda: {})
+    p = make(env)
+    room = worker_context(p)[2]["memory_limit"]
+    p.add_memory("Rack rules. " + "r" * (room + 200), kind="restriction", title="Rack rules", applies_to=["rack-a"])
+    whole = worker_context(p, entries=p._memory_entries())[2]["pinned_chars"]
+    assert worker_context(p)[2]["pinned_chars"] < room < whole
+    assert f"workers {whole} of {room} chars" in coord.pinned_memory_line(p)
+    total, warning = coord.worker_pinned_total(p)
+    assert f"pinned worker memory: {whole} of {room} chars" in total and "over budget" in warning

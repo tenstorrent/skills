@@ -6386,14 +6386,20 @@ def task_resources(task: dict) -> set[str]:
             and lb.split(":", 1)[0] in ("resource", "exclusive", "read") and ":" in lb}
 
 
+def worker_usage(p: Project) -> dict:
+    """worker_context's usage for a task every restriction with `applies_to` applies to: those count whole, as
+    worker_room_warning counts them, not as the pointers the task-free prompt shows."""
+    from .prompts import worker_context
+    return worker_context(p, entries=p._memory_entries())[2]
+
+
 MEMORY_ALERT_KEY = "memory_pinned_over"   # kv: set once pinned memory alone has outgrown the budget
 
 
 def memory_budget_line(p: Project) -> str:
     """One digest line once memory no longer fits whole: what each prompt leaves out."""
-    from .prompts import worker_context
     _, coord = p.memory_select(COORDINATOR_MEMORY_CHARS)
-    work = worker_context(p)[2]
+    work = worker_usage(p)
     if work["shown"] >= work["entries"] and coord["shown"] >= coord["entries"]:
         return ""
     left = coord["recent_left"]
@@ -6421,8 +6427,7 @@ def pinned_memory_line(p: Project) -> str:
     """For `ttp doctor`: the memory pinned for the coordinator against its budget and the entries its
     prompt shows of those meant for it, next to the same for workers (pinned against the room their
     prompt leaves it)."""
-    from .prompts import worker_context
-    coord, work = p.memory_select(COORDINATOR_MEMORY_CHARS)[1], worker_context(p)[2]
+    coord, work = p.memory_select(COORDINATOR_MEMORY_CHARS)[1], worker_usage(p)
     return (f"pinned memory: coordinator {coord['pinned_chars']} of {coord['limit']} chars ({coord['pinned']} "
             f"pinned; shows {coord['shown']} of the {coord['entries']} entries meant for it), workers "
             f"{work['pinned_chars']} of {work['memory_limit']} chars ({work['pinned']} pinned, "
@@ -6433,8 +6438,7 @@ def worker_pinned_line(p: Project, use: dict | None = None) -> str:
     """One line, for `ttp doctor` and the daily review, while memory pinned for workers outgrows its
     room in their prompt, so some of it reaches them only as a pointer, naming each. `use`: a
     worker_context usage already at hand."""
-    from .prompts import worker_context
-    use = use or worker_context(p)[2]
+    use = use or worker_usage(p)
     if not use["pinned_dropped"]:
         return (f"pinned worker memory over budget: the {use['kept']} restriction and resource entries for "
                 f"workers ({use['kept_chars']} chars) outgrow their {use['memory_limit']} chars of room; every "
@@ -6453,8 +6457,7 @@ def pointed_names(use: dict) -> str:
 def worker_pinned_total(p: Project) -> tuple[str, str]:
     """For `ttp memory` once it adds an entry: (the memory pinned for workers against the room their
     prompt leaves it, the warning worker_pinned_line gives once it outgrows that room, else "")."""
-    from .prompts import worker_context
-    use = worker_context(p)[2]
+    use = worker_usage(p)
     total = (f"pinned worker memory: {use['pinned_chars']} of {use['memory_limit']} chars "
              f"({use['pinned']} entr{'y' if use['pinned'] == 1 else 'ies'})")
     return total, worker_pinned_line(p, use)
@@ -6563,8 +6566,7 @@ def memory_budget_check(p: Project) -> None:
     Project.worker_memory_select). Also
     once when pinned entries alone take over half the coordinator's budget (memory_pinned_line). Each
     re-arms once it fits again."""
-    from .prompts import worker_context
-    over = worker_context(p)[2]
+    over = worker_usage(p)
     over["pinned_over"] = over["pinned_dropped"] > 0 or over["kept_over"]
     flagged = p.db.kv(MEMORY_ALERT_KEY)
     if over["pinned_over"] and not flagged and not over["pinned_dropped"]:
