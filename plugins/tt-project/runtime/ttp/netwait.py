@@ -143,7 +143,7 @@ def _ssh_targets(probe: str) -> list[str]:
 
 
 def _script_hosts(probe: str, cwd: str | None) -> list[str]:
-    """The hosts of the script files a probe runs (hook._scripts: a file run by bash, sh, python or as `./x`): their ssh targets, a
+    """The hosts of the script files a probe runs (hook._scripts: a file run by bash, sh, python, source or as `./x`): their ssh targets, a
     `$x` target read through the script's `for x in a b` list. No `cwd`, missing or unreadable: none."""
     from . import hook
     out = []
