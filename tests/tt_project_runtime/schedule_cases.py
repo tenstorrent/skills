@@ -1173,9 +1173,9 @@ def test_a_builtin_watcher_schedules_fix_task_names_a_route_the_cli_supports(env
                                     ("log-watch", {}, True),      # no builtin key: the name is the builtin
                                     ("off-watch", {"builtin": "prs"}, False)):
         sched.upsert(p.db, name, "watcher", "5m", enabled=enabled, payload=payload)
-        if enabled:
-            p.db.x("UPDATE schedules SET last_run=?, last_status=? WHERE name=?", (time.time() - 60, err, name))
-        dm.Daemon(p.base)._schedule_broken(dict(p.db.one("SELECT * FROM schedules WHERE name=?", (name,))), err)
+        p.db.x("UPDATE schedules SET last_run=?, last_status=? WHERE name=?", (time.time() - 60, err, name))
+        # the second failed run in a row, through the daemon's run-recording entry point
+        dm.Daemon(p.base)._schedule_ran(dict(p.db.one("SELECT * FROM schedules WHERE name=?", (name,))), err, None)
         specs[name] = p.db.one("SELECT spec FROM tasks WHERE labels LIKE ?", (f"%schedule_fix:{name}%",))["spec"]
     spec = specs["pr-watch"]
     assert "Run the command once by hand" not in spec and "Its command:" not in spec, spec
