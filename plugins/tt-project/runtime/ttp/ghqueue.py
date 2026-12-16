@@ -254,26 +254,27 @@ def _own_draft_reason(pr: object, login: str, act: str, draft: bool = True, what
     return ""
 
 
-def own_draft(gh: str, argv: list[str]) -> str:
+def own_item(gh: str, argv: list[str]) -> str:
     """Why the workstation must not close the PR `gh pr close argv` names (or edit the issue `gh issue edit
     argv` names), or "": only a draft PR (an issue: any) its own gh user opened, read just before."""
     issue = argv[0] == "issue"
+    what = "issue" if issue else "PR"
     pos, opts, why = _parse(argv[2:], _ISSUE_FLAGS if issue else _CLOSE_FLAGS)
     if why or len(pos) != 1:
-        return why or "no single PR named"
+        return why or f"no single {what} named"
     repo = [f"--repo={opts['--repo'][0]}"] if "--repo" in opts else []
-    unread = f"could not read the {'issue' if issue else 'PR'} or this gh user to check it is our own"
+    unread = f"could not read the {what} or this gh user to check it is our own"
     try:
-        pr = subprocess.run([gh, argv[0], "view", pos[0], *repo, "--json", "author" if issue else "isDraft,author"],
-                            capture_output=True, timeout=GH_TIMEOUT_S)
+        item = subprocess.run([gh, argv[0], "view", pos[0], *repo, "--json", "author" if issue else "isDraft,author"],
+                              capture_output=True, timeout=GH_TIMEOUT_S)
         login = _gh_login(gh)
-        if pr.returncode or login is None:
+        if item.returncode or login is None:
             return unread
-        v = json.loads(pr.stdout)
+        v = json.loads(item.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return unread
     return _own_draft_reason(v, login, "`gh issue edit` edits only" if issue else "`gh pr close` closes only",
-                             draft=not issue, what="issue" if issue else "PR")
+                             draft=not issue, what=what)
 
 
 def _rerun(argv: list[str]) -> tuple[str, str, str]:
@@ -894,7 +895,7 @@ def answer(entry: dict, gh: str | None = None, prefixes=(), where: str = "on the
         rc, said = publish_here(gh, argv, stdin)
         return {"key": key, "rc": rc, "stdout": f"{said}\n" if rc == 0 else "", "stderr": "" if rc == 0 else said,
                 **({"pushed": argv[3]} if rc == 0 else {})}
-    if argv[:2] in (["pr", "close"], ["issue", "edit"]) and (why := own_draft(gh, argv)):
+    if argv[:2] in (["pr", "close"], ["issue", "edit"]) and (why := own_item(gh, argv)):
         return {"key": key, "rc": 1, "stdout": "", "stderr": f"refused {where}: {why}"}
     if argv[:2] == ["run", "rerun"] and (why := own_draft_run(gh, argv, prefixes)):
         return {"key": key, "rc": 1, "stdout": "", "stderr": f"refused {where}: {why}"}

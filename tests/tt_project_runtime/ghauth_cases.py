@@ -872,6 +872,8 @@ def test_gh_workstation_creates_issues_and_edits_only_its_own_with_a_tagged_body
     assert sum(c.startswith("issue edit") for c in calls) == 1, calls   # only its own issue was edited
     assert sum(c.startswith("issue create") for c in calls) == 1 and not any(c.startswith("issue view") and "isDraft" in c for c in calls)
     assert "issue view 3 --repo=acme/widgets --json author" in calls
+    assert ghqueue.own_item(str(stub), ["issue", "edit", "3", "4", "--title", "T"]) == "no single issue named"
+    assert ghqueue.own_item(str(stub), ["pr", "close", "3", "4"]) == "no single PR named"
 
 
 def test_gh_workstation_reruns_only_a_run_on_its_own_open_prs_ttp_head(env, monkeypatch):
