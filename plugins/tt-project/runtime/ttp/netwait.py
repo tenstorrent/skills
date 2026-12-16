@@ -166,12 +166,13 @@ def hosts(probe: str, output: str = "", cwd: str | None = None) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def answers(alias: str, env: dict | None = None, detail: dict | None = None) -> bool | str:
+def answers(alias: str, env: dict | None = None, detail: dict | None = None, p=None) -> bool | str:
     """ssh reaches `alias`: anything but ssh's own 255 (or no answer at all) means the host answered.
     The machine this runs on (machines.own_host) answers without ssh: a missing route to itself never
     reads as it being down. AGENT (truthy, never "up" to confirm) when the failure is the ssh agent's
     here (locked or waiting for approval, sshagent.py): it says nothing about the host. `detail` gets the
-    ssh's exit code ("rc", None when it never ended), its seconds ("s") and its stderr ("err")."""
+    ssh's exit code ("rc", None when it never ended), its seconds ("s") and its stderr ("err"). The ssh reads the
+    config the alias's spill entry names (remotecheck._config_args, with the caller's project `p`)."""
     if not alias or alias.startswith("-"):
         return False
     if own(alias):
@@ -179,11 +180,13 @@ def answers(alias: str, env: dict | None = None, detail: dict | None = None) -> 
     t0, detail = time.monotonic(), {} if detail is None else detail
     detail.update(rc=None, err="")
     try:
-        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={CONFIRM_TIMEOUT_S}", alias, "true"],
+        from . import remotecheck
+        r = subprocess.run(["ssh", *remotecheck._config_args(alias, p), "-o", "BatchMode=yes",
+                            "-o", f"ConnectTimeout={CONFIRM_TIMEOUT_S}", alias, "true"],
                            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=CONFIRM_TIMEOUT_S + 20)
     except subprocess.TimeoutExpired:   # a BatchMode ssh that hangs: the agent waiting for approval, if one serves it
         detail.update(s=time.monotonic() - t0, err="no answer, ssh stopped")
-        return AGENT if _pm_agent(alias, env) else False
+        return AGENT if _pm_agent(alias, env, p) else False
     except (OSError, subprocess.SubprocessError) as e:
         detail.update(s=time.monotonic() - t0, err=f"{type(e).__name__}: {e}")
         return False
@@ -193,10 +196,10 @@ def answers(alias: str, env: dict | None = None, detail: dict | None = None) -> 
     return r.returncode != UNREACHABLE_RC
 
 
-def _pm_agent(alias: str, env: dict | None) -> bool:
+def _pm_agent(alias: str, env: dict | None, p=None) -> bool:
     """A password manager's agent serves ssh to `alias`: its IdentityAgent (read through `ssh -G` only)
     or else SSH_AUTH_SOCK. `env`: the confirm ssh's, so both read the same ssh and config."""
-    agent = _ssh_config(alias, env).get("identityagent", "")
+    agent = _ssh_config(alias, env, p).get("identityagent", "")
     if agent and agent.lower() not in ("none", "ssh_auth_sock", "$ssh_auth_sock"):
         return sshagent.password_manager(agent)
     import os
