@@ -89,7 +89,7 @@ def test_codex_apply_patch_payload_shapes_are_read(monkeypatch, tmp_path):
         assert hook.harness_gh_patch({"tool_name": "apply_patch", "tool_input": inp, "cwd": str(tmp_path)}), inp
     for inp in ({}, None, {"command": ["*** Delete File:", str(gh)]}, "no patch"):
         assert hook.harness_gh_patch({"tool_name": "apply_patch", "tool_input": inp, "cwd": str(tmp_path)}) is None
-    monkeypatch.setattr(hook, "_harness_task", lambda: True)
+    monkeypatch.setattr(hook, "_task_kind_is", lambda kind: kind == "harness")
     assert hook.harness_gh_patch({"tool_input": {"command": text}, "cwd": str(tmp_path)}) is None, "a harness task may"
 
 
