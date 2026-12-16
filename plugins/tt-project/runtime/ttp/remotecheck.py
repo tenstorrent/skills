@@ -642,7 +642,8 @@ def _stop(_sig, _frame) -> None:
 def guarded_tmp() -> str:
     """The check's configured scratch folder, recreated if removed, or "" when none is configured."""
     from . import glmguard, pyaudit
-    scratch = tempfile.tempdir or ""
+    scratch = tempfile.tempdir or next((os.environ.get(k, "") for k in ("TMPDIR", "TMP", "TEMP")
+                                        if os.environ.get(k)), "")
     try:
         run_dir = json.loads(os.environ.get(pyaudit.POLICY_ENV) or "{}")["glm"]["run_dir"]
         scratch = glmguard.scratch_env(run_dir)["TMPDIR"]

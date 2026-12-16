@@ -168,15 +168,24 @@ def test_a_remote_check_recreates_run_scratch_removed_during_staging(tmp_path, g
     env = {"PYTHONPATH": ""}
     if guarded:
         env[pyaudit.POLICY_ENV] = policy
-    else:
-        site = tmp_path / "site"
-        site.mkdir()
-        (site / "sitecustomize.py").write_text("import os, tempfile\ntempfile.tempdir = os.environ['TMPDIR']\n")
-        env["PYTHONPATH"] = str(site)
     rc, said = _rc_run(tmp_path, repo, "test -d \"$TMPDIR\"", TMPDIR=str(scratch),
                        FAKE_SSH_RM_LOCAL_TMP=str(scratch), **env)
     assert rc == 0, said
     assert scratch.is_dir() and "Traceback" not in said, said
+
+
+def test_run_scratch_survives_a_guard_scratch_lookup_error(tmp_path, monkeypatch):
+    """A guard-side scratch lookup error leaves the inherited run scratch usable."""
+    from ttp import glmguard, pyaudit, remotecheck
+    run = tmp_path / "run"
+    run.mkdir()
+    scratch = run / "tmp"
+    monkeypatch.setenv(pyaudit.POLICY_ENV, json.dumps({"glm": {"run_dir": str(run)}}))
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    monkeypatch.setattr(glmguard, "scratch_env", lambda _run: (_ for _ in ()).throw(OSError("lookup failed")))
+    monkeypatch.setattr(remotecheck.tempfile, "tempdir", None)
+    assert remotecheck.guarded_tmp() == str(scratch)
+    assert scratch.is_dir() and remotecheck.tempfile.tempdir == str(scratch)
 
 
 def test_a_remote_check_runs_on_a_git_checkout_of_exactly_head_and_cleans_up(tmp_path):
@@ -1400,6 +1409,7 @@ def test_a_local_spill_exception_tries_the_next_host_without_a_test_failure(env,
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-b", rec
     text = (run / "checks.log").read_text()
     assert "spilling to check-host-b" in text and "on this machine only" not in text, text
+    assert "the checks' own spill code failed on spill host check-host-a again" in text, text
     first = [call for call in off_calls if call[0] == "check-host-a"]
     assert first and all(call[1] for call in first), off_calls
     assert all(not checkspill.fail_hosts(call[2]) for call in first), off_calls
@@ -7730,12 +7740,13 @@ def test_a_guarded_runs_spill_check_makes_its_temp_files_in_the_runs_own_scratch
     assert str(scratch) not in (log.read_text() if log.exists() else "")
 
 
-@pytest.mark.parametrize("refusals, check, passed", [(1, "true", True), (2, "true", True), (2, "false", False)])
-def test_ttp_checks_runs_again_once_after_the_runs_guard_refused_the_spill_ssh_then_runs_them_here(
-        env, tmp_path, monkeypatch, refusals, check, passed):
-    """A spill whose ssh the run's own guard refused ran nothing: `ttp checks` runs it once more (that run's
-    result counts) and, refused again, runs them on this machine, whose pass or fail is the verdict, never an
-    environment fault with no verdict; neither time does the host get struck off."""
+@pytest.mark.parametrize("refusals, check, passed, fault", [
+    (1, "true", True, "guard"), (2, "true", True, "guard"), (2, "false", False, "guard"),
+    (1, "true", True, "harness"), (2, "false", False, "harness")])
+def test_ttp_checks_retries_a_local_spill_fault_then_uses_the_local_verdict(
+        env, tmp_path, monkeypatch, refusals, check, passed, fault):
+    """A local spill fault runs once more, then the local pass or fail is the verdict, never an environment
+    fault with no verdict; neither attempt strikes the host off."""
     import threading
     from ttp import checkspill, remotecheck, cli
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
@@ -7743,8 +7754,9 @@ def test_ttp_checks_runs_again_once_after_the_runs_guard_refused_the_spill_ssh_t
     starts = []
 
     said = io.StringIO()
+    reason = remotecheck.HARNESS_FAULT if fault == "harness" else remotecheck.GUARD_REFUSED
     with contextlib.redirect_stdout(said):
-        remotecheck._fault("check-host-a", f"{remotecheck.GUARD_REFUSED}: not run")
+        remotecheck._fault("check-host-a", f"{reason}: not run")
 
     def argv(*a, **k):
         starts.append(a[1])
