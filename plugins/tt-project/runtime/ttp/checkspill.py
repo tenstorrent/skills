@@ -118,7 +118,8 @@ which the host's one-commit copy lacks. Such a check, and one with `"host": "loc
 run splits (stays_here). Its other checks go to the spill host and it runs on this machine in the same run,
 whose one verdict needs every part to pass; a failure here counts at once (it never reruns elsewhere). Only
 a check that is no test suite or build (checklane.run_class), unwrapped and in a clean checkout splits off
-this way; any other check that may not spill keeps the whole run here. So a spill host needs only what the
+this way, as it runs here without a checks slot; any other check that may not spill keeps the whole run here,
+where the normal admission (checks slot, load guard) covers it. So a spill host needs only what the
 checks it gets run (git and tar, and python3 with the checks environment for pytest), never an agent CLI or
 its sign-in.
 
@@ -127,7 +128,9 @@ the system folders, such as a project's own harness scripts) cannot run on a spi
 gets a copy of the commit only, so it never spills either; it splits off to run here the same way.
 The harness's own check-plan step (needs_runtime: `ttp check-plan --purpose harness ...`) needs the
 runtime installed here and the change's base env, which no spill host has, so it never spills either,
-not even with `"spill": true`; it splits off the same way.
+not even with `"spill": true`. It splits off the same way only when every command of its committed
+definition is no test suite or build (checkplan.definition_commands, which it runs as subprocesses); one
+that runs a suite, or whose definition cannot be read, keeps the whole run here.
 """
 from __future__ import annotations
 
@@ -1370,15 +1373,18 @@ def stays_here(c: Any, cfg: dict | None = None) -> bool:
     it says `"host": "local"`, runs an agent CLI (needs_cli), reads commits with git (needs_history), names
     a path of this machine (host_path) or is the plan step itself (needs_runtime), and it is cheap enough
     to run beside the
-    spilled part without a checks slot here (no test suite or build: checklane.run_class), unwrapped and in a
-    clean checkout."""
-    from . import checklane, cleantree, push
+    spilled part without a checks slot here (no test suite or build: checklane.run_class, of the plan step's
+    definition commands for needs_runtime), unwrapped and in a clean checkout."""
+    from . import checklane, checkplan, cleantree, push
     if getattr(c, "spill", None) is not None or getattr(c, "keep_here", False) or push.remote_host(c) \
             or cleantree.authoring(c) or getattr(c, "wrap", ()):
         return False
     if getattr(c, "host", "") != remotecheck.LOCAL and not needs_cli(c) and not needs_history(c) \
             and not host_path(c) and not needs_runtime(c):
         return False
+    if needs_runtime(c):   # run_class rates `ttp check-plan` itself, which runs its definition's commands
+        cmds = checkplan.definition_commands(Path.cwd(), str(c))
+        return cmds is not None and checklane.run_class(cmds, cfg) != checklane.SUITE
     return checklane.run_class([c], cfg) != checklane.SUITE
 
 

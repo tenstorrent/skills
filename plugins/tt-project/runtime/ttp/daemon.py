@@ -11101,7 +11101,8 @@ class Daemon:
         """A run that could not run and only through its route, an access bridge or tunnel, waits on it:
         a failed run whose stderr carries ttp-ssh's route-wait line, or one whose every line carries it,
         each an "error": true line or, at an exit outside 0 and 1, stderr merged into stdout. No error
-        status, failure count, grace clock or fix task, however long. Said once while it lasts; it ends
+        status, failure count, grace clock or fix task, however long. Said once while it lasts, one issue
+        for the whole outage even as its route or kind changes (a new outage is a new episode); it ends
         at the next run without that line. Its status, or ''."""
         routes = [schedrun.route_wait(str(o.get("text", ""))) if o.get("error") is True or not ok else None
                   for o in ([] if failed else _observations(text))]
@@ -11114,12 +11115,14 @@ class Daemon:
             return ""
         route, kind = wait
         if not was or was.get("kind", "down") != kind:
-            was = {"route": route, "kind": kind, "since": time.time()}
+            now = time.time()
+            was = {"route": route, "kind": kind, "since": now, "outage": was.get("outage") or was.get("since") or now}
             db.set_kv(key, was)
             what = (f"{schedrun.ROUTE_NO_BANNER_WHY} (route {route})" if kind == "no_banner" else
                     f"its route to {route} (an access bridge or tunnel) is down")
             self.observe(source, f"schedule {name}: {what} since {timefmt.short(was['since'], self.p)}; "
-                                 "its runs wait for the route, no fix needed", "normal", whole=True)
+                                 "its runs wait for the route, no fix needed", "normal", whole=True,
+                         key=f"schedule:{name}:route", episode=str(int(was["outage"])))
         graced = db.kv(watchgrace.KV + name) or {}
         if watchgrace.ERROR_KEY in graced:   # a could-not-run clock from before it starts afresh after it
             db.set_kv(watchgrace.KV + name, {k: v for k, v in graced.items() if k != watchgrace.ERROR_KEY})
