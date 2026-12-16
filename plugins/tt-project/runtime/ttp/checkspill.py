@@ -436,8 +436,8 @@ def limits(cfg: dict | None, alias: str) -> dict:
 
 def ssh_config_of(cfg: dict | None, alias: str) -> str:
     """The ssh config file spill host `alias`'s entry names (`~` expanded), else "": remotecheck._ssh reads it
-    with -F for every ssh to that host. Named but gone bad since (untrusted_hosts): still that path, so ssh
-    refuses it rather than reaching the host without it."""
+    with -F for every ssh to that host. Named but gone bad since (untrusted_hosts): still that path, so
+    remotecheck._config_args sees it and makes that ssh fail rather than reach the host without it."""
     named = _entry(cfg, alias).get(SSH_CONFIG_KEY)
     return os.path.expanduser(named) if isinstance(named, str) and named.strip() else ""
 
@@ -1562,6 +1562,8 @@ def allowed(p, cfg: dict, alias: str) -> str:
         return f"tagged serving in the machines list ({tagged})"
     if is_excluded(cfg, alias, known):
         return f"excluded by the project (delivery.{EXCLUDE_KEY})"
+    if alias in untrusted_hosts(cfg):
+        return f"its {SSH_CONFIG_KEY} is no longer an absolute file only this user may write (fix the file or the entry)"
     if alias not in _own_hosts(cfg) and alias not in account_hosts() and machine not in account_hosts():
         name = getattr(p, "name", "") or "<project>"
         return (f"not a spill host of this project (add it with `ttp config {name} delivery.{KEY} "

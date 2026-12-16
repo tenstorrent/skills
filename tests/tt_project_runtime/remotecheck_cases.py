@@ -4904,8 +4904,8 @@ def test_only_the_user_adds_or_changes_a_spill_hosts_ssh_config(env, tmp_path, m
 
 def test_a_spill_hosts_ssh_config_gone_bad_after_it_was_set_keeps_only_that_host_out(env, tmp_path, monkeypatch):
     """A named ssh_config loosened or removed after it was set leaves only its own host out of the spill hosts (the
-    rest still take checks), named in `ttp checks status`; any ssh to it still reads that path with -F, so ssh
-    refuses it and never reaches the host without it."""
+    rest still take checks), named in `ttp checks status` and refused to `--host`; any ssh to it reads no config
+    file and connects nowhere (ssh would still read a loosened file), never reaching the host without it."""
     from ttp import checkspill, remotecheck
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [], charter=("plain-a", "own-b"))
     conf = tmp_path / "ssh_config"
@@ -4913,13 +4913,15 @@ def test_a_spill_hosts_ssh_config_gone_bad_after_it_was_set_keeps_only_that_host
     conf.chmod(0o600)
     p.set_config("delivery.checks_spill_hosts", ["plain-a", {"host": "own-b", "ssh_config": str(conf)}])
     assert checkspill.hosts(p.config()) == ["plain-a", "own-b"] and not checkspill.untrusted_hosts(p.config())
+    assert checkspill.allowed(p, p.config(), "own-b") == ""
     for spoil in (lambda: conf.chmod(0o620), conf.unlink):
         spoil()
         assert checkspill.hosts(p.config()) == ["plain-a"]
         assert checkspill.untrusted_hosts(p.config()) == ["own-b"]
         assert any("own-b" in line and "ssh_config" in line for line in checkspill.no_spill_lines(p.config()))
+        assert "ssh_config" in checkspill.allowed(p, p.config(), "own-b")
         argv = remotecheck._ssh("own-b", "true")
-        assert argv[argv.index("-F") + 1] == str(conf) and "StrictHostKeyChecking=yes" in argv
+        assert str(conf) not in argv and argv[argv.index("-F") + 1] == "none" and "ProxyCommand=false" in argv
 
 
 def test_an_excluded_or_banned_spill_host_is_skipped_with_or_without_an_ssh_config(env, tmp_path, monkeypatch):
