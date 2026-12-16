@@ -154,6 +154,7 @@ FLOORS = {"review.sweep_after_s": 300, "delivery.push_batch_s": 60}
 # capacity: a blocked or execution lane is reported with its label, never slow, never a sign of idle capacity.
 BLOCKED_LANES = frozenset({"dependency", "deferral", "landed_chain", "provider_gate", "hold", "retry_wait",
                            "host_outage", "stream_hold"})
+ADMISSION_PRIO = 3   # the priority tier the checks admission wait is counted under
 EXECUTION_LANES = frozenset({"own_job"})
 
 
@@ -539,7 +540,7 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
     t0 = now - since_s
     if hist is None:
         hist = _config_hist(db, t0 - 7 * DAY)
-    runs = db.q("SELECT task, started, ended, status, note FROM runs WHERE role!='coordinator' AND started IS NOT NULL "
+    runs = db.q("SELECT id, task, started, ended, status, note FROM runs WHERE role!='coordinator' AND started IS NOT NULL "
                 "AND (ended IS NULL OR ended>?) ORDER BY started DESC LIMIT ?", (t0 - DAY, ROWS))
     spans = [(float(r["started"]), float(r["ended"] or now)) for r in runs]
     outages = [(float(b["last_heartbeat"]), float(b["ts"])) for b in db.boots(t0 - DAY)
@@ -781,6 +782,29 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                   if g.get("project") and g.get("project") not in own_names]
     except Exception:
         pass
+    # WAIT_LOG is written at the real checks start, after local admission and every spill attempt.
+    admission = [(ts - seconds, ts, ADMISSION_PRIO) for ts, seconds in
+                 gatetime._rows(Path(db.path).parent, gatetime.WAIT_LOG) if t0 <= ts <= now]
+    from .cli import CHECKS_RUNNING
+    for r in runs:
+        if r.get("ended") is not None:
+            continue
+        out = Path(db.path).parent / "runs" / str(r["id"])
+        try:
+            live = json.loads((out / CHECKS_RUNNING).read_text())
+            arrived = float(live["arrived"])
+            if live.get("admission") and not live.get("ended") \
+                    and not gatetime.admission_marker(out, arrived).exists():
+                admission.append((arrived, now, ADMISSION_PRIO))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    admission_lane = lane("checks_admission", None, None)
+    admission_lane["note"] = ("time acquiring local or spill checks admission before checks execute; spill wrapper "
+                              "refusals and host health have no project sizing limit for --apply to raise")
+    for q, g, prio in admission:
+        a, b = max(q, t0), min(g, now)
+        if b > a:
+            add(admission_lane, b - a, prio, a, b, None, False)
     try:
         from . import checkwall
         ck_runs = checkwall.run_spans(Path(db.path).parent, now, now - t0 + 2 * DAY)
@@ -1241,8 +1265,10 @@ def measure(db: DB, cfg: dict, since_s: float = DAY, now: float | None = None, g
                 ln.update({f"{k}_count": len(v), f"{k}_p90_s": round(_pct(v, 0.9))})
         ln.update(count=len(w), median_s=round(_pct(w, 0.5)), p90_s=round(_pct(w, 0.9)),
                   p1_count=len(p1), p1_p90_s=round(_pct(p1, 0.9)))
+        # Admission is part of the run itself, so the run's median duration must not hide its own wait.
+        lane_s = WAIT_S if ln["lane"] == "checks_admission" else other_s
         ln["slow"] = bool(ln["measured"] and ln["kind"] == "eligible"
-                          and ((p1 and _pct(p1, 0.9) > p1_s) or (w and _pct(w, 0.9) > other_s)))
+                          and ((p1 and _pct(p1, 0.9) > p1_s) or (w and _pct(w, 0.9) > lane_s)))
         if ln["lane"] == "worker_slots":
             ln["peak"] = peak
             if gate and int(gate.get("max_parallel") or workers) < workers:

@@ -4785,9 +4785,9 @@ def cmd_checks(a) -> None:
     an on_pass hand-off or `ttp push --own`; its failures open no check gap."""
     from . import checkcap
     # A preempted run's rerun (and a re-queue) passes its own state to itself in os.environ (RUN_ONLY_ENV,
-    # its arrival, its kept wait); none of it outlives the call, or a later call in this process would
+    # its arrival); none of it outlives the call, or a later call in this process would
     # resume from another run's passed files or log its wait as cut.
-    own = [k for k in (*checkcap.RUN_ONLY_ENV, checkcap.ARRIVED_ENV, _WAIT_KEPT_ENV, _GUARD_RETRY_ENV) if k not in os.environ]
+    own = [k for k in (*checkcap.RUN_ONLY_ENV, checkcap.ARRIVED_ENV, _GUARD_RETRY_ENV) if k not in os.environ]
     rc: int | str = "killed"   # however this call ends, the checks.running it wrote is finish-marked
     try:
         _cmd_checks(a)
@@ -5349,9 +5349,6 @@ def _cmd_checks(a) -> None:
                 and _checks_prestage_failed(a, p, d, own, top, head, cmds, pre_env, run_dir, skip=lambda: _prestage_held(p, todo)):
             sys.exit(1)
         arrived = _checks_arrived()
-        # This run's wait was already recorded by the run it reruns (set again only for that rerun),
-        # taken out of the environment so no check command or later in-process run inherits it.
-        wait_kept = os.environ.pop(_WAIT_KEPT_ENV, "")
         retry = _retry_ids_of(os.environ.pop(_RETRY_IDS_ENV, ""))
         guard_retried = os.environ.pop(_GUARD_RETRY_ENV, "")
         from . import checkjoin, checklane, checkspill, remotecheck
@@ -5432,11 +5429,11 @@ def _cmd_checks(a) -> None:
                 said = f"on {spilled.host} the checks run behind their spill wrapper {shlex.join(w)}"
                 print(f"ttp checks: {said}", flush=True)
                 out.write(f"ttp checks: {said}\n")
-        # How long it queued (`ttp status` waits), once per run: a rerun here after a spill host keeps its arrival.
-        if p and todo and not hit and not handover and not light and not wait_kept:
+        # The first actual command start records the wait once; a rerun here after a spill host keeps its arrival.
+        admission_env = {}
+        if p and todo and not hit and not handover and not light:
             from . import gatetime
-            gatetime.record_wait(p.state, time.time() - arrived)
-            wait_kept = "1"
+            admission_env = gatetime.admission_env(p.state, arrived, Path(run_dir))
         if join_rec and todo and not hit and not handover:
             checkjoin.update(join_rec, phase=checkjoin.RUNNING, run_since=time.time())
         if todo and not hit and not handover:
@@ -5448,11 +5445,13 @@ def _cmd_checks(a) -> None:
                     old.get("started") == proc_start(os.getpid()) and "ended" not in old else None
                 write_json(Path(run_dir) / CHECKS_RUNNING, {
                     "since": time.time(), "arrived": arrived, **({"first": first} if first else {}),
+                    **({"admission": True} if admission_env else {}),
                     "pid": os.getpid(), "started": proc_start(os.getpid()),
                     "boot": boot_id(), "pidns": push.pid_ns(), "detached": bool(getattr(a, "own_group", False))})
             except OSError:
                 pass
-        child_env = {"PWD": top, "TTP_CHECK_BASE": change_base, **venv_vars, **(slot.env() if slot else {})}
+        child_env = {"PWD": top, "TTP_CHECK_BASE": change_base, **venv_vars, **admission_env,
+                     **(slot.env() if slot else {})}
         run_env = {**push.check_env("checks", run_dir=getattr(a, "check_run_dir", None), lock=lock), **child_env}
         # The priority its checks run at here, with its settings, once per run (a remote host's: remotecheck).
         from . import testslots
@@ -5588,6 +5587,9 @@ def _cmd_checks(a) -> None:
                             pass
                     runs[0] += 1
                     try:
+                        if not push.remote_host(c):
+                            from . import gatetime
+                            gatetime.admission_started(env)
                         return _run_check(_low_priority(push.check_argv(c, cwd, env, commit=head)), group, record=reap_rec, cwd=cwd,
                                           stdout=out,
                                           stderr=subprocess.STDOUT, env=env, timeout=checkwall.deadline_left(deadline),
@@ -5787,8 +5789,6 @@ def _cmd_checks(a) -> None:
             if slot:
                 slot.close()
             os.environ[checkcap.ARRIVED_ENV] = str(arrived)
-            if wait_kept:
-                os.environ[_WAIT_KEPT_ENV] = wait_kept
             if no_spill:
                 os.environ[checkspill.OFF_ENV] = no_spill
             os.environ[_RERUN_HEAD_ENV] = head
@@ -5891,7 +5891,8 @@ def _cmd_checks(a) -> None:
                 from . import checklane, checkspill, remotecheck
                 if (wrapped := remotecheck.wrap_fault(ran_out))[1]:   # every host refusing alike: one event (wrap_refused)
                     checkspill.wrap_refused(p, wrapped[0] or spilled.host, wrapped[1], checklane.scope_text(todo)[:300],
-                                            p.config())
+                                            p.config(), condition=remotecheck.missing_condition(
+                                                wrapped[1], tuple(getattr(failed, "remote_wrap", ()))))
                 # The host's own fault: what failed there just before was likely the host's too, never the change's.
                 if declined:   # busy for every project here, asked again after BUSY_COOL_S (checkspill.pick)
                     checkspill.busy_add(spilled.host, declined)
@@ -5976,8 +5977,6 @@ def _cmd_checks(a) -> None:
                 print(f"ttp checks: {said}", flush=True)
                 os.environ[checkcap.ARRIVED_ENV] = str(arrived)
                 os.environ[checkcap.WAIT_FROM_ENV] = repr(time.time())   # its spill run was no slot wait
-                if wait_kept:
-                    os.environ[_WAIT_KEPT_ENV] = wait_kept
                 os.environ[checkspill.OFF_ENV] = no_spill
                 if not timed_out and not env_why and failed in todo and (ids := _spill_failed_ids(rc, own_out or ran_out, failed)):
                     os.environ[_RETRY_IDS_ENV] = json.dumps({"n": todo.index(failed), "ids": ids, "host": spilled.host})
@@ -6405,7 +6404,6 @@ CHECKS_DROPPED = "checks.dropped"
 # (not "checks.queued": detach.queued(checks.rc) is the daemon's launch marker)
 
 
-_WAIT_KEPT_ENV = "TTP_CHECKS_WAIT_KEPT"   # a rerun's wait is its first run's (cmd_checks; never inherited)
 # A rerun of checks that failed tests on a spill host runs only those tests (_spill_failed_ids; never inherited).
 _RETRY_IDS_ENV = "TTP_CHECKS_RETRY_IDS"
 _GUARD_RETRY_ENV = "TTP_CHECKS_GUARD_RETRY"   # set once the checks went again after the run's guard refused a spill ssh (never inherited)
@@ -6946,8 +6944,9 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
         lane_wait = {"s": 0.0, "pool": 0.0, "at": None}
     moved = _TaskEnded(p, run_dir, moved)   # and so does its task ending with nobody to adopt them
     held_tries = 0   # held off this host (checkspill.held_here): its waits for a spill host back off
-    held_since = None   # this occupancy-held episode, and whether its one coordinator event was attempted
-    held_event = False
+    held_since = None   # this occupancy-held episode, and the cause its coordinator event was attempted for
+    held_cause = None
+    seen = (None, 0.0)   # the cause the last pass saw, and since when
     if p is not None and os.environ.get("TTP_RUN_ID", "").startswith("precheck-"):
         moved.queued = _QueuedHead(p, head)   # ... as does its review approving the head (a review precheck)
     try:
@@ -6957,7 +6956,7 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
             live = _occupancy_here(p) if p is not None else ""   # decided once per pass, for every branch below
             if not live and held_since is not None:   # the stream ended: its held-host event is retired
                 checkspill.spill_wait_settle(p, held_since)
-                held_since, held_event = None, False
+                held_since, held_cause, seen = None, None, (None, 0.0)
             # While a power cycle of this host is announced (_cycle_notice_checks let the run in for this), a run
             # that may spill takes no place here: it tries the spill hosts and waits for one, holding nothing here.
             if spill_to and checkspill.hosts(spill_cfg) and (cyc := _cycle_notice(p)):
@@ -7012,11 +7011,17 @@ def _checks_slot(p: Project | None, run_dir: Path, out, head: str, detached: boo
                 if line not in told:
                     told.add(line)
                     tell(line)
-                if spill_to and checkspill.hosts(spill_cfg) and not held_event \
-                        and (event_s := checkspill.spill_wait_event_s(spill_cfg)) > 0 \
-                        and time.time() - held_since >= event_s:
-                    held_event = True
-                    checkspill.spill_wait_event(p, live, held_since)
+                if spill_to and checkspill.hosts(spill_cfg) \
+                        and (event_s := checkspill.spill_wait_event_s(spill_cfg)) > 0:
+                    if (cause := checkspill.spill_wait_cause(live)) != seen[0]:
+                        seen = (cause, time.time())
+                    # The first event waits event_s from the hold; a changed cause moves this run to the new cause's
+                    # item once it has held event_s itself, so a flapping refusal raises nothing.
+                    if cause != held_cause and time.time() - (held_since if held_cause is None else seen[1]) >= event_s:
+                        if held_cause is not None:
+                            checkspill.spill_wait_settle(p, held_since)
+                        held_cause = cause
+                        checkspill.spill_wait_event(p, live, held_since)
                 if not _spill_wait(run_dir, out, occupancy.POLL_S, waiting, moved, yielder,
                                    start if foreground and p else None):
                     return None

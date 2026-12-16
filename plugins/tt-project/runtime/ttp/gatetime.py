@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import statistics
 import time
@@ -104,6 +105,33 @@ def lock_waits(run_dir: str | Path | None, start: float, end: float | None = Non
 def record_wait(state: Path | None, seconds: float, now: float | None = None) -> None:
     """Keep how long one full `ttp checks` run waited from its arrival to its start (0: it started at once)."""
     record(state, max(0.0, seconds), now, WAIT_LOG)
+
+
+ADMISSION_ENV = "TTP_CHECKS_ADMISSION"   # json: state, arrival and the run's once-only marker
+ADMISSION_MARK = "checks.admission"
+
+
+def admission_marker(run_dir: Path, arrived: float) -> Path:
+    """Made at the first command start after this arrival: a rerun keeping its arrival records no second wait."""
+    return Path(run_dir) / f"{ADMISSION_MARK}.{float(arrived):.3f}"
+
+
+def admission_env(state: Path, arrived: float, run_dir: Path) -> dict:
+    """Arm the first actual command start to record its admission wait, in this process or remotecheck's."""
+    return {ADMISSION_ENV: json.dumps({"state": str(state), "arrived": arrived,
+                                      "marker": str(admission_marker(run_dir, arrived))})}
+
+
+def admission_started(env: dict | None = None) -> None:
+    """Record the armed wait once per run, whether the first command runs here or on a spill host."""
+    try:
+        cfg = json.loads((os.environ if env is None else env).get(ADMISSION_ENV) or "{}")
+        marker = Path(cfg["marker"])
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+        record_wait(Path(cfg["state"]), time.time() - float(cfg["arrived"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
 
 
 def _rows(state: Path | None, log: str = LOG) -> list[tuple[float, float]]:

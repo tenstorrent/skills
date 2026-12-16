@@ -97,6 +97,8 @@ def down_now(p, now: float, aliases: set[str] | None = None) -> dict[str, dict]:
                                                 "last_bad": float(st["last_check"]) if st.get("last_check") else None,
                                                 "period_s": float(row["every_s"]) if row["every_s"] else None})
     for c in machine_ledger.conditions().values():
+        if c.get("condition") not in machine_ledger.CONDITIONS:
+            continue
         alias = c.get("alias")
         if alias in aliases and now - float(c.get("last") or 0) < machine_ledger.CONDITION_GONE_S:
             who = ", ".join(c.get("seen_by") or []) or "?"

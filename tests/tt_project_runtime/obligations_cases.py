@@ -2521,6 +2521,75 @@ def test_detaching_a_claim_task_again_after_its_due_fails_the_claim_again(env, m
     assert [e["status"] for e in events()] == ["handled", "queued"]
 
 
+def test_a_claim_task_attached_again_after_its_detach_failed_the_claim_fails_it_anew(env, monkeypatch):
+    from ttp import obligations as ob
+    p, check, now, tid, oid, events = _claim_on_task(env, monkeypatch, due_in=600)
+    ob.detach_owner(p, oid, tid, "unrelated task", now=now + 10)
+    check(now + 700)
+    assert "nothing backs this claim" in events()[0]["text"]
+    p.db.update_task(tid, status="running")
+    ob.attach(p, oid, [tid], now=now + 800)
+    p.db.update_task(tid, status="failed")
+    check(now + 900)
+    evs = events()
+    assert [e["status"] for e in evs] == ["handled", "queued"] and evs[1]["task"] == tid
+    assert f"#{tid} is failed" in evs[1]["text"]
+
+
+def test_a_claim_task_that_missed_its_due_then_was_detached_and_attached_again_fails_it_anew(env, monkeypatch):
+    """Its own miss for that due was already raised before the detach: the re-attached task's miss is new."""
+    from ttp import obligations as ob
+    p, check, now, tid, oid, events = _claim_on_task(env, monkeypatch, due_in=600)
+    p.db.update_task(tid, status="running")
+    check(now + 700)
+    assert "still running at its due time" in events()[0]["text"]
+    ob.detach_owner(p, oid, tid, "unrelated task", now=now + 710)
+    ob.attach(p, oid, [tid], now=now + 720)
+    p.db.update_task(tid, status="failed")
+    check(now + 800)
+    evs = events()
+    assert [e["status"] for e in evs] == ["handled", "queued"] and f"#{tid} is failed" in evs[1]["text"]
+
+
+def test_a_claim_task_attached_again_past_the_due_while_still_running_fails_the_claim_at_once(env, monkeypatch):
+    """The claim told the user it holds by its due: a backing task still running past it does not."""
+    from ttp import obligations as ob
+    p, check, now, tid, oid, events = _claim_on_task(env, monkeypatch, due_in=600)
+    ob.detach_owner(p, oid, tid, "unrelated task", now=now + 10)
+    check(now + 700)
+    p.db.update_task(tid, status="running")
+    ob.attach(p, oid, [tid], now=now + 800)
+    check(now + 900)
+    evs = events()
+    assert [e["status"] for e in evs] == ["handled", "queued"] and evs[1]["task"] == tid
+    assert f"#{tid} is still running at its due time" in evs[1]["text"]
+
+
+def test_obligation_why_is_refused_for_every_action_but_detach(env, capsys):
+    from ttp import cli
+    p = make(env)
+    sub = cli.ttp_parser()[1].choices["obligation"]
+    actions = next(a.choices for a in sub._actions if a.dest == "action")
+    assert "detach" in actions and len(actions) > 1
+    for action in [a for a in actions if a != "detach"]:
+        with pytest.raises(SystemExit) as e:
+            cli.main(["obligation", action, "x", "--why", "a reason", "--project", p.name])
+        assert e.value.code == 2 and "--why is for detaching" in capsys.readouterr().err, action
+
+
+def test_a_spec_update_naming_an_obligation_its_task_was_detached_from_keeps_it_detached(env):
+    """The detach drops only the task's obligation section; its spec may still name the key, and a later
+    spec update naming it is a citation: the task stays detached, and the update is not refused."""
+    from ttp import coordinator as coord, obligations as ob
+    p = make(env)
+    tid = p.db.add_task("make the report", "Post the table.", kind="work")
+    oid = ob.add(p, "the urgent report", [tid])
+    ob.detach_owner(p, oid, tid, "attached to the wrong report")
+    out = coord.apply(p, [{"type": "task_update", "id": tid, "spec": f"Also cite obligation {oid} in the table."}])
+    assert out == [] and "Also cite obligation" in p.db.task(tid)["spec"], out
+    assert ob._owner_ids(ob.get(p.db, oid)) == [] and ob.detached_from(p.db, oid, tid)
+
+
 def test_obligation_detach_keeps_an_earlier_obligations_later_milestone(env):
     from ttp import obligations as ob
     p = make(env)

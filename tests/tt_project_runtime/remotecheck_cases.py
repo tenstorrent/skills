@@ -1193,6 +1193,19 @@ def _spill_setup(env, tmp_path, monkeypatch, hosts, charter=("check-host-a", "ch
     return p, repo, run, remote
 
 
+def _checks_status(capsys) -> str:
+    """Run the real checks-status dispatcher and return what its operator reads."""
+    import types
+    from ttp import cli
+    capsys.readouterr()
+    args = types.SimpleNamespace(dry_run=False, reap=False, target=None, gap=None, result="", passed=False,
+                                 cancel=None, settle=None, cmd=["status"], slot_status=False, json=False)
+    with pytest.raises(SystemExit) as exited:
+        cli._cmd_checks(args)
+    assert exited.value.code == 0
+    return capsys.readouterr().out
+
+
 def _spill_lane(p, repo):
     """Hold the project's only checks lane for `repo`, as another run of the project would."""
     from ttp import testslots
@@ -3917,10 +3930,10 @@ def test_a_host_local_check_that_opts_in_spills_behind_its_remote_wrapper_and_a_
     assert rec["passed"] is True and "spilled_to" not in rec, rec
     text = (run / "checks.log").read_text()
     assert "missing-wrap.sh' is missing or not executable there" in text and "did not pass on spill host" in text, text
-    # #8107 (wrap_refusal_in_status): status names the host and the wrapper's setting while the run goes on.
+    # while its machine fact is active, status shows no per-try limit line for the missing wrapper
     lines = checkspill.limit_lines(p.name)
-    assert any("spill host check-host-a: the spill wrapper './missing-wrap.sh' is missing" in x
-               and "checks.spill_wrap_cmd" in x for x in lines), lines
+    assert not any("spill host check-host-a: the spill wrapper './missing-wrap.sh' is missing" in x
+                   for x in lines), "the machine fact, not a per-try limit line, reports the missing wrapper"
     assert "check commands run at low priority, behind" in text and "(checks.nice)" in text, "nice_line_logged here"
     checkspill.note_limit(p.name, "")
     assert REMOTE_MARK not in log.read_text().splitlines()[-1] and len(log.read_text().splitlines()) == 1
@@ -5297,7 +5310,7 @@ def test_a_real_spill_host_fault_on_a_push_check_still_records_the_env_fault(env
     assert "running it here" in text and "not pushing" not in text and "is busy" not in text, text
 
 
-def test_a_busy_spill_host_cools_off_briefly_and_is_kept_off_for_the_run():
+def test_a_busy_spill_host_cools_off_briefly_and_is_kept_off_for_the_run(monkeypatch):
     """#8418: busy_add marks a host whose wrapper declined a run for checkspill.BUSY_COOL_S; spill_off_add
     with busy keeps it off the rest of the run at once. remotecheck.wrap_busy reads only a refusal, never a
     missing wrapper."""
@@ -5306,6 +5319,38 @@ def test_a_busy_spill_host_cools_off_briefly_and_is_kept_off_for_the_run():
     assert "its own soak" in checkspill.busy_why("check-host-a", now=1010.0)
     assert checkspill.busy_why("check-host-a", now=1000.0 + checkspill.BUSY_COOL_S + 1) == ""
     assert checkspill.busy_why("check-host-b", now=1010.0) == ""
+    checkspill.busy_clear("check-host-a")
+    checkspill.busy_add("check-host-a", "its own soak", now=1000.0)
+    checkspill.busy_add("check-host-a", "its own soak", now=1010.0)
+    assert checkspill.busy_why("check-host-a", now=1010.0 + checkspill.BUSY_COOL_S + 1)
+    assert checkspill.busy_why("check-host-a", now=1010.0 + 2 * checkspill.BUSY_COOL_S + 1) == ""
+    monkeypatch.setattr(checkspill, "backoff_s", lambda: (60.0, 450.0))
+    checkspill.busy_add("check-host-a", "its own soak", now=1200.0)
+    assert checkspill.busy_why("check-host-a", now=1600.0)
+    assert checkspill.busy_why("check-host-a", now=1651.0) == ""
+    monkeypatch.setattr(checkspill, "backoff_s", lambda: (60.0, 1.0))
+    checkspill.busy_add("check-host-c", "its own soak", now=1200.0)
+    assert checkspill.busy_why("check-host-c", now=1499.0)
+    assert checkspill.busy_why("check-host-c", now=1501.0) == ""
+    from ttp import checkcap
+    legacy = checkcap.slot_dir() / "spill-busy" / checkspill._down_file("check-host-b").name
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(json.dumps({"at": 1000.0, "why": "legacy"}))
+    assert "legacy" in checkspill.busy_why("check-host-b", now=1299.0)
+    assert checkspill.busy_why("check-host-b", now=1301.0) == ""
+    checkspill.busy_add("check-host-b", "newer refusal", now=2000.0)
+    checkspill.busy_clear("check-host-b", admitted_at=1999.0)
+    assert "newer refusal" in checkspill.busy_why("check-host-b", now=2001.0)
+    # Pick skips a busy host until its delay ends, so the next refusal always comes after it: the count
+    # grows until a check starts there (busy_clear), not only within one window.
+    monkeypatch.setattr(checkspill, "backoff_s", lambda: (60.0, 3600.0))
+    cool = checkspill.BUSY_COOL_S
+    checkspill.busy_add("check-host-d", "its own soak", now=1000.0)
+    checkspill.busy_add("check-host-d", "its own soak", now=1000.0 + cool + 1)
+    assert checkspill.busy_why("check-host-d", now=1000.0 + 2 * cool + 2), "a refusal after the window still grows"
+    checkspill.busy_clear("check-host-d")
+    checkspill.busy_add("check-host-d", "its own soak", now=5000.0)
+    assert checkspill.busy_why("check-host-d", now=5000.0 + cool + 1) == "", "a check start resets the count"
     off = checkspill.spill_off_add("", "check-host-a", False, busy=True)
     assert "check-host-a" in checkspill.kept_off(off, {})
     refused = (f"environment fault {remotecheck.SIG}h1: the spill wrapper 'sh' refused the run there "
@@ -5314,6 +5359,15 @@ def test_a_busy_spill_host_cools_off_briefly_and_is_kept_off_for_the_run():
                f"{remotecheck.WRAP_SETTING}, so the check did not run")
     assert remotecheck.wrap_busy(refused) == ("h1", "spill-wrap: busy: x")
     assert remotecheck.wrap_busy(missing) == ("", "")
+
+
+def test_concurrent_spill_refusals_each_grow_the_shared_backoff():
+    from concurrent.futures import ThreadPoolExecutor
+    from ttp import checkspill
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(lambda i: checkspill.busy_add("concurrent-host", "busy", now=1000.0 + i / 100), range(8)))
+    rec = checkspill._busy_record("concurrent-host")
+    assert rec["refusals"] == 8, rec
 
 
 def _spilled_cmd(host="check-host-a"):
@@ -8159,13 +8213,215 @@ def test_spill_wait_event_text_is_cut_at_a_generous_cap_with_a_note(env, monkeyp
     assert checkspill.spill_wait_event(p, "the project host is held", time.time() - 300)
     row = p.db.one("SELECT text, data FROM events WHERE kind='queue_wait'")
     text, cap = row["text"], checkspill.SPILL_WAIT_TEXT_MAX
-    assert json.loads(row["data"])["must_act"]["owner"]["pid"] == os.getpid(), "the sweep judges this owner"
+    assert json.loads(row["data"])["must_act"]["waiters"][0]["owner"]["pid"] == os.getpid(), "the sweep judges this run"
     assert 15000 < cap <= 25000 and cap < len(text) < cap + 200
     assert text.startswith("Checks spill wait:") and "[cut:" in text.splitlines()[-1]
     monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-b (banned)", "check-host-a (its pre-run hook says: go)"])
     assert checkspill.spill_wait_event(p, "the project host is held", time.time() - 100)
     short = p.db.one("SELECT text FROM events WHERE kind='queue_wait' ORDER BY id DESC")["text"]
     assert "[cut:" not in short and short.index("check-host-b") < short.index("check-host-a"), "no second sort"
+
+
+def _spill_items(p, status=None):
+    rows = p.db.q("SELECT status, data FROM events WHERE kind='queue_wait'" + (" AND status=?" if status else "")
+                  + " ORDER BY id", (status,) if status else ())
+    return [(r["status"], json.loads(r["data"])["must_act"]) for r in rows]
+
+
+def test_held_host_spill_waits_for_one_cause_share_one_item_until_the_last_leaves(env, monkeypatch):
+    """Five runs held for the same cause (ages and counts aside) raise one item, each joining it as an owner;
+    the item retires when the last of them leaves, and the next wait for that cause raises a new one."""
+    from ttp import checkspill, mustact
+    p = make(env)
+    route = "check-host-a (ssh route down: its health check failed {} s ago (ssh failed: connection refused))"
+    held = "a live realtime stream holds the project host (quiet for {} s)"
+    raised = []
+    for n, tid in enumerate([41, 42, 41, 43, 44]):
+        monkeypatch.setenv("TTP_TASK", str(tid))
+        monkeypatch.setattr(checkspill, "LAST_SKIPPED", [route.format(10 + n * 7), "check-host-b (banned)"])
+        raised.append(checkspill.spill_wait_event(p, held.format(n), 1000.0 + n))
+    assert raised == [True, False, False, False, False]
+    (status, it), = _spill_items(p)
+    assert status == "queued" and it["tasks"] == [41, 42, 43, 44] and len(it["waiters"]) == 5
+    assert len(mustact.events(p.db)) == 1, "one coordinator item, not one per waiting run"
+    for n in range(4):
+        checkspill.spill_wait_settle(p, 1000.0 + n)
+    assert [(s, i["tasks"]) for s, i in _spill_items(p)] == [("queued", [44])], "only the task still waiting"
+    checkspill.spill_wait_settle(p, 1004.0)
+    assert [(s, i["waiters"]) for s, i in _spill_items(p)] == [("handled", [])]
+    assert checkspill.spill_wait_event(p, held.format(9), 2000.0), "a new wait after the item retired is raised"
+
+
+@pytest.mark.parametrize("change", ["host back", "other refusal", "other hold", "numbered host swap"])
+def test_held_host_spill_wait_with_a_changed_cause_raises_a_new_item(env, monkeypatch, change):
+    from ttp import checkspill
+    p = make(env)
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (busy (held by a lock; 2 waiting))",
+                                                     "check-host-b (banned)", "spill-01 (ssh route down)"])
+    assert checkspill.spill_wait_event(p, "a live realtime stream holds the project host", 1000.0)
+    assert not checkspill.spill_wait_event(p, "a live realtime stream holds the project host", 1002.0), \
+        "the unchanged cause joins"
+    reasons = {"host back": ["check-host-b (banned)", "spill-01 (ssh route down)"],
+               "numbered host swap": ["check-host-a (busy (held by a lock; 2 waiting))", "check-host-b (banned)",
+                                      "spill-02 (ssh route down)"],
+               "other refusal": ["check-host-a (its probe failed)", "check-host-b (banned)",
+                                 "spill-01 (ssh route down)"],
+               "other hold": list(checkspill.LAST_SKIPPED)}[change]
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", reasons)
+    hold = "the project host is over its load line" if change == "other hold" else \
+        "a live realtime stream holds the project host"
+    assert checkspill.spill_wait_event(p, hold, 1001.0)
+    assert [s for s, _ in _spill_items(p)] == ["queued", "queued"]
+
+
+def test_held_host_spill_wait_returning_to_an_earlier_cause_raises_a_new_item(env, monkeypatch):
+    """A wait whose cause goes A to B to A gets a fresh item for the final A, not the retired A's fingerprint."""
+    from ttp import checkspill
+    p = make(env)
+    held = "a live realtime stream holds the project host"
+    now = [1000.0]
+    monkeypatch.setattr(checkspill.time, "time", lambda: now[0])
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (ssh route down)"])
+    assert checkspill.spill_wait_event(p, held, 900.0)
+    first = _spill_items(p, "queued")[0][1]
+    first_fp = p.db.one("SELECT fingerprint FROM events WHERE kind='queue_wait' ORDER BY id DESC")["fingerprint"]
+    checkspill.spill_wait_settle(p, 900.0)
+
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (banned)"])
+    assert checkspill.spill_wait_event(p, held, 900.0)
+    checkspill.spill_wait_settle(p, 900.0)
+
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (ssh route down)"])
+    assert checkspill.spill_wait_event(p, held, 900.0)
+    assert [status for status, _ in _spill_items(p)] == ["handled", "handled", "queued"]
+    (status, item), = _spill_items(p, "queued")
+    assert status == "queued" and item["episode"] == first["episode"]
+    assert [w["id"] for w in item["waiters"]] == [f"{os.getpid()}:900"]
+    final_fp = p.db.one("SELECT fingerprint FROM events WHERE kind='queue_wait' ORDER BY id DESC")["fingerprint"]
+    assert final_fp != first_fp
+
+
+def test_held_host_spill_item_leaves_only_dead_runs_and_retires_with_the_last(env):
+    """The daemon's sweep drops a killed run from the item it waited on; the item stays while a live run waits
+    and retires once every waiter is gone."""
+    import subprocess
+    from ttp import checkspill, locks, queuewait
+    p = make(env)
+    assert checkspill.spill_wait_event(p, "a live realtime stream holds the project host", 1000.0)
+    checkspill.spill_wait_event(p, "a live realtime stream holds the project host", 1001.0)
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    row = p.db.one("SELECT id, data FROM events WHERE kind='queue_wait'")
+    data = json.loads(row["data"])
+    data["must_act"]["waiters"][0]["owner"] = {**locks._owner(os.getpid()), "pid": gone.pid, "pid_start": None}
+    p.db.x("UPDATE events SET data=? WHERE id=?", (json.dumps(data), row["id"]))
+    queuewait.sweep_dead_checks(p.db)
+    (status, it), = _spill_items(p)
+    assert status == "queued" and [w["id"] for w in it["waiters"]] == [f"{os.getpid()}:1001"]
+    it["waiters"][0]["owner"] = {**locks._owner(os.getpid()), "pid": gone.pid, "pid_start": None}
+    p.db.x("UPDATE events SET data=? WHERE id=?", (json.dumps({"must_act": it}), row["id"]))
+    queuewait.sweep_dead_checks(p.db)
+    assert [s for s, _ in _spill_items(p)] == ["handled"]
+
+
+def test_held_host_spill_wait_under_a_daemon_mute_wakes_nobody_and_keeps_its_escalation(env, monkeypatch):
+    """An active `daemon` observation_mute covering the item's text records a new item for the cause muted (no
+    must-act wake). While even one run waits, the daemon's sweep counts the item on the mute, so its
+    escalate_after_h fires; once the mute ends, the sweep queues the item and the coordinator is woken once."""
+    from ttp import checkspill, mustact, queuewait, screen
+    p = make(env)
+    held = "a live realtime stream holds the project host"
+    now = [10000.0]
+    monkeypatch.setattr(checkspill.time, "time", lambda: now[0])
+    screen.mute(p.db, "daemon", "Checks spill wait", 4, why="the stream's fail-safe holds the host",
+                now=now[0], escalate_after_h=0.5)
+    assert not checkspill.spill_wait_event(p, held, now[0] - 300)
+    assert [s for s, _ in _spill_items(p)] == ["muted"] and mustact.events(p.db) == []
+    now[0] += 3600
+    queuewait.sweep_dead_checks(p.db)
+    assert [s for s, _ in _spill_items(p)] == ["muted"] and screen.mutes(p.db, now[0])[0]["count"] == 2
+    assert p.db.one("SELECT id FROM events WHERE kind='observation' AND severity='high' AND text LIKE ?",
+                    (f"%{screen.MUTE_PERSISTS}%",)), "the mute's escalation fires for one long wait"
+    assert not checkspill.spill_wait_event(p, held, now[0] - 200)
+    assert [len(i["waiters"]) for _, i in _spill_items(p)] == [2], "a second run joins the muted item"
+    now[0] += 4 * 3600
+    queuewait.sweep_dead_checks(p.db)
+    assert [s for s, _ in _spill_items(p)] == ["queued"] and len(mustact.events(p.db)) == 1, \
+        "once the mute ends, the still-waited item wakes the coordinator"
+    assert not checkspill.spill_wait_event(p, held, now[0] - 100)
+    assert len(_spill_items(p)) == 1 and len(mustact.events(p.db)) == 1
+
+
+@pytest.mark.parametrize("flap", [False, True])
+def test_held_host_spill_wait_moves_a_waiting_run_to_the_item_of_its_changed_cause(env, tmp_path, monkeypatch, flap):
+    """A run already waiting whose spill refusals change mid-wait leaves its old item (retired, as it was the
+    last waiter) and raises the new cause's item once the new cause has held checks.spill_wait_event_s; a
+    refusal that flips on every pass, or an unchanged cause, raises nothing more."""
+    import io
+    from ttp import checkspill, cli
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
+    p.set_config("checks.spill_wait_event_s", 15)
+    now = [1000.0]
+    monkeypatch.setattr(cli.time, "time", lambda: now[0])
+    monkeypatch.setattr(cli, "_cycle_notice", lambda project: None)
+    monkeypatch.setattr(checkspill, "held_here", lambda *args: "")
+    monkeypatch.setattr(cli, "_occupancy_here", lambda project: "a live realtime stream holds the project host")
+    monkeypatch.setattr(cli, "_checks_slot_take", lambda *args, **kwargs: None)
+    monkeypatch.setattr(checkspill, "pick", lambda *args: None)
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (ssh route down)"])
+    seen = []
+
+    def wait(*args):
+        now[0] += 15
+        seen.append([(s, len(i["waiters"])) for s, i in _spill_items(p)])
+        if len(seen[-1]) == 1:
+            checkspill.LAST_SKIPPED[:] = ["check-host-a (banned)" if not flap or len(seen) % 2 else
+                                          "check-host-a (ssh route down)"]
+        return len(seen) < 8
+
+    monkeypatch.setattr(cli, "_spill_wait", wait)
+    run = tmp_path / "held-checks"
+    run.mkdir()
+    assert cli._checks_slot(p, run, io.StringIO(), "head", detached=True, cmds=["pytest -q"], spill=True) is None
+    assert seen[-1] == ([("queued", 1)] if flap else [("handled", 0), ("queued", 1)])
+
+
+def test_held_host_spill_wait_returning_to_an_earlier_cause_keeps_an_item_through_a_checks_run(env, tmp_path, monkeypatch):
+    """One waiting checks run whose refusals go A to B to A, each held checks.spill_wait_event_s, ends with its
+    waiter on an open item for A: the retired A item's record must not swallow the final raise."""
+    import io
+    from ttp import checkspill, cli
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
+    p.set_config("checks.spill_wait_event_s", 15)
+    now = [1000.0]
+    monkeypatch.setattr(cli.time, "time", lambda: now[0])
+    monkeypatch.setattr(checkspill.time, "time", lambda: now[0])
+    monkeypatch.setattr(cli, "_cycle_notice", lambda project: None)
+    monkeypatch.setattr(checkspill, "held_here", lambda *args: "")
+    monkeypatch.setattr(cli, "_occupancy_here", lambda project: "a live realtime stream holds the project host")
+    monkeypatch.setattr(cli, "_checks_slot_take", lambda *args, **kwargs: None)
+    monkeypatch.setattr(checkspill, "pick", lambda *args: None)
+    causes = ["check-host-a (ssh route down)"] * 2 + ["check-host-a (banned)"] * 3 + \
+        ["check-host-a (ssh route down)"] * 4
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", [causes[0]])
+    passes = []
+    last = []
+
+    def wait(*args):
+        now[0] += 15
+        passes.append(1)
+        last[:] = [(status, len(item["waiters"])) for status, item in _spill_items(p)]
+        checkspill.LAST_SKIPPED[:] = [causes[min(len(passes), len(causes) - 1)]]
+        return len(passes) < len(causes)
+
+    monkeypatch.setattr(cli, "_spill_wait", wait)
+    run = tmp_path / "held-checks"
+    run.mkdir()
+    assert cli._checks_slot(p, run, io.StringIO(), "head", detached=True, cmds=["pytest -q"], spill=True) is None
+    assert last == [("handled", 0), ("handled", 0), ("queued", 1)], "the final A cause holds an open item"
+    assert [status for status, _ in _spill_items(p)] == ["handled"] * 3, "the exit retires the last waiter"
 
 
 def test_spill_reason_builders_keep_complete_ssh_and_health_text(env, monkeypatch):
@@ -8352,3 +8608,382 @@ def test_held_host_spill_wait_reports_full_refusals_once_after_threshold(env, tm
     active = p.db.q("SELECT id FROM events WHERE kind='queue_wait' AND status='queued'")
     assert active == [], "each release retires that episode's unread event"
     assert mustact.block(p.db, [row["id"] for row in active]) == ""
+
+
+def test_project_relative_and_home_wrappers_resolve_without_staging(tmp_path, monkeypatch):
+    from ttp import remotecheck
+    monkeypatch.chdir(tmp_path)
+    assert remotecheck.probe_wrap("check-host-a", ("./project-wrap.sh",)) == {}
+    wrap = tmp_path / "project-wrap.sh"
+    wrap.write_text("#!/bin/sh\nexec \"$@\"\n")
+    wrap.chmod(0o755)
+    bin_, remote = _rc_fake_ssh(tmp_path)
+    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert remotecheck.probe_wrap("check-host-a", ("./project-wrap.sh",)) == {}
+    home_wrap = tmp_path / "host-wrap.sh"
+    home_wrap.write_text("#!/bin/sh\nexec \"$@\"\n")
+    home_wrap.chmod(0o755)
+    # quoted as the staged run quotes it: both read a literal "~/" the same, never "ok" here and missing there
+    assert remotecheck.probe_wrap("check-host-a", ("~/host-wrap.sh",))["state"] == "fail"
+    bare = tmp_path / "env-bin"
+    bare.mkdir()
+    (bare / "env-only-wrap").write_text("#!/bin/sh\nexec \"$@\"\n")
+    (bare / "env-only-wrap").chmod(0o755)
+    assert remotecheck.probe_wrap("check-host-a", ("env-only-wrap",))["state"] == "fail"
+    assert remotecheck.probe_wrap("check-host-a", ("env-only-wrap",), {"PATH": f"{bare}:$PATH"})["state"] == "ok", \
+        "a bare name resolves with the check's exports, as in the staged run"
+
+
+def test_a_spill_wrapper_is_probed_before_the_tree_copy(env, tmp_path, monkeypatch, capsys):
+    """A host-side wrapper that declines admission stops the run before any repository staging."""
+    from ttp import machine_ledger, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    monkeypatch.chdir(repo)
+    wrap = tmp_path / "busy-wrap"
+    wrap.write_text("#!/bin/sh\necho 'device job' > \"$TTP_WRAP_REFUSED\"\nexit 75\n")
+    wrap.chmod(0o755)
+    monkeypatch.setattr(remotecheck, "_attempt", lambda *a: pytest.fail("repository staging started"))
+    rc = remotecheck.main(["--host", "check-host-a", "--wrap", json.dumps([str(wrap)]),
+                           "--spill", str(p.root), "--", "true"])
+    out = capsys.readouterr().out
+    assert rc == remotecheck.FAULT_RC and "refused the run there" in out, out
+    assert remotecheck.wrap_busy(out) == ("check-host-a", "device job"), "the probe keeps the wrapper's reason"
+    argv = ["--host", "check-host-a", "--wrap", json.dumps([str(wrap)]), "--spill", str(p.root), "--", "true"]
+    for code in (126, 127):
+        wrap.write_text(f"#!/bin/sh\nexit {code}\n")
+        assert remotecheck.probe_wrap("check-host-a", (str(wrap),)) == {}, \
+            "a wrapper's own exit is not the probe's missing-executable marker"
+    wrap.write_text("#!/bin/sh\nchmod -x \"$0\"\nexit 127\n")
+    assert remotecheck.main(argv) == remotecheck.FAULT_RC
+    assert "is missing or not executable there" in capsys.readouterr().out
+    assert f"check-host-a:{remotecheck._wrap_condition((str(wrap),))}" in machine_ledger.conditions()
+    wrap.chmod(0o755)
+    wrap.write_text("#!/bin/sh\necho 'no spill wrapper on this host' > \"$TTP_WRAP_REFUSED\"\nexit 75\n")
+    assert remotecheck.main(argv) == remotecheck.FAULT_RC
+    out = capsys.readouterr().out
+    assert "refused the run there" in out and "is missing or not executable there" not in out, out
+    monkeypatch.setattr(remotecheck, "_attempt", lambda *a: (3, ""))
+    for code in (75, 1):
+        wrap.write_text(f"#!/bin/sh\nexit {code}\n")
+        assert remotecheck.main(argv) == 3
+        assert capsys.readouterr().out == "", "an inconclusive probe defers to the staged invocation"
+    monkeypatch.setattr(remotecheck, "WRAP_PROBE_TIMEOUT_S", 0.5)
+    for ssh in (["sh", "-c", "exit 255"], [str(tmp_path / "no-such-ssh")], ["sleep", "5"]):
+        monkeypatch.setattr(remotecheck, "_ssh", lambda host, script, ssh=ssh: ssh)
+        assert remotecheck.probe_wrap("check-host-a", (str(wrap),)) == {}, ssh
+        assert remotecheck.main(argv) == 3, f"a link fault in the probe ({ssh[0]}) leaves the verdict to staging"
+
+
+def test_staged_wrapper_refusals_grow_backoff_and_a_staged_missing_wrapper_keeps_its_fact(
+        env, tmp_path, monkeypatch, capsys):
+    """Real staged wrapper outcomes never clear the host state their caller then records."""
+    from ttp import machine_ledger, push, remotecheck, checkspill, gatetime
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    monkeypatch.chdir(repo)
+    for k, v in gatetime.admission_env(p.state, time.time() - 90 * 60, run).items():
+        monkeypatch.setenv(k, v)
+    wrap = repo / "busy-wrap"
+    wrap.write_text("#!/bin/sh\necho 'device job' > \"$TTP_WRAP_REFUSED\"\nexit 75\n")
+    wrap.chmod(0o755)
+    _commit(repo, "busy-wrap", wrap.read_text())
+    argv = ["--host", "check-host-a", "--wrap", json.dumps(["./busy-wrap"]),
+            "--spill", str(p.root), "--", "true"]
+    for expected in (1, 2):
+        assert remotecheck.main(argv) == remotecheck.FAULT_RC
+        out = capsys.readouterr().out
+        cmd = _spilled_cmd()
+        said = []
+        assert push._host_verdict(cmd, remotecheck.FAULT_RC, repo, out, said.append) == push.BUSY
+        rec = checkspill._busy_record("check-host-a")
+        assert rec.get("refusals") == expected, (out, said, rec, checkspill._spill_busy_file("check-host-a"))
+    missing = tmp_path / "missing-on-arrival"
+    argv = ["--host", "check-host-a", "--wrap", json.dumps([str(missing)]),
+            "--spill", str(p.root), "--", "true"]
+    monkeypatch.setattr(remotecheck, "probe_wrap", lambda *a: {})   # the wrapper disappears after its probe
+    assert remotecheck.main(argv) == remotecheck.FAULT_RC
+    assert f"check-host-a:{remotecheck._wrap_condition((str(missing),))}" in machine_ledger.conditions()
+    chooser = repo / "chooser"
+    chooser.write_text("#!/bin/sh\nexit 127\n")
+    chooser.chmod(0o755)
+    _commit(repo, "chooser", chooser.read_text())
+    assert remotecheck.main(["--host", "check-host-a", "--wrap", '["./chooser"]',
+                             "--spill", str(p.root), "--", "true"]) == remotecheck.FAULT_RC
+    assert "exited 127 before it started the check" in capsys.readouterr().out
+    assert f"check-host-a:{remotecheck._wrap_condition(('./chooser',))}" not in machine_ledger.conditions(), \
+        "a real wrapper's own exit is not a missing-wrapper fact"
+    vanishing = repo / "vanishing"
+    vanishing.write_text("#!/bin/sh\nchmod -x \"$0\"\nexit 127\n")
+    vanishing.chmod(0o755)
+    _commit(repo, "vanishing", vanishing.read_text())
+    assert remotecheck.main(["--host", "check-host-a", "--wrap", '["./vanishing"]',
+                             "--spill", str(p.root), "--", "true"]) == remotecheck.FAULT_RC
+    assert "is missing or not executable there" in capsys.readouterr().out
+    assert f"check-host-a:{remotecheck._wrap_condition(('./vanishing',))}" in machine_ledger.conditions(), \
+        "the post-exit probe catches an executable that disappeared after its pre-check"
+    assert gatetime._rows(p.state, gatetime.WAIT_LOG) == [], "refusals and staging are still admission, not a start"
+
+
+@pytest.mark.parametrize("rc", [126, 127])
+def test_a_started_command_owns_its_exit_when_its_wrapper_vanishes(env, tmp_path, monkeypatch, capsys, rc):
+    """A wrapper recheck after a real command start cannot turn the command's exit into a host fault."""
+    from ttp import machine_ledger, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    monkeypatch.chdir(repo)
+    wrap = repo / "vanishing-after-start"
+    wrap.write_text("#!/bin/sh\nchmod -x \"$0\"\nexec \"$@\"\n")
+    wrap.chmod(0o755)
+    _commit(repo, wrap.name, wrap.read_text())
+    argv = ["--host", "check-host-a", "--wrap", '["./vanishing-after-start"]',
+            "--spill", str(p.root), "--", f"exit {rc}"]
+    assert remotecheck.main(argv) == rc
+    assert "is missing or not executable there" not in capsys.readouterr().out
+    assert f"check-host-a:{remotecheck._wrap_condition(('./vanishing-after-start',))}" \
+        not in machine_ledger.conditions()
+
+
+def test_project_wrapper_probes_defer_committed_and_worktree_differences_to_staging(env, tmp_path, monkeypatch):
+    from ttp import machine_ledger, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    monkeypatch.chdir(repo)
+    wrap = repo / "committed-wrap"
+    wrap.write_text("#!/bin/sh\nexec \"$@\"\n")
+    wrap.chmod(0o755)
+    _commit(repo, wrap.name, wrap.read_text())
+    wrap.unlink()
+    assert remotecheck.main(["--host", "check-host-a", "--wrap", '["./committed-wrap"]',
+                             "--spill", str(p.root), "--", "true"]) == 0
+    assert not machine_ledger.wrapper_conditions("check-host-a")
+    wrap = repo / "untracked-wrap"
+    wrap.write_text("#!/bin/sh\nexec \"$@\"\n")
+    wrap.chmod(0o755)
+    assert remotecheck.main(["--host", "check-host-a", "--wrap", '["./untracked-wrap"]',
+                             "--spill", str(p.root), "--", "true"]) == remotecheck.FAULT_RC
+    assert f"check-host-a:{remotecheck._wrap_condition(('./untracked-wrap',))}" in machine_ledger.conditions()
+
+
+def test_one_wrapper_recovers_without_clearing_another_wrappers_fact_or_a_newer_record(
+        env, tmp_path, monkeypatch, capsys):
+    from ttp import machine_ledger, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    a, b = ("./a-wrap",), ("./b-wrap",)
+    admitted = time.time()
+    remotecheck._wrap_fact(str(p.root), "check-host-a", a, True)
+    remotecheck._wrap_fact(str(p.root), "check-host-a", b, True)
+    lines = _checks_status(capsys).splitlines()
+    assert sum("./a-wrap" in line for line in lines) == 1 and sum("./b-wrap" in line for line in lines) == 1, lines
+    remotecheck._wrap_fact(str(p.root), "check-host-a", a, False, admitted)
+    assert len(machine_ledger.wrapper_conditions("check-host-a")) == 2, "a newer fact survives an old admission"
+    remotecheck._command_started("check-host-a", str(p.root), a)
+    assert [c["condition"] for c in machine_ledger.wrapper_conditions("check-host-a").values()] == [
+        remotecheck._wrap_condition(b)]
+    lines = _checks_status(capsys).splitlines()
+    assert not any("./a-wrap" in line for line in lines) and sum("./b-wrap" in line for line in lines) == 1, lines
+    remotecheck._command_started("check-host-a", str(p.root), b)
+    assert not machine_ledger.wrapper_conditions("check-host-a")
+
+
+def test_remote_command_start_records_the_original_admission_arrival(env, tmp_path, monkeypatch):
+    from ttp import gatetime, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    monkeypatch.chdir(repo)
+    for k, v in gatetime.admission_env(p.state, time.time() - 90 * 60, run).items():
+        monkeypatch.setenv(k, v)
+    assert remotecheck.main(["--host", "check-host-a", "--spill", str(p.root), "--", "true"]) == 0
+    rows = gatetime._rows(p.state, gatetime.WAIT_LOG)
+    assert len(rows) == 1 and rows[0][1] >= 89 * 60, rows
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_a_missing_spill_wrapper_is_one_machine_fact_until_it_recovers(env, tmp_path, monkeypatch, capsys, relative):
+    """Repeated failures refresh one per-wrapper fact until its staged command starts."""
+    from ttp import machine_ledger, remotecheck
+    from ttp.daemon import Daemon
+    real_attempt = remotecheck._attempt
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    monkeypatch.chdir(repo)
+    observer = Daemon(p.base)
+    observer._machine_condition({"machine": "check-host-a", "condition": "held"}, "an unrelated hold")
+    observer._machine_condition({"machine": "check-host-a", "condition": "held"}, "an unrelated hold refreshed")
+    wrap = repo / "missing-wrap" if relative else tmp_path / "missing-wrap"
+    shown = "./missing-wrap" if relative else str(wrap)
+    argv = ["--host", "check-host-a", "--wrap", json.dumps([shown]), "--spill", str(p.root), "--", "true"]
+    if not relative:
+        monkeypatch.setattr(remotecheck, "_attempt", lambda *a: pytest.fail("repository staging started"))
+    assert remotecheck.main(argv) == remotecheck.FAULT_RC
+    assert remotecheck.main(argv) == remotecheck.FAULT_RC
+    conditions = machine_ledger.conditions()
+    key = f"check-host-a:{remotecheck._wrap_condition((shown,))}"
+    assert len(conditions) == 2 and "spill wrapper" in conditions[key]["text"], conditions
+    from ttp import checkspill, cli
+    assert conditions[key]["seen_by"] == [p.name]
+    visible = _checks_status(capsys)
+    status = [line.strip() for line in visible.splitlines() if "spill wrapper" in line]
+    assert len(status) == 1 and "checks_wrap_missing" not in status[0], (visible, conditions[key])
+    assert not any("spill wrapper" in line for line in checkspill.limit_lines("another-project")), \
+        "another project does not inherit this project's wrapper diagnosis"
+    assert shown in status[0] and "check-host-a" in status[0] and "checks.spill_wrap_cmd" in status[0], status
+    assert sum("spill wrapper" in line and shown in line for line in visible.splitlines()) == 1, visible
+    limits = []
+    monkeypatch.setattr(checkspill, "note_limit", lambda *a: limits.append(a))
+    monkeypatch.setenv(checkspill.WRAP_ENV, "{}")
+    missing_why = "the spill wrapper './missing-wrap' is missing or not executable there"
+    assert not checkspill.wrap_refused(p, "check-host-a", missing_why, "smoke", p.config(),
+                                       condition=remotecheck._wrap_condition((shown,)))
+    assert limits == [], "an active machine fact replaces repeated per-try limit lines"
+    assert not checkspill.wrap_refused(p, "check-host-a", missing_why, "smoke", p.config(),
+                                       condition=remotecheck._wrap_condition((shown,)))
+    assert checkspill.wrap_refused(p, "check-host-b", missing_why, "smoke", p.config(),
+                                   condition=remotecheck._wrap_condition((shown,))), \
+        "the same wrapper missing on every spill host is still the setting"
+    assert checkspill.down_why("check-host-a") == "", "one project's missing wrapper takes the host from no other"
+    assert "checks_wrap_missing" not in machine_ledger.CONDITIONS
+    assert not any(k.startswith("condition:check-host-a:checks_wrap_missing")
+                   for k, line in machine_ledger.digest_items(p)), "informational facts assign no recovery work"
+    observer._machine_condition({"machine": "check-host-a", "condition": "held", "cleared": True}, "")
+    from ttp import ttr
+    assert ttr.down_now(p, time.time(), {"check-host-a"}) == {}
+    stale = time.time() - machine_ledger.CONDITION_GONE_S - 10
+    machine_ledger.report(p.name, "check-host-a", remotecheck._wrap_condition((shown,)), now=stale)
+    assert not any("spill wrapper" in line for line in checkspill.limit_lines(p.name)), "an expired fact is not visible"
+    assert remotecheck.main(argv) == remotecheck.FAULT_RC
+    refreshed = machine_ledger.conditions()[key]
+    assert refreshed["last"] > refreshed["first"] > stale, refreshed
+    machine_ledger.report(p.name, "check-host-a", "held", "an unrelated hold")
+    wrap.write_text("#!/bin/sh\nexec \"$@\"\n")
+    wrap.chmod(0o755)
+    if relative:
+        _commit(repo, "missing-wrap", wrap.read_text())
+    checkspill.busy_add("check-host-a", "another run refused")
+    if not relative:
+        assert remotecheck.probe_wrap("check-host-a", (str(wrap),))["state"] == "ok"
+        assert checkspill.busy_why("check-host-a"), "a probe alone must not erase another run's refusal"
+    monkeypatch.setattr(remotecheck, "_attempt", lambda *a: (143, ""))
+    assert remotecheck.main(argv) == 143
+    assert checkspill.busy_why("check-host-a"), "an interruption cannot erase another run's refusal"
+    monkeypatch.setattr(remotecheck, "_attempt", real_attempt)   # the staged command's own start clears them
+    assert remotecheck.main(argv) == 0
+    assert checkspill.busy_why("check-host-a") == "" and checkspill.down_why("check-host-a") == ""
+    conditions = machine_ledger.conditions()
+    assert key not in conditions and conditions["check-host-a:held"]["text"] == "an unrelated hold", conditions
+    assert not any("spill wrapper" in line for line in checkspill.limit_lines(p.name))
+
+
+
+def test_a_missing_wrapper_fact_suppresses_only_its_own_refusal_line(env, tmp_path, monkeypatch):
+    """A host's fact for one wrapper leaves another wrapper's per-try diagnosis visible."""
+    from ttp import checkspill, machine_ledger, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    remotecheck._wrap_fact(str(p.root), "check-host-a", ("./a-wrap",), True)
+    assert machine_ledger.wrapper_conditions("check-host-a")
+    monkeypatch.setenv(checkspill.WRAP_ENV, "{}")
+    limits = []
+    monkeypatch.setattr(checkspill, "note_limit", lambda *a: limits.append(a))
+    other_why = "the spill wrapper './b-wrap' is missing or not executable there"
+    assert not checkspill.wrap_refused(p, "check-host-a", other_why, "smoke", p.config(),
+                                       condition=remotecheck._wrap_condition(("./b-wrap",)))
+    assert len(limits) == 1 and other_why in limits[0][1], limits
+    monkeypatch.setenv(checkspill.WRAP_ENV, "{}")
+    own_why = "the spill wrapper './a-wrap' is missing or not executable there"
+    assert not checkspill.wrap_refused(p, "check-host-a", own_why, "smoke", p.config(),
+                                       condition=remotecheck._wrap_condition(("./a-wrap",)))
+    assert len(limits) == 1, "only the matching active fact replaces its per-try line"
+    remotecheck._wrap_fact(str(p.root), "check-host-b", ("./a-wrap",), True)
+    monkeypatch.setenv(checkspill.WRAP_ENV, "{}")
+    for host in ("check-host-a", "check-host-b"):
+        checkspill.wrap_refused(p, host, own_why, "smoke", p.config(),
+                                condition=remotecheck._wrap_condition(("./a-wrap",)))
+    assert len(limits) == 1, "active per-host facts replace the aggregate limit line"
+    monkeypatch.setenv(checkspill.WRAP_ENV, "{}")
+    for host in ("check-host-a", "check-host-b"):
+        checkspill.wrap_refused(p, host, own_why, "smoke", p.config(),
+                                condition=remotecheck._wrap_condition(("./a-wrap",)))
+    events = p.db.q("SELECT status FROM events WHERE fingerprint LIKE 'checkspill:wrap:%'")
+    assert len(events) == 1 and events[0]["status"] == "queued", \
+        "the wrapper missing on every spill host still raises one setting event per config and reason"
+    assert sorted(machine_ledger.wrapper_conditions("check-host-a")) == \
+        [f"check-host-a:{remotecheck._wrap_condition(('./a-wrap',))}"], "the per-host facts stay as they are"
+
+
+def test_a_spill_host_outside_the_machines_list_keeps_its_missing_wrapper_fact(env, tmp_path, monkeypatch):
+    """A spill host not in `ttp machines` still gets its one missing-wrapper fact; machine conditions stay listed-only."""
+    from ttp import checkspill, machine_ledger, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["unlisted-host-a"])
+    remotecheck._wrap_fact(str(p.root), "unlisted-host-a", ("./a-wrap",), True)
+    key = f"unlisted-host-a:{remotecheck._wrap_condition(('./a-wrap',))}"
+    assert key in machine_ledger.wrapper_conditions("unlisted-host-a")
+    assert any("unlisted-host-a" in line for line in checkspill.limit_lines(p.name))
+    assert not machine_ledger.report(p.name, "unlisted-host-a", "held", "a hold"), "only listed machines take conditions"
+    remotecheck._wrap_fact(str(p.root), "unlisted-host-a", ("./a-wrap",), False)
+    assert key not in machine_ledger.conditions()
+
+
+def test_only_a_missing_wrapper_fault_names_its_fact_condition():
+    """A refusal carries no missing-wrapper condition, so an open fact for that wrapper never hides it."""
+    from ttp import remotecheck
+    wrap = ("./a-wrap",)
+    missing = f"the spill wrapper './a-wrap' {remotecheck.WRAP_MISSING_SAID} {remotecheck.WRAP_SETTING}"
+    refused = f"the spill wrapper './a-wrap' refused the run there {remotecheck.WRAP_SETTING}: host busy"
+    assert remotecheck.missing_condition(missing, wrap) == remotecheck._wrap_condition(wrap)
+    assert remotecheck.missing_condition(refused, wrap) == ""
+    assert remotecheck.missing_condition(missing, ()) == ""
+
+
+
+def test_a_real_spill_missing_its_wrapper_suppresses_the_cli_per_try_line(env, tmp_path, monkeypatch):
+    """The checks verdict passes the failed command's wrapper key to the aggregate refusal reporter."""
+    from ttp import checkspill, cli, machine_ledger, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    missing = tmp_path / "no-wrapper"
+    p.set_config("delivery.push_checks", [{"run": "true", "host": "local", "spill": True,
+                                           "spill_wrap_cmd": str(missing)}])
+    limits = []
+    monkeypatch.setattr(checkspill, "note_limit", lambda *a: limits.append(a))
+    lane = _spill_lane(p, repo)
+    _close_when_back(lane, run)
+    try:
+        cli.main(["checks", "--fresh"])
+    finally:
+        lane.close()
+    assert not [x for x in limits if "is missing or not executable there" in str(x)], limits
+    key = f"check-host-a:{remotecheck._wrap_condition((str(missing),))}"
+    fact = machine_ledger.conditions()[key]
+    assert fact["seen_by"] == [p.name], fact
+
+
+def test_wrapper_recovery_cannot_clear_a_fact_refreshed_during_its_lock(env, tmp_path, monkeypatch):
+    """The timestamp check and removal share a lock with a concurrent missing-wrapper report."""
+    import contextlib
+    import threading
+    from ttp import machine_ledger, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
+    wrap = ("./a-wrap",)
+    remotecheck._wrap_fact(str(p.root), "check-host-a", wrap, True)
+    key = f"check-host-a:{remotecheck._wrap_condition(wrap)}"
+    admitted = time.time()
+    real_locked = machine_ledger._locked
+    entered, refreshed = threading.Event(), threading.Event()
+
+    @contextlib.contextmanager
+    def racing_lock():
+        entered.set()
+        assert refreshed.wait(5)
+        with real_locked():
+            yield
+
+    monkeypatch.setattr(machine_ledger, "_locked", racing_lock)
+    clear = threading.Thread(target=lambda: remotecheck._wrap_fact(str(p.root), "check-host-a", wrap, False, admitted))
+    clear.start()
+    try:
+        assert entered.wait(5)
+        with real_locked():
+            doc = machine_ledger._read(machine_ledger.ROUTES, {"conditions": {}})
+            doc["conditions"][key]["last"] = admitted
+            machine_ledger._write(machine_ledger.ROUTES, doc)
+        refreshed.set()
+        clear.join(10)
+        assert not clear.is_alive()
+        assert key in machine_ledger.conditions(), "the newer missing report survives the older admission"
+    finally:
+        refreshed.set()
+        clear.join(10)

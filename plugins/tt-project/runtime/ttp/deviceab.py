@@ -208,7 +208,10 @@ def outage_work(db, task: dict) -> bool:
     if names:
         try:
             from . import machine_ledger
-            if names & (set(machine_ledger.outages()) | set(machine_ledger.conditions())):
+            conditions = machine_ledger.conditions().values()
+            machine_conditions = {str(c.get("alias") or "") for c in conditions
+                                  if isinstance(c, dict) and c.get("condition") in machine_ledger.CONDITIONS}
+            if names & (set(machine_ledger.outages()) | machine_conditions):
                 return True
         except Exception:   # an unreadable ledger never marks work as outage work
             pass

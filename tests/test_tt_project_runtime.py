@@ -559,7 +559,7 @@ def env(tmp_path, tmp_path_factory, monkeypatch, _git_session, _short_tmp):
     # os.environ: recorded here (set, then removed) so it is undone after each test and never reaches the next
     # one in the same worker (a monkeypatch.delenv of an unset name records nothing to undo).
     for var in ("TTP_CHECKS_NO_SPILL", "TTP_CHECKS_ARRIVED", "TTP_CHECKS_REEXEC", "TTP_CHECKS_RERANKED",
-                "TTP_CHECKS_KEPT_SLOT", "TTP_CHECKS_LANES", "TTP_CHECKS_WAIT_KEPT", "TTP_CHECKS_RETRY_IDS", "TTP_CHECKS_PRESTAGED"):
+                "TTP_CHECKS_KEPT_SLOT", "TTP_CHECKS_LANES", "TTP_CHECKS_RETRY_IDS", "TTP_CHECKS_PRESTAGED"):
         monkeypatch.setenv(var, "")
         monkeypatch.delenv(var)
     monkeypatch.setenv("TTP_CHECKS_LOAD_EXTRA", "0")   # the checks cap never grows with this host's load

@@ -602,20 +602,53 @@ def _park_event(db, ep: str, parked: int | None = None) -> int | None:
     return ev["id"] if ev else None
 
 
+CHECKS_SPILL = "checks-spill:"   # episode prefix of a held-host spill item (checkspill.spill_wait_event), per cause
+WAITED_LIKE = '%"waiters": [{%'   # an item some checks run still waits on
+
+
+def leave_checks_spill(db, gone) -> None:
+    """Drop the waiting runs `gone` picks from each open held-host spill item; an item left with none is retired
+    (settled if unread). An item raised before waiters were listed counts its one `owner` as its waiter."""
+    with db.tx():
+        for ev in db.q("SELECT id, status, data FROM events WHERE kind=? AND data LIKE ? AND (status='queued' "
+                       "OR data LIKE ?)", (KIND, f'%"episode": "{CHECKS_SPILL}%', WAITED_LIKE)):
+            try:
+                data = json.loads(ev["data"])
+                it = data["must_act"]
+                waiters = it.get("waiters") or [{"owner": it.get("owner")}]
+                keep = [w for w in waiters if not gone(w)]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if len(keep) < len(waiters):
+                it["waiters"] = keep
+                if all("task" in w for w in keep):   # the item names only the tasks still waiting on it
+                    it["tasks"] = list(dict.fromkeys(w["task"] for w in keep if w["task"] is not None))
+                db.x("UPDATE events SET data=?, status=? WHERE id=?", (json.dumps(data), "handled" if not keep and
+                                                                       ev["status"] == "queued" else ev["status"], ev["id"]))
+
+
 def sweep_dead_checks(db) -> None:
-    """Settle the unread held-host spill item of a checks process that is gone (checkspill.spill_wait_event; a
-    killed process never retires its own). Its owner is judged as a lock keeper is: another host or PID
-    namespace, or no owner, keeps the item. From a sandboxed shell the owner is the run's agent (locks.taker),
-    so the item settles when that agent is gone."""
+    """Drop each checks process that is gone from the held-host spill items it waits on (a killed process never
+    leaves its own). Its owner is judged as a lock keeper is: another host or PID namespace, or no owner, keeps
+    it. From a sandboxed shell the owner is the run's agent (locks.taker), so it leaves when that agent is gone."""
     from . import liveness, locks
-    for ev in db.q("SELECT id, data FROM events WHERE kind=? AND status='queued' AND data LIKE ?",
-                   (KIND, '%"episode": "checks-spill:%')):
+    leave_checks_spill(db, lambda w: locks.keeper_state(w.get("owner") or {}) == liveness.DEAD)
+    hold_muted_checks_spill(db)
+
+
+def hold_muted_checks_spill(db, now: float | None = None) -> None:
+    """Count each muted held-host spill item some run still waits on toward the `daemon` mute covering it, so
+    the mute's escalate_after_h runs while the wait lasts; once no mute covers it, the item is queued (a wake)."""
+    from . import screen
+    now = time.time() if now is None else now
+    for ev in db.q("SELECT id, text, data FROM events WHERE kind=? AND status='muted' AND data LIKE ? AND data LIKE ?",
+                   (KIND, f'%"episode": "{CHECKS_SPILL}%', WAITED_LIKE)):
         try:
-            owner = json.loads(ev["data"])["must_act"].get("owner") or {}
-        except (ValueError, KeyError, TypeError, AttributeError):
+            ep = json.loads(ev["data"])["must_act"]["episode"]
+        except (ValueError, KeyError, TypeError):
             continue
-        if locks.keeper_state(owner) == liveness.DEAD:
-            db.x("UPDATE events SET status='handled' WHERE id=?", (ev["id"],))
+        if not screen.count_muted(db, "daemon", ev["text"], "normal", now, key=ep):
+            db.x("UPDATE events SET status='queued' WHERE id=? AND status='muted'", (ev["id"],))
 
 
 def scan(p, cfg: dict, now: float | None = None, host: dict | None = None, device: set | None = None,

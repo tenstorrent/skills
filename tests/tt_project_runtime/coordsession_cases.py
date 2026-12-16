@@ -345,6 +345,69 @@ def test_coordsession_first_wake_after_compaction_measures_the_growth_floor():
                                              compacted=True)
 
 
+def _restore_wake(st, first_context, last_context, at):
+    from types import SimpleNamespace
+    from ttp import coordsession as cs
+    turn = {"mode": "resume", "why": "continued", "key": "k1", "model": "m", "effort": "high",
+            "provider": "claude", "restore": True}
+    use = SimpleNamespace(session_id="s1", input_tokens=0, cache_read_tokens=0, cache_write_tokens=0,
+                          output_tokens=0, extra={"cache_telemetry": {"first_context": first_context,
+                                                                        "last_context": last_context}})
+    return cs.record(st, use, "s1", turn, True, at)
+
+
+def test_coordsession_a_stale_first_prompt_never_sits_below_the_wake_after_a_compaction():
+    from ttp import coordsession as cs
+    cfg = _cs_cfg(compact_growth_tokens=100000)
+    # A first prompt that has since grown: the history-only size a compaction reports (25k) is no floor
+    # for wakes, which carry the fixed prompt too (232427 at their first call).
+    st = {**_cs_state(), "base_tokens": 131018, "context_tokens": 240000}
+    st = cs.compacted_after(st, True, 10.0, after=25000)
+    assert cs.limit(cfg, st, "m", True) == 231018
+    st = _restore_wake(st, 232427, 233000, 11.0)
+    assert not cs.compact_due(cfg, st, "m", True), "the smallest wake after a compaction does not compact again"
+    assert cs.limit(cfg, st, "m", True) == 332427
+    assert not cs.compact_due(cfg, {**st, "context_tokens": 332426}, "m", True)
+    assert cs.compact_due(cfg, {**st, "context_tokens": 332427}, "m", True)
+    # A base above the real wake size (the wake restored smaller) keeps its limit as before.
+    st = {**_cs_state(), "base_tokens": 180000, "context_tokens": 285000}
+    st = _restore_wake(cs.compacted_after(st, True, 10.0, after=40000), 150000, 152000, 11.0)
+    assert cs.limit(cfg, st, "m", True) == 280000
+    assert cs.compact_due(cfg, {**st, "context_tokens": 280000}, "m", True)
+
+
+def test_a_session_compaction_asks_the_agent_for_a_short_summary(env, monkeypatch):
+    from ttp import cacherefresh, compactturn, coordsession
+    import ttp.providers as providers
+    p = make(env)
+    sent = []
+    run_dir, cwd = Path(env["tmp"]) / "a-run-dir", Path(env["tmp"])
+
+    class Prov:
+        def __init__(self, prompt):
+            self.compact_prompt = prompt
+
+        def compact_turn(self, argv, sid):
+            return argv, self.compact_prompt or "its own prompt"
+
+    def run(*a, **k):
+        sent.append(k["input"].decode())
+        raise OSError("no agent here")
+    for k, v in {"replay_spec": lambda *a, **b: (["agent"], {}, run_dir, str(cwd)), "_session_base": lambda *a, **b: 0,
+                 "_argv_for": lambda argv, db: argv, "_refresh_env": lambda c, e: {}}.items():
+        monkeypatch.setattr(cacherefresh, k, v)
+    monkeypatch.setattr(cacherefresh.subprocess, "run", run)
+    cfg = {"coordinator": {"session": {"compact_summary_tokens": 5000}}}
+    for prompt in ("/compact", ""):
+        monkeypatch.setattr(providers, "get_provider", lambda name, prompt=prompt: Prov(prompt))
+        assert compactturn.start(p, cfg, lambda m: None, run_dir, background=False)
+    assert sent[0].startswith("/compact ") and "at most 5000 tokens" in sent[0], sent
+    assert "previous summary" in sent[0] and "restored from disk" in sent[0], sent
+    assert sent[-1] == "its own prompt\n", "a turn with its own prompt is sent it as it is"
+    assert coordsession.summary_instructions({"coordinator": {"session": {"compact_summary_tokens": 0}}}) == ""
+    assert "at most 8000 tokens" in coordsession.summary_instructions({})
+
+
 def test_coord_session_stats_count_every_recorded_compaction(env):
     from ttp import coordsession, coordstats
     p = make(env)
@@ -451,7 +514,7 @@ def test_coordsession_the_retired_mode_key_is_refused_and_absent_from_the_defaul
         assert e.value.code == 1 and "refused" in capsys.readouterr().out, value
     p = make(env)
     assert p.config()["coordinator"]["session"] == {"compact_tokens": 0, "compact_growth_tokens": 225000,
-                                                   "context_window_tokens": 0, "compact_margin_tokens": 40000,
+                                                   "compact_summary_tokens": 8000, "context_window_tokens": 0, "compact_margin_tokens": 40000,
                                                    "compact_min_free": 0.3, "compact_target_frac": 0.5,
                                                    "row_delta": True,
                                                    "worker_context": "fork", "worker_fork_max_tokens": 0,
@@ -1027,7 +1090,8 @@ def _cs_compactions_asked(sessions, sid):
     """How many compaction prompts the session's transcript holds (the harness's turns between wakes)."""
     from ttp.providers.fake import NOTE_PROMPT, TURN_PROMPT
     rows = [json.loads(x) for x in (sessions / f"{sid}.jsonl").read_text().splitlines() if x.strip()]
-    return sum(1 for r in rows if str(r.get("prompt") or "").strip() in ("/compact", TURN_PROMPT, NOTE_PROMPT))
+    return sum(1 for r in rows if str(r.get("prompt") or "").strip().split(" ")[0] == "/compact"
+               or str(r.get("prompt") or "").strip() in (TURN_PROMPT, NOTE_PROMPT))
 
 
 def test_coordsession_a_wake_with_a_digest_over_the_limit_is_not_compacted_first(env, monkeypatch):

@@ -98,7 +98,7 @@ from . import cachettl, spans
 from .util import as_float
 
 KEY = "coord_session"
-DEFAULTS = {"compact_tokens": 0, "compact_growth_tokens": 225000, "context_window_tokens": 0,
+DEFAULTS = {"compact_tokens": 0, "compact_growth_tokens": 225000, "compact_summary_tokens": 8000, "context_window_tokens": 0,
             "compact_margin_tokens": 40000, "compact_min_free": 0.3, "compact_target_frac": 0.5, "row_delta": True,
             # what a worker or reviewer run starts with (ctxfork.py); worker_fork_max_tokens 0: no cap;
             # worker_fork_other_model_tokens: the last turns a run on another model forks (0: disk block)
@@ -432,8 +432,8 @@ def refuse_long(cfg: dict, model: str, usage) -> bool:
 
 def limit(cfg: dict, state, model: str = "", after_answer: bool = False) -> float:
     """The context size at which the session compacts in place: compact_tokens when above 0, else the
-    session's first prompt (base_tokens) or its size after its last compaction (compact_floor), the
-    larger, plus compact_growth_tokens, at most cold_cap_tokens while the session resumes cold
+    session's first prompt (base_tokens), its size after its last compaction (compact_floor) or the first
+    call of the first wake after it (restore_tokens), the largest, plus compact_growth_tokens, at most cold_cap_tokens while the session resumes cold
     (wakecost.cold_cap; never under what a compaction frees, shrink_due's sizes), and at least
     compact_floor / (1 - compact_min_free), at most the context window (session_window) less
     compact_margin_tokens. `after_answer`: the harness compacts after the wake's answer (compactturn.py),
@@ -495,6 +495,17 @@ def save_state(db, state: dict, now: float) -> None:
                 db.set_kv(HISTORY_KEY, [*(x for x in rows if not isinstance(x, dict) or as_float(x.get("at"), 0) >= keep), c])
         # The daemon may already be in a transaction: a failed history write must precede the visible row.
         db.set_kv(KEY, state)
+
+
+def summary_instructions(cfg: dict) -> str:
+    """What the harness asks of an agent's `/compact` (Provider.compact_prompt): a summary of at most
+    compact_summary_tokens (0: none asked). A compaction rewrites its summary, so a long one makes every
+    later compaction slow; orders, promises and decisions come back from disk (restore()), not from it."""
+    cap = int(as_float(settings(cfg).get("compact_summary_tokens"), DEFAULTS["compact_summary_tokens"]))
+    return (f"Write a short summary of at most {cap} tokens: only what the next wake cannot read from disk. "
+            "Open orders, promises and decisions are restored from disk afterwards, so leave them out. "
+            "Do not carry the previous summary forward verbatim: keep what is still open and add what happened since."
+            ) if cap > 0 else ""
 
 
 def compacted_after(state, ok: bool, now: float, after: int = 0, session_id: str = "") -> dict:

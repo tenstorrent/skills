@@ -542,6 +542,46 @@ def _tp_slot_wait(p, monkeypatch, task, queued_at, granted_at, **kw):
     monkeypatch.delenv("TTP_TASK")
 
 
+def test_throughput_counts_checks_admission_inside_a_run_as_its_own_slow_lane(env, tmp_path, monkeypatch):
+    """The real checks entry point records its original arrival only when its first command starts."""
+    from ttp import checkcap, cli, gatetime, throughput
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    now = time.time()
+    task = _tp_task(p, "checks running", now - 2 * 3600)
+    _tp_run(p, task, now - 2 * 3600, now - 60)
+    _tp_slot_wait(p, monkeypatch, task, now - 100 * 60, now - 100 * 60 + 10)
+    monkeypatch.setenv(checkcap.ARRIVED_ENV, repr(now - 90 * 60))
+    cli.main(["checks", "--fresh", "--", "true"])
+    rows = gatetime._rows(p.state, gatetime.WAIT_LOG)
+    assert len(rows) == 1 and rows[0][1] >= 89 * 60, rows
+    now = time.time()
+    rep = throughput.review(p, p.config(), since_s=3 * 3600, do_apply=True, now=now, gates={})
+    ln = _tp_lane(rep, "checks_admission")
+    assert ln["count"] == 1 and ln["p90_s"] >= 89 * 60 and ln["slow"], ln
+    assert "- checks_admission" in throughput.text(rep) and "SLOW" in throughput.text(rep)
+    kept = next(k for k in rep["kept"] if k["lane"] == "checks_admission")
+    assert not kept["key"] and "spill" in kept["why"]
+
+
+def test_throughput_counts_a_live_admission_wait_before_any_command_starts(env, tmp_path):
+    from ttp import cli, throughput
+    p = make(env)
+    now = time.time()
+    task = _tp_task(p, "checks refused everywhere", now - 2 * 3600)
+    rid = _tp_run(p, task, now - 2 * 3600)
+    out = p.state / "runs" / str(rid)
+    out.mkdir(parents=True)
+    (out / cli.CHECKS_RUNNING).write_text(json.dumps({"arrived": now - 90 * 60, "since": now - 90 * 60,
+                                                      "admission": True}))
+    # A light run, never armed for admission, is running checks, not waiting for them.
+    light = p.state / "runs" / str(_tp_run(p, _tp_task(p, "light checks", now - 3600), now - 3600))
+    light.mkdir(parents=True)
+    (light / cli.CHECKS_RUNNING).write_text(json.dumps({"arrived": now - 60 * 60, "since": now - 60 * 60}))
+    rep = throughput.review(p, p.config(), since_s=3 * 3600, do_apply=True, now=now, gates={})
+    ln = _tp_lane(rep, "checks_admission")
+    assert ln["count"] == 1 and ln["p90_s"] == 90 * 60 and ln["slow"], ln
+
+
 def test_throughput_review_sweep_is_not_lowered_for_waits_the_checks_held(env, monkeypatch):
     from ttp import checkcap, throughput
     p = make(env)
@@ -2131,10 +2171,11 @@ def test_throughput_classes_a_wait_from_the_cap_and_ready_state_kept_at_its_star
         assert f"classes: 1 {cls.replace('_', ' ')}" in txt, (cls, txt)
 
 
-def test_throughput_plan_never_raises_the_slots_for_a_wait_held_above_them(env):
+def test_throughput_plan_never_raises_the_slots_for_a_wait_held_above_them(env, monkeypatch):
     """A wait held by the provider's window or the machine's workers is capacity contention, but free project
     slots mean a raise of budget.max_parallel_workers cannot help; a wait at the project's own cap still raises."""
     from ttp import throughput
+    monkeypatch.setattr(throughput, "cpu_free", lambda: (True, ""))   # the host's real load must not decide it
     p = make(env)
     now = time.time()
     p.set_config("budget.max_parallel_workers", 2)

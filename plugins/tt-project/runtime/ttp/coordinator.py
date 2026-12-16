@@ -3366,6 +3366,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                         owes = obligations.spec_check(db, a.get("spec") or "")
                     except ValueError:
                         owes, cover = [], None   # refused with its reason below, never merged away
+                    if cover and any(obligations.detached_from(db, oid, cover["id"]) for oid in owes):
+                        cover = None   # detached from a key it would own: never merged or refused, a new task owns it
                 if cover:
                     if queuetrim.merge(db, cover, title, a.get("spec") or "", a.get("reply_chat"), a.get("priority")):
                         batch_tasks[cover["id"]] = db.task(cover["id"])["reply_chat"]
@@ -4356,6 +4358,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
             elif t == "charter_update":
                 section = " ".join((a.get("section") or "Notes").lstrip("#").split()) or "Notes"
                 text, quote = (a.get("text") or "").strip(), (a.get("quote") or "").strip()
+                if quote and _DATED.sub("", section).lower().startswith("restriction"):
+                    quote = _strip_ban_id(quote)
                 if not (text or quote or a.get("replaces")):
                     raise ValueError("charter_update: give `text`, or `quote` (with empty text) to remove an item")
                 # agent mode: the owner's own agent's words are the owner's, Restrictions too (relay.HELD aside)
@@ -7183,6 +7187,15 @@ def _restriction_items(charter: str) -> list[tuple[str, str, int]]:
     return out
 
 
+def _scoped_item_numbers(items: list[tuple[str, str, int]]) -> set[int]:
+    """The numbers of the `_restriction_items` rows that are scoped exceptions (SCOPED_EXCEPTION), whole."""
+    whole: dict[int, str] = {}
+    for x, _, n in items:
+        whole[n] = whole.get(n, "") + " " + _loose(x)
+    head, tail = (_loose(x) for x in (SCOPED_EXCEPTION.split("{clause}")[0], SCOPED_EXCEPTION.split("{section}")[1]))
+    return {n for n, t in whole.items() if t.lstrip().startswith(head) and tail in t}
+
+
 def restriction_pairs(charter: str) -> list[dict]:
     """Model-free lint: pairs of Restrictions items, across every Restrictions section, where one has
     a word that bans (_BAN_RE) and the other one that permits (_PERMIT_RE), about the same thing
@@ -7192,11 +7205,7 @@ def restriction_pairs(charter: str) -> list[dict]:
     that names its own exception (_OWN_EXCEPTION_RE). A scoped exception (SCOPED_EXCEPTION) is never the
     permitting side: its scope was checked when it was added (_scoped_exception)."""
     items = _restriction_items(charter)
-    whole: dict[int, str] = {}
-    for x, _, n in items:
-        whole[n] = whole.get(n, "") + " " + _loose(x)
-    head, tail = (_loose(x) for x in (SCOPED_EXCEPTION.split("{clause}")[0], SCOPED_EXCEPTION.split("{section}")[1]))
-    scoped = {n for n, t in whole.items() if t.lstrip().startswith(head) and tail in t}
+    scoped = _scoped_item_numbers(items)
     out, seen = [], set()
     permits = [x for x in items if _PERMIT_RE.search(x[0]) and x[2] not in scoped]
     for f, fsec, fn in items:
@@ -7617,13 +7626,29 @@ def _scope_names(text: str) -> set[str]:
     return out
 
 
+_NO_CLAUSE = ("`excepts` \"{clause}\" is no clause of a standing Restrictions item that bans something (a "
+              "sentence of an exception is none: name the ban that exception narrows); resend with `excepts` set "
+              "to that clause word for word")
+
+
+def _strip_ban_id(text: str) -> str:
+    """A rendered ban quote as stored: no bullet or [Bn], and no legend's quotes and section."""
+    text = re.sub(r"^\s*" + _BULLET, "", text, count=1)
+    text, identified = re.subn(r"^\[B\d+\]\s*", "", text, count=1)
+    legend = re.fullmatch(r'"(.*)" \((.*)\)', text, re.S) if identified else None
+    return legend[1] if legend else text
+
+
 def _excepted_item(charter: str, clause: str) -> tuple[str, str] | None:
     """The standing Restrictions ban (item, section) whose text has `clause` (an `excepts`), or None."""
+    clause = _strip_ban_id(clause)
     want = _loose(restriction_source.bare(clause))
     want = want if len(want.split()) >= 3 else ""   # a clause, not a word every ban has
-    mark = _loose(SCOPED_EXCEPTION.split("{clause}")[0])
-    found = [(s, sec) for s, sec, _ in _restriction_items(charter) if want and want in _loose(restriction_source.bare(s))
-             and _BAN_RE.search(s) and not _loose(s).startswith(mark)]
+    rows = _restriction_items(charter)
+    scoped = _scoped_item_numbers(rows)   # an exception is no ban to narrow, in any of its sentences
+    rows = [r for r in rows if r[2] not in scoped]
+    found = [(s, sec) for s, sec, _ in rows if want and want in _loose(restriction_source.bare(s))
+             and _BAN_RE.search(s)]
     # The ban itself before an item that only quotes it (an older exception "to 'Never ...': box-a may ...")
     if found or not want:
         return min(found, key=lambda f: (_loose(restriction_source.bare(f[0])).strip(" .") != want.strip(" ."),
@@ -7632,9 +7657,8 @@ def _excepted_item(charter: str, clause: str) -> tuple[str, str] | None:
     # sentences, joined, when exactly one item has it and a sentence it covers bans something.
     words = lambda x: " ".join(re.sub(r"\W+", " ", _loose(restriction_source.bare(x))).split())
     want, items, hits = words(clause), {}, []
-    for s, sec, n in _restriction_items(charter):
-        if not _loose(s).startswith(mark):
-            items.setdefault((n, sec), []).append(s)
+    for s, sec, n in rows:
+        items.setdefault((n, sec), []).append(s)
     for (_, sec), sents in items.items():
         at, pos, cover = f" {' '.join(words(s) for s in sents)} ".find(f" {want} "), 0, []
         for s in sents if at >= 0 else ():
@@ -7750,8 +7774,7 @@ def _scoped_exception(charter: str, section: str, text: str, clause: str, source
     found = _excepted_item(charter, clause)
     head = f"scoped exception {clip(text, 160)!r} refused: "
     if found is None:
-        raise ValueError(head + f"`excepts` \"{clip(clause, 160)}\" is no clause of a standing Restrictions "
-                         "item that bans something; resend with `excepts` set to that clause word for word")
+        raise ValueError(head + _NO_CLAUSE.format(clause=clip(clause, 160)))
     item, sec = found
     named = f"\"{clip(restriction_source.bare(item).strip(), 200)}\" (section {sec!r})"
     bullet = re.match(r"\s*(?:[-*+]|\d+[.)])\s+", text.strip())
@@ -7820,8 +7843,7 @@ def _class_exception(charter: str, section: str, text: str, clause: str, sourced
     credential (credclass.check). `accepted` receives the facts credclass.record stores."""
     head = f"class exception {clip(text, 160)!r} refused: "
     if (found := _excepted_item(charter, clause)) is None:
-        raise ValueError(head + f"`excepts` \"{clip(clause, 160)}\" is no clause of a standing Restrictions item "
-                         "that bans something; resend with `excepts` set to that clause word for word")
+        raise ValueError(head + _NO_CLAUSE.format(clause=clip(clause, 160)))
     item, sec = found
     text = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", text.strip())
     if sourced or not said:
@@ -9466,14 +9488,14 @@ def _use_charter_approval(p: Project, rid: str, key: str | None) -> None:
 # with it: a test fails when the source of CHARTER_GUARD_FUNCS no longer has CHARTER_GUARD_PIN's
 # sha256. A user's change that failed under an older guard for another reason than the guard
 # (reraise_charter_changes) is then raised at once.
-CHARTER_GUARD_VERSION = 27
+CHARTER_GUARD_VERSION = 29
 CHARTER_GUARD_FUNCS = ("_reject_contradicting_append", "_append_conflicts", "_overlaps", "_on_object", "_quote_hits",
                        "_item_quote_hits", "_items", "_norm", "_may_lift", "_lifts_item", "_companion_clause",
                        "_ref_ids", "_companion_exception", "_changed_sentences", "_quoted_news",
                        "_charter_approval", "_ask_charter_approval", "_conflict_reason", "_scope_names",
-                       "_scoped_exception", "_excepted_item", "_orders_banned",
+                       "_scoped_exception", "_scoped_item_numbers", "_strip_ban_id", "_excepted_item", "_orders_banned",
                        "_same_target", "_delivery_names", "_undelivered", "_edit_overlaps", "_bans_in_scope", "_near_scope")
-CHARTER_GUARD_PIN = (27, "8538c176c1ac439d84114e43768d978df30769a5f5a55c8a3047c7e7563228bb")
+CHARTER_GUARD_PIN = (29, "d84cd50216eef8f85896187013dc93254e5046515e7a3448102d903e13b798ed")
 CHARTER_RERAISE_KEY = "charter_reraise"   # kv: {"version", "ts"} of the last re-raise pass
 
 
@@ -9692,10 +9714,14 @@ def _charter_update(p: Project, section: str, text: str, quote: str, replaces: s
             restriction_source.cited_span(body, *h, _items(body), rec) for h in hits)
         if len(hits) != 1:
             near = _closest_items(sections, quote) if not hits else []
+            rendered = re.match(r"\s*(?:" + _BULLET + r")?Exception to \[B\d+\](?:, \[B\d+\])*"
+                                + re.escape(SCOPED_EXCEPTION.split("{section}")[1][1:]), quote)
             raise ValueError(f"charter_update: `quote` matches {len(hits)} times in {names[t]!r}; quote the exact "
                              f"text of one item, long enough to be unique there"
                              + ("; closest: " + "; ".join(f"\"{clip(i, 800)}\" (section {n!r})" for i, n in near)
-                                + ": resend one of them exactly as `quote`, with its section" if near else ""))
+                                + ": resend one of them exactly as `quote`, with its section" if near else "")
+                             + ("; a rendered exception is stored once per ban: quote its stored exception text "
+                                "or the ban it narrows instead" if rendered else ""))
         s, e = hits[0]
         if names[t].lower().startswith("restriction"):
             s, e = restriction_source.whole_item(body, s, e, _items(body))
@@ -9926,7 +9952,7 @@ def _item_quote_hits(body: str, quote: str) -> list[tuple[int, int]]:
     own, so a span never reaches across items. Anything else (no item, several, text spanning
     items) matches nothing, and the rejection names the closest items. Known gap, by design: a
     quote that spans several items needs their exact text, or `replaces`."""
-    want = _norm(re.sub(r"^\s*" + _BULLET, "", quote))[0]
+    want = _norm(_strip_ban_id(quote))[0]
     if not want:
         return []
     items = [(s, e, *_norm(body[s:e])) for s, e, _ in _items(body)]

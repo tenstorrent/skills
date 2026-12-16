@@ -791,6 +791,8 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         charter = p.charter_path.read_text()
     except OSError:
         charter = ""
+    from .prompts import brief_lines
+    flat_charter = _flat("\n".join(ln for ln, brief in zip(charter.splitlines(), brief_lines(charter)) if not brief))
     from .project import _stamp_ts
     from .restriction_source import history_items
     units = _current(charter, history_items(p))
@@ -815,6 +817,10 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         # a charter one, what a current cited Restrictions item or a memory entry written after it states.
         mem = bool(_MEMORY_RETIRED.match(rec.get("source") or ""))
         chart = not mem and (rec.get("source") or "").lower().startswith("charter ")
+        # A replaced section's or a forgotten entry's quote the live charter still states was moved, not retired.
+        moved = (chart and (rec.get("source") or "").endswith(" section replaced")
+                 or mem and (rec.get("source") or "").endswith(" withdrawn"))
+        live_charter = {ph for ph in own if moved and _says(flat_charter, ph)}
         stated_now = {ph: who for ph in own if (who := _states(units, ph))} if mem or chart else {}
         later = {n: flat for n, flat in live.items() if born.get(n, 0) > rec.get("at", 0)}
         held = ({ph: _live_holds(live, ph, rec) for ph in own if ph not in stated_now} if mem else
@@ -829,7 +835,8 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
         restated = {ph: name for ph in own if mem and ph not in stated_now
                     for name in sorted(n for n, flat in later.items() if _hit({"old": rec.get("old")}, flat, [ph]))[:1]}
         repeated = {ph: mid for ph in own if (mid := _repeated(said, ph, rec.get("at", 0), rec.get("old") or ""))}
-        cur = set(stated_now) | cites | {ph for ph, keys in held.items() if keys} | set(restated) | set(repeated)
+        cur = (set(stated_now) | cites | {ph for ph, keys in held.items() if keys} | set(restated)
+               | set(repeated) | live_charter)
         own.sort(key=lambda ph: ph in weak or ph in cur)   # a governing phrase first: a hit rests on it when it can
         skip = set(rec.get("skip") or ())
         mine = _own_decision(rec)
@@ -844,6 +851,7 @@ def scan(p, now: float | None = None, historical: list[dict] | None = None,
                     label += f":{_lineno(text, ph)}"
                 why = (f"still stated in {stated}: no action" if stated else
                        f"still stated by {stated_now[ph]}: no action" if ph in stated_now else
+                       "still stated in the live charter: no action" if ph in live_charter else
                        f"repeated by user msg #{repeated[ph]} after it was retired: no action" if ph in repeated else
                        f"still stated by memory [{_holder(live, held[ph], rec, key)}]: no action"
                        if held.get(ph, set()) - {key} else

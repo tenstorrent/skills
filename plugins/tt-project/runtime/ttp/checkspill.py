@@ -138,6 +138,7 @@ import re
 import shlex
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -1569,39 +1570,73 @@ def ordered_refusals(skipped: list[str]) -> list[str]:
     return sorted(skipped, key=lambda why: "its pre-run hook" not in why)
 
 
-def _wait_episode(since: float) -> str:
-    return f"checks-spill:{os.getpid()}:{int(since)}"
+def _waiter(since: float) -> str:
+    """This process's held-host wait, as its spill item lists it among its waiting runs."""
+    return f"{os.getpid()}:{int(since)}"
 
 
 def spill_wait_settle(p, since: float) -> None:
-    """Retire the unread item of a held-host wait that ended; never interrupt the checks run."""
+    """This held-host wait ended: it leaves its cause's item, which retires once no run waits for it; never
+    interrupt the checks run."""
     try:
         from . import queuewait
-        queuewait._settle(p.db, _wait_episode(since))
+        queuewait.leave_checks_spill(p.db, lambda w: w.get("id") == _waiter(since))
     except Exception:
         pass
 
 
+def _reason_cause(reason: str) -> str:
+    """A spill host's refusal `reason` ("<alias> (<why>)") as part of a wait's cause: the alias as written
+    (screen.normalize would read spill-01 and spill-02 as one host), the rest normalized."""
+    from . import screen
+    alias, sep, why = reason.partition(" (")
+    return alias + sep + screen.normalize(why) if sep else screen.normalize(reason)
+
+
+def spill_wait_cause(held: str) -> str:
+    """A held-host spill wait's cause: the project-host hold `held` and the last pick's spill refusals, counts and
+    ages aside."""
+    from . import screen
+    return hashlib.sha1("\n".join([screen.normalize(held), *sorted(map(_reason_cause, LAST_SKIPPED))])
+                        .encode()).hexdigest()[:16]
+
+
 def spill_wait_event(p, held: str, since: float) -> bool:
-    """Tell the coordinator once why this process's held-host spill wait has no host; never stop the checks."""
+    """Tell the coordinator why this process's held-host spill wait has no host, once per cause
+    (spill_wait_cause): a run joins the cause's open item as another waiting run, and a new item an active
+    `daemon` observation_mute covers is recorded muted (queuewait.hold_muted_checks_spill keeps counting it).
+    Whether it queued a new item; never stop the checks."""
+    from . import locks, obligations, queuewait, screen
     reasons = LAST_SKIPPED   # pick already put the project hook's text first
-    waited = max(0, int(time.time() - since))
-    text = (f"Checks spill wait: the project host has been held for {waited} s and no spill host could take the "
-            f"checks. Project host: {held}\nSpill host reasons (project hook output first):\n"
+    now = time.time()
+    text = (f"Checks spill wait: the project host has been held for {max(0, int(now - since))} s and no spill host "
+            f"could take the checks. Project host: {held}\nSpill host reasons (project hook output first):\n"
             + ("\n".join(reasons) if reasons else "No per-host refusal was recorded."))
     if len(text) > SPILL_WAIT_TEXT_MAX:   # a hook may print a lot: the item shows in every coordinator prompt
         text = text[:SPILL_WAIT_TEXT_MAX] + f"\n[cut: the reasons were longer than {SPILL_WAIT_TEXT_MAX} characters]"
-    fp = f"checkspill:held-wait:{os.getpid()}:{int(since)}"
+    cause = spill_wait_cause(held)
+    ep = f"{queuewait.CHECKS_SPILL}{cause}"
     task = os.environ.get("TTP_TASK") or ""
     tid = int(task) if task.isdigit() else None
-    from . import locks, obligations
-    data = {"must_act": {"key": f"qwait-checks-spill-{os.getpid()}-{int(since)}", "chat": "all",
-                         "tasks": [tid] if tid is not None else [], "kind": "queue_wait",
-                         "episode": _wait_episode(since), "owner": locks.taker(), "whole_text": True,
-                         "once": True}}
+    me = {"id": _waiter(since), "owner": locks.taker(), "task": tid}
     try:
-        return obligations._raise(p.db, time.time(), fp, "queue_wait", text, tid, data, severity="normal",
-                                  limit=None)
+        with p.db.tx():
+            ev = p.db.one("SELECT id, status, data FROM events WHERE kind=? AND data LIKE ? AND data LIKE ? "
+                          "ORDER BY id DESC LIMIT 1", (queuewait.KIND, f'%"episode": "{ep}"%', queuewait.WAITED_LIKE))
+            if ev:
+                data = json.loads(ev["data"])
+                it = data["must_act"]
+                it["waiters"].append(me)
+                it["tasks"] = list(dict.fromkeys(it["tasks"] + ([tid] if tid is not None else [])))
+                p.db.x("UPDATE events SET data=? WHERE id=?", (json.dumps(data), ev["id"]))
+                return False
+            status = "muted" if screen.count_muted(p.db, "daemon", text, "normal", now, key=ep) else "queued"
+            data = {"must_act": {"key": f"qwait-checks-spill-{cause}-{int(now)}", "chat": "all",
+                                 "tasks": [tid] if tid is not None else [], "kind": "queue_wait", "episode": ep,
+                                 "waiters": [me], "whole_text": True, "once": True}}
+            return obligations._raise(p.db, now, f"checkspill:held-wait:{cause}:{_waiter(since)}:{uuid.uuid4().hex}", "queue_wait",
+                                      text, tid, data, severity="normal", status=status, limit=None) \
+                and status == "queued"
     except Exception:   # an event is best-effort: a database fault never interrupts the checks wait
         return False
 
@@ -1845,32 +1880,78 @@ def down_why(host: str, now: float | None = None, move: bool = True) -> str:
             f"one run tries it again {max(1, int((DOWN_RETRY_S - (now - at)) // 60))} min from now")
 
 
+def _spill_busy_file(host: str) -> Path:
+    from . import checkcap
+    return checkcap.slot_dir() / "spill-busy" / _down_file(host).name
+
+
+def _busy_record(host: str) -> dict:
+    try:
+        r = json.loads(_spill_busy_file(host).read_text() or "{}")
+        return r if isinstance(r, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
 def busy_add(host: str, why: str, now: float | None = None) -> None:
-    """Mark `host` busy for every project on this machine: its spill wrapper declined a run (its own workload,
-    remotecheck.wrap_busy), so pick skips it (busy_why) for BUSY_COOL_S. Neither the host's fault nor the change's."""
-    from . import checkcap, project
-    f = checkcap.slot_dir() / "spill-busy" / _down_file(host).name
+    """Mark `host` busy for every project on this machine after its spill wrapper declines a run. Each
+    refusal since a check last started there (busy_clear) doubles the next retry delay, capped at the spill
+    backoff maximum."""
+    from . import project
+    now = time.time() if now is None else now
+    f = _spill_busy_file(host)
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        project.durable_write(f, json.dumps({"host": host, "why": why[:300], "at": time.time() if now is None else now}),
-                              sync=False)
+        with open(f.with_suffix(".lock"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            before = _busy_record(host)
+            try:
+                n = int(before.get("refusals") or 1) + 1 if before else 1
+            except (ValueError, TypeError):
+                n = 1
+            _, most = backoff_s()
+            most = max(BUSY_COOL_S, most)   # wrapper refusals never cool off less than their initial protocol
+            cool = min(most, BUSY_COOL_S * 2 ** (n - 1))
+            project.durable_write(f, json.dumps({"host": host, "why": why[:300], "at": now,
+                                                 "until": now + cool, "refusals": n}), sync=False)
     except OSError:
         pass
 
 
-def busy_why(host: str, now: float | None = None) -> str:
-    """Why pick skips `host` as busy (busy_add, within BUSY_COOL_S), or ""."""
-    from . import checkcap
-    now = time.time() if now is None else now
+def _clear_older(f: Path, admitted_at: float) -> None:
+    """Unlink one host-state record no newer than admission, under the writer's lock."""
     try:
-        r = json.loads((checkcap.slot_dir() / "spill-busy" / _down_file(host).name).read_text() or "{}")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f.with_suffix(".lock"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            try:
+                at = float(json.loads(f.read_text() or "{}").get("at") or 0)
+            except (OSError, ValueError, TypeError, AttributeError):
+                return   # an unreadable record is not proof it is old
+            if at <= admitted_at:
+                f.unlink(missing_ok=True)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def busy_clear(host: str, admitted_at: float | None = None) -> None:
+    """End a busy record no newer than the real wrapper admission; a later concurrent refusal stands."""
+    _clear_older(_spill_busy_file(host), time.time() if admitted_at is None else admitted_at)
+
+
+def busy_why(host: str, now: float | None = None) -> str:
+    """Why pick skips `host` as busy (busy_add, until its growing retry delay ends), or ""."""
+    now = time.time() if now is None else now
+    r = _busy_record(host)
+    try:
         at = float(r.get("at") or 0)
-    except (OSError, ValueError, TypeError, AttributeError):
+        until = float(r.get("until") or at + BUSY_COOL_S)   # a record from before attempt metadata
+    except (ValueError, TypeError, AttributeError):
         return ""
-    if now - at >= BUSY_COOL_S:
+    if now >= until:
         return ""
     return (f"busy: its spill wrapper declined a run {max(0, int(now - at))} s ago ({r.get('why') or 'its own workload'}); "
-            f"tried again {max(1, int(BUSY_COOL_S - (now - at)))} s from now")
+            f"tried again {max(1, int(until - now))} s from now")
 
 
 def skip_lines(now: float | None = None) -> list[str]:
@@ -2326,12 +2407,27 @@ def env_event(db, off: str, cfg: dict) -> bool:
     return True
 
 
-def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None) -> bool:
+def _wrap_facts_open(hosts_: Any, condition: str) -> bool:
+    """Whether each of `hosts_` has an active missing-wrapper fact for `condition` (false without one)."""
+    if not condition:
+        return False
+    from . import machine_ledger
+    try:
+        return all(machine_ledger.condition_live(machine_ledger.wrapper_conditions(h).get(f"{h}:{condition}"))
+                   for h in hosts_)
+    except (OSError, AttributeError, TypeError, ValueError):
+        return False
+
+
+def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None,
+                 condition: str = "") -> bool:
     """Record that `host`'s spill wrapper refused this run, or is missing there, for `why` (remotecheck.wrap_fault),
     in WRAP_ENV. Once every host that refused it gave the one reason and WRAP_SAME_HOSTS of them (or every
     spill host listed, two or more) did, it is the wrapper's setting, not the hosts: one limit line and one coordinator event
     (once per checks config and reason) name that reason and checks.spill_wrap_cmd. Else the host's own limit
-    line. True when it is the setting. The run still goes on elsewhere or here, as for any host fault."""
+    line, unless `condition` (remotecheck.missing_condition: given only when the wrapper is missing) names this
+    wrapper's active missing-wrapper fact on each host; the event is raised all the same. True when it is the setting.
+    The run still goes on elsewhere or here, as for any host fault."""
     try:
         seen = json.loads(os.environ.get(WRAP_ENV) or "{}")
         seen = seen if isinstance(seen, dict) else {}
@@ -2341,12 +2437,14 @@ def wrap_refused(p, host: str, why: str, what: str = "", cfg: dict | None = None
     os.environ[WRAP_ENV] = json.dumps(seen)
     listed = set(hosts(cfg)) if cfg is not None else set()
     if len(set(seen.values())) != 1 or len(seen) < 2 or not (len(seen) >= WRAP_SAME_HOSTS or listed <= set(seen)):
-        note_limit(p.name, f"spill host {host}: {why}; its checks run again on another host or here", what)
-        return False
+        if not _wrap_facts_open([host], condition):
+            note_limit(p.name, f"spill host {host}: {why}; its checks run again on another host or here", what)
+        return False   # this wrapper's active machine fact already reports it once, until the wrapper recovers
     said = (f"the spill wrapper refused these checks on every spill host they went to ({len(seen)}: "
             f"{', '.join(seen)}) for one reason: {why}. That is the wrapper's setting (checks.spill_wrap_cmd), "
             "not the hosts")
-    note_limit(p.name, f"{said}; the checks run here or on another host", what)
+    if not _wrap_facts_open(seen, condition):   # else each host's active fact already shows in status
+        note_limit(p.name, f"{said}; the checks run here or on another host", what)
     import hashlib
     import sqlite3
     fp = f"checkspill:wrap:{_env_key(cfg)}:{hashlib.sha1(why.encode()).hexdigest()[:8]}"
@@ -2689,7 +2787,7 @@ def holders(project_name: str | None = None) -> list[dict]:
 
 
 def status_lines(project_name: str, now: float | None = None) -> list[str]:
-    """`ttp status` lines: this project's checks running on a spill host."""
+    """`ttp status --verbose` lines: this project's checks running on a spill host."""
     from .liveness import pid_state, UNKNOWN, FOREIGN
     now = time.time() if now is None else now
     out = []
@@ -2763,8 +2861,24 @@ def note_limit(project_name: str, line: str, what: str = "") -> None:
 
 
 def limit_lines(project_name: str) -> list[str]:
-    """`ttp status` and `ttp checks status` lines: the limit each live checks run of `project_name` is under."""
+    """The project's live checks limits and its active missing-wrapper facts, in status and the checks view."""
     out = []
+    from . import machine_ledger
+    try:
+        facts = sorted(machine_ledger.conditions().items())
+    except (OSError, AttributeError):
+        facts = []
+    for key, fact in facts:
+        try:
+            if not isinstance(fact, dict) or not str(fact.get("condition") or "").startswith(machine_ledger.WRAP_MISSING) \
+                    or project_name not in (fact.get("seen_by") or []) or not machine_ledger.condition_live(fact):
+                continue
+            host, text = str(fact.get("alias") or ""), str(fact.get("text") or "")
+            if host and text:
+                out.append(f"spill host {host}: {text}; fix checks.spill_wrap_cmd "
+                           "(or the check's own spill_wrap_cmd)")
+        except (OSError, AttributeError, TypeError, ValueError):
+            continue
     for f in sorted(limit_dir().glob("*.json")) if limit_dir().is_dir() else []:
         try:
             r = json.loads(f.read_text() or "{}")

@@ -2714,6 +2714,72 @@ def test_charter_quote_names_one_whole_item_or_text_inside_one(env):
     assert "closest" not in coord.apply(p, [{**act, "quote": "Completely unrelated words here."}], turn=10)[0]
 
 
+def test_charter_quote_accepts_a_rendered_ban_id(env):
+    p = make(env)
+    from ttp import coordinator as coord
+    p.charter_path.write_text("# demo\n\n## Restrictions\n- Never merge.\n")
+    act = {"type": "charter_update", "section": "Restrictions", "quote": "- [B3] Never merge.",
+           "text": "Never merge without approval.", "source": {"origin": "gate"}}
+    assert coord.apply(p, [act], turn=1, user_turn=True) == []
+    assert p.charter_path.read_text().endswith("- Never merge without approval. (origin: harness gate)\n")
+    msgs, src = _turn_said(p, "the merge ban is over")
+    cited = f"Never merge. (user msg #{msgs[0]})"
+    for turn, rendered in enumerate((f"- [B3] {cited}", '- [B3] "Never merge." (Restrictions)'), start=2):
+        p.charter_path.write_text(f"# demo\n\n## Restrictions\n- {cited}\n")
+        drop = {"type": "charter_update", "section": "Restrictions", "quote": rendered, "source": src}
+        assert coord.apply(p, [drop], turn=turn, user_turn=True, messages=msgs) == []
+        assert "Never merge" not in p.charter_path.read_text() and "user msg" not in p.charter_path.read_text()
+
+
+def test_a_literal_ban_id_outside_restrictions_still_quotes_as_stored(env):
+    p = make(env)
+    from ttp import coordinator as coord
+    p.charter_path.write_text("# demo\n\n## Policies\n- [B3] Keep this literal.\n")
+    act = {"type": "charter_update", "section": "Policies", "quote": "- [B3] Keep this literal.",
+           "text": "Keep this literal.", "both_hold": True}
+    assert coord.apply(p, [act], turn=1) == []
+    assert p.charter_path.read_text().endswith("\nKeep this literal.\n")
+
+
+def test_a_rendered_ban_id_quote_is_normalized_before_agent_mode_conflict_checks(env):
+    p = make(env)
+    from ttp import coordinator as coord
+    p.charter_path.write_text("# demo\n\n## Restrictions\n- Never merge.\n")
+    _agent_on(p)
+    found = p.db.post("in", "never merge without approval", chat=None, kind="finding")
+    act = {"type": "charter_update", "section": "Restrictions", "quote": "[B3] Never merge.",
+           "text": "Never merge without approval.",
+           "source": {"origin": "relayer", "msg": found, "quote": "never merge without approval"}}
+    assert coord.apply(p, [act], turn=2, messages=[]) == []
+    assert "Never merge without approval." in p.charter_path.read_text()
+
+
+def test_charter_quote_accepts_a_rendered_numbered_ban_and_guides_a_rendered_exception_quote(env):
+    p = make(env)
+    from ttp import coordinator as coord
+    from ttp.prompts import restrictions_block
+    p.charter_path.write_text("# demo\n\n## Restrictions\n1. Never push to main. (user msg #1)\n- "
+                              + coord.SCOPED_EXCEPTION.format(clause="Never push to main.", section="Restrictions")
+                              + "Exception (user msg #1): automation may push.\n")
+    rendered = next(line for line in restrictions_block(p).splitlines() if line.startswith("1. [B"))
+    act = {"type": "charter_update", "section": "Restrictions",
+           "quote": rendered, "text": "Never push to main without review.",
+           "source": {"origin": "gate"}, "over": "the user ended the old rule"}
+    assert coord.apply(p, [act], turn=1) == []
+    assert "Never push to main without review. (origin: harness gate)" in p.charter_path.read_text()
+
+    original = ("# demo\n\n## Restrictions\n- Never push to main. (user msg #1)\n- "
+                + coord.SCOPED_EXCEPTION.format(clause="Never push to main.", section="Restrictions")
+                + "Exception (user msg #2): automation may push.\n")
+    p.charter_path.write_text(original)
+    rendered_exception = next(line for line in restrictions_block(p).splitlines()
+                              if line.startswith("- Exception to [B1],"))
+    err = coord.apply(p, [{"type": "charter_update", "section": "Restrictions",
+                           "quote": rendered_exception, "text": "Replacement."}], turn=2, user_turn=True)
+    assert len(err) == 1 and "rendered exception" in err[0] and "stored exception" in err[0], err
+    assert p.charter_path.read_text() == original
+
+
 def test_charter_item_quote_hits_take_one_item_and_nothing_across_items():
     from ttp.coordinator import _item_quote_hits, _quote_hits
     body = ("- Never push to main.\n- Keep content generic.\n- Never push to main.\n"
@@ -3697,12 +3763,14 @@ def test_a_restrictions_item_the_history_records_as_the_users_binds_without_an_i
     assert "box C" not in "\n".join(coord.standing_lines(p)).split(rs.ADVISORY_HEAD, 1)[-1]
     # The stricter direction only: a recorded item is no longer the coordinator's to drop on its own.
     drop = {"type": "charter_update", "section": "Restrictions", "text": ""}
-    err = coord.apply(p, [{**drop, "quote": "Never touch box C."}], turn=7)
+    err = coord.apply(p, [{**drop, "quote": "- [B1] Never touch box C."}], turn=7)
     assert len(err) == 1 and "needs the user's word" in err[0], err
     assert not rs.drops_unsourced(p.charter_path.read_text(), quote="Never touch box C.", recorded=rec)
     assert rs.drops_unsourced(p.charter_path.read_text(), quote="Never reboot box D.", recorded=rec)
-    assert coord.apply(p, [{**drop, "quote": "Never reboot box D."}], turn=8) == []
+    assert coord.apply(p, [{**drop, "quote": "- [B2] Never reboot box D."}], turn=8) == []
     assert "box D" not in p.charter_path.read_text() and "box C" in p.charter_path.read_text()
+    event = p.db.one("SELECT data FROM events WHERE kind='charter' ORDER BY id DESC LIMIT 1")
+    assert event is None or "unsourced" not in event["data"] or '\"unsourced\": true' in event["data"], event
     # No history at all: the inline cite alone decides, as before.
     (p.harness / CHARTER_HISTORY).unlink()
     assert rs.history_items(p) == frozenset() and "- Never touch box C." in rs.unsourced_items(
@@ -23574,6 +23642,39 @@ def test_a_general_or_too_wide_exception_is_refused_naming_each_clause(env):
     err = coord.apply(p, [{**base, "section": "Policies", "text": "Workers may power cycle host-a."}], turn=10,
                       user_turn=True, messages=mids)
     assert len(err) == 1 and "`excepts` goes with new Restrictions `text` only" in err[0], err
+
+
+def test_an_exception_is_never_stored_against_a_sentence_of_another_exception(env):
+    """`excepts` must quote a standing ban: a sentence of an exception item (its own text may carry a ban of
+    its own) is refused, in every sentence of that item and for a clause spanning two of them, and the ban
+    that exception narrows still takes the next exception, cited as the BINDING block ids it (`[B1] ...`)."""
+    p = make(env)
+    from ttp import coordinator as coord
+    base = {"type": "charter_update", "section": "Restrictions", "excepts": "Never power cycle a serving host."}
+    first = "Workers may power cycle host-a. Never power cycle host-a on weekends or at night."
+    p.charter_path.write_text(_SCOPED_BANS)
+    mids, src = _turn_said(p, "you may power cycle host-a and host-b")
+    assert coord.apply(p, [{**base, "text": first, "source": src}], turn=1, user_turn=True, messages=mids) == []
+    stored = p.charter_path.read_text()
+    for k, clause in enumerate(("Never power cycle host-a on weekends or at night.",
+                                "Never power cycle host-a on weekends or at night",
+                                "host-a. Never power cycle host-a on weekends",
+                                "Exception to [B1]: Workers may power cycle host-a.")):
+        err = coord.apply(p, [{**base, "excepts": clause, "text": "Workers may power cycle host-a on weekends.",
+                               "source": src}], turn=2 + k, user_turn=True, messages=mids)
+        assert len(err) == 1 and "is no clause of a standing Restrictions item" in err[0], (clause, err)
+        assert p.charter_path.read_text() == stored
+    assert coord.apply(p, [{**base, "excepts": "[B1] " + base["excepts"], "text": "Workers may power cycle host-b.",
+                            "source": src}], turn=6,
+                       user_turn=True, messages=mids) == []
+    across = "Never power cycle a serving host. Keep content generic."
+    assert coord.apply(p, [{**base, "excepts": "- [B1] " + across, "text": "Workers may power cycle host-b.",
+                            "source": src}], turn=7,
+                       user_turn=True, messages=mids) == []
+    legend = '- [B1] "Never power cycle a serving host." (Restrictions)'
+    assert coord.apply(p, [{**base, "excepts": legend, "text": "Workers may power cycle host-b.",
+                            "source": src}], turn=8,
+                       user_turn=True, messages=mids) == []
 
 
 _ONLY_WRITE = ("# demo\n\n## Goals\n- Run the tray test with `run.sh` and `reliability.sh` on the test box.\n\n"

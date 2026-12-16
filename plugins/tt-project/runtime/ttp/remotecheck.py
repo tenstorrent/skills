@@ -82,6 +82,8 @@ NO_WRAP = "no-wrap"   # the exit marker's form when the remote wrapper is missin
 WRAP_REFUSED = "wrap-refused"   # ... and when the wrapper refused the run (WRAP_REFUSED_ENV): a host fault
 WRAP_REFUSED_ENV = "TTP_WRAP_REFUSED"   # the file a wrapper writes before it exits FAULT_RC to refuse a run
 WRAP_STARTED = "wrap-started"   # the marker's form the command prints first behind a wrapper: the wrapper started it
+CHECK_STARTED = "check-started"   # every command's actual start, after staging and wrapper admission
+WRAP_PROBE_TIMEOUT_S = 15   # a cheap admission probe; past it the staged attempt decides
 REAL_HOME = "ttp_real_home"   # the remote shell variable scratchhome.remote_lines keeps the real HOME in
 # Behind a spill wrapper: the pinned checks env first on PATH again and the user site off (runnerenv.remote_lines)
 REFRONT = ('if [ -n "${TTP_CHECKS_ENV_BIN:-}" ]; then PATH="$TTP_CHECKS_ENV_BIN${PATH:+:$PATH}"; '
@@ -375,6 +377,7 @@ def _say(msg: str) -> None:
     sys.stdout.flush()
 
 
+WRAP_MISSING_SAID = "is missing or not executable there"   # a wrapper fault's words for a missing wrapper
 WRAP_SETTING = "(checks.spill_wrap_cmd, or the check's own spill_wrap_cmd)"   # names the wrapper's setting
 
 
@@ -521,7 +524,8 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     then KILL after STOP_GRACE_S) once ssh's stdin ends: without a tty, ssh signals nothing when the
     local side stops or dies, and the command would run on. Then the exit-code marker, and the
     directory and its temp root (scratch_dir) are removed, with what the command left in them (_END), also when a hangup, interrupt or TERM ends the script.
-    The script's pid goes in RUN_PID first, so the spill probe never removes the folder of a run still going. With `wrap`, the command runs behind it, and a wrapper that is missing or not
+    CHECK_STARTED marks the command's actual start for admission accounting and spill-state recovery. The
+    script's pid goes in RUN_PID first, so the spill probe never removes the folder of a run still going. With `wrap`, the command runs behind it, and a wrapper that is missing or not
     executable there prints the marker's NO_WRAP form instead of starting anything, and one that exits
     FAULT_RC after writing the file WRAP_REFUSED_ENV names prints its WRAP_REFUSED form. With `prio`, it all
     runs behind the host's `nice` and `ionice` (_priority). Behind a wrapper the pinned checks env
@@ -529,6 +533,7 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     Python's output is unbuffered there (UNBUFFERED, before the check's env, which may set it otherwise).
     Behind a wrapper the command first prints the marker's WRAP_STARTED form: a wrapper that fails before it
     starts the command (its own `set -e` step tripping on a busy host) is then a host fault, not the check's exit."""
+    cmd = f"printf '\\n%s%s\\n' {mark} {CHECK_STARTED}\n" + cmd
     if wrap:
         cmd = f"printf '\\n%s%s\\n' {mark} {WRAP_STARTED}\n" + REFRONT + cmd
     # The temp root comes in as $1 (_ttp_s below): a wrapper that resets the environment passes it on.
@@ -540,12 +545,14 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
     if wrap:   # the wrapper finds its own files under the account's real HOME; the check runs in the scratch one
         w = f'env HOME="${{{REAL_HOME}:-$HOME}}" {w} env HOME="$HOME" GIT_CEILING_DIRECTORIES="$GIT_CEILING_DIRECTORIES"'
     run = f"{w} bash -e -o pipefail -c {shlex.quote(cmd)} ttp \"$_ttp_s\"".lstrip()
-    has = ""
+    has, gone = "", ""
     if wrap:
         exe = shlex.quote(wrap[0])
         test = f"[ -f {exe} ] && [ -x {exe} ]" if "/" in wrap[0] else f"command -v {exe} >/dev/null 2>&1"
         has = (f"if ! {{ {test}; }}; then printf '\\n%s%s\\n' {mark} {NO_WRAP}; exit 96; fi\n"
                f"export {WRAP_REFUSED_ENV}={q}/.git/ttp-wrap-refused\n")
+        gone = (f"if [ \"$rc\" = 126 ] || [ \"$rc\" = 127 ]; then if ! {{ {test}; }}; then "
+                f"printf '\\n%s%s\\n' {mark} {NO_WRAP}; fi; fi\n")
     refused = (f"if [ \"$rc\" = {FAULT_RC} ] && [ -e \"${WRAP_REFUSED_ENV}\" ]; then "
                f"printf '\\n%s%s %s\\n' {mark} {WRAP_REFUSED} \"$(head -n 1 \"${WRAP_REFUSED_ENV}\" | "
                "tr -d '\\r' | cut -c 1-200)\"; fi\n") if wrap else ""
@@ -581,7 +588,7 @@ def _run_script(q: str, exports_: str, cmd: str, mark: str, wrap: tuple[str, ...
             f"sleep {STOP_GRACE_S}; kill -KILL -$pid 2>/dev/null || kill -KILL $pid 2>/dev/null) >/dev/null 2>&1 &\n"
             "watch=$!\nexec 3<&-\n"
             "wait $pid\nrc=$?\nkill $watch 2>/dev/null\ntrap '' PIPE\n"
-            f"{refused}printf '\\n%s%s\\n' {mark} \"$rc\"\nexit $rc\n")
+            f"{gone}{refused}printf '\\n%s%s\\n' {mark} \"$rc\"\nexit $rc\n")
 
 
 class _Stop(Exception):
@@ -670,6 +677,80 @@ def _harness_fault(host: str, e: Exception) -> int:
     return _fault(host, f"{HARNESS_FAULT} ({type(e).__name__}: {str(e)[:FAULT_TEXT_MAX]})")
 
 
+def probe_wrap(host: str, wrap: tuple[str, ...], env: dict | None = None) -> dict:
+    """Cheaply probe a host-resolved wrapper before staging. A project-relative wrapper is not probed: only the
+    staged commit holds it and its repository context. Only an absent-executable marker, checked again after a
+    126/127 exit, is missing; another exit stays inconclusive unless it uses the refusal protocol.
+    `env`: the check's exports, so a bare name resolves as there."""
+    if not wrap:
+        return {}
+    if "/" in wrap[0] and not wrap[0].startswith(("/", "~")):
+        return {}   # only the staged commit supplies a project wrapper and its repository context
+    exe = shlex.quote(wrap[0])   # quoted as the staged run quotes it, so both read one wrapper the same
+    test = f"[ -f {exe} ] && [ -x {exe} ]" if "/" in wrap[0] else f"command -v {exe} >/dev/null 2>&1"
+    run = " ".join([exe, *(shlex.quote(w) for w in wrap[1:]), "sh", "-c", ":"])
+    refused = '"${TMPDIR:-/tmp}/ttp-wrap-probe.$$.refused"'
+    missing = "ttp-wrap-probe-missing"
+    script = (exports(env or {}) + f"if ! {{ {test}; }}; then printf '%s\\n' {missing}; exit 127; fi\n"
+              f"export {WRAP_REFUSED_ENV}={refused}; rm -f \"${WRAP_REFUSED_ENV}\"; "
+              "trap 'rm -f \"$TTP_WRAP_REFUSED\"' EXIT\n"
+              f"env HOME=\"${{{REAL_HOME}:-$HOME}}\" {run} >/dev/null 2>&1; rc=$?\n"
+              f"if [ \"$rc\" = 126 ] || [ \"$rc\" = 127 ]; then if ! {{ {test}; }}; then printf '%s\n' {missing}; fi; fi\n"
+              f"if [ \"$rc\" = {FAULT_RC} ] && [ -e \"${WRAP_REFUSED_ENV}\" ]; then head -n 1 \"${WRAP_REFUSED_ENV}\"; "
+              f"exit {FAULT_RC}; fi\n"
+              f"if [ \"$rc\" = {FAULT_RC} ]; then exit {FAULT_RC + 1}; fi\n"
+              "exit $rc")
+    try:
+        r = subprocess.run(_ssh(host, script), capture_output=True, text=True, timeout=WRAP_PROBE_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, OSError):
+        return {}   # inconclusive: the staged attempt's link retries and guard handling decide
+    if r.returncode == 0:
+        return {"state": "ok", "why": ""}
+    if r.returncode == FAULT_RC:
+        why = r.stdout.strip()
+        return {"state": "busy", "why": why or "its spill wrapper refused the run"}
+    if missing in r.stdout.splitlines():
+        return {"state": "fail", "why": "the spill wrapper is missing"}
+    return {}
+
+
+def missing_condition(why: str, wrap: tuple[str, ...]) -> str:
+    """The missing-wrapper fact's condition when `why` (wrap_fault) says `wrap` is missing, else ""."""
+    return _wrap_condition(wrap) if wrap and WRAP_MISSING_SAID in why else ""
+
+
+def _wrap_condition(wrap: tuple[str, ...]) -> str:
+    import hashlib
+    from . import machine_ledger
+    return machine_ledger.WRAP_MISSING + hashlib.sha1(shlex.join(wrap).encode()).hexdigest()[:12]
+
+
+def _command_started(host: str, spill: str, wrap: tuple[str, ...]) -> None:
+    """The staged command really started: record admission and clear only state older than this start."""
+    from . import checkspill, gatetime
+    now = time.time()
+    gatetime.admission_started()
+    checkspill.busy_clear(host, now)
+    if spill:
+        _wrap_fact(spill, host, wrap, False, now)
+
+
+def _wrap_fact(spill: str, host: str, wrap: tuple[str, ...], missing: bool,
+               admitted_at: float | None = None) -> None:
+    """Maintain one informational condition per host and wrapper; clear only a fact older than admission."""
+    from . import machine_ledger, project
+    condition = _wrap_condition(wrap)
+    try:
+        by = project.Project(spill).name
+        if missing:
+            machine_ledger.report(by, host, condition,
+                                  f"the checks spill wrapper {shlex.join(wrap)!r} is missing or not executable")
+        else:
+            machine_ledger.report(by, host, condition, cleared=True, not_after=admitted_at)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
 def main(args: list[str]) -> int:
     host, env, commit, wrap, py, literal, spill = "", {}, "", (), [], {}, ""
     while args and args[0] != "--":
@@ -717,6 +798,14 @@ def main(args: list[str]) -> int:
     # long run starts only where the list still allows it (the fault reruns it elsewhere).
     if spill and (why := checkspill.off_list(spill, host) or checkspill.yield_why(spill, host, log=True)):
         return _fault(host, why)
+    if spill and wrap and (probe := probe_wrap(host, wrap, env)):
+        if probe["state"] == "busy":
+            return _fault(host, f"the spill wrapper {wrap[0]!r} refused the run there {WRAP_SETTING}: {probe['why']} "
+                                f"(exit {FAULT_RC} and {WRAP_REFUSED_ENV}), so the check did not run there")
+        if probe["state"] == "fail":
+            _wrap_fact(spill, host, wrap, True)
+            return _fault(host, f"the spill wrapper {wrap[0]!r} {WRAP_MISSING_SAID} {WRAP_SETTING}, "
+                                "so the check did not run there")
     # The commit given, never the checkout's HEAD in its place: that may have moved since the run began.
     top = _git("rev-parse", "--show-toplevel")
     head = "" if commit.startswith("-") else _git("rev-parse", "--verify", "-q", f"{commit or 'HEAD'}^{{commit}}")
@@ -1198,6 +1287,10 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             if text == mark + WRAP_STARTED:
                 started, held = True, b""
                 continue
+            if text == mark + CHECK_STARTED:
+                held = b""
+                _command_started(host, spill, wrap)
+                continue
             if text in (mark + NO_WRAP, mark + NO_ENV):
                 no_wrap, held = text[len(mark):], b""
                 continue
@@ -1229,8 +1322,10 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             from . import checkspill
             checkspill.down_clear(host)
             checkspill.clear_backoff(host)
-        if no_wrap:
-            return _fault(host, f"the spill wrapper {wrap[0]!r} is missing or not executable there {WRAP_SETTING}, "
+        if no_wrap and not started:   # a vanished wrapper matters only before its command started
+            if spill:
+                _wrap_fact(spill, host, wrap, True)
+            return _fault(host, f"the spill wrapper {wrap[0]!r} {WRAP_MISSING_SAID} {WRAP_SETTING}, "
                                 "so the check did not run (never unwrapped)"), ""
         if rc is None:
             why = f"ssh ended before the command reported its exit code (ssh exit {proc.returncode})"

@@ -1723,7 +1723,19 @@ class Daemon:
         if not self._wake:
             time.sleep(seconds)
             return
-        select.select([self._wake[0]], [], [], seconds)
+        if select.select([self._wake[0]], [], [], seconds)[0] and not self._stopping:
+            try:   # a wake() byte, spent: the next wait is a full one
+                os.read(self._wake[0], 64)
+            except OSError:
+                pass
+
+    def wake(self) -> None:
+        """End the wait between ticks now, from any thread (a compaction that ended: its turn may start)."""
+        if self._wake:
+            try:
+                os.write(self._wake[1], b"w")
+            except OSError:   # full (a byte already waits) or closed
+                pass
 
     def _on_stop_signal(self, signum, _frame=None) -> None:
         """SIGTERM/SIGINT: end the running tick step at its next safe point (_run_step skips the rest),
@@ -7863,9 +7875,16 @@ class Daemon:
                     self.cfg, state, str(r.get("model") or ""), get_provider(self.cfg.get("core_provider") or "claude")):
                 core = self.cfg.get("core_provider") or "claude"
                 gate = self.gates.get(core) or bud.evaluate(db, self.cfg, core, bud.plan_windows(db))
-                if gate.allow_optional:   # a paid turn, like the cache refresh: never past a cap or at red
+                try:
+                    read = json.loads(r.get("note") or "{}").get("messages") or []
+                except (TypeError, ValueError):
+                    read = []
+                if msgurgent.awaiting_turn(db, self.cfg, read):   # it holds the session for minutes: after the next answer
+                    log(self.p, "coordinator session compaction after the answer delayed: an urgent message waits for a turn")
+                elif gate.allow_optional:   # a paid turn, like the cache refresh: never past a cap or at red
                     compactturn.start(self.p, self.cfg, lambda m: log(self.p, m), r.get("dir") or self.p.runs / str(r["id"]),
-                                      context_tokens=int(coordsession.as_float(state.get("context_tokens"), 0)))
+                                      context_tokens=int(coordsession.as_float(state.get("context_tokens"), 0)),
+                                      wake=self.wake)
                 else:
                     log(self.p, f"coordinator session compaction after the answer skipped: the budget gate is "
                                 f"{gate.level}; the ceiling guards the session")
@@ -13302,7 +13321,8 @@ class Daemon:
         paused = db.paused_resources()
         out = {locks.canonical(self.cfg, str(n)) for n in (
             *paused, *(db.kv("resource_trouble") or {}),
-            *(c.get("alias") or "" for c in machine_ledger.conditions().values() if isinstance(c, dict)),
+            *(c.get("alias") or "" for c in machine_ledger.conditions().values()
+              if isinstance(c, dict) and c.get("condition") in machine_ledger.CONDITIONS),
             *(c.get("alias") or "" for c in machine_ledger.changes() if idlecap.holds_work(c)))}
         used = {n for t in open_tasks for n in idlecap.task_names(t, self.cfg)}
         used |= {locks.canonical(self.cfg, str(r.get("resource"))) for h in hold.holding(self.p.state / "holds")

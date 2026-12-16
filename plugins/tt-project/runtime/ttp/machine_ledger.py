@@ -209,6 +209,7 @@ CLOSED_KEPT_S = 30 * 86400   # closed entries kept this long
 SINCE_MAX_S = 7 * 86400      # `change add --since` backdates a start at most this far
 TEXT_CHARS = 300
 CONDITIONS = ("down", "held")
+WRAP_MISSING = "checks_wrap_missing_"   # per-wrapper informational conditions; never routed or paged
 # what a known outage explains (`ttp machines outage --covers`), besides a service's name; none given:
 # the whole machine
 OUTAGE_COVERS = ("host", "power", "network", "tray", "chip", "fabric")
@@ -1174,19 +1175,26 @@ def change_line(c: dict, now: float | None = None, where=None, clip: int | None 
 
 def report(by: str, alias: str, condition: str, text: str = "", grace_s: float | None = None,
            cleared: bool = False, now: float | None = None, known: str | None = None,
-           escalate: str | None = None) -> bool:
-    """A co-tenant `by` sees `alias` `condition` (down or held), or no longer does (`cleared`). `known`: why
+           escalate: str | None = None, not_after: float | None = None) -> bool:
+    """A co-tenant `by` sees `alias` `condition` (down, held or a named machine fact), or no longer does
+    (`cleared`). `known`: why
     the reporter knows the fault (its heal check's known_fault); "" says it does not, None keeps it.
     `escalate`: who the reporting heal check escalates to ("coordinator" takes the user's page).
-    Returns whether the alias is a known machine."""
+    With `cleared`, `not_after` removes only a record last reported strictly before that time, checked under
+    the same lock as the removal. A missing-wrapper fact (WRAP_MISSING) is kept for any spill host, listed in
+    `ttp machines` or not. False only for an unknown condition, or another condition on an unlisted machine."""
     now = time.time() if now is None else now
-    if condition not in CONDITIONS or alias not in machines.load():
+    wrap = condition.startswith(WRAP_MISSING)
+    if (condition not in CONDITIONS and not wrap) or (not wrap and alias not in machines.load()):
         return False
     key = f"{alias}:{condition}"
     with _locked():
         doc = _read(ROUTES, {"conditions": {}})
         conds = doc.setdefault("conditions", {})
         if cleared:
+            current = conds.get(key) or {}
+            if current and not_after is not None and float(current.get("last") or 0) >= not_after:
+                return True
             if conds.pop(key, None) is None:
                 return True
         else:
@@ -1213,6 +1221,12 @@ def report(by: str, alias: str, condition: str, text: str = "", grace_s: float |
 
 def conditions() -> dict[str, dict]:
     return _read(ROUTES, {"conditions": {}}).get("conditions", {})
+
+
+def wrapper_conditions(alias: str) -> dict[str, dict]:
+    """The informational missing-wrapper facts of one host, independently keyed by wrapper."""
+    prefix = f"{alias}:{WRAP_MISSING}"
+    return {k: c for k, c in conditions().items() if k.startswith(prefix)}
 
 
 # known outages ------------------------------------------------------------------------------------
@@ -1817,7 +1831,8 @@ class _Pager:
                 del conds[key]
                 continue
             targets = chain(c["alias"])
-            if targets and self.now - float(c["first"]) >= float(c.get("grace_s", GRACE_S)):
+            if c.get("condition") in CONDITIONS and targets \
+                    and self.now - float(c["first"]) >= float(c.get("grace_s", GRACE_S)):
                 self.condition(key, c, targets, doc, acts)
 
     def held_note(self, key: str, c: dict, page: dict, who: str, checks: list[str]) -> None:
@@ -2169,8 +2184,12 @@ def release(page: dict) -> bool:
 
 def condition_open(key: str, now: float | None = None) -> bool:
     """Whether condition `key` (alias:condition) is still reported (alerts.holds)."""
+    return condition_live(conditions().get(key), now)
+
+
+def condition_live(c: Any, now: float | None = None) -> bool:
+    """Whether loaded condition `c` (a conditions() value) is still reported (condition_open)."""
     now = time.time() if now is None else now
-    c = conditions().get(key)
     return isinstance(c, dict) and now - float(c.get("last") or 0) < CONDITION_GONE_S \
         and not (c.get("page") or {}).get("quiet")
 
@@ -2806,6 +2825,8 @@ def digest_items(p, now: float | None = None) -> list[tuple[str, str]]:
     items += [(f"others:{a}", f"{a}: {n} more open change{'s' if n > 1 else ''} by other projects that end by "
                f"themselves (`ttp machines change list {a}`)") for a, n in sorted(quiet.items())]
     for key, c in conditions().items():
+        if c.get("condition") not in CONDITIONS:
+            continue   # informational facts have no recovery-owner action
         if c.get("alias") in mine:
             owner = (known.get(c["alias"]) or {}).get("recovery_owner")
             held = (c.get("page") or {}).get("held")

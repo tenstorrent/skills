@@ -925,6 +925,43 @@ def test_user_undo_guards_where_the_undo_runs_and_refuses_when_it_cannot_tell(ru
     assert "#62 " in (_rg_deny("sudo rm /etc/sysctl.d/90-box.conf", rule_home.work) or "")
 
 
+def test_user_undo_matches_only_the_machine_and_path_of_the_change(rule_home, monkeypatch):
+    """Only the commands that run an undo step say where it runs (a `cd`, `df` or `rm` of another path beside an
+    ssh runs none),
+    and a path joined to an expansion names an unknown folder, never `/`: cleanup of other files on another box
+    passes, while a replay of the undo on its own machine stays refused."""
+    import json
+    from ttp import project
+    (project.HOME_DIR / "machines.json").write_text(json.dumps({"machines": {
+        "box-a": {"hostname": "box-a.example.net"}, "box-b": {}, "box-c": {}}}))
+    drop = "/etc/systemd/system/svc.service.d/zz-old.conf"
+    entries = [{"id": 71, "alias": "box-b", "what": "kept", "user_msg": 5,
+                "undo": f"ssh 10.0.0.14 'sudo rm {drop}; sudo systemctl daemon-reload'"},
+               {"id": 72, "alias": "box-a", "what": "kept", "user_msg": 5, "undo": "sudo rm -f /etc/app/warm-skip"},
+               {"id": 73, "alias": "box-b", "what": "kept", "user_msg": 5,
+                "undo": "ssh 10.0.0.14 sudo rm -f /etc/x.conf; ssh 10.0.0.15 sudo rm -f /etc/y.conf"},
+               {"id": 74, "alias": "box-a", "what": "kept", "user_msg": 5,
+                "undo": "sudo rm -f /etc/app/x.conf; sudo systemctl restart app"}]
+    monkeypatch.setattr("ttp.machine_ledger.changes", lambda aliases=None, open_only=True: entries)
+    monkeypatch.setenv("TTP_HOST", "box-a")
+    cleanup = ("set -eu; df -h /data | tail -1; B=/data/me/moved; for n in a b; do rm -rf \"${B:?}/$n\"; done; "
+               "sudo -n rm -f /etc/systemd/system/svc.service.d/zz-new.conf; sudo -n systemctl daemon-reload")
+    for cmd in (f"cd /srv; ssh box-c 'sudo rm {drop}; sudo systemctl daemon-reload'",
+                f"ttp lock --cpu box-c -- ssh -o BatchMode=yes box-c 'sudo rm {drop}; sudo systemctl daemon-reload'",
+                f"cd /srv; ttp lock --cpu box-c -- ssh -o BatchMode=yes box-c '{cleanup}'",
+                "rm -f /tmp/x; ssh box-c sudo rm -f /etc/app/warm-skip",
+                f"rm -f /tmp/scratch.log; ssh box-c 'sudo rm {drop}; sudo systemctl daemon-reload'",
+                f"sudo systemctl daemon-reload; ssh box-c 'sudo rm {drop}; sudo systemctl daemon-reload'",
+                'rm -rf "${B:?}/$n"', 'sudo rm -rf "${D}/etc/app"', 'rm -rf "$(pwd)/etc"', "rm -rf `pwd`/etc"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    for cmd, i in ((f"cd /srv; ssh box-b 'sudo rm {drop}; sudo systemctl daemon-reload'", 71),
+                   (f"cd /srv; sudo rm {drop}; sudo systemctl daemon-reload", 71),
+                   ("cd /tmp; sudo rm -f /etc/app/warm-skip", 72), ("ssh box-a sudo rm -f /etc/app/warm-skip", 72),
+                   ("ssh box-a sudo rm -rf /etc", 72), ("ssh 10.0.0.14 sudo rm -f /etc/x.conf; ssh 10.0.0.15 sudo rm -f /etc/y.conf", 73),
+                   ("sudo rm -f /etc/app/x.conf; ssh box-c sudo systemctl restart app", 74), ("sudo rm -rf /etc/app", 72)):
+        assert f"#{i} " in (_rg_deny(cmd, rule_home.work) or ""), cmd
+
+
 def test_user_undo_refuses_only_a_command_that_runs_the_undo_compared_by_whole_paths(rule_home, monkeypatch):
     """The undo's own commands, run here, over ssh or read by a shell, are refused, and so is removing a
     parent of its path; text that only records or quotes the undo (a `--undo` value, a heredoc of notes,

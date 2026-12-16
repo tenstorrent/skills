@@ -144,7 +144,7 @@ def _main(role: str, args: list[str] | None = None) -> int:
         return 1
     if prompt.strip() == NOTE_PROMPT:   # the summary-as-answer turn of a CLI with no switch (TTP_FAKE_COMPACT_FAIL: it fails)
         out = {} if os.environ.get("TTP_FAKE_COMPACT_FAIL") else {"session_note": "fake compaction summary"}
-    elif prompt.strip() == "/compact" or "--compact-now" in args:   # the harness's compaction turn between wakes (TTP_FAKE_COMPACT_FAIL: it fails)
+    elif prompt.split(None, 1)[:1] == ["/compact"] or "--compact-now" in args:   # the harness's compaction turn between wakes (TTP_FAKE_COMPACT_FAIL: it fails)
         post = int(os.environ.get("TTP_FAKE_POST_TOKENS") or 0)
         out = {} if os.environ.get("TTP_FAKE_COMPACT_FAIL") else {
             "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "post_tokens": post}}

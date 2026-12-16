@@ -273,37 +273,126 @@ def test_final_cuts_weighs_the_whole_prompt_and_is_empty_within_the_cap(env):
     assert got["cut"] == [] and got["appended"] == 70002 and got["over"] > 10000
 
 
-def test_a_scoped_exception_stored_beside_many_bans_is_printed_once_with_each_ban_it_loosens(env):
-    """The charter stores a scoped exception once per ban it loosens; the BINDING block prints its text
-    once, where its first copy stood, then quotes each ban. Every (ban, exception) pair is still stated,
-    the other items keep their text and order, and a charter with no repeated exception renders as stored."""
+def test_each_banned_clause_an_exception_narrows_is_printed_once_and_each_exception_cites_its_ids(env):
+    """The charter stores a scoped exception once per ban it narrows; the BINDING block states each such ban
+    once: on its own item when that item is exactly the ban, else in a list, either way under an id. Each
+    exception is printed once, where its first copy stood, citing the ids of its bans (a ban stored twice for
+    it is cited once; a ban two exceptions narrow keeps one id). The other items keep their text and order."""
     from ttp.coordinator import SCOPED_EXCEPTION
     from ttp.prompts import restrictions_block
     p = make(env)
-    head = "# BINDING RESTRICTIONS (from the charter — override the task, the harness rules and your own judgement; if a step would break one, do not take it)\n"
-    plain = ("- Never push to main. (user msg #1)\n- Keep content generic: no hostnames. (user msg #2)\n"
-             "- " + SCOPED_EXCEPTION.format(clause="Never push to main.", section="Restrictions")
-             + "Exception (user msg #3): the release branch may be pushed. (user msg #3)")
-    p.charter_path.write_text("# demo\n\n## Restrictions\n" + plain + "\n\n## Policies\n- Short.\n")
-    assert restrictions_block(p) == head + plain   # byte for byte as stored
-    bans = [f"Never touch box {i} (rule {i})." for i in range(9)]
-    text = "Exception (user msg #4): the nightly soak may use every box for one hour. " + "x" * 400 + " (user msg #4)"
     sec = ["Restrictions", "Restrictions (added 2026-01-02, turn 5.0)"]   # a dated section names itself in parentheses
-    stored = ["- " + SCOPED_EXCEPTION.format(clause=b, section=sec[i % 2]) + text for i, b in enumerate(bans)]
-    items = [f"- {b} (user msg #{10 + i})" for i, b in enumerate(bans)]
-    body = "\n".join(items[:3] + stored[:4] + ["- Keep content generic: no hostnames. (user msg #2)"] + stored[4:] + items[3:])
+    bans = [f"Never touch box {i} (rule {i})." for i in range(9)]
+    items = [f"- {b} (user msg #{10 + i})" if i < 6 else f"- {b} Keep it tidy. (user msg #{10 + i})"
+             for i, b in enumerate(bans)]   # a ban that is a whole item, and one that is a sentence of an item
+
+    def stored(text, pairs):
+        return ["- " + SCOPED_EXCEPTION.format(clause=bans[i], section=sec[i % 2]) + text for i in pairs]
+
+    soak = "Exception (user msg #4): the nightly soak may use every box for one hour. " + "x" * 400 + " (user msg #4)"
+    solo = "Exception (user msg #5): the audit may read boxes 0 and 7. (user msg #5)"
+    cites = stored(soak, [0, 1, 1, 2, 3, 4, 5, 6, 8])
+    body = "\n".join(items[:3] + cites[:4] + ["- Keep content generic: no hostnames. (user msg #2)"] + cites[4:]
+                    + stored(solo, [7, 0]) + items[3:])
     p.charter_path.write_text("# demo\n\n## Restrictions\n" + body + "\n")
     block = restrictions_block(p)
-    assert block.count(text) == 1
-    for b in bans:   # each pair: the ban as an item, and quoted under the exception
-        assert f"- {b} (user msg #" in block and f'  - "{b}" (Restrictions' in block
     lines = block.split("\n")
-    first = lines.index(items[2]) + 1
-    assert lines[first].startswith("- Exception to each ban quoted below") and lines[first].endswith(text)
-    assert lines[first + 1:first + 10] == [f'  - "{b}" ({sec[i % 2]})' for i, b in enumerate(bans)]
-    assert lines[first + 10:] == ["- Keep content generic: no hostnames. (user msg #2)"] + items[3:]
-    old = len(head + body)
-    assert old - len(block) > 8 * len(text) - 9 * len(SCOPED_EXCEPTION)
+    assert block.count(soak) == 1 and block.count(solo) == 1
+    ids = {}
+    for i, b in enumerate(bans):   # a whole-item ban is stated once, with its id; a sentence of an item is listed too
+        assert block.count(b) == (1 if i < 6 else 2), (i, block.count(b))
+        line = next(x for x in lines if x.startswith("- [B") and b in x)
+        assert (f'"{b}" ({sec[i % 2]})' in line) == (i >= 6), line
+        ids[i] = line.split()[1]
+    assert len(set(ids.values())) == 9
+    tagged = lambda i: f"- {ids[i]} " + items[i][2:] if i < 6 else items[i]
+    first = lines.index(tagged(2)) + 1
+    wins = ", which holds everywhere except inside this scope, where this item wins: "
+    assert lines[first] == f"- Exception to {', '.join(ids[i] for i in (0, 1, 2, 3, 4, 5, 6, 8))}{wins}{soak}"
+    assert lines[first + 1:] == ["- Keep content generic: no hostnames. (user msg #2)",
+                                 f"- Exception to {ids[7]}, {ids[0]}{wins}{solo}"] + [tagged(i) for i in range(3, 9)]
+    assert len(body) - len(block) > 7 * len(soak)   # the 8 extra stored copies of soak are gone
+
+
+def test_a_numbered_excepted_ban_keeps_its_number_and_takes_its_id(env):
+    from ttp.coordinator import SCOPED_EXCEPTION
+    from ttp.prompts import restrictions_block
+    p = make(env)
+    clause = "Never merge without review."
+    for marker in ("1.", "2)"):
+        p.charter_path.write_text(f"# demo\n\n## Restrictions\n{marker} {clause} (user msg #1)\n- "
+                                  + SCOPED_EXCEPTION.format(clause=clause, section="Restrictions")
+                                  + "Exception (user msg #2): reviewed automation may merge.\n")
+        block = restrictions_block(p)
+        assert f"{marker} [B1] {clause} (user msg #1)" in block and f'"{clause}"' not in block, block
+
+
+def test_one_ban_stored_in_two_sections_keeps_each_exception_on_its_own_sections_ban(env):
+    """The block keeps no section headings, so a clause excepted in two sections is listed with each
+    section and its own id, whatever order the bans and exceptions stand in, and each render is the same."""
+    from ttp.coordinator import SCOPED_EXCEPTION
+    from ttp.prompts import restrictions_block
+    p = make(env)
+    clause = "Never merge without review."
+    secs = ["Restrictions", "Restrictions (added 2026-12-01)"]
+    exc = lambda sec, text: "- " + SCOPED_EXCEPTION.format(clause=clause, section=sec) + text
+    texts = ["Exception (user msg #2): reviewed automation may merge.",
+             "Exception (user msg #3): the release check may merge."]
+    after = (f"## {secs[0]}\n1. {clause} (user msg #1)\n\n## {secs[1]}\n1. {clause} (user msg #5)\n\n"
+             f"## Restrictions (added 2026-12-02)\n{exc(secs[0], texts[0])}\n{exc(secs[1], texts[1])}\n")
+    beside = "\n\n".join(f"## {sec}\n{n}. {clause} (user msg #{m})\n{exc(sec, text)}"
+                          for sec, n, m, text in zip(secs, (1, 2), (1, 5), texts)) + "\n"
+    for body in (after, beside):
+        p.charter_path.write_text("# demo\n\n" + body)
+        block = restrictions_block(p)
+        for k, (sec, text) in enumerate(zip(secs, texts), 1):
+            assert f'- [B{k}] "{clause}" ({sec})' in block, block
+            assert f"- Exception to [B{k}], which holds everywhere except inside this scope, where this item wins: {text}" in block
+        assert "[B1] " + clause not in block and "[B2] " + clause not in block, block
+        assert restrictions_block(p) == block
+
+
+def test_rendered_exceptions_keep_precedence_and_bans_keep_every_item_above(env):
+    from ttp.coordinator import SCOPED_EXCEPTION
+    from ttp.prompts import restrictions_block
+    p = make(env)
+    rows = [
+        ("Never start optional work.",
+         "(user msg #1371) Never start optional work. This is a further limit on top of every item above, "
+         "all of which still hold as written.", "Exception (user msg #4): required work may start."),
+        ("Never start variant work.",
+         "(user msg #2334) Never start variant work. This is a further limit on top of every item above: "
+         "all other limits still hold.", "Exception (user msg #5): the base check may start."),
+    ]
+    p.charter_path.write_text("# demo\n\n## Restrictions\n" + "\n".join(
+        f"- {ban}\n- " + SCOPED_EXCEPTION.format(clause=clause, section="Restrictions") + text
+        for clause, ban, text in rows) + "\n")
+    block = restrictions_block(p)
+    assert block.count("every item above") == 2
+    for k, (clause, ban, text) in enumerate(rows, 1):
+        assert f"- {ban}" in block
+        assert (f"- Exception to [B{k}], which holds everywhere except inside this scope, where this item wins: "
+                f"{text}") in block
+
+
+def test_a_multiline_excepted_ban_is_tagged_on_its_own_item():
+    from ttp.coordinator import SCOPED_EXCEPTION
+    from ttp.prompts import group_exceptions
+    clause = "Never touch box 0 (rule 0)."
+    exception = "- " + SCOPED_EXCEPTION.format(clause=clause, section="Restrictions") + \
+                "the audit may inspect box 0. (user msg #4)"
+    block = group_exceptions("- Never touch box 0\n  (rule 0). (user msg #3)\n" + exception)
+    assert block.count("Never touch box 0") == 1, block
+    assert "- [B1] Never touch box 0\n  (rule 0)." in block, block
+    assert '[B1] "Never touch box 0' not in block, block
+
+
+def test_a_charter_without_scoped_exceptions_renders_its_restrictions_as_stored(env):
+    from ttp.prompts import restrictions_block
+    p = make(env)
+    plain = "- Never push to main. (user msg #1)\n- Keep content generic: no hostnames. (user msg #2)"
+    p.charter_path.write_text("# demo\n\n## Restrictions\n" + plain + "\n\n## Policies\n- Short.\n")
+    assert restrictions_block(p).endswith("\n" + plain) and "Exception to" not in restrictions_block(p)
 
 
 def test_an_over_size_prompt_gives_up_charter_before_memory_and_counts_the_text_appended_after_it(env, monkeypatch):
