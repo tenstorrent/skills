@@ -706,6 +706,35 @@ def test_gh_workstation_runs_only_its_allowlist_and_never_resends_a_lost_write(e
     assert "it was not sent again" in json.loads((d / f"{key}.done").read_text())["stderr"]
 
 
+def test_a_refused_queued_write_is_told_once_to_the_task_that_queued_it(env, monkeypatch, capsys):
+    """A queued write the workstation refuses is reported on stderr, once, with the refusal text, to the next
+    gh call of the task that queued it (a read, say); another task is told nothing, and the task that asks
+    the same write again gets the replay, not a second telling."""
+    from ttp import ghqueue
+    cfg, repo, gh, _ws_calls = _workstation(env, monkeypatch)
+    d = ghqueue.outbox()
+    for task, n in (("41", "3"), ("42", "4")):
+        monkeypatch.setenv("TTP_TASK", task)
+        assert ghqueue.enqueue(["pr", "close", n, "-R", "acme/widgets"], cwd=str(repo)) == 75
+    ghqueue.pull("lab-box", gh)   # the stub gh reads no PR, so the workstation refuses both
+    assert {json.loads(f.read_text())["task"] for f in d.glob("*.done")} == {"41", "42"}
+    capsys.readouterr()
+    monkeypatch.setenv("TTP_TASK", "41")
+    read = ["pr", "view", "3", "-R", "acme/widgets"]
+    ghqueue.enqueue(read, cwd=str(repo))
+    told = capsys.readouterr().err
+    assert told.count("your queued `gh pr close 3` failed: ") == 1 and "refused on the workstation" in told, told
+    assert "close 4" not in told   # another task's call
+    ghqueue.enqueue(read, cwd=str(repo))
+    assert "failed:" not in capsys.readouterr().err   # told once
+    monkeypatch.setenv("TTP_TASK", "42")
+    assert ghqueue.enqueue(["pr", "close", "4", "-R", "acme/widgets"], cwd=str(repo)) == 1
+    err = capsys.readouterr().err
+    assert err.count("refused on the workstation") == 1 and "failed:" not in err, err   # its own replay only
+    ghqueue.enqueue(read, cwd=str(repo))
+    assert "failed:" not in capsys.readouterr().err   # the replay was its telling
+
+
 def test_gh_workstation_push_reaches_github_over_ssh_and_never_asks_the_credential_helper(env, monkeypatch):
     """delivery.gh_route "workstation", no https login here, git's github.com credential helper the run's
     gh wrapper (`gh auth git-credential`, off the workstation's allowlist) and a remote stored as ssh
@@ -749,10 +778,11 @@ def test_gh_workstation_push_reaches_github_over_ssh_and_never_asks_the_credenti
     assert "allowlist" in ghqueue.allowed(["auth", "token"]) and "allowlist" in ghqueue.allowed(["repo", "delete", "acme/widgets"])
 
 
-def test_gh_workstation_allows_pr_upkeep_title_body_edits_review_replies_and_closing_its_own_draft(env, monkeypatch):
+def test_gh_workstation_allows_pr_upkeep_title_body_edits_review_replies_and_closing_its_own_open_pr(env, monkeypatch):
     """Draft-PR upkeep through the workstation: `pr edit` of the title or body only (a body ends with the
     AI tag), a reply to a review comment (one POST to its replies path, one tagged body field) and `pr
-    close` of a draft the workstation's own gh user opened (read just before; never --delete-branch).
+    close` of an open PR the workstation's own gh user opened on one of the project's own branches (read
+    just before; never --delete-branch).
     Every other edit flag, path, method or field is refused; nothing passes by missing a deny list."""
     from ttp import ghqueue
     cfg, repo, gh, ws_calls = _workstation(env, monkeypatch)
@@ -790,7 +820,8 @@ def test_gh_workstation_allows_pr_upkeep_title_body_edits_review_replies_and_clo
                 ["api", "-XPOST", reply, "-f", f"body=x\n{tag}"], ["api", reply, "-f", f"body=x\n{tag}"]):
         assert ghqueue.allowed(bad), bad
 
-    # pr close: the workstation reads the PR and its own login just before, and closes only its own draft
+    # pr close: the workstation reads the PR and its own login just before, and closes only its own open PR
+    # on one of the project's own branches (a draft or not)
     ws = ws_calls.parent
     view = ws / "view.json"
     stub = ws / "gh-close"
@@ -799,14 +830,21 @@ def test_gh_workstation_allows_pr_upkeep_title_body_edits_review_replies_and_clo
                     f'case "$1 $2" in "pr view") cat "{view}";; "api user") echo me;; *) echo "ws: $*";; esac\n')
     stub.chmod(0o755)
     close = ["pr", "close", "3", "-R", "acme/widgets"]
-    for draft, login, refused in ((False, "me", "not a draft"), (True, "someone-else", "someone else's"),
-                                  (True, "ME", "")):
-        view.write_text(json.dumps({"isDraft": draft, "author": {"login": login}}))
+    for login, state, head, refused in (("me", "OPEN", "ttp/t1-x", ""), ("ME", "OPEN", "ttp/t1-x", ""),
+                                        ("someone-else", "OPEN", "ttp/t1-x", "someone else's"),
+                                        ("me", "CLOSED", "ttp/t1-x", "only an open PR"),
+                                        ("me", "MERGED", "ttp/t1-x", "only an open PR"),
+                                        ("me", "OPEN", "feature/x", "that PR's head"),
+                                        ("me", "OPEN", "main", "that PR's head")):
+        view.write_text(json.dumps({"state": state, "headRefName": head, "author": {"login": login}}))
         got = ghqueue.answer({"key": "d" * 32, "argv": close, "stdin": ""}, str(stub))
         assert (refused in got["stderr"] and got["rc"] == 1) if refused else (got["rc"] == 0 and not got["stderr"]), got
-    calls = ws_calls.read_text().splitlines()
-    assert sum(c.startswith("pr close") for c in calls) == 1, calls   # only its own draft was closed
-    assert "pr view 3 --repo=acme/widgets --json isDraft,author" in calls
+    view.write_text(json.dumps({"state": "OPEN", "headRefName": "team/x", "author": {"login": "me"}}))
+    assert ghqueue.answer({"key": "d" * 32, "argv": close, "stdin": ""}, str(stub))["rc"] == 1
+    assert ghqueue.answer({"key": "d" * 32, "argv": close, "stdin": ""}, str(stub), ("team/",))["rc"] == 0
+    drafts = ws_calls.read_text().splitlines()
+    assert sum(c.startswith("pr close") for c in drafts) == 3, drafts   # only its own open PRs were closed
+    assert "pr view 3 --repo=acme/widgets --json author,state,headRefName" in drafts
     ws_calls.unlink()
 
     # the box queues each allowed upkeep call and gets the workstation's answer after one take/put round
@@ -874,6 +912,7 @@ def test_gh_workstation_creates_issues_and_edits_only_its_own_with_a_tagged_body
     assert "issue view 3 --repo=acme/widgets --json author" in calls
     assert ghqueue.own_item(str(stub), ["issue", "edit", "3", "4", "--title", "T"]) == "no single issue named"
     assert ghqueue.own_item(str(stub), ["pr", "close", "3", "4"]) == "no single PR named"
+    assert "--delete-branch" in ghqueue.own_item(str(stub), ["pr", "close", "3", "--delete-branch"])
 
 
 def test_gh_workstation_reruns_only_a_run_on_its_own_open_prs_ttp_head(env, monkeypatch):
