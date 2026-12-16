@@ -261,6 +261,7 @@ ACTIONS_SCHEMA: dict[str, Any] = {
             "reply_chat": {"type": "string"}, "id": {"type": "integer"}, "status": {"type": "string"},
             "memory_kind": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}},
             "reviews": {"type": "array", "items": {"type": "integer"}}, "audience": {"type": "string"}, "section": {"type": "string"}, "name": {"type": "string"},
+            "applies_to": {"type": "array", "items": {"type": "string"}},
             "every": {"type": "string"}, "at": {"type": "string"}, "enabled": {"type": "boolean"},
             "command": {"type": "string"}, "timeout_s": {"type": "number"},
             "argv": {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
@@ -4311,11 +4312,11 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if not old:   # a merge keeps its audience: checked once the replaced entries are gone
                     audience, room = plan_memory_audience(p, text, a.get("memory_kind") or "fact",
                                                           a.get("standing") is True, audience, a.get("title"),
-                                                          key, end)
+                                                          key, end, applies_to=a.get("applies_to"))
                 added = p.add_memory(text, kind=a.get("memory_kind") or "fact", title=a.get("title"), key=key,
                                      end=end, standing=a.get("standing") is True, audience=audience,
                                      reason=a.get("reason"), context=oldorders.context_for(db, text),
-                                     default_end=a.get("permanent") is not True)
+                                     default_end=a.get("permanent") is not True, applies_to=a.get("applies_to"))
                 if (a.get("memory_kind") or "") == "restriction":
                     notes.append(_tell_running_workers(p, f"New binding restriction: {a['text'].strip()}", key,
                                                        messages if user_turn else ()))
@@ -6471,6 +6472,7 @@ def worker_room_warning(p: Project, new: dict, entries: list[dict], largest: int
     from .prompts import worker_context
     if not worker_memory(new):
         return ""
+    entries = p.scoped_memory(entries)
     use = worker_context(p, entries=entries)[2]
     pinned = [e for e in entries if worker_memory(e) == 1]
     total = use["pinned_chars"] + (0 if worker_memory(new) == 1 else len(new["line"]) + 1)
@@ -6485,7 +6487,7 @@ def worker_room_warning(p: Project, new: dict, entries: list[dict], largest: int
 
 def plan_memory_audience(p: Project, text: str, kind: str = "fact", standing: bool = False,
                          audience: str | None = None, title: str | None = None, key: str | None = None,
-                         end: dict | None = None, without=()) -> tuple[str | None, str]:
+                         end: dict | None = None, without=(), applies_to: list[str] | None = None) -> tuple[str | None, str]:
     """Before a memory add (Project.add_memory's arguments): (the audience to store it with, a warning
     or ""). A warning (worker_room_warning) once the entry would push the memory pinned for workers past
     its room. A non-standing REROUTED_MEMORY_KINDS entry with no `audience` is then stored for the
@@ -6494,11 +6496,12 @@ def plan_memory_audience(p: Project, text: str, kind: str = "fact", standing: bo
     data) before anything is written."""
     from .ends import describe
     path = p.add_memory(text, kind=kind, title=title, key=key, end=end, standing=standing, audience=audience,
-                        dry_run=True)
+                        dry_run=True, applies_to=applies_to)
     kind = "preference" if standing and kind not in PINNED_MEMORY_KINDS else kind
     ends = (" (standing)" if standing else "") + (f" ({describe(end, p)})" if end else "")
     new = {"name": path.stem, "kind": kind, "line": f"[{path.stem}] {text.strip()}{ends}", "end": end,
-           "body": text.strip(), "standing": standing, "audience": audience or "", "created": ""}
+           "body": text.strip(), "standing": standing, "audience": audience or "", "created": "",
+           "applies_to": applies_to or []}
     warn = worker_room_warning(p, new, [e for e in p._memory_entries() if e["name"] not in {new["name"], *without}] + [new])
     if not warn:
         return audience, ""

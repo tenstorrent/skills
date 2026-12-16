@@ -1911,6 +1911,36 @@ def memory_pointer(e: dict) -> str:
         line[:max(MEMORY_POINTER_CHARS, len(e["name"]) + 13) - 1].rstrip() + "…"
 
 
+APPLIES_TO_ITEM = re.compile(r"[A-Za-z0-9][\w.:/-]*")
+
+
+def applies_to_of(value: Any) -> list[str]:
+    """The `applies_to` list of a restriction: machine aliases, resource names or task kinds, each one
+    token. ValueError for anything else."""
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple)) or not all(isinstance(x, str) and APPLIES_TO_ITEM.fullmatch(x.strip())
+                                                      for x in items):
+        raise ValueError("applies_to: a list of machine aliases, resource names or task kinds, each one word")
+    return list(dict.fromkeys(x.strip() for x in items))
+
+
+def named_in(name: str, text: str) -> bool:
+    """Whether `text` names `name` as a whole word (alias, resource or kind), ignoring case."""
+    return bool(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", text, re.I))
+
+
+def applies_to_task(e: dict, task: dict | None) -> bool:
+    """Whether memory entry `e` is for `task` whole: it has no `applies_to`, or one of its items is the task's
+    kind (a task-kind item matches only the kind) or is named by the task's title, spec or labels (an alias
+    or resource). No task: only an entry without `applies_to`."""
+    from .coordinator import TASK_KINDS
+    items = e.get("applies_to") or []
+    task = task or {}
+    kind = str(task.get("kind") or "").lower()
+    text = " ".join(str(task.get(k) or "") for k in ("title", "spec", "labels"))
+    return not items or any(x.lower() == kind or (x.lower() not in TASK_KINDS and named_in(x, text)) for x in items)
+
+
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./#:-]*[A-Za-z0-9]")
 # A word that names something: a digit, an inner _ / . : # or -, camelCase, or ALL CAPS.
 _NAMING = re.compile(r"\d|[_/.:#-]|[a-z][A-Z]|^[A-Z]{3,}$")
@@ -2435,13 +2465,16 @@ class Project:
     def add_memory(self, text: str, kind: str = "fact", title: str | None = None, key: str | None = None,
                    end: dict | None = None, standing: bool = False, audience: str | None = None,
                    commit: bool = True, dry_run: bool = False, reason: str | None = None,
-                   context: str | None = None, default_end: bool = True) -> Path:
+                   context: str | None = None, default_end: bool = True,
+                   applies_to: list[str] | None = None) -> Path:
         """One fact per file plus a one-line pointer in MEMORY.md, so the index stays cheap to load.
         A memory written again under the same `key` (a replayed coordinator turn) keeps its one
         file and line. `end` (see ends.from_action) makes it temporary: the daemon retires it then.
         `standing` marks an instruction that applies every time its case comes up (a preference
         unless pinned already): finishing one instance never retires it (see forget_memory).
         `audience` (one of MEMORY_AUDIENCES) says whether workers get it (see worker_memory).
+        `applies_to` (a restriction only; see applies_to_of) shows it whole only to the tasks it names
+        (see scoped_memory).
         `commit` False leaves the harness commit to the caller (see supersede_memory). `dry_run`
         only returns the path it would write: no file, index line or commit. `reason` (why the rule
         was given) and `context` (the user's words around it) let an old order be re-read by its
@@ -2453,6 +2486,9 @@ class Project:
         from .oldorders import clean_context, one_line
         reason, context = one_line(reason), one_line(context)
         check(self, "memory", text, title or "", reason or "")   # before any write: nothing refused reaches git
+        applies_to = applies_to_of(applies_to) if applies_to else []
+        if applies_to and kind != "restriction":
+            raise ValueError("applies_to goes with a restriction only")
         context = clean_context(self, context)   # harness-attached user words: dropped when forbidden, never refused
         if standing and kind not in PINNED_MEMORY_KINDS:
             kind = "preference"
@@ -2485,6 +2521,7 @@ class Project:
                                     f"{'no_expiry: true' + chr(10) if not end and not default_end else ''}"
                                     f"{'standing: true' + chr(10) if standing else ''}"
                                     f"{f'audience: {audience}' + chr(10) if audience in MEMORY_AUDIENCES else ''}"
+                                    f"{'applies_to: ' + ', '.join(applies_to) + chr(10) if applies_to else ''}"
                                     f"{f'reason: {reason}' + chr(10) if reason else ''}"
                                     f"{f'context: {context}' + chr(10) if context else ''}"
                                     f"{tag}---\n{text}\n")
@@ -2546,6 +2583,7 @@ class Project:
                 kind, head, body, end, standing, auto, kept, created = parsed = self._parse_memory(p)
                 self._memory_parsed[p.name] = (st, parsed)
             aud = re.search(r"^audience:[ \t]*(\S+)", head, re.M)
+            scope = re.search(r"^applies_to:[ \t]*(.*)$", head, re.M)
             why = re.search(r"^reason:[ \t]*(.*)$", head, re.M)
             ctx = re.search(r"^context:[ \t]*(.*)$", head, re.M)
             if end and not auto and where is None:
@@ -2554,6 +2592,7 @@ class Project:
             out.append({"name": p.stem, "kind": kind, "line": f"[{p.stem}] {body}{ends}", "end": dict(end),
                         "body": body,
                         "standing": standing, "auto": auto, "kept": kept, "audience": aud.group(1) if aud else "", "created": created,
+                        "applies_to": [x for x in re.split(r"[,\s]+", scope.group(1)) if x] if scope else [],
                         "reason": why.group(1).strip() if why else "", "context": ctx.group(1).strip() if ctx else "",
                         "order": (created, p.stem)})
         for gone in set(self._memory_parsed) - seen:
@@ -2621,6 +2660,15 @@ class Project:
                         "recent_shown": len(rest), "recent_left": left, "recent_room": room, "reserve": reserve,
                         "crowded": bool(left) and pinned_chars + reserve > limit_chars}
 
+    def scoped_memory(self, entries: list[dict] | None = None, task: dict | None = None) -> list[dict]:
+        """`entries` (the live ones) as a worker on `task` gets them: a restriction with `applies_to` that the task does
+        not match (applies_to_task) is its pointer line, its file and where it binds, so it still binds
+        every task; all others are whole."""
+        entries = self._memory_entries() if entries is None else entries
+        return [e if applies_to_task(e, task) else dict(
+            e, line=f"{memory_pointer(e)} (binding; read it before touching any of: {', '.join(e['applies_to'])}; "
+                    f"full text: {self.memory_dir / (e['name'] + '.md')})") for e in entries]
+
     def worker_memory_select(self, limit_chars: int, task: dict | None = None, pinned_limit: int | None = None,
                              restated=None, entries: list[dict] | None = None) -> tuple[list[dict], dict]:
         """The entries a worker's prompt gets, whole, oldest first: those worker_memory pins, the
@@ -2640,9 +2688,10 @@ class Project:
         `name` and `line`, oldest first), `kept`, `kept_chars` and
         `kept_over` (those always carried alone outgrow `pinned_limit`, or `limit_chars` without one).
         user_corrections are left out: worker_system lists them on their own, outside this budget.
-        `entries`: the live entries to select from in place of memory/'s (a write not made yet)."""
+        `entries`: the live entries to select from in place of memory/'s (a write not made yet), as given (scoped_memory
+        says which restrictions are whole for a task)."""
         corrected = {e["name"] for e in self.user_corrections()}
-        entries = [e for e in (self._memory_entries() if entries is None else entries)
+        entries = [e for e in (self.scoped_memory(task=task) if entries is None else entries)
                    if worker_memory(e) and e["name"] not in corrected]
         dup = {e["name"] for e in entries if restated and restated(e.get("body", ""))}
         pinned = [e for e in entries if worker_memory(e) == 1 and e["name"] not in dup]

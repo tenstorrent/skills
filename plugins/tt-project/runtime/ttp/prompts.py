@@ -905,12 +905,14 @@ def worker_system(p: Project, task: dict | None = None) -> str:
     return "\n\n".join(x for x in parts if x.strip())
 
 
-def worker_memory_block(p: Project) -> str:
-    """The user's corrections and the project memory for workers (worker_context's task-free choice),
+def worker_memory_block(p: Project, task: dict | None = None) -> str:
+    """The user's corrections and the project memory for workers (worker_context's task-free choice, the
+    restrictions with `applies_to` whole only where `task` matches: Project.scoped_memory),
     leading a run's own prompt: one new entry must not change the system prompt every worker and
     reviewer shares, which would make each one's first call write the cache afresh. Pointers past
     MEMORY_POINTERS_LISTED are one count."""
-    _, mem, use = worker_context(p, reserve=WORKER_RANKED_MIN_CHARS)   # the rest of its own: worker_rules
+    # the rest of its own: worker_rules
+    _, mem, use = worker_context(p, reserve=WORKER_RANKED_MIN_CHARS, entries=p.scoped_memory(task=task))
     # The user's corrections come before the rest of memory, outside its budget (Project.user_corrections).
     fixed = worker_corrections(p)
     p.note_memory_shown([e["name"] for e in fixed + mem + use["pointers"][:MEMORY_POINTERS_LISTED]])
@@ -1000,7 +1002,7 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
     if conflict and cmark and conflict.get("tier") == "light":
         short = (delta_review_task(p, task, cwd, branch, cmark, conflict["model_free"])
                  if isinstance(conflict.get("model_free"), dict) else conflict_fix_task(p, task, cwd, branch, cmark))
-        return "\n\n".join(x for x in (worker_memory_block(p), worker_rules(p, task), short) if x.strip())
+        return "\n\n".join(x for x in (worker_memory_block(p, task), worker_rules(p, task), short) if x.strip())
     tag = spans.new_tag()   # one delimiter for every span in this prompt, the context block's too
     if prev:
         said = ctxblock._span(prev.get("summary"), 1500, f"hand-off of #{task['id']}", tag)
@@ -1114,7 +1116,7 @@ def worker_task(p: Project, task: dict, cwd: str, branch: str | None, wake: dict
     venv_line = (f"python venv: {venv} (the project's, already active: VIRTUAL_ENV and PATH; shared with other "
                  "workers, so do not install into it; its editable installs import the project root's code, not "
                  "yours; need other packages? make a venv of your own in the working directory)\n") if venv else ""
-    memory, rules = worker_memory_block(p), worker_rules(p, task)
+    memory, rules = worker_memory_block(p, task), worker_rules(p, task)
     at = min([rules.find(f"# {h}") for h in (TASK_RULES_HEADER, TASK_MEMORY_HEADER) if rules.find(f"# {h}") > 0]
              or [len(rules)]) if rules.startswith(f"# {TASK_CHARTER_HEADER}") else 0
     more, rules = rules[:at].strip(), rules[at:].strip()   # the charter block is cut before memory, the rules after
@@ -1222,7 +1224,8 @@ def _fit(p: Project, task: dict, parts: list[str], flex: list[str], reserve: int
                 p._fit_cuts["cut"].append([what, cut])
         digest = kept
     memory = flex[1]
-    ends = [memory.find(e["line"]) + len(e["line"]) for e in worker_context(p, reserve=WORKER_RANKED_MIN_CHARS)[1]
+    mine = worker_context(p, reserve=WORKER_RANKED_MIN_CHARS, entries=p.scoped_memory(task=task))[1]
+    ends = [memory.find(e["line"]) + len(e["line"]) for e in mine
             if over > 0 and worker_memory(e) == 1 and e["line"] in memory]
     floor = size(memory[:max(ends)]) + size(_TRIM_NOTE) if ends else 0
     shorter = [digest] + flex[1:]

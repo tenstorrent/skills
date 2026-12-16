@@ -258,3 +258,54 @@ def test_no_line_of_a_workers_prompt_repeats_and_the_wait_wording_is_the_short_o
         if t["kind"] != "question":
             assert "references/worker-waits.md" in whole, name
             assert "to keep it asleep anyway" not in whole and "(e.g. the provider no longer" not in whole, name
+
+
+def test_restriction_with_applies_to_is_whole_only_where_it_applies(env, monkeypatch):
+    """A restriction set through the memory_add action with `applies_to` is whole in the prompt of a task
+    that names one of its machines or whose kind it lists, a pointer with its file and the list in every
+    other task's prompt, and an entry without `applies_to` is whole for all."""
+    from ttp import coordinator as coord, machines
+    from ttp.prompts import worker_memory_block, worker_task
+    monkeypatch.setattr(machines, "load", lambda: {})
+    p = make(env)
+    detail = "HANG-DETAIL " + "h" * 600
+    assert coord.apply(p, [{"type": "memory_add", "memory_kind": "restriction", "title": "Rack rules",
+                            "text": f"Rack rules for racks. {detail}", "applies_to": ["rack-a", "rack-b", "bench"]},
+                           {"type": "memory_add", "memory_kind": "restriction", "title": "Plain rule",
+                            "text": "PLAIN-RULE never delete outputs."}], turn=1) == []
+    add = lambda title, spec, kind: p.db.task(p.db.add_task(title, spec, kind=kind, tier="standard", origin="user"))
+    code, work = add("fix the parser", "Fix it.", "code"), add("run on rack-b", "Run the check.", "work")
+    bench = add("time the kernels", "Run it.", "bench")
+    name = "restriction-rack-rules"
+    for task, whole in ((code, False), (work, True), (bench, True)):
+        block = worker_memory_block(p, task)
+        assert "PLAIN-RULE never delete outputs." in block
+        assert (detail in block) is whole, task["title"]
+        if not whole:
+            assert f"binding; read it before touching any of: rack-a, rack-b, bench; full text: " \
+                   f"{p.memory_dir / (name + '.md')}" in block and f"[{name}]" in block
+    assert detail not in worker_task(p, code, "/tmp/w", "ttp/t1") and detail in worker_task(p, work, "/tmp/w", "ttp/t2")
+    assert detail not in worker_memory_block(p)   # no task: the pointer
+
+
+def test_applies_to_is_refused_when_malformed_and_writes_nothing(env):
+    """`applies_to` on a non-restriction, or with an item that is not one word, is refused by the action and
+    leaves no entry."""
+    from ttp import coordinator as coord
+    p = make(env)
+    for bad in ({"memory_kind": "fact", "applies_to": ["rack-a"]}, {"memory_kind": "restriction", "applies_to": ["a, b"]},
+                {"memory_kind": "restriction", "applies_to": [3]}):
+        errors = coord.apply(p, [{"type": "memory_add", "text": "RULE-X never.", **bad}], turn=1)
+        assert errors and "applies_to" in " ".join(map(str, errors)), (bad, errors)
+    assert not list(p.memory_dir.glob("*.md"))
+
+
+def test_applies_to_matches_a_kind_by_kind_only_and_a_resource_by_label():
+    """A task-kind item matches the task's kind, never the word in its title or spec; a resource item matches
+    the task's `resource:` label."""
+    from ttp.project import applies_to_task
+    task = lambda kind, spec="", labels="[]": {"kind": kind, "title": "fix it", "spec": spec, "labels": labels}
+    assert applies_to_task({"applies_to": ["code"]}, task("code"))
+    assert not applies_to_task({"applies_to": ["code"]}, task("work", "review the code of rack-a"))
+    assert applies_to_task({"applies_to": ["rack-a"]}, task("work", labels='["resource:rack-a"]'))
+    assert not applies_to_task({"applies_to": ["rack-a"]}, task("work", labels='["resource:rack-b"]'))
