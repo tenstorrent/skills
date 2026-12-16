@@ -401,7 +401,9 @@ def test_slurm_nodes_checks_substitutions_in_the_text_handed_to_a_shell_or_ssh(r
     assert "node3" in _rg_deny("bash -c 'env -i bash -c \"echo \\\"\\$(srun -p mine hostname)\\\"\"'", rule_home.work)   # a nested shell's env is unknown
     for cmd in ("env -i bash -c 'echo \"$(srun -p mine hostname)\"'", "sudo bash -c 'echo `srun -p mine hostname`'",
                 "unset SLURM_JOB_ID; bash -c 'echo \"$(srun -p mine hostname)\"'",
-                "bash -c 'echo \"$(srun -p mine hostname)\"'; env -i bash -c 'echo \"$(srun -p mine hostname)\"'"):   # a cleared env starts a job
+                "bash -c 'echo \"$(srun -p mine hostname)\"'; env -i bash -c 'echo \"$(srun -p mine hostname)\"'",
+                "bash -c 'echo \"\\$(srun -p mine hostname)\"'; "
+                "bash -c 'env -i bash -c \"echo \\\"\\$(srun -p mine hostname)\\\"\"'"):   # a cleared env starts a job
         assert "node3" in _rg_deny(cmd, rule_home.work), cmd
 
 

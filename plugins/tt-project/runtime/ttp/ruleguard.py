@@ -550,9 +550,10 @@ def _nested_texts(segments, assigned, env, prefix=()):
     the next shell reads as a bare expansion: they are unescaped here."""
     from . import hook
     unescaped = lambda text: re.sub(r"\\([$`])", r"\1", text)
-    for argv in segments:
-        words = hook._strip_prefix(argv)
-        calls = assigned.get(tuple(words)) or [{}]   # none: a shell nested in another's text, its env unknown
+    stripped = [hook._strip_prefix(argv) for argv in segments]
+    for words in stripped:
+        calls = assigned.get(tuple(words), [])
+        calls = calls + [{}] * (max(stripped.count(words), 1) - len(calls))   # a nested call: its env unknown
         run_env = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"} | \
             ({"SLURM_JOB_ID": calls[0]["SLURM_JOB_ID"]} if all(e.get("SLURM_JOB_ID") for e in calls) else {})
         if body := hook._shell_body(words):
