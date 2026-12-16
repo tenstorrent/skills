@@ -54,10 +54,11 @@ def test_memory_pinned_coordinator_lists_the_set_and_total_its_prompt_counts(env
 
 
 def test_memory_pinned_workers_lists_the_set_and_total_their_prompt_counts(env):
-    from ttp.prompts import worker_context
+    from ttp.coordinator import pinned_memory_line, worker_usage
     p = _mr_pinned(make(env))
-    p.add_memory("Scoped rule for devices.", kind="restriction", applies_to=["device"], title="scoped rule")
-    use = worker_context(p)[2]
+    long_rule = "Scoped rule for devices: " + "never touch a shared board. " * 30
+    p.add_memory(long_rule, kind="restriction", applies_to=["device"], title="scoped rule")
+    use = worker_usage(p)
     out = _mr_run("--pinned", "workers", "--full")
     names = re.findall(r"^\[([^\]]+)\] \(", out, re.M)
     assert len(names) == use["pinned"] == 5
@@ -65,7 +66,8 @@ def test_memory_pinned_workers_lists_the_set_and_total_their_prompt_counts(env):
     sizes = [int(n) for n in re.findall(r"^\[[^\]]+\] \(.*?(\d+) chars", out, re.M)]
     assert sum(sizes) == use["pinned_chars"]
     assert out.splitlines()[-1] == f"5 pinned for workers: {use['pinned_chars']} of {use['memory_limit']} chars"
-    assert ("The deploy host is the big one. " * 12).strip() in out and "Scoped rule for devices." in out
+    assert f"workers {use['pinned_chars']} of {use['memory_limit']} chars" in pinned_memory_line(p)
+    assert ("The deploy host is the big one. " * 12).strip() in out and long_rule.strip() in out
 
 
 def test_memory_pinned_workers_includes_the_entries_their_prompt_only_points_to(env):

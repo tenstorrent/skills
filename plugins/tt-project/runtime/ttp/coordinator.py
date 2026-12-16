@@ -6430,9 +6430,8 @@ def pinned_memory(p: Project, audience: str) -> tuple[list[dict], dict]:
     if audience == "coordinator":
         shown, use = p.memory_select(COORDINATOR_MEMORY_CHARS)
         return shown[:use["pinned"]], use
-    from .prompts import worker_context
-    use = worker_context(p)[2]
-    return [e for e in p.scoped_memory() if e["name"] in use["pinned_names"]], dict(use, limit=use["memory_limit"])
+    use = worker_usage(p)
+    return use["pinned_entries"], dict(use, limit=use["memory_limit"])
 
 
 def pinned_memory_line(p: Project) -> str:

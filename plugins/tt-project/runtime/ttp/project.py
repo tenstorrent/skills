@@ -2746,7 +2746,7 @@ class Project:
         shown = [e for e in entries if e["name"] in chosen]
         pointers = [{"name": e["name"], "line": short[e["name"]]} for e in pinned if e["name"] not in chosen]
         return shown, {"entries": len(entries), "shown": len(shown), "pinned": len(pinned), "pointers": pointers,
-                       "pinned_names": [e["name"] for e in pinned],
+                       "pinned_entries": pinned,
                        "chars": sum(len(e["line"]) + 1 for e in entries), "pinned_chars": pinned_chars,
                        "limit": limit_chars, "duplicates": len(dup),
                        "pinned_over": pinned_chars > (limit_chars if pinned_limit is None else pinned_limit),
