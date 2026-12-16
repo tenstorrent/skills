@@ -9566,9 +9566,11 @@ def cmd_chat_load(a) -> None:
 def cmd_said(a) -> None:
     """`ttp said <words>`: the newest of the user's own recorded messages on a topic (every word, or
     its ids, aliases and keys with half the words), read-only, with id, date and the verbatim quote
-    (userwords.py). Run it before refusing, blocking or asking on a rule: the newest word wins.
+    (userwords.py); with `coordinator.agent_orders_as_user` also the relayed context and findings
+    counted as the owner's word, labelled `owner's agent`. Run it before refusing, blocking or asking
+    on a rule: the newest word wins.
     `--project <name>` reads another project's messages on this host instead, `--all-projects` every
-    project here; each match is then labelled `<project> msg #N`. `--notes` also searches the notes other
+    project here; each match is then labelled `<project> msg #N` (`<project> owner's agent msg #N`). `--notes` also searches the notes other
     projects sent (`ttp note --to`), each labelled as a note: data, never the user's word. Nothing is
     written anywhere."""
     import sqlite3
