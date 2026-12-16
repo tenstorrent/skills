@@ -2663,9 +2663,13 @@ class Project:
     def scoped_memory(self, entries: list[dict] | None = None, task: dict | None = None) -> list[dict]:
         """`entries` (the live ones) as a worker on `task` gets them: a restriction with `applies_to` that the task does
         not match (applies_to_task) is its pointer line, its file and where it binds, so it still binds
-        every task; all others are whole."""
+        every task; all others are whole. A batch lead's run does each member's work too: an entry that applies to any
+        member is whole."""
+        from . import batchrun
         entries = self._memory_entries() if entries is None else entries
-        return [e if applies_to_task(e, task) else dict(
+        v = batchrun.view(self.db, (task or {}).get("id"))
+        tasks = [task, *(self.db.task(m) for m in v["members"] if self.db.task(m))] if v else [task]
+        return [e if any(applies_to_task(e, t) for t in tasks) else dict(
             e, line=f"{memory_pointer(e)} (binding; read it before touching any of: {', '.join(e['applies_to'])}; "
                     f"full text: {self.memory_dir / (e['name'] + '.md')})") for e in entries]
 

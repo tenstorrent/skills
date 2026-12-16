@@ -367,3 +367,20 @@ def test_a_new_scoped_restriction_goes_whole_only_to_the_running_workers_it_appl
     assert detail in runs["work"].read_text()
     other = runs["code"].read_text()
     assert detail not in other and "[restriction-rack-rules]" in other and "rack-b" in other
+
+
+def test_a_batch_leads_prompt_holds_a_scoped_restriction_whole_when_any_member_matches(env, monkeypatch):
+    """A batch run does every member's work: a restriction with `applies_to` that names a member's machine is whole
+    for the lead's run, and the pointer line where no task of the batch matches."""
+    from ttp import batchrun, machines
+    from ttp.prompts import worker_memory_block
+    monkeypatch.setattr(machines, "load", lambda: {})
+    p = make(env)
+    detail = "HANG-DETAIL " + "h" * 600
+    p.add_memory(f"Rack rules for racks. {detail}", kind="restriction", title="Rack rules", applies_to=["rack-b"])
+    add = lambda title: p.db.task(p.db.add_task(title, "Fix it.", kind="code", tier="standard", origin="user"))
+    lead, member, other = add("fix the parser"), add("fix the rack-b check"), add("fix the docs")
+    assert detail not in worker_memory_block(p, lead)
+    batchrun.record(p.db, lead, [member], "ttp/b", {})
+    assert detail in worker_memory_block(p, lead)
+    assert detail not in worker_memory_block(p, other)

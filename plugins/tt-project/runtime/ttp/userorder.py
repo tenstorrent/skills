@@ -252,7 +252,6 @@ def fan_out(p, head: str, *, msgs=(), owners=(), chat: str | None = None, text: 
     match gets its pointer line instead (Project.scoped_memory). Returns a note for the coordinator."""
     from . import coordinator as coord
     from . import overlap
-    from .project import applies_to_task
     db = p.db
     words, msg_chat, at = _words(db, msgs)
     chat, msg = None if goals else chat or msg_chat, max((int(m) for m in msgs or []), default=None)
@@ -293,8 +292,8 @@ def fan_out(p, head: str, *, msgs=(), owners=(), chat: str | None = None, text: 
         if not hits or not Path(r["dir"]).is_dir() or (order and _told(steer, msg, r["id"])):
             continue
         body = [head.strip()]
-        if scoped and not applies_to_task(scoped, t):
-            body = [f"New binding restriction: {p.scoped_memory([scoped], t)[0]['line']}"]
+        if scoped and (short := p.scoped_memory([scoped], t)[0]) is not scoped:
+            body = [f"New binding restriction: {short['line']}"]
         if quoted:
             body.append(label + ":\n" + "\n".join("> " + ln for ln in quoted.splitlines()))
         steps = [str(s).strip() for s in supersedes or [] if str(s).strip()]
