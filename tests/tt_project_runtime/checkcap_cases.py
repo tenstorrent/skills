@@ -1502,48 +1502,40 @@ def test_ttp_detach_runs_a_workers_pytest_n_job_under_ttp_clip_so_it_takes_host_
     assert rows["tests"] == started["tests"], rows
 
 
-def test_ttp_detach_refuses_a_code_tasks_pytest_of_the_whole_required_files_and_points_to_ttp_checks(
-        env, tmp_path, monkeypatch, capsys):
-    from ttp import cli, detach, testslots
-    req = ["tests/test_a.py", "tests/test_b.py"]
-    whole = testslots.whole_suite
-    assert whole("python3 -m pytest -q tests/test_a.py tests/test_b.py", req) == req
-    assert whole("pytest ./tests/test_a.py", req) == ["tests/test_a.py"]
-    assert whole("sh -c 'cd /w && python3 -m pytest -q tests/test_a.py'", req) == ["tests/test_a.py"]
-    assert whole("bash -lc 'pytest /w/tests/test_b.py'", req) == ["tests/test_b.py"], "an absolute path"
-    assert whole("timeout -k 10 3h pytest tests/test_a.py", req) == ["tests/test_a.py"], "-k of timeout"
-    assert whole("pytest tests/test_a.py::t tests/test_b.py", req) == [], "a node id means a chosen run"
-    for fine in ("pytest tests/test_a.py -k one", "pytest tests/test_a.py::test_one", "pytest tests/test_c.py",
-                 "pytest -k 'x or y' tests/test_a.py", "ls tests/test_a.py", "cat tests/test_b.py | wc -l"):
-        assert whole(fine, req) == [], fine
+def test_a_code_tasks_detach_of_a_whole_check_file_is_refused_by_the_full_suite_rule(env, monkeypatch, tmp_path):
+    from ttp import hook
     p = make(env)
     p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/test_a.py tests/test_b.py"])
-    for f in req:
-        (p.root / f).parent.mkdir(parents=True, exist_ok=True)
-        (p.root / f).write_text("x = 1\n")
-    subprocess.run(["git", "-C", str(p.root), "add", *req], check=True)
-    subprocess.run(["git", "-C", str(p.root), "commit", "-q", "-m", "tree"], check=True)
-    run = tmp_path / "run"
+    repo, run = tmp_path / "wt", tmp_path / "run"
+    (repo / ".git").mkdir(parents=True)
     run.mkdir()
     code = p.db.add_task("t", "s", kind="code", tier="light", origin="coordinator", priority=1)
     ask = p.db.add_task("q", "s", kind="question", tier="light", origin="coordinator", priority=1)
     for k, v in (("TTP_PROJECT", str(p.base)), ("TTP_RUN_DIR", str(run)), ("TTP_TASK", str(code))):
         monkeypatch.setenv(k, v)
-    monkeypatch.setattr(detach, "foreign_pidns", lambda: False)
-    started = []
-    monkeypatch.setattr(detach, "start", lambda rc, log, argv, *a, **k: started.append(argv) or 0)
+    monkeypatch.delenv(hook.FULL_SUITE_OK, raising=False)
 
-    def go(name, *argv):
-        try:
-            cli.main(["detach", name, "--", *argv])
-        except SystemExit as e:
-            return e.code
-    assert go("whole", "python3", "-m", "pytest", "-q", *req) and not started
-    said = capsys.readouterr().err
-    assert "tests/test_a.py" in said and "`ttp checks`" in said and "no -k or node id" in said, said
-    assert not go("picked", "python3", "-m", "pytest", "-q", "tests/test_a.py", "-k", "one") and len(started) == 1
+    def denied(cmd):
+        out, _ = hook.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(repo)})
+        return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    for cmd in ("ttp detach w -- python3 -m pytest -q tests/test_a.py",
+                "ttp detach w -- python3 -m pytest -q tests/test_a.py tests/test_b.py",
+                "ttp detach w -- sh -c 'FOO=1 python3 -m pytest -q tests/test_b.py 2>&1'",
+                "ttp detach w -- bash -lc 'pytest -q tests'"):
+        assert denied(cmd), cmd
+    for cmd in ("ttp detach w -- python3 -m pytest -q tests/test_a.py -k one",
+                "ttp detach w -- python3 -m pytest -q tests/test_a.py::test_one",
+                "ttp detach w -- python3 -m pytest -q tests/test_a.py -m slow",
+                "ttp detach w -- python3 -m pytest -q --lf tests/test_a.py",
+                "ttp detach w -- python3 -m pytest -q tests/test_c.py",
+                "ttp detach w -- sh -c 'pytest -q tests/test_a.py -k one'",
+                "TTP_ALLOW_FULL_SUITE=1 ttp detach w -- python3 -m pytest -q tests/test_a.py",
+                "python3 -m pytest -q tests/test_a.py"):
+        assert not denied(cmd), cmd
     monkeypatch.setenv("TTP_TASK", str(ask))
-    assert not go("other", "python3", "-m", "pytest", "-q", *req) and len(started) == 2, "only a code task's run"
+    assert not denied("ttp detach w -- python3 -m pytest -q tests/test_a.py"), "only a code task's run"
+    lines = [json.loads(x) for x in (run / hook.REFUSALS_FILE).read_text().splitlines()]
+    assert len(lines) == 4 and {x["kind"] for x in lines} == {"full_suite"}
 
 
 def test_asked_reads_a_pytest_runs_worker_count(env):

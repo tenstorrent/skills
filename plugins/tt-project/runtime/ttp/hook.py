@@ -1549,8 +1549,8 @@ def reviewer_write(payload: dict) -> str | None:
             "is made while that rebase or merge is in progress")
 
 
-def _harness_task() -> bool:
-    """This run works on a harness task of TTP_PROJECT (False when that cannot be read)."""
+def _task_kind_is(kind: str) -> bool:
+    """This run works on a `kind` task of TTP_PROJECT (False when that cannot be read)."""
     task, base = os.environ.get("TTP_TASK", ""), os.environ.get("TTP_PROJECT", "")
     if not task.isdigit() or not base:
         return False
@@ -1560,7 +1560,7 @@ def _harness_task() -> bool:
         t = p.db.task(int(task)) if (p.state / "project.db").is_file() else None
     except Exception:
         return False
-    return bool(t) and t.get("kind") == "harness"
+    return bool(t) and t.get("kind") == kind
 
 
 def harness_gh_edit(payload: dict) -> str | None:
@@ -1575,7 +1575,7 @@ def harness_gh_edit(payload: dict) -> str | None:
     gh = os.path.join(os.path.realpath(os.path.join(base, "harness", "bin")), "gh")
     if path not in (gh, gh + ".d") and not path.startswith(gh + ".d" + os.sep) and not HARNESS_GH_RE.search(name):
         return None
-    return None if _harness_task() else HARNESS_GH_WHY
+    return None if _task_kind_is("harness") else HARNESS_GH_WHY
 
 
 def patch_files(payload: dict) -> list[str]:
@@ -1800,7 +1800,7 @@ def _pre_tool_use(payload: dict) -> tuple[dict | None, None]:
                    "tell the user with `ttp notify \"<text>\"`, "
                    "and reach another project with `ttp note --to <project> \"<text>\"`")
     if not why and (HARNESS_GH_RE.search(cmd) or HARNESS_BIN_RE.search(cmd) and GH_D_RE.search(cmd)) \
-            and not _harness_task():
+            and not _task_kind_is("harness"):
         why = HARNESS_GH_WHY
     if not why and "***" in cmd:   # a patch in the command (`apply_patch <<EOF`), relative paths too
         why = harness_gh_patch(payload)
@@ -1926,7 +1926,7 @@ def local_guard(payload: dict) -> str | None:
     edits = [("Edit", {"file_path": n}) for n in patch_files(payload)] if tool in PATCH_TOOLS else \
         [(tool, args)] if tool == "Bash" or tool in EDIT_TOOLS else []
     if (f := next((g for t, a in edits if (g := localguard.names_guard(cfg, harness, t, a, cwd))), None)) \
-            and not _harness_task():
+            and not _task_kind_is("harness"):
         return (f"the project's local guard {f.name} ({localguard.KEY}) changes only in a harness task: other runs "
                 f"never edit, move or disable it, and a command naming its path is refused (read it with the Read tool)")
     hit = localguard.refusal(cfg, tool, args)
@@ -2187,10 +2187,11 @@ def _pytest_parts(args: list[str], rel: str) -> tuple[set[str], set[tuple[str, s
     return {posixpath.normpath(posixpath.join(rel, p)) for p in (paths or {"."})}, select
 
 
-def _covers(run: set[str], check: set[str]) -> bool:
+def _covers(run: set[str], check: set[str], any_path: bool = False) -> bool:
     """Whether a run naming `run` also runs everything a check naming `check` runs: each of the
-    check's paths is one of the run's, or under one of its directories."""
-    return all(any(c == r or r == "." or c.startswith(r.rstrip("/") + "/") for r in run) for c in check)
+    check's paths (with `any_path`, at least one) is one of the run's, or under one of its directories."""
+    return (any if any_path else all)(any(c == r or r == "." or c.startswith(r.rstrip("/") + "/") for r in run)
+                                      for c in check)
 
 
 def _repo_rel(cwd: str) -> tuple[str, str]:
@@ -2319,14 +2320,28 @@ def too_many_build_jobs(cmd: str) -> str | None:
             f"caps the jobs itself)")
 
 
+def _detached(cmd: str) -> bool:
+    """`cmd` runs something under `ttp detach ... --`."""
+    for argv in _segments(cmd, strip=False):
+        wrappers: list[list[str]] = []
+        _strip_prefix(argv, wrappers)
+        if any(w[:1] == ["detach"] for w in wrappers):
+            return True
+    return False
+
+
 def full_suite(cmd: str, segments: list[list[str]], cwd: str) -> str | None:
     """Why `cmd` is refused when it runs one of the project's configured pytest checks in full,
     else None. A run counts as full when it names every path the check names (or a directory above
-    them) and selects nothing the check does not (`-k`, `-m`, `--lf`, a node id ...). Anything
-    unclear passes: refusing a focused run costs more than missing a full one. Each refusal is
-    logged to the run's refusals.jsonl."""
+    them) and selects nothing the check does not (`-k`, `-m`, `--lf`, a node id ...). In a code
+    task's `ttp detach` (also in a `sh -c` body there) one path of a check run whole counts too: a
+    worker's long run is `ttp checks`. Anything unclear passes: refusing a focused run costs more
+    than missing a full one. Each refusal is logged to the run's refusals.jsonl."""
     if os.environ.get(FULL_SUITE_OK) == "1" or FULL_SUITE_OK_RE.search(cmd):
         return None
+    part = _detached(cmd) and _task_kind_is("code")
+    if part:
+        segments = _all_segments(cmd)
     runs = list(_pytest_dirs(segments, cwd, "(" in cmd))
     if not runs:
         return None
@@ -2342,7 +2357,7 @@ def full_suite(cmd: str, segments: list[list[str]], cwd: str) -> str | None:
             continue
         paths, select = _pytest_parts(_relativize(args, top), rel)
         for check, cpaths, cselect in checks:
-            if select <= cselect and _covers(paths, cpaths):
+            if select <= cselect and _covers(paths, cpaths, part):
                 _log_refusal(cmd, kind="full_suite", check=check)
                 return (f"this runs the project's full check `{check}`. While you work, run only the tests "
                         "you changed (a file, `-k <expr>`, `file::test`); run the full checks once, committed, "
