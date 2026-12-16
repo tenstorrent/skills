@@ -20,10 +20,12 @@ its own runs. Each run that ended in the window counts once, in the first bucket
                  same hand-off body: review_payload label; a review without one is unknown, not waste)
   review_rounds  reviews past the `waste.review_rounds`th round of one change's chain
   crashed        crashed, stalled or timed-out runs (budget.wasted) on tasks that later finished
-  over_runs      a task's runs past its `waste.max_runs`th that brought no new result. One that did (a done or
+  over_runs      a task's tries past its `waste.max_runs`th that brought no new result; tries are counted as the run
+                 cap counts them: since the task's last explicit requeue, a wait on its own checks or spec no try.
+                 One that did (a done or
                  waiting hand-off that is not its previous run's again, or a commit inside it: the run stop's
                  runcap.committed) is a continuation: listed apart with its rank and the limit, not avoidable.
-                 A repeated hand-off, a self-wait's poll too, is no new result
+                 A repeated hand-off is no new result
   no_op_planned  a planned check that ended by handing its wait back
   costly_wake    the part of a coordinator wake over `waste.wake_usd`, unless the host slept SLEPT_COLD_S since
                  the wake before (no prompt cache outlives that: its cold rewrite is the sleep's)
@@ -249,7 +251,6 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
     moved = _moved_at(db, cfg)
     max_runs = int(cfg.get("max_runs") or 0)
     rank: dict[int, int] = {}
-    count: dict[int, int] = {}
     prev: dict[int, dict] = {}
     last: dict[int, dict] = {}
     ids = sorted({r["task"] for r in runs if r["task"] is not None})
@@ -266,10 +267,16 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
         for r in db.q(f"SELECT id, task, dir, status FROM runs WHERE task IN ({','.join('?' * len(part))}) "
                       f"AND status NOT IN ({','.join('?' * len(runcap.FREE))}) AND {runcap.NOT_CARRY_OK} ORDER BY started, id",
                       (*part, *runcap.FREE)):   # as the run stop counts: one that never reached the model is no run
-            count[r["task"]] = rank[r["id"]] = count.get(r["task"], 0) + 1
             if r["task"] in last:
                 prev[r["id"]] = last[r["task"]]
             last[r["task"]] = r
+    for tid in ids:   # the rank as the run cap counts: since the last explicit requeue, a wait on its own checks or spec is no try
+        task = db.one("SELECT * FROM tasks WHERE id=?", (tid,)) or {}
+        tries = 0
+        for r in runcap.runs(db, tid)[0]:
+            if not (runcap.self_wait(r) or runcap.spec_wait(p, task, r)):
+                tries += 1
+                rank[r["id"]] = tries
     wake = float(cfg.get("wake_usd") or 0)
     sleeps = db.kv("host_sleeps", []) or [] if wake else []   # the daemon's record of this host's sleeps
     buckets = {b: {"usd": 0.0, "runs": 0, "run_ids": [], "tasks": {}, "retained_usd": 0.0, "retained_tasks": {}}

@@ -449,6 +449,47 @@ def test_over_runs_skips_runs_that_never_reached_the_model_in_rank_and_repeat(en
     assert rep["buckets"]["over_runs"]["runs"] == len(runcap.FREE) and not rep["continued"]["runs"]
 
 
+def test_a_planned_check_right_after_a_requeue_still_has_its_previous_run(env, tmp_path):
+    from ttp import waste
+    p = make(env)
+    now = time.time()
+    tid = _waste_task(p, "watch a job", status="queued", kind="work")
+    hand = {"status": "waiting", "summary": "still running", "retry_when": "exit 1"}
+    for name, started, cost in (("previous", now - 120, 0.1), ("planned", now - 60, 0.25)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "result.json").write_text(json.dumps(hand))
+        note = json.dumps({"wake": {"reason": "plan_check", "tier": "light"}}) if name == "planned" else "{}"
+        p.db.x("INSERT INTO runs(task,role,provider,status,started,ended,cost_usd,note,dir) VALUES(?,?,?,?,?,?,?,?,?)",
+               (tid, "worker", "claude", "ok", started, started + 60, cost, note, str(tmp_path / name)))
+    p.db.x("INSERT INTO events(ts, source, kind, text, task) VALUES(?,?,?,?,?)",
+           (now - 90, "coordinator", "task_requeued", "requeued", tid))
+    rep = waste.report(p.db, now - 180, now + 1, p.config(), p=p)
+    assert rep["buckets"]["no_op_planned"]["runs"] == 1
+
+
+def test_past_cap_ranks_runs_as_the_run_cap_counts_them(env):
+    """Runs that wait on the task's own checks are no try (runcap.why), so nine of them are not past the cap;
+    five real tries since the last requeue are."""
+    from ttp import waste
+    p = make(env)
+    now = 1_000_000.0
+    waiter = _waste_task(p, "waits on its own checks", kind="work")
+    tried = _waste_task(p, "tries again", kind="work")
+    requeued = _waste_task(p, "requeued", kind="work")
+    for i in range(9):
+        _handoff_run(p, waiter, 0.1, now - 5000 + i * 100, {"status": "waiting", "wait_kind": "self", "summary": f"checks {i}"})
+    for i in range(5):
+        _handoff_run(p, tried, 0.1, now - 5000 + i * 100, {"status": "failed", "summary": f"try {i}"})
+    for i in range(6):   # six runs, then an explicit requeue, then two: only the two are its tries
+        _handoff_run(p, requeued, 0.1, now - 5000 + i * 100, {"status": "failed", "summary": f"try {i}"})
+    p.db.x("INSERT INTO events(ts, source, kind, text, task) VALUES(?,?,?,?,?)",
+             (now - 4000, "coordinator", "task_requeued", "requeued", requeued))
+    for i in range(2):
+        _handoff_run(p, requeued, 0.1, now - 3000 + i * 100, {"status": "failed", "summary": f"again {i}"})
+    rep = waste.report(p.db, now - 86400, now, p.config())
+    assert list(rep["past_cap"]) == [tried] and rep["past_cap"][tried]["runs"] == 5
+
+
 def test_the_waste_fix_task_is_not_queued_again_for_runs_a_diagnosis_already_covers(env):
     import time as _time
     from ttp import daemon as dmod
