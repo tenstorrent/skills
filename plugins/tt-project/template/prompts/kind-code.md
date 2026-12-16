@@ -11,7 +11,10 @@
   need (speculative options, layers, fallbacks, copied trees); reuse what exists; delete before you add.
 - Reproduce first, then fix. Add or update a test that fails without the fix (in its area's case file, if any).
   Run each new test on the base commit too: its command and failing result go in your self_check, or the
-  hand-off check refuses. Fixing review findings: test each class of bug found, not only the reported case.
+  hand-off check refuses. Prove new tests with `ttp checks --tests <file> [<file>::<test>...]`, not the full
+  suite: it runs only those through the project's own check (same host routing, same env), is recorded as
+  narrow and is never a required pass. For the base, add the tests on top of the base in a scratch
+  worktree and run it with `--worktree <dir>`. Fixing review findings: test each class of bug found, not only the reported case.
 - Run the checks through plain `ttp checks`, with no extra test suite after `--` (the project's
   checks are its smoke suite; a slower one runs once after landing): only lint commands they
   do not already run, each quoted as one word (`-- 'ruff check .'`).

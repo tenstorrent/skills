@@ -854,9 +854,10 @@ def _git_out(cwd: str | None, *args: str) -> str:
 
 def candidate_record(rec: object) -> bool:
     """A `ttp checks` record that can be candidate or publication evidence: one written for the
-    candidate purpose (or before purposes existed), never a `--purpose harness` qualification nor a
-    fast-path run (docs/data-only diff: the project's checks did not run)."""
-    return isinstance(rec, dict) and rec.get("purpose", "candidate") == "candidate" and not rec.get("fast_path")
+    candidate purpose (or before purposes existed), never a `--purpose harness` qualification, a
+    fast-path run (docs/data-only diff: the project's checks did not run) nor a narrow `--tests` run."""
+    return isinstance(rec, dict) and rec.get("purpose", "candidate") == "candidate" \
+        and not rec.get("fast_path") and not rec.get("narrow")
 
 
 def _task_pass(head: str, cwd: str | None) -> dict | None:

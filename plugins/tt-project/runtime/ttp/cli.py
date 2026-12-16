@@ -4813,6 +4813,10 @@ def _cmd_checks(a) -> None:
     from . import shorttmp
     if getattr(a, "dry_run", False) and not getattr(a, "reap", False):
         die("ttp checks: --dry-run only goes with --reap")
+    if getattr(a, "tests", None) and (a.cmd or a.full or getattr(a, "release", False)
+                                      or getattr(a, "purpose", None) == "harness"):
+        die("ttp checks: --tests runs only the named tests: not with --full, --release, --purpose harness or "
+            "commands after `--`")
     spent0 = (time.monotonic(), os.times())   # wall_s, cpu_s in checks.json (ttp stats' CPU-hours per landing)
     a.target = getattr(a, "target", None) or ""   # --target: the branch the head is judged against
     if getattr(a, "gap", None):
@@ -5092,6 +5096,12 @@ def _cmd_checks(a) -> None:
         by = ("an earlier command after `--` is the same run" if cover is None else f"{source} already runs it"
               + (f" as {str(cover)!r}" if str(cover) != c else ""))
         print(f"ttp checks: not running {c!r} after `--` again: {by}")
+    if tests := getattr(a, "tests", None):   # a narrow run: only the named tests, the project's lint left out
+        from . import testpick
+        own, why = testpick.named(Path(top), own, tests)
+        if why:
+            die(f"ttp checks: --tests: {why}", 1)
+        a.no_prestage = True
     cmds = own + mine
     if not cmds:
         die(f"ttp checks: the project sets no {source} for this repo; give the repository's test commands after "
@@ -5191,7 +5201,7 @@ def _cmd_checks(a) -> None:
                 out.write(f"{said}\n")
             fcfg = p.config() if p else None
             if todo and purpose == "candidate" and not a.full and not a.fresh and not getattr(a, "release", False) \
-                    and not any(getattr(c, "if_changed", ()) for c in todo) \
+                    and not getattr(a, "tests", None) and not any(getattr(c, "if_changed", ()) for c in todo) \
                     and not _recorded_pass(p, tree, todo, purpose) \
                     and push.fast_path(Path(top), base, head, push.fast_globs(fcfg), push.fast_exclude(fcfg)):
                 own_s = {str(c) for c in own}
@@ -5719,7 +5729,8 @@ def _cmd_checks(a) -> None:
                 saved.clear()
             # The tests the diff adds, once more several times each: a timing-flaky one fails here.
             py_checks = [c for c in executed if not push.remote_host(c) and addedtests.eligible(c)]
-            if passed and py_checks and (new_tests := addedtests.added(top, base, head)):
+            if passed and py_checks and not getattr(a, "tests", None) \
+                    and (new_tests := addedtests.added(top, base, head)):   # a --tests run is a quick proof: no rerun
                 for n, c in enumerate(todo if run_envs and run_parts else []):
                     if c not in reused and n not in saved and str(c) not in {x["check"] for x in excused}:
                         _record_pass(p, tree, [c], purpose, run_dir, [run_envs[n]], [run_parts[n]], suite=True)
@@ -6145,6 +6156,7 @@ def _cmd_checks(a) -> None:
                                                           "tip": e.get("tip") or "", "ts": e.get("ts")}
                                                          for c, e in queue_hits]} if queue_hits else {}),
                                                      "purpose": purpose, "checks_from": source,
+                                                     **({"narrow": list(a.tests)} if getattr(a, "tests", None) else {}),
                                                      **({"host": f"{pick} (from --host)"} if pick else {}),
                                                      **({"scope": scope_lines} if scope_lines else {}),
                                                      "python_env": {k: pyenv.get(k) for k in ("key", "lock_sha256", "python", "pytest")},
@@ -6383,7 +6395,7 @@ def _checks_set(a, base: str, top: str = "") -> dict:
     the checked repository's own plan), so the daemon stops it once that plan changes; none for named commands or harness checks. A run that
     can take delivery.task_checks (testpick.task_set's rule) records `checks_task`, so its set is the task
     set while one is configured."""
-    if a.cmd or getattr(a, "purpose", None) == "harness":
+    if a.cmd or getattr(a, "tests", None) or getattr(a, "purpose", None) == "harness":
         return {}
     from . import push
     try:
@@ -8546,6 +8558,7 @@ def _checks_start(a, run_dir: Path, top: str, head: str, env: dict, req: str = "
                                       *(["--light"] if getattr(a, "light", False) else []),
                                       *(["--no-device"] if getattr(a, "no_device", False) else []),
                                       *(["--release"] if getattr(a, "release", False) else []),
+                                      *(["--tests", *a.tests] if getattr(a, "tests", None) else []),
                                       *(["--purpose", a.purpose] if getattr(a, "purpose", None) else []),
                                       *(["--target", a.target] if getattr(a, "target", None) else []),
                                       *(["--host", a.host] if getattr(a, "host", None) else []), *a.cmd],
@@ -8559,6 +8572,7 @@ def _checks_start(a, run_dir: Path, top: str, head: str, env: dict, req: str = "
                                               "light": bool(getattr(a, "light", False)),
                                               "no_device": bool(getattr(a, "no_device", False)),
                                               "release": bool(getattr(a, "release", False)),
+                                              **({"tests": list(a.tests)} if getattr(a, "tests", None) else {}),
                                               **({"host": a.host} if getattr(a, "host", None) else {}),
                                               **_harness_purpose(a), **_checks_set(a, base, top),
                                               "req": req, "pidns": pid_ns(), "arrived": arrived,
@@ -8790,11 +8804,14 @@ def _checks_settle(run_dir: Path, head: str | None) -> int:
 def _checks_passed(run_dir: Path) -> int:
     """`ttp checks --result RUN_DIR --passed`: the same report, but exit 0 only when the run's checks
     finished and passed (exit code 0, _checks_exit); 1 when they failed, died or still run. A pass-only test for an
-    on_pass_cmd: plain --result exits 0 on a failure too, as a wait must. A release run passes only
-    when its own checks.json excused nothing (gatejudge.counts_as_passed)."""
+    on_pass_cmd: plain --result exits 0 on a failure too, as a wait must. A narrow --tests run never passes
+    here. A release run passes only when its own checks.json excused nothing (gatejudge.counts_as_passed)."""
     if _checks_result(run_dir) != 0:
         return 1
     rc = _checks_exit(run_dir)
+    if rc == "0" and _read_checks_pid(run_dir).get("tests"):
+        print("ttp checks: not passed: a narrow --tests run is no pass of the project's checks")
+        return 1
     if rc == "0" and (why := _checks_release_excused(run_dir)):
         print(f"ttp checks: not passed: {why}")
         return 1
@@ -18370,6 +18387,11 @@ def ttp_parser():
     s.add_argument("--full", action="store_true",
                    help="run the project's checks in full: even for a docs/data-only diff (no fast path), and "
                         "every test rather than those the diff can reach (checks.targeted)")
+    s.add_argument("--tests", nargs="+", metavar="ENTRY",
+                   help="run only these tests, through the project's own pytest check, its host routing and "
+                        "pinned env: a test file (a *_cases.py file too) or <file>::<test name>. A narrow run: it "
+                        "is recorded as such and never counts as the checks that gate a PR, a hand-off or a push. "
+                        "Not with --full, --release, --purpose harness or commands after --")
     s.add_argument("--light", action="store_true",
                    help="the commands after -- are light checks (syntax, lint, format, validation): with only "
                         "light checks to run they run at once, without waiting for a checks slot (checklane)")

@@ -1132,3 +1132,91 @@ def test_the_cover_plugin_records_the_functions_each_test_calls_and_leaves_a_chi
     assert "4 passed" in r.stdout, r.stdout
     assert testcover.merge(tmp_path / "state2", rec2) == 3
     assert testcover.load(tmp_path / "state2")["lib/mod.py:used"] == ["tests/test_a.py::test_a"]
+
+
+def test_named_narrows_every_plain_pytest_check_to_the_entries_and_refuses_what_it_cannot(tmp_path):
+    from ttp import cli, push, testpick
+    repo, _ = _pick_repo(tmp_path)
+    own = push.check_list([_PICK_CMD, "python3 -m pytest -q -m slow tests/test_r.py", "ruff check ."])
+    todo, why = testpick.named(repo, own, ["tests/test_r.py", "tests/test_plugin_catalogue.py::test_cat"])
+    assert not why and [str(c) for c in todo] == [_PICK_CMD]   # a -m run and a lint command are left out
+    assert todo[0].targeted and dict(todo[0].env)[testpick.FILES_ENV] == \
+        "tests/test_r.py\ntests/test_plugin_catalogue.py::test_cat"
+    assert cli._command_key(todo[0]) != cli._command_key(own[0])   # never the full check's pass
+    assert "no such test file here: tests/nope.py" in testpick.named(repo, own, ["tests/nope.py"])[1]
+    assert "no plain local pytest run" in testpick.named(repo, own[1:], ["tests/test_r.py"])[1]
+
+
+@pytest.mark.parametrize("flags", [["--full"], ["--release"], ["--purpose", "harness"], ["--", "true"]])
+def test_ttp_checks_tests_runs_only_the_named_tests_so_it_refuses_a_whole_run_flag(env, tmp_path, monkeypatch,
+                                                                                capsys, flags):
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {"tests/t.py": "def test_t():\n    pass\n"}, True)
+    with pytest.raises(SystemExit):
+        cli.main(["checks", "--tests", "tests/t.py", *flags])
+    assert "--tests runs only the named tests" in capsys.readouterr().err and not mark.exists()
+
+
+def test_ttp_checks_tests_runs_the_named_file_records_a_narrow_pass_that_counts_for_nothing(env, tmp_path,
+                                                                                         monkeypatch, capsys):
+    from ttp import prguard
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
+        "tests/t.py": "def test_t():\n    pass\n", "tests/u.py": "def test_u():\n    assert False\n"}, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py tests/u.py"])
+    with pytest.raises(SystemExit):
+        cli.main(["checks"])
+    assert json.loads((run / "checks.json").read_text())["passed"] is False   # the full run fails on u
+    capsys.readouterr()
+    cli.main(["checks", "--tests", "tests/t.py"])
+    out = capsys.readouterr().out
+    rec = json.loads((run / "checks.json").read_text())
+    assert rec["passed"] is True and rec["narrow"] == ["tests/t.py"], out
+    assert not prguard.candidate_record(rec)
+    assert "1 passed, 1 deselected" in (run / "checks.log").read_text()   # only t ran, u was deselected
+    with pytest.raises(SystemExit):
+        cli.main(["checks", "--tests", "tests/nope.py"])
+    assert "no such test file here: tests/nope.py" in capsys.readouterr().err
+
+
+def test_a_detached_narrow_checks_run_is_no_pass_for_on_pass_cmd(env, tmp_path, capsys):
+    from ttp import cli
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "checks.rc").write_text("0\n")
+    (run_dir / "checks.pid").write_text(json.dumps({"pid": os.getpid(), "start": 0}))
+    assert cli._checks_passed(run_dir) == 0   # the same run without --tests passes
+    (run_dir / "checks.pid").write_text(json.dumps({"pid": os.getpid(), "start": 0, "tests": ["tests/t.py"]}))
+    assert cli._checks_passed(run_dir) == 1 and "narrow --tests run" in capsys.readouterr().out
+
+
+def test_a_detached_narrow_checks_run_keeps_its_tests_across_a_daemon_restart(env, monkeypatch):
+    import argparse
+    from ttp import checkdirs, cli, worktree
+    from ttp import daemon as dmod
+    p = make(env)
+    run_dir = env["tmp"] / "nar"
+    run_dir.mkdir()
+    argvs, children = [], []
+    real = subprocess.Popen
+
+    def popen(argv, **kw):   # the launcher's child: recorded, then a stand-in that waits for its go
+        if list(argv[1:4]) != ["-m", "ttp", "checks"]:
+            return real(argv, **kw)
+        argvs.append(list(argv))
+        children.append(real([sys.executable, "-c", "import sys; sys.stdin.read()"], **kw))
+        return children[-1]
+    monkeypatch.setattr(cli.subprocess, "Popen", popen)
+    cleanup = checkdirs.cleanup
+    monkeypatch.setattr(checkdirs, "cleanup", lambda *x, **k: (children[0].wait(timeout=60), cleanup(*x, **k)))
+    a = argparse.Namespace(fresh=False, full=False, light=False, no_device=False, release=False, purpose=None,
+                           cmd=[], tests=["tests/t.py", "tests/u.py::test_u"])
+    cli._checks_start(a, run_dir, "", "a" * 40, {**os.environ, "TTP_PROJECT": str(p.base)})
+    assert children[0].wait(timeout=60) == 0
+    info = cli._read_checks_pid(run_dir)
+    assert info["tests"] == a.tests and argvs[0][argvs[0].index("--tests") + 1:][:2] == a.tests
+    monkeypatch.setattr(worktree, "is_git", lambda _p: True)
+    monkeypatch.setattr(worktree, "_git", lambda _p, *args: "a" * 40 if args[0] == "rev-parse" else "")
+    d = dmod.Daemon(p.base)
+    started = []
+    monkeypatch.setattr(d, "_start_checks", lambda path, out, run_id, tid, extra, arrived=None: started.append(extra) or True)
+    assert d._restart_checks(1, run_dir, {**info, "worktree": str(env["tmp"])}, "r1") == ""
+    assert started[0][started[0].index("--tests") + 1:] == a.tests

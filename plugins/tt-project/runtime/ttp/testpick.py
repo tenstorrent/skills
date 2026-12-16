@@ -599,6 +599,31 @@ def widen(c, mark: str, entries: list[str], top: Path):
     return _with_env(c, top, env)
 
 
+def _files(c, top: Path) -> list[str]:
+    """The test files of `c` when a selection can narrow it (a plain local one-run pytest check with no env or
+    host of its own), else []."""
+    return [] if getattr(c, "env", ()) or getattr(c, "host", "") else test_files(str(c), top)
+
+
+def _targeted(c, top: Path, entries: list[str], sizes: dict):
+    """A copy of pytest check `c` that runs only `entries`."""
+    c2 = _with_env(c, top, _select(entries))
+    c2.targeted = True   # a part of the suite: never a verified-through marker
+    c2.scope = sizes     # its size, and the full check it narrows, price its lane (checklane.cost)
+    c2.full = c
+    return c2
+
+
+def named(top: Path, own: list, entries: list[str]) -> tuple[list, str]:
+    """(each narrowable pytest check of `own` narrowed to the named `entries` (a test file, or <file>::<test
+    name>), "") for `ttp checks --tests`; ([], why) when an entry names no file here or no check can be narrowed."""
+    if missing := [e for e in entries if not (top / e.partition("::")[0]).is_file()]:
+        return [], f"no such test file here: {', '.join(missing)}"
+    got = [_targeted(c, top, entries, {}) for c in own if _files(c, top)]
+    return got, "" if got else ("the project's checks hold no plain local pytest run to narrow (one with -m, -k, "
+                                "its own env or host is left whole)")
+
+
 def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | None,
            full: bool = False) -> tuple[list, list[str]]:
     """`todo` with each eligible project pytest check narrowed to its selection, and the scope lines
@@ -611,8 +636,7 @@ def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | N
     always = tuple(((cfg or {}).get("delivery") or {}).get(ALWAYS_KEY, ALWAYS) or ())
     queued = project.push_queue_on(cfg or {})
     for c in todo:
-        files = test_files(str(c), top) if str(c) in own_s and not getattr(c, "env", ()) \
-            and not getattr(c, "host", "") else []
+        files = _files(c, top) if str(c) in own_s else []
         if not files:
             out.append(c)
             continue
@@ -624,11 +648,7 @@ def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | N
             out.append(c)
             lines.append(f"{c}: full: {why}")
             continue
-        c2 = _with_env(c, top, _select(entries))
-        c2.targeted = True   # a part of the suite: never a verified-through marker
-        c2.scope = sizes     # its size, and the full check it narrows, price its lane (checklane.cost)
-        c2.full = c
-        out.append(c2)
+        out.append(_targeted(c, top, entries, sizes))
         lines.append(f"{c}: {summary(entries)}"
                      + (f"; the push batch runs the rest: {'; '.join(dict.fromkeys(soft))}" if soft else ""))
     return out, lines
