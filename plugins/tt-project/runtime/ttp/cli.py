@@ -5378,7 +5378,7 @@ def _cmd_checks(a) -> None:
         slot = None
         light = bool(todo) and checklane.all_light(todo, cfg, mine + [h for _, h in held] if getattr(a, "light", False) else ())
         # The task's same checks queued twice run one suite; a newer head's supersede an older waiter (checkjoin).
-        if todo and not hit and not light and not getattr(a, "release", False):
+        if todo and not hit and not light and not getattr(a, "release", False) and not getattr(a, "tests", None):
             join_rec = _checks_join_register(p, str(top), head, todo, purpose, pre_env, Path(run_dir), arrived)
             arrived = _checks_replace(p, join_rec, out, arrived)
         while todo and not hit:

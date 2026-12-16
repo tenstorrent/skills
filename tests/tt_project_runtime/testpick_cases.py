@@ -1182,6 +1182,17 @@ def test_ttp_checks_tests_runs_the_named_file_and_keeps_its_record_apart_from_th
     assert "(commit it first): tests/nope.py" in capsys.readouterr().err
 
 
+def test_a_narrow_run_never_joins_the_queue_a_full_run_of_the_task_waits_in(env, tmp_path, monkeypatch):
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {"tests/t.py": "def test_t():\n    pass\n"}, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
+    joined = []
+    monkeypatch.setattr(cli, "_checks_join_register", lambda *args: joined.append(args))
+    cli.main(["checks", "--tests", "tests/t.py"])
+    assert joined == []   # a waiting full run on an older head is not replaced by it
+    cli.main(["checks"])
+    assert len(joined) == 1
+
+
 def test_a_narrow_run_that_ends_without_a_verdict_leaves_the_full_pass_record_alone(env, tmp_path, monkeypatch, capsys):
     from ttp import prguard
     from ttp import cli

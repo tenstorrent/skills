@@ -638,9 +638,11 @@ def narrow_to_entries(top: Path, head: str, own: list, entries: list[str]) -> tu
         files, mark = (files, mark) if files else marker_files(str(c), top)
         if files:
             us = units(top, files)
-            mine = [e for e in entries if any(k == e or k.startswith(e + "::") or e.startswith(k + "::") for k in us)]
+            def meet(k, e):   # a unit and an entry that is it, holds it or is held by it
+                return k == e or k.startswith(e + "::") or e.startswith(k + "::")
+            mine = [e for e in entries if any(meet(k, e) for k in us)]
             if mine:
-                hit = [k for k in us if any(k == e or k.startswith(e + "::") or e.startswith(k + "::") for e in mine)]
+                hit = [k for k in us if any(meet(k, e) for e in mine)]
                 held.update(mine)
                 got.append(_targeted(c, top, mine, {"tests": max(1, _weight(us, hit)), "of": max(1, _weight(us, us))},
                                      mark))
