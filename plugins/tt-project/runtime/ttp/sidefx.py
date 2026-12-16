@@ -903,7 +903,8 @@ def spec_roots(spec: str, home: str) -> list[str]:
 
 def scan(run_dir: Path, cwd: str, home: str | None = None, spec: str = "") -> list[dict]:
     """The run's calls that touched paths outside `cwd`, `run_dir`, its recorded spec directories and the
-    folders its task's `spec` names (spec_roots): [{"tool", "path", "class", "why",
+    folders its task's `spec` names (spec_roots; a path in a project's records below those still counts,
+    glmguard.records_write): [{"tool", "path", "class", "why",
     "status", "exit", "guard"}], each path once, in call order, from its strongest call that a guard did
     not refuse (class and why: classify_paths(); status, exit and guard: items(); a call no guard refused
     names SEEN_BY as its guard)."""
@@ -911,12 +912,12 @@ def scan(run_dir: Path, cwd: str, home: str | None = None, spec: str = "") -> li
     rd = str(run_dir)
     from . import glmguard
     run = glmguard.glm_run({"TTP_RUN_DIR": rd}) or {}
-    own = (cwd, rd, *run.get("dirs", []), *spec_roots(spec, home))
-    roots = [os.path.realpath(x) for x in own if x] + [os.path.normpath(x) for x in own if x]
+    mine = [f(x) for x in (cwd, rd) if x for f in (os.path.realpath, os.path.normpath)]
+    named = [f(x) for x in (*run.get("dirs", []), *spec_roots(spec, home)) for f in (os.path.realpath, os.path.normpath)]
     found: dict[str, dict] = {}
     for it in items(Path(run_dir)):
         for p, (cls, why) in _classes(it, home, cwd, rd).items():
-            if _inside(p, roots):
+            if _inside(p, mine) or _inside(p, named) and not glmguard.records_write(p, home):
                 continue
             f = {"tool": it["tool"], "path": p, "class": cls, "why": why,
                  **{k: it[k] for k in ("status", "exit", "guard")}}

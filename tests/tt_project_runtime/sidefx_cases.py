@@ -888,6 +888,27 @@ def test_a_spec_path_the_worker_cannot_stat_is_skipped_and_the_other_roots_still
         locked.chmod(0o700)
 
 
+def test_a_spec_named_folder_tree_is_never_walked_and_a_project_s_records_below_it_still_count(tmp_path, scratch_home, monkeypatch):
+    """A spec may name a cache or session-log tree of any size: spec_roots grants it by its markers alone, and a
+    write into a project's records below it is still an outside effect."""
+    from ttp import sidefx
+    cache, wt, rd = scratch_home / "cache", tmp_path / "wt", tmp_path / "run"
+    records = cache / "a" / "b" / "tt-project" / "state"
+    for d in (records, wt, rd):
+        d.mkdir(parents=True)
+
+    def walk(*a, **k):
+        raise AssertionError("walked a spec folder")
+    monkeypatch.setattr(os, "walk", walk)
+    monkeypatch.setattr(pathlib.Path, "rglob", walk)
+    monkeypatch.setattr(sidefx, "peer_effects", lambda *args: [])
+    spec = f"Clear {cache}/old.bin"
+    assert sidefx.spec_roots(spec, str(scratch_home)) == [os.path.realpath(cache)]
+    calls = (("Bash", {"command": f"echo a > {cache}/new.bin"}), ("Bash", {"command": f"echo b > {records}/x.json"}))
+    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
+    assert [f["path"] for f in sidefx.scan(rd, str(wt), str(scratch_home), spec)] == [f"{records}/x.json"]
+
+
 def test_run_and_spec_output_folders_are_own_for_the_scan_and_no_effects_claim(tmp_path, scratch_home, monkeypatch):
     """The run folder and the folders in home the task's spec names are not outside effects, on any model; an
     unnamed folder still is, and so is a credential folder or a folder outside home the spec names."""

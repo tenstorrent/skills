@@ -1031,7 +1031,7 @@ def records_write(path: str, home: str) -> bool:
 
 def _other_project(path: str) -> bool:
     """Whether `path` is in, is or holds a registered project's folder (`ttp list`), or is in a project's tt-project
-    folder (holds_project, without its walk): the run's own folders are judged before this."""
+    folder (project_dir on it and its parents): the run's own folders are judged before this."""
     from . import sidefx
     from .project import load_registry
     dirs = [os.path.realpath(str(e["dir"])) for e in load_registry().get("projects", {}).values()
@@ -2044,30 +2044,22 @@ SPEC_PATH = re.compile(r"(?<![\w.~/$-])(?:~|/home)/[\w.@+-]+(?:/[\w.@+-]+)+")
 HOME_WORK = {(".tt-project", "model-bench"), (".tt-project", "scratch")}
 
 
-WALK_CAP = 20000  # folders read below a spec-named folder looking for a tt-project folder inside it (a bench set runs to thousands)
-
-
 def project_dir(p: Path) -> bool:
     """Whether `p` is a project's tt-project folder: one that keeps its state or harness folder."""
     return p.name == "tt-project" and ((p / "state").is_dir() or (p / "harness").is_dir())
 
 
 def holds_project(d: Path, home: Path) -> bool:
-    """Whether `d` is in, holds at any depth, or is a project's tt-project folder: never a write root. `home`
-    bounds the read of what holds `d`; a tree too big to read counts as holding one, so it gets no root."""
-    if project_dir(d):
+    """Whether `d` is, is in, or directly holds a project's tt-project folder: never a write root. `home` bounds
+    the read of what holds `d`. Markers only, never a walk of the tree below `d` (a spec may name a cache or
+    session-log tree of any size): a project folder deeper down keeps its records by the per-path checks
+    (records_write) every write under a root still meets."""
+    if project_dir(d) or project_dir(d / "tt-project"):
         return True
     for a in d.parents:                     # in: a folder below `home` holds d inside its tt-project folder
         if a == home:
             break
         if project_dir(a / "tt-project"):
-            return True
-    seen = 0
-    for root, dirs, _ in os.walk(d):         # holds: a tt-project folder sits anywhere below `d`
-        seen += 1
-        if "tt-project" in dirs and project_dir(Path(root) / "tt-project"):
-            return True
-        if seen > WALK_CAP:                  # too big to read: held back rather than granted unseen
             return True
     return False
 

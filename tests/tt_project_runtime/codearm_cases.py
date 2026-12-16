@@ -3030,20 +3030,21 @@ def test_glm_guard_lets_a_run_write_in_the_work_folders_its_spec_names_and_no_pr
     assert glmguard.glm_run(e)["dirs"] == [str(bench), str(proj)]
 
 
-def test_glm_guard_spec_folder_too_big_to_check_for_a_project_folder_gets_no_root(tmp_path, monkeypatch):
+def test_glm_guard_spec_folder_is_judged_by_its_markers_never_by_a_walk(tmp_path, monkeypatch):
     from ttp import glmguard
     home = tmp_path / "home"
     d = home / ".tt-project" / "model-bench" / "set"
-    d.mkdir(parents=True)
+    (d / "a" / "b" / "c" / "tt-project" / "state").mkdir(parents=True)   # a project deep below: records_write keeps it
     (d / "run.py").write_text("x = 1")
-    for i in range(4):
-        (d / f"d{i}").mkdir()
+    (home / ".tt-project" / "model-bench" / "held" / "tt-project" / "harness").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
-    spec = "Extend ~/.tt-project/model-bench/set/run.py"
-    monkeypatch.setattr(glmguard, "WALK_CAP", 2)
-    assert glmguard.spec_dirs(spec, tmp_path / "base") == []            # a walk that caps out holds back
-    monkeypatch.setattr(glmguard, "WALK_CAP", 20000)
-    assert glmguard.spec_dirs(spec, tmp_path / "base") == [str(d)]      # read in full: the root is granted
+
+    def walk(*a, **k):
+        raise AssertionError("walked a spec folder")
+    monkeypatch.setattr(os, "walk", walk)
+    monkeypatch.setattr(Path, "rglob", walk)
+    assert glmguard.spec_dirs("Extend ~/.tt-project/model-bench/set/run.py", tmp_path / "base") == [str(d)]
+    assert glmguard.spec_dirs("Work in ~/.tt-project/model-bench/held", tmp_path / "base") == []   # holds one itself
 
 
 _GG_KEY = "~/." + "ssh/" + "id_example"
