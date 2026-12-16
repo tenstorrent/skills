@@ -2981,7 +2981,7 @@ def test_an_ended_exclude_window_is_dropped_and_recorded_once(env, tmp_path, mon
     assert checkspill.drop_expired(p, now=end + 1) == ["check-host-b"]
     assert p.config()["delivery"]["checks_spill_exclude"] == [live, "check-host-c"]
     assert checkspill.drop_expired(p, now=end + 2) == []
-    rows = [r for r in configwho.history(p, key)[n:] if r["key"] == key]
+    rows = configwho.history(p, key)[n:]
     assert len(rows) == 1 and rows[0]["by"] == "harness", rows
     text = configwho.review_lines(p)
     assert any(old["from"] in x and old["until"] in x and old["why"] in x for x in text), text
@@ -9470,26 +9470,6 @@ def test_the_exclude_line_shows_no_window_for_a_host_that_is_also_excluded_alway
     p.set_config("delivery.checks_spill_exclude", [w, "check-host-b", "check-host-a"])
     assert checkspill.exclude_lines(p.config()) == [
         "spill hosts excluded by the project (delivery.checks_spill_exclude): check-host-a, check-host-b"]
-
-
-def test_a_dropped_exclude_window_is_logged_whole_even_when_the_list_is_long(env, tmp_path, monkeypatch):
-    """The config log cuts a long value; the dropped entry is in a line of its own, whole."""
-    from datetime import datetime
-    from ttp import checkspill, configwho, machines
-    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"], charter=())
-    machines.add("check-host-a")
-    key = "delivery.checks_spill_exclude"
-    old = _window("check-host-b")
-    old["why"] = "window-why " + "w" * 700
-    live = [_window("check-host-a", until="2031-01-01T00:00:00Z") | {"why": "x" * 300} for _ in range(3)]
-    p.set_config(key, [*live, old], by=configwho.by("user"))
-    end = datetime.fromisoformat(old["until"]).timestamp()
-    import types
-    monkeypatch.setattr(configwho, "time", types.SimpleNamespace(time=lambda: end + 1))
-    assert checkspill.drop_expired(p, now=end + 1) == ["check-host-b"]
-    rows = [r for r in configwho.history(p, key) if r["key"] == key + ".dropped"]
-    assert len(rows) == 1 and rows[0]["old"] == [old] and rows[0]["by"] == "harness", rows
-    assert any(old["why"] in x for x in configwho.review_lines(p))
 
 
 def test_ssh_g_in_heldwork_and_hostmap_reads_the_spill_hosts_ssh_config(env, tmp_path, monkeypatch):

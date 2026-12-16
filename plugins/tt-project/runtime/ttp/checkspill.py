@@ -548,11 +548,8 @@ def drop_expired(p, now: float | None = None) -> list[str]:
         return []
     gone = [e for e in got if isinstance(e, dict) and window_of(e)[2] <= now]
     if gone:
-        setter = configwho.by("harness", via="exclude window ended")
-        p.set_config(f"delivery.{EXCLUDE_KEY}", [e for e in got if e not in gone], by=setter)
-        # the log cuts a long list (configwho.CUT): the dropped entries stay whole in a line of their own
-        configwho.log(p, {"ts": round(now, 3), "key": f"delivery.{EXCLUDE_KEY}.dropped", **setter, "old": gone,
-                          "undo": f"ttp config {p.name} delivery.{EXCLUDE_KEY} <the list above plus the dropped entries>"})
+        p.set_config(f"delivery.{EXCLUDE_KEY}", [e for e in got if e not in gone],
+                     by=configwho.by("harness", via="exclude window ended"))
     return [e["host"] for e in gone]
 
 
