@@ -9394,6 +9394,45 @@ def test_a_caller_that_knows_the_project_gives_it_to_the_ssh_config_lookup(env, 
     assert spillhealth._loopback("own-b", "x") and "-F" not in seen[-1]
 
 
+def test_the_reachability_ssh_reads_the_spill_hosts_ssh_config_too(env, tmp_path, monkeypatch):
+    """netwait.answers runs `ssh <alias> true`: with the entry's `-F` for a host that has one, as it was before for
+    a plain alias; the caller's project is passed on, so it works from outside any project."""
+    import types
+    from ttp import netwait
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
+    conf, pool = _spill_conf(tmp_path, p)
+    seen: list[list[str]] = []
+    monkeypatch.setattr(netwait, "own", lambda alias: False)
+    monkeypatch.setattr(netwait.subprocess, "run", lambda argv, **kw: argv[0] != "ssh" and (_ for _ in ()).throw(
+        AssertionError(argv)) or seen.append(argv) or types.SimpleNamespace(returncode=0, stdout=b"", stderr=b""))
+    assert netwait.answers("own-b") is True and netwait.answers("plain-a") is True
+    assert seen[0][1:3] == ["-F", str(conf)] and seen[0][-2:] == ["own-b", "true"]
+    assert "-F" not in seen[1] and seen[1][-2:] == ["plain-a", "true"]
+    away = tmp_path / "away"
+    away.mkdir()
+    monkeypatch.chdir(away)
+    monkeypatch.delenv("TTP_PROJECT", raising=False)
+    netwait.answers("own-b")
+    netwait.answers("own-b", p=p)
+    assert "-F" not in seen[2] and seen[3][1:3] == ["-F", str(conf)]
+
+
+def test_the_exclude_line_shows_no_window_for_a_host_that_is_also_excluded_always(env, tmp_path, monkeypatch):
+    import types
+    from datetime import datetime
+    from ttp import checkspill, machines
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"], charter=())
+    machines.add("check-host-a")
+    w = _window()
+    start = datetime.fromisoformat(w["from"]).timestamp()
+    monkeypatch.setattr(checkspill, "time", types.SimpleNamespace(time=lambda: start + 60))
+    p.set_config("delivery.checks_spill_exclude", [w])
+    assert checkspill.exclude_lines(p.config())[0].endswith("check-host-b (until 2030-03-02 17:00 UTC)")
+    p.set_config("delivery.checks_spill_exclude", [w, "check-host-b", "check-host-a"])
+    assert checkspill.exclude_lines(p.config()) == [
+        "spill hosts excluded by the project (delivery.checks_spill_exclude): check-host-a, check-host-b"]
+
+
 def test_a_dropped_exclude_window_is_logged_whole_even_when_the_list_is_long(env, tmp_path, monkeypatch):
     """The config log cuts a long value; the dropped entry is in a line of its own, whole."""
     from datetime import datetime

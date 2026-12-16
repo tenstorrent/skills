@@ -586,8 +586,9 @@ def exclude_lines(cfg: dict | None) -> list[str]:
     """`ttp checks status` line: the listed spill hosts delivery.checks_spill_exclude keeps out."""
     got = excluded_hosts(cfg)
     try:
-        ends = {h.lower(): b for h, a, b, _ in map(window_of, excludes_of(((cfg or {}).get("delivery") or {}).get(EXCLUDE_KEY) or []))
-                if math.isfinite(b)}
+        wins = [window_of(e) for e in excludes_of(((cfg or {}).get("delivery") or {}).get(EXCLUDE_KEY) or [])]
+        always = {h.lower() for h, _, b, _ in wins if not math.isfinite(b)}   # a plain entry holds it whatever a window says
+        ends = {h.lower(): b for h, _, b, _ in wins if math.isfinite(b) and h.lower() not in always}
     except ValueError:
         ends = {}
     from datetime import datetime, timezone
