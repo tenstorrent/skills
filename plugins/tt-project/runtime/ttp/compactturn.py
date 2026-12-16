@@ -54,11 +54,12 @@ def _session_snapshot(prov, sid: str, cwd: str, env: dict) -> list[tuple[Path, i
 def _restore_session(snapshot: list[tuple[Path, int | None, bytes | None]]) -> None:
     """Return the saved state to what it was before the compaction: drop the bytes it appended to a
     transcript, put back a rewritten file's content, remove a file it created."""
+    from .project import durable_write
     for path, size, data in snapshot:
         if size is None:
             path.unlink(missing_ok=True)
         elif data is not None:
-            path.write_bytes(data)
+            durable_write(path, data)
         elif path.stat().st_size > size:
             with path.open("r+b") as f:
                 f.truncate(size)

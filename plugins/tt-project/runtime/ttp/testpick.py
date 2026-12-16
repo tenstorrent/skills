@@ -709,6 +709,7 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
     import shutil
     import sys
     from . import cleantree
+    from .project import durable_write
     base = (_git(Path(top), "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") or "").strip()
     if not base:
         raise ValueError(f"--base {ref} names no commit here (fetch it first)")
@@ -751,6 +752,6 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
     finally:
         shutil.rmtree(wt, ignore_errors=True)
     proven = all(r["base"] == "fail" and r["head"] == "pass" for r in got.values())
-    (run_dir / "checks-compare.json").write_text(json.dumps(
+    durable_write(run_dir / "checks-compare.json", json.dumps(
         {"head": head, "base": base, "narrow": entries, "files": got, "proven_new": proven}, indent=1) + "\n")
     return 0 if proven else 1
