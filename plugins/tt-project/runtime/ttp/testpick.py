@@ -810,6 +810,7 @@ def _side_verdict(rc: int, sub: Path, since: float) -> str:
 
 SIDE_WAIT_S = 3600.0   # base_vs_head: how long one side's detached run may take when the project sets no finite checks limits
 SIDE_POLL_S = 5.0
+SIDE_TRIES = 2   # _run_side: a box a realtime stream holds is tried once more
 
 
 def side_wait_s(p) -> float:
@@ -850,7 +851,7 @@ def _run_side(entry: str, tree: str, sub: Path, env: dict, wait_s: float) -> str
     exits 75 after starting detached (every host-wide checks slot busy) is waited for; any other 75 (a box a realtime
     stream holds) is tried once more."""
     from . import cli, detach
-    for _ in range(2):
+    for _ in range(SIDE_TRIES):
         since = time.time()
         (sub / cli.CHECKS_PID).unlink(missing_ok=True)
         rc: int | str | None = _sub_checks(entry, tree, sub, env)
@@ -872,7 +873,7 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
     start from."""
     import json
     import shutil
-    from . import cleantree
+    from . import cleantree, cli
     from .project import durable_write
     base = (_git(Path(top), "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") or "").strip()
     if not base:
@@ -924,4 +925,4 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
     proven = None if running else all(r["base"] == "fail" and r["head"] == "pass" for r in got.values())
     durable_write(run_dir / "checks-compare.json", json.dumps(
         {"head": head, "base": base, "narrow": entries, "files": got, "proven_new": proven}, indent=1) + "\n")
-    return 75 if running else 0 if proven else 1
+    return cli.UPGRADE_BUSY if running else 0 if proven else 1
