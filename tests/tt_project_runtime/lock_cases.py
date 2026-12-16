@@ -476,7 +476,7 @@ def test_a_waiting_task_is_woken_with_the_refusal_of_the_gh_write_it_queued(env)
     d = dmod.Daemon(p.base)
     ghqueue.outbox().mkdir(parents=True, exist_ok=True)
     done = ghqueue.outbox() / ("a" * 32 + ".done")
-    ghqueue._write(done, {"rc": 1, "write": True, "stdout": "", "at": time.time(), "task": str(mine),
+    ghqueue._write(done, {"rc": 1, "write": True, "stdout": "", "at": time.time(), "task": str(mine), "project": p.name,
                           "call": "pr close 3", "stderr": "refused on the workstation: outside the limits"})
     p.db.update_task(other, not_before=time.time() + 3600)
     p.db.update_task(mine, not_before=time.time() + 3600)

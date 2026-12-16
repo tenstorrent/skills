@@ -672,17 +672,19 @@ def _older_bridge(sent: list[str], data: bytes, got: dict) -> str:
             f"new release, then retry (this host runs {__version__})\n")
 
 
-def _call_words(v: dict) -> str:
-    """The first words of a queued call's argv, as a done record names it."""
-    return " ".join(str(a) for a in (v.get("argv") or [])[:3])
+def _asker(v: dict) -> dict:
+    """Who queued the call `v` and what it was (its first argv words), as its done record keeps them."""
+    return {"task": str(v.get("task") or ""), "project": str(v.get("project") or ""),
+            "call": " ".join(str(a) for a in (v.get("argv") or [])[:3])}
 
 
-def refused_for(task: int | str, home=None) -> list[tuple[Path, dict]]:
-    """The failed gh writes `task` queued whose answer it has not been given, as (done file, record): the
-    daemon wakes a waiting task on them, as a task that only reads would otherwise see the PR unchanged."""
+def refused_for(project: str, task: int | str, home=None) -> list[tuple[Path, dict]]:
+    """The failed gh writes (or taken and never answered) `task` of `project` queued whose answer it has not been
+    given, as (done file, record): the daemon wakes a waiting task on them, as a task that only reads would
+    otherwise see the PR unchanged. The outbox is the host's, so the project must match too."""
     d = outbox(home)
     found = ((f, _load(f)) for f in sorted(d.glob("*.done"))) if d.is_dir() else ()
-    return [(f, got) for f, got in found if got and got.get("write") and got.get("task") == str(task)
+    return [(f, got) for f, got in found if got and got.get("write") and (got.get("project"), got.get("task")) == (project, str(task))
             and got.get("rc") != 0 and not got.get("told")]
 
 
@@ -705,7 +707,8 @@ def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what
         if not got.get("write") or said != str(got.get("stderr") or ""):
             done.unlink(missing_ok=True)   # a read is answered once; so is an old bridge's refusal, made before gh ran: the retry after the update asks again
         else:
-            told(done, got)   # a replay is the answer: no wake follows it
+            if got.get("task") == os.environ.get("TTP_TASK", ""):
+                told(done, got)   # a replay is its asker's answer: no wake follows it
             again = (f" To send it again, set {NEW_ENV}=<a new word> (or `ttp gh-queue run --new <word>`) and keep "
                      f"that word on its retries." if own else "")   # a caller's own key (retire) takes no word
             if said and not said.endswith("\n"):
@@ -739,8 +742,8 @@ def take(home=None, now: float | None = None) -> list[dict]:
         if f.suffix == ".taken" and now - f.stat().st_mtime < CLAIM_S:
             continue
         if f.suffix == ".taken" and (v := _load(f) or {}).get("write"):   # it may have posted: never sent twice
-            _write(d / f"{f.stem}.done", {"rc": 1, "write": True, "stdout": "", "at": now, "task": str(v.get("task") or ""),
-                   "call": _call_words(v), "stderr":
+            _write(d / f"{f.stem}.done", {"rc": 1, "write": True, "stdout": "", "at": now, **_asker(v),
+                   "stderr":
                    "the workstation took this gh write but sent no answer; it was not sent again (it may have posted)"})
             f.unlink(missing_ok=True)
             continue
@@ -781,7 +784,7 @@ def put(results, home=None) -> int:
         done = {"rc": rc if isinstance(rc, int) else 1, "write": bool(v.get("write")),
                 "stdout": str(r.get("stdout") or "")[:OUT_MAX], "stderr": str(r.get("stderr") or "")[:OUT_MAX],
                 "at": time.time(), "bridge_version": str(r.get("version") or "")[:40],
-                "task": str(v.get("task") or ""), "call": _call_words(v)}
+                **_asker(v)}
         tip = r.get("tip")
         argv = v.get("argv") if isinstance(v.get("argv"), list) and v.get("argv") else [""]
         if argv[0] == PUBLISH and len(argv) == 4 and done["rc"] == 0 and r.get("pushed") == argv[3]:
