@@ -2980,6 +2980,21 @@ class Project:
         found = [e for e in found if e]
         return dict(min(found, key=lambda e: e.get("expires", math.inf))) if found else {}
 
+    def merged_applies_to(self, names: list[str], kind: str) -> list[str]:
+        """The `applies_to` a `kind` entry merging live entries `names` keeps: for a restriction, the union of
+        their lists when each has one; [] (whole for every task) when one has none, or for another kind."""
+        if kind != "restriction" or not names:
+            return []
+        live = {e["name"]: e for e in self._memory_entries()}
+        lists = []
+        for n in names:
+            try:
+                lists.append(live.get(self._resolve_memory_name(Path(str(n).strip().strip("[]")).stem)[0], {})
+                             .get("applies_to") or [])
+            except ValueError:
+                lists.append([])
+        return list(dict.fromkeys(x for s in lists for x in s)) if all(lists) else []
+
     def supersede_memory(self, text: str, names: list[str], kind: str = "fact", standing: bool = False,
                          title: str | None = None, audience: str | None = None, end: dict | None = None,
                          permanent: bool = False, dry_run: bool = False) -> tuple[Path, list[Path]]:
@@ -3000,7 +3015,7 @@ class Project:
         if standing and kind not in PINNED_MEMORY_KINDS:
             kind = "preference"
         new = " ".join(text.split())
-        errors, olds, auds, bodies, scopes = [], [], set(), {}, []
+        errors, olds, auds, bodies = [], [], set(), {}
         for raw in names:
             try:
                 name, archived = self._resolve_memory_name(Path(raw.strip().strip("[]")).stem)
@@ -3016,8 +3031,6 @@ class Project:
             old_standing = bool(re.search(r"^standing:[ \t]*true[ \t]*$", head, re.M))
             am = re.search(r"^audience:[ \t]*(\S+)", head, re.M)
             auds.add(am.group(1) if am else "")
-            sm = re.search(r"^applies_to:[ \t]*(.*)$", head, re.M)
-            scopes.append([x for x in re.split(r"[,\s]+", sm.group(1)) if x] if sm else [])
             if old_standing and not standing:
                 errors.append(f"[{name}] is a standing instruction: only a --standing entry replaces it")
             allowed = {"restriction": ("restriction",), "preference": ("preference", "restriction"),
@@ -3034,11 +3047,9 @@ class Project:
         if errors:
             raise ValueError("nothing changed: " + "\n".join(errors))
         # Merged entries that all share one audience keep it. Replacing entries whose only end is the default
-        # expiry renews it (memexpiry): the new entry gets a fresh window. Restrictions that all carry
-        # applies_to keep the union of their lists; one without it makes the merged entry whole for every task.
-        scope = list(dict.fromkeys(x for s in scopes for x in s)) if kind == "restriction" and all(scopes) else []
+        # expiry renews it (memexpiry): the new entry gets a fresh window.
         added = self.add_memory(text, kind=kind, title=title, standing=standing, commit=False, dry_run=dry_run,
-                                applies_to=scope,
+                                applies_to=self.merged_applies_to(olds, kind),
                                 end=end or ({} if permanent else self.superseded_end(olds)), default_end=not permanent,
                                 audience=None if audience == "default"
                                 else audience or (next(iter(auds)) if len(auds) == 1 else None))

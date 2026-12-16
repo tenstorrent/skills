@@ -4309,6 +4309,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                 if old and not end and a.get("permanent") is not True:
                     end = p.superseded_end([str(n) for n in old])   # a temporary entry never turns permanent
                 audience, room = a.get("audience"), ""
+                if old and a.get("applies_to") is None:   # a merge of scoped restrictions keeps their scope
+                    a["applies_to"] = p.merged_applies_to([str(n) for n in old], a.get("memory_kind") or "fact") or None
                 if not old:   # a merge keeps its audience: checked once the replaced entries are gone
                     audience, room = plan_memory_audience(p, text, a.get("memory_kind") or "fact",
                                                           a.get("standing") is True, audience, a.get("title"),

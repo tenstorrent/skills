@@ -270,19 +270,19 @@ def test_restriction_with_applies_to_is_whole_only_where_it_applies(env, monkeyp
     p = make(env)
     detail = "HANG-DETAIL " + "h" * 600
     assert coord.apply(p, [{"type": "memory_add", "memory_kind": "restriction", "title": "Rack rules",
-                            "text": f"Rack rules for racks. {detail}", "applies_to": ["rack-a", "rack-b", "bench"]},
+                            "text": f"Rack rules for racks. {detail}", "applies_to": ["rack-a", "rack-b", "plan"]},
                            {"type": "memory_add", "memory_kind": "restriction", "title": "Plain rule",
                             "text": "PLAIN-RULE never delete outputs."}], turn=1) == []
     add = lambda title, spec, kind: p.db.task(p.db.add_task(title, spec, kind=kind, tier="standard", origin="user"))
     code, work = add("fix the parser", "Fix it.", "code"), add("run on rack-b", "Run the check.", "work")
-    bench = add("time the kernels", "Run it.", "bench")
+    plan = add("plan the kernels", "Plan it.", "plan")
     name = "restriction-rack-rules"
-    for task, whole in ((code, False), (work, True), (bench, True)):
+    for task, whole in ((code, False), (work, True), (plan, True)):
         block = worker_memory_block(p, task)
         assert "PLAIN-RULE never delete outputs." in block
         assert (detail in block) is whole, task["title"]
         if not whole:
-            assert f"binding; read it before touching any of: rack-a, rack-b, bench; full text: " \
+            assert f"binding; read it before touching any of: rack-a, rack-b, plan; full text: " \
                    f"{p.memory_dir / (name + '.md')}" in block and f"[{name}]" in block
     cwd = str(tmp_path / "w")
     assert detail not in worker_task(p, code, cwd, "ttp/t1") and detail in worker_task(p, work, cwd, "ttp/t2")
@@ -306,7 +306,8 @@ def test_a_long_restriction_with_applies_to_warns_of_the_room_a_matching_task_ge
 
 def test_merged_restrictions_keep_their_applies_to_only_when_each_has_one(env):
     """A merge of restrictions that each carry `applies_to` keeps the union of the lists; one without it makes the
-    merged entry whole for every task."""
+    merged entry whole for every task, through `ttp memory --supersedes` and the coordinator's memory_add alike."""
+    from ttp import coordinator as coord
     p = make(env)
     a = p.add_memory("RULE-A never.", kind="restriction", title="Rule a", applies_to=["rack-a"]).stem
     b = p.add_memory("RULE-B never.", kind="restriction", title="Rule b", applies_to=["rack-b", "rack-a"]).stem
@@ -316,6 +317,11 @@ def test_merged_restrictions_keep_their_applies_to_only_when_each_has_one(env):
     assert scope[ab] == ["rack-a", "rack-b"]
     abc = p.supersede_memory("RULE-A never. RULE-B never. RULE-C never.", [ab, c], kind="restriction")[0].stem
     assert {e["name"]: e["applies_to"] for e in p._memory_entries()}[abc] == []
+    d = p.add_memory("RULE-D never.", kind="restriction", title="Rule d", applies_to=["rack-d"]).stem
+    e = p.add_memory("RULE-E never.", kind="restriction", title="Rule e", applies_to=["code"]).stem
+    assert coord.apply(p, [{"type": "memory_add", "memory_kind": "restriction", "title": "Rules de",
+                            "text": "RULE-D never. RULE-E never.", "supersedes": [d, e]}], turn=1) == []
+    assert [x["applies_to"] for x in p._memory_entries() if "RULE-D" in x["body"]] == [["rack-d", "code"]]
 
 
 def test_applies_to_is_refused_when_malformed_and_writes_nothing(env):
