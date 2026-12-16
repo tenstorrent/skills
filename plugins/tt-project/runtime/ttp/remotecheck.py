@@ -640,32 +640,22 @@ def _stop(_sig, _frame) -> None:
 
 
 def guarded_tmp() -> str:
-    """The run's scratch folder (made if need be) when the run-time judge (pyaudit) limits this process's writes,
-    else "". A check's own TMPDIR is outside the folders the judge lets the run write in, so a temporary file
-    made there is refused before ssh starts."""
+    """The check's configured scratch folder, recreated if removed, or "" when none is configured."""
     from . import glmguard, pyaudit
+    scratch = tempfile.tempdir or ""
     try:
         run_dir = json.loads(os.environ.get(pyaudit.POLICY_ENV) or "{}")["glm"]["run_dir"]
-    except (ValueError, KeyError, TypeError):
-        return ""
-    try:
-        return glmguard.scratch_env(run_dir)["TMPDIR"]
-    except OSError:
-        return ""
-
-
-def _use_guarded_tmp() -> None:
-    """Point temporary allocations at their run scratch, recreating it if another process removed it."""
-    scratch = guarded_tmp()
-    if not scratch and tempfile.tempdir:
-        Path(tempfile.tempdir).mkdir(exist_ok=True)
-        scratch = tempfile.tempdir
+        scratch = glmguard.scratch_env(run_dir)["TMPDIR"]
+    except (ValueError, KeyError, TypeError, OSError):
+        pass
     if scratch:
+        Path(scratch).mkdir(exist_ok=True)
         tempfile.tempdir = scratch
+    return scratch
 
 
 def main(args: list[str]) -> int:
-    _use_guarded_tmp()
+    guarded_tmp()
     host, env, commit, wrap, py, literal, spill = "", {}, "", (), [], {}, ""
     while args and args[0] != "--":
         flag, value, args = args[0], args[1] if len(args) > 1 else "", args[2:]
@@ -852,7 +842,7 @@ def _tail(f) -> str:
 def _host_step(host: str, script: str, direct: bool, deadline: float, label: str, said: list | None = None) -> str:
     """Runs `script` on the host: "", or why it failed (LINK: ssh's, MUX: its shared connection refused).
     `said` gets what it printed."""
-    _use_guarded_tmp()
+    guarded_tmp()
     with tempfile.TemporaryFile() as out:
         # own session: _watch's finally kills the group (os.killpg), so what ssh started goes with it
         proc = subprocess.Popen(_ssh(host, script, direct), stdin=subprocess.DEVNULL, stdout=out, stderr=out,
@@ -912,7 +902,7 @@ def _copy(host, source: list[str], script: str, direct: bool, deadline: float, l
     every PROGRESS_S s; killed at `deadline` or after STALL_S s with nothing sent. (source's exit, ssh's
     exit, LINK and why when killed else "", the host's output)."""
     sent = [0]
-    _use_guarded_tmp()
+    guarded_tmp()
     with tempfile.TemporaryFile() as out:
         src = subprocess.Popen(source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         # own session: _watch's finally kills the group (os.killpg), so what ssh started goes with it
@@ -946,7 +936,7 @@ def _send_bundle(host, top, sha, dst, have, mirror, direct, deadline) -> str:
               f"git -C {m} fetch -q --no-tags --no-write-fetch-head \"$f\" refs/heads/ttp-send:{shlex.quote(dst)}"
               # another check seeding the same step got there first: its commit is what this one needs
               + (f" || git -C {m} cat-file -e {sha}^{{commit}}" if dst.startswith("refs/heads/base/") else ""))
-    _use_guarded_tmp()
+    guarded_tmp()
     with tempfile.TemporaryDirectory(prefix="ttp-bundle.") as scratch:
         step, r = "init", subprocess.run(["git", "init", "-q", "--bare", scratch], capture_output=True, text=True)
         if not r.returncode:
@@ -1070,7 +1060,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
         signal.signal(s, _stop)
     direct = wait is not None
     tmp, proc, cleanup_ref, slot = "", None, None, None
-    _use_guarded_tmp()
+    guarded_tmp()
     try:
         if direct:
             time.sleep(wait)
@@ -1165,7 +1155,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             return _fault(host, f"a device job holds the box's lock; {checkspill.GIVES_WAY}"), ""
         # stdin stays open after the script: its end on the host (we stopped, died or lost ssh) stops the command.
         argv, fed = _ssh_fed(host, script, direct)
-        _use_guarded_tmp()
+        guarded_tmp()
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             proc.stdin.write(fed.encode())

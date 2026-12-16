@@ -5860,8 +5860,8 @@ def _cmd_checks(a) -> None:
             how = (f"no output for {timed_out['silent_s']:g} s: a hang, stopped" if hang
                    else f"past the {timed_out['cap_s']:g} s wall-time cap" if timed_out else f"exit {rc}")
             env_why, real, ran_out = "", [], ""
-            slow = guard = gave_way = False
-            declined = ""   # why that host was busy (its spill wrapper declined the run, or it gave way to a device job), else ""
+            slow = local_fault = gave_way = False
+            local_why = declined = ""   # why that host was busy (its spill wrapper declined the run, or it gave way to a device job), else ""
             if not timed_out:   # a package missing there: a fault of the spill env config (checkspill.env_off)
                 try:
                     with open(log, "rb") as f:

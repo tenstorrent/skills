@@ -1441,6 +1441,7 @@ def test_a_run_that_does_not_pass_on_a_spill_host_runs_again_here(env, tmp_path,
         assert rec["passed"] is True and "spilled_to" not in rec, (fake, rec)
         text = (run / "checks.log").read_text()
         assert "did not pass on spill host check-host-a" in text, text
+        assert "on this machine only" in text and "spilling to check-host-a" in text, text
         where = log.read_text().splitlines()
         assert where and REMOTE_MARK not in where[-1], where
         assert not any(k.startswith("env:check-host:") for k in envfault.open_faults(p))
