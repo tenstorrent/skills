@@ -223,20 +223,6 @@ def harness_args(cmd: str) -> tuple[str | None, str] | None:
     return opts.get("--definition-commit"), opts["--definition-path"]
 
 
-def definition_commands(repo: Path, cmd: str) -> list[str] | None:
-    """The commands `run` would run for the harness check-plan command `cmd`, read from its committed
-    definition (at HEAD or its definition commit) in `repo`; None when `cmd` is no well-formed harness plan
-    or its definition cannot be read."""
-    args = harness_args(cmd)
-    if not args:
-        return None
-    try:
-        top = Path(_read_git(repo, "rev-parse", "--show-toplevel").decode().strip())
-        return list(_scope(json.loads(_blob(top, args[0] or "HEAD", args[1]))["coverage"], committed=True)["commands"])
-    except (PlanError, ValueError, UnicodeError, KeyError, TypeError):
-        return None
-
-
 def stale(repo: Path, cmd: str) -> str:
     """The stale coverage digest the harness check-plan command `cmd` would fail on at HEAD, found
     without running anything, so `ttp checks` can fail before it queues for a checks slot; it names the
