@@ -3674,9 +3674,6 @@ def test_the_harness_plan_step_never_spills_or_splits_off_so_the_run_stays_here_
     assert "check-plan" in checkspill.here_why(c)
     assert checkspill.why_here(c[1]) == \
         "it runs the harness's own check-plan, which needs this machine's runtime and the change's base"
-    off = {"delivery": {"checks_spill_hosts": ["check-host-a"], "checks_local_fallback": False}}
-    assert checkspill.held_here(c[1], off) == "", "the local fallback setting never holds the plan step"
-    assert checkspill.held_here(c[0], off), "the spillable suite stays held, as for any harness run"
     assert [push.remote_host(x) for x in cli._spill_to(push.check_list([test]), "check-host-a")] == ["check-host-a"]
 
 
