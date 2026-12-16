@@ -4950,7 +4950,7 @@ def _cmd_checks(a) -> None:
     if getattr(a, "base", None):
         from . import testpick
         try:
-            sys.exit(testpick.base_vs_head(top, head, a.base, a.tests, Path(run_dir)))
+            sys.exit(testpick.base_vs_head(top, head, a.base, a.tests, Path(run_dir), testpick.side_wait_s(p)))
         except (ValueError, subprocess.CalledProcessError) as e:
             die(f"ttp checks: {e}")
     print(checktree.line(head, top), flush=True)

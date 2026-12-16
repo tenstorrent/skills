@@ -187,6 +187,12 @@ def _tests(text: str) -> dict[str, str]:
     return out
 
 
+def cases_of(top: Path, f: str) -> list[Path]:
+    """The case files of a test file `tests/test_X.py` (tests/X/*_cases.py), else []."""
+    return sorted((top / f).parent.joinpath(Path(f).stem[len("test_"):]).glob("*_cases.py")) \
+        if Path(f).stem.startswith("test_") else []
+
+
 def units(top: Path, files: list[str]) -> dict[str, str]:
     """Each unit's selection entry and the text that names what it tests: a listed file's top-level test
     function with the same-file functions it uses (its fixtures and helpers, transitively), each case file
@@ -194,9 +200,7 @@ def units(top: Path, files: list[str]) -> dict[str, str]:
     out = _Units()
     for f in files:
         text = (top / f).read_text(encoding="utf-8", errors="replace")
-        cases = sorted((top / f).parent.joinpath(Path(f).stem[len("test_"):]).glob("*_cases.py")) \
-            if Path(f).stem.startswith("test_") else []
-        for c in cases:
+        for c in cases_of(top, f):
             out[str(c.relative_to(top))] = c.read_text(encoding="utf-8", errors="replace")
         if not (tests := _tests(text)):
             out[f] = text
@@ -684,6 +688,17 @@ def _why_whole(c, top: Path) -> str:
     return f"`{cmd}` lists no test file or marker the selection can use (name its test files, `-m <marker>` at most)"
 
 
+def _spelling(us: dict[str, str], e: str) -> str:
+    """`e` as a unit of `us` holds it: <test file>::<test> for a test that lives in one of the file's case files
+    (tests/<X>/<area>_cases.py) is that case file's; as it is when it matches a unit already or none can say."""
+    name = e.partition("::")[2]
+    if not name or any(_unit_meets_entry(k, e) for k in us):
+        return e
+    own = [k for k, t in us.items() if "::" not in k and k.endswith("_cases.py")
+           and re.search(rf"^(?:async )?def {re.escape(name)}\b", t, re.M)]
+    return f"{own[0]}::{name}" if len(own) == 1 else e
+
+
 def _unit_meets_entry(k: str, e: str) -> bool:
     """Whether unit `k` and entry `e` are one, or one holds the other."""
     return k == e or k.startswith(e + "::") or e.startswith(k + "::")
@@ -719,17 +734,25 @@ def narrow_to_entries(top: Path, head: str, own: list, entries: list[str]) -> tu
         files, mark = (files, mark) if files else marker_files(str(c), top)
         if files:
             us = units(top, files)
-            mine = [e for e in entries if any(_unit_meets_entry(k, e) for k in us)]
+            spelt = {e: _spelling(us, e) for e in entries}
+            mine = {e: s for e, s in spelt.items() if any(_unit_meets_entry(k, s) for k in us)}
             if mine:
-                hit = [k for k in us if any(_unit_meets_entry(k, e) for e in mine)]
+                hit = [k for k in us if any(_unit_meets_entry(k, s) for s in mine.values())]
                 held.update(mine)
-                got.append(_targeted(c, top, mine, {"tests": max(1, _weight(us, hit)), "of": max(1, _weight(us, us))},
-                                     mark))
+                got.append(_targeted(c, top, list(mine.values()),
+                                     {"tests": max(1, _weight(us, hit)), "of": max(1, _weight(us, us))}, mark))
+    spell = ("; name a test as <test file>::<test> where that file defines it, or <case file>::<test> "
+             "(tests/<X>/<area>_cases.py) for one in a case file")
     if not got:
         left = [x for c in own if (x := _why_whole(c, top))]
         return [], ("no plain local pytest check of the project holds the named tests"
-                    + (": " + "; ".join(left) if left else ""))
-    return (got, "") if held == set(entries) else ([], f"no check of the project runs: {', '.join(sorted(set(entries) - held))}")
+                    + (": " + "; ".join(left) if left else "")
+                    + ". By hand: run the check's own command with the test id (and its own env or host) once at the "
+                      "base and once at the head" + (spell if any("::" in e for e in entries) else ""))
+    if held == set(entries):
+        return got, ""
+    gone = sorted(set(entries) - held)
+    return [], f"no check of the project runs: {', '.join(gone)}" + (spell if any("::" in e for e in gone) else "")
 
 
 def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | None,
@@ -776,15 +799,70 @@ def _side_verdict(rc: int, sub: Path, since: float) -> str:
     return {0: "pass", 1: "fail"}[rc] if ran and rc in (0, 1) else f"no verdict (exit {rc})"
 
 
-def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Path) -> int:
+SIDE_WAIT_S = 3600.0   # base_vs_head: how long one side's detached run may take when the project sets no finite checks limits
+SIDE_POLL_S = 5.0
+
+
+def side_wait_s(p) -> float:
+    """How long `base_vs_head` waits for one side's detached run: the project's checks.max_wait_s plus checks.wall_cap_s."""
+    from . import checklane
+    lim = checklane.limits(p)
+    s = sum(float(lim[k]["s"]) for k in ("max_wait_s", "wall_cap_s"))
+    return s if 0 < s < float("inf") else SIDE_WAIT_S
+
+
+def _sub_checks(entry: str, tree: str, sub: Path, env: dict) -> int:
+    """Exit code of `ttp checks --tests ENTRY` on `tree`, its output in `sub`."""
+    import sys
+    with open(sub / "checks.out", "wb") as out:
+        return subprocess.run([sys.executable, "-m", "ttp", "checks", "--tests", entry, "--worktree", tree],
+                              env=env, stdout=out, stderr=subprocess.STDOUT).returncode
+
+
+def _await_side(sub: Path, wait_s: float) -> int | str | None:
+    """The exit code (or "killed") of a side's detached run once it ends, None when it still runs after `wait_s`."""
+    import contextlib
+    import io
+    from . import cli
+    end = time.monotonic() + wait_s
+    while True:
+        with contextlib.redirect_stdout(io.StringIO()):
+            ended = cli._checks_report(sub) == 0
+        if ended:
+            word = (sub / cli.CHECKS_RC).read_text().split()[:1] or ["killed"]
+            return int(word[0]) if word[0].isdigit() else word[0]
+        if time.monotonic() >= end:
+            return None
+        time.sleep(SIDE_POLL_S)
+
+
+def _run_side(entry: str, tree: str, sub: Path, env: dict, wait_s: float) -> str:
+    """One side's verdict (_side_verdict), or "running" when its detached run is still going after `wait_s`. A side that
+    exits 75 after starting detached (every host-wide checks slot busy) is waited for; any other 75 (a box a realtime
+    stream holds) is tried once more."""
+    from . import cli
+    for _ in range(2):
+        since = time.time()
+        (sub / cli.CHECKS_PID).unlink(missing_ok=True)
+        rc: int | str | None = _sub_checks(entry, tree, sub, env)
+        if rc != cli.UPGRADE_BUSY:
+            break
+        if (sub / cli.CHECKS_PID).exists():
+            if (rc := _await_side(sub, wait_s)) is None:
+                return "running"
+            break
+    return _side_verdict(rc, sub, since)
+
+
+def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Path, wait_s: float = SIDE_WAIT_S) -> int:
     """`ttp checks --tests ... --base REF`: each entry alone on the base (a scratch worktree of REF holding the
     named test files as the head has them, committed there; a clean checkout that runs no repo hook) and on the head, each through `ttp checks --tests`
     in a run folder of its own. Prints and records (checks-compare.json) fail-on-base / pass-on-head per entry;
-    0 only when every entry fails on the base and passes on the head; ValueError for a ref or test file the
-    comparison cannot start from."""
+    0 only when every entry fails on the base and passes on the head, 75 while a side still runs after `wait_s`
+    (its folder is named; the base worktree stays for it); ValueError for a ref or test file the comparison cannot
+    start from."""
     import json
     import shutil
-    import sys
     from . import cleantree
     from .project import durable_write
     base = (_git(Path(top), "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") or "").strip()
@@ -793,11 +871,13 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
     if why := _not_committed(Path(top), head, entries):
         raise ValueError(why)
     files = sorted({e.partition("::")[0] for e in entries})
+    files = sorted({*files, *(str(c.relative_to(top)) for f in files for c in cases_of(Path(top), f))})
     wt = run_dir / "compare" / "base"
     git = ["git", "-C", str(wt), "-c", "user.name=ttp", "-c", "user.email=ttp@localhost", "-c", "commit.gpgsign=false",
            "-c", "core.hooksPath=/dev/null"]
     shutil.rmtree(wt, ignore_errors=True)   # a killed run's
     got: dict[str, dict] = {}
+    running = ""
     try:
         try:
             cleantree.clone(top, wt, base, hooks=False)
@@ -817,18 +897,22 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
                 sub.mkdir(parents=True, exist_ok=True)
                 env = {**os.environ, "TTP_RUN_DIR": str(sub),
                        "PYTHONPATH": os.pathsep.join(filter(None, [runtime, os.environ.get("PYTHONPATH", "")]))}
-                since = time.time()
-                with open(sub / "checks.out", "wb") as out:
-                    rc = subprocess.run([sys.executable, "-m", "ttp", "checks", "--tests", e, "--worktree", tree],
-                                        env=env, stdout=out, stderr=subprocess.STDOUT).returncode
-                row[side] = _side_verdict(rc, sub, since)
+                row[side] = _run_side(e, tree, sub, env, wait_s)
+                if row[side] == "running":
+                    running = str(sub)
+                    print(f"ttp checks: {e}: the {side} run is still going after {wait_s:g} s: not decided; "
+                          f"retry_when: ttp checks --result {sub}", flush=True)
+                    break
+            if running:
+                break
             ok = row["base"] == "fail" and row["head"] == "pass"
             print(f"ttp checks: {e}: base {row['base']}, head {row['head']}: "
                   + ("fails on the base, passes on the head" if ok else "NOT proven (a new test fails on the base "
                                                                         "and passes on the head)"), flush=True)
     finally:
-        shutil.rmtree(wt, ignore_errors=True)
-    proven = all(r["base"] == "fail" and r["head"] == "pass" for r in got.values())
+        if not running:
+            shutil.rmtree(wt, ignore_errors=True)
+    proven = None if running else all(r["base"] == "fail" and r["head"] == "pass" for r in got.values())
     durable_write(run_dir / "checks-compare.json", json.dumps(
         {"head": head, "base": base, "narrow": entries, "files": got, "proven_new": proven}, indent=1) + "\n")
-    return 0 if proven else 1
+    return 75 if running else 0 if proven else 1

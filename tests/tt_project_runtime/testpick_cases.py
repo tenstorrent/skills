@@ -1455,5 +1455,85 @@ def test_narrow_to_entries_narrows_a_check_with_its_own_env_or_host_local_and_na
         {"run": "python3 -m pytest -q tests/test_r.py", "host": "box-1"}])
     why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_top"])[1]
     assert "selects with -k" in why and "sets PYTEST_ADDOPTS itself" in why and "runs on box-1" in why, why
-    assert 'set "host": "local"' in why
+    assert 'set "host": "local"' in why and "By hand: run the check's own command with the test id" in why
+    assert "base and once at the head" in why
 
+
+def test_narrow_to_entries_takes_a_test_file_and_test_name_for_a_test_in_its_case_file(tmp_path):
+    from ttp import push, testpick
+    repo, _ = _pick_repo(tmp_path)
+    own = push.check_list([_PICK_CMD])
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_foo", "tests/test_r.py::test_top"])
+    assert not why and dict(todo[0].env)[testpick.FILES_ENV] == "tests/r/foo_cases.py::test_foo\ntests/test_r.py::test_top"
+    (repo / "tests/r/dup_cases.py").write_text("def test_foo():\n    pass\n")   # two case files define it
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_foo"])
+    assert not todo and "<case file>::<test>" in why and "lists no test file" not in why, why
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_top", "tests/test_r.py::test_nothing"])
+    assert not todo and "no check of the project runs: tests/test_r.py::test_nothing" in why and "<case file>" in why
+
+
+def _fake_side(tmp_path, monkeypatch, runs):
+    """testpick._sub_checks answering from `runs` (rc, what it leaves in the folder): its calls are recorded."""
+    from ttp import prguard, testpick
+    calls = []
+
+    def fake(entry, tree, sub, env):
+        rc, rec, pid, ended = runs[len(calls)]
+        calls.append(entry)
+        if rec is not None:
+            (sub / prguard.NARROW_FILE).write_text(json.dumps({"ts": time.time() + 5, **rec}))
+        if pid:
+            (sub / "checks.pid").write_text(json.dumps({"pid": 1}))
+        if ended is not None:
+            (sub / "checks.rc").write_text(f"{ended}\n")
+        return rc
+    monkeypatch.setattr(testpick, "_sub_checks", fake)
+    monkeypatch.setattr(testpick, "SIDE_POLL_S", 0.01)
+    return calls
+
+
+def test_a_side_that_hands_over_to_a_detached_run_is_waited_for_and_read_from_its_own_record(tmp_path, monkeypatch):
+    from ttp import testpick
+    calls = _fake_side(tmp_path, monkeypatch, [(75, {"passed": False}, True, 1)])
+    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == "fail" and calls == ["tests/t.py"]
+
+
+def test_a_side_still_running_after_the_wait_is_running_not_a_no_verdict(tmp_path, monkeypatch):
+    from ttp import cli, testpick
+    _fake_side(tmp_path, monkeypatch, [(75, None, True, None)])
+    monkeypatch.setattr(cli, "_checks_report", lambda run_dir: 1)
+    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 0) == "running"
+
+
+def test_a_side_busy_with_no_detached_run_is_tried_once_more(tmp_path, monkeypatch):
+    from ttp import testpick
+    calls = _fake_side(tmp_path, monkeypatch, [(75, None, False, None), (0, {"passed": True}, False, None)])
+    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == "pass" and len(calls) == 2
+    calls = _fake_side(tmp_path, monkeypatch, [(75, None, False, None), (75, None, False, None)])
+    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == "no verdict (exit 75)" and len(calls) == 2
+
+
+def test_the_base_proof_does_not_decide_while_a_side_runs_and_keeps_the_base_tree_for_it(env, tmp_path, monkeypatch, capsys):
+    from ttp import cli, testpick
+    cli_, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
+        "fix.txt": "x\n", "tests/t.py": "import os\n\n\ndef test_t():\n    assert os.path.exists('fix.txt')\n"}, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
+    _fake_side(tmp_path, monkeypatch, [(75, None, True, None)])
+    monkeypatch.setattr(cli, "_checks_report", lambda run_dir: 1)
+    monkeypatch.setattr(testpick, "side_wait_s", lambda p: 0)
+    with pytest.raises(SystemExit) as r:
+        cli.main(["checks", "--tests", "tests/t.py", "--base", "HEAD~1"])
+    out = capsys.readouterr().out
+    assert r.value.code == 75 and "base run is still going" in out and "NOT proven" not in out, out
+    assert "ttp checks --result" in out and (run / "compare" / "base").exists()
+    assert json.loads((run / "checks-compare.json").read_text())["proven_new"] is None
+
+
+def test_the_base_proof_copies_a_test_files_case_files_to_the_base_tree(tmp_path, monkeypatch):
+    from ttp import testpick
+    repo, _ = _pick_repo(tmp_path)
+    seen = []
+    monkeypatch.setattr(testpick, "_sub_checks", lambda e, tree, sub, env: seen.append(
+        sorted(str(f.relative_to(tree)) for f in Path(tree).glob("tests/r/*_cases.py"))) or 1)
+    testpick.base_vs_head(str(repo), "HEAD", "HEAD", ["tests/test_r.py::test_foo"], tmp_path / "run")
+    assert "tests/r/foo_cases.py" in seen[0], seen
