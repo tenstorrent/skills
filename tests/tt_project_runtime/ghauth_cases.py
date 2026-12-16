@@ -831,7 +831,7 @@ def test_gh_workstation_allows_pr_upkeep_title_body_edits_review_replies_and_clo
                     f'printf "%s\\n" "$*" >> "{ws_calls}"\n'
                     f'case "$1 $2" in "pr view") cat "{view}";; "api user") echo me;; *) echo "ws: $*";; esac\n')
     stub.chmod(0o755)
-    close = ["pr", "close", "3", "-R", "acme/widgets"]
+    close = ["pr", "close", "3", "-R", "acme/widgets", "--comment", f"Superseded.\n{tag}"]
     for login, state, head, refused in (("me", "OPEN", "ttp/t1-x", ""), ("ME", "OPEN", "ttp/t1-x", ""),
                                         ("someone-else", "OPEN", "ttp/t1-x", "someone else's"),
                                         ("me", "CLOSED", "ttp/t1-x", "not the head of an open PR"),

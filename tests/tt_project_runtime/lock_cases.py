@@ -485,7 +485,7 @@ def test_a_waiting_task_is_woken_with_the_refusal_of_the_gh_write_it_queued(env)
     assert ghqueue.put([{"key": key, "rc": 1, "stderr": "refused on the workstation: outside the limits"}]) == 1
     d.probe_waiting()
     woke = json.loads(p.db.task(mine)["result"])["woke"]
-    assert "`gh pr close 3` was not carried out: refused on the workstation: outside the limits" in woke, woke
+    assert "`gh pr close 3` failed or got no answer: refused on the workstation: outside the limits" in woke, woke
     assert p.db.task(mine)["not_before"] <= time.time() < p.db.task(other)["not_before"], "only its asker woke"
     p.db.update_task(mine, not_before=time.time() + 3600, result=json.dumps({"status": "waiting", "retry_when": "test -e x"}))
     d.probe_waiting()

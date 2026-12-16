@@ -19226,9 +19226,9 @@ class Daemon:
         for f, rec in got:
             ghqueue.told(f, rec)
         if got:
-            why = "; ".join(f"`gh {r.get('call')}` was not carried out: "
+            why = "; ".join(f"`gh {r.get('call')}` failed or got no answer: "
                             f"{(str(r.get('stderr') or '').strip() or 'no reason given')[:300]}" for _, r in got)
-            self._wake_waiting(task, f"its queued gh write failed or got no answer: {why}", now)
+            self._wake_waiting(task, f"its queued gh write: {why}", now)
         return bool(got)
 
     def _probe_since(self, tid: int, what: str) -> float:
