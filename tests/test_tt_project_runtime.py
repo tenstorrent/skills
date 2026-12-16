@@ -2368,7 +2368,7 @@ def test_the_daemon_records_the_live_work_a_wait_probes(env, monkeypatch, tmp_pa
     from ttp import unblock
     p.db.x("DELETE FROM events")
     assert unblock.live_wait(p, {"retry_when": f"ttp detach --check {rc}"})["alive"] is False   # its process is gone
-    # A read-only `ttp` command the daemon started for a probe may still be finishing on a loaded host:
+    # A `ttp status --json` child may still be finishing in the test's folder on a loaded host:
     # it ends on its own, so wait for it by its exit rather than leave it to the teardown's short grace.
     deadline = time.time() + 60
     while tmp_processes_in(tmp_path) and time.time() < deadline:
