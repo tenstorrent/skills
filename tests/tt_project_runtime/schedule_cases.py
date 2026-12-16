@@ -1158,6 +1158,43 @@ def test_ttp_schedules_run_refuses_unknown_and_llm_schedules_with_one_line_and_r
     assert code and "usage: ttp schedules <name> run <schedule>" in err
 
 
+def test_a_builtin_watcher_schedules_fix_task_names_a_route_the_cli_supports(env):
+    """A built-in watcher schedule has no command a worker could run by hand: `ttp schedules run` refuses
+    a watcher schedule. Its fix task's spec must name the route that exists instead: wait a bounded time
+    for the schedule's next automatic run and read the receipt the daemon records."""
+    import contextlib
+    import io
+    import json as _json
+    from ttp import cli, daemon as dm, schedule as sched
+    p = make(env)
+    err = "error: blind: none of 3 PRs read (the calls could not run)"
+    specs = {}
+    for name, payload, enabled in (("pr-watch", {"builtin": "prs"}, True),
+                                    ("log-watch", {}, True),      # no builtin key: the name is the builtin
+                                    ("off-watch", {"builtin": "prs"}, False)):
+        sched.upsert(p.db, name, "watcher", "5m", enabled=enabled, payload=payload)
+        if enabled:
+            p.db.x("UPDATE schedules SET last_run=?, last_status=? WHERE name=?", (time.time() - 60, err, name))
+        dm.Daemon(p.base)._schedule_broken(dict(p.db.one("SELECT * FROM schedules WHERE name=?", (name,))), err)
+        specs[name] = p.db.one("SELECT spec FROM tasks WHERE labels LIKE ?", (f"%schedule_fix:{name}%",))["spec"]
+    spec = specs["pr-watch"]
+    assert "Run the command once by hand" not in spec and "Its command:" not in spec, spec
+    assert "Its builtin: prs" in spec, spec
+    assert "wait for its next automatic run" in spec and "300 s period" in spec, spec
+    assert f"ttp schedules {p.name} show pr-watch" in spec and "state.last_status" in spec, spec
+    assert "Its builtin: log-watch" in specs["log-watch"], specs["log-watch"]   # the runner's own pick
+    off = specs["off-watch"]
+    assert "re-enable it first" in off and "is switched off" in off, off
+    # the run it used to ask for is the one the CLI refuses; the route it names now works, read-only
+    code, out, e = _run_now(p, ["pr-watch"], serve=False)
+    assert code == 2 and "is a watcher schedule; only command schedules run now" in e, (code, out, e)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        cli.main(["schedules", p.name, "show", "pr-watch"])
+    state = _json.loads(buf.getvalue())["state"]
+    assert state["last_status"] == err and state["last_run"], buf.getvalue()
+
+
 def test_a_forged_run_now_request_runs_only_a_command_schedule_from_the_config(env, tmp_path):
     """The daemon checks the request itself: a name not in the config or an llm schedule is answered with
     the refusal; a command in the request is never read."""
