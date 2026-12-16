@@ -5352,11 +5352,16 @@ def test_an_hourly_quota_429_near_its_reset_is_waited_out_but_never_paces_as_a_m
 
 def test_minute_quota_waits_continue_until_the_same_call_succeeds(monkeypatch, tmp_path, mock_chat):
     body = _minute_body(time.time() + 85)
+    t0 = time.monotonic()
     code, st, slept, sent = _quota_bridge(monkeypatch, tmp_path, mock_chat, *[(429, body)] * 6, _OK)
+    ran = time.monotonic() - t0
     # Repeated minute windows are server wait, not a reason to end the run: all six are waited out.
     assert code == 200 and len(slept) == 6 and sent == 7 and sum(slept) > 450, (slept, st)
     assert "quota_until" not in st and st["quota_waited_s"] == round(sum(slept), 1)
-    assert st["server"]["wait_s"] == round(sum(slept), 1), "server wait, not agent silence"
+    # The sleeps are mocked, so the server wait is their sum plus the real time the six 429 calls took
+    # (a failed call's own duration is wait too): between the two, however slow the host is.
+    assert round(sum(slept), 1) <= st["server"]["wait_s"] <= round(sum(slept) + ran, 1), (
+        "server wait, not agent silence", slept, ran, st)
 
 
 def test_a_calls_pace_waits_and_short_quota_windows_keep_their_bounds(monkeypatch, tmp_path):
