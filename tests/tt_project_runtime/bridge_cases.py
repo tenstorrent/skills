@@ -1735,7 +1735,7 @@ def test_bridge_box_loop_relinks_a_dead_link_and_keeps_the_session_when_its_own_
         proc.kill()
     out, err = proc.communicate()
     assert "relinked" in out and "answers again" in out
-    assert err.count("stopped answering (ssh-add exit 1); the session stays up") == 1 and "SHA256" not in out + err
+    assert err.count("stopped answering ssh-add exit 1, the session stays up") == 1 and "SHA256" not in out + err
     assert os.readlink(ln) == str(tmp_path / "mine.sock")
 
 

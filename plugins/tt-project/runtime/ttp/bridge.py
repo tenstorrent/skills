@@ -316,7 +316,7 @@ def remote_command(cfg: dict, agent: str) -> str:
             f'[ "$(readlink {sock} 2>/dev/null)" = "$SSH_AUTH_SOCK" ] || ok {sock} || '
             f'{{ ln -sfn "$SSH_AUTH_SOCK" {sock} && echo "$(ts) ttp bridge: {agent} agent relinked (the link\'s agent did not answer)"; }}; '
             f'else [ $n -ge 3 ] || n=$((n+1)); [ $n -ne 2 ] || echo "$(ts) ttp bridge: {agent} forwarded agent stopped answering '
-            f'(ssh-add exit $r); the session stays up" >&2; [ $n -lt 2 ] || sleep {AGENT_DOWN_CHECK_S}; fi; done')
+            f'ssh-add exit $r, the session stays up" >&2; [ $n -lt 2 ] || sleep {AGENT_DOWN_CHECK_S}; fi; done')
 
 
 def named_target(target: str) -> bool:
