@@ -1225,10 +1225,11 @@ def test_ttp_checks_tests_refuses_a_test_file_the_head_does_not_hold(env, tmp_pa
     cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {"tests/t.py": "def test_t():\n    pass\n"}, False)
     p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
     Path("tests/new.py").write_text("def test_n():\n    pass\n")   # not committed
-    with pytest.raises(SystemExit):
-        cli.main(["checks", "--tests", "tests/new.py"])
-    got = capsys.readouterr()
-    assert "(commit it first): tests/new.py" in got.err + got.out
+    for extra in ([], ["--base", "HEAD"]):
+        with pytest.raises(SystemExit):
+            cli.main(["checks", "--tests", "tests/new.py", *extra])
+        got = capsys.readouterr()
+        assert "(commit it first): tests/new.py" in got.err + got.out
 
 
 def test_narrow_to_entries_gives_each_check_only_the_entries_it_holds(tmp_path):
@@ -1237,6 +1238,44 @@ def test_narrow_to_entries_gives_each_check_only_the_entries_it_holds(tmp_path):
     one = push.check_list(["python3 -m pytest -q tests/test_r.py", "python3 -m pytest -q tests/test_plugin_catalogue.py"])
     todo, why = testpick.narrow_to_entries(repo, "HEAD", one, ["tests/test_r.py"])
     assert not why and [str(c) for c in todo] == [str(one[0])]   # the other check would collect nothing (rc 5)
+
+
+def test_ttp_checks_tests_base_runs_each_entry_on_the_base_and_the_head(env, tmp_path, monkeypatch, capsys):
+    from ttp import cli
+    cli_, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
+        "fix.txt": "x\n", "tests/t.py": "import os\n\n\ndef test_t():\n    assert os.path.exists('fix.txt')\n",
+        "tests/w.py": "def test_w():\n    pass\n"}, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py tests/w.py"])
+    with pytest.raises(SystemExit) as r:
+        cli.main(["checks", "--tests", "tests/t.py", "tests/w.py", "--base", "HEAD~1"])
+    out = capsys.readouterr().out
+    assert r.value.code == 1, out   # t is new (fails on the base, passes on the head), w passes on the base too
+    got = json.loads((run / "checks-compare.json").read_text())
+    assert got["files"] == {"tests/t.py": {"base": "fail", "head": "pass"},
+                            "tests/w.py": {"base": "pass", "head": "pass"}} and got["proven_new"] is False
+    assert "tests/t.py: base fail, head pass: fails on the base" in out and "tests/w.py: base pass, head pass: NOT" in out
+    assert subprocess.run(["git", "worktree", "list"], capture_output=True, text=True).stdout.count("\n") == 1
+
+
+def test_ttp_checks_tests_base_proves_a_new_test_and_refuses_a_ref_that_names_no_commit(env, tmp_path, monkeypatch,
+                                                                                    capsys):
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
+        "fix.txt": "x\n", "tests/t.py": "import os\n\n\ndef test_t():\n    assert os.path.exists('fix.txt')\n"}, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
+    with pytest.raises(SystemExit) as r:
+        cli.main(["checks", "--tests", "tests/t.py", "--base", "no-such-ref"])
+    assert r.value.code == 2 and "names no commit here" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as r:   # fix.txt is new in the head: t fails on the base, passes on the head
+        cli.main(["checks", "--tests", "tests/t.py", "--base", "HEAD~1"])
+    assert r.value.code == 0 and json.loads((run / "checks-compare.json").read_text())["proven_new"] is True
+
+
+@pytest.mark.parametrize("flags", [[], ["--detach"]])
+def test_ttp_checks_base_needs_tests_and_the_foreground(env, tmp_path, monkeypatch, capsys, flags):
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {"tests/t.py": "def test_t():\n    pass\n"}, True)
+    with pytest.raises(SystemExit):
+        cli.main(["checks", "--base", "HEAD~1", *(["--tests", "tests/t.py"] if flags else []), *flags])
+    assert "--base goes with --tests, in the foreground" in capsys.readouterr().err
 
 
 def test_a_detached_narrow_checks_run_is_no_pass_for_on_pass_cmd(env, tmp_path, capsys):
