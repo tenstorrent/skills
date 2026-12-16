@@ -307,10 +307,72 @@ def test_each_banned_clause_an_exception_narrows_is_printed_once_and_each_except
     assert len(set(ids.values())) == 9
     tagged = lambda i: f"- {ids[i]} " + items[i][2:] if i < 6 else items[i]
     first = lines.index(tagged(2)) + 1
-    assert lines[first] == f"- Exception to {', '.join(ids[i] for i in (0, 1, 2, 3, 4, 5, 6, 8))}: {soak}"
+    wins = ", which holds everywhere except inside this scope, where this item wins: "
+    assert lines[first] == f"- Exception to {', '.join(ids[i] for i in (0, 1, 2, 3, 4, 5, 6, 8))}{wins}{soak}"
     assert lines[first + 1:] == ["- Keep content generic: no hostnames. (user msg #2)",
-                                 f"- Exception to {ids[7]}, {ids[0]}: {solo}"] + [tagged(i) for i in range(3, 9)]
+                                 f"- Exception to {ids[7]}, {ids[0]}{wins}{solo}"] + [tagged(i) for i in range(3, 9)]
     assert len(body) - len(block) > 7 * len(soak)   # the 8 extra stored copies of soak are gone
+
+
+def test_a_numbered_excepted_ban_keeps_its_number_and_takes_its_id(env):
+    from ttp.coordinator import SCOPED_EXCEPTION
+    from ttp.prompts import restrictions_block
+    p = make(env)
+    clause = "Never merge without review."
+    for marker in ("1.", "2)"):
+        p.charter_path.write_text(f"# demo\n\n## Restrictions\n{marker} {clause} (user msg #1)\n- "
+                                  + SCOPED_EXCEPTION.format(clause=clause, section="Restrictions")
+                                  + "Exception (user msg #2): reviewed automation may merge.\n")
+        block = restrictions_block(p)
+        assert f"{marker} [B1] {clause} (user msg #1)" in block and f'"{clause}"' not in block, block
+
+
+def test_one_ban_stored_in_two_sections_keeps_each_exception_on_its_own_sections_ban(env):
+    """The block keeps no section headings, so a clause excepted in two sections is listed with each
+    section and its own id, whatever order the bans and exceptions stand in, and each render is the same."""
+    from ttp.coordinator import SCOPED_EXCEPTION
+    from ttp.prompts import restrictions_block
+    p = make(env)
+    clause = "Never merge without review."
+    secs = ["Restrictions", "Restrictions (added 2026-12-01)"]
+    exc = lambda sec, text: "- " + SCOPED_EXCEPTION.format(clause=clause, section=sec) + text
+    texts = ["Exception (user msg #2): reviewed automation may merge.",
+             "Exception (user msg #3): the release check may merge."]
+    after = (f"## {secs[0]}\n1. {clause} (user msg #1)\n\n## {secs[1]}\n1. {clause} (user msg #5)\n\n"
+             f"## Restrictions (added 2026-12-02)\n{exc(secs[0], texts[0])}\n{exc(secs[1], texts[1])}\n")
+    beside = "\n\n".join(f"## {sec}\n{n}. {clause} (user msg #{m})\n{exc(sec, text)}"
+                          for sec, n, m, text in zip(secs, (1, 2), (1, 5), texts)) + "\n"
+    for body in (after, beside):
+        p.charter_path.write_text("# demo\n\n" + body)
+        block = restrictions_block(p)
+        for k, (sec, text) in enumerate(zip(secs, texts), 1):
+            assert f'- [B{k}] "{clause}" ({sec})' in block, block
+            assert f"- Exception to [B{k}], which holds everywhere except inside this scope, where this item wins: {text}" in block
+        assert "[B1] " + clause not in block and "[B2] " + clause not in block, block
+        assert restrictions_block(p) == block
+
+
+def test_rendered_exceptions_keep_precedence_and_bans_keep_every_item_above(env):
+    from ttp.coordinator import SCOPED_EXCEPTION
+    from ttp.prompts import restrictions_block
+    p = make(env)
+    rows = [
+        ("Never start optional work.",
+         "(user msg #1371) Never start optional work. This is a further limit on top of every item above, "
+         "all of which still hold as written.", "Exception (user msg #4): required work may start."),
+        ("Never start variant work.",
+         "(user msg #2334) Never start variant work. This is a further limit on top of every item above: "
+         "all other limits still hold.", "Exception (user msg #5): the base check may start."),
+    ]
+    p.charter_path.write_text("# demo\n\n## Restrictions\n" + "\n".join(
+        f"- {ban}\n- " + SCOPED_EXCEPTION.format(clause=clause, section="Restrictions") + text
+        for clause, ban, text in rows) + "\n")
+    block = restrictions_block(p)
+    assert block.count("every item above") == 2
+    for k, (clause, ban, text) in enumerate(rows, 1):
+        assert f"- {ban}" in block
+        assert (f"- Exception to [B{k}], which holds everywhere except inside this scope, where this item wins: "
+                f"{text}") in block
 
 
 def test_a_multiline_excepted_ban_is_tagged_on_its_own_item():

@@ -381,12 +381,13 @@ def charter_without_placeholders(charter: str) -> str:
 
 def group_exceptions(binding: str) -> str:
     """`binding` with each scoped exception (coordinator.SCOPED_EXCEPTION) printed once, where its first copy
-    stood, as "Exception to [B1], [B2]: <text>": the bans it narrows (one copy was stored per ban) cited by
-    id, once each. A ban is quoted once: its own item takes the id when that item is exactly the clause
-    (and no other ban has that text), else it stands in a list under the one line that says what an
-    exception means. Every other item is left as it is."""
+    stood, as "Exception to [B1], [B2]" followed by its stored precedence and text: the bans it narrows (one
+    copy was stored per ban) cited by id, once each. A ban is quoted once: its own item (after its bullet or
+    number) takes the id when that item is exactly the clause and the clause is excepted in one section only,
+    since the block keeps no section headings to tell copies apart; else it stands in a list, with its
+    section, under the one line that says what an id means. Every other item is left as it is."""
     from .coordinator import SCOPED_EXCEPTION
-    from .restriction_source import bare, split_items
+    from .restriction_source import _BULLET_RE, bare, split_items
     head, tail = SCOPED_EXCEPTION.split("{clause}")[0], SCOPED_EXCEPTION.split("{section}")[1]
     form = re.compile(r"(\s*[-*+]\s+)" + re.escape(head) + r"(.*?)\" \((.*?)" + re.escape(tail) + r"(.*)", re.S)
     items = ["\n".join(it) for it in split_items(binding)]
@@ -397,12 +398,14 @@ def group_exceptions(binding: str) -> str:
     for m in parsed:
         if m:
             ids.setdefault((m[2], m[3]), f"[B{len(ids) + 1}]")
+    marker = [(b.end() if (b := _BULLET_RE.match(it)) else 0) for it in items]
+    text = [" ".join(bare(it[at:]).split()) for it, at in zip(items, marker)]
     legend = []
     for (clause, sec), i in ids.items():
-        own = [k for k, (it, m) in enumerate(zip(items, parsed)) if not m
-               and " ".join(bare(re.sub(r"^\s*(?:[-*+]\s+)?", "", it)).split()) == clause]
+        own = [k for k, m in enumerate(parsed) if not m and text[k] == clause]
         if len(own) == 1 and sum(c == clause for c, _ in ids) == 1:
-            items[own[0]] = re.sub(r"^(\s*(?:[-*+]\s+)?)", lambda b: f"{b[1]}{i} ", items[own[0]], count=1)
+            k = own[0]
+            items[k] = f"{items[k][:marker[k]]}{i} {items[k][marker[k]:]}"
         else:
             legend.append(f"- {i} \"{clause}\" ({sec})")
     out, done = [], set()
@@ -412,9 +415,9 @@ def group_exceptions(binding: str) -> str:
         elif m[4] not in done:
             done.add(m[4])
             cited = dict.fromkeys(ids[x[2], x[3]] for x in parsed if x and x[4] == m[4])
-            out.append(f"{m[1]}Exception to {', '.join(cited)}: {m[4]}")
-    return "\n".join(["A ban marked [Bn] (on its own item, or listed here) holds everywhere except inside the scope of "
-                      "an exception that cites its id, where that exception wins:", *legend, *out])
+            out.append(f"{m[1]}Exception to {', '.join(cited)}{tail[1:]}{m[4]}")
+    return "\n".join(["A ban marked [Bn] (on its own item, or listed here) is narrowed only by an exception "
+                      "that cites its id:", *legend, *out])
 
 
 def restrictions_block(p: Project, advisory: bool = True) -> str:

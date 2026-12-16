@@ -9714,10 +9714,14 @@ def _charter_update(p: Project, section: str, text: str, quote: str, replaces: s
             restriction_source.cited_span(body, *h, _items(body), rec) for h in hits)
         if len(hits) != 1:
             near = _closest_items(sections, quote) if not hits else []
+            rendered = re.match(r"\s*(?:" + _BULLET + r")?Exception to \[B\d+\](?:, \[B\d+\])*"
+                                + re.escape(SCOPED_EXCEPTION.split("{section}")[1][1:]), quote)
             raise ValueError(f"charter_update: `quote` matches {len(hits)} times in {names[t]!r}; quote the exact "
                              f"text of one item, long enough to be unique there"
                              + ("; closest: " + "; ".join(f"\"{clip(i, 800)}\" (section {n!r})" for i, n in near)
-                                + ": resend one of them exactly as `quote`, with its section" if near else ""))
+                                + ": resend one of them exactly as `quote`, with its section" if near else "")
+                             + ("; a rendered exception is stored once per ban: quote its stored exception text "
+                                "or the ban it narrows instead" if rendered else ""))
         s, e = hits[0]
         if names[t].lower().startswith("restriction"):
             s, e = restriction_source.whole_item(body, s, e, _items(body))

@@ -2754,6 +2754,32 @@ def test_a_rendered_ban_id_quote_is_normalized_before_agent_mode_conflict_checks
     assert "Never merge without approval." in p.charter_path.read_text()
 
 
+def test_charter_quote_accepts_a_rendered_numbered_ban_and_guides_a_rendered_exception_quote(env):
+    p = make(env)
+    from ttp import coordinator as coord
+    from ttp.prompts import restrictions_block
+    p.charter_path.write_text("# demo\n\n## Restrictions\n1. Never push to main. (user msg #1)\n- "
+                              + coord.SCOPED_EXCEPTION.format(clause="Never push to main.", section="Restrictions")
+                              + "Exception (user msg #1): automation may push.\n")
+    rendered = next(line for line in restrictions_block(p).splitlines() if line.startswith("1. [B"))
+    act = {"type": "charter_update", "section": "Restrictions",
+           "quote": rendered, "text": "Never push to main without review.",
+           "source": {"origin": "gate"}, "over": "the user ended the old rule"}
+    assert coord.apply(p, [act], turn=1) == []
+    assert "Never push to main without review. (origin: harness gate)" in p.charter_path.read_text()
+
+    original = ("# demo\n\n## Restrictions\n- Never push to main. (user msg #1)\n- "
+                + coord.SCOPED_EXCEPTION.format(clause="Never push to main.", section="Restrictions")
+                + "Exception (user msg #2): automation may push.\n")
+    p.charter_path.write_text(original)
+    rendered_exception = next(line for line in restrictions_block(p).splitlines()
+                              if line.startswith("- Exception to [B1],"))
+    err = coord.apply(p, [{"type": "charter_update", "section": "Restrictions",
+                           "quote": rendered_exception, "text": "Replacement."}], turn=2, user_turn=True)
+    assert len(err) == 1 and "rendered exception" in err[0] and "stored exception" in err[0], err
+    assert p.charter_path.read_text() == original
+
+
 def test_charter_item_quote_hits_take_one_item_and_nothing_across_items():
     from ttp.coordinator import _item_quote_hits, _quote_hits
     body = ("- Never push to main.\n- Keep content generic.\n- Never push to main.\n"
