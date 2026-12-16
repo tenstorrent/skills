@@ -1,9 +1,9 @@
-"""The account's local leak-pattern file, which checks and `ttp sandbox` pass on by path.
+"""The account's local leak-pattern file, which checks pass on by path.
 
 A repository's leak test reads setup-specific patterns (internal domains, host names, user names) from a
 file outside the repository: $TTP_LEAK_PATTERNS_FILE, else $XDG_CONFIG_HOME/tt-project/leak-patterns.txt
 (default ~/.config/tt-project/leak-patterns.txt). A check or test run may give its commands another HOME,
-where that file is missing and the test skips; check_env (push) and `ttp sandbox` set the variable to the
+where that file is missing and the test skips; check_env (push) sets the variable to the
 file found from the invoking account's own home, so the test runs. Only the path goes on: the file is never
 printed, copied or sent to another host (a check run elsewhere gets only its own `env`).
 

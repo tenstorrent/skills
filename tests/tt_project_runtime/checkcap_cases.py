@@ -903,7 +903,7 @@ def test_test_slots_project_config_can_only_lower_the_host_limits(env, monkeypat
     assert testslots.sizes({"checks": {"test_pool": 0}}) == (16, 8), "a project cannot turn the host's pool off"
     got = testslots.worker_env({"checks": {"test_run_max": 3}})
     assert {k: got[k] for k in ("PYTEST_XDIST_AUTO_NUM_WORKERS", "TTP_TEST_SLOTS")} == {
-        "PYTEST_XDIST_AUTO_NUM_WORKERS": "1", "TTP_TEST_SLOTS": "3"}, "a bare -n auto: one worker; more through clip or sandbox"
+        "PYTEST_XDIST_AUTO_NUM_WORKERS": "1", "TTP_TEST_SLOTS": "3"}, "a bare -n auto: one worker; more through clip"
     assert got["CMAKE_BUILD_PARALLEL_LEVEL"] == "8", "the build pool keeps its own limits"
 
 
@@ -1438,7 +1438,7 @@ def test_a_pytest_n_above_the_budget_is_lowered_with_a_line_saying_so_and_refuse
     assert "lowered to -n 3" in r.stderr and r.returncode == 0
     monkeypatch.setenv("TTP_TEST_SLOTS", "4")
     assert "budget of 4" in hook.too_many_workers("python3 -m pytest -n 16 tests/a.py")
-    assert hook.too_many_workers("ttp clip -- ttp sandbox -- pytest -n 4 tests/a.py") is None
+    assert hook.too_many_workers("ttp clip -- pytest -n 4 tests/a.py") is None
     assert hook.too_many_workers("pytest -n auto tests/a.py") is None, "a bare -n auto starts one worker"
     assert hook.too_many_workers("ttp checks -- 'pytest -n 16 tests/a.py'") is None, "ttp checks lowers it"
     assert hook.too_many_workers("head -n 50 f && sort -n 99 g") is None
@@ -1448,15 +1448,15 @@ def test_a_pytest_n_above_the_budget_is_lowered_with_a_line_saying_so_and_refuse
 
 @pytest.mark.parametrize("cmd", ["pytest -n 4 tests/a.py", "cd x && python3 -m pytest -n4 tests",
                                  "ttp detach --remote h t -- pytest --numprocesses=3 tests",
-                                 "ttp clip -- true; pytest -n 2 t",
+                                 "ttp clip -- true; pytest -n 2 t", "ttp sandbox -- pytest -n 4 t",
                                  "pytest -n $TTP_TEST_SLOTS tests", 'pytest -n "${TTP_TEST_SLOTS}" t',
                                  "python3 -m pytest -n$(nproc) t", "pytest --numprocesses=$N t",
                                  "ttp clip -- true; pytest -n `nproc` t"])
-def test_a_workers_pytest_n_outside_clip_or_sandbox_is_refused_as_it_holds_no_host_test_slots(env, monkeypatch, cmd):
+def test_a_workers_pytest_n_outside_clip_is_refused_as_it_holds_no_host_test_slots(env, monkeypatch, cmd):
     from ttp import hook, testslots
     monkeypatch.setenv("TTP_TEST_SLOTS", "4")
     assert "holds none of this shared host's test slots" in (hook.too_many_workers(cmd) or "")
-    for ok in ("pytest tests/a.py", "pytest -n 1 tests", "pytest -n 0 t", "ttp sandbox -- pytest -n 4 t",
+    for ok in ("pytest tests/a.py", "pytest -n 1 tests", "pytest -n 0 t",
                "ttp clip -- pytest -n 4 t", "ttp detach t -- ttp clip -- pytest -n 4 t",
                "ttp detach t -- pytest --numprocesses=3 tests", "ttp detach --lock a t -- pytest -n 4 t",
                "ttp clip -- ttp sandbox -- pytest -n $TTP_TEST_SLOTS t", "head -n $N f", "nice -n $N pytest t"):
@@ -1465,23 +1465,23 @@ def test_a_workers_pytest_n_outside_clip_or_sandbox_is_refused_as_it_holds_no_ho
     assert hook.too_many_workers(cmd) is None, "inside a run that holds slots (a check) it runs on them"
 
 
-def test_ttp_detach_runs_a_workers_pytest_n_job_under_ttp_sandbox_so_it_takes_host_test_slots(env, tmp_path,
-                                                                                             monkeypatch):
+def test_ttp_detach_runs_a_workers_pytest_n_job_under_ttp_clip_so_it_takes_host_test_slots(env, tmp_path,
+                                                                                         monkeypatch):
     from ttp import checkcap, cli, detach, push, testslots
     job, ttp = ["python3", "-m", "pytest", "-n", "4", "t"], ["ttp"]
     for k in (testslots.SLOTS_ENV, testslots.HELD_ENV, checkcap.HELD_ENV, "TTP_PROJECT", "TTP_PIDNS"):
         monkeypatch.delenv(k, raising=False)
     assert testslots.detach_argv(job, ttp) == job, "outside a worker run: no budget, as it is"
     monkeypatch.setenv(testslots.SLOTS_ENV, "4")
-    assert testslots.detach_argv(job, ttp) == ["ttp", "sandbox", "--", *job]
-    assert testslots.detach_argv(["env", "A=1", *job], ttp)[:3] == ["ttp", "sandbox", "--"]
-    for same in (["ttp", "clip", "--", *job], ["ttp", "sandbox", "--", *job], ["pytest", "t"],
+    assert testslots.detach_argv(job, ttp) == ["ttp", "clip", "--", *job]
+    assert testslots.detach_argv(["env", "A=1", *job], ttp)[:3] == ["ttp", "clip", "--"]
+    for same in (["ttp", "clip", "--", *job], ["pytest", "t"],
                  ["pytest", "-n", "auto", "t"], ["make", "-j", "4"]):
         assert testslots.detach_argv(same, ttp) == same, same
     monkeypatch.setenv(testslots.HELD_ENV, "4")
     assert testslots.detach_argv(job, ttp) == job, "a run that holds slots (a check) runs on them"
     monkeypatch.delenv(testslots.HELD_ENV)
-    # `ttp detach` itself: the job it starts (and records for a relaunch) runs its pytest under `ttp sandbox`
+    # `ttp detach` itself: the job it starts (and records for a relaunch) runs its pytest under `ttp clip`
     run = tmp_path / "run"
     run.mkdir()
     monkeypatch.setenv("TTP_RUN_DIR", str(run))
@@ -1495,11 +1495,49 @@ def test_ttp_detach_runs_a_workers_pytest_n_job_under_ttp_sandbox_so_it_takes_ho
             cli.main(["detach", name, "--", *argv])
         except SystemExit as e:
             assert not e.code, e
-    assert started["tests"][-len(job) - 2:] == ["sandbox", "--", *job], started
+    assert started["tests"][-len(job) - 2:] == ["clip", "--", *job], started
     assert Path(started["tests"][-len(job) - 3]).name == "ttp", started
     assert started["plain"] == ["sh", "-c", "exit 0"], "a job with no pytest -n is left as it is"
     rows = {j["name"]: j["argv"] for j in json.loads((run / "detached.json").read_text())}
     assert rows["tests"] == started["tests"], rows
+
+
+def test_ttp_detach_refuses_a_code_tasks_pytest_of_the_whole_required_files_and_points_to_ttp_checks(
+        env, tmp_path, monkeypatch, capsys):
+    from ttp import cli, detach, testslots
+    req = ["tests/test_a.py", "tests/test_b.py"]
+    whole = testslots.whole_suite
+    assert whole("python3 -m pytest -q tests/test_a.py tests/test_b.py", req) == req
+    assert whole("pytest ./tests/test_a.py", req) == ["tests/test_a.py"]
+    for fine in ("pytest tests/test_a.py -k one", "pytest tests/test_a.py::test_one", "pytest tests/test_c.py",
+                 "pytest -k 'x or y' tests/test_a.py", "ls tests/test_a.py", "cat tests/test_b.py | wc -l"):
+        assert whole(fine, req) == [], fine
+    p = make(env)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/test_a.py tests/test_b.py"])
+    for f in req:
+        (p.root / f).parent.mkdir(parents=True, exist_ok=True)
+        (p.root / f).write_text("x = 1\n")
+    subprocess.run(["git", "-C", str(p.root), "add", *req], check=True)
+    subprocess.run(["git", "-C", str(p.root), "commit", "-q", "-m", "tree"], check=True)
+    run = tmp_path / "run"
+    run.mkdir()
+    for k, v in (("TTP_PROJECT", str(p.base)), ("TTP_RUN_DIR", str(run)), ("TTP_TASK_KIND", "code")):
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(detach, "foreign_pidns", lambda: False)
+    started = []
+    monkeypatch.setattr(detach, "start", lambda rc, log, argv, *a, **k: started.append(argv) or 0)
+
+    def go(name, *argv):
+        try:
+            cli.main(["detach", name, "--", *argv])
+        except SystemExit as e:
+            return e.code
+    assert go("whole", "python3", "-m", "pytest", "-q", *req) and not started
+    said = capsys.readouterr().err
+    assert "tests/test_a.py" in said and "`ttp checks`" in said and "no -k or node id" in said, said
+    assert not go("picked", "python3", "-m", "pytest", "-q", "tests/test_a.py", "-k", "one") and len(started) == 1
+    monkeypatch.setenv("TTP_TASK_KIND", "question")
+    assert not go("other", "python3", "-m", "pytest", "-q", *req) and len(started) == 2, "only a code task's run"
 
 
 def test_asked_reads_a_pytest_runs_worker_count(env):
@@ -1587,8 +1625,7 @@ while not Path(os.environ["FAKE_STOP"]).exists():
 """
 
 
-@pytest.mark.parametrize("wrapper", [["sandbox", "--"], ["clip", "--"]])
-def test_a_workers_own_pytest_holds_its_slots_until_the_test_process_ends_or_is_killed(env, tmp_path, monkeypatch, wrapper):
+def test_a_workers_own_pytest_holds_its_slots_until_the_test_process_ends_or_is_killed(env, tmp_path, monkeypatch):
     import signal
     from ttp import locks, testslots
     _direct_env(monkeypatch, pool=4, share=3)
@@ -1606,7 +1643,7 @@ def test_a_workers_own_pytest_holds_its_slots_until_the_test_process_ends_or_is_
     for end in ("exit", "kill"):
         for f in (out, stop):
             f.unlink(missing_ok=True)
-        proc = subprocess.Popen([sys.executable, "-m", "ttp", *wrapper, "pytest", "-n", "8", "tests"], env=run_env,
+        proc = subprocess.Popen([sys.executable, "-m", "ttp", "clip", "--", "pytest", "-n", "8", "tests"], env=run_env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             if not _wait_for(lambda: out.exists() or proc.poll() is not None) \

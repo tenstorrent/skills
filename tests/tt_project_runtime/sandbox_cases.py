@@ -4,13 +4,17 @@
 from __future__ import annotations
 
 
-def test_ttp_sandbox_under_timeout_ends_on_sigterm(tmp_path, monkeypatch, capsys):
-    """`timeout N ttp sandbox -- <cmd>`: the TERM to ttp sandbox is passed on to the command."""
+def test_ttp_sandbox_is_a_plain_pass_through_that_keeps_the_commands_exit_code(tmp_path):
     runtime = pathlib.Path(__import__("ttp").__file__).resolve().parent.parent
-    start = time.time()
-    r = subprocess.run(["timeout", "2", sys.executable, "-m", "ttp", "sandbox", "--", "sh", "-c", "sleep 60 & sleep 60"],
-                       env={**os.environ, "PYTHONPATH": str(runtime)}, timeout=60)
-    assert r.returncode == 124 and time.time() - start < 20
+    env = {**os.environ, "PYTHONPATH": str(runtime)}
+
+    def sandbox(*cmd):
+        return subprocess.run([sys.executable, "-m", "ttp", "sandbox", "--", *cmd], env=env, capture_output=True,
+                              text=True, timeout=60)
+    ran = sandbox("sh", "-c", "echo ran; exit 7")
+    assert (ran.returncode, ran.stdout) == (7, "ran\n")
+    gone = sandbox("no-such-program-ttp")
+    assert gone.returncode == 127 and "no-such-program-ttp" in gone.stderr, gone.stderr
 
 
 def test_the_tool_hook_sees_the_command_inside_ttp_sandbox():
@@ -131,15 +135,14 @@ def test_drop_xdist_takes_out_worker_options_only_where_xdist_is_missing(tmp_pat
     assert testslots.drop_xdist([script, "-n", "2", "t.py"])[0] == [script, "t.py"]
 
 
-@pytest.mark.parametrize("tool", ["sandbox", "clip"])
-def test_ttp_sandbox_and_clip_run_pytest_without_n_where_xdist_is_missing(tmp_path, tool):
+def test_ttp_clip_runs_pytest_without_n_where_xdist_is_missing(tmp_path):
     runtime = pathlib.Path(__import__("ttp").__file__).resolve().parent.parent
     env = {**os.environ, "PYTHONPATH": str(runtime)}
     for var in ("TTP_RUN_DIR", "TTP_TEST_SLOTS"):   # outside a worker's run: no host test slots taken
         env.pop(var, None)
     for rc, args in ((3, "-m pytest -q t.py"), (0, "-m pytest -q -n 4 t.py")):
         py = _fake_xdist_python(tmp_path, rc)
-        r = subprocess.run([sys.executable, "-m", "ttp", tool, "--", py, "-m", "pytest", "-q", "-n", "4", "t.py"],
+        r = subprocess.run([sys.executable, "-m", "ttp", "clip", "--", py, "-m", "pytest", "-q", "-n", "4", "t.py"],
                            env=env, capture_output=True, text=True, timeout=120)
         assert r.returncode == 0 and f"ARGS: {args}" in r.stdout, (r.stdout, r.stderr)
         assert ("dropped -n 4" in r.stdout + r.stderr) is (rc == 3), (r.stdout, r.stderr)

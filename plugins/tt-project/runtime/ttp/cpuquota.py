@@ -4,7 +4,7 @@
 
 nice and ionice do not protect a live service in another cgroup: cgroup v2 splits CPU between slices
 by cpu.weight, so a suite niced to 19 in user.slice still takes its slice's share from a service in
-system.slice. This runs every check command (testslots.low_priority) and every `ttp sandbox` test run
+system.slice. This runs every check command and every `ttp clip` test run (testslots.low_priority)
 inside a group with a hard CPU limit: a systemd --user scope with CPUQuota, else the delegated cgroup v2
 directory checks.cpu_cgroup names (a child group per run, with cpu.max).
 
@@ -36,7 +36,7 @@ import tempfile
 import time
 from pathlib import Path
 
-GROUP_ENV = "TTP_CPU_GROUP"   # set inside a group: a nested check or sandbox adds none
+GROUP_ENV = "TTP_CPU_GROUP"   # set inside a group: a nested check or clip adds none
 PROBE_S, PROBE_MIN_S, PROBE_TIMEOUT_S = 30.0, 1.0, 20.0
 PERIOD_US = 100_000           # cpu.max's period
 CGROUP_ROOT = Path("/sys/fs/cgroup")

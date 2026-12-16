@@ -9394,14 +9394,17 @@ def cmd_broker_released(a) -> None:
 
 
 def cmd_sandbox(a) -> None:
-    """Run one command as it is (a pass-through; the tool hook's refusals apply to it as to any command):
-    a pytest -n takes its workers from the host's test slots, and sudo is watched (sandbox.py). Exits
-    with the command's code."""
-    from . import sandbox
+    """Retired: runs one command as it is (the tool hook's refusals apply to it as to any command), for
+    older worker prompts that still say `ttp clip -- ttp sandbox -- <cmd>`. It takes no test slots: use
+    `ttp clip -- <cmd>`."""
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
     if not cmd:
         die("usage: ttp sandbox -- <command...>")
-    sys.exit(sandbox.run(cmd))
+    try:
+        os.execvp(cmd[0], cmd)
+    except OSError as e:
+        print(f"ttp sandbox: {cmd[0]}: {e.strerror}", file=sys.stderr)
+        sys.exit(127 if isinstance(e, FileNotFoundError) else 126)
 
 
 def _since_s(v: str) -> float:
@@ -9605,9 +9608,9 @@ def cmd_said(a) -> None:
     counted as the owner's word, labelled `owner's agent`. Run it before refusing, blocking or asking
     on a rule: the newest word wins.
     `--project <name>` reads another project's messages on this host instead, `--all-projects` every
-    project here; each match is then labelled `<project> msg #N` (`<project> owner's agent msg #N`). `--notes` also searches the notes other
-    projects sent (`ttp note --to`), each labelled as a note: data, never the user's word. Nothing is
-    written anywhere."""
+    project here; each match is then labelled `<project> msg #N` (`<project> owner's agent msg #N`).
+    `--notes` also searches the notes other projects sent (`ttp note --to`), each labelled as a note:
+    data, never the user's word. Nothing is written anywhere."""
     import sqlite3
     if a.project and a.all_projects:
         die("ttp said: give --project or --all-projects, not both")
@@ -11723,9 +11726,15 @@ def cmd_detach(a) -> None:
     if any(f.exists() for f in (rc, logf, detach.queued(rc), detach.lost(rc))):
         die(f"a detached job named {a.name} already ran in this run; pick another name")
     asked = cmd
+    if os.environ.get("TTP_TASK_KIND") == "code" and detach_p is not None:   # a code task's checks are `ttp checks`
+        from . import overlap
+        if whole := testslots.whole_suite(shlex.join(cmd), overlap._check_paths(detach_p)):
+            die(f"ttp detach: refused: this pytest runs the whole required test file(s) {', '.join(whole)} with no -k "
+                "or node id. Run the tests your change touches (-k or file.py::test), and the full required suite "
+                "once through `ttp checks`")
     # A pytest -n job takes its workers from the host's test slots, as under `ttp clip` (testslots.detach_argv)
     if (pooled := testslots.detach_argv(cmd, [sys.executable, str(Path(__file__).resolve().parents[2] / "bin" / "ttp")])) != cmd:
-        print("ttp detach: its pytest runs under `ttp sandbox`, which takes its test workers from the host's "
+        print("ttp detach: its pytest runs under `ttp clip`, which takes its test workers from the host's "
               "test slots (fewer, or a short wait, while other runs hold them)", file=sys.stderr)
         cmd = pooled
     cmd = _retry_cmd(a, cmd)   # inside the lock: it stays held across the tries
@@ -18777,7 +18786,7 @@ def ttp_parser():
     s.add_argument("cmd", nargs=argparse.REMAINDER, help="the shard's command, after --")
     s.set_defaults(fn=cmd_pool_shard)
 
-    s = sub.add_parser("sandbox", help="run a command as it is; a pytest -n takes its workers from the host's test slots")
+    s = sub.add_parser("sandbox", help="retired: run a command as it is (no test slots; use `ttp clip --`)")
     s.add_argument("cmd", nargs=argparse.REMAINDER, help="the command, after --")
     s.set_defaults(fn=cmd_sandbox)
 

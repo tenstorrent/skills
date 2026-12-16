@@ -10106,30 +10106,6 @@ def test_check_env_carries_the_leak_pattern_file_by_path_only_when_one_exists(en
         assert "TTP_LEAK_PATTERNS_FILE" not in push.check_env("checks", run_dir=run)
 
 
-def test_ttp_sandbox_passes_the_leak_pattern_file_by_path(env, tmp_path, monkeypatch):
-    """`ttp sandbox -- <cmd>` gives the command the account's leak-pattern file by path, and none
-    without one; its own environment stays as it was."""
-    from ttp import sandbox
-    seen = []
-
-    def popen(argv, env=None, **_kw):   # the command starts as a child: the host is compared after it
-        seen.append(env.get("TTP_LEAK_PATTERNS_FILE"))
-        raise FileNotFoundError(2, "stub")
-
-    def execvp(*_a, **_k):
-        # A regression to os.execvp would exec the real command and replace this test process, so the
-        # suite would end 0 and the drop of the env (and the leak-pattern file) would never be seen.
-        raise AssertionError("sandbox.run used os.execvp: the leak-pattern env is dropped")
-
-    monkeypatch.setattr(sandbox.subprocess, "Popen", popen)
-    monkeypatch.setattr(sandbox.os, "execvp", execvp)
-    f, marker = _leak_file(tmp_path, monkeypatch)
-    assert sandbox.run(["true"]) == 127
-    f.unlink()
-    assert sandbox.run(["true"]) == 127
-    assert seen == [str(f), None] and "TTP_LEAK_PATTERNS_FILE" not in os.environ
-
-
 def test_a_pass_records_a_hash_of_the_leak_pattern_file_never_its_text(env, tmp_path, monkeypatch):
     """A pass's environment key holds the pattern file's hash when there is one, so a pass from before
     the file existed or changed is not reused; without the file the key is as before."""

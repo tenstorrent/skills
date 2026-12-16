@@ -1616,7 +1616,7 @@ the parent's work; it is excluded when the repository lacks that head or the hea
 branch. Every test file the change adds or changes is held out, and only the
 held-out tests are scanned. Then it validates each test the change adds: it runs them, with the
 head's test files in place, on a copy of the base (each must fail) and of the landed head (each must
-pass all 3 runs), inside `ttp sandbox`, and keeps only those fail-to-pass tests; a task with none is
+pass all 3 runs), and keeps only those fail-to-pass tests; a task with none is
 excluded with the reason. The runs name only the held-out tests' paths (a test file by its name, a case
 file its top directory), so a broken test module elsewhere in the tree is never collected. A run on the
 head that runs none of them (pytest exit 2 to 5, or none collected or run) is a broken command or
@@ -3305,16 +3305,16 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
 - Local leak patterns: when the account has a leak-pattern file (`TTP_LEAK_PATTERNS_FILE`, else
   `$XDG_CONFIG_HOME/tt-project/leak-patterns.txt`, `~/.config/tt-project/leak-patterns.txt`, or
   that file under the account's home from the password database when HOME is a temp one), local
-  checks and `ttp sandbox -- <cmd>` get `TTP_LEAK_PATTERNS_FILE` set to its absolute path, so a
+  checks get `TTP_LEAK_PATTERNS_FILE` set to its absolute path, so a
   test that runs under a temp HOME (this repository's suite gives every test one) still reads it.
   Only the path is passed: the file is never printed, logged, copied into a worktree or sent to
   another host, so a check on another host (`host`) skips such a test. To gate pushes on it
   wherever the other checks run, add a check pinned to this host (`"host": "local"`) that runs only
   that test. A pass's `env_id` holds a hash of the file (never its text): a pass from before the
   file existed or changed is not reused.
-- sudo in test suites: each command `ttp checks` runs and `ttp sandbox -- <cmd>` get a `sudo` wrapper
+- sudo in test suites: each command `ttp checks` runs gets a `sudo` wrapper
   first on PATH. By default it records each call (time, run, command line) and runs the real sudo
-  unchanged; when the suite ends or hits its time limit, the check's log (or `ttp sandbox`'s stderr) lists
+  unchanged; when the suite ends or hits its time limit, the check's log lists
   the calls and any root process started through them that still runs (a `timeout N sudo cmd` whose sudo
   was killed orphans its root child, which the suite's user cannot end), and the project gets one
   observation. This never fails a check. `checks.refuse_sudo: true` (default false; per project:
@@ -3714,9 +3714,10 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   line and checks.json (`fallback_lane`) name the lane and the pause; off, or with the fallback paused or
   unable to serve, the run waits on the pause (exit 75), never fails. A pytest `-n N` above
   the grant is lowered with a line saying so. A worker's own pytest with more than one worker takes slots of the
-  same pool through `ttp clip` or `ttp sandbox` (at most TTP_TEST_SLOTS; fewer, or a wait of up to 4 minutes
+  same pool through `ttp clip` (at most TTP_TEST_SLOTS; fewer, or a wait of up to 4 minutes
   then one worker, while other runs hold them), held by the test process until it ends or dies; its `-n N`
-  outside both, or above TTP_TEST_SLOTS, is refused, and a bare `-n auto` starts one worker. Builds
+  outside it, or above TTP_TEST_SLOTS, is refused, and a bare `-n auto` starts one worker. A code task's `ttp detach` of a pytest that names the
+  whole required test files with no -k or node id is refused with a pointer to `ttp checks`. Builds
   (make, ninja, `cmake --build`) take slots of a second host pool of the same size, the build pool (`checks.build_pool`,
   `checks.build_run_max`, `checks.build_project_max`; 0 pool turns it off), so a long build never takes a test slot: workers
   get one run's share as MAKEFLAGS=-j<k> and CMAKE_BUILD_PARALLEL_LEVEL=<k>, and `ttp clip` of a build holds k build

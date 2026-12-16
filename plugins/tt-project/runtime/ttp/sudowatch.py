@@ -1,14 +1,14 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""sudo in test suites: a wrapper first on PATH for each command `ttp checks` runs (cli._run_check) and
-for `ttp sandbox -- <cmd>` (sandbox.run). Nothing else gets it: worker and coordinator commands outside
-a suite call sudo as they always do.
+"""sudo in test suites: a wrapper first on PATH for each command `ttp checks` runs (cli._run_check).
+Nothing else gets it: worker and coordinator commands
+outside a suite call sudo as they always do.
 
 By default the wrapper records each call (time, the wrapper's pid, which becomes sudo's, the run and
 the command line) and then runs the real sudo unchanged. When the suite ends, or is ended at its time
 limit, `report` lists the root processes started through it that still run: a sudo whose caller was
 killed (`timeout N sudo cmd`) leaves its root child orphaned, and the suite's user cannot end it. The
-lines go in the checks output (or `ttp sandbox`'s stderr) and once as a queued observation for the
+lines go in the checks output and once as a queued observation for the
 project; the report never fails a check or a head.
 
 `checks.refuse_sudo: true` (default false) turns the wrapper into a refusal for that project's suites:

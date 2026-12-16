@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A test run the harness starts never changes the host's real crontab, systemd user units or power state.
 
-Every check `ttp checks` and the push queue run (push.check_env), every `ttp sandbox` command and the
+Every check `ttp checks` and the push queue run (push.check_env) and the
 plugin's own test sessions (tests/conftest.py) get three things, with no namespace or sandbox:
 
 - Stand-ins first on PATH (hostshim.py) for crontab, systemctl, loginctl, at, atq, atrm, batch,

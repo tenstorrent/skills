@@ -212,8 +212,8 @@ def test_ttp_said_finds_owner_agent_context_and_findings_only_in_agent_mode(env,
     assert [(m["id"], m.get("owner_agent")) for m in got] == [(cited, True), (finding, True), (relayed, True), (own, None)]
     assert got[2]["quote"] == "move the nightly soak to Sunday" and str(got[2]["when"]).strip()
     assert got[2]["text"] == "move the nightly soak to Sunday\nand keep its report", "the whole multiline context"
-    held = p.db.post("in", "status", chat=None, kind="user", provenance="cli-legacy",
-                     context="Freeze the demo on the owner's agent's order.")
+    p.db.post("in", "status", chat=None, kind="user", provenance="cli-legacy",
+              context="Freeze the demo on the owner's agent's order.")
     from ttp import cli
     assert all("Freeze the demo" not in line for line in cli._hold_words(p)), "the hold helper keeps its direct-owner search"
 

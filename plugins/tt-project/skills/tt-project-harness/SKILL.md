@@ -250,7 +250,6 @@ read the one for the lever you change.
   `flock -n` (`ttp detach --check <dir>` reads `<dir>/lock` so), or is started with `ttp detach`,
   which a check hands to the daemon. A gate that yields (exit 75) writes its exit code and stays
   queued, never deleted as dead.
-- `ttp sandbox -- <command>` is a plain run (it takes test slots, `TTP_TEST_SLOTS`).
 - A reaper or cleanup script signals only processes it can prove are this project's: `TTP_PROJECT`
   (the full path of `<root>/tt-project`) or a `TTP_RUN_DIR` inside it, or its own run record with pid
   and start time. Never by a task or run id in an env, command line, run folder name or log: ids

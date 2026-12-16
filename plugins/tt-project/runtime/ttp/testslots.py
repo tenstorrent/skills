@@ -32,7 +32,7 @@ off. A project's own checks.test_pool / checks.test_run_max may only lower them.
 budget, then starts with at least that many, so a suite never runs for half an hour on one or two
 workers; with a pool or budget smaller than that it starts with what they can give. Pre-stages, push
 checks and builds keep at least one. A worker's own pytest asking for more than one worker takes slots
-through `ttp clip` or `ttp sandbox` (direct): at most its TTP_TEST_SLOTS, fewer while others hold them,
+through `ttp clip` (direct): at most its TTP_TEST_SLOTS, fewer while others hold them,
 held by the test process itself, so they free when it ends or dies.
 
 One project holds at most project_max() slots at once over all its runs, as per-project lock files
@@ -706,7 +706,7 @@ def build_env(k: int) -> dict[str, str]:
 def worker_env(cfg: dict | None) -> dict[str, str]:
     """A worker's environment: tests and builds it runs directly in its shell start at most one run's share.
     SLOTS_ENV is the most test workers one of its pytest runs may ask for; a run takes them from the host's
-    pool through `ttp clip` or `ttp sandbox` (direct), so a bare `pytest -n auto` starts one (XDIST_ENV 1)."""
+    pool through `ttp clip` (direct), so a bare `pytest -n auto` starts one (XDIST_ENV 1)."""
     s, b = sizes(cfg), sizes(cfg, kind=BUILDS)
     k = min(s[1], project_max(cfg, s)) if s else 0
     return {**({XDIST_ENV: "1", SLOTS_ENV: str(k)} if s else {}), **(build_env(b[1]) if b else {})}
@@ -744,7 +744,7 @@ def asked(cmd: str, share: int) -> int | None:
 
 
 def direct(cmd: str, holder: str, tell: Callable[[str], None]) -> Grant | None:
-    """A worker's own pytest run (`ttp clip`, `ttp sandbox`) takes its test workers from the host's pool,
+    """A worker's own pytest run (`ttp clip`) takes its test workers from the host's pool,
     as a `ttp checks` run does: in a worker run (SLOTS_ENV, its share) not inside a run that holds slots,
     for a pytest asking more than one worker (asked), up to that many, at most the share. With too few
     free it starts with fewer; with none it waits (in line, under the load guard and its project's budget,
@@ -2363,7 +2363,7 @@ def _is_tool(words: list[str], i: int, build: bool) -> bool:
 
 def _runs_tool(words: list[str], i: int) -> bool:
     """Whether word `i` is the command its line runs: only assignments, options, numbers and wrappers
-    (nice, env, timeout, ttp sandbox ...) before it, so `pip install ninja` runs no build."""
+    (nice, env, timeout, ttp clip ...) before it, so `pip install ninja` runs no build."""
     return all(re.match(r"[A-Za-z_]\w*=|-|\d", w) or _base(w) in _WRAPPERS for w in words[:i])
 
 
@@ -2454,11 +2454,11 @@ def _shell_counts(cmd: str) -> list[tuple[int, str]]:
 
 def _pools(seg: list) -> bool:
     """Whether simple command `seg` runs its command under a wrapper that takes host test slots: `ttp clip`,
-    `ttp sandbox`, or a local `ttp detach` (its job runs a pytest -n under `ttp sandbox`: detach_argv);
+    or a local `ttp detach` (its job runs a pytest -n under `ttp clip`: detach_argv);
     a `ttp detach --remote` job runs on another host, so not."""
     words = [w for *_, w in seg]
     for i, (a, b) in enumerate(zip(words, words[1:])):
-        if _base(a) != "ttp" or b not in ("clip", "sandbox", "detach"):
+        if _base(a) != "ttp" or b not in ("clip", "detach"):
             continue
         if b != "detach":
             return True
@@ -2470,23 +2470,38 @@ def _pools(seg: list) -> bool:
 
 def unpooled(cmd: str) -> list[str]:
     """The pytest `-n` values in `cmd` that may start more than one worker (an explicit N above 1, or a
-    value the shell fills in such as `-n $TTP_TEST_SLOTS`) whose command no `ttp clip`, `ttp sandbox` or
+    value the shell fills in such as `-n $TTP_TEST_SLOTS`) whose command no `ttp clip` or
     local `ttp detach` wraps (_pools), so no host test slots are taken for them (direct)."""
     wrapped = [(seg[0][0], seg[-1][1]) for seg in _segments(cmd) if _pools(seg)]
     found = [(start, str(n)) for start, *_, n in _edits(cmd, 1, False)] + _shell_counts(cmd)
     return [v for start, v in sorted(found) if not any(lo <= start <= hi for lo, hi in wrapped)]
 
 
+def whole_suite(cmd: str, required: list[str]) -> list[str]:
+    """The `required` test files (the repo paths the project's check commands name) that a pytest in
+    shell line `cmd` runs whole: named as a file, with no -k and no node id (`file.py::test`) in
+    its command."""
+    out: list[str] = []
+    for seg in _segments(cmd):
+        words = [w for *_, w in seg]
+        if not any(_is_tool(words, i, False) for i in range(len(words))):
+            continue
+        if any(w.startswith("-k") or "::" in w for w in words):
+            continue
+        out += [r for r in required if r.endswith(".py") and os.path.normpath(r) in map(os.path.normpath, words)]
+    return list(dict.fromkeys(out))
+
+
 def detach_argv(argv: list[str], ttp: list[str]) -> list[str]:
-    """A detached job's command `argv` (`ttp detach`) as it runs: under `ttp sandbox --` (`ttp`: the words
+    """A detached job's command `argv` (`ttp detach`) as it runs: under `ttp clip --` (`ttp`: the words
     that start this runtime's ttp) when, in a worker
     run that holds no slots (SLOTS_ENV set, as direct), it runs a pytest that may start more than one
-    worker outside `ttp clip` or `ttp sandbox` (unpooled), so the job takes its test workers from the
+    worker outside `ttp clip` (unpooled), so the job takes its test workers from the
     host's pool for its life (direct), wherever it starts (here, the daemon, a reboot relaunch); else as
     it is."""
     if not checkcap.non_negative_int(os.environ.get(SLOTS_ENV)) or os.environ.get(HELD_ENV) or os.environ.get(checkcap.HELD_ENV):
         return argv
-    return [*ttp, "sandbox", "--", *argv] if unpooled(shlex.join(argv)) else argv
+    return [*ttp, "clip", "--", *argv] if unpooled(shlex.join(argv)) else argv
 
 
 def clamp(cmd: str, k: int) -> str:

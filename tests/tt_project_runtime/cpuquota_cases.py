@@ -66,13 +66,6 @@ def test_check_commands_run_in_the_cpu_group_only_once_a_quota_is_set(env, tmp_p
     assert json.loads(argv[4])["idle"] == 8
     monkeypatch.setenv(cpuquota.GROUP_ENV, "ttp-checks-1")
     assert testslots.low_priority(["pytest"])[0] == "nice", "a command already in a group gets no second one"
-    # a worker's own test run (`ttp sandbox`) too: here no systemd --user answers, so it says so and runs as it is
-    fake, _ = _quota_bin(tmp_path, show_rc=1)
-    run = subprocess.run([sys.executable, "-m", "ttp", "sandbox", "--", "sh", "-c", "echo ran; exit 7"],
-                         env={**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "PYTHONPATH": str(RUNTIME),
-                              cpuquota.GROUP_ENV: ""}, capture_output=True, text=True, timeout=60)
-    assert run.returncode == 7 and run.stdout == "ran\n"
-    assert "no CPU-quota group (no systemd --user manager)" in run.stderr, run.stderr
 
 
 def test_without_systemd_user_or_a_cgroup_the_command_runs_as_today_and_says_why_once(env, tmp_path, monkeypatch):

@@ -186,24 +186,6 @@ def test_a_check_gets_the_sudo_wrapper_and_its_report_never_fails_it(tmp_path, m
     assert rc == 126 and not calls.exists() and "checks.refuse_sudo is on" in log.read_text()
 
 
-def test_ttp_sandbox_reports_the_commands_sudo_on_stderr_and_keeps_its_exit_code(tmp_path, monkeypatch, capfd):
-    from ttp import sandbox, sudowatch
-    path, calls = _sudo_path(tmp_path)
-    monkeypatch.setattr(sudowatch, "processes", lambda: [])
-    monkeypatch.setattr(sudowatch, "observe", lambda lines, key, start=None: False)
-    monkeypatch.setenv("PATH", path)
-    monkeypatch.setenv("TTP_REFUSE_SUDO", "0")
-    # Under `timeout`: a wrapper and a sudo stand-in that run each other would hang here, not fail.
-    assert sandbox.run(["timeout", "20", "sh", "-c", "sudo -n ipmitool sel elist; exit 5"]) == 5
-    assert calls.read_text() == "-n ipmitool sel elist\n"
-    assert "ttp sandbox: sudo: the command called sudo 1 time" in capfd.readouterr().err
-    monkeypatch.setenv("TTP_REFUSE_SUDO", "1")
-    calls.unlink()
-    assert sandbox.run(["timeout", "20", "sh", "-c", "sudo -n ipmitool sel elist"]) == 126 and not calls.exists()
-    assert "checks.refuse_sudo" in capfd.readouterr().err
-    assert sandbox.run(["true"]) == 0 and "sudo" not in capfd.readouterr().err   # no call: nothing said
-
-
 def _with_stand_ins(tmp_path, path, wrapper_first_applied):
     """The sudo wrapper and the host-state stand-ins (hoststate.fake_env) on one PATH, applied in either order."""
     from ttp import hoststate, sudowatch
