@@ -28,6 +28,9 @@ def test_own_suite_classifies_only_pytest_that_could_run_pooled():
     assert not ownsuite.is_suite("make build")
     assert ownsuite.is_suite("python3 -m pytest -q tests/tt_project_runtime/devq_cases.py")   # a tests path is no device word
     assert not ownsuite.is_suite("python3 -m pytest tests/ttnn/unit_tests/operations/test_matmul.py")   # a device folder
+    assert ownsuite.is_suite("python3 -m pytest -q tests/ -k 'device_lock or bench_gate'")   # a -k picks tests
+    assert ownsuite.is_suite("python3 -m pytest -q -m device_mock tests/")
+    assert not ownsuite.is_suite("python3 -m pytest -q -k device_lock --device-id 0")
     assert not ownsuite.is_suite("pytest -q tests/tt_metal/test_kernels.py -k add")
 
 
