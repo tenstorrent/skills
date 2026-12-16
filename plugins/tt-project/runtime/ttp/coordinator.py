@@ -4321,7 +4321,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                                      default_end=a.get("permanent") is not True, applies_to=a.get("applies_to"))
                 if (a.get("memory_kind") or "") == "restriction":
                     notes.append(_tell_running_workers(p, f"New binding restriction: {a['text'].strip()}", key,
-                                                       messages if user_turn else ()))
+                                                       messages if user_turn else (), scoped=added.stem))
                 if a["text"].lstrip().startswith(CORRECTION_PREFIX) and not correction.remember(db, added.stem,
                                                                                                 a["text"].strip()):
                     notes.append(f"memory_add: [{added.stem}] names no corrected value: write it as '<right>, not "
@@ -6652,11 +6652,13 @@ def _hours_or_none(a: dict, key: str) -> float | None:
     return hours
 
 
-def _tell_running_workers(p: Project, text: str, key: str | None = None, msgs=()) -> str:
+def _tell_running_workers(p: Project, text: str, key: str | None = None, msgs=(), scoped: str | None = None) -> str:
     """A new restriction binds work already in flight, not only work started later: it goes to
     every running worker's update file, which the worker receives mid-run, with the user's words of
-    `msgs`; logged (userorder.fan_out). Returns its note."""
-    return _fan(p, text, msgs=msgs, everyone=True, key=key)
+    `msgs`; logged (userorder.fan_out). `scoped`: the name of the memory entry it carries; a worker whose task
+    it does not apply to (applies_to) gets its pointer line. Returns its note."""
+    entry = next((e for e in p._memory_entries() if e["name"] == scoped), None) if scoped else None
+    return _fan(p, text, msgs=msgs, everyone=True, key=key, scoped=entry if entry and entry.get("applies_to") else None)
 
 
 def _fan(p: Project, head: str, **kw) -> str:

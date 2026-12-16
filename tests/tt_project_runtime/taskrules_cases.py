@@ -345,3 +345,25 @@ def test_applies_to_matches_a_kind_by_kind_only_and_a_resource_by_label():
     assert not applies_to_task({"applies_to": ["code"]}, task("work", "review the code of rack-a"))
     assert applies_to_task({"applies_to": ["rack-a"]}, task("work", labels='["resource:rack-a"]'))
     assert not applies_to_task({"applies_to": ["rack-a"]}, task("work", labels='["resource:rack-b"]'))
+
+
+def test_a_new_scoped_restriction_goes_whole_only_to_the_running_workers_it_applies_to(env, monkeypatch):
+    """The text sent to running workers when a restriction with `applies_to` is added is whole in the steer file
+    of a run whose task it applies to, and its pointer line in the others'."""
+    from ttp import coordinator as coord, machines
+    monkeypatch.setattr(machines, "load", lambda: {})
+    p = make(env)
+    runs = {}
+    for name, kind in (("rack-b job", "work"), ("fix", "code")):
+        tid = p.db.add_task(name, "Run it." if kind == "work" else "Fix it.", kind=kind, status="running")
+        d = p.state / "runs" / f"fan-{kind}"
+        d.mkdir(parents=True)
+        p.db.x("INSERT INTO runs(task,role,status,started,dir) VALUES(?,'worker','running',?,?)",
+               (tid, time.time(), str(d)))
+        runs[kind] = d / "steer.md"
+    detail = "HANG-DETAIL " + "h" * 600
+    assert coord.apply(p, [{"type": "memory_add", "memory_kind": "restriction", "title": "Rack rules",
+                            "text": f"Rack rules for racks. {detail}", "applies_to": ["rack-b"]}], turn=1) == []
+    assert detail in runs["work"].read_text()
+    other = runs["code"].read_text()
+    assert detail not in other and "[restriction-rack-rules]" in other and "rack-b" in other

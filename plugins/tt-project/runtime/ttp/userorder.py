@@ -241,16 +241,18 @@ def _told(steer: Path, msg: int, run: int) -> bool:
 
 
 def fan_out(p, head: str, *, msgs=(), owners=(), chat: str | None = None, text: str = "", supersedes=(),
-            everyone: bool = False, goals: bool = False, key: str | None = None) -> str:
+            everyone: bool = False, goals: bool = False, key: str | None = None, scoped: dict | None = None) -> str:
     """Tell each running worker run that a user order (user messages `msgs`) or charter change affects, once,
     through its steer.md, quoting the user's words; log who was told, or that nobody was. Affected: every run
     when `everyone` (a Restrictions change); else runs whose task is in `owners`, answers `chat` (its
     reply_chat), or whose spec, unlanded branch or resources name a path or resource `text` names. A Goals change
     (`goals`) reaches only the tasks it touches (no chat match) under its own key, so the order of the same
     message still reaches each run once. For an order, a task created after its message is skipped (its spec
-    carries it). Returns a note for the coordinator."""
+    carries it). `scoped`: a memory entry with `applies_to` that `head` carries whole; a run whose task it does not
+    match gets its pointer line instead (Project.scoped_memory). Returns a note for the coordinator."""
     from . import coordinator as coord
     from . import overlap
+    from .project import applies_to_task
     db = p.db
     words, msg_chat, at = _words(db, msgs)
     chat, msg = None if goals else chat or msg_chat, max((int(m) for m in msgs or []), default=None)
@@ -291,6 +293,8 @@ def fan_out(p, head: str, *, msgs=(), owners=(), chat: str | None = None, text: 
         if not hits or not Path(r["dir"]).is_dir() or (order and _told(steer, msg, r["id"])):
             continue
         body = [head.strip()]
+        if scoped and not applies_to_task(scoped, t):
+            body = [f"New binding restriction: {p.scoped_memory([scoped], t)[0]['line']}"]
         if quoted:
             body.append(label + ":\n" + "\n".join("> " + ln for ln in quoted.splitlines()))
         steps = [str(s).strip() for s in supersedes or [] if str(s).strip()]
