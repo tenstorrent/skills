@@ -388,17 +388,21 @@ def audits(us: dict[str, str], paths: list[str]) -> list[str]:
         for entry, body in found.items():
             if not AUDIT.search(entry.rpartition("::")[2]) or not SCANS.search(body):
                 continue
-            named = any(p.name in body or f'"{p.stem}"' in body for p in src)
-            if named or (".py" in kinds and TREE.search(body)) if SLOW.search(body) else kinds & set(SUFFIX.findall(body)):
+            if SLOW.search(body):
+                hit = any(p.name in body or f'"{p.stem}"' in body for p in src) or (".py" in kinds and TREE.search(body))
+            else:
+                hit = kinds & set(SUFFIX.findall(body))
+            if hit:
                 out.append(entry)
     return out
 
 
 def pick(top: Path, base: str, head: str, files: list[str], always=ALWAYS,
-         soft: list[str] | None = None, sizes: dict | None = None) -> tuple[list[str], str]:
+         soft: list[str] | None = None, sizes: dict | None = None, audit: bool = True) -> tuple[list[str], str]:
     """(selection entries, "") for a narrowed check, else ([], why it runs in full). With `soft` (a
     push-queue project) what only the full suite covers is left to the push batch and listed there. A
-    narrowed check's size goes in `sizes`: {"tests": the selected tests, "of": the check's tests} (_weight)."""
+    narrowed check's size goes in `sizes`: {"tests": the selected tests, "of": the check's tests} (_weight).
+    `audit` False leaves out the audit tests (`audits`), for a caller that adds them itself (`also`)."""
     if not base:
         return [], "no push target to diff against"
     diff = _git(top, "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}")
@@ -421,7 +425,8 @@ def pick(top: Path, base: str, head: str, files: list[str], always=ALWAYS,
     if not chosen and soft is None:
         return [], "nothing in the diff maps to a test"
     chosen |= {k for k in us for a in always if k == a or k.startswith(f"{a}::")}
-    chosen |= {e for e in audits(us, paths) if e.partition("::")[0] not in chosen}
+    if audit:
+        chosen |= {e for e in audits(us, paths) if e.partition("::")[0] not in chosen}
     if not chosen:
         return [], "nothing in the diff maps to a test"
     n, total = _weight(us, chosen), max(1, _weight(us, us))
@@ -566,7 +571,7 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX,
     named = {Path(p).name for p in paths if not p.endswith(".py") and not p.startswith(".changeset/")
              and Path(p).name not in FULL_NAMES}
     near = lambda key, text: _closeness(key, text, hot, stems, folders, df, named)
-    picked, _ = pick(top, base, head, files, (), [])
+    picked, _ = pick(top, base, head, files, (), [], audit=False)
     rank: dict[str, tuple[int, int]] = {}   # entry: (closeness, tests)
     for e in picked:
         f = e.partition("::")[0]

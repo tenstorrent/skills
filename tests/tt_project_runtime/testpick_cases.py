@@ -1410,3 +1410,16 @@ def test_a_change_touching_nothing_an_audit_scans_keeps_the_pick_small(tmp_path,
     head = _pick_change(repo, base, changes)
     got = testpick.pick(repo, base, head, _PICK_FILES, soft=[])[0] + testpick.also(repo, base, head, _PICK_FILES)[0]
     assert not {e for e in got if "test_every_" in e}, got
+
+
+def test_an_audit_test_in_a_case_file_is_picked_and_added_by_a_change_it_scans(tmp_path):
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    audit = "tests/r/audit_cases.py::test_every_module_is_listed"
+    base = _pick_change(repo, base, {"tests/r/audit_cases.py": (
+        "from pathlib import Path\n\n\ndef test_every_module_is_listed():\n"
+        "    for f in Path('plugins').rglob('*.py'):\n        f.read_text()\n")})
+    head = _pick_change(repo, base, {"plugins/x/runtime/ttp/nobody.py": "def lonely():\n    return 1\n"})
+    assert audit in testpick.pick(repo, base, head, _PICK_FILES, soft=[])[0]
+    got, _ = testpick.also(repo, base, head, _PICK_FILES)
+    assert audit in got and len(got) == len(set(got))
