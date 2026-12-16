@@ -14752,6 +14752,21 @@ def test_a_detached_push_with_no_spill_room_waits_for_a_spill_host(env, monkeypa
     assert len(slept) == before and "checks --spill-free" in told[-1], "not detached: it hands off at once"
 
 
+def test_a_push_run_that_cannot_spill_takes_its_slot_here_with_the_local_fallback_off(env, monkeypatch):
+    """held_slot: a run holding the harness plan step cannot spill (it never splits off), so with delivery.
+    checks_local_fallback false it takes the slot `here` gives, whole, as `ttp checks` does; never SpillWait."""
+    from ttp import push
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["spill-a"])
+    p.set_config("delivery.checks_local_fallback", False)
+    plan = "ttp check-plan --purpose harness --definition-at-head --definition-path checks/harness.json"
+    cmds = push.check_list(["python3 -m pytest -q tests/", plan])
+    monkeypatch.setattr(push, "spill_slot", lambda cmds, *a, **k: (None, cmds))
+    assert push.held_slot(cmds, "a" * 40, [].append, lambda c: "slot", p) == ("slot", cmds)
+    with pytest.raises(push.SpillWait):   # the same suite alone does wait for a spill host
+        push.held_slot(cmds[:1], "a" * 40, [].append, lambda c: pytest.fail("took a slot here"), p)
+
+
 def test_a_push_check_sent_back_by_its_spill_host_never_runs_here_when_the_local_fallback_is_off(
         env, tmp_path, monkeypatch):
     """push._run_or_here: with delivery.checks_local_fallback false a spilled check its host sent back and no other
