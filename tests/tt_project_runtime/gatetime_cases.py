@@ -137,6 +137,7 @@ def test_ttp_checks_records_one_wait_per_arrival_and_keeps_its_arming_out_of_os_
     # A rerun keeping its arrival records no second wait; a later run with its own arrival records its own,
     # and the arming env reaches only the run's commands, never this process.
     from ttp import cli, gatetime
+    monkeypatch.delenv(gatetime.ADMISSION_ENV, raising=False)   # armed when this test runs inside `ttp checks`
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
     arrived = time.time() - 60
     monkeypatch.setattr(cli, "_checks_arrived", lambda: arrived)
