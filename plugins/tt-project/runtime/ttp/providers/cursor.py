@@ -234,12 +234,14 @@ class Cursor(Provider):
         got = u.structured if isinstance(u.structured, dict) else last_json_object(u.final_text or "")
         return str((got or {}).get("session_note") or "").strip()
 
-    def session_saved(self, session_id: str, cwd: str, env: dict | None = None) -> bool:
+    session_append_only = False   # a chat's store.db is a SQLite file rewritten in place
+
+    def _chat_stores(self, session_id: str, cwd: str, env: dict | None = None) -> list[Path]:
         # The CLI keeps each chat in <config>/chats/<md5 of the resolved cwd>/<chatId>/store.db, its config
         # CURSOR_CONFIG_DIR, else $XDG_CONFIG_HOME/cursor, else ~/.cursor (read from cursor-agent
         # 2026.10.22's bundle; it loads a chat only when that store.db exists).
         if not session_id or not re.fullmatch(r"[A-Za-z0-9-]+", session_id):
-            return False
+            return []
         bases = []
         for e in (env or {}, os.environ):
             if (e.get("CURSOR_CONFIG_DIR") or "").strip():
@@ -249,10 +251,16 @@ class Cursor(Provider):
         # Each cwd has its own folder, so another spelling is the resolved path, never a walk of them all.
         homes = [hashlib.md5(p.encode(), usedforsecurity=False).hexdigest()
                  for p in dict.fromkeys([os.path.abspath(cwd), os.path.realpath(cwd)])] if cwd else []
-        for base in dict.fromkeys([*bases, Path.home() / ".cursor"]):
-            if any((base / "chats" / h / session_id / "store.db").is_file() for h in homes):
-                return True
-        return False
+        found = (base / "chats" / h / session_id / "store.db"
+                 for base in dict.fromkeys([*bases, Path.home() / ".cursor"]) for h in homes)
+        return [x for x in found if x.is_file()]
+
+    def session_saved(self, session_id: str, cwd: str, env: dict | None = None) -> bool:
+        return bool(self._chat_stores(session_id, cwd, env))
+
+    def session_state_files(self, session_id: str, cwd: str, env: dict | None = None) -> list[Path]:
+        return [x.with_name(x.name + suffix) for x in self._chat_stores(session_id, cwd, env)
+                for suffix in ("", "-wal", "-shm")]
 
     def plugin_args(self, dirs: list[str]) -> list[str]:
         if not dirs or "--plugin-dir" not in cli_output(self.binary() or "agent", "--help"):

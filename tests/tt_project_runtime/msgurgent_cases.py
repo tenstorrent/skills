@@ -611,13 +611,17 @@ def test_a_session_compaction_and_a_cache_refresh_each_log_a_coordinator_turn_st
 
     class Prov:
         compact_prompt = ""
+        session_append_only = True
         def compact_turn(self, argv, sid):
             return argv, "compact"
+        def session_state_files(self, sid, cwd, env):
+            return []
 
     def run(*a, **k):
         seen.append(cacherefresh.in_flight_since())   # tracked while the turn runs
         raise OSError("no agent here")
     monkeypatch.setattr(providers, "get_provider", lambda name: Prov())
+    monkeypatch.setattr(compactturn, "_run_compaction", run)
     monkeypatch.setattr(cacherefresh, "replay_spec", lambda *a, **k: spec)
     monkeypatch.setattr(cacherefresh, "last_run", lambda db: spec)
     monkeypatch.setattr(cacherefresh, "_session_base", lambda *a, **k: 0)
@@ -1027,9 +1031,10 @@ def _hold_compaction_thread(monkeypatch):
     return held
 
 
-def _urg_compaction(env, monkeypatch, p, wakes, child="import time; time.sleep(60)", record=None):
-    """A session compaction after an answer under way in the background; its child defaults to sleeping
-    until killed. Returns the list `compactturn._record` is called with."""
+def _urg_compaction(env, monkeypatch, p, wakes, child="import time; time.sleep(60)",
+                    background=True, record=None, run=None):
+    """A session compaction after an answer under way: its turn is a child process running `child`,
+    which defaults to sleeping until killed. Returns the list `compactturn._record` is called with."""
     import sys
     from ttp import cacherefresh, compactturn
     import ttp.providers as providers
@@ -1040,15 +1045,17 @@ def _urg_compaction(env, monkeypatch, p, wakes, child="import time; time.sleep(6
     prov = type(providers.get_provider(p.config().get("core_provider") or "claude"))   # get_provider builds a new object per call: patch the class
     monkeypatch.setattr(prov, "compact_prompt", "", raising=False)
     monkeypatch.setattr(prov, "compact_turn",
-                        lambda self, argv, sid: ([sys.executable, "-c", child], "compact"),
-                        raising=False)
+                        lambda self, argv, sid: ([sys.executable, "-c", child], "compact"), raising=False)
+    if run:
+        monkeypatch.setattr(compactturn, "_run_compaction", run)
     monkeypatch.setattr(cacherefresh, "replay_spec", lambda *a, **k: spec)
     monkeypatch.setattr(cacherefresh, "_session_base", lambda *a, **k: 0)
     monkeypatch.setattr(cacherefresh, "_refresh_env", lambda cfg, e: dict(os.environ))
     monkeypatch.setattr(compactturn, "_record", record or (lambda *a, **k: recorded.append(a[2])))
     lines = []
-    assert compactturn.start(p, p.config(), lines.append, run_dir, wake=lambda: wakes.append(time.time()))
-    assert cacherefresh.in_flight(), lines
+    assert compactturn.start(p, p.config(), lines.append, run_dir, background=background, context_tokens=1000,
+                             wake=lambda: wakes.append(time.time()))
+    assert cacherefresh.in_flight() == background, lines
     return recorded
 
 
@@ -1197,26 +1204,201 @@ def test_urgent_cancellation_does_not_report_success_before_a_compaction_is_reco
     assert recorded == [True] and not cacherefresh.in_flight()
 
 
-def test_urgent_message_cancels_a_running_compaction_and_its_turn_starts_in_the_same_pass(env, monkeypatch):
+_REPORTED_USAGE = {
+    "claude": [{"type": "result", "session_id": "s", "total_cost_usd": 1.25,
+                "usage": {"input_tokens": 70, "output_tokens": 3}}],
+    "codex": [{"type": "thread.started", "thread_id": "s"},
+              {"type": "turn.completed", "usage": {"input_tokens": 70, "cached_input_tokens": 0,
+                                                    "output_tokens": 3}}],
+    "cursor": [{"type": "result", "subtype": "success", "session_id": "s", "result": "done",
+                "usage": {"inputTokens": 70, "outputTokens": 3}}],
+}
+
+
+def _cursor_store(env, monkeypatch, content):
+    """A Cursor chat is a SQLite store.db (and its -wal) the CLI rewrites in place."""
+    import hashlib
+    monkeypatch.setenv("CURSOR_CONFIG_DIR", str(Path(env["tmp"]) / "cursor-config"))
+    store = (Path(env["tmp"]) / "cursor-config" / "chats"
+             / hashlib.md5(os.path.abspath(env["tmp"]).encode(), usedforsecurity=False).hexdigest()
+             / "s" / "store.db")
+    store.parent.mkdir(parents=True)
+    store.write_text(content)
+    return store
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "cursor"])
+@pytest.mark.parametrize("reported", [False, True])
+def test_urgent_message_cancels_a_running_compaction_and_its_turn_starts_in_the_same_pass(
+        env, monkeypatch, provider, reported):
+
     """An urgent message that arrives while a compaction after an answer runs (it has no run row and no
-    stop handle) waited for its end, minutes. It stops the compaction and the next turn starts in the same
-    urgent pass; the session is kept (nothing recorded) for the next answer to compact again."""
-    from ttp import cacherefresh, compactturn, msgurgent
+    stop handle) stops it on every provider with a persistent session. The next turn starts in the same
+    urgent pass; the original session is kept (nothing recorded), and the killed turn's spend is booked."""
+    from ttp import budget, cacherefresh, compactturn, coordsession, msgurgent
     p, d, clock, starts, _ = _wg_setup(env, monkeypatch)
+    p.set_config("core_provider", provider)
+    p.db.set_kv(coordsession.KEY, {"id": "s", "context_tokens": 1000})
+    prompts = []
+    start_run = d.start_run
+
+    def next_turn(role, prompt, *args, **kwargs):
+        prompts.append(prompt)
+        return start_run(role, prompt, *args, **kwargs)
+    monkeypatch.setattr(d, "start_run", next_turn)
     wakes = []
-    recorded = _urg_compaction(env, monkeypatch, p, wakes)
+    transcript = Path(env["tmp"]) / f"{provider}-session.jsonl"
+    original = "ordinary user\nordinary assistant\n"
+    transcript.write_text(original)
+    wal = None
+    if provider == "cursor":
+        transcript = _cursor_store(env, monkeypatch, original)
+        wal = transcript.with_name("store.db-wal")
+    output = "".join(json.dumps(row) + "\n" for row in _REPORTED_USAGE[provider]) if reported else ""
+    import ttp.providers as providers
+    prov = type(providers.get_provider(provider))
+    # Each provider's session stub durably records the interrupted compact turn before the kill.
+    if provider != "cursor":
+        monkeypatch.setattr(prov, "session_paths", lambda self, sid, cwd, env: [transcript])
+    write = f"from pathlib import Path; p = Path({str(transcript)!r}); p.write_text(p.read_text() + 'compact prompt\\n'); "
+    if wal:
+        write += f"Path({str(wal)!r}).write_text('half-done compact'); "
+    emit = f"import sys; sys.stdout.write({output!r}); sys.stdout.flush(); " if output else ""
+    started = Path(env["tmp"]) / "compaction-started"
+    script = f"{write}{emit}from pathlib import Path; Path({str(started)!r}).touch(); import time; time.sleep(60)"
+    recorded = _urg_compaction(env, monkeypatch, p, wakes, child=script)
+    end = time.time() + 5
+    while not started.exists() and time.time() < end:
+        time.sleep(0.01)
+    assert started.exists(), "the stub compaction did not start"
     try:
         _wg_msg(p, clock, "urgent: the live stream is down for a customer")
         mid = p.db.one("SELECT id FROM messages WHERE direction='in' ORDER BY id DESC LIMIT 1")["id"]
         assert not msgurgent.next_turn_due(p.db, d.cfg), "a compaction runs: no turn is due"
         d.watch_urgent_messages()
         assert not cacherefresh.in_flight() and recorded == [], "the compaction was cancelled, not recorded as done or failed"
+        row = p.db.one("SELECT * FROM ledger WHERE source=?", (compactturn.SOURCE,))
+        if reported:
+            usage_path = Path(env["tmp"]) / "usage.jsonl"
+            usage_path.write_text(output)
+            usage = providers.get_provider(provider).parse(usage_path)
+            expected, estimated, tokens = float(usage.cost_usd or 0), int(usage.estimated), (
+                usage.input_tokens, usage.output_tokens)
+        else:
+            expected = budget.estimate_cost(p.db, p.config(), provider, "", {"input": 1000})
+            estimated, tokens = 1, (1000, 0)
+        assert row and row["provider"] == provider and row["usd"] == expected, dict(row or {})
+        assert row["estimated"] == estimated
+        assert (row["tokens_in"], row["tokens_out"]) == tokens, "the killed process's reported or estimated usage is booked"
+        assert transcript.read_text() == original, "the next resume sees no partial compaction prompt"
+        assert wal is None or not wal.exists(), "a write-ahead file the compaction created is removed"
         assert len(starts) == 1, "the turn waited for the end of the compaction"
+        assert len(prompts) == 1 and "urgent: the live stream is down for a customer" in prompts[0]
+        assert prompts[0] != "compact", "the next turn is the urgent request, not another compaction prompt"
+        assert p.db.kv(coordsession.KEY) == {"id": "s", "context_tokens": 1000}, "the same session remains resumable"
         assert wakes, "the daemon loop was not woken when the compaction ended"
         assert msgurgent.records(p.db)[str(mid)]["reached"] == "next"
         assert p.db.kv(msgurgent.CUT_KV)
     finally:
         compactturn.cancel_running()
+
+
+def test_urgent_a_cancelled_compaction_process_error_is_not_a_failed_try(env, monkeypatch):
+    from ttp import cacherefresh, compactturn, coordsession
+    p = _urgent_project(env)
+    p.db.set_kv(coordsession.KEY, {"id": "s", "context_tokens": 1000})
+    transcript = Path(env["tmp"]) / "session.jsonl"
+    original = "ordinary turn\n"
+    transcript.write_text(original)
+    import ttp.providers as providers
+    prov = type(providers.get_provider("fake"))
+    monkeypatch.setattr(prov, "session_paths", lambda self, sid, cwd, env: [transcript])
+    monkeypatch.setattr(compactturn, "CANCEL_WAIT_S", 0)
+
+    def stopped(h, *_args):
+        transcript.write_text(original + "compact prompt\n")
+        assert not compactturn.cancel_running(), "the cancelling thread still holds the session"
+        raise OSError("the stopped process could not be read")
+
+    wakes = []
+    recorded = _urg_compaction(env, monkeypatch, p, wakes, background=False, run=stopped)
+    assert recorded == [] and transcript.read_text() == original
+    assert wakes and not cacherefresh.in_flight()
+
+
+def test_urgent_a_rollback_error_still_releases_the_compaction(env, monkeypatch):
+    from ttp import cacherefresh, compactturn
+    p = _urgent_project(env)
+    monkeypatch.setattr(compactturn, "_restore_session", lambda snapshot: (_ for _ in ()).throw(OSError("read-only transcript")))
+
+    def stopped(h, argv, *_args):
+        h["cancelled"] = True
+        return subprocess.CompletedProcess(argv, -9, b"", b"killed")
+
+    wakes = []
+    with pytest.raises(OSError, match="read-only transcript"):
+        _urg_compaction(env, monkeypatch, p, wakes, background=False, run=stopped)
+    assert wakes and not cacherefresh.in_flight()
+    assert p.db.one("SELECT * FROM ledger WHERE source=?", (compactturn.SOURCE,)), "the spend is booked before the rollback"
+
+
+def test_urgent_a_session_state_that_cannot_be_read_skips_the_compaction_and_registers_nothing(env, monkeypatch):
+    from ttp import cacherefresh, compactturn
+    import ttp.providers as providers
+    p = _urgent_project(env)
+    state = Path(env["tmp"]) / "store.db"
+    state.mkdir()   # reading it raises IsADirectoryError
+    prov = type(providers.get_provider(p.config().get("core_provider") or "claude"))
+    monkeypatch.setattr(prov, "session_append_only", False, raising=False)
+    monkeypatch.setattr(prov, "session_state_files", lambda self, sid, cwd, env_: [state], raising=False)
+
+    def never(*_args):
+        raise AssertionError("a compaction that cannot be rolled back must not start")
+
+    wakes = []
+    recorded = _urg_compaction(env, monkeypatch, p, wakes, background=False, run=never)
+    assert recorded == [] and wakes
+    assert not cacherefresh.in_flight() and not compactturn._live
+
+
+def test_urgent_cancellation_is_a_noop_for_a_chat_without_a_session(env, monkeypatch):
+    from ttp import cacherefresh, compactturn
+    p = _urgent_project(env)
+    p.set_config("core_provider", "chat")
+    run_dir = Path(env["tmp"]) / "chat-run"
+    monkeypatch.setattr(cacherefresh, "replay_spec", lambda *a, **k: (["chat"], {}, run_dir, env["tmp"]))
+    assert not compactturn.start(p, p.config(), lambda m: None, run_dir, background=False)
+    assert not compactturn.cancel_running()
+    assert not p.db.q("SELECT * FROM ledger WHERE source=?", (compactturn.SOURCE,))
+
+
+def test_urgent_a_compaction_that_finished_as_it_was_cancelled_is_recorded_as_done(env, monkeypatch):
+    """A compact boundary followed by exit 0 is a success even when cancel_running() sets the cancelled flag
+    after communicate() returns: its session state advances, with no failed try, and its spend is booked as
+    a finished compaction's is (what it reported; no estimate)."""
+    from ttp import compactturn
+    p = _urgent_project(env)
+    monkeypatch.setattr(compactturn, "CANCEL_WAIT_S", 0)
+    real_popen = compactturn.subprocess.Popen
+
+    def popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        communicate = proc.communicate
+
+        def finished(*args, **kwargs):
+            out = communicate(*args, **kwargs)
+            assert proc.returncode == 0
+            assert not compactturn.cancel_running(), "the cancelling thread still holds the session"
+            return out
+        monkeypatch.setattr(proc, "communicate", finished)
+        return proc
+
+    monkeypatch.setattr(compactturn.subprocess, "Popen", popen)
+    boundary = 'import json; print(json.dumps({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"post_tokens": 123}}))'
+    wakes = []
+    recorded = _urg_compaction(env, monkeypatch, p, wakes, child=boundary, background=False)
+    assert recorded == [True] and wakes, "the finished compaction was mistaken for a cancelled one"
+    assert not p.db.q("SELECT * FROM ledger WHERE source=?", (compactturn.SOURCE,))
 
 
 def test_urgent_a_compaction_is_cancelled_at_most_once_per_cut_window(env, monkeypatch):

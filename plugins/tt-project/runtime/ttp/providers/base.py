@@ -541,6 +541,13 @@ class Provider:
         secrets in them once a run ends (redact.scrub_run); [] when the agent keeps none."""
         return []
 
+    session_append_only = True   # False where the saved state is rewritten in place, not appended to (a database)
+
+    def session_state_files(self, session_id: str, cwd: str, env: dict | None = None) -> list[Path]:
+        """The files that hold `session_id`'s saved state, for restoring it after an interrupted turn;
+        the transcripts by default."""
+        return self.session_paths(session_id, cwd, env)
+
     wide_session_search = False   # True where session_paths_wide can find a session its cwd lookup missed
 
     def session_paths_wide(self, session_id: str, env: dict | None, until: float) -> tuple[list[Path], bool]:

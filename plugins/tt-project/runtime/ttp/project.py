@@ -401,7 +401,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     # compact_growth_tokens, and never so soon that it would free under compact_min_free
                     # of it nor that the size one leaves is over compact_target_frac of the trigger (0: off), at most context_window_tokens (0: by model) less compact_margin_tokens
                     # and, while most wakes resume cold, under a context whose cold rewrite costs
-                    # waste.wake_usd (wakecost.cold_cap)
+                    # waste.wake_usd (wakecost.cold_cap); its summary is capped at
+                    # compact_summary_tokens (0: no summary asked)
                     # (compact_tokens above 0: a fixed size instead);
                     # row_delta false sends each changed digest section whole (else keyed lists go by row).
                     # worker_context: what a worker or reviewer run starts with (ctxfork.py): "fork" a copy of

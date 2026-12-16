@@ -390,23 +390,26 @@ def test_a_session_compaction_asks_the_agent_for_a_short_summary(env, monkeypatc
         def compact_turn(self, argv, sid):
             return argv, self.compact_prompt or "its own prompt"
 
-    class Agent:
-        def __init__(self, *a, **k):
-            pass
+        session_append_only = True
 
-        def communicate(self, stdin, timeout=None):
-            sent.append(stdin.decode())
-            raise OSError("no agent here")
+        def session_state_files(self, sid, cwd, env):
+            return []
+
+    def run(_h, _argv, prompt, _cwd, _env):
+        sent.append(prompt + "\n")
+        raise OSError("no agent here")
     for k, v in {"replay_spec": lambda *a, **b: (["agent"], {}, run_dir, str(cwd)), "_session_base": lambda *a, **b: 0,
                  "_argv_for": lambda argv, db: argv, "_refresh_env": lambda c, e: {}}.items():
         monkeypatch.setattr(cacherefresh, k, v)
-    monkeypatch.setattr(compactturn.subprocess, "Popen", Agent)
+    monkeypatch.setattr(compactturn, "_run_compaction", run)
     cfg = {"coordinator": {"session": {"compact_summary_tokens": 5000}}}
     for prompt in ("/compact", ""):
         monkeypatch.setattr(providers, "get_provider", lambda name, prompt=prompt: Prov(prompt))
         assert compactturn.start(p, cfg, lambda m: None, run_dir, background=False)
     assert sent[0].startswith("/compact ") and "at most 5000 tokens" in sent[0], sent
     assert "previous summary" in sent[0] and "restored from disk" in sent[0], sent
+    assert "keep only unfinished work that is not on disk" in sent[0], sent
+    assert "keep what is still open" not in sent[0], sent
     assert sent[-1] == "its own prompt\n", "a turn with its own prompt is sent it as it is"
     assert coordsession.summary_instructions({"coordinator": {"session": {"compact_summary_tokens": 0}}}) == ""
     assert "at most 8000 tokens" in coordsession.summary_instructions({})
@@ -1228,6 +1231,90 @@ def test_coordsession_a_failed_pair_of_tries_is_retried_after_a_growing_cooldown
     ok = cs.compacted_after(st, True, later, after=30000)
     assert "compact_fails_at" not in ok and "compact_fails" not in ok and not cs.retry_wait(ok, later)
     assert not cs.stall_reason(cfg, ok, m, True)
+
+
+def _cs_stall_daemon(env, provider):
+    from ttp.daemon import Daemon
+    p = make(env)
+    d = Daemon(p.base)
+    d.cfg = {**p.config(), "core_provider": provider}
+    return p, d
+
+
+def _cs_stall_alerts(p, key):
+    issue = p.db.one("SELECT status FROM issues WHERE watch_key=?", (key,))
+    return issue and issue["status"], len(p.db.q("SELECT id FROM events WHERE source='daemon:coord-session' "
+                                                  "AND kind='observation'"))
+
+
+@pytest.mark.parametrize("provider", ["claude", "fake"])
+def test_coordsession_a_stall_alert_closes_when_the_session_is_well_so_a_later_stall_is_not_folded_away(
+        env, monkeypatch, provider):
+    from ttp import coordsession as cs
+    monkeypatch.delenv("TTP_FAKE_AGENT_COMPACTS", raising=False)
+    p, d = _cs_stall_daemon(env, provider)
+    key, now = "coord-session-compaction-stalled", time.time()
+    run = {"model": "m"}
+    over = _cs_state(context_tokens=int(cs.limit(d.cfg, {}, "m", True)) + 1000, compact_fails=cs.AFTER_TRIES,
+                     compact_fails_at=now)
+    well = _cs_state()
+    d._coord_stall_alert(run, over, now)
+    d._coord_stall_alert(run, over, now)
+    assert _cs_stall_alerts(p, key) == ("open", 1), "the same stall is one issue and one wake"
+    d._coord_stall_alert(run, well, now)
+    assert _cs_stall_alerts(p, key)[0] == "fixed"
+    d._coord_stall_alert(run, over, now)
+    assert _cs_stall_alerts(p, key) == ("open", 2), "a later stall under the same key wakes again"
+
+
+def test_coordsession_a_successful_wake_closes_the_resume_failing_issue(env):
+    from ttp import coordsession as cs
+    p, d = _cs_stall_daemon(env, "claude")
+    key = "coord-session-resume-failing"
+    d.observe("daemon:coord-session", "resumes failed", "normal", whole=True, key=key)
+    assert _cs_stall_alerts(p, key) == ("open", 1)
+    d._coord_stall_alert({"model": "m"}, _cs_state(), time.time())
+    assert _cs_stall_alerts(p, key)[0] == "fixed"
+
+
+def test_coordsession_a_successful_wake_end_closes_the_resume_failing_issue_and_the_stall_alert(env, monkeypatch):
+    from ttp import coordsession as cs
+    from ttp.providers.base import RunUsage
+    p, d = _cs_stall_daemon(env, "claude")
+    monkeypatch.setattr(d, "_coord_snapshot", lambda *a, **k: None, raising=False)
+    p.db.set_kv(cs.KEY, _cs_state())
+    for key in ("coord-session-resume-failing", "coord-session-compaction-stalled"):
+        d.observe("daemon:coord-session", "raised", "normal", whole=True, key=key)
+        assert _cs_stall_alerts(p, key)[0] == "open"
+    d._coord_session_end({"id": 1, "session_id": "s1", "model": "m", "dir": str(p.runs)}, RunUsage(session_id="s1"),
+                         {"mode": "resume", "model": "m"}, True, {"actions": []}, [])
+    for key in ("coord-session-resume-failing", "coord-session-compaction-stalled"):
+        assert _cs_stall_alerts(p, key)[0] == "fixed", key
+
+
+@pytest.mark.parametrize("provider,fails_at,words", [
+    ("claude", "now", "next compaction try is in"),
+    ("claude", None, "compacts after this answer when the budget allows"),
+    ("fake", None, "next wake compacts it first"),
+])
+def test_coordsession_a_stall_alert_says_when_the_session_compacts_from_the_provider_and_its_due_check(
+        env, monkeypatch, provider, fails_at, words):
+    from ttp import coordsession as cs
+    monkeypatch.delenv("TTP_FAKE_AGENT_COMPACTS", raising=False)
+    p, d = _cs_stall_daemon(env, provider)
+    seen = []
+    monkeypatch.setattr(d, "observe", lambda source, text, *a, **k: seen.append(text))
+    now = time.time()
+    state = _cs_state(context_tokens=int(cs.limit(d.cfg, {}, "m", provider == "claude")) + 1000,
+                      compact_fails=cs.AFTER_TRIES, **({"compact_fails_at": now} if fails_at else {}))
+    d._coord_stall_alert({"model": "m"}, state, now)
+    assert words in seen[0], seen
+
+
+def test_coordsession_a_failed_pair_without_a_time_is_retried_at_once():
+    from ttp import coordsession as cs
+    st = _cs_state(context_tokens=10**6, compact_fails=cs.AFTER_TRIES)
+    assert not cs.retry_wait(st, time.time()) and cs.compact_due(_cs_cfg(), st, "m", True)
 
 
 def test_coordsession_decide_never_compacts_before_the_answer_when_the_provider_compacts_after_it():

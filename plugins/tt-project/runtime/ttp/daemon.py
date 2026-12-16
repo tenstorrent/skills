@@ -384,6 +384,7 @@ NOTICE_EVERY_S = 10.0   # how often the heartbeat reads the device broker's powe
 # an idle daemon ticks, and starts its steps' git, ps and probe processes, a few times a minute, not 20.
 # At most Slack's default poll (notify.slack_poll_s), so an idle project still reads Slack as often.
 IDLE_TICK_MAX_S = 20.0
+WAKE_DRAIN_BYTES = 64   # more than the wake() bytes that can queue between two ticks
 IDLE_WATCH_S = 1.0   # an idle wait stats the project db this often: a write (a chat message, a new task) ends it
 SPAWN_LOG_EVERY_S = 600   # _log_spawns: how often the processes the daemon started are logged and kept
 SPAWN_KV = "spawns"   # kv: {ts, window_s, per_min, steps, programs, step_cpu, sql, sql_calls, cpu} of the last window (_log_spawns)
@@ -1725,7 +1726,7 @@ class Daemon:
             return
         if select.select([self._wake[0]], [], [], seconds)[0] and not self._stopping:
             try:   # a wake() byte, spent: the next wait is a full one
-                os.read(self._wake[0], 64)
+                os.read(self._wake[0], WAKE_DRAIN_BYTES)
             except OSError:
                 pass
 
@@ -7895,14 +7896,23 @@ class Daemon:
         return False
 
     def _coord_stall_alert(self, r: dict, state: dict, now: float) -> None:
-        """Raise the alert that the coordinator session is not being kept down (coordsession.stall_reason)."""
-        if why := coordsession.stall_reason(self.cfg, state, str(r.get("model") or ""), compactturn.after_answer(self.cfg)):
-            later = coordsession.retry_wait(state, now)
-            self.observe("daemon:coord-session",
-                         f"The persistent coordinator session is not being kept down: {why}. "
-                         + (f"Its next compaction try is in {timefmt.dur(later)}." if later else
-                            "It compacts after this answer or the next."),
-                         "normal", whole=True, key="coord-session-compaction-stalled")
+        """Raise the alert that the coordinator session is not being kept down (coordsession.stall_reason),
+        and close it, with the resume-failing one (a wake that ran ends it), once the session is well again."""
+        scr.clear_key(self.p.db, "daemon:coord-session", "coord-session-resume-failing")
+        model = str(r.get("model") or "")
+        if not (why := coordsession.stall_reason(self.cfg, state, model, compactturn.after_answer(self.cfg))):
+            scr.clear_key(self.p.db, "daemon:coord-session", "coord-session-compaction-stalled")
+            return
+        provider = get_provider(self.cfg.get("core_provider") or "claude")
+        if later := coordsession.retry_wait(state, now):
+            when = f"Its next compaction try is in {timefmt.dur(later)}."
+        elif compactturn.due(self.cfg, state, model, provider):
+            when = "It compacts after this answer when the budget allows."
+        else:
+            when = "The next wake compacts it first."
+        self.observe("daemon:coord-session",
+                     f"The persistent coordinator session is not being kept down: {why}. {when}",
+                     "normal", whole=True, key="coord-session-compaction-stalled")
 
     def _wake_cost(self, r: dict, usage, session: dict, state: dict) -> dict:
         """The session state after the model-free cost-per-wake check (wakecost.py): over

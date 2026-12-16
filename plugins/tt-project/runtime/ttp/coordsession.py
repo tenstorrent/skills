@@ -530,7 +530,7 @@ def summary_instructions(cfg: dict) -> str:
     cap = int(as_float(settings(cfg).get("compact_summary_tokens"), DEFAULTS["compact_summary_tokens"]))
     return (f"Write a short summary of at most {cap} tokens: only what the next wake cannot read from disk. "
             "Open orders, promises and decisions are restored from disk afterwards, so leave them out. "
-            "Do not carry the previous summary forward verbatim: keep what is still open and add what happened since."
+            "Do not carry the previous summary forward verbatim: keep only unfinished work that is not on disk and add what happened since."
             ) if cap > 0 else ""
 
 

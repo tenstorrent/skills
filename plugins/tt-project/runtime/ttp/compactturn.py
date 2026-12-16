@@ -26,15 +26,43 @@ from . import cacherefresh, coordsession, db as dbm
 
 SOURCE = "compaction"
 CANCEL_WAIT_S = 5.0   # cancel_running() waits this long for the stopped compaction to release the session
-_live: dict[str, dict] = {}   # run dir -> {"proc", "cancelled", "done"} of each compaction under way (cacherefresh._lock)
-
-
 CLOCK_SLACK_S = 1.0   # a record stamped just before the turn's own start still counts as its
+USD_PLACES = 6   # a booked cost keeps micro-dollars
 TIMEOUT_S = 600.0   # a compaction summarizes the whole history: far longer than a one-word cache refresh
+_live: dict[str, dict] = {}   # run dir -> {"proc", "cancelled", "done"} of each compaction under way (cacherefresh._lock)
 
 
 class _Cancelled(Exception):
     pass
+
+
+def _session_snapshot(prov, sid: str, cwd: str, env: dict) -> list[tuple[Path, int | None, bytes | None]]:
+    """(path, size, content) of each file holding the session's saved state, as a cancelled compaction must
+    restore it: an append-only transcript keeps only its size, a file rewritten in place (size None: it
+    did not exist) its content too."""
+    out = []
+    for path in prov.session_state_files(sid, cwd, env):
+        try:
+            data = None if prov.session_append_only else path.read_bytes()
+            out.append((path, path.stat().st_size, data))
+        except FileNotFoundError:
+            if not prov.session_append_only:
+                out.append((path, None, None))
+    return out
+
+
+def _restore_session(snapshot: list[tuple[Path, int | None, bytes | None]]) -> None:
+    """Return the saved state to what it was before the compaction: drop the bytes it appended to a
+    transcript, put back a rewritten file's content, remove a file it created."""
+    for path, size, data in snapshot:
+        if size is None:
+            path.unlink(missing_ok=True)
+        elif data is not None:
+            path.write_bytes(data)
+        elif path.stat().st_size > size:
+            with path.open("r+b") as f:
+                f.truncate(size)
+
 
 
 def after_answer(cfg: dict) -> bool:
@@ -116,7 +144,16 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
     log(f"coordinator session turn: start role=coordinator kind=compaction run_dir={run_dir}")
 
     def work():
+        def rollback_cancelled() -> None:
+            _restore_session(snapshot)
+            log("session compaction cancelled for an urgent message: the session is kept; the next answer compacts again")
+
         try:
+            try:   # taken here, so a state that cannot be read leaves nothing registered; a cancel before it starts nothing
+                snapshot = _session_snapshot(prov, sid, str(cwd), recorded_env)
+            except OSError as e:   # no rollback for a cancel: leave the session alone, the next answer tries again
+                log(f"session compaction skipped, the session's saved state cannot be read: {type(e).__name__}: {e}"[:400])
+                return
             for attempt in (1, 2):
                 began = time.time() - CLOCK_SLACK_S
                 try:
@@ -124,13 +161,18 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
                     post = (prov.compact_result(proc.stdout, sid, began, recorded_env)
                             if proc.returncode == 0 or h["cancelled"] else None)
                     if h["cancelled"] and post is None:
-                        if proc.returncode == 0:   # it ran to its end: its spend is real
-                            _book(p, proc, cfg, base)
-                        raise _Cancelled()
+                        # a cancel: book what the turn spent (an estimate when a killed one reports
+                        # nothing), then return the session to what it was before the compaction
+                        _book(p, proc, cfg, base, context_tokens if proc.returncode != 0 else 0)
+                        rollback_cancelled()
+                        return
                 except _Cancelled:
-                    log("session compaction cancelled for an urgent message: the session is kept; the next answer compacts again")
+                    rollback_cancelled()
                     return
                 except (OSError, subprocess.SubprocessError) as e:
+                    if h["cancelled"]:
+                        rollback_cancelled()
+                        return
                     log(f"session compaction try {attempt} failed: {type(e).__name__}: {e}"[:400])
                     continue
                 _book(p, proc, cfg, base)
@@ -186,9 +228,10 @@ def _record(p, cfg, ok: bool, post: int, prov, proc, log, wake_tokens: int = 0) 
         log("coordinator session compaction failed twice: the session is kept; the agent's own ceiling guards it")
 
 
-def _book(p, proc, cfg, base: float | None) -> None:
+def _book(p, proc, cfg, base: float | None, context_tokens: int = 0) -> None:
     """Book the turn's spend: the session's running total the provider reports, less `base` (the
-    total before it), never below zero."""
+    total before it), never below zero. A cancelled turn with no reported cost is estimated from
+    `context_tokens`, the input size its wake recorded; 0 books only what its output reports."""
     from .providers import get_provider
     import tempfile
     core = cfg.get("core_provider") or "claude"
@@ -200,11 +243,18 @@ def _book(p, proc, cfg, base: float | None) -> None:
     usd = reported - base if base is not None and not u.estimated and reported >= base else reported
     d = dbm.DB(p.db.path)
     try:
+        estimated = u.estimated
+        tokens_in = u.input_tokens
+        if not usd and context_tokens > 0:
+            from .budget import estimate_cost
+            model = cacherefresh._flag(proc.args, "--model")
+            usd = estimate_cost(d, cfg, core, model, {"input": context_tokens})
+            estimated, tokens_in = True, tokens_in or context_tokens
         if not u.estimated and reported > 0:   # the next refresh or compaction of this session nets against it
             d.set_kv(cacherefresh.KEY, {**(d.kv(cacherefresh.KEY) or {}), "total": reported,
                                         "session": cacherefresh._flag(proc.args, "--resume")})
-        if usd > 0:
-            d.spend(core, round(usd, 6), SOURCE, account=core, estimated=u.estimated,
-                    tokens_in=u.input_tokens, tokens_out=u.output_tokens)
+        if usd > 0 or tokens_in or u.output_tokens:
+            d.spend(core, round(usd, USD_PLACES), SOURCE, account=core, estimated=estimated,
+                    tokens_in=tokens_in, tokens_out=u.output_tokens)
     finally:
         d.close()

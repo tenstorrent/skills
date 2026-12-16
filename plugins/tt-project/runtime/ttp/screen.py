@@ -451,6 +451,12 @@ def _clear(db: DB, fp: str, now: float) -> Verdict:
     return Verdict(False, row["severity"] if row else "info", "cleared", fp, row["id"] if row else 0, "dedupe")
 
 
+def clear_key(db: DB, source: str, key: str) -> None:
+    """Close the open issue a keyed observation raised once its condition is over, so the next one under
+    the key is a new sighting that wakes, not a known issue folded away."""
+    _clear(db, key_fingerprint(source, key), time.time())
+
+
 def find_issue(db: DB, ref: str) -> dict | None:
     """The issue `ref` names: its id (`#` optional), its fingerprint, or its key (a keyed watcher line's
     `key`). A key on several issues names its open one; ValueError when that is still ambiguous."""
