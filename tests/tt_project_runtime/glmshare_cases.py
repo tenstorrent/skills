@@ -1192,6 +1192,18 @@ def test_the_quota_alternate_judge_names_the_alternate_worse_than_its_claude_bas
     assert (v["state"], v["model"]) == ("ok", "alt-b"), v
 
 
+def test_a_why_line_names_the_arm_it_judges_so_an_alternates_never_says_glm():
+    from ttp import glmshare
+    rate = {"signal": "first review pass rate", "glm": 54.5, "base": 87.6, "worse_by": 33.1, "verdict": "worse",
+            "rollback": 25, "advance": 10}
+    corr = {"signal": "user corrections", "glm": 2, "glm_rate": 0.5, "base": 0.1, "unattributed": 0, "advance": 0.3}
+    for s in (rate, corr):
+        alt = glmshare._says(s, "alternate alt-a")
+        assert "alternate alt-a" in alt and "GLM" not in alt, alt
+        assert "GLM" in glmshare._says(s) and "alternate" not in glmshare._says(s)   # the GLM arm's line is as before
+    assert glmshare._says(rate, "alternate alt-a").startswith("first review pass rate alternate alt-a 54.5 vs Claude 87.6")
+
+
 def test_an_alternate_served_task_is_judged_by_the_alternate_judge_never_on_the_glm_side(env, monkeypatch):
     from ttp import glmshare, modelquota, project, route
     monkeypatch.setattr(project, "HOME_DIR", env["tmp"] / "gs-alt-side-home")
@@ -1218,7 +1230,7 @@ def test_an_alternate_served_task_is_judged_by_the_alternate_judge_never_on_the_
     assert "bounce rate GLM 0 vs" in v["why"], v   # the alternate's bounce is never GLM's
     q = glmshare.judge_quota(p, _GS_CFG, now)
     assert (q["model"], q["n"], q["state"]) == ("alt-a", 5, "worse"), q
-    assert "bounce rate GLM 20 vs" in q["why"], q   # 1 of its 5 tasks bounced
+    assert "bounce rate alternate alt-a 20 vs" in q["why"] and "GLM" not in q["why"], q   # 1 of its 5 tasks bounced
 
 
 def test_the_alternate_judge_counts_a_task_only_when_the_alternate_wrote_the_work_reviewed(env, monkeypatch):

@@ -1207,14 +1207,14 @@ def _rate_txt(v) -> str:
     return "-" if v is None else f"{v:g}"
 
 
-def _says(s: dict) -> str:
-    """One signal for a why line: GLM's value, the baseline's and the margin it is held to; a signal past a margin
-    names that margin, a passing one says so plainly (never "worse by -20.6")."""
+def _says(s: dict, who: str = "GLM") -> str:
+    """One signal for a why line: the arm's value (`who` names the arm), the baseline's and the margin it is held
+    to; a signal past a margin names that margin, a passing one says so plainly (never "worse by -20.6")."""
     if s["signal"] == "user corrections":
-        return (f"user corrections of GLM work while on {s['glm']} in {CORR_DAYS} days ({s['glm_rate']:.2f} per GLM task, "
+        return (f"user corrections of {who} work while on {s['glm']} in {CORR_DAYS} days ({s['glm_rate']:.2f} per {who} task, "
                 f"Claude work {s['base']:.2f} per task; {s['unattributed']} name no task and never hold; "
                 f"holds above {_rate_txt(s['advance'])})")
-    head = f"{s['signal']} GLM {_rate_txt(s['glm'])} vs Claude {_rate_txt(s['base'])}"
+    head = f"{s['signal']} {who} {_rate_txt(s['glm'])} vs Claude {_rate_txt(s['base'])}"
     by, v = s["worse_by"], s["verdict"]
     if by is None:
         return f"{head} (too few outcomes to compare yet)"
@@ -1322,7 +1322,7 @@ def _judge_arms(p, cfg: dict, now: float, code: bool, alt: tuple | None = None) 
     who = f"alternate {alt[0]}" if alt else "GLM"
     nums = (("" if alt else "GLM-served only: ")
             + f"{who} {n} tasks with an outcome; Claude baseline {b['decided']} with an outcome since "
-            f"{frm:%Y-%m-%d %H:%M} UTC; " + "; ".join(_says(s) for s in _failing_first(sig))
+            f"{frm:%Y-%m-%d %H:%M} UTC; " + "; ".join(_says(s, who) for s in _failing_first(sig))
             + (f"; {rollout.not_counted_line(g['not_counted'], p)}" if g["not_counted"] else ""))
     out = lambda state, why: {"state": state, "why": f"{why}; {nums}", "n": n, "signals": sig,   # noqa: E731
                               "glm_pct": g["first_pass_pct"], "base_pct": b["first_pass_pct"],
