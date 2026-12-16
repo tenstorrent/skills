@@ -468,9 +468,7 @@ def test_a_first_login_that_fails_on_every_try_is_one_environment_fault_naming_w
     repo = _rc_repo(tmp_path)
     deny = tmp_path / "deny"
     deny.write_text("always")
-    t0 = time.monotonic()
-    rc, said = _rc_run(tmp_path, repo, "echo ran-here", FAKE_SSH_DENY=str(deny), TTP_REMOTE_LINK_RETRY_S="0.4")
-    assert time.monotonic() - t0 >= 0.8, "the wait before each retry"
+    rc, said = _rc_run(tmp_path, repo, "echo ran-here", FAKE_SSH_DENY=str(deny))
     assert rc == remotecheck.FAULT_RC and "ran-here" not in said and said.count(remotecheck.SIG) == 1, said
     assert f"{remotecheck.SIG}box1: cannot make a temporary directory there (ssh exit 255: " in said, said
     assert "Permission denied (publickey).), also when tried again" in said, said
@@ -504,9 +502,9 @@ def test_a_failed_login_waits_20_then_60_seconds_between_its_three_tries(monkeyp
     assert r.returncode == 255 and slept == [20, 60] and plan == []
 
 
-def test_reachable_tries_a_failed_login_once_more_only_when_asked_and_a_hint_names_a_bridge_agent(
+def test_reachable_tries_a_failed_login_again_only_when_asked_and_a_hint_names_a_bridge_agent(
         tmp_path, monkeypatch):
-    """reachable(retry=True) (envfault.precheck, before a check) tries a failed login or a timeout once more
+    """reachable(retry=True) (envfault.precheck, before a check) tries a failed login or a timeout again
     on a connection of its own; plain reachable (an open fault looked at again) does not. A refused key on
     a host whose login signs through an access bridge's agent names that agent and whether it answers."""
     from types import SimpleNamespace
@@ -5453,7 +5451,7 @@ def _spill_batch(env, tmp_path, monkeypatch, cmd):
 def test_a_push_batch_spills_its_checks_first_and_a_spill_host_fault_reruns_them_here(env, tmp_path, monkeypatch,
                                                                                         fault):
     """delivery.checks_spill_first: the push batch's suite goes to a spill host before the project host,
-    under a claim freed after; a spill host's fault (the link drops twice) keeps that host off and the
+    under a claim freed after; a spill host's fault (the link drops on a run and on its rerun) keeps that host off and the
     check runs here, and the batch still pushes."""
     from ttp import batch, checkspill, push, pushq
     log = tmp_path / "where.log"
@@ -5471,7 +5469,7 @@ def test_a_push_batch_spills_its_checks_first_and_a_spill_host_fault_reruns_them
     where = log.read_text().splitlines()
     assert where and REMOTE_MARK in where[0], where
     if fault:
-        assert len(where) == 3 and REMOTE_MARK not in where[-1], where
+        assert len(where) == 5 and REMOTE_MARK not in where[-1], where
     else:
         assert len(where) == 1, where
     assert checkspill.holders(s.p.name) == [], "the claim ends with the batch"

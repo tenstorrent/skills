@@ -306,7 +306,7 @@ def agent_hint(host: str, err: str, config: Path | None = None, probe=None) -> s
 
 def reachable(host: str, retry: bool = False) -> str:
     """"" when ssh reaches `host` and it has git and tar (what a remote check needs), else why not. `retry`:
-    a failed login is tried once more (login) before it is the answer."""
+    a failed login is tried again after each wait of LINK_RETRY_S (login) before it is the answer."""
     try:
         r, why = login(host, "command -v git >/dev/null && command -v tar >/dev/null", retry=retry)
     except OSError as e:
@@ -1205,7 +1205,7 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
             return _fault(host, f"{UPLOADS_PER_HOST} tree copies to it from this machine were still running "
                                 f"after {UPLOAD_WAIT_S} s"), ""
         key = mirror_key(top, head)
-        # The first login: one that fails goes once more on a connection of its own (login, LINK_RETRY_S).
+        # The first login: one that fails goes again on a connection of its own after each LINK_RETRY_S wait (login).
         made, why = login(host, f"{mktemp_cmd()} && {{ {_mirror_probe(key)}; }}", direct)
         if made is None:
             return _fault(host, why + ("" if sshagent.WHY in why else ", also when tried again")), ""

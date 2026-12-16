@@ -239,8 +239,8 @@ def missing_program(cmd: str, top: str | Path, env: dict | None = None, host: st
 def probe(r: dict, env: dict | None = None, retry: bool = False) -> dict | None:
     """The fault of one runner (runners()), or None when it is there. A probe that cannot tell (a
     timeout, an interpreter that crashes) is no fault: the check runs and says what it says. `retry`: a
-    host whose login fails is tried once more first (remotecheck.login), as before a check, never when
-    an open fault is looked at again (recheck: it closes on the first login that works)."""
+    host whose login fails is tried again first, after each wait of remotecheck.LINK_RETRY_S (remotecheck.login),
+    as before a check, never when an open fault is looked at again (recheck: it closes on the first login that works)."""
     if r.get("kind") == "host":
         from . import remotecheck
         host = str(r.get("host") or "")
