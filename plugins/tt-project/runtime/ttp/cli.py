@@ -4817,8 +4817,6 @@ def _cmd_checks(a) -> None:
                                       or getattr(a, "purpose", None) == "harness"):
         die("ttp checks: --tests runs only the named tests: not with --full, --release, --purpose harness or "
             "commands after `--`")
-    if getattr(a, "base", None) and (not getattr(a, "tests", None) or getattr(a, "detach", False)):
-        die("ttp checks: --base goes with --tests, in the foreground (it runs each entry on the base and the head)")
     rec_file = prguard.NARROW_FILE if getattr(a, "tests", None) else prguard.CHECKS_FILE
     spent0 = (time.monotonic(), os.times())   # wall_s, cpu_s in checks.json (ttp stats' CPU-hours per landing)
     a.target = getattr(a, "target", None) or ""   # --target: the branch the head is judged against
@@ -4947,12 +4945,6 @@ def _cmd_checks(a) -> None:
     head = pinned or subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     if not top or not head:
         die("ttp checks: run it in the change's git worktree (or pass --worktree <path>)")
-    if getattr(a, "base", None):
-        from . import testpick
-        try:
-            sys.exit(testpick.base_vs_head(top, head, a.base, a.tests, Path(run_dir)))
-        except ValueError as e:
-            die(f"ttp checks: {e}")
     print(checktree.line(head, top), flush=True)
     if a.target and not _checks_base(p, Path(top), [], a.target):
         die(f"ttp checks: --target {a.target} names no branch or commit here (fetch it first)")
@@ -18405,10 +18397,6 @@ def ttp_parser():
                         "pinned env: a test file (a *_cases.py file too) or <file>::<test name>. A narrow run: it "
                         "is recorded as such and never counts as the checks that gate a PR, a hand-off or a push. "
                         "Not with --full, --release, --purpose harness or commands after --")
-    s.add_argument("--base", metavar="REF",
-                   help="with --tests: also run each named entry alone on REF's tree holding the test files as the "
-                        "head has them, and report fail-on-base / pass-on-head per entry (checks-compare.json); "
-                        "foreground only")
     s.add_argument("--light", action="store_true",
                    help="the commands after -- are light checks (syntax, lint, format, validation): with only "
                         "light checks to run they run at once, without waiting for a checks slot (checklane)")
