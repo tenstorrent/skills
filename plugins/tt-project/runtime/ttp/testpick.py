@@ -187,12 +187,6 @@ def _tests(text: str) -> dict[str, str]:
     return out
 
 
-def cases_of(top: Path, f: str) -> list[Path]:
-    """The case files of a test file `tests/test_X.py` (tests/X/*_cases.py), else []."""
-    return sorted((top / f).parent.joinpath(Path(f).stem[len("test_"):]).glob("*_cases.py")) \
-        if Path(f).stem.startswith("test_") else []
-
-
 def units(top: Path, files: list[str]) -> dict[str, str]:
     """Each unit's selection entry and the text that names what it tests: a listed file's top-level test
     function with the same-file functions it uses (its fixtures and helpers, transitively), each case file
@@ -200,7 +194,9 @@ def units(top: Path, files: list[str]) -> dict[str, str]:
     out = _Units()
     for f in files:
         text = (top / f).read_text(encoding="utf-8", errors="replace")
-        for c in cases_of(top, f):
+        cases = sorted((top / f).parent.joinpath(Path(f).stem[len("test_"):]).glob("*_cases.py")) \
+            if Path(f).stem.startswith("test_") else []
+        for c in cases:
             out[str(c.relative_to(top))] = c.read_text(encoding="utf-8", errors="replace")
         if not (tests := _tests(text)):
             out[f] = text
@@ -675,7 +671,8 @@ def _why_whole(c, top: Path) -> str:
     that it narrows (a check that lists the files, or marks them, the named tests are not in)."""
     from . import push
     cmd = str(c)
-    if not push.pytest_runs(cmd) or _narrowable(c, named=True) and (test_files(cmd, top) or marker_files(cmd, top)[0]):
+    if not (push.pytest_runs(cmd) or push.one_pytest_run(c)) \
+            or _narrowable(c, named=True) and (test_files(cmd, top) or marker_files(cmd, top)[0]):
         return ""
     if host := push.remote_host(c):
         return f"`{cmd}` runs on {host}, where the selection is not installed (set \"host\": \"local\" to run it here)"
@@ -714,6 +711,15 @@ def _targeted(c, top: Path, entries: list[str], sizes: dict, mark: str = ""):
     return c2
 
 
+def _cases_in(top: Path, head: str, f: str) -> list[str]:
+    """The case files (tests/X/*_cases.py) `head` holds for test file `f` (tests/test_X.py)."""
+    if not Path(f).stem.startswith("test_"):
+        return []
+    d = f"{Path(f).parent / Path(f).stem[len('test_'):]}/"
+    return [x for x in (_git(top, "ls-tree", "-r", "--name-only", head, "--", d) or "").splitlines()
+            if x.endswith("_cases.py") and "/" not in x[len(d):]]
+
+
 def _not_committed(top: Path, head: str, entries: list[str]) -> str:
     """The entries whose test file `head` does not hold as a file (the checks run on a clean checkout of it), else ""."""
     gone = [e for e in entries if (_git(top, "cat-file", "-t", f"{head}:{e.partition('::')[0]}") or "").strip() != "blob"]
@@ -726,12 +732,13 @@ def narrow_to_entries(top: Path, head: str, own: list, entries: list[str]) -> tu
     when `head` lacks an entry's file, no check holds an entry or no check can be narrowed."""
     if why := _not_committed(top, head, entries):
         return [], why
-    got, held = [], set()
+    got, held, listed = [], set(), set()
     for c in own:
         if not _narrowable(c, named=True):
             continue
         files, mark = (test_files(str(c), top), "")
         files, mark = (files, mark) if files else marker_files(str(c), top)
+        listed.update(files)
         if files:
             us = units(top, files)
             spelt = {e: _spelling(us, e) for e in entries}
@@ -744,7 +751,9 @@ def narrow_to_entries(top: Path, head: str, own: list, entries: list[str]) -> tu
     spell = ("; name a test as <test file>::<test> where that file defines it, or <case file>::<test> "
              "(tests/<X>/<area>_cases.py) for one in a case file")
     if not got:
-        left = [x for c in own if (x := _why_whole(c, top))]
+        left = [f"no test {e.partition('::')[2]} in {e.partition('::')[0]}" for e in entries
+                if "::" in e and e.partition("::")[0] in listed] \
+            + [x for c in own if (x := _why_whole(c, top))]
         return [], ("no plain local pytest check of the project holds the named tests"
                     + (": " + "; ".join(left) if left else "")
                     + ". By hand: run the check's own command with the test id (and its own env or host) once at the "
@@ -840,14 +849,14 @@ def _run_side(entry: str, tree: str, sub: Path, env: dict, wait_s: float) -> str
     """One side's verdict (_side_verdict), or "running" when its detached run is still going after `wait_s`. A side that
     exits 75 after starting detached (every host-wide checks slot busy) is waited for; any other 75 (a box a realtime
     stream holds) is tried once more."""
-    from . import cli
+    from . import cli, detach
     for _ in range(2):
         since = time.time()
         (sub / cli.CHECKS_PID).unlink(missing_ok=True)
         rc: int | str | None = _sub_checks(entry, tree, sub, env)
         if rc != cli.UPGRADE_BUSY:
             break
-        if (sub / cli.CHECKS_PID).exists():
+        if (sub / cli.CHECKS_PID).exists() or detach.pending(sub / cli.CHECKS_RC):   # started, or queued for the daemon
             if (rc := _await_side(sub, wait_s)) is None:
                 return "running"
             break
@@ -871,7 +880,7 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
     if why := _not_committed(Path(top), head, entries):
         raise ValueError(why)
     files = sorted({e.partition("::")[0] for e in entries})
-    files = sorted({*files, *(str(c.relative_to(top)) for f in files for c in cases_of(Path(top), f))})
+    files = sorted({*files, *(c for f in files for c in _cases_in(Path(top), head, f))})
     wt = run_dir / "compare" / "base"
     git = ["git", "-C", str(wt), "-c", "user.name=ttp", "-c", "user.email=ttp@localhost", "-c", "commit.gpgsign=false",
            "-c", "core.hooksPath=/dev/null"]

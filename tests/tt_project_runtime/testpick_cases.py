@@ -1457,6 +1457,9 @@ def test_narrow_to_entries_narrows_a_check_with_its_own_env_or_host_local_and_na
     assert "selects with -k" in why and "sets PYTEST_ADDOPTS itself" in why and "runs on box-1" in why, why
     assert 'set "host": "local"' in why and "By hand: run the check's own command with the test id" in why
     assert "base and once at the head" in why
+    own = push.check_list([{"run": "bash scripts/host_tests.sh", "pytest": True}])   # a script that runs pytest once
+    why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_top"])[1]
+    assert "`bash scripts/host_tests.sh` is not one plain pytest run" in why, why
 
 
 def test_narrow_to_entries_takes_a_test_file_and_test_name_for_a_test_in_its_case_file(tmp_path):
@@ -1465,6 +1468,8 @@ def test_narrow_to_entries_takes_a_test_file_and_test_name_for_a_test_in_its_cas
     own = push.check_list([_PICK_CMD])
     todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_foo", "tests/test_r.py::test_top"])
     assert not why and dict(todo[0].env)[testpick.FILES_ENV] == "tests/r/foo_cases.py::test_foo\ntests/test_r.py::test_top"
+    why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_fooo"])[1]   # a misspelt name
+    assert "no test test_fooo in tests/test_r.py" in why, why
     (repo / "tests/r/dup_cases.py").write_text("def test_foo():\n    pass\n")   # two case files define it
     todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_foo"])
     assert not todo and "<case file>::<test>" in why and "lists no test file" not in why, why
@@ -1496,6 +1501,18 @@ def test_a_side_that_hands_over_to_a_detached_run_is_waited_for_and_read_from_it
     from ttp import testpick
     calls = _fake_side(tmp_path, monkeypatch, [(75, {"passed": False}, True, 1)])
     assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == "fail" and calls == ["tests/t.py"]
+
+
+def test_a_side_queued_for_the_daemon_is_waited_for_as_one_started(tmp_path, monkeypatch):
+    from ttp import detach, testpick
+    calls = _fake_side(tmp_path, monkeypatch, [(75, {"passed": True}, False, None)])   # no checks.pid: only queued
+
+    def pending(rc):   # queued now; the daemon has run it by the next look
+        done = rc.exists()
+        rc.write_text("0\n")
+        return not done
+    monkeypatch.setattr(detach, "pending", pending)
+    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == "pass" and len(calls) == 1
 
 
 def test_a_side_still_running_after_the_wait_is_running_not_a_no_verdict(tmp_path, monkeypatch):
@@ -1535,5 +1552,6 @@ def test_the_base_proof_copies_a_test_files_case_files_to_the_base_tree(tmp_path
     seen = []
     monkeypatch.setattr(testpick, "_sub_checks", lambda e, tree, sub, env: seen.append(
         sorted(str(f.relative_to(tree)) for f in Path(tree).glob("tests/r/*_cases.py"))) or 1)
+    (repo / "tests/r/new_cases.py").write_text("def test_new():\n    pass\n")   # on disk only: the head lacks it
     testpick.base_vs_head(str(repo), "HEAD", "HEAD", ["tests/test_r.py::test_foo"], tmp_path / "run")
-    assert "tests/r/foo_cases.py" in seen[0], seen
+    assert "tests/r/foo_cases.py" in seen[0] and "tests/r/new_cases.py" not in seen[0], seen

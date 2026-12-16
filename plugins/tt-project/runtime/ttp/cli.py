@@ -18411,7 +18411,7 @@ def ttp_parser():
     s.add_argument("--base", metavar="REF",
                    help="with --tests: also run each named entry alone on REF's tree holding the test files as the "
                         "head has them, and report fail-on-base / pass-on-head per entry (checks-compare.json); "
-                        "foreground only")
+                        "foreground only; exit 75: a side still runs, not decided")
     s.add_argument("--light", action="store_true",
                    help="the commands after -- are light checks (syntax, lint, format, validation): with only "
                         "light checks to run they run at once, without waiting for a checks slot (checklane)")
