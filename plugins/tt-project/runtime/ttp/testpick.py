@@ -699,12 +699,14 @@ def _side_verdict(rc: int, sub: Path, since: float) -> str:
 
 def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Path) -> int:
     """`ttp checks --tests ... --base REF`: each entry alone on the base (a scratch worktree of REF holding the
-    named test files as the head has them, committed there) and on the head, each through `ttp checks --tests`
+    named test files as the head has them, committed there; a clean checkout that runs no repo hook) and on the head, each through `ttp checks --tests`
     in a run folder of its own. Prints and records (checks-compare.json) fail-on-base / pass-on-head per entry;
     0 only when every entry fails on the base and passes on the head; ValueError for a ref or test file the
     comparison cannot start from."""
     import json
+    import shutil
     import sys
+    from . import cleantree
     base = (_git(Path(top), "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") or "").strip()
     if not base:
         raise ValueError(f"--base {ref} names no commit here (fetch it first)")
@@ -712,11 +714,15 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
         raise ValueError(why)
     files = sorted({e.partition("::")[0] for e in entries})
     wt = run_dir / "compare" / "base"
-    git = ["git", "-C", str(wt), "-c", "user.name=ttp", "-c", "user.email=ttp@localhost", "-c", "commit.gpgsign=false"]
-    subprocess.run(["git", "-C", top, "worktree", "remove", "--force", str(wt)], capture_output=True)   # a killed run's
-    subprocess.run(["git", "-C", top, "worktree", "add", "-q", "--detach", str(wt), base], check=True)
+    git = ["git", "-C", str(wt), "-c", "user.name=ttp", "-c", "user.email=ttp@localhost", "-c", "commit.gpgsign=false",
+           "-c", "core.hooksPath=/dev/null"]
+    shutil.rmtree(wt, ignore_errors=True)   # a killed run's
     got: dict[str, dict] = {}
     try:
+        try:
+            cleantree.clone(top, wt, base, hooks=False)
+        except cleantree.Error as e:
+            raise ValueError(str(e)) from e
         for f in files:   # the head's test files on the base's tree
             (wt / f).parent.mkdir(parents=True, exist_ok=True)
             (wt / f).write_bytes(subprocess.run(["git", "-C", top, "show", f"{head}:{f}"], capture_output=True,
@@ -741,7 +747,7 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
                   + ("fails on the base, passes on the head" if ok else "NOT proven (a new test fails on the base "
                                                                         "and passes on the head)"), flush=True)
     finally:
-        subprocess.run(["git", "-C", top, "worktree", "remove", "--force", str(wt)], capture_output=True)
+        shutil.rmtree(wt, ignore_errors=True)
     proven = all(r["base"] == "fail" and r["head"] == "pass" for r in got.values())
     (run_dir / "checks-compare.json").write_text(json.dumps(
         {"head": head, "base": base, "narrow": entries, "files": got, "proven_new": proven}, indent=1) + "\n")

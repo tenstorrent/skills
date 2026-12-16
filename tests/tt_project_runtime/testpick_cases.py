@@ -1271,6 +1271,23 @@ def test_ttp_checks_tests_base_proves_a_new_test_and_refuses_a_ref_that_names_no
     assert r.value.code == 0 and json.loads((run / "checks-compare.json").read_text())["proven_new"] is True
 
 
+def test_the_base_proof_runs_no_repo_hook_and_adds_no_linked_worktree(env, tmp_path, monkeypatch, capsys):
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
+        "fix.txt": "x\n", "tests/t.py": "import os\n\n\ndef test_t():\n    assert os.path.exists('fix.txt')\n"}, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
+    for hook in ("pre-commit", "commit-msg"):
+        path = Path(".git") / "hooks" / hook
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 1\n")
+        path.chmod(0o755)
+    before = subprocess.run(["git", "worktree", "list"], capture_output=True, text=True).stdout
+    with pytest.raises(SystemExit) as r:
+        cli.main(["checks", "--tests", "tests/t.py", "--base", "HEAD~1"])
+    assert r.value.code == 0 and json.loads((run / "checks-compare.json").read_text())["proven_new"] is True
+    assert subprocess.run(["git", "worktree", "list"], capture_output=True, text=True).stdout == before
+    assert not (run / "compare" / "base").exists()
+
+
 @pytest.mark.parametrize("rec,rc,want", [
     ({"passed": True}, 0, "pass"), ({"passed": False}, 1, "fail"),
     (None, 1, "no verdict (exit 1)"),   # refused before any test ran: no record
