@@ -304,7 +304,7 @@ def test_a_superseded_follower_never_records_or_reports_commands_its_lead_did_no
                          arrived=5.0, pid=os.getpid(), lane="L")
         out = io.StringIO()
         cli._checks_report_joined(me, run_dir, out, (cj.SUPERSEDED, lead_rec), "a" * 40, str(tmp_path),
-                                  list(cmds), [], "candidate", prguard.CHECKS_FILE)
+                                  list(cmds), [], "candidate")
         return me, out.getvalue()
 
     other = tmp_path / "501"
