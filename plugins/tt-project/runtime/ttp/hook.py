@@ -2320,36 +2320,41 @@ def too_many_build_jobs(cmd: str) -> str | None:
             f"caps the jobs itself)")
 
 
-def _detached(cmd: str) -> bool:
-    """`cmd` runs something under `ttp detach ... --`."""
+def _detach_segments(cmd: str) -> tuple[list[list[str]], list[bool]]:
+    """The simple commands of `cmd` in order, a `ttp detach ... --` job's with the commands in its
+    `sh -c` bodies, and for each whether it runs under such a detach."""
+    out, under = [], []
     for argv in _segments(cmd, strip=False):
         wrappers: list[list[str]] = []
-        _strip_prefix(argv, wrappers)
-        if any(w[:1] == ["detach"] for w in wrappers):
-            return True
-    return False
+        inner = _strip_prefix(argv, wrappers)
+        job = any(w[:1] == ["detach"] for w in wrappers)
+        segs = _all_segments(shlex.join(inner)) if job else [inner]
+        out += segs
+        under += [job] * len(segs)
+    return out, under
 
 
 def full_suite(cmd: str, segments: list[list[str]], cwd: str) -> str | None:
     """Why `cmd` is refused when it runs one of the project's configured pytest checks in full,
     else None. A run counts as full when it names every path the check names (or a directory above
     them) and selects nothing the check does not (`-k`, `-m`, `--lf`, a node id ...). In a code
-    task's `ttp detach` (also in a `sh -c` body there) one path of a check run whole counts too: a
-    worker's long run is `ttp checks`. Anything unclear passes: refusing a focused run costs more
+    task's `ttp detach` job (also in a `sh -c` body there) one path of a check run whole counts too:
+    a worker's long run is `ttp checks`. Anything unclear passes: refusing a focused run costs more
     than missing a full one. Each refusal is logged to the run's refusals.jsonl."""
     if os.environ.get(FULL_SUITE_OK) == "1" or FULL_SUITE_OK_RE.search(cmd):
         return None
-    part = _detached(cmd) and _task_kind_is("code")
-    if part:
-        segments = _all_segments(cmd)
+    under = None
+    if "detach" in cmd and _task_kind_is("code"):
+        segments, under = _detach_segments(cmd)
     runs = list(_pytest_dirs(segments, cwd, "(" in cmd))
     if not runs:
         return None
+    parts = [u for s, u in zip(segments, under) if _pytest_args(s) is not None] if under else [False] * len(runs)
     checks = _check_runs()
     if not checks:
         return None
     home = _repo_rel(cwd)[0]
-    for args, d in runs:
+    for (args, d), part in zip(runs, parts):
         if d is None:
             continue
         top, rel = _repo_rel(d)
