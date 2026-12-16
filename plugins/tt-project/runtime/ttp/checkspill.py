@@ -391,7 +391,7 @@ def hosts_of(v: Any) -> list[str]:
     return [e["host"] if isinstance(e, dict) else e for e in entries_of(v, files=False)]
 
 
-def _named(cfg: dict | None) -> list[dict]:
+def _config_entries(cfg: dict | None) -> list[dict]:
     """The table entries of the project's spill host list, then the account's pool, that name an ssh_config."""
     from . import project
     out = []
@@ -408,13 +408,13 @@ def untrusted_hosts(cfg: dict | None) -> list[str]:
     """The listed spill hosts whose entry names an ssh_config that is no longer an absolute file only this user
     may write (moved, removed or loosened since it was set): left out of every route until it is fixed, never
     reached without that file."""
-    return list(dict.fromkeys(e["host"] for e in _named(cfg) if not _config_file(e[SSH_CONFIG_KEY])))
+    return list(dict.fromkeys(e["host"] for e in _config_entries(cfg) if not _config_file(e[SSH_CONFIG_KEY])))
 
 
 def config_paths(cfg: dict | None) -> list[str]:
     """Every ssh_config file a listed spill host's entry names (`~` expanded): pathguard protects them, since
     each runs on every ssh to its host."""
-    return list(dict.fromkeys(os.path.expanduser(str(e[SSH_CONFIG_KEY])) for e in _named(cfg)))
+    return list(dict.fromkeys(os.path.expanduser(str(e[SSH_CONFIG_KEY])) for e in _config_entries(cfg)))
 
 
 def _entry(cfg: dict | None, alias: str) -> dict:
