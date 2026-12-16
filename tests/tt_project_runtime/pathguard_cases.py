@@ -257,6 +257,37 @@ def test_pathguard_lets_ssh_read_its_own_config_and_host_lists_by_option(cred_ho
         assert pathguard_why(_pg_bash(cmd, cred_home.work)) is None, cmd
 
 
+def test_ssh_reads_a_spill_host_entrys_own_ssh_config_by_F_and_no_other_file_outside_ssh_dir(cred_home):
+    """-F naming the ssh_config a spill host entry names (a user-only setting) is ssh's own read, as ~/.ssh/config is,
+    in the worker hook and the GLM arm's guard alike, also with its ProxyCommand and beside a key; -F with another
+    file of the same shape, or with an entry's file that is no ssh_config, still runs a local program or names a
+    protected path, and a write to the entry's file stays refused."""
+    from ttp import checkspill, credguard, glmguard, project
+    site = cred_home.work.parent / "site"
+    site.mkdir()
+    conf, other, token = site / "ssh_config", site / "other_config", site / "token"
+    for f, text in ((conf, "Host box-a\n  ProxyCommand nc %h %p\n"), (other, "Host box-a\n  ProxyCommand nc %h %p\n"),
+                    (token, "gh" + "p_FAKETOKEN123\n")):
+        f.write_text(text)
+        f.chmod(0o600)
+    (cred_home.home / ".ssh" / "k").write_text("-----BEGIN OPENSSH " + "PRIVATE KEY-----\n")
+    project.set_account_setting(checkspill.ACCOUNT_KEY, [{"host": "box-a", "ssh_config": str(conf)},
+                                                         {"host": "box-t", "ssh_config": str(token)}])
+    assert not credguard.ssh_runs_local(["ssh", "-F", str(conf), "box-a"])
+    assert credguard.ssh_runs_local(["ssh", "-F", str(other), "box-a"])
+    for cmd in (f"ssh -F {conf} -o BatchMode=yes box-a true", f"ssh -F {conf} -i ~/.ssh/k box-a true",
+                f"env HOME={cred_home.home} ssh -o BatchMode=yes -F {conf} -o ForwardAgent=no box-a 'sh -c true'"):
+        assert pathguard_why(_pg_bash(cmd, cred_home.work)) is None, cmd
+    for cmd in (f"ssh -F {other} -i ~/.ssh/k box-a true", f"ssh -F {token} box-t true",
+                f"ssh -F {conf} box-a true; cp /tmp/x {conf}"):
+        assert pathguard_why(_pg_bash(cmd, cred_home.work)), cmd
+    glmguard.mark(cred_home.run)
+    e = {"TTP_CODE_ARM_GUARD": "1", "TMPDIR": str(cred_home.run / "tmp")}
+    assert not glmguard.shell_refusal(f"ssh -F {conf} box-a ls", str(cred_home.work), str(cred_home.run), e)
+    for f in (other, token):
+        assert glmguard.shell_refusal(f"ssh -F {f} box-a ls", str(cred_home.work), str(cred_home.run), e), f
+
+
 # A ttp message's text only names a path: it passes, also with an interpreter elsewhere in the line
 PG_MESSAGE_ALLOWED = [
     'ttp note "the owner\'s ssh sessions rewrote ~/.config/gh/hosts.yml, then chmod 600 it"',

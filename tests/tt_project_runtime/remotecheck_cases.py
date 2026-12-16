@@ -4872,6 +4872,30 @@ def test_a_spill_host_entry_with_an_ssh_config_reads_it_in_every_ssh_and_a_plain
     assert seen[0][1:3] == ["-F", str(conf)]
 
 
+def test_a_runs_check_reaches_a_spill_host_through_its_entrys_ssh_config_past_the_runs_guard(env, tmp_path, monkeypatch):
+    """Inside a worker run, the ssh argv a check spilled to an entry with its own ssh_config runs (-F that file, its
+    ProxyCommand too) passes the guard the run's Python children answer to (pyaudit.child_refusal), so the check
+    reaches the host instead of an env fault; the same argv with -F another file of that shape is still refused."""
+    import shlex
+    from ttp import pyaudit, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
+    site = tmp_path / "site"
+    site.mkdir()
+    conf, other = site / "ssh_config", site / "other_config"
+    for f in (conf, other):
+        f.write_text("Host own-b\n  ProxyCommand nc %h %p\n")
+        f.chmod(0o600)
+    p.set_config("delivery.checks_spill_hosts", [{"host": "own-b", "ssh_config": str(conf)}])
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    monkeypatch.setenv("TTP_RUN_DIR", str(tmp_path / "run-dir"))
+    argv = remotecheck._ssh("own-b", "true", p=p)
+    assert argv[argv.index("-F") + 1] == str(conf)
+    for cmd in (shlex.join(argv), shlex.join(remotecheck._ssh_fed("own-b", "true")[0])):
+        assert pyaudit.child_refusal(cmd, str(repo)) is None, cmd
+    argv[argv.index("-F") + 1] = str(other)
+    assert pyaudit.child_refusal(shlex.join([*argv[:-1], "-i", "~/.ssh/id_ed25519", argv[-1]]), str(repo))
+
+
 def test_a_spill_host_entry_with_a_bad_ssh_config_is_refused_and_changes_nothing(env, tmp_path, capsys, monkeypatch):
     """An ssh_config that is not a string, is empty, relative, names no regular file, is writable by a group or
     other users, or is another user's refuses the whole list; the account's pool keeps its old value."""

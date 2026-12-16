@@ -19,11 +19,11 @@ stays in the run's log and transcript, so the stores are kept out of tool calls 
   (GIT_SSH_COMMAND right before git, `git -c core.sshCommand=`, for fetch, clone and ls-remote) or
   rsync (`-e`, `--rsh`, RSYNC_RSH right before rsync) runs, and only when nothing in that call runs a
   local program: no ProxyCommand, LocalCommand, KnownHostsCommand, Match exec, Include or provider
-  option, no `-F` with a config outside ~/.ssh (ssh_runs_local), no shell separator or substitution
-  inside the ssh command, no git option that runs one (GIT_RUNS_RE). Every other mention of a key
-  path is refused (an exported GIT_SSH_COMMAND too). The same calls may name ssh's own settings files
-  in ~/.ssh by any name (ssh_files): the direct value of `-F` or of `-o UserKnownHostsFile=` or
-  `GlobalKnownHostsFile=`, when each file exists, is no private key and is shaped like that option's
+  option, no `-F` with a config outside ~/.ssh other than a spill host entry's own (ssh_runs_local), no
+  shell separator or substitution inside the ssh command, no git option that runs one (GIT_RUNS_RE).
+  Every other mention of a key path is refused (an exported GIT_SSH_COMMAND too). The same calls may name
+  ssh's own settings files in ~/.ssh by any name, and a listed spill host's ssh_config (ssh_files): the
+  direct value of `-F` or of `-o UserKnownHostsFile=` or `GlobalKnownHostsFile=`, when each file exists, is no private key and is shaped like that option's
   file (ssh_own_file: ssh_config keyword lines for -F, known_hosts entries for a host list); a host
   list may also be a missing file named like ssh's own (ssh_host_list). Any other mention of such a
   file is refused like a key's. Also passing: a key path handed to ssh-add or
@@ -37,7 +37,7 @@ stays in the run's log and transcript, so the stores are kept out of tool calls 
   path built at run time inside a script or inline code; a recursive read of all of HOME or
   ~/.config (`grep -r x ~`); programs git starts on its own that inherit its ssh command (hooks or
   config an earlier call set up); ssh options in a config file an earlier call wrote, or in one in
-  ~/.ssh given by -F (a ProxyCommand there runs, as it does from ~/.ssh/config); a key path
+  ~/.ssh or a spill host entry's own given by -F (a ProxyCommand there runs, as it does from ~/.ssh/config); a key path
   read back from the process table of a running ssh.
 Secrets stay reachable only through `ttp secret env` (hook.secret_read).
 
@@ -281,14 +281,16 @@ def ssh_own_file(value: str, kind: str = "config", roots=None, cwd: str = "") ->
     a known_hosts entry. Any other file, a token or age key too, is refused: ssh prints the first word of each
     config line it cannot parse, and it adds host lines to a host list. The file is no private key either,
     neither by its name (id_*, *.pem, *.key, ...) nor by its content. With `roots` (folders) the file is one
-    inside them instead, named relative to `cwd` or as ~/ or an absolute path, and shaped the same way."""
+    inside them instead, named relative to `cwd` or as ~/ or an absolute path, and shaped the same way. Without
+    `roots`, a config may also be the ssh_config a listed spill host's entry names (_spill_config)."""
     home = os.path.expanduser("~")
     path = re.sub(r"^\$(?:HOME|\{HOME\})(?=/)", lambda _: home, value)
     if re.search(r"[*?\[%$`]", path) or not (roots or path.startswith(("~/", "/"))):
         return False
     real = os.path.realpath(os.path.join(cwd or home, os.path.expanduser(path)))
     folders = roots or [os.path.join(home, ".ssh")]
-    if not any(real.startswith(os.path.realpath(r) + os.sep) for r in folders) \
+    if not (any(real.startswith(os.path.realpath(r) + os.sep) for r in folders)
+            or not roots and kind == "config" and _spill_config(real)) \
             or SSH_KEY_NAME_RE.search(os.path.basename(real)) or os.path.isdir(real):
         return False
     try:
@@ -306,6 +308,18 @@ def ssh_own_file(value: str, kind: str = "config", roots=None, cwd: str = "") ->
         return all(SSH_HOSTS_LINE_RE.fullmatch(ln) for ln in lines)
     return all(re.split(r"[\s=]", ln, maxsplit=1)[0].lower() in SSH_CONFIG_WORDS
                and not (roots and SSH_RUNS_RE.match(ln.lstrip("\"'"))) for ln in lines)
+
+
+def _spill_config(real: str) -> bool:
+    """`real` is the ssh_config a listed spill host's entry names (a user-only setting) while only this user may
+    write it (checkspill._config_file): ssh's own settings like ~/.ssh/config, read with -F by the harness's ssh to
+    that host. None when the project's or account's settings cannot be read."""
+    from . import aitag, checkspill
+    try:
+        return any(os.path.realpath(p) == real for p in checkspill.config_paths(aitag.project_config())
+                   if checkspill._config_file(p))
+    except Exception:
+        return False
 
 
 def ssh_host_list(value: str) -> bool:
