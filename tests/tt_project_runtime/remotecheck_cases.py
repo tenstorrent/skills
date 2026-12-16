@@ -8123,6 +8123,33 @@ def test_held_host_spill_wait_with_a_changed_cause_raises_a_new_item(env, monkey
     assert [s for s, _ in _spill_items(p)] == ["queued", "queued"]
 
 
+def test_held_host_spill_wait_returning_to_an_earlier_cause_raises_a_new_item(env, monkeypatch):
+    """A wait whose cause goes A to B to A gets a fresh item for the final A, not the retired A's fingerprint."""
+    from ttp import checkspill
+    p = make(env)
+    held = "a live realtime stream holds the project host"
+    now = [1000.0]
+    monkeypatch.setattr(checkspill.time, "time", lambda: now[0])
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (ssh route down)"])
+    assert checkspill.spill_wait_event(p, held, 900.0)
+    first = _spill_items(p, "queued")[0][1]
+    first_fp = p.db.one("SELECT fingerprint FROM events WHERE kind='queue_wait' ORDER BY id DESC")["fingerprint"]
+    checkspill.spill_wait_settle(p, 900.0)
+
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (banned)"])
+    assert checkspill.spill_wait_event(p, held, 900.0)
+    checkspill.spill_wait_settle(p, 900.0)
+
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", ["check-host-a (ssh route down)"])
+    assert checkspill.spill_wait_event(p, held, 900.0)
+    assert [status for status, _ in _spill_items(p)] == ["handled", "handled", "queued"]
+    (status, item), = _spill_items(p, "queued")
+    assert status == "queued" and item["episode"] == first["episode"]
+    assert [w["id"] for w in item["waiters"]] == [f"{os.getpid()}:900"]
+    final_fp = p.db.one("SELECT fingerprint FROM events WHERE kind='queue_wait' ORDER BY id DESC")["fingerprint"]
+    assert final_fp != first_fp
+
+
 def test_held_host_spill_item_leaves_only_dead_runs_and_retires_with_the_last(env):
     """The daemon's sweep drops a killed run from the item it waited on; the item stays while a live run waits
     and retires once every waiter is gone."""

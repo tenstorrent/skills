@@ -138,6 +138,7 @@ import re
 import shlex
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -1633,7 +1634,7 @@ def spill_wait_event(p, held: str, since: float) -> bool:
             data = {"must_act": {"key": f"qwait-checks-spill-{cause}-{int(now)}", "chat": "all",
                                  "tasks": [tid] if tid is not None else [], "kind": "queue_wait", "episode": ep,
                                  "waiters": [me], "whole_text": True, "once": True}}
-            return obligations._raise(p.db, now, f"checkspill:held-wait:{cause}:{_waiter(since)}", "queue_wait",
+            return obligations._raise(p.db, now, f"checkspill:held-wait:{cause}:{_waiter(since)}:{uuid.uuid4().hex}", "queue_wait",
                                       text, tid, data, severity="normal", status=status, limit=None) \
                 and status == "queued"
     except Exception:   # an event is best-effort: a database fault never interrupts the checks wait
