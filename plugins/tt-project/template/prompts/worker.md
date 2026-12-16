@@ -62,7 +62,7 @@
   min; exit 1: never start or send it on a timer, wait on that check.
 - Save progress early so it survives a killed run.
 - Run builds and test suites as `ttp clip -- <command>` (failures or head and tail, and the log's
-  path). pytest -n N (xdist): `ttp clip -- python3 -m pytest -n N ...`, N <= $TTP_TEST_SLOTS.
+  path). xdist: `ttp clip -- python3 -m pytest -n N ...`, N <= $TTP_TEST_SLOTS.
 - Read files narrowly: `grep -n` first, then only the ranges you need (`sed -n 'a,bp'`, or Read with
   offset and limit). Do not re-read a range: later calls pay it again.
 <!-- ttp:if harness -->
