@@ -394,14 +394,17 @@ def hosts_of(v: Any) -> list[str]:
 def _config_entries(cfg: dict | None) -> list[dict]:
     """The table entries of the project's spill host list, then the account's pool, that name an ssh_config."""
     from . import project
-    out = []
-    for v in (((cfg or {}).get("delivery") or {}).get(KEY) or [],
-              (project.load_account_settings().get("checks") or {}).get("spill_hosts") or []):
-        try:
-            out += [e for e in entries_of(v, files=False) if isinstance(e, dict) and e.get(SSH_CONFIG_KEY)]
-        except ValueError:
-            continue
-    return out
+    return [e for v in (((cfg or {}).get("delivery") or {}).get(KEY) or [],
+                        (project.load_account_settings().get("checks") or {}).get("spill_hosts") or [])
+            for e in _named_configs(v)]
+
+
+def _named_configs(v: Any) -> list[dict]:
+    """The table entries of spill host list `v` that name an ssh_config; none for a list entries_of refuses."""
+    try:
+        return [e for e in entries_of(v, files=False) if isinstance(e, dict) and e.get(SSH_CONFIG_KEY)]
+    except ValueError:
+        return []
 
 
 def untrusted_hosts(cfg: dict | None) -> list[str]:
@@ -455,11 +458,7 @@ def ssh_config_of(cfg: dict | None, alias: str) -> str:
 def config_pairs(v: Any) -> set[tuple[str, str]]:
     """The (host, ssh_config) pairs of spill host list `v`'s entries that name a config file; empty for a list
     entries_of refuses."""
-    try:
-        got = entries_of(v, files=False)
-    except ValueError:
-        return set()
-    return {(e["host"], str(e[SSH_CONFIG_KEY])) for e in got if isinstance(e, dict) and e.get(SSH_CONFIG_KEY)}
+    return {(e["host"], str(e[SSH_CONFIG_KEY])) for e in _named_configs(v)}
 
 
 WINDOW_KEYS = ("host", "from", "until", "why")
