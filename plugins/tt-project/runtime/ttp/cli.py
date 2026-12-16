@@ -7710,9 +7710,9 @@ def _checks_change_base(p: Project | None, top: str, head: str, base: str) -> st
 
 
 def _checks_harness_base(p: Project | None, top: str, head: str) -> str:
-    """The base of a change in a project harness repo, which has no remote or task fork point: the harness
-    head this run started at (its run note's harness_head, recorded by the daemon) when it is under `head`,
-    else `head`'s parent; "" for a root commit."""
+    """TTP_CHECK_BASE in a project harness repo, which has no remote or task fork point: the harness head
+    this run started at (its run note's harness_head, recorded by the daemon) when it is under `head`, else
+    `head`'s parent; "" for a root commit."""
     from . import push
     rid = os.environ.get("TTP_RUN_ID", "")
     row = p.db.one("SELECT note FROM runs WHERE id=?", (int(rid),)) if p and rid.isdigit() else None

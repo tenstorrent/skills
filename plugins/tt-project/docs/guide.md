@@ -3297,9 +3297,10 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   commits (a commit-message lint, a diff): the tip pushed onto for `ttp push` and the push queue;
   for `ttp checks` the tests gate's base (the task's fork point, the branch it is stacked on, its
   merge base with `--target` or the push branch), else the merge base with a remote's default
-  branch, `upstream` first, then `origin` (a fork's `origin` may have no `main`). Empty when no
-  base is found (and for a new branch; `ttp checks` then prints an error): such a check must refuse
-  an empty base, never read the whole history. Like the `TTP_PUSH_*` variables it is not sent to a
+  branch, `upstream` first, then `origin` (a fork's `origin` may have no `main`). `ttp checks
+  --purpose harness` in a harness repo with none of these takes the harness head its run started
+  at, else the head's parent. Empty when no base is found (and for a new branch; `ttp checks` then
+  prints a warning): such a check must refuse an empty base, never read the whole history. Like the `TTP_PUSH_*` variables it is not sent to a
   check run on another host. A recorded pass is reused by tree, so a commit-message check is not
   rerun when only a message changed (`ttp checks --fresh` reruns it).
 - Local leak patterns: when the account has a leak-pattern file (`TTP_LEAK_PATTERNS_FILE`, else
