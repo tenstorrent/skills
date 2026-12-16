@@ -97,6 +97,7 @@ FINDINGS_KEY = "pr_findings"   # kv: {"owner/repo#N": {"task": id, "url": u, "fa
 #                                                      "bot_open": n, "bot": [..], "bot_keys": [..],
 #                                                      "notified": fingerprint}}
 CHECKS_FILE = "checks.json"    # in a run's directory: {"head": sha, "passed": bool, "commands": [..], "ts": t}
+NARROW_FILE = "checks-narrow.json"   # a `ttp checks --tests` run's own record: it never replaces CHECKS_FILE
 
 PR_URL_RE = re.compile(r"https?://[^/\s]+/([\w.-]+)/([\w.-]+)/pull/(\d+)", re.I)
 PR_REF_RE = re.compile(r"(?<![\w./-])([\w.-]+)/([\w.-]+)#(\d+)\b")
@@ -930,6 +931,9 @@ def _checks_problem(cwd: str | None = None) -> str | None:
         return ("refused: the checks recorded for this run are a fast-path pass (docs/data-only diff; the "
                 "project's checks did not run), which never counts for a PR. Run `ttp checks --fresh`, "
                 "or set delivery.checks_fast_globs to [] to turn the fast path off. " + CHECKS_HOW)
+    if rec.get("narrow"):
+        return ("refused: the checks recorded for this run are a narrow `ttp checks --tests` run, which never "
+                "counts for a PR. " + CHECKS_HOW)
     if not candidate_record(rec):
         return ("refused: the checks recorded for this run are a harness qualification (`ttp checks --purpose "
                 "harness`), which never counts for a PR. " + CHECKS_HOW)

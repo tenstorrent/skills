@@ -592,11 +592,14 @@ def also_cap(cfg: dict | None) -> int:
 def widen(c, mark: str, entries: list[str], top: Path):
     """A copy of smoke check `c` (a `pytest -m <mark>` run) that also runs `entries` (the select plugin
     marks them `mark`)."""
-    from . import pushpass
+    return _with_env(c, top, _also(mark, entries))
+
+
+def _also(mark: str, entries: list[str]) -> dict[str, str]:
+    """The variables that make the select plugin mark `entries` with `mark`."""
     text = "\n".join(entries)
-    env = {"TTP_PYTEST_SELECT_ALSO_MARK": mark}
-    env.update({ALSO_ENV: text} if len(text) <= MAX_ENV else {ALSO_Z_ENV: pack(text)})
-    return _with_env(c, top, env)
+    return {"TTP_PYTEST_SELECT_ALSO_MARK": mark,
+            **({ALSO_ENV: text} if len(text) <= MAX_ENV else {ALSO_Z_ENV: pack(text)})}
 
 
 def _files(c, top: Path) -> list[str]:
@@ -605,9 +608,10 @@ def _files(c, top: Path) -> list[str]:
     return [] if getattr(c, "env", ()) or getattr(c, "host", "") else test_files(str(c), top)
 
 
-def _targeted(c, top: Path, entries: list[str], sizes: dict):
-    """A copy of pytest check `c` that runs only `entries`."""
-    c2 = _with_env(c, top, _select(entries))
+def _targeted(c, top: Path, entries: list[str], sizes: dict, mark: str = ""):
+    """A copy of pytest check `c` that runs only `entries` (all of them, though not marked `mark`, the marker
+    a smoke check selects by)."""
+    c2 = _with_env(c, top, {**_select(entries), **(_also(mark, entries) if mark else {})})
     c2.targeted = True   # a part of the suite: never a verified-through marker
     c2.scope = sizes     # its size, and the full check it narrows, price its lane (checklane.cost)
     c2.full = c
@@ -615,12 +619,23 @@ def _targeted(c, top: Path, entries: list[str], sizes: dict):
 
 
 def named(top: Path, own: list, entries: list[str]) -> tuple[list, str]:
-    """(each narrowable pytest check of `own` narrowed to the named `entries` (a test file, or <file>::<test
-    name>), "") for `ttp checks --tests`; ([], why) when an entry names no file here or no check can be narrowed."""
+    """(each plain local pytest check of `own` (a smoke check selecting by one marker too) narrowed to the
+    named `entries` (a test file, or <file>::<test name>), "") for `ttp checks --tests`; ([], why) when an
+    entry names no file here or no check can be narrowed."""
     if missing := [e for e in entries if not (top / e.partition("::")[0]).is_file()]:
         return [], f"no such test file here: {', '.join(missing)}"
-    got = [_targeted(c, top, entries, {}) for c in own if _files(c, top)]
-    return got, "" if got else ("the project's checks hold no plain local pytest run to narrow (one with -m, -k, "
+    got = []
+    for c in own:
+        if getattr(c, "env", ()) or getattr(c, "host", ""):
+            continue
+        files, mark = (test_files(str(c), top), "")
+        files, mark = (files, mark) if files else marker_files(str(c), top)
+        if files:
+            us = units(top, files)
+            hit = [k for k in us if any(k == e or k.startswith(e + "::") for e in entries)]
+            got.append(_targeted(c, top, entries, {"tests": max(1, _weight(us, hit)), "of": max(1, _weight(us, us))},
+                                 mark))
+    return got, "" if got else ("the project's checks hold no plain local pytest run to narrow (one with -k, "
                                 "its own env or host is left whole)")
 
 
@@ -652,3 +667,54 @@ def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | N
         lines.append(f"{c}: {summary(entries)}"
                      + (f"; the push batch runs the rest: {'; '.join(dict.fromkeys(soft))}" if soft else ""))
     return out, lines
+
+
+def _verdict(rc: int) -> str:
+    return {0: "pass", 1: "fail"}.get(rc, f"no verdict (exit {rc})")
+
+
+def compare(top: str, head: str, ref: str, entries: list[str], run_dir: Path) -> int:
+    """`ttp checks --tests ... --base REF`: each entry alone on the base (a scratch worktree of REF holding the
+    named test files as the head has them, committed there) and on the head, each through `ttp checks --tests`
+    in a run folder of its own. Prints and records (checks-compare.json) fail-on-base / pass-on-head per entry;
+    0 only when every entry fails on the base and passes on the head."""
+    import json
+    import sys
+    base = (_git(Path(top), "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") or "").strip()
+    if not base:
+        print(f"ttp checks: --base {ref} names no commit here (fetch it first)")
+        return 2
+    files = sorted({e.partition("::")[0] for e in entries})
+    wt = run_dir / "compare" / "base"
+    git = ["git", "-C", str(wt), "-c", "user.name=ttp", "-c", "user.email=ttp@localhost", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "-C", top, "worktree", "add", "-q", "--detach", str(wt), base], check=True)
+    got: dict[str, dict] = {}
+    try:
+        for f in files:   # the head's test files on the base's tree
+            (wt / f).parent.mkdir(parents=True, exist_ok=True)
+            (wt / f).write_bytes(subprocess.run(["git", "-C", top, "show", f"{head}:{f}"], capture_output=True,
+                                                check=True).stdout)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "the head's test files on the base"], check=True)
+        runtime = str(Path(__file__).resolve().parent.parent)
+        for n, e in enumerate(entries):
+            row = got[e] = {}
+            for side, tree in (("base", str(wt)), ("head", top)):
+                sub = run_dir / "compare" / f"{n}-{side}"
+                sub.mkdir(parents=True, exist_ok=True)
+                env = {**os.environ, "TTP_RUN_DIR": str(sub),
+                       "PYTHONPATH": os.pathsep.join(filter(None, [runtime, os.environ.get("PYTHONPATH", "")]))}
+                with open(sub / "checks.out", "wb") as out:
+                    rc = subprocess.run([sys.executable, "-m", "ttp", "checks", "--tests", e, "--worktree", tree],
+                                        env=env, stdout=out, stderr=subprocess.STDOUT).returncode
+                row[side] = _verdict(rc)
+            ok = row["base"] == "fail" and row["head"] == "pass"
+            print(f"ttp checks: {e}: base {row['base']}, head {row['head']}: "
+                  + ("fails on the base, passes on the head" if ok else "NOT proven (a new test fails on the base "
+                                                                        "and passes on the head)"), flush=True)
+    finally:
+        subprocess.run(["git", "-C", top, "worktree", "remove", "--force", str(wt)], capture_output=True)
+    proven = all(r["base"] == "fail" and r["head"] == "pass" for r in got.values())
+    (run_dir / "checks-compare.json").write_text(json.dumps(
+        {"head": head, "base": base, "narrow": entries, "files": got, "proven_new": proven}, indent=1) + "\n")
+    return 0 if proven else 1

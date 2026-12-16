@@ -4817,6 +4817,8 @@ def _cmd_checks(a) -> None:
                                       or getattr(a, "purpose", None) == "harness"):
         die("ttp checks: --tests runs only the named tests: not with --full, --release, --purpose harness or "
             "commands after `--`")
+    if getattr(a, "base", None) and (not getattr(a, "tests", None) or getattr(a, "detach", False)):
+        die("ttp checks: --base goes with --tests, in the foreground (it runs each entry on the base and the head)")
     spent0 = (time.monotonic(), os.times())   # wall_s, cpu_s in checks.json (ttp stats' CPU-hours per landing)
     a.target = getattr(a, "target", None) or ""   # --target: the branch the head is judged against
     if getattr(a, "gap", None):
@@ -4944,6 +4946,9 @@ def _cmd_checks(a) -> None:
     head = pinned or subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     if not top or not head:
         die("ttp checks: run it in the change's git worktree (or pass --worktree <path>)")
+    if getattr(a, "base", None):
+        from . import testpick
+        sys.exit(testpick.compare(top, head, a.base, a.tests, Path(run_dir)))
     print(checktree.line(head, top), flush=True)
     if a.target and not _checks_base(p, Path(top), [], a.target):
         die(f"ttp checks: --target {a.target} names no branch or commit here (fetch it first)")
@@ -6147,8 +6152,8 @@ def _cmd_checks(a) -> None:
             # Tests failed on their own too: a test failure of the change, its missing package only a note.
             **({"env_note" if also else "env_problem": env_problem} if env_problem else {}),
             **({"flaky": rerun.get("flaky") or []} if rerun and rerun_bad else {})})
-    write_json(Path(run_dir) / prguard.CHECKS_FILE, {"head": head, "worktree": top, "passed": passed,
-                                                     "commands": todo, "skipped": skipped, "ts": time.time(),
+    write_json(Path(run_dir) / (prguard.NARROW_FILE if getattr(a, "tests", None) else prguard.CHECKS_FILE),
+               {"head": head, "worktree": top, "passed": passed, "commands": todo, "skipped": skipped, "ts": time.time(),
                                                      **({"verified": verified_cmds, "verified_through": mark["sha"]}
                                                         if verified_cmds else {}),
                                                      **({"push_queue_passes": [
@@ -8771,13 +8776,15 @@ def _checks_env_ok(p: Project | None, sigs: list | None = None) -> int:
 def _checks_record(run_dir: Path) -> dict:
     """The checks.json of the checks recorded in `run_dir`, {} when missing or an earlier run's."""
     from . import prguard
-    try:
-        rec = json.loads((run_dir / prguard.CHECKS_FILE).read_text())
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(rec, dict) or float(rec.get("ts") or 0) < float(_read_checks_pid(run_dir).get("ts") or 0):
-        return {}   # an earlier run's record
-    return rec
+    info = _read_checks_pid(run_dir)
+    for name in ((prguard.NARROW_FILE,) if info.get("tests") else ()) + (prguard.CHECKS_FILE,):
+        try:
+            rec = json.loads((run_dir / name).read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and float(rec.get("ts") or 0) >= float(info.get("ts") or 0):
+            return rec   # else an earlier run's record
+    return {}
 
 
 def _checks_killed(run_dir: Path) -> str:
@@ -18392,6 +18399,10 @@ def ttp_parser():
                         "pinned env: a test file (a *_cases.py file too) or <file>::<test name>. A narrow run: it "
                         "is recorded as such and never counts as the checks that gate a PR, a hand-off or a push. "
                         "Not with --full, --release, --purpose harness or commands after --")
+    s.add_argument("--base", metavar="REF",
+                   help="with --tests: also run each named entry alone on REF's tree holding the test files as the "
+                        "head has them, and report fail-on-base / pass-on-head per entry (checks-compare.json); "
+                        "foreground only")
     s.add_argument("--light", action="store_true",
                    help="the commands after -- are light checks (syntax, lint, format, validation): with only "
                         "light checks to run they run at once, without waiting for a checks slot (checklane)")

@@ -1137,14 +1137,17 @@ def test_the_cover_plugin_records_the_functions_each_test_calls_and_leaves_a_chi
 def test_named_narrows_every_plain_pytest_check_to_the_entries_and_refuses_what_it_cannot(tmp_path):
     from ttp import cli, push, testpick
     repo, _ = _pick_repo(tmp_path)
-    own = push.check_list([_PICK_CMD, "python3 -m pytest -q -m slow tests/test_r.py", "ruff check ."])
+    smoke = "python3 -m pytest -q -m slow tests/test_r.py"
+    own = push.check_list([_PICK_CMD, "python3 -m pytest -q -k foo tests/test_r.py", smoke, "ruff check ."])
     todo, why = testpick.named(repo, own, ["tests/test_r.py", "tests/test_plugin_catalogue.py::test_cat"])
-    assert not why and [str(c) for c in todo] == [_PICK_CMD]   # a -m run and a lint command are left out
+    assert not why and [str(c) for c in todo] == [_PICK_CMD, smoke]   # a -k run and a lint command are left out
     assert todo[0].targeted and dict(todo[0].env)[testpick.FILES_ENV] == \
         "tests/test_r.py\ntests/test_plugin_catalogue.py::test_cat"
     assert cli._command_key(todo[0]) != cli._command_key(own[0])   # never the full check's pass
+    assert todo[0].scope == {"tests": 3, "of": 18} and "of" in todo[1].scope   # priced by its own size
+    assert dict(todo[1].env)["TTP_PYTEST_SELECT_ALSO_MARK"] == "slow"   # a smoke check runs the named tests too
     assert "no such test file here: tests/nope.py" in testpick.named(repo, own, ["tests/nope.py"])[1]
-    assert "no plain local pytest run" in testpick.named(repo, own[1:], ["tests/test_r.py"])[1]
+    assert "no plain local pytest run" in testpick.named(repo, [own[1], own[3]], ["tests/test_r.py"])[1]
 
 
 @pytest.mark.parametrize("flags", [["--full"], ["--release"], ["--purpose", "harness"], ["--", "true"]])
@@ -1156,25 +1159,58 @@ def test_ttp_checks_tests_runs_only_the_named_tests_so_it_refuses_a_whole_run_fl
     assert "--tests runs only the named tests" in capsys.readouterr().err and not mark.exists()
 
 
-def test_ttp_checks_tests_runs_the_named_file_records_a_narrow_pass_that_counts_for_nothing(env, tmp_path,
-                                                                                         monkeypatch, capsys):
+@pytest.mark.parametrize("check", ["python3 -m pytest -q tests/t.py tests/u.py",
+                                   "python3 -m pytest -q -m smoke tests/t.py tests/u.py"])
+def test_ttp_checks_tests_runs_the_named_file_and_keeps_its_record_apart_from_the_full_pass(env, tmp_path,
+                                                                                         monkeypatch, capsys, check):
     from ttp import prguard
     cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
         "tests/t.py": "def test_t():\n    pass\n", "tests/u.py": "def test_u():\n    assert False\n"}, False)
-    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py tests/u.py"])
+    p.set_config("delivery.push_checks", [check])
     with pytest.raises(SystemExit):
         cli.main(["checks"])
-    assert json.loads((run / "checks.json").read_text())["passed"] is False   # the full run fails on u
+    full = (run / "checks.json").read_text()
+    assert json.loads(full)["passed"] is False   # the full run fails on u
     capsys.readouterr()
     cli.main(["checks", "--tests", "tests/t.py"])
-    out = capsys.readouterr().out
-    rec = json.loads((run / "checks.json").read_text())
-    assert rec["passed"] is True and rec["narrow"] == ["tests/t.py"], out
-    assert not prguard.candidate_record(rec)
+    rec = json.loads((run / prguard.NARROW_FILE).read_text())
+    assert rec["passed"] is True and rec["narrow"] == ["tests/t.py"], capsys.readouterr().out
+    assert (run / "checks.json").read_text() == full   # the narrow pass replaced nothing
     assert "1 passed, 1 deselected" in (run / "checks.log").read_text()   # only t ran, u was deselected
     with pytest.raises(SystemExit):
         cli.main(["checks", "--tests", "tests/nope.py"])
     assert "no such test file here: tests/nope.py" in capsys.readouterr().err
+
+
+def test_a_narrow_record_is_never_candidate_evidence():
+    from ttp import prguard
+    rec = {"head": "a" * 40, "passed": True, "commands": ["x"], "purpose": "candidate"}
+    assert prguard.candidate_record(rec) and not prguard.candidate_record({**rec, "narrow": ["tests/t.py"]})
+
+
+def test_ttp_checks_tests_base_runs_each_entry_on_the_base_and_the_head(env, tmp_path, monkeypatch, capsys):
+    from ttp import cli
+    cli_, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
+        "fix.txt": "x\n", "tests/t.py": "import os\n\n\ndef test_t():\n    assert os.path.exists('fix.txt')\n",
+        "tests/w.py": "def test_w():\n    pass\n"}, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py tests/w.py"])
+    with pytest.raises(SystemExit) as r:
+        cli.main(["checks", "--tests", "tests/t.py", "tests/w.py", "--base", "HEAD~1"])
+    out = capsys.readouterr().out
+    assert r.value.code == 1, out   # t is new (fails on the base, passes on the head), w passes on the base too
+    got = json.loads((run / "checks-compare.json").read_text())
+    assert got["files"] == {"tests/t.py": {"base": "fail", "head": "pass"},
+                            "tests/w.py": {"base": "pass", "head": "pass"}} and got["proven_new"] is False
+    assert "tests/t.py: base fail, head pass: fails on the base" in out and "tests/w.py: base pass, head pass: NOT" in out
+    assert subprocess.run(["git", "worktree", "list"], capture_output=True, text=True).stdout.count("\n") == 1
+
+
+@pytest.mark.parametrize("flags", [[], ["--detach"]])
+def test_ttp_checks_base_needs_tests_and_the_foreground(env, tmp_path, monkeypatch, capsys, flags):
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {"tests/t.py": "def test_t():\n    pass\n"}, True)
+    with pytest.raises(SystemExit):
+        cli.main(["checks", "--base", "HEAD~1", *(["--tests", "tests/t.py"] if flags else []), *flags])
+    assert "--base goes with --tests, in the foreground" in capsys.readouterr().err
 
 
 def test_a_detached_narrow_checks_run_is_no_pass_for_on_pass_cmd(env, tmp_path, capsys):
