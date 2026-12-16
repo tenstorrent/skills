@@ -4949,7 +4949,10 @@ def _cmd_checks(a) -> None:
         die("ttp checks: run it in the change's git worktree (or pass --worktree <path>)")
     if getattr(a, "base", None):
         from . import testpick
-        sys.exit(testpick.compare(top, head, a.base, a.tests, Path(run_dir)))
+        try:
+            sys.exit(testpick.base_vs_head(top, head, a.base, a.tests, Path(run_dir)))
+        except ValueError as e:
+            die(f"ttp checks: {e}")
     print(checktree.line(head, top), flush=True)
     if a.target and not _checks_base(p, Path(top), [], a.target):
         die(f"ttp checks: --target {a.target} names no branch or commit here (fetch it first)")
@@ -5104,7 +5107,7 @@ def _cmd_checks(a) -> None:
         print(f"ttp checks: not running {c!r} after `--` again: {by}")
     if tests := getattr(a, "tests", None):   # a narrow run: only the named tests, the project's lint left out
         from . import testpick
-        own, why = testpick.named(Path(top), head, own, tests)
+        own, why = testpick.narrow_to_entries(Path(top), head, own, tests)
         if why:
             die(f"ttp checks: --tests: {why}", 1)
         a.no_prestage = True

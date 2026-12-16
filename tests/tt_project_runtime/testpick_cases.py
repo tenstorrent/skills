@@ -1139,15 +1139,15 @@ def test_named_narrows_every_plain_pytest_check_to_the_entries_and_refuses_what_
     repo, _ = _pick_repo(tmp_path)
     smoke = "python3 -m pytest -q -m slow tests/test_r.py"
     own = push.check_list([_PICK_CMD, "python3 -m pytest -q -k foo tests/test_r.py", smoke, "ruff check ."])
-    todo, why = testpick.named(repo, "HEAD", own, ["tests/test_r.py", "tests/test_plugin_catalogue.py::test_cat"])
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py", "tests/test_plugin_catalogue.py::test_cat"])
     assert not why and [str(c) for c in todo] == [_PICK_CMD, smoke]   # a -k run and a lint command are left out
     assert todo[0].targeted and dict(todo[0].env)[testpick.FILES_ENV] == \
         "tests/test_r.py\ntests/test_plugin_catalogue.py::test_cat"
     assert cli._command_key(todo[0]) != cli._command_key(own[0])   # never the full check's pass
     assert todo[0].scope == {"tests": 3, "of": 18} and "of" in todo[1].scope   # priced by its own size
     assert dict(todo[1].env)["TTP_PYTEST_SELECT_ALSO_MARK"] == "slow"   # a smoke check runs the named tests too
-    assert "(commit it first): tests/nope.py" in testpick.named(repo, "HEAD", own, ["tests/nope.py"])[1]
-    assert "no plain local pytest check of the project holds" in testpick.named(repo, "HEAD", [own[1], own[3]], ["tests/test_r.py"])[1]
+    assert "(commit it first): tests/nope.py" in testpick.narrow_to_entries(repo, "HEAD", own, ["tests/nope.py"])[1]
+    assert "no plain local pytest check of the project holds" in testpick.narrow_to_entries(repo, "HEAD", [own[1], own[3]], ["tests/test_r.py"])[1]
 
 
 @pytest.mark.parametrize("flags", [["--full"], ["--release"], ["--purpose", "harness"], ["--", "true"]])
@@ -1225,7 +1225,7 @@ def test_named_gives_each_check_only_the_entries_it_holds(tmp_path):
     from ttp import push, testpick
     repo, _ = _pick_repo(tmp_path)
     one = push.check_list(["python3 -m pytest -q tests/test_r.py", "python3 -m pytest -q tests/test_plugin_catalogue.py"])
-    todo, why = testpick.named(repo, "HEAD", one, ["tests/test_r.py"])
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", one, ["tests/test_r.py"])
     assert not why and [str(c) for c in todo] == [str(one[0])]   # the other check would collect nothing (rc 5)
 
 
@@ -1253,7 +1253,7 @@ def test_ttp_checks_tests_base_proves_a_new_test_and_refuses_a_ref_that_names_no
     p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
     with pytest.raises(SystemExit) as r:
         cli.main(["checks", "--tests", "tests/t.py", "--base", "no-such-ref"])
-    assert r.value.code == 2 and "names no commit here" in capsys.readouterr().out
+    assert r.value.code == 2 and "names no commit here" in capsys.readouterr().err
     with pytest.raises(SystemExit) as r:   # fix.txt is new in the head: t fails on the base, passes on the head
         cli.main(["checks", "--tests", "tests/t.py", "--base", "HEAD~1"])
     assert r.value.code == 0 and json.loads((run / "checks-compare.json").read_text())["proven_new"] is True

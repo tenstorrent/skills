@@ -602,7 +602,7 @@ def _also(mark: str, entries: list[str]) -> dict[str, str]:
             **({ALSO_ENV: text} if len(text) <= MAX_ENV else {ALSO_Z_ENV: pack(text)})}
 
 
-def _files(c, top: Path) -> list[str]:
+def _plain_files(c, top: Path) -> list[str]:
     """The test files of `c` when a selection can narrow it (a plain local one-run pytest check with no env or
     host of its own), else []."""
     return [] if getattr(c, "env", ()) or getattr(c, "host", "") else test_files(str(c), top)
@@ -624,7 +624,7 @@ def _not_committed(top: Path, head: str, entries: list[str]) -> str:
     return f"no such test file in {head[:12]} (commit it first): {', '.join(gone)}" if gone else ""
 
 
-def named(top: Path, head: str, own: list, entries: list[str]) -> tuple[list, str]:
+def narrow_to_entries(top: Path, head: str, own: list, entries: list[str]) -> tuple[list, str]:
     """(each plain local pytest check of `own` (a smoke check selecting by one marker too) narrowed to those of
     the named `entries` (a test file, or <file>::<test name>) it holds, "") for `ttp checks --tests`; ([], why)
     when `head` lacks an entry's file, no check holds an entry or no check can be narrowed."""
@@ -662,7 +662,7 @@ def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | N
     always = tuple(((cfg or {}).get("delivery") or {}).get(ALWAYS_KEY, ALWAYS) or ())
     queued = project.push_queue_on(cfg or {})
     for c in todo:
-        files = _files(c, top) if str(c) in own_s else []
+        files = _plain_files(c, top) if str(c) in own_s else []
         if not files:
             out.append(c)
             continue
@@ -680,24 +680,23 @@ def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | N
     return out, lines
 
 
-def _verdict(rc: int) -> str:
+def _side_verdict(rc: int) -> str:
     return {0: "pass", 1: "fail"}.get(rc, f"no verdict (exit {rc})")
 
 
-def compare(top: str, head: str, ref: str, entries: list[str], run_dir: Path) -> int:
+def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Path) -> int:
     """`ttp checks --tests ... --base REF`: each entry alone on the base (a scratch worktree of REF holding the
     named test files as the head has them, committed there) and on the head, each through `ttp checks --tests`
     in a run folder of its own. Prints and records (checks-compare.json) fail-on-base / pass-on-head per entry;
-    0 only when every entry fails on the base and passes on the head."""
+    0 only when every entry fails on the base and passes on the head; ValueError for a ref or test file the
+    comparison cannot start from."""
     import json
     import sys
     base = (_git(Path(top), "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") or "").strip()
     if not base:
-        print(f"ttp checks: --base {ref} names no commit here (fetch it first)")
-        return 2
+        raise ValueError(f"--base {ref} names no commit here (fetch it first)")
     if why := _not_committed(Path(top), head, entries):
-        print(f"ttp checks: {why}")
-        return 2
+        raise ValueError(why)
     files = sorted({e.partition("::")[0] for e in entries})
     wt = run_dir / "compare" / "base"
     git = ["git", "-C", str(wt), "-c", "user.name=ttp", "-c", "user.email=ttp@localhost", "-c", "commit.gpgsign=false"]
@@ -722,7 +721,7 @@ def compare(top: str, head: str, ref: str, entries: list[str], run_dir: Path) ->
                 with open(sub / "checks.out", "wb") as out:
                     rc = subprocess.run([sys.executable, "-m", "ttp", "checks", "--tests", e, "--worktree", tree],
                                         env=env, stdout=out, stderr=subprocess.STDOUT).returncode
-                row[side] = _verdict(rc)
+                row[side] = _side_verdict(rc)
             ok = row["base"] == "fail" and row["head"] == "pass"
             print(f"ttp checks: {e}: base {row['base']}, head {row['head']}: "
                   + ("fails on the base, passes on the head" if ok else "NOT proven (a new test fails on the base "
