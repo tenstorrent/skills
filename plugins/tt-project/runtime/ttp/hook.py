@@ -2327,6 +2327,8 @@ def _detach_segments(cmd: str) -> tuple[list[list[str]], list[bool]]:
     for argv in _segments(cmd, strip=False):
         wrappers: list[list[str]] = []
         inner = _strip_prefix(argv, wrappers)
+        if not inner:   # a bare assignment or wrapper: no command
+            continue
         job = any(w[:1] == ["detach"] for w in wrappers)
         segs = _all_segments(shlex.join(inner)) if job else [inner]
         out += segs

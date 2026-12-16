@@ -1521,7 +1521,8 @@ def test_a_code_tasks_detach_of_a_whole_check_file_is_refused_by_the_full_suite_
     for cmd in ("ttp detach w -- python3 -m pytest -q tests/test_a.py",
                 "ttp detach w -- python3 -m pytest -q tests/test_a.py tests/test_b.py",
                 "ttp detach w -- sh -c 'FOO=1 python3 -m pytest -q tests/test_b.py 2>&1'",
-                "ttp detach w -- bash -lc 'pytest -q tests'"):
+                "ttp detach w -- bash -lc 'pytest -q tests'",
+                "A=1; ttp detach w -- python3 -m pytest -q tests/test_a.py"):
         assert denied(cmd), cmd
     for cmd in ("ttp detach w -- python3 -m pytest -q tests/test_a.py -k one",
                 "ttp detach w -- python3 -m pytest -q tests/test_a.py::test_one",
@@ -1537,7 +1538,7 @@ def test_a_code_tasks_detach_of_a_whole_check_file_is_refused_by_the_full_suite_
     monkeypatch.setenv("TTP_TASK", str(ask))
     assert not denied("ttp detach w -- python3 -m pytest -q tests/test_a.py"), "only a code task's run"
     lines = [json.loads(x) for x in (run / hook.REFUSALS_FILE).read_text().splitlines()]
-    assert len(lines) == 4 and {x["kind"] for x in lines} == {"full_suite"}
+    assert len(lines) == 5 and {x["kind"] for x in lines} == {"full_suite"}
 
 
 def test_asked_reads_a_pytest_runs_worker_count(env):
