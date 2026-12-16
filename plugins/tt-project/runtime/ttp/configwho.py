@@ -195,6 +195,7 @@ OWNERS = ("user", "coordinator")
 SECRET_KEY = re.compile(r"token|secret|passw|credential|api_?key|cookie|private_?key", re.I)
 SECRET_VALUE = re.compile(r"(?i)\bbearer\s+[\w.~+/=-]{8,}|\b(?:sk|ghp|gho|ghs|xox[abprs])[-_][\w-]{10,}")
 CUT = 600   # characters of a value's JSON kept in the log
+SPILL_EXCLUDE = "delivery.checks_spill_exclude"
 WATCH_S = 1800.0
 FAIL_RUNS = 3
 FAIL_TASKS = 2
@@ -249,6 +250,8 @@ def _row(p, key: str, setter: dict | None, before, after, now: float, **extra) -
         row["old"] = shown(key, old)
     if new is not _ABSENT:
         row["new"] = shown(key, new)
+    if key == SPILL_EXCLUDE and isinstance(old, list) and isinstance(new, list):   # whole, whatever CUT does to `old`
+        row["dropped"] = [e for e in old if e not in new]
     row["nh"] = digest(new)
     row["undo"] = undo_cmd(p.name, key, old)
     return row
@@ -304,6 +307,8 @@ def line(r: dict, where=None, undo: bool = True) -> str:
     old = json.dumps(r["old"]) if "old" in r else "(not set)"
     new = json.dumps(r["new"]) if "new" in r else "(removed)"
     head = f"{r.get('key')}: {old} -> {new} by {describe(r, where)}"
+    if r.get("dropped"):
+        head += f" (dropped: {json.dumps(r['dropped'])})"
     if r.get("refused"):
         return f"{head}: REFUSED ({r['refused']})"
     return f"{head}; undo: {r.get('undo')}" if undo else head
@@ -337,7 +342,7 @@ def _safe_way(key: str, new, old=_ABSENT) -> bool:
     coordinator's and `ttp config`'s own gates read it): a SAFE_WHEN_OFF switch to false, '' or [], or
     delivery.checks_spill_exclude losing only windowed entries whose `until` has passed (checkspill.drop_expired)."""
     from .coordinator import SAFE_WHEN_OFF
-    if key == "delivery.checks_spill_exclude" and isinstance(old, list) and isinstance(new, list):
+    if key == SPILL_EXCLUDE and isinstance(old, list) and isinstance(new, list):
         from . import checkspill
         try:
             return all(e in new or (isinstance(e, dict) and checkspill.window_of(e)[2] <= time.time()) for e in old) \

@@ -2986,6 +2986,27 @@ def test_an_ended_exclude_window_is_dropped_and_recorded_once(env, tmp_path, mon
     assert any(old["from"] in x and old["until"] in x and old["why"] in x for x in text), text
 
 
+def test_a_dropped_exclude_window_is_logged_whole_in_a_long_list(env, tmp_path, monkeypatch):
+    """The logged old value is cut to configwho.CUT characters; the window an ended entry had is still in the
+    row and the review line."""
+    import types
+    from datetime import datetime
+    from ttp import checkspill, configwho, machines
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"], charter=())
+    machines.add("check-host-a")
+    key = "delivery.checks_spill_exclude"
+    old = _window(host="check-host-z")
+    fill = [_window(f"check-host-{i}", until="2031-01-01T00:00:00Z") for i in range(12)]
+    p.set_config(key, [*fill, old], by=configwho.by("user"))
+    end = datetime.fromisoformat(old["until"]).timestamp()
+    monkeypatch.setattr(configwho, "time", types.SimpleNamespace(time=lambda: end + 1))
+    assert checkspill.drop_expired(p, now=end + 1) == ["check-host-z"]
+    row = configwho.history(p, key)[-1]
+    assert isinstance(row["old"], str) and row["old"].endswith("...(cut)") and "check-host-z" not in row["old"]
+    assert row["dropped"] == [old]
+    assert any(old["from"] in x and old["until"] in x and old["why"] in x for x in configwho.review_lines(p))
+
+
 def test_a_malformed_exclude_window_is_refused_and_changes_nothing(env, tmp_path, monkeypatch):
     from ttp import checkspill, coordinator, project
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"], charter=())
