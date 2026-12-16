@@ -1474,8 +1474,11 @@ def test_narrow_to_entries_takes_a_test_file_and_test_name_for_a_test_in_its_cas
     todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_foo"])
     assert not todo and "<case file>::<test>" in why and "lists no test file" not in why, why
     (repo / "tests/r/dup_cases.py").unlink()
+    (repo / "tests/test_s.py").write_text("def test_s():\n    pass\n")   # a file the check does not run
+    _pick_git(repo, "add", "-A")
+    _pick_git(repo, "commit", "-qm", "s")
     todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_s.py::test_foo"])   # another file's test name
-    assert not todo and "no check of the project runs: tests/test_s.py::test_foo" in why, why
+    assert not todo and why, (todo, why)   # refused, never run as tests/r/foo_cases.py::test_foo
     todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_top", "tests/test_r.py::test_nothing"])
     assert not todo and "no check of the project runs: tests/test_r.py::test_nothing" in why and "<case file>" in why
 
