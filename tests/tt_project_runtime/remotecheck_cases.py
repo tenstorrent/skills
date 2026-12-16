@@ -2981,7 +2981,7 @@ def test_an_ended_exclude_window_is_dropped_and_recorded_once(env, tmp_path, mon
     assert checkspill.drop_expired(p, now=end + 1) == ["check-host-b"]
     assert p.config()["delivery"]["checks_spill_exclude"] == [live, "check-host-c"]
     assert checkspill.drop_expired(p, now=end + 2) == []
-    rows = configwho.history(p, key)[n:]
+    rows = [r for r in configwho.history(p, key)[n:] if r["key"] == key]
     assert len(rows) == 1 and rows[0]["by"] == "harness", rows
     text = configwho.review_lines(p)
     assert any(old["from"] in x and old["until"] in x and old["why"] in x for x in text), text
@@ -9392,3 +9392,23 @@ def test_a_caller_that_knows_the_project_gives_it_to_the_ssh_config_lookup(env, 
         returncode=0, stdout="hostname 127.0.0.1\n"))
     assert spillhealth.tunnel("own-b", "ssh failed", p) and "-F" in seen[-1]
     assert spillhealth._loopback("own-b", "x") and "-F" not in seen[-1]
+
+
+def test_a_dropped_exclude_window_is_logged_whole_even_when_the_list_is_long(env, tmp_path, monkeypatch):
+    """The config log cuts a long value; the dropped entry is in a line of its own, whole."""
+    from datetime import datetime
+    from ttp import checkspill, configwho, machines
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"], charter=())
+    machines.add("check-host-a")
+    key = "delivery.checks_spill_exclude"
+    old = _window("check-host-b")
+    old["why"] = "window-why " + "w" * 700
+    live = [_window("check-host-a", until="2031-01-01T00:00:00Z") | {"why": "x" * 300} for _ in range(3)]
+    p.set_config(key, [*live, old], by=configwho.by("user"))
+    end = datetime.fromisoformat(old["until"]).timestamp()
+    import types
+    monkeypatch.setattr(configwho, "time", types.SimpleNamespace(time=lambda: end + 1))
+    assert checkspill.drop_expired(p, now=end + 1) == ["check-host-b"]
+    rows = [r for r in configwho.history(p, key) if r["key"] == key + ".dropped"]
+    assert len(rows) == 1 and rows[0]["old"] == [old] and rows[0]["by"] == "harness", rows
+    assert any(old["why"] in x for x in configwho.review_lines(p))
