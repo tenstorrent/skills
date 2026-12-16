@@ -1423,3 +1423,16 @@ def test_an_audit_test_in_a_case_file_is_picked_and_added_by_a_change_it_scans(t
     assert audit in testpick.pick(repo, base, head, _PICK_FILES, soft=[])[0]
     got, _ = testpick.also(repo, base, head, _PICK_FILES)
     assert audit in got and len(got) == len(set(got))
+
+
+def test_an_audit_in_a_case_file_picked_whole_is_listed_once(tmp_path):
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    case = "tests/r/audit_cases.py"
+    base = _pick_change(repo, base, {case: (
+        "from pathlib import Path\nfrom ttp import nobody\n\n\ndef test_imports():\n    assert nobody\n\n\n"
+        "def test_every_module_is_listed():\n    for f in Path('plugins').rglob('*.py'):\n        f.read_text()\n")})
+    head = _pick_change(repo, base, {"plugins/x/runtime/ttp/nobody.py": "def lonely():\n    return 1\n"})
+    assert case in testpick.pick(repo, base, head, _PICK_FILES, (), [], audit=False)[0]
+    got, _ = testpick.also(repo, base, head, _PICK_FILES)
+    assert case in got and not any(e.startswith(f"{case}::") for e in got), got

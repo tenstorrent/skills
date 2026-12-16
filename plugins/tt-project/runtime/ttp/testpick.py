@@ -374,17 +374,21 @@ def _reach(top: Path, base: str, head: str, path: str, us: dict[str, str], liste
 
 
 def audits(us: dict[str, str], paths: list[str]) -> list[str]:
-    """The repo-wide audit tests a diff's source changes can break (the module docstring): a cheap scanning
-    audit whose text names a file suffix a changed file outside tests/ and .changeset/ has, a slow one whose
-    text names the changed file or reads every module while a `.py` changed."""
+    """The repo-wide audit tests a diff's source changes can break (the module docstring): a cheap
+    scanning audit whose text names a file suffix a changed file outside tests/ and .changeset/ has,
+    a slow one whose text names the changed file or reads every module while a `.py` changed."""
     src = [Path(p) for p in paths if not p.startswith(("tests/", ".changeset/"))]
     if not src:
         return []
     kinds = {p.suffix for p in src}
     out = []
     for key, text in us.items():
-        found = {key: text} if "::" in key else \
-            {f"{key}::{n}": t for n, t in _tests(text).items()} if key.endswith("_cases.py") else {}
+        if "::" in key:
+            found = {key: text}
+        elif key.endswith("_cases.py"):
+            found = {f"{key}::{n}": t for n, t in _tests(text).items()}
+        else:
+            found = {}
         for entry, body in found.items():
             if not AUDIT.search(entry.rpartition("::")[2]) or not SCANS.search(body):
                 continue
@@ -593,7 +597,8 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX,
         if e not in own and (e in rank or e in us or (f in us and f.endswith("_cases.py") and name in _tests(us[f]))):
             mapped[e] = c
             rank[e] = (min(c, rank[e][0]) if e in rank else c, 1)
-    aud = [e for e in audits(us, paths) if e not in own]   # always added: the cap counts them, never drops one
+    # always added: the cap counts them, never drops one; a case file kept whole in rank already runs them
+    aud = [e for e in audits(us, paths) if e not in own and e.partition("::")[0] not in rank]
     for e in aud:
         rank.pop(e, None)
         mapped.pop(e, None)
