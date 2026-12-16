@@ -905,7 +905,7 @@ def _run_side(entry: str, tree: str, sub: Path, env: dict, wait_s: float) -> tup
 def _running_side(run_dir: Path) -> Path | None:
     """The side folder of an earlier `--base` run in `run_dir` whose detached checks still run, if any."""
     from . import cli, detach
-    return next((s for s in sorted((run_dir / "compare").glob("*-*"))
+    return next((s for s in sorted((run_dir / "compare").glob("*/*-*"))
                  if ((s / cli.CHECKS_PID).exists() or detach.pending(s / cli.CHECKS_RC)) and not _side_ended(s)), None)
 
 
@@ -923,12 +923,15 @@ def _side_why(rc: int | str | None, sub: Path) -> str:
 def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Path, wait_s: float = SIDE_WAIT_S) -> int:
     """`ttp checks --tests ... --base REF`: each entry alone on the base (a scratch worktree of REF holding the
     named test files as the head has them, committed there; a clean checkout that runs no repo hook) and on the head, each through `ttp checks --tests`
-    in a run folder of its own. Prints and records (checks-compare.json) fail-on-base / pass-on-head per entry;
+    in a run folder of its own. Everything of one invocation lives in a folder of its own under compare/, so two
+    invocations in one run folder never share a tree, a log or a record. Prints and records (checks-compare.json
+    in that folder) fail-on-base / pass-on-head per entry;
     0 only when every entry fails on the base and passes on the head, 75 while a side still runs after `wait_s`
     (its folder is named; the base worktree stays for it); ValueError for a ref or test file the comparison cannot
     start from."""
     import json
     import shutil
+    import tempfile
     from . import cleantree, cli
     from .project import durable_write
     base = (_git(Path(top), "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") or "").strip()
@@ -938,14 +941,15 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
         raise ValueError(why)
     files = sorted({e.partition("::")[0] for e in entries})
     files = sorted({*files, *(c for f in files for c in _cases_in(Path(top), head, f))})
-    wt = run_dir / "compare" / "base"
-    git = ["git", "-C", str(wt), "-c", "user.name=ttp", "-c", "user.email=ttp@localhost", "-c", "commit.gpgsign=false",
-           "-c", "core.hooksPath=/dev/null"]
     if live := _running_side(run_dir):   # its tree and folder are that run's: start nothing over them
         print(f"ttp checks: an earlier --base run is still going in {live}: not decided; "
               f"retry_when: ttp checks --result {live}", flush=True)
         return cli.UPGRADE_BUSY
-    shutil.rmtree(wt, ignore_errors=True)   # a killed run's
+    (run_dir / "compare").mkdir(parents=True, exist_ok=True)
+    mine = Path(tempfile.mkdtemp(dir=run_dir / "compare"))
+    wt = mine / "base"
+    git = ["git", "-C", str(wt), "-c", "user.name=ttp", "-c", "user.email=ttp@localhost", "-c", "commit.gpgsign=false",
+           "-c", "core.hooksPath=/dev/null"]
     got: dict[str, dict] = {}
     running = ""
     try:
@@ -963,7 +967,7 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
         for n, e in enumerate(entries):
             row = got[e] = {}
             for side, tree in (("base", str(wt)), ("head", top)):
-                sub = run_dir / "compare" / f"{n}-{side}"
+                sub = mine / f"{n}-{side}"
                 sub.mkdir(parents=True, exist_ok=True)
                 env = {**os.environ, "TTP_RUN_DIR": str(sub),
                        "PYTHONPATH": os.pathsep.join(filter(None, [runtime, os.environ.get("PYTHONPATH", "")]))}
@@ -986,6 +990,7 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
         if not running:
             shutil.rmtree(wt, ignore_errors=True)
     proven = None if running else all(r["base"] == "fail" and r["head"] == "pass" for r in got.values())
-    durable_write(run_dir / "checks-compare.json", json.dumps(
+    durable_write(mine / "checks-compare.json", json.dumps(
         {"head": head, "base": base, "narrow": entries, "files": got, "proven_new": proven}, indent=1) + "\n")
+    print(f"ttp checks: the comparison is recorded in {mine / 'checks-compare.json'}", flush=True)
     return cli.UPGRADE_BUSY if running else 0 if proven else 1

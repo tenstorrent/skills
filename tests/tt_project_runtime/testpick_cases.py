@@ -1252,6 +1252,12 @@ def test_narrow_to_entries_gives_each_check_only_the_entries_it_holds(tmp_path):
     assert not why and [str(c) for c in todo] == [str(one[0])]   # the other check would collect nothing (rc 5)
 
 
+def _compare_record(run):
+    """The one record of the one `--base` invocation made in `run`."""
+    (one,) = (run / "compare").glob("*/checks-compare.json")
+    return one
+
+
 def test_ttp_checks_tests_base_runs_each_entry_on_the_base_and_the_head(env, tmp_path, monkeypatch, capsys):
     from ttp import cli
     cli_, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
@@ -1262,7 +1268,7 @@ def test_ttp_checks_tests_base_runs_each_entry_on_the_base_and_the_head(env, tmp
         cli.main(["checks", "--tests", "tests/t.py", "tests/w.py", "--base", "HEAD~1"])
     out = capsys.readouterr().out
     assert r.value.code == 1, out   # t is new (fails on the base, passes on the head), w passes on the base too
-    got = json.loads((run / "checks-compare.json").read_text())
+    got = json.loads(_compare_record(run).read_text())
     assert got["files"] == {"tests/t.py": {"base": "fail", "head": "pass"},
                             "tests/w.py": {"base": "pass", "head": "pass"}} and got["proven_new"] is False
     assert "tests/t.py: base fail, head pass: fails on the base" in out and "tests/w.py: base pass, head pass: NOT" in out
@@ -1279,7 +1285,7 @@ def test_ttp_checks_tests_base_proves_a_new_test_and_refuses_a_ref_that_names_no
     assert r.value.code == 2 and "names no commit here" in capsys.readouterr().err
     with pytest.raises(SystemExit) as r:   # fix.txt is new in the head: t fails on the base, passes on the head
         cli.main(["checks", "--tests", "tests/t.py", "--base", "HEAD~1"])
-    assert r.value.code == 0 and json.loads((run / "checks-compare.json").read_text())["proven_new"] is True
+    assert r.value.code == 0 and json.loads(_compare_record(run).read_text())["proven_new"] is True
 
 
 def test_the_base_proof_runs_no_repo_hook_and_adds_no_linked_worktree(env, tmp_path, monkeypatch, capsys):
@@ -1294,9 +1300,9 @@ def test_the_base_proof_runs_no_repo_hook_and_adds_no_linked_worktree(env, tmp_p
     before = subprocess.run(["git", "worktree", "list"], capture_output=True, text=True).stdout
     with pytest.raises(SystemExit) as r:
         cli.main(["checks", "--tests", "tests/t.py", "--base", "HEAD~1"])
-    assert r.value.code == 0 and json.loads((run / "checks-compare.json").read_text())["proven_new"] is True
+    assert r.value.code == 0 and json.loads(_compare_record(run).read_text())["proven_new"] is True
     assert subprocess.run(["git", "worktree", "list"], capture_output=True, text=True).stdout == before
-    assert not (run / "compare" / "base").exists()
+    assert not list((run / "compare").glob("*/base"))
 
 
 def test_ttp_checks_tests_base_proves_a_new_test_in_a_project_whose_only_checks_are_wrappers(env, tmp_path, monkeypatch,
@@ -1311,7 +1317,7 @@ def test_ttp_checks_tests_base_proves_a_new_test_in_a_project_whose_only_checks_
     with pytest.raises(SystemExit) as r:
         cli.main(["checks", "--tests", "tests/t.py::test_t", "--base", "HEAD~1"])
     assert r.value.code == 0, capsys.readouterr().out
-    assert json.loads((run / "checks-compare.json").read_text())["files"]["tests/t.py::test_t"] == {"base": "fail",
+    assert json.loads(_compare_record(run).read_text())["files"]["tests/t.py::test_t"] == {"base": "fail",
                                                                                                     "head": "pass"}
     with pytest.raises(SystemExit) as r:   # helper imports only with the script's PYTHONPATH: say what to set
         cli.main(["checks", "--tests", "tests/h.py", "--base", "HEAD~1"])
@@ -1683,16 +1689,16 @@ def test_a_base_proof_started_while_an_earlier_side_still_runs_leaves_it_alone(t
     from ttp import cli, testpick
     repo, _ = _pick_repo(tmp_path)
     run = tmp_path / "run"
-    side = run / "compare" / "0-base"
+    side = run / "compare" / "earlier" / "0-base"
     side.mkdir(parents=True)
     (side / "checks.pid").write_text(json.dumps({"pid": 1}))
-    (run / "compare" / "base").mkdir()
-    (run / "compare" / "base" / "kept").write_text("tree\n")
+    (side.parent / "base").mkdir()
+    (side.parent / "base" / "kept").write_text("tree\n")
     monkeypatch.setattr(cli, "_checks_report", lambda d: 1)
     monkeypatch.setattr(testpick, "_sub_checks", lambda *a: pytest.fail("a side was started over a running one"))
     assert testpick.base_vs_head(str(repo), "HEAD", "HEAD", ["tests/test_r.py::test_foo"], run) == 75
     assert f"ttp checks --result {side}" in capsys.readouterr().out
-    assert (run / "compare" / "base" / "kept").exists() and (side / "checks.pid").exists()
+    assert (side.parent / "base" / "kept").exists() and (side / "checks.pid").exists()
 
 
 def test_the_base_proof_does_not_decide_while_a_side_runs_and_keeps_the_base_tree_for_it(env, tmp_path, monkeypatch, capsys):
@@ -1707,8 +1713,8 @@ def test_the_base_proof_does_not_decide_while_a_side_runs_and_keeps_the_base_tre
         cli.main(["checks", "--tests", "tests/t.py", "--base", "HEAD~1"])
     out = capsys.readouterr().out
     assert r.value.code == 75 and "base run is still going" in out and "NOT proven" not in out, out
-    assert "ttp checks --result" in out and (run / "compare" / "base").exists()
-    assert json.loads((run / "checks-compare.json").read_text())["proven_new"] is None
+    assert "ttp checks --result" in out and list((run / "compare").glob("*/base"))
+    assert json.loads(_compare_record(run).read_text())["proven_new"] is None
 
 
 def test_the_base_proof_copies_a_test_files_case_files_to_the_base_tree(tmp_path, monkeypatch):
@@ -1720,3 +1726,21 @@ def test_the_base_proof_copies_a_test_files_case_files_to_the_base_tree(tmp_path
     (repo / "tests/r/new_cases.py").write_text("def test_new():\n    pass\n")   # on disk only: the head lacks it
     testpick.base_vs_head(str(repo), "HEAD", "HEAD", ["tests/test_r.py::test_foo"], tmp_path / "run")
     assert "tests/r/foo_cases.py" in seen[0] and "tests/r/new_cases.py" not in seen[0], seen
+
+
+def test_two_base_proofs_in_one_run_folder_keep_their_own_trees_and_records(tmp_path, monkeypatch):
+    from ttp import testpick
+    repo, _ = _pick_repo(tmp_path)
+    run = tmp_path / "run"
+    entry = ["tests/test_r.py::test_foo"]
+    trees, inner = [], []
+
+    def side(e, tree, sub, env):
+        if not inner:   # the first proof is mid-run when the second starts and ends
+            inner.append(testpick.base_vs_head(str(repo), "HEAD", "HEAD", entry, run))
+        trees.append((Path(tree).is_dir(), sub.parent))
+        return 1
+    monkeypatch.setattr(testpick, "_sub_checks", side)
+    assert testpick.base_vs_head(str(repo), "HEAD", "HEAD", entry, run) == 1 and inner == [1]
+    assert all(ok for ok, _ in trees) and len({d for _, d in trees}) == 2, trees
+    assert len(list((run / "compare").glob("*/checks-compare.json"))) == 2
