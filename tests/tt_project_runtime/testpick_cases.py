@@ -1434,7 +1434,7 @@ def test_an_audit_in_a_case_file_picked_whole_is_listed_once(tmp_path):
         "def test_every_module_is_listed():\n    for f in Path('plugins').rglob('*.py'):\n        f.read_text()\n")})
     head = _pick_change(repo, base, {"plugins/x/runtime/ttp/nobody.py": "def lonely():\n    return 1\n"})
     assert case in testpick.pick(repo, base, head, _PICK_FILES, (), [], audit=False)[0]
-    got, _ = testpick.also(repo, base, head, _PICK_FILES)
-    assert case in got and not any(e.startswith(f"{case}::") for e in got), got
+    got, note = testpick.also(repo, base, head, _PICK_FILES, cap=2)   # the file's 2 tests count its audit once
+    assert got == [case] and note.startswith("2 tests added"), (got, note)
     got, _ = testpick.also(repo, base, head, _PICK_FILES, cap=1)   # the file is cut: its audit still runs
     assert got == [f"{case}::test_every_module_is_listed"], got

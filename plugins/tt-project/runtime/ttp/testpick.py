@@ -609,13 +609,13 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX,
             reserved -= rank[e][1]
     out, n, left = sorted(own) + aud, len(own) + len(aud), []
     for e, (_, w) in [(e, rank[e]) for e in first] + [kv for kv in order if kv[0] not in first]:
+        w -= sum(a.partition("::")[0] == e for a in aud)   # a whole case file's weight holds its audits, counted above
         if n + w > cap:
             left.append(e)
             continue
         out.append(e)
         n += w
-    dup = [e for e in aud if e.partition("::")[0] in out]   # a case file listed whole already runs its audits
-    out, n = [e for e in out if e not in dup], n - len(dup)
+    out = [e for e in out if e not in aud or e.partition("::")[0] not in out]   # a case file listed whole runs its audits
     more = sum(rank[e][1] for e in left)
     note = f"{n} tests added" + (f", {more} more in {len(left)} units left to the run after landing" if left else "")
     return out, note
