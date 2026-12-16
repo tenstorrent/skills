@@ -116,6 +116,15 @@ def _run_compaction(h: dict, argv, prompt: str, cwd, env) -> subprocess.Complete
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
+def _rollback_cancelled(snapshot, log) -> None:
+    try:
+        _restore_session(snapshot)
+    except Exception as e:   # the thread's end is otherwise silent: a half-compacted session must leave a line
+        log(f"session compaction cancelled, its rollback failed, the session may be half-compacted: {type(e).__name__}: {e}"[:400])
+        raise
+    log("session compaction cancelled for an urgent message: the session is kept; the next answer compacts again")
+
+
 def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0, wake=None) -> bool:
     """Compact the session after the wake whose run dir this is, in the background (the next wake
     waits for it: cacherefresh.in_flight). `context_tokens` is the size the wake recorded: the floor
@@ -144,21 +153,12 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
     log(f"coordinator session turn: start role=coordinator kind=compaction run_dir={run_dir}")
 
     def work():
-        def rollback_cancelled() -> None:
-            try:
-                _restore_session(snapshot)
-            except Exception as e:   # the thread's end is otherwise silent: a half-compacted session must leave a line
-                log(f"session compaction cancelled, its rollback failed, the session may be half-compacted: {type(e).__name__}: {e}"[:400])
-                raise
-            log("session compaction cancelled for an urgent message: the session is kept; the next answer compacts again")
-
         try:
             try:   # taken here, so a state that cannot be read leaves nothing registered; a cancel before it starts nothing
                 snapshot = _session_snapshot(prov, sid, str(cwd), recorded_env)
             except OSError as e:   # no rollback for a cancel: leave the session alone, the next answer tries again
                 log(f"session compaction skipped, the session's saved state cannot be read: {type(e).__name__}: {e}"[:400])
                 return
-            cancelled = False
             for attempt in (1, 2):
                 began = time.time() - CLOCK_SLACK_S
                 try:
@@ -169,14 +169,11 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
                         # a cancel: book what the turn spent (an estimate when a killed one reports
                         # nothing), then return the session to what it was before the compaction
                         _book(p, proc, cfg, base, context_tokens if proc.returncode != 0 else 0)
-                        cancelled = True
                         break
                 except _Cancelled:
-                    cancelled = True
                     break
                 except (OSError, subprocess.SubprocessError) as e:
                     if h["cancelled"]:
-                        cancelled = True
                         break
                     log(f"session compaction try {attempt} failed: {type(e).__name__}: {e}"[:400])
                     continue
@@ -186,10 +183,10 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
                     return
                 log(f"session compaction try {attempt} failed (exit {proc.returncode}): "
                     f"{(proc.stderr or b'no compact boundary in its output').decode(errors='replace').strip()[:200]}")
-            if cancelled:   # outside the try above: a failing restore must not run again as a process error
-                rollback_cancelled()
+            else:
+                _record(p, cfg, False, 0, prov, None, log)
                 return
-            _record(p, cfg, False, 0, prov, None, log)
+            _rollback_cancelled(snapshot, log)   # outside the try above: a failing restore must not run again as a process error
         finally:
             with cacherefresh._lock:
                 cacherefresh._inflight.pop(str(run_dir), None)
