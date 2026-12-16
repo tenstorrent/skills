@@ -11101,9 +11101,9 @@ class Daemon:
         """A run that could not run and only through its route, an access bridge or tunnel, waits on it:
         a failed run whose stderr carries ttp-ssh's route-wait line, or one whose every line carries it,
         each an "error": true line or, at an exit outside 0 and 1, stderr merged into stdout. No error
-        status, failure count, grace clock or fix task, however long. Said once while it lasts, one issue
-        for the whole outage even as its route or kind changes (a new outage is a new episode); it ends
-        at the next run without that line. Its status, or ''."""
+        status, failure count, grace clock or fix task, however long. Said once while it lasts: one issue
+        while the waits run unbroken, whatever their route or kind, and a wait after a clear run is a new
+        episode; it ends at the next run without that line. Its status, or ''."""
         routes = [schedrun.route_wait(str(o.get("text", ""))) if o.get("error") is True or not ok else None
                   for o in ([] if failed else _observations(text))]
         wait = schedrun.route_wait(stderr) if failed else routes[0] if routes and all(routes) else None
