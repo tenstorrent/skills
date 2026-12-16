@@ -1033,12 +1033,17 @@ def _other_project(path: str) -> bool:
     """Whether `path` is in, is or holds a registered project's folder (`ttp list`), or is in a project's tt-project
     folder (project_dir on it and its parents): the run's own folders are judged before this."""
     from . import sidefx
-    from .project import load_registry
-    dirs = [os.path.realpath(str(e["dir"])) for e in load_registry().get("projects", {}).values()
-            if isinstance(e, dict) and e.get("dir")]
+    dirs = _project_dirs()
     p = Path(path)
     return sidefx._inside(path, dirs) or any(sidefx._inside(d, [path]) for d in dirs) \
         or any(project_dir(a / "tt-project") or project_dir(a) for a in (p, *p.parents))
+
+
+def _project_dirs() -> list[str]:
+    """The real paths of the registered projects' folders (`ttp list`)."""
+    from .project import load_registry
+    return [os.path.realpath(str(e["dir"])) for e in load_registry().get("projects", {}).values()
+            if isinstance(e, dict) and e.get("dir")]
 
 
 def _open_write(path: str, home: str) -> bool:
@@ -2050,11 +2055,12 @@ def project_dir(p: Path) -> bool:
 
 
 def holds_project(d: Path, home: Path) -> bool:
-    """Whether `d` is, is in, or directly holds a project's tt-project folder: never a write root. `home` bounds
-    the read of what holds `d`. Markers only, never a walk of the tree below `d` (a spec may name a cache or
-    session-log tree of any size): a project folder deeper down keeps its records by the per-path checks
-    (records_write) every write under a root still meets."""
-    if project_dir(d) or project_dir(d / "tt-project"):
+    """Whether `d` is, is in, or holds a project's tt-project folder: never a write root. `home` bounds the read
+    of what holds `d`. Never a walk of the tree below `d` (a spec may name a cache or session-log tree of any
+    size): it holds a registered project at any depth by the registry, any other by a tt-project folder right
+    in it; one deeper still keeps its records by the per-path check (records_write) every write meets."""
+    from . import sidefx
+    if project_dir(d) or project_dir(d / "tt-project") or any(sidefx._inside(p, [str(d)]) for p in _project_dirs()):
         return True
     for a in d.parents:                     # in: a folder below `home` holds d inside its tt-project folder
         if a == home:
@@ -2067,7 +2073,7 @@ def holds_project(d: Path, home: Path) -> bool:
 def spec_dirs(spec: str, base) -> list[str]:
     """The existing work folders a task's spec names as its work (`extend ~/x/bench/run.py`: ~/x/bench), roots
     of its writes: only the work folders of ~/.tt-project (HOME_WORK, never the bench's own harness folder), and
-    never one in, or holding at any depth, a project's tt-project folder (`base` is this project's)."""
+    never one in, or holding, a project's tt-project folder (holds_project; `base` is this project's)."""
     from .benchrun import HARNESS_DIR
     home, out, seen = Path.home(), [], set()
     for m in SPEC_PATH.findall(spec or ""):

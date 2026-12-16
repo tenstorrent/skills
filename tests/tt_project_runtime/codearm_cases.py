@@ -3045,6 +3045,8 @@ def test_glm_guard_spec_folder_is_judged_by_its_markers_never_by_a_walk(tmp_path
     monkeypatch.setattr(Path, "rglob", walk)
     assert glmguard.spec_dirs("Extend ~/.tt-project/model-bench/set/run.py", tmp_path / "base") == [str(d)]
     assert glmguard.spec_dirs("Work in ~/.tt-project/model-bench/held", tmp_path / "base") == []   # holds one itself
+    monkeypatch.setattr(glmguard, "_project_dirs", lambda: [str((d / "a" / "b" / "c").resolve())])
+    assert glmguard.spec_dirs("Extend ~/.tt-project/model-bench/set/run.py", tmp_path / "base") == []   # registered
 
 
 _GG_KEY = "~/." + "ssh/" + "id_example"
