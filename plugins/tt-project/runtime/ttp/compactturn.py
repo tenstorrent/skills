@@ -124,6 +124,8 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
                     post = (prov.compact_result(proc.stdout, sid, began, recorded_env)
                             if proc.returncode == 0 or h["cancelled"] else None)
                     if h["cancelled"] and post is None:
+                        if proc.returncode == 0:   # it ran to its end: its spend is real
+                            _book(p, proc, cfg, base)
                         raise _Cancelled()
                 except _Cancelled:
                     log("session compaction cancelled for an urgent message: the session is kept; the next answer compacts again")

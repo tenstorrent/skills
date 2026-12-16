@@ -1080,6 +1080,28 @@ def test_urgent_a_compaction_finishing_as_it_is_cancelled_records_its_boundary(e
     assert wakes and not cacherefresh.in_flight()
 
 
+def test_urgent_a_compaction_cancelled_after_a_clean_exit_without_a_boundary_books_its_spend(env, monkeypatch):
+    from ttp import cacherefresh, compactturn
+    p = _urgent_project(env)
+    real_popen = compactturn.subprocess.Popen
+
+    class FinishRace(real_popen):
+        def communicate(self, *args, **kwargs):
+            out, err = super().communicate(*args, **kwargs)
+            compactturn.cancel_running()
+            return out, err
+
+    booked = []
+    monkeypatch.setattr(compactturn.subprocess, "Popen", FinishRace)
+    monkeypatch.setattr(compactturn, "CANCEL_WAIT_S", 0)
+    monkeypatch.setattr(compactturn, "_book", lambda *a, **k: booked.append(a[1].returncode))
+    recorded = _urg_compaction(env, monkeypatch, p, [], child="pass")
+    deadline = time.monotonic() + 5
+    while cacherefresh.in_flight() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert booked == [0] and recorded == []
+
+
 def test_urgent_a_compaction_killed_after_writing_its_boundary_records_it(env, monkeypatch):
     """A boundary already written is a successful compaction even when cancellation kills the child."""
     from ttp import compactturn
