@@ -1692,8 +1692,10 @@ def test_bridge_stub_agents_bind_under_a_temp_root_deeper_than_the_socket_path_l
 
 def _bridge_box_loop(tmp_path, monkeypatch, own, linked):
     """The box side's stay-up loop with a link already pointing at `linked` (its first link step off)."""
+    import shutil
     from ttp import bridge
     monkeypatch.setattr(bridge, "CHECK_S", 0.1)
+    monkeypatch.setattr(bridge, "AGENT_DOWN_CHECK_S", 0.3)
     home = tmp_path / "box-home"
     d = home / ".ssh" / "tt-agent"
     d.mkdir(parents=True)
@@ -1701,6 +1703,7 @@ def _bridge_box_loop(tmp_path, monkeypatch, own, linked):
     os.symlink(tmp_path / f"{linked}.sock", d / "auto.sock")
     remote = bridge.remote_command(_bridge_cfg(), "auto").replace("ln -sfn", "true", 1)
     path, socks = _bridge_stub_agents(tmp_path, own, linked)
+    assert os.path.dirname(shutil.which("ssh-add", path=path)) == str(tmp_path / "bin")   # the stub is the one that runs
     proc = subprocess.Popen(["sh", "-c", remote], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env={"HOME": str(home), "PATH": path, "SSH_AUTH_SOCK": str(tmp_path / f"{own}.sock")})
     return proc, d / "auto.sock", socks
@@ -1723,10 +1726,10 @@ def test_bridge_box_loop_relinks_a_dead_link_and_keeps_the_session_when_its_own_
     try:
         assert _bridge_wait(lambda: os.readlink(ln) == str(tmp_path / "mine.sock"))
         (tmp_path / "mine.sock.fetch").touch()   # exit 1 with a failed exchange is a dead agent too
-        time.sleep(1.0)   # about ten checks
+        time.sleep(1.5)   # several checks
         assert proc.poll() is None
         (tmp_path / "mine.sock.fetch").unlink()   # the agent answers again
-        time.sleep(0.6)
+        time.sleep(1.0)
         assert proc.poll() is None
     finally:
         proc.kill()

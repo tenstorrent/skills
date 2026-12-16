@@ -892,7 +892,7 @@ def main(argv: list[str], platform: str | None = None, awake_spawn=None) -> int:
 
 
 def run(ssh: list[str], tag: str, d: str, state: dict, link: str = "", active: int = ACTIVE_S) -> int:
-    """The session (with --tag, its stale-session and dead-agent recovery) until it ends or is stopped."""
+    """The session (with --tag, its stale-session recovery) until it ends or is stopped."""
     if not tag:
         # own session: ssh is ended whole (its group) by end_group() once stopped
         state["child"] = subprocess.Popen(ssh, start_new_session=True)

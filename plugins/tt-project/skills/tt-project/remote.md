@@ -83,8 +83,9 @@
 - A `ttp bridge` session never relies on ssh exiting by itself: open forwarded-agent channels can
   keep ssh up after its remote command ended, holding connections to the local agent until the
   agent runs out of open files. The relay ends ssh with its whole process group (SIGTERM, then
-  SIGKILL) once the remote command ended, or once the local agent it forwards stops answering a
-  timed `ssh-add -l` twice in a row, logs one line saying why, and reconnects with backoff.
+  SIGKILL) once the remote command ended. A forwarded agent that stops answering a timed `ssh-add -l`
+  twice in a row is logged once (exit code only) and never ends the session: the reverse forwards
+  do not need the agent, and `ttp bridge status` shows the agent down.
 - Opt-in, never a default: a bridge agent may forward a dedicated agent instead of the login
   agent, so a burst of forwarded connections cannot exhaust the agent everything else uses. The
   user starts it themselves with a raised open-file limit (for example
