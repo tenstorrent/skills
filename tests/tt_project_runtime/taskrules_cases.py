@@ -260,7 +260,7 @@ def test_no_line_of_a_workers_prompt_repeats_and_the_wait_wording_is_the_short_o
             assert "to keep it asleep anyway" not in whole and "(e.g. the provider no longer" not in whole, name
 
 
-def test_restriction_with_applies_to_is_whole_only_where_it_applies(env, monkeypatch):
+def test_restriction_with_applies_to_is_whole_only_where_it_applies(env, monkeypatch, tmp_path):
     """A restriction set through the memory_add action with `applies_to` is whole in the prompt of a task
     that names one of its machines or whose kind it lists, a pointer with its file and the list in every
     other task's prompt, and an entry without `applies_to` is whole for all."""
@@ -284,7 +284,8 @@ def test_restriction_with_applies_to_is_whole_only_where_it_applies(env, monkeyp
         if not whole:
             assert f"binding; read it before touching any of: rack-a, rack-b, bench; full text: " \
                    f"{p.memory_dir / (name + '.md')}" in block and f"[{name}]" in block
-    assert detail not in worker_task(p, code, "/tmp/w", "ttp/t1") and detail in worker_task(p, work, "/tmp/w", "ttp/t2")
+    cwd = str(tmp_path / "w")
+    assert detail not in worker_task(p, code, cwd, "ttp/t1") and detail in worker_task(p, work, cwd, "ttp/t2")
     assert detail not in worker_memory_block(p)   # no task: the pointer
 
 
