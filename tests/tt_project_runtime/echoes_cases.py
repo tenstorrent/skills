@@ -1381,6 +1381,7 @@ def test_a_brief_only_quote_does_not_keep_a_user_withdrawn_decision_current(env)
     rec = echoes.records(p)[0]
     hits = [(h["label"], h["class"]) for h in echoes.scan(p) if h["retirement"] == rec["id"]]
     assert hits == [(f"task #{task} spec", "directive")], hits
+    assert any(f"task #{task} spec" in ln for ln in echoes.digest_lines(p))
     assert f"task #{task} spec" in _echoes(p)
 
 
@@ -1403,6 +1404,7 @@ def test_a_live_charter_quote_keeps_a_legacy_withdrawn_decision_current(env):
     hits = [h for h in echoes.scan(p) if h["retirement"] == rec["id"]]
     assert hits and {h["class"] for h in hits} == {"advisory"}, hits
     assert all(h["why"] == "still stated in the live charter: no action" for h in hits), hits
+    assert echoes.digest_lines(p) == []
     assert _echoes(p) == ""
 
 
