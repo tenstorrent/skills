@@ -2124,6 +2124,13 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's empty tree: a 
 HARNESS_TEST_DIRS = ("runtime/tests", "bin/tests")   # the harness's own tests, where it has them
 
 
+def parent(repo: Path, rev: str = "HEAD") -> str:
+    """The first parent of commit `rev` in `repo`, "" for a root commit."""
+    r = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{rev}^{{commit}}^"],
+                       capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
 def default_harness_checks(repo: Path, base: str = "", purpose: str = "harness") -> list[Check]:
     """The plan `ttp checks --purpose harness` runs when delivery.push_checks has no purpose harness
     check: a whitespace check of `base` (the push target, else HEAD's parent, else the empty tree)
@@ -2132,11 +2139,7 @@ def default_harness_checks(repo: Path, base: str = "", purpose: str = "harness")
     head with no tests. A configured purpose harness check replaces the whole plan. `purpose` ""
     leaves them untagged: what a candidate `ttp checks` runs in the harness repo when no repo
     checks are configured for it (HARNESS_UNSET)."""
-    if not base:
-        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "HEAD^{commit}^"],
-                           capture_output=True, text=True)
-        base = r.stdout.strip() if r.returncode == 0 else EMPTY_TREE
-    out = [Check(whitespace_check(base))]
+    out = [Check(whitespace_check(base or parent(repo) or EMPTY_TREE))]
     for d in HARNESS_TEST_DIRS:
         c = Check(f"python3 -m pytest -q {d}")
         c.if_exists = d

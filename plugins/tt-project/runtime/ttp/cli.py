@@ -5181,7 +5181,8 @@ def _cmd_checks(a) -> None:
     own_out = ""    # the failing check's own output, before any rerun the judge appends (a spill rerun's ids)
     run_wrap = None   # on a spill host, the digest of the checks.spill_wrap_cmd it ran behind (configwho.watch)
     base = _checks_base(p, Path(top), cmds, a.target)
-    change_base = _checks_change_base(p, top, head, base)
+    change_base = _checks_change_base(p, top, head, base) or (_checks_harness_base(p, top, head)
+                                                              if purpose == "harness" else "")
     (Path(run_dir) / "check_failure.json").unlink(missing_ok=True)
     (Path(run_dir) / slowtests.FILE).unlink(missing_ok=True)   # this run's slowest tests only
     start = log.stat().st_size if log.exists() else 0
@@ -5344,9 +5345,10 @@ def _cmd_checks(a) -> None:
         pre_env = {**push.check_env("checks", run_dir=getattr(a, "check_run_dir", None), lock=lock), "PWD": top, **venv_vars,
                    "TTP_CHECK_BASE": change_base}
         if todo and not hit and not change_base:
-            said = (f"error: no base found for {head[:12]} (no task fork point, push branch or remote default branch "
-                    f"it shares history with): TTP_CHECK_BASE is empty, so a check that reads the change's own "
-                    f"commits must fail, never read the whole history")
+            said = (f"warning: no base found for {head[:12]} (no task fork point, push branch or remote default "
+                    f"branch it shares history with" + (", and it is a root commit" if purpose == "harness" else "")
+                    + "): the checks run with TTP_CHECK_BASE empty, so a check that reads the change's own commits "
+                    "fails rather than read the whole history")
             print(f"ttp checks: {said}", file=sys.stderr)
             out.write(f"ttp checks: {said}\n")
         if todo and not hit and (fault := envfault.precheck(todo, top, pre_env)):
@@ -7705,6 +7707,23 @@ def _checks_change_base(p: Project | None, top: str, head: str, base: str) -> st
             if r.returncode == 0 and r.stdout.strip():
                 return r.stdout.strip()
     return ""
+
+
+def _checks_harness_base(p: Project | None, top: str, head: str) -> str:
+    """The base of a change in a project harness repo, which has no remote or task fork point: the harness
+    head this run started at (its run note's harness_head, recorded by the daemon) when it is under `head`,
+    else `head`'s parent; "" for a root commit."""
+    from . import push
+    rid = os.environ.get("TTP_RUN_ID", "")
+    row = p.db.one("SELECT note FROM runs WHERE id=?", (int(rid),)) if p and rid.isdigit() else None
+    try:
+        start = str(json.loads(row["note"] or "{}").get("harness_head") or "") if row else ""
+    except (ValueError, AttributeError):
+        start = ""
+    if start and start != head and gitmemo.run(["git", "-C", top, "merge-base", "--is-ancestor", start, head],
+                                               capture_output=True).returncode == 0:
+        return start
+    return push.parent(Path(top), head)
 
 
 def _checks_judge_base(p: Project, top: str, head: str, base: str) -> tuple[str, str]:

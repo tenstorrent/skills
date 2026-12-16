@@ -16541,6 +16541,38 @@ def test_ttp_checks_hand_a_fork_worktree_its_change_base_and_say_when_there_is_n
     _no_checkouts(repo, tmp)
 
 
+def test_ttp_checks_purpose_harness_defaults_the_base_in_a_repo_with_no_remote(env, tmp_path, monkeypatch, capsys):
+    """A project harness repo has no remote and no task fork point: `--purpose harness` checks take the
+    harness head the run started at, else the head's parent, as TTP_CHECK_BASE. A root commit has no
+    base at all: the run says so as a warning, never as an error it then ignores."""
+    from ttp import cli
+    p, repo, run, git, tmp = _clean_repo(env, tmp_path, monkeypatch)
+    subprocess.run([*git, "branch", "-m", "harness-work"], check=True)
+    for name in ("b", "c"):
+        (repo / f"{name}.txt").write_text(f"{name}\n")
+        subprocess.run([*git, "add", f"{name}.txt"], check=True)
+        subprocess.run([*git, "commit", "-qm", name], check=True)
+    seen = tmp_path / "seen"
+    lint = f"git log --format=%s ${{TTP_CHECK_BASE:?no base}}..HEAD > {seen}"
+    cli.main(["checks", "--fresh", "--purpose", "harness", "--", lint])
+    out = capsys.readouterr()
+    assert seen.read_text().splitlines() == ["c"]
+    assert "error" not in out.out + out.err + (run / "checks.log").read_text()
+    start = subprocess.run([*git, "rev-parse", "HEAD~2"], capture_output=True, text=True).stdout.strip()
+    rid = p.db.x("INSERT INTO runs(task,role,provider,model,started,status,note) VALUES(?,?,?,?,?,?,?)",
+                 (1, "worker", "fake", "", time.time(), "running", json.dumps({"harness_head": start})))
+    monkeypatch.setenv("TTP_RUN_ID", str(rid))
+    cli.main(["checks", "--fresh", "--purpose", "harness", "--", lint])
+    assert seen.read_text().splitlines() == ["c", "b"]
+    subprocess.run([*git, "checkout", "-q", "--orphan", "fresh"], check=True)
+    subprocess.run([*git, "commit", "-qm", "root"], check=True)
+    with pytest.raises(SystemExit):
+        cli.main(["checks", "--fresh", "--purpose", "harness", "--", lint])
+    out = capsys.readouterr()
+    assert "warning: no base found for" in out.err and "error" not in out.out + out.err
+    _no_checkouts(repo, tmp)
+
+
 def test_ttp_checks_fails_a_check_that_needs_an_ignored_file_only_on_disk_and_names_it(env, tmp_path, monkeypatch,
                                                                                          capsys):
     """A test fixture the `*.log` ignore rule covers was never committed but sat in the authoring
