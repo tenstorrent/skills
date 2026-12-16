@@ -544,8 +544,9 @@ def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash
         return None
     from . import glmguard, hook, pathguard
     command = glmguard.literal_view(command, cwd, env) or command
-    for body in pathguard._substitutions(command):   # $(...) and backticks run, also inside double quotes
-        if why := _slurm(body, _segments, cfg, cwd, env):
+    for body in pathguard._substitutions(command):   # $(...) and backticks run, also inside double quotes; the
+        # outer command may have changed SLURM_JOB_ID, so a body is never a job step of the inherited one
+        if why := _slurm(body, _segments, cfg, cwd, {k: v for k, v in env.items() if k != "SLURM_JOB_ID"}):
             return why
     # the hook already passes the literal view; this pass serves the other callers (glmenv, deviceplan),
     # whose segments are of the command as written

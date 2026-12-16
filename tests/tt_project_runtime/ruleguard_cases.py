@@ -356,7 +356,7 @@ def test_slurm_nodes_reads_the_batch_scripts_own_sbatch_lines_and_an_all_partiti
     assert _rg_deny("sbatch -p mine job.sh", rule_home.work) is None   # nothing runs anywhere: nothing to preempt
 
 
-def test_slurm_nodes_checks_calls_inside_quoted_substitutions_and_backticks(rule_home):
+def test_slurm_nodes_checks_calls_inside_quoted_substitutions_and_backticks(rule_home, monkeypatch):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "running").write_text("node3|someone-else|other\n")
     for cmd in ('echo "$(srun -p mine hostname)"', "echo `srun -p mine hostname`", 'echo "`srun -p mine hostname`"',
@@ -365,6 +365,10 @@ def test_slurm_nodes_checks_calls_inside_quoted_substitutions_and_backticks(rule
         assert why and "node3" in why, (cmd, why)
     for cmd in ('squeue -u $(whoami)', 'echo "$(whoami)"', "echo `date`"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
+    monkeypatch.setenv("SLURM_JOB_ID", "4412")
+    assert _rg_deny("srun -p mine hostname", rule_home.work) is None   # the inherited job: a step
+    for cmd in ('unset SLURM_JOB_ID; echo "$(srun -p mine hostname)"', "unset SLURM_JOB_ID; echo `srun -p mine hostname`"):
+        assert "node3" in _rg_deny(cmd, rule_home.work), cmd
 
 
 def test_slurm_nodes_lets_an_srun_job_step_pass_the_preemption_check(rule_home, monkeypatch):
