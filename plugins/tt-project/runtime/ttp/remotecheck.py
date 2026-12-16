@@ -659,13 +659,18 @@ def guarded_tmp() -> str:
         except (ValueError, KeyError, TypeError, OSError):
             pass
     if scratch:
-        checkdirs.writable(scratch, create=True)
+        os.makedirs(scratch, exist_ok=True)   # managed scratch is already made safely by checkdirs; an inherited TMPDIR may be linked
         tempfile.tempdir = scratch
     return scratch
 
 
+def _harness_fault(host: str, e: Exception) -> int:
+    if isinstance(e, PermissionError) and str(e).startswith("tt-project guard:"):
+        return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:FAULT_TEXT_MAX]}")
+    return _fault(host, f"{HARNESS_FAULT} ({type(e).__name__}: {str(e)[:FAULT_TEXT_MAX]})")
+
+
 def main(args: list[str]) -> int:
-    guarded_tmp()
     host, env, commit, wrap, py, literal, spill = "", {}, "", (), [], {}, ""
     while args and args[0] != "--":
         flag, value, args = args[0], args[1] if len(args) > 1 else "", args[2:]
@@ -683,6 +688,10 @@ def main(args: list[str]) -> int:
             literal = json.loads(value or "{}")
         elif flag == "--spill":
             spill = value
+    try:
+        guarded_tmp()
+    except OSError as e:
+        return _harness_fault(host, e)
     cmd = " ".join(args[1:])
     if host_problem(host) or host == LOCAL or env_problem(env) or env_problem(literal) or not cmd:
         _say(f"usage: --host <ssh alias> [--env <json>] -- <command> "
@@ -727,9 +736,7 @@ def main(args: list[str]) -> int:
         except _Stop:
             return STOP_RC
         except Exception as e:   # staging or cleanup here failed; the remote command's own exit is returned above
-            if isinstance(e, PermissionError) and str(e).startswith("tt-project guard:"):
-                return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:FAULT_TEXT_MAX]}")
-            return _fault(host, f"{HARNESS_FAULT} ({type(e).__name__}: {str(e)[:FAULT_TEXT_MAX]})")
+            return _harness_fault(host, e)
         if not why:
             return rc
     return _fault(host, f"{why}; ssh's shared connection refused a session ({MUX_REFUSED}) on each of "

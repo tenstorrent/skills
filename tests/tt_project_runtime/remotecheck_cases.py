@@ -174,6 +174,28 @@ def test_a_remote_check_recreates_run_scratch_removed_during_staging(tmp_path, g
     assert scratch.is_dir() and "Traceback" not in said, said
 
 
+def test_a_linked_inherited_tmpdir_is_not_a_spill_fault(tmp_path):
+    """An unmanaged TMPDIR that goes through a symlink (a linked home) only has to exist."""
+    repo = _rc_repo(tmp_path)
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    rc, said = _rc_run(tmp_path, repo, "true", TMPDIR=str(tmp_path / "link" / "sub"))
+    assert rc == 0, said
+    assert (real / "sub").is_dir() and "Traceback" not in said, said
+
+
+def test_an_unusable_scratch_at_start_is_a_harness_fault_not_exit_1(tmp_path):
+    """A scratch that cannot be made before the first staging step is a fault of the run, exit 75."""
+    from ttp import remotecheck
+    repo = _rc_repo(tmp_path)
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    rc, said = _rc_run(tmp_path, repo, "true", TMPDIR=str(blocker / "sub"))
+    assert rc == remotecheck.FAULT_RC, said
+    assert remotecheck.HARNESS_FAULT in said and "Traceback" not in said, said
+
+
 def test_run_scratch_survives_a_guard_scratch_lookup_error(tmp_path, monkeypatch):
     """A guard-side scratch lookup error leaves the inherited run scratch usable."""
     from ttp import glmguard, pyaudit, remotecheck
