@@ -1270,6 +1270,20 @@ def test_ttp_checks_tests_base_proves_a_new_test_and_refuses_a_ref_that_names_no
     assert r.value.code == 0 and json.loads((run / "checks-compare.json").read_text())["proven_new"] is True
 
 
+@pytest.mark.parametrize("rec,rc,want", [
+    ({"passed": True}, 0, "pass"), ({"passed": False}, 1, "fail"),
+    (None, 1, "no verdict (exit 1)"),   # refused before any test ran: no record
+    ({"passed": False, "ts": 1}, 1, "no verdict (exit 1)"),   # an earlier run's record
+    ({"passed": False, "env_fault": "x"}, 1, "no verdict (exit 1)"), ({"passed": False, "killed": "x"}, 1,
+                                                                      "no verdict (exit 1)"),
+    ({"passed": False}, 0, "no verdict (exit 0)"), ({"passed": False}, 75, "no verdict (exit 75)")])
+def test_a_base_side_is_pass_or_fail_only_when_its_own_record_says_its_tests_ran(tmp_path, rec, rc, want):
+    from ttp import prguard, testpick
+    if rec is not None:
+        (tmp_path / prguard.NARROW_FILE).write_text(json.dumps({"ts": time.time() + 5, **rec}))
+    assert testpick._side_verdict(rc, tmp_path, time.time()) == want
+
+
 @pytest.mark.parametrize("flags", [[], ["--detach"]])
 def test_ttp_checks_base_needs_tests_and_the_foreground(env, tmp_path, monkeypatch, capsys, flags):
     cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {"tests/t.py": "def test_t():\n    pass\n"}, True)

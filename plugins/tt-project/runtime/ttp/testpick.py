@@ -36,6 +36,7 @@ import os
 import re
 import shlex
 import subprocess
+import time
 import zlib
 from pathlib import Path
 
@@ -682,8 +683,18 @@ def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | N
     return out, lines
 
 
-def _side_verdict(rc: int) -> str:
-    return {0: "pass", 1: "fail"}.get(rc, f"no verdict (exit {rc})")
+def _side_verdict(rc: int, sub: Path, since: float) -> str:
+    """pass or fail only when the side's own narrow record, written once its tests ran, agrees with its exit code;
+    a refusal, a busy slot or an env, infra or kill fault leaves no verdict."""
+    import json
+    from . import prguard
+    try:
+        rec = json.loads((sub / prguard.NARROW_FILE).read_text())
+    except (OSError, ValueError):
+        rec = {}
+    ran = (isinstance(rec, dict) and float(rec.get("ts") or 0) >= since and rec.get("passed") is (rc == 0)
+           and not {"env_fault", "infra_fault", "killed", "held_by_pause"} & rec.keys())
+    return {0: "pass", 1: "fail"}[rc] if ran and rc in (0, 1) else f"no verdict (exit {rc})"
 
 
 def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Path) -> int:
@@ -720,10 +731,11 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
                 sub.mkdir(parents=True, exist_ok=True)
                 env = {**os.environ, "TTP_RUN_DIR": str(sub),
                        "PYTHONPATH": os.pathsep.join(filter(None, [runtime, os.environ.get("PYTHONPATH", "")]))}
+                since = time.time()
                 with open(sub / "checks.out", "wb") as out:
                     rc = subprocess.run([sys.executable, "-m", "ttp", "checks", "--tests", e, "--worktree", tree],
                                         env=env, stdout=out, stderr=subprocess.STDOUT).returncode
-                row[side] = _side_verdict(rc)
+                row[side] = _side_verdict(rc, sub, since)
             ok = row["base"] == "fail" and row["head"] == "pass"
             print(f"ttp checks: {e}: base {row['base']}, head {row['head']}: "
                   + ("fails on the base, passes on the head" if ok else "NOT proven (a new test fails on the base "
