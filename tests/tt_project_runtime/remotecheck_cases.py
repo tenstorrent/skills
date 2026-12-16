@@ -4876,6 +4876,32 @@ def test_a_spill_host_entry_with_a_bad_ssh_config_is_refused_and_changes_nothing
     assert checkspill.account_hosts() == ["pool-a"]
 
 
+def test_only_the_user_adds_or_changes_a_spill_hosts_ssh_config(env, tmp_path, monkeypatch):
+    """A worker, the harness or a coordinator writing a spill host list that gives a host a new or changed ssh_config
+    is refused (every ssh to that host runs what the file says); keeping the user's pairs, dropping one, or plain
+    aliases stay theirs to write, and the user's own write passes."""
+    from ttp import configwho
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
+    conf, other = tmp_path / "ssh_config", tmp_path / "ssh_config_other"
+    for f in (conf, other):
+        f.write_text("Host *\n")
+        f.chmod(0o600)
+    key, mine = "delivery.checks_spill_hosts", {"host": "own-b", "ssh_config": str(conf)}
+    p.set_config(key, ["plain-a", mine], by=configwho.by("user", via="cli"))
+    for who in ("worker", "harness", "coordinator"):
+        for value in ([mine, {"host": "own-c", "ssh_config": str(conf)}], [{"host": "own-b", "ssh_config": str(other)}]):
+            with pytest.raises(configwho.Protected, match="only the user names a spill host's ssh config"):
+                p.set_config(key, value, by=configwho.by(who))
+        with pytest.raises(configwho.Protected, match="ssh config"):   # a section write reaching it
+            p.set_config("delivery", {**p.raw_config()["delivery"],
+                                      "checks_spill_hosts": [{"host": "x", "ssh_config": str(other)}]}, by=configwho.by(who))
+    assert p.raw_config()["delivery"]["checks_spill_hosts"] == ["plain-a", mine]
+    assert configwho._new_ssh_configs(key, {"delivery": {"checks_spill_hosts": [mine]}},
+                                      {"delivery": {"checks_spill_hosts": ["plain-a", mine, "plain-d"]}}) == []
+    p.set_config(key, ["plain-a", {"host": "own-b", "ssh_config": str(other)}], by=configwho.by("user", via="cli"))
+    assert p.raw_config()["delivery"]["checks_spill_hosts"][1]["ssh_config"] == str(other)
+
+
 def test_an_excluded_or_banned_spill_host_is_skipped_with_or_without_an_ssh_config(env, tmp_path, monkeypatch):
     """delivery.checks_spill_exclude (a plain alias or a window) and the account's checks.no_spill_hosts match an
     entry by its host name, as they match a plain alias."""

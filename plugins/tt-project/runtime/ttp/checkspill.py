@@ -422,6 +422,16 @@ def ssh_config_of(cfg: dict | None, alias: str) -> str:
     return _config_file(_entry(cfg, alias).get(SSH_CONFIG_KEY))
 
 
+def config_pairs(v: Any) -> set[tuple[str, str]]:
+    """The (host, ssh_config) pairs of spill host list `v`'s entries that name a config file; empty for a list
+    entries_of refuses."""
+    try:
+        got = entries_of(v)
+    except ValueError:
+        return set()
+    return {(e["host"], str(e[SSH_CONFIG_KEY])) for e in got if isinstance(e, dict) and e.get(SSH_CONFIG_KEY)}
+
+
 WINDOW_KEYS = ("host", "from", "until", "why")
 
 

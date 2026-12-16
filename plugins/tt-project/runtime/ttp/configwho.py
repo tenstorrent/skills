@@ -357,13 +357,30 @@ def owned(p, key: str, raw: dict) -> list[str]:
             if at(raw, k) is not _ABSENT and role(lookup(p.db, k, raw)) in OWNERS]
 
 
+SPILL_HOSTS = "delivery.checks_spill_hosts"
+
+
+def _new_ssh_configs(key: str, before, after) -> list[str]:
+    """The hosts whose spill entry `after` gives an ssh_config file `before` did not pair with them."""
+    if key != SPILL_HOSTS and not SPILL_HOSTS.startswith(key + "."):
+        return []
+    from . import checkspill
+    return sorted({h for h, _ in checkspill.config_pairs(at(after, SPILL_HOSTS))
+                   - checkspill.config_pairs(at(before, SPILL_HOSTS))})
+
+
 def guard(p, key: str, setter: dict | None, before, after) -> bool:
     """Before set_config or unset_config writes `after` over `before`: True when there is nothing to
     write (an automated setter writing what an owner's value already is: the owner's record stays).
-    An automated setter changing a value under `key` whose setter is the user or a coordinator raises
+    An automated setter or a coordinator adding or changing a spill host's ssh_config raises Protected: only the
+    user names that file (_new_ssh_configs). An automated setter changing a value under `key` whose setter is the user or a coordinator raises
     Protected (turning a switch its safe way, _safe_way, aside), logged and raised to the coordinator (once a day per
     key and role). A coordinator changing a value the user set raises Protected too (_coordinator_guard)."""
     who = role(setter)
+    if who in (*AUTOMATED, "coordinator") and (new := _new_ssh_configs(key, before, after)):
+        raise Protected(f"{SPILL_HOSTS}: only the user names a spill host's ssh config (every ssh to it runs what "
+                        f"that file says): {', '.join(new)}; " + cited_route(SPILL_HOSTS, p.name)
+                        + ("; propose it in your hand-off" if who == "worker" else ""))
     if who == "coordinator":
         return _coordinator_guard(p, key, setter, before, after)
     if who not in AUTOMATED:
