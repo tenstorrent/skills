@@ -33,7 +33,7 @@ Repo-wide audit tests (a test named `test_every_*` or `*_lists_every_*`) scan th
 the changed code, so no static link places them. A change to a file outside tests/ adds (`audits`) the
 audits that scan: a cheap one (it globs or reads files, parses none, starts no daemon or process) when the
 files it names by suffix (`.py`, `.md`, ...) include the changed file's; a slow one (it parses every module
-or runs code) only when its text names the changed file's name. Both the task's pick and a landing's smoke run
+or runs code) when its text names the changed file, or reads every module of the runtime and a `.py` changed. Both the task's pick and a landing's smoke run
 add them, beside the change's own tests."""
 from __future__ import annotations
 
@@ -54,6 +54,7 @@ ALWAYS = ("tests/test_plugin_catalogue.py",)
 AUDIT = re.compile(r"test_every_|_lists_every_")   # an audit test's name
 SCANS = re.compile(r"rglob\(|\.glob\(|os\.walk|source_tree|read_text\(")   # its text reads files
 SLOW = re.compile(r"ast\.(?:parse|walk)|getsource|subprocess|Daemon\(|\.tick\(|\bgit\(|_git\(|sleep|\bmake\(")   # it parses every module or runs code
+TREE = re.compile(r"_ttp_sources|source_tree|glob\(.\*\.py")   # it reads every module of the runtime
 SUFFIX = re.compile(r"\.(?:py|md|json|toml|sh|txt|ya?ml)\b")   # the file kinds it can scan
 FILES_ENV = "TTP_PYTEST_SELECT_FILES"   # one unit per line: a source file, or <test file>::<test name>
 TASK_KEY = "task_checks"   # delivery.task_checks: a task's own check list (task_set)
@@ -375,7 +376,7 @@ def _reach(top: Path, base: str, head: str, path: str, us: dict[str, str], liste
 def audits(us: dict[str, str], paths: list[str]) -> list[str]:
     """The repo-wide audit tests a diff's source changes can break (the module docstring): a cheap scanning
     audit whose text names a file suffix a changed file outside tests/ and .changeset/ has, a slow one whose
-    text names the changed file by name."""
+    text names the changed file or reads every module while a `.py` changed."""
     src = [Path(p) for p in paths if not p.startswith(("tests/", ".changeset/"))]
     if not src:
         return []
@@ -387,7 +388,8 @@ def audits(us: dict[str, str], paths: list[str]) -> list[str]:
         for entry, body in found.items():
             if not AUDIT.search(entry.rpartition("::")[2]) or not SCANS.search(body):
                 continue
-            if any(p.name in body or f'"{p.stem}"' in body for p in src) if SLOW.search(body) else kinds & set(SUFFIX.findall(body)):
+            named = any(p.name in body or f'"{p.stem}"' in body for p in src)
+            if named or (".py" in kinds and TREE.search(body)) if SLOW.search(body) else kinds & set(SUFFIX.findall(body)):
                 out.append(entry)
     return out
 

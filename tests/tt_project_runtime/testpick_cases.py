@@ -1369,36 +1369,37 @@ def test_a_detached_narrow_checks_run_keeps_its_tests_across_a_daemon_restart(en
 _PICK_AUDITS = (
     "from pathlib import Path\n\n\n"
     "def test_top():\n    pass\n\n\n"
-    "def test_every_module_has_a_docstring_or_is_exempt():\n"
-    "    for f in Path('plugins').rglob('*.py'):\n        f.read_text()\n\n\n"
+    "def test_every_doc_has_a_title():\n"
+    "    for f in Path('plugins').rglob('*.md'):\n        f.read_text()\n\n\n"
     "def test_every_state_write_is_durable_or_exempt_with_a_reason():\n"
     "    import ast\n    exempt = {'bar.py': 'a scratch file'}\n"
     "    for f in Path('plugins').rglob('*.py'):\n        ast.parse(f.read_text())\n\n\n"
+    "def test_every_foo_call_is_traced():\n"
+    "    import subprocess\n    subprocess.run(['git', 'log'])\n    Path('plugins/x/runtime/ttp/foo.py').read_text()\n\n\n"
     "def test_every_greeting_is_polite():\n    assert 'hi'\n")
-_AUDIT_CHEAP = "tests/test_r.py::test_every_module_has_a_docstring_or_is_exempt"
-_AUDIT_SLOW = "tests/test_r.py::test_every_state_write_is_durable_or_exempt_with_a_reason"
+_AUDIT_DOC, _AUDIT_STATE, _AUDIT_FOO = (f"tests/test_r.py::test_every_{n}" for n in (
+    "doc_has_a_title", "state_write_is_durable_or_exempt_with_a_reason", "foo_call_is_traced"))
+_WRITER = "def save(path):\n    open(path, 'w').write('x')\n"
 
 
-def test_a_change_adds_the_audit_tests_that_scan_the_files_it_changes(tmp_path):
+@pytest.mark.parametrize("changes, want", [
+    # a new module that writes state (it is in no exemption): the audit reading every module runs
+    ({"plugins/x/runtime/ttp/writer.py": _WRITER}, {_AUDIT_STATE}),
+    # a markdown change: the audit scanning markdown; one that parses code runs only when its text names the file
+    ({"plugins/x/docs/guide.md": "guide!\n"}, {_AUDIT_DOC}),
+    ({"plugins/x/runtime/ttp/foo.py": "def foo_one():\n    return 2\n"}, {_AUDIT_STATE, _AUDIT_FOO}),
+])
+def test_a_change_adds_the_audit_tests_that_scan_the_files_it_changes(tmp_path, changes, want):
     from ttp import testpick
     repo, base = _pick_repo(tmp_path)
     base = _pick_change(repo, base, {"tests/test_r.py": _PICK_AUDITS})
-    # a module no test names: a scanner of *.py files runs; the one that parses every module runs only when
-    # its text names the changed file
-    head = _pick_change(repo, base, {"plugins/x/runtime/ttp/nobody.py": "def lonely():\n    return 1\n"})
-    entries, _ = testpick.pick(repo, base, head, _PICK_FILES, soft=[])
-    assert _AUDIT_CHEAP in entries and _AUDIT_SLOW not in entries and \
-        "tests/test_r.py::test_every_greeting_is_polite" not in entries, entries
-    assert _AUDIT_CHEAP in testpick.also(repo, base, head, _PICK_FILES)[0]
-    # the state-write audit names bar.py in its exemptions: a change to it picks that audit, in both forms
-    head = _pick_change(repo, base, {"plugins/x/runtime/ttp/bar.py": "X = 1\n\n\ndef bar_one():\n    return 1\n\n\n"
-                                     "def bar_two():\n    return 2\n\n\ndef bar_write():\n    open('f', 'w')\n"})
-    assert {_AUDIT_CHEAP, _AUDIT_SLOW} <= set(testpick.pick(repo, base, head, _PICK_FILES, soft=[])[0])
-    assert {_AUDIT_CHEAP, _AUDIT_SLOW} <= set(testpick.also(repo, base, head, _PICK_FILES)[0])
+    head = _pick_change(repo, base, changes)
+    for got in (testpick.pick(repo, base, head, _PICK_FILES, soft=[])[0], testpick.also(repo, base, head, _PICK_FILES)[0]):
+        assert {e for e in got if "test_every_" in e} == want, got
 
 
 @pytest.mark.parametrize("changes", [
-    {"plugins/x/docs/guide.md": "guide!\n"},                                    # no audit scans markdown
+    {"plugins/x/.claude-plugin/plugin.json": "{\"a\": 1}\n"},                 # no audit scans json
     {"tests/r/foo_cases.py": "from ttp import foo\n\n\ndef test_foo():\n    assert foo.foo_one() == 1\n"},
     {".changeset/a.md": "note\n"},
 ])
