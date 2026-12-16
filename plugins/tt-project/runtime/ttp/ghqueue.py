@@ -678,15 +678,17 @@ def _asker(v: dict) -> dict:
             "call": " ".join(str(a) for a in (v.get("argv") or [])[:3])}
 
 
-def refused_for(task: int | str, cwd: str | None, home=None) -> list[tuple[Path, dict]]:
-    """The failed gh writes (or taken and never answered) `task` of the project of `cwd` queued whose answer it has not been
-    given, as (done file, record): the daemon wakes a waiting task on them, as a task that only reads would
-    otherwise see the PR unchanged. The outbox is the host's, so the project of `cwd` must match too."""
-    project = _project(cwd)
-    d = outbox(home)
-    found = ((f, _load(f)) for f in sorted(d.glob("*.done"))) if d.is_dir() else ()
-    return [(f, got) for f, got in found if got and got.get("write") and (got.get("project"), got.get("task")) == (project, str(task))
-            and got.get("rc") != 0 and not got.get("told")]
+def refused_writes(cwd: str | None, home=None) -> dict[str, list[tuple[Path, dict]]]:
+    """The failed gh writes (or taken and never answered) of the project of `cwd` whose task has not been
+    given the answer, by task id, each as (done file, record): the daemon wakes a waiting task on them, as a
+    task that only reads would otherwise see the PR unchanged. The outbox is the host's, so the project
+    must match too."""
+    project, d, out = _project(cwd), outbox(home), {}
+    for f in sorted(d.glob("*.done")) if d.is_dir() else ():
+        if (got := _load(f)) and got.get("write") and got.get("project") == project and got.get("rc") != 0 \
+                and not got.get("told"):
+            out.setdefault(str(got.get("task")), []).append((f, got))
+    return out
 
 
 def told(done: Path, got: dict) -> None:

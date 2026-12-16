@@ -17889,6 +17889,7 @@ class Daemon:
             self._probe_ctx.pop(gone_tid, None)
             self._probe_diag.pop(gone_tid, None)
         rows = self._resume_order("probe_waiting", db.q("SELECT * FROM tasks WHERE status='queued' AND not_before IS NOT NULL"))
+        refused = ghqueue.refused_writes(str(self.p.root))
         for i, t in enumerate(rows):
             if self._step_over(f"task #{t['id']}'s retry_when probe", t["id"]) and i:
                 self._step_cursor["probe_waiting"] = rows[i - 1]["id"]   # the rest go first next tick
@@ -17902,7 +17903,7 @@ class Daemon:
                 continue
             if t["not_before"] > now and self._plan_check(t, prev, now):
                 continue
-            if t["not_before"] > now and self._gh_refused(t, now):
+            if t["not_before"] > now and self._gh_refused(t, refused, now):
                 continue
             self._drop_stale_probe(t["id"], probe)
             if t["not_before"] <= now:
@@ -19218,10 +19219,10 @@ class Daemon:
         self._probe_ctx[tid] = (key, now)
         self._probe_files[id(proc)] = proc
 
-    def _gh_refused(self, task: dict, now: float) -> bool:
+    def _gh_refused(self, task: dict, refused: dict, now: float) -> bool:
         """Wake a waiting task whose queued gh write the bridge refused or never answered, with that
         word: its probe sees only the PR unchanged. True when it woke."""
-        got = ghqueue.refused_for(task["id"], str(self.p.root))
+        got = refused.pop(str(task["id"]), [])
         for f, rec in got:
             ghqueue.told(f, rec)
         if got:
