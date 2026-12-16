@@ -1838,7 +1838,7 @@ class Batch:
             # takes only a fast-forward of the tip it checked; a tip the batch moved is another round.
             say(f"{push.lock_name(self.remote, self.branch)} is held by {who}: the express landing checks beside it")
         self.steps = push.Steps(self.target_lock, say)
-        why = push.refusal(self.repo, self.remote, self.branch, push.allow_protected(self.d))
+        why = push.why_refused(self.repo, self.remote, self.branch, push.allow_protected(self.d))
         if why.startswith("refusing"):
             return self._all("refused", "refused", why)
         if why:
@@ -4216,7 +4216,7 @@ def _complete_batch(p: Project, marker: Path, m: dict, bid: str, b: Batch, run_l
     ff = []
     if b.pushed_sha and (also := push.fast_forward_list(b.d.get("fast_forward_also"))):
         try:                    # still under the target's push lock; a failure never undoes the push
-            ff = push.fast_forward(b.repo, b.remote, b.pushed_sha, also, b.branch, say=say)
+            ff = push.fast_forward_also(b.repo, b.remote, b.pushed_sha, also, b.branch, say=say)
         except Exception as e:
             ff = [f"not ff {x}: {type(e).__name__}: {e}" for x in also]
     if b.pushed_sha and (mirrors := push.mirror_list(b.d.get("mirror_remotes"))):

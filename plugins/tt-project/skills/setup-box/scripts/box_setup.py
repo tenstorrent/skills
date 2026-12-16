@@ -359,7 +359,7 @@ def _sh(path: str) -> str:
     return path if all(c.isalnum() or c in "/._-~" for c in path) else shlex.quote(path)
 
 
-def lock_name(alias: str) -> str:
+def device_lock(alias: str) -> str:
     """The device lock; `lock` only says whether your projects share its slots (`ttp machines add --shared`)."""
     return f"{alias}-device"
 
@@ -451,7 +451,7 @@ def plan(alias: str, entry: dict, answers: dict, plugin_root: str = "<plugin-roo
     """Ordered steps, each {"id", "action", "check"}; every answer becomes an action and its check."""
     box_py = f"{plugin_root}/skills/setup-box/scripts/box.py"
     root = entry.get("workdir_root", "<workdir_root>")
-    lock = lock_name(alias)
+    lock = device_lock(alias)
     steps: List[dict] = []
 
     def step(qid, action, check):
@@ -637,7 +637,7 @@ def cmd_questions(args) -> int:
         return 1
     saved = entry.get("setup") or {}
     qs = pending(saved, args.all)
-    lock = lock_name(args.alias)
+    lock = device_lock(args.alias)
     if not qs:
         print(f"nothing to ask: every answer for {args.alias} is saved; `box.py setup plan {args.alias}` next")
         return 0

@@ -1352,11 +1352,7 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
             break
         say(f"spill host {host} is busy: running {was} on spill host {claim.host}")
         seen.clear()
-        try:
-            rc = _run_one(nxt, repo, env, say, seen, slot_stop)
-        finally:
-            claim.close()
-        if rc != BUSY:
+        if (rc := _run_claimed(claim, nxt, repo, env, say, seen, slot_stop)) != BUSY:
             return nxt, rc
         cmd = nxt
     where_to = "running it here" if here else (
@@ -1386,19 +1382,30 @@ def _run_or_here(cmd: Any, repo: Path, env: dict, say: Callable[[str], None], se
         finally:
             _LANDING_FIRST.reset(token)
         say(f"{was}: moved to spill host {claim.host} while the load guard held it here")
-        try:
-            rc = _run_one(nxt, repo, env, say, seen, slot_stop)
-        finally:
-            claim.close()
-        if rc != BUSY:
+        if (rc := _run_claimed(claim, nxt, repo, env, say, seen, slot_stop)) != BUSY:
             return nxt, rc
         cmd = nxt
-    name, left = proj.name if proj else "", remote_host(cmd)
+    return was, _run_in_slot(slot, was, first, remote_host(cmd), proj.name if proj else "", repo, env, say, seen, slot_stop)
+
+
+def _run_claimed(claim: Any, check: Any, repo: Path, env: dict, say: Callable[[str], None], seen: dict,
+                 slot_stop: Callable[[], str] | None) -> int:
+    """_run_one of `check` on the spill host `claim` holds, freeing the claim once it ends."""
+    try:
+        return _run_one(check, repo, env, say, seen, slot_stop)
+    finally:
+        claim.close()
+
+
+def _run_in_slot(slot: Any, was: Any, first: str, left: str, name: str, repo: Path, env: dict,
+                 say: Callable[[str], None], seen: dict, slot_stop: Callable[[], str] | None) -> int:
+    """_run_one of `was` here in `slot`, the slot status record naming it as run here (not on `first`, whose
+    claim stays held, nor `left`, the host that could not run it) until it ends."""
     with slot:
         checkspill.note_here(name, f"spill host {left} could not run it; its claim on {first} is held until they end",
-                             str(was), first, str(was))   # slot status: the run is here now, not on `first`
+                             str(was), first, str(was))
         try:
-            return was, _run_one(was, repo, {**env, **slot.env()}, say, seen, slot_stop)
+            return _run_one(was, repo, {**env, **slot.env()}, say, seen, slot_stop)
         finally:
             checkspill.note_here(name, "", check=str(was))
 
@@ -1541,7 +1548,7 @@ def fast_forward_check(v: Any, push_branch: str) -> list[str]:
     return names
 
 
-def fast_forward(repo: Path, remote: str, sha: str, branches: list[str], push_branch: str,
+def fast_forward_also(repo: Path, remote: str, sha: str, branches: list[str], push_branch: str,
                  say: Callable[[str], None] = lambda m: print(f"ttp push: {m}", file=sys.stderr)) -> list[str]:
     """After `sha` reached `push_branch`, move each of `branches` (delivery.fast_forward_also) on
     `remote` to it, without force and only when its tip there is an ancestor of `sha`. Each outcome
@@ -2367,9 +2374,9 @@ def landing(sha: str | None, pushed: str, r: dict | None = None, version: str | 
 
 def push_branch_problem(push_branch: Any, repo: Path | None = None, allow: bool = False) -> str:
     """Why `delivery.push_branch` can never be pushed to, whatever the change, or "" when it may be:
-    it names a branch `refusal` always refuses (PROTECTED), or `repo` (the code repo) has no git
+    it names a branch `why_refused` always refuses (PROTECTED), or `repo` (the code repo) has no git
     remote, or none of the name the push would use. Local git only: the remote's default branch is
-    refused where the remote is asked (refusal, pushq._approval_refusal). Without `repo` (or outside a git
+    refused where the remote is asked (why_refused, pushq._approval_refusal). Without `repo` (or outside a git
     repo) only the name is checked, its first part read as a remote or as part of the branch.
     `ttp doctor` and the config check report it; reviews of such a project are review only, except on
     an existing local branch of a repo with no remote, where they land with `ttp land` (land.py). `allow`
@@ -3838,7 +3845,7 @@ PROTECTED_HINT = ("only the user's word lets reviewed work go there (delivery.al
                   "until then reviews are review only: never fall back to a raw `git push` to that branch")
 
 
-def refusal(repo: Path, remote: str, branch: str, allow: bool = False, unread: bool = False) -> str:
+def why_refused(repo: Path, remote: str, branch: str, allow: bool = False, unread: bool = False) -> str:
     """Why `branch` on `remote` must not be pushed to, or "" when it may. Fails closed when the
     remote cannot be asked for its default branch. `allow` (allow_protected, for the push branch
     only) lets main, master and the remote's default branch through; a detached HEAD never.
@@ -4460,7 +4467,7 @@ def push(repo: Path, remote: str, branch: str, checks: list[str], rounds: int = 
     if _git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         say("uncommitted changes; commit first")
         return REFUSED
-    why = refusal(repo, remote, branch, allow)
+    why = why_refused(repo, remote, branch, allow)
     if why:
         say(why)
         return REFUSED
@@ -4603,7 +4610,7 @@ def _own_refusal(repo: Path, remote: str, branch: str, checks: list[str], say: C
     local = remote == LOCAL and remote_less(repo)
     bridge = bridged(repo, remote)
     why = local_refusal(repo, branch) if local else \
-        refusal(repo, remote, branch, unread=bridge) or (non_ff_reason(repo, remote, branch) if ff_only and not bridge else "")
+        why_refused(repo, remote, branch, unread=bridge) or (non_ff_reason(repo, remote, branch) if ff_only and not bridge else "")
     if why:
         say(why)
         return REFUSED, local, "", ""
@@ -5923,7 +5930,7 @@ def _spread(repo: Path, remote: str, branch: str, d: dict) -> None:
     """After a push of lastrun.pushed to remote/branch (_run): fast-forward delivery.fast_forward_also and mirror
     delivery.mirror_remotes, into lastrun.ff; a branch not mirrored gets a run note."""
     if also := fast_forward_list(d.get("fast_forward_also")):
-        lastrun.ff[:] = fast_forward(repo, remote, lastrun.pushed, also, branch)
+        lastrun.ff[:] = fast_forward_also(repo, remote, lastrun.pushed, also, branch)
     if mirrors := mirror_list(d.get("mirror_remotes")):
         lastrun.ff.extend(mirror_safely(repo, lastrun.pushed, mirrors, f"{remote}/{branch}"))
         for line in ff_warnings(lastrun.ff):

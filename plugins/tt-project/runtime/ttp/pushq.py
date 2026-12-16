@@ -336,7 +336,7 @@ UNREACH_ALERT = "push_target_unreachable"   # the keyed alert while the target's
 UNREACH_AFTER = 3               # batches in a row that could not reach the target's remote before the queue stops and alerts
 UNREACH_PROBE_S = 1800          # ... then the remote is asked this often, model-free, instead of starting batches
 UNREACH_PROBE_TIMEOUT_S = 20    # ... each ask bounded, as the tick waits for it
-UNREACH_RE = re.compile(r"cannot (?:reach|fetch) ")   # a batch error that is the remote's (push.refusal, batch.push_phase)
+UNREACH_RE = re.compile(r"cannot (?:reach|fetch) ")   # a batch error that is the remote's (push.why_refused, batch.push_phase)
 REMOTE_UP_S = 120               # a remote that answered the pre-batch probe is not asked again this soon
 REMOTE_DOWN_GAP_S = 60          # one that did not answer is asked again at most this often, until it does
 REMOTE_PROBE_TIMEOUT_S = 15     # ... each ask bounded, as the tick waits for it
@@ -495,7 +495,7 @@ def _default_branch(p: Project, remote: str, now: float | None = None, ask: bool
 
 
 def _approval_refusal(p: Project, remote: str, branch: str, allow: bool = False) -> str:
-    """push.refusal for the daemon: the same rules, bounded in time. An unreachable remote does not
+    """push.why_refused for the daemon: the same rules, bounded in time. An unreachable remote does not
     refuse here: the batch asks again before it pushes, and a network blip must not fail a review.
     `allow` (push.allow_protected) lets main, master and the remote's default branch through."""
     if branch in push.PROTECTED and not (allow and branch != "HEAD"):
