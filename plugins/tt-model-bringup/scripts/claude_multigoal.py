@@ -41,6 +41,9 @@ CHECK_PASS, CHECK_ADVISORY, CHECK_CRITICAL = 0, 1, 2
 COMPLETE = "STAGE_COMPLETE"
 BLOCKED = "STAGE_BLOCKED"
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+# Tools whose input names a file or runs a command. Prompt text handed to a subagent (Agent) or a skill is not access:
+# an agent that writes "do not read <forbidden root>" into a review brief must not be flagged for naming the path.
+ACCESS_TOOLS = {"Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "Bash"}
 
 # Commands an unattended run must never execute (matched against every Bash tool call).
 FORBIDDEN_COMMANDS = [
@@ -165,7 +168,7 @@ def audit(stream: pathlib.Path, denied: list[str]) -> dict[str, Any]:
                 continue
             calls += 1
             payload = json.dumps(block.get("input", {}))
-            for root in denied:
+            for root in (denied if block.get("name") in ACCESS_TOOLS else []):
                 for m in re.finditer(re.escape(root) + r"(?![\w.\-])", payload):
                     hits.append({"kind": "path", "tool": block.get("name", ""), "match": root,
                                  "context": payload[max(0, m.start() - 40): m.end() + 60]})
@@ -300,6 +303,7 @@ class Runner:
             "session_id": result.get("session_id") or sid,
             "is_error": bool(result.get("is_error")) or status != "ok",
             "cost_usd": result.get("total_cost_usd") or 0.0,
+            "cost_known": "total_cost_usd" in result,
             "final": result.get("result") or "",
             "stream": str(stream),
         }
@@ -343,6 +347,7 @@ class Runner:
             resume = info["session_id"]
             st["sessions"].append(resume)
             st["cost_usd"] += info["cost_usd"]
+            st["cost_unknown_invocations"] = st.get("cost_unknown_invocations", 0) + (0 if info["cost_known"] else 1)
             st["turns"] += 1
             st["last_status"] = info["status"]
             self.save()
@@ -397,6 +402,7 @@ class Runner:
             info = self.invoke(name, fix, st["sessions"][-1], f"fix{attempt}")
             st["sessions"].append(info["session_id"])
             st["cost_usd"] += info["cost_usd"]
+            st["cost_unknown_invocations"] = st.get("cost_unknown_invocations", 0) + (0 if info["cost_known"] else 1)
             self.save()
             if info["audit"]["violations"]:
                 return "audit-violation"
@@ -461,7 +467,9 @@ class Runner:
                     status_file.write_text("| stage | result | cost USD |\n|---|---|---|\n")
                 name = stage_name(index, path)
                 with status_file.open("a") as f:
-                    f.write(f"| {name} | {result} | {self.state['stages'][name]['cost_usd']:.2f} |\n")
+                    stg = self.state['stages'][name]
+                    unk = stg.get("cost_unknown_invocations", 0)
+                    f.write(f"| {name} | {result} | {stg['cost_usd']:.2f}{' + ' + str(unk) + ' killed invocation(s) of unknown cost' if unk else ''} |\n")
                 if result != "complete":
                     print(f"stopping: stage {name} ended {result}", file=sys.stderr)
                     return 1

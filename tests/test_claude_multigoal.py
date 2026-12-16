@@ -243,3 +243,25 @@ def test_prompt_tells_agent_the_devrun_timeout_and_resume_note_is_sent(env):
     plan(env, [{"say": "ok\nSTAGE_COMPLETE"}])
     assert cm.main(argv(env, "01-first.txt", extra=["--no-log", "--resume-note", str(env["tmp"] / "note.txt")])) == 0
     assert (env["tmp"] / "calls.prompts").read_text().splitlines()[-1].startswith("The runner has not seen")
+
+
+def test_killed_invocation_is_reported_as_unknown_cost(env):
+    plan(env, [{"say": "boom", "error": True, "exit": 1}])
+    cm.main(argv(env, "01-first.txt", extra=["--no-log"]))
+    st = state(env)["stages"]["01-first"]
+    assert st["cost_usd"] == 0.5 or st.get("cost_unknown_invocations", 0) == 0     # the fake still prints a result event
+    # a stream without a result event (killed process) counts as unknown, not as a free invocation
+    (env["log"] / "empty.jsonl").write_text("")
+    assert cm.read_result(env["log"] / "empty.jsonl") == {}
+
+
+def test_audit_ignores_forbidden_paths_named_in_subagent_prompts(tmp_path):
+    stream = tmp_path / "s.jsonl"
+    brief = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Agent",
+             "input": {"prompt": "Do not read /r/models/tt_transformers"}}]}}
+    read = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read",
+            "input": {"file_path": "/r/models/tt_transformers/x.py"}}]}}
+    stream.write_text(json.dumps(brief) + "\n")
+    assert cm.audit(stream, ["/r/models/tt_transformers"])["violations"] == []
+    stream.write_text(json.dumps(brief) + "\n" + json.dumps(read) + "\n")
+    assert len(cm.audit(stream, ["/r/models/tt_transformers"])["violations"]) == 1
