@@ -238,29 +238,34 @@ def _gh_login(gh: str) -> str | None:
         return None
 
 
-def _own_reason(pr: object, login: str, act: str, what: str = "PR") -> str:
-    """Why the record `pr` is not an item this workstation's gh user opened, or "": the author's login must
-    match `login` without regard to case; `act` opens the refusal ("`gh issue edit` edits only" / "`gh run
-    rerun` reruns only a run of"); `what` names the item ("PR", or "issue" for `gh issue edit`)."""
+def _own_draft_reason(pr: object, login: str, act: str, draft: bool = True, what: str = "PR") -> str:
+    """Why the PR record `pr` is not an open draft (`draft` False: any open PR) this workstation's gh user
+    opened, or "": the author's login must match `login` without regard to case and isDraft must be True;
+    `act` opens the refusal ("`gh pr close` closes only" / "`gh run rerun` reruns only a run of"); `what`
+    names the item ("PR", or "issue" for `gh issue edit`)."""
     if not isinstance(pr, dict):
         pr = {}
     author = pr.get("author") if isinstance(pr.get("author"), dict) else {}
     if not login or str(author.get("login") or "").lower() != login.lower():
-        noun = "an issue" if what == "issue" else "a PR"
+        noun = "a draft" if draft else "an issue" if what == "issue" else "a PR"
         return f"{act} {noun} this workstation's gh user opened, and this {what} is someone else's"
+    if draft and pr.get("isDraft") is not True:
+        return f"{act} a draft PR, and this one is not a draft"
     return ""
 
 
 def own_item(gh: str, argv: list[str]) -> str:
-    """Why the workstation must not edit the issue `gh issue edit argv` names, or "": only an issue its own
-    gh user opened, read just before."""
-    pos, opts, why = _parse(argv[2:], _ISSUE_FLAGS)
+    """Why the workstation must not close the PR `gh pr close argv` names (or edit the issue `gh issue edit
+    argv` names), or "": only a draft PR (an issue: any) its own gh user opened, read just before."""
+    issue = argv[0] == "issue"
+    what = "issue" if issue else "PR"
+    pos, opts, why = _parse(argv[2:], _ISSUE_FLAGS if issue else _CLOSE_FLAGS)
     if why or len(pos) != 1:
-        return why or "no single issue named"
+        return why or f"no single {what} named"
     repo = [f"--repo={opts['--repo'][0]}"] if "--repo" in opts else []
-    unread = "could not read the issue or this gh user to check it is our own"
+    unread = f"could not read the {what} or this gh user to check it is our own"
     try:
-        item = subprocess.run([gh, "issue", "view", pos[0], *repo, "--json", "author"],
+        item = subprocess.run([gh, argv[0], "view", pos[0], *repo, "--json", "author" if issue else "isDraft,author"],
                               capture_output=True, timeout=GH_TIMEOUT_S)
         login = _gh_login(gh)
         if item.returncode or login is None:
@@ -268,7 +273,8 @@ def own_item(gh: str, argv: list[str]) -> str:
         v = json.loads(item.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return unread
-    return _own_reason(v, login, "`gh issue edit` edits only", what="issue")
+    return _own_draft_reason(v, login, "`gh issue edit` edits only" if issue else "`gh pr close` closes only",
+                             draft=not issue, what=what)
 
 
 def _rerun(argv: list[str]) -> tuple[str, str, str]:
@@ -284,8 +290,8 @@ def _rerun(argv: list[str]) -> tuple[str, str, str]:
 
 
 def own_open_pr(gh: str, argv: list[str], prefixes=()) -> str:
-    """Why the workstation must not run `gh workflow run argv`, a `gh pr close argv`, a label edit (`gh pr edit
-    argv --add-label` or --remove-label) or a comment on a PR (`gh api -X POST repos/<o>/<r>/issues/<n>/comments`), or "": the
+    """Why the workstation must not run `gh workflow run argv`, a label edit (`gh pr edit argv --add-label` or
+    --remove-label) or a comment on a PR (`gh api -X POST repos/<o>/<r>/issues/<n>/comments`), or "": the
     ref must be the head of an open PR its own gh user opened, never the default branch; a label or comment:
     the named PR, its head one of the project's own branches (branch_problem with `prefixes`)."""
     repo, ref, num = "", "", ""
@@ -295,7 +301,7 @@ def own_open_pr(gh: str, argv: list[str], prefixes=()) -> str:
         m = _pr_comment(argv)
         why, repo, num = ("", m[1], m[2]) if m else ("not a comment on one PR", "", "")
     else:
-        pos, opts, why = _parse(argv[2:], _CLOSE_FLAGS if argv[1] == "close" else _EDIT_FLAGS)
+        pos, opts, why = _parse(argv[2:], _EDIT_FLAGS)
         repo, num = opts.get("--repo", [""])[0], pos[0] if pos else ""
     if why or not repo:
         return why or "no repo named"
@@ -357,7 +363,7 @@ def own_draft_run(gh: str, argv: list[str], prefixes=()) -> str:
     if not found:
         return "the run is not on the head of an open PR"
     for p in found:
-        if not (why := _own_reason(p, login, "`gh run rerun` reruns only a run of")):
+        if not (why := _own_draft_reason(p, login, "`gh run rerun` reruns only a run of", draft=False)):
             return ""
     return why
 
@@ -495,7 +501,7 @@ def allowed(argv, stdin: bytes = b"", prefixes=()) -> str:
     repos/<o>/<r>/git/refs/heads/ttp/...`; the workstation also reads its tip first and refuses the default
     branch), `pr edit` of the title, body or a label (never a merge, approve or ready label; a label: the
     workstation also checks it is its own open PR on one of the project's branches) and `pr close` (the
-    workstation also checks the PR is its own open one, on one of the project's branches), each post, body or comment ending with the
+    workstation also checks the PR is its own draft), each post, body or comment ending with the
     AI-authorship tag, `repo fork <owner>/<repo> --fork-name <name> --clone=false` (the workstation also
     checks <its gh user>/<name> does not exist yet), `workflow run <name> --ref <branch> --repo <r>` with up
     to 8 plain `-f key=value` inputs (the workstation also checks the ref heads its own open PR), `run rerun
@@ -672,30 +678,6 @@ def _older_bridge(sent: list[str], data: bytes, got: dict) -> str:
             f"new release, then retry (this host runs {__version__})\n")
 
 
-def _asker(v: dict) -> dict:
-    """Who queued the call `v` and what it was (its first argv words), as its done record keeps them."""
-    return {"task": str(v.get("task") or ""), "project": str(v.get("project") or ""),
-            "call": " ".join(str(a) for a in (v.get("argv") or [])[:3])}
-
-
-def refused_writes(cwd: str | None, home=None) -> dict[str, list[tuple[Path, dict]]]:
-    """The failed gh writes (or taken and never answered) of the project of `cwd` whose task has not been
-    given the answer, by task id, each as (done file, record): the daemon wakes a waiting task on them, as a
-    task that only reads would otherwise see the PR unchanged. The outbox is the host's, so the project
-    must match too."""
-    project, d, out = _project(cwd), outbox(home), {}
-    for f in sorted(d.glob("*.done")) if d.is_dir() else ():
-        if (got := _load(f)) and got.get("write") and got.get("project") == project and got.get("rc") != 0 \
-                and not got.get("told"):
-            out.setdefault(str(got.get("task")), []).append((f, got))
-    return out
-
-
-def told(done: Path, got: dict) -> None:
-    """Mark the done record `got` as given to its task."""
-    _write(done, {**got, "told": True})
-
-
 def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what: str, key: str = "") -> int:
     """The answer to an allowed call if it is in (its output on ours), else the call queued once (HELD_RC)."""
     own, key = not key, key or _key(repo, sent, data, os.environ.get(NEW_ENV, ""))
@@ -710,8 +692,6 @@ def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what
         if not got.get("write") or said != str(got.get("stderr") or ""):
             done.unlink(missing_ok=True)   # a read is answered once; so is an old bridge's refusal, made before gh ran: the retry after the update asks again
         else:
-            if got.get("task") == os.environ.get("TTP_TASK", ""):
-                told(done, got)   # a replay is its asker's answer: no wake follows it
             again = (f" To send it again, set {NEW_ENV}=<a new word> (or `ttp gh-queue run --new <word>`) and keep "
                      f"that word on its retries." if own else "")   # a caller's own key (retire) takes no word
             if said and not said.endswith("\n"):
@@ -744,9 +724,8 @@ def take(home=None, now: float | None = None) -> list[dict]:
             continue
         if f.suffix == ".taken" and now - f.stat().st_mtime < CLAIM_S:
             continue
-        if f.suffix == ".taken" and (v := _load(f) or {}).get("write"):   # it may have posted: never sent twice
-            _write(d / f"{f.stem}.done", {"rc": 1, "write": True, "stdout": "", "at": now, **_asker(v),
-                   "stderr":
+        if f.suffix == ".taken" and (_load(f) or {}).get("write"):   # it may have posted: never sent twice
+            _write(d / f"{f.stem}.done", {"rc": 1, "write": True, "stdout": "", "at": now, "stderr":
                    "the workstation took this gh write but sent no answer; it was not sent again (it may have posted)"})
             f.unlink(missing_ok=True)
             continue
@@ -786,8 +765,7 @@ def put(results, home=None) -> int:
         rc = r.get("rc")
         done = {"rc": rc if isinstance(rc, int) else 1, "write": bool(v.get("write")),
                 "stdout": str(r.get("stdout") or "")[:OUT_MAX], "stderr": str(r.get("stderr") or "")[:OUT_MAX],
-                "at": time.time(), "bridge_version": str(r.get("version") or "")[:40],
-                **_asker(v)}
+                "at": time.time(), "bridge_version": str(r.get("version") or "")[:40]}
         tip = r.get("tip")
         argv = v.get("argv") if isinstance(v.get("argv"), list) and v.get("argv") else [""]
         if argv[0] == PUBLISH and len(argv) == 4 and done["rc"] == 0 and r.get("pushed") == argv[3]:
@@ -819,7 +797,7 @@ def _lease_free(gh: str, repo: str, branch: str) -> str:
     login = _gh_login(gh)
     if login is None or not isinstance(found, list):
         return unread
-    if any(_own_reason(x, login, "") for x in found):
+    if any(_own_draft_reason(x, login, "", draft=False) for x in found):
         return f"an open PR on `{branch}` is someone else's, and a lease publish never replaces it"
     return ""
 
@@ -917,11 +895,11 @@ def answer(entry: dict, gh: str | None = None, prefixes=(), where: str = "on the
         rc, said = publish_here(gh, argv, stdin)
         return {"key": key, "rc": rc, "stdout": f"{said}\n" if rc == 0 else "", "stderr": "" if rc == 0 else said,
                 **({"pushed": argv[3]} if rc == 0 else {})}
-    if argv[:2] == ["issue", "edit"] and (why := own_item(gh, argv)):
+    if argv[:2] in (["pr", "close"], ["issue", "edit"]) and (why := own_item(gh, argv)):
         return {"key": key, "rc": 1, "stdout": "", "stderr": f"refused {where}: {why}"}
     if argv[:2] == ["run", "rerun"] and (why := own_draft_run(gh, argv, prefixes)):
         return {"key": key, "rc": 1, "stdout": "", "stderr": f"refused {where}: {why}"}
-    if (argv[:2] in (["workflow", "run"], ["pr", "close"]) or (argv[:2] == ["pr", "edit"] and any(
+    if (argv[:2] == ["workflow", "run"] or (argv[:2] == ["pr", "edit"] and any(
             a.split("=", 1)[0] in _LABELS for a in argv)) or (argv[0] == "api" and _pr_comment(argv))) \
             and (why := own_open_pr(gh, argv, prefixes)):
         return {"key": key, "rc": 1, "stdout": "", "stderr": f"refused {where}: {why}"}

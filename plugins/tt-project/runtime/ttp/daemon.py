@@ -56,7 +56,6 @@ from . import (   # one name per line: two changes adding names merge without a 
     rereap,
     resultfold,
 )
-from . import ghqueue
 from . import landkeep
 from . import userwords
 from . import rolerestore
@@ -17889,7 +17888,6 @@ class Daemon:
             self._probe_ctx.pop(gone_tid, None)
             self._probe_diag.pop(gone_tid, None)
         rows = self._resume_order("probe_waiting", db.q("SELECT * FROM tasks WHERE status='queued' AND not_before IS NOT NULL"))
-        refused = ghqueue.refused_writes(str(self.p.root))
         for i, t in enumerate(rows):
             if self._step_over(f"task #{t['id']}'s retry_when probe", t["id"]) and i:
                 self._step_cursor["probe_waiting"] = rows[i - 1]["id"]   # the rest go first next tick
@@ -17902,8 +17900,6 @@ class Daemon:
             if t["not_before"] > now and self._spec_wake(t, prev, probe, now):
                 continue
             if t["not_before"] > now and self._plan_check(t, prev, now):
-                continue
-            if t["not_before"] > now and self._gh_refused(t, refused, now):
                 continue
             self._drop_stale_probe(t["id"], probe)
             if t["not_before"] <= now:
@@ -19219,18 +19215,6 @@ class Daemon:
         self._probes[tid] = (proc, now, probe)
         self._probe_ctx[tid] = (key, now)
         self._probe_files[id(proc)] = proc
-
-    def _gh_refused(self, task: dict, refused: dict, now: float) -> bool:
-        """Wake a waiting task whose queued gh write the bridge refused or never answered, with that
-        word: its probe sees only the PR unchanged. True when it woke."""
-        got = refused.pop(str(task["id"]), [])
-        for f, rec in got:
-            ghqueue.told(f, rec)
-        if got:
-            why = "; ".join(f"`gh {r.get('call')}` failed or got no answer: "
-                            f"{(str(r.get('stderr') or '').strip() or 'no reason given')[:300]}" for _, r in got)
-            self._wake_waiting(task, f"its queued gh write: {why}", now)
-        return bool(got)
 
     def _probe_since(self, tid: int, what: str) -> float:
         """When the wait task `tid`'s probe answers for began: its hand-off's waiting_since (retry_when),
