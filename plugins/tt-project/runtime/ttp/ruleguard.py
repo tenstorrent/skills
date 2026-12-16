@@ -543,16 +543,23 @@ def _slurm_assigned(command, env) -> dict[tuple, list]:
     return assigned
 
 
-def _nested_texts(segments, env):
-    """(text, env) for each string a call hands to sh -c, eval or ssh; ssh's text runs under no local allocation."""
-    from . import hook, pathguard
-    remote_env = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"}
+def _nested_texts(segments, assigned, env):
+    """(text, env) for each string a call hands to sh -c, eval or ssh, under the env that call runs with; ssh's
+    text, and the shells in it, run under no local allocation. A word keeps its `\$` and `\`` from a double-quoted
+    string, which the next shell reads as a bare expansion: they are unescaped here."""
+    from . import hook
+    unescaped = lambda text: re.sub(r"\\([$`])", r"\1", text)
     for argv in segments:
         words = hook._strip_prefix(argv)
+        kept = (assigned.get(tuple(words)) or [env])[0]   # only the job id differs: a query still needs PATH
+        run_env = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"} | {k: v for k, v in kept.items() if k == "SLURM_JOB_ID"}
         if body := hook._shell_body(words):
-            yield body, env
-        elif words and os.path.basename(words[0]) == "ssh" and (remote := pathguard._ssh_remote(words[1:])):
-            yield " ".join(remote), remote_env
+            yield unescaped(body), run_env
+        elif hop := _ssh_to(words):
+            text = unescaped(" ".join(hop[1]))
+            remote_env = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"}
+            yield text, remote_env
+            yield from _nested_texts(hook._all_segments(text), {}, remote_env)
 
 
 def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash_refusal's one rule signature
@@ -566,14 +573,14 @@ def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash
     # the hook already passes the literal view; this pass serves the other callers (glmenv, deviceplan),
     # whose segments are of the command as written
     segments = hook._all_segments(hook._split(command)[0])
+    assigned = _slurm_assigned(command, env)
     # $(...) and backticks run, also inside double quotes, and in the text handed to sh -c or ssh
-    for text, text_env in [(command, inner), *_nested_texts(segments, inner)]:
+    for text, text_env in [(command, inner), *_nested_texts(segments, assigned, env)]:
         for body in pathguard._substitutions(text):
             if why := _slurm(body, _segments, cfg, cwd, text_env):
                 return why
     own = _scancel_callers(command)
     calls = list(_slurm_calls(segments, cwd))
-    assigned = _slurm_assigned(command, env)
     for prefix, words in calls:
         extra = sum(w == words for _, w in calls) > len(assigned.get(tuple(words), []))   # a nested call: its env is unknown
         prog, args = os.path.basename(words[0]), words[1:]

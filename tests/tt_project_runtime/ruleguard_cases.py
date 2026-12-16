@@ -379,7 +379,8 @@ def test_slurm_nodes_checks_substitutions_in_the_text_handed_to_a_shell_or_ssh(r
     for cmd in ("bash -c 'echo \"$(srun -p mine hostname)\"'", "bash -c 'echo `srun -p mine hostname`'",
                 "sh -c 'x=\"$(srun -p mine hostname)\"; echo $x'", "xargs -I{} bash -c 'echo \"$(srun -p mine hostname)\"'",
                 "bash -c 'bash -c \"echo $(srun -p mine hostname)\"'", "eval 'echo \"$(srun -p mine hostname)\"'",
-                "ssh login 'echo \"$(srun -p mine hostname)\"'"):
+                "ssh login 'echo \"$(srun -p mine hostname)\"'", "ssh login 'bash -c \"echo $(srun -p mine hostname)\"'",
+                "ssh login bash -c \"'echo \\$(srun -p mine hostname)'\""):
         why = _rg_deny(cmd, rule_home.work)
         assert why and "node3" in why, (cmd, why)
     for cmd in ("bash -c 'echo \"$(whoami)\"'", "ssh login 'echo `date`'"):
@@ -387,6 +388,9 @@ def test_slurm_nodes_checks_substitutions_in_the_text_handed_to_a_shell_or_ssh(r
     monkeypatch.setenv("SLURM_JOB_ID", "4412")
     assert _rg_deny("bash -c 'echo \"$(srun -p mine hostname)\"'", rule_home.work) is None   # the inherited job: a step
     assert "node3" in _rg_deny("ssh login 'echo \"$(srun -p mine hostname)\"'", rule_home.work)   # a local allocation says nothing of login
+    for cmd in ("env -i bash -c 'echo \"$(srun -p mine hostname)\"'", "sudo bash -c 'echo `srun -p mine hostname`'",
+                "unset SLURM_JOB_ID; bash -c 'echo \"$(srun -p mine hostname)\"'"):   # a cleared env starts a job
+        assert "node3" in _rg_deny(cmd, rule_home.work), cmd
 
 
 def test_slurm_nodes_lets_an_srun_job_step_pass_the_preemption_check(rule_home, monkeypatch):
