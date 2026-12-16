@@ -597,8 +597,7 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX,
         if e not in own and (e in rank or e in us or (f in us and f.endswith("_cases.py") and name in _tests(us[f]))):
             mapped[e] = c
             rank[e] = (min(c, rank[e][0]) if e in rank else c, 1)
-    # always added: the cap counts them, never drops one; a case file kept whole in rank already runs them
-    aud = [e for e in audits(us, paths) if e not in own and e.partition("::")[0] not in rank]
+    aud = [e for e in audits(us, paths) if e not in own]   # always added: the cap counts them, never drops one
     for e in aud:
         rank.pop(e, None)
         mapped.pop(e, None)
@@ -615,6 +614,8 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX,
             continue
         out.append(e)
         n += w
+    dup = [e for e in aud if e.partition("::")[0] in out]   # a case file listed whole already runs its audits
+    out, n = [e for e in out if e not in dup], n - len(dup)
     more = sum(rank[e][1] for e in left)
     note = f"{n} tests added" + (f", {more} more in {len(left)} units left to the run after landing" if left else "")
     return out, note
