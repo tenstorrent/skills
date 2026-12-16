@@ -23,8 +23,8 @@ stays in the run's log and transcript, so the stores are kept out of tool calls 
   shell separator or substitution inside the ssh command, no git option that runs one (GIT_RUNS_RE).
   Every other mention of a key path is refused (an exported GIT_SSH_COMMAND too). The same calls may name
   ssh's own settings files in ~/.ssh by any name, and a listed spill host's ssh_config (ssh_files): the
-  direct value of `-F` or of `-o UserKnownHostsFile=` or `GlobalKnownHostsFile=`, when each file exists, is no private key and is shaped like that option's
-  file (ssh_own_file: ssh_config keyword lines for -F, known_hosts entries for a host list); a host
+  direct value of `-F` or of `-o UserKnownHostsFile=` or `GlobalKnownHostsFile=`, when each file exists,
+  is no private key and is shaped like that option's file (ssh_own_file: ssh_config keyword lines for -F, known_hosts entries for a host list); a host
   list may also be a missing file named like ssh's own (ssh_host_list). Any other mention of such a
   file is refused like a key's. Also passing: a key path handed to ssh-add or
   ssh-keygen, a config given by its tool's option (`kubectl --kubeconfig`, CONFIG_OPTIONS) or
