@@ -19220,15 +19220,15 @@ class Daemon:
         self._probe_files[id(proc)] = proc
 
     def _gh_refused(self, task: dict, now: float) -> bool:
-        """Wake a waiting task whose queued gh write the bridge refused or never answered, with the
-        refusal: its probe sees only the PR unchanged. True when it woke."""
-        got = ghqueue.refused_for(task["id"])
+        """Wake a waiting task whose queued gh write the bridge refused or never answered, with that
+        word: its probe sees only the PR unchanged. True when it woke."""
+        got = ghqueue.refused_for(self.p.name, task["id"])
         for f, rec in got:
             ghqueue.told(f, rec)
         if got:
             why = "; ".join(f"`gh {r.get('call')}` was not carried out: "
                             f"{(str(r.get('stderr') or '').strip() or 'no reason given')[:300]}" for _, r in got)
-            self._wake_waiting(task, f"its queued gh write was refused: {why}", now)
+            self._wake_waiting(task, f"its queued gh write failed or got no answer: {why}", now)
         return bool(got)
 
     def _probe_since(self, tid: int, what: str) -> float:
