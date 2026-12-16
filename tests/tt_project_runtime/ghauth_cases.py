@@ -822,6 +822,58 @@ def test_gh_workstation_allows_pr_upkeep_title_body_edits_review_replies_and_clo
     assert ghqueue.pull("lab-box", gh) == "lab-box: no gh calls queued"
 
 
+def test_gh_workstation_creates_issues_and_edits_only_its_own_with_a_tagged_body(env, monkeypatch):
+    """`issue create` (--title, a tagged body) and `issue edit <n>` (a title, or a tagged body) pass the
+    allowlist; the workstation reads the issue's author just before an edit and edits only its own gh user's.
+    A label, assignee, milestone, state change, close, delete or untagged body is refused."""
+    from ttp import ghqueue
+    cfg, repo, gh, ws_calls = _workstation(env, monkeypatch)
+    tag = ghqueue.aitag.DEFAULT
+    body = f"What.\n{tag}\n".encode()
+    r = ["--repo", "acme/widgets"]
+    for ok in (["issue", "create", *r, "--title", "T", "--body", f"B\n{tag}"],
+               ["issue", "create", "-R", "acme/widgets", "-t", "T", "-b", f"B\n{tag}"],
+               ["issue", "edit", "3", *r, "--title", "T2"], ["issue", "edit", "3", *r, "--body", f"B\n{tag}"]):
+        assert ghqueue.allowed(ok) == "", ok
+    for ok in (["issue", "create", *r, "--title", "T", "--body-file", "-"],
+               ["issue", "edit", "3", *r, "--body-file", "-"], ["issue", "edit", "3", *r, "-F", "-"]):
+        assert ghqueue.allowed(ok, body) == "", ok
+    for bad in (["issue", "create", *r, "--title", "T", "--body", "no tag"], ["issue", "create", *r, "--title", "T"],
+                ["issue", "create", *r, "--body", f"B\n{tag}"], ["issue", "create", "3", "--title", "T", "--body", f"B\n{tag}"],
+                ["issue", "create", *r, "--title", "T", "--body", f"B\n{tag}", "--label", "bug"],
+                ["issue", "create", *r, "--title", "T", "--body", f"B\n{tag}", "--assignee", "x"],
+                ["issue", "create", *r, "--title", "T", "--body", f"B\n{tag}", "--milestone", "m"],
+                ["issue", "create", *r, "--title", "T", "--body-file", "/etc/passwd"],
+                ["issue", "edit", "3", *r, "--body", "no tag"], ["issue", "edit", "3", *r],
+                ["issue", "edit", "3", *r, "--add-label", "bug"], ["issue", "edit", "3", *r, "--remove-label", "bug"],
+                ["issue", "edit", "3", *r, "--add-assignee", "x"], ["issue", "edit", "3", *r, "--milestone", "m"],
+                ["issue", "edit", "3", "4", *r, "--title", "T"], ["issue", "edit", *r, "--title", "T"],
+                ["issue", "edit", "3", *r, "--title", "T", "--web"],
+                ["issue", "close", "3", *r], ["issue", "reopen", "3", *r], ["issue", "delete", "3", *r],
+                ["issue", "transfer", "3", "acme/other"], ["issue", "pin", "3"], ["issue", "lock", "3"]):
+        assert ghqueue.allowed(bad), bad
+    assert ghqueue.allowed(["issue", "create", *r, "--title", "T", "--body-file", "-"], b"no tag")
+
+    ws = ws_calls.parent
+    view = ws / "view.json"
+    stub = ws / "gh-issue"
+    stub.write_text("#!/bin/sh\n"
+                    f'printf "%s\\n" "$*" >> "{ws_calls}"\n'
+                    f'case "$1 $2" in "issue view") cat "{view}";; "api user") echo me;; *) echo "ws: $*";; esac\n')
+    stub.chmod(0o755)
+    edit = ["issue", "edit", "3", "-R", "acme/widgets", "--title", "T2"]
+    for login, refused in (("someone-else", "someone else's"), ("ME", "")):
+        view.write_text(json.dumps({"author": {"login": login}}))
+        got = ghqueue.answer({"key": "d" * 32, "argv": edit, "stdin": ""}, str(stub))
+        assert (refused in got["stderr"] and got["rc"] == 1) if refused else (got["rc"] == 0 and not got["stderr"]), got
+    make = ["issue", "create", "-R", "acme/widgets", "-t", "T", "-b", f"B\n{tag}"]
+    assert ghqueue.answer({"key": "e" * 32, "argv": make, "stdin": ""}, str(stub))["rc"] == 0
+    calls = ws_calls.read_text().splitlines()
+    assert sum(c.startswith("issue edit") for c in calls) == 1, calls   # only its own issue was edited
+    assert sum(c.startswith("issue create") for c in calls) == 1 and not any(c.startswith("issue view") and "isDraft" in c for c in calls)
+    assert "issue view 3 --repo=acme/widgets --json author" in calls
+
+
 def test_gh_workstation_reruns_only_a_run_on_its_own_open_prs_ttp_head(env, monkeypatch):
     """`run rerun <id>` (optionally --failed) passes the allowlist; the workstation reads the run's head,
     the repo's default branch, the open PRs on that branch and its own login just before, and reruns only
