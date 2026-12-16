@@ -3647,64 +3647,37 @@ def test_a_check_naming_a_path_of_this_machine_never_spills_and_splits_off_to_ru
     assert push.remote_host(out[0]) == "check-host-a" and push.remote_host(out[1]) == "" and push.where(out[1]) == ""
 
 
-def _harness_definitions(repo, **commands):
-    """A git repository at `repo` committing one harness definition per name: checks/<name>.json running the
-    given commands; each returned as its at-HEAD check-plan command."""
-    import hashlib
-    repo.mkdir()
-    (repo / "checks").mkdir()
-    (repo / "watch.py").write_text("print('watch')\n")
-    digest = hashlib.sha256(b"print('watch')\n").hexdigest()
-    for name, cmds in commands.items():
-        cover = {"paths": {"watch.py": digest}, "commands": cmds}
-        (repo / "checks" / f"{name}.json").write_text(json.dumps({"purpose": "harness", "coverage": cover}))
-    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "plan"]):
-        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
-    return {n: f"ttp check-plan --purpose harness --definition-at-head --definition-path checks/{n}.json"
-            for n in commands}
-
-
-def test_the_harness_plan_step_splits_off_beside_the_spilled_suite_only_when_its_definition_runs_no_suite(
-        env, tmp_path, monkeypatch):
+def test_the_harness_plan_step_never_spills_or_splits_off_so_the_run_stays_here_under_normal_admission(env):
     """The harness's own check-plan step (`ttp check-plan --purpose harness ...`, the only shape a
     `purpose: harness` check may take) needs this machine's installed runtime and the change's base
     env, which no spill host has, so it never spills, not even with `"spill": true`. It runs every
-    command of its committed definition, so it splits off to run here without a checks slot while the
-    rest of the run spills only when none of them is a test suite or build; else the whole run stays
-    here, under this machine's normal admission."""
+    command of its definition (a test suite among them) as subprocesses, so it never splits off to run
+    here without a checks slot either: a run holding it stays whole on this machine, where the checks
+    slot and load guard admit it."""
     from ttp import checkspill, cli, push
-    plans = _harness_definitions(tmp_path / "defs", light=["git diff --check"], suite=["python3 -m pytest -q tests/"],
-                                 mixed=["git diff --check", "python3 -m pytest -q tests/"])
-    monkeypatch.chdir(tmp_path / "defs")
-    plan, heavy, mixed = plans["light"], plans["suite"], plans["mixed"]
+    plan = "ttp check-plan --purpose harness --definition-at-head --definition-path checks/harness.json"
     test = "python3 -m pytest -q tests/"
-    pinned = "ttp check-plan --purpose harness --definition-commit " + "1" * 40 + " --definition-path p.json"
-    for cmd in (plan, heavy, pinned):
+    for cmd in (plan, "ttp check-plan --purpose harness --definition-commit " + "1" * 40 + " --definition-path p.json"):
         assert checkspill.needs_runtime(cmd), cmd
-        assert not checkspill.check_spills(push.check_list([cmd])[0]), cmd
+        c = push.check_list([cmd])[0]
+        assert not checkspill.check_spills(c) and not checkspill.stays_here(c), cmd
+    local = push.check_list([{"run": plan, "host": "local"}])[0]
+    assert not checkspill.stays_here(local), "no cost class of the step itself covers the commands it runs"
     for cmd in (test, "ttp check-plan --purpose candidate --definition-path p.json", "claude plugin validate .",
                 "git diff --check", "true"):
         assert not checkspill.needs_runtime(cmd), cmd
-    assert checkspill.stays_here(push.check_list([plan])[0])
-    for cmd in (heavy, mixed, pinned, plan.replace("light.json", "gone.json")):
-        assert not checkspill.stays_here(push.check_list([cmd])[0]), cmd   # a suite, or no definition to read
     forced = push.check_list([{"run": plan, "spill": True}])[0]
     assert checkspill.needs_runtime(forced) and not checkspill.check_spills(forced)
     assert not checkspill.stays_here(forced), "an explicit spill keeps the whole run here, as with any other check"
     c = push.check_list([test, plan])
-    assert checkspill.spillable(c) and checkspill.here_why(c) == "", "the plan step splits off and the rest spills"
+    assert not checkspill.spillable(c), "the suite beside the plan step runs here too, under this machine's slot"
+    assert "check-plan" in checkspill.here_why(c)
     assert checkspill.why_here(c[1]) == \
         "it runs the harness's own check-plan, which needs this machine's runtime and the change's base"
-    out = cli._spill_to(push.check_list([test, plan]), "check-host-a")
-    assert push.remote_host(out[0]) == "check-host-a" and push.remote_host(out[1]) == "" \
-        and push.where(out[1]) == ""
     off = {"delivery": {"checks_spill_hosts": ["check-host-a"], "checks_local_fallback": False}}
-    c = push.check_list([test, plan])
-    assert checkspill.spillable(c, off) and checkspill.held_here(c[0], off) and not checkspill.held_here(c[1], off), \
-        "with the local fallback off the suite still never runs here; the split-off plan step does"
-    c = push.check_list([test, heavy])
-    assert not checkspill.spillable(c), "a plan step that runs a suite takes this machine's slot: the run stays here"
-    assert "check-plan" in checkspill.here_why(c)
+    assert checkspill.held_here(c[1], off) == "", "the local fallback setting never holds the plan step"
+    assert checkspill.held_here(c[0], off), "the spillable suite stays held, as for any harness run"
+    assert [push.remote_host(x) for x in cli._spill_to(push.check_list([test]), "check-host-a")] == ["check-host-a"]
 
 
 @pytest.mark.needs_forked_runner
