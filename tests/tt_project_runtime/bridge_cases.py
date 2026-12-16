@@ -168,7 +168,8 @@ def test_bridge_probe_reads_agents_ports_and_stray_files():
     from ttp import bridge
     p = bridge.parse_probe("block yes\nagent auto up 1\nagent git down 0\nup 2301\ndown 2302\n"
                            "file sock auto.sock\nfile other id_ed25519\n")
-    assert p == {"block": True, "agents": {"auto": {"up": True, "keys": 1}, "git": {"up": False, "keys": 0}},
+    assert p == {"block": True, "agents": {"auto": {"up": True, "dead": False, "keys": 1},
+                                           "git": {"up": False, "dead": False, "keys": 0}},
                  "ports": {2301: True, 2302: False}, "port_state": {2301: "up", 2302: "down"},
                  "other_files": ["id_ed25519"]}
     script = bridge.probe_script(_bridge_cfg(), "box-1")
@@ -1438,9 +1439,9 @@ step = json.load(open(os.path.join(d, 'plan.json')))[sum(1 for c in calls if 'tt
 if step == 'fwd':
     sys.stderr.write('Error: remote port forwarding failed for listen port 2301\\n')
     sys.exit(255)
-if step == 'agentdead':
-    sys.stderr.write('ttp bridge: auto forwarded agent stopped answering; reconnecting\\n')
-    sys.exit(5)
+if step == 'drop':   # the transport fails: ssh's keepalive gives up
+    sys.stderr.write('Timeout, server not responding.\\n')
+    sys.exit(255)
 if step == 'auth':
     sys.stderr.write('user@box-a: Permission denied (publickey).\\n')
     sys.exit(255)
@@ -1715,19 +1716,51 @@ def _bridge_wait(cond, timeout=15.0):
 
 
 @pytest.mark.needs_forked_runner
-def test_bridge_box_loop_relinks_a_dead_link_and_exits_when_its_own_agent_dies(tmp_path, monkeypatch):
-    # cells: box-relink, box-own-dead
-    from ttp import bridge
+def test_bridge_box_loop_relinks_a_dead_link_and_keeps_the_session_when_its_own_agent_dies(tmp_path, monkeypatch):
+    # cells: box-relink, box-own-dead, box-own-recovers
     (tmp_path / "old.sock.dead").touch()   # an earlier session's link whose agent died
     proc, ln, _socks = _bridge_box_loop(tmp_path, monkeypatch, "mine", "old")
     try:
         assert _bridge_wait(lambda: os.readlink(ln) == str(tmp_path / "mine.sock"))
         (tmp_path / "mine.sock.fetch").touch()   # exit 1 with a failed exchange is a dead agent too
-        rc = proc.wait(timeout=15)
+        time.sleep(1.0)   # about ten checks
+        assert proc.poll() is None
+        (tmp_path / "mine.sock.fetch").unlink()   # the agent answers again
+        time.sleep(0.6)
+        assert proc.poll() is None
     finally:
         proc.kill()
     out, err = proc.communicate()
-    assert rc == bridge.AGENT_DEAD and "relinked" in out and "stopped answering; reconnecting" in err
+    assert "relinked" in out and "answers again" in out
+    assert err.count("stopped answering (ssh-add exit 1); the session stays up") == 1 and "SHA256" not in out + err
+    assert os.readlink(ln) == str(tmp_path / "mine.sock")
+
+
+@pytest.mark.needs_forked_runner
+def test_bridge_status_shows_an_agent_that_stopped_answering_and_clears_when_it_answers(tmp_path, monkeypatch):
+    # cells: status-agent-down, status-agent-recovers
+    import shutil
+    import subprocess
+    from ttp import bridge
+    path, _socks = _bridge_stub_agents(tmp_path, "mine")
+    monkeypatch.setenv("PATH", path)
+    assert os.path.dirname(shutil.which("ssh-add")) == str(tmp_path / "bin")   # the stub is the one that runs
+    home = tmp_path / "box-home"
+    d = home / ".ssh" / "tt-agent"
+    d.mkdir(parents=True)
+    d.chmod(0o700)
+    os.symlink(tmp_path / "mine.sock", d / "auto.sock")
+    cfg = _bridge_cfg(agents={"auto": {"agent": "env", "direct": [{"name": "git.example.com", "user": "git"}]}})
+    monkeypatch.setattr(bridge, "running", lambda *a, **k: True)
+    monkeypatch.setattr(bridge, "_box", lambda box, script, *a, **k: subprocess.run(
+        ["sh", "-c", script], env={"HOME": str(home), "PATH": path}, capture_output=True, text=True, timeout=30))
+    (tmp_path / "mine.sock.dead").touch()
+    lines, rc = bridge.status(cfg, ["box-1"], deep=True)
+    assert rc == 1 and any("auto: DOWN" in ln and "agent link down: not answering" in ln for ln in lines), lines
+    assert any("forwards stay up" in ln for ln in lines)
+    (tmp_path / "mine.sock.dead").unlink()
+    lines, rc = bridge.status(cfg, ["box-1"])
+    assert any("auto: OK" in ln and "agent link up, 1 key(s)" in ln for ln in lines), lines
 
 
 @pytest.mark.needs_forked_runner
@@ -1741,21 +1774,6 @@ def test_bridge_box_loop_leaves_a_link_whose_agent_answers(tmp_path, monkeypatch
     finally:
         proc.kill()
         proc.communicate(timeout=5)
-
-
-def test_bridge_dead_agent_reconnects_with_bounded_retries(tmp_path, monkeypatch, capfd):
-    # cells: relay-reconnect, relay-bounded
-    from ttp import bridge_relay
-    monkeypatch.setattr(bridge_relay, "AGENT_RETRY_S", (0, 0, 0))
-    argv = _fake_relay_ssh(tmp_path / "s", ["agentdead", "ok"])
-    rc = bridge_relay.main(["--tag", "box-a/auto", str(tmp_path / "relay" / "box-a.auto"), "--", *argv])
-    calls = _calls(tmp_path / "s")
-    assert rc == 0 and len(calls) == 2 and not any("ttp-bridge-clean" in c[-1] for c in calls)
-    assert "stopped answering; reconnecting" in capfd.readouterr().err
-    argv = _fake_relay_ssh(tmp_path / "t", ["agentdead"] * 5)
-    rc = bridge_relay.main(["--tag", "box-a/auto", str(tmp_path / "relay" / "box-a.auto"), "--", *argv])
-    assert rc == bridge_relay.AGENT_DEAD and len(_calls(tmp_path / "t")) == 4
-    assert "died again after each reconnect" in capfd.readouterr().err
 
 
 @pytest.mark.needs_forked_runner
@@ -1858,46 +1876,67 @@ def test_bridge_remote_command_reports_its_end(tmp_path):
 
 def test_bridge_ssh_left_up_after_its_remote_command_is_ended_and_reconnects(tmp_path, monkeypatch, capfd):
     # cells: relay-linger-kill
-    # The remote loop exited 5, but ssh stays up (and ignores SIGTERM): the relay ends its whole
-    # process group (SIGKILL after the grace), then reconnects as for a dead agent.
+    # The remote command ended, but ssh stays up (and ignores SIGTERM): the relay ends its whole
+    # process group (SIGKILL after the grace) and exits with the command's code to the service.
     import time
     from ttp import bridge_relay
-    monkeypatch.setattr(bridge_relay, "AGENT_RETRY_S", (0, 0, 0))
     monkeypatch.setattr(bridge_relay, "END_GRACE_S", 0.3)
     monkeypatch.setattr(bridge_relay, "KILL_GRACE_S", 0.5)
-    argv = _fake_relay_ssh(tmp_path / "s", ["linger", "ok"])
+    argv = _fake_relay_ssh(tmp_path / "s", ["linger"])
     t0 = time.monotonic()
     rc = bridge_relay.main(["--tag", "box-a/auto", str(tmp_path / "relay" / "box-a.auto"), "--", *argv])
-    assert rc == 0 and len(_calls(tmp_path / "s")) == 2 and time.monotonic() - t0 < 30
+    assert rc == 5 and len(_calls(tmp_path / "s")) == 1 and time.monotonic() - t0 < 30
     kid = int((tmp_path / "s" / "kid.pid").read_text())
     assert _bridge_wait(lambda: not _bridge_alive(kid), 10)   # the group went with it
     err = capfd.readouterr().err
-    assert "the remote command ended (exit 5) but ssh stayed up" in err and "reconnecting in 0s" in err
+    assert "the remote command ended (exit 5) but ssh stayed up" in err
     assert "ttp-bridge-end" not in err   # the marker is read, not passed through
 
 
 @pytest.mark.needs_forked_runner
-def test_bridge_hung_local_agent_ends_the_session_and_reconnects(tmp_path, monkeypatch, capfd):
-    # cells: relay-agent-hang
+def test_bridge_hung_local_agent_keeps_the_session_and_logs_once_each_way(tmp_path, monkeypatch, capfd):
+    # cells: relay-agent-hang, relay-agent-recovers
     # The local agent the session forwards stops answering (ssh-add -l hangs past its timeout, twice):
-    # the relay ends the still-running ssh, logs why, and reconnects; the second session runs on.
-    import time
+    # the relay logs why once and keeps the running ssh; once the agent answers again it logs that once.
+    import shutil
+    import threading
     from ttp import bridge_relay
     path, socks = _bridge_stub_agents(tmp_path, "a")
     monkeypatch.setenv("PATH", path)
-    monkeypatch.setenv("FAKE_HOLD_S", "60")
-    for k, v in (("AGENT_RETRY_S", (0, 0, 0)), ("LOCAL_CHECK_S", 0.2), ("LOCAL_TIMEOUT_S", 0.5),
-                 ("LOCAL_RECHECK_S", 0.1), ("KILL_GRACE_S", 0.5)):
+    assert os.path.dirname(shutil.which("ssh-add")) == str(tmp_path / "bin")
+    monkeypatch.setenv("FAKE_HOLD_S", "5")
+    for k, v in (("LOCAL_CHECK_S", 0.2), ("LOCAL_TIMEOUT_S", 0.5), ("LOCAL_RECHECK_S", 0.1), ("LOCAL_BACKOFF_S", 0.4)):
         monkeypatch.setattr(bridge_relay, k, v)
     sock = tmp_path / "a.sock"
-    (tmp_path / "a.sock.hang").write_text("")
-    argv = _fake_relay_ssh(tmp_path / "s", ["hold", "ok"], agent=str(sock))
-    t0 = time.monotonic()
+    hang = tmp_path / "a.sock.hang"
+    hang.write_text("")
+    argv = _fake_relay_ssh(tmp_path / "s", ["hold"], agent=str(sock))
+    threading.Timer(2.5, hang.unlink).start()
     rc = bridge_relay.main(["--tag", "box-a/auto", str(tmp_path / "relay" / "box-a.auto"), "--", *argv])
-    assert rc == 0 and len(_calls(tmp_path / "s")) == 2 and time.monotonic() - t0 < 30
+    assert rc == 0 and len(_calls(tmp_path / "s")) == 1
     err = capfd.readouterr().err
-    assert "the local agent this session forwards stopped answering (ssh-add -l got no answer" in err
-    assert err.count("stopped answering (") == 1 and "reconnecting in 0s" in err
+    assert err.count("the local agent this session forwards stopped answering (ssh-add -l got no answer") == 1
+    assert "the session stays up" in err and err.count("answers again") == 1
+    for s in socks:
+        s.close()
+
+
+@pytest.mark.needs_forked_runner
+def test_bridge_a_failed_transport_or_forward_still_ends_the_session_while_the_agent_is_down(tmp_path, monkeypatch, capfd):
+    # cells: relay-transport-fails, relay-forward-fails-agent-down
+    import shutil
+    from ttp import bridge_relay
+    path, socks = _bridge_stub_agents(tmp_path, "a")
+    monkeypatch.setenv("PATH", path)
+    assert os.path.dirname(shutil.which("ssh-add")) == str(tmp_path / "bin")
+    (tmp_path / "a.sock.dead").touch()
+    relay = ["--tag", "box-a/auto", str(tmp_path / "relay" / "box-a.auto"), "--"]
+    argv = _fake_relay_ssh(tmp_path / "s", ["drop", "ok"], agent=str(tmp_path / "a.sock"))
+    assert bridge_relay.main([*relay, *argv]) == 255 and len(_calls(tmp_path / "s")) == 1   # exits to the service
+    argv = _fake_relay_ssh(tmp_path / "t", ["fwd", "ok"], agent=str(tmp_path / "a.sock"))
+    assert bridge_relay.main([*relay, *argv]) == 0
+    calls = _calls(tmp_path / "t")
+    assert sum("ttp-bridge-clean" in c[-1] for c in calls) == 1 and len(calls) == 3   # cleanup, then the redial
     for s in socks:
         s.close()
 

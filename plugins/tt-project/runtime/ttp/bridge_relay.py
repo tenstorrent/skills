@@ -49,18 +49,20 @@ which macOS honours only on AC power, so the computer stays awake on the charger
 battery and the display is never kept awake (no -d, -i, -u or -m). `-w` ends the assertion with the
 relay, and the relay ends it itself on exit, so a restart never leaves two. Any other platform spawns nothing.
 
-When the box-side loop finds this session's forwarded agent dead (exit 5: two failed `ssh-add -l`
-in a row, 30 s apart), the session reconnects after 5, 20, then 60 s; a fourth dead agent within
-10 min of the last exits, so the service's restart pacing applies.
+A forwarded agent that stops answering never ends the session: the reverse forwards do not need it,
+and ending the session would drop them. The box-side loop and this relay each log one line when two
+`ssh-add -l` in a row fail (its exit code, never keys or paths) and one when it answers again; `ttp
+bridge status` shows the agent down meanwhile. The session ends only when ssh itself does (keepalive)
+or a forward fails.
 
 ssh runs in a process group of its own, and the relay never relies on it exiting by itself: open
 forwarded-agent channels can keep it up long after its remote command ended, holding the local
 agent's connections. The remote command reports its own end on stderr (`ttp-bridge-end <exit>`,
 from its EXIT trap); an ssh still up 3 s later is ended with its whole group (SIGTERM, SIGKILL 5 s
 later) and the relay goes on as if ssh had exited with that code. With --tag the relay also asks
-the local agent the session forwards for its keys every 30 s (`ssh-add -l`, 10 s timeout): a
-timeout or a failed exchange, confirmed by one more check, logs one line saying why, ends the
-group and reconnects like a dead agent above. A stop (SIGTERM, SIGINT) ends the group the same way.
+the local agent the session forwards for its keys every 30 s (`ssh-add -l`, 10 s timeout; every
+doubled up to 5 min while it fails): a timeout or a failed exchange, confirmed by one more check,
+is logged as above. A stop (SIGTERM, SIGINT) ends the group the same way.
 """
 from __future__ import annotations
 
@@ -464,9 +466,6 @@ TAG = "ttp-bridge-tag="
 CLEAN_TIMEOUT = 45
 ACTIVE_S = 60   # a session whose forwarded ports carried data this recently is never ended by a cleanup
 STEADY_S = 60   # a session that stayed up this long starts a fresh count of forward failures
-AGENT_DEAD = 5  # the box-side loop's exit when this session's forwarded agent stopped answering (bridge.py)
-AGENT_RETRY_S = (1, 20, 60)   # reconnects after a dead agent (at once first), then the service's own restart pacing
-AGENT_STEADY_S = 600   # a session that stayed up this long starts a fresh count of dead-agent reconnects
 END = re.compile(r"^ttp-bridge-end (\d+)\s*$")   # the remote command's own last line (tagged's EXIT trap)
 END_GRACE_S = 3.0      # once the remote command ended, ssh gets this long to exit before its group is ended
 CLEAN_RETRY_S = (5, 20, 60)   # cleanups again while the ports stay held, then the service's own restart pacing
@@ -474,6 +473,7 @@ KILL_GRACE_S = 5.0     # SIGTERM to ssh's process group, then SIGKILL this long 
 LOCAL_CHECK_S = 30.0   # how often the local agent the session forwards is asked for its keys
 LOCAL_TIMEOUT_S = 10.0   # an `ssh-add -l` that takes longer is a hung agent
 LOCAL_RECHECK_S = 2.0  # a failed check is confirmed by one more this soon after
+LOCAL_BACKOFF_S = 300.0   # the longest wait between checks while the agent keeps failing
 ENV_AGENT = "TTP_BRIDGE_AGENT"   # bridge.py's name for the service's own agent in its ssh wrapper
 
 # `ok <socket>`: the agent there answers (ssh-add -l exits 0, or 1 with no keys); 2, a timeout or a
@@ -713,20 +713,27 @@ def agent_fault(sock: str) -> str | None:
     out = (r.stdout + r.stderr).strip()
     if r.returncode == 0 or (r.returncode == 1 and not re.search(r"error fetching|communication with agent", out, re.I)):
         return ""
-    return f"ssh-add -l exit {r.returncode}{': ' + out.splitlines()[-1][:120] if out else ''}"
+    return f"ssh-add -l exit {r.returncode}"
 
 
-def watch_agent(sock: str, sess: dict, done: threading.Event) -> None:
-    """Every LOCAL_CHECK_S, ask the forwarded agent for its keys; two failures in a row set sess["agent"]."""
-    while not done.wait(LOCAL_CHECK_S):
+def watch_agent(sock: str, done: threading.Event) -> None:
+    """Ask the forwarded agent for its keys every LOCAL_CHECK_S (doubling to LOCAL_BACKOFF_S while it fails);
+    log once when two checks in a row fail and once when it answers again. The session is never ended for it."""
+    wait, down = LOCAL_CHECK_S, False
+    while not done.wait(wait):
         why = agent_fault(sock)
         if why is None:
             return
-        if why and not done.wait(LOCAL_RECHECK_S):
-            why = agent_fault(sock)
-            if why:
-                sess["agent"] = why
+        if why:
+            if done.wait(LOCAL_RECHECK_S):
                 return
+            why = agent_fault(sock)
+        if why and not down:
+            log(f"ttp bridge: the local agent this session forwards stopped answering ({why}); the session stays up")
+        elif not why and down:
+            log("ttp bridge: the local agent this session forwards answers again")
+        down = bool(why)
+        wait = min(wait * 2, LOCAL_BACKOFF_S) if down else LOCAL_CHECK_S
 
 
 def signal_group(child: subprocess.Popen, sig: int) -> None:
@@ -765,18 +772,17 @@ def pass_stderr(child: subprocess.Popen, sess: dict) -> None:
 
 def session(ssh: list[str], state: dict) -> tuple[int, bool]:
     """Run one session, passing its stderr through; (exit code, whether a forward failed). ssh is ended
-    with its group once its remote command ended (that command's exit code) or the local agent it
-    forwards stopped answering (AGENT_DEAD), never left to exit by itself."""
+    with its group once its remote command ended (that command's exit code), never left to exit by itself."""
     # own session: ssh and what it spawns are ended whole (its group) by end_group(), never left behind
     child = subprocess.Popen(ssh, stderr=subprocess.PIPE, start_new_session=True)
     state["child"] = child
-    sess: dict = {"failed": False, "end": None, "end_t": 0.0, "agent": ""}
+    sess: dict = {"failed": False, "end": None, "end_t": 0.0}
     done = threading.Event()
     reader = threading.Thread(target=pass_stderr, args=(child, sess), daemon=True)
     reader.start()
     sock = forwarded_agent(ssh)
     if sock:
-        threading.Thread(target=watch_agent, args=(sock, sess, done), daemon=True).start()
+        threading.Thread(target=watch_agent, args=(sock, done), daemon=True).start()
     rc = None
     while rc is None:
         try:
@@ -790,11 +796,6 @@ def session(ssh: list[str], state: dict) -> tuple[int, bool]:
             log(f"ttp bridge: the remote command ended (exit {sess['end']}) but ssh stayed up; ending it")
             end_group(child)
             rc = sess["end"]
-        elif sess["agent"]:
-            log(f"ttp bridge: the local agent this session forwards stopped answering ({sess['agent']}); "
-                "ending the session")
-            end_group(child)
-            rc = AGENT_DEAD
     done.set()
     reader.join(timeout=2)   # stderr ends with the group; an escaped holder of the pipe never blocks the relay
     return rc, sess["failed"]
@@ -898,23 +899,12 @@ def run(ssh: list[str], tag: str, d: str, state: dict, link: str = "", active: i
         if state["stop"]:
             end_group(state["child"])
         return state["child"].wait()
-    prefix, ports, cleaned, dead = f"{computer_id(d)}/{tag}/", forward_ports(ssh), False, 0
+    prefix, ports, cleaned = f"{computer_id(d)}/{tag}/", forward_ports(ssh), False
     while True:
         t0 = time.monotonic()
         rc, failed = session(tagged(ssh, prefix + secrets.token_hex(4)), state)
         if time.monotonic() - t0 >= STEADY_S:
             cleaned = False
-        if time.monotonic() - t0 >= AGENT_STEADY_S:
-            dead = 0
-        if rc == AGENT_DEAD and not state["stop"]:
-            if dead >= len(AGENT_RETRY_S):
-                log("ttp bridge: the forwarded agent died again after each reconnect; exiting (the service "
-                    "restarts the session)")
-                return rc
-            log(f"ttp bridge: the forwarded agent stopped answering; reconnecting in {AGENT_RETRY_S[dead]}s")
-            wait(AGENT_RETRY_S[dead], state)
-            dead += 1
-            continue
         if state["stop"] or rc != 255 or not failed or not ports:
             # A session that ran at least STEADY_S and lost no forward redials at once: between
             # sessions the reverse-forwarded ports are free, and the service manager's restart

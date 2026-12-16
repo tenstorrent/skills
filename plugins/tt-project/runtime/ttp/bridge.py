@@ -47,8 +47,8 @@ A dead agent behind a live-looking link recovers too. A session whose workstatio
 its forwarded socket file, so a link that only checks the file looks fine while every login through
 it fails with 'Permission denied (publickey)'. The box-side loop asks the agents for their keys every
 30 s: a link whose agent does not answer while this session's does is relinked to this session's;
-this session's own agent failing twice in a row ends the session, and the wrapper reconnects
-(within about a minute of the agent dying, then bounded retries). The box's daemon checks each link
+this session's own agent failing twice in a row is logged and `ttp bridge status` shows the agent down,
+but the session stays up: the reverse forwards do not need the agent and keep working. The box's daemon checks each link
 the block names once a minute on its own (bridgewatch.py): a low status line at once, one normal
 alert per outage past bridge.agent_alert_after_min, naming the bridge's agent and hosts; a drop
 before the agent answered steadily for bridge.agent_steady_min continues the same outage.
@@ -291,14 +291,13 @@ def _opt(key: str, value: str) -> str:
 
 
 CHECK_S = 30     # how often the box-side loop asks the agent behind the link for its keys
-AGENT_DEAD = 5   # its exit after two checks in a row found its own forwarded agent dead: the wrapper reconnects
 
 
 def remote_command(cfg: dict, agent: str) -> str:
     """Run on the box: link the forwarded agent to its stable path and stay up while it answers.
     Every CHECK_S it asks the agents for their keys: a link whose agent does not answer while this
-    session's does is relinked here; this session's own agent failing twice in a row exits AGENT_DEAD,
-    so the wrapper reconnects (a dead agent is noticed within about a minute).
+    session's does is relinked here; this session's own agent failing twice in a row is logged once (with
+    ssh-add's exit code) and again when it answers, and the session stays up: its forwards do not need the agent.
     Exit 3 when the box's sshd gave no agent (the login key's authorized_keys line forbids it), 4 when
     the link folder is not a private folder of the box account (its own, 0700, not a symlink).
     The folder and link are touched only when they change: a reconnect to the same path leaves them."""
@@ -312,10 +311,11 @@ def remote_command(cfg: dict, agent: str) -> str:
             f"{private} || chmod 700 {d} 2>/dev/null; {private} || {refuse}; "
             f'[ "$(readlink {sock} 2>/dev/null)" = "$SSH_AUTH_SOCK" ] || ln -sfn "$SSH_AUTH_SOCK" {sock} || exit 4; '
             f'echo "$(ts) ttp bridge: {agent} agent linked"; {AGENT_OK}; n=0; while [ -S "$SSH_AUTH_SOCK" ]; do sleep {CHECK_S}; '
-            f'if ok "$SSH_AUTH_SOCK"; then n=0; [ "$(readlink {sock} 2>/dev/null)" = "$SSH_AUTH_SOCK" ] || ok {sock} || '
+            f'if ok "$SSH_AUTH_SOCK"; then [ $n -lt 2 ] || echo "$(ts) ttp bridge: {agent} forwarded agent answers again"; n=0; '
+            f'[ "$(readlink {sock} 2>/dev/null)" = "$SSH_AUTH_SOCK" ] || ok {sock} || '
             f'{{ ln -sfn "$SSH_AUTH_SOCK" {sock} && echo "$(ts) ttp bridge: {agent} agent relinked (the link\'s agent did not answer)"; }}; '
-            f'else n=$((n+1)); [ $n -lt 2 ] || {{ echo "$(ts) ttp bridge: {agent} forwarded agent stopped answering; reconnecting" >&2; '
-            f'exit {AGENT_DEAD}; }}; fi; done')
+            f'else [ $n -ge 3 ] || n=$((n+1)); [ $n -ne 2 ] || echo "$(ts) ttp bridge: {agent} forwarded agent stopped answering '
+            f'(ssh-add exit $r); the session stays up" >&2; fi; done')
 
 
 def named_target(target: str) -> bool:
@@ -810,15 +810,15 @@ def port_probe(port: int | str, timeout: int | str = 10) -> str:
 
 def probe_script(cfg: dict, box: str) -> str:
     """Read-only, on the box: per agent whether its link answers and how many keys it offers; per
-    forwarded host whether its port listens; the block's presence; what the socket dir holds. Each
-    `ssh-add -l` is bounded (`timeout 10` where the box has it), so a dead forward reads as 0 keys, never a hang."""
+    forwarded host whether its port listens; the block's presence; what the socket dir holds. A link whose
+    agent does not answer reads `dead`, never a hang: `ssh-add -l` is bounded (`timeout 10` where the box has it)."""
     b = cfg["boxes"][box]
-    parts = [f'd={_remote(cfg["socket_dir"])}', 't=; command -v timeout >/dev/null 2>&1 && t="timeout 10"',
+    parts = [f'd={_remote(cfg["socket_dir"])}', 't=; command -v timeout >/dev/null 2>&1 && t="timeout 10"', AGENT_OK,
              f'grep -qxF {shlex.quote(BEGIN)} "$HOME/.ssh/config" 2>/dev/null && echo "block yes" || echo "block no"']
     for an, a in b["agents"].items():
         s = _remote(link(cfg, an))
-        parts.append(f'if [ -S {s} ]; then n=$(SSH_AUTH_SOCK={s} $t ssh-add -l 2>/dev/null | grep -c SHA256); '
-                     f'echo "agent {an} up $n"; else echo "agent {an} down 0"; fi')
+        parts.append(f'if [ -S {s} ]; then if ok {s}; then echo "agent {an} up $(printf "%s\\n" "$o" | grep -c SHA256)"; '
+                     f'else echo "agent {an} dead 0"; fi; else echo "agent {an} down 0"; fi')
         for h in a["forward"]:
             parts.append(f'if [ -n "$t" ]; then {port_probe(h["port"])} & fi')
     parts.append("wait")
@@ -834,7 +834,7 @@ def parse_probe(text: str) -> dict:
         if w[:1] == ["block"]:
             out["block"] = w[1:2] == ["yes"]
         elif w[:1] == ["agent"] and len(w) == 4:
-            out["agents"][w[1]] = {"up": w[2] == "up", "keys": int(w[3]) if w[3].isdigit() else 0}
+            out["agents"][w[1]] = {"up": w[2] == "up", "dead": w[2] == "dead", "keys": int(w[3]) if w[3].isdigit() else 0}
         elif len(w) == 2 and w[0] in ("up", "down", "none") and w[1].isdigit():
             out["ports"][int(w[1])] = w[0] == "up"
             out["port_state"][int(w[1])] = w[0]
@@ -894,7 +894,7 @@ def status(cfg: dict, boxes: list[str], platform: str | None = None, deep: bool 
         for an, a in b["agents"].items():
             svc = "running" if running(box, an, platform) else ("stopped" if service_file(box, an, platform).is_file()
                                                                 else "not installed")
-            ag = p["agents"].get(an, {"up": False, "keys": 0})
+            ag = p["agents"].get(an, {"up": False, "dead": False, "keys": 0})
             ports = []
             for h in a["forward"]:
                 probe = p["port_state"].get(h["port"], "unknown")
@@ -913,19 +913,22 @@ def status(cfg: dict, boxes: list[str], platform: str | None = None, deep: bool 
             ok = svc == "running" and ag["up"] and ag["keys"] > 0 and all(p["ports"].get(h["port"]) for h in a["forward"])
             bad += not ok
             line = (f"{box} {an}: {'OK' if ok else 'DOWN'} (session {svc}; agent link "
-                    f"{'up, ' + str(ag['keys']) + ' key(s)' if ag['up'] else 'down'}"
+                    f"{'up, ' + str(ag['keys']) + ' key(s)' if ag['up'] else 'down: not answering' if ag['dead'] else 'down'}"
                     + (f"; {', '.join(ports)}" if ports else "")
                     + (f"; direct: {', '.join(h['name'] for h in a['direct'])}" if a["direct"] else "") + ")")
             lines.append(line)
             if deep and not ok:
                 log = HOME_DIR / f"bridge-{box}-{an}.log"
                 tail = log.read_text(errors="replace").strip().splitlines()[-3:] if log.is_file() else []
-                held = [f"{h['name']}:{h['port']}" for h in a["forward"] if p["ports"].get(h["port"]) and not ag["up"]]
+                held = [f"{h['name']}:{h['port']}" for h in a["forward"] if p["ports"].get(h["port"]) and not ag["up"] and not ag["dead"]]
                 if held:
                     lines.append(f"  port {', '.join(held)} listens on the box while this session's link is down: an "
                                  "earlier (stale) session holds it; the session ends it and retries on its next start")
                 if svc != "running":
                     lines.append(f"  the session is not running: `ttp bridge setup {box}` starts it")
+                elif ag["dead"]:
+                    lines.append("  the session and its forwards stay up while the agent on this computer does not answer; "
+                                 "the link works again once the agent does")
                 elif not ag["up"]:
                     lines.append("  the session runs but the box has no live link yet; if the log says 'no forwarded "
                                  "agent', the login key's authorized_keys line forbids agent forwarding: log in with a key "
