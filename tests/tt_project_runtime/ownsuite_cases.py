@@ -31,6 +31,7 @@ def test_own_suite_classifies_only_pytest_that_could_run_pooled():
     assert ownsuite.is_suite("python3 -m pytest -q tests/ -k 'device_lock or bench_gate'")   # a -k picks tests
     assert ownsuite.is_suite("python3 -m pytest -q -m device_mock tests/")
     assert not ownsuite.is_suite("python3 -m pytest -q -k device_lock --device-id 0")
+    assert not ownsuite.is_suite("python3 -m tracy -r -m pytest tests/test_model.py")   # a runner's -m is no pick
     assert not ownsuite.is_suite("pytest -q tests/tt_metal/test_kernels.py -k add")
 
 

@@ -36,8 +36,10 @@ def is_suite(command: str) -> bool:
     """Whether `command` is a pytest (or unittest) run a code task could send through `ttp checks`. A test file's
     name is no sign of a bench or device run, nor is a `-k` or `-m` expression (SELECTOR) that picks tests; a folder
     of a test path (DEVICE_DIR, e.g. tests/ttnn/) is."""
-    words, paths = TEST_PATH.sub("", SELECTOR.sub("", command)), TEST_PATH.findall(command)
-    return bool(SUITE.search(command)) and not DEVICE.search(words) and not POOLED.search(command) \
+    run = SUITE.search(command)   # a selector counts only behind the test runner's name: `python -m tracy -m pytest` is no pick
+    words = TEST_PATH.sub("", command[:run.end()] + SELECTOR.sub("", command[run.end():])) if run else command
+    paths = TEST_PATH.findall(command)
+    return bool(run) and not DEVICE.search(words) and not POOLED.search(command) \
         and not any(DEVICE_DIR.search(x) for x in paths)
 
 
