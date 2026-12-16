@@ -27,7 +27,14 @@ code) runs only the units it reaches (_reach: those importing or naming the chan
 naming the functions it changes); a selection of most of the suite stays targeted, since the batch runs
 every test anyway. What only the full suite would cover adds the tests it can place, and the scope line
 names it as left to the batch. `ttp checks --full` from a task or review is refused there (full_refusal)
-unless the user set `delivery.checks_task_full: true`. With the push queue off nothing of this applies."""
+unless the user set `delivery.checks_task_full: true`. With the push queue off nothing of this applies.
+
+Repo-wide audit tests (a test named `test_every_*` or `*_lists_every_*`) scan the source instead of calling
+the changed code, so no static link places them. A change to a file outside tests/ adds (`audits`) the
+audits that scan: a cheap one (it globs or reads files, parses none, starts no daemon or process) when the
+files it names by suffix (`.py`, `.md`, ...) include the changed file's; a slow one (it parses every module
+or runs code) only when its text names the changed file's name. Both the task's pick and a landing's smoke run
+add them, beside the change's own tests."""
 from __future__ import annotations
 
 import ast
@@ -44,6 +51,10 @@ from . import testcover
 
 KEY, ALWAYS_KEY = "checks_targeted", "checks_targeted_always"   # delivery.<key>
 ALWAYS = ("tests/test_plugin_catalogue.py",)
+AUDIT = re.compile(r"test_every_|_lists_every_")   # an audit test's name
+SCANS = re.compile(r"rglob\(|\.glob\(|os\.walk|source_tree|read_text\(")   # its text reads files
+SLOW = re.compile(r"ast\.(?:parse|walk)|getsource|subprocess|Daemon\(|\.tick\(|\bgit\(|_git\(|sleep|\bmake\(")   # it parses every module or runs code
+SUFFIX = re.compile(r"\.(?:py|md|json|toml|sh|txt|ya?ml)\b")   # the file kinds it can scan
 FILES_ENV = "TTP_PYTEST_SELECT_FILES"   # one unit per line: a source file, or <test file>::<test name>
 TASK_KEY = "task_checks"   # delivery.task_checks: a task's own check list (task_set)
 FILES_Z_ENV = FILES_ENV + "_Z"          # the same list, zlib-compressed and base64 (one too long for FILES_ENV)
@@ -361,6 +372,26 @@ def _reach(top: Path, base: str, head: str, path: str, us: dict[str, str], liste
     return got
 
 
+def audits(us: dict[str, str], paths: list[str]) -> list[str]:
+    """The repo-wide audit tests a diff's source changes can break (the module docstring): a cheap scanning
+    audit whose text names a file suffix a changed file outside tests/ and .changeset/ has, a slow one whose
+    text names the changed file by name."""
+    src = [Path(p) for p in paths if not p.startswith(("tests/", ".changeset/"))]
+    if not src:
+        return []
+    kinds = {p.suffix for p in src}
+    out = []
+    for key, text in us.items():
+        found = {key: text} if "::" in key else \
+            {f"{key}::{n}": t for n, t in _tests(text).items()} if key.endswith("_cases.py") else {}
+        for entry, body in found.items():
+            if not AUDIT.search(entry.rpartition("::")[2]) or not SCANS.search(body):
+                continue
+            if any(p.name in body or f'"{p.stem}"' in body for p in src) if SLOW.search(body) else kinds & set(SUFFIX.findall(body)):
+                out.append(entry)
+    return out
+
+
 def pick(top: Path, base: str, head: str, files: list[str], always=ALWAYS,
          soft: list[str] | None = None, sizes: dict | None = None) -> tuple[list[str], str]:
     """(selection entries, "") for a narrowed check, else ([], why it runs in full). With `soft` (a
@@ -388,6 +419,7 @@ def pick(top: Path, base: str, head: str, files: list[str], always=ALWAYS,
     if not chosen and soft is None:
         return [], "nothing in the diff maps to a test"
     chosen |= {k for k in us for a in always if k == a or k.startswith(f"{a}::")}
+    chosen |= {e for e in audits(us, paths) if e.partition("::")[0] not in chosen}
     if not chosen:
         return [], "nothing in the diff maps to a test"
     n, total = _weight(us, chosen), max(1, _weight(us, us))
@@ -554,13 +586,17 @@ def also(top: Path, base: str, head: str, files: list[str], cap: int = ALSO_MAX,
         if e not in own and (e in rank or e in us or (f in us and f.endswith("_cases.py") and name in _tests(us[f]))):
             mapped[e] = c
             rank[e] = (min(c, rank[e][0]) if e in rank else c, 1)
+    aud = [e for e in audits(us, paths) if e not in own]   # always added: the cap counts them, never drops one
+    for e in aud:
+        rank.pop(e, None)
+        mapped.pop(e, None)
     order = sorted(rank.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0]))
     reserved, first = cap // MAP_SHARE, []   # the map's own band: its fewest-calling tests go first, whatever their static rank
     for e in sorted(mapped, key=lambda e: (mapped[e], e)):
         if rank[e][1] <= reserved:
             first.append(e)
             reserved -= rank[e][1]
-    out, n, left = sorted(own), len(own), []
+    out, n, left = sorted(own) + aud, len(own) + len(aud), []
     for e, (_, w) in [(e, rank[e]) for e in first] + [kv for kv in order if kv[0] not in first]:
         if n + w > cap:
             left.append(e)

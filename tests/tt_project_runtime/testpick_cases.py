@@ -1364,3 +1364,48 @@ def test_a_detached_narrow_checks_run_keeps_its_tests_across_a_daemon_restart(en
     monkeypatch.setattr(d, "_start_checks", lambda path, out, run_id, tid, extra, arrived=None: started.append(extra) or True)
     assert d._restart_checks(1, run_dir, {**info, "worktree": str(env["tmp"])}, "r1") == ""
     assert started[0][started[0].index("--tests") + 1:] == a.tests
+
+
+_PICK_AUDITS = (
+    "from pathlib import Path\n\n\n"
+    "def test_top():\n    pass\n\n\n"
+    "def test_every_module_has_a_docstring_or_is_exempt():\n"
+    "    for f in Path('plugins').rglob('*.py'):\n        f.read_text()\n\n\n"
+    "def test_every_state_write_is_durable_or_exempt_with_a_reason():\n"
+    "    import ast\n    exempt = {'bar.py': 'a scratch file'}\n"
+    "    for f in Path('plugins').rglob('*.py'):\n        ast.parse(f.read_text())\n\n\n"
+    "def test_every_greeting_is_polite():\n    assert 'hi'\n")
+_AUDIT_CHEAP = "tests/test_r.py::test_every_module_has_a_docstring_or_is_exempt"
+_AUDIT_SLOW = "tests/test_r.py::test_every_state_write_is_durable_or_exempt_with_a_reason"
+
+
+def test_a_change_adds_the_audit_tests_that_scan_the_files_it_changes(tmp_path):
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    base = _pick_change(repo, base, {"tests/test_r.py": _PICK_AUDITS})
+    # a module no test names: a scanner of *.py files runs; the one that parses every module runs only when
+    # its text names the changed file
+    head = _pick_change(repo, base, {"plugins/x/runtime/ttp/nobody.py": "def lonely():\n    return 1\n"})
+    entries, _ = testpick.pick(repo, base, head, _PICK_FILES, soft=[])
+    assert _AUDIT_CHEAP in entries and _AUDIT_SLOW not in entries and \
+        "tests/test_r.py::test_every_greeting_is_polite" not in entries, entries
+    assert _AUDIT_CHEAP in testpick.also(repo, base, head, _PICK_FILES)[0]
+    # the state-write audit names bar.py in its exemptions: a change to it picks that audit, in both forms
+    head = _pick_change(repo, base, {"plugins/x/runtime/ttp/bar.py": "X = 1\n\n\ndef bar_one():\n    return 1\n\n\n"
+                                     "def bar_two():\n    return 2\n\n\ndef bar_write():\n    open('f', 'w')\n"})
+    assert {_AUDIT_CHEAP, _AUDIT_SLOW} <= set(testpick.pick(repo, base, head, _PICK_FILES, soft=[])[0])
+    assert {_AUDIT_CHEAP, _AUDIT_SLOW} <= set(testpick.also(repo, base, head, _PICK_FILES)[0])
+
+
+@pytest.mark.parametrize("changes", [
+    {"plugins/x/docs/guide.md": "guide!\n"},                                    # no audit scans markdown
+    {"tests/r/foo_cases.py": "from ttp import foo\n\n\ndef test_foo():\n    assert foo.foo_one() == 1\n"},
+    {".changeset/a.md": "note\n"},
+])
+def test_a_change_touching_nothing_an_audit_scans_keeps_the_pick_small(tmp_path, changes):
+    from ttp import testpick
+    repo, base = _pick_repo(tmp_path)
+    base = _pick_change(repo, base, {"tests/test_r.py": _PICK_AUDITS})
+    head = _pick_change(repo, base, changes)
+    got = testpick.pick(repo, base, head, _PICK_FILES, soft=[])[0] + testpick.also(repo, base, head, _PICK_FILES)[0]
+    assert not {e for e in got if "test_every_" in e}, got
