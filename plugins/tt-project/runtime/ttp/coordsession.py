@@ -471,7 +471,7 @@ def retry_wait(state, now: float) -> float:
     pairs = int(as_float(st.get("compact_fails"), 0)) // AFTER_TRIES
     if pairs < 1:
         return 0.0
-    wait = min(RETRY_COOLDOWN_S * 2 ** (pairs - 1), RETRY_COOLDOWN_MAX_S)
+    wait = min(RETRY_COOLDOWN_S << (pairs - 1), RETRY_COOLDOWN_MAX_S)
     return max(0.0, as_float(st.get("compact_fails_at"), 0) + wait - now)
 
 
@@ -670,9 +670,8 @@ def record(state, usage, session_id: str, turn: dict, ok: bool, now: float, summ
                 row["post"] = post
             st["compactions"] = [*(st.get("compactions") or []), row][-COMPACTIONS_KEPT:]
             st.update({"restore": True, "compact_floor": st["context_tokens"]})
-            st.pop("restore_tokens", None)
-            st.pop("compact_fails", None)
-            st.pop("compact_fails_at", None)
+            for k in ("restore_tokens", "compact_fails", "compact_fails_at"):
+                st.pop(k, None)
         # A wake-cost shrink request lasts one wake: it compacted, or the session had too little to free.
         st.pop("shrink", None)
     elif mode == "new" and st["id"]:   # a kept first wake (its cap, its timeout): its rerun resumes it

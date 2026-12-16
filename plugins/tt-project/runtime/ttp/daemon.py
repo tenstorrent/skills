@@ -7871,14 +7871,8 @@ class Daemon:
                         self.cfg, state, session.get("model") or "", compactturn.after_answer(self.cfg))):
                     log(self.p, f"coordinator run {r['id']}: compaction fault: {bad}")
             coordsession.save_state(db, state, now)
-            if ok and session.get("mode") in ("new", "resume") and (why := coordsession.stall_reason(
-                    self.cfg, state, str(r.get("model") or ""), compactturn.after_answer(self.cfg))):
-                later = coordsession.retry_wait(state, now)
-                self.observe("daemon:coord-session",
-                             f"The persistent coordinator session is not being kept down: {why}. "
-                             + (f"Its next compaction try is in {timefmt.dur(later)}." if later else
-                                "It compacts after this answer or the next."),
-                             "normal", whole=True, key="coord-session-compaction-stalled")
+            if ok and session.get("mode") in ("new", "resume"):
+                self._coord_stall_alert(r, state, now)
             if ok and session.get("mode") in ("new", "resume") and compactturn.due(
                     self.cfg, state, str(r.get("model") or ""), get_provider(self.cfg.get("core_provider") or "claude")):
                 core = self.cfg.get("core_provider") or "claude"
@@ -7899,6 +7893,16 @@ class Daemon:
         except Exception:   # bookkeeping: the next wake decides from what is saved
             log(self.p, "coordinator session record failed: " + traceback.format_exc().replace("\n", " | ")[:1000])
         return False
+
+    def _coord_stall_alert(self, r: dict, state: dict, now: float) -> None:
+        """Raise the alert that the coordinator session is not being kept down (coordsession.stall_reason)."""
+        if why := coordsession.stall_reason(self.cfg, state, str(r.get("model") or ""), compactturn.after_answer(self.cfg)):
+            later = coordsession.retry_wait(state, now)
+            self.observe("daemon:coord-session",
+                         f"The persistent coordinator session is not being kept down: {why}. "
+                         + (f"Its next compaction try is in {timefmt.dur(later)}." if later else
+                            "It compacts after this answer or the next."),
+                         "normal", whole=True, key="coord-session-compaction-stalled")
 
     def _wake_cost(self, r: dict, usage, session: dict, state: dict) -> dict:
         """The session state after the model-free cost-per-wake check (wakecost.py): over
