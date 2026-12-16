@@ -409,10 +409,11 @@ def test_an_ssh_banner_timeout_through_a_forward_waits_without_blaming_the_forwa
     out.update(stdout=json.dumps({"text": _NO_BANNER_LINE, "error": True}) + "\n", rc=0, stderr="")
     assert run() == first and _raised(p) == said
     out.update(stdout="", rc=255, stderr=_ROUTE_LINE)
-    assert run().startswith("route down (box-a") and "is down" in _raised(p)[-1]["text"]
+    assert run().startswith("route down (box-a") and p.db.kv("watch_route_down:rt")["kind"] == "down"
+    assert _raised(p) == said, "a kind change within one outage says nothing new"
     out.update(stderr=_NO_BANNER_LINE)
     assert run().startswith("route wait (box-a: no ssh banner, since ")
-    assert p.db.kv("watch_route_down:rt")["kind"] == "no_banner"
+    assert p.db.kv("watch_route_down:rt")["kind"] == "no_banner" and _raised(p) == said
     out.update(stdout="", rc=0, stderr="")
     assert run() == "ok (0 observations)" and not p.db.kv("watch_route_down:rt")
 
