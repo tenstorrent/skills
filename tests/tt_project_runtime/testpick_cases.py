@@ -1473,6 +1473,9 @@ def test_narrow_to_entries_takes_a_test_file_and_test_name_for_a_test_in_its_cas
     (repo / "tests/r/dup_cases.py").write_text("def test_foo():\n    pass\n")   # two case files define it
     todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_foo"])
     assert not todo and "<case file>::<test>" in why and "lists no test file" not in why, why
+    (repo / "tests/r/dup_cases.py").unlink()
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_s.py::test_foo"])   # another file's test name
+    assert not todo and "no check of the project runs: tests/test_s.py::test_foo" in why, why
     todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_top", "tests/test_r.py::test_nothing"])
     assert not todo and "no check of the project runs: tests/test_r.py::test_nothing" in why and "<case file>" in why
 
@@ -1522,12 +1525,26 @@ def test_a_side_still_running_after_the_wait_is_running_not_a_no_verdict(tmp_pat
     assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 0) == "running"
 
 
-def test_a_side_busy_with_no_detached_run_is_tried_once_more(tmp_path, monkeypatch):
+def test_a_side_busy_with_no_detached_run_is_no_verdict_and_is_not_retried_at_once(tmp_path, monkeypatch):
     from ttp import testpick
-    calls = _fake_side(tmp_path, monkeypatch, [(75, None, False, None), (0, {"passed": True}, False, None)])
-    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == "pass" and len(calls) == 2
-    calls = _fake_side(tmp_path, monkeypatch, [(75, None, False, None), (75, None, False, None)])
-    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == "no verdict (exit 75)" and len(calls) == 2
+    calls = _fake_side(tmp_path, monkeypatch, [(75, None, False, None)])
+    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == "no verdict (exit 75)" and len(calls) == 1
+
+
+def test_a_base_proof_started_while_an_earlier_side_still_runs_leaves_it_alone(tmp_path, monkeypatch, capsys):
+    from ttp import cli, testpick
+    repo, _ = _pick_repo(tmp_path)
+    run = tmp_path / "run"
+    side = run / "compare" / "0-base"
+    side.mkdir(parents=True)
+    (side / "checks.pid").write_text(json.dumps({"pid": 1}))
+    (run / "compare" / "base").mkdir()
+    (run / "compare" / "base" / "kept").write_text("tree\n")
+    monkeypatch.setattr(cli, "_checks_report", lambda d: 1)
+    monkeypatch.setattr(testpick, "_sub_checks", lambda *a: pytest.fail("a side was started over a running one"))
+    assert testpick.base_vs_head(str(repo), "HEAD", "HEAD", ["tests/test_r.py::test_foo"], run) == 75
+    assert f"ttp checks --result {side}" in capsys.readouterr().out
+    assert (run / "compare" / "base" / "kept").exists() and (side / "checks.pid").exists()
 
 
 def test_the_base_proof_does_not_decide_while_a_side_runs_and_keeps_the_base_tree_for_it(env, tmp_path, monkeypatch, capsys):

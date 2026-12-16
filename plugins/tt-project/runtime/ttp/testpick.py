@@ -187,6 +187,12 @@ def _tests(text: str) -> dict[str, str]:
     return out
 
 
+def _case_dir(f: str) -> str:
+    """The folder of test file `f`'s case files (tests/test_X.py: tests/X/), "" for a file not named test_*."""
+    stem = Path(f).stem
+    return f"{Path(f).parent / stem[len('test_'):]}/" if stem.startswith("test_") else ""
+
+
 def units(top: Path, files: list[str]) -> dict[str, str]:
     """Each unit's selection entry and the text that names what it tests: a listed file's top-level test
     function with the same-file functions it uses (its fixtures and helpers, transitively), each case file
@@ -194,8 +200,7 @@ def units(top: Path, files: list[str]) -> dict[str, str]:
     out = _Units()
     for f in files:
         text = (top / f).read_text(encoding="utf-8", errors="replace")
-        cases = sorted((top / f).parent.joinpath(Path(f).stem[len("test_"):]).glob("*_cases.py")) \
-            if Path(f).stem.startswith("test_") else []
+        cases = sorted((top / _case_dir(f)).glob("*_cases.py")) if _case_dir(f) else []
         for c in cases:
             out[str(c.relative_to(top))] = c.read_text(encoding="utf-8", errors="replace")
         if not (tests := _tests(text)):
@@ -688,11 +693,12 @@ def _why_whole(c, top: Path) -> str:
 def _spelling(us: dict[str, str], e: str) -> str:
     """`e` as a unit of `us` holds it: <test file>::<test> for a test that lives in one of the file's case files
     (tests/<X>/<area>_cases.py) is that case file's; as it is when it matches a unit already or none can say."""
-    name = e.partition("::")[2]
+    f, _, name = e.partition("::")
     if not name or any(_unit_meets_entry(k, e) for k in us):
         return e
-    own = [k for k, t in us.items() if "::" not in k and k.endswith("_cases.py")
-           and re.search(rf"^(?:async )?def {re.escape(name)}\b", t, re.M)]
+    d = _case_dir(f)
+    own = [k for k, t in us.items() if d and k.startswith(d) and k.endswith("_cases.py") and "/" not in k[len(d):]
+           and name in _tests(t)]
     return f"{own[0]}::{name}" if len(own) == 1 else e
 
 
@@ -713,9 +719,8 @@ def _targeted(c, top: Path, entries: list[str], sizes: dict, mark: str = ""):
 
 def _cases_in(top: Path, head: str, f: str) -> list[str]:
     """The case files (tests/X/*_cases.py) `head` holds for test file `f` (tests/test_X.py)."""
-    if not Path(f).stem.startswith("test_"):
+    if not (d := _case_dir(f)):
         return []
-    d = f"{Path(f).parent / Path(f).stem[len('test_'):]}/"
     return [x for x in (_git(top, "ls-tree", "-r", "--name-only", head, "--", d) or "").splitlines()
             if x.endswith("_cases.py") and "/" not in x[len(d):]]
 
@@ -810,7 +815,6 @@ def _side_verdict(rc: int, sub: Path, since: float) -> str:
 
 SIDE_WAIT_S = 3600.0   # base_vs_head: how long one side's detached run may take when the project sets no finite checks limits
 SIDE_POLL_S = 5.0
-SIDE_TRIES = 2   # _run_side: a box a realtime stream holds is tried once more
 
 
 def side_wait_s(p) -> float:
@@ -829,16 +833,21 @@ def _sub_checks(entry: str, tree: str, sub: Path, env: dict) -> int:
                               env=env, stdout=out, stderr=subprocess.STDOUT).returncode
 
 
-def _await_side(sub: Path, wait_s: float) -> int | str | None:
-    """The exit code (or "killed") of a side's detached run once it ends, None when it still runs after `wait_s`."""
+def _side_ended(sub: Path) -> bool:
+    """Whether the detached run in `sub` has ended (its report prints nothing here)."""
     import contextlib
     import io
     from . import cli
+    with contextlib.redirect_stdout(io.StringIO()):
+        return cli._checks_report(sub) == 0
+
+
+def _await_side(sub: Path, wait_s: float) -> int | str | None:
+    """The exit code (or "killed") of a side's detached run once it ends, None when it still runs after `wait_s`."""
+    from . import cli
     end = time.monotonic() + wait_s
     while True:
-        with contextlib.redirect_stdout(io.StringIO()):
-            ended = cli._checks_report(sub) == 0
-        if ended:
+        if _side_ended(sub):
             word = (sub / cli.CHECKS_RC).read_text().split()[:1] or ["killed"]
             return int(word[0]) if word[0].isdigit() else word[0]
         if time.monotonic() >= end:
@@ -849,19 +858,22 @@ def _await_side(sub: Path, wait_s: float) -> int | str | None:
 def _run_side(entry: str, tree: str, sub: Path, env: dict, wait_s: float) -> str:
     """One side's verdict (_side_verdict), or "running" when its detached run is still going after `wait_s`. A side that
     exits 75 after starting detached (every host-wide checks slot busy) is waited for; any other 75 (a box a realtime
-    stream holds) is tried once more."""
+    stream holds) is no verdict."""
     from . import cli, detach
-    for _ in range(SIDE_TRIES):
-        since = time.time()
-        (sub / cli.CHECKS_PID).unlink(missing_ok=True)
-        rc: int | str | None = _sub_checks(entry, tree, sub, env)
-        if rc != cli.UPGRADE_BUSY:
-            break
-        if (sub / cli.CHECKS_PID).exists() or detach.pending(sub / cli.CHECKS_RC):   # started, or queued for the daemon
-            if (rc := _await_side(sub, wait_s)) is None:
-                return "running"
-            break
+    since = time.time()
+    (sub / cli.CHECKS_PID).unlink(missing_ok=True)
+    rc: int | str | None = _sub_checks(entry, tree, sub, env)
+    if rc == cli.UPGRADE_BUSY and ((sub / cli.CHECKS_PID).exists() or detach.pending(sub / cli.CHECKS_RC)):   # started, or queued for the daemon
+        if (rc := _await_side(sub, wait_s)) is None:
+            return "running"
     return _side_verdict(rc, sub, since)
+
+
+def _running_side(run_dir: Path) -> Path | None:
+    """The side folder of an earlier `--base` run in `run_dir` whose detached checks still run, if any."""
+    from . import cli, detach
+    return next((s for s in sorted((run_dir / "compare").glob("*-*"))
+                 if ((s / cli.CHECKS_PID).exists() or detach.pending(s / cli.CHECKS_RC)) and not _side_ended(s)), None)
 
 
 def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Path, wait_s: float = SIDE_WAIT_S) -> int:
@@ -885,6 +897,10 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
     wt = run_dir / "compare" / "base"
     git = ["git", "-C", str(wt), "-c", "user.name=ttp", "-c", "user.email=ttp@localhost", "-c", "commit.gpgsign=false",
            "-c", "core.hooksPath=/dev/null"]
+    if live := _running_side(run_dir):   # its tree and folder are that run's: start nothing over them
+        print(f"ttp checks: an earlier --base run is still going in {live}: not decided; "
+              f"retry_when: ttp checks --result {live}", flush=True)
+        return cli.UPGRADE_BUSY
     shutil.rmtree(wt, ignore_errors=True)   # a killed run's
     got: dict[str, dict] = {}
     running = ""
