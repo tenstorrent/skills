@@ -3700,7 +3700,7 @@ def test_a_check_kept_here_for_a_path_of_this_machine_says_why_in_the_run_log_an
     rec = json.loads((run / "checks.json").read_text())
     assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", rec
     text = (run / "checks.log").read_text()
-    assert f"{scan} runs here, not on check-host-a: it names a path of this machine" in text, text
+    assert f"{str(scan)[:120]} runs here, not on check-host-a: it names a path of this machine" in text, text   # the log clips a command to 120 chars
     assert f"{test} runs here" not in text and REMOTE_MARK in log.read_text()
     assert checkspill.why_here(push.check_list([str(scan)])[0]).startswith("it names a path of this machine")
     assert checkspill.why_here(push.check_list([test])[0]) == ""
