@@ -56,6 +56,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     rereap,
     resultfold,
 )
+from . import ghqueue
 from . import landkeep
 from . import userwords
 from . import rolerestore
@@ -17901,6 +17902,8 @@ class Daemon:
                 continue
             if t["not_before"] > now and self._plan_check(t, prev, now):
                 continue
+            if t["not_before"] > now and self._gh_refused(t, now):
+                continue
             self._drop_stale_probe(t["id"], probe)
             if t["not_before"] <= now:
                 # Hand-offs from before the hold, and tasks already woken, keep their timer.
@@ -19187,9 +19190,7 @@ class Daemon:
             self._probe_ctx.pop(tid, None)
             return
         cmd, cwd, env = landed.probe_command(probe, self.p), str(self.p.root), self._probe_env()
-        if locks.lock_probe_parts(cmd)[0] or re.search(r"\bgh\b", cmd):
-            # asked for this task: a lock reserved for it is free to it (lockprobe.owner_holder); a gh call
-            # that reads a PR tells it the refusal of the write it queued (ghqueue._tell_refused)
+        if locks.lock_probe_parts(cmd)[0]:   # asked for this task: a lock reserved for it is free to it (lockprobe.owner_holder)
             env.update(task_env(tid))
         key = hashlib.sha256(json.dumps([cmd, cwd, sorted(env.items())]).encode()).hexdigest()
         # One run per distinct command, directory and environment per probe cycle: tasks waiting on the
@@ -19217,6 +19218,18 @@ class Daemon:
         self._probes[tid] = (proc, now, probe)
         self._probe_ctx[tid] = (key, now)
         self._probe_files[id(proc)] = proc
+
+    def _gh_refused(self, task: dict, now: float) -> bool:
+        """Wake a waiting task whose queued gh write the bridge refused or never answered, with the
+        refusal: its probe sees only the PR unchanged. True when it woke."""
+        got = ghqueue.refused_for(task["id"])
+        for f, rec in got:
+            ghqueue.told(f, rec)
+        if got:
+            why = "; ".join(f"`gh {r.get('call')}` was not carried out: "
+                            f"{(str(r.get('stderr') or '').strip() or 'no reason given')[:300]}" for _, r in got)
+            self._wake_waiting(task, f"its queued gh write was refused: {why}", now)
+        return bool(got)
 
     def _probe_since(self, tid: int, what: str) -> float:
         """When the wait task `tid`'s probe answers for began: its hand-off's waiting_since (retry_when),

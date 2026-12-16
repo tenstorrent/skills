@@ -677,16 +677,18 @@ def _call_words(v: dict) -> str:
     return " ".join(str(a) for a in (v.get("argv") or [])[:3])
 
 
-def _tell_refused(d: Path, task: str, asked: Path) -> None:
-    """Say once, on stderr, for each failed write of `task` other than the call `asked` (answered by its own
-    replay) whose answer it has not been given: a task that only reads would otherwise see the PR unchanged
-    and nothing else."""
-    for f in sorted(d.glob("*.done")) if task else []:
-        got = _load(f) if f != asked else None
-        if got and got.get("write") and got.get("task") == task and got.get("rc") != 0 and not got.get("told"):
-            print(f"gh-queue: your queued `gh {got.get('call')}` was not carried out: "
-                  f"{(str(got.get('stderr') or '').strip() or 'no reason given')[:300]}", file=sys.stderr)
-            _write(f, {**got, "told": True})
+def refused_for(task: int | str, home=None) -> list[tuple[Path, dict]]:
+    """The failed gh writes `task` queued whose answer it has not been given, as (done file, record): the
+    daemon wakes a waiting task on them, as a task that only reads would otherwise see the PR unchanged."""
+    d = outbox(home)
+    found = ((f, _load(f)) for f in sorted(d.glob("*.done"))) if d.is_dir() else ()
+    return [(f, got) for f, got in found if got and got.get("write") and got.get("task") == str(task)
+            and got.get("rc") != 0 and not got.get("told")]
+
+
+def told(done: Path, got: dict) -> None:
+    """Mark the done record `got` as given to its task."""
+    _write(done, {**got, "told": True})
 
 
 def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what: str, key: str = "") -> int:
@@ -696,7 +698,6 @@ def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     prune(d)
     done = d / f"{key}.done"
-    _tell_refused(d, os.environ.get("TTP_TASK", ""), done)
     if (got := _load(done)) is not None:
         sys.stdout.write(str(got.get("stdout") or ""))
         said = _older_bridge(sent, data, got)
@@ -704,7 +705,7 @@ def _queued(sent: list[str], data: bytes, repo: str, cwd: str | None, home, what
         if not got.get("write") or said != str(got.get("stderr") or ""):
             done.unlink(missing_ok=True)   # a read is answered once; so is an old bridge's refusal, made before gh ran: the retry after the update asks again
         else:
-            _write(done, {**got, "told": True})   # a replay is the answer: _tell_refused says nothing more of it
+            told(done, got)   # a replay is the answer: no wake follows it
             again = (f" To send it again, set {NEW_ENV}=<a new word> (or `ttp gh-queue run --new <word>`) and keep "
                      f"that word on its retries." if own else "")   # a caller's own key (retire) takes no word
             if said and not said.endswith("\n"):
