@@ -474,7 +474,8 @@ def _with_env(c, top: Path, env: dict[str, str]):
     c2 = push.Check(str(c))
     if isinstance(c, push.Check):
         c2.__dict__.update(c.__dict__)
-    c2.env = tuple(sorted({"PYTHONPATH": f"{pushpass.PLUGIN_DIR}${{PYTHONPATH:+:$PYTHONPATH}}",
+    c2.env = tuple(sorted({**dict(getattr(c, "env", ()) or ()),   # the check's own stays
+                           "PYTHONPATH": f"{pushpass.PLUGIN_DIR}${{PYTHONPATH:+:$PYTHONPATH}}",
                            "PYTEST_ADDOPTS": pushpass.select_opts(str(pushpass.PLUGIN_DIR),
                                                                     "${PYTEST_ADDOPTS}", str(top)),
                            **env}.items()))
@@ -652,9 +653,35 @@ def _also(mark: str, entries: list[str]) -> dict[str, str]:
             **({ALSO_ENV: text} if len(text) <= MAX_ENV else {ALSO_Z_ENV: pack(text)})}
 
 
-def _narrowable(c) -> bool:
-    """Whether check `c` is local with no env of its own, the only kind a selection can narrow."""
+SELECT_ENV = ("PYTHONPATH", "PYTEST_ADDOPTS")   # what the selection sets: a check's own would be lost
+
+
+def _narrowable(c, named: bool = False) -> bool:
+    """Whether check `c` is local with no env of its own, the only kind a selection can narrow. `named` (for
+    `ttp checks --tests`): a check that keeps itself here (`"host": "local"`) and one whose own env leaves
+    SELECT_ENV alone count too, their env kept."""
+    if named:
+        from . import push
+        return not push.remote_host(c) and not set(SELECT_ENV) & dict(getattr(c, "env", ()) or ()).keys()
     return not (getattr(c, "env", ()) or getattr(c, "host", ""))
+
+
+def _why_whole(c, top: Path) -> str:
+    """Why `ttp checks --tests` leaves check `c` whole, with what to change, or "" for one that runs no pytest or
+    that it narrows (a check that lists the files, or marks them, the named tests are not in)."""
+    from . import push
+    cmd = str(c)
+    if not push.pytest_runs(cmd) or _narrowable(c, named=True) and (test_files(cmd, top) or marker_files(cmd, top)[0]):
+        return ""
+    if host := push.remote_host(c):
+        return f"`{cmd}` runs on {host}, where the selection is not installed (set \"host\": \"local\" to run it here)"
+    if clash := sorted(set(SELECT_ENV) & dict(getattr(c, "env", ()) or ()).keys()):
+        return f"`{cmd}` sets {', '.join(clash)} itself (the selection needs them: pass its own through the command)"
+    if not _args(cmd):
+        return f"`{cmd}` is not one plain pytest run (no shell syntax, PYTHONPATH or ADDOPTS in the command)"
+    if any(w.startswith("-k") for w in _args(cmd)):
+        return f"`{cmd}` selects with -k, which may deselect a named test (list the test files without it)"
+    return f"`{cmd}` lists no test file or marker the selection can use (name its test files, `-m <marker>` at most)"
 
 
 def _unit_meets_entry(k: str, e: str) -> bool:
@@ -686,7 +713,7 @@ def narrow_to_entries(top: Path, head: str, own: list, entries: list[str]) -> tu
         return [], why
     got, held = [], set()
     for c in own:
-        if not _narrowable(c):
+        if not _narrowable(c, named=True):
             continue
         files, mark = (test_files(str(c), top), "")
         files, mark = (files, mark) if files else marker_files(str(c), top)
@@ -699,8 +726,9 @@ def narrow_to_entries(top: Path, head: str, own: list, entries: list[str]) -> tu
                 got.append(_targeted(c, top, mine, {"tests": max(1, _weight(us, hit)), "of": max(1, _weight(us, us))},
                                      mark))
     if not got:
-        return [], ("no plain local pytest check of the project holds the named tests (one with -k, its own env "
-                    "or host is left whole)")
+        left = [x for c in own if (x := _why_whole(c, top))]
+        return [], ("no plain local pytest check of the project holds the named tests"
+                    + (": " + "; ".join(left) if left else ""))
     return (got, "") if held == set(entries) else ([], f"no check of the project runs: {', '.join(sorted(set(entries) - held))}")
 
 

@@ -1438,3 +1438,22 @@ def test_an_audit_in_a_case_file_picked_whole_is_listed_once(tmp_path):
     assert got == [case] and note.startswith("2 tests added"), (got, note)
     got, _ = testpick.also(repo, base, head, _PICK_FILES, cap=1)   # the file is cut: its audit still runs
     assert got == [f"{case}::test_every_module_is_listed"], got
+
+
+def test_narrow_to_entries_narrows_a_check_with_its_own_env_or_host_local_and_names_what_it_leaves_whole(tmp_path):
+    from ttp import push, testpick
+    repo, _ = _pick_repo(tmp_path)
+    own = push.check_list([
+        {"run": "python3 -m pytest -q tests/test_r.py", "env": {"MY_FLAG": "1"}},
+        {"run": "python3 -m pytest -q tests/test_plugin_catalogue.py", "host": "local"}])
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py", "tests/test_plugin_catalogue.py"])
+    assert not why and [str(c) for c in todo] == [str(c) for c in own]
+    assert dict(todo[0].env)["MY_FLAG"] == "1" and testpick.FILES_ENV in dict(todo[0].env)   # its own env stays
+    own = push.check_list([
+        {"run": "python3 -m pytest -q -k 'not slow' tests/test_r.py"},
+        {"run": "python3 -m pytest -q tests/test_r.py", "env": {"PYTEST_ADDOPTS": "-x"}},
+        {"run": "python3 -m pytest -q tests/test_r.py", "host": "box-1"}])
+    why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_top"])[1]
+    assert "selects with -k" in why and "sets PYTEST_ADDOPTS itself" in why and "runs on box-1" in why, why
+    assert 'set "host": "local"' in why
+
