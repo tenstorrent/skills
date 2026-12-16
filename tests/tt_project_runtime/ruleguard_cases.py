@@ -141,7 +141,6 @@ def test_slurm_nodes_checks_the_owner_of_each_job_mutation_and_keeps_placement_u
                   "scontrol -o update JobId=4412 ExcNodeList=node-a01", "scontrol update JobId=4412 NodeList=node-a01",
                   "scontrol update JobId=4412 ReqNodeList=node-a01", "scontrol update JobId=4412 Partition=shared",
                   "scontrol update JobId=4412 E=node-a01", "scontrol update JobId=4412 E=node-a01 State=DRAIN",
-                  "scontrol update JobId=4412 N=node-a01 State=DRAIN",
                   "scontrol update JobId=4412 N=node-a01 Partition=other")
     others = ("scontrol --oneliner hold 4412", "scontrol hold 4412", "scontrol release 4412",
               "scontrol update JobId=4412 TimeLimit=30", "scancel 4412", "scancel -s9 4412", "scancel --signal=9 4412")
@@ -214,7 +213,8 @@ def test_slurm_nodes_refuses_scancel_of_another_users_job_and_node_state_updates
     for cmd in ("scontrol update NodeName=node8 State=DRAIN Reason=x", "scontrol -o update NodeName=node8 State=DRAIN Reason=x",
                 "ssh login 'scontrol update nodename=node8 state=resume'", "scontrol UPDATE NoDeNaMe=node8 StAtE=DRAIN",
                 "scontrol update NodeN=node8 St=DRAIN", "scontrol update Node=node8 State=DRAIN",
-                "scontrol update JobId=4412 NodeName=node8 State=DRAIN Reason=x"):
+                "scontrol update JobId=4412 NodeName=node8 State=DRAIN Reason=x",
+                "scontrol update JobId=4412 N=node-a01 State=DRAIN"):
         assert "node's state" in _rg_deny(cmd, rule_home.work), cmd
     assert _rg_deny("scontrol show node node8", rule_home.work) is None
     (rule_home.fake / "jobinfo").write_text(f"JobId=4412 UserId={rule_home.me}(1) Partition=mine ReqNodeList=(null) "
