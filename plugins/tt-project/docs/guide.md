@@ -3416,9 +3416,10 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   progress every 30 s (`TTP_REMOTE_PROGRESS_S`); one past its limit (`TTP_REMOTE_COPY_LIMIT_S`, default
   540 s) or with nothing moving for 300 s (`TTP_REMOTE_COPY_STALL_S`) is the host's fault: the check waits
   or runs elsewhere, never failing the change.
-  A remote check's first login that fails (ssh exit 255 or a timeout) is tried once more after 20 s on a
-  connection of its own before its host is an environment fault, so one dropped link or a forwarded agent
-  that did not answer for a moment fails nothing; a second failure is the fault at once, naming ssh's own
+  A remote check's first login that fails (ssh exit 255 or a timeout) is tried again after 20 s, then after 60 s,
+  each on a connection of its own, before its host is an environment fault, so a dropped link, a forwarded port
+  that reopens after a gap or a forwarded agent that did not answer for a moment fails nothing; a check whose
+  ssh ends mid-run with exit 255 runs once more from the start; the last failure is the fault at once, naming ssh's own
   words, and an access bridge's agent when the host signs through one. A spill host's fault, whose check
   runs on another host or here instead, is a normal observation that says nothing waits on it.
   `ttp checks --host <alias>` picks the host for one run without changing config: `local` runs every check
