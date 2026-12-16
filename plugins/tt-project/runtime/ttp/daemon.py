@@ -56,7 +56,6 @@ from . import (   # one name per line: two changes adding names merge without a 
     rereap,
     resultfold,
 )
-from . import ghqueue
 from . import landkeep
 from . import userwords
 from . import rolerestore
@@ -17889,6 +17888,7 @@ class Daemon:
             self._probe_ctx.pop(gone_tid, None)
             self._probe_diag.pop(gone_tid, None)
         rows = self._resume_order("probe_waiting", db.q("SELECT * FROM tasks WHERE status='queued' AND not_before IS NOT NULL"))
+        from . import ghqueue
         refused = ghqueue.refused_writes(str(self.p.root))
         for i, t in enumerate(rows):
             if self._step_over(f"task #{t['id']}'s retry_when probe", t["id"]) and i:
@@ -19223,6 +19223,7 @@ class Daemon:
     def _gh_refused(self, task: dict, refused: dict, now: float) -> bool:
         """Wake a waiting task whose queued gh write the bridge refused or never answered, with that
         word: its probe sees only the PR unchanged. True when it woke."""
+        from . import ghqueue
         got = refused.pop(str(task["id"]), [])
         for f, rec in got:
             ghqueue.told(f, rec)
