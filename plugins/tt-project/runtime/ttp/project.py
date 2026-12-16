@@ -2571,7 +2571,6 @@ class Project:
         if not self.memory_dir.is_dir():
             return []
         from . import timefmt
-        from .ends import describe
         out, seen, where = [], set(), None
         for p in self.memory_dir.glob("*.md"):
             seen.add(p.name)
@@ -2582,17 +2581,16 @@ class Project:
             else:   # parsed again once the file changed (or was just written)
                 kind, head, body, end, standing, auto, kept, created = parsed = self._parse_memory(p)
                 self._memory_parsed[p.name] = (st, parsed)
-            aud = re.search(r"^audience:[ \t]*(\S+)", head, re.M)
-            scope = re.search(r"^applies_to:[ \t]*(.*)$", head, re.M)
+            audience, applies_to = _memory_scope(head)
             why = re.search(r"^reason:[ \t]*(.*)$", head, re.M)
             ctx = re.search(r"^context:[ \t]*(.*)$", head, re.M)
             if end and not auto and where is None:
                 where = timefmt.zone(self)   # read once per call: the zone of every entry's end
-            ends = (" (standing)" if standing else "") + (f" ({describe(end, where)})" if end and not auto else "")
+            ends = (" (standing)" if standing else "") + (f" ({t})" if (t := memory_end_text(end, auto, where)) else "")
             out.append({"name": p.stem, "kind": kind, "line": f"[{p.stem}] {body}{ends}", "end": dict(end),
                         "body": body,
-                        "standing": standing, "auto": auto, "kept": kept, "audience": aud.group(1) if aud else "", "created": created,
-                        "applies_to": [x for x in re.split(r"[,\s]+", scope.group(1)) if x] if scope else [],
+                        "standing": standing, "auto": auto, "kept": kept, "audience": audience, "created": created,
+                        "applies_to": applies_to,
                         "reason": why.group(1).strip() if why else "", "context": ctx.group(1).strip() if ctx else "",
                         "order": (created, p.stem)})
         for gone in set(self._memory_parsed) - seen:
@@ -2748,6 +2746,7 @@ class Project:
         shown = [e for e in entries if e["name"] in chosen]
         pointers = [{"name": e["name"], "line": short[e["name"]]} for e in pinned if e["name"] not in chosen]
         return shown, {"entries": len(entries), "shown": len(shown), "pinned": len(pinned), "pointers": pointers,
+                       "pinned_names": [e["name"] for e in pinned],
                        "chars": sum(len(e["line"]) + 1 for e in entries), "pinned_chars": pinned_chars,
                        "limit": limit_chars, "duplicates": len(dup),
                        "pinned_over": pinned_chars > (limit_chars if pinned_limit is None else pinned_limit),
@@ -2950,19 +2949,19 @@ class Project:
 
     def search_memory(self, words: list[str]) -> list[dict]:
         """Live and archived entries whose name or text holds every one of `words` (any case), oldest
-        first: `name`, `kind`, `standing`, `archived` and `text` (the body)."""
+        first: `name`, `kind`, `standing`, `archived`, `text` (the body), `created` and the front
+        matter's `end`, `auto`, `audience` and `applies_to` (as _memory_entries gives them)."""
         want = [w.lower() for w in " ".join(words).split()]
         out = []
         for d, archived in ((self.memory_dir, False), (self.memory_dir / "archive", True)):
             for f in sorted(d.glob("*.md")) if d.is_dir() else []:
-                head, body = _memory_parts(f.read_text())
+                kind, head, body, end, standing, auto, _, created = self._parse_memory(f)
                 if not all(w in f"{f.stem}\n{body}".lower() for w in want):
                     continue
-                m = re.search(r"^kind:\s*(\S+)", head, re.M)
-                c = re.search(r"^created:\s*(\S+)", head, re.M)
-                out.append({"name": f.stem, "kind": m.group(1) if m else f.stem.split("-", 1)[0],
-                            "standing": bool(re.search(r"^standing:[ \t]*true[ \t]*$", head, re.M)),
-                            "archived": archived, "text": body.strip(), "created": c.group(1) if c else ""})
+                audience, applies_to = _memory_scope(head)
+                out.append({"name": f.stem, "kind": kind, "standing": standing, "archived": archived, "text": body,
+                            "created": created, "end": end, "auto": auto, "audience": audience,
+                            "applies_to": applies_to})
         return sorted(out, key=lambda e: (e["created"], e["name"]))
 
     def superseded_end(self, names: list[str]) -> dict:
@@ -3210,6 +3209,19 @@ def _stamp_ts(stamp: str) -> float:
     except ValueError:
         return 0.0
     return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def memory_end_text(end: dict, auto: bool, where) -> str:
+    """The end condition a memory entry's prompt line states: "" for none or a default expiry."""
+    from .ends import describe
+    return describe(end, where) if end and not auto else ""
+
+
+def _memory_scope(head: str) -> tuple[str, list[str]]:
+    """A memory file's (`audience`, `applies_to` items) from its front matter."""
+    aud = re.search(r"^audience:[ \t]*(\S+)", head, re.M)
+    scope = re.search(r"^applies_to:[ \t]*(.*)$", head, re.M)
+    return aud.group(1) if aud else "", [x for x in re.split(r"[,\s]+", scope.group(1)) if x] if scope else []
 
 
 def _memory_parts(raw: str) -> tuple[str, str]:

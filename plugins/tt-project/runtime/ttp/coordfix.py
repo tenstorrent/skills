@@ -198,6 +198,7 @@ GIT_READS = {"log", "show", "status", "diff", "rev-parse", "merge-base", "ls-rem
              "version", "whatchanged", "show-branch"}
 # ... and `ttp` commands that only read (READ_COMMANDS too), as word prefixes ("*": any one word)
 TTP_READS = READ_COMMANDS + (("paths",), ("list",), ("show",), ("quarantine", "list"), ("memory", "--search"),
+                             ("memory", "--pinned"), ("memory", "*", "--pinned"),
                              ("audit", "fixes"), ("checks", "--result"), ("lock", "--probe"), ("upstream", "--fixed"),
                              ("push", "--queue"), ("push", "--result"), ("--help",), ("-h",), ("help",),
                              ("--version",), ("task", "*", "eta"), ("bridge", "status"), ("overview",), ("runs",), ("schedules", "*", "grace"),

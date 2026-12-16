@@ -6423,6 +6423,18 @@ def pinned_figures(coord: dict, work: dict) -> str:
             f"for workers {work['pinned_chars']} of {work['memory_limit']}")
 
 
+def pinned_memory(p: Project, audience: str) -> tuple[list[dict], dict]:
+    """For `ttp memory --pinned`: (the entries pinned for `audience`, "coordinator" or "workers", oldest
+    first, as their prompts count them: `line` is what the budget measures; the usage numbers with the
+    budget as `limit`). A worker's pinned entries include those its prompt only points to."""
+    if audience == "coordinator":
+        shown, use = p.memory_select(COORDINATOR_MEMORY_CHARS)
+        return shown[:use["pinned"]], use
+    from .prompts import worker_context
+    use = worker_context(p)[2]
+    return [e for e in p.scoped_memory() if e["name"] in use["pinned_names"]], dict(use, limit=use["memory_limit"])
+
+
 def pinned_memory_line(p: Project) -> str:
     """For `ttp doctor`: the memory pinned for the coordinator against its budget and the entries its
     prompt shows of those meant for it, next to the same for workers (pinned against the room their

@@ -13535,16 +13535,49 @@ def _memory_settle(p: Project, a) -> None:
         sys.exit("\n".join(errors))
 
 
+def _memory_tags(e: dict) -> str:
+    return ", ".join([e["kind"]] + ["standing"] * e["standing"] + ["archived"] * e.get("archived", False))
+
+
+def _memory_full(p, e: dict, body: str, chars: int, full: bool) -> None:
+    """`ttp memory --search --full` and `--pinned`: one entry's name, flags, scope and char count, then
+    (`full`) its whole body unwrapped."""
+    from .project import memory_end_text
+    meta = [f"{chars} chars"] + ([f"audience: {e['audience']}"] if e["audience"] else []) \
+        + ([f"applies_to: {', '.join(e['applies_to'])}"] if e["applies_to"] else []) \
+        + ([d] if (d := memory_end_text(e["end"], e.get("auto", False), p)) else [])
+    print(f"[{e['name']}] ({_memory_tags(e)}) {'; '.join(meta)}")
+    if full:
+        print(f"{body}\n")
+
+
+def _memory_read(p: Project, a) -> None:
+    """`ttp memory --search WORD... [--full]` and `--pinned AUDIENCE [--full]`: read-only listings."""
+    from .coordinator import pinned_memory
+    if not (a.search or a.pinned):
+        sys.exit("--full goes with --search or --pinned")
+    if a.pinned and a.search:
+        sys.exit("--pinned and --search are separate reads")
+    if a.pinned:
+        entries, use = pinned_memory(p, a.pinned)
+        for e in entries:   # the chars its prompt's budget counts: the entry's line and a newline
+            _memory_full(p, e, e["body"], len(e["line"]) + 1, a.full)
+        print(f"{len(entries)} pinned for {a.pinned}: {use['pinned_chars']} of {use['limit']} chars")
+        return
+    found = p.search_memory(a.search)
+    for e in found:
+        if a.full:
+            _memory_full(p, e, e["text"], len(e["text"]), True)
+            continue
+        print(f"[{e['name']}] ({_memory_tags(e)}) {' '.join(e['text'].split())[:300]}")
+    print(f"{len(found)} entr{'y' if len(found) == 1 else 'ies'} found")
+
+
 def cmd_memory(a) -> None:
     from .coordinator import memory_budget_check, plan_memory_audience, worker_room_after
     p = need(a.name, sys.argv[1:])
-    if a.search:
-        found = p.search_memory(a.search)
-        for e in found:
-            tags = ", ".join([e["kind"]] + ["standing"] * e["standing"] + ["archived"] * e["archived"])
-            print(f"[{e['name']}] ({tags}) {' '.join(e['text'].split())[:300]}")
-        print(f"{len(found)} entr{'y' if len(found) == 1 else 'ies'} found")
-        return
+    if a.search or a.pinned or a.full:
+        return _memory_read(p, a)
     if a.settle is not None:
         _memory_settle(p, a)
         return
@@ -19588,6 +19621,13 @@ def ttp_parser():
                                   "or the user's words ending it)")
     s.add_argument("--search", nargs="+", metavar="WORD",
                    help="list live and archived entries holding every word (any case); changes nothing")
+    s.add_argument("--full", action="store_true",
+                   help="with --search or --pinned: each entry's whole body, unwrapped, under its flags, "
+                        "audience, applies_to, end and char count (search: the body's; pinned: what the "
+                        "prompt budget counts); changes nothing")
+    s.add_argument("--pinned", choices=MEMORY_AUDIENCES,
+                   help="list the entries pinned in that audience's prompt, with the char counts its "
+                        "budget sums (add --full for their text); changes nothing")
     s.add_argument("--supersedes", action="extend", nargs="+", metavar="ENTRY",
                    help="with the text: add it as a merged entry and archive the entries it replaces, in one "
                         "harness commit. Refused whole if a name is unknown or archived, a standing entry would "

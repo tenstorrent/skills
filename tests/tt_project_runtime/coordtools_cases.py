@@ -730,7 +730,8 @@ def test_a_change_with_no_why_is_flagged_once_in_the_next_digest(env):
 READ_ONLY_CALLS = ["cat notes.md | head -20", "grep -rn lock src 2>/dev/null", "ls -la", "tail -50 log 2>&1",
                    "git log --oneline -5", "git -C repo show HEAD:a.py", "git status && git diff", "git merge-base a b",
                    "git fetch origin", "ttp eta 12", "ttp paths", "ttp task demo show 5", "ttp quarantine list",
-                   "ttp memory --search lock", "ttp audit fixes", "launchctl print gui/501/x",
+                   "ttp memory --search lock", "ttp memory p --search lock --full",
+                   "ttp memory --pinned workers", "ttp memory p --pinned coordinator --full", "ttp audit fixes", "launchctl print gui/501/x",
                    "systemctl --user status ttp --no-pager", "ssh box true", "ssh -o ConnectTimeout=5 box 'cat /x | grep y'",
                    "python3 - <<'EOF'\nimport json\nprint(json.load(open('a.json')))\nEOF"]
 CHANGING_CALLS = ["rm -rf build", "echo x > notes.md", "ttp note hi", "git commit -m fix", "ssh box rm x",
