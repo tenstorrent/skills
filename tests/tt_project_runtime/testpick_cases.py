@@ -1685,8 +1685,8 @@ def test_a_side_busy_with_no_detached_run_is_no_verdict_and_is_not_retried_at_on
     assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == ("no verdict (exit 75)", 75) and len(calls) == 1
 
 
-def test_a_base_proof_started_while_an_earlier_side_still_runs_leaves_it_alone(tmp_path, monkeypatch, capsys):
-    from ttp import cli, testpick
+def test_a_base_proof_started_while_an_earlier_side_still_runs_gets_a_folder_of_its_own(tmp_path, monkeypatch):
+    from ttp import testpick
     repo, _ = _pick_repo(tmp_path)
     run = tmp_path / "run"
     side = run / "compare" / "earlier" / "0-base"
@@ -1694,11 +1694,10 @@ def test_a_base_proof_started_while_an_earlier_side_still_runs_leaves_it_alone(t
     (side / "checks.pid").write_text(json.dumps({"pid": 1}))
     (side.parent / "base").mkdir()
     (side.parent / "base" / "kept").write_text("tree\n")
-    monkeypatch.setattr(cli, "_checks_report", lambda d: 1)
-    monkeypatch.setattr(testpick, "_sub_checks", lambda *a: pytest.fail("a side was started over a running one"))
-    assert testpick.base_vs_head(str(repo), "HEAD", "HEAD", ["tests/test_r.py::test_foo"], run) == 75
-    assert f"ttp checks --result {side}" in capsys.readouterr().out
+    monkeypatch.setattr(testpick, "_sub_checks", lambda *a: 1)
+    assert testpick.base_vs_head(str(repo), "HEAD", "HEAD", ["tests/test_r.py::test_foo"], run) == 1
     assert (side.parent / "base" / "kept").exists() and (side / "checks.pid").exists()
+    assert len(list((run / "compare").glob("*/checks-compare.json"))) == 1
 
 
 def test_the_base_proof_does_not_decide_while_a_side_runs_and_keeps_the_base_tree_for_it(env, tmp_path, monkeypatch, capsys):

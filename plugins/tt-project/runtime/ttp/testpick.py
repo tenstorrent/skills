@@ -902,13 +902,6 @@ def _run_side(entry: str, tree: str, sub: Path, env: dict, wait_s: float) -> tup
     return _side_verdict(rc, sub, since), rc
 
 
-def _running_side(run_dir: Path) -> Path | None:
-    """The side folder of an earlier `--base` run in `run_dir` whose detached checks still run, if any."""
-    from . import cli, detach
-    return next((s for s in sorted((run_dir / "compare").glob("*/*-*"))
-                 if ((s / cli.CHECKS_PID).exists() or detach.pending(s / cli.CHECKS_RC)) and not _side_ended(s)), None)
-
-
 def _side_why(rc: int | str | None, sub: Path) -> str:
     """Why a compared side that exited `rc` did not give the verdict a proof needs, from its checks.out: when its tests ran or were
     refused (exit 1 or 2) its last --tests line (a refusal, or the hint to set
@@ -941,10 +934,6 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
         raise ValueError(why)
     files = sorted({e.partition("::")[0] for e in entries})
     files = sorted({*files, *(c for f in files for c in _cases_in(Path(top), head, f))})
-    if live := _running_side(run_dir):   # its tree and folder are that run's: start nothing over them
-        print(f"ttp checks: an earlier --base run is still going in {live}: not decided; "
-              f"retry_when: ttp checks --result {live}", flush=True)
-        return cli.UPGRADE_BUSY
     (run_dir / "compare").mkdir(parents=True, exist_ok=True)
     mine = Path(tempfile.mkdtemp(dir=run_dir / "compare"))
     wt = mine / "base"
