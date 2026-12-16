@@ -49,6 +49,14 @@ _CITES_RE = re.compile(r"\(\s*" + _CITE_RUN + _CITE_DATE + r"\s*\)|" + _CITE_RUN
 _BARE_RE = re.compile(r"[ \t]*(?:" + _CITES_RE.pattern + ")", re.I)
 ADVISORY_HEAD = "Unsourced restrictions (advisory): drop them yourself"
 _BULLET_RE = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+")
+
+
+def unbullet(text: str) -> str:
+    """`text` without its leading bullet or number marker; a ' - ' or ' 2. ' inside it stays."""
+    m = _BULLET_RE.match(text)
+    return text[m.end():] if m else text
+
+
 # A CHARTER.history.md entry (coordinator._charter_update) and the user message ids its header names.
 _HIST = re.compile(r"^### (?:Added to|Replaced in) (?P<sec>[^\n]+?) \((?P<meta>[^)\n]*)\)\n(?P<body>.*?)(?=^### |\Z)",
                    re.M | re.S)
@@ -70,7 +78,7 @@ AGENT_SOURCE = (f"With {relay.AGENT_KEY} on, the owner's own agent's words count
 
 def _item_key(text: str) -> str:
     """An item's text as recorded_items keys it: whitespace-joined, without its bullet marker."""
-    return " ".join(_BULLET_RE.sub("", " ".join(text.split()), count=1).split())
+    return " ".join(unbullet(" ".join(text.split())).split())
 
 
 def sourced(item: str, recorded: set[str] | frozenset = frozenset()) -> bool:
@@ -405,7 +413,7 @@ def cited_unsourced(charter: str, text: str) -> str:
         item = " ".join(" ".join(it).split())
         if item.startswith("#"):
             continue
-        item_text = _BULLET_RE.sub("", item, count=1)
+        item_text = unbullet(item)
         bans = [(s, _ban_acts(s)) for s in _sentences([item_text]) if _BAN_RE.search(s)]
         if _cites(item_text, bans, text):
             hits.append((item_text, sourced(item_text)))

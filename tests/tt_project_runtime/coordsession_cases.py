@@ -390,13 +390,17 @@ def test_a_session_compaction_asks_the_agent_for_a_short_summary(env, monkeypatc
         def compact_turn(self, argv, sid):
             return argv, self.compact_prompt or "its own prompt"
 
-    def run(*a, **k):
-        sent.append(k["input"].decode())
-        raise OSError("no agent here")
+    class Agent:
+        def __init__(self, *a, **k):
+            pass
+
+        def communicate(self, stdin, timeout=None):
+            sent.append(stdin.decode())
+            raise OSError("no agent here")
     for k, v in {"replay_spec": lambda *a, **b: (["agent"], {}, run_dir, str(cwd)), "_session_base": lambda *a, **b: 0,
                  "_argv_for": lambda argv, db: argv, "_refresh_env": lambda c, e: {}}.items():
         monkeypatch.setattr(cacherefresh, k, v)
-    monkeypatch.setattr(cacherefresh.subprocess, "run", run)
+    monkeypatch.setattr(compactturn.subprocess, "Popen", Agent)
     cfg = {"coordinator": {"session": {"compact_summary_tokens": 5000}}}
     for prompt in ("/compact", ""):
         monkeypatch.setattr(providers, "get_provider", lambda name, prompt=prompt: Prov(prompt))

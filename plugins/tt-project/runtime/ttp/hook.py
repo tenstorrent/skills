@@ -2274,7 +2274,7 @@ def too_many_workers(cmd: str) -> str | None:
         return None
     if not k or re.search(r"\bttp\s+checks\b", cmd):
         return None   # `ttp checks` lowers it itself
-    how = (f"`ttp clip -- ttp sandbox -- <pytest ...>`, which takes up to {k} test workers from the host's "
+    how = (f"`ttp clip -- <pytest ...>`, which takes up to {k} test workers from the host's "
            f"test slots (fewer, or a short wait, while other runs hold them)")
     if big := testslots.over(cmd, k):
         return (f"pytest -n {max(big)} is above this run's test-worker budget of {k} on this shared host. "

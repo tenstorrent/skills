@@ -3802,6 +3802,14 @@ def test_the_kept_restriction_gates_still_refuse_after_sourced_reads_the_history
     assert not rs.sourced("- Never touch box C at night.", rec) and rs.sourced("-  Never touch  box C.", rec)
 
 
+def test_an_item_without_a_bullet_keeps_a_dash_or_number_inside_its_text():
+    from ttp import restriction_source as rs
+    for bare, bulleted in (("Never push - ever.", "- Never push - ever."), ("Keep a 2. b", "3) Keep a 2. b")):
+        assert rs._item_key(bare) == rs._item_key(bulleted) == bare
+        assert rs.unbullet(bare) == bare
+    assert rs.sourced("Never push - ever.", {"Never push - ever."})
+
+
 def test_the_coordinator_drops_an_unsourced_restriction_without_the_users_word(env):
     p = make(env)
     from ttp import coordinator as coord

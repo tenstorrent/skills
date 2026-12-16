@@ -387,6 +387,17 @@ def test_a_multiline_excepted_ban_is_tagged_on_its_own_item():
     assert '[B1] "Never touch box 0' not in block, block
 
 
+def test_a_numbered_scoped_exception_is_grouped_and_keeps_its_marker():
+    from ttp.coordinator import SCOPED_EXCEPTION
+    from ttp.prompts import group_exceptions
+    clause = "Never touch box 0."
+    exception = "1. " + SCOPED_EXCEPTION.format(clause=clause, section="Restrictions") + \
+                "the audit may inspect box 0. (user msg #4)"
+    block = group_exceptions(f"2. {clause} (user msg #3)\n{exception}")
+    assert "Exception to [B1]," in block and 'Exception to "' not in block, block
+    assert "\n1. Exception to [B1]," in block and "2. [B1] Never touch box 0." in block, block
+
+
 def test_a_charter_without_scoped_exceptions_renders_its_restrictions_as_stored(env):
     from ttp.prompts import restrictions_block
     p = make(env)

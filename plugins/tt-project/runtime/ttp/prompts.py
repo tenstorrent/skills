@@ -389,7 +389,7 @@ def group_exceptions(binding: str) -> str:
     from .coordinator import SCOPED_EXCEPTION
     from .restriction_source import _BULLET_RE, bare, split_items
     head, tail = SCOPED_EXCEPTION.split("{clause}")[0], SCOPED_EXCEPTION.split("{section}")[1]
-    form = re.compile(r"(\s*[-*+]\s+)" + re.escape(head) + r"(.*?)\" \((.*?)" + re.escape(tail) + r"(.*)", re.S)
+    form = re.compile("(" + _BULLET_RE.pattern + ")" + re.escape(head) + r"(.*?)\" \((.*?)" + re.escape(tail) + r"(.*)", re.S)
     items = ["\n".join(it) for it in split_items(binding)]
     parsed = [form.fullmatch(it) for it in items]
     if not any(parsed):
