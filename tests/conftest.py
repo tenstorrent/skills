@@ -302,7 +302,7 @@ def _host_guard():
     """Every test, and every process it starts, finds the host-state stand-ins first on PATH (crontab,
     systemctl, loginctl, at, reboot, shutdown, poweroff, halt, ipmitool, tt-smi: hoststate.py), so a
     test's call by name never changes the account's real crontab, systemd units or power state. A run
-    under `ttp checks` or `ttp sandbox` keeps their store; else a temp one goes at exit. The session
+    under `ttp checks` keeps its store; else a temp one goes at exit. The session
     also compares the real crontab and user units before and after (pytest_sessionfinish)."""
     import atexit
     import shutil

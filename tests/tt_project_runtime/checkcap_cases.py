@@ -1509,6 +1509,10 @@ def test_ttp_detach_refuses_a_code_tasks_pytest_of_the_whole_required_files_and_
     whole = testslots.whole_suite
     assert whole("python3 -m pytest -q tests/test_a.py tests/test_b.py", req) == req
     assert whole("pytest ./tests/test_a.py", req) == ["tests/test_a.py"]
+    assert whole("sh -c 'cd /w && python3 -m pytest -q tests/test_a.py'", req) == ["tests/test_a.py"]
+    assert whole("bash -lc 'pytest /w/tests/test_b.py'", req) == ["tests/test_b.py"], "an absolute path"
+    assert whole("timeout -k 10 3h pytest tests/test_a.py", req) == ["tests/test_a.py"], "-k of timeout"
+    assert whole("pytest tests/test_a.py::t tests/test_b.py", req) == [], "a node id means a chosen run"
     for fine in ("pytest tests/test_a.py -k one", "pytest tests/test_a.py::test_one", "pytest tests/test_c.py",
                  "pytest -k 'x or y' tests/test_a.py", "ls tests/test_a.py", "cat tests/test_b.py | wc -l"):
         assert whole(fine, req) == [], fine
@@ -1521,7 +1525,9 @@ def test_ttp_detach_refuses_a_code_tasks_pytest_of_the_whole_required_files_and_
     subprocess.run(["git", "-C", str(p.root), "commit", "-q", "-m", "tree"], check=True)
     run = tmp_path / "run"
     run.mkdir()
-    for k, v in (("TTP_PROJECT", str(p.base)), ("TTP_RUN_DIR", str(run)), ("TTP_TASK_KIND", "code")):
+    code = p.db.add_task("t", "s", kind="code", tier="light", origin="coordinator", priority=1)
+    ask = p.db.add_task("q", "s", kind="question", tier="light", origin="coordinator", priority=1)
+    for k, v in (("TTP_PROJECT", str(p.base)), ("TTP_RUN_DIR", str(run)), ("TTP_TASK", str(code))):
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(detach, "foreign_pidns", lambda: False)
     started = []
@@ -1536,7 +1542,7 @@ def test_ttp_detach_refuses_a_code_tasks_pytest_of_the_whole_required_files_and_
     said = capsys.readouterr().err
     assert "tests/test_a.py" in said and "`ttp checks`" in said and "no -k or node id" in said, said
     assert not go("picked", "python3", "-m", "pytest", "-q", "tests/test_a.py", "-k", "one") and len(started) == 1
-    monkeypatch.setenv("TTP_TASK_KIND", "question")
+    monkeypatch.setenv("TTP_TASK", str(ask))
     assert not go("other", "python3", "-m", "pytest", "-q", *req) and len(started) == 2, "only a code task's run"
 
 

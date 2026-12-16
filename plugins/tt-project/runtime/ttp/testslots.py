@@ -2479,16 +2479,21 @@ def unpooled(cmd: str) -> list[str]:
 
 def whole_suite(cmd: str, required: list[str]) -> list[str]:
     """The `required` test files (the repo paths the project's check commands name) that a pytest in
-    shell line `cmd` runs whole: named as a file, with no -k and no node id (`file.py::test`) in
-    its command."""
+    shell line `cmd` (or in a `sh -c` body in it) runs whole: named as a file (by its path or a longer
+    one), with no -k and no node id (`file.py::test`) among that pytest's arguments."""
     out: list[str] = []
     for seg in _segments(cmd):
         words = [w for *_, w in seg]
-        if not any(_is_tool(words, i, False) for i in range(len(words))):
+        for i, w in enumerate(words):
+            if i and words[i - 1] in ("-c", "-lc", "-ec") and _base(words[0]) in ("sh", "bash", "zsh", "dash"):
+                out += whole_suite(w, required)
+        i = next((i for i in range(len(words)) if _is_tool(words, i, False)), None)
+        args = [] if i is None else words[i + 1:]
+        if any(a.startswith("-k") or "::" in a for a in args):
             continue
-        if any(w.startswith("-k") or "::" in w for w in words):
-            continue
-        out += [r for r in required if r.endswith(".py") and os.path.normpath(r) in map(os.path.normpath, words)]
+        names = [os.path.normpath(a) for a in args]
+        out += [r for r in required if r.endswith(".py")
+                and any(n == r or n.endswith("/" + r) or r.endswith("/" + n) for n in names)]
     return list(dict.fromkeys(out))
 
 

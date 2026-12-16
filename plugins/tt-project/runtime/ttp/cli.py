@@ -11726,8 +11726,8 @@ def cmd_detach(a) -> None:
     if any(f.exists() for f in (rc, logf, detach.queued(rc), detach.lost(rc))):
         die(f"a detached job named {a.name} already ran in this run; pick another name")
     asked = cmd
-    if os.environ.get("TTP_TASK_KIND") == "code" and detach_p is not None:   # a code task's checks are `ttp checks`
-        from . import overlap
+    if detach_p is not None and (detach_p.db.task(int(os.environ.get("TTP_TASK") or 0)) or {}).get("kind") == "code":
+        from . import overlap   # a code task's whole-suite run is `ttp checks`
         if whole := testslots.whole_suite(shlex.join(cmd), overlap._check_paths(detach_p)):
             die(f"ttp detach: refused: this pytest runs the whole required test file(s) {', '.join(whole)} with no -k "
                 "or node id. Run the tests your change touches (-k or file.py::test), and the full required suite "

@@ -67,7 +67,7 @@ def test_sudowatch_refuse_setting_comes_from_the_project_key_or_the_daemon_env(m
 
 
 def test_sudowatch_nested_wrappers_skip_each_other_and_no_sudo_is_127(tmp_path):
-    """A suite inside a suite (ttp sandbox under ttp checks) keeps one wrapper first on PATH; a wrapper
+    """A suite inside a suite (a nested `ttp checks`) keeps one wrapper first on PATH; a wrapper
     never takes another wrapper for the real sudo; with none on PATH it says so and exits 127."""
     from ttp import sudowatch
     path, calls = _sudo_path(tmp_path)
@@ -266,7 +266,7 @@ def test_the_suite_never_reaches_the_real_sudo_a_fence_answers_every_call_by_nam
 
 
 def test_a_check_inside_a_suite_logs_its_sudo_only_to_its_own_watch_never_the_outer_one(tmp_path, monkeypatch):
-    """A check run inside a watched suite (a harness test under `ttp checks`, `ttp sandbox` under it) gets a
+    """A check run inside a watched suite (a harness test under `ttp checks`, another `ttp checks` under it) gets a
     wrapper and log of its own: the outer run's log stays empty, and the outer wrapper leaves its PATH."""
     from ttp import cli, sudowatch
     path, calls = _sudo_path(tmp_path)
