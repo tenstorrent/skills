@@ -48,10 +48,16 @@ def due(cfg: dict, state, model: str, provider) -> bool:
     return bool(getattr(provider, "after_answer", False)) and coordsession.compact_due(cfg, state, model, True)
 
 
+def running() -> bool:
+    """Whether an after-answer compaction, rather than only a cache refresh, is in flight."""
+    with cacherefresh._lock:
+        return bool(_live)
+
+
 def cancel_running() -> bool:
     """Stop the compaction under way, so a coordinator turn can resume the session now. It counts as a
     try that changed nothing: no failure is recorded and the next answer's due check compacts again.
-    Waits up to CANCEL_WAIT_S for its thread to let go of the session. True when one was stopped."""
+    Waits up to CANCEL_WAIT_S for its thread to let go of the session. True only once one has released it."""
     stopped = []
     with cacherefresh._lock:
         for h in _live.values():
@@ -60,9 +66,7 @@ def cancel_running() -> bool:
             if proc is not None and proc.poll() is None:
                 proc.kill()
             stopped.append(h)
-    for h in stopped:
-        h["done"].wait(CANCEL_WAIT_S)
-    return bool(stopped)
+    return bool(stopped) and all(h["done"].wait(CANCEL_WAIT_S) for h in stopped)
 
 
 def _run_compaction(h: dict, argv, prompt: str, cwd, env) -> subprocess.CompletedProcess:

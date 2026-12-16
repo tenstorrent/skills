@@ -1027,7 +1027,7 @@ def _hold_compaction_thread(monkeypatch):
     return held
 
 
-def _urg_compaction(env, monkeypatch, p, wakes, child="import time; time.sleep(60)"):
+def _urg_compaction(env, monkeypatch, p, wakes, child="import time; time.sleep(60)", record=None):
     """A session compaction after an answer under way in the background; its child defaults to sleeping
     until killed. Returns the list `compactturn._record` is called with."""
     import sys
@@ -1045,7 +1045,7 @@ def _urg_compaction(env, monkeypatch, p, wakes, child="import time; time.sleep(6
     monkeypatch.setattr(cacherefresh, "replay_spec", lambda *a, **k: spec)
     monkeypatch.setattr(cacherefresh, "_session_base", lambda *a, **k: 0)
     monkeypatch.setattr(cacherefresh, "_refresh_env", lambda cfg, e: dict(os.environ))
-    monkeypatch.setattr(compactturn, "_record", lambda *a, **k: recorded.append(a[2]))
+    monkeypatch.setattr(compactturn, "_record", record or (lambda *a, **k: recorded.append(a[2])))
     lines = []
     assert compactturn.start(p, p.config(), lines.append, run_dir, wake=lambda: wakes.append(time.time()))
     assert cacherefresh.in_flight(), lines
@@ -1075,7 +1075,7 @@ def test_urgent_a_compaction_finishing_as_it_is_cancelled_records_its_boundary(e
     deadline = time.monotonic() + 5
     while cacherefresh.in_flight() and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert cancelled == [True]
+    assert len(cancelled) == 1
     assert recorded == [True], "the successful boundary was discarded by its concurrent cancellation"
     assert wakes and not cacherefresh.in_flight()
 
@@ -1110,7 +1110,7 @@ def test_urgent_a_compaction_cancelled_before_its_child_starts_spawns_none(env, 
     monkeypatch.setattr(compactturn.subprocess, "Popen", no_child)
     wakes = []
     recorded = _urg_compaction(env, monkeypatch, p, wakes)
-    assert compactturn.cancel_running()
+    compactturn.cancel_running()
     held[0].target()
     assert recorded == [] and not cacherefresh.in_flight() and wakes
 
@@ -1126,7 +1126,7 @@ def test_urgent_a_compaction_cancelled_before_its_child_is_published_kills_it(en
     def spawn_then_cancel(*args, **kwargs):
         proc = real_popen(*args, **kwargs)
         children.append(proc)
-        assert compactturn.cancel_running()
+        compactturn.cancel_running()
         return proc
 
     monkeypatch.setattr(compactturn.subprocess, "Popen", spawn_then_cancel)
@@ -1134,6 +1134,45 @@ def test_urgent_a_compaction_cancelled_before_its_child_is_published_kills_it(en
     held[0].target()
     assert len(children) == 1 and children[0].poll() is not None
     assert recorded == [] and not cacherefresh.in_flight()
+
+
+def test_urgent_a_cache_refresh_is_not_cancelled_as_a_compaction(env, monkeypatch):
+    from ttp import cacherefresh, compactturn, msgurgent
+    p = _urgent_project(env)
+    now = time.time()
+    mid = _urg_inbound(p, "urgent: the live stream is down", ts=now)
+    monkeypatch.setitem(cacherefresh._inflight, "a-cache-refresh", now)
+    cancelled = []
+    monkeypatch.setattr(compactturn, "cancel_running", lambda: cancelled.append(True) or True)
+    rec = {"mid": mid, "ts": now}
+    assert msgurgent.reach(p, rec, msgurgent.config(p.config()), now) == "next"
+    assert not cancelled and not p.db.kv(msgurgent.CUT_KV)
+
+
+def test_urgent_cancellation_does_not_report_success_before_a_compaction_is_recorded(env, monkeypatch):
+    from ttp import cacherefresh, compactturn
+    p = _urgent_project(env)
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(compactturn, "CANCEL_WAIT_S", 0.01)
+
+    def blocking_record(*args):
+        entered.set()
+        assert release.wait(5)
+        recorded.append(args[2])
+
+    child = ('import json; print(json.dumps({"type": "system", "subtype": "compact_boundary", '
+             '"compact_metadata": {"post_tokens": 12}}))')
+    recorded = _urg_compaction(env, monkeypatch, p, [], child=child, record=blocking_record)
+    assert entered.wait(5)
+    try:
+        assert not compactturn.cancel_running(), "cancellation reported success while recording still held the session"
+        assert cacherefresh.in_flight()
+    finally:
+        release.set()
+    deadline = time.monotonic() + 5
+    while cacherefresh.in_flight() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert recorded == [True] and not cacherefresh.in_flight()
 
 
 def test_urgent_message_cancels_a_running_compaction_and_its_turn_starts_in_the_same_pass(env, monkeypatch):
