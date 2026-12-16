@@ -541,7 +541,7 @@ def _slurm(command, segments, cfg, cwd, env) -> str | None:
         return None
     from . import glmguard, hook
     command = glmguard.literal_view(command, cwd, env) or command
-    # the hook already passes the literal view; this pass serves the other callers (glmenv, deviceplan, coordtools)
+    # the hook already passes the literal view; this pass serves the other callers (glmenv, deviceplan)
     segments = hook._all_segments(hook._split(command)[0])
     own = _scancel_callers(command)
     calls = list(_slurm_calls(segments, cwd))
