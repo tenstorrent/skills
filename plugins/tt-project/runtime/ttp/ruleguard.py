@@ -552,7 +552,7 @@ def _nested_texts(segments, assigned, env, prefix=()):
     unescaped = lambda text: re.sub(r"\\([$`])", r"\1", text)
     for argv in segments:
         words = hook._strip_prefix(argv)
-        kept = (assigned.get(tuple(words)) or [env])[0]   # only the job id differs: a query still needs PATH
+        kept = (assigned.get(tuple(words)) or [{}])[0]   # a shell nested in another's text: its env is unknown
         run_env = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"} | {k: v for k, v in kept.items() if k == "SLURM_JOB_ID"}
         if body := hook._shell_body(words):
             yield unescaped(body), run_env, prefix
@@ -584,6 +584,10 @@ def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash
                 return ("slurm_nodes (guards.slurm): a Slurm call behind two ssh hops runs on a host whose queue "
                         "cannot be checked, so the call is refused; run it from one hop")
             continue
+        if any(re.match(r"\$(?:\(|$)|`", s[0]) for s in hook._all_segments(text)) and \
+                re.search(rf"\b(?:{'|'.join(SLURM_PROGS)})\b", text):
+            return ("slurm_nodes (guards.slurm): a command built from a command substitution names a Slurm program, "
+                    "so what runs cannot be checked and the call is refused; write the Slurm call out")
         for body in bodies:
             if why := _slurm(shlex.join([*prefix, body]) if prefix else body, _segments, cfg, cwd, text_env):
                 return why

@@ -389,11 +389,16 @@ def test_slurm_nodes_checks_substitutions_in_the_text_handed_to_a_shell_or_ssh(r
     assert "-p 22 login" in (rule_home.fake / "ssh.log").read_text()   # the remote text's call is checked on its host
     assert "two ssh hops" in _rg_deny("ssh login \"ssh other 'echo \\\"\\$(srun -p mine hostname)\\\"'\"", rule_home.work)
     assert "two ssh hops" in _rg_deny("ssh login 'ssh other srun -p mine hostname'", rule_home.work)
-    for cmd in ("bash -c 'echo \"$(whoami)\"'", "ssh login 'echo `date`'", "ssh login 'ssh other hostname'"):
+    for cmd in ("eval \"$(echo srun -p mine hostname)\"", "bash -c \"$(printf 'srun -p mine hostname')\"",
+                "$(echo srun) -p mine hostname", "`echo srun` -p mine hostname"):   # what runs cannot be read
+        assert "command substitution" in _rg_deny(cmd, rule_home.work), cmd
+    for cmd in ("bash -c 'echo \"$(whoami)\"'", "ssh login 'echo `date`'", "ssh login 'ssh other hostname'",
+                "bash -c 'squeue -u $(whoami)'", "$(command -v python3) -c 'print(1)'"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     monkeypatch.setenv("SLURM_JOB_ID", "4412")
     assert _rg_deny("bash -c 'echo \"$(srun -p mine hostname)\"'", rule_home.work) is None   # the inherited job: a step
     assert "node3" in _rg_deny("ssh login 'echo \"$(srun -p mine hostname)\"'", rule_home.work)   # a local allocation says nothing of login
+    assert "node3" in _rg_deny("bash -c 'env -i bash -c \"echo \\\"\\$(srun -p mine hostname)\\\"\"'", rule_home.work)   # a nested shell's env is unknown
     for cmd in ("env -i bash -c 'echo \"$(srun -p mine hostname)\"'", "sudo bash -c 'echo `srun -p mine hostname`'",
                 "unset SLURM_JOB_ID; bash -c 'echo \"$(srun -p mine hostname)\"'"):   # a cleared env starts a job
         assert "node3" in _rg_deny(cmd, rule_home.work), cmd
