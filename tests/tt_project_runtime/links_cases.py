@@ -632,3 +632,17 @@ def test_quoted_lines_and_code_fences_are_never_linked():
     assert out.startswith("> the box reported run #160 and task 1234\n```\nrun #160\n```\n"), out
     assert out.endswith("see [run #160](http://127.0.0.1:9/#run=160)"), out
     assert links.problems("> run #999 and task 9999", _RUN_CFG) == []
+
+
+def test_web_link_prints_a_record_page_with_the_daemon_down(env, monkeypatch, capsys):
+    """`ttp web NAME --link task N` is built from the settings and the database: no daemon answers, and
+    a record that does not exist gets no link."""
+    from ttp import cli, weblink
+    p = make(env)
+    p.set_config("links.web_base", "https://web.example/app")
+    monkeypatch.setattr(weblink, "verify", lambda *a: pytest.fail("the link asked the daemon"))
+    t = p.db.add_task("work", "do it", kind="work", tier="light", origin="coordinator")
+    cli.main(["web", "demo", "--link", "task", str(t)])
+    assert capsys.readouterr().out.strip() == f"https://web.example/app/#task={t}"
+    with pytest.raises(SystemExit):
+        cli.main(["web", "demo", "--link", "task", "99999"])

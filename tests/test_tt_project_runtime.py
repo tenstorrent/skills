@@ -30664,20 +30664,6 @@ def test_worker_web_reports_a_dead_daemon_and_never_restarts_it(env, monkeypatch
     assert e.value.code == weblink.UNVERIFIED and "restarts it" in out and "restarted" not in out, out
 
 
-def test_web_link_prints_a_record_page_with_the_daemon_down(env, monkeypatch, capsys):
-    """`ttp web NAME --link task N` is built from the settings and the database: no daemon answers, and
-    a record that does not exist gets no link."""
-    from ttp import cli, weblink
-    p = make(env)
-    p.set_config("links.web_base", "https://web.example/app")
-    monkeypatch.setattr(weblink, "verify", lambda *a: pytest.fail("the link asked the daemon"))
-    t = p.db.add_task("work", "do it", kind="work", tier="light", origin="coordinator")
-    cli.main(["web", "demo", "--link", "task", str(t)])
-    assert capsys.readouterr().out.strip() == f"https://web.example/app/#task={t}"
-    with pytest.raises(SystemExit):
-        cli.main(["web", "demo", "--link", "task", "99999"])
-
-
 def _remote(env, monkeypatch, tmp_path, connect_out):
     """A project on another machine: ssh is faked, the kept tunnel is installed for real (into a
     test home) with systemctl faked, and the web app it would reach is served here. The user said
