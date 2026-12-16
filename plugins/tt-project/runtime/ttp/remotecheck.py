@@ -183,13 +183,26 @@ def real_home_env() -> list[str]:
     return ["env", f"HOME={real}"]
 
 
+def _config_args(host: str) -> list[str]:
+    """`-F <file>` for a spill host whose entry names its own ssh config (checkspill.ssh_config_of), read in the
+    project this process runs in; [] for any other host or when that project cannot be read. SSH already
+    forbids agent forwarding and no option here accepts a new host key."""
+    from . import checkspill, project
+    try:
+        p = project.here()
+        path = checkspill.ssh_config_of(p.config() if p is not None else None, host)
+    except Exception:
+        return []
+    return ["-F", path] if path else []
+
+
 def _ssh(host: str, script: str, direct: bool = False, compress: bool = False, command: str = "") -> list[str]:
     # The login shell parses the command line: hand it one quoted word for sh, whatever that shell is.
     # compress: the tree copy (a plain tar, about 3x smaller compressed) on a slow link.
     # command: the whole remote command, instead of `sh -c <script>` (_ssh_fed's literal `sh -s`).
     # Every caller (checkspill's probe) takes this argv, so each ssh runs under the real HOME.
-    return [*real_home_env(), *SSH, *(DIRECT if direct else []), *(["-o", "Compression=yes"] if compress else []),
-            host, command or f"sh -c {shlex.quote(script)}"]
+    return [*real_home_env(), *SSH, *_config_args(host), *(DIRECT if direct else []),
+            *(["-o", "Compression=yes"] if compress else []), host, command or f"sh -c {shlex.quote(script)}"]
 
 
 FED_RUN = "}; exit"

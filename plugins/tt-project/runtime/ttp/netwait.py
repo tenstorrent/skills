@@ -263,9 +263,12 @@ def loopback(host: str) -> bool:
 
 
 def _ssh_config(alias: str, env: dict | None = None) -> dict:
-    """`ssh -G <alias>`: the options ssh would use for it ({} when ssh cannot say)."""
+    """`ssh -G <alias>`: the options ssh would use for it ({} when ssh cannot say), from the ssh config its spill
+    entry names when it has one (remotecheck._config_args)."""
+    from . import remotecheck
     try:
-        r = subprocess.run(["ssh", "-G", alias], env=env, capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["ssh", *remotecheck._config_args(alias), "-G", alias], env=env, capture_output=True,
+                           text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return {}
     if r.returncode != 0:

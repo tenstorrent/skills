@@ -315,13 +315,15 @@ def _device_holders(out: str) -> tuple[str, str]:
 
 LIMIT_KEYS = ("max_runs", "jobs")   # a host entry's own whole-number limits (entries_of): runs at once, test workers per run
 LOAD_LINE_KEY = "max_load"   # a host entry's own 1-minute load line (a number, not a count): _near's `line`
+SSH_CONFIG_KEY = "ssh_config"   # a host entry's own ssh config file, for a host the account's ssh config cannot reach
 
 
 def entries_of(v: Any) -> list:
     """A `delivery.checks_spill_hosts` (or checks.spill_hosts) value set by `ttp config`, normalized: a list (or
     a JSON-encoded list) of ssh aliases, each either a string or a table `{"host": "<alias>", "max_runs": N,
-    "jobs": N, "max_load": L}` giving that host its own limits (all optional; positive integers, and a positive
-    number for max_load; limits). ValueError for
+    "jobs": N, "max_load": L, "ssh_config": "<path>"}` giving that host its own limits (all optional; positive
+    integers, and a positive number for max_load) and the ssh config file every ssh to it reads (ssh_config_of;
+    an existing absolute file, or one under ~). ValueError for
     anything else: a scalar or a table is refused, never read as one host; so is an unknown key in an entry."""
     if isinstance(v, str) and v.strip().startswith("["):
         try:
@@ -335,7 +337,7 @@ def entries_of(v: Any) -> list:
     for x in v:
         if isinstance(x, dict):
             alias = x.get("host").strip() if isinstance(x.get("host"), str) else x.get("host")
-            extra = sorted(set(x) - {"host", *LIMIT_KEYS, LOAD_LINE_KEY})
+            extra = sorted(set(x) - {"host", *LIMIT_KEYS, LOAD_LINE_KEY, SSH_CONFIG_KEY})
             nums = [k for k in LIMIT_KEYS if k in x
                     and (isinstance(x[k], bool) or not isinstance(x[k], int) or x[k] < 1)]
             if LOAD_LINE_KEY in x:
@@ -348,10 +350,12 @@ def entries_of(v: Any) -> list:
                 bad.append(why)
             elif extra:
                 bad.append(f"{alias!r}: unknown key(s) {', '.join(map(repr, extra))} (allowed: host, "
-                           + ", ".join((*LIMIT_KEYS, LOAD_LINE_KEY)) + ")")
+                           + ", ".join((*LIMIT_KEYS, LOAD_LINE_KEY, SSH_CONFIG_KEY)) + ")")
+            elif SSH_CONFIG_KEY in x and not _config_file(x[SSH_CONFIG_KEY]):
+                bad.append(f"{alias!r}: {SSH_CONFIG_KEY} {x[SSH_CONFIG_KEY]!r} is not an existing absolute file path")
             elif nums:
                 bad.append(f"{alias!r}: {', '.join(nums)} must be a positive number (a whole number but max_load)")
-            entry = {"host": alias, **{k: x[k] for k in LIMIT_KEYS if k in x}}
+            entry = {"host": alias, **{k: x[k] for k in (*LIMIT_KEYS, SSH_CONFIG_KEY) if k in x}}
             if not bad and LOAD_LINE_KEY in x:
                 entry[LOAD_LINE_KEY] = max_load_of(x[LOAD_LINE_KEY])
             entry = alias if len(entry) == 1 else entry
@@ -367,16 +371,20 @@ def entries_of(v: Any) -> list:
     return out
 
 
+def _config_file(path: Any) -> str:
+    """`path` (a string, `~` expanded) when it is an existing absolute file, else ""."""
+    p = os.path.expanduser(path) if isinstance(path, str) else ""
+    return p if os.path.isabs(p) and os.path.isfile(p) else ""
+
+
 def hosts_of(v: Any) -> list[str]:
     """The ssh aliases of a spill-host list (entries_of), in order: the limits of a table entry left out."""
     return [e["host"] if isinstance(e, dict) else e for e in entries_of(v)]
 
 
-def limits(cfg: dict | None, alias: str) -> dict:
-    """A spill host's own limits, `{"max_runs": N, "jobs": N, "max_load": L}` or part of it, from the first entry naming it in
-    the project's list, else the account's pool; {} for a plain alias or a malformed list. max_runs: this
-    machine's checks running there at once, at most (pick: its claims, which every project here shares);
-    jobs: a run's test workers there, instead of the host's idle cores (workers); max_load: its load line (_near)."""
+def _entry(cfg: dict | None, alias: str) -> dict:
+    """The first table entry naming `alias` in the project's spill list, else the account's pool; {} for a plain
+    alias or a malformed list."""
     from . import project
     lists = [((cfg or {}).get("delivery") or {}).get(KEY) or [],
              (project.load_account_settings().get("checks") or {}).get("spill_hosts") or []]
@@ -384,12 +392,27 @@ def limits(cfg: dict | None, alias: str) -> dict:
         try:
             for e in entries_of(v):
                 if isinstance(e, dict) and e["host"] == alias:
-                    return {k: e[k] for k in (*LIMIT_KEYS, LOAD_LINE_KEY) if k in e}
+                    return e
                 if e == alias:
                     return {}
         except ValueError:
             continue
     return {}
+
+
+def limits(cfg: dict | None, alias: str) -> dict:
+    """A spill host's own limits, `{"max_runs": N, "jobs": N, "max_load": L}` or part of it, from its entry (_entry);
+    {} for a plain alias. max_runs: this machine's checks running there at once, at most (pick: its claims, which
+    every project here shares); jobs: a run's test workers there, instead of the host's idle cores (workers);
+    max_load: its load line (_near)."""
+    e = _entry(cfg, alias)
+    return {k: e[k] for k in (*LIMIT_KEYS, LOAD_LINE_KEY) if k in e}
+
+
+def ssh_config_of(cfg: dict | None, alias: str) -> str:
+    """The ssh config file spill host `alias`'s entry names (`~` expanded), else "": remotecheck._ssh reads it
+    with -F for every ssh to that host."""
+    return _config_file(_entry(cfg, alias).get(SSH_CONFIG_KEY))
 
 
 WINDOW_KEYS = ("host", "from", "until", "why")
