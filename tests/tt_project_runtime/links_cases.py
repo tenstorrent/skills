@@ -646,3 +646,13 @@ def test_web_link_prints_a_record_page_with_the_daemon_down(env, monkeypatch, ca
     assert capsys.readouterr().out.strip() == f"https://web.example/app/#task={t}"
     with pytest.raises(SystemExit):
         cli.main(["web", "demo", "--link", "task", "99999"])
+
+
+def test_web_link_without_a_web_address_dies_with_a_message(env, monkeypatch):
+    """No links.web_base and no web port: `ttp web NAME --link task N` exits through die, not a traceback."""
+    from ttp import cli, weblink
+    p = make(env)
+    monkeypatch.setattr(weblink, "page", lambda *a: None)
+    t = p.db.add_task("work", "do it", kind="work", tier="light", origin="coordinator")
+    with pytest.raises(SystemExit):
+        cli.main(["web", "demo", "--link", "task", str(t)])

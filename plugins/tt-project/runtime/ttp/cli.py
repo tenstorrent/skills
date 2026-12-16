@@ -3231,7 +3231,7 @@ def cmd_web(a) -> None:
     p, entry = resolve(a.name)
     if a.link and not (p and a.link[0] in ("task", "run") and a.link[1].isdigit()):
         die("--link takes task or run, then its number, of a project on this computer")
-    if p and a.link:
+    if a.link:
         from .links import record_link
         url = record_link(p, a.link[0], int(a.link[1]))
         if not url:
