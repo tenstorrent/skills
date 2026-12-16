@@ -7871,7 +7871,7 @@ class Daemon:
                         self.cfg, state, session.get("model") or "", compactturn.after_answer(self.cfg))):
                     log(self.p, f"coordinator run {r['id']}: compaction fault: {bad}")
             coordsession.save_state(db, state, now)
-            if ok and session.get("mode") in ("new", "resume") and (why := coordsession.stalled(
+            if ok and session.get("mode") in ("new", "resume") and (why := coordsession.stall_reason(
                     self.cfg, state, str(r.get("model") or ""), compactturn.after_answer(self.cfg))):
                 later = coordsession.retry_wait(state, now)
                 self.observe("daemon:coord-session",

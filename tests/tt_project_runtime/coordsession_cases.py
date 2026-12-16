@@ -1208,15 +1208,15 @@ def test_coordsession_a_failed_pair_of_tries_is_retried_after_a_growing_cooldown
     from ttp import coordsession as cs
     cfg, at, m = _cs_cfg(), 1000.0, "claude-x[1m]"
     st = _cs_state(base_tokens=30000, context_tokens=200000)
-    assert not cs.stalled(cfg, st, m, True)
+    assert not cs.stall_reason(cfg, st, m, True)
     st = cs.compacted_after(st, False, at)
     assert st["compact_fails"] == cs.AFTER_TRIES and st["compact_fails_at"] == at
-    assert "failed compaction tries" in cs.stalled(cfg, st, m, True)
+    assert "failed compaction tries" in cs.stall_reason(cfg, st, m, True)
     for grown in (300000, 600000, 925000):
         st["context_tokens"] = grown
         assert not cs.compact_due(cfg, st, m, True, at + cs.RETRY_COOLDOWN_S - 1), "inside the cooldown"
         assert cs.compact_due(cfg, st, m, True, at + cs.RETRY_COOLDOWN_S), "a third try after it"
-    assert "ceiling" in cs.stalled(cfg, st, m, True)
+    assert "ceiling" in cs.stall_reason(cfg, st, m, True)
     st = cs.compacted_after(st, False, at + 2 * cs.RETRY_COOLDOWN_S)
     later = at + 2 * cs.RETRY_COOLDOWN_S
     assert st["compact_fails"] == 2 * cs.AFTER_TRIES
@@ -1227,7 +1227,7 @@ def test_coordsession_a_failed_pair_of_tries_is_retried_after_a_growing_cooldown
     assert cs.retry_wait(st, later) == cs.RETRY_COOLDOWN_MAX_S, "capped"
     ok = cs.compacted_after(st, True, later, after=30000)
     assert "compact_fails_at" not in ok and "compact_fails" not in ok and not cs.retry_wait(ok, later)
-    assert not cs.stalled(cfg, ok, m, True)
+    assert not cs.stall_reason(cfg, ok, m, True)
 
 
 def test_coordsession_decide_never_compacts_before_the_answer_when_the_provider_compacts_after_it():

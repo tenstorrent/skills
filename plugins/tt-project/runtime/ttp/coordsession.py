@@ -122,7 +122,7 @@ LONG_REFUSED: set[str] = set()   # model ids whose "[1m]" form a failed wake was
 AFTER_TRIES = 2        # a compaction turn between wakes: one try and its one retry
 RETRY_COOLDOWN_S = 1800   # after a failed pair of tries: the wait before the next pair, doubled by each repeat
 RETRY_COOLDOWN_MAX_S = 7200
-STALL_CEILING_SHARE = 0.95   # of ceiling(): a session this large is not being kept down (stalled())
+STALL_CEILING_SHARE = 0.95   # of ceiling(): a session this large is not being kept down (stall_reason())
 FAIL_ALERT = 3        # failed resumes within an hour that raise an issue (the wakes still run as sessions)
 REJECT_AFTER = 3      # failed resumes of one session in a row, the agent doing no work in any, that start the next
 # A failed resume's error that says the provider rejected the session id (lost or expired on its side).
@@ -485,7 +485,7 @@ def compact_due(cfg: dict, state, model: str = "", after_answer: bool = False, n
     return as_float(st.get("context_tokens"), 0) >= limit(cfg, st, model, after_answer) or shrink_due(st)
 
 
-def stalled(cfg: dict, state, model: str = "", after_answer: bool = False) -> str:
+def stall_reason(cfg: dict, state, model: str = "", after_answer: bool = False) -> str:
     """Why a session is not being kept down, else "": over limit() with a failed compaction pair on
     record, or within STALL_CEILING_SHARE of ceiling() (the agent's own switch is next)."""
     st = state if isinstance(state, dict) else {}
