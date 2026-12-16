@@ -150,7 +150,7 @@ def _upkeep(argv: list[str], stdin: bytes) -> str:
     return ""
 
 
-def _issue(argv: list[str], stdin: bytes) -> str:
+def _issue_post(argv: list[str], stdin: bytes) -> str:
     """Why `gh issue create` (--title and a tagged body) or `gh issue edit <n>` (a title, or a tagged body) is
     refused, or "": no label, assignee, milestone, state or other flag."""
     create = argv[1] == "create"
@@ -540,7 +540,7 @@ def allowed(argv, stdin: bytes = b"", prefixes=()) -> str:
     if pair in (("pr", "edit"), ("pr", "close")):
         return _upkeep(argv, stdin)
     if pair in (("issue", "create"), ("issue", "edit")):
-        return _issue(argv, stdin)
+        return _issue_post(argv, stdin)
     if pair == ("repo", "fork"):
         return _fork(argv)[0]
     if pair == ("run", "rerun"):
