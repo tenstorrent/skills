@@ -736,17 +736,27 @@ TESTS_CMD = "tests_cmd"   # checks.tests_cmd: the pytest command `ttp checks --t
 TESTS_HINT = f" Or set checks.{TESTS_CMD} to the pytest command the named tests run with."
 
 
-def named_run(entries: list[str], cfg: dict | None):
+def _pytest_host(own: list) -> str:
+    """The host (`local` too) the project's pytest checks pin themselves to, when they all name the same one, else ""."""
+    from . import push
+    hosts = {getattr(c, "host", "") for c in own if push.pytest_runs(str(c)) or push.one_pytest_run(c)}
+    return hosts.pop() if len(hosts) == 1 else ""
+
+
+def named_run(entries: list[str], cfg: dict | None, host: str = ""):
     """The check `ttp checks --tests` runs `entries` with when no plain pytest check of the project can: the
     ids as arguments of checks.tests_cmd (a project whose wrapper or script checks give pytest an env of
     their own, PYTHONPATH and such, sets it), else of `python3 -m pytest`. Like every check it runs in the
     project's checks env (the pinned env's and the project venv's bin first on PATH), so its python3 is the
-    one a wrapper check's python3 resolves to."""
+    one a wrapper check's python3 resolves to. `host`: where the project's own pytest check runs, else the
+    default host of its checks."""
     from . import push
     cmd = ((cfg or {}).get("checks") or {}).get(TESTS_CMD) or ""
     cmd = (shlex.join(map(str, cmd)) if isinstance(cmd, list) else str(cmd)).strip() or "python3 -m pytest"
     c = push.Check(" ".join([cmd, *map(shlex.quote, entries)]))
     c.targeted = c.named = True   # a part of the suite: never a verified-through marker
+    c.scope = {"tests": len(entries), "of": len(entries)}   # priced as the targeted run it is (checklane.cost)
+    c.host = host
     return c
 
 
@@ -775,7 +785,7 @@ def narrow_to_entries(top: Path, head: str, own: list, entries: list[str], cfg: 
                                      {"tests": max(1, _weight(us, hit)), "of": max(1, _weight(us, us))}, mark))
     rest = [e for e in entries if e not in held]
     if rest and (((cfg or {}).get("checks") or {}).get(TESTS_CMD) or not got and not any(_args(str(c)) for c in own)):
-        return got + [named_run(rest, cfg)], ""
+        return got + [named_run(rest, cfg, _pytest_host(own))], ""
     spell = ("; name a test as <test file>::<test> where that file defines it, or <case file>::<test> "
              "(tests/<X>/<area>_cases.py) for one in a case file")
     if not got:
@@ -833,12 +843,7 @@ def _side_verdict(rc: int, sub: Path, since: float) -> str:
         rec = {}
     ran = (isinstance(rec, dict) and float(rec.get("ts") or 0) >= since and rec.get("passed") is (rc == 0)
            and not {"env_fault", "infra_fault", "killed", "held_by_pause"} & rec.keys())
-    return {0: "pass", 1: "fail"}[rc] if ran and rc in (0, 1) else _no_verdict(rc)
-
-
-def _no_verdict(rc) -> str:
-    """A compared side's verdict when its run gave none (exit `rc`)."""
-    return f"no verdict (exit {rc})"
+    return {0: "pass", 1: "fail"}[rc] if ran and rc in (0, 1) else f"no verdict (exit {rc})"
 
 
 SIDE_WAIT_S = 3600.0   # base_vs_head: how long one side's detached run may take when the project sets no finite checks limits
@@ -883,8 +888,8 @@ def _await_side(sub: Path, wait_s: float) -> int | str | None:
         time.sleep(SIDE_POLL_S)
 
 
-def _run_side(entry: str, tree: str, sub: Path, env: dict, wait_s: float) -> str:
-    """One side's verdict (_side_verdict), or "running" when its detached run is still going after `wait_s`. A side that
+def _run_side(entry: str, tree: str, sub: Path, env: dict, wait_s: float) -> tuple[str, int | str | None]:
+    """One side's (verdict (_side_verdict), exit code), or ("running", None) when its detached run is still going after `wait_s`. A side that
     exits 75 after starting detached (every host-wide checks slot busy) is waited for; any other 75 (a box a realtime
     stream holds) is no verdict."""
     from . import cli, detach
@@ -893,8 +898,8 @@ def _run_side(entry: str, tree: str, sub: Path, env: dict, wait_s: float) -> str
     rc: int | str | None = _sub_checks(entry, tree, sub, env)
     if rc == cli.UPGRADE_BUSY and ((sub / cli.CHECKS_PID).exists() or detach.pending(sub / cli.CHECKS_RC)):   # started, or queued for the daemon
         if (rc := _await_side(sub, wait_s)) is None:
-            return "running"
-    return _side_verdict(rc, sub, since)
+            return "running", None
+    return _side_verdict(rc, sub, since), rc
 
 
 def _running_side(run_dir: Path) -> Path | None:
@@ -904,14 +909,14 @@ def _running_side(run_dir: Path) -> Path | None:
                  if ((s / cli.CHECKS_PID).exists() or detach.pending(s / cli.CHECKS_RC)) and not _side_ended(s)), None)
 
 
-def _side_why(verdict: str, sub: Path) -> str:
-    """Why a compared side did not give the verdict a proof needs, from its checks.out: when its tests ran or were
-    refused (a fail, or no verdict with exit 1 or 2) its last --tests line (a refusal, or the hint to set
+def _side_why(rc: int | str | None, sub: Path) -> str:
+    """Why a compared side that exited `rc` did not give the verdict a proof needs, from its checks.out: when its tests ran or were
+    refused (exit 1 or 2) its last --tests line (a refusal, or the hint to set
     checks.tests_cmd), else (a busy slot, an infra fault) its last ttp line."""
     from . import cli
     out = sub / "checks.out"
     said = [x for x in (out.read_text(errors="replace") if out.exists() else "").splitlines() if x.startswith("ttp")]
-    ran = verdict in ("fail", _no_verdict(1), _no_verdict(cli.REFUSED_RC))
+    ran = rc in (1, cli.REFUSED_RC)
     return (([x for x in said if "--tests:" in x] if ran else []) or said or [""])[-1][:WHY_CHARS]
 
 
@@ -962,14 +967,14 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
                 sub.mkdir(parents=True, exist_ok=True)
                 env = {**os.environ, "TTP_RUN_DIR": str(sub),
                        "PYTHONPATH": os.pathsep.join(filter(None, [runtime, os.environ.get("PYTHONPATH", "")]))}
-                row[side] = _run_side(e, tree, sub, env, wait_s)
+                row[side], rc = _run_side(e, tree, sub, env, wait_s)
                 if row[side] == "running":
                     running = str(sub)
                     print(f"ttp checks: {e}: the {side} run is still going after {wait_s:g} s: not decided; "
                           f"retry_when: ttp checks --result {sub}", flush=True)
                     break
                 if row[side] not in ({"base": "fail", "head": "pass"}[side], "pass"):   # a base pass needs no why
-                    row[f"{side}_why"] = _side_why(row[side], sub)
+                    row[f"{side}_why"] = _side_why(rc, sub)
             if running:
                 break
             ok = row["base"] == "fail" and row["head"] == "pass"

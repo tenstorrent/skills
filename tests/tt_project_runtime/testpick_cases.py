@@ -1368,6 +1368,35 @@ def test_narrow_to_entries_runs_what_no_check_holds_through_checks_tests_cmd(tmp
     assert str(todo[1]) == "env X=1 python3 -m pytest tests/test_plugin_catalogue.py::test_cat"
 
 
+def test_the_named_run_is_priced_as_the_targeted_run_it_is(tmp_path):
+    from ttp import checklane, testpick
+    c = testpick.named_run(["tests/a.py", "tests/b.py::test_b"], None)
+    assert c.scope == {"tests": 2, "of": 2}
+    assert checklane.cost(None, "k", [c])["tests"] == 2
+
+
+def test_the_named_run_goes_to_the_host_the_projects_pytest_check_is_pinned_to(tmp_path):
+    from ttp import push, testpick
+    repo, _ = _pick_repo(tmp_path)
+    cfg = {"checks": {"tests_cmd": "python3 -m pytest"}}
+    pinned = [{"run": "python3 -m pytest -q tests/test_r.py", "host": "box-1"}, "ruff check ."]
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", push.with_host(push.check_list(pinned), "box-2"), ["tests/test_r.py"], cfg)
+    assert not why and todo[-1].named and push.remote_host(todo[-1]) == "box-1"
+    two = push.check_list([{"run": "python3 -m pytest tests/test_r.py", "host": "box-1"},
+                           {"run": "python3 -m pytest tests/test_plugin_catalogue.py", "host": "box-3"}])
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", push.with_host(two, "box-2"), ["tests/test_r.py"], cfg)
+    assert push.remote_host(push.with_host(todo[-1:], "box-2")[0]) == "box-2"   # no one pinned host: the project's checks host
+    mixed = push.check_list([{"run": "python3 -m pytest tests/test_r.py", "host": "box-1"}, "python3 -m pytest tests/test_plugin_catalogue.py"])
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", mixed, ["tests/test_r.py"], cfg)
+    assert push.remote_host(todo[-1]) != "box-1"   # one pytest check is pinned, another is not: the named run stays with the unpinned one
+    here = push.with_host(push.check_list([{"run": "python3 -m pytest -q tests/test_r.py", "host": "local"}]), "box-2")
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", here, ["tests/test_plugin_catalogue.py"], cfg)
+    assert push.remote_host(push.with_host(todo[-1:], "box-2")[0]) == ""   # pinned here: not moved to the checks host
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", push.with_host(push.check_list(pinned[:1]), "box-2"),
+                                           ["tests/test_r.py"], None)
+    assert why   # no named run without checks.tests_cmd while the check is a plain pytest run
+
+
 def test_a_checks_lock_the_checkout_ignores_is_read_live_not_from_the_commit(tmp_path, monkeypatch):
     """A lock in a harness folder the project's checkout ignores (the default lock too, where the harness sits in
     the checkout) is in no commit: the live file is used, in the checkout or else the project's root."""
@@ -1395,13 +1424,24 @@ def test_a_checks_lock_the_checkout_ignores_is_read_live_not_from_the_commit(tmp
         runnerenv.at_commit(cfg, wt, "HEAD", tmp_path / "out", root)
 
 
-@pytest.mark.parametrize("verdict,want", [("fail", "ttp checks: --tests: hint"), ("no verdict (exit 1)", "ttp checks: --tests: hint"),
-                                          ("no verdict (exit 2)", "ttp checks: --tests: hint"),
-                                          ("no verdict (exit 75)", "ttp checks: no slot")])
-def test_a_sides_why_is_its_tests_line_only_when_its_tests_ran_or_were_refused(tmp_path, verdict, want):
+@pytest.mark.parametrize("rc,want", [(1, "ttp checks: --tests: hint"), (2, "ttp checks: --tests: hint"),
+                                     (0, "ttp checks: no slot"), (75, "ttp checks: no slot"),
+                                     ("killed", "ttp checks: no slot")])
+def test_a_sides_why_is_its_tests_line_only_when_its_tests_ran_or_were_refused(tmp_path, rc, want):
     from ttp import testpick
     (tmp_path / "checks.out").write_text("ttp checks: start\nttp checks: --tests: hint\nE boom\nttp checks: no slot\n")
-    assert testpick._side_why(verdict, tmp_path) == want
+    assert testpick._side_why(rc, tmp_path) == want
+
+
+def test_a_sides_why_does_not_depend_on_its_verdict_wording(tmp_path, monkeypatch):
+    from ttp import testpick
+    monkeypatch.setattr(testpick, "_side_verdict", lambda rc, sub, since: "no result")
+    def sub_checks(*a):
+        (tmp_path / "checks.out").write_text("ttp checks: --tests: hint\nttp checks: busy\n")
+        return 1
+    monkeypatch.setattr(testpick, "_sub_checks", sub_checks)
+    verdict, rc = testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5)
+    assert verdict == "no result" and testpick._side_why(rc, tmp_path) == "ttp checks: --tests: hint"
 
 
 @pytest.mark.parametrize("rec,rc,want", [
@@ -1611,7 +1651,7 @@ def _fake_side(tmp_path, monkeypatch, runs):
 def test_a_side_that_hands_over_to_a_detached_run_is_waited_for_and_read_from_its_own_record(tmp_path, monkeypatch):
     from ttp import testpick
     calls = _fake_side(tmp_path, monkeypatch, [(75, {"passed": False}, True, 1)])
-    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == "fail" and calls == ["tests/t.py"]
+    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == ("fail", 1) and calls == ["tests/t.py"]
 
 
 def test_a_side_queued_for_the_daemon_is_waited_for_as_one_started(tmp_path, monkeypatch):
@@ -1623,20 +1663,20 @@ def test_a_side_queued_for_the_daemon_is_waited_for_as_one_started(tmp_path, mon
         rc.write_text("0\n")
         return not done
     monkeypatch.setattr(detach, "pending", pending)
-    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == "pass" and len(calls) == 1
+    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == ("pass", 0) and len(calls) == 1
 
 
 def test_a_side_still_running_after_the_wait_is_running_not_a_no_verdict(tmp_path, monkeypatch):
     from ttp import cli, testpick
     _fake_side(tmp_path, monkeypatch, [(75, None, True, None)])
     monkeypatch.setattr(cli, "_checks_report", lambda run_dir: 1)
-    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 0) == "running"
+    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 0) == ("running", None)
 
 
 def test_a_side_busy_with_no_detached_run_is_no_verdict_and_is_not_retried_at_once(tmp_path, monkeypatch):
     from ttp import testpick
     calls = _fake_side(tmp_path, monkeypatch, [(75, None, False, None)])
-    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == "no verdict (exit 75)" and len(calls) == 1
+    assert testpick._run_side("tests/t.py", "tree", tmp_path, {}, 5) == ("no verdict (exit 75)", 75) and len(calls) == 1
 
 
 def test_a_base_proof_started_while_an_earlier_side_still_runs_leaves_it_alone(tmp_path, monkeypatch, capsys):
