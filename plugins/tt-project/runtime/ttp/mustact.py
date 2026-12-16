@@ -31,8 +31,9 @@ URGENT_MSG_KIND = "urgent_msg_late"   # msgurgent.EVENT_KIND: an urgent message 
 MISSING_KIND = "missing_entry"   # missingentry.KIND: a guard or allowlist refused a step the user ordered
 STALE_GATE_KIND = "stale_gate"   # stalegates.KIND: a task or promise behind a gate that no longer truly blocks it
 LIVE_CONT_KIND = "live_continue_unqueued"   # unstarted.live_continues: a live order's `continue:` follow-up not queued
+OWN_SUITE_KIND = "own_suite_long"   # ownsuite.KIND: a code task's own detached pytest run past 30 min
 KINDS = (*obligations.MUST_ACT_KINDS, REWAKE_KIND, QUEUE_KIND, URGENT_MSG_KIND, MISSING_KIND, STALE_GATE_KIND,
-         LIVE_CONT_KIND)
+         LIVE_CONT_KIND, OWN_SUITE_KIND)
 KV = "must_act"                 # {"told": {fingerprint: at}}: the model-free updates already posted
 TOLD_KEPT = 200
 SECTION = "Must act now"
@@ -43,7 +44,8 @@ LATE = {obligations.PROMISE_KIND: "promise overdue", obligations.ORDER_KIND: "or
         QUEUE_KIND: "queue wait", URGENT_MSG_KIND: "urgent message unanswered",
         MISSING_KIND: "guard refused a user-ordered step",
         STALE_GATE_KIND: "stuck behind a gate that no longer blocks",
-        LIVE_CONT_KIND: "a live order's continue: follow-up is not queued"}
+        LIVE_CONT_KIND: "a live order's continue: follow-up is not queued",
+        OWN_SUITE_KIND: "a code task's own pytest run is long: pooled `ttp checks` is the way"}
 
 
 def item(ev) -> dict | None:
@@ -208,7 +210,7 @@ def _names(text, key: str) -> bool:
 def acted(it: dict, actions: list, applied) -> str | None:
     """How an applied action of the turn acted on must-act item `it`; None when none did."""
     key, chat, owners = it["key"], obligations._chat(it.get("chat")), set(it.get("tasks") or [])
-    queue = it.get("kind") in (QUEUE_KIND, MISSING_KIND, STALE_GATE_KIND)   # the fix is a setting change or naming the rule
+    queue = it.get("kind") in (QUEUE_KIND, MISSING_KIND, STALE_GATE_KIND, OWN_SUITE_KIND)   # the fix is a setting change or naming the rule
     for i in sorted(applied or ()):
         a = actions[i] if 0 <= i < len(actions) else None
         if not isinstance(a, dict):
@@ -226,7 +228,7 @@ def acted(it: dict, actions: list, applied) -> str | None:
         elif t == "noop" and any(_names(v, key) for v in a.values() if isinstance(v, str)):
             return f"noop names {key}"
         elif queue:   # any config change, or words naming the item (the rule that holds it)
-            if t == "config_set":
+            if t == "config_set" and it.get("kind") != OWN_SUITE_KIND:
                 return "config_set"
             if t in ("reply", "notify") and any(_names(v, key) for v in a.values() if isinstance(v, str)):
                 return f"{t} names {key}"
@@ -283,6 +285,10 @@ def settle(p, ids, actions, applied, now: float | None = None) -> list[tuple[str
         o = obligations.get(db, it["key"])
         if o and not obligations._open(o):
             continue   # closed meanwhile (kept, dropped): nothing is owed
+        if it.get("kind") == OWN_SUITE_KIND:   # the run ended meanwhile: nothing is owed
+            from . import ownsuite
+            if not ownsuite.live({"rc": it.get("rc")}):
+                continue
         if it.get("kind") == LIVE_CONT_KIND:   # dropped or taken up meanwhile: nothing is owed
             from . import unstarted
             fe = db.q("SELECT id, task, text, data FROM events WHERE id=?", (as_int(it.get("followup")),))

@@ -29,6 +29,9 @@
 - While you iterate, run only the tests your change affects (a file, `pytest -k`, `file::test`),
   never the full suite. Run `ttp checks`
   once at the end, committed, before the hand-off. A direct full-suite run is refused.
+  Never detach your own pytest suite run (`ttp detach -- pytest ...`): the pooled `ttp checks` queues it, shares
+  the host's cores and records it; your own run holds your slot and a host for nothing. A bench or device job
+  you detach stays as it is. The project flags a code task's own pytest job that runs past 30 minutes.
   Below the project root run pytest as `PYTHONPATH=$PWD python3 -m pytest --rootdir=. --confcutdir=.`.
 - Do the whole job in this change: every change the spec lists and the root cause. No unrelated rewrites.
 - Before the hand-off, try to break it (tt-project-harness self-check.md): tick each spec step;
