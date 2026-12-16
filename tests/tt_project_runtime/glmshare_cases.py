@@ -2049,7 +2049,7 @@ def test_the_alternate_judge_counts_no_publish_hand_back_nor_a_core_model_s_boun
         tids.append(tid)
     _gs_core_bounced(p, tids[-1], t0 + 3600 * 15, ("claude-sonnet-5-5",))
     v = glmshare.judge_quota(p, _GS_CFG, now)
-    assert (v["model"], v["state"], v["n"]) == ("alt-a", "ok", 4) and "bounce rate GLM 0 vs" in v["why"], v
+    assert (v["model"], v["state"], v["n"]) == ("alt-a", "ok", 4) and "bounce rate alternate alt-a 0 vs" in v["why"], v
     tasks, runs = p.db.tasks_by_ids(tids), glmshare._worker_runs(p.db, tids)
     q = glmshare.quality(p.db, _GS_CFG, tids, tasks, runs, {}, {}, set(), 1.0, now,
                          mine=lambda r: r["model"] == "alt-a", own_work=True)
