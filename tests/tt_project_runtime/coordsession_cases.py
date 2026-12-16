@@ -1267,16 +1267,6 @@ def test_coordsession_a_stall_alert_closes_when_the_session_is_well_so_a_later_s
     assert _cs_stall_alerts(p, key) == ("open", 2), "a later stall under the same key wakes again"
 
 
-def test_coordsession_a_successful_wake_closes_the_resume_failing_issue(env):
-    from ttp import coordsession as cs
-    p, d = _cs_stall_daemon(env, "claude")
-    key = "coord-session-resume-failing"
-    d.observe("daemon:coord-session", "resumes failed", "normal", whole=True, key=key)
-    assert _cs_stall_alerts(p, key) == ("open", 1)
-    d._coord_stall_alert({"model": "m"}, _cs_state(), time.time())
-    assert _cs_stall_alerts(p, key)[0] == "fixed"
-
-
 def test_coordsession_a_successful_wake_end_closes_the_resume_failing_issue_and_the_stall_alert(env, monkeypatch):
     from ttp import coordsession as cs
     from ttp.providers.base import RunUsage

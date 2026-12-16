@@ -1032,7 +1032,7 @@ def _hold_compaction_thread(monkeypatch):
 
 
 def _urg_compaction(env, monkeypatch, p, wakes, child="import time; time.sleep(60)",
-                    background=True, record=None, run=None):
+                    background=True, record=None, run=None, lines=None):
     """A session compaction after an answer under way: its turn is a child process running `child`,
     which defaults to sleeping until killed. Returns the list `compactturn._record` is called with."""
     import sys
@@ -1052,7 +1052,7 @@ def _urg_compaction(env, monkeypatch, p, wakes, child="import time; time.sleep(6
     monkeypatch.setattr(cacherefresh, "_session_base", lambda *a, **k: 0)
     monkeypatch.setattr(cacherefresh, "_refresh_env", lambda cfg, e: dict(os.environ))
     monkeypatch.setattr(compactturn, "_record", record or (lambda *a, **k: recorded.append(a[2])))
-    lines = []
+    lines = [] if lines is None else lines
     assert compactturn.start(p, p.config(), lines.append, run_dir, background=background, context_tokens=1000,
                              wake=lambda: wakes.append(time.time()))
     assert cacherefresh.in_flight() == background, lines
@@ -1329,15 +1329,23 @@ def test_urgent_a_cancelled_compaction_process_error_is_not_a_failed_try(env, mo
 def test_urgent_a_rollback_error_still_releases_the_compaction(env, monkeypatch):
     from ttp import cacherefresh, compactturn
     p = _urgent_project(env)
-    monkeypatch.setattr(compactturn, "_restore_session", lambda snapshot: (_ for _ in ()).throw(OSError("read-only transcript")))
+    restores = []
+
+    def failing_restore(snapshot):
+        restores.append(snapshot)
+        raise OSError("read-only transcript")
+
+    monkeypatch.setattr(compactturn, "_restore_session", failing_restore)
 
     def stopped(h, argv, *_args):
         h["cancelled"] = True
         return subprocess.CompletedProcess(argv, -9, b"", b"killed")
 
-    wakes = []
+    wakes, lines = [], []
     with pytest.raises(OSError, match="read-only transcript"):
-        _urg_compaction(env, monkeypatch, p, wakes, background=False, run=stopped)
+        _urg_compaction(env, monkeypatch, p, wakes, background=False, run=stopped, lines=lines)
+    assert len(restores) == 1, "a failing restore is not run again as a process error"
+    assert any("read-only transcript" in line for line in lines), lines
     assert wakes and not cacherefresh.in_flight()
     assert p.db.one("SELECT * FROM ledger WHERE source=?", (compactturn.SOURCE,)), "the spend is booked before the rollback"
 
