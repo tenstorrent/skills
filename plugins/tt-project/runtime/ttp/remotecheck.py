@@ -183,15 +183,15 @@ def real_home_env() -> list[str]:
     return ["env", f"HOME={real}"]
 
 
-def _config_args(host: str) -> list[str]:
+def _config_args(host: str, p=None) -> list[str]:
     """`-F <file>` for a spill host whose entry names its own ssh config (checkspill.ssh_config_of), read in the
     project this process runs in, with the options that file must not loosen: no agent forwarding, and only a
     host key already trusted (a config may say accept-new; the command line wins); [] for any other host or when
-    that project cannot be read. A named file that is no longer one only this user may write (moved or loosened
+    that project cannot be read. `p`: the project a caller knows (else project.here()). A named file that is no longer one only this user may write (moved or loosened
     since it was set; ssh would still read a loosened one) is not read at all, and that ssh connects nowhere."""
     from . import checkspill, project
     try:
-        p = project.here()
+        p = p or project.here()
         path = checkspill.ssh_config_of(p.config() if p is not None else None, host)
     except Exception:
         return []
@@ -200,12 +200,12 @@ def _config_args(host: str) -> list[str]:
     return ["-F", path, "-o", "ForwardAgent=no", "-o", "StrictHostKeyChecking=yes"] if path else []
 
 
-def _ssh(host: str, script: str, direct: bool = False, compress: bool = False, command: str = "") -> list[str]:
+def _ssh(host: str, script: str, direct: bool = False, compress: bool = False, command: str = "", p=None) -> list[str]:
     # The login shell parses the command line: hand it one quoted word for sh, whatever that shell is.
     # compress: the tree copy (a plain tar, about 3x smaller compressed) on a slow link.
     # command: the whole remote command, instead of `sh -c <script>` (_ssh_fed's literal `sh -s`).
     # Every caller (checkspill's probe) takes this argv, so each ssh runs under the real HOME.
-    return [*real_home_env(), *SSH, *_config_args(host), *(DIRECT if direct else []),
+    return [*real_home_env(), *SSH, *_config_args(host, p), *(DIRECT if direct else []),
             *(["-o", "Compression=yes"] if compress else []), host, command or f"sh -c {shlex.quote(script)}"]
 
 

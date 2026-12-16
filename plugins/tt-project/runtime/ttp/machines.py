@@ -610,8 +610,10 @@ def ssh_hostname(alias: str) -> str:
     """The host `ssh -G` resolves `alias` to (no connection; `alias` itself when it cannot say)."""
     if not re.fullmatch(r"[A-Za-z0-9._-]+", alias):
         return alias
+    from . import remotecheck
     try:
-        r = subprocess.run(["ssh", "-G", alias], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        r = subprocess.run(["ssh", *remotecheck._config_args(alias), "-G", alias], capture_output=True, text=True,
+                           timeout=10, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return alias
     m = re.search(r"^hostname\s+(\S+)\s*$", r.stdout, re.M | re.I) if r.returncode == 0 else None
@@ -643,13 +645,14 @@ def route_problem(alias: str, hostname: str | None = None, timeout: float = SSH_
     """Why ssh has no route to `alias` as this machine is set up (module doc), else "" (also when it
     cannot say, or `alias` or its `hostname` names this machine). Read-only: `ssh -G` prints the config
     ssh would use and never connects. TTP_TEST_NO_SSH_CHECK=1 (the test suite) skips it."""
+    from . import remotecheck
     here = local_names()
     if os.environ.get("TTP_TEST_NO_SSH_CHECK") == "1" or not ALIAS_RE.fullmatch(alias or "") \
             or alias.lower() in here or str(hostname or "").strip().lower() in here:
         return ""
     try:
-        r = subprocess.run(["ssh", "-G", alias], capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL)
+        r = subprocess.run(["ssh", *remotecheck._config_args(alias), "-G", alias], capture_output=True, text=True,
+                           timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return ""
     if r.returncode != 0:

@@ -9316,3 +9316,79 @@ def test_wrapper_recovery_cannot_clear_a_fact_refreshed_during_its_lock(env, tmp
     finally:
         refreshed.set()
         clear.join(10)
+
+
+def _spill_conf(tmp_path, p):
+    """A trusted temp ssh config named by the project's spill entry for `own-b`; the account's pool names another."""
+    from ttp import checkspill, project
+    conf, pool = tmp_path / "ssh_config", tmp_path / "ssh_config_pool"
+    for f in (conf, pool):
+        f.write_text("Host *\n")
+        f.chmod(0o600)
+    p.set_config("delivery.checks_spill_hosts", ["plain-a", {"host": "own-b", "ssh_config": str(conf)}])
+    project.set_account_setting(checkspill.ACCOUNT_KEY, [{"host": "pool-c", "ssh_config": str(pool)}])
+    return conf, pool
+
+
+def test_a_spill_hosts_ssh_config_is_a_protected_path_whatever_the_rules_switch_says(env, tmp_path, monkeypatch):
+    """A run may not write the file every ssh to a spill host reads, named by the project's list or the account's
+    pool, even with protected_paths off; reading it and writing a file it does not name stay free."""
+    from ttp import pathguard
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
+    conf, pool = _spill_conf(tmp_path, p)
+    other = tmp_path / "ssh_config_other"
+    other.write_text("Host *\n")
+
+    def why(path, cfg):
+        return pathguard.refusal({"tool_name": "Bash", "tool_input": {"command": f"echo x > {path}"}}, cfg=cfg)
+
+    for cfg in (p.config(), {**p.config(), "guards": {"off": ["protected_paths"]}}):
+        assert why(conf, cfg) and why(pool, cfg)
+        assert why(other, cfg) is None
+    assert pathguard.refusal({"tool_name": "Bash", "tool_input": {"command": f"cat {conf}"}}, cfg=p.config()) is None
+    p.set_config("delivery.checks_spill_hosts", ["plain-a"])
+    assert why(conf, p.config()) is None and why(pool, p.config())
+
+
+def test_ssh_g_reads_in_machines_and_netwait_use_the_spill_hosts_ssh_config(env, tmp_path, monkeypatch):
+    """`ssh -G` for a spill host with its own ssh config (the machines-list hostname and route checks, netwait's
+    answers) carries the same `-F <file>` the spill ssh does; a plain alias keeps a bare `ssh -G`."""
+    import types
+    from ttp import machines, netwait, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
+    conf, pool = _spill_conf(tmp_path, p)
+    seen: list[list[str]] = []
+    out = types.SimpleNamespace(returncode=0, stdout="hostname real-b\n", stderr="")
+    monkeypatch.setattr(machines.subprocess, "run", lambda argv, **kw: seen.append(argv) or out)
+    monkeypatch.delenv("TTP_TEST_NO_SSH_CHECK", raising=False)
+    monkeypatch.setattr(machines, "local_names", lambda: set())
+    monkeypatch.setattr(machines, "_resolves", lambda name, timeout: True)
+    for alias in ("own-b", "plain-a"):
+        assert machines.ssh_hostname(alias) == "real-b"
+        machines.route_problem(alias)
+    assert seen[0] == seen[1] == ["ssh", *remotecheck._config_args("own-b"), "-G", "own-b"]
+    assert seen[0][1:3] == ["-F", str(conf)]
+    assert seen[2] == seen[3] == ["ssh", "-G", "plain-a"]
+    monkeypatch.setattr(netwait.subprocess, "run", lambda argv, **kw: seen.append(argv) or out)
+    assert netwait._ssh_config("own-b")["hostname"] == "real-b" and seen[-1][1:3] == ["-F", str(conf)]
+
+
+def test_a_caller_that_knows_the_project_gives_it_to_the_ssh_config_lookup(env, tmp_path, monkeypatch):
+    """Run outside any project, `-F` is found only when the caller names the project: remotecheck._ssh, netwait's
+    `ssh -G` and the spill tunnel check (which `ttp` runs for a project it was handed) all take it."""
+    import types
+    from ttp import netwait, remotecheck, spillhealth
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
+    conf, pool = _spill_conf(tmp_path, p)
+    away = tmp_path / "away"
+    away.mkdir()
+    monkeypatch.chdir(away)
+    monkeypatch.delenv("TTP_PROJECT", raising=False)
+    assert remotecheck._config_args("own-b") == []
+    assert remotecheck._config_args("own-b", p)[:2] == ["-F", str(conf)]
+    assert remotecheck._ssh("own-b", "true", p=p).count("-F") == 1 and "-F" not in remotecheck._ssh("own-b", "true")
+    seen: list[list[str]] = []
+    monkeypatch.setattr(netwait.subprocess, "run", lambda argv, **kw: seen.append(argv) or types.SimpleNamespace(
+        returncode=0, stdout="hostname 127.0.0.1\n"))
+    assert spillhealth.tunnel("own-b", "ssh failed", p) and "-F" in seen[-1]
+    assert spillhealth._loopback("own-b", "x") and "-F" not in seen[-1]

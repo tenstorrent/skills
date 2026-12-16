@@ -105,9 +105,9 @@ def script(wrap: list[str], build: bool = True) -> str:
             + "exit $rc\n")
 
 
-def check(host: str, wrap: list[str], build: bool = True) -> dict:
+def check(host: str, wrap: list[str], build: bool = True, p=None) -> dict:
     """One probe of `host`: {state: ok|fail|busy, why}; `build` false: the pinned env must be there already."""
-    argv = remotecheck._ssh(host, script(wrap, build))
+    argv = remotecheck._ssh(host, script(wrap, build), p=p)
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=PROBE_TIMEOUT_S)
     except subprocess.TimeoutExpired:
@@ -135,7 +135,7 @@ def stale_result(host: str, wrap: list[str], build: bool, now: float) -> bool:
     return now - float(r.get("at") or 0) >= wait
 
 
-def probe(targets: list[tuple[str, list[str], bool]], now: float | None = None) -> None:
+def probe(targets: list[tuple[str, list[str], bool]], now: float | None = None, p=None) -> None:
     """Probe each (host, wrap, build) that is due; a host another daemon is probing is left to it. Runs in a
     thread: it writes only the shared result files."""
     for host, wrap, build in targets:
@@ -151,7 +151,7 @@ def probe(targets: list[tuple[str, list[str], bool]], now: float | None = None) 
                 continue
             if not stale_result(host, wrap, build, now_):
                 continue
-            before, res = read(host, wrap, build), check(host, wrap, build)
+            before, res = read(host, wrap, build), check(host, wrap, build, p)
             n = int(before.get("fails") or 0)
             fails = n + 1 if res["state"] == "fail" else 0 if res["state"] == "ok" and before.get("state") == "ok" else n
             project.durable_write(f, json.dumps({**res, "at": now_, "fails": fails}))
@@ -169,25 +169,25 @@ def cycle(p, cfg: dict | None, tg: list[tuple[str, list[str], bool]], box: dict)
     strike), keep the hosts it let go in box["go"] (the daemon applies only to those), probe them."""
     now = time.time()   # one stamp for every host, so a slow hook or probe never pushes a later host past the next cycle
     box["go"] = frozenset(h for h, _, _ in tg if not checkspill.pre_check(p, cfg, h))
-    probe([t for t in tg if t[0] in box["go"]], now)
+    probe([t for t in tg if t[0] in box["go"]], now, p)
 
 
-def _loopback(host: str, why: str) -> bool:
+def _loopback(host: str, why: str, p=None) -> bool:
     """Whether `host` is reached through a forwarded loopback route: its failure names one, or `ssh -G` (no
     connection) resolves its HostName to one."""
     if re.search(r"Connection to (?:127(?:\.\d{1,3}){3}|::1|localhost) port", why, re.I):
         return True
-    return netwait.loopback(netwait._ssh_config(host).get("hostname", ""))
+    return netwait.loopback(netwait._ssh_config(host, p=p).get("hostname", ""))
 
 
-def tunnel(host: str, why: str) -> bool:
+def tunnel(host: str, why: str, p=None) -> bool:
     """`host` failed to connect (a timeout, refusal or reset, a banner wait, a bare ssh failure or no
     answer) through a loopback route: the workstation tunnel dropped, which heals itself, so it goes out
     quietly (the one tunnel event covers it). A banner timeout still classifies here through _CONNECT;
     apply() words that case through netwait.banner_silent instead of calling it a dropped tunnel."""
     down = why.strip() == "ssh failed" or why.startswith("ssh gave no answer") \
         or why.startswith("ssh failed") and bool(_CONNECT.search(why))
-    return down and _loopback(host, why)
+    return down and _loopback(host, why, p)
 
 
 def _told(db, fp: str, now: float) -> bool:
@@ -210,7 +210,7 @@ def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None)
         hosts = checkspill._strikes(p.db)["hosts"]
         failing = {h: r for h, r in failing.items() if ((hosts.get(h) or {}).get("off") or {}).get("kind") == KIND}
     else:
-        tun = {h for h, r in failing.items() if tunnel(h, r.get("why", ""))}   # ssh -G here, outside the tx
+        tun = {h for h, r in failing.items() if tunnel(h, r.get("why", ""), p)}   # ssh -G here, outside the tx
         with p.db.tx():
             was = p.db.kv(BRIDGE_KV) or {}
             # Every one accepted its connection and sent no ssh banner: the forward works, so the tunnel is not blamed.

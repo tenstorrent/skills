@@ -162,12 +162,15 @@ LEAK_WHY = ("a ttp message must not carry a credential: a command substitution i
 
 
 def paths(cfg: dict | None = None) -> list[str]:
-    """The protected list: the defaults, then the account's and the project's guards.protected_paths."""
+    """The protected list: the defaults, the spill hosts' ssh configs, then the account's and the project's
+    guards.protected_paths."""
     from .project import load_account_settings
     out = list(DEFAULT_PATHS)
     if cfg is None:
         from .aitag import project_config
         cfg = project_config()
+    from . import checkspill
+    out += checkspill.config_paths(cfg)   # a spill host's ssh config runs on every ssh to it: the rule's switch leaves it
     from .ruleguard import off
     if "protected_paths" in off(cfg or {}):   # the user turned the project's rule off: the credential folders stay
         return out
