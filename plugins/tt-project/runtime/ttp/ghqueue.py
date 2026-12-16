@@ -672,7 +672,7 @@ def _older_bridge(sent: list[str], data: bytes, got: dict) -> str:
             f"new release, then retry (this host runs {__version__})\n")
 
 
-def _call(v: dict) -> str:
+def _call_words(v: dict) -> str:
     """The first words of a queued call's argv, as a done record names it."""
     return " ".join(str(a) for a in (v.get("argv") or [])[:3])
 
@@ -739,7 +739,7 @@ def take(home=None, now: float | None = None) -> list[dict]:
             continue
         if f.suffix == ".taken" and (v := _load(f) or {}).get("write"):   # it may have posted: never sent twice
             _write(d / f"{f.stem}.done", {"rc": 1, "write": True, "stdout": "", "at": now, "task": str(v.get("task") or ""),
-                   "call": _call(v), "stderr":
+                   "call": _call_words(v), "stderr":
                    "the workstation took this gh write but sent no answer; it was not sent again (it may have posted)"})
             f.unlink(missing_ok=True)
             continue
@@ -780,7 +780,7 @@ def put(results, home=None) -> int:
         done = {"rc": rc if isinstance(rc, int) else 1, "write": bool(v.get("write")),
                 "stdout": str(r.get("stdout") or "")[:OUT_MAX], "stderr": str(r.get("stderr") or "")[:OUT_MAX],
                 "at": time.time(), "bridge_version": str(r.get("version") or "")[:40],
-                "task": str(v.get("task") or ""), "call": _call(v)}
+                "task": str(v.get("task") or ""), "call": _call_words(v)}
         tip = r.get("tip")
         argv = v.get("argv") if isinstance(v.get("argv"), list) and v.get("argv") else [""]
         if argv[0] == PUBLISH and len(argv) == 4 and done["rc"] == 0 and r.get("pushed") == argv[3]:
