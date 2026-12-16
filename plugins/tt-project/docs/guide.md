@@ -5127,8 +5127,11 @@ Workers can read Slack links you paste, using your Slack connector if you have o
   - A dead agent behind a live-looking link recovers too. Every 30 s the session asks its forwarded
     agent and the link's agent for their keys (`ssh-add -l`; exit 2 or a failed exchange is dead).
     A link whose agent is dead while the session's answers is relinked at once; the session's own
-    agent failing twice in a row (within about a minute) ends the session, which reconnects after
-    5 s, then 20 s and 60 s, and then leaves the restart to the supervisor. On the box, the daemon checks
+    agent failing twice in a row is logged once with `ssh-add`'s exit code (never keys or paths) and
+    again when it answers, and `ttp bridge status` shows the agent down meanwhile. The session and its
+    reverse forwards stay up: they do not need the agent, so ending the session would only drop them.
+    The relay backs its own checks off (up to 5 min) while the agent keeps failing. The session still
+    ends and redials when ssh itself fails (keepalive) or a forward fails. On the box, the daemon checks
     each link the bridge registered about once a minute (ssh's own `IdentityAgent none` and
     `SSH_AUTH_SOCK` values are no link). One that stops answering shows at once as a low status
     line in the web app and status, never in a chat; still down after
