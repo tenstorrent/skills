@@ -10900,16 +10900,19 @@ class Daemon:
                 return
             took = schedrun.timeout_note(self.p.state, name, payload.get("command") or "", errors) \
                 if s["kind"] == "command" else ""
-            builtin = s["kind"] == "watcher"   # a built-in watcher: no command a worker could run by hand
-            what = (f"Its builtin: {payload.get('builtin') or name}" if builtin   # the runner's own pick
+            kind = s["kind"]   # a watcher or llm schedule has no command a worker could run by hand
+            what = (f"Its builtin: {payload.get('builtin') or name}" if kind == "watcher"   # the runner's own pick
+                    else f"Its prompt: {payload.get('prompt') or '(none)'}" if kind == "llm"
                     else f"Its command: {payload.get('command') or payload.get('prompt') or '(none)'}")
-            how = (f"the builtin watcher's own code or config, or what it needs. It has no command to run "
-                   f"by hand (`ttp schedules run` refuses a watcher schedule): after the fix, wait for its "
-                   f"next automatic run, at most its {s['every_s']} s period away (a switched-off schedule "
-                   "runs none: re-enable it first), and read the receipt the daemon records: `ttp schedules "
-                   f"{self.p.name} show {name}` prints its state.last_run and state.last_status, and a "
-                   "last_status the daemon counts as failing (one starting with `error`) is a failed run."
-                   if builtin else
+            how = (("the builtin watcher's own code or config, or what it needs. " if kind == "watcher"
+                    else "the prompt it runs, or what it needs. ")
+                   + f"It has no command to run by hand (`ttp schedules run` refuses a {kind} schedule): "
+                   f"after the fix, wait for its next automatic run, at most its {s['every_s']} s period "
+                   "away (a switched-off schedule runs none: re-enable it first), and read the receipt the "
+                   f"daemon records: `ttp schedules {self.p.name} show {name}` prints its state.last_run and "
+                   "state.last_status, and a last_status the daemon counts as failing (one starting with "
+                   "`error`) is a failed run."
+                   if kind != "command" else
                    "the command's own script or config, or what it needs. Run the command once by hand to "
                    "show it now passes.")
             spec = (f"Schedule `{name}` ({s['kind']}, every {s['every_s']} s) failed twice in a row and is "

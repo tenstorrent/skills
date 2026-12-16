@@ -1195,6 +1195,22 @@ def test_a_builtin_watcher_schedules_fix_task_names_a_route_the_cli_supports(env
     assert state["last_status"] == err and state["last_run"], buf.getvalue()
 
 
+def test_an_llm_schedules_fix_task_names_the_route_the_cli_supports(env):
+    """An llm schedule has no command either: `ttp schedules run` refuses it, so its fix task's spec names
+    the wait for its next automatic run and the receipt `ttp schedules show` reads, never a hand run."""
+    from ttp import daemon as dm, schedule as sched
+    p = make(env)
+    err = "error: the prompt run failed"
+    sched.upsert(p.db, "digest", "llm", "1h", payload={"prompt": "Summarise the day."})
+    p.db.x("UPDATE schedules SET last_run=?, last_status=? WHERE name=?", (time.time() - 60, err, "digest"))
+    dm.Daemon(p.base)._schedule_ran(dict(p.db.one("SELECT * FROM schedules WHERE name=?", ("digest",))), err, None)
+    spec = p.db.one("SELECT spec FROM tasks WHERE labels LIKE ?", ("%schedule_fix:digest%",))["spec"]
+    assert "Run the command once by hand" not in spec and "Its command:" not in spec, spec
+    assert "Its prompt: Summarise the day." in spec, spec
+    assert "wait for its next automatic run" in spec and "3600 s period" in spec, spec
+    assert f"ttp schedules {p.name} show digest" in spec and "state.last_status" in spec, spec
+
+
 def test_a_forged_run_now_request_runs_only_a_command_schedule_from_the_config(env, tmp_path):
     """The daemon checks the request itself: a name not in the config or an llm schedule is answered with
     the refusal; a command in the request is never read."""
