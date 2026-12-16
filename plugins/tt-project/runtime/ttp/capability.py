@@ -1,16 +1,20 @@
 """A pinned model that cannot take an input type its task carries (`capability_mismatch`).
 
-The chat bridge replaces an image block it cannot pass on with `[image omitted]` (chatbridge._text)
-and counts it in its stats (`omitted`); a provider's own error can say an input type is not supported.
-A run that ends without a done hand-off after such a marker, on a task whose model the user pinned,
-fails the same way on every rerun: the daemon blocks the task without spending an attempt and raises
-one event naming the task, the pinned model and the missing input type. The pin stays as the user set it.
+Two ways to know, neither naming a model or an input type itself:
+- a declaration: `runner.model_inputs` maps a model to the input types it accepts, and a task spec's
+  `needs_input: <type>[, <type>]` line names what the task carries. A pinned model that declares its types
+  without one the task needs is not dispatched (`lacks`). A model with no entry is unknown, and unknown
+  never blocks.
+- a marker: a failed run whose provider error says an input type is `[<type> omitted]` or not supported
+  (`missing_input`), on a model the user pinned, fails the same way on every rerun.
+Either way the task is blocked without spending an attempt and one coordinator event names the task, the
+pinned model and the missing input type; the pin stays as the user set it.
 """
 from __future__ import annotations
 
 import re
 
-KEY = "omitted_input"   # usage.extra: the input type the run's marker names
+KEY = "omitted_input"   # usage.extra: the input type the run's error names
 CLASS = "capability_mismatch"
 _TYPE = r"(?P<{}>[a-z][a-z0-9_-]{{1,23}})"
 _BRACKET = re.compile(r"\[" + _TYPE.format("a") + r"(?: input)? omitted\]", re.I)
@@ -18,24 +22,58 @@ _SAID = re.compile(r"\b(?:" + _TYPE.format("b") + r" input (?:is |are )?(?:omitt
                    r"|(?:does not|doesn't|cannot|can't|do not) (?:support|accept|take) " + _TYPE.format("c")
                    + r" input)\b", re.I)
 _NOT_TYPES = {"it", "this", "that", "the", "any", "such", "model", "request", "tool", "tools", "text", "more"}
+_NEEDS = re.compile(r"^[ \t]*(?:[-*][ \t]+)?needs_input:[ \t]*(.+)$", re.I | re.M)
 
 
-def missing_input(*texts: str, omitted: dict | None = None) -> str:
-    """The input type (lower case, e.g. `image`) a marker says the model did not get, else "". `omitted`: the
-    bridge's counts by type (stats()["omitted"]); `texts`: a run's error and last message."""
-    for kind, n in sorted((omitted or {}).items()):
-        if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0:
-            return str(kind).lower()
-    for text in texts:
-        for rx in (_BRACKET, _SAID):
-            for m in rx.finditer(text or ""):
-                kind = next((g for g in m.groupdict().values() if g), "").lower()
-                if kind and kind not in _NOT_TYPES:
-                    return kind
+def missing_input(error: str) -> str:
+    """The input type (lower case) a provider's error says the model did not get, else ""."""
+    for rx in (_BRACKET, _SAID):
+        for m in rx.finditer(error or ""):
+            kind = next((g for g in m.groupdict().values() if g), "").lower()
+            if kind and kind not in _NOT_TYPES:
+                return kind
+    return ""
+
+
+def needs_input(spec: str | None) -> list[str]:
+    """The input types a spec's `needs_input:` lines name (lower case, in order, once each)."""
+    out: list[str] = []
+    for line in _NEEDS.findall(spec or ""):
+        for kind in re.split(r"[,\s]+", line.strip().rstrip(".").lower()):
+            if kind and kind not in out:
+                out.append(kind)
+    return out
+
+
+def declared(cfg: dict, model: str) -> set[str] | None:
+    """The input types `runner.model_inputs` lists for `model`; None when it lists none (unknown)."""
+    types = ((cfg.get("runner") or {}).get("model_inputs") or {}).get(model)
+    return {str(t).lower() for t in types} if isinstance(types, (list, tuple)) and types else None
+
+
+def lacks(cfg: dict, task: dict) -> str:
+    """The first input type a pinned task needs that its pinned model's declaration leaves out, else ""."""
+    model = str(task.get("model") or "")
+    have = declared(cfg, model) if model else None
+    return next((t for t in needs_input(task.get("spec")) if have is not None and t not in have), "")
+
+
+def problem(value) -> str:
+    """Why `runner.model_inputs` is not a map of model to a list of input type names, else ""."""
+    if value in (None, {}):
+        return ""
+    if not isinstance(value, dict) or not all(
+            isinstance(k, str) and isinstance(v, list) and all(isinstance(t, str) and t for t in v)
+            for k, v in value.items()):
+        return "give each model a list of the input types it accepts, e.g. {\"model-name\": [\"image\"]}"
     return ""
 
 
 def blocked_text(model: str, kind: str) -> str:
     """The block's reason: the pinned model and the missing input type (the event adds the task)."""
-    return (f"{CLASS}: pinned model {model} did not take {kind} input; the pin is kept and the task is not "
-            f"re-dispatched to it")
+    return (f"{CLASS}: pinned model {model} does not take {kind} input; the pin is kept and the task is not "
+            f"dispatched to it")
+
+
+def remedy(kind: str) -> str:
+    return f"Choose a model that takes {kind} input (task_update) or drop the {kind} input, then requeue it."

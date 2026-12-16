@@ -7040,8 +7040,7 @@ class Daemon:
                 log(p, f"run {r['id']}: credential change observation failed\n" + traceback.format_exc())
         prov = get_provider(r["provider"]).use(r["model"] or "", (self.cfg.get("pricing") or {}).get(r["provider"]))
         usage = prov.parse(run_dir / "output.jsonl", run_dir / "stderr.log")
-        if missing := capability.missing_input(usage.error, usage.final_text,
-                                               omitted=(exit_info.get("bridge") or {}).get("omitted")):
+        if missing := capability.missing_input(usage.error):
             usage.extra[capability.KEY] = missing   # a pinned model's missing input type (_finish_worker)
         if quota := float((exit_info.get("bridge") or {}).get("quota_until") or 0):
             # The endpoint's token quota is used up (chatbridge.quota_until): the provider's limit pause
@@ -8671,6 +8670,16 @@ class Daemon:
         if got and got["run"] == r.get("id") and new == got["status"]:
             result.update(got["fields"])
 
+    def _capability_block(self, task: dict, missing: str, extra: dict | None = None) -> None:
+        """Block `task` as capability_mismatch (capability.py): its pinned model lacks input type `missing`."""
+        why = capability.blocked_text(str(task["model"]), missing)[:500]
+        with self.p.db.tx():
+            self.p.db.update_task(task["id"], status="blocked", blocked_reason=why, result=dump_result(
+                {"status": "blocked", "summary": why, **(extra or {}), "failure_class": capability.CLASS,
+                 "missing_input": missing}))
+            alerts.raise_blocked(self.p.db, task, why, f"#{task['id']} {task['title']} → blocked: {why}. "
+                                 + capability.remedy(missing))
+
     def _finish_worker(self, r: dict, usage, status: str, run_dir: Path, ended: str | None = None,
                        rebooted: bool = False, slept: bool = False, handoff: dict | None = None,
                        orderly: bool = False, refused: str = "", push_verified: bool = False,
@@ -8843,20 +8852,12 @@ class Daemon:
                      (time.time(), f"task:{task['id']}", "task_blocked", "normal",
                       f"#{task['id']} {task['title']} → blocked: {why}. {remedy}", "queued", task["id"]))
             return
-        if (missing := usage.extra.get(capability.KEY)) and str(task.get("model") or "") and status != "killed" \
-                and not (isinstance(result, dict) and result.get("status") in ("done", "waiting", "needs_review")):
-            # A run on a model the user pinned ended without a hand-off that stands, after a marker that the model
-            # did not get an input type its task carries: a rerun on the same pin fails the same way. Blocked
-            # with no attempt spent and one event for the coordinator; the pin is the user's and stays.
-            why = capability.blocked_text(str(task["model"]), missing)[:500]
-            with db.tx():
-                db.update_task(task["id"], status="blocked", blocked_reason=why,
-                               result=dump_result({"status": "blocked", "summary": why, **size_record,
-                                                   "failure_class": capability.CLASS, "missing_input": missing}))
-                db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
-                     (time.time(), f"task:{task['id']}", "task_blocked", "normal",
-                      f"#{task['id']} {task['title']} → blocked: {why}. Choose a model that takes {missing} input "
-                      f"(task_update) or drop the {missing} input, then requeue it.", "queued", task["id"]))
+        if (missing := usage.extra.get(capability.KEY)) and str(task.get("model") or "") \
+                and status in ("failed", "request_error", "ok") and not (isinstance(result, dict) and result.get("status")):
+            # A run on a model the user pinned ended with no hand-off, its provider's error saying the model did
+            # not get an input type: a rerun on the same pin fails the same way. Blocked with no attempt spent
+            # and one event for the coordinator; the pin is the user's and stays.
+            self._capability_block(task, missing, size_record)
             return
         if status == "failed" and _resume_never_started(json.loads(r["note"] or "{}"), usage) and not handoff:
             # The lost run's session could not be continued after all: nothing ran, so the task starts
@@ -14655,6 +14656,11 @@ class Daemon:
             if why := dispatchguard.refusal(db, task):   # ended since the read, or done again and again
                 log(self.p, f"task {task['id']} not dispatched: {why}")
                 dispatchguard.refuse(db, task["id"], why)   # still queued: back to done, on record
+                fate[task["id"]] = "other"
+                continue
+            if missing := capability.lacks(self.cfg, task):   # the model's declared inputs leave out what it needs
+                log(self.p, f"task {task['id']} not dispatched: its pinned model lacks {missing} input")
+                self._capability_block(task, missing)
                 fate[task["id"]] = "other"
                 continue
             if why := batchrun.close_landed(self.p, task):   # a requeued batch member that landed since

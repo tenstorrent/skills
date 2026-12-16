@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .devq import fsync_dir
-from . import coordsession, gitlocks, slop, statcache
+from . import capability, coordsession, gitlocks, slop, statcache
 from .db import DB
 
 FOLDER = "tt-project"                     # lives at the root of the user's project, ignored by it
@@ -717,7 +717,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # workstations (a Mac is one); other platforms never. off (the default): never held; the user keeps
     # the machine awake themselves as needed.
     # pin_verify: strict refuses an explicit task model/effort pin that cannot be verified before a turn.
-    "runner": {"nice": 10, "prevent_idle_sleep": "off", "pin_verify": "lenient"},
+    # model_inputs: model -> the input types it accepts (e.g. {"model-name": ["image"]}); a pinned task whose
+    # spec has a `needs_input: <type>` line the pinned model's list leaves out is blocked, not dispatched
+    # (capability.py). A model without an entry is unknown and never blocks.
+    "runner": {"nice": 10, "prevent_idle_sleep": "off", "pin_verify": "lenient", "model_inputs": {}},
     # One limit on concurrent workers across all projects on this machine (machinecap.py), cut only when
     # the machine is truly short: sustained low CPU idle, memory pressure or swapping, a call with low
     # CPU idle, heat. worker_limit: auto (on for laptops and workstations: macOS or a battery present;
@@ -1707,6 +1710,8 @@ def config_problems(raw: dict, root: Path | None = None, fetch: bool = False) ->
     v = (raw.get("runner") or {}).get("pin_verify") if isinstance(raw.get("runner"), dict) else None
     if v is not None and v not in ("strict", "lenient"):
         out.append(f"runner.pin_verify: {v!r} is not strict or lenient")
+    if isinstance(raw.get("runner"), dict) and (why := capability.problem(raw["runner"].get("model_inputs"))):
+        out.append(f"runner.model_inputs: {why}")
     return out
 
 def max_workers_problem(v: Any) -> str:

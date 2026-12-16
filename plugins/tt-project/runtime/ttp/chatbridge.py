@@ -734,9 +734,8 @@ def price_ok(row) -> bool:
             and all(isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0 for x in row))
 
 
-def _text(content, omitted: dict | None = None) -> str:
-    """The text of a Messages content field (a string or a list of blocks); other blocks dropped. An image
-    becomes `[image omitted]`, counted in `omitted` (the bridge's stats)."""
+def _text(content) -> str:
+    """The text of a Messages content field (a string or a list of blocks); other blocks dropped."""
     if isinstance(content, str):
         return content
     out = []
@@ -745,8 +744,6 @@ def _text(content, omitted: dict | None = None) -> str:
             out.append(str(b.get("text") or ""))
         elif isinstance(b, dict) and b.get("type") == "image":
             out.append("[image omitted]")
-            if omitted is not None:
-                omitted["image"] = omitted.get("image", 0) + 1
     return "\n".join(out)
 
 
@@ -825,12 +822,11 @@ class Spill:
             return {"arm": self.arm, **self.n}
 
 
-def to_chat(body: dict, model: str, cap: int = 0, think: dict | None = None, spill: Spill | None = None,
-            omitted: dict | None = None) -> dict:
+def to_chat(body: dict, model: str, cap: int = 0, think: dict | None = None, spill: Spill | None = None) -> dict:
     """A Chat Completions request for a Messages request, sent to `model`. Only `cap`, the user's own
     max_tokens setting, is sent: the client's max_tokens is dropped, so a reasoning model is never cut off.
     With `think` (thinking_of), assistant turns carry their thinking blocks' text (keep_reasoning); with
-    `spill`, long tool results are cut (Spill); `omitted` counts the images a tool result lost, by type."""
+    `spill`, long tool results are cut (Spill)."""
     msgs: list[dict] = []
     system = _text(body.get("system") or "")
     if system:
@@ -858,7 +854,7 @@ def to_chat(body: dict, model: str, cap: int = 0, think: dict | None = None, spi
         for b in blocks:
             kind = b.get("type")
             if kind == "tool_result":
-                out = _text(b.get("content") or "", omitted)
+                out = _text(b.get("content") or "")
                 if spill:
                     out = spill.apply(b.get("tool_use_id"), out)
                 msgs.append({"role": "tool", "tool_call_id": b.get("tool_use_id"),
@@ -1309,7 +1305,6 @@ class Bridge:
         self.emission_guard = bool(emission_guard)   # mend unparsed tool arguments (repair_args)
         self.loop_guard, self._nudged = bool(loop_guard), {}   # the loop guard; each call it nudged: failures then
         self.loop = {"nudges": 0, "stops": 0, "bounce": ""}   # stats()["loop"]
-        self.omitted: dict = {}   # input blocks the request conversion dropped, by type (stats()["omitted"])
         self.vendor = list(vendor or [])   # the vendor-default levers on (vendor_levers), for stats()
         # The agent's own call timeout (API_TIMEOUT_MS); the bridge waits upstream at least as long.
         self.client_timeout_ms, self.attribution_header = int(client_timeout_ms or 0), bool(attribution_header)
@@ -1557,8 +1552,7 @@ class Bridge:
                    if any(v for k, v in self.bad.items() if k != "junk_hits") else {}),
                 **({"vendor": list(self.vendor)} if self.vendor else {}),
                 **({"spill": self.spill.export()} if self.spill else {}),
-                **({"loop": dict(self.loop)} if self.loop["nudges"] or self.loop["stops"] else {}),
-                **({"omitted": dict(self.omitted)} if self.omitted else {})}
+                **({"loop": dict(self.loop)} if self.loop["nudges"] or self.loop["stops"] else {})}
 
     def server_wait_s(self) -> float:
         """The time spent waiting on the server so far (in-flight calls included): the cell limit does not count it."""
@@ -2053,7 +2047,7 @@ class Bridge:
             return
         got = self._send(h, lambda used: self._streamed(
             to_chat(stable_start(body) if used in self.stable_start else body, used, self._cap(used), self.thinking,
-                    self.spill, self.omitted), body), not body.get("stream"))
+                    self.spill), body), not body.get("stream"))
         if got is None:
             return
         resp, req = got
