@@ -1732,10 +1732,11 @@ def test_two_base_proofs_in_one_run_folder_keep_their_own_trees_and_records(tmp_
     repo, _ = _pick_repo(tmp_path)
     run = tmp_path / "run"
     entry = ["tests/test_r.py::test_foo"]
-    trees, inner = [], []
+    trees, inner, started = [], [], []
 
     def side(e, tree, sub, env):
-        if not inner:   # the first proof is mid-run when the second starts and ends
+        if not started:   # the first proof is mid-run when the second starts and ends
+            started.append(1)
             inner.append(testpick.base_vs_head(str(repo), "HEAD", "HEAD", entry, run))
         trees.append((Path(tree).is_dir(), sub.parent))
         return 1
