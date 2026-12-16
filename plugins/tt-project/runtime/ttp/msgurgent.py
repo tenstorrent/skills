@@ -525,7 +525,7 @@ def _free_session(db, c: dict, now: float) -> str:
     an update meanwhile. It is cancelled (compactturn.cancel_running), at most once per `cut_window_s` like a turn
     cut, so the next turn starts now; its answer's due check compacts again."""
     from . import compactturn
-    if compactturn.running() and now - float(db.kv(CUT_KV, 0) or 0) >= float(c["cut_window_s"]):
+    if compactturn.compaction_running() and now - float(db.kv(CUT_KV, 0) or 0) >= float(c["cut_window_s"]):
         if compactturn.cancel_running():
             db.set_kv(CUT_KV, now)
     return "next"

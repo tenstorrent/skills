@@ -48,7 +48,7 @@ def due(cfg: dict, state, model: str, provider) -> bool:
     return bool(getattr(provider, "after_answer", False)) and coordsession.compact_due(cfg, state, model, True)
 
 
-def running() -> bool:
+def compaction_running() -> bool:
     """Whether an after-answer compaction, rather than only a cache refresh, is in flight."""
     with cacherefresh._lock:
         return bool(_live)
