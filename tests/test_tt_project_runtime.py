@@ -30658,10 +30658,26 @@ def test_worker_web_reports_a_dead_daemon_and_never_restarts_it(env, monkeypatch
     monkeypatch.setattr(service, "installed", lambda p: {"kind": "systemd", "watchdog": True})
     monkeypatch.setattr(service, "restart_service", lambda q: pytest.fail("a worker's read restarted the daemon"))
     monkeypatch.setenv("TTP_RUN_DIR", "/tmp/a-worker-run")
+    monkeypatch.delenv("TTP_ROLE", raising=False)
     with pytest.raises(SystemExit) as e:
         cli.main(["web", "demo"])
     out = capsys.readouterr().out
     assert e.value.code == weblink.UNVERIFIED and "restarts it" in out and "restarted" not in out, out
+
+
+def test_coordinator_web_still_restarts_a_dead_daemon(env, monkeypatch):
+    """A coordinator run also has TTP_RUN_DIR set; its `ttp web` keeps healing the daemon."""
+    from ttp import service, weblink
+    p = make(env)
+    p.set_config("web.port", _unused_port())
+    monkeypatch.setattr(weblink, "_sleep", lambda s: None)
+    monkeypatch.setattr(service, "installed", lambda p: {"kind": "systemd", "watchdog": True})
+    restarted = []
+    monkeypatch.setattr(service, "restart_service", lambda q: restarted.append(q.name) or "restarted")
+    monkeypatch.setenv("TTP_RUN_DIR", "/tmp/a-coordinator-run")
+    monkeypatch.setenv("TTP_ROLE", "coordinator")
+    weblink.local(p, weblink.link(p))
+    assert restarted == ["demo"]
 
 
 def _remote(env, monkeypatch, tmp_path, connect_out):

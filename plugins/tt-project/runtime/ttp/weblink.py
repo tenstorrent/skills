@@ -158,12 +158,15 @@ def local(p, url: str | None, repair: bool = True) -> tuple[str, int]:
     """(line, exit code) for a project on this machine. The daemon serves the web app: when nothing
     answers and a service keeps the daemon, restart it and check again. A daemon with no service
     (`ttp stop`, --no-service) is left stopped: starting it would start spending. A worker run
-    (`project.in_run`) only reports: restarting the shared daemon is the coordinator's or the user's."""
+    (a run that is not the coordinator's) only reports: restarting the shared daemon is the
+    coordinator's or the user's. That includes a worker's `ttp new`, which leaves the new project's
+    daemon down until its owner starts it."""
     from . import service
+    from .coordtools import coordinator_run
     from .project import in_run
     kind, why = verify(url, p.name) if url else ("down", "the daemon has not opened its web app")
     tried: list[str] = []
-    worker = in_run()
+    worker = in_run() and not coordinator_run()
     if kind == "down" and repair and not worker and service.installed(p):
         tried.append(f"restarted the daemon ({service.restart_service(p)})")
         url = link(p) or url   # a daemon with no port set picks a new one
