@@ -169,7 +169,7 @@ def test_a_remote_check_recreates_run_scratch_removed_during_staging(tmp_path, g
     if guarded:
         env[pyaudit.POLICY_ENV] = policy
     rc, said = _rc_run(tmp_path, repo, "test -d \"$TMPDIR\"", TMPDIR=str(scratch),
-                       FAKE_SSH_RM_LOCAL_TMP=str(scratch), **env)
+                       FAKE_SSH_RM_LOCAL_TMP=str(run), **env)
     assert rc == 0, said
     assert scratch.is_dir() and "Traceback" not in said, said
 
@@ -182,10 +182,27 @@ def test_run_scratch_survives_a_guard_scratch_lookup_error(tmp_path, monkeypatch
     scratch = run / "tmp"
     monkeypatch.setenv(pyaudit.POLICY_ENV, json.dumps({"glm": {"run_dir": str(run)}}))
     monkeypatch.setenv("TMPDIR", str(scratch))
-    monkeypatch.setattr(glmguard, "scratch_env", lambda _run: (_ for _ in ()).throw(OSError("lookup failed")))
+    monkeypatch.setattr(glmguard, "scratch_env", lambda *a: (_ for _ in ()).throw(OSError("lookup failed")))
     monkeypatch.setattr(remotecheck.tempfile, "tempdir", None)
     assert remotecheck.guarded_tmp() == str(scratch)
     assert scratch.is_dir() and remotecheck.tempfile.tempdir == str(scratch)
+
+
+def test_managed_check_scratch_wins_over_guard_run_scratch(tmp_path, monkeypatch):
+    """A managed check allocation keeps its own scratch when a guard policy also names the run."""
+    from ttp import pyaudit, remotecheck
+    run = tmp_path / "run"
+    run.mkdir()
+    output = tmp_path / "check-reports" / "allocation"
+    managed = tmp_path / "check-runs" / "allocation" / "checks-tmp"
+    managed.mkdir(parents=True)
+    monkeypatch.setenv("TTP_CHECKS_TMP_FD", "1")
+    monkeypatch.setenv("TTP_CHECK_OUTPUT_DIR", str(output))
+    monkeypatch.setenv("TMPDIR", str(run / "tmp"))
+    monkeypatch.setenv(pyaudit.POLICY_ENV, json.dumps({"glm": {"run_dir": str(run)}}))
+    monkeypatch.setattr(remotecheck.tempfile, "tempdir", None)
+    assert remotecheck.guarded_tmp() == str(managed)
+    assert remotecheck.tempfile.tempdir == str(managed)
 
 
 def test_a_remote_check_runs_on_a_git_checkout_of_exactly_head_and_cleans_up(tmp_path):
@@ -7703,7 +7720,7 @@ def test_a_spill_harness_fault_is_never_the_hosts_or_the_changes_test_failure(
     def stopped(*a, **k):
         raise remotecheck._Stop()
     monkeypatch.setattr(remotecheck, "_attempt", stopped)
-    assert remotecheck.main(["--host", "check-host-a", "--", "true"]) == 143
+    assert remotecheck.main(["--host", "check-host-a", "--", "true"]) == remotecheck.STOP_RC
     cfg = {"delivery": {"checks_spill_hosts": ["check-host-a", "check-host-b"], "checks_remote_only": True}}
     cfg_p = SimpleNamespace(config=lambda: cfg)
     head, tail = (SimpleNamespace(host="check-host-a"), False, True, False), (None, [], "check-host-b:fail")
@@ -7713,6 +7730,23 @@ def test_a_spill_harness_fault_is_never_the_hosts_or_the_changes_test_failure(
     plain.write_text(f"ttp remote check: sending x\nFAILED t.py::t - {remotecheck.GUARD_REFUSED}\n")
     assert cli._spill_fail_verdict(*head, 1, *tail, str(plain), 0, str(repo), cfg_p) == ["check-host-b", "check-host-a"]
     assert cli._spill_fail_verdict(*head, remotecheck.FAULT_RC, *tail, str(log), 0, str(repo), cfg_p) == []
+
+
+def test_a_cleanup_exception_after_a_remote_pass_is_a_local_harness_fault(
+        tmp_path, monkeypatch, capsys):
+    """A local cleanup error after a remote pass is a harness fault, not a remote test verdict."""
+    from ttp import orphanchecks, remotecheck
+    bin_, remote = _rc_fake_ssh(tmp_path)
+    repo = _rc_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_REMOTE_TMP", str(remote))
+    monkeypatch.setattr(orphanchecks, "reap_script",
+                        lambda *a: (_ for _ in ()).throw(RuntimeError("local cleanup failed")))
+    assert remotecheck.main(["--host", "check-host-a", "--", "true"]) == remotecheck.FAULT_RC
+    said = capsys.readouterr()
+    assert remotecheck.HARNESS_FAULT in said.out + said.err
+    assert "RuntimeError: local cleanup failed" in said.out + said.err
 
 
 def test_a_guarded_runs_spill_check_makes_its_temp_files_in_the_runs_own_scratch(env, cred_home, tmp_path):

@@ -61,6 +61,7 @@ from . import remoteload, sshagent, tailnet
 
 FAULT_RC = 75
 STOP_RC = 143
+FAULT_TEXT_MAX = 300
 GUARD_REFUSED = "the run's guard refused a command before it started"
 HARNESS_FAULT = "the checks' own spill code failed"
 # A failure line of a timing-sensitive test (a timeout, a deadline, an elapsed-time assert): such a failure on
@@ -641,16 +642,23 @@ def _stop(_sig, _frame) -> None:
 
 def guarded_tmp() -> str:
     """The check's configured scratch folder, recreated if removed, or "" when none is configured."""
-    from . import glmguard, pyaudit
+    from . import checkdirs, glmguard, pyaudit
     scratch = tempfile.tempdir or next((os.environ.get(k, "") for k in ("TMPDIR", "TMP", "TEMP")
                                         if os.environ.get(k)), "")
     try:
-        run_dir = json.loads(os.environ.get(pyaudit.POLICY_ENV) or "{}")["glm"]["run_dir"]
-        scratch = glmguard.scratch_env(run_dir)["TMPDIR"]
-    except (ValueError, KeyError, TypeError, OSError):
-        pass
+        managed = checkdirs.scratch(dict(os.environ))
+    except OSError:
+        managed = None
+    if managed:
+        scratch = managed
+    else:
+        try:
+            run_dir = json.loads(os.environ.get(pyaudit.POLICY_ENV) or "{}")["glm"]["run_dir"]
+            scratch = glmguard.scratch_env(run_dir, os.environ)["TMPDIR"]
+        except (ValueError, KeyError, TypeError, OSError):
+            pass
     if scratch:
-        Path(scratch).mkdir(exist_ok=True)
+        checkdirs.writable(scratch, create=True)
         tempfile.tempdir = scratch
     return scratch
 
@@ -719,8 +727,8 @@ def main(args: list[str]) -> int:
             return STOP_RC
         except Exception as e:   # staging or cleanup here failed; the remote command's own exit is returned above
             if isinstance(e, PermissionError) and str(e).startswith("tt-project guard:"):
-                return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:300]}")
-            return _fault(host, f"{HARNESS_FAULT} ({type(e).__name__}: {str(e)[:300]})")
+                return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:FAULT_TEXT_MAX]}")
+            return _fault(host, f"{HARNESS_FAULT} ({type(e).__name__}: {str(e)[:FAULT_TEXT_MAX]})")
         if not why:
             return rc
     return _fault(host, f"{why}; ssh's shared connection refused a session ({MUX_REFUSED}) on each of "
