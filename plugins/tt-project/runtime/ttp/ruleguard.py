@@ -547,9 +547,10 @@ def _nested_texts(segments, assigned, env, prefix=()):
     """(text, env, ssh prefix) for each string a call hands to sh -c, eval or ssh, under the env that call runs with;
     ssh's text, and the shells in it, run on its host under no local allocation, and text behind a second ssh hop
     has prefix None (its host cannot be queried). A word keeps its `\$` and `\`` from a double-quoted string, which
-    the next shell reads as a bare expansion: they are unescaped here."""
+    the next shell reads as a bare expansion, but a single-quoted word keeps them as written: both forms are
+    returned."""
     from . import hook
-    unescaped = lambda text: re.sub(r"\\([$`])", r"\1", text)
+    forms = lambda text: dict.fromkeys([text, re.sub(r"\\([$`])", r"\1", text)])
     stripped = [hook._strip_prefix(argv) for argv in segments]
     for words in stripped:
         calls = assigned.get(tuple(words), [])
@@ -557,13 +558,14 @@ def _nested_texts(segments, assigned, env, prefix=()):
         run_env = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"} | \
             ({"SLURM_JOB_ID": calls[0]["SLURM_JOB_ID"]} if all(e.get("SLURM_JOB_ID") for e in calls) else {})
         if body := hook._shell_body(words):
-            yield unescaped(body), run_env, prefix
+            for text in forms(body):
+                yield text, run_env, prefix
         elif hop := _ssh_to(words):
-            text = unescaped(" ".join(hop[1]))
             hop_prefix = None if prefix != () else words[:len(words) - len(hop[1])]
             remote_env = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"}
-            yield text, remote_env, hop_prefix
-            yield from _nested_texts(hook._all_segments(text), {}, remote_env, hop_prefix)
+            for text in forms(" ".join(hop[1])):
+                yield text, remote_env, hop_prefix
+                yield from _nested_texts(hook._all_segments(text), {}, remote_env, hop_prefix)
 
 
 def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash_refusal's one rule signature
