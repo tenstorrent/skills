@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 
-def _failed_run(env, model, error="", status="failed", result=None):
+def _failed_run(env, model, error="", rc=1, result=None):
     p = make(env)
     from ttp.daemon import Daemon
     tid = p.db.add_task("describe the screenshot", "s", kind="work", tier="light", origin="user")
@@ -20,7 +20,7 @@ def _failed_run(env, model, error="", status="failed", result=None):
         (run_dir / "result.json").write_text(json.dumps(result))
     t0 = time.time() - 5
     Daemon(p.base).finish_run(p.db.one("SELECT * FROM runs WHERE id=?", (rid,)),
-                              {"rc": 1, "started": t0, "ended": t0 + 5})
+                              {"rc": rc, "started": t0, "ended": t0 + 5})
     return p, tid
 
 
@@ -39,6 +39,7 @@ def test_needs_input_lines_and_declared_inputs_decide_a_task_the_model_lacks():
     from ttp import capability
     spec = "Goal: read the chart.\n- needs_input: Image, audio.\nneeds_input: image\nno needs_input: here"
     assert capability.needs_input(spec) == ["image", "audio"] and capability.needs_input(None) == []
+    assert capability.needs_input("needs_input: image (the screenshots), and audio.") == ["image", "audio"]
     cfg = {"runner": {"model_inputs": {"made-up-a": ["image"], "made-up-b": ["text"], "made-up-c": []}}}
     task = {"model": "made-up-a", "spec": spec}
     assert capability.lacks(cfg, task) == "audio", "image is declared, audio is not"
@@ -51,8 +52,12 @@ def test_needs_input_lines_and_declared_inputs_decide_a_task_the_model_lacks():
     assert all(capability.problem(bad) for bad in ({"m": "image"}, ["image"], {"m": [1]}, {1: ["image"]}))
 
 
-def test_a_pinned_model_that_missed_an_input_type_blocks_its_task_once_without_an_attempt(env):
-    p, tid = _failed_run(env, "made-up-model", "this model does not support image input")
+@pytest.mark.parametrize("said, rc", [("this model does not support image input", 1),
+                                      ("bad request: this model does not support image input", 1),
+                                      ("this model does not support image input", 0)],
+                         ids=["failed", "request_error", "ok_without_hand_off"])
+def test_a_pinned_model_that_missed_an_input_type_blocks_its_task_once_without_an_attempt(env, said, rc):
+    p, tid = _failed_run(env, "made-up-model", said, rc=rc)
     task = p.db.task(tid)
     assert task["status"] == "blocked" and task["attempts"] == 0 and task["model"] == "made-up-model", task
     assert task["blocked_reason"].startswith("capability_mismatch:")

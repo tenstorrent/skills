@@ -36,11 +36,13 @@ def missing_input(error: str) -> str:
 
 
 def needs_input(spec: str | None) -> list[str]:
-    """The input types a spec's `needs_input:` lines name (lower case, in order, once each)."""
+    """The input types a spec's `needs_input:` lines name: the first word of each comma-separated item
+    (lower case, in order, once each); a note after it, as in `image (the screenshots)`, is ignored."""
     out: list[str] = []
     for line in _NEEDS.findall(spec or ""):
-        for kind in re.split(r"[,\s]+", line.strip().rstrip(".").lower()):
-            if kind and kind not in out:
+        for item in line.lower().split(","):
+            kind = re.sub(r"^(?:and\s+)?([a-z0-9_-]+).*$", r"\1", item.strip(), flags=re.S)
+            if re.fullmatch(r"[a-z0-9_-]+", kind) and kind not in out:
                 out.append(kind)
     return out
 
