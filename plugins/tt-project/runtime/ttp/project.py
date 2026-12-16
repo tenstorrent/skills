@@ -1094,13 +1094,15 @@ def _known_keys(path: list[str]) -> set[str] | None:
         # cpu_quota, busy_cpu_quota, busy_probe, busy_probe_s, cpu_cgroup: the CPU-quota group checks run in (cpuquota).
         # python_lock: the pinned requirements file the checks' Python env is built from, relative to the
         # checkout (runnerenv.lock_of; default "", the plugin's own lock of pytest and pytest-xdist).
+        # tests_cmd: the pytest command `ttp checks --tests` runs the named test ids with when no plain pytest check
+        # holds them (testpick.named_run; default "", `python3 -m pytest`).
         # spill_pre_cmd: the project's own read-only go/skip command before a spill to a host (checkspill.pre_check;
         # default none).
         # refuse_sudo: true refuses sudo in the project's test suites (sudowatch; default false: recorded only).
         # scratch_home: each check run gets a throwaway HOME (scratchhome; default true); home_files: the
         # non-secret files under HOME copied into it (scratchhome.settings; default [".gitconfig"]).
         return {"refuse_sudo", "nice", "python_lock", "scratch_home", "home_files", "ionice", "wall_cap_s", "wrap_cmd", "wrap_lane", "wrap_needs_device", "spill_wrap_cmd",
-                "spill_beside_device", "spill_install", "spill_pre_cmd", "spill_wait_event_s", "spill_quarantine_after", "spill_runs_per_host", "fallback_lane", "no_device_cmds", "slots", "light_cmds", "max_wait_s", "wait_event_s",
+                "spill_beside_device", "spill_install", "spill_pre_cmd", "tests_cmd", "spill_wait_event_s", "spill_quarantine_after", "spill_runs_per_host", "fallback_lane", "no_device_cmds", "slots", "light_cmds", "max_wait_s", "wait_event_s",
                 "wait_escalate_s", "wait_hang_factor", "priority_age_s", "test_project_max", "test_project_slots",
                 "test_project_workers", "test_run_max", "test_run_min",
                 "done_holder_flag_s", "done_holder_grace_s", "stall_s", "push_load_wait_s",

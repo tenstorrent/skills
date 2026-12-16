@@ -61,10 +61,13 @@ def lock_of(cfg: dict | None, top: str | Path | None = None) -> Path:
     return q if q.is_absolute() else Path(top or ".") / q
 
 
-def at_commit(cfg: dict | None, top: str | Path, head: str, out: str | Path) -> Path:
+def at_commit(cfg: dict | None, top: str | Path, head: str, out: str | Path, live: str | Path | None = None) -> Path:
     """The lock of a check of commit `head` in checkout `top` (lock_of): a relative checks.python_lock as
     committed at `head` (written to folder `out`), never the worktree's copy, which an uncommitted edit
-    or a pinned run leaves another commit's. Unavailable when `head` has no such file."""
+    or a pinned run leaves another commit's. A lock the checkout or the project's root `live` ignores (a
+    project's harness folder, LOCK itself where the harness sits in the checkout, its ignore rule never
+    committed) is no commit's: the live file, in `top` or else in `live`. Unavailable when `head` has no such
+    file."""
     lock = lock_of(cfg, top)
     try:
         rel = lock.resolve().relative_to(Path(top).resolve())
@@ -72,6 +75,12 @@ def at_commit(cfg: dict | None, top: str | Path, head: str, out: str | Path) -> 
         return lock
     r = subprocess.run(["git", "-C", str(top), "show", f"{head}:{rel.as_posix()}"], capture_output=True)
     if r.returncode != 0:
+        from .worktree import _ignores
+        if _ignores(Path(top), rel.as_posix()) or (live and _ignores(Path(live), rel.as_posix())):
+            got = [q for q in (lock, Path(live or top) / rel) if q.is_file()]
+            if got:
+                return got[0]
+            raise Unavailable(f"checks.python_lock {rel} is ignored by git and missing at {Path(live or top) / rel}")
         raise Unavailable(f"checks.python_lock {rel} is not in commit {head[:12]}; commit it or fix checks.python_lock")
     path = Path(out) / f"checks-python-{hashlib.sha256(r.stdout).hexdigest()[:12]}.lock"
     if not path.is_file():

@@ -1299,6 +1299,110 @@ def test_the_base_proof_runs_no_repo_hook_and_adds_no_linked_worktree(env, tmp_p
     assert not (run / "compare" / "base").exists()
 
 
+def test_ttp_checks_tests_base_proves_a_new_test_in_a_project_whose_only_checks_are_wrappers(env, tmp_path, monkeypatch,
+                                                                                           capsys):
+    """No check is one plain pytest run: the named tests run as `python3 -m pytest <ids>` in the checks env, or
+    through checks.tests_cmd where the project's script checks give pytest an env (PYTHONPATH) of their own."""
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
+        "fix.txt": "x\n", "lib/helper.py": "WANT = 'fix.txt'\n",
+        "tests/t.py": "import os\n\n\ndef test_t():\n    assert os.path.exists('fix.txt')\n",
+        "tests/h.py": "import os\n\nimport helper\n\n\ndef test_h():\n    assert os.path.exists(helper.WANT)\n"}, False)
+    p.set_config("delivery.push_checks", ["sh -c 'python3 -m pytest -q tests/'", "sh -c 'PYTHONPATH=lib python3 -m pytest -q tests/h.py'"])
+    with pytest.raises(SystemExit) as r:
+        cli.main(["checks", "--tests", "tests/t.py::test_t", "--base", "HEAD~1"])
+    assert r.value.code == 0, capsys.readouterr().out
+    assert json.loads((run / "checks-compare.json").read_text())["files"]["tests/t.py::test_t"] == {"base": "fail",
+                                                                                                    "head": "pass"}
+    with pytest.raises(SystemExit) as r:   # helper imports only with the script's PYTHONPATH: say what to set
+        cli.main(["checks", "--tests", "tests/h.py", "--base", "HEAD~1"])
+    out = capsys.readouterr().out
+    assert r.value.code == 1 and "NOT proven" in out and "checks.tests_cmd to that pytest command" in out, out
+    p.set_config("checks.tests_cmd", "env PYTHONPATH=lib python3 -m pytest -q")
+    with pytest.raises(SystemExit) as r:
+        cli.main(["checks", "--tests", "tests/h.py", "--base", "HEAD~1"])
+    out = capsys.readouterr().out
+    assert r.value.code == 0 and "sets checks.tests_cmd" not in out, out
+
+
+def test_the_named_run_takes_the_host_the_projects_checks_get(env, tmp_path, monkeypatch, capsys):
+    """`--host` (and delivery.checks_host, the same routing) applies to the named tests' run as to the checks."""
+    from ttp import push
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {"tests/t.py": "def test_t():\n    pass\n"}, False)
+    p.set_config("delivery.push_checks", ["sh -c 'python3 -m pytest -q tests/'"])
+    seen, real = [], push.force_host
+    monkeypatch.setattr(push, "force_host", lambda cs, alias, cfg: seen.extend((str(c), alias) for c in cs) or real(cs, alias, cfg))
+    cli.main(["checks", "--tests", "tests/t.py", "--host", "local"])
+    assert "1 check(s) passed" in capsys.readouterr().out
+    assert ("python3 -m pytest tests/t.py", "local") in seen, seen
+
+
+def test_with_a_named_run_each_check_is_routed_to_the_host_once(env, tmp_path, monkeypatch, capsys):
+    """Beside a plain pytest check that holds some named tests, only the named run is routed again: the plain
+    check, already routed with the project's checks, is not forced a second time."""
+    from ttp import push
+    files = {"tests/t.py": "def test_t():\n    pass\n", "tests/u.py": "def test_u():\n    pass\n"}
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, files, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
+    p.set_config("checks.tests_cmd", "python3 -m pytest -q")
+    seen, real = [], push.force_host
+    monkeypatch.setattr(push, "force_host", lambda cs, alias, cfg: seen.extend(str(c) for c in cs) or real(cs, alias, cfg))
+    cli.main(["checks", "--tests", "tests/t.py", "tests/u.py", "--host", "local"])
+    assert "2 check(s) passed" in capsys.readouterr().out
+    assert sorted(seen) == sorted(set(seen)) and "python3 -m pytest -q tests/u.py" in seen, seen
+
+
+def test_narrow_to_entries_runs_what_no_check_holds_through_checks_tests_cmd(tmp_path):
+    from ttp import push, testpick
+    repo, _ = _pick_repo(tmp_path)
+    own = push.check_list(["python3 -m pytest -q tests/test_r.py"])   # holds only the first entry
+    entries = ["tests/test_r.py", "tests/test_plugin_catalogue.py::test_cat"]
+    assert "no check of the project runs: tests/test_plugin_catalogue.py::test_cat (set checks.tests_cmd" in \
+        testpick.narrow_to_entries(repo, "HEAD", own, entries)[1]
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", own, entries,
+                                           {"checks": {"tests_cmd": "env X=1 python3 -m pytest"}})
+    assert not why and [str(c) for c in todo] == ["python3 -m pytest -q tests/test_r.py",
+                                                  "env X=1 python3 -m pytest tests/test_plugin_catalogue.py::test_cat"]
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", own, entries,
+                                           {"checks": {"tests_cmd": ["env", "X=1", "python3", "-m", "pytest"]}})
+    assert str(todo[1]) == "env X=1 python3 -m pytest tests/test_plugin_catalogue.py::test_cat"
+
+
+def test_a_checks_lock_the_checkout_ignores_is_read_live_not_from_the_commit(tmp_path, monkeypatch):
+    """A lock in a harness folder the project's checkout ignores (the default lock too, where the harness sits in
+    the checkout) is in no commit: the live file is used, in the checkout or else the project's root."""
+    from ttp import runnerenv
+    root, wt = tmp_path / "root", tmp_path / "wt"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    lock = root / "harness" / "runtime" / "ttp" / "checks-python.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("pytest==8.0\n")
+    (root / "harness" / ".gitignore").write_text("*\n")   # as the harness ignores itself: a rule no clone has
+    (root / "a.txt").write_text("a\n")
+    subprocess.run([*git, "-C", str(root), "add", "-A"], check=True)
+    subprocess.run([*git, "-C", str(root), "commit", "-qm", "c"], check=True)
+    subprocess.run(["git", "clone", "-q", str(root), str(wt)], check=True)
+    monkeypatch.setattr(runnerenv, "LOCK", lock)
+    assert runnerenv.at_commit(None, root, "HEAD", tmp_path / "out") == lock
+    cfg = {"checks": {"python_lock": "harness/runtime/ttp/checks-python.lock"}}
+    assert runnerenv.at_commit(cfg, root, "HEAD", tmp_path / "out") == lock
+    assert runnerenv.at_commit(cfg, wt, "HEAD", tmp_path / "out", root) == lock   # a clone without the harness
+    with pytest.raises(runnerenv.Unavailable, match="is not in commit"):   # a lock the project tracks, uncommitted
+        runnerenv.at_commit({"checks": {"python_lock": "pins.lock"}}, root, "HEAD", tmp_path / "out")
+    lock.unlink()
+    with pytest.raises(runnerenv.Unavailable, match="is ignored by git and missing at"):
+        runnerenv.at_commit(cfg, wt, "HEAD", tmp_path / "out", root)
+
+
+@pytest.mark.parametrize("verdict,want", [("fail", "ttp checks: --tests: hint"), ("no verdict (exit 1)", "ttp checks: --tests: hint"),
+                                          ("no verdict (exit 2)", "ttp checks: --tests: hint"),
+                                          ("no verdict (exit 75)", "ttp checks: no slot")])
+def test_a_sides_why_is_its_tests_line_only_when_its_tests_ran_or_were_refused(tmp_path, verdict, want):
+    from ttp import testpick
+    (tmp_path / "checks.out").write_text("ttp checks: start\nttp checks: --tests: hint\nE boom\nttp checks: no slot\n")
+    assert testpick._side_why(verdict, tmp_path) == want
+
+
 @pytest.mark.parametrize("rec,rc,want", [
     ({"passed": True}, 0, "pass"), ({"passed": False}, 1, "fail"),
     (None, 1, "no verdict (exit 1)"),   # refused before any test ran: no record

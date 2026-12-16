@@ -5019,7 +5019,7 @@ def _cmd_checks(a) -> None:
     push.check_cfg = cfg   # checks.scratch_home, for every check_env below (scratchhome)
     lock = None
     try:
-        lock = runnerenv.at_commit(cfg, top, head, run_dir)
+        lock = runnerenv.at_commit(cfg, top, head, run_dir, p.root if p else None)
         pyenv = runnerenv.ensure(lock)
     except runnerenv.Unavailable as e:
         print(f"ttp checks: not run: {e}", flush=True)
@@ -5116,9 +5116,16 @@ def _cmd_checks(a) -> None:
         print(f"ttp checks: not running {c!r} after `--` again: {by}")
     if tests := getattr(a, "tests", None):   # a narrow run: only the named tests, the project's lint left out
         from . import testpick
-        own, why = testpick.narrow_to_entries(Path(top), head, own, tests)
+        own, why = testpick.narrow_to_entries(Path(top), head, own, tests, cfg)
         if why:
             die(f"ttp checks: --tests: {why}", 1)
+        if named := [c for c in own if getattr(c, "named", False)]:   # testpick.named_run: routed as the project's checks
+            routed = push.with_host(named, checks_host)
+            own = [c for c in own if c not in named] + (push.force_host(routed, pick, cfg) if pick else routed)
+            if not (cfg.get("checks") or {}).get(testpick.TESTS_CMD):   # the hint only: the command prints as it runs
+                print(f"ttp checks: --tests: running {str(named[0])!r} in the project's checks env; a project whose"
+                      f" checks give pytest an env of their own (PYTHONPATH and such) sets checks.{testpick.TESTS_CMD}"
+                      " to that pytest command", flush=True)
         a.no_prestage = True
     cmds = own + mine
     if not cmds:

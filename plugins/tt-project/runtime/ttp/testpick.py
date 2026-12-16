@@ -66,6 +66,7 @@ FULL_NAMES = {"conftest.py", "__init__.py", "plugin.json", "marketplace.json", "
 RUNNER = ("testpick.py", "push.py", "pushpass.py", "pytest_resume/")   # under runtime/ttp/
 RUNNER_DEFS = re.compile(r"cmd_checks\Z|_checks")
 GIT_TIMEOUT_S = 30
+WHY_CHARS = 300   # a compared side's why line in checks-compare.json
 ALSO_KEY, ALSO_MAX_KEY = "smoke_also", "smoke_also_max"   # delivery.<key>: false turns a landing's added tests off; the most it adds
 MAP_SHARE = 3       # a coverage map places at most 1/MAP_SHARE of a landing's added tests ahead of the static ranking
 ALSO_MAX = 150      # tests a landing adds to its smoke run, beside the change's own (about +50 s at 3 tests a second)
@@ -731,10 +732,29 @@ def _not_committed(top: Path, head: str, entries: list[str]) -> str:
     return f"no such test file in {head[:12]} (commit it first): {', '.join(gone)}" if gone else ""
 
 
-def narrow_to_entries(top: Path, head: str, own: list, entries: list[str]) -> tuple[list, str]:
+TESTS_CMD = "tests_cmd"   # checks.tests_cmd: the pytest command `ttp checks --tests` runs named tests with (named_run)
+TESTS_HINT = f" Or set checks.{TESTS_CMD} to the pytest command the named tests run with."
+
+
+def named_run(entries: list[str], cfg: dict | None):
+    """The check `ttp checks --tests` runs `entries` with when no plain pytest check of the project can: the
+    ids as arguments of checks.tests_cmd (a project whose wrapper or script checks give pytest an env of
+    their own, PYTHONPATH and such, sets it), else of `python3 -m pytest`. Like every check it runs in the
+    project's checks env (the pinned env's and the project venv's bin first on PATH), so its python3 is the
+    one a wrapper check's python3 resolves to."""
+    from . import push
+    cmd = ((cfg or {}).get("checks") or {}).get(TESTS_CMD) or ""
+    cmd = (shlex.join(map(str, cmd)) if isinstance(cmd, list) else str(cmd)).strip() or "python3 -m pytest"
+    c = push.Check(" ".join([cmd, *map(shlex.quote, entries)]))
+    c.targeted = c.named = True   # a part of the suite: never a verified-through marker
+    return c
+
+
+def narrow_to_entries(top: Path, head: str, own: list, entries: list[str], cfg: dict | None = None) -> tuple[list, str]:
     """(each plain local pytest check of `own` (a smoke check selecting by one marker too) narrowed to those of
     the named `entries` (a test file, or <file>::<test name>) it holds, "") for `ttp checks --tests`; ([], why)
-    when `head` lacks an entry's file, no check holds an entry or no check can be narrowed."""
+    when `head` lacks an entry's file, no check holds an entry or no check can be narrowed. The entries no check holds
+    run through named_run instead when the project sets checks.tests_cmd, or has no plain pytest check at all."""
     if why := _not_committed(top, head, entries):
         return [], why
     got, held, listed = [], set(), set()
@@ -753,6 +773,9 @@ def narrow_to_entries(top: Path, head: str, own: list, entries: list[str]) -> tu
                 held.update(mine)
                 got.append(_targeted(c, top, list(mine.values()),
                                      {"tests": max(1, _weight(us, hit)), "of": max(1, _weight(us, us))}, mark))
+    rest = [e for e in entries if e not in held]
+    if rest and (((cfg or {}).get("checks") or {}).get(TESTS_CMD) or not got and not any(_args(str(c)) for c in own)):
+        return got + [named_run(rest, cfg)], ""
     spell = ("; name a test as <test file>::<test> where that file defines it, or <case file>::<test> "
              "(tests/<X>/<area>_cases.py) for one in a case file")
     if not got:
@@ -762,11 +785,11 @@ def narrow_to_entries(top: Path, head: str, own: list, entries: list[str]) -> tu
         return [], ("no plain local pytest check of the project holds the named tests"
                     + (": " + "; ".join(left) if left else "")
                     + ". By hand: run the check's own command with the test id (and its own env or host) once at the "
-                      "base and once at the head" + (spell if any("::" in e for e in entries) else ""))
-    if held == set(entries):
+                      "base and once at the head" + (spell if any("::" in e for e in entries) else "") + "." + TESTS_HINT)
+    if not rest:
         return got, ""
-    gone = sorted(set(entries) - held)
-    return [], f"no check of the project runs: {', '.join(gone)}" + (spell if any("::" in e for e in gone) else "")
+    return [], (f"no check of the project runs: {', '.join(sorted(rest))}" + (spell if any("::" in e for e in rest) else "")
+                + "." + TESTS_HINT)
 
 
 def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | None,
@@ -810,7 +833,12 @@ def _side_verdict(rc: int, sub: Path, since: float) -> str:
         rec = {}
     ran = (isinstance(rec, dict) and float(rec.get("ts") or 0) >= since and rec.get("passed") is (rc == 0)
            and not {"env_fault", "infra_fault", "killed", "held_by_pause"} & rec.keys())
-    return {0: "pass", 1: "fail"}[rc] if ran and rc in (0, 1) else f"no verdict (exit {rc})"
+    return {0: "pass", 1: "fail"}[rc] if ran and rc in (0, 1) else _no_verdict(rc)
+
+
+def _no_verdict(rc) -> str:
+    """A compared side's verdict when its run gave none (exit `rc`)."""
+    return f"no verdict (exit {rc})"
 
 
 SIDE_WAIT_S = 3600.0   # base_vs_head: how long one side's detached run may take when the project sets no finite checks limits
@@ -876,6 +904,16 @@ def _running_side(run_dir: Path) -> Path | None:
                  if ((s / cli.CHECKS_PID).exists() or detach.pending(s / cli.CHECKS_RC)) and not _side_ended(s)), None)
 
 
+def _side_why(verdict: str, sub: Path) -> str:
+    """Why a compared side did not give the verdict a proof needs, from its checks.out: when its tests ran or were
+    refused (a fail, or no verdict with exit 1 or 2) its last --tests line (a refusal, or the hint to set
+    checks.tests_cmd), else (a busy slot, an infra fault) its last ttp line."""
+    from . import cli
+    said = [x for x in (sub / "checks.out").read_text(errors="replace").splitlines() if x.startswith("ttp")]
+    ran = verdict in ("fail", _no_verdict(1), _no_verdict(cli.REFUSED_RC))
+    return (([x for x in said if "--tests:" in x] if ran else []) or said or [""])[-1][:WHY_CHARS]
+
+
 def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Path, wait_s: float = SIDE_WAIT_S) -> int:
     """`ttp checks --tests ... --base REF`: each entry alone on the base (a scratch worktree of REF holding the
     named test files as the head has them, committed there; a clean checkout that runs no repo hook) and on the head, each through `ttp checks --tests`
@@ -929,12 +967,15 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
                     print(f"ttp checks: {e}: the {side} run is still going after {wait_s:g} s: not decided; "
                           f"retry_when: ttp checks --result {sub}", flush=True)
                     break
+                if row[side] not in ({"base": "fail", "head": "pass"}[side], "pass"):   # a base pass needs no why
+                    row[f"{side}_why"] = _side_why(row[side], sub)
             if running:
                 break
             ok = row["base"] == "fail" and row["head"] == "pass"
+            why = "".join(f"; {side}: {row[k]}" for side in ("base", "head") if (k := f"{side}_why") in row)
             print(f"ttp checks: {e}: base {row['base']}, head {row['head']}: "
                   + ("fails on the base, passes on the head" if ok else "NOT proven (a new test fails on the base "
-                                                                        "and passes on the head)"), flush=True)
+                                                                        "and passes on the head)" + why), flush=True)
     finally:
         if not running:
             shutil.rmtree(wt, ignore_errors=True)
