@@ -278,14 +278,17 @@ def test_ssh_reads_a_spill_host_entrys_own_ssh_config_by_F_and_no_other_file_out
     for cmd in (f"ssh -F {conf} -o BatchMode=yes box-a true", f"ssh -F {conf} -i ~/.ssh/k box-a true",
                 f"env HOME={cred_home.home} ssh -o BatchMode=yes -F {conf} -o ForwardAgent=no box-a 'sh -c true'"):
         assert pathguard_why(_pg_bash(cmd, cred_home.work)) is None, cmd
+    # The entry's file runs what the user put in it; a program the command line adds beside it does not pass.
+    added = [f"-o {o}=/tmp/x" for o in ("ProxyCommand", "LocalCommand", "KnownHostsCommand")] + \
+        ["-o PermitLocalCommand=yes -o LocalCommand=/tmp/x"]
     for cmd in (f"ssh -F {other} -i ~/.ssh/k box-a true", f"ssh -F {token} box-t true",
-                f"ssh -F {conf} box-a true; cp /tmp/x {conf}"):
+                f"ssh -F {conf} box-a true; cp /tmp/x {conf}", *(f"ssh -F {conf} {a} box-a true" for a in added)):
         assert pathguard_why(_pg_bash(cmd, cred_home.work)), cmd
     glmguard.mark(cred_home.run)
     e = {"TTP_CODE_ARM_GUARD": "1", "TMPDIR": str(cred_home.run / "tmp")}
     assert not glmguard.shell_refusal(f"ssh -F {conf} box-a ls", str(cred_home.work), str(cred_home.run), e)
-    for f in (other, token):
-        assert glmguard.shell_refusal(f"ssh -F {f} box-a ls", str(cred_home.work), str(cred_home.run), e), f
+    for cmd in (f"ssh -F {other} box-a ls", f"ssh -F {token} box-t ls", *(f"ssh -F {conf} {a} box-a ls" for a in added)):
+        assert glmguard.shell_refusal(cmd, str(cred_home.work), str(cred_home.run), e), cmd
 
 
 # A ttp message's text only names a path: it passes, also with an interpreter elsewhere in the line

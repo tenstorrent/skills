@@ -4874,8 +4874,8 @@ def test_a_spill_host_entry_with_an_ssh_config_reads_it_in_every_ssh_and_a_plain
 
 def test_a_runs_check_reaches_a_spill_host_through_its_entrys_ssh_config_past_the_runs_guard(env, tmp_path, monkeypatch):
     """Inside a worker run, the ssh argv a check spilled to an entry with its own ssh_config runs (-F that file, its
-    ProxyCommand too) passes the guard the run's Python children answer to (pyaudit.child_refusal), so the check
-    reaches the host instead of an env fault; the same argv with -F another file of that shape is still refused."""
+    ProxyCommand too) passes the guard the run's Python children answer to (pyaudit.child_refusal), whose
+    refusal is what turns into the host's env fault; the same argv with -F another file of that shape is still refused."""
     import shlex
     from ttp import pyaudit, remotecheck
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])

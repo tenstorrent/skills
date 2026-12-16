@@ -24,8 +24,8 @@ stays in the run's log and transcript, so the stores are kept out of tool calls 
   Every other mention of a key path is refused (an exported GIT_SSH_COMMAND too). The same calls may name
   ssh's own settings files in ~/.ssh by any name, and a listed spill host's ssh_config (ssh_files): the
   direct value of `-F` or of `-o UserKnownHostsFile=` or `GlobalKnownHostsFile=`, when each file exists,
-  is no private key and is shaped like that option's file (ssh_own_file: ssh_config keyword lines for -F, known_hosts entries for a host list); a host
-  list may also be a missing file named like ssh's own (ssh_host_list). Any other mention of such a
+  is no private key and is shaped like that option's file (ssh_own_file: ssh_config keyword lines for -F,
+  known_hosts entries for a host list); a host list may also be a missing file named like ssh's own (ssh_host_list). Any other mention of such a
   file is refused like a key's. Also passing: a key path handed to ssh-add or
   ssh-keygen, a config given by its tool's option (`kubectl --kubeconfig`, CONFIG_OPTIONS) or
   variable (`KUBECONFIG=`, CONFIG_VARS), mkdir, chmod, chown, touch and test of them, and ls or stat
@@ -274,7 +274,7 @@ def ssh_walk(argv: list[str]):
     return out, dest
 
 
-def ssh_own_file(value: str, kind: str = "config", roots=None, cwd: str = "") -> bool:
+def ssh_own_file(value: str, kind: str = "config", roots=None, cwd: str = "", spill: bool = True) -> bool:
     """`value` names one of ssh's own settings files in ~/.ssh, as ~/, $HOME/ or an absolute path, shaped like
     the option it is given to (fail closed): for `kind` "config" (-F) every line that is not blank or a comment
     starts with an ssh_config keyword, for "hosts" (UserKnownHostsFile, GlobalKnownHostsFile) every such line is
@@ -282,7 +282,8 @@ def ssh_own_file(value: str, kind: str = "config", roots=None, cwd: str = "") ->
     config line it cannot parse, and it adds host lines to a host list. The file is no private key either,
     neither by its name (id_*, *.pem, *.key, ...) nor by its content. With `roots` (folders) the file is one
     inside them instead, named relative to `cwd` or as ~/ or an absolute path, and shaped the same way. Without
-    `roots`, a config may also be the ssh_config a listed spill host's entry names (_spill_config)."""
+    `roots`, a config may also be the ssh_config a listed spill host's entry names (_spill_config) unless `spill`
+    is False (ssh_files: the call's own options run a local program beside it)."""
     home = os.path.expanduser("~")
     path = re.sub(r"^\$(?:HOME|\{HOME\})(?=/)", lambda _: home, value)
     if re.search(r"[*?\[%$`]", path) or not (roots or path.startswith(("~/", "/"))):
@@ -290,7 +291,7 @@ def ssh_own_file(value: str, kind: str = "config", roots=None, cwd: str = "") ->
     real = os.path.realpath(os.path.join(cwd or home, os.path.expanduser(path)))
     folders = roots or [os.path.join(home, ".ssh")]
     if not (any(real.startswith(os.path.realpath(r) + os.sep) for r in folders)
-            or not roots and kind == "config" and _spill_config(real)) \
+            or spill and not roots and kind == "config" and _spill_config(real)) \
             or SSH_KEY_NAME_RE.search(os.path.basename(real)) or os.path.isdir(real):
         return False
     try:
@@ -338,12 +339,14 @@ def ssh_host_list(value: str) -> bool:
 
 def ssh_files(argv: list[str]) -> list[str]:
     """The words naming ssh's own settings files in an ssh, scp or sftp call: the value of -F, or of
-    -o UserKnownHostsFile= or GlobalKnownHostsFile=, when each file it names passes ssh_own_file for that option."""
-    out = []
+    -o UserKnownHostsFile= or GlobalKnownHostsFile=, when each file it names passes ssh_own_file for that option.
+    A spill host entry's config counts only when no option of the call runs a local program: what that file runs
+    is the user's setting, a ProxyCommand the command line adds is not."""
+    out, spill = [], not ssh_runs_local(argv)
     for o, v, word in ssh_options(argv):
         m = SSH_HOSTS_OPTION_RE.match(v) if o == "o" else None
         files = [v] if o == "F" else m[1].split() if m else []
-        if files and all(ssh_own_file(f, "config") if o == "F" else ssh_host_list(f) for f in files):
+        if files and all(ssh_own_file(f, "config", spill=spill) if o == "F" else ssh_host_list(f) for f in files):
             out.append(word)
     return out
 
