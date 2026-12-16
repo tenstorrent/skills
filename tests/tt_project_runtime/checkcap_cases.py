@@ -2155,7 +2155,7 @@ def test_every_checks_key_the_runtime_reads_is_an_account_key_and_settable(env):
     read |= set(re.findall(r'get\("checks"\) or \{\}\)\.get\("([a-z_]+)"', src))
     for kind in (testslots.TESTS, testslots.BUILDS):
         read |= {kind.setting(s)[1] for s in ("pool", "run_max", "project_max")}
-    read -= {"dropped", "json", "log", "out", "pid", "queued", "rc", "running", "stalled", "spill_"}   # file names (checks.json) and the key prefix configwho.SPILL_KEYS, not keys
+    read -= {"admission", "dropped", "json", "log", "out", "pid", "queued", "rc", "running", "stalled", "spill_"}   # file names (checks.json, the checks.admission marker) and the key prefix configwho.SPILL_KEYS, not keys
     # project-only: the project's own lock or queue wrapper (and the one its checks run behind on a spill host),
     # set by the user per project, its fallback lane, the spill hosts its user lets it share with device jobs,
     # the Python lock its checks' pinned env is built from, whether a spill host may build that env (spill_install),
