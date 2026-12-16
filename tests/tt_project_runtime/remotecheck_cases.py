@@ -7301,7 +7301,7 @@ def test_tunnel_down_spill_hosts_stay_out_quietly_with_one_bridge_event_and_a_re
     p = _health_setup(env, tmp_path, monkeypatch, hosts)
     for h in hosts:
         machines.add(h)
-    monkeypatch.setattr(netwait, "_ssh_config", lambda h: {"hostname": "spill-d.example" if h == "spill-d" else "127.0.0.1"})
+    monkeypatch.setattr(netwait, "_ssh_config", lambda h, p=None: {"hostname": "spill-d.example" if h == "spill-d" else "127.0.0.1"})
     res = {h: {"state": "fail", "why": "ssh failed: Connection to 127.0.0.1 port 2224 timed out"} for h in hosts[:3]}
     res["spill-d"] = {"state": "fail", "why": "ssh failed: Permission denied (publickey)."}
     monkeypatch.setattr(spillhealth, "check", lambda h, w, *_: res.get(h, {"state": "ok", "why": ""}))
@@ -7478,7 +7478,7 @@ def test_every_spill_host_failing_to_connect_through_the_tunnel_is_one_low_bridg
     for h in hosts:
         machines.add(h)
     loop = {"spill-a": "127.0.0.1", "spill-b": "localhost", "spill-c": "spill-c.example"}
-    monkeypatch.setattr(netwait, "_ssh_config", lambda h: {"hostname": loop.get(h, h)})
+    monkeypatch.setattr(netwait, "_ssh_config", lambda h, p=None: {"hostname": loop.get(h, h)})
     why = {"spill-a": "ssh failed: Connection to 127.0.0.1 port 2224 timed out",
            "spill-b": "ssh failed: ssh: connect to host localhost port 2223: Connection refused",
            "spill-c": "ssh failed: Connection to 127.0.0.1 port 23112 timed out"}
@@ -7545,7 +7545,7 @@ def test_spill_hosts_behind_loopback_forwards_failing_with_a_bare_ssh_failure_or
     for h in hosts:
         machines.add(h)
     loop = {h: "127.0.0.1" for h in hosts}
-    monkeypatch.setattr(netwait, "_ssh_config", lambda h: {"hostname": loop.get(h, h)})
+    monkeypatch.setattr(netwait, "_ssh_config", lambda h, p=None: {"hostname": loop.get(h, h)})
     res = {}
     monkeypatch.setattr(spillhealth, "check", lambda h, w, *_: res.get(h, {"state": "ok", "why": ""}))
     cfg = p.config()
@@ -7595,7 +7595,7 @@ def test_tunnel_down_spill_hosts_beside_one_other_failure_are_the_bridge_event_a
     p = _health_setup(env, tmp_path, monkeypatch, hosts)
     for h in hosts:
         machines.add(h)
-    monkeypatch.setattr(netwait, "_ssh_config", lambda h: {"hostname": "spill-d.example" if h == "spill-d" else "127.0.0.1"})
+    monkeypatch.setattr(netwait, "_ssh_config", lambda h, p=None: {"hostname": "spill-d.example" if h == "spill-d" else "127.0.0.1"})
     res = {h: {"state": "fail", "why": "ssh failed: Connection to 127.0.0.1 port 2224 timed out"} for h in hosts[:3]}
     res["spill-d"] = {"state": "fail", "why": "`import pytest` exited 2"}
     monkeypatch.setattr(spillhealth, "check", lambda h, w, *_: res.get(h, {"state": "ok", "why": ""}))
@@ -7621,7 +7621,7 @@ def test_tunnel_down_spill_hosts_beside_one_other_failure_are_the_bridge_event_a
     assert "spill-d" in round_(t) and not checkspill.quarantined(p, "spill-d")
     # two real failures beside the tunnel ones: the config fault, none taken out
     res.update({h: {"state": "fail", "why": "ssh failed: Permission denied (publickey)."} for h in ("spill-c", "spill-d")})
-    monkeypatch.setattr(netwait, "_ssh_config", lambda h: {"hostname": h + ".example" if h in ("spill-c", "spill-d") else "127.0.0.1"})
+    monkeypatch.setattr(netwait, "_ssh_config", lambda h, p=None: {"hostname": h + ".example" if h in ("spill-c", "spill-d") else "127.0.0.1"})
     round_(t + spillhealth.EVERY_S + 1)
     sev, text = events()["spill-health-config"]
     assert sev == "high" and "spill-c, spill-d" in text and "spill-a" not in text
@@ -8477,7 +8477,7 @@ def test_spill_hosts_whose_loopback_forward_accepts_but_sends_no_ssh_banner_are_
     for h in hosts:
         machines.add(h)
     loop = {h: "127.0.0.1" for h in hosts}
-    monkeypatch.setattr(netwait, "_ssh_config", lambda h: {"hostname": loop.get(h, h)})
+    monkeypatch.setattr(netwait, "_ssh_config", lambda h, p=None: {"hostname": loop.get(h, h)})
     res = {}
     monkeypatch.setattr(spillhealth, "check", lambda h, w, *_: res.get(h, {"state": "ok", "why": ""}))
     cfg, t = p.config(), time.time()
