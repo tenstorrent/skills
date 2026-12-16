@@ -356,6 +356,17 @@ def test_slurm_nodes_reads_the_batch_scripts_own_sbatch_lines_and_an_all_partiti
     assert _rg_deny("sbatch -p mine job.sh", rule_home.work) is None   # nothing runs anywhere: nothing to preempt
 
 
+def test_slurm_nodes_checks_calls_inside_quoted_substitutions_and_backticks(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    for cmd in ('echo "$(srun -p mine hostname)"', "echo `srun -p mine hostname`", 'echo "`srun -p mine hostname`"',
+                'echo "$(echo "$(srun -p mine hostname)")"', 'echo "x $(srun -p mine hostname"', "echo $(srun -p mine hostname)"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "node3" in why, (cmd, why)
+    for cmd in ('squeue -u $(whoami)', 'echo "$(whoami)"', "echo `date`"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+
+
 def test_slurm_nodes_lets_an_srun_job_step_pass_the_preemption_check(rule_home, monkeypatch):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "running").write_text("node3|someone-else|other\n")

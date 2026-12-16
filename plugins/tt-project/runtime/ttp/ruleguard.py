@@ -542,8 +542,11 @@ def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash
     g = cfg.get("guards") or {}
     if not g.get("slurm"):
         return None
-    from . import glmguard, hook
+    from . import glmguard, hook, pathguard
     command = glmguard.literal_view(command, cwd, env) or command
+    for body in pathguard._substitutions(command):   # $(...) and backticks run, also inside double quotes
+        if why := _slurm(body, _segments, cfg, cwd, env):
+            return why
     # the hook already passes the literal view; this pass serves the other callers (glmenv, deviceplan),
     # whose segments are of the command as written
     segments = hook._all_segments(hook._split(command)[0])
