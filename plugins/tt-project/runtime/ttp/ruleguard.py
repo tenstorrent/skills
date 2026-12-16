@@ -526,22 +526,24 @@ def _slurm_assigned(command, env) -> dict[tuple, list]:
     for raw in raws:
         words = hook._strip_prefix(raw)
         lead = raw[:len(raw) - len(words)]   # _strip_prefix returns a tail of raw
-        first_assignment = next((i for i, w in enumerate(lead) if re.match(r"[A-Za-z_]\w*=", w)), 0)
+        # only the shell's own assignments set the env: after if, do, { ... (a loop's literal view), never a wrapper's words
+        start = next((i for i, w in enumerate(lead) if w not in hook.RESERVED), len(lead))
         after = lambda name: lead[next((i for i, w in enumerate(lead) if os.path.basename(w) == name), len(lead)):]
         cleared = (any(w.startswith("-") for w in after("env"))   # any env option (-u, -i, -, --unset)
                    or any(re.fullmatch(r"-\w*c\w*", w) for w in after("exec"))   # bash's exec -c: an empty env
                    or any(os.path.basename(w) in ("sudo", "doas", "su") for w in lead))   # sudo's env reset
-        assigned.setdefault(tuple(words), []).append({} if cleared else pathguard._assigned(lead[first_assignment:], base))
+        assigned.setdefault(tuple(words), []).append({} if cleared else pathguard._assigned(lead[start:], base))
     return assigned
 
 
-def _slurm(command, segments, cfg, cwd, env) -> str | None:
+def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash_refusal's one rule signature
     g = cfg.get("guards") or {}
     if not g.get("slurm"):
         return None
     from . import glmguard, hook
     command = glmguard.literal_view(command, cwd, env) or command
-    # the hook already passes the literal view; this pass serves the other callers (glmenv, deviceplan)
+    # the hook already passes the literal view; this pass serves the other callers (glmenv, deviceplan),
+    # whose segments are of the command as written
     segments = hook._all_segments(hook._split(command)[0])
     own = _scancel_callers(command)
     calls = list(_slurm_calls(segments, cwd))

@@ -411,6 +411,19 @@ def test_slurm_nodes_counts_only_an_env_reset_as_a_cleared_env(rule_home, monkey
         assert "node3" in _rg_deny(cmd, rule_home.work), cmd
 
 
+def test_slurm_nodes_credits_only_shell_assignments_to_a_calls_env(rule_home):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    for cmd in ("xargs -I SLURM_JOB_ID=5 srun -p mine hostname", "echo x | xargs -E SLURM_JOB_ID=5 srun -p mine hostname",
+                "timeout -s SLURM_JOB_ID=5 60 srun -p mine hostname",
+                "nice -n 5 SLURM_JOB_ID=5 srun -p mine hostname"):   # a wrapper's option value or argument sets no env
+        assert "node3" in (_rg_deny(cmd, rule_home.work) or ""), cmd
+    for cmd in ("for j in 77; do SLURM_JOB_ID=$j srun -p mine hostname; done", "env SLURM_JOB_ID=5 srun -p mine hostname",
+                "if SLURM_JOB_ID=5 srun -p mine hostname; then :; fi", "! SLURM_JOB_ID=5 srun -p mine hostname",
+                "SLURM_JOB_ID=5 xargs srun -p mine hostname"):   # after a reserved word or env, or inherited through a wrapper
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+
+
 def test_slurm_nodes_names_an_unknown_partition_and_lets_an_idle_all_partition_pass(rule_home):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "running").write_text("node3|someone-else|other\n")
