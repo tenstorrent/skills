@@ -447,6 +447,12 @@ def _exists(p, db):
     return exists
 
 
+def record_link(p, kind: str, n: int) -> str | None:
+    """The web app page of task/run `n`: from the settings and the database alone, never the daemon.
+    None when no such record exists or the project has no web address."""
+    return _ref_url(_web_base(p, None), _exists(p, None))(n, kind)
+
+
 def _ref_url(web, exists):
     """A project id -> its web app page, None when the id names no record (never a guessed page)."""
     if web is None:

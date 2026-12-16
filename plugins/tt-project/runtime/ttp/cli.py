@@ -3229,6 +3229,15 @@ def cmd_web(a) -> None:
     if a.keep and not a.tunnel:
         die("--keep goes with --tunnel: `ttp web NAME --tunnel --keep`")
     p, entry = resolve(a.name)
+    if a.link and not (p and a.link[0] in ("task", "run") and a.link[1].isdigit()):
+        die("--link takes task or run, then its number, of a project on this computer")
+    if p and a.link:
+        from .links import record_link
+        url = record_link(p, a.link[0], int(a.link[1]))
+        if not url:
+            die(f"no {a.link[0]} {a.link[1]} in {a.name}, or no web address set")
+        print(url)
+        return
     if p:
         if a.keep:
             print(f"{a.name} runs on this computer: there is no tunnel to keep")
@@ -18116,6 +18125,8 @@ def ttp_parser():
     s.add_argument("--keep", action="store_true", help="with --tunnel: keep it up as a user service across drops "
                    "and reboots (adopts or replaces an existing com.tt-project.tunnel.<name> service)")
     s.add_argument("--unkeep", action="store_true", help="stop and remove the kept tunnel")
+    s.add_argument("--link", nargs=2, metavar=("task|run", "N"), help="print that record's web app page "
+                   "(no token), from the settings and database alone: it works with the daemon down")
     s.set_defaults(fn=cmd_web)
     for name, fn, hlp in (("connect", cmd_connect, "attach this chat to a project and follow its alerts (--unfollow stops them); ends with its checked web app link "
                            "(exit 3: the link did not answer and the line says what is broken)"),

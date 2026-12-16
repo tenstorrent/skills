@@ -157,11 +157,13 @@ def bad_line(what: str, why: str, tried: list[str]) -> str:
 def local(p, url: str | None, repair: bool = True) -> tuple[str, int]:
     """(line, exit code) for a project on this machine. The daemon serves the web app: when nothing
     answers and a service keeps the daemon, restart it and check again. A daemon with no service
-    (`ttp stop`, --no-service) is left stopped: starting it would start spending."""
+    (`ttp stop`, --no-service) is left stopped: starting it would start spending. A worker run
+    (TTP_RUN_DIR set) only reports: restarting the shared daemon is the coordinator's or the user's."""
     from . import service
     kind, why = verify(url, p.name) if url else ("down", "the daemon has not opened its web app")
     tried: list[str] = []
-    if kind == "down" and repair and service.installed(p):
+    worker = bool(os.environ.get("TTP_RUN_DIR"))
+    if kind == "down" and repair and not worker and service.installed(p):
         tried.append(f"restarted the daemon ({service.restart_service(p)})")
         url = link(p) or url   # a daemon with no port set picks a new one
         kind, why = verify(url, p.name) if url else ("down", "the daemon has not opened its web app")
@@ -169,7 +171,9 @@ def local(p, url: str | None, repair: bool = True) -> tuple[str, int]:
         return ok_line(url), 0
     if kind == "down":
         what = "daemon"
-        if not service.installed(p):
+        if worker:
+            why += "; the coordinator or the user restarts it"
+        elif not service.installed(p):
             why += "; no service keeps the daemon running, so it stays stopped"
     else:
         what = kind

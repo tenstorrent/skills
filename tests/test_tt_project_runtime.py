@@ -30648,6 +30648,36 @@ def test_connect_repairs_or_names_what_is_broken_instead_of_a_dead_link(env, mon
     assert restarted == ["demo"] and rc == 0 and line == f"web app: {url}" and token(p) in url, line
 
 
+def test_worker_web_reports_a_dead_daemon_and_never_restarts_it(env, monkeypatch, capsys):
+    """A worker run (TTP_RUN_DIR set) that gets no answer reports it: the shared daemon is restarted
+    by the coordinator or the user, never by a read command a worker runs."""
+    from ttp import cli, service, weblink
+    p = make(env)
+    p.set_config("web.port", _unused_port())
+    monkeypatch.setattr(weblink, "_sleep", lambda s: None)
+    monkeypatch.setattr(service, "installed", lambda p: {"kind": "systemd", "watchdog": True})
+    monkeypatch.setattr(service, "restart_service", lambda q: pytest.fail("a worker's read restarted the daemon"))
+    monkeypatch.setenv("TTP_RUN_DIR", "/tmp/a-worker-run")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["web", "demo"])
+    out = capsys.readouterr().out
+    assert e.value.code == weblink.UNVERIFIED and "restarts it" in out and "restarted" not in out, out
+
+
+def test_web_link_prints_a_record_page_with_the_daemon_down(env, monkeypatch, capsys):
+    """`ttp web NAME --link task N` is built from the settings and the database: no daemon answers, and
+    a record that does not exist gets no link."""
+    from ttp import cli, weblink
+    p = make(env)
+    p.set_config("links.web_base", "https://web.example/app")
+    monkeypatch.setattr(weblink, "verify", lambda *a: pytest.fail("the link asked the daemon"))
+    t = p.db.add_task("work", "do it", kind="work", tier="light", origin="coordinator")
+    cli.main(["web", "demo", "--link", "task", str(t)])
+    assert capsys.readouterr().out.strip() == f"https://web.example/app/#task={t}"
+    with pytest.raises(SystemExit):
+        cli.main(["web", "demo", "--link", "task", "99999"])
+
+
 def _remote(env, monkeypatch, tmp_path, connect_out):
     """A project on another machine: ssh is faked, the kept tunnel is installed for real (into a
     test home) with systemctl faked, and the web app it would reach is served here. The user said
