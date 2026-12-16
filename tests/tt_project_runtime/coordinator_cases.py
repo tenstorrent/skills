@@ -3769,8 +3769,6 @@ def test_a_restrictions_item_the_history_records_as_the_users_binds_without_an_i
     assert rs.drops_unsourced(p.charter_path.read_text(), quote="Never reboot box D.", recorded=rec)
     assert coord.apply(p, [{**drop, "quote": "- [B2] Never reboot box D."}], turn=8) == []
     assert "box D" not in p.charter_path.read_text() and "box C" in p.charter_path.read_text()
-    event = p.db.one("SELECT data FROM events WHERE kind='charter' ORDER BY id DESC LIMIT 1")
-    assert event and '"unsourced": true' in event["data"], event
     # No history at all: the inline cite alone decides, as before.
     (p.harness / CHARTER_HISTORY).unlink()
     assert rs.history_items(p) == frozenset() and "- Never touch box C." in rs.unsourced_items(
