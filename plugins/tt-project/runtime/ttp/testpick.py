@@ -909,7 +909,8 @@ def _side_why(verdict: str, sub: Path) -> str:
     refused (a fail, or no verdict with exit 1 or 2) its last --tests line (a refusal, or the hint to set
     checks.tests_cmd), else (a busy slot, an infra fault) its last ttp line."""
     from . import cli
-    said = [x for x in (sub / "checks.out").read_text(errors="replace").splitlines() if x.startswith("ttp")]
+    out = sub / "checks.out"
+    said = [x for x in (out.read_text(errors="replace") if out.exists() else "").splitlines() if x.startswith("ttp")]
     ran = verdict in ("fail", _no_verdict(1), _no_verdict(cli.REFUSED_RC))
     return (([x for x in said if "--tests:" in x] if ran else []) or said or [""])[-1][:WHY_CHARS]
 

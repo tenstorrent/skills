@@ -1356,8 +1356,9 @@ def test_narrow_to_entries_runs_what_no_check_holds_through_checks_tests_cmd(tmp
     repo, _ = _pick_repo(tmp_path)
     own = push.check_list(["python3 -m pytest -q tests/test_r.py"])   # holds only the first entry
     entries = ["tests/test_r.py", "tests/test_plugin_catalogue.py::test_cat"]
-    assert "no check of the project runs: tests/test_plugin_catalogue.py::test_cat (set checks.tests_cmd" in \
-        testpick.narrow_to_entries(repo, "HEAD", own, entries)[1]
+    why = testpick.narrow_to_entries(repo, "HEAD", own, entries)[1]
+    assert why.startswith("no check of the project runs: tests/test_plugin_catalogue.py::test_cat") and \
+        why.endswith(". Or set checks.tests_cmd to the pytest command the named tests run with."), why
     todo, why = testpick.narrow_to_entries(repo, "HEAD", own, entries,
                                            {"checks": {"tests_cmd": "env X=1 python3 -m pytest"}})
     assert not why and [str(c) for c in todo] == ["python3 -m pytest -q tests/test_r.py",
@@ -1562,8 +1563,8 @@ def test_narrow_to_entries_narrows_a_check_with_its_own_env_or_host_local_and_na
     assert 'set "host": "local"' in why and "By hand: run the check's own command with the test id" in why
     assert "base and once at the head" in why
     own = push.check_list([{"run": "bash scripts/host_tests.sh", "pytest": True}])   # a script that runs pytest once
-    why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_top"])[1]
-    assert "`bash scripts/host_tests.sh` is not one plain pytest run" in why, why
+    todo, why = testpick.narrow_to_entries(repo, "HEAD", own, ["tests/test_r.py::test_top"])
+    assert not why and [str(c) for c in todo] == ["python3 -m pytest tests/test_r.py::test_top"], why
 
 
 def test_narrow_to_entries_takes_a_test_file_and_test_name_for_a_test_in_its_case_file(tmp_path):
