@@ -29,10 +29,12 @@ CANCEL_WAIT_S = 5.0   # cancel_running() waits this long for the stopped compact
 _live: dict[str, dict] = {}   # run dir -> {"proc", "cancelled", "done"} of each compaction under way (cacherefresh._lock)
 
 
-class _Cancelled(Exception):
-    pass
 CLOCK_SLACK_S = 1.0   # a record stamped just before the turn's own start still counts as its
 TIMEOUT_S = 600.0   # a compaction summarizes the whole history: far longer than a one-word cache refresh
+
+
+class _Cancelled(Exception):
+    pass
 
 
 def after_answer(cfg: dict) -> bool:
@@ -79,8 +81,6 @@ def _run_compaction(h: dict, argv, prompt: str, cwd, env) -> subprocess.Complete
         proc.kill()
         proc.communicate()
         raise
-    if h["cancelled"]:
-        raise _Cancelled()
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
@@ -117,13 +117,15 @@ def start(p, cfg, log, run_dir, background: bool = True, context_tokens: int = 0
                 began = time.time() - CLOCK_SLACK_S
                 try:
                     proc = _run_compaction(h, argv, prompt, cwd, cacherefresh._refresh_env(cfg, recorded_env))
+                    post = prov.compact_result(proc.stdout, sid, began, recorded_env) if proc.returncode == 0 else None
+                    if h["cancelled"] and post is None:
+                        raise _Cancelled()
                 except _Cancelled:
                     log("session compaction cancelled for an urgent message: the session is kept; the next answer compacts again")
                     return
                 except (OSError, subprocess.SubprocessError) as e:
                     log(f"session compaction try {attempt} failed: {type(e).__name__}: {e}"[:400])
                     continue
-                post = prov.compact_result(proc.stdout, sid, began, recorded_env) if proc.returncode == 0 else None
                 _book(p, proc, cfg, base)
                 if post is not None:
                     _record(p, cfg, True, post, prov, proc, log, context_tokens)

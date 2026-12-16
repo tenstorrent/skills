@@ -1009,9 +1009,9 @@ def test_urgent_ack_now_leaves_the_ack_to_the_tick_while_a_tick_pass_holds_the_r
     assert len(p.db.q("SELECT id FROM messages WHERE kind='urgent_ack'")) == 1
 
 
-def _urg_compaction(env, monkeypatch, p, wakes):
-    """A session compaction after an answer under way in the background: its turn is a child process that
-    sleeps until killed. Returns the list `compactturn._record` is called with."""
+def _urg_compaction(env, monkeypatch, p, wakes, child="import time; time.sleep(60)"):
+    """A session compaction after an answer under way in the background; its child defaults to sleeping
+    until killed. Returns the list `compactturn._record` is called with."""
     import sys
     from ttp import cacherefresh, compactturn
     import ttp.providers as providers
@@ -1022,7 +1022,7 @@ def _urg_compaction(env, monkeypatch, p, wakes):
     prov = type(providers.get_provider(p.config().get("core_provider") or "claude"))   # get_provider builds a new object per call: patch the class
     monkeypatch.setattr(prov, "compact_prompt", "", raising=False)
     monkeypatch.setattr(prov, "compact_turn",
-                        lambda self, argv, sid: ([sys.executable, "-c", "import time; time.sleep(60)"], "compact"),
+                        lambda self, argv, sid: ([sys.executable, "-c", child], "compact"),
                         raising=False)
     monkeypatch.setattr(cacherefresh, "replay_spec", lambda *a, **k: spec)
     monkeypatch.setattr(cacherefresh, "_session_base", lambda *a, **k: 0)
@@ -1032,6 +1032,34 @@ def _urg_compaction(env, monkeypatch, p, wakes):
     assert compactturn.start(p, p.config(), lines.append, run_dir, wake=lambda: wakes.append(time.time()))
     assert cacherefresh.in_flight(), lines
     return recorded
+
+
+def test_urgent_a_compaction_finishing_as_it_is_cancelled_records_its_boundary(env, monkeypatch):
+    """A cancel after a successful child exits must not discard the boundary it already wrote."""
+    from ttp import cacherefresh, compactturn
+    p = _urgent_project(env)
+    cancelled = []
+    real_popen = compactturn.subprocess.Popen
+
+    class FinishRace(real_popen):
+        def communicate(self, *args, **kwargs):
+            out, err = super().communicate(*args, **kwargs)
+            assert self.returncode == 0
+            cancelled.append(compactturn.cancel_running())
+            return out, err
+
+    monkeypatch.setattr(compactturn.subprocess, "Popen", FinishRace)
+    monkeypatch.setattr(compactturn, "CANCEL_WAIT_S", 0)
+    wakes = []
+    child = ('import json; print(json.dumps({"type": "system", "subtype": "compact_boundary", '
+             '"compact_metadata": {"post_tokens": 12}}))')
+    recorded = _urg_compaction(env, monkeypatch, p, wakes, child=child)
+    deadline = time.monotonic() + 5
+    while cacherefresh.in_flight() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert cancelled == [True]
+    assert recorded == [True], "the successful boundary was discarded by its concurrent cancellation"
+    assert wakes and not cacherefresh.in_flight()
 
 
 def test_urgent_message_cancels_a_running_compaction_and_its_turn_starts_in_the_same_pass(env, monkeypatch):
