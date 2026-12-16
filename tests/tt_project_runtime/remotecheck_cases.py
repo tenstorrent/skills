@@ -228,6 +228,41 @@ def test_managed_check_scratch_wins_over_guard_run_scratch(tmp_path, monkeypatch
     assert remotecheck.tempfile.tempdir == str(managed)
 
 
+def _gone_managed_scratch(tmp_path):
+    """A guarded allocation's env whose managed scratch folder no longer exists."""
+    managed = tmp_path / "check-runs" / "allocation" / "checks-tmp"
+    env = {"TTP_CHECKS_TMP_FD": "1", "TTP_CHECK_OUTPUT_DIR": str(tmp_path / "check-reports" / "allocation"),
+           "TMPDIR": str(managed)}
+    return managed, env
+
+
+def test_a_gone_managed_scratch_is_recreated_private(tmp_path):
+    """A managed scratch removed under a run is made again as a 0700 folder, not a default-mode one."""
+    repo = _rc_repo(tmp_path)
+    managed, env = _gone_managed_scratch(tmp_path)
+    old = os.umask(0)
+    try:
+        rc, said = _rc_run(tmp_path, repo, "true", **env)
+    finally:
+        os.umask(old)
+    assert rc == 0, said
+    assert managed.is_dir() and managed.stat().st_mode & 0o777 == 0o700, said
+
+
+def test_a_linked_gone_managed_scratch_is_a_harness_fault(tmp_path):
+    """A link planted where a managed scratch was is refused as a fault of the run (75), never followed."""
+    from ttp import remotecheck
+    repo = _rc_repo(tmp_path)
+    managed, env = _gone_managed_scratch(tmp_path)
+    real = tmp_path / "real"
+    real.mkdir()
+    managed.parent.mkdir(parents=True)
+    managed.symlink_to(real)
+    rc, said = _rc_run(tmp_path, repo, "true", **env)
+    assert rc == remotecheck.FAULT_RC and remotecheck.HARNESS_FAULT in said, said
+    assert list(real.iterdir()) == []
+
+
 def test_a_remote_check_runs_on_a_git_checkout_of_exactly_head_and_cleans_up(tmp_path):
     """The command runs in a git work tree whose tree is HEAD's (not the uncommitted edit, not the
     untracked file), with the check's env exported; its exit code is the check's (75 as 1), and the

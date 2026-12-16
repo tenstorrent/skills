@@ -666,7 +666,8 @@ def guarded_tmp() -> str:
         except (ValueError, KeyError, TypeError, OSError):
             pass
     if scratch:
-        os.makedirs(scratch, exist_ok=True)   # managed scratch is already made safely by checkdirs; an inherited TMPDIR may be linked
+        # A managed scratch is made without following links, 0700; an unmanaged inherited TMPDIR may go through one.
+        checkdirs.writable(scratch, create=True) if allocated else os.makedirs(scratch, exist_ok=True)
         tempfile.tempdir = scratch
     return scratch
 
