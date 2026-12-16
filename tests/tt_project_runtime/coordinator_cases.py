@@ -25474,6 +25474,16 @@ def test_task_add_and_update_note_a_landing_step_ttp_push_does_not_read(env):
     assert coord._landing_note(p, p.config(), task, "x") == []
 
 
+def test_a_script_probe_255_with_one_host_named_in_ssh_output_is_a_network_wait(env):
+    """The host ssh's own error names outranks the script's other ssh targets: boxa answers, boxb is down."""
+    p = make(env)
+    from ttp import netwait
+    (p.root / "check.sh").write_text("for h in boxa boxb; do\n  ssh $h true || exit 255\ndone\n")
+    out = "ssh: connect to host boxb port 22: Connection timed out"
+    assert netwait.hosts("bash check.sh", out, str(p.root)) == ["boxb"]
+    assert netwait.confirm("bash check.sh", out, lambda h: h == "boxa", str(p.root)) == ""
+
+
 def test_an_end_when_255_from_a_script_file_names_the_hosts_it_runs_ssh_to(env, monkeypatch):
     """`bash <file>` whose script runs ssh over a `for` list of aliases stays a network wait while those hosts
     are silent; an unreadable script names no host, as before."""

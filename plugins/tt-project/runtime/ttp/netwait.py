@@ -143,7 +143,7 @@ def _ssh_targets(probe: str) -> list[str]:
 
 
 def _script_hosts(probe: str, cwd: str | None) -> list[str]:
-    """The hosts of the script files a probe runs (hook._scripts: `bash x.sh`, `sh x.sh`): their ssh targets, a
+    """The hosts of the script files a probe runs (hook._scripts: a file run by bash, sh, python or as `./x`): their ssh targets, a
     `$x` target read through the script's `for x in a b` list. No `cwd`, missing or unreadable: none."""
     from . import hook
     out = []
@@ -160,10 +160,10 @@ def _script_hosts(probe: str, cwd: str | None) -> list[str]:
 
 
 def hosts(probe: str, output: str = "", cwd: str | None = None) -> list[str]:
-    """The hosts an unreachable probe names: its ssh target or `--host` alias (also in a script file it runs
-    with bash or sh, found from `cwd`), else those in ssh's own error (which shows the address it resolved)."""
-    out = list(dict.fromkeys([*_ssh_targets(probe), *_script_hosts(probe, cwd)]))
-    return out or list(dict.fromkeys(_OUT_HOST.findall(output or "")))
+    """The hosts an unreachable probe names: its ssh target or `--host` alias, else those in ssh's own error
+    (which shows the address it resolved), else those a script file it runs (found from `cwd`) runs ssh to."""
+    out = _ssh_targets(probe) or _OUT_HOST.findall(output or "") or _script_hosts(probe, cwd)
+    return list(dict.fromkeys(out))
 
 
 def answers(alias: str, env: dict | None = None, detail: dict | None = None) -> bool | str:
