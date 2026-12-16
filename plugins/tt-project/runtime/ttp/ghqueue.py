@@ -678,10 +678,11 @@ def _asker(v: dict) -> dict:
             "call": " ".join(str(a) for a in (v.get("argv") or [])[:3])}
 
 
-def refused_for(project: str, task: int | str, home=None) -> list[tuple[Path, dict]]:
-    """The failed gh writes (or taken and never answered) `task` of `project` queued whose answer it has not been
+def refused_for(task: int | str, cwd: str | None, home=None) -> list[tuple[Path, dict]]:
+    """The failed gh writes (or taken and never answered) `task` of the project of `cwd` queued whose answer it has not been
     given, as (done file, record): the daemon wakes a waiting task on them, as a task that only reads would
-    otherwise see the PR unchanged. The outbox is the host's, so the project must match too."""
+    otherwise see the PR unchanged. The outbox is the host's, so the project of `cwd` must match too."""
+    project = _project(cwd)
     d = outbox(home)
     found = ((f, _load(f)) for f in sorted(d.glob("*.done"))) if d.is_dir() else ()
     return [(f, got) for f, got in found if got and got.get("write") and (got.get("project"), got.get("task")) == (project, str(task))

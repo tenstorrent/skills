@@ -468,23 +468,28 @@ def test_readers_reserved_in_turn_each_pass_their_own_probe_and_wake_and_take_th
 
 
 def test_a_waiting_task_is_woken_with_the_refusal_of_the_gh_write_it_queued(env):
-    """A task asleep on a probe that only reads a PR is woken, once, with the refusal text of its own queued
-    write the workstation answered with a failure; another task's refusal and a told one wake nobody."""
+    """A task asleep on a probe that only reads a PR is woken, once, by the daemon's probe round with the
+    refusal text of its own queued write the workstation answered with a failure; another task's, and a
+    refusal already told, wake nobody."""
     from ttp import daemon as dmod, ghqueue
     p = make(env)
     mine, other = (_due_waiting_task(p, "test -e nothing-here") for _ in range(2))
+    for t in (mine, other):
+        p.db.update_task(t, not_before=time.time() + 3600)
     d = dmod.Daemon(p.base)
     ghqueue.outbox().mkdir(parents=True, exist_ok=True)
-    done = ghqueue.outbox() / ("a" * 32 + ".done")
-    ghqueue._write(done, {"rc": 1, "write": True, "stdout": "", "at": time.time(), "task": str(mine), "project": p.name,
-                          "call": "pr close 3", "stderr": "refused on the workstation: outside the limits"})
-    p.db.update_task(other, not_before=time.time() + 3600)
-    p.db.update_task(mine, not_before=time.time() + 3600)
-    assert d._gh_refused(p.db.task(other), time.time()) is False
-    assert d._gh_refused(p.db.task(mine), time.time()) is True
+    key = "a" * 32
+    ghqueue._write(ghqueue.outbox() / f"{key}.q", {"key": key, "argv": ["pr", "close", "3", "--repo", "acme/widgets"],
+                   "project": ghqueue._project(str(p.root)), "task": str(mine), "write": True, "stdin": "", "queued_at": time.time()})
+    assert [e["key"] for e in ghqueue.take()] == [key]
+    assert ghqueue.put([{"key": key, "rc": 1, "stderr": "refused on the workstation: outside the limits"}]) == 1
+    d.probe_waiting()
     woke = json.loads(p.db.task(mine)["result"])["woke"]
     assert "`gh pr close 3` was not carried out: refused on the workstation: outside the limits" in woke, woke
-    assert d._gh_refused(p.db.task(mine), time.time()) is False, "told once"
+    assert p.db.task(mine)["not_before"] <= time.time() < p.db.task(other)["not_before"], "only its asker woke"
+    p.db.update_task(mine, not_before=time.time() + 3600, result=json.dumps({"status": "waiting", "retry_when": "test -e x"}))
+    d.probe_waiting()
+    assert "woke" not in json.loads(p.db.task(mine)["result"]), "told once"
 
 
 def test_a_multi_lock_passes_only_its_own_tasks_reservations_all_or_nothing(env, tmp_path):
