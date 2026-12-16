@@ -79,6 +79,7 @@ SRUN_VALUE_OPTS = set(
     "--threads --threads-per-core --time --time-min --tmp --tres-per-task --uid --wait --wckey".split())
 PREEMPT_MODES = ("cancel", "requeue", "suspend")
 PREEMPT_BASE_TABLES = 2   # the partition and running-job answers before any job or batch-script answer
+JOB_ID = r"\d+(?:_\d+)?"   # a literal job id, or an array task (123_4)
 JOB_UPDATE_KEYS = {"excnodelist": "exclude", "nodelist": "nodes", "reqnodelist": "nodes", "partition": "partition"}
 SCANCEL_FLAG_OPTS = {"-v", "--verbose"}
 SCANCEL_VALUE_OPTS = {"": "--wckey", "-A": "--account", "-M": "--clusters", "-n": "--name", "-p": "--partition",
@@ -208,7 +209,7 @@ def _slurm_calls(segments: list[list[str]], cwd: str | None):
             prefix = s[:len(s) - len(remote)]
             text = " ".join(remote)
             loops = list(glmguard._FOR_HEAD.finditer(glmguard._unquoted(text)[0]))
-            if loops and all(re.fullmatch(r"(?:\d+(?:_\d+)?\s*)+", m[2]) for m in loops):
+            if loops and all(re.fullmatch(rf"(?:{JOB_ID}\s*)+", m[2]) for m in loops):
                 # Remote literal job ids expand; a remote path glob must not read the local filesystem.
                 text = glmguard.literal_view(text, cwd) or text
             for r in hook._segments(text):
@@ -346,7 +347,7 @@ def _job_rows(job: str, fmt: str) -> str:
 def _refuse_foreign_jobs(prefix: list[str], jobs: list[str], pending: bool, env, cwd: str | None = None) -> str | None:
     """None only when the queue confirms every explicit target is the caller's job, and still PENDING when
     `pending` (a placement update); a job that ended has no holder and passes unless `pending`."""
-    if not jobs or any(not re.fullmatch(r"\d+(?:_\d+)?", j) for j in jobs):
+    if not jobs or any(not re.fullmatch(JOB_ID, j) for j in jobs):
         return ("slurm_nodes (guards.slurm): a job id the guard cannot resolve must be written as a literal numeric "
                 "job id (for example, JobId=123), so the owner and state read can confirm every target")
     script = "id -un" + "".join(f" && echo @@ && {_job_rows(j, '%i|%u|%T')}" for j in jobs)
@@ -526,7 +527,8 @@ def _slurm_assigned(command, env) -> dict[tuple, list]:
     for raw in raws:
         words = hook._strip_prefix(raw)
         lead = raw[:len(raw) - len(words)]   # _strip_prefix returns a tail of raw
-        # only the shell's own assignments set the env: after if, do, { ... (a loop's literal view), never a wrapper's words
+        # only the shell's assignments and env's NAME=value words set the env: after if, do, { ... (a loop's literal
+        # view), never another wrapper's words
         start = next((i for i, w in enumerate(lead) if w not in hook.RESERVED), len(lead))
         after = lambda name: lead[next((i for i, w in enumerate(lead) if os.path.basename(w) == name), len(lead)):]
         cleared = (any(w.startswith("-") for w in after("env"))   # any env option (-u, -i, -, --unset)
