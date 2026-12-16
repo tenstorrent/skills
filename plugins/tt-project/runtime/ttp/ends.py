@@ -655,7 +655,7 @@ def _confirm(probe: str, err: str, p: Project | None) -> Future:
             if not fut.set_running_or_notify_cancel():
                 return
             try:
-                fut.set_result(netwait.confirm(probe, err, lambda h: netwait.answers(h, env),
+                fut.set_result(netwait.confirm(probe, err, lambda h: netwait.answers(h, env, p=p),
                                                str(p.root) if p is not None else None))
             except BaseException as e:
                 fut.set_exception(e)

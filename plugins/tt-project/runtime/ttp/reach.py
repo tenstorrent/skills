@@ -110,13 +110,14 @@ def _run(cmd: str, env: dict | None, detail: dict) -> bool:
 
 
 def probe(aliases: list[str], env: dict | None = None, via: dict[str, str] | None = None,
-          now: float | None = None) -> dict:
-    """Probe each alias, record and return the answers: `via[alias]` (ssh.reach_cmd) in place of ssh when set."""
+          now: float | None = None, p=None) -> dict:
+    """Probe each alias, record and return the answers: `via[alias]` (ssh.reach_cmd) in place of ssh when set.
+    `p`: the caller's project, whose spill ssh configs the ssh pass reads."""
     via, details = via or {}, {}
     mine = [a for a in dict.fromkeys(aliases) if a in via]
     with ThreadPoolExecutor(max(1, len(mine))) as ex:   # all at once, beside the ssh pass: one timeout, not one each
         runs = {a: ex.submit(_run, via[a], env, details.setdefault(a, {})) for a in mine}
-        got = netwait.reach([a for a in aliases if a not in via], env, details)
+        got = netwait.reach([a for a in aliases if a not in via], env, details, p)
         got.update({a: f.result() for a, f in runs.items()})
     record(got, now, details)
     return got

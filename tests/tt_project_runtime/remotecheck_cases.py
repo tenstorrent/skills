@@ -9417,6 +9417,24 @@ def test_the_reachability_ssh_reads_the_spill_hosts_ssh_config_too(env, tmp_path
     assert "-F" not in seen[2] and seen[3][1:3] == ["-F", str(conf)]
 
 
+def test_the_daemons_reachability_probe_passes_its_project_to_the_ssh_config_lookup(env, tmp_path, monkeypatch):
+    import types
+    from ttp import netwait, reach
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
+    conf, pool = _spill_conf(tmp_path, p)
+    seen: list[list[str]] = []
+    monkeypatch.setattr(netwait, "own", lambda alias: False)
+    monkeypatch.setattr(reach, "record", lambda *a, **kw: None)
+    monkeypatch.setattr(netwait.subprocess, "run", lambda argv, **kw: seen.append(argv) or types.SimpleNamespace(
+        returncode=0, stdout=b"", stderr=b""))
+    away = tmp_path / "away"
+    away.mkdir()
+    monkeypatch.chdir(away)
+    monkeypatch.delenv("TTP_PROJECT", raising=False)
+    assert reach.probe(["own-b"], None, {}, None, p) == {"own-b": True}
+    assert [a for a in seen if a[0] == "ssh"][-1][1:3] == ["-F", str(conf)]
+
+
 def test_the_exclude_line_shows_no_window_for_a_host_that_is_also_excluded_always(env, tmp_path, monkeypatch):
     import types
     from datetime import datetime

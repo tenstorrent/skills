@@ -215,16 +215,16 @@ def own(alias: str) -> bool:
         return False
 
 
-def reach(aliases: list[str], env: dict | None = None, details: dict | None = None) -> dict[str, bool]:
+def reach(aliases: list[str], env: dict | None = None, details: dict | None = None, p=None) -> dict[str, bool]:
     """answers() for each alias, all at once: in an outage the pass waits out one timeout, not one each.
-    `details` gets each alias's answers() detail."""
+    `details` gets each alias's answers() detail; `p`: the caller's project, for each alias's ssh config."""
     names = list(dict.fromkeys(aliases))
     if not names:
         return {}
     details = {} if details is None else details
     details.update((h, {}) for h in names)
     with ThreadPoolExecutor(min(len(names), REACH_THREADS)) as ex:
-        return dict(zip(names, ex.map(lambda h: answers(h, env, details[h]), names)))
+        return dict(zip(names, ex.map(lambda h: answers(h, env, details[h], p), names)))
 
 
 def confirm(probe: str, output: str = "", answered=None, cwd: str | None = None) -> str:

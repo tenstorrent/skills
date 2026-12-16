@@ -18210,7 +18210,7 @@ class Daemon:
         if stale:
             cmds, known = reach.cmds(self.p), machines.load()   # a `user@alias` target uses its alias's ssh.reach_cmd
             via = {h: cmds[a] for h in stale if (a := downwait.machine_of(h, known)) in cmds}
-            got = reach.probe(stale, self._probe_env(), via, now)
+            got = reach.probe(stale, self._probe_env(), via, now, self.p)
             self._host_up.update((h, (ok, now)) for h, ok in got.items())
 
     def _drop_stale_probe(self, tid: int, probe: str) -> None:
