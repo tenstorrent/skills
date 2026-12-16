@@ -620,8 +620,8 @@ def _targeted(c, top: Path, entries: list[str], sizes: dict, mark: str = ""):
 
 
 def _not_committed(top: Path, head: str, entries: list[str]) -> str:
-    """The entries whose test file `head` does not hold (the checks run on a clean checkout of it), else ""."""
-    gone = [e for e in entries if _git(top, "cat-file", "-e", f"{head}:{e.partition('::')[0]}") is None]
+    """The entries whose test file `head` does not hold as a file (the checks run on a clean checkout of it), else ""."""
+    gone = [e for e in entries if (_git(top, "cat-file", "-t", f"{head}:{e.partition('::')[0]}") or "").strip() != "blob"]
     return f"no such test file in {head[:12]} (commit it first): {', '.join(gone)}" if gone else ""
 
 

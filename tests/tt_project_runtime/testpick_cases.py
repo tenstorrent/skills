@@ -1226,10 +1226,11 @@ def test_ttp_checks_tests_refuses_a_test_file_the_head_does_not_hold(env, tmp_pa
     p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
     Path("tests/new.py").write_text("def test_n():\n    pass\n")   # not committed
     for extra in ([], ["--base", "HEAD"]):
-        with pytest.raises(SystemExit):
-            cli.main(["checks", "--tests", "tests/new.py", *extra])
-        got = capsys.readouterr()
-        assert "(commit it first): tests/new.py" in got.err + got.out
+        for entry in ("tests/new.py", "tests"):   # a file not in the head, a directory
+            with pytest.raises(SystemExit):
+                cli.main(["checks", "--tests", entry, *extra])
+            got = capsys.readouterr()
+            assert f"(commit it first): {entry}" in got.err + got.out
 
 
 def test_narrow_to_entries_gives_each_check_only_the_entries_it_holds(tmp_path):
