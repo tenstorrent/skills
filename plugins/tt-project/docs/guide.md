@@ -3716,8 +3716,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   the grant is lowered with a line saying so. A worker's own pytest with more than one worker takes slots of the
   same pool through `ttp clip` (at most TTP_TEST_SLOTS; fewer, or a wait of up to 4 minutes
   then one worker, while other runs hold them), held by the test process until it ends or dies; its `-n N`
-  outside it, or above TTP_TEST_SLOTS, is refused, and a bare `-n auto` starts one worker. A code task's `ttp detach` of a pytest that names the
-  whole required test files with no -k or node id is refused with a pointer to `ttp checks`. Builds
+  outside it, or above TTP_TEST_SLOTS, is refused, and a bare `-n auto` starts one worker. A code task's `ttp detach` of a pytest that runs any one
+  configured check file whole (no -k, -m, --lf or node id), also in a `sh -c` body, is refused with a pointer to `ttp checks`. Builds
   (make, ninja, `cmake --build`) take slots of a second host pool of the same size, the build pool (`checks.build_pool`,
   `checks.build_run_max`, `checks.build_project_max`; 0 pool turns it off), so a long build never takes a test slot: workers
   get one run's share as MAKEFLAGS=-j<k> and CMAKE_BUILD_PARALLEL_LEVEL=<k>, and `ttp clip` of a build holds k build

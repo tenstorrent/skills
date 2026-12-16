@@ -1533,7 +1533,8 @@ def test_a_code_tasks_detach_of_a_whole_check_file_is_refused_by_the_full_suite_
                 "TTP_ALLOW_FULL_SUITE=1 ttp detach w -- python3 -m pytest -q tests/test_a.py",
                 "python3 -m pytest -q tests/test_a.py",
                 "ttp detach w -- sleep 1; python3 -m pytest -q tests/test_a.py",
-                "ttp detach w -- true && sh -c 'pytest -q tests/test_a.py'"):
+                "ttp detach w -- true && sh -c 'pytest -q tests/test_a.py'",
+                "cat > run.sh <<'EOF'\nttp detach w -- python3 -m pytest -q tests/test_a.py\nEOF"):
         assert not denied(cmd), cmd
     monkeypatch.setenv("TTP_TASK", str(ask))
     assert not denied("ttp detach w -- python3 -m pytest -q tests/test_a.py"), "only a code task's run"

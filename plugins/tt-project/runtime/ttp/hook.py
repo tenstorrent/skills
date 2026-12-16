@@ -2347,7 +2347,7 @@ def full_suite(cmd: str, segments: list[list[str]], cwd: str) -> str | None:
         return None
     under = None
     if "detach" in cmd and _task_kind_is("code"):
-        segments, under = _detach_segments(cmd)
+        segments, under = _detach_segments(_split(cmd)[0])
     runs = list(_pytest_dirs(segments, cwd, "(" in cmd))
     if not runs:
         return None
