@@ -1390,7 +1390,7 @@ def test_a_live_charter_quote_keeps_a_legacy_withdrawn_decision_current(env):
     from ttp import coordinator as coord, echoes
     p = make(env)
     quote = "Use the amber release window for every deployment."
-    p.db.add_task("copy", "Remember: " + quote)
+    task = p.db.add_task("copy", "Remember: " + quote)
     p.charter_path.write_text("# demo\n\n## Goals\n" + quote + "\n")
     old = p.add_memory('Coordinator note quoting "' + quote + '" (user msg #41)', kind="decision")
     said = _echo_said(p, "drop the amber release window note")
@@ -1406,6 +1406,8 @@ def test_a_live_charter_quote_keeps_a_legacy_withdrawn_decision_current(env):
     assert all(h["why"] == "still stated in the live charter: no action" for h in hits), hits
     assert echoes.digest_lines(p) == []
     assert _echoes(p) == ""
+    acked = echoes.acknowledge_phrase(p, rec["id"], rec["phrases"][0])
+    assert any(h["label"] == f"task #{task} spec" and h["class"] == "acknowledged" for h in acked), acked
 
 
 
