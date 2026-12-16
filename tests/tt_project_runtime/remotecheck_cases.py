@@ -8236,6 +8236,43 @@ def test_held_host_spill_wait_moves_a_waiting_run_to_the_item_of_its_changed_cau
     assert seen[-1] == ([("queued", 1)] if flap else [("handled", 0), ("queued", 1)])
 
 
+def test_held_host_spill_wait_returning_to_an_earlier_cause_keeps_an_item_through_a_checks_run(env, tmp_path, monkeypatch):
+    """One waiting checks run whose refusals go A to B to A, each held checks.spill_wait_event_s, ends with its
+    waiter on an open item for A: the retired A item's record must not swallow the final raise."""
+    import io
+    from ttp import checkspill, cli
+    p = make(env)
+    p.set_config("delivery.checks_spill_hosts", ["check-host-a"])
+    p.set_config("checks.spill_wait_event_s", 15)
+    now = [1000.0]
+    monkeypatch.setattr(cli.time, "time", lambda: now[0])
+    monkeypatch.setattr(checkspill.time, "time", lambda: now[0])
+    monkeypatch.setattr(cli, "_cycle_notice", lambda project: None)
+    monkeypatch.setattr(checkspill, "held_here", lambda *args: "")
+    monkeypatch.setattr(cli, "_occupancy_here", lambda project: "a live realtime stream holds the project host")
+    monkeypatch.setattr(cli, "_checks_slot_take", lambda *args, **kwargs: None)
+    monkeypatch.setattr(checkspill, "pick", lambda *args: None)
+    causes = ["check-host-a (ssh route down)"] * 2 + ["check-host-a (banned)"] * 3 + \
+        ["check-host-a (ssh route down)"] * 4
+    monkeypatch.setattr(checkspill, "LAST_SKIPPED", [causes[0]])
+    passes = []
+    last = []
+
+    def wait(*args):
+        now[0] += 15
+        passes.append(1)
+        last[:] = [(status, len(item["waiters"])) for status, item in _spill_items(p)]
+        checkspill.LAST_SKIPPED[:] = [causes[min(len(passes), len(causes) - 1)]]
+        return len(passes) < len(causes)
+
+    monkeypatch.setattr(cli, "_spill_wait", wait)
+    run = tmp_path / "held-checks"
+    run.mkdir()
+    assert cli._checks_slot(p, run, io.StringIO(), "head", detached=True, cmds=["pytest -q"], spill=True) is None
+    assert last == [("handled", 0), ("handled", 0), ("queued", 1)], "the final A cause holds an open item"
+    assert [status for status, _ in _spill_items(p)] == ["handled"] * 3, "the exit retires the last waiter"
+
+
 def test_spill_reason_builders_keep_complete_ssh_and_health_text(env, monkeypatch):
     """Long transport reasons reach the refusal event whole, not only long project-hook output."""
     import subprocess as sp
