@@ -1287,13 +1287,12 @@ def held_slot(cmds: list, head: str, say: Callable[[str], None], here: Callable[
         proj = Project(base)
     prio = checkcap.task_priority(proj) if proj is not None else None
     started, tries = time.time(), 0
-    can_spill = proj is not None and checkspill.spillable(cmds, proj.config())   # else it runs whole here (as ttp checks)
     while True:
-        slot, out = spill_slot(cmds, head, say, proj, what, held=can_spill and any(
+        slot, out = spill_slot(cmds, head, say, proj, what, held=proj is not None and any(
             checkspill.held_here(c, proj.config(), prio) for c in cmds))
         if slot is not None:
             return slot, out
-        if not can_spill or os.environ.get(checkcap.HELD_ENV) or not (
+        if proj is None or os.environ.get(checkcap.HELD_ENV) or not (
                 line := next(filter(None, (checkspill.hold_here(c, proj.config(), prio) for c in cmds)), "")):
             break
         if _marker_here is None or (left := check_queue_s - (time.time() - started)) <= 0:

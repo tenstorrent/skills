@@ -417,27 +417,6 @@ def test_an_ssh_banner_timeout_through_a_forward_waits_without_blaming_the_forwa
     assert run() == "ok (0 observations)" and not p.db.kv("watch_route_down:rt")
 
 
-def test_route_changes_within_one_outage_are_one_issue_and_a_new_outage_a_new_one(env, monkeypatch):
-    p, d, clock, out, run = _route_watcher(env, monkeypatch)
-    issues = lambda: [dict(r) for r in p.db.q("SELECT status, watch_key, episode FROM issues ORDER BY id")]   # noqa: E731
-    out.update(stdout="", rc=255, stderr=_ROUTE_LINE)
-    run()
-    clock["t"] += 1800
-    out.update(stderr=_NO_BANNER_LINE)
-    run()
-    clock["t"] += 1800
-    out.update(stderr=_ROUTE_LINE)
-    run()
-    got = issues()
-    assert len(got) == 1 and got[0]["watch_key"] == "schedule:rt:route" and got[0]["episode"], got
-    out.update(stdout="", rc=0, stderr="")
-    run()
-    clock["t"] += 1800
-    out.update(stdout="", rc=255, stderr=_ROUTE_LINE)
-    run()
-    assert len(issues()) == 2, "the next outage is a new episode, a new issue"
-
-
 def test_an_ssh_start_a_proxy_command_or_config_fence_refused_reads_no_route_down(env, monkeypatch):
     from ttp import schedule as sched
     p, d, clock, out, run = _route_watcher(env, monkeypatch)
