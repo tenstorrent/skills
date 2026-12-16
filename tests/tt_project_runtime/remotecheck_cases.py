@@ -2928,6 +2928,86 @@ def test_spill_exclude_default_and_settings(env, tmp_path, monkeypatch):
         settable("host-a")
 
 
+def _window(host="check-host-b", **kw):
+    return {"host": host, "from": "2030-03-01T09:00:00-08:00", "until": "2030-03-02T09:00:00-08:00",
+            "why": "order #1", **kw}
+
+
+def test_a_windowed_spill_exclude_counts_only_inside_its_window(env, tmp_path, monkeypatch):
+    """A `{host, from, until, why}` entry keeps its host out from `from` until `until` only: before and after
+    the host is used, inside it is excluded; a plain alias beside it keeps working; `ttp checks status` says
+    when the window ends."""
+    from datetime import datetime
+    from ttp import checkspill, machines
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"], charter=())
+    machines.add("check-host-a")
+    w = _window()
+    start, end = (datetime.fromisoformat(w[k]).timestamp() for k in ("from", "until"))
+    p.set_config("delivery.checks_spill_exclude", [w, "check-host-a"])
+    cfg = p.config()
+    assert checkspill.is_excluded(cfg, "check-host-a", now=start - 1)   # a plain alias holds at any time
+    for now, out in ((start - 1, False), (start, True), (end - 1, True), (end, False), (end + 86400, False)):
+        assert checkspill.is_excluded(cfg, "check-host-b", now=now) is out, now
+    assert checkspill.hosts(cfg) == ["check-host-b"]   # the real clock is before the window
+    import types
+    monkeypatch.setattr(checkspill, "time", types.SimpleNamespace(time=lambda: start + 60))
+    assert checkspill.hosts(cfg) == []
+    assert checkspill.exclude_lines(cfg) == [
+        "spill hosts excluded by the project (delivery.checks_spill_exclude): "
+        "check-host-a, check-host-b (until 2030-03-02 17:00 UTC)"]
+    monkeypatch.setattr(checkspill, "time", types.SimpleNamespace(time=lambda: end + 60))
+    assert checkspill.hosts(cfg) == ["check-host-b"]
+
+
+def test_an_ended_exclude_window_is_dropped_and_recorded_once(env, tmp_path, monkeypatch):
+    """Once `until` has passed the entry leaves the setting in one logged change (even where the user set it);
+    the entries still running stay; a second pass records nothing. The review's line shows the window."""
+    from datetime import datetime
+    from ttp import checkspill, configwho, machines
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"], charter=())
+    machines.add("check-host-a")
+    key = "delivery.checks_spill_exclude"
+    old, live = _window(), _window("check-host-a", until="2031-01-01T00:00:00Z")
+    p.set_config(key, [old, live, "check-host-c"], by=configwho.by("user"))
+    end = datetime.fromisoformat(old["until"]).timestamp()
+    assert checkspill.drop_expired(p, now=end - 1) == []
+    assert p.config()["delivery"]["checks_spill_exclude"] == [old, live, "check-host-c"]
+    with pytest.raises(configwho.Protected):   # a harness change may not drop a window still running
+        p.set_config(key, [old, "check-host-c"], by=configwho.by("harness"))
+    n = len(configwho.history(p, key))   # the refusal above is logged too
+    import types   # the owner guard reads the clock too: it lets only an ended window go
+    monkeypatch.setattr(configwho, "time", types.SimpleNamespace(time=lambda: end + 1))
+    assert checkspill.drop_expired(p, now=end + 1) == ["check-host-b"]
+    assert p.config()["delivery"]["checks_spill_exclude"] == [live, "check-host-c"]
+    assert checkspill.drop_expired(p, now=end + 2) == []
+    rows = configwho.history(p, key)[n:]
+    assert len(rows) == 1 and rows[0]["by"] == "harness", rows
+    text = configwho.review_lines(p)
+    assert any(old["from"] in x and old["until"] in x and old["why"] in x for x in text), text
+
+
+def test_a_malformed_exclude_window_is_refused_and_changes_nothing(env, tmp_path, monkeypatch):
+    from ttp import checkspill, coordinator, project
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"], charter=())
+    key = "delivery.checks_spill_exclude"
+    p.set_config(key, ["check-host-b"])
+    bad = [_window(host="a b"), {k: v for k, v in _window().items() if k != "until"},
+           {k: v for k, v in _window().items() if k != "why"}, _window(**{"from": "2030-03-01T09:00:00"}),
+           _window(until="soon"), _window(until="2030-03-01T09:00:00-08:00"), _window(extra=1),
+           _window(why="  ")]
+    settable = coordinator.settable(key)
+    for b in bad:
+        with pytest.raises(ValueError, match="nothing was changed"):
+            checkspill.excludes_of(["check-host-b", b])
+        with pytest.raises(ValueError, match="nothing was changed"):
+            settable([b])
+        assert any(key in x for x in project.config_problems({"delivery": {"checks_spill_exclude": [b]}})), b
+        assert checkspill.hosts({"delivery": {"checks_spill_hosts": ["check-host-a"],
+                                              "checks_spill_exclude": [b]}}) == ["check-host-a"], b
+    assert p.config()["delivery"]["checks_spill_exclude"] == ["check-host-b"]
+    assert settable(["check-host-b", _window()])[1]["until"] == _window()["until"]
+
+
 def test_spill_gate_reads_only_structured_settings_never_charter_wording(env, tmp_path, monkeypatch):
     """allowed() decides from delivery.checks_spill_hosts and the account's pool, never the charter: a listed
     host with no charter line is allowed, a host the charter names but no setting lists is refused with the

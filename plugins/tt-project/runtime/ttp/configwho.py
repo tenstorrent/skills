@@ -332,10 +332,18 @@ def cited_route(key: str, project: str = "<project>") -> str:
             f"--user-msg ID --quote '<their words>'` in its own shell after `ttp audit why`")
 
 
-def _safe_way(key: str, new) -> bool:
-    """Whether writing `new` at `key` turns a switch its safe way, which any setter may (as the
-    coordinator's and `ttp config`'s own gates read it): a SAFE_WHEN_OFF switch to false, '' or []."""
+def _safe_way(key: str, new, old=_ABSENT) -> bool:
+    """Whether writing `new` at `key` (over `old`) turns a switch its safe way, which any setter may (as the
+    coordinator's and `ttp config`'s own gates read it): a SAFE_WHEN_OFF switch to false, '' or [], or
+    delivery.checks_spill_exclude losing only windowed entries whose `until` has passed (checkspill.drop_expired)."""
     from .coordinator import SAFE_WHEN_OFF
+    if key == "delivery.checks_spill_exclude" and isinstance(old, list) and isinstance(new, list):
+        from . import checkspill
+        try:
+            return all(e in new or (isinstance(e, dict) and checkspill.window_of(e)[2] <= time.time()) for e in old) \
+                and all(e in old for e in new)
+        except ValueError:
+            return False
     value = None if new is _ABSENT else new
     return key in SAFE_WHEN_OFF and new is not _ABSENT and value in (False, "", [])
 
@@ -362,7 +370,7 @@ def guard(p, key: str, setter: dict | None, before, after) -> bool:
         return False
     hits, users = [], False
     for k in [key] + sorted(k for k in _all(p.db) if k.startswith(key + ".")):
-        if at(before, k) != at(after, k) and not _safe_way(k, at(after, k)) \
+        if at(before, k) != at(after, k) and not _safe_way(k, at(after, k), at(before, k)) \
                 and role(rec := lookup(p.db, k, before)) in OWNERS:
             hits.append(f"{k} (set by {describe(rec, p)})")
             users = users or role(rec) == "user"
@@ -391,7 +399,7 @@ def _coordinator_guard(p, key: str, setter: dict | None, before, after) -> bool:
     True when the value is already the user's (nothing written, their record stays)."""
     hits = []
     for k in [key] + sorted(k for k in _all(p.db) if k.startswith(key + ".")):
-        if at(before, k) != at(after, k) and not _safe_way(k, at(after, k)) \
+        if at(before, k) != at(after, k) and not _safe_way(k, at(after, k), at(before, k)) \
                 and role(rec := lookup(p.db, k, before)) == "user":
             old = at(before, k)
             hits.append(f"{k} is {'unset' if old is _ABSENT else json.dumps(shown(k, old))} "

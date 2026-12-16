@@ -392,9 +392,42 @@ def limits(cfg: dict | None, alias: str) -> dict:
     return {}
 
 
-def excludes_of(v: Any) -> list[str]:
+WINDOW_KEYS = ("host", "from", "until", "why")
+
+
+def _when(x: Any, label: str) -> float:
+    """An ISO time with its offset (`2026-03-01T09:00:00-08:00`, or `Z`) as epoch seconds; ValueError otherwise."""
+    from datetime import datetime
+    try:
+        d = datetime.fromisoformat(str(x).strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError(f"{label} {x!r} is not an ISO time") from None
+    if d.tzinfo is None:
+        raise ValueError(f"{label} {x!r} has no offset (e.g. 2026-03-01T09:00:00-08:00 or ...Z)")
+    return d.timestamp()
+
+
+def window_of(e: Any) -> tuple[str, float, float, str]:
+    """A checks_spill_exclude entry as (host, from, until, why): a plain alias holds always (from 0, until inf).
+    ValueError for a malformed windowed entry."""
+    if not isinstance(e, dict):
+        return str(e), 0.0, math.inf, ""
+    if extra := sorted(set(e) - set(WINDOW_KEYS)):
+        raise ValueError(f"window entry {e!r} has unknown keys {extra} (allowed: {', '.join(WINDOW_KEYS)})")
+    if "until" not in e or not str(e.get("why") or "").strip():
+        raise ValueError(f"window entry {e!r} needs an until time and a why (a citation of the order)")
+    start = _when(e["from"], "from") if e.get("from") not in (None, "") else 0.0
+    end = _when(e["until"], "until")
+    if end <= start:
+        raise ValueError(f"window entry {e!r}: until is not after from")
+    return str(e.get("host") or "").strip(), start, end, str(e["why"]).strip()
+
+
+def excludes_of(v: Any) -> list[str | dict]:
     """A `delivery.checks_spill_exclude` value set by `ttp config`: a list (or a JSON-encoded list) of ssh aliases
-    or host names. ValueError for anything else."""
+    or host names, or windowed entries `{"host": alias, "from": ISO time (optional), "until": ISO time, "why": cite}`
+    that count only from `from` until `until` (_excludes; drop_expired removes one once it has ended).
+    ValueError for anything else, and nothing is changed."""
     if isinstance(v, str) and v.strip().startswith("["):
         try:
             v = json.loads(v)
@@ -403,24 +436,58 @@ def excludes_of(v: Any) -> list[str]:
     if not isinstance(v, (list, tuple)):
         raise ValueError(f"delivery.{EXCLUDE_KEY}: {v!r} is not a list of ssh aliases or host names "
                          "(e.g. [\"check-host-a\"]); nothing was changed")
-    out = [str(x).strip() if isinstance(x, str) else x for x in v]
-    if bad := [why for x in out if (why := remotecheck.host_problem(x))]:
+    out, bad = [], []
+    for x in v:
+        x = str(x).strip() if isinstance(x, str) else x
+        if isinstance(x, dict):
+            try:
+                host = window_of(x)[0]
+            except ValueError as e:
+                bad.append(str(e))
+                continue
+            x = {k: str(x[k]).strip() for k in WINDOW_KEYS if x.get(k) not in (None, "")}
+            x["host"] = host
+        if why := remotecheck.host_problem(x["host"] if isinstance(x, dict) else x):
+            bad.append(why)
+        out.append(x)
+    if bad:
         raise ValueError(f"delivery.{EXCLUDE_KEY}: " + "; ".join(bad) + "; nothing was changed")
-    return list(dict.fromkeys(out))
+    return list({json.dumps(x, sort_keys=True): x for x in out}.values())
 
 
-def _excludes(cfg: dict | None) -> set[str]:
-    """The project's delivery.checks_spill_exclude, lower-cased; empty when unset or malformed (problems names it)."""
+def _excludes(cfg: dict | None, now: float | None = None) -> set[str]:
+    """The project's delivery.checks_spill_exclude hosts in force at `now` (default: now), lower-cased: a plain
+    alias always, a windowed entry only from its `from` until its `until`; empty when unset or malformed
+    (problems names it)."""
+    now = time.time() if now is None else now
     try:
-        return {x.lower() for x in excludes_of(((cfg or {}).get("delivery") or {}).get(EXCLUDE_KEY) or [])}
+        got = excludes_of(((cfg or {}).get("delivery") or {}).get(EXCLUDE_KEY) or [])
     except ValueError:
         return set()
+    return {h.lower() for h, a, b, _ in map(window_of, got) if a <= now < b}
 
 
-def is_excluded(cfg: dict | None, alias: str, known: dict | None = None) -> bool:
-    """Whether delivery.checks_spill_exclude keeps spill host `alias` out: it names the alias, its machine or
-    ssh host (target), or the machines list's `hostname` for either (full or short name)."""
-    out = _excludes(cfg)
+def drop_expired(p, now: float | None = None) -> list[str]:
+    """Model-free, each daemon tick: the windowed entries of delivery.checks_spill_exclude whose `until` has passed
+    are dropped from the setting (a harness change the config log records once, and the review lists: the
+    entries with their windows). Returns their hosts; [] when none ended or the setting is malformed."""
+    from . import configwho
+    now = time.time() if now is None else now
+    try:
+        got = excludes_of(((p.raw_config().get("delivery") or {}).get(EXCLUDE_KEY)) or [])
+    except ValueError:
+        return []
+    gone = [e for e in got if isinstance(e, dict) and window_of(e)[2] <= now]
+    if gone:
+        p.set_config(f"delivery.{EXCLUDE_KEY}", [e for e in got if e not in gone],
+                     by=configwho.by("harness", via="exclude window ended"))
+    return [e["host"] for e in gone]
+
+
+def is_excluded(cfg: dict | None, alias: str, known: dict | None = None, now: float | None = None) -> bool:
+    """Whether delivery.checks_spill_exclude keeps spill host `alias` out at `now`: it names the alias, its machine or
+    ssh host (target), or the machines list's `hostname` for either (full or short name), inside its window."""
+    out = _excludes(cfg, now)
     if not out:
         return False
     from . import machines
@@ -445,7 +512,15 @@ def excluded_hosts(cfg: dict | None) -> list[str]:
 def exclude_lines(cfg: dict | None) -> list[str]:
     """`ttp checks status` line: the listed spill hosts delivery.checks_spill_exclude keeps out."""
     got = excluded_hosts(cfg)
-    return [f"spill hosts excluded by the project (delivery.{EXCLUDE_KEY}): {', '.join(got)}"] if got else []
+    try:
+        ends = {h.lower(): b for h, a, b, _ in map(window_of, excludes_of(((cfg or {}).get("delivery") or {}).get(EXCLUDE_KEY) or []))
+                if math.isfinite(b)}
+    except ValueError:
+        ends = {}
+    from datetime import datetime, timezone
+    shown = [f"{h} (until {datetime.fromtimestamp(ends[h.lower()], timezone.utc):%Y-%m-%d %H:%M} UTC)" if h.lower() in ends else h
+             for h in got]
+    return [f"spill hosts excluded by the project (delivery.{EXCLUDE_KEY}): {', '.join(shown)}"] if got else []
 
 
 def _host_problem(x: Any) -> str:

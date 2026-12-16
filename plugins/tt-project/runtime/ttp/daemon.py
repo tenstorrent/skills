@@ -56,6 +56,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     rereap,
     resultfold,
 )
+from . import checkspill
 from . import landkeep
 from . import userwords
 from . import rolerestore
@@ -2759,6 +2760,7 @@ class Daemon:
         self._run_step(self.reap_locks)
         self._run_step(self.reap_task_records)
         self._run_step(lambda: configwho.watch(self.p), "config_breakage")   # a config change that broke the checks
+        self._run_step(lambda: checkspill.drop_expired(self.p), "spill_exclude_expiry")   # an ended exclude window
         settling = self._run_step(self.settling, default=False)
         core = self.cfg.get("core_provider") or "claude"
         # No coordinator turn starts for a held core provider (each would be a lost turn) but the one
