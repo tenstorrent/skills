@@ -251,7 +251,7 @@ def _row(p, key: str, setter: dict | None, before, after, now: float, **extra) -
     if new is not _ABSENT:
         row["new"] = shown(key, new)
     if key == SPILL_EXCLUDE and isinstance(old, list) and isinstance(new, list):   # whole, whatever CUT does to `old`
-        row["dropped"] = [e for e in old if e not in new]
+        row["dropped"] = [json.loads(SECRET_VALUE.sub("<redacted>", json.dumps(e, default=str))) for e in old if e not in new]
     row["nh"] = digest(new)
     row["undo"] = undo_cmd(p.name, key, old)
     return row

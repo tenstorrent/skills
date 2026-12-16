@@ -3004,6 +3004,9 @@ def test_a_dropped_exclude_window_is_logged_whole_in_a_long_list(env, tmp_path, 
     row = configwho.history(p, key)[-1]
     assert isinstance(row["old"], str) and row["old"].endswith("...(cut)") and "check-host-z" not in row["old"]
     assert row["dropped"] == [old]
+    p.set_config(key, [*fill, {**old, "why": "token ghp_0123456789abcdef"}], by=configwho.by("user"))
+    p.set_config(key, fill, by=configwho.by("user"))
+    assert "ghp_0123456789abcdef" not in json.dumps(configwho.history(p, key)[-1]["dropped"])   # whole, but redacted
     assert any(old["from"] in x and old["until"] in x and old["why"] in x for x in configwho.review_lines(p))
 
 
