@@ -516,13 +516,18 @@ def _lookups(command, words) -> int:
     return n
 
 
+def _job_id_may_be_dropped(raws: list[list[str]]) -> bool:
+    """Another command names SLURM_JOB_ID (unset, export, declare, a bare assignment), so it may have dropped it."""
+    from . import hook
+    return any("SLURM_JOB_ID" in " ".join(r) and os.path.basename((hook._strip_prefix(r) or [""])[0]) not in SLURM_PROGS
+               for r in raws)
+
+
 def _slurm_assigned(command, env) -> dict[tuple, list]:
     """Each Slurm call's environment; an empty dict means the call may have cleared it."""
     from . import hook, pathguard
     raws = [r for r in hook._segments(str(command), strip=False) if r]
-    # another command that names SLURM_JOB_ID (unset, export, declare, a bare assignment) may have dropped it
-    base = {} if any("SLURM_JOB_ID" in " ".join(r) and os.path.basename((hook._strip_prefix(r) or [""])[0]) not in SLURM_PROGS
-                     for r in raws) else env
+    base = {} if _job_id_may_be_dropped(raws) else env
     assigned: dict[tuple, list] = {}
     for raw in raws:
         words = hook._strip_prefix(raw)
@@ -544,9 +549,10 @@ def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash
         return None
     from . import glmguard, hook, pathguard
     command = glmguard.literal_view(command, cwd, env) or command
-    for body in pathguard._substitutions(command):   # $(...) and backticks run, also inside double quotes; the
-        # outer command may have changed SLURM_JOB_ID, so a body is never a job step of the inherited one
-        if why := _slurm(body, _segments, cfg, cwd, {k: v for k, v in env.items() if k != "SLURM_JOB_ID"}):
+    inner = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"} \
+        if _job_id_may_be_dropped([r for r in hook._segments(str(command), strip=False) if r]) else env
+    for body in pathguard._substitutions(command):   # $(...) and backticks run, also inside double quotes
+        if why := _slurm(body, _segments, cfg, cwd, inner):
             return why
     # the hook already passes the literal view; this pass serves the other callers (glmenv, deviceplan),
     # whose segments are of the command as written

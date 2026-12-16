@@ -367,6 +367,8 @@ def test_slurm_nodes_checks_calls_inside_quoted_substitutions_and_backticks(rule
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     monkeypatch.setenv("SLURM_JOB_ID", "4412")
     assert _rg_deny("srun -p mine hostname", rule_home.work) is None   # the inherited job: a step
+    for cmd in ("x=$(srun -p mine hostname)", 'echo "$(srun -p mine hostname)"', "echo `srun -p mine hostname`"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd   # nothing changed it: still a step
     for cmd in ('unset SLURM_JOB_ID; echo "$(srun -p mine hostname)"', "unset SLURM_JOB_ID; echo `srun -p mine hostname`"):
         assert "node3" in _rg_deny(cmd, rule_home.work), cmd
 
