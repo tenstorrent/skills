@@ -1182,6 +1182,17 @@ def test_ttp_checks_tests_runs_the_named_file_and_keeps_its_record_apart_from_th
     assert "(commit it first): tests/nope.py" in capsys.readouterr().err
 
 
+def test_a_full_run_on_a_tree_with_only_a_narrow_pass_runs_the_checks(env, tmp_path, monkeypatch, capsys):
+    cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
+        "tests/t.py": "def test_t():\n    pass\n", "tests/u.py": "def test_u():\n    assert False\n"}, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py tests/u.py"])
+    cli.main(["checks", "--tests", "tests/t.py"])   # passes: u is deselected
+    capsys.readouterr()
+    with pytest.raises(SystemExit):   # the full run is no recorded pass: it runs u and fails
+        cli.main(["checks"])
+    assert "(recorded)" not in capsys.readouterr().out and json.loads((run / "checks.json").read_text())["passed"] is False
+
+
 def test_a_narrow_run_never_joins_the_queue_a_full_run_of_the_task_waits_in(env, tmp_path, monkeypatch):
     cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {"tests/t.py": "def test_t():\n    pass\n"}, False)
     p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])

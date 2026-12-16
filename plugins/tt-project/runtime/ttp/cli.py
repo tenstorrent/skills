@@ -5421,7 +5421,7 @@ def _cmd_checks(a) -> None:
             if slot is None or not slot.served:
                 break
         if joined and joined[0] != "handover":
-            _checks_report_joined(join_rec, Path(run_dir), out, joined, head, str(top), todo, skipped, purpose, rec_file)
+            _checks_report_joined(join_rec, Path(run_dir), out, joined, head, str(top), todo, skipped, purpose)
             return
         # Every host-wide slot stayed busy: a tool call must not block for the whole queue.
         handover = bool(todo) and not hit and slot is None
@@ -6703,7 +6703,7 @@ def _checks_follow(p: Project, run_dir: Path, out, head: str, me: Path | None, y
 
 
 def _checks_report_joined(me: Path | None, run_dir: Path, out, joined: tuple, head: str, top: str, todo: list,
-                          skipped: list, purpose: str, rec_file: str) -> None:
+                          skipped: list, purpose: str) -> None:
     """Report the outcome of the run this one followed (_checks_follow) as this run's: its checks.json
     names the head that ran and how this run joined, its own record passes the outcome on, and a failure
     or timeout exits 1. A joined run's outcome is its own head's (the same tree, commands and environment
@@ -6723,7 +6723,7 @@ def _checks_report_joined(me: Path | None, run_dir: Path, out, joined: tuple, he
     line = checkjoin.result_line(how, head, lead, not_run)
     # A lead in this same run folder wrote its own true checks.json: this follower leaves it as is.
     if not (mine and str(lead.get("run") or "") and str(lead.get("run")) == str(mine.get("run") or "")):
-        write_json(run_dir / rec_file, {"head": ran, "worktree": top, "passed": passed, "commands": cmds,
+        write_json(run_dir / prguard.CHECKS_FILE, {"head": ran, "worktree": top, "passed": passed, "commands": cmds,
                                                    "skipped": skipped, "ts": time.time(), "purpose": purpose,
                                                    "joined": {"how": how, "run": lead.get("run"), "pid": lead.get("pid"),
                                                               "own_head": head},

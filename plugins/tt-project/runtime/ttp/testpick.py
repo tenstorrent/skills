@@ -603,10 +603,14 @@ def _also(mark: str, entries: list[str]) -> dict[str, str]:
             **({ALSO_ENV: text} if len(text) <= MAX_ENV else {ALSO_Z_ENV: pack(text)})}
 
 
-def _plain_files(c, top: Path) -> list[str]:
-    """The test files of `c` when a selection can narrow it (a plain local one-run pytest check with no env or
-    host of its own), else []."""
-    return [] if getattr(c, "env", ()) or getattr(c, "host", "") else test_files(str(c), top)
+def _narrowable(c) -> bool:
+    """Whether check `c` is local with no env of its own, the only kind a selection can narrow."""
+    return not (getattr(c, "env", ()) or getattr(c, "host", ""))
+
+
+def _unit_meets_entry(k: str, e: str) -> bool:
+    """Whether unit `k` and entry `e` are one, or one holds the other."""
+    return k == e or k.startswith(e + "::") or e.startswith(k + "::")
 
 
 def _targeted(c, top: Path, entries: list[str], sizes: dict, mark: str = ""):
@@ -633,17 +637,15 @@ def narrow_to_entries(top: Path, head: str, own: list, entries: list[str]) -> tu
         return [], why
     got, held = [], set()
     for c in own:
-        if getattr(c, "env", ()) or getattr(c, "host", ""):
+        if not _narrowable(c):
             continue
         files, mark = (test_files(str(c), top), "")
         files, mark = (files, mark) if files else marker_files(str(c), top)
         if files:
             us = units(top, files)
-            def meet(k, e):   # a unit and an entry that is it, holds it or is held by it
-                return k == e or k.startswith(e + "::") or e.startswith(k + "::")
-            mine = [e for e in entries if any(meet(k, e) for k in us)]
+            mine = [e for e in entries if any(_unit_meets_entry(k, e) for k in us)]
             if mine:
-                hit = [k for k in us if any(meet(k, e) for e in mine)]
+                hit = [k for k in us if any(_unit_meets_entry(k, e) for e in mine)]
                 held.update(mine)
                 got.append(_targeted(c, top, mine, {"tests": max(1, _weight(us, hit)), "of": max(1, _weight(us, us))},
                                      mark))
@@ -665,7 +667,7 @@ def narrow(top: Path, base: str, head: str, todo: list, own: list, cfg: dict | N
     always = tuple(((cfg or {}).get("delivery") or {}).get(ALWAYS_KEY, ALWAYS) or ())
     queued = project.push_queue_on(cfg or {})
     for c in todo:
-        files = _plain_files(c, top) if str(c) in own_s else []
+        files = test_files(str(c), top) if str(c) in own_s and _narrowable(c) else []
         if not files:
             out.append(c)
             continue
