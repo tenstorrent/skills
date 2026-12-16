@@ -196,9 +196,10 @@ def test_managed_check_scratch_wins_over_guard_run_scratch(tmp_path, monkeypatch
     output = tmp_path / "check-reports" / "allocation"
     managed = tmp_path / "check-runs" / "allocation" / "checks-tmp"
     managed.mkdir(parents=True)
+    managed.rmdir()
     monkeypatch.setenv("TTP_CHECKS_TMP_FD", "1")
     monkeypatch.setenv("TTP_CHECK_OUTPUT_DIR", str(output))
-    monkeypatch.setenv("TMPDIR", str(run / "tmp"))
+    monkeypatch.setenv("TMPDIR", str(managed))
     monkeypatch.setenv(pyaudit.POLICY_ENV, json.dumps({"glm": {"run_dir": str(run)}}))
     monkeypatch.setattr(remotecheck.tempfile, "tempdir", None)
     assert remotecheck.guarded_tmp() == str(managed)

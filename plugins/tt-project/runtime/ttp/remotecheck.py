@@ -645,13 +645,14 @@ def guarded_tmp() -> str:
     from . import checkdirs, glmguard, pyaudit
     scratch = tempfile.tempdir or next((os.environ.get(k, "") for k in ("TMPDIR", "TMP", "TEMP")
                                         if os.environ.get(k)), "")
+    allocated = os.environ.get("TTP_CHECKS_TMP_FD") and os.environ.get("TTP_CHECK_OUTPUT_DIR")
     try:
         managed = checkdirs.scratch(dict(os.environ))
     except OSError:
         managed = None
     if managed:
         scratch = managed
-    else:
+    elif not allocated:
         try:
             run_dir = json.loads(os.environ.get(pyaudit.POLICY_ENV) or "{}")["glm"]["run_dir"]
             scratch = glmguard.scratch_env(run_dir, os.environ)["TMPDIR"]
