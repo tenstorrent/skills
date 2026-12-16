@@ -22,6 +22,7 @@ EVERY_S = 300.0
 SUITE = re.compile(r"\bpytest\b|\bunittest\b")
 DEVICE = re.compile(r"bench|tt-smi|devq|ttnn|tt[-_]metal|device|galaxy|\bvllm\b|\bserve\b|\bdemo\b|profil|tracy", re.I)
 TEST_PATH = re.compile(r"\S*\btests?/\S*")
+DEVICE_DIR = re.compile(r"(?:^|/)(?:ttnn|tt[-_]metal|devices?|galaxy|bench\w*|profil\w*)/", re.I)
 POOLED = re.compile(r"\bttp\s+checks\b")
 ACTIVE = ("running", "waiting", "blocked")
 
@@ -31,10 +32,11 @@ def command_of(job: dict) -> str:
 
 
 def is_suite(command: str) -> bool:
-    """Whether `command` is a pytest (or unittest) run a code task could send through `ttp checks`. A path of a
-    tests folder is no sign of a bench or device run, whatever its name."""
-    words = TEST_PATH.sub("", command)
-    return bool(SUITE.search(command)) and not DEVICE.search(words) and not POOLED.search(command)
+    """Whether `command` is a pytest (or unittest) run a code task could send through `ttp checks`. A test file's
+    name is no sign of a bench or device run; a folder of its path (DEVICE_DIR, e.g. tests/ttnn/) is."""
+    words, paths = TEST_PATH.sub("", command), TEST_PATH.findall(command)
+    return bool(SUITE.search(command)) and not DEVICE.search(words) and not POOLED.search(command) \
+        and not any(DEVICE_DIR.search(x) for x in paths)
 
 
 def sweep(p, now: float | None = None) -> list[str]:

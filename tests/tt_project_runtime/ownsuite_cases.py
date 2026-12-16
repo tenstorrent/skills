@@ -27,6 +27,8 @@ def test_own_suite_classifies_only_pytest_that_could_run_pooled():
     assert not ownsuite.is_suite("python3 bench.py --tokens 128")
     assert not ownsuite.is_suite("make build")
     assert ownsuite.is_suite("python3 -m pytest -q tests/tt_project_runtime/devq_cases.py")   # a tests path is no device word
+    assert not ownsuite.is_suite("python3 -m pytest tests/ttnn/unit_tests/operations/test_matmul.py")   # a device folder
+    assert not ownsuite.is_suite("pytest -q tests/tt_metal/test_kernels.py -k add")
 
 
 def test_own_suite_raises_one_item_per_long_pytest_job_of_a_code_task(env, monkeypatch):
