@@ -451,7 +451,8 @@ def test_reachable_tries_a_failed_login_once_more_only_when_asked_and_a_hint_nam
     on a connection of its own; plain reachable (an open fault looked at again) does not. A refused key on
     a host whose login signs through an access bridge's agent names that agent and whether it answers."""
     from types import SimpleNamespace
-    from ttp import bridge, remotecheck
+    from ttp import bridge, project, remotecheck
+    monkeypatch.setattr(project, "here", lambda start=None: None)   # no project: _config_args runs no git here
     calls, plan = [], []
 
     def run(argv, **k):
@@ -8024,7 +8025,8 @@ def test_every_ssh_a_check_host_run_starts_gets_the_real_home_while_the_process_
     """ssh reads the account's config under HOME and its Match exec probes expand it: under a check's scratch
     HOME they fail and ssh offers only file keys. remotecheck's argv (login, probe, copy, run) runs
     under the real HOME scratchhome keeps in TTP_REAL_HOME; nothing else, no key or socket path, is named."""
-    from ttp import checkspill, remotecheck, scratchhome
+    from ttp import checkspill, project, remotecheck, scratchhome
+    monkeypatch.setattr(project, "here", lambda start=None: None)   # no project: _config_args runs no git here
     real, scratch = tmp_path / "real-home", tmp_path / "scratch"
     real.mkdir(), scratch.mkdir()
     bin_ = tmp_path / "bin"
