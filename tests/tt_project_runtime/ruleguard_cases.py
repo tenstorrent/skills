@@ -380,9 +380,14 @@ def test_slurm_nodes_checks_substitutions_in_the_text_handed_to_a_shell_or_ssh(r
                 "sh -c 'x=\"$(srun -p mine hostname)\"; echo $x'", "xargs -I{} bash -c 'echo \"$(srun -p mine hostname)\"'",
                 "bash -c 'bash -c \"echo $(srun -p mine hostname)\"'", "eval 'echo \"$(srun -p mine hostname)\"'",
                 "ssh login 'echo \"$(srun -p mine hostname)\"'", "ssh login 'bash -c \"echo $(srun -p mine hostname)\"'",
-                "ssh login bash -c \"'echo \\$(srun -p mine hostname)'\""):
+                "ssh login bash -c \"'echo \\$(srun -p mine hostname)'\"", 'bash -c "echo \\"\\$(srun -p mine hostname)\\""',
+                "ssh login 'bash -c \"srun -p mine hostname\"'"):
         why = _rg_deny(cmd, rule_home.work)
         assert why and "node3" in why, (cmd, why)
+    (rule_home.fake / "ssh.log").write_text("")
+    _rg_deny("ssh -p 22 login 'echo \"$(srun -p mine hostname)\"'", rule_home.work)
+    assert "-p 22 login" in (rule_home.fake / "ssh.log").read_text()   # the remote text's call is checked on its host
+    assert "two ssh hops" in _rg_deny("ssh login \"ssh other 'echo \\\"\\$(srun -p mine hostname)\\\"'\"", rule_home.work)
     for cmd in ("bash -c 'echo \"$(whoami)\"'", "ssh login 'echo `date`'"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     monkeypatch.setenv("SLURM_JOB_ID", "4412")

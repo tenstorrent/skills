@@ -212,7 +212,7 @@ def _slurm_calls(segments: list[list[str]], cwd: str | None):
             if loops and all(re.fullmatch(rf"(?:{JOB_ID}\s*)+", m[2]) for m in loops):
                 # Remote literal job ids expand; a remote path glob must not read the local filesystem.
                 text = glmguard.literal_view(text, cwd) or text
-            for r in hook._segments(text):
+            for r in hook._all_segments(text):
                 if r and os.path.basename(r[0]) in SLURM_PROGS:
                     yield prefix, r
 
@@ -543,10 +543,11 @@ def _slurm_assigned(command, env) -> dict[tuple, list]:
     return assigned
 
 
-def _nested_texts(segments, assigned, env):
-    """(text, env) for each string a call hands to sh -c, eval or ssh, under the env that call runs with; ssh's
-    text, and the shells in it, run under no local allocation. A word keeps its `\$` and `\`` from a double-quoted
-    string, which the next shell reads as a bare expansion: they are unescaped here."""
+def _nested_texts(segments, assigned, env, prefix=()):
+    """(text, env, ssh prefix) for each string a call hands to sh -c, eval or ssh, under the env that call runs with;
+    ssh's text, and the shells in it, run on its host under no local allocation, and text behind a second ssh hop
+    has prefix None (its host cannot be queried). A word keeps its `\$` and `\`` from a double-quoted string, which
+    the next shell reads as a bare expansion: they are unescaped here."""
     from . import hook
     unescaped = lambda text: re.sub(r"\\([$`])", r"\1", text)
     for argv in segments:
@@ -554,12 +555,13 @@ def _nested_texts(segments, assigned, env):
         kept = (assigned.get(tuple(words)) or [env])[0]   # only the job id differs: a query still needs PATH
         run_env = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"} | {k: v for k, v in kept.items() if k == "SLURM_JOB_ID"}
         if body := hook._shell_body(words):
-            yield unescaped(body), run_env
+            yield unescaped(body), run_env, prefix
         elif hop := _ssh_to(words):
             text = unescaped(" ".join(hop[1]))
+            hop_prefix = None if prefix != () else words[:len(words) - len(hop[1])]
             remote_env = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"}
-            yield text, remote_env
-            yield from _nested_texts(hook._all_segments(text), {}, remote_env)
+            yield text, remote_env, hop_prefix
+            yield from _nested_texts(hook._all_segments(text), {}, remote_env, hop_prefix)
 
 
 def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash_refusal's one rule signature
@@ -575,9 +577,12 @@ def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash
     segments = hook._all_segments(hook._split(command)[0])
     assigned = _slurm_assigned(command, env)
     # $(...) and backticks run, also inside double quotes, and in the text handed to sh -c or ssh
-    for text, text_env in [(command, inner), *_nested_texts(segments, assigned, env)]:
+    for text, text_env, prefix in [(command, inner, ()), *_nested_texts(segments, assigned, env)]:
         for body in pathguard._substitutions(text):
-            if why := _slurm(body, _segments, cfg, cwd, text_env):
+            if prefix is None and any(os.path.basename(s[0]) in SLURM_PROGS for s in hook._all_segments(body)):
+                return ("slurm_nodes (guards.slurm): a Slurm call behind two ssh hops runs on a host whose queue "
+                        "cannot be checked, so the call is refused; run it from one hop")
+            if prefix is not None and (why := _slurm(shlex.join([*prefix, body]) if prefix else body, _segments, cfg, cwd, text_env)):
                 return why
     own = _scancel_callers(command)
     calls = list(_slurm_calls(segments, cwd))
