@@ -20,7 +20,8 @@ def _keep_tempfile_tempdir(monkeypatch):
 _RC_FAKE_SSH = r'''#!/bin/sh
 # A fake ssh: drops -o options and the host, runs the last argument with sh -c. Host "down" is
 # unreachable; FAKE_SSH_FAIL=<text> exits 255 at once on a script holding it (reading nothing);
-# FAKE_SSH_DROP=<text> runs such a script, then drops the connection before its exit-code marker.
+# FAKE_SSH_DROP=<text> runs such a script, then drops the connection before its exit-code marker; FAKE_SSH_DROP_ONCE=<file>
+# does that for the first run step only (it creates the file), so a rerun passes.
 # FAKE_SSH_LOG=<file> gets one line per call naming the host; FAKE_SSH_ARGS=<file> one with all its arguments. FAKE_SSH_MUX=<file> holding a count (or
 # "always"): on a script holding FAKE_SSH_MUX_ON (default: the run step) the shared connection refuses
 # the session while the count lasts, and the link drops (exit 255); <file>.log gets "shared" or "direct".
@@ -97,6 +98,9 @@ set -- "$(printf '%s' "$1" | sed -e "s#/proc/loadavg#${FAKE_SSH_LOADAVG:-$d/idle
 [ "$host" = "${FAKE_SSH_SLOW:-@none@}" ] && case "$1$fed" in *"tar -xf -"*) exec sleep 5;; esac
 case "$1$fed" in *"${FAKE_SSH_FAIL:-@none@}"*) echo "ssh: connection to $host lost" >&2; exit 255;; esac
 case "$1$fed" in *"${FAKE_SSH_DROP:-@none@}"*) run "$1" | sed '/ttp-remote-rc:/d'; exit 255;; esac
+if [ -n "$FAKE_SSH_DROP_ONCE" ] && [ ! -e "$FAKE_SSH_DROP_ONCE" ]; then
+  case "$1$fed" in *ttp-remote-rc*) : > "$FAKE_SSH_DROP_ONCE"; run "$1" | sed '/ttp-remote-rc:/d'; exit 255;; esac
+fi
 if [ -n "${FAKE_SSH_RM_LOCAL_TMP:-}" ] && [ ! -e "${FAKE_SSH_RM_LOCAL_TMP}.removed" ]; then
   rm -rf -- "$FAKE_SSH_RM_LOCAL_TMP"
   : > "${FAKE_SSH_RM_LOCAL_TMP}.removed"
@@ -388,6 +392,27 @@ def test_ssh_failing_at_any_step_of_a_remote_check_is_an_environment_fault(tmp_p
     assert "cannot reach down" in remotecheck.reachable("down")
 
 
+def test_a_check_whose_ssh_ends_mid_run_with_255_runs_again_once_and_the_rerun_counts(tmp_path):
+    """The link drops after the command ran but before its exit code came back: the check runs again from
+    the start on the same host and its exit code counts, with no environment fault line."""
+    from ttp import remotecheck
+    repo = _rc_repo(tmp_path)
+    rc, said = _rc_run(tmp_path, repo, "echo ran-here; exit 3", FAKE_SSH_DROP_ONCE=str(tmp_path / "dropped"))
+    assert rc == 3 and said.count("ran-here") == 2, said
+    assert "running the check again from the start" in said and remotecheck.SIG not in said, said
+    assert _rc_left(tmp_path) == []
+
+
+def test_a_second_mid_run_255_is_one_environment_fault(tmp_path):
+    """A host whose link drops mid-run on the rerun too is the fault, said once, after the second run."""
+    from ttp import remotecheck
+    repo = _rc_repo(tmp_path)
+    rc, said = _rc_run(tmp_path, repo, "echo ran-here", FAKE_SSH_DROP="ttp-remote-rc")
+    assert rc == remotecheck.FAULT_RC and said.count("ran-here") == 2, said
+    assert said.count(remotecheck.SIG) == 1 and "also when the check ran again" in said, said
+    assert _rc_left(tmp_path) == []
+
+
 def test_a_remote_check_tries_again_on_its_own_connection_when_the_shared_one_refuses_a_session(tmp_path):
     """ssh's shared connection refusing a session (MaxSessions) at the run step, the copy or the temp dir
     is not the host's fault: the check runs again from the start there on a connection of its own and
@@ -409,33 +434,47 @@ def test_a_remote_check_tries_again_on_its_own_connection_when_the_shared_one_re
 
 def test_a_first_login_that_fails_once_is_tried_again_on_its_own_connection_and_the_check_counts(tmp_path):
     """One refused key at the first login (a forwarded agent that did not answer for a moment) is no fault:
-    after LINK_RETRY_S the login goes again on a connection of its own, and the check runs and counts."""
+    after a wait the login goes again on a connection of its own, and the check runs and counts."""
     from ttp import remotecheck
     repo = _rc_repo(tmp_path)
     deny = tmp_path / "deny"
     deny.write_text("1")
     rc, said = _rc_run(tmp_path, repo, "echo ran-here; exit 3", FAKE_SSH_DENY=str(deny))
     assert rc == 3 and "ran-here" in said, said
-    assert "trying once more in 0 s on a connection of its own" in said and "Permission denied" in said, said
+    assert "trying again in 0 s on a connection of its own" in said and "Permission denied" in said, said
     assert remotecheck.SIG not in said, said
     assert Path(f"{deny}.log").read_text().split() == ["shared", "direct"]
     assert _rc_left(tmp_path) == []
 
 
-def test_a_first_login_that_fails_twice_is_the_hosts_fault_naming_why_after_the_wait(tmp_path):
-    """Refused on both tries: the environment fault at once after the one wait (never a third try or a silent
-    wait), naming ssh's own words; push.remote_fault keeps that reason on the fault and its record."""
+def test_a_first_login_that_fails_twice_is_tried_a_third_time_and_the_check_counts(tmp_path):
+    """The forwarded port that reopens after a gap: two refused logins are no fault, the third try's
+    connection works and the check runs; no environment fault line is said."""
+    from ttp import remotecheck
+    repo = _rc_repo(tmp_path)
+    deny = tmp_path / "deny"
+    deny.write_text("2")
+    rc, said = _rc_run(tmp_path, repo, "echo ran-here; exit 3", FAKE_SSH_DENY=str(deny))
+    assert rc == 3 and "ran-here" in said, said
+    assert said.count("trying again in 0 s") == 2 and remotecheck.SIG not in said, said
+    assert Path(f"{deny}.log").read_text().split() == ["shared", "direct", "direct"]
+    assert _rc_left(tmp_path) == []
+
+
+def test_a_first_login_that_fails_on_every_try_is_one_environment_fault_naming_why(tmp_path):
+    """Refused on every try: one environment fault line after the last wait, naming ssh's own words;
+    push.remote_fault keeps that reason on the fault and its record."""
     from ttp import push, remotecheck
     repo = _rc_repo(tmp_path)
     deny = tmp_path / "deny"
     deny.write_text("always")
     t0 = time.monotonic()
     rc, said = _rc_run(tmp_path, repo, "echo ran-here", FAKE_SSH_DENY=str(deny), TTP_REMOTE_LINK_RETRY_S="0.4")
-    assert time.monotonic() - t0 >= 0.4, "the wait before the second try"
-    assert rc == remotecheck.FAULT_RC and "ran-here" not in said, said
+    assert time.monotonic() - t0 >= 0.8, "the wait before each retry"
+    assert rc == remotecheck.FAULT_RC and "ran-here" not in said and said.count(remotecheck.SIG) == 1, said
     assert f"{remotecheck.SIG}box1: cannot make a temporary directory there (ssh exit 255: " in said, said
     assert "Permission denied (publickey).), also when tried again" in said, said
-    assert Path(f"{deny}.log").read_text().split() == ["shared", "direct"]
+    assert Path(f"{deny}.log").read_text().split() == ["shared", "direct", "direct"]
 
     class Cmd(str):
         host = "box1"
@@ -443,6 +482,26 @@ def test_a_first_login_that_fails_twice_is_the_hosts_fault_naming_why_after_the_
     assert "Permission denied (publickey)" in f["why"] and "This is the host" not in f["why"], f
     assert remotecheck.said_why("no fault line here", "box1") == ""
     assert remotecheck.said_why(said, "box2") == "", "another host's line is not this one's"
+
+
+def test_a_failed_login_waits_20_then_60_seconds_between_its_three_tries(monkeypatch):
+    """login's waits are LINK_RETRY_S in order, each try after the first on a connection of its own; the
+    sleeps are patched, so nothing really waits."""
+    from types import SimpleNamespace
+    from ttp import project, remotecheck
+    monkeypatch.setattr(project, "here", lambda start=None: None)   # no project: _config_args runs no git here
+    monkeypatch.delenv(remotecheck.LINK_RETRY_ENV, raising=False)
+    slept, plan = [], []
+    monkeypatch.setattr(remotecheck.time, "sleep", slept.append)
+    monkeypatch.setattr(remotecheck.subprocess, "run", lambda argv, **k: SimpleNamespace(
+        returncode=plan.pop(0), stdout="", stderr="ssh: connect to host box1: Connection refused"))
+    plan[:] = [255, 255, 0]
+    r, why = remotecheck.login("box1", "true")
+    assert r.returncode == 0 and why == "" and slept == [20, 60], (slept, why)
+    slept.clear()
+    plan[:] = [255, 255, 255]
+    r, why = remotecheck.login("box1", "true")
+    assert r.returncode == 255 and slept == [20, 60] and plan == []
 
 
 def test_reachable_tries_a_failed_login_once_more_only_when_asked_and_a_hint_names_a_bridge_agent(
@@ -470,9 +529,9 @@ def test_reachable_tries_a_failed_login_once_more_only_when_asked_and_a_hint_nam
     calls.clear()
     plan[:] = [255, 0]
     assert "Permission denied" in remotecheck.reachable("box1") and len(calls) == 1
-    plan[:] = [255, 255]
+    plan[:] = [255, 255, 255]
     assert "Permission denied" in remotecheck.reachable("box1", retry=True)
-    plan[:] = ["timeout", "timeout"]
+    plan[:] = ["timeout", "timeout", "timeout"]
     assert "timed out after" in remotecheck.reachable("box1", retry=True)
     plan[:] = [1, 0]
     assert "lacks git or tar" in remotecheck.reachable("box1", retry=True), "a host that answered is not retried"

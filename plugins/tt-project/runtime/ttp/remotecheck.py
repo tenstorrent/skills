@@ -19,7 +19,8 @@ its command there too (_run_script). The temporary directory is always removed.
 ssh failing (an unreachable host, a refused key, a dropped connection) or a host that cannot take
 the tree is an environment fault, not the change's (ssh's shared connection refusing one more session
 first tries the check again from the start on a connection of its own, MUX_BACKOFF_S; a first login that fails
-is tried once more after LINK_RETRY_S on a connection of its own), and so is a host that is paused (paused: this
+is tried again after each wait of LINK_RETRY_S on a connection of its own, and a check whose ssh ends mid-run
+with exit 255 runs once more from the start), and so is a host that is paused (paused: this
 project's, a shared or another project's pause; nothing reaches it over ssh): this exits FAULT_RC, which the callers
 (`ttp checks`, `ttp push`, the push queue) treat as envfault does a missing runner. A command's own
 exit FAULT_RC is reported as 1, so it never reads as a fault. A check spilled with a remote wrapper
@@ -104,11 +105,12 @@ DIRECT = ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
 # tried again from the start on a connection of its own after each wait here, then it is a fault.
 MUX_REFUSED = "Session open refused by peer"
 MUX_BACKOFF_S = (2, 5)
-# A first login that fails (ssh exit 255 or a timeout) is tried once more after this many seconds on a
-# connection of its own before the host is an environment fault: a link that dropped once, a forwarded agent
-# that did not answer for a moment (an access bridge relinks its agent within about 30 s) or a host still
-# booting is not yet the host's fault. A second failure is the fault at once. LINK_RETRY_ENV: another wait (tests).
-LINK_RETRY_S = 20
+# A first login that fails (ssh exit 255 or a timeout) is tried again after each of these waits (seconds) on a
+# connection of its own before the host is an environment fault: a link that dropped once, a forwarded port
+# that reopens after a gap, a forwarded agent that did not answer for a moment (an access bridge relinks its
+# agent within about 30 s) or a host still booting is not yet the host's fault. The last failure is the fault at
+# once. LINK_RETRY_ENV: one wait in place of each (tests).
+LINK_RETRY_S = (20, 60)
 LINK_RETRY_ENV = "TTP_REMOTE_LINK_RETRY_S"
 # Under the checks' silence limit (checkwall.SILENT_S, 600 s): a copy that stalls is the host's fault
 # (another host or here takes the check), never a silent "hang" blamed on the change.
@@ -257,15 +259,16 @@ def _last(err: str) -> str:
 def login(host: str, script: str, direct: bool = False, retry: bool = True) -> tuple[Any, str]:
     """`script` run on `host` as a first login: (its CompletedProcess, "") or (None, why) when ssh timed out.
     With `retry`, a login that failed (exit 255 that is not a shared connection's refusal or a locked agent
-    here, or a timeout) is tried once more after LINK_RETRY_S on a connection of its own (LINK_RETRY_S),
-    and said so; the second try's outcome is the answer. OSError (no ssh) propagates."""
+    here, or a timeout) is tried again after each wait of LINK_RETRY_S on a connection of its own, and said
+    so; the last try's outcome is the answer. OSError (no ssh) propagates."""
     said, last = "", None
-    for again in (False, True):
+    for wait in (None, *LINK_RETRY_S):
+        again = wait is not None
         if again:
             if not retry:
                 break
-            wait = max(0.0, _knob(LINK_RETRY_ENV, LINK_RETRY_S))
-            _say(f"ssh to {host} failed ({said}): trying once more in {wait:g} s on a connection of its own")
+            wait = max(0.0, _knob(LINK_RETRY_ENV, wait))
+            _say(f"ssh to {host} failed ({said}): trying again in {wait:g} s on a connection of its own")
             time.sleep(wait)
         try:
             r = subprocess.run(_ssh(host, script, direct or again), stdin=subprocess.DEVNULL, capture_output=True,
@@ -834,19 +837,26 @@ def main(args: list[str]) -> int:
         return 2
     from . import gitmemo
     gitmemo.forget_repo()   # every later git call names `top` or its scratch repository
-    why = ""
-    for wait in (None, *MUX_BACKOFF_S):
-        if wait is not None:
-            _say(f"ssh's shared connection to {host} refused a session ({MUX_REFUSED}): trying again "
-                 f"in {wait} s on a connection of its own")
+    why, waits, dropped = "", [None, *MUX_BACKOFF_S], False
+    while waits:
         try:
-            rc, why = _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build, spill)
+            rc, why = _attempt(host, top, head, env, extra, cmd, mark, wrap, waits.pop(0), build, spill)
         except _Stop:
             return STOP_RC
         except Exception as e:   # staging or cleanup here failed; the remote command's own exit is returned above
             return _harness_fault(host, e)
+        if why.startswith(DROP):   # the link dropped mid-run: the check runs once more from the start
+            if dropped:
+                return _fault(host, why[len(DROP):] + ", also when the check ran again")
+            dropped = True
+            _say(f"{why[len(DROP):]}: running the check again from the start on a connection of its own")
+            waits.insert(0, 0)
+            continue
         if not why:
             return rc
+        if waits:
+            _say(f"ssh's shared connection to {host} refused a session ({MUX_REFUSED}): trying again "
+                 f"in {waits[0]} s on a connection of its own")
     return _fault(host, f"{why}; ssh's shared connection refused a session ({MUX_REFUSED}) on each of "
                         f"{1 + len(MUX_BACKOFF_S)} tries")
 
@@ -867,6 +877,7 @@ MIRRORS = "check-mirrors"   # under the host's tt-project folder (${TTP_HOME:-$H
 MIRROR_MARK, BASE_MARK = "ttp-mirror:", "ttp-base:"   # the probe's lines naming the mirror and its base refs
 MIRROR_RE = re.compile(r"/[A-Za-z0-9._/+@-]*/" + MIRRORS + r"/[0-9a-f]{16}\.git")
 LINK, MUX = "link:", "mux:"   # a copy step's why: the link's fault, ssh's shared connection refusing a session
+DROP = "drop:"   # an attempt's why: ssh ended mid-run with exit 255 (the check reruns once, main)
 PROGRESS_S = 30     # a copy prints how far it got this often, so the checks' silence limit never stops a live one
 STALL_S = 300       # ... and one whose progress has not moved this long is the link's fault (ssh's window,
                     # a few MB written at once, drains at the link's pace after the last byte moves)
@@ -1180,7 +1191,8 @@ def _list_watch(proc: subprocess.Popen, spill: str, host: str, taker: dict | Non
 
 def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spill="") -> tuple[int, str]:
     """One try of the check on `host` (main), after `wait` s on a connection of its own when given:
-    (exit code, ""), or (FAULT_RC, why) when ssh failed after its shared connection refused a session."""
+    (exit code, ""), or (FAULT_RC, why) when ssh failed after its shared connection refused a session, or
+    (FAULT_RC, DROP + why) when ssh ended mid-run with exit 255 (no fault line yet: main decides)."""
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(s, _stop)
     direct = wait is not None
@@ -1348,8 +1360,8 @@ def _attempt(host, top, head, env, extra, cmd, mark, wrap, wait, build=True, spi
                                 "so the check did not run (never unwrapped)"), ""
         if rc is None:
             why = f"ssh ended before the command reported its exit code (ssh exit {proc.returncode})"
-            if proc.returncode == 255 and refused:
-                return FAULT_RC, why
+            if proc.returncode == 255:
+                return FAULT_RC, (why if refused else DROP + why)
             return _fault(host, why), ""
         if rc == FAULT_RC and wrap_refused:
             said = f": {wrap_refused}" if isinstance(wrap_refused, str) else ""
