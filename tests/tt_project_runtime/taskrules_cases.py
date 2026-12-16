@@ -289,6 +289,35 @@ def test_restriction_with_applies_to_is_whole_only_where_it_applies(env, monkeyp
     assert detail not in worker_memory_block(p)   # no task: the pointer
 
 
+def test_a_long_restriction_with_applies_to_warns_of_the_room_a_matching_task_gets(env, monkeypatch):
+    """The room warning counts a restriction with `applies_to` whole, as a task it applies to sees it, though
+    other tasks get its pointer."""
+    from ttp import coordinator as coord, machines
+    from ttp.prompts import worker_context
+    monkeypatch.setattr(machines, "load", lambda: {})
+    p = make(env)
+    room = worker_context(p)[2]["memory_limit"]
+    p.add_memory("Rack rules. " + "r" * (room + 200), kind="restriction", title="Rack rules", applies_to=["rack-a"])
+    entries = p._memory_entries()
+    new = next(e for e in entries if e["applies_to"])
+    assert len(p.scoped_memory(entries)[0]["line"]) < room   # short for a task it does not apply to
+    assert f"over the {room} chars of room" in coord.worker_room_warning(p, new, entries)
+
+
+def test_merged_restrictions_keep_their_applies_to_only_when_each_has_one(env):
+    """A merge of restrictions that each carry `applies_to` keeps the union of the lists; one without it makes the
+    merged entry whole for every task."""
+    p = make(env)
+    a = p.add_memory("RULE-A never.", kind="restriction", title="Rule a", applies_to=["rack-a"]).stem
+    b = p.add_memory("RULE-B never.", kind="restriction", title="Rule b", applies_to=["rack-b", "rack-a"]).stem
+    c = p.add_memory("RULE-C never.", kind="restriction", title="Rule c").stem
+    ab = p.supersede_memory("RULE-A never. RULE-B never.", [a, b], kind="restriction", title="Rules ab")[0].stem
+    scope = {e["name"]: e["applies_to"] for e in p._memory_entries()}
+    assert scope[ab] == ["rack-a", "rack-b"]
+    abc = p.supersede_memory("RULE-A never. RULE-B never. RULE-C never.", [ab, c], kind="restriction")[0].stem
+    assert {e["name"]: e["applies_to"] for e in p._memory_entries()}[abc] == []
+
+
 def test_applies_to_is_refused_when_malformed_and_writes_nothing(env):
     """`applies_to` on a non-restriction, or with an item that is not one word, is refused by the action and
     leaves no entry."""

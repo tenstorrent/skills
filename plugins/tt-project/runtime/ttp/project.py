@@ -2990,6 +2990,7 @@ class Project:
         restriction, a resource only by a resource, and the quoted words of a restriction, preference
         or standing entry (the user's verbatim words) stay word for word in the new text. `title` and
         `audience` as add_memory's; with no `audience` the new entry keeps the one its entries share,
+        and merged restrictions that all carry `applies_to` keep their lists' union,
         "default" stores none. With no `end` it keeps the replaced entries' earliest (superseded_end),
         unless `permanent`. `dry_run` checks the same and returns the same paths, writing and committing nothing."""
         from .forbidden import check
@@ -2999,7 +3000,7 @@ class Project:
         if standing and kind not in PINNED_MEMORY_KINDS:
             kind = "preference"
         new = " ".join(text.split())
-        errors, olds, auds, bodies = [], [], set(), {}
+        errors, olds, auds, bodies, scopes = [], [], set(), {}, []
         for raw in names:
             try:
                 name, archived = self._resolve_memory_name(Path(raw.strip().strip("[]")).stem)
@@ -3015,6 +3016,8 @@ class Project:
             old_standing = bool(re.search(r"^standing:[ \t]*true[ \t]*$", head, re.M))
             am = re.search(r"^audience:[ \t]*(\S+)", head, re.M)
             auds.add(am.group(1) if am else "")
+            sm = re.search(r"^applies_to:[ \t]*(.*)$", head, re.M)
+            scopes.append([x for x in re.split(r"[,\s]+", sm.group(1)) if x] if sm else [])
             if old_standing and not standing:
                 errors.append(f"[{name}] is a standing instruction: only a --standing entry replaces it")
             allowed = {"restriction": ("restriction",), "preference": ("preference", "restriction"),
@@ -3031,8 +3034,11 @@ class Project:
         if errors:
             raise ValueError("nothing changed: " + "\n".join(errors))
         # Merged entries that all share one audience keep it. Replacing entries whose only end is the default
-        # expiry renews it (memexpiry): the new entry gets a fresh window.
+        # expiry renews it (memexpiry): the new entry gets a fresh window. Restrictions that all carry
+        # applies_to keep the union of their lists; one without it makes the merged entry whole for every task.
+        scope = list(dict.fromkeys(x for s in scopes for x in s)) if kind == "restriction" and all(scopes) else []
         added = self.add_memory(text, kind=kind, title=title, standing=standing, commit=False, dry_run=dry_run,
+                                applies_to=scope,
                                 end=end or ({} if permanent else self.superseded_end(olds)), default_end=not permanent,
                                 audience=None if audience == "default"
                                 else audience or (next(iter(auds)) if len(auds) == 1 else None))

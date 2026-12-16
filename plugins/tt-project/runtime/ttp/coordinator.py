@@ -6472,7 +6472,6 @@ def worker_room_warning(p: Project, new: dict, entries: list[dict], largest: int
     from .prompts import worker_context
     if not worker_memory(new):
         return ""
-    entries = p.scoped_memory(entries)
     use = worker_context(p, entries=entries)[2]
     pinned = [e for e in entries if worker_memory(e) == 1]
     total = use["pinned_chars"] + (0 if worker_memory(new) == 1 else len(new["line"]) + 1)
