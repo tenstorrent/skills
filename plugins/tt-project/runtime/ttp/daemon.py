@@ -19221,7 +19221,7 @@ class Daemon:
     def _gh_refused(self, task: dict, now: float) -> bool:
         """Wake a waiting task whose queued gh write the bridge refused or never answered, with that
         word: its probe sees only the PR unchanged. True when it woke."""
-        got = ghqueue.refused_for(self.p.name, task["id"])
+        got = ghqueue.refused_for(task["id"], str(self.p.root))
         for f, rec in got:
             ghqueue.told(f, rec)
         if got:
