@@ -373,6 +373,22 @@ def test_slurm_nodes_checks_calls_inside_quoted_substitutions_and_backticks(rule
         assert "node3" in _rg_deny(cmd, rule_home.work), cmd
 
 
+def test_slurm_nodes_checks_substitutions_in_the_text_handed_to_a_shell_or_ssh(rule_home, monkeypatch):
+    rule_home.cfg["guards"] = {"slurm": True}
+    (rule_home.fake / "running").write_text("node3|someone-else|other\n")
+    for cmd in ("bash -c 'echo \"$(srun -p mine hostname)\"'", "bash -c 'echo `srun -p mine hostname`'",
+                "sh -c 'x=\"$(srun -p mine hostname)\"; echo $x'", "xargs -I{} bash -c 'echo \"$(srun -p mine hostname)\"'",
+                "bash -c 'bash -c \"echo $(srun -p mine hostname)\"'", "eval 'echo \"$(srun -p mine hostname)\"'",
+                "ssh login 'echo \"$(srun -p mine hostname)\"'"):
+        why = _rg_deny(cmd, rule_home.work)
+        assert why and "node3" in why, (cmd, why)
+    for cmd in ("bash -c 'echo \"$(whoami)\"'", "ssh login 'echo `date`'"):
+        assert _rg_deny(cmd, rule_home.work) is None, cmd
+    monkeypatch.setenv("SLURM_JOB_ID", "4412")
+    assert _rg_deny("bash -c 'echo \"$(srun -p mine hostname)\"'", rule_home.work) is None   # the inherited job: a step
+    assert "node3" in _rg_deny("ssh login 'echo \"$(srun -p mine hostname)\"'", rule_home.work)   # a local allocation says nothing of login
+
+
 def test_slurm_nodes_lets_an_srun_job_step_pass_the_preemption_check(rule_home, monkeypatch):
     rule_home.cfg["guards"] = {"slurm": True}
     (rule_home.fake / "running").write_text("node3|someone-else|other\n")

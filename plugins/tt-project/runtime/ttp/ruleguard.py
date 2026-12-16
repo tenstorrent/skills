@@ -543,6 +543,18 @@ def _slurm_assigned(command, env) -> dict[tuple, list]:
     return assigned
 
 
+def _nested_texts(segments, env):
+    """(text, env) for each string a call hands to sh -c, eval or ssh; ssh's text runs under no local allocation."""
+    from . import hook, pathguard
+    remote_env = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"}
+    for argv in segments:
+        words = hook._strip_prefix(argv)
+        if body := hook._shell_body(words):
+            yield body, env
+        elif words and os.path.basename(words[0]) == "ssh" and (remote := pathguard._ssh_remote(words[1:])):
+            yield " ".join(remote), remote_env
+
+
 def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash_refusal's one rule signature
     g = cfg.get("guards") or {}
     if not g.get("slurm"):
@@ -551,12 +563,14 @@ def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash
     command = glmguard.literal_view(command, cwd, env) or command
     inner = {k: v for k, v in env.items() if k != "SLURM_JOB_ID"} \
         if _job_id_may_be_dropped([r for r in hook._segments(str(command), strip=False) if r]) else env
-    for body in pathguard._substitutions(command):   # $(...) and backticks run, also inside double quotes
-        if why := _slurm(body, _segments, cfg, cwd, inner):
-            return why
     # the hook already passes the literal view; this pass serves the other callers (glmenv, deviceplan),
     # whose segments are of the command as written
     segments = hook._all_segments(hook._split(command)[0])
+    # $(...) and backticks run, also inside double quotes, and in the text handed to sh -c or ssh
+    for text, text_env in [(command, inner), *_nested_texts(segments, inner)]:
+        for body in pathguard._substitutions(text):
+            if why := _slurm(body, _segments, cfg, cwd, text_env):
+                return why
     own = _scancel_callers(command)
     calls = list(_slurm_calls(segments, cwd))
     assigned = _slurm_assigned(command, env)
