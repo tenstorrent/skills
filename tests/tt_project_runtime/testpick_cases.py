@@ -1134,7 +1134,7 @@ def test_the_cover_plugin_records_the_functions_each_test_calls_and_leaves_a_chi
     assert testcover.load(tmp_path / "state2")["lib/mod.py:used"] == ["tests/test_a.py::test_a"]
 
 
-def test_named_narrows_every_plain_pytest_check_to_the_entries_and_refuses_what_it_cannot(tmp_path):
+def test_narrow_to_entries_narrows_every_plain_pytest_check_to_the_entries_and_refuses_what_it_cannot(tmp_path):
     from ttp import cli, push, testpick
     repo, _ = _pick_repo(tmp_path)
     smoke = "python3 -m pytest -q -m slow tests/test_r.py"
@@ -1221,7 +1221,7 @@ def test_ttp_checks_tests_refuses_a_test_file_the_head_does_not_hold(env, tmp_pa
         assert "(commit it first): tests/new.py" in got.err + got.out
 
 
-def test_named_gives_each_check_only_the_entries_it_holds(tmp_path):
+def test_narrow_to_entries_gives_each_check_only_the_entries_it_holds(tmp_path):
     from ttp import push, testpick
     repo, _ = _pick_repo(tmp_path)
     one = push.check_list(["python3 -m pytest -q tests/test_r.py", "python3 -m pytest -q tests/test_plugin_catalogue.py"])
