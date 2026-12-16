@@ -706,33 +706,27 @@ def test_gh_workstation_runs_only_its_allowlist_and_never_resends_a_lost_write(e
     assert "it was not sent again" in json.loads((d / f"{key}.done").read_text())["stderr"]
 
 
-def test_a_refused_queued_write_is_told_once_to_the_task_that_queued_it(env, monkeypatch, capsys):
-    """A queued write the workstation refuses is reported on stderr, once, with the refusal text, to the next
-    gh call of the task that queued it (a read, say); another task is told nothing, and the task that asks
-    the same write again gets the replay, not a second telling."""
+def test_a_refused_queued_write_is_listed_for_the_task_that_queued_it_until_it_is_told(env, monkeypatch, capsys):
+    """A queued write the workstation refuses stays listed (ghqueue.refused_for, which the daemon wakes a
+    waiting task on) for the task that queued it with the refusal text; another task has none, and the task
+    that asks the same write again gets the replay, which marks it told."""
     from ttp import ghqueue
     cfg, repo, gh, _ws_calls = _workstation(env, monkeypatch)
-    d = ghqueue.outbox()
     for task, n in (("41", "3"), ("42", "4")):
         monkeypatch.setenv("TTP_TASK", task)
         assert ghqueue.enqueue(["pr", "close", n, "-R", "acme/widgets"], cwd=str(repo)) == 75
+    assert ghqueue.refused_for(41) == []   # not answered yet
     ghqueue.pull("lab-box", gh)   # the stub gh reads no PR, so the workstation refuses both
-    assert {json.loads(f.read_text())["task"] for f in d.glob("*.done")} == {"41", "42"}
+    (f, got), = ghqueue.refused_for(41)
+    assert got["call"] == "pr close 3" and "refused on the workstation" in got["stderr"], got
+    assert [g["call"] for _, g in ghqueue.refused_for("42")] == ["pr close 4"] and ghqueue.refused_for(43) == []
+    ghqueue.told(f, got)
+    assert ghqueue.refused_for(41) == []   # told once
     capsys.readouterr()
-    monkeypatch.setenv("TTP_TASK", "41")
-    read = ["pr", "view", "3", "-R", "acme/widgets"]
-    ghqueue.enqueue(read, cwd=str(repo))
-    told = capsys.readouterr().err
-    assert told.count("your queued `gh pr close 3` was not carried out: ") == 1 and "refused on the workstation" in told, told
-    assert "close 4" not in told   # another task's call
-    ghqueue.enqueue(read, cwd=str(repo))
-    assert "failed:" not in capsys.readouterr().err   # told once
     monkeypatch.setenv("TTP_TASK", "42")
     assert ghqueue.enqueue(["pr", "close", "4", "-R", "acme/widgets"], cwd=str(repo)) == 1
-    err = capsys.readouterr().err
-    assert err.count("refused on the workstation") == 1 and "failed:" not in err, err   # its own replay only
-    ghqueue.enqueue(read, cwd=str(repo))
-    assert "failed:" not in capsys.readouterr().err   # the replay was its telling
+    assert "refused on the workstation" in capsys.readouterr().err
+    assert ghqueue.refused_for(42) == []   # the replay was its telling
 
 
 def test_gh_workstation_push_reaches_github_over_ssh_and_never_asks_the_credential_helper(env, monkeypatch):
