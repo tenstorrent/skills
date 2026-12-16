@@ -5509,7 +5509,7 @@ Workers can read Slack links you paste, using your Slack connector if you have o
     nodes (`-w`, `--nodelist`) or a job (`--jobid`) asks `squeue` and `sinfo` there who holds them;
     another user's job, or a drained, down, reserved or maintenance node, is refused, and so is a
     query that fails. Calls inside command substitutions and in the text handed to `sh -c`, `eval` or
-    ssh are checked where they run; one behind two ssh hops is refused.
+    ssh are checked where they run; a call behind two ssh hops is refused.
   - `landing_push`: a raw `git push` to `delivery.push_branch`, a `delivery.fast_forward_also` or
     `delivery.mirror_remotes` branch, or a `delivery.channel_tags` tag (also by `--all`, `--mirror`,
     `--tags` or the current branch) is refused: `ttp push` lands it after its review.

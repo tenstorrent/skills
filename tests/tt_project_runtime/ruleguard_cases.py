@@ -388,7 +388,8 @@ def test_slurm_nodes_checks_substitutions_in_the_text_handed_to_a_shell_or_ssh(r
     _rg_deny("ssh -p 22 login 'echo \"$(srun -p mine hostname)\"'", rule_home.work)
     assert "-p 22 login" in (rule_home.fake / "ssh.log").read_text()   # the remote text's call is checked on its host
     assert "two ssh hops" in _rg_deny("ssh login \"ssh other 'echo \\\"\\$(srun -p mine hostname)\\\"'\"", rule_home.work)
-    for cmd in ("bash -c 'echo \"$(whoami)\"'", "ssh login 'echo `date`'"):
+    assert "two ssh hops" in _rg_deny("ssh login 'ssh other srun -p mine hostname'", rule_home.work)
+    for cmd in ("bash -c 'echo \"$(whoami)\"'", "ssh login 'echo `date`'", "ssh login 'ssh other hostname'"):
         assert _rg_deny(cmd, rule_home.work) is None, cmd
     monkeypatch.setenv("SLURM_JOB_ID", "4412")
     assert _rg_deny("bash -c 'echo \"$(srun -p mine hostname)\"'", rule_home.work) is None   # the inherited job: a step

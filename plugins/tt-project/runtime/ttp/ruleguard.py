@@ -578,11 +578,14 @@ def _slurm(command, _segments, cfg, cwd, env) -> str | None:   # _segments: bash
     assigned = _slurm_assigned(command, env)
     # $(...) and backticks run, also inside double quotes, and in the text handed to sh -c or ssh
     for text, text_env, prefix in [(command, inner, ()), *_nested_texts(segments, assigned, env)]:
-        for body in pathguard._substitutions(text):
-            if prefix is None and any(os.path.basename(s[0]) in SLURM_PROGS for s in hook._all_segments(body)):
+        bodies = pathguard._substitutions(text)
+        if prefix is None:
+            if any(os.path.basename(s[0]) in SLURM_PROGS for t in (text, *bodies) for s in hook._all_segments(t)):
                 return ("slurm_nodes (guards.slurm): a Slurm call behind two ssh hops runs on a host whose queue "
                         "cannot be checked, so the call is refused; run it from one hop")
-            if prefix is not None and (why := _slurm(shlex.join([*prefix, body]) if prefix else body, _segments, cfg, cwd, text_env)):
+            continue
+        for body in bodies:
+            if why := _slurm(shlex.join([*prefix, body]) if prefix else body, _segments, cfg, cwd, text_env):
                 return why
     own = _scancel_callers(command)
     calls = list(_slurm_calls(segments, cwd))
