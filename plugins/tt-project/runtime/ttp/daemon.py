@@ -42,6 +42,7 @@ from . import (   # one name per line: two changes adding names merge without a 
     aitag,
     blindreview,
     budgetcarry,
+    capability,
     carry,
     chatjob,
     coordfix,
@@ -7039,6 +7040,9 @@ class Daemon:
                 log(p, f"run {r['id']}: credential change observation failed\n" + traceback.format_exc())
         prov = get_provider(r["provider"]).use(r["model"] or "", (self.cfg.get("pricing") or {}).get(r["provider"]))
         usage = prov.parse(run_dir / "output.jsonl", run_dir / "stderr.log")
+        if missing := capability.missing_input(usage.error, usage.final_text,
+                                               omitted=(exit_info.get("bridge") or {}).get("omitted")):
+            usage.extra[capability.KEY] = missing   # a pinned model's missing input type (_finish_worker)
         if quota := float((exit_info.get("bridge") or {}).get("quota_until") or 0):
             # The endpoint's token quota is used up (chatbridge.quota_until): the provider's limit pause
             # holds new runs off it to the window's end (below), and the route entry and alert say so.
@@ -8838,6 +8842,21 @@ class Daemon:
                 db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
                      (time.time(), f"task:{task['id']}", "task_blocked", "normal",
                       f"#{task['id']} {task['title']} → blocked: {why}. {remedy}", "queued", task["id"]))
+            return
+        if (missing := usage.extra.get(capability.KEY)) and str(task.get("model") or "") and status != "killed" \
+                and not (isinstance(result, dict) and result.get("status") in ("done", "waiting", "needs_review")):
+            # A run on a model the user pinned ended without a hand-off that stands, after a marker that the model
+            # did not get an input type its task carries: a rerun on the same pin fails the same way. Blocked
+            # with no attempt spent and one event for the coordinator; the pin is the user's and stays.
+            why = capability.blocked_text(str(task["model"]), missing)[:500]
+            with db.tx():
+                db.update_task(task["id"], status="blocked", blocked_reason=why,
+                               result=dump_result({"status": "blocked", "summary": why, **size_record,
+                                                   "failure_class": capability.CLASS, "missing_input": missing}))
+                db.x("INSERT INTO events(ts,source,kind,severity,text,status,task) VALUES(?,?,?,?,?,?,?)",
+                     (time.time(), f"task:{task['id']}", "task_blocked", "normal",
+                      f"#{task['id']} {task['title']} → blocked: {why}. Choose a model that takes {missing} input "
+                      f"(task_update) or drop the {missing} input, then requeue it.", "queued", task["id"]))
             return
         if status == "failed" and _resume_never_started(json.loads(r["note"] or "{}"), usage) and not handoff:
             # The lost run's session could not be continued after all: nothing ran, so the task starts
