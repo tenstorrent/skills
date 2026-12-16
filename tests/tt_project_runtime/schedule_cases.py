@@ -1209,6 +1209,11 @@ def test_an_llm_schedules_fix_task_names_the_route_the_cli_supports(env):
     assert "Its prompt: harness/prompts/digest.md + Summarise the day." in spec, spec
     assert "wait for its next automatic run" in spec and "3600 s period" in spec, spec
     assert f"ttp schedules {p.name} show digest" in spec and "state.last_status" in spec, spec
+    sched.upsert(p.db, "job", "command", "1h", payload={"command": "true"})
+    p.db.x("UPDATE schedules SET last_run=?, last_status=? WHERE name=?", (time.time() - 60, err, "job"))
+    dm.Daemon(p.base)._schedule_ran(dict(p.db.one("SELECT * FROM schedules WHERE name=?", ("job",))), err, None)
+    assert "Run the command once by hand" in p.db.one(
+        "SELECT spec FROM tasks WHERE labels LIKE ?", ("%schedule_fix:job%",))["spec"]
 
 
 def test_a_forged_run_now_request_runs_only_a_command_schedule_from_the_config(env, tmp_path):

@@ -10905,7 +10905,7 @@ class Daemon:
                     else "Its prompt: " + " + ".join(   # what the run reads: the prompt file, then the spec
                         x for x in (payload.get("prompt") and f"harness/prompts/{payload['prompt']}",
                                     payload.get("spec") or s["description"]) if x) if kind == "llm"
-                    else f"Its command: {payload.get('command') or payload.get('prompt') or '(none)'}")
+                    else f"Its command: {payload.get('command') or '(none)'}")
             how = (("the builtin watcher's own code or config, or what it needs. " if kind == "watcher"
                     else "the prompt it runs, or what it needs. ")
                    + f"It has no command to run by hand (`ttp schedules run` refuses a {kind} schedule): "
