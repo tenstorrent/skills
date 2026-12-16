@@ -185,15 +185,16 @@ def real_home_env() -> list[str]:
 
 def _config_args(host: str) -> list[str]:
     """`-F <file>` for a spill host whose entry names its own ssh config (checkspill.ssh_config_of), read in the
-    project this process runs in; [] for any other host or when that project cannot be read. SSH already
-    forbids agent forwarding and no option here accepts a new host key."""
+    project this process runs in, with the options that file must not loosen: no agent forwarding, and only a
+    host key already trusted (a config may say accept-new; the command line wins); [] for any other host or when
+    that project cannot be read."""
     from . import checkspill, project
     try:
         p = project.here()
         path = checkspill.ssh_config_of(p.config() if p is not None else None, host)
     except Exception:
         return []
-    return ["-F", path] if path else []
+    return ["-F", path, "-o", "ForwardAgent=no", "-o", "StrictHostKeyChecking=yes"] if path else []
 
 
 def _ssh(host: str, script: str, direct: bool = False, compress: bool = False, command: str = "") -> list[str]:

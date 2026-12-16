@@ -142,6 +142,7 @@ import math
 import os
 import re
 import shlex
+import stat
 import subprocess
 import time
 import uuid
@@ -323,7 +324,7 @@ def entries_of(v: Any) -> list:
     a JSON-encoded list) of ssh aliases, each either a string or a table `{"host": "<alias>", "max_runs": N,
     "jobs": N, "max_load": L, "ssh_config": "<path>"}` giving that host its own limits (all optional; positive
     integers, and a positive number for max_load) and the ssh config file every ssh to it reads (ssh_config_of;
-    an existing absolute file, or one under ~). ValueError for
+    _config_file). ValueError for
     anything else: a scalar or a table is refused, never read as one host; so is an unknown key in an entry."""
     if isinstance(v, str) and v.strip().startswith("["):
         try:
@@ -352,7 +353,8 @@ def entries_of(v: Any) -> list:
                 bad.append(f"{alias!r}: unknown key(s) {', '.join(map(repr, extra))} (allowed: host, "
                            + ", ".join((*LIMIT_KEYS, LOAD_LINE_KEY, SSH_CONFIG_KEY)) + ")")
             elif SSH_CONFIG_KEY in x and not _config_file(x[SSH_CONFIG_KEY]):
-                bad.append(f"{alias!r}: {SSH_CONFIG_KEY} {x[SSH_CONFIG_KEY]!r} is not an existing absolute file path")
+                bad.append(f"{alias!r}: {SSH_CONFIG_KEY} {x[SSH_CONFIG_KEY]!r} is not an existing absolute file of this user "
+                           "that only this user may write")
             elif nums:
                 bad.append(f"{alias!r}: {', '.join(nums)} must be a positive number (a whole number but max_load)")
             entry = {"host": alias, **{k: x[k] for k in (*LIMIT_KEYS, SSH_CONFIG_KEY) if k in x}}
@@ -372,9 +374,14 @@ def entries_of(v: Any) -> list:
 
 
 def _config_file(path: Any) -> str:
-    """`path` (a string, `~` expanded) when it is an existing absolute file, else ""."""
+    """`path` (a string, `~` expanded) when it is an absolute regular file this user owns and no group or other
+    user may write (it is trusted like the account's own ssh config), else ""."""
     p = os.path.expanduser(path) if isinstance(path, str) else ""
-    return p if os.path.isabs(p) and os.path.isfile(p) else ""
+    try:
+        st = os.stat(p) if os.path.isabs(p) else None
+    except OSError:
+        return ""
+    return p if st and stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022 else ""
 
 
 def hosts_of(v: Any) -> list[str]:

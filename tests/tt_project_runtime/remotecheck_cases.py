@@ -4814,13 +4814,14 @@ def test_spill_host_entries_take_a_max_load_line_and_refuse_a_bad_one(env, capsy
 
 def test_a_spill_host_entry_with_an_ssh_config_reads_it_in_every_ssh_and_a_plain_alias_does_not(env, tmp_path, monkeypatch):
     """An entry {"host", "ssh_config"} (the project's list or the account's pool) puts `-F <file>` in each ssh argv to
-    that host (the check, its stdin-fed form, the route read) beside ForwardAgent=no and no accept-new; a plain
-    alias keeps the argv it had."""
+    that host (the check, its stdin-fed form, the load read, the route read) beside ForwardAgent=no and
+    StrictHostKeyChecking=yes, which win over the file's own accept-new; a plain alias keeps the argv it had."""
     import types
     from ttp import checkspill, netwait, project, remotecheck
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
     conf = tmp_path / "ssh_config"
-    conf.write_text("Host *\n")
+    conf.write_text("Host *\n  StrictHostKeyChecking accept-new\n  ForwardAgent yes\n")
+    conf.chmod(0o600)
     p.set_config("delivery.checks_spill_hosts", ["plain-a", {"host": "own-b", "ssh_config": str(conf)}])
     project.set_account_setting(checkspill.ACCOUNT_KEY, [{"host": "pool-c", "ssh_config": str(conf)}])
     assert checkspill.hosts_of(p.config()["delivery"]["checks_spill_hosts"]) == ["plain-a", "own-b"]
@@ -4829,23 +4830,42 @@ def test_a_spill_host_entry_with_an_ssh_config_reads_it_in_every_ssh_and_a_plain
         for argv in (remotecheck._ssh(host, "true", direct=True, compress=True), remotecheck._ssh_fed(host, "true")[0]):
             assert argv[argv.index("-F") + 1] == str(conf) and argv.count("-F") == 1, argv
             assert "ForwardAgent=no" in argv and not any("accept-new" in w for w in argv), argv
-            assert argv.index("-F") < argv.index(host)
+            assert argv.index("-F") < argv.index("StrictHostKeyChecking=yes") < argv.index(host), argv
+    from ttp import remoteload
+    loads: list[list[str]] = []
+    for host in ("own-b", "plain-a"):
+        remoteload.reading(host, fresh=True, run=lambda argv, **kw: loads.append(argv) or types.SimpleNamespace(
+            returncode=1, stdout=""))
+    assert loads == [[*remoteload.SSH, *remotecheck._config_args("own-b"), "--", "own-b", remoteload.SCRIPT],
+                     [*remoteload.SSH, "--", "plain-a", remoteload.SCRIPT]]
+    assert "StrictHostKeyChecking=yes" in loads[0]
     seen: list[list[str]] = []
     monkeypatch.setattr(netwait.subprocess, "run",
                         lambda argv, **kw: seen.append(argv) or types.SimpleNamespace(returncode=1, stdout=""))
     netwait._ssh_config("own-b"), netwait._ssh_config("plain-a")
-    assert seen == [["ssh", "-F", str(conf), "-G", "own-b"], ["ssh", "-G", "plain-a"]]
+    assert seen == [["ssh", *remotecheck._config_args("own-b"), "-G", "own-b"], ["ssh", "-G", "plain-a"]]
+    assert seen[0][1:3] == ["-F", str(conf)]
 
 
-def test_a_spill_host_entry_with_a_bad_ssh_config_is_refused_and_changes_nothing(env, tmp_path, capsys):
-    """An ssh_config that is not a string, is empty, relative or names no file refuses the whole list; the
-    account's pool keeps its old value."""
+def test_a_spill_host_entry_with_a_bad_ssh_config_is_refused_and_changes_nothing(env, tmp_path, capsys, monkeypatch):
+    """An ssh_config that is not a string, is empty, relative, names no regular file, is writable by a group or
+    other users, or is another user's refuses the whole list; the account's pool keeps its old value."""
     from ttp import checkspill, cli
     conf = tmp_path / "ssh_config"
     conf.write_text("Host *\n")
-    for bad in (5, None, ["x"], "", "relative/ssh_config", str(tmp_path / "missing")):
+    conf.chmod(0o600)
+    loose = []
+    for mode in (0o620, 0o602):
+        loose.append(tmp_path / f"ssh_config_{mode:o}")
+        loose[-1].write_text("Host *\n")
+        loose[-1].chmod(mode)
+    for bad in (5, None, ["x"], "", "relative/ssh_config", str(tmp_path / "missing"), str(tmp_path), *map(str, loose)):
         with pytest.raises(ValueError, match="ssh_config"):
             checkspill.entries_of(["plain-a", {"host": "own-b", "ssh_config": bad}])
+    assert checkspill.entries_of([{"host": "own-b", "ssh_config": str(conf)}])
+    with monkeypatch.context() as m, pytest.raises(ValueError, match="ssh_config"):
+        m.setattr(checkspill.os, "getuid", lambda: conf.stat().st_uid + 1)
+        checkspill.entries_of([{"host": "own-b", "ssh_config": str(conf)}])
     with pytest.raises(ValueError):
         checkspill.entries_of([{"ssh_config": str(conf)}])
     cli.main(["config", "--account", "checks.spill_hosts", json.dumps([{"host": "pool-a", "ssh_config": str(conf)}])])
@@ -4862,7 +4882,8 @@ def test_an_excluded_or_banned_spill_host_is_skipped_with_or_without_an_ssh_conf
     from ttp import checkspill, project
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [], charter=("plain-a", "own-b"))
     conf = tmp_path / "ssh_config"
-    conf.write_text("Host *\n")
+    conf.write_text("Host *\n  StrictHostKeyChecking accept-new\n  ForwardAgent yes\n")
+    conf.chmod(0o600)
     p.set_config("delivery.checks_spill_hosts", ["plain-a", {"host": "own-b", "ssh_config": str(conf)}])
     assert checkspill.hosts(p.config()) == ["plain-a", "own-b"]
     p.set_config("delivery.checks_spill_exclude", ["own-b"])

@@ -60,8 +60,9 @@ def reading(host: str, run=subprocess.run, clock=time.monotonic, fresh: bool = F
         return hit[1]
     got = None
     if host and not host.startswith("-"):
+        from .remotecheck import _config_args
         try:
-            r = run([*SSH, "--", host, SCRIPT], capture_output=True, text=True, timeout=timeout,
+            r = run([*SSH, *_config_args(host), "--", host, SCRIPT], capture_output=True, text=True, timeout=timeout,
                     stdin=subprocess.DEVNULL)
             got = parse(r.stdout or "") if r.returncode == 0 else None
         except (OSError, subprocess.SubprocessError, ValueError):
