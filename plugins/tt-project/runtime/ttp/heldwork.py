@@ -54,7 +54,8 @@ def _ssh_g(name: str) -> dict[str, str]:
         return {}
     if name not in _SSH_G or time.time() - _SSH_G[name][0] > SSH_G_TTL_S:
         try:
-            r = subprocess.run(["ssh", "-G", name], capture_output=True, text=True,
+            from . import remotecheck
+            r = subprocess.run(["ssh", *remotecheck._config_args(name), "-G", name], capture_output=True, text=True,
                                 timeout=SSH_G_S, stdin=subprocess.DEVNULL)
             pairs = (ln.split(" ", 1) for ln in r.stdout.splitlines() if " " in ln)
             fields = ({k.lower(): v.strip() for k, v in pairs if k.lower() in SSH_G_FIELDS}

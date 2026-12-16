@@ -147,9 +147,10 @@ def no_new_privs_here() -> bool:
 def sudo_proxy(host: str, timeout: float = 10.0) -> bool:
     """Whether the ProxyCommand ssh resolves for `host` (`ssh -G`, the user's config) runs sudo, doas,
     pkexec or run0; False when it has none or ssh -G fails."""
+    from . import remotecheck
     try:
-        r = subprocess.run(["ssh", "-G", host], capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL)
+        r = subprocess.run(["ssh", *remotecheck._config_args(host), "-G", host], capture_output=True, text=True,
+                           timeout=timeout, stdin=subprocess.DEVNULL)
     except (subprocess.TimeoutExpired, OSError):
         return False
     for line in (r.stdout or "").splitlines():

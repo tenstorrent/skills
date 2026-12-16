@@ -429,8 +429,8 @@ def test_ssh_g_runs_once_per_alias_within_its_ttl_and_again_after_it(env, monkey
     monkeypatch.setattr(heldwork, "_SSH_G", {})
     ran, clock = [], [1000.0]
     monkeypatch.setattr(heldwork.time, "time", lambda: clock[0])
-    monkeypatch.setattr(heldwork.subprocess, "run", lambda cmd, **kw: ran.append(cmd[-1]) or subprocess.CompletedProcess(
-        cmd, 0, stdout=f"host {cmd[-1]}\nhostname {cmd[-1]}.example\n", stderr=""))
+    monkeypatch.setattr(heldwork.subprocess, "run", lambda cmd, **kw: (cmd[0] == "ssh" and ran.append(cmd[-1]))
+                        or subprocess.CompletedProcess(cmd, 0, stdout=f"host {cmd[-1]}\nhostname {cmd[-1]}.example\n", stderr=""))
     for _ in range(20):
         assert heldwork._ssh_g("box-a") == {"hostname": "box-a.example"}
     heldwork._ssh_g("box-b")

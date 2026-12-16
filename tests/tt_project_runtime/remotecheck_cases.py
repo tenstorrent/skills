@@ -9490,3 +9490,24 @@ def test_a_dropped_exclude_window_is_logged_whole_even_when_the_list_is_long(env
     rows = [r for r in configwho.history(p, key) if r["key"] == key + ".dropped"]
     assert len(rows) == 1 and rows[0]["old"] == [old] and rows[0]["by"] == "harness", rows
     assert any(old["why"] in x for x in configwho.review_lines(p))
+
+
+def test_ssh_g_in_heldwork_and_hostmap_reads_the_spill_hosts_ssh_config(env, tmp_path, monkeypatch):
+    """heldwork's route read and hostmap's ProxyCommand read carry the `-F <file>` the spill ssh does for a host whose
+    entry names its own ssh config; a plain alias keeps a bare `ssh -G`."""
+    import types
+    from ttp import heldwork, hostmap, remotecheck
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
+    conf, pool = _spill_conf(tmp_path, p)
+    seen: list[list[str]] = []
+    out = types.SimpleNamespace(returncode=0, stdout="hostname real-b\nproxycommand sudo nc %h %p\n", stderr="")
+    for mod in (heldwork, hostmap):
+        monkeypatch.setattr(mod.subprocess, "run", lambda argv, **kw: (argv[0] == "ssh" and seen.append(argv)) or out)
+    monkeypatch.delenv("TTP_TEST_NO_SSH_CHECK", raising=False)
+    monkeypatch.setattr(heldwork, "_SSH_G", {})
+    for alias in ("own-b", "plain-a"):
+        assert heldwork._ssh_g(alias)["hostname"] == "real-b"
+        assert hostmap.sudo_proxy(alias) is True
+    assert seen[0] == seen[1] == ["ssh", *remotecheck._config_args("own-b"), "-G", "own-b"]
+    assert seen[0][1:3] == ["-F", str(conf)]
+    assert seen[2] == seen[3] == ["ssh", "-G", "plain-a"]
