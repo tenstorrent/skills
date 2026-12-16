@@ -25,8 +25,9 @@ stays in the run's log and transcript, so the stores are kept out of tool calls 
   ssh's own settings files in ~/.ssh by any name, and a listed spill host's ssh_config (ssh_files): the
   direct value of `-F` or of `-o UserKnownHostsFile=` or `GlobalKnownHostsFile=`, when each file exists,
   is no private key and is shaped like that option's file (ssh_own_file: ssh_config keyword lines for -F,
-  known_hosts entries for a host list); a host list may also be a missing file named like ssh's own (ssh_host_list). Any other mention of such a
-  file is refused like a key's. Also passing: a key path handed to ssh-add or
+  known_hosts entries for a host list); a host list may also be a missing file named like ssh's own
+  (ssh_host_list). Any other mention of such a file is refused like a key's. Also passing: a key path
+  handed to ssh-add or
   ssh-keygen, a config given by its tool's option (`kubectl --kubeconfig`, CONFIG_OPTIONS) or
   variable (`KUBECONFIG=`, CONFIG_VARS), mkdir, chmod, chown, touch and test of them, and ls or stat
   of a store folder itself (any other mention of the folder, or a glob naming it, does not; a bare
@@ -314,7 +315,7 @@ def ssh_own_file(value: str, kind: str = "config", roots=None, cwd: str = "", sp
 def _spill_config(real: str) -> bool:
     """`real` is the ssh_config a listed spill host's entry names (a user-only setting) while only this user may
     write it (checkspill._config_file): ssh's own settings like ~/.ssh/config, read with -F by the harness's ssh to
-    that host. None when the project's or account's settings cannot be read."""
+    that host. False when the project's or account's settings cannot be read."""
     from . import aitag, checkspill
     try:
         return any(os.path.realpath(p) == real for p in checkspill.config_paths(aitag.project_config())
