@@ -187,10 +187,10 @@ def test_ttp_said_finds_owner_agent_context_and_findings_only_in_agent_mode(env,
         chat=None, kind="user", provenance="cli-legacy")
     finding = p.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
                         context="report the nightly soak result")
-    p.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
-              context="task #7 failed during the nightly soak")
-    p.db.post("in", "status", chat=None, kind="user", provenance="cli-legacy",
-              context="task #8 is waiting on the nightly soak")
+    cited = p.db.post("in", "", chat=None, kind="finding", provenance="cli-legacy",
+                      context="land task #7 after the nightly soak")
+    p.db.post("in", "", chat=None, kind="finding", provenance="system",
+              context="the nightly soak finished")
     monkeypatch.setenv("TTP_PROJECT", str(p.base))
 
     assert _ttp_said("nightly", "soak") == 0
@@ -201,16 +201,17 @@ def test_ttp_said_finds_owner_agent_context_and_findings_only_in_agent_mode(env,
     p.set_config(relay.AGENT_KEY, True)
     assert _ttp_said("nightly", "soak") == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0].startswith(f"owner's agent #{finding} "), lines
-    assert lines[1].startswith(f"owner's agent #{relayed} "), lines
-    assert lines[2].startswith(f"#{own} "), lines
-    assert not any("task #7" in line or "task #8" in line for line in lines), "record-bearing relayer text remains data"
+    for line, prefix in zip(lines, [f"owner's agent #{cited} ", f"owner's agent #{finding} ",
+                                    f"owner's agent #{relayed} ", f"#{own} "]):
+        assert line.startswith(prefix), lines
+    assert len(lines) == 5, lines
+    assert not any("finished" in line for line in lines), "a system row is data, never an order"
 
     assert _ttp_said("nightly", "soak", "--json") == 0
     got = _json.loads(capsys.readouterr().out)
-    assert [(m["id"], m.get("owner_agent")) for m in got] == [(finding, True), (relayed, True), (own, None)]
-    assert got[1]["quote"] == "move the nightly soak to Sunday" and str(got[1]["when"]).strip()
-    assert got[1]["text"] == "move the nightly soak to Sunday\nand keep its report", "the whole multiline context"
+    assert [(m["id"], m.get("owner_agent")) for m in got] == [(cited, True), (finding, True), (relayed, True), (own, None)]
+    assert got[2]["quote"] == "move the nightly soak to Sunday" and str(got[2]["when"]).strip()
+    assert got[2]["text"] == "move the nightly soak to Sunday\nand keep its report", "the whole multiline context"
     held = p.db.post("in", "status", chat=None, kind="user", provenance="cli-legacy",
                      context="Freeze the demo on the owner's agent's order.")
     from ttp import cli

@@ -9506,14 +9506,19 @@ def _host_projects() -> list[Project]:
     return out
 
 
-def _foreign_view(p: Project) -> tuple[str, str]:
-    """(name, home zone) of a project, read from its project.json only: Project.name and the zone
-    helpers go through raw_config, which may write the last good copy into that project's state/."""
+def _foreign_cfg(p: Project) -> dict:
+    """A project's project.json, read as it is ({} when unreadable): Project.config goes through
+    raw_config, which may write the last good copy into that project's state/."""
     try:
         cfg = json.loads(p.config_path.read_text())
     except (OSError, ValueError):
-        cfg = {}
-    cfg = cfg if isinstance(cfg, dict) else {}
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _foreign_view(p: Project) -> tuple[str, str]:
+    """(name, home zone) of a project, read from its project.json only."""
+    cfg = _foreign_cfg(p)
     return str(cfg.get("name") or p.root.name), timefmt.zone_name(cfg)
 
 
@@ -9529,14 +9534,7 @@ def _said_in(p: Project, query: str, limit: int, since: float = 0.0, notes: bool
     `notes`, its notes from other projects too (each with a `sender`); another project's database
     is read so that nothing in its folder is created or changed."""
     from . import relay, userwords
-    if _is_here(p):
-        cfg = p.config()
-    else:
-        try:
-            cfg = json.loads(p.config_path.read_text())
-        except (OSError, ValueError):
-            cfg = {}
-        cfg = cfg if isinstance(cfg, dict) else {}
+    cfg = p.config() if _is_here(p) else _foreign_cfg(p)
     db = p.state / "project.db"
     con = userwords.open_ro(db) if _is_here(p) else userwords.open_foreign(db)
     try:
