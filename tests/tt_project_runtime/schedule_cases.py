@@ -1201,12 +1201,12 @@ def test_an_llm_schedules_fix_task_names_the_route_the_cli_supports(env):
     from ttp import daemon as dm, schedule as sched
     p = make(env)
     err = "error: the prompt run failed"
-    sched.upsert(p.db, "digest", "llm", "1h", payload={"prompt": "Summarise the day."})
+    sched.upsert(p.db, "digest", "llm", "1h", payload={"prompt": "digest.md", "spec": "Summarise the day."})
     p.db.x("UPDATE schedules SET last_run=?, last_status=? WHERE name=?", (time.time() - 60, err, "digest"))
     dm.Daemon(p.base)._schedule_ran(dict(p.db.one("SELECT * FROM schedules WHERE name=?", ("digest",))), err, None)
     spec = p.db.one("SELECT spec FROM tasks WHERE labels LIKE ?", ("%schedule_fix:digest%",))["spec"]
     assert "Run the command once by hand" not in spec and "Its command:" not in spec, spec
-    assert "Its prompt: Summarise the day." in spec, spec
+    assert "Its prompt: harness/prompts/digest.md + Summarise the day." in spec, spec
     assert "wait for its next automatic run" in spec and "3600 s period" in spec, spec
     assert f"ttp schedules {p.name} show digest" in spec and "state.last_status" in spec, spec
 

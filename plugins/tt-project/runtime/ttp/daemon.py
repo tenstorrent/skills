@@ -10902,7 +10902,9 @@ class Daemon:
                 if s["kind"] == "command" else ""
             kind = s["kind"]   # a watcher or llm schedule has no command a worker could run by hand
             what = (f"Its builtin: {payload.get('builtin') or name}" if kind == "watcher"   # the runner's own pick
-                    else f"Its prompt: {payload.get('prompt') or '(none)'}" if kind == "llm"
+                    else "Its prompt: " + " + ".join(   # what the run reads: the prompt file, then the spec
+                        x for x in (payload.get("prompt") and f"harness/prompts/{payload['prompt']}",
+                                    payload.get("spec") or s["description"]) if x) if kind == "llm"
                     else f"Its command: {payload.get('command') or payload.get('prompt') or '(none)'}")
             how = (("the builtin watcher's own code or config, or what it needs. " if kind == "watcher"
                     else "the prompt it runs, or what it needs. ")
