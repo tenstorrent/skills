@@ -13026,7 +13026,7 @@ class Daemon:
             log(self.p, f"chat digest posted: messages {', '.join(map(str, ids))}")
 
     check_stale_gates = stalegates.tick   # model-free stale-gate sweep, stalegates.py
-    check_own_suites = ownsuite.tick   # a code task's own pytest run past 30 min, ownsuite.py
+    check_own_suites = ownsuite.check_own_suites   # a code task's own pytest run past 30 min, ownsuite.py
 
     def check_queue_waits(self, every_s: float = 60) -> None:
         """Model-free queue-wait escalation (queuewait.py): a task waiting past coordinator.queue_wait_escalate_min

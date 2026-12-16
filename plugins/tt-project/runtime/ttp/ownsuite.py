@@ -75,7 +75,7 @@ def live(job: dict) -> bool:
     return bool(job.get("rc")) and jobstop.running(Path(job["rc"]))
 
 
-def tick(daemon) -> None:
+def check_own_suites(daemon) -> None:
     """The daemon's periodic step, every EVERY_S, not while it settles after a sleep."""
     now = time.time()
     if now - getattr(daemon, "_own_suite_checked", 0.0) < EVERY_S or daemon.settling():

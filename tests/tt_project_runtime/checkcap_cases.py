@@ -15084,9 +15084,12 @@ def test_a_run_kept_here_names_the_ceiling_rule(env, monkeypatch):
 
 
 def _probe_with(monkeypatch, run):
-    """checkspill.probe with its ssh call replaced by `run` (called with the timeout) and no sleeping."""
+    """checkspill.probe with its ssh call replaced by `run` (called with the timeout) and no sleeping; the git
+    calls that find the project (the ssh argv's config lookup) run for real."""
     from ttp import checkspill
-    monkeypatch.setattr(checkspill.subprocess, "run", lambda argv, **kw: run(kw.get("timeout")))
+    real = checkspill.subprocess.run
+    monkeypatch.setattr(checkspill.subprocess, "run",
+                        lambda argv, **kw: real(argv, **kw) if argv[0] == "git" else run(kw.get("timeout")))
     monkeypatch.setattr(checkspill.time, "sleep", lambda s: None)
 
 
