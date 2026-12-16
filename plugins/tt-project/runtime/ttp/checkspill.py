@@ -1332,17 +1332,17 @@ def hold_s() -> float:
     return _limit("spill_hold_s", LOAD_LAG_S)
 
 
-def _probe_all(items: list[tuple[str, bool]]) -> dict:
+def _probe_all(items: list[tuple[str, bool]], p=None) -> dict:
     """probe() of each (host, beside_device), at once: a pick compares them all, so none waits on another's ssh."""
     items = list(dict.fromkeys(items))
     if len(items) <= 1:
-        return {h: probe(h, b) for h, b in items}
+        return {h: probe(h, b, p) for h, b in items}
     from concurrent.futures import ThreadPoolExecutor
     deadline = PROBE_DEADLINE.get()
     def one(hb):
         token = PROBE_DEADLINE.set(deadline)
         try:
-            return probe(*hb)
+            return probe(*hb, p)
         finally:
             PROBE_DEADLINE.reset(token)
     with ThreadPoolExecutor(max_workers=min(8, len(items))) as ex:
@@ -1631,10 +1631,11 @@ def paused_elsewhere(p, alias: str, machine: Any = None) -> tuple[str, dict] | N
     return None
 
 
-def probe(alias: str, beside_device: bool = False) -> tuple[int, str, str]:
+def probe(alias: str, beside_device: bool = False, p=None) -> tuple[int, str, str]:
     """(free slots, "", note) on `alias`, or (0, why it cannot take a check now, note): why names a device
     holder the probe's scan found (_device_holders); note says why that scan did not read, else "". With
-    `beside_device` a holder found keeps no run off: it is the note instead (starting DEVICE_WHY)."""
+    `beside_device` a holder found keeps no run off: it is the note instead (starting DEVICE_WHY). `p`: the
+    project the caller knows, whose ssh_config entry for `alias` the login reads (remotecheck._config_args)."""
     from . import checklane, machine_ledger as ml
     if closed := ml.no_ssh([alias]):   # held or out whole: no ssh at all
         return 0, f"held, not probed ({closed[alias]})", ""
@@ -1645,7 +1646,7 @@ def probe(alias: str, beside_device: bool = False) -> tuple[int, str, str]:
             return 0, "its spill re-probe window ended; not probed", ""
         window = PROBE_TIMEOUT_S * (attempt + 1)   # each try waits longer (30, 60, 90 s): a slow link still logs in
         try:
-            r = subprocess.run(remotecheck._ssh(alias, _probe_script()), stdin=subprocess.DEVNULL,
+            r = subprocess.run(remotecheck._ssh(alias, _probe_script(), p=p), stdin=subprocess.DEVNULL,
                                capture_output=True, text=True,
                                timeout=window if left is None else min(window, left))
             break
@@ -2243,7 +2244,7 @@ def admit_pinned(p, hosts: list[str], tell, what: str = "", bound: float | None 
         for host in hosts:
             if host in got:
                 continue
-            free, why, _ = probe(host, True)
+            free, why, _ = probe(host, True, p)
             if why.startswith(_OUT_OF_REACH):
                 got[host] = Claim(host, None)   # nothing to count it by: no hold
                 continue
@@ -2683,7 +2684,7 @@ def _rank_hosts(p, cfg: dict, mine: list, gated: list) -> tuple[list, list]:
     machine's claims not yet running there (_inflight), then the most test workers it would get
     there (workers_why); ties keep the gate's spread order. Returns (the hosts in the order to
     try, the hosts that can take it)."""
-    probed = _probe_all([(host, beside) for _, _, host, why, _, _, beside in gated if not why])
+    probed = _probe_all([(host, beside) for _, _, host, why, _, _, beside in gated if not why], p)
     per = runs_per_host(cfg)
     own = lambda host: sum(1 for r in mine if r.get("host") == host and r.get("project") == p.name)   # noqa: E731
     cands = []
@@ -3381,7 +3382,7 @@ def known_good(p, cfg: dict | None, alias: str, now: float | None = None) -> tup
     if not isinstance(off, dict):
         if not backed_off(host := target(alias)[1], now):
             return 0, "not quarantined"
-        _, why, _ = probe(host, beside_device=True)   # an answer ends its back-off (_note_host), a device job too
+        _, why, _ = probe(host, beside_device=True, p=p)   # an answer ends its back-off (_note_host), a device job too
         if host_state(host).get("fails"):
             return 1, f"not quarantined; still backed off: {why}"
         return 0, "not quarantined; it answered, so its probe back-off ended"

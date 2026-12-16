@@ -3347,7 +3347,7 @@ def test_spill_pre_run_hook_decides_per_host_go_skip_or_error(env, tmp_path, mon
     from ttp import checkspill, project
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
     probed = []
-    monkeypatch.setattr(checkspill, "probe", lambda alias, beside=False: (probed.append(alias), (1, "", ""))[1])
+    monkeypatch.setattr(checkspill, "probe", lambda alias, beside=False, p=None: (probed.append(alias), (1, "", ""))[1])
     seen, rc = tmp_path / "hook.seen", tmp_path / "hook.rc"
     hook = tmp_path / "hook.sh"
     hook.write_text(f'#!/bin/sh\necho "$* $TTP_SPILL_HOST $TTP_SPILL_MACHINE" >> {seen}\n'
@@ -3409,7 +3409,7 @@ def test_a_locked_spill_host_with_a_failed_ssh_route_is_out_of_reach_not_busy(en
     waits as busy."""
     from ttp import checkspill
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
-    monkeypatch.setattr(checkspill, "probe", lambda alias, beside=False: (1, "", ""))
+    monkeypatch.setattr(checkspill, "probe", lambda alias, beside=False, p=None: (1, "", ""))
     monkeypatch.setattr(checkspill, "lock_busy", lambda _p, _c, _a: "busy (held by another run; 0 waiting)")
     monkeypatch.setattr(checkspill, "load_hold", lambda _cmd, _cfg, _rank=None: "this host's load is above the limit")
     route = "ssh failed: connect to host 127.0.0.1 port 2247: Connection refused"
@@ -3439,7 +3439,7 @@ def test_a_pre_run_hook_failing_on_its_ssh_leaves_the_host_out_of_reach(env, tmp
     """A hook that fails with ssh's own exit 255 is an out-of-reach error, not the host's 'not now' (busy)."""
     from ttp import checkspill
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
-    monkeypatch.setattr(checkspill, "probe", lambda alias, beside=False: (1, "", ""))
+    monkeypatch.setattr(checkspill, "probe", lambda alias, beside=False, p=None: (1, "", ""))
     hook = tmp_path / "hook.sh"
     hook.write_text('#!/bin/sh\necho "ssh: connect refused"\nexit 255\n')
     hook.chmod(0o755)
@@ -3457,7 +3457,7 @@ def test_a_host_another_wrapper_found_unreachable_is_out_of_reach_though_its_own
     puts it out of reach, locked or skipped, and the checks run here; a newest record that says ok keeps it busy."""
     from ttp import checkspill
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
-    monkeypatch.setattr(checkspill, "probe", lambda alias, beside=False: (1, "", ""))
+    monkeypatch.setattr(checkspill, "probe", lambda alias, beside=False, p=None: (1, "", ""))
     monkeypatch.setattr(checkspill, "lock_busy", lambda _p, _c, _a: "busy (held by another run; 0 waiting)")
     monkeypatch.setattr(checkspill, "load_hold", lambda _cmd, _cfg, _rank=None: "this host's load is above the limit")
     route = "ssh failed: connect to host 127.0.0.1 port 2247: Connection refused"
@@ -4224,7 +4224,7 @@ def test_concurrent_spill_picks_see_each_others_grants_before_they_claim(env, tm
     _spill_hosts_read(monkeypatch, {"check-host-a": 40, "check-host-b": 44})   # a has the most free slots
     real, other, told = checkspill._probe_all, [], []
 
-    def probe_then_other_run_claims(items):
+    def probe_then_other_run_claims(items, p=None):
         got = real(items)   # this run's probe is read: then another run here takes check-host-a
         if not other:
             other.append(None)
@@ -4603,7 +4603,7 @@ def test_a_queued_run_spills_to_the_most_free_host_with_workers_sized_to_its_fre
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
     loads = {"check-host-a": 60.0, "check-host-b": 4.0}
 
-    def fake_probe(host, beside=False):
+    def fake_probe(host, beside=False, p=None):
         checkspill._READ[host] = (64, loads[host])
         return 2, "", ""
     monkeypatch.setattr(checkspill, "probe", fake_probe)
@@ -4630,7 +4630,7 @@ def test_the_spill_pick_spreads_counting_claims_not_yet_running_against_free_slo
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
     frees = {"check-host-a": 3, "check-host-b": 2}
 
-    def fake_probe(host, beside=False):
+    def fake_probe(host, beside=False, p=None):
         checkspill._READ[host], checkspill._CHECKS_RUNNING[host] = (64, 4.0), 0
         return frees[host], "", ""
     monkeypatch.setattr(checkspill, "probe", fake_probe)
@@ -4712,7 +4712,7 @@ def _full_after(monkeypatch, free=1, running=0):
     """checkspill.probe for fake hosts: `free` check slots, `running` checks there (no ssh)."""
     from ttp import checkspill
 
-    def fake(host, beside=False):
+    def fake(host, beside=False, p=None):
         checkspill._READ[host], checkspill._CHECKS_RUNNING[host] = (64, 0.0), running
         return free, "", ""
     monkeypatch.setattr(checkspill, "probe", fake)
@@ -4754,7 +4754,7 @@ def test_checks_pinned_to_a_host_take_its_check_slots_as_a_spill_pick_does(env, 
     again = checkspill.admit_pinned(p, ["check-host-a"], print, "task #2 checks", bound=0)
     assert again and len(again) == 1
     again[0].close()
-    monkeypatch.setattr(checkspill, "probe", lambda h, b=False: (0, "ssh cannot reach it: exit 255", ""))
+    monkeypatch.setattr(checkspill, "probe", lambda h, b=False, p=None: (0, "ssh cannot reach it: exit 255", ""))
     assert checkspill.admit_pinned(p, ["check-host-a"], print, bound=0) == [], "an unreadable host holds no run"
 
 
@@ -4766,7 +4766,7 @@ def test_a_tasks_checks_never_start_anyway_on_an_overloaded_pinned_host(env, tmp
     p = make(env)
     monkeypatch.delenv("TTP_DETACHED", raising=False)
     monkeypatch.setattr(checkcap, "FOREGROUND_WAIT_S", 0.0)
-    monkeypatch.setattr(checkspill, "probe", lambda h, b=False: pytest.fail("no admission while overloaded"))
+    monkeypatch.setattr(checkspill, "probe", lambda h, b=False, p=None: pytest.fail("no admission while overloaded"))
     why = "the check host check-host-a's CPU is overloaded: its runnable demand of 298.0 cores is above its 64 cores"
     monkeypatch.setattr(remoteload, "held", lambda h, **kw: why)
     cmds = push.check_list([{"run": "pytest -n 16 tests", "host": "check-host-a"}])
@@ -5999,7 +5999,7 @@ def test_pick_lists_busy_hosts_apart_from_hosts_out_of_reach(env, tmp_path, monk
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["down", "check-host-a", "check-host-b", "nowhere"])
     why = {"check-host-a": "its 3 running check(s) fill it", "check-host-b": checkspill.DEVICE_WHY + "a job",
            "down": "ssh cannot reach it: Connection refused"}
-    monkeypatch.setattr(checkspill, "probe", lambda host, beside=False: (0, why.get(host, "its probe failed (exit 1)"), ""))
+    monkeypatch.setattr(checkspill, "probe", lambda host, beside=False, p=None: (0, why.get(host, "its probe failed (exit 1)"), ""))
     assert checkspill.pick(p, p.config(), lambda line: None) is None
     assert sorted(checkspill.LAST_BUSY) == ["check-host-a", "check-host-b"], checkspill.LAST_BUSY
     why = {h: "ssh timed out after 30 s" for h in why}
@@ -6546,7 +6546,7 @@ def test_the_spill_probe_back_off_takes_its_keys_and_an_answering_spill_probe_en
     assert checkspill.backed_off("check-host-a", now)
     answers = [False]
 
-    def probe(host, beside_device=False):
+    def probe(host, beside_device=False, p=None):
         assert beside_device, "a device job there is still an answer"
         if answers[0]:
             checkspill._note_host(host, cores=8, load=0.5)
@@ -7995,7 +7995,7 @@ def test_a_second_run_of_a_project_spills_to_a_host_free_of_its_checks_and_spill
     from ttp import checkspill, coordinator
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
     free = {"check-host-a": 8, "check-host-b": 2}
-    monkeypatch.setattr(checkspill, "_probe_all", lambda items: {h: (free[h], "", "") for h, _ in items})
+    monkeypatch.setattr(checkspill, "_probe_all", lambda items, p=None: {h: (free[h], "", "") for h, _ in items})
     monkeypatch.setattr(checkspill, "_inflight", lambda host: 0)
     told: list[str] = []
     first = checkspill.pick(p, p.config(), told.append, "pytest -q")
@@ -9433,6 +9433,27 @@ def test_the_daemons_reachability_probe_passes_its_project_to_the_ssh_config_loo
     monkeypatch.delenv("TTP_PROJECT", raising=False)
     assert reach.probe(["own-b"], None, {}, None, p) == {"own-b": True}
     assert [a for a in seen if a[0] == "ssh"][-1][1:3] == ["-F", str(conf)]
+
+
+def test_the_spill_probe_reads_the_spill_hosts_ssh_config_from_outside_the_project(env, tmp_path, monkeypatch):
+    """The host pick, a pinned claim and the quarantine check know the project and hand it to the probe, so a host
+    reachable only through its own ssh_config is not read as down when the process runs elsewhere."""
+    import types
+    from ttp import checkspill
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, [])
+    conf, pool = _spill_conf(tmp_path, p)
+    seen: list[list[str]] = []
+    monkeypatch.setattr(checkspill.subprocess, "run", lambda argv, **kw: seen.append(argv) or types.SimpleNamespace(
+        returncode=255, stdout="", stderr=""))
+    monkeypatch.setattr(checkspill, "_failed", lambda alias, why: (0, why, ""))
+    away = tmp_path / "away"
+    away.mkdir()
+    monkeypatch.chdir(away)
+    monkeypatch.delenv("TTP_PROJECT", raising=False)
+    checkspill.probe("own-b")
+    checkspill._probe_all([("own-b", False)], p)
+    ssh = [a for a in seen if a[0] == "ssh"]
+    assert "-F" not in ssh[0] and ssh[1][ssh[1].index("-F") + 1] == str(conf)
 
 
 def test_the_exclude_line_shows_no_window_for_a_host_that_is_also_excluded_always(env, tmp_path, monkeypatch):
