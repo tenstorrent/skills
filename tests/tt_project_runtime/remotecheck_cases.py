@@ -8,6 +8,14 @@ from __future__ import annotations
 # depends on the temp root (a spill run's own TMPDIR holds /ttp-check. and /.git/ too).
 REMOTE_MARK = "/remote/ttp-check."
 
+@pytest.fixture(autouse=True)
+def _keep_tempfile_tempdir(monkeypatch):
+    """remotecheck.guarded_tmp points tempfile at a run's scratch for the rest of the process, and prefers that
+    cached root to TMPDIR: each test starts with none cached and the value it found is back after it, so a later
+    test never gets a removed test folder as its temp root."""
+    monkeypatch.setattr(tempfile, "tempdir", None)
+
+
 _RC_FAKE_SSH = r'''#!/bin/sh
 # A fake ssh: drops -o options and the host, runs the last argument with sh -c. Host "down" is
 # unreachable; FAKE_SSH_FAIL=<text> exits 255 at once on a script holding it (reading nothing);
@@ -226,6 +234,20 @@ def test_managed_check_scratch_wins_over_guard_run_scratch(tmp_path, monkeypatch
     monkeypatch.setattr(remotecheck.tempfile, "tempdir", None)
     assert remotecheck.guarded_tmp() == str(managed)
     assert remotecheck.tempfile.tempdir == str(managed)
+
+
+def test_a_run_scratch_is_set_as_the_temp_root_without_the_monkeypatch(tmp_path, monkeypatch):
+    """The leaking half of the pair below: guarded_tmp sets tempfile's root and the test never resets it."""
+    from ttp import remotecheck
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "first"))
+    assert remotecheck.guarded_tmp() == str(tmp_path / "first")
+
+
+def test_the_temp_root_of_the_test_before_is_not_inherited(tmp_path, monkeypatch):
+    """Run right after the test above, guarded_tmp follows this test's TMPDIR, not that one's."""
+    from ttp import remotecheck
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "second"))
+    assert remotecheck.guarded_tmp() == str(tmp_path / "second")
 
 
 def _gone_managed_scratch(tmp_path):

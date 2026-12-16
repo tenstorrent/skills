@@ -5452,6 +5452,12 @@ def _cmd_checks(a) -> None:
                 pass
         child_env = {"PWD": top, "TTP_CHECK_BASE": change_base, **venv_vars, **admission_env,
                      **(slot.env() if slot else {})}
+        if (inherited := os.environ.get("TMPDIR")) and not os.environ.get("TTP_CHECKS_TMP_FD"):
+            try:   # an unmanaged TMPDIR reaches the checks as their temp root: a gone one is the host's fault, not failed checks
+                os.makedirs(inherited, exist_ok=True)   # plain makedirs: the path may go through a link (macOS /var)
+            except OSError as e:
+                print(f"ttp checks: harness fault: the inherited TMPDIR {inherited} cannot be made: {e}", flush=True)
+                sys.exit(UPGRADE_BUSY)
         run_env = {**push.check_env("checks", run_dir=getattr(a, "check_run_dir", None), lock=lock), **child_env}
         # The priority its checks run at here, with its settings, once per run (a remote host's: remotecheck).
         from . import testslots

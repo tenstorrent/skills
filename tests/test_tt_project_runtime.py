@@ -28345,6 +28345,28 @@ def test_ttp_checks_scopes_if_changed_by_the_push_target_it_has(env, tmp_path, m
     assert json.loads((run / "checks.json").read_text())["passed"] is False
 
 
+def test_ttp_checks_makes_a_gone_inherited_tmpdir_and_faults_on_one_it_cannot_make(env, tmp_path, monkeypatch, capsys):
+    """An unmanaged TMPDIR the checks inherit as their temp root is made again when gone (through a link too);
+    one that cannot be made is the harness's fault (exit 75), never a failed check."""
+    from ttp import cli
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    monkeypatch.delenv("TTP_CHECKS_TMP_FD", raising=False)
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    gone = tmp_path / "link" / "gone-tmp"
+    monkeypatch.setenv("TMPDIR", str(gone))
+    cli.main(["checks", "--", "true"])
+    assert gone.is_dir() and json.loads((run / "checks.json").read_text())["passed"] is True
+    (tmp_path / "file").write_text("x\n")
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "file" / "tmp"))
+    (run / "checks.json").unlink()
+    with pytest.raises(SystemExit) as e:
+        cli.main(["checks", "--fresh", "--", "true"])
+    assert e.value.code == cli.UPGRADE_BUSY and "harness fault" in capsys.readouterr().out
+    assert not (run / "checks.json").exists()
+
+
 def _checks_repo(env, tmp_path, monkeypatch):
     p = make(env)
     repo, run = tmp_path / "work", tmp_path / "run"
