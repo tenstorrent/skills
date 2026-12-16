@@ -723,7 +723,7 @@ def test_a_refused_queued_write_is_told_once_to_the_task_that_queued_it(env, mon
     read = ["pr", "view", "3", "-R", "acme/widgets"]
     ghqueue.enqueue(read, cwd=str(repo))
     told = capsys.readouterr().err
-    assert told.count("your queued `gh pr close 3` failed: ") == 1 and "refused on the workstation" in told, told
+    assert told.count("your queued `gh pr close 3` was not carried out: ") == 1 and "refused on the workstation" in told, told
     assert "close 4" not in told   # another task's call
     ghqueue.enqueue(read, cwd=str(repo))
     assert "failed:" not in capsys.readouterr().err   # told once
@@ -832,8 +832,8 @@ def test_gh_workstation_allows_pr_upkeep_title_body_edits_review_replies_and_clo
     close = ["pr", "close", "3", "-R", "acme/widgets"]
     for login, state, head, refused in (("me", "OPEN", "ttp/t1-x", ""), ("ME", "OPEN", "ttp/t1-x", ""),
                                         ("someone-else", "OPEN", "ttp/t1-x", "someone else's"),
-                                        ("me", "CLOSED", "ttp/t1-x", "only an open PR"),
-                                        ("me", "MERGED", "ttp/t1-x", "only an open PR"),
+                                        ("me", "CLOSED", "ttp/t1-x", "not the head of an open PR"),
+                                        ("me", "MERGED", "ttp/t1-x", "not the head of an open PR"),
                                         ("me", "OPEN", "feature/x", "that PR's head"),
                                         ("me", "OPEN", "main", "that PR's head")):
         view.write_text(json.dumps({"state": state, "headRefName": head, "author": {"login": login}}))
@@ -911,8 +911,6 @@ def test_gh_workstation_creates_issues_and_edits_only_its_own_with_a_tagged_body
     assert sum(c.startswith("issue create") for c in calls) == 1 and not any(c.startswith("issue view") and "isDraft" in c for c in calls)
     assert "issue view 3 --repo=acme/widgets --json author" in calls
     assert ghqueue.own_item(str(stub), ["issue", "edit", "3", "4", "--title", "T"]) == "no single issue named"
-    assert ghqueue.own_item(str(stub), ["pr", "close", "3", "4"]) == "no single PR named"
-    assert "--delete-branch" in ghqueue.own_item(str(stub), ["pr", "close", "3", "--delete-branch"])
 
 
 def test_gh_workstation_reruns_only_a_run_on_its_own_open_prs_ttp_head(env, monkeypatch):
