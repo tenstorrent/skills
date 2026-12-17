@@ -631,7 +631,7 @@ def test_ordinary_same_title_tasks_after_one_that_made_progress_stay_duplicates(
 
 
 def test_over_runs_ranks_tries_since_the_tasks_last_real_step_as_the_run_cap_counts_them(env):
-    """A run after progress filed on an owned obligation is the cap's first try again, so it is no over_runs waste."""
+    """A run after a receipt filed on an owned obligation is the cap's first try again, so it is no over_runs waste."""
     import time
     from ttp import obligations, waste
     p = make(env)
@@ -640,7 +640,7 @@ def test_over_runs_ranks_tries_since_the_tasks_last_real_step_as_the_run_cap_cou
     now = time.time()
     for i in range(4):
         _handoff_run(p, t, 0.1, now - 5000 + i * 100, {"status": "waiting", "summary": f"other work {i}"})
-    obligations.record(p, oid, "progress", "sent 8 files", t)
+    obligations.record(p, oid, "receipt", "sent 8 files", t)
     _handoff_run(p, t, 1.0, now + 10, {"status": "waiting", "summary": "waits for the ack"})
     rep = waste.report(p.db, now - 86400, now + 200, p.config())
     assert not rep["buckets"]["over_runs"]["runs"] and not rep["continued"]["runs"]

@@ -11,8 +11,8 @@ batch or Slurm job, a planned window) is a step of one try, not a retry: it coun
 `chains.max_self_waits` (12) instead, so a task mid-gate is not blocked while a fix-and-recheck loop still
 ends; a spec-change wake that hands the wait back is also part of that try but is not a self-wait.
 The idle rule and the task's budget bound it too.
-The max_task_runs and max_self_waits counts restart at the task's last real step (since_step: a done hand-off or progress
-filed on an obligation it owns; a commit or artifact alone is no step until the owner files it as evidence), so a wait
+The max_task_runs and max_self_waits counts restart at the task's last real step (since_step: a done hand-off or a
+receipt or delivery filed on an obligation it owns; filed evidence text alone is no step), so a wait
 filed after a step wakes its task even when older, unrelated runs filled the cap; each done hand-off restarts the count
 (max_attempts and the budget still bound that loop); the same
 approach failing max_task_runs times with no step since still holds it, and its run_cap event names the owner,
@@ -116,20 +116,13 @@ def idle(p, task: dict, run: dict) -> bool:
 
 
 def filed_steps(db, tid: int) -> list[tuple[float, str]]:
-    """What task `tid` filed on an obligation it owns as durable progress, a closing receipt or a delivery
-    (a coordinator reply that delivered its key), oldest first. Evidence it already filed once is no second
-    step, so a loop that repeats its progress is still a loop."""
-    got = []
-    for o in obligations._items_view(db):
-        mine = (o.get("owners") or {}).get(str(tid))
-        got += [(float(e.get("at") or 0), e.get("text")) for e in (mine or {}).get("evidence") or []]
-        if (o.get("receipt") or {}).get("task") == tid:
-            got.append((float(o["receipt"].get("at") or 0), o["receipt"].get("evidence")))
-        if mine is not None and (dv := o.get("delivered")) and not obligations._stale_delivery(db, o, dv):
-            got.append((float(dv.get("at") or 0), f"reply #{dv['message']} delivered {o['id']}"))
+    """What task `tid` filed on an obligation it owns as a receipt or a delivery, oldest first: a new
+    receipt (the obligation's, a milestone's or its own part of one) or a reply that delivered its key.
+    Filed evidence text is no step at all — reworded progress is still a loop — and a receipt whose
+    words it already filed is no second step either."""
     seen: set = set()
     fresh = []
-    for at, text in sorted(got, key=lambda g: g[0]):
+    for at, text in sorted(obligations.filed_receipts(db, tid), key=lambda g: g[0]):
         if text not in seen and at > 0:
             fresh.append((at, str(text or "")))
         seen.add(text)
@@ -138,8 +131,9 @@ def filed_steps(db, tid: int) -> list[tuple[float, str]]:
 
 def step_starts(p, task: dict, rows: list[dict], db=None) -> tuple[list[int], str]:
     """Indexes of `rows` where a new count starts (the first run after each real step), and the last receipt
-    ('' when none). A step is a done hand-off, or progress, a receipt or a delivery filed on an obligation the
-    task owns: runs that began before it were spent on earlier work. A commit or artifact alone is no step."""
+    ('' when none). A step is a done hand-off, or a receipt or delivery filed on an obligation the
+    task owns: runs that began before it were spent on earlier work. Filed evidence text, a commit or an
+    artifact alone is no step: only what the owner filed as a receipt or a delivery is."""
     db = db or getattr(p, "db", None)
     steps = filed_steps(db, task["id"]) if db is not None else []
     at, receipt = steps[-1] if steps else (0.0, "")

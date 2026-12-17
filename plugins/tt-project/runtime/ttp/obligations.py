@@ -1839,6 +1839,24 @@ def owned_open(db, tid: int) -> list[str]:
     return list(_OWNERS[db.path][1].get(str(tid), ()))
 
 
+def filed_receipts(db, tid: int) -> list[tuple[float, str]]:
+    """What task `tid` filed on obligations it owns as a receipt or a delivery: (when, what) pairs of
+    the obligation's receipt, one of its milestones' or its own part of it, or a reply that delivered
+    a key it owns and no reopen voided. Filed progress text is none of these: rewording the evidence
+    is not new progress, so a task that files fresh words every run is still a loop."""
+    got = []
+    for o in _items_view(db):
+        mine = (o.get("owners") or {}).get(str(tid))
+        for r in [o.get("receipt") or {}, *((m.get("receipt") or {}) for m in (o.get("milestones") or {}).values())]:
+            if r.get("task") == tid:
+                got.append((float(r.get("at") or 0), r.get("evidence")))
+        if (mine or {}).get("receipt"):
+            got.append((float(mine["receipt"].get("at") or 0), mine["receipt"].get("evidence")))
+        if mine is not None and (dv := o.get("delivered")) and not _stale_delivery(db, o, dv):
+            got.append((float(dv.get("at") or 0), f"reply #{dv['message']} delivered {o['id']}"))
+    return got
+
+
 def open_keys_by_task(db) -> dict[int, list[str]]:
     """Task id -> the open obligation keys it owns with no fresh delivery (attached, or an order's or
     promise's task), in key order: a reopened order whose delivery predates its latest reopen is included.

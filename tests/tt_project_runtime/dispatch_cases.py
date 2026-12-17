@@ -3136,7 +3136,7 @@ def test_a_task_at_its_run_cap_is_blocked_and_the_coordinator_told_once(env, mon
 
 
 def test_a_wait_filed_after_a_real_step_wakes_its_task_past_older_runs_and_a_stuck_task_is_held_once(env, monkeypatch):
-    """The run cap counts runs since the task's last real step: a wait filed after progress on an owned obligation wakes the task
+    """The run cap counts runs since the task's last real step: a wait filed after a receipt on an owned obligation wakes the task
     though 4 older runs on other work filled the cap. The same approach failing 4 more times holds it with one
     must-act item naming the owner, the open deliverable and the last receipt; limits and earlier runs stay."""
     from ttp import obligations, probewake, runcap
@@ -3144,11 +3144,12 @@ def test_a_wait_filed_after_a_real_step_wakes_its_task_past_older_runs_and_a_stu
     _no_events(p)
     p.db.x("UPDATE tasks SET status='done'")
     tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user", provider="claude")
-    oid = obligations.add(p, "the files", owners=[tid])
+    oid = obligations.add(p, "the files", owners=[tid],
+                          milestones=[{"key": "m1", "due": time.time() + 7200, "evidence_required": "the files"}])
     _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "other work"})
     _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": "sent the files", "retry_when": "test -e ready"})
     time.sleep(0.01)
-    obligations.record(p, oid, "progress", "sent 8 files", tid)
+    obligations.record(p, oid, "receipt", "sent 8 files", tid, milestone="m1")
     time.sleep(0.01)
     woke = {"status": "waiting", probewake.KEY: probewake.record("test -e ready", 0, "", time.time())}
     p.db.update_task(tid, status="queued", result=json.dumps(woke))
@@ -3238,7 +3239,7 @@ def test_hold_escalation_does_not_treat_a_task_with_a_filed_step_as_capped(env):
     left_out = lambda: holdescalate._left_out(p.db, p.config(), p.db.task(tid), "rule", "convenience", False)
     assert left_out(), "capped: its run_cap event is the signal"
     time.sleep(0.01)
-    obligations.record(p, oid, "progress", "sent 8 files", tid)
+    obligations.record(p, oid, "receipt", "sent 8 files", tid)
     assert not left_out(), "dispatch would not cap it, so the hold must still escalate"
 
 
@@ -3264,8 +3265,9 @@ def test_a_keyed_capped_task_with_a_passed_probe_files_one_queued_item_naming_ow
     p = make(env)
     _no_events(p)
     tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user")
-    oid = obligations.add(p, "the files", owners=[tid])
-    obligations.record(p, oid, "progress", "sent 8 files", tid)
+    oid = obligations.add(p, "the files", owners=[tid],
+                          milestones=[{"key": "m1", "due": time.time() + 7200, "evidence_required": "the files"}])
+    obligations.record(p, oid, "receipt", "sent 8 files", tid, milestone="m1")
     time.sleep(0.01)
     _ended_runs(p, tid, 4, handoff={"status": "waiting", "retry_when": "test -e ready"})
     woke = {"status": "waiting", probewake.KEY: probewake.record("test -e ready", 0, "", time.time())}
@@ -3279,7 +3281,9 @@ def test_a_keyed_capped_task_with_a_passed_probe_files_one_queued_item_naming_ow
     assert oid in told[0]["text"] and "sent 8 files" in told[0]["text"]
 
 
-def test_a_closing_receipt_is_a_step_and_repeated_progress_text_is_not(env):
+def test_reworded_progress_text_each_run_still_hits_the_run_cap(env):
+    """Evidence text is not progress: a task that files slightly different words on its obligation every
+    run still reaches chains.max_task_runs, so only max_attempts and the budget bound it."""
     from ttp import obligations, runcap
     p = make(env)
     _no_events(p)
@@ -3289,15 +3293,32 @@ def test_a_closing_receipt_is_a_step_and_repeated_progress_text_is_not(env):
         time.sleep(0.01)
         _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": f"try {i}"})
         time.sleep(0.01)
-        obligations.record(p, oid, "progress", "still working", tid)   # the same words each run
+        obligations.record(p, oid, "progress", f"sent {i + 1} of the files", tid)   # fresh words each run
     rows, _ = runcap.runs(p.db, tid)
-    assert len(runcap.since_step(p, p.db.task(tid), rows)[0]) == 4, "only the first filing is a step"
+    assert len(runcap.since_step(p, p.db.task(tid), rows)[0]) == 5, "no filed step: every run counts"
     assert "max_task_runs 4" in runcap.check(p, p.config(), p.db.task(tid))
-    p.db.update_task(tid, status="queued")
+
+
+def test_a_receipt_filed_between_runs_restarts_the_run_count(env):
+    """A real receipt restarts the run count, even when its evidence repeats the progress text the task
+    already filed: the receipt is the step, the words are not."""
+    from ttp import obligations, runcap
+    p = make(env)
+    _no_events(p)
+    tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user")
+    oid = obligations.add(p, "the files", owners=[tid])
+    _ended_runs(p, tid, 2, handoff={"status": "waiting", "summary": "trying"})
     time.sleep(0.01)
-    obligations.record(p, oid, "receipt", "sent all files", tid)
+    obligations.record(p, oid, "progress", "sent the files", tid)   # evidence text: no step
+    _ended_runs(p, tid, 2, handoff={"status": "waiting", "summary": "trying"})
+    time.sleep(0.01)
+    obligations.record(p, oid, "receipt", "sent the files", tid)   # the same words, but a receipt
+    _ended_runs(p, tid, 3, handoff={"status": "waiting", "summary": "trying"})
     rows, _ = runcap.runs(p.db, tid)
-    assert runcap.since_step(p, p.db.task(tid), rows) == ([], "sent all files")
+    assert runcap.since_step(p, p.db.task(tid), rows) == (rows[-3:], "sent the files")
+    assert runcap.check(p, p.config(), p.db.task(tid)) == ""
+    _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": "trying"})
+    assert "max_task_runs 4" in runcap.check(p, p.config(), p.db.task(tid))
 
 
 def test_self_waits_are_counted_from_the_last_real_step(env):
@@ -3311,7 +3332,7 @@ def test_self_waits_are_counted_from_the_last_real_step(env):
     rows, _ = runcap.runs(p.db, tid)
     assert runcap.since_step(p, p.db.task(tid), rows)[0] == rows
     time.sleep(0.01)
-    obligations.record(p, oid, "progress", "job finished, files sent", tid)
+    obligations.record(p, oid, "receipt", "job finished, files sent", tid)
     time.sleep(0.01)
     _ended_runs(p, tid, 1, handoff=own)
     rows, _ = runcap.runs(p.db, tid)
