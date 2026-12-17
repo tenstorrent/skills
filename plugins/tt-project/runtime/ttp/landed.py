@@ -195,20 +195,19 @@ def _on_branch(repo: Path, sha: str, tip: str) -> bool | None:
             return False
     if top == base:
         return True
-    cherry = out("cherry", tip, top, base)
-    if cherry is None:
-        return None
-    left = {ln.split()[1] for ln in cherry.splitlines() if ln.startswith("+ ") and len(ln.split()) == 2}
-    if not left:
-        return True
     fmt = "--format=%H%x00%an%x00%ae%x00%at%x00%s"
-    logs = [out("log", "--no-merges", fmt, f"{base}..{top}"), out("log", "--no-merges", fmt, f"{base}..{tip}"),
-            out("log", "--format=%B", f"{base}..{tip}")]
+    logs = [out("log", "--no-merges", fmt, f"{base}..{top}"), out("log", "--no-merges", fmt, f"{base}..{tip}")]
     if None in logs:
         return None
     mine = {k[0]: k[1] for ln in logs[0].splitlines() if (k := _key(ln))}
     theirs = {k[1] for ln in logs[1].splitlines() if (k := _key(ln))}
-    replayed = set(re.findall(rf"^{REPLAYED}: ([0-9a-f]{{40,64}})[ \t]*$", logs[2], re.M))
+    left = _unmatched(repo, tip, top, base, [k[0] for ln in logs[1].splitlines() if (k := _key(ln))], list(mine))
+    if not left:
+        return None if left is None else True
+    body = out("log", "--format=%B", f"{base}..{tip}")
+    if body is None:
+        return None
+    replayed = set(re.findall(rf"^{REPLAYED}: ([0-9a-f]{{40,64}})[ \t]*$", body, re.M))
     return all(c in replayed or mine.get(c) in theirs for c in left)
 
 
@@ -309,17 +308,62 @@ def _undone(repo: Path, log: list, rev: str, sha: str, tip: str) -> bool:
     return any(pid == own and c != sha and _stands(repo, log, c) for c, pid in twins.items())
 
 
-def _patch_ids(repo: Path, *args: str) -> dict[str, str]:
-    """{commit: stable patch-id} of the commits `git log <args>` lists; {} when git failed."""
-    log = _git(repo, "log", "-p", "--no-color", "--no-ext-diff", "--format=commit %H", *args, timeout=60)
-    if log.returncode != 0 or not log.stdout:
-        return {}
+def _patch_map(repo: Path, *args: str, stdin: str | None = None) -> dict[str, str] | None:
+    """{commit: stable patch-id} of the commits `git log <args>` lists (a commit with an empty patch has none),
+    the revs read from `stdin` when given; None when git failed (a timeout or spent budget propagates, so the
+    caller defers to the next tick)."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
-        r = subprocess.run(["git", "-C", str(repo), "patch-id", "--stable"], input=log.stdout, text=True,
-                           capture_output=True, timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-    except (OSError, subprocess.SubprocessError):
-        return {}
+        log = gitmemo.run(["git", "-C", str(repo), "log", "-p", "--binary", "--no-color", "--no-ext-diff",
+                           "--format=commit %H", *args], input=stdin, text=True, capture_output=True, timeout=120, env=env)
+        if log.returncode != 0:
+            return None
+        if not log.stdout:
+            return {}
+        r = gitmemo.run(["git", "-C", str(repo), "patch-id", "--stable"], input=log.stdout, text=True,
+                        capture_output=True, timeout=120, env=env)
+    except OSError:
+        return None
+    if r.returncode != 0:
+        return None
     return {c: pid for ln in r.stdout.splitlines() if len(parts := ln.split()) == 2 for pid, c in [parts]}
+
+
+def _patch_ids(repo: Path, *args: str) -> dict[str, str]:
+    """_patch_map, {} when git failed."""
+    return _patch_map(repo, *args) or {}
+
+
+_commit_pids: dict[str, dict[str, str]] = {}   # repo -> {commit: patch-id, "" for an empty patch}: a commit's patch never changes
+
+
+def _pids_of(repo: Path, commits: list[str]) -> dict[str, str] | None:
+    """{commit: stable patch-id ("" when its patch is empty)} of `commits` (no merges, no renames): each commit is
+    read once per process where ids name one history (gitcache.history_fixed), the unread ones by one `git log -p`.
+    None when a git read failed."""
+    known = _commit_pids.setdefault(str(repo), {}) if gitcache.history_fixed(repo) else {}
+    ids = {c: known[c] for c in commits if c in known}
+    todo = [c for c in dict.fromkeys(commits) if c not in ids]
+    if todo:
+        if (got := _patch_map(repo, "--no-walk=unsorted", "--stdin", "--no-renames", "--no-textconv",
+                              stdin="\n".join(todo))) is None:
+            return None
+        ids.update({c: got.get(c, "") for c in todo})
+        if len(known) + len(todo) > 200000:
+            known.clear()
+        known.update(ids)
+    return ids
+
+
+def _unmatched(repo: Path, tip: str, top: str, base: str, theirs: list[str], mine: list[str]) -> set[str] | None:
+    """The commits of `mine` (base..top, no merges) that `git cherry <tip> <top> <base>` marks "+": none of `theirs`
+    (base..tip, no merges) has their patch-id, an empty patch counting as one id. A cherry re-reads both sides per
+    call; each commit's patch-id is read once and kept, so candidates sharing a tip or a history read it once.
+    None when a git read failed."""
+    if (ids := _pids_of(repo, theirs + mine)) is None:
+        return None
+    have = {ids.get(c, "") for c in theirs}
+    return {c for c in mine if ids.get(c, "") not in have}
 
 
 def _reverted_by(repo: Path, sha: str, tip: str) -> str | None:

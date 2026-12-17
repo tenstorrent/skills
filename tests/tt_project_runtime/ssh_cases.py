@@ -1098,6 +1098,50 @@ def test_a_call_with_options_after_the_host_honours_the_backoff(tmp_path, short_
     assert out[0][0] == 255 and log2 == log                        # no call reached ssh during the backoff
 
 
+def test_a_name_resolution_failure_never_starts_a_host_limit_backoff(tmp_path, short_cm):
+    """A start whose name did not resolve, alone or beside a hop's refusal lines (a ProxyJump's inner ssh
+    prints its resolve error, then ssh its own kex closure), reads as a name lookup failure: no host-limit
+    backoff starts, the fail record names the cause, and reach's own classifier marks the probe untried."""
+    from ttp import reach
+    for err in ("ssh: could not resolve hostname box-a: Name or service not known",
+                "ssh: connect to host box-a port 22: Temporary failure in name resolution",
+                "kex_exchange_identification: Connection closed by remote host\n"
+                "ssh: Could not resolve hostname jump-box: Temporary failure in name resolution"):
+        out, _ = _spawn_wrappers(tmp_path, short_cm, 3, FAKE_RC=255, FAKE_OPEN_ERR=err, FAKE_OPEN_DELAY=0.3)
+        assert [rc for rc, _ in out] == [255] * 3, err
+        assert all("name lookup failed" in e and "backing off" not in e for _, e in out), (err, out)
+        assert _backoff_rec(tmp_path) is None, err
+        fail = next(short_cm.glob("*.fail")).read_text()
+        assert err in fail and "name lookup failed" in fail
+        d = reach._detail_of({"rc": 255, "s": 0.1, "err": out[0][1]})
+        assert d["lookup"] is True, "the reach record classifies the probe as not testing the machine"
+        (tmp_path / "log").unlink()
+        for f in short_cm.glob("*.fail"):
+            f.unlink()
+    out, _ = _spawn_wrappers(tmp_path, short_cm, 1, FAKE_RC=255, FAKE_OPEN_ERR=_REFUSED)
+    assert "backing off" in out[0][1] and _backoff_rec(tmp_path)[1] == "60", "a real refused start still backs off"
+    from ttp import spillhealth
+    assert spillhealth.SHIM_BACKOFF in out[0][1], "the spill health check recognises the shim's back-off line"
+
+
+def test_a_loopback_forward_that_accepted_the_start_and_cut_it_is_named_apart_from_a_refusal(tmp_path, short_cm):
+    """A reset or closure that names the loopback forward came after the forward accepted the start: the
+    forward is up and its far hop ended it, which is not the forward refusing the connection. Both stay
+    route down and start no host-limit backoff."""
+    accepted = "kex_exchange_identification: read: Connection reset by peer\nConnection reset by 127.0.0.1 port 2247"
+    out, _ = _spawn_wrappers(tmp_path, short_cm, 1, args=("127.0.0.1", "true"), FAKE_RC=255, FAKE_OPEN_ERR=accepted)
+    assert out[0][0] == 255 and "route (bridge or tunnel) down" in out[0][1]
+    assert "accepted the start and its far side cut it" in out[0][1] and "backing off" not in out[0][1]
+    assert not (tmp_path / "home" / ".tt-project" / "ssh-backoff").exists()
+    (tmp_path / "log").unlink()
+    for f in short_cm.glob("*.fail"):
+        f.unlink()
+    out, _ = _spawn_wrappers(tmp_path, short_cm, 1, args=("127.0.0.1", "true"), FAKE_RC=255,
+                             FAKE_OPEN_ERR="ssh: connect to host 127.0.0.1 port 2247: Connection refused")
+    assert out[0][0] == 255 and "the loopback forward refused the connection" in out[0][1]
+    assert "accepted the start" not in out[0][1] and "backing off" not in out[0][1]
+
+
 def test_a_backoff_record_is_per_destination_and_survives_the_socket_folder_cleanup(tmp_path, short_cm):
     out, log = _spawn_wrappers(tmp_path, short_cm, 1, FAKE_RC=255, FAKE_OPEN_ERR=_REFUSED)
     out, log = _spawn_wrappers(tmp_path, short_cm, 1, args=("box-b", "true"), FAKE_RC=255, FAKE_OPEN_ERR=_REFUSED)

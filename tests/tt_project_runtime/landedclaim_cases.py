@@ -1384,3 +1384,139 @@ def test_a_failing_commit_scan_keeps_the_expect_probes_running_and_is_logged(env
     assert claimcheck.prerun(p, acts) is None
     assert [a["claims"][0]["_rc"] for a in acts] == [0, 1]
     assert len(lines) == 1 and "commit scan failed" in lines[0] and "scan broke" in lines[0], lines
+
+
+def _candidate_pool(path, n):
+    """A repo whose `main` holds a linear history, and `n` candidate branches off older points of it with one or
+    two commits each: every third one is replayed onto main as a copy (same patch, another sha), and one has an
+    empty commit. Returns (tip, [(head, replayed)])."""
+    _git_out(path, "init", "-q", "-b", "main")
+    _git_out(path, "config", "user.name", "t")
+    _git_out(path, "config", "user.email", "t@t")
+    _commit(path, "base.txt", "base\n")
+    points = []
+    for i in range(n):
+        _commit(path, f"main{i}.txt", f"main {i}\n")
+        points.append(_git_out(path, "rev-parse", "HEAD"))
+    heads = []
+    for i, point in enumerate(points):
+        _git_out(path, "checkout", "-q", "-b", f"cand{i}", point)
+        _commit(path, f"cand{i}.txt", f"candidate {i}\n")
+        if i % 4 == 1:
+            _git_out(path, "commit", "-q", "--allow-empty", "-m", "an empty step")
+        if i % 4 == 2:
+            _commit(path, f"cand{i}b.txt", f"second {i}\n")
+        heads.append(_git_out(path, "rev-parse", "HEAD"))
+    _git_out(path, "checkout", "-q", "main")
+    for i, head in enumerate(heads):
+        if i % 3 == 0:
+            _git_out(path, "cherry-pick", "--allow-empty", "--keep-redundant-commits", f"{points[i]}..{head}")
+    return _git_out(path, "rev-parse", "main"), [(h, i % 3 == 0) for i, h in enumerate(heads)]
+
+
+def _cherry_plus(path, tip, head, base):
+    return {ln.split()[1] for ln in _git_out(path, "cherry", tip, head, base).splitlines() if ln.startswith("+ ")}
+
+
+def test_the_commits_git_cherry_would_mark_come_from_one_patch_read_per_commit(tmp_path, monkeypatch):
+    """The patch-id comparison of a candidate with the push branch's tip lists what `git cherry` lists, for
+    candidates off older and newer points, and reads each commit's patch once, however many candidates share it."""
+    from ttp import landed
+    n = 12
+    tip, pool = _candidate_pool(tmp_path, n)
+    reads, real = [], subprocess.run
+
+    def run(cmd, *a, **k):
+        if isinstance(cmd, list) and "-p" in cmd and "--stdin" in cmd:
+            reads.extend(k["input"].split())
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(landed.subprocess, "run", run)
+    calls, real_git = [], landed._git
+    monkeypatch.setattr(landed, "_git", lambda repo, *a, **k: (calls.append(a), real_git(repo, *a, **k))[1])
+    landed._commit_pids.clear()
+
+    def check(head, replayed):
+        base = _git_out(tmp_path, "merge-base", tip, head)
+        mine = _git_out(tmp_path, "rev-list", "--no-merges", f"{base}..{head}").split()
+        theirs = _git_out(tmp_path, "rev-list", "--no-merges", f"{base}..{tip}").split()
+        got = landed._unmatched(tmp_path, tip, head, base, theirs, mine)
+        assert got == _cherry_plus(tmp_path, tip, head, base), (head, replayed)
+        assert (not got) == replayed
+        assert landed.on_branch(tmp_path, head, tip) is replayed
+    for head, replayed in pool:
+        check(head, replayed)
+    assert len(reads) == len(set(reads)) and not [a for a in calls if a[:1] == ("cherry",)]
+    first = len(reads)
+    for head, replayed in pool[::-1]:   # the second pass finds every patch kept
+        check(head, replayed)
+    assert len(reads) == first
+
+
+def test_landing_times_of_many_replayed_heads_read_each_commits_patch_once(env, monkeypatch):
+    """landed_whens dates a task by its head's date once the head's change is on the push branch (a copy replayed
+    onto it counts), and the patch reads of all the candidates together cover each commit once, with no git cherry."""
+    from ttp import landed
+    p = make(env)
+    root = p.root
+    branch = _git_out(root, "rev-parse", "--abbrev-ref", "HEAD")
+    p.set_config("delivery.push_branch", branch)
+    start, tids, want = _git_out(root, "rev-parse", "HEAD"), [], {}
+    for i in range(8):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"@{1700000000 + 60 * i} +0000")
+        _git_out(root, "checkout", "-q", "-b", f"cand{i}", start)
+        head = _commit_file_in(root, f"cand{i}.txt", f"candidate {i}\n")
+        _git_out(root, "checkout", "-q", branch)
+        _commit_file_in(root, f"main{i}.txt", f"main {i}\n")
+        if i % 2 == 0:
+            _git_out(root, "-c", "user.name=t", "-c", "user.email=t@t", "cherry-pick", head)
+        tid = p.db.add_task(f"candidate {i}", "s", kind="code", status="done")
+        p.db.x("UPDATE tasks SET created=? WHERE id=?", (1600000000, tid))
+        p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?)", (tid, head, "0" * 40, 1800000000))
+        tids.append(tid)
+        want[tid] = 1700000000 + 60 * i if i % 2 == 0 else 1800000000   # else the record time
+    seen, real = [], subprocess.run
+
+    def run(cmd, *a, **k):
+        r = real(cmd, *a, **k)
+        if isinstance(cmd, list) and "cherry" in cmd:
+            seen.append("cherry")
+        if isinstance(cmd, list) and "log" in cmd and "-p" in cmd:
+            seen.extend(ln for ln in r.stdout.splitlines() if ln.startswith("commit "))
+        return r
+    monkeypatch.setattr(landed.subprocess, "run", run)
+    landed._commit_pids.clear()
+    assert landed.landed_whens(p, tids) == want
+    total = int(_git_out(root, "rev-list", "--all", "--count"))
+    assert "cherry" not in seen and len(seen) <= total, (len(seen), total)
+
+
+def test_a_patch_read_that_times_out_defers_the_caller_instead_of_reading_as_not_on_the_branch(tmp_path, monkeypatch):
+    from ttp import landed
+    _git_out(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "a.txt", "a\n")
+    monkeypatch.setattr(landed.gitmemo, "run", lambda cmd, *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, 1)))
+    with pytest.raises(subprocess.TimeoutExpired):
+        landed._patch_map(tmp_path, "-1", "HEAD")
+
+
+def test_two_different_changes_to_one_binary_file_are_not_the_same_patch(tmp_path):
+    from ttp import landed
+    _git_out(tmp_path, "init", "-q", "-b", "main")
+    _git_out(tmp_path, "config", "user.name", "t")
+    _git_out(tmp_path, "config", "user.email", "t@t")
+    blob = tmp_path / "blob.bin"
+    blob.write_bytes(b"a\0b")
+    _git_out(tmp_path, "add", "blob.bin")
+    _git_out(tmp_path, "commit", "-q", "-m", "base")
+    base = _git_out(tmp_path, "rev-parse", "HEAD")
+    _git_out(tmp_path, "checkout", "-q", "-b", "cand")
+    blob.write_bytes(b"a\0c")
+    _git_out(tmp_path, "commit", "-q", "-am", "candidate")
+    head = _git_out(tmp_path, "rev-parse", "HEAD")
+    _git_out(tmp_path, "checkout", "-q", "main")
+    blob.write_bytes(b"a\0d")
+    _git_out(tmp_path, "commit", "-q", "-am", "other")
+    tip = _git_out(tmp_path, "rev-parse", "HEAD")
+    landed._commit_pids.clear()
+    assert landed._unmatched(tmp_path, tip, head, base, [tip], [head]) == {head} == _cherry_plus(tmp_path, tip, head, base)
+    assert landed.on_branch(tmp_path, head, tip) is False

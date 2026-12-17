@@ -753,7 +753,7 @@ def test_gate_skipped_checks_that_pass_record_on_pass_model_free(env, monkeypatc
     assert "recorded its on_pass (done) model-free" in (p.logs / "daemon.log").read_text()
 
 
-def test_a_gate_skip_wakes_on_a_new_answer_no_other_path_handles(env, monkeypatch, tmp_path):
+def test_a_gate_skip_files_one_note_on_a_new_answer_that_is_an_unexpected_exit(env, monkeypatch, tmp_path):
     p = make(env)
     from ttp import daemon as dmod, waitgate
     monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
@@ -764,7 +764,8 @@ def test_a_gate_skip_wakes_on_a_new_answer_no_other_path_handles(env, monkeypatc
     assert not _ready(p, tid)
     _gate_set(p, tid, retry_when="echo broke; exit 2", wake_gate={"seen": waitgate.evidence(1, "still"), "log": [1]})
     _settle_probe(dm, tid)
-    assert _ready(p, tid) and json.loads(p.db.task(tid)["result"])["woke"] == "its probe's answer changed (exit 2)"
+    assert not _ready(p, tid)
+    assert len(p.db.q("SELECT id FROM events WHERE kind='retry_probe_broken' AND task=?", (tid,))) == 1
 
 
 @pytest.mark.parametrize("handed_back", [True, False])
@@ -1033,8 +1034,8 @@ def test_a_probe_stall_re_check_pass_on_a_probe_match_wait_output_sleeps_on(env,
 
 def test_a_gate_skip_sleeps_on_a_new_answer_that_fails_for_gh_login_while_the_host_says_logged_out(
         env, monkeypatch, tmp_path):
-    """`ttp ci` moving from not yet to gh's exit 4 during a logout wakes no model per task: the host's
-    gh-auth alert covers it. Once the host check says logged in, the same answer wakes as before."""
+    """`ttp ci` moving from not yet to gh's exit 4 during a logout files no note per task: the host's
+    gh-auth alert covers it. Once the host check says logged in, the same answer files one broken-probe note."""
     p = make(env)
     from ttp import daemon as dmod, ghauth, waitgate
     monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
@@ -1052,7 +1053,8 @@ def test_a_gate_skip_sleeps_on_a_new_answer_that_fails_for_gh_login_while_the_ho
     ghauth._write(None, {"ok": True, "checked_at": time.time()})
     _gate_set(p, tid, wake_gate={"seen": waitgate.evidence(1, "running: ci"), "log": [1]})
     _settle_probe(dm, tid)
-    assert _ready(p, tid) and json.loads(p.db.task(tid)["result"])["woke"] == "its probe's answer changed (exit 4)"
+    assert not _ready(p, tid)
+    assert len(p.db.q("SELECT id FROM events WHERE kind='retry_probe_broken' AND task=?", (tid,))) == 1
 
 
 # Check plans (waketier: a waiting hand-off's planned checks) and their daemon, gate and coordinator hooks.

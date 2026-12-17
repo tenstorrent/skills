@@ -6825,7 +6825,7 @@ def test_a_detached_push_records_a_landing_even_with_a_non_done_handoff(env, mon
     run_dir = env["tmp"] / "push-run"
     run_dir.mkdir()
     result = {"status": result_status, "summary": "push finished; further work remains",
-              "retry_when": "true", "waiting_for": "push", "retry_after_s": 1800}
+              "retry_when": "true", "waiting_for": "push", "retry_after_s": 1800, "question": "go on?"}
     (run_dir / "result.json").write_text(json.dumps(result))
     d = Daemon(p.base)
     d._finish_worker({"task": tid, "note": "{}"}, RunUsage(), "ok", run_dir)
@@ -12123,8 +12123,8 @@ def test_check_scratch_git_discovery_stops_before_project(env, tmp_path, monkeyp
             f"assert {inherited!r} in os.environ['GIT_CEILING_DIRECTORIES'].split(os.pathsep); "
             "r = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=tempfile.gettempdir(), capture_output=True); "
             "assert r.returncode != 0, r.stdout; "
-            f"r = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd={str(repo)!r}, capture_output=True, text=True); "
-            f"assert r.returncode == 0 and r.stdout.strip() == {str(repo)!r}")
+            "r = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True); "
+            "assert r.returncode == 0 and r.stdout.strip() == os.path.realpath('.')")   # the checkout it runs in
     if mode == 'detached':
         cli.main(['checks', '--detach', '--fresh', '--', shlex.join([sys.executable, '-c', code])])
         assert _wait_precheck(run) == '0', (run / cli.CHECKS_OUT).read_text()
@@ -12133,7 +12133,7 @@ def test_check_scratch_git_discovery_stops_before_project(env, tmp_path, monkeyp
         with checkdirs.take(output) as guard:
             child_env = pushq._child_env(p, str(output))
             child_env['TTP_CHECKS_TMP_FD'] = str(guard.fileno())
-            r = subprocess.run([sys.executable, '-c', code], env=checkdirs.for_check(child_env),
+            r = subprocess.run([sys.executable, '-c', code], env=checkdirs.for_check(child_env), cwd=repo,
                                pass_fds=(guard.fileno(),), capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
 

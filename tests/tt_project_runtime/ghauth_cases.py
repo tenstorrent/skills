@@ -327,8 +327,9 @@ def test_a_waiting_tasks_retry_when_that_fails_for_gh_login_sleeps_on_the_host_a
     assert not woke, "woken while the host alert covers it"
     assert "gh" in t["blocked_reason"] and t["not_before"] > now + 2
     ghauth._write(None, {"ok": True, "checked_at": now + 3})
-    hold(4, now + 4)
-    assert len(woke) == 1 and woke[0].startswith("probe broken: exit 4"), woke
+    t = hold(4, now + 4)
+    assert not woke and t["not_before"] > now + 4 and "broken (exit 4)" in t["blocked_reason"], woke
+    assert len(p.db.q("SELECT id FROM events WHERE kind='retry_probe_broken' AND task=?", (tid,))) == 1
 
 
 def test_the_tick_path_gh_nudge_never_waits_on_a_running_host_check(env, monkeypatch):

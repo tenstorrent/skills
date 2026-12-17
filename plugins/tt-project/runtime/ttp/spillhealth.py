@@ -50,6 +50,9 @@ DEDUPE_S = 6 * 3600
 _CONNECT = re.compile(r"timed out|connection refused|banner exchange|kex_exchange_identification|"
                       r"connection closed by|closed by remote host|connection reset|broken pipe|no route to host|network is unreachable", re.I)
 _LOOP = re.compile(r"(?<![\w.:])(?:127(?:\.\d{1,3}){3}|::1|localhost)(?: port \d+)?", re.I)
+# The ssh shim's own line while it holds a host-limit back-off (template/bin/lib/ttp-ssh): read from the
+# probe's stored answer, since the shim's record (sshmux.backoff_until) may have ended since the probe ran.
+SHIM_BACKOFF = "backing off after a refused connection start"
 
 
 def wrap_words(cfg: dict | None) -> list[str]:
@@ -194,6 +197,27 @@ def _told(db, fp: str, now: float) -> bool:
     return bool(db.q("SELECT 1 FROM events WHERE fingerprint=? AND ts>?", (fp, now - DEDUPE_S)))
 
 
+def _backoff_event(p, now: float, backs: set[str]) -> None:
+    """Hosts limiting connection starts are transient, never a config fault: one low event."""
+    if not backs:
+        return
+    with p.db.tx():
+        if not _told(p.db, "spill-health-backoff", now):
+            checkspill._event(p.db, now, "spill-health-backoff", "low",
+                              f"The spill hosts {', '.join(sorted(backs))} are backing off after "
+                              f"refused connection starts (the hosts limit them): transient, and their "
+                              f"starts are retried by themselves; they stay out of the spill pool until one is accepted.")
+
+
+def _config_fault_event(p, now: float, rest: dict) -> None:
+    with p.db.tx():
+        if not _told(p.db, "spill-health-config", now):
+            why = _LOOP.sub("its forwarded route", next(iter(rest.values()))["why"])
+            checkspill._event(p.db, now, "spill-health-config", "high",
+                              f"Every spill host failed its health check at once ({', '.join(sorted(rest))}): "
+                              f"a config fault, so none was taken out. {why}")
+
+
 def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None) -> list[str]:
     """Act on the shared results for project `p`'s `tg` (default: targets): hosts it took out (quarantined) or brought back."""
     now = time.time() if now is None else now
@@ -205,7 +229,7 @@ def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None)
     res = {h: r for h, r in res.items() if r["state"] != "busy"}
     failing = {h: r for h, r in res.items() if r["state"] == "fail"}
     changed: list[str] = []
-    tun: set[str] = set()
+    tun: set[str] = set()   # hosts that go out quietly: behind a down tunnel, or in the ssh shim's back-off
     if not whole:
         hosts = checkspill._strikes(p.db)["hosts"]
         failing = {h: r for h, r in failing.items() if ((hosts.get(h) or {}).get("off") or {}).get("kind") == KIND}
@@ -238,13 +262,12 @@ def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None)
                                       f"The workstation tunnel is back: {p.name}'s spill hosts behind it can be "
                                       f"reached again.")
         rest = {h: r for h, r in failing.items() if h not in tun}
+        backs = {h for h, r in failing.items() if SHIM_BACKOFF in r.get("why", "")}
+        _backoff_event(p, now, backs)
+        rest = {h: r for h, r in rest.items() if h not in backs}
+        tun |= backs
         if len(rest) >= checkspill.CONFIG_FAULT_HOSTS and len(failing) == len(res):   # fewer: each its own host
-            with p.db.tx():
-                if not _told(p.db, "spill-health-config", now):
-                    why = _LOOP.sub("its forwarded route", next(iter(rest.values()))["why"])
-                    checkspill._event(p.db, now, "spill-health-config", "high",
-                                      f"Every spill host failed its health check at once ({', '.join(sorted(rest))}): "
-                                      f"a config fault, so none was taken out. {why}")
+            _config_fault_event(p, now, rest)
             failing = {h: r for h, r in failing.items() if h in tun}
     for host, r in res.items():
         with p.db.tx():

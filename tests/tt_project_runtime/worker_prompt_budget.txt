@@ -106,3 +106,7 @@ code +250: the blocked hand-off needs a question rule
 question +250: the blocked hand-off needs a question rule
 every +250: the blocked hand-off needs a question rule
 system +250: the blocked hand-off needs a question rule
+code +60: the wait-probe fail-closed rules
+question +60: the wait-probe fail-closed rules
+every +60: the wait-probe fail-closed rules
+system +60: the wait-probe fail-closed rules

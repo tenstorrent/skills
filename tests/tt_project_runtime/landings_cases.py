@@ -54,7 +54,7 @@ def test_landings_name_the_cause_of_a_gap_between_runs(env):
     assert landings.dominant(b) == "own job"
 
 
-def _wait(p, now, tid, ago, **data):
+def _waiting_event(p, now, tid, ago, **data):
     p.db.x("INSERT INTO events(ts, source, kind, text, task, data) VALUES(?,?,?,?,?,?)",
            (now - ago, "daemon", "task_waiting", "waiting", tid, json.dumps({"wait": "self", **data})))
 
@@ -65,11 +65,11 @@ def test_own_job_time_is_split_by_job_type_and_a_pooled_checks_wait_is_checks_ti
     now = time.time()
     tid = _landed_code(p, now, created=-9000, runs=((-8800, -8700), (-7000, -6900), (-5000, -4900),
                                                     (-3000, -2900), (-1500, -1400)), pushed=-1000)
-    _wait(p, now, tid, 8700, why="hand-off", **{"for": "the full required suite, detached", "probe": "ttp detach --check x.rc"})
-    _wait(p, now, tid, 6900, why="detached jobs", **{"for": "base proof of the new tests", "probe": "ttp detach --check y.rc"})
-    _wait(p, now, tid, 4900, why="detached jobs", **{"for": "claude plugin validate --strict", "probe": "ttp detach --check z.rc"})
-    _wait(p, now, tid, 2900, why="detached jobs", **{"for": "a bench sweep", "probe": "test $(date +%s) -ge 1"})
-    _wait(p, now, tid, 1400, why="hand-off", **{"for": "the full suite", "probe": "ttp checks --result /r/1"})
+    _waiting_event(p, now, tid, 8700, why="hand-off", **{"for": "the full required suite, detached", "probe": "ttp detach --check x.rc"})
+    _waiting_event(p, now, tid, 6900, why="detached jobs", **{"for": "base proof of the new tests", "probe": "ttp detach --check y.rc"})
+    _waiting_event(p, now, tid, 4900, why="detached jobs", **{"for": "claude plugin validate --strict", "probe": "ttp detach --check z.rc"})
+    _waiting_event(p, now, tid, 2900, why="detached jobs", **{"for": "a bench sweep", "probe": "test $(date +%s) -ge 1"})
+    _waiting_event(p, now, tid, 1400, why="hand-off", **{"for": "the full suite", "probe": "ttp checks --result /r/1"})
     b = landings.landed(p.db, now - 86400, now)[0]
     assert sum(b["causes"].values()) == pytest.approx(b["total_s"])
     assert set(b["own_job"]) == {"full suite", "targeted tests", "validate", "other"}

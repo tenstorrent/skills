@@ -171,9 +171,9 @@ def test_hand_off_marks_a_tasks_own_stop_but_not_one_that_reports_the_machine_fa
     mm.add("box-w", tags="cpu")
     tid = p.db.add_task("soak", "s", kind="work", tier="light", origin="user", labels=["resource:box-w"])
     dep = p.db.add_task("first", "s", kind="work", tier="light", origin="user")
-    ev = _lf_handoff(p, tid, "blocked", retry_when="test -e /soak/done", summary="waiting for the soak to finish")
+    ev = _lf_handoff(p, tid, "blocked", question="should it go on?", retry_when="test -e /soak/done", summary="waiting for the soak to finish")
     assert json.loads(ev["data"]) == {"own": "wait"}
-    ev = _lf_handoff(p, tid, "blocked", retry_when="test -e /soak/done", summary="ssh 255: host unreachable")
+    ev = _lf_handoff(p, tid, "blocked", question="should it go on?", retry_when="test -e /soak/done", summary="ssh 255: host unreachable")
     assert ev["data"] is None
     assert mm.stats(p.db)["box-w"]["failures"] == 1
     p.db.update_task(tid, depends_on=[dep])
@@ -207,7 +207,7 @@ def test_own_stop_marker_keeps_the_notes_saved_on_the_run_and_judges_the_jobs_of
     from ttp import holdescalate
     tid = p.db.add_task("soak", "s", kind="work", tier="light", origin="user")
     saved = {"not_waste": "its checks ran", "route": {"arm": "claude"}, "session_id": "s-1"}
-    ev = _lf_handoff(p, tid, "blocked", run_note=saved, retry_when="test -e /soak/done", summary="waiting")
+    ev = _lf_handoff(p, tid, "blocked", run_note=saved, question="should it go on?", retry_when="test -e /soak/done", summary="waiting")
     assert json.loads(ev["data"]) == {"own": "wait"}
     assert p.last_run_note == {**saved, "own": "wait"}
     seen = []

@@ -36,10 +36,13 @@
 # (the cap) s; the first successful start clears the record. A destination on loopback (127.*, localhost,
 # ::1: a forward through a bridge or tunnel), by its own name or by the HostName an alias resolves to (`ssh -G`
 # with the caller's options before the destination, read once before a start), never backs off and keys its
-# lock and records by destination and port, so one forward never throttles another: a refused connection or kex reset there means the route is
-# down, so the call fails with 255 and a stderr line saying so, and queued callers fail the same way as after any start that fails; one
+# lock and records by destination and port, so one forward never throttles another: a refused connect to the forward means the route is
+# down with the forward refusing the connection, a reset or closure after the forward accepted means its far side cut the start,
+# so the call fails with 255 and a stderr line saying which, and queued callers fail the same way as after any start that fails; one
 # that only a ProxyCommand ended ("Connection closed by UNKNOWN port 65535", no hop's connect, refusal or reset line)
-# says a proxy command or ssh config fence refused it instead. A start that fails with no refusal line
+# says a proxy command or ssh config fence refused it instead. A start whose stderr says a name did not resolve (its own or a hop's) never asked a host:
+# it fails with a name-lookup-failed line, writes the same record, and starts no backoff, even when a hop's
+# refusal lines sit beside the resolve line. A start that fails with no refusal line
 # (host down, auth, host key) writes <dir>/<destination>.fail ("<epoch> <rc> <pid> <hash of the words up
 # to the destination>" then ssh's stderr, ssh's own message kept): callers with the same words queued
 # behind that start fail at once with its rc and stderr instead of each retrying the start; a call during
@@ -215,7 +218,16 @@ if [ -n "$dest" ]; then
         cat "$err" >&2
         if [ $rc -eq 0 ]; then rm -f "$err" "$failf"; [ ! -e "$rec" ] || rm -f "$rec"; return 0; fi
         refusal='Exceeded MaxStartups|Connection reset|Connection closed by remote host|banner exchange|kex_exchange_identification'
-        if [ $rc -eq 255 ] && [ -n "$loop" ] && grep -qiE "$refusal|Connection refused" "$err"; then
+        # A start whose name did not resolve never asked a host: the resolver's answer, never a refusal by
+        # the host. Its line can sit beside a hop's refusal lines (a ProxyJump's inner ssh prints its
+        # resolve error, then ssh its own kex closure), so it is read before them and starts no backoff.
+        lookup='could not resolve hostname|name or service not known|temporary failure in name resolution|nodename nor servname|no address associated with hostname'
+        if [ $rc -eq 255 ] && grep -qiE "$lookup" "$err"; then
+            # Its wording feeds the reach record's name-lookup classifier (runtime/ttp/reach.py LOOKUP_FAILED).
+            msg="ssh $dest: name lookup failed (could not resolve hostname): the host was never tried; no host-limit backoff"
+            echo "$msg" >&2
+            { printf '%s %s %s %s\n' "$(date +%s)" "$rc" $$ "$sig"; cat "$err"; echo "$msg"; } >"$failf.$$" && mv -f "$failf.$$" "$failf"
+        elif [ $rc -eq 255 ] && [ -n "$loop" ] && grep -qiE "$refusal|Connection refused" "$err"; then
             # ssh names a ProxyCommand's end "UNKNOWN port 65535": with no line from a connection a hop made, the
             # command (or an ssh config fence running it) refused before any forward was reached.
             if grep -qi 'Connection timed out during banner exchange' "$err" &&
@@ -225,9 +237,12 @@ if [ -n "$dest" ]; then
             elif grep -q 'Connection closed by UNKNOWN port 65535' "$err" && ! grep -v 'UNKNOWN port 65535' "$err" |
                 grep -qiE 'Connection refused|connect to host|Connection reset|open failed|port [0-9]'; then
                 msg="ssh $dest: refused by a proxy command or ssh config fence (not the forward); no host-limit backoff"
-            else
+            elif grep -qiE 'connect to host (127(\.[0-9]+){3}|localhost|::1) port [0-9]+: Connection refused' "$err"; then
                 # Its wording is read by command schedules (runtime/ttp/schedrun.py ROUTE_DOWN): keep it.
                 msg="ssh $dest: route (bridge or tunnel) down: the loopback forward refused the connection; no host-limit backoff"
+            else
+                # A reset or closure naming the forward means it accepted the start: its far hop ended it.
+                msg="ssh $dest: route (bridge or tunnel) down: the loopback forward accepted the start and its far side cut it; no host-limit backoff"
             fi
             echo "$msg" >&2
             { printf '%s %s %s %s\n' "$(date +%s)" "$rc" $$ "$sig"; cat "$err"; echo "$msg"; } >"$failf.$$" && mv -f "$failf.$$" "$failf"

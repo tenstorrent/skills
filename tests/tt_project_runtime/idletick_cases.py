@@ -178,13 +178,16 @@ def _it_failing(monkeypatch, landed, fails):
     return real
 
 
-def test_on_branch_a_failed_git_cherry_answers_false_and_is_not_kept(env, tmp_path, monkeypatch):
+def test_on_branch_a_failed_patch_read_answers_false_and_is_not_kept(env, tmp_path, monkeypatch):
     from ttp import landed
     repo, side, tip, other = _it_picked(tmp_path)
-    real = _it_failing(monkeypatch, landed, lambda a: a[0] == "cherry")
-    assert landed.on_branch(repo, other, tip) is False     # was True: an empty cherry read as "all on tip"
+    real, broken = landed.subprocess.run, [True]
+    monkeypatch.setattr(landed.subprocess, "run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 128, "", "fatal: read error")
+                        if broken and "--stdin" in cmd else real(cmd, *a, **k))
+    landed._commit_pids.clear()
+    assert landed.on_branch(repo, other, tip) is False     # was True: an empty read counted as "all on tip"
     assert landed.on_branch(repo, side, tip) is False      # cannot tell
-    monkeypatch.setattr(landed, "_git", real)
+    broken.clear()
     assert landed.on_branch(repo, side, tip) is True       # asked again once git answers
     assert landed.on_branch(repo, other, tip) is False
 

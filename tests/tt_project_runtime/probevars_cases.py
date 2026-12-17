@@ -82,20 +82,20 @@ def test_a_hand_offs_retry_when_gets_its_runs_variables_and_an_unset_one_is_refu
 
 
 def test_a_probe_running_a_missing_file_is_broken_never_not_yet(env, monkeypatch, tmp_path):
-    """`bash <missing file>` exits 127: a waiting task wakes as a broken probe, and a start_when raises
-    deferral_probe_broken; neither sleeps on it as "not yet"."""
+    """`bash <missing file>` exits 127: a waiting task files one probe_never_passes note and sleeps on, and a
+    start_when raises deferral_probe_broken; neither reads it as "not yet" or as done."""
     p = make(env)
     from ttp import coordinator as coord
     from ttp import daemon as dmod
-    from ttp.prompts import worker_task
     probe = f"bash {tmp_path}/missing/probe.sh"
     d = dmod.Daemon(p.base)
     waiting = _due_waiting_task(p, probe)
     _settle_probe(d, waiting)
     p.db.update_task(waiting, not_before=time.time() - 1)
     d.probe_waiting()
-    assert _ready(p, waiting)
-    assert "Woken because: probe broken: exit 127" in worker_task(p, p.db.task(waiting), str(p.root), None)
+    assert not _ready(p, waiting)
+    assert [e["kind"] for e in p.db.q("SELECT kind FROM events WHERE kind IN ('retry_probe_broken', "
+                                      "'probe_never_passes') AND task=?", (waiting,))] == ["probe_never_passes"]
     monkeypatch.setattr(dmod, "PROBE_EVERY_S", 0)
     coord.apply(p, [{"type": "task_add", "title": "deferred", "spec": "s", "start_when": probe}])
     tid = _added(p, "deferred")

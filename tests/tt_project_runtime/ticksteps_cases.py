@@ -644,15 +644,15 @@ def test_a_probes_raw_result_is_kept_beside_its_verdict(env, monkeypatch):
     raw = d._probe_raw(tid, slow)
     assert "killed on its" in raw and f"started-{os.getpid()}" in raw, raw
     monkeypatch.setattr(dmod, "PROBE_TIMEOUT_S", 60)
-    # Killed by a signal: a broken probe whose wake and hold event name the signal; the hold stays.
+    # Killed by a signal: a broken probe whose retry_when and hold events name the signal; both stay asleep.
     sig = "kill -9 $$"
     woke = _due_waiting_task(p, sig)
     _settle_probe(d, woke)
     p.db.update_task(woke, not_before=time.time() - 1)   # its timer ran out
     d.probe_waiting()
-    res = json.loads(p.db.task(woke)["result"])
-    assert _ready(p, woke) and res["woke"] == "probe broken: exit -9 (killed by signal 9)", res
-    assert res["probe_raw"] == "killed by signal 9"
+    assert not _ready(p, woke)
+    [rev] = p.db.q("SELECT text FROM events WHERE kind='retry_probe_broken' AND task=?", (woke,))
+    assert "(exit -9; its last run: killed by signal 9; only 0" in rev["text"], rev["text"]
     held = _hold_task(p)
     p.db.update_task(held, status="blocked", labels=[f"waits:when:{sig}"])
     d.sweep_holds()
