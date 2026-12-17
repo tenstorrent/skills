@@ -61,6 +61,16 @@ def lock_of(cfg: dict | None, top: str | Path | None = None) -> Path:
     return q if q.is_absolute() else Path(top or ".") / q
 
 
+def _live_lock(lock: Path, rel: str, top: str | Path, live: str | Path | None) -> Path:
+    """The live file of a lock git-ignored in the checkout `top` or the project root `live` (so in
+    no commit): the checkout's own, else the root's; Unavailable naming where it is missing when
+    neither has it."""
+    got = [q for q in (lock, Path(live or top) / rel) if q.is_file()]
+    if got:
+        return got[0]
+    raise Unavailable(f"checks.python_lock {rel} is ignored by git and missing at {Path(live or top) / rel}")
+
+
 def at_commit(cfg: dict | None, top: str | Path, head: str, out: str | Path, live: str | Path | None = None) -> Path:
     """The lock of a check of commit `head` in checkout `top` (lock_of): a relative checks.python_lock as
     committed at `head` (written to folder `out`), never the worktree's copy, which an uncommitted edit
@@ -77,10 +87,7 @@ def at_commit(cfg: dict | None, top: str | Path, head: str, out: str | Path, liv
     if r.returncode != 0:
         from .worktree import _ignores
         if _ignores(Path(top), rel.as_posix()) or (live and _ignores(Path(live), rel.as_posix())):
-            got = [q for q in (lock, Path(live or top) / rel) if q.is_file()]
-            if got:
-                return got[0]
-            raise Unavailable(f"checks.python_lock {rel} is ignored by git and missing at {Path(live or top) / rel}")
+            return _live_lock(lock, rel.as_posix(), top, live)
         raise Unavailable(f"checks.python_lock {rel} is not in commit {head[:12]}; commit it or fix checks.python_lock")
     path = Path(out) / f"checks-python-{hashlib.sha256(r.stdout).hexdigest()[:12]}.lock"
     if not path.is_file():
@@ -89,6 +96,25 @@ def at_commit(cfg: dict | None, top: str | Path, head: str, out: str | Path, liv
         tmp.write_bytes(r.stdout)
         os.replace(tmp, path)
     return path
+
+
+def worktree_lock(cfg: dict | None, top: str | Path, live: str | Path | None = None) -> Path:
+    """The lock of checks that run in a worktree `top` of the project (a push queue batch's, a
+    landing's): lock_of, and a lock the checkout or the project root `live` git-ignores — the
+    installed harness runtime's own, for one — is in no commit, so no worktree has it: the live
+    file, as `ttp checks` reads it (at_commit). A lock a commit tracks and the worktree lacks is
+    returned as it is: the checks' env fails closed on it."""
+    lock = lock_of(cfg, top)
+    if lock.is_file():
+        return lock
+    try:
+        rel = lock.resolve().relative_to(Path(top).resolve())
+    except ValueError:   # LOCK or an absolute lock outside the checkout: as it is
+        return lock
+    from .worktree import _ignores
+    if _ignores(Path(top), rel.as_posix()) or (live and _ignores(Path(live), rel.as_posix())):
+        return _live_lock(lock, rel.as_posix(), top, live)
+    return lock
 
 
 def changed_by(top: str | Path, cfg: dict | None, base: str, head: str) -> bool:

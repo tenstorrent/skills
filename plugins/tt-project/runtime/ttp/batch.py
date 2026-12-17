@@ -2690,14 +2690,16 @@ class Batch:
         that cannot be made is the host's fault (envfault.Fault: the batch is held, not failed), unless
         `head` changed checks.python_lock itself (runnerenv.changed_by): runnerenv.Unavailable then."""
         cfg = self.p.config()
-        lock = push.runnerenv.lock_of(cfg, self.wt)
+        lock = push.runnerenv.lock_of(cfg, self.wt)   # the fault's lock when the env cannot be made
         # the project's venv, as `ttp checks` turns it on, behind the pinned env's bin: a task's own pass
         # then ran with this python3 (_task_carried)
         base = None
         if not os.environ.get("VIRTUAL_ENV") and (pv := worktree.project_venv(self.p, self.wt)):
             base = {**os.environ, **worktree.venv_env(pv, os.environ.get("PATH", ""))}
         try:
-            return push.check_env("target", self.tip, self.check_run_dir, self.branch, lock=lock, cfg=cfg, base=base)
+            # the lock a fresh worktree lacks (one its checkout ignores) is read live from the project root
+            return push.check_env("target", self.tip, self.check_run_dir, self.branch,
+                                  lock=push.runnerenv.worktree_lock(cfg, self.wt, self.p.root), cfg=cfg, base=base)
         except push.runnerenv.Unavailable as e:
             if head and push.runnerenv.changed_by(self.wt, cfg, self.tip or "", head):
                 raise

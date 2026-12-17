@@ -453,3 +453,67 @@ def test_runnerenv_probes_a_real_python_for_its_base_and_version(tmp_path, monke
     assert info == tuple(sys.version_info[:3]) and version == sys.version
     assert Path(base).resolve() == Path(runnerenv._base_python()).resolve(), "a venv's python gives its base"
     assert runnerenv._probe(str(tmp_path / "nope")) is None
+
+
+def _ignored_live_lock(p, repo, missing=False):
+    """Point the project's checks.python_lock at a file its code repo git-ignores (as one under the
+    installed harness runtime is), so no commit and no fresh worktree ever has it: the live file,
+    under the project's root. Written unless `missing` (the missing-everywhere case)."""
+    p.set_config("checks.python_lock", "tt-project/harness/pins/python.lock")
+    (repo / ".gitignore").write_text("tt-project/\n")
+    lock = p.base / "harness" / "pins" / "python.lock"
+    if not missing:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("pytest==8.4.2\n")
+    return lock
+
+
+def test_push_queue_batch_checks_read_a_git_ignored_lock_live_from_the_project_root(env, tmp_path, monkeypatch):
+    # A checks.python_lock the checkout ignores is in no commit, so the batch's fresh worktree never
+    # has it: the checks' env is pinned from the live file under the project's root, as `ttp checks`.
+    from types import SimpleNamespace
+    from ttp import batch
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    runnerenv, _ = _fake_base(tmp_path, monkeypatch)
+    lock = _ignored_live_lock(p, repo)
+    me = SimpleNamespace(wt=repo, tip="", check_run_dir=str(run), branch="b", p=p)
+    got = batch.Batch._check_env(me)
+    assert got[runnerenv.LOCK_ENV] == str(lock.resolve()), got.get(runnerenv.LOCK_ENV)
+    info = runnerenv.ensure(lock)
+    assert got["TTP_CHECKS_PYTHON_ENV"] == info["key"] and info["lock_sha256"] == \
+        hashlib.sha256(lock.read_bytes()).hexdigest()
+    assert "TTP_CHECKS_PYTHON_LOCK" not in os.environ   # only the checks' env carries it
+
+
+def test_land_checks_read_a_git_ignored_lock_live_from_the_project_root(env, tmp_path, monkeypatch):
+    # `ttp land` replays into a scratch worktree that lacks the ignored lock just the same.
+    from ttp import land
+    out = tmp_path / "lock-seen"
+    land, p, repo, t, head = _land_setup(env, monkeypatch, [f'printf "%s" "$TTP_CHECKS_PYTHON_LOCK" > {out}'])
+    runnerenv, _ = _fake_base(tmp_path, monkeypatch)
+    lock = _ignored_live_lock(p, repo)
+    said = []
+    assert land.land(p, repo, head, t, said.append) == 0, said
+    assert out.read_text() == str(lock.resolve()), out.read_text()
+    # the landing's checks really ran in the pinned env of that lock
+    assert runnerenv.ensure(lock)["lock_sha256"] == hashlib.sha256(lock.read_bytes()).hexdigest()
+
+
+def test_a_checks_python_lock_ignored_and_missing_everywhere_names_what_to_fix(env, tmp_path, monkeypatch):
+    # No live file either: the batch's checks and a landing each say the lock is ignored by git and
+    # where it is missing, and wait on the host fault rather than run unpinned or fail the change.
+    from types import SimpleNamespace
+    from ttp import batch, envfault, land, push
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    _fake_base(tmp_path, monkeypatch)
+    lock = _ignored_live_lock(p, repo, missing=True)
+    me = SimpleNamespace(wt=repo, tip="", check_run_dir=str(run), branch="b", p=p)
+    with pytest.raises(envfault.Fault) as fe:
+        batch.Batch._check_env(me)
+    assert "is ignored by git and missing at" in fe.value.fault["why"]
+    land, p2, repo2, t, head = _land_setup(env, monkeypatch, ["true"])
+    _ignored_live_lock(p2, repo2, missing=True)
+    said = []
+    assert land.land(p2, repo2, head, t, said.append) == push.BUSY, said
+    assert [m for m in said if "ignored by git and missing at" in m], said
+    assert not lock.exists() and "TTP_CHECKS_PYTHON_LOCK" not in os.environ

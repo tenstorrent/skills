@@ -165,7 +165,8 @@ def _checks(p: Project, wt: Path, new: str, base: str, say: Callable[[str], None
         say(f"{new[:10]}: {push.NONE_APPLY}; not landing: {push.NONE_APPLY_FIX}")
         return CHECKS_FAILED
     try:
-        env = push.check_env("target", base, branch=branch, lock=push.runnerenv.lock_of(p.config(), wt), cfg=p.config())
+        env = push.check_env("target", base, branch=branch, cfg=p.config(),
+                             lock=push.runnerenv.worktree_lock(p.config(), wt, p.root))
     except push.runnerenv.Unavailable as e:   # the host's fault (BUSY) unless `new` edited the lock
         return push.env_wait(p, wt, base, new, e, lambda m: say(m.replace("not pushing", "not landing")))
     steps.between()
