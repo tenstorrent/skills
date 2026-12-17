@@ -17836,8 +17836,8 @@ class Daemon:
         `retry_after_s` instead of spending a worker run to find that out. "Not yet" is any exit in
         NOT_YET_RCS: 1, 75 (a busy `ttp lock`) and 255 (ssh could not reach the host a remote marker
         lives on; only when the host named really does not answer, _own_255). An unexpected
-        exit (any other number: 126, 127, ...) never wakes it: one `retry_probe_broken` event goes to the
-        coordinator and it sleeps on. A timeout or a probe that cannot start wakes it at its timer so a
+        exit (any other number: 126, 127, ...) never wakes it: one event goes to the coordinator
+        (`probe_never_passes` when it can never pass, else `retry_probe_broken`) and it sleeps on. A timeout or a probe that cannot start wakes it at its timer so a
         worker can fix the probe. Past `waiting.max_hold_s` after the hand-off (for a wait on a live detached job, local
         or mirrored from another host, or on a queued or running `ttp checks` run, after its log last
         advanced: detach.last_progress, checksgone.last_progress) a "not yet" keeps it asleep too (a model run cannot
