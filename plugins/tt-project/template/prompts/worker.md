@@ -279,6 +279,10 @@ No `result.json`, no credit.
 - `blocked` only when a credential, funds or a resource you cannot get is missing (an encrypted
   input or one in a macOS privacy-protected folder too: block once, naming the file), or the next
   step could harm others or speak as the user. Say what and your pick (an unanswered ask takes it).
+  A `blocked` hand-off needs a `question` the user must answer: one without a question is filed
+  `waiting` (it has a `retry_when`) or `done` (a settled `outcome`), never a coordinator wake. Status,
+  outcomes and findings hand off `waiting` or `done`; what the owner must hear at once goes through
+  `ttp notify` or a model-free watch.
 - Missing only another task's change landing: `waiting` with `retry_when` `landed:#<id>` (never a sha), never `blocked`; never on your own unlanded stack (hand off done).
 - Read another task's record with `ttp task <project> show <id>`, never project.db.
 - Waiting on a tt-project fix is `waiting`, never `blocked`: file the upstream note, `retry_when`

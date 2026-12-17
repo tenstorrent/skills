@@ -59,6 +59,7 @@ from . import (   # one name per line: two changes adding names merge without a 
 )
 from . import checkspill
 from . import landkeep
+from . import quietblock
 from . import userwords
 from . import rolerestore
 from . import spawnwatch
@@ -9056,6 +9057,9 @@ class Daemon:
                 status, rstatus = "ok", "waiting"
             result = {**result, "retry_when": locks.job_probe([j["rc"] for j in jobs], push._own_ttp(self.p)),
                       "waiting_for": result.get("waiting_for") or f"detached jobs: {listing}"[:300]}
+        if status == "ok" and rstatus == "blocked" and (quiet := quietblock.refile(result)):
+            result, rstatus = quiet, quiet["status"]
+            quietblock.note(self.p.db, task, result)
         if status == "ok" and rstatus in ("failed", "blocked"):
             from . import checkgaps
             gap_wait = checkgaps.wait(self.p, task, result, run_dir, self.cfg)
