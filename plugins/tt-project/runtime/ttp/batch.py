@@ -3243,7 +3243,10 @@ class Batch:
         tail) when one is new there; False when the probe cannot tell (out of time, another exit): the
         full checks decide then."""
         cmd = fail[0]
-        env = self._check_env(head)
+        try:
+            env = self._check_env(head)
+        except push.runnerenv.Unavailable:   # `head` edited the lock: the full checks decide
+            return False
         self._runners([_here(cmd)], env)
         slot = self._slot(head)
         started, cpu0 = time.time(), checkcap.child_cpu_s()

@@ -550,6 +550,7 @@ def test_a_live_ignored_lock_whose_env_cannot_be_made_holds_its_fault_on_that_li
 def test_a_push_batch_split_probe_runs_in_the_pinned_env_of_the_batchs_full_checks(env, tmp_path, monkeypatch):
     # A split probe of a few test ids runs in the env of the batch's full checks (Batch._check_env): the
     # project's lock, here a git-ignored one read live from the project root, never the plugin's default.
+    from types import SimpleNamespace
     from ttp import batch
     p, repo, origin, other = _push_setup(env, monkeypatch, [_FLAKY_CHECK, _SECOND_CHECK])
     runnerenv, _ = _fake_base(tmp_path, monkeypatch)
@@ -565,6 +566,11 @@ def test_a_push_batch_split_probe_runs_in_the_pinned_env_of_the_batchs_full_chec
     monkeypatch.setattr(batch, "_stream", seen)
     rc, m = _run_batch(p, _batch_marker(p, _entries(repo, 4)), monkeypatch)
     assert m["checks"]["id_probes"] == 2 and set(probed) == {str(lock.resolve())}, (probed, m)
+    # An env `head`'s own lock edit cannot make: the probe cannot tell, the full checks decide.
+    def broken(head=""):
+        raise runnerenv.Unavailable("x")
+    me = SimpleNamespace(_check_env=broken)
+    assert batch.Batch._ids_check(me, "a" * 40, ("pytest", "tail"), [_NEW_ID]) is False
 
 
 def test_a_checks_python_lock_ignored_and_missing_everywhere_names_what_to_fix(env, tmp_path, monkeypatch):
