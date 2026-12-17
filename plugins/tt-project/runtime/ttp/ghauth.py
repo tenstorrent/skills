@@ -42,7 +42,8 @@ AUTH_RC = 4            # gh's own exit code for "authentication required"
 AUTH_RE = re.compile(r"not logged in(?:to)?\b|\bgh auth login\b|token .{0,60}\bis (?:invalid|expired)|"
                      r"bad credentials|HTTP 401\b", re.I)
 HISTORY_N = 10         # transitions kept in the state file's `history`
-_URL_USERINFO_RE = re.compile(r"(?<=://)[^/\s@]+@")
+# A URL's credentials and the account gh names ("account <login>"): never kept in the history.
+_PRIVATE_RE = re.compile(r"(?<=://)[^/\s@]+@|(?<=\baccount )\S+", re.I)
 _USES_RE = re.compile(r"(?<![\w-])gh\s+\w|\bttp ci\b")
 
 
@@ -79,13 +80,12 @@ def _why_line(rc, out: str) -> str:
 def _transition(st: dict, now: float, rc, cat: str, line: str) -> list:
     """`st`'s history plus this probe when it differs from the last entry in exit code or category (a steady
     ok or a repeated failure adds nothing, so older evidence is not pushed out); an ok with no history adds
-    nothing. The line is redacted, never a token or a URL's credentials; an ok keeps none (gh's own ok
-    output names the account)."""
+    nothing. The line is redacted, never a token or a URL's credentials; an ok keeps none."""
     from . import benchreplay
     hist = [h for h in st.get("history") or [] if isinstance(h, dict)]
     if hist and (hist[-1].get("rc"), hist[-1].get("category")) == (rc, cat) or cat == "ok" and not hist:
         return hist
-    line = _URL_USERINFO_RE.sub("", benchreplay.redact(line))[:120] if cat != "ok" else ""
+    line = _PRIVATE_RE.sub("", benchreplay.redact(line))[:120] if cat != "ok" else ""
     return (hist + [{"at": now, "rc": rc, "category": cat, "line": line}])[-HISTORY_N:]
 
 
@@ -165,7 +165,6 @@ def check(now: float | None = None, home: Path | None = None, every_s: float = E
             rc, out = r.returncode, (r.stdout or "") + (r.stderr or "")
         except (OSError, subprocess.SubprocessError) as e:
             rc, out = None, type(e).__name__
-        lines = [x.strip() for x in out.splitlines() if x.strip()]
         cat = category(rc, out)
         st["history"] = _transition(st, now, rc, cat, _why_line(rc, out))
         st = {k: v for k, v in st.items() if k != "nudged"}
@@ -173,6 +172,7 @@ def check(now: float | None = None, home: Path | None = None, every_s: float = E
         if rc == 0:
             st = {"ok": True, "checked_at": now, "history": st["history"]}
         elif cat == "logged_out":
+            lines = [x.strip() for x in out.splitlines() if x.strip()]
             st.update(ok=False, since=st.get("since") if st.get("ok") is False else now,
                       error=(lines[0] if lines else f"exit {rc}")[:200])
         _write(home, st)

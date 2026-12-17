@@ -105,6 +105,9 @@ def test_a_steady_gh_ok_and_a_repeated_failure_add_nothing_and_the_ring_stays_bo
     for i in range(3):
         st = _probe(ghauth, answer, t + 1 + i, 4, "not logged in")
     assert len(st["history"]) == 1 and st["since"] == t + 1, "a repeated failure is one transition"
+    st = _probe(ghauth, answer, t + 4, 1, "X Rate limit exceeded for github.com account someone (keyring)")
+    assert [(h["rc"], h["category"]) for h in st["history"]][-1] == (1, "unknown"), "neither a logout nor a network fault"
+    assert "someone" not in json.dumps(st["history"]) and "Rate limit" in st["history"][-1]["line"]
     for i in range(ghauth.HISTORY_N + 5):   # alternating failures: every probe is a transition
         st = _probe(ghauth, answer, t + 10 + i, 4 if i % 2 else 1, "not logged in" if i % 2 else "i/o timeout")
     assert len(st["history"]) == ghauth.HISTORY_N
