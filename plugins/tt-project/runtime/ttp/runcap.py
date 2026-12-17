@@ -113,14 +113,19 @@ def idle(p, task: dict, run: dict) -> bool:
 
 
 def filed(db, tid: int) -> tuple[float, str]:
-    """When and what task `tid` last filed on an obligation it owns: durable progress or a receipt."""
+    """When and what task `tid` last filed on an obligation as durable progress or a closing receipt. Evidence
+    it already filed once does not count again, so a loop that repeats its progress is still a loop."""
+    seen: set[str] = set()
     best = (0.0, "")
-    for o in obligations.items(db):
-        own = (o.get("owners") or {}).get(str(tid)) or {}
-        for e in [*(own.get("evidence") or []), {"at": (own.get("receipt") or {}).get("at"),
-                                                 "text": (own.get("receipt") or {}).get("evidence")}]:
-            if float(e.get("at") or 0) > best[0]:
-                best = (float(e["at"]), str(e.get("text") or ""))
+    for o in obligations._items_view(db):
+        got = [(e.get("at"), e.get("text")) for e in sorted(((o.get("owners") or {}).get(str(tid)) or {})
+                                                            .get("evidence") or [], key=lambda e: e.get("at") or 0)]
+        if (o.get("receipt") or {}).get("task") == tid:
+            got.append((o["receipt"].get("at"), o["receipt"].get("evidence")))
+        for at, text in got:
+            if text not in seen and float(at or 0) > best[0]:
+                best = (float(at), str(text or ""))
+            seen.add(text)
     return best
 
 
@@ -146,16 +151,14 @@ def _tries(p, task: dict, rows: list[dict]) -> tuple[int, int, int]:
 
 def why(p, cfg: dict, task: dict, rows: list[dict]) -> str:
     most, nidle, nself = limits(cfg)
-    tries, waits, own_waits = _tries(p, task, rows)
-    if most and tries >= most:
-        tries, waits, _ = _tries(p, task, since_step(p, task, rows)[0])
+    tries, waits, own_waits = _tries(p, task, since_step(p, task, rows)[0])
     if most and tries >= most:
         also = f", not counting {waits} waits on its own checks, jobs or spec changes" if waits else ""
         return (f"it already ran {tries} times since its last real step or explicit requeue{also} "
                 f"(chains.max_task_runs {most})")
     if nself and own_waits >= nself:
-        return (f"it handed off {own_waits} waits on its own checks or jobs since its last explicit requeue "
-                f"(chains.max_self_waits {nself})")
+        return (f"it handed off {own_waits} waits on its own checks or jobs since its last real step or "
+                f"explicit requeue (chains.max_self_waits {nself})")
     tail = rows[-nidle:] if nidle else []
     if tail and len(tail) == nidle and all(idle(p, task, r) for r in tail):
         return (f"its last {nidle} runs spent ${sum(float(r['cost_usd'] or 0) for r in tail):.2f} with no hand-off "
@@ -194,7 +197,9 @@ def check(p, cfg: dict, task: dict, reason: str = "") -> str:
     text = summary(task, rows)
     keys = obligations.owned_open(db, task["id"])
     receipt = ' '.join(since_step(p, task, rows)[1].split())[:LINE_CHARS] or "none since its last requeue"
-    text += (f" Owner: the coordinator. Deliverables: {', '.join(keys) or 'none'}. Last receipt: {receipt}.")
+    who = f"Owner: the coordinator. Deliverables: {', '.join(keys) or 'none'}. Last receipt: {receipt}."
+    pr = passed(task)
+    woke = f"Its retry_when probe `{pr['cmd']}` passed (exit {pr['rc']}), so its wait is over, but no run starts. " if pr else ""
     fp = f"{RUN_CAP_EVENT}:{task['id']}:{req}"
     # Routine default: the first cap only holds it and lists it in the next digest; the same task back wakes.
     quiet = (routinedefault.on(cfg) and not keys   # an owed deliverable is never held silently
@@ -207,21 +212,24 @@ def check(p, cfg: dict, task: dict, reason: str = "") -> str:
                  "VALUES(?,?,?,?,?,?,?,?,?)",
                  (time.time(), f"task:{task['id']}", RUN_CAP_EVENT, fp, "normal",
                   f"{TRIGGER}: #{task['id']} {task['title']}: {reason}. The daemon starts no same-approach retry. "
-                  f"{text} Decide: requeue it with a new approach or narrower spec, or cancel it.",
-                  json.dumps({"reason": reason, "runs": [r["id"] for r in rows]}), "handled" if quiet else "queued",
-                  task["id"]))
+                  f"{text} {who} {'' if quiet else woke}Decide: requeue it with a new approach or narrower spec, or cancel it.",
+                  json.dumps({"reason": reason, "runs": [r["id"] for r in rows],
+                              **({"probe_at": pr["at"]} if pr and not quiet else {})}),
+                  "handled" if quiet else "queued", task["id"]))
             if quiet:
                 routinedefault.record(db, RUN_CAP_EVENT, f"#{task['id']}",
                                       f"held {task['title'][:80]}: {reason}. {text}"[:300],
                                       "requeue it with a new approach or narrower spec, or cancel it")
-        if (pr := passed(task)) and not db.one("SELECT 1 FROM events WHERE fingerprint=?",
-                                               (pfp := f"{fp}:probe:{pr['at']:.0f}",)):
+        # one queued item: a main item filed with this probe pass already says so
+        main = db.one("SELECT data FROM events WHERE fingerprint=?", (fp,))
+        if pr and (json.loads(main["data"] or "{}").get("probe_at") != pr["at"]) and not db.one(
+                "SELECT 1 FROM events WHERE fingerprint=?", (pfp := f"{fp}:probe:{pr['at']:.0f}",)):
             db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,data,status,task) "
                  "VALUES(?,?,?,?,?,?,?,?,?)",
                  (time.time(), f"task:{task['id']}", RUN_CAP_EVENT, pfp, "normal",
                   f"{TRIGGER}: #{task['id']} {task['title']}: its retry_when probe `{pr['cmd']}` passed "
                   f"(exit {pr['rc']}), so its wait is over, but {reason}; the daemon started no run. "
-                  "Decide: requeue it with a new approach or narrower spec, or cancel it.",
+                  f"{who} Decide: requeue it with a new approach or narrower spec, or cancel it.",
                   json.dumps({"reason": reason, "probe": pr["cmd"], "rc": pr["rc"]}), "queued", task["id"]))
     return reason
 

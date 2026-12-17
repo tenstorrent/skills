@@ -3188,6 +3188,66 @@ def test_a_new_summary_or_artifact_alone_does_not_restart_the_run_count(env):
     assert runcap.check(p, p.config(), p.db.task(tid)) == "", "a done hand-off is a step: 3 runs since it"
 
 
+def test_a_keyed_capped_task_with_a_passed_probe_files_one_queued_item_naming_owner_and_receipt(env):
+    from ttp import obligations, probewake, runcap
+    p = make(env)
+    _no_events(p)
+    tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user")
+    oid = obligations.add(p, "the files", owners=[tid])
+    obligations.record(p, oid, "progress", "sent 8 files", tid)
+    time.sleep(0.01)
+    _ended_runs(p, tid, 4, handoff={"status": "waiting", "retry_when": "test -e ready"})
+    woke = {"status": "waiting", probewake.KEY: probewake.record("test -e ready", 0, "", time.time())}
+    p.db.update_task(tid, status="queued", result=json.dumps(woke))
+    assert runcap.check(p, p.config(), p.db.task(tid))
+    p.db.update_task(tid, status="queued")
+    runcap.check(p, p.config(), p.db.task(tid))
+    told = p.db.q("SELECT * FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))
+    assert len(told) == 1 and told[0]["status"] == "queued"
+    assert "probe `test -e ready` passed" in told[0]["text"] and "Owner: the coordinator" in told[0]["text"]
+    assert oid in told[0]["text"] and "sent 8 files" in told[0]["text"]
+
+
+def test_a_closing_receipt_is_a_step_and_repeated_progress_text_is_not(env):
+    from ttp import obligations, runcap
+    p = make(env)
+    _no_events(p)
+    tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user")
+    oid = obligations.add(p, "the files", owners=[tid])
+    for i in range(5):
+        time.sleep(0.01)
+        _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": f"try {i}"})
+        time.sleep(0.01)
+        obligations.record(p, oid, "progress", "still working", tid)   # the same words each run
+    rows, _ = runcap.runs(p.db, tid)
+    assert len(runcap.since_step(p, p.db.task(tid), rows)[0]) == 4, "only the first filing is a step"
+    assert "max_task_runs 4" in runcap.check(p, p.config(), p.db.task(tid))
+    p.db.update_task(tid, status="queued")
+    time.sleep(0.01)
+    obligations.record(p, oid, "receipt", "sent all files", tid)
+    rows, _ = runcap.runs(p.db, tid)
+    assert runcap.since_step(p, p.db.task(tid), rows) == ([], "sent all files")
+
+
+def test_self_waits_are_counted_from_the_last_real_step(env):
+    from ttp import obligations, runcap
+    p = make(env)
+    _no_events(p)
+    tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user")
+    oid = obligations.add(p, "the files", owners=[tid])
+    own = {"status": "waiting", "retry_when": "ttp detach --check job"}
+    _ended_runs(p, tid, 3, handoff=own)
+    rows, _ = runcap.runs(p.db, tid)
+    assert runcap.since_step(p, p.db.task(tid), rows)[0] == rows
+    time.sleep(0.01)
+    obligations.record(p, oid, "progress", "job finished, files sent", tid)
+    time.sleep(0.01)
+    _ended_runs(p, tid, 1, handoff=own)
+    rows, _ = runcap.runs(p.db, tid)
+    assert len(runcap.since_step(p, p.db.task(tid), rows)[0]) == 1
+    assert runcap.check(p, p.config(), p.db.task(tid)) == ""
+
+
 def test_a_capped_waiting_task_whose_probe_passed_tells_the_coordinator_once(env):
     from ttp import probewake, runcap
     p = make(env)
