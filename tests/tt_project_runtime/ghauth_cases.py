@@ -66,8 +66,62 @@ def test_the_host_gh_check_runs_once_per_period_skips_while_another_daemon_check
     answer(1, "error connecting to api.github.com")   # no answer: the logout stands
     assert ghauth.check(t0 + 2 * ghauth.EVERY_S)["ok"] is False and len(_gh_calls(calls)) == 3
     answer(0)
-    assert ghauth.check(t0 + 3 * ghauth.EVERY_S) == {"ok": True, "checked_at": t0 + 3 * ghauth.EVERY_S}
+    st = ghauth.check(t0 + 3 * ghauth.EVERY_S)
+    assert st["ok"] is True and st["checked_at"] == t0 + 3 * ghauth.EVERY_S and "error" not in st
     assert ghauth.down() is None
+
+
+def _probe(ghauth, answer, t, rc, err=""):
+    answer(rc, err)
+    return ghauth.check(t, every_s=0)
+
+
+def test_the_gh_history_keeps_a_logout_and_its_recovery_apart_from_a_network_failure(env, monkeypatch):
+    """A later success keeps each earlier failure's exit code and category, so a logout and a transport
+    fault stay tellable afterwards; no token or URL credential is kept."""
+    from ttp import ghauth
+    answer, _calls = _stub_gh(env, monkeypatch)
+    t = 1_000_000.0
+    _probe(ghauth, answer, t, 4, "To get started with GitHub CLI, please run:  gh auth login")
+    st = _probe(ghauth, answer, t + 1, 0, "Logged in to github.com account someone (keyring)")
+    assert st["ok"] is True
+    assert [(h["rc"], h["category"]) for h in st["history"]] == [(4, "logged_out"), (0, "ok")]
+    assert "someone" not in json.dumps(st["history"]), "an ok keeps no line"
+    secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
+    _probe(ghauth, answer, t + 2, 1, f"error connecting to https://user:hunter2pw@api.github.com token={secret}")
+    st = _probe(ghauth, answer, t + 3, 0)
+    assert [(h["rc"], h["category"]) for h in st["history"]][-2:] == [(1, "unknown"), (0, "ok")]
+    kept = json.dumps(st["history"])
+    assert secret not in kept and "hunter2pw" not in kept and "connecting" in kept, kept
+    assert ghauth.read()["history"] == st["history"], "persisted"
+
+
+def test_a_steady_gh_ok_adds_nothing_and_a_repeated_failure_keeps_a_bounded_ring(env, monkeypatch):
+    from ttp import ghauth
+    answer, _calls = _stub_gh(env, monkeypatch)
+    t = 1_000_000.0
+    st = _probe(ghauth, answer, t, 0)
+    assert st["history"] == []
+    for i in range(ghauth.HISTORY_N + 5):
+        st = _probe(ghauth, answer, t + 1 + i, 4, "not logged in")
+    assert len(st["history"]) == ghauth.HISTORY_N
+    assert [h["at"] for h in st["history"]] == [t + 6 + i for i in range(ghauth.HISTORY_N)], "oldest dropped"
+    assert st["ok"] is False and st["since"] == t + 1, "the logout keeps its start"
+    st = _probe(ghauth, answer, t + 100, 0)
+    st = _probe(ghauth, answer, t + 101, 0)
+    assert len(st["history"]) == ghauth.HISTORY_N + 0 and st["history"][-1]["category"] == "ok"
+    assert [h["category"] for h in st["history"]].count("ok") == 1, "a second ok in a row adds nothing"
+
+
+def test_a_gh_call_that_never_ran_is_a_transport_failure_and_keeps_the_last_answer(env, monkeypatch):
+    from ttp import ghauth
+    answer, _calls = _stub_gh(env, monkeypatch)
+    t = 1_000_000.0
+    _probe(ghauth, answer, t, 4)
+    monkeypatch.setattr(ghauth.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(TimeoutError("x")))
+    st = ghauth.check(t + 1, every_s=0)
+    assert st["ok"] is False and st["history"][-1]["category"] == "transport" and st["history"][-1]["rc"] is None
+    assert st["history"][-2]["category"] == "logged_out"
 
 
 def test_a_gh_logout_raises_one_alert_per_host_that_names_the_users_step_and_clears_once_logged_in(env, monkeypatch):

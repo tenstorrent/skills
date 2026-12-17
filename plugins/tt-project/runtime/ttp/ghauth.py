@@ -14,6 +14,9 @@ and what is skipped, and clears once gh works (logged in here, or routed). A gh 
 login (auth_failed) asks for a recheck at once (nudge) rather than waiting out EVERY_S.
 
 `gh auth status` that fails for another reason (no network, a timeout) is no answer: the last one stands.
+The state also keeps the last HISTORY_N probe transitions (`history`: time, exit code, category and one
+redacted line of a failure), so a later success does not erase whether a failure was a logout or a
+transport fault.
 """
 from __future__ import annotations
 
@@ -38,6 +41,8 @@ AUTH_RC = 4            # gh's own exit code for "authentication required"
 # What gh says when its login is missing or bad (not a network fault).
 AUTH_RE = re.compile(r"not logged in(?:to)?\b|\bgh auth login\b|token .{0,60}\bis (?:invalid|expired)|"
                      r"bad credentials|HTTP 401\b", re.I)
+HISTORY_N = 10         # transitions kept in the state file's `history`
+_URL_USERINFO_RE = re.compile(r"(?<=://)[^/\s@]+@")
 _USES_RE = re.compile(r"(?<![\w-])gh\s+\w|\bttp ci\b")
 
 
@@ -48,6 +53,27 @@ def auth_failed(rc, text: str | bytes | None = "") -> bool:
     if isinstance(text, bytes):
         text = text.decode(errors="replace")
     return rc == AUTH_RC or bool(AUTH_RE.search(text or ""))
+
+
+def category(rc, text: str | bytes | None = "") -> str:
+    """What a probe that exited `rc` says: ok, logged_out, transport (it never ran, a timeout) or unknown."""
+    if rc == 0:
+        return "ok"
+    if rc is None:
+        return "transport"
+    return "logged_out" if auth_failed(rc, text) else "unknown"
+
+
+def _transition(st: dict, now: float, rc, cat: str, line: str) -> list:
+    """`st`'s history plus this probe: a failure always, an ok only after a non-ok (a steady ok adds nothing,
+    so the evidence of the last failures is not pushed out). The line is redacted, never a token or a URL's
+    credentials; an ok keeps none (gh's own ok output names the account)."""
+    from . import benchreplay
+    hist = [h for h in st.get("history") or [] if isinstance(h, dict)]
+    if cat == "ok" and (not hist or hist[-1].get("category") == "ok"):
+        return hist
+    line = _URL_USERINFO_RE.sub("", benchreplay.redact(line))[:120] if cat != "ok" else ""
+    return (hist + [{"at": now, "rc": rc, "category": cat, "line": line}])[-HISTORY_N:]
 
 
 def _home(home: Path | None) -> Path:
@@ -126,12 +152,14 @@ def check(now: float | None = None, home: Path | None = None, every_s: float = E
             rc, out = r.returncode, (r.stdout or "") + (r.stderr or "")
         except (OSError, subprocess.SubprocessError) as e:
             rc, out = None, type(e).__name__
+        lines = [x.strip() for x in out.splitlines() if x.strip()]
+        cat = category(rc, out)
+        st["history"] = _transition(st, now, rc, cat, lines[0] if lines else f"exit {rc}")
         st = {k: v for k, v in st.items() if k != "nudged"}
         st["checked_at"] = now
         if rc == 0:
-            st = {"ok": True, "checked_at": now}
-        elif rc is not None and auth_failed(rc, out):
-            lines = [x.strip() for x in out.splitlines() if x.strip()]
+            st = {"ok": True, "checked_at": now, "history": st["history"]}
+        elif cat == "logged_out":
             st.update(ok=False, since=st.get("since") if st.get("ok") is False else now,
                       error=(lines[0] if lines else f"exit {rc}")[:200])
         _write(home, st)
