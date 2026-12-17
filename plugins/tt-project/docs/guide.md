@@ -2592,6 +2592,22 @@ the first finding the same way, once, and is the message's owner; the turn is no
 full answer. A `ttp note --to` has no chat to ack in: a marked note becomes a high event that wakes the
 receiving project at once.
 
+### A request from another project is tracked work
+
+An addressed note another project sends (`ttp note --to <project>`) opens a request record
+(`peerreq.py`) when this project's daemon reads it. The daemon never rule-settles that note: a turn
+sees it. A daemon page, an outage hand-off, a reply to one of this project's notes and a note its
+sender marked information only (`ttp note --to <project> --fyi`) open none. Only addressed notes open
+requests; an unaddressed note stays digest data. The digest lists each open request on one line.
+
+A request's owner is a task whose title or spec names its key (`peer-<id>`, in the event text), or one the
+coordinator attached with an `obligation` action naming the key and `owners`. With no owner after
+`peer.request_owner_s` (default 1800 s) the obligations tick raises one `peer_request_unowned` must-act
+item; an owner with no task change for `peer.owner_stall_s` (default 7200 s) raises one per stall. A
+request closes only on a terminal reply to the note (`ttp note --reply`), its owner task done, or the
+coordinator's `obligation` action with the key, no owners and a `why` (a drop). An interim
+acknowledgement never closes it. No new polling: the check runs inside the obligations tick.
+
 ### A missed promise changes the plan
 
 A promise, order or claim whose due passes with nothing delivered records a miss (replan.py). Moving
