@@ -5930,7 +5930,7 @@ def _cmd_checks(a) -> None:
                 env_fault = ("the command after `--` ran there with the spill env's python, which lacks the tree's "
                              "packages: run it with the tree's python (a bare `pytest` is the spill env's); not a fault of the change"
                              if extra_failed else
-                             "an env problem of the named tests' default command, never a host's." + testpick.TESTS_HINT
+                             "an env problem of the named tests' default command, never a host's (" + testpick.TESTS_HINT.strip(" .").lower() + ")"
                              if default_run else
                              "a fault of the spill env, not the change")
                 # Tests that also failed for a reason of their own make it the change's failure, never the env's.
