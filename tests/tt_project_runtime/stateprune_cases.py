@@ -24,7 +24,8 @@ def _sp_run(p, rid, task=None, status="ok", age_d=20.0, files=("result.json", "o
     d = p.runs / str(rid)
     d.mkdir(parents=True)
     for name in files:
-        (d / name).write_text(json.dumps([{"name": "job", "status": "running"}]) if name == "detached.json"
+        (d / name).write_text(json.dumps([{"name": "job", "status": "running", "rc": str(d / "job.rc")}])
+                              if name == "detached.json"
                               else text if name == "result.json" else "content")
     p.db.x("INSERT INTO runs(id, task, role, started, ended, status, dir) VALUES(?,?,?,?,?,?,?)",
            (rid, task, "worker", time.time() - age_d * 86400, time.time() - age_d * 86400 + 10, status, str(d)))
@@ -120,6 +121,9 @@ def test_a_folder_a_queued_job_or_open_task_names_is_kept(env, tmp_path):
     p.db.add_task("open", "s", status="queued")
     p.db.x("UPDATE tasks SET result=? WHERE id=(SELECT MAX(id) FROM tasks)",
            (json.dumps({"retry_when": f"ttp checks --result {p.runs / '22'}"}),))
+    _sp_run(p, 23, t, age_d=25, files=("result.json", "worktree-leftovers"))   # leftovers a sweep moved: kept
+    _sp_run(p, 24, t, age_d=25)                       # named by an open task's spec: kept
+    p.db.add_task(f"open0 {p.runs / '24'}", f"read {p.runs / '24'}/out", status="queued")
     r = p.state / "check-reports" / ("a" * 32)       # a receipt with checks running: kept
     r.mkdir(parents=True)
     (r / "checks.running").write_text(json.dumps({"pid": os.getpid()}))
@@ -130,7 +134,7 @@ def test_a_folder_a_queued_job_or_open_task_names_is_kept(env, tmp_path):
     got = stateprune.plan(p, {"state_keep_newest": 0, "state_keep_days": 0})
     assert got["prune"] == [], got["prune"]
     kept = {k: got["kinds"][k]["kept"] for k in ("runs", "receipts")}
-    assert kept["runs"] == {"an open task or queued job names it": 2}, kept
+    assert kept["runs"] == {"an open task or queued job names it": 3, "a worker's worktree or its leftovers are in it": 1}, kept
     assert kept["receipts"] == {"the checks are running": 1}, kept
 
 

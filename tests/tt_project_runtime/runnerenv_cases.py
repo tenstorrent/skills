@@ -530,7 +530,7 @@ def test_post_landing_checks_read_a_git_ignored_lock_live_from_the_project_root(
 
 
 def test_post_landing_checks_whose_ignored_lock_is_missing_everywhere_do_not_run_unpinned(env, tmp_path, monkeypatch):
-    from ttp import postland
+    from ttp import envfault, postland
     ran = tmp_path / "ran"
     p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, f"sh -c \"touch {ran}; {_PL_PASS}\"")
     _fake_base(tmp_path, monkeypatch)
@@ -540,6 +540,7 @@ def test_post_landing_checks_whose_ignored_lock_is_missing_everywhere_do_not_run
     last = p.db.kv(postland.KEY)["last"]
     assert last["outcome"] == "error" and last["why"].startswith("not run: ") and "is ignored by git and missing at" in last["why"]
     assert not ran.exists()
+    assert any(k.startswith("env:python-env:") for k in envfault.open_faults(p)), "no fault kept open"
 
 
 def test_the_fault_of_a_lock_missing_everywhere_stays_open_until_the_file_exists(env, tmp_path, monkeypatch):

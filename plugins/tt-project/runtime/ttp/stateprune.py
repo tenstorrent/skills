@@ -19,6 +19,7 @@ from pathlib import Path
 from .db import OPEN_TASKS, TERMINAL_TASK_STATES
 from .detach import QUEUE
 from .project import durable_append
+from .worktree import LEFTOVERS_DIR
 
 KEEP_NEWEST, KEEP_DAYS, DAY = 200, 14, 86400.0
 MANIFEST = "state-prune.jsonl"
@@ -54,7 +55,7 @@ def _in_flight(folder: Path, names: set[str]) -> str | None:
     """Why a folder's operation is not finished (a job without its .rc, an unfiled note, a live
     wait, a held lock), or None when it is terminal."""
     from . import liveness, locks
-    from .detach import CLOSED
+    from .detach import open_jobs
     if "notes-to.jsonl" in names:                     # notes a sandboxed worker could not file
         return "a note is still unfiled"
     if "checks.running" in names:                      # a finished checks run marks its end in it
@@ -64,14 +65,8 @@ def _in_flight(folder: Path, names: set[str]) -> str | None:
             info = {}
         if isinstance(info, dict) and "ended" not in info and liveness.pid_alive(info.get("pid")):
             return "the checks are running"
-    if "detached.json" in names:
-        try:
-            jobs = json.loads((folder / "detached.json").read_text())
-        except (OSError, ValueError):
-            return "its job record is unreadable"
-        if any(not isinstance(j, dict) or j.get("status") not in CLOSED
-               or f"{j.get('name') or ''}.rc" not in names for j in jobs if isinstance(jobs, list)):
-            return "a job has not written its exit code"   # the registry itself says it is open
+    if any(not rc.exists() for rc in open_jobs(folder)):
+        return "a job has not written its exit code"
     if any(n.endswith(".live") for n in names):
         return "a wait is live"
     if any(n.endswith(".lock") and locks.slot_taken(folder / n)[0] is not False for n in names):
@@ -105,8 +100,10 @@ def _keep_reason(p, kind: str, folder: Path, names: set[str], texts: list[str]) 
             return "the run is running"
         if row["task"] is not None and _task_open(p, row["task"]):
             return "an open task's run"                 # a run of no task is decided by its own status
-        if names == {"result.json"}:
+        if names <= {"result.json"}:
             return "already pruned to its stub"
+        if LEFTOVERS_DIR in names or any((folder / n / ".git").exists() for n in names):
+            return "a worker's worktree or its leftovers are in it"   # worktree.sweep and prune_leftovers own those
     elif kind == "prechecks":
         m = re.fullmatch(r"t(\d+)-[0-9a-f]+", folder.name)
         if not m or _task_open(p, int(m.group(1))):
@@ -131,7 +128,7 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
     disk = {} if disk is None else disk
     now = time.time() if now is None else now
     texts = [r["text"] or "" for r in p.db.q(
-        f"SELECT result AS text FROM tasks WHERE {OPEN_TASKS} UNION ALL SELECT text FROM events "
+        f"SELECT COALESCE(result, '') || ' ' || spec AS text FROM tasks WHERE {OPEN_TASKS} UNION ALL SELECT text FROM events "
         "WHERE kind='followup_proposed' AND status!='handled' UNION ALL SELECT text FROM messages "
         "WHERE direction='in' AND handled=0")]            # what an open hand-off, follow-up or reply names
     for q in (p.state / QUEUE).glob("*.json"):
@@ -145,6 +142,7 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
         pat = Path(entry.get("glob") or "!")
         matches = [] if pat.is_absolute() or ".." in pat.parts else [
             m for m in p.state.glob(str(pat)) if m.is_dir() and not m.is_symlink()
+            and m.resolve().is_relative_to(p.state.resolve())
             and (rel := m.relative_to(p.state).parts) and rel[0] not in SKIP]
         groups.append(("declared", f"declared {entry.get('glob', '')}",
                        int(entry.get("keep_newest", KEEP_NEWEST)), float(entry.get("keep_days", KEEP_DAYS)),

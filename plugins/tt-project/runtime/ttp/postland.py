@@ -410,7 +410,7 @@ def apply(p: Project, job: dict, got: dict) -> str:
 
 def drive(p: Project, job: dict, say=print) -> dict:
     """Run the checks on job['sha'] and, on a new failure, find and revert its change (see the module)."""
-    from . import checkspill, checkwall, cleantree, gatejudge, push, runnerenv, sharedchecks, worktree
+    from . import checkspill, checkwall, cleantree, envfault, gatejudge, push, runnerenv, sharedchecks, worktree
     repo = Path(job["repo"])
     base = str(Path(job["path"]).parent)
     checks = push.check_list(job["checks"] if "checks" in job else
@@ -419,6 +419,7 @@ def drive(p: Project, job: dict, say=print) -> dict:
         lock = runnerenv.worktree_lock(p.config(), repo, p.root)
         env = push.check_env("target", job.get("good") or "", base, lock=lock, cfg=p.config())
     except runnerenv.Unavailable as e:
+        envfault.record(p, runnerenv.fault(None, e))   # kept open until the lock exists
         return {"outcome": "error", "why": f"not run: {e}"}   # never unpinned
     except Exception:
         env = dict(os.environ)
