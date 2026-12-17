@@ -308,20 +308,23 @@ def _undone(repo: Path, log: list, rev: str, sha: str, tip: str) -> bool:
     return any(pid == own and c != sha and _stands(repo, log, c) for c, pid in twins.items())
 
 
+def _patch_map_of(repo: Path, log: str) -> dict[str, str] | None:
+    """{commit: stable patch-id} of a `git log -p --format="commit %H"` text; None when git patch-id failed."""
+    if not log:
+        return {}
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "patch-id", "--stable"], input=log, text=True,
+                           capture_output=True, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {c: pid for ln in r.stdout.splitlines() if len(parts := ln.split()) == 2 for pid, c in [parts]}
+
+
 def _patch_map(repo: Path, *args: str) -> dict[str, str] | None:
     """{commit: stable patch-id} of the commits `git log <args>` lists (a commit with an empty patch has none);
     None when git failed."""
     log = _git(repo, "log", "-p", "--binary", "--no-color", "--no-ext-diff", "--format=commit %H", *args, timeout=60)
-    if log.returncode != 0:
-        return None
-    if not log.stdout:
-        return {}
-    try:
-        r = subprocess.run(["git", "-C", str(repo), "patch-id", "--stable"], input=log.stdout, text=True,
-                           capture_output=True, timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return {c: pid for ln in r.stdout.splitlines() if len(parts := ln.split()) == 2 for pid, c in [parts]}
+    return None if log.returncode != 0 else _patch_map_of(repo, log.stdout)
 
 
 def _patch_ids(repo: Path, *args: str) -> dict[str, str]:
@@ -329,28 +332,38 @@ def _patch_ids(repo: Path, *args: str) -> dict[str, str]:
     return _patch_map(repo, *args) or {}
 
 
-_tip_ids: dict[tuple[str, str], tuple[str, dict[str, str]]] = {}   # (repo, tip) -> (oldest base read, {commit: patch-id})
+_commit_pids: dict[str, dict[str, str]] = {}   # repo -> {commit: patch-id, "" for an empty patch}: a commit's patch never changes
+
+
+def _pids_of(repo: Path, commits: list[str]) -> dict[str, str] | None:
+    """{commit: stable patch-id ("" when its patch is empty)} of `commits` (no merges, no renames): each commit is
+    read once per process, the unread ones by one `git log -p`. None when a git read failed."""
+    known = _commit_pids.setdefault(str(repo), {})
+    todo = [c for c in dict.fromkeys(commits) if c not in known]
+    if todo:
+        try:
+            log = subprocess.run(["git", "-C", str(repo), "log", "--no-walk=unsorted", "--stdin", "-p", "--binary", "--no-color",
+                                  "--no-ext-diff", "--no-renames", "--no-textconv", "--format=commit %H"], input="\n".join(todo),
+                                 text=True, capture_output=True, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if log.returncode != 0 or (got := _patch_map_of(repo, log.stdout)) is None:
+            return None
+        if len(known) > 200000:
+            known.clear()
+        known.update({c: got.get(c, "") for c in todo})
+    return {c: known[c] for c in commits if c in known}
 
 
 def _unmatched(repo: Path, tip: str, top: str, base: str, theirs: list[str], mine: list[str]) -> set[str] | None:
     """The commits of `mine` (base..top, no merges) that `git cherry <tip> <top> <base>` marks "+": none of `theirs`
-    (base..tip, no merges) has their patch-id, an empty patch counting as one id. A cherry re-reads the whole tip side
-    per call; the tip side's patch-ids are read by one `git log -p` per tip, from the oldest base asked, and kept.
+    (base..tip, no merges) has their patch-id, an empty patch counting as one id. A cherry re-reads both sides per
+    call; each commit's patch-id is read once and kept, so candidates sharing a tip or a history read it once.
     None when a git read failed."""
-    key, args = (str(repo), tip), ("--no-merges", "--no-renames", "--no-textconv")
-    floor, ids = _tip_ids.get(key, ("", {}))
-    if not floor or _git(repo, "merge-base", "--is-ancestor", floor, base).returncode != 0:
-        older = _git(repo, "merge-base", floor, base).stdout.strip() if floor else ""
-        floor = older or base
-        if (ids := _patch_map(repo, *args, f"{floor}..{tip}")) is None:
-            return None
-        if key not in _tip_ids and len(_tip_ids) >= 4:   # the tips a pool shares are few
-            _tip_ids.pop(next(iter(_tip_ids)))
-        _tip_ids[key] = floor, ids
-    if (ours := _patch_map(repo, *args, f"{base}..{top}")) is None:
+    if (ids := _pids_of(repo, theirs + mine)) is None:
         return None
     have = {ids.get(c, "") for c in theirs}
-    return {c for c in mine if ours.get(c, "") not in have}
+    return {c for c in mine if ids.get(c, "") not in have}
 
 
 def _reverted_by(repo: Path, sha: str, tip: str) -> str | None:

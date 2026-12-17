@@ -1418,15 +1418,22 @@ def _cherry_plus(path, tip, head, base):
     return {ln.split()[1] for ln in _git_out(path, "cherry", tip, head, base).splitlines() if ln.startswith("+ ")}
 
 
-def test_the_commits_git_cherry_would_mark_come_from_one_patch_read_per_tip(tmp_path, monkeypatch):
+def test_the_commits_git_cherry_would_mark_come_from_one_patch_read_per_commit(tmp_path, monkeypatch):
     """The patch-id comparison of a candidate with the push branch's tip lists what `git cherry` lists, for
-    candidates off older and newer points, and reads the tip side's patches once, not once per candidate."""
+    candidates off older and newer points, and reads each commit's patch once, however many candidates share it."""
     from ttp import landed
     n = 12
     tip, pool = _candidate_pool(tmp_path, n)
-    calls, real = [], landed._git
-    monkeypatch.setattr(landed, "_git", lambda repo, *a, **k: (calls.append(a), real(repo, *a, **k))[1])
-    landed._tip_ids.clear()
+    reads, real = [], subprocess.run
+
+    def run(cmd, *a, **k):
+        if isinstance(cmd, list) and "-p" in cmd and "--stdin" in cmd:
+            reads.extend(k["input"].split())
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(landed.subprocess, "run", run)
+    calls, real_git = [], landed._git
+    monkeypatch.setattr(landed, "_git", lambda repo, *a, **k: (calls.append(a), real_git(repo, *a, **k))[1])
+    landed._commit_pids.clear()
 
     def check(head, replayed):
         base = _git_out(tmp_path, "merge-base", tip, head)
@@ -1438,10 +1445,11 @@ def test_the_commits_git_cherry_would_mark_come_from_one_patch_read_per_tip(tmp_
         assert landed.on_branch(tmp_path, head, tip) is replayed
     for head, replayed in pool:
         check(head, replayed)
-    tip_reads = [a for a in calls if a[:1] == ("log",) and "-p" in a and any(x.endswith(f"..{tip}") for x in a)]
-    assert len(tip_reads) == 1 and not [a for a in calls if a[:1] == ("cherry",)]
-    for head, replayed in pool[::-1]:   # asked for an older base than the one read: read again from there
+    assert len(reads) == len(set(reads)) and not [a for a in calls if a[:1] == ("cherry",)]
+    first = len(reads)
+    for head, replayed in pool[::-1]:   # the second pass finds every patch kept
         check(head, replayed)
+    assert len(reads) == first
 
 
 def test_two_different_changes_to_one_binary_file_are_not_the_same_patch(tmp_path):
@@ -1462,6 +1470,6 @@ def test_two_different_changes_to_one_binary_file_are_not_the_same_patch(tmp_pat
     blob.write_bytes(b"a\0d")
     _git_out(tmp_path, "commit", "-q", "-am", "other")
     tip = _git_out(tmp_path, "rev-parse", "HEAD")
-    landed._tip_ids.clear()
+    landed._commit_pids.clear()
     assert landed._unmatched(tmp_path, tip, head, base, [tip], [head]) == {head} == _cherry_plus(tmp_path, tip, head, base)
     assert landed.on_branch(tmp_path, head, tip) is False
