@@ -695,6 +695,12 @@ PROBE_EVERY_S = 180     # how often a waiting task's `retry_when` (or a deferred
 NOT_YET_RCS = (1, 75, 255)   # probe exits meaning "not yet": 1, EX_TEMPFAIL (a busy `ttp lock`), ssh unreachable
 
 
+def _wait_since(task: dict, prev: dict) -> float:
+    """When the task's current wait started: its hand-off's waiting_since, else its last update."""
+    since = prev.get("waiting_since")
+    return float(since) if isinstance(since, (int, float)) else float(task["updated"] or 0)
+
+
 def _unexpected_exit(rc) -> bool:
     """A probe's exit code that is none of 0 and NOT_YET_RCS (127, 126, 2, a signal): not a verdict string
     such as a timeout. A retry_when with one never wakes its task as if its wait ended."""
@@ -17645,11 +17651,12 @@ class Daemon:
                 db.update_task(t["id"], labels=without_deferral(json.loads(t["labels"] or "[]")), not_before=None)
                 self._release_hold(db.task(t["id"]), over, now)
 
-    def _probe_broken_event(self, task: dict, probe: str, rc, now: float, kind: str, head: str, tail: str) -> None:
-        """One `kind` event per task and probe for a probe whose exit is none of 0, 1, 75, 255, for the
-        coordinator to decide: `head`, then the exit and its last output in brackets, then `tail`."""
+    def _probe_broken_event(self, task: dict, probe: str, rc, now: float, kind: str, head: str, tail: str,
+                            wait: str = "") -> None:
+        """One `kind` event per task, probe and `wait` for a probe whose exit is none of 0, 1, 75, 255, for
+        the coordinator to decide: `head`, then the exit and its last output in brackets, then `tail`."""
         tid = task["id"]
-        fp = f"{kind}:{tid}:{hashlib.sha256(probe.encode()).hexdigest()[:12]}"
+        fp = f"{kind}:{tid}:{hashlib.sha256(probe.encode()).hexdigest()[:12]}{wait}"
         if self.p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
             return
         why = rc if isinstance(rc, str) else f"exit {rc}"
@@ -17670,7 +17677,8 @@ class Daemon:
         self._probe_broken_event(
             task, probe, rc, now, "retry_probe_broken", "waits on its retry_when, but the probe is broken",
             f"; only 0 = over and 1, 75 or 255 = not yet are valid): {probe[:300]}. The task sleeps on; decide: "
-            f"task_update retry_when with a fixed probe, requeue the task, or cancel it.")
+            f"task_update retry_when with a fixed probe, requeue the task, or cancel it.",
+            f":{_wait_since(task, load_result(task['result'])):.0f}")
 
     def _hold_probe(self, task: dict, probe: str, now: float) -> str:
         """A `when:` hold's probe, run like a start_when: why it is over once it exited 0, or once a
@@ -19399,9 +19407,7 @@ class Daemon:
                 or prev.get("retry_when") != probe:
             return False
         tid, db = task["id"], self.p.db
-        since = prev.get("waiting_since")
-        since = float(since) if isinstance(since, (int, float)) else float(task["updated"] or 0)
-        fp = f"probe_never_passes:{tid}:{since:.0f}"
+        fp = f"probe_never_passes:{tid}:{_wait_since(task, prev):.0f}"
         if db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
             return True
         try:
@@ -19557,8 +19563,9 @@ class Daemon:
             # A pure time gate whose epoch is still ahead is not stuck: no turn could make it pass sooner.
             # Nor is a user pause (userpause): only the user's word lifts it. Nor a reply wait while
             # its peer is recovering (ackwait.peer_recovering): it raises once the peer can act again.
-            # Nor a gh logout: the host's one gh-auth alert asks the user.
-            if held and (gate is None or gate <= now) and not gh_down \
+            # Nor a gh logout: the host's one gh-auth alert asks the user. Nor a broken probe: its one
+            # event above already asks the coordinator.
+            if held and (gate is None or gate <= now) and not gh_down and not broken \
                     and not userpause.is_probe(prev.get("retry_when"), self.cfg) \
                     and not (peer if peer is not None else
                              ackwait.peer_recovering(prev.get("retry_when"), self.cfg, self.p.harness)[0]):

@@ -22301,6 +22301,28 @@ def test_an_unexpected_probe_exit_keeps_the_task_asleep_and_files_one_note(env, 
     assert ev["kind"] == ("retry_probe_broken" if probe in ("exit 126", "exit 2") else "probe_never_passes")
 
 
+def test_a_broken_retry_when_files_one_event_per_wait_and_no_wait_stale_past_max_hold(env):
+    """A broken retry_when past waiting.max_hold_s raises no wait_stale beside its one event; the same
+    broken probe on a later wait (the task requeued and waiting again) raises a new one."""
+    p = make(env)
+    from ttp import daemon as dmod
+    d = dmod.Daemon(p.base)
+    tid = _due_waiting_task(p, "exit 126", since_ago=7 * 3600)
+    kinds = "SELECT kind FROM events WHERE task=? AND kind IN ('retry_probe_broken','probe_never_passes','wait_stale')"
+    for _ in range(2):
+        _settle_probe(d, tid)
+        p.db.update_task(tid, not_before=time.time() - 1)
+        d.probe_waiting()
+    assert [e["kind"] for e in p.db.q(kinds, (tid,))] == ["retry_probe_broken"]
+    p.db.x("UPDATE events SET status='handled' WHERE task=?", (tid,))
+    res = json.loads(p.db.task(tid)["result"])
+    p.db.update_task(tid, not_before=time.time() - 1, result=json.dumps({**res, "waiting_since": time.time() - 600}))
+    _settle_probe(d, tid)
+    p.db.update_task(tid, not_before=time.time() - 1)
+    d.probe_waiting()
+    assert [e["kind"] for e in p.db.q(kinds, (tid,))] == ["retry_probe_broken"] * 2
+
+
 @pytest.mark.parametrize("tail", ["&& exit 1", "&& exit 1 || exit 1"])
 def test_a_probe_that_cds_into_a_removed_worktree_wakes_the_task_as_broken(env, tail):
     """`cd <gone worktree> && ...` exits 1 under bash (or with `|| exit 1`), which reads as "not yet"
