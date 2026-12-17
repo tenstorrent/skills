@@ -120,12 +120,13 @@ def test_env_fault_observation_honours_an_observation_mute_on_its_signature(env)
         == ["queued"]
 
 
-def test_an_open_fault_carries_its_signature_so_no_listing_says_none(env):
-    """A stored record is keyed by its signature, so what open_faults and recheck return carries it too: the
-    `ttp checks --env-ok` listing names the fault instead of 'environment fault None'."""
-    from ttp import envfault
+def test_an_open_fault_carries_its_signature_so_no_listing_says_none(env, monkeypatch, capsys):
+    """A stored record is keyed by its signature, so every open fault read back carries it: the `ttp checks
+    --env-ok` listing names the fault (to clear it by name) instead of 'environment fault None'."""
+    from ttp import cli, envfault
     p = make(env)
     assert envfault.record(p, {"sig": "env:check-host:box-a", "kind": "host", "host": "box-a", "cmd": "x"})
-    opened = envfault.open_faults(p)
-    assert set(opened) == {"env:check-host:box-a"} and opened["env:check-host:box-a"]["sig"] == "env:check-host:box-a"
-    assert "None" not in envfault.line(opened["env:check-host:box-a"]), envfault.line(opened["env:check-host:box-a"])
+    monkeypatch.setattr(envfault, "probe", lambda f, *a, **k: f)   # the host still fails its probe
+    assert cli._checks_env_ok(p) == 1
+    out = capsys.readouterr().out
+    assert "environment fault env:check-host:box-a: check host box-a" in out and "None" not in out, out

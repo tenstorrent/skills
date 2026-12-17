@@ -545,7 +545,7 @@ def recheck(p, now: float | None = None, every_s: float = 0, sigs=None) -> dict:
             still[sig] = f
             continue
         changed = True
-        if _still({**f, "sig": sig}):
+        if _still(f):
             still[sig] = {**f, "checked": now}
     if changed:
         try:
