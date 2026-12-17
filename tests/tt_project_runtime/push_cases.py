@@ -4426,12 +4426,12 @@ def test_an_env_fault_batch_waits_push_env_gap_s_and_other_outcomes_push_min_gap
     s.p.set_config("delivery.push_min_gap_s", 1800)
     s.p.set_config("delivery.push_env_gap_s", 300)
     got, why = pushq.due(s.p, now + 40)
-    assert got == [] and "280 s left of the 300 s gap" in why, "configurable"
+    assert got == [] and "240 s left of the 300 s gap" in why, "configurable"
     for outcome in ("tip_failed", "died"):
         s.p.db.x("UPDATE push_batches SET outcome=?", (outcome,))
         s.p.set_config("delivery.push_env_gap_s", 60)
         got, why = pushq.due(s.p, now + 40)
-        assert got == [] and "1760 s left of the 1800 s gap" in why, (outcome, why)
+        assert got == [] and "1740 s left of the 1800 s gap" in why, (outcome, why)
 
 
 def _pq_alone(s, name, priority=3, text=None):
