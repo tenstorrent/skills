@@ -78,6 +78,8 @@ adaptations and parity results in the existing work log.
 
 Before final review, read [the generated README guide](references/generated-readme.md).
 Use the [stage evidence format](../model-bringup/references/stage-evidence.md) for runner checks.
+For PCC checks with random weights or random inputs, include the
+[input-control check](../model-bringup/references/stage-evidence.md#input-control-check) in the work log.
 
 Write at the model root:
 
