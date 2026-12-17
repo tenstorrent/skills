@@ -117,6 +117,34 @@ def test_a_steady_gh_ok_and_a_repeated_failure_add_nothing_and_the_ring_stays_bo
     assert st["history"][-1]["category"] == "ok" and st["history"][-1]["at"] == t + 100, "a second ok adds nothing"
 
 
+def test_the_logout_error_and_the_alert_text_carry_no_token_or_url_credentials(env, monkeypatch):
+    from ttp import ghauth
+    answer, _calls = _stub_gh(env, monkeypatch)
+    ghp = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
+    gho = "gho_" + "Z9y8X7w6V5u4T3s2R1q0P9o8"
+    err = (f"github.com\n  X Failed to log in to github.com account someone (keyring)\n"
+           f"  - The token {gho} is invalid (via https://user:hunter2pw@api.github.com), token={ghp}")
+    st = _probe(ghauth, answer, 1_000_000.0, 1, err)
+    assert st["ok"] is False and "is invalid" in st["error"], "the line that says why, not the host header"
+    alert = ghauth.text(st, "lab-1", "21:00")
+    for kept in (json.dumps(st), alert):
+        assert not any(x in kept for x in (ghp, gho, "hunter2pw", "someone")), kept
+
+
+def test_the_gh_alert_text_ends_with_the_last_few_probe_transitions(env, monkeypatch):
+    from ttp import ghauth, timefmt
+    answer, _calls = _stub_gh(env, monkeypatch)
+    t = time.time() - 5 * 3600
+    assert "Recent gh checks" not in ghauth.text({"error": "not logged in"}, "lab-1", "21:00")
+    for i, (rc, err) in enumerate([(1, "i/o timeout"), (0, ""), (4, "not logged in"), (1, "i/o timeout"),
+                                   (4, "not logged in")]):
+        st = _probe(ghauth, answer, t + 3600 * i, rc, err)
+    alert = ghauth.text(st, "lab-1", "21:00", where="UTC")
+    at = [timefmt.short(t + 3600 * i, "UTC") for i in (2, 3, 4)]
+    assert alert.endswith(f" Recent gh checks: logged_out (exit 4) at {at[0]}; transport (exit 1) at {at[1]}; "
+                          f"logged_out (exit 4) at {at[2]}."), alert
+
+
 def test_a_gh_call_that_never_ran_is_a_transport_failure_and_keeps_the_last_answer(env, monkeypatch):
     from ttp import ghauth
     answer, _calls = _stub_gh(env, monkeypatch)

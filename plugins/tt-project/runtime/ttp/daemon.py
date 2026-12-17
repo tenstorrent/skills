@@ -5783,7 +5783,7 @@ class Daemon:
             if not db.kv(ghauth.KV):
                 db.set_kv(ghauth.KV, {"since": st.get("since")})
             when = timefmt.short(float(st.get("since") or time.time()), self.p)
-            self.alert(ghauth.KEY, ghauth.text(st, hostname(), when, self.cfg), severity="normal",
+            self.alert(ghauth.KEY, ghauth.text(st, hostname(), when, self.cfg, self.p), severity="normal",
                        quiet=not ghauth.announce(str(self.p.base), st.get("since")))
         else:
             if db.kv(ghauth.KV) and (st.get("ok") or ghroute.live(self.cfg)):
