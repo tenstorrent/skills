@@ -298,6 +298,38 @@ assert not os.path.exists({str(down)!r})"""
     assert not down.exists() and not (checkcap.slot_dir() / "uploads" / "box1.0.lock").exists()
 
 
+def test_pyaudit_lets_only_the_harness_checks_code_make_its_run_folder_in_check_runs(env, cred_home, tmp_path):
+    """`ttp checks` makes its own run folder under the project's state/check-runs, also for a task with no
+    worktree; that is no write outside the worktree when the checks entry does it through the ttp package, and a
+    run's own inline code is still refused there."""
+    from ttp import checkdirs, project, pyaudit, remotecheck
+    state = tmp_path / "proj" / "state"
+    cred_home.run = state / "runs" / "r1"
+    cred_home.run.mkdir(parents=True)
+    e = {**_pa_env(cred_home, glm=True), "TTP_HOME": str(project.HOME_DIR), "TTP_RUN_DIR": str(cred_home.run)}
+    made = state / checkdirs.FOLDER / "abc" / checkdirs.SCRATCH
+    (state / checkdirs.FOLDER).mkdir()
+    body = f"""from ttp import checkdirs
+checkdirs.writable({str(made)!r}, create=True)
+assert os.path.isdir({str(made)!r})"""
+    shim = tmp_path / "boot" / "ttp"   # the entry's `main` is a stand-in; the write is the real package's
+    shim.mkdir(parents=True)
+    init = str(RUNTIME / "ttp" / "__init__.py")
+    (shim / "__init__.py").write_text(f"exec(compile(open({init!r}).read(), {init!r}, 'exec'))\n"
+                                      f"__path__ = [{str(shim)!r}, {str(RUNTIME / 'ttp')!r}]\n")
+    real = str(RUNTIME / "ttp" / "remotecheck.py")
+    (shim / "remotecheck.py").write_text(f"exec(compile(open({real!r}).read(), {real!r}, 'exec'))\n"
+                                         "def main(args):\n    " + body.replace("\n", "\n    ") + "\n    return 0\n")
+    r = subprocess.run([sys.executable, "-c", remotecheck._BOOT, str(shim.parent)], env=e, cwd=cred_home.work,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and "tt-project guard" not in r.stderr, r.stderr[-1500:]
+    for code in (f"import os; os.makedirs({str(state / checkdirs.FOLDER / 'xyz')!r})",
+                 f"open({str(state / checkdirs.FOLDER / 'f')!r}, 'w')",
+                 f"open({str(state / 'runs' / 'f')!r}, 'w')"):
+        r = _pa_run(e, code, cred_home.work)
+        assert r.returncode != 0 and "writes outside its worktree" in r.stderr, (code, r.stderr[-800:])
+
+
 def test_pyaudit_glm_run_an_aliased_replace_outside_its_roots_stays_a_write(env, cred_home):
     """The judge reads a rename as it runs, not the code's words: os.replace or Path.replace under another name
     onto a file outside the worktree is still refused (a replayed run's `.replace(` stays judged at run time)."""

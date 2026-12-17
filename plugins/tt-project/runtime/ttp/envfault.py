@@ -506,7 +506,7 @@ def open_faults(p) -> dict:
         v = p.db.kv(KV, {}) or {}
     except Exception:
         return {}
-    return {k: f for k, f in v.items() if isinstance(f, dict)} if isinstance(v, dict) else {}
+    return {k: {**f, "sig": k} for k, f in v.items() if isinstance(f, dict)} if isinstance(v, dict) else {}
 
 
 def _still(f: dict) -> dict | None:

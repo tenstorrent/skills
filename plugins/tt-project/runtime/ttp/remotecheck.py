@@ -65,6 +65,7 @@ STOP_RC = 143
 FAULT_TEXT_MAX = 300
 GUARD_REFUSED = "the run's guard refused a command before it started"
 HARNESS_FAULT = "the checks' own spill code failed"
+GUARD_WORDS = "tt-project guard:"   # how the run's write guard starts the refusal it raises
 # A failure line of a timing-sensitive test (a timeout, a deadline, an elapsed-time assert): such a failure on
 # a host whose CPU demand is near its cores at the end of the run is the host's load, not the change (_fault).
 TIMING = re.compile(r"Timeout(Error|Expired)?\b|timed out|took too long|too slow|deadline exceeded|\belapsed\b",
@@ -356,6 +357,19 @@ def said_why(text: str, host: str) -> str:
         if sep:
             why = re.split(r"\. (?:This is the host|Not the host)", rest, maxsplit=1)[0].strip()[:400]
     return why
+
+
+def local_why(text: str, host: str) -> str:
+    """The reason of the last fault of `host` that `text` names when it is this run's own (its guard refused a
+    local step, or the spill code failed here): never the host's, so no environment fault records it; else ""."""
+    why = said_why(text, host)
+    return why if why.startswith((GUARD_REFUSED, HARNESS_FAULT)) else ""
+
+
+def local_line(host: str, why: str) -> str:
+    """What a run is told when its own fault (local_why) stopped its check on `host`."""
+    return (f"{why} on check host {host}: a fault of this run's own environment, not the host or the change; "
+            "nothing is recorded against the host. Fix it in this run and run the checks again")
 
 
 _TOLD: dict = {}   # what this run has said once (its priority line)
@@ -694,7 +708,7 @@ def guarded_tmp() -> str:
 
 
 def _harness_fault(host: str, e: Exception) -> int:
-    if isinstance(e, PermissionError) and str(e).startswith("tt-project guard:"):
+    if GUARD_WORDS in str(e):   # a guard refusal, also one a local OSError quotes (a run folder it could not make)
         return _fault(host, f"{GUARD_REFUSED}: {(str(e).strip().splitlines() or [''])[0][:FAULT_TEXT_MAX]}")
     return _fault(host, f"{HARNESS_FAULT} ({type(e).__name__}: {str(e)[:FAULT_TEXT_MAX]})")
 

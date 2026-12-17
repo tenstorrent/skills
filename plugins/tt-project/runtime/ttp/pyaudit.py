@@ -24,7 +24,7 @@ TAMPER = ("a run's inline Python may not get around the guard's run-time judge (
 def policy(env, cwd: str, run_dir: str, cfg: dict | None, zp: str) -> dict:
     """What the judge refuses and why: the protected paths (pathguard's, the judge's own files), the credential
     files (credguard's, the project's secrets) and, for a run on the GLM arm, its write roots (glmguard's)."""
-    from . import checkcap, credguard, glmguard, pathguard, project, remotecheck, sidefx
+    from . import checkcap, checkdirs, credguard, glmguard, pathguard, project, remotecheck, sidefx
     base = set(pathguard.roots(env, {}))
     roots = {r: (pathguard.WHY if r in base else pathguard.PROJECT_WHY).format(hit=r)
              for r in pathguard.roots(env, cfg)}
@@ -37,7 +37,9 @@ def policy(env, cwd: str, run_dir: str, cfg: dict | None, zp: str) -> dict:
     if glmguard.glm_run(env) is not None:
         slots = checkcap.slot_dir()   # the checks code's upload locks and spill-down marks (remotecheck, checkspill)
         write = glmguard._roots(cwd, run_dir, glmguard._scratch(run_dir, env), env)
-        pol["glm"] = {"run_dir": run_dir, "roots": write, "harness": [str(slots / "uploads"), str(slots / "spill-down")],
+        runs = Path(run_dir).parent.parent / checkdirs.FOLDER   # where `ttp checks` makes its own run folder, for any task
+        pol["glm"] = {"run_dir": run_dir, "roots": write,
+                      "harness": [str(slots / "uploads"), str(slots / "spill-down"), str(runs)],
                       "boot": remotecheck._BOOT,
                       "own": glmguard._own_roots(cwd, run_dir, env), "home": home, "task": str(env.get("TTP_TASK") or ""),
                       "harmless": list(sidefx.HARMLESS), "records": sorted(glmguard.RUN_RECORDS),

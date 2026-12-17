@@ -515,8 +515,9 @@ def hosts_of(cmds: list) -> dict[str, str]:
 def remote_fault(c: Any, rc: int | None, cwd: str | Path, said: str = "") -> dict | None:
     """The envfault record when remote check `c` exited remotecheck.FAULT_RC (ssh or the host failed).
     `said`: the check's output; a tree copy that timed out there marks the fault `staging`, which
-    clears only once a test copy works (remotecheck.staging_ok), not once ssh answers."""
-    if rc != remotecheck.FAULT_RC or not (h := remote_host(c)):
+    clears only once a test copy works (remotecheck.staging_ok), not once ssh answers. None when `said` shows
+    the run's own guard or spill code failed (remotecheck.local_why): that is the caller's error, not the host's."""
+    if rc != remotecheck.FAULT_RC or not (h := remote_host(c)) or remotecheck.local_why(said, h):
         return None
     f = remotecheck.fault(h, str(c), str(cwd), remotecheck.said_why(said, h))
     if f"{remotecheck.SIG}{h}: {remotecheck.STAGE_TIMED_OUT}" in said:
@@ -5625,6 +5626,9 @@ def _host_verdict(cmd: Any, rc: int, repo: Path, text: str, say: Callable[[str],
         # observation; _run_or_here sends the check to the next spill host (wrap_busy), as for a busy host.
         cmd.wrap_busy = "a device job needs the box"
         say(f"spill host {host}: the check gave way to a device job ({cmd.wrap_busy}); not a fault")
+        return BUSY
+    if rc == remotecheck.FAULT_RC and (host := remote_host(cmd)) and (why := remotecheck.local_why(text, host)):
+        say(f"{remotecheck.local_line(host, why)}; not pushing")
         return BUSY
     if fault := remote_fault(cmd, rc, repo, text):
         p = None

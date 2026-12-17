@@ -5963,7 +5963,7 @@ def _cmd_checks(a) -> None:
                 from . import remotecheck
                 slow = rc == remotecheck.FAULT_RC and not env_why and remotecheck.COPY_TIMEOUT in ran_out
                 local_why = remotecheck.said_why(ran_out, spilled.host) if rc == remotecheck.FAULT_RC else ""
-                local_fault = local_why.startswith((remotecheck.GUARD_REFUSED, remotecheck.HARNESS_FAULT))
+                local_fault = bool(remotecheck.local_why(ran_out, spilled.host))
                 local_what = (remotecheck.GUARD_REFUSED if local_why.startswith(remotecheck.GUARD_REFUSED)
                               else remotecheck.HARNESS_FAULT)
                 gave_way = rc == remotecheck.FAULT_RC and remotecheck.yielded(ran_out, spilled.host)   # to a device job: busy, not a fault
@@ -6131,6 +6131,15 @@ def _cmd_checks(a) -> None:
             sys.exit(UPGRADE_BUSY)
         # A check host ssh could not reach (or that could not take the tree) is the environment, as a
         # missing runner is: wait for it, counting nothing against the change (envfault).
+        if not passed and rc == remotecheck.FAULT_RC and (host := push.remote_host(failed)) \
+                and (why := remotecheck.local_why(_log_since(out, log, check_start), host)):
+            said = remotecheck.local_line(host, why)
+            out.write(f"ttp checks: {said}\n")
+            write_json(Path(run_dir) / rec_file, {"head": head, "worktree": top, "passed": False,
+                                                             "commands": todo, "skipped": skipped, "ts": time.time(),
+                                                             "purpose": purpose, "infra_fault": "local-fault"})
+            print(f"ttp checks: {said}", file=sys.stderr)
+            sys.exit(UPGRADE_BUSY)
         if not passed and (fault := push.remote_fault(failed, rc, top, _log_since(out, log, check_start))):
             envfault.record(p, fault, os.environ.get("TTP_TASK"))
             envfault.write_marker(run_dir, fault)

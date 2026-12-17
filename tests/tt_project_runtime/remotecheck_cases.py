@@ -8331,6 +8331,33 @@ def test_a_spill_harness_fault_is_never_the_hosts_or_the_changes_test_failure(
     assert cli._spill_fail_verdict(*head, remotecheck.FAULT_RC, *tail, str(log), 0, str(repo), cfg_p) == []
 
 
+def test_a_guard_refusal_of_the_calling_run_is_never_recorded_as_a_check_hosts_environment_fault(
+        env, tmp_path, monkeypatch, capsys):
+    """The run's own write guard refusing a local step (here the check run folder, quoted inside an OSError) is
+    that run's error: the spilled check is BUSY with a message for the caller, no host fault, observation or
+    open signature, and no host strike. The same exit 75 for an ssh failure is still the host's."""
+    from ttp import envfault, push, remotecheck
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    refusal = ("TTP_RUN_DIR directory unavailable or unsafe: /state/check-runs/id/checks-tmp: tt-project guard: "
+               "it writes outside its worktree: /state")
+    assert remotecheck._harness_fault("check-host-a", OSError(refusal)) == remotecheck.FAULT_RC
+    guard = capsys.readouterr().out
+    assert remotecheck.GUARD_REFUSED in guard and "tt-project guard: it writes outside" in guard, guard
+    crash = _fault_line("check-host-a", f"{remotecheck.HARNESS_FAULT} (OSError: local scratch is gone)")
+    for text in (guard, crash):
+        assert remotecheck.local_why(text, "check-host-a"), text
+        assert not remotecheck.local_why(text, "check-host-b"), "another host's line is not this one's"
+        assert push.remote_fault(_spilled_cmd(), remotecheck.FAULT_RC, repo, text) is None, text
+        cmd, said = _spilled_cmd(), []
+        assert push._host_verdict(cmd, remotecheck.FAULT_RC, repo, text, said.append) == push.BUSY
+        assert said and "not the host or the change" in said[0] and "nothing is recorded against the host" in said[0], said
+    assert envfault.open_faults(p) == {}, "no environment fault for a host that was fine"
+    assert p.db.q("SELECT id FROM events") == [], "nobody is woken for the run's own error"
+    ssh = _fault_line("check-host-a", "ssh exit 255: Permission denied (publickey).")
+    assert not remotecheck.local_why(ssh, "check-host-a")
+    assert push.remote_fault(_spilled_cmd(), remotecheck.FAULT_RC, repo, ssh)["host"] == "check-host-a"
+
+
 def test_a_cleanup_exception_after_a_remote_pass_is_a_local_harness_fault(
         tmp_path, monkeypatch, capsys):
     """A local cleanup error after a remote pass is a harness fault, not a remote test verdict."""

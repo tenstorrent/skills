@@ -118,3 +118,14 @@ def test_env_fault_observation_honours_an_observation_mute_on_its_signature(env)
     assert envfault.record(p, {"sig": "env:check-host:box-b", "kind": "host", "host": "box-b", "cmd": "x"})
     assert [r["status"] for r in p.db.q("SELECT status FROM events WHERE fingerprint LIKE 'env:check-host:box-b:%'")] \
         == ["queued"]
+
+
+def test_an_open_fault_carries_its_signature_so_no_listing_says_none(env):
+    """A stored record is keyed by its signature, so what open_faults and recheck return carries it too: the
+    `ttp checks --env-ok` listing names the fault instead of 'environment fault None'."""
+    from ttp import envfault
+    p = make(env)
+    assert envfault.record(p, {"sig": "env:check-host:box-a", "kind": "host", "host": "box-a", "cmd": "x"})
+    opened = envfault.open_faults(p)
+    assert set(opened) == {"env:check-host:box-a"} and opened["env:check-host:box-a"]["sig"] == "env:check-host:box-a"
+    assert "None" not in envfault.line(opened["env:check-host:box-a"]), envfault.line(opened["env:check-host:box-a"])
