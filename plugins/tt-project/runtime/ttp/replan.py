@@ -26,6 +26,7 @@ PLAN_FIELDS = ("priority", "resources", "depends_on", "status", "spec")
 PLAN_COLS = {"priority": "priority", "resources": "labels", "depends_on": "depends_on", "status": "status",
              "spec": "spec"}   # the task column each plan field lands in (resources ride in labels)
 JUSTIFY_MIN_WORDS = 3
+BARE_MOVES_MAX = 2   # a missed due may move this often with no plan change and no user message; the next is refused
 KEPT = 20   # misses and moves kept per obligation
 REPLAN_TEXT = ("\nMissed twice: re-plan now (a new split, route or owner: task_add naming it, or task_update of its "
                "owner) or tell its chat honestly what is true, with any time from Expected finish's measured medians "
@@ -55,6 +56,12 @@ def note_move(pr: dict, to: float, now: float, plan: str | None, user: int | Non
     moves.append({"at": now, "from": float(pr["due"]), "to": float(to), "missed": missed(pr, now),
                   "plan": plan, "user": user, "via": via})
     del moves[:-KEPT]
+
+
+def bare_moves(pr: dict) -> int:
+    """How many times promise record `pr`'s missed due was moved by a due move with no plan change or user message."""
+    return sum(1 for m in pr.get("moves") or [] if m.get("via") == "due" and m.get("missed")
+               and not m.get("plan") and m.get("user") is None)
 
 
 def refusal(o: dict, due_text: str) -> str:

@@ -222,14 +222,15 @@ def test_replan_user_asked_move_needs_a_newer_message_in_its_chat(env, monkeypat
 
 def test_replan_same_value_task_update_is_no_plan_change(env, monkeypatch):
     """A task_update setting an owner's field to the value it already has changes no plan: the missed move
-    is a bare one (no plan); a real change in the same field is its plan."""
+    is a bare one (no plan, a third is refused); a real change in the same field is its plan."""
     from ttp import coordinator as coord
     p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
     spec = p.db.task(tid)["spec"]
     for n, same in enumerate(({"priority": 2}, {"spec": spec}, {"priority": 2, "spec": spec})):
         monkeypatch.setattr(time, "time", lambda n=n: late + 7200 * n)
-        assert coord.apply(p, [{"type": "task_update", "id": tid, **same},
-                               {"type": "obligation", "key": oid, "due": late + 7200 * n + 3600}]) == []
+        out = coord.apply(p, [{"type": "task_update", "id": tid, **same},
+                              {"type": "obligation", "key": oid, "due": late + 7200 * n + 3600}])
+        assert bool(out) == (n == 2), out
         assert ob.get(p.db, oid)["promise"]["moves"][-1]["plan"] is None, same
     monkeypatch.setattr(time, "time", lambda: late + 7200 * 3)
     assert coord.apply(p, [{"type": "task_update", "id": tid, "priority": 1},
@@ -273,3 +274,74 @@ def test_replan_a_review_task_add_earlier_in_the_batch_keeps_the_batch_start_tim
         assert not any("TypeError" in n for n in out), out
         assert p.db.one("SELECT id FROM tasks WHERE title=?", (f"review the merge for #{owner}",))
     assert {tid, other} <= {int(t) for t in ob.get(p.db, oid)["owners"]}
+
+
+def test_replan_a_deliverable_item_clears_only_on_a_step_that_moves_it(env):
+    """A reply, notify, noop, bare due move, new time or reopen only talks; an owner woken or re-planned, an
+    owner attached, a receipt or a drop with why acts. Other must-act kinds keep their rules."""
+    from ttp import mustact, obligations as ob
+    it = {"key": "o9", "chat": "c1", "tasks": [7], "kind": ob.PROMISE_KIND}
+    for talk in ({"type": "reply", "chat": "c1", "text": "on it"}, {"type": "notify", "text": "o9 late"},
+                 {"type": "noop", "why": "o9 is fine"}, {"type": "obligation", "key": "o9", "due": 5},
+                 {"type": "obligation", "key": "o9", "justify": "moved the run"},
+                 {"type": "obligation", "key": "o9", "why": "reopen: filed by mistake"},
+                 {"type": "task_update", "id": 7, "text": "o9: still late"}):
+        assert not mustact.acted(it, [talk], {0}), talk
+    for step in ({"type": "task_update", "id": 7, "wake_now": True}, {"type": "task_update", "id": 7, "priority": 1},
+                 {"type": "task_add", "title": "split", "spec": "part of o9"},
+                 {"type": "obligation", "key": "o9", "owners": [8]},
+                 {"type": "obligation", "key": "o9", "evidence": "merged"},
+                 {"type": "obligation", "key": "o9", "why": "no longer wanted"}):
+        assert mustact.acted(it, [step], {0}), step
+    assert mustact.acted(it, [{"type": "obligation", "key": "o9", "due": 5}, {"type": "task_update", "id": 7, "wake_now": True}], {0, 1})
+    claim = {**it, "kind": ob.CLAIM_KIND}
+    assert mustact.acted(claim, [{"type": "reply", "chat": "c1", "text": "on it"}], {0})
+
+
+def test_replan_a_reply_only_turn_leaves_an_overdue_item_open_and_rewakes_it_once(env, monkeypatch):
+    from ttp import coordinator as coord, mustact
+    p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
+    ob.check(p, late)
+    (ev,) = p.db.q("SELECT * FROM events WHERE kind=?", (ob.PROMISE_KIND,))
+    mustact.settle(p, [ev["id"]], [{"type": "reply", "chat": "c1", "text": "working on it"}], {0}, late)
+    assert len(p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,))) == 1
+    mustact.settle(p, [ev["id"]], [{"type": "reply", "chat": "c1", "text": "still on it"}], {0}, late + 60)
+    assert len(p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,))) == 1   # once per state
+    p2, ob2, oid2, tid2, _, late2 = _rp_setup(env, monkeypatch)
+    ob2.check(p2, late2)
+    (ev2,) = p2.db.q("SELECT * FROM events WHERE kind=?", (ob2.PROMISE_KIND,))
+    mustact.settle(p2, [ev2["id"]], [{"type": "task_update", "id": tid2, "wake_now": True}], {0}, late2)
+    assert not p2.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,))
+
+
+def test_replan_an_unowned_order_stays_listed_after_a_reply(env):
+    """The daemon's no-owner line clears on an owner or a close, not on a reply in the order's chat."""
+    from ttp import mustact, obligations as ob
+    p = make(env)
+    now = time.time()
+    mid = p.db.x("INSERT INTO messages(ts,direction,kind,text,handled,chat) VALUES(?,?,?,?,?,?)",
+                 (now - 3600, "in", "user", "do the thing", 1, "c1"))
+    ob.add_order(p, "do the thing", mid, [])
+    assert mustact._unowned(p.db, now)
+    p.db.x("INSERT INTO messages(ts,direction,kind,text,handled,chat) VALUES(?,?,?,?,?,?)",
+           (now - 60, "out", "reply", "on it", 1, "c1"))
+    assert mustact._unowned(p.db, now)
+
+
+def test_replan_a_third_bare_due_move_is_refused_unless_the_batch_changes_the_plan(env, monkeypatch):
+    from ttp import coordinator as coord, replan
+    p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
+    t = late
+    for _ in range(replan.BARE_MOVES_MAX):
+        t += 3600
+        monkeypatch.setattr(time, "time", lambda t=t: t)
+        assert coord.apply(p, [{"type": "obligation", "key": oid, "due": t - 60}]) == []
+    assert replan.bare_moves(ob.get(p.db, oid)["promise"]) == replan.BARE_MOVES_MAX
+    t += 3600
+    monkeypatch.setattr(time, "time", lambda: t)
+    out = coord.apply(p, [{"type": "obligation", "key": oid, "due": t + 3600}])
+    assert out and "a third is refused" in " ".join(map(str, out)), out
+    assert ob.get(p.db, oid)["promise"]["due"] < t
+    assert coord.apply(p, [{"type": "task_update", "id": tid, "priority": 1},
+                           {"type": "obligation", "key": oid, "due": t + 3600}]) == []
+    assert ob.get(p.db, oid)["promise"]["due"] == t + 3600

@@ -22,7 +22,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import obligations
+from . import obligations, replan
 from .util import as_int
 
 REWAKE_KIND = "must_act_rewake"
@@ -34,6 +34,8 @@ LIVE_CONT_KIND = "live_continue_unqueued"   # unstarted.live_continues: a live o
 OWN_SUITE_KIND = "own_suite_long"   # ownsuite.KIND: a code task's own detached pytest run past 30 min
 KINDS = (*obligations.MUST_ACT_KINDS, REWAKE_KIND, QUEUE_KIND, URGENT_MSG_KIND, MISSING_KIND, STALE_GATE_KIND,
          LIVE_CONT_KIND, OWN_SUITE_KIND)
+DELIVERABLE_KINDS = (obligations.PROMISE_KIND, obligations.ORDER_KIND, obligations.ORDER_LATE_KIND)
+STEP_FIELDS = (*replan.PLAN_FIELDS, "wake_now", "replace")   # what a task_update changes for its owner to count as a step
 KV = "must_act"                 # {"told": {fingerprint: at}}: the model-free updates already posted
 TOLD_KEPT = 200
 SECTION = "Must act now"
@@ -83,13 +85,9 @@ def _unowned(db, now: float) -> list[str]:
         m = db.one("SELECT ts, chat FROM messages WHERE id=?", (int(pr["order"]),))
         if not m or now - float(m["ts"]) < UNOWNED_S:
             continue
-        chat = obligations._chat(pr.get("chat") or m["chat"])
-        if db.one("SELECT id FROM messages WHERE direction='out' AND kind='reply' AND id>? "
-                  "AND (chat IS NULL OR ?='all' OR chat=?) LIMIT 1", (int(pr["order"]), chat, chat)):
-            continue
         out.append(f"- {o['id']}: user msg #{pr['order']} ({pr.get('class') or 'order'}) has no owner task "
                    f"{int((now - float(m['ts'])) // 60)} min after it: attach one (`obligation` with key {o['id']} "
-                   f"and `owners`, or a task_add naming {o['id']}) or reply in its chat")
+                   f"and `owners`, or a task_add naming {o['id']}), or drop it with why")
     return out
 
 
@@ -119,8 +117,8 @@ def _read_unowned(db, now: float, opened: list) -> list[str]:
 
 
 def unowned(db, now: float | None = None) -> list[str]:
-    """One line per open order with no owner task UNOWNED_S after its message and no reply to its chat
-    since: it clears once an owner or a reply is recorded (the order_late event at its start_by stays).
+    """One line per open order with no owner task UNOWNED_S after its message: it clears once an owner is
+    attached or it is closed, never by a reply (the order_late event at its start_by stays).
     A slow database instead gives an explicit unread line, never a false all-clear."""
     from . import stepclock
     now = time.time() if now is None else now
@@ -197,7 +195,9 @@ def block(db, ids, now: float | None = None) -> str:
         return ""
     return (f"## {SECTION}\nEach item below is late or did not hold. Act on every one in this turn: re-order or start its "
             "work (task_add or task_update naming its key, or updating its owner), record or close it "
-            "(`obligation` with its key), or a noop whose `why` names its key and what is true. A chat reply "
+            "(`obligation` with its key), or a noop whose `why` names its key and what is true. A promise or "
+            "order is cleared only by a step that moves it (an owner attached or woken, a task change, a receipt, "
+            "a drop with why), never by a reply, notify, noop or a new time alone. A chat reply "
             "only for a result, an outage or a blocker only the user can clear: routine updates wait for the "
             "chat's digest. An item with no such action wakes you once more, then goes in its chat's digest.\n"
             + "\n".join(out))
@@ -207,8 +207,18 @@ def _names(text, key: str) -> bool:
     return bool(re.search(rf"(?<![\w./-]){re.escape(key)}(?![\w-]|\.\d)", str(text or "")))
 
 
+def _obligation_step(a: dict) -> bool:
+    """Whether `obligation` action `a` moves its deliverable: an owner attached, a receipt or a drop with why;
+    a new time, a justify or a reopen alone does not."""
+    why = str(a.get("why") or "").strip()
+    return bool(a.get("owners") or str(a.get("evidence") or "").strip()
+                or (why and not why.lower().startswith("reopen:")))
+
+
 def acted(it: dict, actions: list, applied) -> str | None:
-    """How an applied action of the turn acted on must-act item `it`; None when none did."""
+    """How an applied action of the turn acted on must-act item `it`; None when none did. For a deliverable
+    (DELIVERABLE_KINDS) only a step that moves it counts: a reply, notify, noop or bare due move only talks."""
+    deliverable = it.get("kind") in DELIVERABLE_KINDS
     key, chat, owners = it["key"], obligations._chat(it.get("chat")), set(it.get("tasks") or [])
     queue = it.get("kind") in (QUEUE_KIND, MISSING_KIND, STALE_GATE_KIND, OWN_SUITE_KIND)   # the fix is a setting change or naming the rule
     for i in sorted(applied or ()):
@@ -216,6 +226,9 @@ def acted(it: dict, actions: list, applied) -> str | None:
         if not isinstance(a, dict):
             continue
         t = a.get("type")
+        if deliverable and (t in ("reply", "notify", "noop") or t == "obligation" and not _obligation_step(a)
+                            or t == "task_update" and not any(a.get(f) not in (None, "") for f in STEP_FIELDS)):
+            continue
         if t in ("task_add", "task_update"):
             if any(_names(v, key) for v in a.values() if isinstance(v, str)):
                 return f"{t} names {key}"

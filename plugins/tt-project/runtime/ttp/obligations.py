@@ -3238,6 +3238,9 @@ def set_due(p, oid: str, due, now: float | None = None, plan: str | None = None,
         pr = o["promise"]
         late = replan.missed(pr, now)
         bare = late and not plan and user is None
+        if bare and replan.bare_moves(pr) >= replan.BARE_MOVES_MAX:
+            raise ValueError(f"{replan.BARE_MOVES_MAX} moves of {oid} without a plan change already: a third is "
+                             f"refused. " + replan.refusal(o, timefmt.long(pr["due"], p)))
         was = timefmt.long(pr["due"], p)
         if late:
             replan.note_miss(pr, now)
