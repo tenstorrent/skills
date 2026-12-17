@@ -1526,7 +1526,6 @@ def test_bridge_box_cleanup_ends_only_this_computers_tagged_session(tmp_path):
     import os
     import shlex
     import subprocess
-    import time
     from ttp import bridge_relay
     tag = "ttp-bridge-tag=aaaaaaaaaaaa/box-a/auto/"
 
@@ -1538,7 +1537,8 @@ def test_bridge_box_cleanup_ends_only_this_computers_tagged_session(tmp_path):
     other = session("sh -c ': ttp-bridge-tag=bbbbbbbbbbbb/box-a/auto/0002; sleep 300; :'")   # another computer
     procs = [stale, login, other]
     try:
-        time.sleep(0.5)
+        for p in procs:
+            _sshd_up(p, child=True)
         bin_ = tmp_path / "bin"
         bin_.mkdir()
         rows = [(2301, stale.pid), (2302, login.pid), (2303, other.pid), (2304, 1), (2309, stale.pid)]
@@ -2292,47 +2292,37 @@ def test_bridge_box_cleanup_reads_session_records_and_spares_reused_pids(tmp_pat
     # nothing), so only its record finds it. A record whose pids are all dead is dropped; a record
     # naming a live pid (another program, another account, our own sshd) stays, and its processes
     # are left alone; another computer's record stays.
-    import os
     import shlex
     import subprocess
-    import time
-    from ttp import bridge_relay
     tag = "ttp-bridge-tag=aaaaaaaaaaaa/box-a/auto/"
-    stale = subprocess.Popen(["bash", "-c", 'exec -a "sshd: u@notty" bash -c ' + shlex.quote(
-        f"sh -c ': {tag}0001; sleep 300; :' & wait")])
+    stale = _sshd_up(subprocess.Popen(["bash", "-c", 'exec -a "sshd: u@notty" bash -c ' + shlex.quote(
+        f"sh -c ': {tag}0001; sleep 300; :' & wait")]), child=True)
     reused = subprocess.Popen(["sleep", "300"])
+    other = _fake_sshd()
     dead = subprocess.Popen(["true"])
     dead.wait()
     try:
-        time.sleep(0.5)
         recs = tmp_path / "cache" / "tt-project"
         recs.mkdir(parents=True)
         mine = "bridge-aaaaaaaaaaaa+box-a+auto+"
         for sid, pids in (("0001", f"{stale.pid} {stale.pid + 1}"), ("0002", f"{reused.pid} {reused.pid}"),
-                          ("0003", "1 2"), ("0004", f"{dead.pid} {dead.pid}")):
+                          ("0003", f"{other.pid} {other.pid}"), ("0004", f"{dead.pid} {dead.pid}")):
             (recs / f"{mine}{sid}.pid").write_text(pids + "\n")
         (recs / "bridge-bbbbbbbbbbbb+box-a+auto+0005.pid").write_text(f"{stale.pid} 1\n")
-        bin_ = tmp_path / "bin"
-        bin_.mkdir()
-        (bin_ / "ss").write_text("#!/bin/sh\nexit 0\n")
-        (bin_ / "ss").chmod(0o755)
-        env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", XDG_CACHE_HOME=str(tmp_path / "cache"))
-        r = subprocess.run(["sh", "-c", bridge_relay.CLEANUP, "x", tag, mine, "", "0", "2301"],
-                           capture_output=True, text=True, env=env, timeout=30)
-        out = r.stdout.splitlines()
+        out = _box_cleanup(tmp_path, [], other=other.pid)
         assert [ln.split()[:3] for ln in out if ln.startswith("ended")] == [["ended", "rec", str(stale.pid)]]
         assert f"kept rec {reused.pid} not an sshd session" in out
-        assert "kept rec 1 another account" in out or os.getuid() == 0
+        assert f"kept rec {other.pid} another account" in out
         assert not any(f" {dead.pid} " in f" {ln} " for ln in out)
         mine_left = sorted(f.name for f in recs.iterdir() if f.name.startswith("bridge-aaaaaaaaaaaa"))
         # 0001: its sshd was live when read, the next cleanup or session drops it; 0002/0003 name a
-        # live pid (a reused one, pid 1); 0004's pids are all dead: dropped.
+        # live pid (a reused one, another account's); 0004's pids are all dead: dropped.
         assert mine_left == ["bridge-aaaaaaaaaaaa+box-a+auto+0001.pid", "bridge-aaaaaaaaaaaa+box-a+auto+0002.pid",
                              "bridge-aaaaaaaaaaaa+box-a+auto+0003.pid"]
         stale.wait(timeout=10)
-        assert reused.poll() is None
+        assert reused.poll() is None and other.poll() is None
     finally:
-        for p in (stale, reused):
+        for p in (stale, reused, other):
             if p.poll() is None:
                 p.kill()
                 p.wait()
@@ -2409,26 +2399,25 @@ def test_bridge_box_cleanup_spares_a_record_naming_a_reused_pid_another_account_
     # Records the cleanup must not act on: a start time that is not the process's (its pid was reused
     # by another sshd), another account's process, and another agent's or computer's record that names
     # a live sshd with its right start time. Nothing is ended and those processes keep running.
-    import os
-    reused, other_agent = _fake_sshd(), _fake_sshd()
+    reused, other_agent, other_account = _fake_sshd(), _fake_sshd(), _fake_sshd()
     try:
         recs = tmp_path / "cache" / "tt-project"
         recs.mkdir(parents=True)
         mine = "bridge-aaaaaaaaaaaa+box-a+auto+"
         (recs / f"{mine}0001.pid").write_text(f"{reused.pid} {reused.pid + 1} {int(_start_time(reused.pid)) + 1}\n")
-        (recs / f"{mine}0002.pid").write_text(f"1 2 {_start_time(1)}\n")
+        (recs / f"{mine}0002.pid").write_text(f"{other_account.pid} {other_account.pid} {_start_time(other_account.pid)}\n")
         for name in ("bridge-aaaaaaaaaaaa+box-a+other+0003.pid", "bridge-bbbbbbbbbbbb+box-a+auto+0004.pid"):
             (recs / name).write_text(f"{other_agent.pid} {other_agent.pid + 1} {_start_time(other_agent.pid)}\n")
-        out = _box_cleanup(tmp_path, [(2301, "-", 0)])
+        out = _box_cleanup(tmp_path, [(2301, "-", 0)], other=other_account.pid)
         assert not [ln for ln in out if ln.startswith("ended")]
         assert f"kept rec {reused.pid} a reused pid" in out
-        assert "kept rec 1 another account" in out or os.getuid() == 0
+        assert f"kept rec {other_account.pid} another account" in out
         assert not any(f" {other_agent.pid} " in f" {ln} " for ln in out)
         assert "held 2301 ?" in out
-        assert reused.poll() is None and other_agent.poll() is None
+        assert reused.poll() is None and other_agent.poll() is None and other_account.poll() is None
         assert len(list(recs.iterdir())) == 4
     finally:
-        for p in (reused, other_agent):
+        for p in (reused, other_agent, other_account):
             p.kill()
             p.wait()
 
@@ -2449,6 +2438,21 @@ def _start_time(pid):
         return f.read().rsplit(") ", 1)[1].split()[19]
 
 
+def _sshd_up(proc, child=False):
+    """proc once it runs under its sshd name (its exec done) and, with child, has started its session command."""
+    import subprocess
+
+    def up():
+        try:
+            name = Path(f"/proc/{proc.pid}/cmdline").read_bytes()
+        except OSError:
+            return False
+        return name.startswith(b"sshd") and (not child or bool(subprocess.run(
+            ["pgrep", "-P", str(proc.pid)], capture_output=True).stdout.strip()))
+    assert _wait_for(up), f"pid {proc.pid} never came up as an sshd session"
+    return proc
+
+
 def _fake_sshd(ignore_term=False):
     """A process named like an sshd session with no child (its session command already ended)."""
     import shlex
@@ -2456,12 +2460,15 @@ def _fake_sshd(ignore_term=False):
     import sys
     code = ("import signal, time; " + ("signal.signal(signal.SIGTERM, signal.SIG_IGN); " if ignore_term else "")
             + "time.sleep(300)")
-    return subprocess.Popen(["bash", "-c", f'exec -a "sshd: u@notty" {shlex.quote(sys.executable)} -c {shlex.quote(code)}'])
+    return _sshd_up(subprocess.Popen(
+        ["bash", "-c", f'exec -a "sshd: u@notty" {shlex.quote(sys.executable)} -c {shlex.quote(code)}']))
 
 
-def _box_cleanup(tmp_path, rows, link_pid=None, agent_rc=2, ports=("2301",)):
+def _box_cleanup(tmp_path, rows, link_pid=None, agent_rc=2, ports=("2301",), other=None):
     """Run the box cleanup with a fake ss (rows), a fake ssh-add (agent_rc) and, when link_pid is set,
-    an agent link under a scratch HOME pointing at a live socket named agent.<link_pid>. Its stdout lines."""
+    an agent link under a scratch HOME pointing at a live socket named agent.<link_pid>. With other, a
+    `ps` that shows that pid under another account (one uid above ours), whether or not this host shows
+    other accounts' processes at all. Its stdout lines."""
     import os
     import shutil
     import socket
@@ -2473,6 +2480,11 @@ def _box_cleanup(tmp_path, rows, link_pid=None, agent_rc=2, ports=("2301",)):
     (tmp_path / "rows").write_text("".join(f"{port} {pid} {vis}\n" for port, pid, vis in rows))
     (bin_ / "ss").write_text(_FAKE_SS.replace("ROWS", str(tmp_path / "rows")))
     (bin_ / "ssh-add").write_text(f"#!/bin/sh\necho agent >&2\nexit {agent_rc}\n")
+    (bin_ / "ps").unlink(missing_ok=True)
+    if other is not None:
+        (bin_ / "ps").write_text(f'#!/bin/sh\ncase " $* " in *" uid= -p {other} "*) echo {os.getuid() + 1}; exit 0;; esac\n'
+                                 f'exec {shutil.which("ps")} "$@"\n')
+        (bin_ / "ps").chmod(0o755)
     for f in ("ss", "ssh-add"):
         (bin_ / f).chmod(0o755)
     home, sockdir, srv = tmp_path / "home", tempfile.mkdtemp(prefix="ttb"), None   # a short path: sockets fit
@@ -2499,10 +2511,8 @@ def test_bridge_box_cleanup_ends_the_session_its_stale_agent_link_names(tmp_path
     # cells: link-cleanup
     # The stale session's sshd is non-dumpable: ss lists its port with no pid, and it left no record.
     # The agent link still points at agent.<its pid>, whose agent no longer answers: that finds it.
-    import time
     stale = _fake_sshd()
     try:
-        time.sleep(0.5)
         out = _box_cleanup(tmp_path, [(2301, stale.pid, 0)], link_pid=stale.pid, agent_rc=2)
         assert [ln.split()[:3] for ln in out if ln.startswith("ended")] == [["ended", "link", str(stale.pid)]]
         assert not [ln for ln in out if ln.startswith("held")]   # the port is free again
@@ -2518,10 +2528,8 @@ def test_bridge_box_cleanup_ends_a_childless_port_owner_and_kills_it_while_the_p
     # ss shows the pid on the port; the session's command already ended (no child), and it ignores
     # SIGTERM, so the port is still held after the grace: SIGKILL follows and the port is free.
     import signal
-    import time
     stale = _fake_sshd(ignore_term=True)
     try:
-        time.sleep(0.5)
         out = _box_cleanup(tmp_path, [(2301, stale.pid, 1)])
         assert [ln.split()[:3] for ln in out if ln.startswith("ended")] == [["ended", "2301", str(stale.pid)]]
         assert not [ln for ln in out if ln.startswith("held")]
@@ -2535,29 +2543,19 @@ def test_bridge_box_cleanup_ends_a_childless_port_owner_and_kills_it_while_the_p
 def test_bridge_box_cleanup_refuses_live_agents_other_accounts_its_own_session_and_portless_pids(tmp_path):
     # cells: link-refusals, held-reported
     import os
-    import subprocess
-    import time
     live = _fake_sshd()      # the link's agent answers: another computer's live session, say
     bystander = _fake_sshd()   # an sshd of this account that neither holds a port nor is linked
+    other = _fake_sshd()       # another account's sshd, whose agent link no longer answers
     try:
-        time.sleep(0.5)
         out = _box_cleanup(tmp_path, [(2301, live.pid, 0)], link_pid=live.pid, agent_rc=0)
         assert f"kept link {live.pid} its agent answers" in out and "held 2301 ?" in out
         assert not [ln for ln in out if ln.startswith("ended")] and live.poll() is None
         mine = _box_cleanup(tmp_path, [], link_pid=os.getpid())   # an ancestor of the cleanup
         assert mine == [f"kept link {os.getpid()} the cleanup's own session"]
-        if os.getuid() != 0:
-            rows = [ln.split() for ln in subprocess.run(["ps", "-eo", "pid=,uid=,ppid="], capture_output=True,
-                                                         text=True).stdout.splitlines() if ln.strip()]
-            parent, up, p = {int(r[0]): int(r[2]) for r in rows}, set(), os.getpid()
-            while p > 1:
-                up.add(p)
-                p = parent.get(p, 0)
-            other = next(int(r[0]) for r in rows if int(r[1]) != os.getuid() and int(r[0]) > 1 and int(r[0]) not in up)
-            assert _box_cleanup(tmp_path, [], link_pid=other) == [f"kept link {other} another account"]
-        assert live.poll() is None and bystander.poll() is None
+        assert _box_cleanup(tmp_path, [], link_pid=other.pid, other=other.pid) == [f"kept link {other.pid} another account"]
+        assert live.poll() is None and bystander.poll() is None and other.poll() is None
     finally:
-        for p in (live, bystander):
+        for p in (live, bystander, other):
             if p.poll() is None:
                 p.kill()
                 p.wait()

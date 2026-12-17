@@ -697,20 +697,18 @@ def test_say_wait_shows_the_reply_to_the_message_just_sent_or_gives_up_after_its
     monkeypatch.setenv("TTP_CLIENT_HOST", "relay-host")
     m1, _, _ = _say_from_relay(p, capsys, "--", "first")
     chat = m1["chat"]
-    naps = []
 
-    def nap(s):   # the coordinator answers while the say waits
-        naps.append(s)
-        if len(naps) == 2:
+    def answer(n):   # the coordinator answers while the say waits, after its second poll
+        if n == 2:
             p.db.post("out", "answer to second", chat=chat, kind="reply")
-    monkeypatch.setattr(cli.time, "sleep", nap)
+    _, naps = _fake_clock(cli, monkeypatch, on_nap=answer, frozen=True)
     m2, out, _ = _say_from_relay(p, capsys, "--wait", "30", "--", "second")
     assert "answer to second" in out and out.index(f"sent (#{m2['id']})") < out.index("answer to second")
     assert len(naps) == 2 and "no reply within" not in out
     reply = p.db.one("SELECT MAX(id) n FROM messages WHERE direction='out'")["n"]
     assert p.db.one("SELECT last_read FROM chats WHERE id=?", (chat,))["last_read"] == reply
     # No reply in time: it says so, and the next say shows the reply.
-    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    _fake_clock(cli, monkeypatch, frozen=True)
     _, out, _ = _say_from_relay(p, capsys, "--wait", "0.01", "--", "third")
     assert "no reply within 0.01 s" in out
     for bad in ("nan", "-5"):   # never an endless or negative wait
