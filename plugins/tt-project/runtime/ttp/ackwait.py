@@ -107,9 +107,10 @@ _DECISION_RE = re.compile(r"\b(?:revert(?:s|ed|ing)?|roll(?:ed|ing)? (?:\w+ )?ba
                           r"(?:not|no longer) (?:\w+ )?pursu(?:e|ing))\b|"
                           r"n['’]t (?:\w+ )?pursu(?:e|ing)\b", re.I)
 # a decision that waits on more: "we will revert after the full sweep", "drop it if the sweep confirms"
-_CONDITION_RE = re.compile(r"\b(?:after|if|when|unless|until|once)\b", re.I)
-# where a sentence's clauses meet: "Regressed 12%, so we will revert and rebuild" has four
-_JOINS_RE = re.compile(r"[,;:&—]|\b(?:and|then|plus|so)\b", re.I)
+_CONDITION_RE = re.compile(r"\b(?:after|before|if|when|unless|until|once)\b", re.I)
+# where a sentence's clauses meet: "Regressed 12%, so we will revert and rebuild" has four; after a decision, a
+# clause a word opens ("and rebuild") is more work, while one a mark opens (", 12% worse") may give a result
+_JOINS_RE = re.compile(r"[,;:&—]|\s[-–/]\s|\b(?:and|then|plus|so|but|while|besides|as well as)\b", re.I)
 _MORE_RUNS_RE = re.compile(r"\b(?:re)?(?:run|try|tries|start|finish|continu|repeat|resum|complet|measur|launch|send|"
                            r"report|share|post|updat|benchmark|profil|investigat|look into|test|validat|"
                            r"evaluat)\w*", re.I)
@@ -257,7 +258,8 @@ def _reports_result(text: str) -> bool:
         # a bare decision only: it follows the plan word, and each other clause from there gives a result or nothing
         start = min((m.start() for m in more), default=0)
         decides = decision and decision.start() >= start and not _CONDITION_RE.search(sentence) and all(
-            _gives(sentence[slice(*c)]) for c in clauses if c[1] >= start and c != home)
+            _gives(sentence[slice(*c)]) for c in clauses if c[1] >= start and c != home) and not any(
+            m.group(0)[0].isalpha() for m in seps if m.start() >= home[1])
         if not (decides or final and more and all(re.fullmatch("pending", m.group(0), re.I) for m in more)):
             return False
     return True
