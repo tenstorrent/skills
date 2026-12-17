@@ -3146,8 +3146,10 @@ def test_a_wait_filed_after_a_real_step_wakes_its_task_past_older_runs_and_a_stu
     tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user", provider="claude")
     oid = obligations.add(p, "the files", owners=[tid])
     _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "other work"})
-    _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": "sent the files", "artifacts": ["files.tar"],
-                                    "retry_when": "test -e ready"})
+    _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": "sent the files", "retry_when": "test -e ready"})
+    time.sleep(0.01)
+    obligations.record(p, oid, "progress", "sent 8 files", tid)
+    time.sleep(0.01)
     woke = {"status": "waiting", probewake.KEY: probewake.record("test -e ready", 0, "", time.time())}
     p.db.update_task(tid, status="queued", result=json.dumps(woke))
     d, started = _reuse_daemon(p, monkeypatch)
@@ -3155,12 +3157,12 @@ def test_a_wait_filed_after_a_real_step_wakes_its_task_past_older_runs_and_a_stu
     assert started == [tid] and p.db.task(tid)["status"] != "blocked"
     assert not p.db.q("SELECT 1 FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))
     _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "same approach"})
-    p.db.update_task(tid, status="queued")
+    p.db.update_task(tid, status="queued", result=json.dumps({"status": "waiting", "summary": "same approach"}))
     d.dispatch()
     d.dispatch()
     ev = p.db.q("SELECT * FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))
     assert started == [tid] and p.db.task(tid)["status"] == "blocked" and len(ev) == 1
-    assert "Owner: the coordinator" in ev[0]["text"] and oid in ev[0]["text"] and "sent the files" in ev[0]["text"]
+    assert "Owner: the coordinator" in ev[0]["text"] and oid in ev[0]["text"] and "sent 8 files" in ev[0]["text"]
     assert ev[0]["status"] == "queued", "an owed deliverable is never held silently"
     assert len(runcap.runs(p.db, tid)[0]) == 9 and p.config()["chains"]["max_task_runs"] == 4
     d2, started2 = _reuse_daemon(p, monkeypatch)   # a restart repeats no run and no item
@@ -3169,18 +3171,21 @@ def test_a_wait_filed_after_a_real_step_wakes_its_task_past_older_runs_and_a_stu
     assert started2 == [] and len(p.db.q("SELECT 1 FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))) == 1
 
 
-def test_a_step_that_is_a_new_summary_alone_does_not_restart_the_run_count(env):
-    """Only a done hand-off, a new artifact or a commit is a real step: the same artifact listed again and a
-    reworded wait do not reset the count."""
+def test_a_new_summary_or_artifact_alone_does_not_restart_the_run_count(env):
+    """Only a done hand-off or progress filed on an owned obligation is a real step: reworded waits
+    and a fresh artifact path each run (run logs) never reset the count; a done hand-off does."""
     from ttp import runcap
     p = make(env)
     tid = p.db.add_task("loops", "s", kind="work", tier="light", origin="user")
-    _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": "a", "artifacts": ["x"]})
-    _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": "b", "artifacts": ["x"]})
-    _ended_runs(p, tid, 2, handoff={"status": "waiting", "summary": "c"})
+    for i in range(4):
+        _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": f"try {i}", "artifacts": [f"log-{i}"]})
     assert "max_task_runs 4" in runcap.check(p, p.config(), p.db.task(tid))
     rows, _ = runcap.runs(p.db, tid)
-    assert len(runcap.since_step(p, p.db.task(tid), rows)[0]) == 3
+    assert len(runcap.since_step(p, p.db.task(tid), rows)[0]) == 4
+    p.db.update_task(tid, status="queued")
+    _ended_runs(p, tid, 1, handoff={"status": "done", "summary": "delivered"})
+    _ended_runs(p, tid, 3, handoff={"status": "waiting", "summary": "again"})
+    assert runcap.check(p, p.config(), p.db.task(tid)) == "", "a done hand-off is a step: 3 runs since it"
 
 
 def test_a_capped_waiting_task_whose_probe_passed_tells_the_coordinator_once(env):
