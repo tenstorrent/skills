@@ -3,9 +3,8 @@
 An order's owner can keep running other work while the order itself gets nothing, so no run of the
 owner counts here, nor daemon activity, a note, a chat reply or an alert about the item. Once an order
 started (a promise: once made), its clock runs from its last evidence for this key: an owner's `ttp
-obligation progress <key>` or milestone receipt, or the end of a hold that covered an owner (an open
-user ask, a recorded outage, a model-free wait: obligations._ask_clocks and _sleep_clocks). While an
-owner is so covered, nothing is raised. Past `coordinator.deliverable_clock_h` (default
+obligation progress <key>` or milestone receipt, or the end of a hold that covered an owner (see
+obligations._ask_clocks and _sleep_clocks). While every unfinished owner is held, nothing is raised. Past `coordinator.deliverable_clock_h` (default
 obligations.CLOCK_S) one high must-act `deliverable_stalled` event per episode; new evidence ends the
 episode and retires its event, and only a later stall opens the next one.
 """
@@ -69,9 +68,8 @@ def last_evidence(o: dict, since: float) -> tuple[float, str]:
 
 
 def held(o: dict, cover: dict[str, tuple]) -> str | None:
-    """'#<id> (<hold>)' of the first owner when every unfinished owner is held by an open ask, a recorded
-    outage or a model-free wait; 'all finished' once every owner finished (the order's landing checks own
-    that state); None while any owner could act."""
+    """'#<id> (<hold>)' of the first owner when every unfinished owner is held (ask, outage, asleep);
+    'all finished' once every owner finished (landing checks own that state); None while any owner could act."""
     kinds = {t: (cover.get(t) or ("",))[0] for t in o["owners"]}
     live = sorted((t for t, k in kinds.items() if k != "finished"), key=int)
     if not live:
