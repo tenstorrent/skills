@@ -4588,11 +4588,13 @@ def _in_checkout(c: str, top: str, head: str = "HEAD") -> str:
     checkout of `head`, `top` itself as ".": the checks run in a clean checkout of the commit, here or on a spill host,
     never in `top`, and a path of this machine would keep a test suite and its whole run here
     (checkspill.host_path). A path under an untracked top-level entry (a linked `.venv`) is not in that checkout
-    and stays as written, so it keeps its run here as before."""
-    if not top:
+    and stays as written, so it keeps its run here as before; so does a command that changes directory first, as
+    a relative path would then mean another place."""
+    if not top or re.search(r"(?<![\w./-])(?:cd|pushd)(?![\w./-])", c):
         return c
     from . import pushpass
-    roots = "|".join(map(re.escape, pushpass._roots(Path(top))))
+    pwd = os.environ.get("PWD", "")   # the shell's own spelling of the worktree, through a link too
+    roots = "|".join(map(re.escape, pushpass._roots(Path(top)) + ([pwd.rstrip("/")] if pwd.rstrip("/") and os.path.realpath(pwd) == top else [])))
     try:
         tracked = set(_git(Path(top), "ls-tree", "--name-only", head).splitlines())
     except (OSError, subprocess.SubprocessError):
