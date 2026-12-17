@@ -112,7 +112,7 @@ def test_a_changed_probe_answer_waits_while_the_tasks_own_checks_run(env, monkey
         d.cfg = p.config()
         probe = dmod._current_probe(p.db.task(tid))
         monkeypatch.setattr(d, "_gate_answer", lambda *a, **k: "changed")
-        d._probe_left = [(tid, object(), probe, 2, "", "", "")]   # its probe answered exit 2: a new answer
+        d._probe_left = [(tid, object(), probe, "timeout", "", "", "")]   # its probe answered anew (a verdict string: an int outside 0/1/75/255 is a broken probe that never wakes it)
         d.probe_waiting()
         assert (not _asleep(p, tid)) is woke, (hold, json.loads(p.db.task(tid)["result"]))
 

@@ -230,15 +230,15 @@ No `result.json`, no credit.
   Save what you learned first. Always give a `retry_when`, run model-free every few
   minutes in the project root: read-only, under a minute, printing a line naming its wait; exit 0
   once the wait is over whatever the outcome, 1 while it is not (75, a busy `ttp lock`, or 255, ssh
-  failing, also keep it asleep); any other exit is a broken probe: one note is filed and the task sleeps on. A failing remote command
+  failing, also keep it asleep); another exit is a broken probe: one note, and it sleeps on. A failing remote command
   exits 1, never `|| exit 255`; quote it as one string. Time only: `test "$(date +%s)" -ge <epoch>`.
   A not-yet probe prints the same line each time (progress goes in a file) or `probe_match.wait` names it.
 <!-- ttp:if wait -->
   Before a wait on your own job or driver, GitHub CI, a known sequence of waits, another project's
   reply or across a reboot, read the tt-project-harness reference `references/worker-waits.md`
   (drivers, `on_pass_cmd`, `then`, `probe_match`, `ttp ack-wait`, `survives_reboot`, `--resumable`).
-  A wait probe exits 1 (not yet), not 0, when its read times out, errors or comes
-  back empty, unless empty truly means done.
+  A wait probe exits 1, not 0, when its read times out, errors or comes back
+  empty, unless empty truly means done.
 <!-- ttp:if device -->
   A device or box wait reads its broker's job rows live, never a header it always prints
   (`grep RUNNING`) or a marker file. A wait for a broker hold to end uses `ttp broker-released` on
