@@ -93,9 +93,15 @@ _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under 
                          r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
                          r"(?:results?|numbers?) (?:are |is )?expected)\b|"
                          r"(?:\bnot|n['’]t) (?:yet )?(?:complete|done|finished)\b", re.I)
-_DECISION_RE = re.compile(r"\b(?:revert\w*|roll\w* back|drop\w*|abandon\w*|pursu\w*|adopt\w*|close\w*)\b", re.I)
+_DECISION_RE = re.compile(r"\b(?:revert(?:s|ed|ing)?|roll(?:ed|ing)? (?:\w+ )?back|drop(?:ped|ping)?|"
+                          r"abandon(?:ed|ing)?|adopt(?:ed|ing)?|close[ds]?|"
+                          r"(?:not|no longer) (?:\w+ )?pursu(?:e|ing))\b|"
+                          r"n['’]t (?:\w+ )?pursu(?:e|ing)\b", re.I)
+# a decision that waits on more: "we will revert after the full sweep", "drop it if the sweep confirms"
+_CONDITION_RE = re.compile(r"\b(?:after|if|when|unless|until|once)\b", re.I)
 _MORE_RUNS_RE = re.compile(r"\b(?:re)?(?:run|try|tries|start|finish|continu|repeat|resum|complet|measur|launch|send|"
-                           r"report|share|post|updat|benchmark|profil|investigat|look into)\w*", re.I)
+                           r"report|share|post|updat|benchmark|profil|investigat|look into|test|validat|"
+                           r"evaluat)\w*", re.I)
 _MEASURED_RE = re.compile(r"\d\s*(?:%|(?:s|ms|sec(?:ond)?s?|min(?:ute)?s?|db|fps|w)\b)", re.I)
 
 
@@ -229,7 +235,8 @@ def _reports_result(text: str) -> bool:
             continue
         if _MORE_RUNS_RE.search(sentence) or any(not re.fullmatch(rf"{_PLAN}|'ll", w, re.I) for w in more):
             return False
-        if not (_DECISION_RE.search(sentence) or final and all(re.fullmatch("pending", w, re.I) for w in more)):
+        decides = _DECISION_RE.search(sentence) and not _CONDITION_RE.search(sentence)
+        if not (decides or final and all(re.fullmatch("pending", w, re.I) for w in more)):
             return False
     return True
 

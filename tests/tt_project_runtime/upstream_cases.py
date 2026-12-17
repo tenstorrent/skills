@@ -1666,13 +1666,18 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Pass 1 complete: 4.2 s median. Moving on to pass 2.", "Run 1 of 3 complete: 4.2 s median.",
                  "Did not help at batch 1 (4.2 s vs 4.1 s). Trying batch 8 to see if it holds.",
                  "Phase A regressed 5%; phase B results expected Friday.",
-                 "[reply to note 0123456789abc5db] Sparse regressed."):
+                 "[reply to note 0123456789abc5db] Sparse regressed.",
+                 "10 renders: 4.2 s median, 3 failed. We will pursue a fix.",
+                 "10 renders: 4.2 s median, 3 failed. We will dig into the frame drops.",
+                 "Pilot regressed: 4.2 s vs 3.9 s. Will revert when the full sweep is in.",
+                 "Pilot regressed: 4.2 s vs 3.9 s. We will revert and validate on the full set."):
         assert ackwait.terminal(text) is False, text
     assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will revert."])
     for parts in (["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] Final numbers to come."],
                   ["[1/2] Pilot passed: 4.2 s median.", "[2/2] We will run the other 7 next."],
                   ["[1/2] Pilot passed: 4.2 s median.", "[2/2] The full benchmark is planned for tonight."],
-                  ["[1/2] Pass 1 complete: 4.2 s median.", "[2/2] Pass 2 is running."]):
+                  ["[1/2] Pass 1 complete: 4.2 s median.", "[2/2] Pass 2 is running."],
+                  ["[1/2] Pilot: 4.2 s median, 3 failed.", "[2/2] We will close this out after the full sweep."]):
         assert not ackwait.packet_terminal(parts), parts
 
 
