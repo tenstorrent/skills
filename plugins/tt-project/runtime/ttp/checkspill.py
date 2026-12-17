@@ -2553,9 +2553,9 @@ def env_off(off: str, cfg: dict, now: float | None = None) -> str:
     hit, tests = _env_marks(off, _env_key(cfg), now)
     if len(hit) < ENV_FAULT_HOSTS:
         return ""
-    from . import testpick
+    from .testpick import TESTS_FIX   # the one constant, not testpick's namespace: env_off never narrows
     return (("the named tests' default command failed at import in the checks env it runs in, the same on every "
-             f"spill host: an env problem of that command, not of a host or the change: {testpick.TESTS_FIX}"
+             f"spill host: an env problem of that command, not of a host or the change: {TESTS_FIX}"
              if tests else   # its checks env is ttp's, the same on every host: no host is named
              f"the checks failed at import on spill hosts {', '.join(dict.fromkeys(hit))}: one fault of the spill hosts' checks "
              f"env (checks.spill_wrap_cmd or the pinned checks env), not of a host or the change")
