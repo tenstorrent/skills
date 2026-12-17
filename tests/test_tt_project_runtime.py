@@ -22323,6 +22323,26 @@ def test_a_broken_retry_when_files_one_event_per_wait_and_no_wait_stale_past_max
     assert [e["kind"] for e in p.db.q(kinds, (tid,))] == ["retry_probe_broken"] * 2
 
 
+def test_a_retry_when_re_pointed_within_one_wait_files_its_own_broken_probe_event(env):
+    """A probe that can never pass, then re-pointed (set-when keeps waiting_since) to another broken probe:
+    the new probe files its own retry_probe_broken event, not silence behind the old probe's event."""
+    p = make(env)
+    from ttp import daemon as dmod
+    d = dmod.Daemon(p.base)
+    tid = _due_waiting_task(p, "exit 127")
+    _settle_probe(d, tid)
+    p.db.update_task(tid, not_before=time.time() - 1)
+    d.probe_waiting()
+    res = json.loads(p.db.task(tid)["result"])
+    p.db.update_task(tid, not_before=time.time() - 1, result=json.dumps({**res, "retry_when": "exit 126"}))
+    _settle_probe(d, tid)
+    p.db.update_task(tid, not_before=time.time() - 1)
+    d.probe_waiting()
+    kinds = p.db.q("SELECT kind FROM events WHERE task=? AND kind IN ('retry_probe_broken','probe_never_passes') "
+                   "ORDER BY id", (tid,))
+    assert [e["kind"] for e in kinds] == ["probe_never_passes", "retry_probe_broken"]
+
+
 @pytest.mark.parametrize("tail", ["&& exit 1", "&& exit 1 || exit 1"])
 def test_a_probe_that_cds_into_a_removed_worktree_wakes_the_task_as_broken(env, tail):
     """`cd <gone worktree> && ...` exits 1 under bash (or with `|| exit 1`), which reads as "not yet"

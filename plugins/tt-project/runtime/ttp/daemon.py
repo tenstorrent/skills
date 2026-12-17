@@ -695,6 +695,11 @@ PROBE_EVERY_S = 180     # how often a waiting task's `retry_when` (or a deferred
 NOT_YET_RCS = (1, 75, 255)   # probe exits meaning "not yet": 1, EX_TEMPFAIL (a busy `ttp lock`), ssh unreachable
 
 
+def _probe_key(probe: str) -> str:
+    """A probe's short hash, so each event a broken probe files is its own (a re-pointed probe files anew)."""
+    return hashlib.sha256(probe.encode()).hexdigest()[:12]
+
+
 def _wait_since(task: dict, prev: dict) -> float:
     """When the task's current wait started: its hand-off's waiting_since, else its last update."""
     since = prev.get("waiting_since")
@@ -17656,7 +17661,7 @@ class Daemon:
         """One `kind` event per task, probe and `wait` for a probe whose exit is none of 0, 1, 75, 255, for
         the coordinator to decide: `head`, then the exit and its last output in brackets, then `tail`."""
         tid = task["id"]
-        fp = f"{kind}:{tid}:{hashlib.sha256(probe.encode()).hexdigest()[:12]}{wait}"
+        fp = f"{kind}:{tid}:{_probe_key(probe)}{wait}"
         if self.p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
             return
         why = rc if isinstance(rc, str) else f"exit {rc}"
@@ -19406,7 +19411,7 @@ class Daemon:
                 or prev.get("retry_when") != probe:
             return False
         tid, db = task["id"], self.p.db
-        fp = f"probe_never_passes:{tid}:{_wait_since(task, prev):.0f}"
+        fp = f"probe_never_passes:{tid}:{_wait_since(task, prev):.0f}:{_probe_key(probe)}"
         if db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
             return True
         try:
