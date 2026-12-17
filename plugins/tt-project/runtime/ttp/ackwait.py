@@ -109,7 +109,7 @@ _PLACEHOLDER_RE = re.compile(r"\b(?:tb[ad]|to be (?:determined|decided|confirmed
                              r"appears?|don['’]t know|(?:i|we) believe|i guess|(?:my|our) (?:best )?guess|unverified|"
                              r"to be verified|too early|accepted|assigned|"
                              r"being (?:worked|investigated|looked (?:at|into))|the plan is|placeholder|"
-                             r"not ready)\b|\?|"
+                             r"not ready|candidate|in review)\b|\?|"
                              r"^\W*(?:ok(?:ay)?|thanks|thank you|got it)\W*$|"
                              r"^\W*(?:after|when|once|until|depends|assigned|(?:we )?needs? to|can(?:not|'t) tell)\b",
                              re.I)
@@ -121,9 +121,10 @@ _FINDING_RE = re.compile(r"\b(?:is|are|was|were|not|isn['’]t|aren['’]t|wasn[
 # ("not started", "still") alone is none
 _ANSWER_RE = re.compile(r"\b(?:answer|diagnosis|root cause|results?|reply|confirm\w*|verif\w*|re-?run\w*)\b", re.I)
 _UNCONFIRMED_RE = re.compile(r"\b(?:to be (?:determined|confirmed|verified)|unconfirmed|unverified|tb[ad]|awaiting|"
-                             r"needs? (?:confirm|verif)\w*)\b", re.I)
+                             r"needs? (?:confirm|verif)\w*|not (?:yet )?(?:confirmed|verified)|(?:should|to) confirm|"
+                             r"to be sure)\b", re.I)
 _MORE_RE = re.compile(r"\b(?:more (?:to come|to follow|soon|later)|to follow|will(?! not| never)|going to|in progress|"
-                      r"under ?way|report back|get back|re-?check\w*|double-check\w*)\b|'ll\b", re.I)
+                      r"under ?way|report back|get back|re-?check\w*|double-check\w*|let me|rebuild\w*)\b|'ll\b", re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
                          r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
