@@ -234,7 +234,7 @@ def terminal(text: str) -> bool:
     # the sender's own words only: the appended task records ("status: done" of a task it names, "queued",
     # "work") are no verdict and no sign more is to come
     text = own_words(text)
-    if _labelled(text):
+    if _answers_by_label(text):
         return True
     for m in _STATUS_RE.finditer(text):
         return bool(_TERMINAL_STATUS.match(m.group(1).strip()))   # the first status line decides
@@ -277,7 +277,7 @@ def _reports_result(text: str) -> bool:
     return True
 
 
-def _labelled(text: str) -> bool:
+def _answers_by_label(text: str) -> bool:
     """Whether reply `text` (the sender's own words) opens with a label (_LABEL_RE), after any reply mark and part
     tag, and says nothing is still to come: in the first sentence after a terminal or final label ("Final answer:
     will follow" waits; evidence words later, such as "not started", do not), anywhere after a bare diagnosis."""
@@ -325,7 +325,7 @@ def packet_terminal(texts: list[str]) -> bool:
     evidence words such as "started" or "queued" beside it do not hold the wait. Pending words with no terminal
     one ("queued the reruns", "started cell 1") wait, whatever its records show."""
     own = "\n".join(_REPLY_MARK_RE.sub("", own_words(t)) for t in texts)
-    if _labelled(own):
+    if _answers_by_label(own):
         return True
     for m in _STATUS_RE.finditer(own):
         return bool(_TERMINAL_STATUS.match(m.group(1).strip()))
