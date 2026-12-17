@@ -1781,7 +1781,9 @@ def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_lab
                  "Final diagnosis: TBD.", "Final answer: under investigation.", "Terminal reply: status: accepted.",
                  "Final answer: the chip?", "Final result: we will revert after the sweep.",
                  "Final result: 4.2 s, failed. Drop the flag and rebuild.", "Terminal reply: status: review.",
-                 "Diagnosis: hard to say.", "Root cause: see below."):
+                 "Diagnosis: hard to say.", "Root cause: see below.", "Terminal reply: status: accepted by task 7.",
+                 "Final answer: after the sweep finishes.", "Diagnosis: assigned to task 7.",
+                 "Root cause: cannot tell without a rerun.", "Diagnosis: probably the cache."):
         assert not ackwait.terminal(text), text
         assert not ackwait.packet_terminal([f"[1/2] {text}", "[2/2] More to come."]), text
     # the label decides before a status line, and a later promise past its first sentence does not reopen it; a status

@@ -101,10 +101,12 @@ _FINAL_RE = re.compile(rf"\b{_FINAL}\b", re.I)
 _LABEL_RE = re.compile(r"(?:(?:terminal|final) (?:reply|answer|diagnosis|result)"
                        r"(?: (?:to|for|on) (?:the |your |this )?(?:request|note|question|task)(?: #?[\w-]+)?)?|"
                        r"root cause|diagnosis)\s*:", re.I)
-_STATUS_WORDS = 2   # a status value of more words in a label's answer is a finding ("result: not a software fault")
+_STATUS_WORDS = 2   # a longer result value in a label's answer is a finding ("result: not a software fault")
 _PLACEHOLDER_RE = re.compile(r"\b(?:tb[ad]|to be (?:determined|decided|confirmed)|under (?:investigation|review)|"
                              r"unclear|unknown|needs? more|hard to say|see below)\b|\?|"
-                             r"^\W*(?:ok(?:ay)?|thanks|thank you|got it)\W*$", re.I)
+                             r"^\W*(?:ok(?:ay)?|thanks|thank you|got it)\W*$|"
+                             r"^\W*(?:after|when|once|until|depends|assigned|(?:we )?needs? to|can(?:not|'t) tell)\b",
+                             re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
                          r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
@@ -286,16 +288,18 @@ def _reports_result(text: str) -> bool:
 def _answers_by_label(text: str) -> bool:
     """Whether reply `text` (the sender's own words) opens with a terminal label (_LABEL_RE), after any reply mark
     and part tag, whose first sentence answers: no placeholder, word saying more is to come ("Final answer: will
-    follow" waits) or status of a word or two that is not terminal ("status: accepted"; a longer one, "result: not a
-    software fault", is a finding), and no later sentence holds a decision that gives no result. Evidence words in
-    later sentences ("not started") do not count."""
+    follow" waits), hedge, deferral ("after the sweep") or status that is not terminal ("status: accepted"; a
+    result of more than a word or two, "result: not a software fault", is a finding), and no later sentence holds
+    a decision that gives no result. Evidence words in later sentences ("not started") do not count."""
     from .plainreply import first_sentence
     from .settinghold import SENTENCE_END
     text = _PART_RE.sub("", _REPLY_MARK_RE.sub("", text), 1).lstrip()
     m = _LABEL_RE.match(text)
     said = m and first_sentence(text[m.end():])
-    statuses = [v for v in (s.group(1).strip() for s in _STATUS_RE.finditer(said or "")) if len(v.split()) <= _STATUS_WORDS]
-    return bool(said) and not any(r.search(said) for r in (_PLACEHOLDER_RE, _PENDING_RE, _TO_COME_RE, _PARTIAL_RE)) \
+    statuses = [v for v, key in ((s.group(1).strip(), s.group(0).lower()) for s in _STATUS_RE.finditer(said or ""))
+                if key.startswith("status") or len(v.split()) <= _STATUS_WORDS]
+    return bool(said) and not any(r.search(said) for r in (_PLACEHOLDER_RE, _PENDING_RE, _TO_COME_RE, _PARTIAL_RE,
+                                                               _HEDGE_RE)) \
         and all(_TERMINAL_STATUS.match(v) for v in statuses) \
         and not any(_DECISION_RE.search(s) and not _gives(s) for s in SENTENCE_END.split(text[m.end():]))
 
