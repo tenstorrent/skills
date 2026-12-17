@@ -172,14 +172,15 @@ def check(now: float | None = None, home: Path | None = None, every_s: float = E
         except (OSError, subprocess.SubprocessError) as e:
             rc, out = None, type(e).__name__
         cat = category(rc, out)
-        st["history"] = _transition(st, now, rc, cat, _why_line(rc, out))
+        why = _why_line(rc, out)
+        st["history"] = _transition(st, now, rc, cat, why)
         st = {k: v for k, v in st.items() if k != "nudged"}
         st["checked_at"] = now
         if rc == 0:
             st = {"ok": True, "checked_at": now, "history": st["history"]}
         elif cat == "logged_out":
             st.update(ok=False, since=st.get("since") if st.get("ok") is False else now,
-                      error=_redacted(_why_line(rc, out), 200))
+                      error=_redacted(why, 200))
         _write(home, st)
         return st
     try:
@@ -269,7 +270,7 @@ def text(st: dict, host: str, when: str, cfg: dict | None = None, where=None) ->
     with the last few probe transitions (category, exit code, time in the zone of `where`)."""
     from . import ghroute, timefmt
     recent = [h for h in st.get("history") or [] if isinstance(h, dict)][-RECENT_N:]
-    seen = "; ".join(f"{h.get('category')} (exit {h.get('rc')}) at {timefmt.short(float(h.get('at') or 0), where)}"
+    seen = "; ".join(f"{h.get('category')} ({'no exit code' if h.get('rc') is None else 'exit ' + str(h['rc'])}) at {timefmt.short(float(h.get('at') or 0), where)}"
                      for h in recent)
     return ghroute.down_text(host, when, st.get("error") or "gh auth status failed", cfg) + (
         f" Recent gh checks: {seen}." if seen else "")

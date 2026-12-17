@@ -140,6 +140,9 @@ def test_the_gh_alert_text_ends_with_the_last_few_probe_transitions(env, monkeyp
                                    (4, "not logged in")]):
         st = _gh_probe(ghauth, answer, t + 3600 * i, rc, err)
     alert = ghauth.text(st, "lab-1", "21:00", where="UTC")
+    monkeypatch.setattr(ghauth.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(TimeoutError("x")))
+    st = ghauth.check(t + 3600 * 5, every_s=0)
+    assert "transport (no exit code) at" in ghauth.text(st, "lab-1", "21:00", where="UTC")
     at = [timefmt.short(t + 3600 * i, "UTC") for i in (2, 3, 4)]
     assert alert.endswith(f" Recent gh checks: logged_out (exit 4) at {at[0]}; transport (exit 1) at {at[1]}; "
                           f"logged_out (exit 4) at {at[2]}."), alert
