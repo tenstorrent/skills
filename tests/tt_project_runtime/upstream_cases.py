@@ -1646,9 +1646,8 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
         assert ackwait.terminal(text) is True, text
 
 
-def test_ack_wait_terminal_waits_past_a_plan_or_an_interim_result_in_one_note_or_in_parts():
-    """Acknowledgements, plans, interim numbers and a decision that promises more work or another reply are not
-    the answer, sent as one note or in parts: in doubt, not terminal."""
+def test_ack_wait_terminal_waits_past_a_plan_or_an_interim_result():
+    """Acknowledgements, plans, interim numbers and questions are not the answer: in doubt, not terminal."""
     from ttp import ackwait
     for text in ("on it, will run X next", "queued", "Will run 10 renders next; the last took 4.2 s.",
                  "Acknowledged. Ran a quick check: 4.2 s; the full run follows.",
@@ -1689,8 +1688,15 @@ def test_ack_wait_terminal_waits_past_a_plan_or_an_interim_result_in_one_note_or
                  "Preliminary results: 4.2 s median, 5% worse than dense.",
                  "Understood, the check fails above 5 s.", "Makes sense: if the median is over 5 s, the run fails.",
                  "Agreed. Target is under 5 s median and no quality check may fail.",
-                 "Sample of 3 renders: 4.2 s median, 12% worse than baseline. Full sweep next.",
-                 "Regressed 12%: 4.2 s. We will revert and get back to you.",
+                 "Sample of 3 renders: 4.2 s median, 12% worse than baseline. Full sweep next."):
+        assert ackwait.terminal(text) is False, text
+
+
+def test_ack_wait_terminal_waits_past_a_decision_that_promises_more_work_or_another_reply():
+    """After results, a decision counts as the answer only when bare: one joined to more work, a promised reply,
+    a condition or a hedge waits, in one note or in parts."""
+    from ttp import ackwait
+    for text in ("Regressed 12%: 4.2 s. We will revert and get back to you.",
                  "Regressed 12%: 4.2 s. We will revert before we get back to you.",
                  "Regressed 12%: 4.2 s. We will revert and fix the kernel.",
                  "Regressed 12%: 4.2 s. We will revert, then rebuild.",
