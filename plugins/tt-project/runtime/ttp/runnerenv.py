@@ -61,7 +61,7 @@ def lock_of(cfg: dict | None, top: str | Path | None = None) -> Path:
     return q if q.is_absolute() else Path(top or ".") / q
 
 
-def _in_checkout(lock: Path, top: str | Path) -> str | None:
+def _rel_in(lock: Path, top: str | Path) -> str | None:
     """`lock`'s path within the checkout `top`; None for LOCK or an absolute lock outside it."""
     try:
         return lock.resolve().relative_to(Path(top).resolve()).as_posix()
@@ -90,7 +90,7 @@ def at_commit(cfg: dict | None, top: str | Path, head: str, out: str | Path, liv
     committed) is no commit's: the live file, in `top` or else in `live`. Unavailable when `head` has no such
     file."""
     lock = lock_of(cfg, top)
-    if (rel := _in_checkout(lock, top)) is None:   # LOCK or an absolute lock outside the checkout: as it is
+    if (rel := _rel_in(lock, top)) is None:   # LOCK or an absolute lock outside the checkout: as it is
         return lock
     r = subprocess.run(["git", "-C", str(top), "show", f"{head}:{rel}"], capture_output=True)
     if r.returncode != 0:
@@ -113,7 +113,7 @@ def worktree_lock(cfg: dict | None, top: str | Path, live: str | Path | None = N
     file, as `ttp checks` reads it (at_commit). A lock a commit tracks and the worktree lacks is
     returned as it is: the checks' env fails closed on it."""
     lock = lock_of(cfg, top)
-    if lock.is_file() or (rel := _in_checkout(lock, top)) is None:
+    if lock.is_file() or (rel := _rel_in(lock, top)) is None:
         return lock
     return _live_lock(lock, rel, top, live) or lock
 
@@ -121,7 +121,7 @@ def worktree_lock(cfg: dict | None, top: str | Path, live: str | Path | None = N
 def changed_by(top: str | Path, cfg: dict | None, base: str, head: str) -> bool:
     """Whether commit `head` changed the checks.python_lock in checkout `top` from `base`: a lock that
     then fails to install is the head's fault; a lock it did not change is the host's (fault)."""
-    if (rel := _in_checkout(lock_of(cfg, top), top)) is None:
+    if (rel := _rel_in(lock_of(cfg, top), top)) is None:
         return False
     if not base:   # nothing to compare with: the checkout's own file
         return True
