@@ -101,6 +101,7 @@ _FINAL_RE = re.compile(rf"\b{_FINAL}\b", re.I)
 _LABEL_RE = re.compile(r"(?:(?:terminal|final) (?:reply|answer|diagnosis|result)"
                        r"(?: (?:to|for|on) (?:the |your |this )?(?:request|note|question|task)(?: #?[\w-]+)?)?|"
                        r"root cause|diagnosis)\s*:", re.I)
+_STATUS_WORDS = 2   # a status value of more words in a label's answer is a finding ("result: not a software fault")
 _PLACEHOLDER_RE = re.compile(r"\b(?:tb[ad]|to be (?:determined|decided|confirmed)|under (?:investigation|review)|"
                              r"unclear|unknown|needs? more|hard to say|see below)\b|\?|"
                              r"^\W*(?:ok(?:ay)?|thanks|thank you|got it)\W*$", re.I)
@@ -293,7 +294,7 @@ def _answers_by_label(text: str) -> bool:
     text = _PART_RE.sub("", _REPLY_MARK_RE.sub("", text), 1).lstrip()
     m = _LABEL_RE.match(text)
     said = m and first_sentence(text[m.end():])
-    statuses = [v for v in (s.group(1).strip() for s in _STATUS_RE.finditer(said or "")) if len(v.split()) <= 2]
+    statuses = [v for v in (s.group(1).strip() for s in _STATUS_RE.finditer(said or "")) if len(v.split()) <= _STATUS_WORDS]
     return bool(said) and not any(r.search(said) for r in (_PLACEHOLDER_RE, _PENDING_RE, _TO_COME_RE, _PARTIAL_RE)) \
         and all(_TERMINAL_STATUS.match(v) for v in statuses) \
         and not any(_DECISION_RE.search(s) and not _gives(s) for s in SENTENCE_END.split(text[m.end():]))
