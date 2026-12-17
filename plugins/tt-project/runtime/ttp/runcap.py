@@ -114,36 +114,47 @@ def idle(p, task: dict, run: dict) -> bool:
             and committed(p, task, run) is False)
 
 
-def filed(db, tid: int) -> tuple[float, str]:
-    """When and what task `tid` last filed on an obligation as durable progress or a closing receipt. Evidence
-    it already filed once does not count again, so a loop that repeats its progress is still a loop."""
+def filed(db, tid: int) -> list[tuple[float, str]]:
+    """What task `tid` filed on an obligation it owns as durable progress, a closing receipt or a delivery
+    (a coordinator reply that delivered its key), oldest first. Evidence it already filed once is no second
+    step, so a loop that repeats its progress is still a loop."""
     got = []
     for o in obligations._items_view(db):
-        got += [(float(e.get("at") or 0), e.get("text")) for e in
-                ((o.get("owners") or {}).get(str(tid)) or {}).get("evidence") or []]
+        mine = (o.get("owners") or {}).get(str(tid))
+        got += [(float(e.get("at") or 0), e.get("text")) for e in (mine or {}).get("evidence") or []]
         if (o.get("receipt") or {}).get("task") == tid:
             got.append((float(o["receipt"].get("at") or 0), o["receipt"].get("evidence")))
+        if mine is not None and (dv := o.get("delivered")) and not obligations._stale_delivery(db, o, dv):
+            got.append((float(dv.get("at") or 0), f"reply #{dv['message']} delivered {o['id']}"))
     seen: set = set()
-    best = (0.0, "")
+    fresh = []
     for at, text in sorted(got, key=lambda g: g[0]):
-        if text not in seen and at > best[0]:
-            best = (at, str(text or ""))
+        if text not in seen and at > 0:
+            fresh.append((at, str(text or "")))
         seen.add(text)
-    return best
+    return fresh
+
+
+def step_starts(p, task: dict, rows: list[dict], db=None) -> tuple[list[int], str]:
+    """Indexes of `rows` where a new count starts (the first run after each real step), and the last receipt
+    ('' when none). A step is a done hand-off, or progress, a receipt or a delivery filed on an obligation the
+    task owns: runs that began before it were spent on earlier work. A commit or artifact alone is no step."""
+    db = db or getattr(p, "db", None)
+    steps = filed(db, task["id"]) if db is not None else []
+    at, receipt = steps[-1] if steps else (0.0, "")
+    marks = [next((i for i, r in enumerate(rows) if r["started"] > a), len(rows)) for a, _ in steps]
+    for i, r in enumerate(rows):
+        if handoff(r).get("status") == "done":
+            marks.append(i + 1)
+            if r["started"] > at:
+                receipt = str(handoff(r).get("summary") or receipt)
+    return marks, receipt
 
 
 def since_step(p, task: dict, rows: list[dict], db=None) -> tuple[list[dict], str]:
-    """`rows` after the task's last real step, and its last receipt ('' when none). A step is a done
-    hand-off, or progress or a receipt the task filed on an obligation it owns: runs that began before it
-    were spent on earlier work. A commit is no step: a loop that commits every run is still a loop."""
-    db = db or getattr(p, "db", None)
-    at, receipt = filed(db, task["id"]) if db is not None else (0.0, "")
-    rows = [r for r in rows if r["started"] > at]
-    cut = -1
-    for i, r in enumerate(rows):
-        if handoff(r).get("status") == "done":
-            cut, receipt = i, str(handoff(r).get("summary") or receipt)
-    return rows[cut + 1:], receipt
+    """`rows` after the task's last real step (step_starts), and its last receipt."""
+    marks, receipt = step_starts(p, task, rows, db)
+    return rows[max(marks, default=0):], receipt
 
 
 def _tries(p, task: dict, rows: list[dict]) -> tuple[int, int, int]:

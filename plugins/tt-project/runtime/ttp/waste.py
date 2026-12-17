@@ -273,10 +273,10 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
     for tid in ids:   # the rank as the run cap counts: since the last real step or explicit requeue, a wait on its own checks or spec is no try
         task = db.one("SELECT * FROM tasks WHERE id=?", (tid,)) or {}
         rows = runcap.runs(db, tid)[0]
-        tail = runcap.since_step(p, task, rows, db)[0]
+        marks = runcap.step_starts(p, task, rows, db)[0]
         tries = 0
-        for r in rows:
-            if tail and r["id"] == tail[0]["id"]:
+        for i, r in enumerate(rows):
+            if i in marks:
                 tries = 0
             if not (runcap.self_wait(r) or runcap.spec_wait(p, task, r)):
                 tries += 1

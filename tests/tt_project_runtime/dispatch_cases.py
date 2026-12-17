@@ -3791,3 +3791,17 @@ def test_a_schedules_repair_for_a_later_failure_stint_is_no_duplicate_of_the_fir
     p.db.x("INSERT INTO runs(task,role,provider,started,ended,status) VALUES(?,?,?,?,?,?)",
            (first, "worker", "fake", began - 120, began - 90, "ok"))
     assert supersede.duplicate_of(p.db, two) is None
+
+
+def test_a_reply_that_delivered_the_owned_key_is_a_step_that_restarts_the_run_count(env):
+    from ttp import obligations, runcap
+    p = make(env)
+    p.db.x("UPDATE tasks SET status='done'")
+    tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user", provider="claude")
+    oid = obligations.add(p, "the files", owners=[tid])
+    _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "other work"})
+    assert runcap.why(p, p.config(), p.db.task(tid), runcap.runs(p.db, tid)[0])
+    time.sleep(0.01)
+    obligations.deliver(p, [(1, None, [oid])])
+    rows = runcap.runs(p.db, tid)[0]
+    assert runcap.since_step(p, p.db.task(tid), rows)[0] == [] and not runcap.why(p, p.config(), p.db.task(tid), rows)

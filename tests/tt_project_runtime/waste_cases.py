@@ -650,3 +650,15 @@ def test_over_runs_ranks_tries_since_the_tasks_last_real_step_as_the_run_cap_cou
     _handoff_run(p, t, 1.0, now + 50, {"status": "waiting", "summary": "waits for the ack"})
     rep = waste.report(p.db, now - 86400, now + 200, p.config())
     assert rep["buckets"]["over_runs"]["runs"] == 1
+
+
+def test_over_runs_restarts_the_rank_at_every_real_step_in_the_window(env):
+    """Two done hand-offs in the window: the tries between them are counted from each, as the run cap counted them."""
+    from ttp import waste
+    p = make(env)
+    t = _waste_task(p, "long work", kind="work")
+    now = 1_000_000.0
+    for i, st in enumerate(["waiting"] * 3 + ["done"] + ["waiting"] * 3 + ["done", "waiting"]):
+        _handoff_run(p, t, 1.0, now - 5000 + i * 100, {"status": st, "summary": f"a{i % 3}"})
+    rep = waste.report(p.db, now - 86400, now, p.config())
+    assert rep["buckets"]["over_runs"]["runs"] == 0 and not rep["continued"]["runs"]
