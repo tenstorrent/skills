@@ -3,6 +3,8 @@
 # tests/test_tt_project_runtime.py, which runs this file in its own namespace (see _include_cases there).
 from __future__ import annotations
 
+import json
+
 
 def _landed_code(p, now, created=-7200, runs=((-6600, -6000),), pushed=-1000, title="landed change"):
     """A done code task created at `now+created` whose runs are (start, end) offsets and whose commit was pushed at `now+pushed`."""
@@ -50,6 +52,34 @@ def test_landings_name_the_cause_of_a_gap_between_runs(env):
     assert sum(b["causes"].values()) == pytest.approx(b["total_s"])
     assert b["causes"].get("own job", 0) > 2000
     assert landings.dominant(b) == "own job"
+
+
+def _wait(p, now, tid, ago, **data):
+    p.db.x("INSERT INTO events(ts, source, kind, text, task, data) VALUES(?,?,?,?,?,?)",
+           (now - ago, "daemon", "task_waiting", "waiting", tid, json.dumps({"wait": "self", **data})))
+
+
+def test_own_job_time_is_split_by_job_type_and_a_pooled_checks_wait_is_checks_time(env):
+    from ttp import landings
+    p = make(env)
+    now = time.time()
+    tid = _landed_code(p, now, created=-9000, runs=((-8800, -8700), (-7000, -6900), (-5000, -4900),
+                                                    (-3000, -2900), (-1500, -1400)), pushed=-1000)
+    _wait(p, now, tid, 8700, why="hand-off", **{"for": "the full required suite, detached", "probe": "ttp detach --check x.rc"})
+    _wait(p, now, tid, 6900, why="detached jobs", **{"for": "base proof of the new tests", "probe": "ttp detach --check y.rc"})
+    _wait(p, now, tid, 4900, why="detached jobs", **{"for": "claude plugin validate --strict", "probe": "ttp detach --check z.rc"})
+    _wait(p, now, tid, 2900, why="detached jobs", **{"for": "a bench sweep", "probe": "ttp detach --check w.rc"})
+    _wait(p, now, tid, 1400, why="hand-off", **{"for": "the full suite", "probe": "ttp checks --result /r/1"})
+    b = landings.landed(p.db, now - 86400, now)[0]
+    assert sum(b["causes"].values()) == pytest.approx(b["total_s"])
+    assert set(b["own_job"]) == {"full suite", "targeted tests", "validate", "other"}
+    assert sum(b["own_job"].values()) == pytest.approx(b["causes"]["own job"])
+    assert b["own_job"]["full suite"] == pytest.approx(1700, abs=5)   # the wait on the pooled run counts as checks
+    assert b["causes"]["checks run"] > 0
+    assert landings.own_job_split([b]) == b["own_job"]
+    sm = landings.summary([b])
+    line = next(x for x in landings.text(sm, 1).splitlines() if x.startswith("own job by job type: "))
+    assert all(t in line for t in ("full suite", "targeted tests", "validate", "other"))
 
 
 def test_landings_name_a_late_supersession_record_after_done_not_unknown(env):

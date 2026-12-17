@@ -22,6 +22,15 @@ PRIORITY = {c: i for i, c in enumerate(CAUSES)}
 # overlap it (a review, a push queue row), where a check run measured by its own record outranks them.
 _MARKED = "checks run (marker)"
 PRIORITY[_MARKED] = PRIORITY["push queue or batch"] + 0.5
+OWN = "own job"
+# What an own-job wait waits on, read from its `for` and `probe` text; painted as "own job: <type>", shown split.
+JOB_TYPES = (("validate", re.compile(r"\bvalidate\b")),
+             ("full suite", re.compile(r"\b(?:full|required|whole)\b[^;|]{0,24}\bsuite\b|\bsuite\b[^;|]{0,12}\bfull\b")),
+             ("targeted tests", re.compile(r"\bpytest\b|\btests?\b|--tests\b|--base\b|base proof|\s-k\s")))
+JOB_OTHER = "other"
+_POOLED = re.compile(r"\bchecks\s+--result\b")   # a wait on a run the pooled `ttp checks` holds: its time is checks, not an own job
+for _t in (*(t for t, _ in JOB_TYPES), JOB_OTHER):
+    PRIORITY[f"{OWN}: {_t}"] = PRIORITY[OWN]
 CLOSED = ("done", "failed", "cancelled")
 DAY_S = 86400
 WEEK_S = 7 * DAY_S
@@ -160,6 +169,12 @@ class Ctx:
         return None
 
 
+def job_type(data: dict) -> str:
+    """The kind of job a task_waiting event's own-job wait is on: validate, full suite, targeted tests, other."""
+    text = f"{data.get('for') or ''} {data.get('probe') or ''}".lower()
+    return next((t for t, rx in JOB_TYPES if rx.search(text)), JOB_OTHER)
+
+
 def intervals(ctx: Ctx, t: dict, end: float) -> list[tuple[float, float, str]]:
     """Every explained interval of task `t` up to `end`: (start, end, cause). The change's other tasks
     (fixes, rebases, reviews of it) count as `t`'s own: a review is its time from its creation (or, when it
@@ -198,8 +213,11 @@ def intervals(ctx: Ctx, t: dict, end: float) -> list[tuple[float, float, str]]:
             ts, k, data = float(ev["ts"]), ev["kind"], _json(ev.get("data"))
             if k == "task_waiting":
                 c = _WAIT_CAUSE.get((data.get("wait"), data.get("why")),
-                                    "own job" if data.get("wait") == "self" else "deferral")
-                marks.append((ts, _MARKED if c == "checks run" else "review" if review and c == "own job" else c))
+                                    OWN if data.get("wait") == "self" else "deferral")
+                if c == OWN and _POOLED.search(str(data.get("probe") or "")):
+                    c = "checks run"
+                marks.append((ts, _MARKED if c == "checks run" else "review" if review and c == OWN
+                              else f"{OWN}: {job_type(data)}" if c == OWN else c))
             elif k in ("task_failed", "task_requeued"):
                 marks.append((ts, "retry wait"))
             elif k == "task_blocked":
@@ -281,7 +299,15 @@ def breakdown(ctx: Ctx, t: dict, end: float) -> dict:
     runs = ctx.runs.get(t["id"], [])
     first = runs[0][0] if runs else None
     segs = paint(intervals(ctx, t, end), lo, max(end, lo), first)
-    segs = [(a, b, "checks run" if c == _MARKED else c) for a, b, c in segs]
+    own: dict[str, float] = {}
+    for a, b, c in segs:
+        if c.startswith(OWN + ": "):
+            own[c[len(OWN) + 2:]] = own.get(c[len(OWN) + 2:], 0.0) + (b - a)
+    norm: list[tuple[float, float, str]] = []
+    for a, b, c in segs:
+        c = "checks run" if c == _MARKED else OWN if c.startswith(OWN + ": ") else c
+        norm.append((norm.pop()[0], b, c) if norm and norm[-1][2] == c and norm[-1][1] == a else (a, b, c))
+    segs = norm
     causes: dict[str, float] = {}
     for a, b, c in segs:
         causes[c] = causes.get(c, 0.0) + (b - a)
@@ -289,7 +315,7 @@ def breakdown(ctx: Ctx, t: dict, end: float) -> dict:
     run_s = causes.get("run", 0.0)
     return {"task": t["id"], "title": t["title"], "total_s": max(end - lo, 0.0), "causes": causes,
             "queue_first_s": before, "run_s": run_s, "gap_s": max(end - lo - run_s - before, 0.0),
-            "runs": len(runs), "segments": segs}
+            "runs": len(runs), "segments": segs, "own_job": own}
 
 
 def landed(db, since: float, now: float | None = None, kinds=("code",), p=None) -> list[dict]:
@@ -339,6 +365,19 @@ def gap_seconds(rows: list[dict]) -> dict[str, float]:
     return dict(sorted(gaps.items(), key=lambda x: -x[1]))
 
 
+def own_job_split(rows: list[dict]) -> dict[str, float]:
+    """The own-job seconds of `rows` by job type, largest first."""
+    out: dict[str, float] = {}
+    for r in rows:
+        for k, v in r.get("own_job", {}).items():
+            out[k] = out.get(k, 0.0) + v
+    return dict(sorted(out.items(), key=lambda x: -x[1]))
+
+
+def own_job_text(split: dict[str, float]) -> str:
+    return f"{OWN} by job type: " + ("; ".join(f"{k} {dur(v)}" for k, v in split.items()) or "none")
+
+
 def summary(rows: list[dict], top: int = 5) -> dict:
     """Totals, shares and percentiles over `landed()` rows."""
     tot = [r["total_s"] for r in rows]
@@ -358,7 +397,7 @@ def summary(rows: list[dict], top: int = 5) -> dict:
             "p90_s": _pct(tot, 0.9), "mean_s": total / n if n else 0.0,
             "steps": steps, "causes": {c: {"s": s, "share": s / total if total else 0.0}
                                        for c, s in sorted(causes.items(), key=lambda x: -x[1])},
-            "gaps": {"total_s": gap_total, "by_cause": gap_seconds(rows)},
+            "gaps": {"total_s": gap_total, "by_cause": gap_seconds(rows)}, "own_job": own_job_split(rows),
             "runs_per_task": {"mean": sum(r["runs"] for r in rows) / n if n else 0.0,
                               "three_or_more": sum(r["runs"] >= 3 for r in rows)},
             "slowest": [{"task": r["task"], "title": r["title"][:90], "total_s": r["total_s"],
@@ -387,6 +426,7 @@ def text(sm: dict, days: float) -> str:
              "cause (all landings): " + "; ".join(f"{k} {dur(v['s'])} ({v['share']:.0%})" for k, v in sm["causes"].items()),
              f"gaps between runs {dur(sm['gaps']['total_s'])}: "
              + "; ".join(f"{k} {dur(v)}" for k, v in sm["gaps"]["by_cause"].items()),
+             own_job_text(sm["own_job"]),
              f"runs per landed task {sm['runs_per_task']['mean']:.1f}, {sm['runs_per_task']['three_or_more']} took 3 or more"]
     lines += [f"slowest: #{x['task']} {dur(x['total_s'])}, mostly {x['dominant']}, {x['runs']} runs: {x['title']}"
               for x in sm["slowest"]]
@@ -503,6 +543,8 @@ def audit_lines(db, now: float, top: int = 5, p=None) -> list[str]:
             else:
                 line += "; none of it since its last fix: no fix task needed"
             out.append(line)
+            if cause == OWN:
+                out.append(own_job_text(sm["own_job"]) + " (7 d)")
             gap = {"24 h": (day, dsm), "7 d": (week, sm)}
             out.append(f"{cause} delay: " + ", ".join(
                 f"{k} {dur(m['gaps']['by_cause'].get(cause, 0.0) / len(rows))} per landing (n={len(rows)})"
