@@ -153,3 +153,14 @@ def test_the_digest_has_one_line_per_open_request_and_none_when_all_closed(env):
     for key in keys:
         peerreq.act(p.db, key, [], "done")
     assert peerreq.digest_lines(p.db, now) == []
+
+
+def test_a_restricted_route_lets_a_drop_with_a_why_through_only_for_an_open_request(env):
+    from ttp import coordroute, peerreq
+    p = make(env)
+    k = peerreq.key_of(_pr_note(p))
+    drop = {"type": "obligation", "key": k, "why": "answered in chat"}
+    assert coordroute._refusal(drop, p) == ""
+    assert coordroute._refusal({**drop, "key": "o1"}, p) == "obligation beyond attaching owners"
+    assert coordroute._refusal({**drop, "why": ""}, p) == "obligation beyond attaching owners"
+    assert coordroute._refusal({**drop, "text": "x"}, p) == "obligation beyond attaching owners"
