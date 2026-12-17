@@ -187,7 +187,6 @@ WRAP_ENV = "TTP_CHECKS_WRAP_REFUSED"   # this run's spill hosts whose wrapper re
 WRAP_SAME_HOSTS = 3   # this many spill hosts (or every one listed) refusing a run for one reason: the wrapper's setting
 ENV_FAULT_HOSTS = 2   # the checks failed at import this often on spill hosts: one fault of the spill env config
 ENV_RETRY_S = 900   # after which (or once the checks config changes) a run tries the spill hosts again
-TESTS_KEY = "checks.tests_cmd"   # the default tests command's replacement setting (testpick.TESTS_CMD)
 FAILS_FILE = "checks-spill-fails.json"   # in the project state: where each head's checks failed on a spill host (fails)
 FAILS_KEEP_S = 2 * 86400
 YIELDS_FILE = "checks-spill-yields.jsonl"   # in the project state: each spill that gave way to a device job (yield_add)
@@ -2554,8 +2553,11 @@ def env_off(off: str, cfg: dict, now: float | None = None) -> str:
     hit, tests = _env_marks(off, _env_key(cfg), now)
     if len(hit) < ENV_FAULT_HOSTS:
         return ""
-    if tests:
-        return _env_why()
+    if tests:   # its checks env is ttp's, the same on every host: no host is named
+        from . import testpick
+        return ("the named tests' default command failed at import in the checks env it runs in, the same on "
+                "every spill host: an env problem of that command, not of a host or the change; every spill host "
+                f"is tried again once the checks config changes or in {ENV_RETRY_S // 60} min." + testpick.TESTS_HINT)
     return (f"the checks failed at import on spill hosts {', '.join(dict.fromkeys(hit))}: one fault of the spill hosts' checks "
             f"env (checks.spill_wrap_cmd or the pinned checks env), not of a host or the change; every spill "
             f"host is tried again once the checks config changes or in {ENV_RETRY_S // 60} min")
@@ -2574,33 +2576,20 @@ def _env_marks(off: str, key: str, now: float) -> tuple[list[str], bool]:
     return hit, tests
 
 
-def _env_why() -> str:
-    """env_off's and env_event's why for a failure of the named tests' default command: an env problem of
-    that command, which runs in ttp's own checks env, the same on every host, so no host is named."""
-    return ("the named tests' default command failed at import in the checks env it runs in, the same on "
-            f"every spill host: an env problem of that command, not of a host or the change; set {TESTS_KEY} "
-            f"to the pytest command the named tests run with; every spill host is tried again once the "
-            f"checks config changes or in {ENV_RETRY_S // 60} min")
-
-
 def env_event(db, off: str, cfg: dict) -> bool:
     """Raise one coordinator event when OFF_ENV's value `off` shows the spill env config fault (env_off): a
     checks config change that breaks every spilled run within minutes is told at once, once per config.
     A failure of the named tests' default command is told as that command's own env problem, no host's."""
-    hit, tests = _env_marks(off, _env_key(cfg), time.time())
-    if len(hit) < ENV_FAULT_HOSTS:
+    if not (why := env_off(off, cfg)):
         return False
-    why = _env_why() if tests else env_off(off, cfg)
+    tests = _env_marks(off, _env_key(cfg), time.time())[1]
     import sqlite3
     fp = f"checkspill:env:{_env_key(cfg)}" + (":tests" if tests else "")
     try:
         if db.q("SELECT 1 FROM events WHERE fingerprint=? LIMIT 1", (fp,)):
             return False
         from . import screen
-        text = (f"Spilled checks are failing at import: {why}. Set {TESTS_KEY} to the pytest command "
-                "the named tests run with: the default command runs in the checks env, which lacks what "
-                "their conftest imports."
-                if tests else
+        text = (f"Spilled checks are failing at import: {why}" if tests else
                 f"Spilled checks are failing at import: {why}. Check what last changed the checks config "
                 f"(checks.spill_wrap_cmd, the pinned checks env) and restore a working value.")
         db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",

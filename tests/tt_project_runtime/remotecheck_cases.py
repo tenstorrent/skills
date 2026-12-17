@@ -5325,7 +5325,7 @@ def test_the_default_tests_commands_env_mark_names_the_command_not_a_host(tmp_pa
 def test_the_default_tests_commands_import_failure_charges_no_spill_host(env, tmp_path, monkeypatch):
     """`ttp checks --tests` with checks.tests_cmd unset runs the named tests with ttp's own default
     command, whose checks env is the same on every host: a conftest import that env lacks is that
-    command's env problem, so no fail mark is recorded against the host, the line names checks.tests_cmd
+    command's env problem, so its failure record names no host, the line names checks.tests_cmd
     as the fix, and the observation names the command's environment, not a host."""
     from ttp import checkspill, cli
     p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
@@ -5344,8 +5344,9 @@ def test_the_default_tests_commands_import_failure_charges_no_spill_host(env, tm
     finally:
         lane.close()
     rec = json.loads((run / "checks-narrow.json").read_text())
-    assert checkspill.fails(p.state, rec["head"], cli._commands_hash(rec["commands"])) == [], \
-        "no fail mark against a host"
+    recs = checkspill.fails(p.state, rec["head"], cli._commands_hash(rec["commands"]))
+    assert recs and not any(r["host"] for r in recs), recs   # it bounds the reruns, against no host
+    assert checkspill.fails_off("", recs, p.config()) == "", "no host is kept off as failing"
     text = (run / "checks.log").read_text()
     assert "set checks.tests_cmd to the pytest command the named tests run with" in text, text
     assert "never a host" in text and "fault of the spill hosts" not in text, text

@@ -5959,13 +5959,12 @@ def _cmd_checks(a) -> None:
             env_cfg = p.config() if env_why and not real else None
             key = _commands_hash(todo)
             spent = bool(env_cfg) and checkspill.env_rerun_spent(checkspill.fails(p.state, head, key), env_cfg)
-            # A host fault or timeout is the host's: never this head's record. Nor is the default tests
-            # command's own env problem (an import the checks env lacks): a record against the host would
-            # name a sound host as failing, in the queue-wait alert among others.
-            if not timed_out and rc != UPGRADE_BUSY and not (env_cfg and default_run):
+            if not timed_out and rc != UPGRADE_BUSY:   # a host fault or timeout is the host's: never this head's record
                 from . import sharedchecks
                 ids = sharedchecks.failing_ids(ran_out, push.one_pytest_run(failed or ""))[0]
-                checkspill.fail_add(p.state, head, key, spilled.host,
+                # The default tests command's import failure is its env's, the same on every host: recorded
+                # (it bounds the reruns) against no host, so no sound host is named as failing (fails_off).
+                checkspill.fail_add(p.state, head, key, "" if env_cfg and default_run else spilled.host,
                                     f"import:{env_why.partition(' not installed')[0]}" if env_cfg else
                                     "ids:" + hashlib.sha1("\n".join(ids).encode()).hexdigest()[:12] if ids
                                     else f"exit {rc}", env_cfg)
