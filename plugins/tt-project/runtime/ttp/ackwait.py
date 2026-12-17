@@ -83,9 +83,10 @@ _PENDING_RE = re.compile(rf"\b(?:acknowledg\w*|ack(?:ed|s)?|received|noted|{_PLA
 # as a fact, not a rule or a condition (_RULE_RE, _CONDITION_RE), refuses and asks nothing, calls nothing partial or
 # still going (_PARTIAL_RE) and says nothing more is to come (_PENDING_RE, _TO_COME_RE) but "first" and two kinds
 # of addition that run or send nothing more (_MORE_RUNS_RE): a plan (_PLAN, "'ll") that decides on the result
-# (_DECISION_RE: "we will revert") and adds no work after it ("and", "then"), and, in a reply calling itself the
-# final result in a sentence of its own (_FINAL_RE), an open item ("Open: full conformance pending"). A number alone
-# is no result: an interim note quotes timings too.
+# (_DECISION_RE: "we will revert") and adds no work before or after it, and, in a reply calling itself the final
+# result in a sentence of its own (_FINAL_RE), an open item ("Open: full conformance pending"). A decision opening its
+# sentence ("Drop the flag and rebuild") plans as "will" does. A number alone is no result: an interim note quotes
+# timings too.
 _FINAL = r"(?:terminal|final) results?"
 _VERDICT_RE = re.compile(rf"\b(?:{_FINAL}|failed|(?-i:FAIL(?:ED)?)|worse|regressed|"
                          r"did(?: not|n['’]t) help)\b", re.I)
@@ -94,12 +95,13 @@ _RULE_RE = re.compile(r"\b(?:may|must|should|shall|would|could)\b", re.I)
 _FINAL_RE = re.compile(rf"\b{_FINAL}\b", re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
-                         r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
+                         r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu|build|"
+                         r"fix)ing|"
                          r"(?:results?|numbers?) (?:are |is )?expected|on it|got it|looking (?:at|into)|"
                          r"taking (?:this|it)|preliminary|initial|first (?:numbers|results)|"
                          r"(?:debugg|bisect|tun|narrow|digg)ing|understood|agreed|makes sense|pass bar|threshold|"
                          r"criteri\w*|overnight|kicked off|\w+ next|(?:get(?:ting)?|circl\w*) back|"
-                         r"follow(?:ing)? up)\b|"
+                         r"follow(?:ing)? up(?! on))\b|"
                          r"(?:\bnot|n['’]t) (?:yet )?(?:complete|done|finished)\b", re.I)
 _DECISION_RE = re.compile(r"\b(?:revert(?:s|ed|ing)?|roll(?:ed|ing)? (?:\w+ )?back|drop(?:ped|ping)?|"
                           r"abandon(?:ed|ing)?|adopt(?:ed|ing)?|close[ds]?|"
@@ -242,14 +244,18 @@ def _reports_result(text: str) -> bool:
     final = any(_FINAL_RE.search(s) and not more for s, more in sentences)
     for sentence, more in sentences:
         decision = _DECISION_RE.search(sentence)
-        # a decision not in the past tense plans as "will" does: "Drop the flag and rebuild", "Reverting it"
-        if not more and not (decision and not decision.group(0).split()[0].lower().endswith("ed")):
+        # the sender's own decision opens its sentence, alone or after "we" or "I": "Drop the flag", "We reverted"
+        own = decision and re.fullmatch(r"\s*(?:(?:we|i)(?:['’]ve| have)? )?", sentence[:decision.start()], re.I)
+        if not more and not own:
             continue
         if _MORE_RUNS_RE.search(sentence) or any(not re.fullmatch(rf"{_PLAN}|'ll", m.group(0), re.I) for m in more):
             return False
-        # a bare decision only: nothing from the plan on adds work ("and", "then", ", fix the kernel")
-        decides = decision and not _CONDITION_RE.search(sentence) and not re.search(
-            r"\b(?:and|then|plus)\b|[,&]", sentence[min((m.start() for m in more), default=0):], re.I)
+        # a bare decision only: it follows the plan word and nothing from the plan on adds work ("and", "then",
+        # ", fix the kernel"); after a decision already made a comma only lists what it gave ("We reverted it, 4.2 s")
+        start = min((m.start() for m in more), default=decision.start() if decision else 0)
+        made = not more and decision.group(0).split()[0].lower().endswith("ed")
+        decides = decision and decision.start() >= start and not _CONDITION_RE.search(sentence) and not re.search(
+            r"\b(?:and|then|plus)\b|&" + ("" if made else "|,"), sentence[start:], re.I)
         if not (decides or final and more and all(re.fullmatch("pending", m.group(0), re.I) for m in more)):
             return False
     return True
