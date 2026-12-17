@@ -1727,7 +1727,7 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
                     WAIT_NOTE_CHARS if wait else NOTE_CHARS)
         if note:   # clipped before it is enclosed, so a cut never drops the span's end
             note = spans.wrap(note, f"{'blocked reason' if t['blocked_reason'] else 'hand-off'} of #{t['id']}", tag) \
-                + ("" if t["blocked_reason"] else claimcheck.handoff_mark(load_result(t["result"])))
+                + ("" if t["blocked_reason"] else claimcheck.handoff_mark(load_result(t["result"]), p))
         held = anchors.anchor(t) if t["status"] == "blocked" else None
         note = f"{anchors.describe(*held, p)}: {note}" if held else note
         clash = file_overlap.short(file_overlap.digest_note(t))
@@ -1778,7 +1778,7 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
             else summary
         lines.append(f"- #{t['id']} {task_outcome(t)}: {clip(t['title'], TITLE_CHARS)}"
                      + verified.handoff_line(load_result(t["result"])) + (f" — {summary}" if summary else "")
-                     + (claimcheck.handoff_mark(load_result(t["result"])) if summary else ""))
+                     + (claimcheck.handoff_mark(load_result(t["result"]), p) if summary else ""))
     section("finished", lines)
     if digestresults.on(p.config()):
         lines, res_whole, shas[digestresults.KEY] = digestresults.lines(p, events, said_now, seen, now, tag, in_events)

@@ -35,6 +35,7 @@ the digest and its hand-off event. Any fault leaves the text as written: a messa
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -487,11 +488,19 @@ _EVIDENCE = re.compile(r"(?:^|[\s(\"'`])(?:/|~/|\./|\$\w+/)\S+|\b\S+\.(?:log|out
 FALSE_KEY = "claims_false"   # result.json: the hand-off's claims its run's records disproved (Daemon._effect_claims)
 
 
-def handoff_mark(result: dict) -> str:
-    """' (false: ...)' for a hand-off whose 'no side effects' claim its run's records disproved; ' (unverified:
-    ...)' for one whose summary claims a live state and cites no evidence."""
+def handoff_mark(result: dict, p=None) -> str:
+    """' (false: ...)' for a hand-off whose 'no side effects' claim its run's records disproved; ' (not live:
+    ...)' for one whose `needs_settings` the project `p` has not loaded (settingsreadback: a check that passed
+    in a worktree is not live there); ' (unverified: ...)' for one whose summary claims a live state and cites no evidence."""
     try:
         res = result if isinstance(result, dict) else {}
+        needs = res.get("needs_settings")
+        if p is not None and isinstance(needs, list) and needs:
+            from . import project, settingsreadback as sb
+            bad = sb.unverified(sb.readback(project.settings_at(p.base), needs))
+            if bad:
+                return " (not live, not verified: " + "; ".join(
+                    f"{r['key']} {r['state']}, loaded {json.dumps(r['loaded'])[:60]}" for r in bad)[:600] + ")"
         if res.get(FALSE_KEY):
             return f" (false, by the run's own records: {'; '.join(map(str, res[FALSE_KEY]))[:600]})"
         summary = str(res.get("summary") or "")

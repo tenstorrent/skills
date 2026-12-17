@@ -559,13 +559,14 @@ def deploy_status(name: str, entry: dict, target: str, commit: str | None, now: 
 
 def deployed(target: str | None = None, commit: str | None = None, names: list[str] | None = None,
              fresh_s: float = DEPLOY_FRESH_S, now: float | None = None, allow_newer: bool = False,
-             skip_unregistered: bool = False) -> dict:
+             skip_unregistered: bool = False, needs: list | None = None) -> dict:
     """{"rc", "target", "commit", "projects": [...], "text"} for `ttp deployed`. The registry is read now,
     so a project registered after the deploy started is checked too; projects on other machines are
     not (unless named). With `skip_unregistered` (a deploy), a named project no longer registered, or whose
     folder holds no project any more, was removed since the deploy listed it: left out and named, never a
     failure; a plain check reports it (cannot tell), so a typo is not passed. rc: 0 every project passes, 1 some are pending, 2 some cannot be
-    told."""
+    told. Each running project's loaded settings are read back (settingsreadback): duplicates are named,
+    and a setting in `needs` it has not loaded leaves it pending."""
     from .release import runtime_commit
     now = now or time.time()
     here = project.hostname()
@@ -581,7 +582,7 @@ def deployed(target: str | None = None, commit: str | None = None, names: list[s
     reg = project.load_registry().get("projects") or {}
     pick = sorted(reg) if not names else names
     rows, stopped, held, gone = [], [], [], []
-    from . import release, service, timefmt
+    from . import release, service, settingsreadback, timefmt
     for n in pick:
         e = reg.get(n)
         if not isinstance(e, dict) and skip_unregistered:   # removed since the deploy listed it: never a failure
@@ -603,7 +604,7 @@ def deployed(target: str | None = None, commit: str | None = None, names: list[s
                 held.append((n, f"{n}\t{release.hold_text(hold, timefmt.ambient())} (left out of this deploy; "
                                 f"runs {runs or 'an unknown version'}, {gap})", runs, lag))
             else:
-                rows.append(row)
+                rows.append(settingsreadback.annotate(row, e, needs or []) if row["state"] != CANNOT else row)
     rc = max((r["state"] for r in rows), default=OK)
     head = f"tt-project {target}" + (f" ({commit[:12]})" if commit else "")
     counts = {s: sum(1 for r in rows if r["state"] == s) for s in (OK, PENDING, CANNOT)}

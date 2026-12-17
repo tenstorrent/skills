@@ -182,6 +182,7 @@ No `result.json`, no credit.
 ```json
 {"status": "done | waiting | blocked | failed | needs_review",
  "summary": "3-6 plain sentences: what changed, evidence, numbers",
+ "needs_settings": "if your change works only with settings active (a hook, guard or check a key switches on): [\"key\" or \"key=<json>\"]; the digest marks the hand-off not live until the project has loaded them (`ttp deployed --needs`)",
  "question": "if blocked: the one decision you need",
  "waiting_for": "if waiting: the busy resource or event",
  "retry_after_s": 1800,

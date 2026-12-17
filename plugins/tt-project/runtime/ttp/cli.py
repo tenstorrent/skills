@@ -12961,8 +12961,9 @@ def cmd_deployed(a) -> None:
     in the reporting project (done/pending exit 0, failed exit 1)."""
     from . import overview as ov
     names = [n.strip() for n in (a.projects or "").split(",") if n.strip()] or None
+    needs = [n.strip() for n in (a.needs or "").split(",") if n.strip()]
     data = ov.deployed(a.version, a.commit, names, a.fresh_s, allow_newer=True,
-                       skip_unregistered=a.after_push)
+                       skip_unregistered=a.after_push, needs=needs)
     if a.after_push:
         from . import deploy
         p = here()
@@ -19587,6 +19588,9 @@ def ttp_parser():
     s.add_argument("--commit", help="its commit (default: the installed one's, when the versions match)")
     s.add_argument("--projects", help="only these projects, comma-separated (default: every one `ttp list` shows here)")
     s.add_argument("--fresh-s", type=float, default=300, help="a completed tick at most this old (default 300)")
+    s.add_argument("--needs", help="settings the release needs, comma-separated `key` (set to a non-default) or "
+                                   "`key=<json>`: each project's loaded value is read back; one not loaded is "
+                                   "pending (never set by this command)")
     s.add_argument("--json", action="store_true", help="print JSON")
     s.add_argument("--after-push", action="store_true",
                    help="accept owned merges with takeover times, record follow-ups in this project, "
