@@ -6,7 +6,9 @@ chat and owner tasks). Such an event wakes the coordinator at once, past the bat
 turn's prompt opens with block(): one line per item that this turn must act on. After the turn,
 settle() checks each item got an applied action naming it (acted): a task_add or task_update naming
 its key in a text field, a task_update of an owner (or a task_add continuing one), an `obligation`
-action with its key, a reply to its chat, or a notify (it reaches every chat). An item left untouched
+action with its key, a reply to its chat, or a notify (it reaches every chat); for a promise or order
+(DELIVERABLE_KINDS) only a step that moves it counts (replan.plan_change, a woken owner, a receipt or a
+drop), never a reply, notify or noop. An item left untouched
 is raised once more (REWAKE_KIND, `<fingerprint>:rewake`), which wakes the coordinator again at once;
 left untouched again, the daemon posts a model-free update in its chat from the records (what is late,
 its owners and their last progress) and raises a daemon issue. Every step is keyed by the item's
@@ -34,13 +36,13 @@ LIVE_CONT_KIND = "live_continue_unqueued"   # unstarted.live_continues: a live o
 OWN_SUITE_KIND = "own_suite_long"   # ownsuite.KIND: a code task's own detached pytest run past 30 min
 KINDS = (*obligations.MUST_ACT_KINDS, REWAKE_KIND, QUEUE_KIND, URGENT_MSG_KIND, MISSING_KIND, STALE_GATE_KIND,
          LIVE_CONT_KIND, OWN_SUITE_KIND)
-DELIVERABLE_KINDS = (obligations.PROMISE_KIND, obligations.ORDER_KIND, obligations.ORDER_LATE_KIND, delivstall.KIND)
-STEP_FIELDS = (*replan.PLAN_FIELDS, "replace")   # what a task_update changes for its owner, besides a wake, to count as a step
+DELIVERABLE_KINDS = (obligations.PROMISE_KIND, obligations.ORDER_KIND, obligations.ORDER_LATE_KIND, obligations.OVERDUE_KIND,
+                     delivstall.KIND)
 KV = "must_act"                 # {"told": {fingerprint: at}}: the model-free updates already posted
 TOLD_KEPT = 200
 SECTION = "Must act now"
 LATE = {obligations.PROMISE_KIND: "promise overdue", obligations.ORDER_KIND: "order overdue",
-        obligations.ORDER_LATE_KIND: "order not started", obligations.CLAIM_KIND: "claim does not hold",
+        obligations.ORDER_LATE_KIND: "order not started", obligations.OVERDUE_KIND: "obligation overdue", obligations.CLAIM_KIND: "claim does not hold",
         obligations.LANDING_STUCK_KIND: "stuck behind a landing nothing can make",
         obligations.PROMISE_SLACK_KIND: "promise far beyond its work",
         delivstall.KIND: "no evidence for an open order or promise within its clock",
@@ -208,22 +210,24 @@ def _names(text, key: str) -> bool:
     return bool(re.search(rf"(?<![\w./-]){re.escape(key)}(?![\w-]|\.\d)", str(text or "")))
 
 
-def _moves_item(a: dict, owners: set, held: set | None) -> bool:
-    """Whether action `a` moves its deliverable: an owner task woken or changed (wake, a plan field, a step
-    replaced), an owner newly attached (`held`: the owners the item has now, once the batch applied; an
-    owner the batch refused is not one), a receipt or a drop with why. A new time, a justify or a reopen
-    alone does not."""
-    if a.get("type") == "task_update":
-        return bool(a.get("wake_now") or any(a.get(f) not in (None, "") for f in STEP_FIELDS))
+def _step(a: dict, key: str, owners: set) -> str | None:
+    """The steps replan.plan_change does not decide: an owner woken, a receipt or a drop with why (a reopen is none)."""
+    if a.get("type") == "task_update" and a.get("wake_now") and as_int(a.get("id")) in owners:
+        return f"task_update wakes owner #{a['id']}"
     why = str(a.get("why") or "").strip()
-    attached = held if held is not None else {as_int(x) for x in a.get("owners") or []} - {None}
-    return bool(attached - owners or str(a.get("evidence") or "").strip() or (why and not why.lower().startswith("reopen:")))
+    if a.get("type") == "obligation" and str(a.get("key") or "").strip() == key \
+            and (str(a.get("evidence") or "").strip() or why and not why.lower().startswith("reopen:")):
+        return f"obligation action on {key}"
+    return None
 
 
-def acted(it: dict, actions: list, applied, held: set | None = None) -> str | None:
+def acted(it: dict, actions: list, applied, plan: str | None = None) -> str | None:
     """How an applied action of the turn acted on must-act item `it`; None when none did. For a deliverable
-    (DELIVERABLE_KINDS) only a step that moves it counts: a reply, notify, noop or bare due move only talks."""
+    (DELIVERABLE_KINDS) only a step counts, the one rule replan.plan_change decides (`plan`: its answer for the
+    batch) or _step: a reply, notify, noop or bare due move only talks."""
     deliverable = it.get("kind") in DELIVERABLE_KINDS
+    if deliverable and plan:
+        return plan
     key, chat, owners = it["key"], obligations._chat(it.get("chat")), set(it.get("tasks") or [])
     queue = it.get("kind") in (QUEUE_KIND, MISSING_KIND, STALE_GATE_KIND, OWN_SUITE_KIND)   # the fix is a setting change or naming the rule
     for i in sorted(applied or ()):
@@ -231,7 +235,9 @@ def acted(it: dict, actions: list, applied, held: set | None = None) -> str | No
         if not isinstance(a, dict):
             continue
         t = a.get("type")
-        if deliverable and (t in ("reply", "notify", "noop") or t in ("obligation", "task_update") and not _moves_item(a, owners, held)):
+        if deliverable:
+            if step := _step(a, key, owners):
+                return step
             continue
         if t in ("task_add", "task_update"):
             if any(_names(v, key) for v in a.values() if isinstance(v, str)):
@@ -278,10 +284,12 @@ def _status(p, it: dict) -> str:
     return "\n".join(lines)
 
 
-def settle(p, ids, actions, applied, now: float | None = None) -> list[tuple[str, str]]:
+def settle(p, ids, actions, applied, now: float | None = None, before: dict | None = None,
+           since: float | None = None) -> list[tuple[str, str]]:
     """After a turn that handled events `ids` and applied `applied` (indexes into `actions`): an item no
     action touched is raised once more, or, the second time, told to its chat model-free. Returns
-    (issue key, issue text) per item told, for the daemon to raise."""
+    (issue key, issue text) per item told, for the daemon to raise. `before`, `since`: the batch's
+    replan.snapshot and the time it started applying, for plan_change."""
     now = time.time() if now is None else now
     db = p.db
     issues: list[tuple[str, str]] = []
@@ -299,7 +307,9 @@ def settle(p, ids, actions, applied, now: float | None = None) -> list[tuple[str
                                      queuewait.fix_owner(db, it, actions, applied))
             continue
         o = obligations.get(db, it["key"])
-        if acted(it, actions, applied, set(obligations._owner_ids(o)) if o else None):
+        plan = replan.plan_change(db, o, actions, set(range(len(actions))) - set(applied or ()), since, before) \
+            if o and it.get("kind") in DELIVERABLE_KINDS else None
+        if acted(it, actions, applied, plan):
             continue
         if o and not obligations._open(o):
             continue   # closed meanwhile (kept, dropped): nothing is owed

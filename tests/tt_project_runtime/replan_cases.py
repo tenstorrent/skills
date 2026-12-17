@@ -287,15 +287,15 @@ def test_replan_a_deliverable_item_clears_only_on_a_step_that_moves_it(env):
                  {"type": "obligation", "key": "o9", "why": "reopen: filed by mistake"},
                  {"type": "task_update", "id": 7, "text": "o9: still late"}):
         assert not mustact.acted(it, [talk], {0}), talk
-    for step in ({"type": "task_update", "id": 7, "wake_now": True}, {"type": "task_update", "id": 7, "priority": 1},
-                 {"type": "task_add", "title": "split", "spec": "part of o9"},
-                 {"type": "obligation", "key": "o9", "owners": [8]},
+    for step in ({"type": "task_update", "id": 7, "wake_now": True},
                  {"type": "obligation", "key": "o9", "evidence": "merged"},
                  {"type": "obligation", "key": "o9", "why": "no longer wanted"}):
         assert mustact.acted(it, [step], {0}), step
     assert mustact.acted(it, [{"type": "obligation", "key": "o9", "due": 5}, {"type": "task_update", "id": 7, "wake_now": True}], {0, 1})
-    attach = [{"type": "obligation", "key": "o9", "owners": [8]}]
-    assert not mustact.acted(it, attach, {0}, {7}) and mustact.acted(it, attach, {0}, {7, 8})   # an owner the batch refused is no step
+    assert not mustact.acted(it, [{"type": "task_update", "id": 7, "priority": 1}], {0})   # a plan change is replan.plan_change's, passed in
+    assert mustact.acted(it, [{"type": "task_update", "id": 7, "priority": 1}], {0}, "task_update #7 changes priority")
+    assert mustact.acted({**it, "kind": ob.OVERDUE_KIND}, [{"type": "task_update", "id": 7, "wake_now": True}], {0})
+    assert not mustact.acted({**it, "kind": ob.OVERDUE_KIND}, [{"type": "reply", "chat": "c1", "text": "on it"}], {0})
     claim = {**it, "kind": ob.CLAIM_KIND}
     assert mustact.acted(claim, [{"type": "reply", "chat": "c1", "text": "on it"}], {0})
 
@@ -351,3 +351,75 @@ def test_replan_a_third_bare_due_move_is_refused_unless_the_batch_changes_the_pl
     assert coord.apply(p, [{"type": "task_update", "id": tid, "priority": 1},
                            {"type": "obligation", "key": oid, "due": t + 3600}]) == []
     assert ob.get(p.db, oid)["promise"]["due"] == t + 3600
+
+
+def _settle_item(p, ob, late, actions, applied, before=None, since=None):
+    from ttp import mustact
+    ob.check(p, late)
+    (ev,) = p.db.q("SELECT * FROM events WHERE kind=?", (ob.PROMISE_KIND,))
+    mustact.settle(p, [ev["id"]], actions, applied, late, before=before, since=since)
+    return len(p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,)))
+
+
+def test_replan_one_step_rule_a_same_value_task_update_leaves_the_item_open(env, monkeypatch):
+    """Both replan (a bare move) and must-act (no step) read a task_update that sets a plan field to its
+    current value as no change; a real change, from the batch's snapshot, is a step."""
+    from ttp import replan
+    p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
+    same = [{"type": "task_update", "id": tid, "priority": 2}]
+    before = replan.snapshot(p.db, same)
+    assert _settle_item(p, ob, late, same, {0}, before, late - 5) == 1
+    p.db.x("DELETE FROM events WHERE kind=?", ("must_act_rewake",))
+    p.db.update_task(tid, priority=1)
+    change = [{"type": "task_update", "id": tid, "priority": 1}]
+    assert replan.plan_change(p.db, ob.get(p.db, oid), change, before=before) is None   # priority was already 1 after
+    before = {tid: {**before[tid], "priority": 2}}
+    assert replan.plan_change(p.db, ob.get(p.db, oid), change, before=before)
+    assert _settle_item(p, ob, late, change, {0}, before, late - 5) == 0
+
+
+def test_replan_one_step_rule_only_a_requeue_is_a_status_step(env, monkeypatch):
+    from ttp import replan
+    p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
+    o = ob.get(p.db, oid)
+    assert replan.plan_change(p.db, o, [{"type": "task_update", "id": tid, "status": "blocked"}]) is None
+    assert replan.plan_change(p.db, o, [{"type": "task_update", "id": tid, "status": "cancelled"}]) is None
+    p.db.update_task(tid, status="blocked")
+    assert replan.plan_change(p.db, o, [{"type": "task_update", "id": tid, "status": "queued"}])
+
+
+def test_replan_one_step_rule_an_owner_the_batch_refused_is_no_new_owner(env, monkeypatch):
+    from ttp import coordinator as coord, replan
+    p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
+    attach = [{"type": "obligation", "key": oid, "owners": [other]}]
+    assert replan.plan_change(p.db, ob.get(p.db, oid), attach, since=late) is None   # not held after the batch
+    assert coord.apply(p, attach) == []
+    assert replan.plan_change(p.db, ob.get(p.db, oid), attach, since=late) == f"new owner #{other}"
+    assert replan.plan_change(p.db, ob.get(p.db, oid), attach, since=late + 1) is None   # attached before the batch
+
+
+def test_replan_bare_moves_count_again_after_a_move_that_changed_the_plan():
+    from ttp import replan
+    bare = {"via": "due", "missed": True, "plan": None, "user": None}
+    pr = {"moves": [bare, bare, {**bare, "plan": "task_update #3 changes priority"}, bare]}
+    assert replan.bare_moves(pr) == 1
+    assert replan.bare_moves({"moves": [bare, bare]}) == replan.BARE_MOVES_MAX
+    assert replan.bare_moves({"moves": [bare, {**bare, "user": 12}, bare, bare]}) == 2
+
+
+def test_replan_an_overdue_obligation_event_is_a_deliverable_must_act_item(env, monkeypatch):
+    """The obligation_overdue event (here a milestone past its due) carries must-act data; a reply does not clear it."""
+    from ttp import mustact, obligations as ob
+    assert ob.OVERDUE_KIND in ob.MUST_ACT_KINDS and ob.OVERDUE_KIND in mustact.DELIVERABLE_KINDS
+    p = make(env)
+    tid = p.db.add_task("make the report", "s", kind="work", priority=2)
+    now = time.time()
+    oid = ob.add(p, "report ready", [tid], now=now).split()[1]
+    ob.add_milestones(p, oid, [{"key": "draft", "due": now + 60, "evidence_required": "a file"}])
+    monkeypatch.setattr(time, "time", lambda: now + 120)
+    ob.check(p, now + 120)
+    (ev,) = p.db.q("SELECT * FROM events WHERE kind=?", (ob.OVERDUE_KIND,))
+    assert mustact.item(ev)["key"] == oid and mustact.item(ev)["tasks"] == [tid]
+    reply = [{"type": "reply", "chat": "c1", "text": "on it"}]
+    mustact.settle(p, [ev["id"]], reply, {0}, now + 120)
+    assert len(p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,))) == 1

@@ -58,10 +58,19 @@ def note_move(pr: dict, to: float, now: float, plan: str | None, user: int | Non
     del moves[:-KEPT]
 
 
+def _bare(m: dict) -> bool:
+    return bool(m.get("missed")) and not m.get("plan") and m.get("user") is None
+
+
 def bare_moves(pr: dict) -> int:
-    """How many times promise record `pr`'s missed due was moved by a due move with no plan change or user message."""
-    return sum(1 for m in pr.get("moves") or [] if m.get("via") == "due" and m.get("missed")
-               and not m.get("plan") and m.get("user") is None)
+    """How many times promise record `pr`'s missed due was moved by a due move with no plan change or user
+    message since its last move that had one (a plan change starts the count again)."""
+    n = 0
+    for m in reversed(pr.get("moves") or []):
+        if m.get("plan") or m.get("user") is not None:
+            break
+        n += m.get("via") == "due" and _bare(m)
+    return n
 
 
 def refusal(o: dict, due_text: str) -> str:
@@ -126,6 +135,7 @@ def _changed(db, a: dict, before: dict[int, dict] | None) -> list[str]:
     if was is None:
         return []
     named = [f for f in named if f != "spec" or str(a["spec"]).strip() not in str(was["spec"] or "")]
+    named = [f for f in named if f != "status" or a["status"] == "queued"]   # only a requeue starts work
     if before is not None:
         return [f for f in named if was[f] != t[PLAN_COLS[f]]]
     return [f for f in named if str(a[f]) != str(was[f])]
@@ -143,7 +153,7 @@ def _bottleneck_text(db, o: dict, owners: set[int]) -> str:
 def plan_change(db, o: dict, actions: list, skip=(), since: float | None = None,
                 before: dict[int, dict] | None = None) -> str | None:
     """What in `actions` (indexes in `skip` were refused) changes obligation `o`'s plan; None when nothing.
-    `since`: when the batch started applying; an owner attached from then on is new. `before`: owners'
+    `since`: when the batch started applying, `o` read after it: an owner it holds attached from then on is new. `before`: owners'
     plan fields before the batch (snapshot); a task_update setting a field to its value is no change."""
     key = o["id"]
     owners = {int(t) for t in o.get("owners") or {}} | set((o.get("promise") or {}).get("tasks") or [])
@@ -162,8 +172,8 @@ def plan_change(db, o: dict, actions: list, skip=(), since: float | None = None,
                 return f"task_update #{a['id']} changes {', '.join(changed)}"
         elif t == "obligation" and str(a.get("key") or "").strip() == key:
             new = {x for x in (as_int(v) for v in a.get("owners") or []) if x is not None
-                   and (x not in owners or since is not None
-                        and float(((o.get("owners") or {}).get(str(x)) or {}).get("since") or 0) >= since)}
+                   and (x not in owners if since is None
+                        else float(((o.get("owners") or {}).get(str(x)) or {}).get("since") or 0) >= since)}
             if new:
                 return f"new owner #{', #'.join(map(str, sorted(new)))}"
             why = " ".join(str(a.get("justify") or "").split())
@@ -236,7 +246,7 @@ def outcomes(items: list[dict], since: float, now: float) -> dict:
         end = (o.get("receipt") or {}).get("at") or (o.get("dropped") or {}).get("at") or now
         late.append(max(0.0, float(end) - first) / 3600)
     bare = sum(1 for o in items if o.get("promise") for m in o["promise"].get("moves") or []
-               if float(m["at"]) >= since and m.get("missed") and not m.get("plan") and not m.get("user"))
+               if float(m["at"]) >= since and _bare(m))
     return {"missed": len(hit), "twice": sum(len(o["promise"]["misses"]) >= 2 for o in hit),
             "bare_moves": bare, "median_late_h": round(statistics.median(late), 1) if late else None}
 

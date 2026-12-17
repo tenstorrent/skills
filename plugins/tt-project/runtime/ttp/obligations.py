@@ -1372,7 +1372,7 @@ def _check_milestones(p, o: dict, now: float, raised: list[str]) -> bool:
                     f"Owners and last evidence: {_evidence(o)}. "
                     "Get the owner moving and record the checked milestone receipt.")
             task = int(next(iter(o["owners"]))) if o["owners"] else None
-            if _raise(p.db, now, fp, "obligation_overdue", text, task):
+            if _raise(p.db, now, fp, OVERDUE_KIND, text, task, _must_act_data(o)):
                 raised.append(fp)
     return changed
 
@@ -1413,7 +1413,7 @@ def _reown(p, o: dict, now: float, raised: list[str]) -> bool:
                 f"Attach the task that produces it (`ttp obligation attach {oid} <task>`), record the receipt, "
                 f"or drop it with the reason (evidence starting 'not owed:' is the owner's case for dropping it). "
                 f"The daemon starts no second owner for it.")
-        if _raise(db, now, fp, "obligation_overdue", text, int(mine[-1])):
+        if _raise(db, now, fp, OVERDUE_KIND, text, int(mine[-1]), _must_act_data(o)):
             raised.append(fp)
         return True
     spec = (f"Obligation {oid} is owed to the user and has had no live owner since its overdue wake: "
@@ -1498,8 +1498,7 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
             status = {str(t["id"]): t["status"] for t in
                       db.q(f"SELECT id, status FROM tasks WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
             text = anomaly_text(o, late, status, live, _candidates(db, o) if "" in late_ids and o["owners"] else None)
-            db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
-                 (now, "daemon", "obligation_overdue", fp, "high", text[:4000], "queued", ids[0] if ids else None))
+            _raise(db, now, fp, OVERDUE_KIND, text, ids[0] if ids else None, _must_act_data(o))
             raised.append(fp)
         if changed:
             db.set_kv(KV, st)
@@ -2561,6 +2560,7 @@ def deliver_twins(p, twins: list[tuple], now: float | None = None) -> list[str]:
 ORDER_LATE_KIND = "order_late"
 ORDER_KIND = "order_overdue"
 CLAIM_KIND = "claim_failed"
+OVERDUE_KIND = "obligation_overdue"   # a milestone past its due, or an owed obligation whose owners are late or gone
 # An open promise or order whose owner waits on a landing (eta.landing_waits) that nothing can make:
 # the gated task is done, not landed, its last review failed or was cancelled (or its push row failed:
 # deadwait.stuck_by) and no open task carries it on (deadwait.path). One high event per episode (the
@@ -2568,7 +2568,7 @@ CLAIM_KIND = "claim_failed"
 LANDING_STUCK_KIND = "order_landing_stuck"
 PROMISE_SLACK_KIND = "promise_slack"   # a promise far beyond its work, before its owner starts (_check_promise_slack)
 MUST_ACT_KINDS = (PROMISE_KIND, ORDER_LATE_KIND, ORDER_KIND, CLAIM_KIND, LANDING_STUCK_KIND, PROMISE_SLACK_KIND,
-                  delivstall.KIND)
+                  OVERDUE_KIND, delivstall.KIND)
 ORDER_CLASSES = ("read", "change", "device")
 ORDER_START_S = 1800          # an order with no start_by: its owner's run starts within this after its reference time (_order_ts)
 # Words asking for it the same day: an order given no due is due by the end of the message's home-zone day
@@ -2599,7 +2599,7 @@ ORDER_AUDIT_DAYS = 7
 
 def _must_act_data(o: dict, replan: bool = False) -> dict:
     """An overdue item's must-act data; `replan`: its second miss or later (replan.py)."""
-    return {"must_act": {"key": o["id"], "chat": o["promise"]["chat"], "tasks": _owner_ids(o),
+    return {"must_act": {"key": o["id"], "chat": (o.get("promise") or {}).get("chat"), "tasks": _owner_ids(o),
                          **({"replan": True} if replan else {})}}
 
 

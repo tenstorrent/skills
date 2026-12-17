@@ -256,6 +256,7 @@ from . import netwait
 from . import reach
 from . import obligations
 from . import mustact
+from . import replan
 from . import onpassdry
 from . import outagemsg
 from . import pageto
@@ -7794,6 +7795,7 @@ class Daemon:
         applied: list = []
         held: list = []   # replies the chat digest held: applied, yet they answer no order
         skip, on_action = self._coord_journal(r)
+        plan_before, plan_since = replan.snapshot(db, actions), time.time()   # for mustact.settle (replan.plan_change)
         try:
             problems = coord.apply(self.p, actions, default_chat=default_chat,
                                    user_turn=coord.user_turn(db, note.get("messages") or []),
@@ -7831,7 +7833,7 @@ class Daemon:
         left: list = []
         try:
             # A must-act item no applied action touched wakes once more, then goes in its chat's digest.
-            for key, text in mustact.settle(self.p, evs, actions, applied):
+            for key, text in mustact.settle(self.p, evs, actions, applied, before=plan_before, since=plan_since):
                 left.append(key)
                 self.observe("daemon:must-act", text, "normal", whole=True, key=key)
         except Exception:   # bookkeeping: the turn is settled either way
