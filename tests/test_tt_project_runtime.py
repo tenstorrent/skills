@@ -27651,6 +27651,7 @@ DURABLE_EXEMPT = {
     ("upstream.py", 'os.replace(src, src.with_name(QUEUED_FILE + ".filed"))'): "marks a run's queued notes filed; a rename lost to a crash only repeats sends that are dropped as duplicates",
     ("upstream.py", 'os.replace(src, src.with_name(ACKS_QUEUED + ".filed"))'): "marks a run's queued acks filed; a rename lost to a crash only records the same ack again, which still closes the item",
     ("testpick.py", '(wt / f).write_bytes('): "the head's test file copied into the comparison's scratch clone, removed when the comparison ends; never state",
+    ("testpick.py", '(mine / OWNER_FILE).write_text('): "the pid of the invocation that owns its compare folder; a lost write means that invocation died with it, and the sweep removes the base tree only once every side has ended",
     ("testpick.py", 'with open(sub / "checks.out", "wb") as out:'): "one comparison side's checks output in its own run subfolder; a cut log costs only the log",
     ("batch.py", "path.write_bytes(text.encode())"): "git merge-file's inputs, in a temporary directory removed after",
     ("batch.py", '(Path(d) / name).write_bytes(_blob(repo, rev, path) or b"")'): "git merge-file's inputs when checking a landed rewrite carries a commit's work, in a temporary directory removed after",
