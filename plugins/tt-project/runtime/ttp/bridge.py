@@ -100,14 +100,18 @@ class BadConfig(ValueError):
     pass
 
 
-def _name(v, what: str) -> str:
+PORT_MIN = 1024   # a forwarded port binds on the box without privileges
+PORT_MAX = 65535
+
+
+def _cfg_name(v, what: str) -> str:
     if not isinstance(v, str) or not NAME.match(v):
         raise BadConfig(f"{what} {v!r}: use letters, digits, '.', '_' or '-' (no spaces, not starting with '-')")
     return v
 
 
 def _port(v, what: str) -> int:
-    if not isinstance(v, int) or isinstance(v, bool) or not 1024 <= v <= 65535:
+    if not isinstance(v, int) or isinstance(v, bool) or not PORT_MIN <= v <= PORT_MAX:
         raise BadConfig(f"{what}: a port from 1024 to 65535, not {v!r}")
     return v
 
@@ -124,7 +128,7 @@ def _keep_awake(v) -> bool:
 HEALTH = {"misses": 3, "active_s": 60, "probe_floor_s": 6, "probe_cap_s": 30}   # `health`: the watcher's defaults
 
 
-def _health(v) -> dict:
+def _parse_health(v) -> dict:
     """bridge.health: {"misses": checks in a row that must fail before a session is restarted (3), "active_s": a
     session that moved bytes this recently is never cut (60), "probe_floor_s" and "probe_cap_s": the bounds of the
     box-side probe's time limit, which grows with the measured round trip (6 and 30)}. misses is at least 2."""
@@ -137,6 +141,99 @@ def _health(v) -> dict:
     if out["probe_floor_s"] > out["probe_cap_s"]:
         raise BadConfig("health: probe_floor_s is at most probe_cap_s")
     return out
+
+
+def _parse_box(box: str, b: dict) -> dict:
+    """One checked box entry: its login, its agents' hosts, its hold check and its gh grants."""
+    if not isinstance(b, dict):
+        raise BadConfig(f"box {box}: an object")
+    login = b.get("login") or {}
+    if not isinstance(login, dict) or set(login) - {"agent", "identity"}:
+        raise BadConfig(f"box {box}: login takes only 'agent' (a socket) and 'identity' (a .pub file)")
+    if login.get("identity") and not str(login["identity"]).endswith(".pub"):
+        raise BadConfig(f"box {box}: login.identity names the public key (.pub); the private key stays in the agent")
+    agents = b.get("agents")
+    if not isinstance(agents, dict) or not agents:
+        raise BadConfig(f"box {box}: agents: at least one")
+    ports: dict = {}
+    names: dict = {}
+    parsed: dict = {}
+    for an, a in agents.items():
+        _cfg_name(an, f"box {box}: agent")
+        if not isinstance(a, dict) or not isinstance(a.get("agent"), str) or not a["agent"]:
+            raise BadConfig(f"box {box} agent {an}: 'agent' is 'env' (this computer's SSH_AUTH_SOCK) or a socket path")
+        fwd, direct = [], []
+        for h in a.get("forward") or []:
+            if not isinstance(h, dict):
+                raise BadConfig(f"box {box} agent {an}: each forward entry is an object")
+            hn = _cfg_name(h.get("name"), f"box {box} agent {an}: host")
+            target = h.get("target") or hn
+            if not isinstance(target, str) or target.startswith("-") or re.search(r"[\s:/@%=]", target):
+                raise BadConfig(f"box {box} host {hn}: target {target!r} is a host name or address (its ssh port 22 is forwarded)")
+            port = _port(h.get("port"), f"box {box} host {hn}: port")
+            if port in ports and not (h.get("adopt") and ports[port] == target):
+                raise BadConfig(f"box {box}: port {port} is used twice")
+            ports[port] = target
+            fwd.append({"name": hn, "aliases": [_cfg_name(x, f"host {hn}: alias") for x in h.get("aliases") or []],
+                        "target": target, "port": port, "adopt": bool(h.get("adopt")),
+                        "user": _cfg_name(h["user"], f"host {hn}: user") if h.get("user") else "",
+                        "host_key_alias": _cfg_name(h.get("host_key_alias") or target, f"host {hn}: host_key_alias"),
+                        "interface": _cfg_name(h["interface"], f"host {hn}: interface") if h.get("interface") else ""})
+        for h in a.get("direct") or []:
+            if not isinstance(h, dict):
+                raise BadConfig(f"box {box} agent {an}: each direct entry is an object")
+            direct.append({"name": _cfg_name(h.get("name"), f"box {box} agent {an}: host"),
+                           "aliases": [_cfg_name(x, "alias") for x in h.get("aliases") or []],
+                           "user": _cfg_name(h["user"], "user") if h.get("user") else "",
+                           "target": _cfg_name(h["target"], "target") if h.get("target") else "",
+                           "host_key_alias": _cfg_name(h["host_key_alias"], "host_key_alias") if h.get("host_key_alias") else ""})
+        if not fwd and not direct:
+            raise BadConfig(f"box {box} agent {an}: list the hosts it serves (forward or direct)")
+        for h in fwd + direct:
+            for n in [h["name"], *h["aliases"]]:
+                if n in names:
+                    raise BadConfig(f"box {box}: host name {n} appears twice")
+                names[n] = an
+        parsed[an] = {"agent": a["agent"], "forward": fwd, "direct": direct}
+    hold = b.get("hold_check") or ""
+    if hold and (not isinstance(hold, str) or not re.fullmatch(r"/[A-Za-z0-9_./-]+", hold)):
+        raise BadConfig(f"box {box}: hold_check is an absolute path on the box (letters, digits, '_', '.', '-', '/')")
+    if not isinstance(b.get("gh_pull", False), bool):
+        raise BadConfig(f"box {box}: gh_pull is true or false (this computer runs the box's queued gh calls)")
+    from . import ghqueue
+    grants = b.get("gh_branch_prefixes", [])
+    if not isinstance(grants, list) or not all(isinstance(x, str) and ghqueue._PREFIX.fullmatch(x)
+                                               and x.rstrip("/") not in ("main", "master") for x in grants):
+        raise BadConfig(f"box {box}: gh_branch_prefixes is a list of branch prefixes ending in '/' (beyond ttp/, "
+                        "the box's branches this computer publishes or deletes)")
+    policy = b.get("gh_policy_cmd", "")
+    try:
+        policy_ok = isinstance(policy, str) and (not policy or shlex.split(policy)[0].startswith("/"))
+    except (ValueError, IndexError):
+        policy_ok = False
+    if not policy_ok:
+        raise BadConfig(f"box {box}: gh_policy_cmd is a command on this computer starting with an absolute path "
+                        "(one string, split like a shell line, never run by one) that gets each queued gh call "
+                        "as JSON and exits 0 to allow it")
+    return {"login": {"agent": login.get("agent", ""), "identity": login.get("identity", "")},
+            "agents": parsed, "hold_check": hold, "gh_pull": b.get("gh_pull", False),
+            "gh_branch_prefixes": grants, "gh_policy_cmd": policy}
+
+
+
+def _parse_watch(w: dict) -> dict:
+    """One checked watch entry: its label, its box, its box port and the target it forwards to."""
+    host, _, to = str(w.get("target", "")).rpartition(":")
+    if "interface" in w and "target" not in w:
+        raise BadConfig(f"watch {w['label']}: an interface goes with the target it reaches")
+    if "target" in w and not (isinstance(w["target"], str) and host and not host.startswith("-")
+                              and not re.search(r"[\s:/@]", host) and to.isdigit() and 0 < int(to) <= PORT_MAX):
+        raise BadConfig(f"watch {w['label']}: target {w['target']!r} is host:port (a host name or address)")
+    return {"label": _cfg_name(w["label"], "watch label"), "box": _cfg_name(w["box"], "watch box"),
+            "port": _port(w["port"], f"watch {w['label']} port"), "target": host,
+            "to": int(to) if host else 0,
+            "interface": _cfg_name(w["interface"], f"watch {w['label']} interface")
+            if w.get("interface") else ""}
 
 
 def parse(data: dict) -> dict:
@@ -159,82 +256,10 @@ def parse(data: dict) -> dict:
     if not isinstance(boxes, dict) or not boxes:
         raise BadConfig("boxes: one entry per box (its ssh alias on this computer)")
     out: dict = {"socket_dir": sock.rstrip("/"), "boxes": {}, "keep_awake": _keep_awake(data.get("keep_awake", "on")),
-           "health": _health(data.get("health", {}))}
+           "health": _parse_health(data.get("health", {}))}
     for box, b in boxes.items():
-        _name(box, "box")
-        if not isinstance(b, dict):
-            raise BadConfig(f"box {box}: an object")
-        login = b.get("login") or {}
-        if not isinstance(login, dict) or set(login) - {"agent", "identity"}:
-            raise BadConfig(f"box {box}: login takes only 'agent' (a socket) and 'identity' (a .pub file)")
-        if login.get("identity") and not str(login["identity"]).endswith(".pub"):
-            raise BadConfig(f"box {box}: login.identity names the public key (.pub); the private key stays in the agent")
-        agents = b.get("agents")
-        if not isinstance(agents, dict) or not agents:
-            raise BadConfig(f"box {box}: agents: at least one")
-        ports: dict = {}
-        names: dict = {}
-        parsed: dict = {}
-        for an, a in agents.items():
-            _name(an, f"box {box}: agent")
-            if not isinstance(a, dict) or not isinstance(a.get("agent"), str) or not a["agent"]:
-                raise BadConfig(f"box {box} agent {an}: 'agent' is 'env' (this computer's SSH_AUTH_SOCK) or a socket path")
-            fwd, direct = [], []
-            for h in a.get("forward") or []:
-                if not isinstance(h, dict):
-                    raise BadConfig(f"box {box} agent {an}: each forward entry is an object")
-                hn = _name(h.get("name"), f"box {box} agent {an}: host")
-                target = h.get("target") or hn
-                if not isinstance(target, str) or target.startswith("-") or re.search(r"[\s:/@%=]", target):
-                    raise BadConfig(f"box {box} host {hn}: target {target!r} is a host name or address (its ssh port 22 is forwarded)")
-                port = _port(h.get("port"), f"box {box} host {hn}: port")
-                if port in ports and not (h.get("adopt") and ports[port] == target):
-                    raise BadConfig(f"box {box}: port {port} is used twice")
-                ports[port] = target
-                fwd.append({"name": hn, "aliases": [_name(x, f"host {hn}: alias") for x in h.get("aliases") or []],
-                            "target": target, "port": port, "adopt": bool(h.get("adopt")),
-                            "user": _name(h["user"], f"host {hn}: user") if h.get("user") else "",
-                            "host_key_alias": _name(h.get("host_key_alias") or target, f"host {hn}: host_key_alias"),
-                            "interface": _name(h["interface"], f"host {hn}: interface") if h.get("interface") else ""})
-            for h in a.get("direct") or []:
-                if not isinstance(h, dict):
-                    raise BadConfig(f"box {box} agent {an}: each direct entry is an object")
-                direct.append({"name": _name(h.get("name"), f"box {box} agent {an}: host"),
-                               "aliases": [_name(x, "alias") for x in h.get("aliases") or []],
-                               "user": _name(h["user"], "user") if h.get("user") else "",
-                               "target": _name(h["target"], "target") if h.get("target") else "",
-                               "host_key_alias": _name(h["host_key_alias"], "host_key_alias") if h.get("host_key_alias") else ""})
-            if not fwd and not direct:
-                raise BadConfig(f"box {box} agent {an}: list the hosts it serves (forward or direct)")
-            for h in fwd + direct:
-                for n in [h["name"], *h["aliases"]]:
-                    if n in names:
-                        raise BadConfig(f"box {box}: host name {n} appears twice")
-                    names[n] = an
-            parsed[an] = {"agent": a["agent"], "forward": fwd, "direct": direct}
-        hold = b.get("hold_check") or ""
-        if hold and (not isinstance(hold, str) or not re.fullmatch(r"/[A-Za-z0-9_./-]+", hold)):
-            raise BadConfig(f"box {box}: hold_check is an absolute path on the box (letters, digits, '_', '.', '-', '/')")
-        if not isinstance(b.get("gh_pull", False), bool):
-            raise BadConfig(f"box {box}: gh_pull is true or false (this computer runs the box's queued gh calls)")
-        from . import ghqueue
-        grants = b.get("gh_branch_prefixes", [])
-        if not isinstance(grants, list) or not all(isinstance(x, str) and ghqueue._PREFIX.fullmatch(x)
-                                                   and x.rstrip("/") not in ("main", "master") for x in grants):
-            raise BadConfig(f"box {box}: gh_branch_prefixes is a list of branch prefixes ending in '/' (beyond ttp/, "
-                            "the box's branches this computer publishes or deletes)")
-        policy = b.get("gh_policy_cmd", "")
-        try:
-            policy_ok = isinstance(policy, str) and (not policy or shlex.split(policy)[0].startswith("/"))
-        except (ValueError, IndexError):
-            policy_ok = False
-        if not policy_ok:
-            raise BadConfig(f"box {box}: gh_policy_cmd is a command on this computer starting with an absolute path "
-                            "(one string, split like a shell line, never run by one) that gets each queued gh call "
-                            "as JSON and exits 0 to allow it")
-        out["boxes"][box] = {"login": {"agent": login.get("agent", ""), "identity": login.get("identity", "")},
-                             "agents": parsed, "hold_check": hold, "gh_pull": b.get("gh_pull", False),
-                             "gh_branch_prefixes": grants, "gh_policy_cmd": policy}
+        _cfg_name(box, "box")
+        out["boxes"][box] = _parse_box(box, b)
     watch = data.get("watch", [])
     if not isinstance(watch, list) or not all(isinstance(w, dict) and {"label", "box", "port"} <= set(w)
                                               <= {"label", "box", "port", "target", "interface"} for w in watch):
@@ -242,19 +267,7 @@ def parse(data: dict) -> dict:
                         'forwards to, "port": the box port it forwards, optionally "target": the host:port it '
                         'forwards to and "interface": the one this computer reaches it through}: ssh forward '
                         'services made by hand')
-    out["watch"] = []
-    for w in watch:
-        host, _, to = str(w.get("target", "")).rpartition(":")
-        if "interface" in w and "target" not in w:
-            raise BadConfig(f"watch {w['label']}: an interface goes with the target it reaches")
-        if "target" in w and not (isinstance(w["target"], str) and host and not host.startswith("-")
-                                  and not re.search(r"[\s:/@]", host) and to.isdigit() and 0 < int(to) < 65536):
-            raise BadConfig(f"watch {w['label']}: target {w['target']!r} is host:port (a host name or address)")
-        out["watch"].append({"label": _name(w["label"], "watch label"), "box": _name(w["box"], "watch box"),
-                             "port": _port(w["port"], f"watch {w['label']} port"), "target": host,
-                             "to": int(to) if host else 0,
-                             "interface": _name(w["interface"], f"watch {w['label']} interface")
-                             if w.get("interface") else ""})
+    out["watch"] = [_parse_watch(w) for w in watch]
     if data.get("cert") is not None:
         from . import bridge_cert
         out["cert"] = bridge_cert.parse(data["cert"], out)
@@ -272,7 +285,7 @@ def load(path: Path | None = None) -> dict:
     return parse(data)
 
 
-def _remote(path: str) -> str:
+def _remote_path(path: str) -> str:
     """A '~/...' path as the box's shell reads it, quoted."""
     return '"$HOME/' + path[2:] + '"'
 
@@ -285,7 +298,7 @@ def _local_path(p: str) -> str:
     return str(Path(p).expanduser())
 
 
-def _opt(key: str, value: str) -> str:
+def _ssh_opt(key: str, value: str) -> str:
     """-o value; ssh splits on spaces, so a path with one is quoted for it."""
     return f'{key}="{value}"' if re.search(r"\s", value) else f"{key}={value}"
 
@@ -302,8 +315,8 @@ def remote_command(cfg: dict, agent: str) -> str:
     Exit 3 when the box's sshd gave no agent (the login key's authorized_keys line forbids it), 4 when
     the link folder is not a private folder of the box account (its own, 0700, not a symlink).
     The folder and link are touched only when they change: a reconnect to the same path leaves them."""
-    d = _remote(cfg["socket_dir"])
-    sock = _remote(link(cfg, agent))
+    d = _remote_path(cfg["socket_dir"])
+    sock = _remote_path(link(cfg, agent))
     private = f'[ -n "$(find {d} -prune -type d -user "$(id -u)" -perm 700)" ]'
     refuse = f'{{ echo "$(ts) ttp bridge: {cfg["socket_dir"]} is not a private folder of this account" >&2; exit 4; }}'
     return (f"ts() {{ date '+{STAMP}'; }}; "   # each line's head, as the relay stamps its own
@@ -345,16 +358,16 @@ def ssh_argv(cfg: dict, box: str, agent: str, ssh: str | None = None) -> list[st
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=20",
             "-o", "ControlMaster=no", "-o", "ControlPath=none"]
     if b["login"]["agent"]:
-        argv += ["-o", _opt("IdentityAgent", _local_path(b["login"]["agent"]))]
+        argv += ["-o", _ssh_opt("IdentityAgent", _local_path(b["login"]["agent"]))]
     if b["login"]["identity"]:
-        argv += ["-o", "IdentitiesOnly=yes", "-o", _opt("IdentityFile", _local_path(b["login"]["identity"]))]
+        argv += ["-o", "IdentitiesOnly=yes", "-o", _ssh_opt("IdentityFile", _local_path(b["login"]["identity"]))]
     if a["agent"] == "env":
         # ssh points SSH_AUTH_SOCK at its IdentityAgent, so ForwardAgent=yes would forward the login's
         # agent; the service's own agent goes under a name of its own instead.
         argv = ["/bin/sh", "-c", f'{ENV_AGENT}="$SSH_AUTH_SOCK"; export {ENV_AGENT}; exec "$@"', "ttp-bridge",
                 *argv, "-o", f"ForwardAgent=${{{ENV_AGENT}}}"]
     else:
-        argv += ["-o", _opt("ForwardAgent", _local_path(a["agent"]))]
+        argv += ["-o", _ssh_opt("ForwardAgent", _local_path(a["agent"]))]
     for h in a["forward"]:
         if h["adopt"]:
             continue
@@ -369,6 +382,7 @@ def relay_dir(box: str, agent: str) -> Path:
 
 
 RELAY = HOME_DIR / "bridge_relay.py"
+RELAY_MODE = 0o600   # the installed relay copy: readable by this account only
 
 
 def service_argv(cfg: dict, box: str, agent: str, ssh: str | None = None, platform: str | None = None) -> list[str]:
@@ -399,7 +413,7 @@ def install_relay() -> bool:
             return False
     except OSError:
         pass
-    durable_write(RELAY, data, mode=0o600)
+    durable_write(RELAY, data, mode=RELAY_MODE)
     return True
 
 
@@ -496,6 +510,7 @@ def bridge_marker(box: str, agent: str) -> Path:
 
 CRASH_WINDOW_S = 3600   # a gh pull loop that started CRASH_STARTS times within this keeps crashing
 CRASH_STARTS = 5
+START_RECORDS = 2 * CRASH_STARTS   # starts kept: a crash window needs CRASH_STARTS, the rest spans a roll
 
 
 def _loop_starts(box: str) -> Path:
@@ -507,7 +522,7 @@ def loop_started(box: str, now: float | None = None) -> None:
     loop from a running one."""
     f = _loop_starts(box)
     try:
-        kept = f.read_text().split()[-(2 * CRASH_STARTS):] if f.is_file() else []
+        kept = f.read_text().split()[-START_RECORDS:] if f.is_file() else []
         f.parent.mkdir(parents=True, exist_ok=True)
         durable_write(f, "\n".join([*kept, f"{now or time.time():.0f}"]) + "\n", sync=False)
     except OSError:
@@ -530,10 +545,13 @@ def crash_loop(box: str, now: float | None = None) -> int:
     return n if n >= CRASH_STARTS else 0
 
 
+THROTTLE_S = 10   # launchd's least wait between two starts of the same service
+
+
 def launchd_plist(box: str, agent: str, argv: list[str]) -> dict:
     log = str(HOME_DIR / f"bridge-{box}-{agent}.log")
     return {"Label": label(box, agent), "ProgramArguments": argv, "RunAtLoad": True, "KeepAlive": True,
-            "ThrottleInterval": 10, "ProcessType": "Background", "StandardOutPath": log, "StandardErrorPath": log}
+            "ThrottleInterval": THROTTLE_S, "ProcessType": "Background", "StandardOutPath": log, "StandardErrorPath": log}
 
 
 def systemd_unit(box: str, agent: str, argv: list[str]) -> str:
@@ -544,14 +562,17 @@ def systemd_unit(box: str, agent: str, argv: list[str]) -> str:
             f"[Install]\nWantedBy=default.target\n")
 
 
+TIMEOUT_RC = 124   # what a cut-off command reports, as the shell's timeout(1) does
+
+
 def _run(argv: list[str], timeout: int = 60, inp: str | None = None) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=inp)
     except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(argv, 124, "", f"timed out after {timeout}s")
+        return subprocess.CompletedProcess(argv, TIMEOUT_RC, "", f"timed out after {timeout}s")
 
 
-def _box(box: str, script: str, timeout: int = 40, inp: str | None = None) -> subprocess.CompletedProcess:
+def _run_box(box: str, script: str, timeout: int = 40, inp: str | None = None) -> subprocess.CompletedProcess:
     """One plain login to the box (its own connection) running script."""
     return _run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no",
                  "-o", "ControlPath=none", "--", sshcmd.check_host(box), script], timeout, inp)
@@ -605,7 +626,7 @@ def running(box: str, agent: str, platform: str | None = None) -> bool:
 
 def write_block(cfg: dict, box: str) -> str:
     """Write the block into the box's ~/.ssh/config (backup first, merged). Returns what was done."""
-    r = _box(box, 'cat "$HOME/.ssh/config" 2>/dev/null; true')
+    r = _run_box(box, 'cat "$HOME/.ssh/config" 2>/dev/null; true')
     if r.returncode != 0:
         raise RuntimeError(f"could not read {box}'s ssh config: {r.stderr.strip()[:200]}")
     old = r.stdout
@@ -613,7 +634,7 @@ def write_block(cfg: dict, box: str) -> str:
     if new == old:
         return "block already current"
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    w = _box(box, replace_config_script(stamp), inp=new)
+    w = _run_box(box, replace_config_script(stamp), inp=new)
     if w.returncode != 0:
         raise RuntimeError(f"could not write {box}'s ssh config: {w.stderr.strip()[:200]}")
     if "unchanged" in w.stdout:
@@ -622,11 +643,11 @@ def write_block(cfg: dict, box: str) -> str:
 
 
 def remove_block(box: str) -> str:
-    r = _box(box, 'cat "$HOME/.ssh/config" 2>/dev/null; true')
+    r = _run_box(box, 'cat "$HOME/.ssh/config" 2>/dev/null; true')
     if BEGIN not in r.stdout:
         return "no block"
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    w = _box(box, replace_config_script(stamp), inp=strip(r.stdout))
+    w = _run_box(box, replace_config_script(stamp), inp=strip(r.stdout))
     if w.returncode != 0:
         return f"could not remove the block: {w.stderr.strip()[:200]}"
     return "no block" if "unchanged" in w.stdout else "block removed"
@@ -769,6 +790,7 @@ def _refresh_watch(platform: str | None) -> list[str]:
 
 
 CHECK_WAIT_S = 30   # a restarted session needs a few seconds to log in and forward its links
+STATUS_RETRY_S = 3   # the wait between two status checks while a restarted session logs in
 
 
 def refresh_checked(platform: str | None = None, path: Path | None = None,
@@ -786,7 +808,7 @@ def refresh_checked(platform: str | None = None, path: Path | None = None,
         lines, rc = status(cfg, boxes, platform)
         if rc == 0 or time.time() >= deadline:
             break
-        time.sleep(3)
+        time.sleep(STATUS_RETRY_S)
     out += [f"bridge status: {ln}" for ln in lines]
     if rc:
         down = [f"{box} {an}" + (f" ({said})" if "refused" in said else "")
@@ -814,10 +836,10 @@ def probe_script(cfg: dict, box: str) -> str:
     forwarded host whether its port listens; the block's presence; what the socket dir holds. A link whose
     agent does not answer reads `dead`, never a hang: `ssh-add -l` is bounded (`timeout 10` where the box has it)."""
     b = cfg["boxes"][box]
-    parts = [f'd={_remote(cfg["socket_dir"])}', 't=; command -v timeout >/dev/null 2>&1 && t="timeout 10"', AGENT_OK,
+    parts = [f'd={_remote_path(cfg["socket_dir"])}', 't=; command -v timeout >/dev/null 2>&1 && t="timeout 10"', AGENT_OK,
              f'grep -qxF {shlex.quote(BEGIN)} "$HOME/.ssh/config" 2>/dev/null && echo "block yes" || echo "block no"']
     for an, a in b["agents"].items():
-        s = _remote(link(cfg, an))
+        s = _remote_path(link(cfg, an))
         parts.append(f'if [ -S {s} ]; then if ok {s}; then echo "agent {an} up $(printf "%s\\n" "$o" | grep -c SHA256)"; '
                      f'else echo "agent {an} dead 0"; fi; else echo "agent {an} down 0"; fi')
         for h in a["forward"]:
@@ -858,6 +880,54 @@ def keep_awake_line(cfg: dict, boxes: list[str], platform: str | None = None) ->
             "not held now (`ttp bridge setup` installs the session)")
 
 
+def _agent_status(box: str, an: str, a: dict, p: dict, platform: str | None, deep: bool) -> tuple[bool, list[str]]:
+    """One session's status line, and with deep what each problem on it means; whether it is ok."""
+    from . import bridge_watch
+    svc = "running" if running(box, an, platform) else ("stopped" if service_file(box, an, platform).is_file()
+                                                        else "not installed")
+    ag = p["agents"].get(an, {"up": False, "dead": False, "keys": 0})
+    ports = []
+    for h in a["forward"]:
+        probe = p["port_state"].get(h["port"], "unknown")
+        if probe == "up":
+            state = "SSH banner ok"
+        elif probe == "unknown":
+            state = "SSH banner unknown (box probe did not report)"
+        elif probe == "none":
+            state = "no SSH banner (tunnel down)"
+        else:
+            far = bridge_watch.dest_state(h) if bridge_watch.dest_resolves(h) else "unreachable"
+            why = {"up": "tunnel down", "no banner": "far side unreachable from the bridge",
+                   "unreachable": "far side unreachable from the bridge"}.get(far, "far-side probe timed out")
+            state = f"no SSH banner ({why})"
+        ports.append(f"{h['name']}:{h['port']} {state}")
+    ok = svc == "running" and ag["up"] and ag["keys"] > 0 and all(p["ports"].get(h["port"]) for h in a["forward"])
+    out = [(f"{box} {an}: {'OK' if ok else 'DOWN'} (session {svc}; agent link "
+            f"{'up, ' + str(ag['keys']) + ' key(s)' if ag['up'] else 'down: not answering' if ag['dead'] else 'down'}"
+            + (f"; {', '.join(ports)}" if ports else "")
+            + (f"; direct: {', '.join(h['name'] for h in a['direct'])}" if a["direct"] else "") + ")")]
+    if deep and not ok:
+        log = HOME_DIR / f"bridge-{box}-{an}.log"
+        tail = log.read_text(errors="replace").strip().splitlines()[-3:] if log.is_file() else []
+        held = [f"{h['name']}:{h['port']}" for h in a["forward"] if p["ports"].get(h["port"]) and not ag["up"] and not ag["dead"]]
+        if held:
+            out.append(f"  port {', '.join(held)} listens on the box while this session's link is down: an "
+                       "earlier (stale) session holds it; the session ends it and retries on its next start")
+        if svc != "running":
+            out.append(f"  the session is not running: `ttp bridge setup {box}` starts it")
+        elif ag["dead"]:
+            out.append("  the session and its forwards stay up while the agent on this computer does not answer; "
+                       "the link works again once the agent does")
+        elif not ag["up"]:
+            out.append("  the session runs but the box has no live link yet; if the log says 'no forwarded "
+                       "agent', the login key's authorized_keys line forbids agent forwarding: log in with a key "
+                       "that may forward (login.identity)")
+        elif ag["keys"] == 0:
+            out.append("  the link answers but the agent holds no keys: load the key into it on this computer")
+        out += [f"  log: {t[:200]}" for t in tail]
+    return ok, out
+
+
 def status(cfg: dict, boxes: list[str], platform: str | None = None, deep: bool = False) -> tuple[list[str], int]:
     """One line per box and agent; deep (doctor): also what each problem means. rc 1 when any is down."""
     from . import bridge_watch
@@ -874,7 +944,7 @@ def status(cfg: dict, boxes: list[str], platform: str | None = None, deep: bool 
             tail = log.read_text(errors="replace").strip().splitlines()[-1:] if log.is_file() else []
             lines.append(f"{box} {GH_PULL}: CRASH LOOP (started {n} times in the last {CRASH_WINDOW_S // 60} min; "
                          f"its queued gh calls are not answered{'; log: ' + tail[0][:200] if tail else ''})")
-        r = _box(box, probe_script(cfg, box))
+        r = _run_box(box, probe_script(cfg, box))
         if r.returncode == 255:
             lines.append(f"{box}: unreachable from here ({r.stderr.strip()[-160:]})")
             bad += 1
@@ -893,51 +963,9 @@ def status(cfg: dict, boxes: list[str], platform: str | None = None, deep: bool 
             lines.append(f"{box}: the socket dir holds files that are not sockets or links: {', '.join(p['other_files'])} "
                          "(nothing but agent links belongs there)")
         for an, a in b["agents"].items():
-            svc = "running" if running(box, an, platform) else ("stopped" if service_file(box, an, platform).is_file()
-                                                                else "not installed")
-            ag = p["agents"].get(an, {"up": False, "dead": False, "keys": 0})
-            ports = []
-            for h in a["forward"]:
-                probe = p["port_state"].get(h["port"], "unknown")
-                if probe == "up":
-                    state = "SSH banner ok"
-                elif probe == "unknown":
-                    state = "SSH banner unknown (box probe did not report)"
-                elif probe == "none":
-                    state = "no SSH banner (tunnel down)"
-                else:
-                    far = bridge_watch.dest_state(h) if bridge_watch.dest_resolves(h) else "unreachable"
-                    why = {"up": "tunnel down", "no banner": "far side unreachable from the bridge",
-                           "unreachable": "far side unreachable from the bridge"}.get(far, "far-side probe timed out")
-                    state = f"no SSH banner ({why})"
-                ports.append(f"{h['name']}:{h['port']} {state}")
-            ok = svc == "running" and ag["up"] and ag["keys"] > 0 and all(p["ports"].get(h["port"]) for h in a["forward"])
+            ok, got = _agent_status(box, an, a, p, platform, deep)
             bad += not ok
-            line = (f"{box} {an}: {'OK' if ok else 'DOWN'} (session {svc}; agent link "
-                    f"{'up, ' + str(ag['keys']) + ' key(s)' if ag['up'] else 'down: not answering' if ag['dead'] else 'down'}"
-                    + (f"; {', '.join(ports)}" if ports else "")
-                    + (f"; direct: {', '.join(h['name'] for h in a['direct'])}" if a["direct"] else "") + ")")
-            lines.append(line)
-            if deep and not ok:
-                log = HOME_DIR / f"bridge-{box}-{an}.log"
-                tail = log.read_text(errors="replace").strip().splitlines()[-3:] if log.is_file() else []
-                held = [f"{h['name']}:{h['port']}" for h in a["forward"] if p["ports"].get(h["port"]) and not ag["up"] and not ag["dead"]]
-                if held:
-                    lines.append(f"  port {', '.join(held)} listens on the box while this session's link is down: an "
-                                 "earlier (stale) session holds it; the session ends it and retries on its next start")
-                if svc != "running":
-                    lines.append(f"  the session is not running: `ttp bridge setup {box}` starts it")
-                elif ag["dead"]:
-                    lines.append("  the session and its forwards stay up while the agent on this computer does not answer; "
-                                 "the link works again once the agent does")
-                elif not ag["up"]:
-                    lines.append("  the session runs but the box has no live link yet; if the log says 'no forwarded "
-                                 "agent', the login key's authorized_keys line forbids agent forwarding: log in with a key "
-                                 "that may forward (login.identity)")
-                elif ag["keys"] == 0:
-                    lines.append("  the link answers but the agent holds no keys: load the key into it on this computer")
-                for t in tail:
-                    lines.append(f"  log: {t[:200]}")
+            lines += got
     lines += bridge_watch.heal_lines(platform)
     lines.append(keep_awake_line(cfg, boxes, platform))
     return lines, 1 if bad else 0

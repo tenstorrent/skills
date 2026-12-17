@@ -46,7 +46,7 @@ PUB = re.compile(r"^(ssh-[a-z0-9-]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za
 
 def parse(data, bridge_cfg: dict) -> dict:
     """The checked "cert" section. Every box in it is a box of the bridge config."""
-    from .bridge import BadConfig, _name
+    from .bridge import BadConfig, _cfg_name
     if not isinstance(data, dict):
         raise BadConfig("cert: an object")
     s = data.get("signer")
@@ -73,7 +73,7 @@ def parse(data, bridge_cfg: dict) -> dict:
     boxes = data.get("boxes")
     if not isinstance(boxes, dict) or not boxes:
         raise BadConfig("cert.boxes: one entry per box")
-    out = {"signer": signer, "validity_hours": hours, "principals": [_name(p, "cert principal") for p in principals],
+    out = {"signer": signer, "validity_hours": hours, "principals": [_cfg_name(p, "cert principal") for p in principals],
            "pty": bool(data.get("pty", True)), "key_dir": key_dir.rstrip("/"), "boxes": {}}
     for box, b in boxes.items():
         if box not in bridge_cfg["boxes"]:
@@ -84,10 +84,10 @@ def parse(data, bridge_cfg: dict) -> dict:
         for h in b.get("hosts") or []:
             if not isinstance(h, dict):
                 raise BadConfig(f"cert box {box}: each host is an object")
-            hn = _name(h.get("name"), f"cert box {box}: host")
-            hosts.append({"name": hn, "aliases": [_name(x, f"host {hn}: alias") for x in h.get("aliases") or []],
-                          "target": _name(h.get("target") or hn, f"host {hn}: target"),
-                          "user": _name(h["user"], f"host {hn}: user") if h.get("user") else ""})
+            hn = _cfg_name(h.get("name"), f"cert box {box}: host")
+            hosts.append({"name": hn, "aliases": [_cfg_name(x, f"host {hn}: alias") for x in h.get("aliases") or []],
+                          "target": _cfg_name(h.get("target") or hn, f"host {hn}: target"),
+                          "user": _cfg_name(h["user"], f"host {hn}: user") if h.get("user") else ""})
         if not hosts:
             raise BadConfig(f"cert box {box}: hosts: the hosts the box reaches directly with its certificate")
         out["boxes"][box] = {"source_address": b["source_address"], "hosts": hosts}
@@ -292,9 +292,9 @@ SEP = "---ttp-bridge-cert---"
 
 def read_box(box: str, c: dict) -> tuple[str, str]:
     """(the box key's public line, its certificate line); '' for a missing one. RuntimeError if unreachable."""
-    from .bridge import _box, _remote
+    from .bridge import _run_box, _remote_path
     p = paths(c)
-    r = _box(box, f"cat {_remote(p['pub'])} 2>/dev/null; echo {SEP}; cat {_remote(p['cert'])} 2>/dev/null; true")
+    r = _run_box(box, f"cat {_remote_path(p['pub'])} 2>/dev/null; echo {SEP}; cat {_remote_path(p['cert'])} 2>/dev/null; true")
     if r.returncode != 0 or SEP not in r.stdout:
         raise RuntimeError(f"{box} unreachable ({r.stderr.strip()[-160:]})")
     pub, _, cert = r.stdout.partition(SEP)
@@ -310,26 +310,26 @@ def valid_script(to: int, box: str) -> str:
 
 
 def install(box: str, c: dict, cert: str, to: int) -> None:
-    from .bridge import _box, _remote
+    from .bridge import _run_box, _remote_path
     p = paths(c)
-    d, v = _remote(p["dir"]), _remote(p["valid"])
-    script = (f"set -e; umask 077; d={d}; [ -f {_remote(p['key'])} ] || {{ echo 'no box key' >&2; exit 4; }}; "
-              f'cat > "$d/cert.tmp"; f={_remote(p["cert"])}; '
+    d, v = _remote_path(p["dir"]), _remote_path(p["valid"])
+    script = (f"set -e; umask 077; d={d}; [ -f {_remote_path(p['key'])} ] || {{ echo 'no box key' >&2; exit 4; }}; "
+              f'cat > "$d/cert.tmp"; f={_remote_path(p["cert"])}; '
               'if cmp -s "$d/cert.tmp" "$f"; then rm -f "$d/cert.tmp"; else mv "$d/cert.tmp" "$f"; fi; '
               f"cat > \"$d/valid.tmp\" <<'TTPEOF'\n{valid_script(to, box)}TTPEOF\n"
               f'f={v}; if cmp -s "$d/valid.tmp" "$f"; then rm -f "$d/valid.tmp"; else mv "$d/valid.tmp" "$f"; fi')
-    r = _box(box, script, inp=cert.strip() + "\n")
+    r = _run_box(box, script, inp=cert.strip() + "\n")
     if r.returncode != 0:
         raise RuntimeError(f"could not put the certificate on {box}: {r.stderr.strip()[-200:]}")
 
 
 def make_key(box: str, c: dict) -> str:
     """Make the box's own key on the box (once; the private key never leaves it)."""
-    from .bridge import _box, _remote
+    from .bridge import _run_box, _remote_path
     p = paths(c)
-    r = _box(box, f"set -e; umask 077; mkdir -p {_remote(p['dir'])}; chmod 700 {_remote(p['dir'])}; "
-                  f"[ -e {_remote(p['key'])} ] || ssh-keygen -q -t ed25519 -N '' -C 'ttp bridge box key' -f {_remote(p['key'])}; "
-                  f"cat {_remote(p['pub'])}")
+    r = _run_box(box, f"set -e; umask 077; mkdir -p {_remote_path(p['dir'])}; chmod 700 {_remote_path(p['dir'])}; "
+                  f"[ -e {_remote_path(p['key'])} ] || ssh-keygen -q -t ed25519 -N '' -C 'ttp bridge box key' -f {_remote_path(p['key'])}; "
+                  f"cat {_remote_path(p['pub'])}")
     if r.returncode != 0 or not PUB.match(r.stdout.strip()):
         raise RuntimeError(f"could not make {box}'s key: {r.stderr.strip()[-200:]}")
     return r.stdout.strip()
@@ -400,12 +400,12 @@ def status(cfg: dict, boxes: list[str]) -> tuple[list[str], int]:
 
 def remove(cfg: dict, boxes: list[str]) -> list[str]:
     """Delete each box's key, certificate and validity script (its offline logins then fail)."""
-    from .bridge import _box, _remote
+    from .bridge import _run_box, _remote_path
     p = paths(cfg["cert"])
     out = []
     for box in boxes:
-        r = _box(box, "rm -f " + " ".join(_remote(p[k]) for k in ("cert", "valid", "key", "pub"))
-                 + f"; rmdir {_remote(p['dir'])} 2>/dev/null; true")
+        r = _run_box(box, "rm -f " + " ".join(_remote_path(p[k]) for k in ("cert", "valid", "key", "pub"))
+                 + f"; rmdir {_remote_path(p['dir'])} 2>/dev/null; true")
         out.append(f"{box}: {'key and certificate removed' if r.returncode == 0 else 'could not remove: ' + r.stderr.strip()[-160:]}")
     return out
 

@@ -618,7 +618,7 @@ def _workstation(env, monkeypatch):
             return subprocess.CompletedProcess([], 0, json.dumps(ghqueue.take()), "")
         assert script.endswith(" put")
         return subprocess.CompletedProcess([], 0, str(ghqueue.put(json.loads(inp))), "")
-    monkeypatch.setattr(bridge, "_box", box)
+    monkeypatch.setattr(bridge, "_run_box", box)
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
     return {"delivery": {"gh_route": "workstation"}}, repo, str(gh), ws_calls
 

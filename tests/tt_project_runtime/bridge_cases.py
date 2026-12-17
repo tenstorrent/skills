@@ -1264,7 +1264,7 @@ def test_bridge_writes_to_a_box_only_when_the_content_changed(tmp_path, monkeypa
 
     names = frozen()
     assert bridge.write_block(cfg, "box-1") == "block already current"
-    r = bridge._box("box-1", bridge.replace_config_script("x"), inp=first)   # the box compares too
+    r = bridge._run_box("box-1", bridge.replace_config_script("x"), inp=first)   # the box compares too
     assert r.returncode == 0 and r.stdout.strip() == "unchanged"
     assert sorted(p.name for p in sshd.iterdir()) == names and conf.read_text() == first
     assert conf.stat().st_mtime == 1 and sshd.stat().st_mtime == 1 and not list(scratch.iterdir())
@@ -1375,7 +1375,7 @@ def test_bridge_box_config_is_written_only_when_its_content_changes(tmp_path, mo
             r.stdout = reads.pop(0)   # a stale read: the file changed after it was read
         return r
 
-    monkeypatch.setattr(bridge, "_box", box)
+    monkeypatch.setattr(bridge, "_run_box", box)
     cfg = _bridge_cfg()
     conf = home / ".ssh" / "config"
     assert bridge.write_block(cfg, "box-1") == "block written (new config)"
@@ -1757,7 +1757,7 @@ def test_bridge_status_shows_an_agent_that_stopped_answering_and_clears_when_it_
     os.symlink(tmp_path / "mine.sock", d / "auto.sock")
     cfg = _bridge_cfg(agents={"auto": {"agent": "env", "direct": [{"name": "git.example.com", "user": "git"}]}})
     monkeypatch.setattr(bridge, "running", lambda *a, **k: True)
-    monkeypatch.setattr(bridge, "_box", lambda box, script, *a, **k: subprocess.run(
+    monkeypatch.setattr(bridge, "_run_box", lambda box, script, *a, **k: subprocess.run(
         ["sh", "-c", script], env={"HOME": str(home), "PATH": path}, capture_output=True, text=True, timeout=30))
     (tmp_path / "mine.sock.dead").touch()
     lines, rc = bridge.status(cfg, ["box-1"], deep=True)
@@ -2177,7 +2177,7 @@ def _restarting_bridge(tmp_path, monkeypatch):
     f = tmp_path / "Library" / "LaunchAgents" / f"{bridge.label('box-1', 'auto')}.plist"
     f.parent.mkdir(parents=True)
     f.write_bytes(plistlib.dumps(bridge.launchd_plist("box-1", "auto", ["ssh", "an-older-command"])))
-    monkeypatch.setattr(bridge, "_box", lambda box, script, *a, **k: subprocess.CompletedProcess(
+    monkeypatch.setattr(bridge, "_run_box", lambda box, script, *a, **k: subprocess.CompletedProcess(
         [], 0, "block yes\nagent auto up 1\nup 2301\n", ""))
     from ttp import bridge_watch
     monkeypatch.setattr(bridge_watch, "install", lambda platform=None: "unchanged")
@@ -2615,7 +2615,7 @@ def test_bridge_status_says_could_not_check_when_the_probe_did_not_run(monkeypat
             (1, "", "", "box-1: could not check (link down or no answer; exit 1)"),
             (0, "block no\nagent auto up 1\nup 2301\nup 2302\nagent git up 1\n", "",
              "box-1: the ssh config block is missing")):
-        monkeypatch.setattr(bridge, "_box", lambda *a, **k: subprocess.CompletedProcess([], rc, out, err))
+        monkeypatch.setattr(bridge, "_run_box", lambda *a, **k: subprocess.CompletedProcess([], rc, out, err))
         lines, code = bridge.status(cfg, ["box-1"])
         assert code == 1 and lines[0].startswith(want), lines
         assert ("missing" in " ".join(lines)) == (out != "")
@@ -2629,7 +2629,7 @@ def test_bridge_status_requires_a_banner_and_classifies_a_dead_forward(monkeypat
     cfg = _bridge_cfg()
     monkeypatch.setattr(bridge, "running", lambda *a, **k: True)
     probe = {"text": "down 2302", "far": "unreachable"}
-    monkeypatch.setattr(bridge, "_box", lambda *a, **k: subprocess.CompletedProcess(
+    monkeypatch.setattr(bridge, "_run_box", lambda *a, **k: subprocess.CompletedProcess(
         [], 0, "block yes\nagent auto up 1\nagent git up 1\nup 2301\n" + probe["text"] + "\n", ""))
     class Conn:
         def settimeout(self, timeout):
@@ -2766,7 +2766,7 @@ def test_bridge_keep_awake_setting_drives_the_service_command_and_the_status_lin
     assert line == "keep-awake: held (charger power only; the display may sleep)"
     # status() ends with that one line
     import subprocess
-    monkeypatch.setattr(bridge, "_box", lambda *a, **k: subprocess.CompletedProcess(
+    monkeypatch.setattr(bridge, "_run_box", lambda *a, **k: subprocess.CompletedProcess(
         [], 0, "block yes\nagent auto up 1\nup 2301\n", ""))
     lines, _ = bridge.status(cfg(), ["box-1"], "darwin")
     assert lines[-1] == line and sum(ln.startswith("keep-awake:") for ln in lines) == 1
@@ -2970,7 +2970,7 @@ def _watch_env(tmp_path, monkeypatch, platform, answers, loaded=True, watch=None
             return subprocess.CompletedProcess(argv, 0 if state == "active" else 3, state + "\n", "")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(bridge, "_box", box)
+    monkeypatch.setattr(bridge, "_run_box", box)
     monkeypatch.setattr(bridge, "_run", run)
     monkeypatch.setattr(bridge_watch, "dest_state", lambda d: "up")
     monkeypatch.setattr(bridge_watch, "dest_resolves", lambda d: True)
@@ -3032,7 +3032,7 @@ def test_bridge_watch_alerts_once_after_five_minutes_down_and_once_when_back(tmp
         if clock[0] < up_at[0]:
             return subprocess.CompletedProcess([], 255, "", "no route to host")
         return subprocess.CompletedProcess([], 0, "up 2301\nttp-watch-done\n", "")
-    monkeypatch.setattr(bridge, "_box", box)
+    monkeypatch.setattr(bridge, "_run_box", box)
     lines = []
     for i in range(10):   # a pass every 30 s: down from t0 to t0 + 270
         lines += pass_at(cfg, 30 * i)
@@ -3107,7 +3107,7 @@ def test_bridge_watch_project_host_reboot_every_box_down_retries_paced_and_alert
         if clock[0] < back:
             return subprocess.CompletedProcess([], 255, "", "no route to host")
         return subprocess.CompletedProcess([], 0, "up 2301\nttp-watch-done\n", "")
-    monkeypatch.setattr(bridge, "_box", box)
+    monkeypatch.setattr(bridge, "_run_box", box)
     logged = {b: 0 for b in names}
     for i in range(0, 15):   # launchd runs a pass every 30 s while the host is down
         clock[0] = t0 + 30 * i
@@ -3195,7 +3195,7 @@ def test_bridge_watch_heals_within_a_minute_of_the_network_back_after_a_wake(tmp
         state = "up" if at < t0 or good and at >= good[0] + 8 else "none" if stamped else "down"
         return subprocess.CompletedProcess([], 0, f"{state} 2301\nttp-watch-done\n", "")
 
-    monkeypatch.setattr(bridge, "_box", box)
+    monkeypatch.setattr(bridge, "_run_box", box)
     svc = bridge.label("box-1", "auto")
     stamp = tmp_path / "netconf"
     stamp.write_text("x")
@@ -3931,7 +3931,7 @@ def test_a_machine_hold_tears_down_refuses_and_hands_back_only_that_boxs_bridge(
     monkeypatch.setattr(hoststate, "unit_dir", lambda: tmp_path / "units")
     monkeypatch.setattr(bridge_watch, "install", lambda platform=None: "installed")
     seen = {"box": [], "run": []}
-    monkeypatch.setattr(bridge, "_box", lambda b, script, timeout=40, inp=None: seen["box"].append(b)
+    monkeypatch.setattr(bridge, "_run_box", lambda b, script, timeout=40, inp=None: seen["box"].append(b)
                         or subprocess.CompletedProcess([], 0, "", ""))
     monkeypatch.setattr(bridge, "_run", lambda argv, timeout=60, inp=None: seen["run"].append(" ".join(argv))
                         or subprocess.CompletedProcess(argv, 0, "", ""))
@@ -3980,7 +3980,7 @@ def test_bridge_status_flags_a_gh_pull_loop_that_keeps_restarting(tmp_path, monk
     import subprocess
     from ttp import bridge
     monkeypatch.setattr(bridge, "HOME_DIR", tmp_path)
-    monkeypatch.setattr(bridge, "_box", lambda *a, **k: subprocess.CompletedProcess([], 255, "", "no route"))
+    monkeypatch.setattr(bridge, "_run_box", lambda *a, **k: subprocess.CompletedProcess([], 255, "", "no route"))
     agents = {"a": {"agent": "env", "direct": [{"name": "h"}]}}
     cfg = bridge.parse({"boxes": {"box-1": {"agents": agents, "gh_pull": True}}})
     now = time.time()
@@ -4154,8 +4154,8 @@ def test_bridge_watch_check_gets_a_time_limit_that_grows_with_the_link(tmp_path,
     from ttp import bridge, bridge_watch
     cfg, seen = _watch_env(tmp_path, monkeypatch, "darwin", ["up 2301\nttp-watch-done\n"] * 2)
     scripts = []
-    inner = bridge._box
-    monkeypatch.setattr(bridge, "_box", lambda b, script, timeout=40, inp=None: scripts.append((script, timeout)) or inner(b, script, timeout, inp))
+    inner = bridge._run_box
+    monkeypatch.setattr(bridge, "_run_box", lambda b, script, timeout=40, inp=None: scripts.append((script, timeout)) or inner(b, script, timeout, inp))
     assert bridge_watch.run_pass(cfg, "darwin", 1_000_000.0) == []
     assert " ttp-watch 6 2301" in scripts[0][0]                      # no round trip seen yet: the floor
     st = json.loads((tmp_path / "ttp" / "bridge-watch.json").read_text())

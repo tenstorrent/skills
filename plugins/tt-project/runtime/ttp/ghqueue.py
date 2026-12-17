@@ -960,8 +960,8 @@ def _answer_or_error(entry: dict, gh: str | None, prefixes, policy_cmd: str) -> 
 
 def pull(box: str, gh: str | None = None, prefixes=(), policy_cmd: str = "") -> str:
     """One round on `box`: take its queue, answer each call here, put the answers back."""
-    from .bridge import _box
-    r = _box(box, f"{REMOTE} take", timeout=60)
+    from .bridge import _run_box
+    r = _run_box(box, f"{REMOTE} take", timeout=60)
     if r.returncode != 0:
         return f"{box}: could not take the gh queue: {(r.stderr.strip() or f'exit {r.returncode}')[:200]}"
     try:
@@ -972,7 +972,7 @@ def pull(box: str, gh: str | None = None, prefixes=(), policy_cmd: str = "") -> 
                if isinstance(e, dict) and (a := _answer_or_error(e, gh, prefixes, policy_cmd))]
     if not results:
         return f"{box}: no gh calls queued"
-    p = _box(box, f"{REMOTE} put", timeout=60, inp=json.dumps(results))
+    p = _run_box(box, f"{REMOTE} put", timeout=60, inp=json.dumps(results))
     if p.returncode != 0:
         return f"{box}: ran {len(results)} gh call(s) but could not put the answers back: {p.stderr.strip()[:200]}"
     refused = sum(1 for a in results if str(a.get("stderr", "")).startswith("refused on the workstation"))

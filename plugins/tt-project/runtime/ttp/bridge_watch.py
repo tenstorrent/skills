@@ -381,7 +381,7 @@ def run_pass(cfg: dict, platform: str | None = None, now: float | None = None) -
         unresolved = {sp for sp, ok in resolves.items() if not ok}
         ports = [p for p in ports if not any((t["service"], p) in unresolved for t in mine)]
         limit, began = probe_limit(st, pol), time.monotonic()
-        r = bridge._box(box, "sh -c " + shlex.quote(CHECK) + f" ttp-watch {limit} " + " ".join(map(str, ports)),
+        r = bridge._run_box(box, "sh -c " + shlex.quote(CHECK) + f" ttp-watch {limit} " + " ".join(map(str, ports)),
                         timeout=limit + 34)
         if "ttp-watch-done" in r.stdout:
             note_rtt(st, time.monotonic() - began, r.stdout)
