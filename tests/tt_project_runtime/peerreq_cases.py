@@ -38,7 +38,8 @@ def test_an_fyi_note_a_daemon_page_a_reply_and_an_outage_hand_off_open_no_reques
     p = make(env)
     base = {"to": p.name, "project": "gamma", "from": "worker", "spec": "a plain ask", "fp": "a" * 64}
     assert peerreq.opens(base)
-    assert not peerreq.opens({**base, "spec": "FYI: the suite passed"})
+    assert not peerreq.opens({**base, "spec": peerreq.FYI_PREFIX + "the suite passed"})
+    assert peerreq.opens({**base, "spec": "FYI: the suite passed, please rerun"})
     assert not peerreq.opens({**base, "from": "daemon"}) and not peerreq.opens({**base, "outage": {"label": "x"}})
     assert not peerreq.opens({**base, "reply_to": "b" * 16}) and not peerreq.opens({**base, "confirms": ["b" * 16]})
     assert not peerreq.opens({**base, "to": None})
@@ -143,9 +144,12 @@ def test_the_digest_has_one_line_per_open_request_and_none_when_all_closed(env):
     now = time.time()
     k = peerreq.key_of(_pr_note(p, now=now))
     lines = peerreq.digest_lines(p.db, now + 120)
-    for i in range(11):
-        _pr_note(p, f"ask {i}", frm=f"peer{i}", now=now)
-    assert len(peerreq.digest_lines(p.db, now)) == 12 and "and 2 more" in peerreq.digest_lines(p.db, now)[-1]
     assert len(lines) == 2 and k in lines[1] and "2 min old" in lines[1]
     peerreq.act(p.db, k, [], "answered elsewhere")
     assert peerreq.digest_lines(p.db, now + 120) == []
+    keys = [peerreq.key_of(_pr_note(p, f"ask {i}", frm=f"peer{i}", now=now)) for i in range(12)]
+    capped = peerreq.digest_lines(p.db, now)
+    assert len(capped) == 12 and "and 2 more" in capped[-1]
+    for key in keys:
+        peerreq.act(p.db, key, [], "done")
+    assert peerreq.digest_lines(p.db, now) == []
