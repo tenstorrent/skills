@@ -1535,13 +1535,15 @@ def test_bridge_box_cleanup_ends_only_this_computers_tagged_session(tmp_path):
     stale = session(f"sh -c ': {tag}0001; sleep 300; :'")
     login = session("sh -c 'sleep 300; :'")                                                  # interactive: no tag
     other = session("sh -c ': ttp-bridge-tag=bbbbbbbbbbbb/box-a/auto/0002; sleep 300; :'")   # another computer
-    procs = [stale, login, other]
+    foreign = _fake_sshd()
+    procs = [stale, login, other, foreign]
     try:
-        for p in procs:
+        for p in procs[:3]:
             _sshd_up(p, child=True)
         bin_ = tmp_path / "bin"
         bin_.mkdir()
-        rows = [(2301, stale.pid), (2302, login.pid), (2303, other.pid), (2304, 1), (2309, stale.pid)]
+        _ps_shows_other_account(bin_, foreign.pid)
+        rows = [(2301, stale.pid), (2302, login.pid), (2303, other.pid), (2304, foreign.pid), (2309, stale.pid)]
         (bin_ / "ss").write_text("#!/bin/sh\ncat <<'X'\n" + "".join(
             f'LISTEN 0 128 127.0.0.1:{p} 0.0.0.0:* users:(("sshd",pid={pid},fd=9))\n' for p, pid in rows) + "X\n")
         (bin_ / "ss").chmod(0o755)
@@ -1553,9 +1555,9 @@ def test_bridge_box_cleanup_ends_only_this_computers_tagged_session(tmp_path):
         assert [ln.split()[:3] for ln in out if ln.startswith("ended")] == [["ended", "2301", str(stale.pid)]]
         assert f"kept 2302 {login.pid} not this computer's session" in out
         assert f"kept 2303 {other.pid} not this computer's session" in out
-        assert "kept 2304 1 another account" in out or os.getuid() == 0
+        assert f"kept 2304 {foreign.pid} another account" in out
         stale.wait(timeout=10)
-        assert login.poll() is None and other.poll() is None
+        assert login.poll() is None and other.poll() is None and foreign.poll() is None
     finally:
         for p in procs:
             if p.poll() is None:
@@ -2473,6 +2475,15 @@ def _fake_sshd(ignore_term=False):
         ["bash", "-c", f'exec -a "sshd: u@notty" {shlex.quote(sys.executable)} -c {shlex.quote(code)}']))
 
 
+def _ps_shows_other_account(bin_, pid):
+    """A `ps` in bin_ that shows pid under another account (one uid above ours), whatever this host shows."""
+    import os
+    import shutil
+    (bin_ / "ps").write_text(f'#!/bin/sh\ncase " $* " in *" uid= -p {pid} "*) echo {os.getuid() + 1}; exit 0;; esac\n'
+                             f'exec {shutil.which("ps")} "$@"\n')
+    (bin_ / "ps").chmod(0o755)
+
+
 def _box_cleanup(tmp_path, rows, link_pid=None, agent_rc=2, ports=("2301",), other=None):
     """Run the box cleanup with a fake ss (rows), a fake ssh-add (agent_rc) and, when link_pid is set,
     an agent link under a scratch HOME pointing at a live socket named agent.<link_pid>. With other, a
@@ -2491,9 +2502,7 @@ def _box_cleanup(tmp_path, rows, link_pid=None, agent_rc=2, ports=("2301",), oth
     (bin_ / "ssh-add").write_text(f"#!/bin/sh\necho agent >&2\nexit {agent_rc}\n")
     (bin_ / "ps").unlink(missing_ok=True)
     if other is not None:
-        (bin_ / "ps").write_text(f'#!/bin/sh\ncase " $* " in *" uid= -p {other} "*) echo {os.getuid() + 1}; exit 0;; esac\n'
-                                 f'exec {shutil.which("ps")} "$@"\n')
-        (bin_ / "ps").chmod(0o755)
+        _ps_shows_other_account(bin_, other)
     for f in ("ss", "ssh-add"):
         (bin_ / f).chmod(0o755)
     home, sockdir, srv = tmp_path / "home", tempfile.mkdtemp(prefix="ttb"), None   # a short path: sockets fit
