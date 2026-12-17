@@ -515,9 +515,8 @@ def hosts_of(cmds: list) -> dict[str, str]:
 def remote_fault(c: Any, rc: int | None, cwd: str | Path, said: str = "") -> dict | None:
     """The envfault record when remote check `c` exited remotecheck.FAULT_RC (ssh or the host failed).
     `said`: the check's output; a tree copy that timed out there marks the fault `staging`, which
-    clears only once a test copy works (remotecheck.staging_ok), not once ssh answers. None when `said` shows
-    the run's own guard or spill code failed (remotecheck.local_why): that is the caller's error, not the host's."""
-    if rc != remotecheck.FAULT_RC or not (h := remote_host(c)) or remotecheck.local_why(said, h):
+    clears only once a test copy works (remotecheck.staging_ok), not once ssh answers."""
+    if rc != remotecheck.FAULT_RC or not (h := remote_host(c)):
         return None
     f = remotecheck.fault(h, str(c), str(cwd), remotecheck.said_why(said, h))
     if f"{remotecheck.SIG}{h}: {remotecheck.STAGE_TIMED_OUT}" in said:

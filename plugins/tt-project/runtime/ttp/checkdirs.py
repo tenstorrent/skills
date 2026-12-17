@@ -49,14 +49,18 @@ def directory(value, *, create=False):
     fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
     try:
         for part in Path(value).parts[1:]:
-            if create:
-                try:
-                    os.mkdir(part, mode=0o700, dir_fd=fd)
-                    os.fsync(fd)
-                except FileExistsError:
-                    pass
             try:
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                except FileNotFoundError:
+                    if not create:   # made only when missing: one that exists is never a write (a guard judges each)
+                        raise
+                    try:
+                        os.mkdir(part, mode=0o700, dir_fd=fd)
+                        os.fsync(fd)
+                    except FileExistsError:
+                        pass
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             except OSError:
                 # macOS's state -> state.noindex (noindex.py): only a link to its own sibling is taken
                 try:

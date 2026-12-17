@@ -453,3 +453,23 @@ def test_test_git_repositories_skip_fsync_and_the_harness_config_does_not(tmp_pa
     r = subprocess.run(["git", "config", "--global", "--get", "core.fsync"], capture_output=True, text=True)
     assert r.stdout.strip() == "none"
     assert not [f for f in RUNTIME.rglob("*.py") if re.search(r"fsync[\"'], *[\"']none", f.read_text())]
+
+
+def test_making_a_check_folder_calls_mkdir_only_for_the_folders_that_are_missing(env, tmp_path, monkeypatch):
+    """A folder that exists is opened, never made again: a write guard judges each mkdir, so one on an existing
+    ancestor (the home folder) would refuse a run folder whose own parents are all there."""
+    from ttp import checkdirs
+    made = []
+    real = os.mkdir
+    monkeypatch.setattr(os, "mkdir", lambda path, *a, **k: (made.append(path), real(path, *a, **k))[1])
+    (tmp_path / "state").mkdir()
+    folder = str(tmp_path / "state" / "check-runs" / "id")
+    with checkdirs.directory(folder, create=True):
+        pass
+    assert made == ["check-runs", "id"], made
+    made.clear()
+    with checkdirs.directory(folder, create=True):
+        pass
+    assert made == []
+    with pytest.raises(OSError), checkdirs.directory(str(tmp_path / "state" / "nope")):
+        pass

@@ -303,7 +303,7 @@ def test_pyaudit_lets_only_the_harness_checks_code_make_its_run_folder_in_check_
     worktree; that is no write outside the worktree when the checks entry does it through the ttp package, and a
     run's own inline code is still refused there."""
     from ttp import checkdirs, project, pyaudit, remotecheck
-    state = tmp_path / "proj" / "state"
+    state = cred_home.home / "proj" / "state"   # under the home: /tmp is scratch the guard lets any run write
     cred_home.run = state / "runs" / "r1"
     cred_home.run.mkdir(parents=True)
     e = {**_pa_env(cred_home, glm=True), "TTP_HOME": str(project.HOME_DIR), "TTP_RUN_DIR": str(cred_home.run)}

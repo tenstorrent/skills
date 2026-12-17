@@ -8347,7 +8347,6 @@ def test_a_guard_refusal_of_the_calling_run_is_never_recorded_as_a_check_hosts_e
     for text in (guard, crash):
         assert remotecheck.local_why(text, "check-host-a"), text
         assert not remotecheck.local_why(text, "check-host-b"), "another host's line is not this one's"
-        assert push.remote_fault(_spilled_cmd(), remotecheck.FAULT_RC, repo, text) is None, text
         cmd, said = _spilled_cmd(), []
         assert push._host_verdict(cmd, remotecheck.FAULT_RC, repo, text, said.append) == push.BUSY
         assert said and "not the host or the change" in said[0] and "nothing is recorded against the host" in said[0], said
@@ -8356,6 +8355,29 @@ def test_a_guard_refusal_of_the_calling_run_is_never_recorded_as_a_check_hosts_e
     ssh = _fault_line("check-host-a", "ssh exit 255: Permission denied (publickey).")
     assert not remotecheck.local_why(ssh, "check-host-a")
     assert push.remote_fault(_spilled_cmd(), remotecheck.FAULT_RC, repo, ssh)["host"] == "check-host-a"
+
+
+def test_ttp_checks_on_a_pinned_host_reports_its_own_guard_refusal_without_a_host_fault(
+        env, tmp_path, monkeypatch, capsys):
+    """delivery.checks_host names the host and the run's own guard refuses a local step of the check (exit 75 with
+    the guard's words): `ttp checks` tells the caller, records no pass, no environment fault and no observation,
+    so no check waits on a host that was fine."""
+    from ttp import cli, envfault, remotecheck
+    p, run, _ = _host_pick_setup(env, tmp_path, monkeypatch)   # the host answers the probe
+    p.set_config("delivery.push_checks", ["true"])
+    p.set_config("delivery.checks_host", "check-host-a")
+    refusal = ("TTP_RUN_DIR directory unavailable or unsafe: /state/check-runs/id/checks-tmp: tt-project guard: "
+               "it writes outside its worktree: /state")
+    remotecheck._harness_fault("check-host-a", OSError(refusal))
+    said = capsys.readouterr().out
+    monkeypatch.setattr(remotecheck, "argv",
+                        lambda *a, **k: ["sh", "-c", f"printf %s {shlex.quote(said)}; exit {remotecheck.FAULT_RC}"])
+    with pytest.raises(SystemExit) as e:
+        cli.main(["checks", "--fresh"])
+    assert e.value.code == 75
+    rec = json.loads((run / "checks.json").read_text())
+    assert rec["passed"] is False and rec["infra_fault"] == "local-fault" and "env_fault" not in rec, rec
+    assert envfault.open_faults(p) == {} and p.db.q("SELECT id FROM events") == []
 
 
 def test_a_cleanup_exception_after_a_remote_pass_is_a_local_harness_fault(
