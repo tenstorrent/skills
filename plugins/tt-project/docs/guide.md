@@ -4267,7 +4267,7 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   them as `needs_settings` (`key` or `key=<json>`), the digest marks it `not live` until they read
   back, and `ttp deployed --needs key,...` reads each project's loaded value (`match`, `inert`,
   `mismatch`; anything else leaves the project pending). It also names duplicate list entries and
-  duplicate schedules an upgrade left, and `settings.inert` in `--json` lists the registered guard
+  a `schedules.json` repeating a name (the daemon rejects that file whole), and `settings.inert` in `--json` lists the registered guard
   keys still empty. It only reports; it never sets a key.
   After setup and upgrades, use `ttp deployed "$TTP_PUSHED_VERSION"
   --commit "$TTP_PUSHED_SHA" --after-push` as the final verification (after allowing new

@@ -14,8 +14,8 @@ it (project.settings_at: the defaults, the account settings and project.json lay
 Anything but a match is "not verified": a passing check in a worktree is not a live one (`unverified`).
 `INERT_WHEN_EMPTY` lists the keys whose empty default switches a guard off; a readback of every project
 names those still empty (`settings.inert`), informational unless a change needs them. The settings are read
-as the daemon reads them (`Project.config()` for the reporting project, `project.settings_at` for another
-project's folder, which writes nothing there). A mistyped key reads back as inert, never as a match.
+as the daemon reads them (`project.settings_at`, which writes nothing; `claimcheck.handoff_mark` passes its
+own project's `config()`). A mistyped key reads back as inert, never as a match.
 Callers: `ttp deployed --needs` (each project's readback and duplicates after an upgrade) and
 claimcheck.handoff_mark (a hand-off's needs_settings against its own project)."""
 from __future__ import annotations
@@ -88,8 +88,8 @@ def annotate(row: dict, entry: dict, needs: list) -> dict:
     cfg = project.settings_at(base)
     rows = readback(cfg, needs)
     bad, dups = unverified(rows), duplicates(cfg)
-    try:   # the schedules a project keeps in its harness folder are settings too
-        dups += duplicates(json.loads((base / "harness" / "schedules.json").read_text()), "schedules")
+    try:   # a name twice in schedules.json: the daemon rejects the whole file and applies none of it
+        dups += duplicates(json.loads((base / "harness" / "schedules.json").read_text()), "schedules.json (rejected whole)")
     except (OSError, ValueError):
         pass
     row["settings"] = {"readback": rows, "duplicates": dups,

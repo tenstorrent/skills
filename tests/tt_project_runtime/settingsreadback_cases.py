@@ -68,5 +68,5 @@ def test_a_duplicated_schedule_file_entry_and_the_registered_inert_keys_show_in_
     base = _alpha(tmp_path)
     (base / "harness" / "schedules.json").write_text(json.dumps([{"name": "daily"}, {"name": "daily"}]))
     (row,) = overview.deployed(names=["alpha"])["projects"]
-    assert row["settings"]["duplicates"] == ["schedules"] and "duplicate entries in schedules" in row["line"]
+    assert row["settings"]["duplicates"] == ["schedules.json (rejected whole)"] and "rejected whole" in row["line"]
     assert row["settings"]["inert"] == ["worker.handoff_checks", "ask_gate.refuse"] and row["state"] == 0
