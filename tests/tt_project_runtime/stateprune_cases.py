@@ -119,7 +119,8 @@ def test_nothing_is_pruned_while_a_worktree_prune_holds_the_prune_lock(env, tmp_
     fd = os.open(p.state / "prune.lock", os.O_RDWR | os.O_CREAT)
     fcntl.flock(fd, fcntl.LOCK_EX)
     try:
-        assert "prune.lock" in stateprune.prune_apply(p, rows)[0]
+        lines, pruned = stateprune.prune_apply(p, rows)
+        assert "prune.lock" in lines[0] and pruned == []   # nothing pruned while the lock is held
         assert (d / "big.bin").exists() and not (p.state / "state-prune.jsonl").exists()
     finally:
         os.close(fd)
@@ -226,3 +227,56 @@ def test_a_declared_glob_stays_in_state_and_a_receipt_an_open_check_or_follow_up
            (time.time(), "task:1", "followup_proposed", f"probe {named}", "queued", t))
     got = stateprune.prune_plan(p, {"state_keep_newest": 0, "state_keep_days": 0})
     assert [r["path"] for r in got["prune"] if r["kind"] == "receipts"] == [str(done)], got["prune"]
+
+
+def test_prune_apply_reports_only_the_rows_it_really_pruned(env, tmp_path):
+    """What prune_apply returns as pruned is what it deleted: a row whose folder moved on since the
+    plan is kept whole and never counted as freed."""
+    from ttp import stateprune
+    p = _sp_project(tmp_path)
+    t = p.db.add_task("done", "s", status="done")
+    _sp_run(p, 8, t, age_d=30, files=("result.json", "one.bin"))
+    changed = _sp_run(p, 9, t, age_d=30, files=("result.json", "two.bin"))
+    rows = stateprune.prune_plan(p, {"state_keep_newest": 0, "state_keep_days": 14})["prune"]
+    assert len(rows) == 2
+    os.utime(changed, (time.time(),) * 2)               # it moved on since the plan: kept whole
+    lines, pruned = stateprune.prune_apply(p, rows)
+    assert [r["path"] for r in pruned] == [str(p.runs / "8")], pruned
+    assert any("changed since the plan; kept" in line for line in lines)
+    assert (changed / "two.bin").exists() and not (p.runs / "8" / "one.bin").exists()
+
+
+def test_the_cli_prints_the_bytes_it_freed_not_the_plan_when_a_lock_holds_the_prune(env, tmp_path, capsys):
+    """The total the CLI prints after the apply comes from the rows actually pruned: a held
+    prune.lock never reports the plan's bytes as freed."""
+    import fcntl
+    from ttp import cli
+    p = make(env)
+    cfg = json.loads((p.harness / "project.json").read_text())
+    cfg.setdefault("disk", {})["state_keep_newest"] = 0     # one run: the newest-N rule keeps it otherwise
+    (p.harness / "project.json").write_text(json.dumps(cfg))
+    tid = p.db.add_task("done thing", "spec", status="done")
+    d = p.runs / "78"
+    d.mkdir(parents=True)
+    (d / "result.json").write_text('{"status": "done", "summary": "all good"}')
+    (d / "output.jsonl").write_text("{}")
+    os.utime(d, (time.time() - 40 * 86400,) * 2)
+    p.db.x("INSERT INTO runs(id, task, role, started, ended, status, dir) VALUES(?,?,?,?,?,?,?)",
+           (78, tid, "worker", 1, 2, "ok", str(d)))
+    p.state.mkdir(parents=True, exist_ok=True)
+    fd = os.open(p.state / "prune.lock", os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        cli.main(["prune", p.name, "--state"])
+        out = capsys.readouterr().out
+        assert "a worktree prune holds state/prune.lock" in out, out
+        assert "freed 0.00 GB in 0 folder(s)" in out, out
+        assert "freeing" not in out, out      # the plan's bytes are never announced as being freed
+        assert (d / "output.jsonl").exists(), "the lock holder's folders stay"
+    finally:
+        os.close(fd)
+    cli.main(["prune", p.name, "--state"])
+    out = capsys.readouterr().out
+    assert not (d / "output.jsonl").exists(), "the prune ran once the lock was free"
+    row = json.loads((p.state / "state-prune.jsonl").read_text().splitlines()[0])
+    assert f"freed {row['bytes'] / 1e9:.2f} GB in 1 folder(s)" in out, out   # the pruned row's own bytes

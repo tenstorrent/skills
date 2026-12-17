@@ -13501,14 +13501,16 @@ def _prune_state(p: Project, a) -> None:
         print(f"{label}: {k['count']} folder(s), {k['prunable']} prunable, "
               f"{k['bytes'] / stateprune.GB:.2f} GB (st_blocks); kept: {kept}")
     rows = got["prune"]
-    print(f"{'would free' if dry else 'freeing'} {sum(k['bytes'] for k in got['kinds'].values()) / stateprune.GB:.2f} GB "
-          f"in {len(rows)} folder(s) under {p.state}"
-          + ("; --dry-run: nothing was deleted" if dry else ""))
-    lines = stateprune.prune_apply(p, rows, dry_run=dry)
+    lines, pruned = stateprune.prune_apply(p, rows, dry_run=dry)
     for line in lines[:stateprune.SHOWN]:
         print("  " + line)
     if len(lines) > stateprune.SHOWN:
         print(f"  ... and {len(lines) - stateprune.SHOWN} more (each in {p.state / stateprune.MANIFEST})")
+    # the freed total after the apply, from the rows it really pruned: a held prune.lock or a
+    # folder that changed since the plan never reports the plan's bytes as freed
+    print(f"{'would free' if dry else 'freed'} {sum(r['bytes'] for r in pruned) / stateprune.GB:.2f} GB "
+          f"in {len(pruned)} folder(s) under {p.state}"
+          + ("; --dry-run: nothing was deleted" if dry else ""))
 
 
 def cmd_prune(a) -> None:

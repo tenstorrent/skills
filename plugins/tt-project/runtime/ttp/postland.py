@@ -419,7 +419,9 @@ def drive(p: Project, job: dict, say=print) -> dict:
         lock = runnerenv.at_commit(p.config(), repo, job["sha"], base, p.root)
         env = push.check_env("target", job.get("good") or "", base, lock=lock, cfg=p.config())
     except runnerenv.Unavailable as e:
-        envfault.record(p, runnerenv.fault(None, e))   # kept open until the lock exists
+        # the project's own lock (push.env_wait's default), so the fault files the lock the checks
+        # would have used, not the harness's
+        envfault.record(p, runnerenv.fault(runnerenv.lock_of(p.config(), repo), e))   # kept open until the lock exists
         return {"outcome": "error", "why": f"not run: {e}"}   # never unpinned
     except Exception:
         env = dict(os.environ)

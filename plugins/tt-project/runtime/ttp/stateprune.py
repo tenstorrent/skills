@@ -181,11 +181,12 @@ def prune_plan(p, disk: dict | None = None, now: float | None = None) -> dict:
     return {"prune": sorted(prune, key=lambda r: r["mtime"]), "kinds": kinds}
 
 
-def prune_apply(p, rows: list[dict], dry_run: bool = False, now: float | None = None) -> list[str]:
+def prune_apply(p, rows: list[dict], dry_run: bool = False, now: float | None = None) -> tuple[list[str], list[dict]]:
     """Delete each planned row (a run keeps its result.json as a stub), logging each deletion to
-    state/state-prune.jsonl; in a dry run nothing is written. Returns what it did, per row."""
+    state/state-prune.jsonl; in a dry run nothing is written. Returns (what it did, per row; the
+    rows it pruned — empty when a worktree prune holds the lock or a folder changed since the plan)."""
     now = time.time() if now is None else now
-    out = []
+    out, pruned = [], []
     fd = None
     if not dry_run and rows:                              # the lock worktree.sweep holds while it moves leftovers into a run
         p.state.mkdir(parents=True, exist_ok=True)
@@ -194,16 +195,16 @@ def prune_apply(p, rows: list[dict], dry_run: bool = False, now: float | None = 
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             os.close(fd)
-            return ["a worktree prune holds state/prune.lock; nothing pruned"]
+            return ["a worktree prune holds state/prune.lock; nothing pruned"], []
     try:
-        _prune_rows(p, rows, dry_run, now, out)
+        _prune_rows(p, rows, dry_run, now, out, pruned)
     finally:
         if fd is not None:
             os.close(fd)
-    return out
+    return out, pruned
 
 
-def _prune_rows(p, rows, dry_run, now, out) -> None:
+def _prune_rows(p, rows, dry_run, now, out, pruned) -> None:
     for row in rows:
         folder = Path(row["path"])
         if not dry_run:
@@ -223,5 +224,6 @@ def _prune_rows(p, rows, dry_run, now, out) -> None:
                 shutil.rmtree(folder, ignore_errors=True)
             durable_append(p.state / MANIFEST, json.dumps(
                 {"ts": round(now, 3), **row, "reason": "beyond keep_newest and keep_days"}) + "\n")
+        pruned.append(row)
         out.append(f"{row['kind']} {row['path']}: {row['bytes'] / GB:.2f} GB in {row['files']} file(s)"
                    + (" would go" if dry_run else " pruned"))
