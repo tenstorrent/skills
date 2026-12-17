@@ -24,6 +24,7 @@ from .project import durable_append
 from .worktree import LEFTOVERS_DIR, PRIVATE_FILE_MODE
 
 KEEP_NEWEST, KEEP_DAYS, DAY = 200, 14, 86400.0
+BLOCK, GB, SHOWN = 512, 1e9, 20                 # st_blocks unit, report unit, rows printed per run
 MANIFEST = "state-prune.jsonl"
 NEWEST_KEY, DAYS_KEY, PRUNE_KEY = "state_keep_newest", "state_keep_days", "state_prune_paths"
 # kind, state-relative folder, name pattern of a candidate folder
@@ -32,7 +33,7 @@ KINDS = (("runs", "runs", r"\d+"), ("prechecks", "prechecks", r"t\d+-[0-9a-f]+")
 SKIP = ("archive", "worktrees", "check-runs", QUEUE) + tuple(rel for _, rel, _ in KINDS)   # a declared glob never matches these
 
 
-def measure(path: Path) -> tuple[int, int]:
+def tree_size(path: Path) -> tuple[int, int]:
     """A tree's physically reclaimable bytes (st_blocks * 512, never its logical size) and files."""
     blocks = files = 0
     for root, dirs, names in os.walk(path):
@@ -42,7 +43,7 @@ def measure(path: Path) -> tuple[int, int]:
                 files += name in names
             except OSError:
                 pass
-    return blocks * 512, files
+    return blocks * BLOCK, files
 
 
 def _names_in(folder: Path) -> set[str] | None:
@@ -123,7 +124,7 @@ def _keep_reason(p, kind: str, folder: Path, names: set[str], texts: list[str]) 
     return None
 
 
-def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
+def prune_plan(p, disk: dict | None = None, now: float | None = None) -> dict:
     """What may go and what stays: {"prune": rows oldest first ({"kind", "path", "mtime",
     "bytes", "files"}), "kinds": {label: {"count", "prunable", "bytes", "kept": {why: n}}}}.
     Reading the database, the folders and their sizes is all it does; nothing is deleted."""
@@ -173,14 +174,14 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
             elif now - mtime < days * DAY:
                 stats["kept"]["newer than keep_days"] = stats["kept"].get("newer than keep_days", 0) + 1
             else:
-                b, n = measure(folder)
+                b, n = tree_size(folder)
                 prune.append({"kind": label, "path": str(folder), "mtime": mtime, "bytes": b, "files": n})
                 stats["prunable"] += 1
                 stats["bytes"] += b
     return {"prune": sorted(prune, key=lambda r: r["mtime"]), "kinds": kinds}
 
 
-def apply(p, rows: list[dict], dry_run: bool = False, now: float | None = None) -> list[str]:
+def prune_apply(p, rows: list[dict], dry_run: bool = False, now: float | None = None) -> list[str]:
     """Delete each planned row (a run keeps its result.json as a stub), logging each deletion to
     state/state-prune.jsonl; in a dry run nothing is written. Returns what it did, per row."""
     now = time.time() if now is None else now
@@ -195,14 +196,14 @@ def apply(p, rows: list[dict], dry_run: bool = False, now: float | None = None) 
             os.close(fd)
             return ["a worktree prune holds state/prune.lock; nothing pruned"]
     try:
-        _apply_rows(p, rows, dry_run, now, out)
+        _prune_rows(p, rows, dry_run, now, out)
     finally:
         if fd is not None:
             os.close(fd)
     return out
 
 
-def _apply_rows(p, rows, dry_run, now, out) -> None:
+def _prune_rows(p, rows, dry_run, now, out) -> None:
     for row in rows:
         folder = Path(row["path"])
         if not dry_run:
@@ -222,5 +223,5 @@ def _apply_rows(p, rows, dry_run, now, out) -> None:
                 shutil.rmtree(folder, ignore_errors=True)
             durable_append(p.state / MANIFEST, json.dumps(
                 {"ts": round(now, 3), **row, "reason": "beyond keep_newest and keep_days"}) + "\n")
-        out.append(f"{row['kind']} {row['path']}: {row['bytes'] / 1e9:.2f} GB in {row['files']} file(s)"
+        out.append(f"{row['kind']} {row['path']}: {row['bytes'] / GB:.2f} GB in {row['files']} file(s)"
                    + (" would go" if dry_run else " pruned"))
