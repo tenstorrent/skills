@@ -1247,6 +1247,32 @@ def test_a_delivered_obligation_is_not_closed_when_its_owner_hand_off_leaves_acc
     assert ob.get(p.db, oid)["receipt"] is not None
 
 
+def test_a_delivered_order_with_two_continue_follow_ups_stays_owed_until_both_became_hops(env, monkeypatch):
+    """deliver()/_delivered_change: a reply's `delivers` on an order whose done owner proposed two
+    `continue:` follow-ups receipts none of it while only one became a met hop; check() receipts the
+    delivery once the second follow-up became a met hop too."""
+    import json
+    import time as _t
+    from ttp import obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    oid = ob.add_order(p, "audit and fix the gaps", mid, [tid], due=now + 7200, action_class="change",
+                       now=now).split()[1]
+    fups = [{"title": "continue: fix gap b", "spec": "gap b"}, {"title": "continue: fix gap c", "spec": "gap c"}]
+    p.db.update_task(tid, status="done", result=json.dumps(
+        {"status": "done", "summary": "audited all three; fixed gap a", "followups": fups}))
+    out = p.db.post("out", "the audit is done", chat="c1", kind="reply")
+    hop_b = p.db.add_task(fups[0]["title"], fups[0]["spec"], kind="code", parent=tid)
+    p.db.update_task(hop_b, status="done", result=json.dumps({"status": "done", "summary": "gap b fixed"}))
+    [note] = ob.deliver(p, [(out, "c1", [oid])], now=now + 70)
+    assert "not closed" in note and f"#{tid}" in note, note
+    check(_t.time() + 60)
+    assert ob.get(p.db, oid)["receipt"] is None, "one met hop leaves the second follow-up undone"
+    hop_c = p.db.add_task(fups[1]["title"], fups[1]["spec"], kind="code", parent=tid)
+    p.db.update_task(hop_c, status="done", result=json.dumps({"status": "done", "summary": "gap c fixed"}))
+    check(_t.time() + 120)
+    assert ob.get(p.db, oid)["receipt"] is not None
+
+
 def test_a_receipt_citing_only_an_owner_hand_off_that_leaves_acceptance_unmet_is_kept_as_progress(env, monkeypatch):
     """record(): a receipt whose evidence names only owners whose hand-off is partial, or filed by an owner
     task that ended so, is kept as progress naming why, the obligation still owed; evidence naming a met
