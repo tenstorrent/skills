@@ -1033,12 +1033,13 @@ def _cover_slice(o: dict, cover: dict[str, tuple], delivs: dict[str, list[str]],
 
 def _cover_state(db, obs, now: float, cfg=None, live: dict[str, list[dict]] | None = None):
     """(owner cover, each owner's open deliverables, the keys each owner's waits name) for the
-    per-deliverable cover: check() and lines() share it, and the orders and promises clock reuses
-    the same rule through _covers_o."""
-    obs = [o for o in obs if _open(o) and not o.get("promise")]   # orders and promises have no owner clock yet
+    per-deliverable cover over the open obligations `obs`: check() and lines() share it, and the
+    orders and promises clock reuses the same rule through _covers_o."""
     cover = _owner_cover(db, obs, now, cfg, set((live or {}).keys()))
     delivs: dict[str, list[str]] = {}
     for o in obs:
+        if o.get("promise"):   # an order or promise is no deliverable of its owner's progress clock
+            continue
         for t, own in o["owners"].items():
             if not own.get("receipt"):   # a part its owner already delivered is no deliverable of it
                 delivs.setdefault(t, []).append(o["id"])
@@ -1572,7 +1573,8 @@ def lines(db, now: float | None = None, where=None, open_only: bool = False) -> 
     now = time.time() if now is None else now
     out = []
     obs = items(db)
-    cover, delivs, waits = _cover_state(db, obs, now, where if isinstance(where, dict) else None)
+    cover, delivs, waits = _cover_state(db, [o for o in obs if _open(o) and not o.get("promise")], now,
+                                        where if isinstance(where, dict) else None)
     for o in obs:
         if open_only and (o["receipt"] or o.get("dropped")):
             continue
