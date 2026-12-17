@@ -1452,6 +1452,44 @@ def test_the_commits_git_cherry_would_mark_come_from_one_patch_read_per_commit(t
     assert len(reads) == first
 
 
+def test_landing_times_of_many_replayed_heads_read_each_commits_patch_once(env, monkeypatch):
+    """landed_whens dates a task by its head's date once the head's change is on the push branch (a copy replayed
+    onto it counts), and the patch reads of all the candidates together cover each commit once, with no git cherry."""
+    from ttp import landed
+    p = make(env)
+    root = p.root
+    branch = _git_out(root, "rev-parse", "--abbrev-ref", "HEAD")
+    p.set_config("delivery.push_branch", branch)
+    start, tids, want = _git_out(root, "rev-parse", "HEAD"), [], {}
+    for i in range(8):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"@{1700000000 + 60 * i} +0000")
+        _git_out(root, "checkout", "-q", "-b", f"cand{i}", start)
+        head = _commit_file_in(root, f"cand{i}.txt", f"candidate {i}\n")
+        _git_out(root, "checkout", "-q", branch)
+        _commit_file_in(root, f"main{i}.txt", f"main {i}\n")
+        if i % 2 == 0:
+            _git_out(root, "-c", "user.name=t", "-c", "user.email=t@t", "cherry-pick", head)
+        tid = p.db.add_task(f"candidate {i}", "s", kind="code", status="done")
+        p.db.x("UPDATE tasks SET created=? WHERE id=?", (1600000000, tid))
+        p.db.x("INSERT INTO task_superseded(task, head, sha, ts) VALUES(?,?,?,?)", (tid, head, "0" * 40, 1800000000))
+        tids.append(tid)
+        want[tid] = 1700000000 + 60 * i if i % 2 == 0 else 1800000000   # else the record time
+    seen, real = [], subprocess.run
+
+    def run(cmd, *a, **k):
+        r = real(cmd, *a, **k)
+        if isinstance(cmd, list) and "cherry" in cmd:
+            seen.append("cherry")
+        if isinstance(cmd, list) and "log" in cmd and "-p" in cmd:
+            seen.extend(ln for ln in r.stdout.splitlines() if ln.startswith("commit "))
+        return r
+    monkeypatch.setattr(landed.subprocess, "run", run)
+    landed._commit_pids.clear()
+    assert landed.landed_whens(p, tids) == want
+    total = int(_git_out(root, "rev-list", "--all", "--count"))
+    assert "cherry" not in seen and len(seen) <= total, (len(seen), total)
+
+
 def test_two_different_changes_to_one_binary_file_are_not_the_same_patch(tmp_path):
     from ttp import landed
     _git_out(tmp_path, "init", "-q", "-b", "main")

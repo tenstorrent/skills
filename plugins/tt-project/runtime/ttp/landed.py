@@ -308,23 +308,24 @@ def _undone(repo: Path, log: list, rev: str, sha: str, tip: str) -> bool:
     return any(pid == own and c != sha and _stands(repo, log, c) for c, pid in twins.items())
 
 
-def _patch_map_of(repo: Path, log: str) -> dict[str, str] | None:
-    """{commit: stable patch-id} of a `git log -p --format="commit %H"` text; None when git patch-id failed."""
-    if not log:
-        return {}
+def _patch_map(repo: Path, *args: str, stdin: str | None = None) -> dict[str, str] | None:
+    """{commit: stable patch-id} of the commits `git log <args>` lists (a commit with an empty patch has none),
+    the revs read from `stdin` when given; None when git failed."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
-        r = subprocess.run(["git", "-C", str(repo), "patch-id", "--stable"], input=log, text=True,
-                           capture_output=True, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        log = gitmemo.run(["git", "-C", str(repo), "log", "-p", "--binary", "--no-color", "--no-ext-diff",
+                           "--format=commit %H", *args], input=stdin, text=True, capture_output=True, timeout=120, env=env)
+        if log.returncode != 0:
+            return None
+        if not log.stdout:
+            return {}
+        r = gitmemo.run(["git", "-C", str(repo), "patch-id", "--stable"], input=log.stdout, text=True,
+                        capture_output=True, timeout=120, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
+    if r.returncode != 0:
+        return None
     return {c: pid for ln in r.stdout.splitlines() if len(parts := ln.split()) == 2 for pid, c in [parts]}
-
-
-def _patch_map(repo: Path, *args: str) -> dict[str, str] | None:
-    """{commit: stable patch-id} of the commits `git log <args>` lists (a commit with an empty patch has none);
-    None when git failed."""
-    log = _git(repo, "log", "-p", "--binary", "--no-color", "--no-ext-diff", "--format=commit %H", *args, timeout=60)
-    return None if log.returncode != 0 else _patch_map_of(repo, log.stdout)
 
 
 def _patch_ids(repo: Path, *args: str) -> dict[str, str]:
@@ -341,13 +342,8 @@ def _pids_of(repo: Path, commits: list[str]) -> dict[str, str] | None:
     known = _commit_pids.setdefault(str(repo), {})
     todo = [c for c in dict.fromkeys(commits) if c not in known]
     if todo:
-        try:
-            log = subprocess.run(["git", "-C", str(repo), "log", "--no-walk=unsorted", "--stdin", "-p", "--binary", "--no-color",
-                                  "--no-ext-diff", "--no-renames", "--no-textconv", "--format=commit %H"], input="\n".join(todo),
-                                 text=True, capture_output=True, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if log.returncode != 0 or (got := _patch_map_of(repo, log.stdout)) is None:
+        if (got := _patch_map(repo, "--no-walk=unsorted", "--stdin", "--no-renames", "--no-textconv",
+                              stdin="\n".join(todo))) is None:
             return None
         if len(known) > 200000:
             known.clear()
