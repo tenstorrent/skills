@@ -499,6 +499,23 @@ def test_land_checks_read_a_git_ignored_lock_live_from_the_project_root(env, tmp
     assert runnerenv.ensure(lock)["lock_sha256"] == hashlib.sha256(lock.read_bytes()).hexdigest()
 
 
+def test_ttp_push_from_a_fresh_worktree_reads_a_git_ignored_lock_live_from_the_project_root(env, tmp_path, monkeypatch):
+    # `ttp push` run in a task's worktree: the ignored lock is only under the project's root.
+    out = tmp_path / "lock-seen"
+    p, repo, origin, other = _push_setup(env, monkeypatch, [f'printf "%s" "$TTP_CHECKS_PYTHON_LOCK" > {out}'])
+    runnerenv, _ = _fake_base(tmp_path, monkeypatch)
+    lock = _ignored_live_lock(p, repo)
+    _commit(repo, ".gitignore", "tt-project/\n")
+    wt = tmp_path / "wt"
+    _git_out(repo, "worktree", "add", "-q", "-b", "t1", str(wt))
+    _commit(wt, "mine.txt", "mine\n")
+    monkeypatch.chdir(wt)
+    assert not (wt / "tt-project").exists()
+    assert _ttp("push") == 0
+    assert out.read_text() == str(lock.resolve()), out.read_text()
+    assert _git_out(origin, "rev-parse", "proj") == _git_out(wt, "rev-parse", "HEAD")
+
+
 def test_a_checks_python_lock_ignored_and_missing_everywhere_names_what_to_fix(env, tmp_path, monkeypatch):
     # No live file either: the batch's checks and a landing each say the lock is ignored by git and
     # where it is missing, and wait on the host fault rather than run unpinned or fail the change.

@@ -61,10 +61,21 @@ def lock_of(cfg: dict | None, top: str | Path | None = None) -> Path:
     return q if q.is_absolute() else Path(top or ".") / q
 
 
-def _live_lock(lock: Path, rel: str, top: str | Path, live: str | Path | None) -> Path:
+def _in_checkout(lock: Path, top: str | Path) -> str | None:
+    """`lock`'s path within the checkout `top`; None for LOCK or an absolute lock outside it."""
+    try:
+        return lock.resolve().relative_to(Path(top).resolve()).as_posix()
+    except ValueError:
+        return None
+
+
+def _live_lock(lock: Path, rel: str, top: str | Path, live: str | Path | None) -> Path | None:
     """The live file of a lock git-ignored in the checkout `top` or the project root `live` (so in
     no commit): the checkout's own, else the root's; Unavailable naming where it is missing when
-    neither has it."""
+    neither has it; None when neither ignores it."""
+    from .worktree import _ignores
+    if not (_ignores(Path(top), rel) or (live and _ignores(Path(live), rel))):
+        return None
     got = [q for q in (lock, Path(live or top) / rel) if q.is_file()]
     if got:
         return got[0]
@@ -79,15 +90,12 @@ def at_commit(cfg: dict | None, top: str | Path, head: str, out: str | Path, liv
     committed) is no commit's: the live file, in `top` or else in `live`. Unavailable when `head` has no such
     file."""
     lock = lock_of(cfg, top)
-    try:
-        rel = lock.resolve().relative_to(Path(top).resolve())
-    except ValueError:   # LOCK or an absolute lock outside the checkout: as it is
+    if (rel := _in_checkout(lock, top)) is None:   # LOCK or an absolute lock outside the checkout: as it is
         return lock
-    r = subprocess.run(["git", "-C", str(top), "show", f"{head}:{rel.as_posix()}"], capture_output=True)
+    r = subprocess.run(["git", "-C", str(top), "show", f"{head}:{rel}"], capture_output=True)
     if r.returncode != 0:
-        from .worktree import _ignores
-        if _ignores(Path(top), rel.as_posix()) or (live and _ignores(Path(live), rel.as_posix())):
-            return _live_lock(lock, rel.as_posix(), top, live)
+        if got := _live_lock(lock, rel, top, live):
+            return got
         raise Unavailable(f"checks.python_lock {rel} is not in commit {head[:12]}; commit it or fix checks.python_lock")
     path = Path(out) / f"checks-python-{hashlib.sha256(r.stdout).hexdigest()[:12]}.lock"
     if not path.is_file():
@@ -105,29 +113,19 @@ def worktree_lock(cfg: dict | None, top: str | Path, live: str | Path | None = N
     file, as `ttp checks` reads it (at_commit). A lock a commit tracks and the worktree lacks is
     returned as it is: the checks' env fails closed on it."""
     lock = lock_of(cfg, top)
-    if lock.is_file():
+    if lock.is_file() or (rel := _in_checkout(lock, top)) is None:
         return lock
-    try:
-        rel = lock.resolve().relative_to(Path(top).resolve())
-    except ValueError:   # LOCK or an absolute lock outside the checkout: as it is
-        return lock
-    from .worktree import _ignores
-    if _ignores(Path(top), rel.as_posix()) or (live and _ignores(Path(live), rel.as_posix())):
-        return _live_lock(lock, rel.as_posix(), top, live)
-    return lock
+    return _live_lock(lock, rel, top, live) or lock
 
 
 def changed_by(top: str | Path, cfg: dict | None, base: str, head: str) -> bool:
     """Whether commit `head` changed the checks.python_lock in checkout `top` from `base`: a lock that
     then fails to install is the head's fault; a lock it did not change is the host's (fault)."""
-    lock = lock_of(cfg, top)
-    try:
-        rel = lock.resolve().relative_to(Path(top).resolve())
-    except ValueError:
+    if (rel := _in_checkout(lock_of(cfg, top), top)) is None:
         return False
     if not base:   # nothing to compare with: the checkout's own file
         return True
-    r = subprocess.run(["git", "-C", str(top), "diff", "--quiet", base, head, "--", rel.as_posix()],
+    r = subprocess.run(["git", "-C", str(top), "diff", "--quiet", base, head, "--", rel],
                        capture_output=True)
     return r.returncode == 1
 

@@ -5890,6 +5890,7 @@ def _run(p: Project, repo: Path, own: bool = False, recorded: dict | None = None
     check_cfg = p.config()
     try:   # the checks' pinned Python env, made first (runnerenv): no check runs without it
         if checks:
+            check_lock = runnerenv.worktree_lock(check_cfg, repo, p.root)
             print(f"ttp push: {runnerenv.describe(runnerenv.ensure(check_lock))}", file=sys.stderr)
     except runnerenv.Unavailable as e:
         tracked = _git(repo, "rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{branch}").stdout.strip()
