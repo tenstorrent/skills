@@ -2569,11 +2569,10 @@ def _env_marks(off: str, key: str, now: float) -> tuple[list[str], bool]:
     another check there is the spill env config's, told with its hosts."""
     hit, own = [], []
     for h, _, why in (e.rpartition(":") for e in off.split(",") if e and e != "1"):
-        bits = why.split(".") if why.startswith("env.") else []
-        _, k, at = (bits + ["", "", ""])[:3]
+        _, k, at = (why.split(".") + ["", ""])[:3] if why.startswith("env.") else ("", "", "")
         if k == key and at.isdigit() and now - int(at) <= ENV_RETRY_S:
             hit.append(h)
-            own.append(bits[3:] == [TESTS_MARK])
+            own.append(why.endswith(f".{TESTS_MARK}"))
     return hit, bool(own) and all(own)
 
 
