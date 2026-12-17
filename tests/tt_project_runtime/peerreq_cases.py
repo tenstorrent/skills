@@ -76,21 +76,67 @@ def test_a_request_note_event_is_never_rule_settled_but_an_fyi_one_still_is(env)
     assert wakesettle.settle_reason(p.db, rows[1], None, *args) == "upstream note: the daemon files it"
 
 
-def test_an_owner_task_naming_the_key_or_attached_owns_it_and_a_stalled_owner_is_raised_once_per_window(env):
+def test_an_owned_request_runs_on_its_owners_evidence_and_a_task_change_never_resets_it(env):
+    """Owned, a request is raised once per deliverable-clock window with no evidence: the owner's run start and
+    task changes do not reset it, `ttp obligation progress <key>` from the owner's run does; the digest shows the
+    evidence and the next raise; the owner done closes it."""
+    from ttp import obligations, peerreq
+    p = make(env)
+    now = time.time()
+    key = peerreq.key_of(_pr_note(p, now=now))
+    t = p.db.add_task(f"answer {key}", "do it")
+    cfg = {**p.config(), "coordinator": {"deliverable_clock_h": 1}}
+    assert peerreq.sweep(p, cfg, now) == []                  # owned from now
+    p.db.update_task(t, status="running")                    # a run start is no evidence
+    assert peerreq.sweep(p, cfg, now + 3601) == [key] and peerreq.sweep(p, cfg, now + 3700) == []
+    assert "filed no evidence" in _pr_events(p)[-1]["text"] and f"#{t}" in _pr_events(p)[-1]["text"]
+    assert "evidence on" in obligations.record(p, key, "progress", "commit abc123", t, now=now + 3700)
+    assert peerreq.sweep(p, cfg, now + 3800) == []
+    line = peerreq.digest_lines(p.db, now + 3800)[1]
+    assert f"owner #{t}, last evidence 1 min ago (#{t}: commit abc123), next raise in 58 min" in line
+    assert peerreq.sweep(p, cfg, now + 3700 + 3601) == [key] and "commit abc123" in _pr_events(p)[-1]["text"]
+    with pytest.raises(ValueError, match="does not own"):
+        obligations.record(p, key, "progress", "x", p.db.add_task("unrelated", "x"), now=now + 7400)
+    p.db.update_task(t, status="done")
+    peerreq.sweep(p, cfg, now + 7400)
+    assert not peerreq.is_open(p.db, key)   # the owner's receipt closes it
+
+
+def test_a_finished_owner_closes_a_request_only_when_no_other_owner_or_open_heir_carries_it(env):
     from ttp import peerreq
     p = make(env)
     now = time.time()
-    fp = _pr_note(p, now=now - 100000)
-    key = peerreq.key_of(fp)
-    t = p.db.add_task(f"answer {key}", "do it")
-    p.db.x("UPDATE tasks SET updated=? WHERE id=?", (now - 8000, t))
-    assert peerreq.sweep(p, p.config(), now) == [key]
-    assert f"#{t}" in _pr_events(p)[0]["text"] and "no change" in _pr_events(p)[0]["text"]
-    assert peerreq.sweep(p, p.config(), now + 60) == [] and len(_pr_events(p)) == 1
-    assert peerreq.sweep(p, p.config(), now + 6401) == [key] and len(_pr_events(p)) == 2   # still quiet: the next window
-    p.db.update_task(t, status="done")
-    peerreq.sweep(p, p.config(), now + 6460)
-    assert not peerreq.is_open(p.db, key)   # the owner's receipt closes it
+    key = peerreq.key_of(_pr_note(p, now=now))
+    a, b = p.db.add_task(f"answer {key}", "x"), p.db.add_task("second part", "x")
+    peerreq.act(p.db, key, [b], "")
+    peerreq.sweep(p, p.config(), now + 10)
+    p.db.update_task(a, status="done")
+    fix = p.db.add_task(f"Fix review #{a}: tighten it", "x")   # carries a's work on (obligations._heirs)
+    peerreq.sweep(p, p.config(), now + 20)
+    assert peerreq.is_open(p.db, key)   # b is still open
+    p.db.update_task(b, status="done")
+    peerreq.sweep(p, p.config(), now + 30)
+    assert peerreq.is_open(p.db, key) and f"#{fix}" in peerreq.digest_lines(p.db, now + 30)[1]   # a's heir carries it
+    p.db.update_task(fix, status="done")
+    peerreq.sweep(p, p.config(), now + 40)
+    assert not peerreq.is_open(p.db, key)
+
+
+def test_a_sweep_reads_the_tasks_once_and_the_inbox_once_for_all_open_requests(env, monkeypatch):
+    from ttp import ackwait, peerreq
+    from ttp import db as dbmod
+    p = make(env)
+    now = time.time()
+    keys = [peerreq.key_of(_pr_note(p, f"ask {i}", frm=f"peer{i}", now=now)) for i in range(4)]
+    for k in keys[:2]:
+        peerreq.act(p.db, k, [p.db.add_task(f"answer {k}", "x")], "")
+    reads, real = [], ackwait._inbox
+    monkeypatch.setattr(ackwait, "_inbox", lambda: reads.append(1) or real())
+    for at in (now + 60, now + 4000):
+        reads.clear()
+        dbmod.query_cost()
+        peerreq.sweep(p, p.config(), at)
+        assert sum(c[0] for shape, c in dbmod.query_cost().items() if "FROM tasks" in shape) == 1 and reads == [1]
 
 
 def test_a_coordinator_obligation_action_attaches_an_owner_or_drops_with_a_why_never_on_an_ack(env):

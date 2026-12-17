@@ -405,7 +405,7 @@ def _attach(p, o: dict, tids, now: float, automatic: bool = False) -> list[int]:
     for tid, t in tasks.items():
         if str(tid) in o["owners"]:
             continue
-        o["owners"][str(tid)] = {"since": now, "progress": None, "evidence": []}
+        o["owners"][str(tid)] = owner_record(now)
         if f"## Obligation {oid} " not in (t["spec"] or ""):
             db.update_task(tid, spec=(t["spec"] or "").rstrip() + "\n\n" + _owner_note(o, p) + "\n")
         new.append(tid)
@@ -610,6 +610,11 @@ def _candidates(db, o: dict, limit: int = 10) -> list[dict]:
 
 
 
+def owner_record(now: float) -> dict:
+    """A new owner's record: its clock runs from `now` until it files progress (_record_progress)."""
+    return {"since": now, "progress": None, "evidence": []}
+
+
 def _record_progress(own: dict, evidence: str, now: float) -> None:
     own["progress"] = max(float(own.get("progress") or 0), now)
     own["evidence"] = (own.get("evidence") or [])[-(EVIDENCE_KEPT - 1):] + [{"at": now, "text": evidence}]
@@ -679,7 +684,7 @@ def _adopt_owner(p, oid: str, task: int, now: float) -> None:
         if _detached(o, task):
             return
         if t["status"] in CLOSED:   # its run's records are filed after it ended: nothing to tell it
-            o["owners"].setdefault(str(task), {"since": now, "progress": None, "evidence": []})
+            o["owners"].setdefault(str(task), owner_record(now))
         else:
             _attach(p, o, [task], now, automatic=True)
         o.setdefault("history", []).append({"at": now, "event": "attached", "task": task,
@@ -768,6 +773,9 @@ def record(p, oid: str, kind: str, evidence: str, task: int | None, now: float |
     if not evidence:
         raise ValueError(f"{kind} needs evidence: a commit, a file or a URL")
     now = time.time() if now is None else now
+    from . import peerreq
+    if peerreq.has_key(p.db, oid):   # a request from another project keeps its owners in its own store
+        return peerreq.record(p.db, oid, task, evidence, now)
     run_note = ""
     if task is not None:
         _adopt_owner(p, oid, int(task), now)   # first: the landing check then judges its receipt as any owner's
@@ -1060,19 +1068,20 @@ def _serving(o: dict, late: list[str], delivs: dict[str, list[str]], waits: dict
     return out
 
 
-def _owner_cover(db, obs, now: float | None = None, cfg=None, jobs=()) -> dict[str, tuple]:
+def _owner_cover(db, obs, now: float | None = None, cfg=None, jobs=(), rows=None) -> dict[str, tuple]:
     """Per owner task id of these obligations that cannot act now: ("finished", its status, or "gone" for
     a task that no longer exists), ("ask", the id of the open user ask it is blocked on: a hold anchored
     on it, or an open ask naming it as #<id> while it is blocked or waiting), or ("asleep", what it sleeps
     on, its known wake or None, the texts its wait names) (_asleep_until; never an owner in `jobs`,
-    those with a live job). Database reads only."""
+    those with a live job). Database reads only; `rows` (id -> task row),
+    the owners' rows a caller already read, saves the task query."""
     from . import startgate, waits
     ids = sorted({int(t) for o in obs for t in o["owners"]})
     if not ids:
         return {}
     now = time.time() if now is None else now
-    rows = {str(t["id"]): t for t in
-            db.q(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(ids))})", ids)}
+    rows = rows if rows is not None else {str(t["id"]): t for t in
+                                          db.q(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(ids))})", ids)}
     asks, gates, out = None, None, {}
     for tid in map(str, ids):
         t = rows.get(tid)
@@ -1093,6 +1102,18 @@ def _owner_cover(db, obs, now: float | None = None, cfg=None, jobs=()) -> dict[s
             if sleep:
                 out[tid] = ("asleep", *sleep)
     return out
+
+
+def hold_cover(db, obs, now: float, cfg, jobs=(), rows=None) -> dict[str, tuple]:
+    """_owner_cover plus the owners a recorded machine outage holds (stalegates.outage_owners)."""
+    from .stalegates import outage_owners
+    cover = _owner_cover(db, obs, now, cfg, jobs, rows)
+    return cover | {t: ("outage", m) for t, m in outage_owners(db, cfg, now).items() if t not in cover}
+
+
+def hold_clocks(o: dict, cover: dict[str, tuple], now: float) -> bool:
+    """Record each owner's hold (ask, outage, asleep); its clock restarts when one ends. Whether a record changed."""
+    return _ask_clocks(o, cover, now) | _ask_clocks(o, cover, now, "outage") | _sleep_clocks(o, cover, now)   # all run
 
 
 def _sleep_clocks(o: dict, cover: dict[str, tuple], now: float) -> bool:
@@ -1531,8 +1552,7 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
             cov = _cover_slice(o, cover, delivs, waits)
             cov |= {t: ("outage", m) for t, m in outages.items() if t not in cov}   # a hold covers every deliverable
             if o["id"] in clocked:
-                changed = _ask_clocks(o, cov, now) | _ask_clocks(o, cov, now, "outage") | changed   # both run
-                changed = _sleep_clocks(o, cov, now) or changed
+                changed = hold_clocks(o, cov, now) or changed
             changed = delivstall.check(p, o, cov, now, cfg, raised) or changed
             late = [x for x in overdue(o, now, cov) if x[0] not in kept]   # a live job of its own still producing
             late_ids = [t for t, _ in late]
