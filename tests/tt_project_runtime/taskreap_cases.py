@@ -9,7 +9,7 @@ def _treap_setup(env, devq_dir, status, age=600):
     p = make(env)
     p.set_config("device", {"runners": {"r1": {"dir": str(devq_dir), **DEVQ_FAST}}})
     tid = p.db.add_task("uses the device", kind="code")
-    p.db.update_task(tid, status=status)
+    p.db.update_task(tid, status=status, labels=json.dumps(["exclusive:board"]))
     p.db.x("UPDATE tasks SET updated=? WHERE id=?", (time.time() - age, tid))
     devq._dirs(devq_dir)
     spec = {"id": "j1", "cmd": "true", "task": str(tid), "project": p.name, "config": "j1"}
@@ -71,6 +71,67 @@ def test_taskreap_keeps_the_records_of_a_starting_run_an_open_task_or_a_waited_o
     assert not (devq_dir / "done" / "j1.json").exists()
     assert (locks.reserved_by(res) is not None) == (case != "waiter")
     assert len(_treap_alerts(p)) == (1 if case == "waiter" else 0)
+
+
+def _treap_shared_lock(env, p, res):
+    """`ttp lock --shared --timeout 1 <res> -- true` by another task: its exit code."""
+    return subprocess.run([sys.executable, str(TTP), "lock", "--shared", "--timeout", "1", res, "--", "true"],
+                          env=dict(os.environ, TTP_HOME=str(env["home"]), TTP_HOST="testhost",
+                                   TTP_PROJECT=str(p.base), TTP_TASK="999"),
+                          capture_output=True, text=True, timeout=60).returncode
+
+
+@pytest.mark.parametrize("case", ["label removed", "label removed while running", "blocked"])
+def test_taskreap_releases_a_reservation_its_open_task_no_longer_needs_and_logs_why(env, case):
+    """An open task's reservation goes at the next sweep, not at its expiry, once the task loses its
+    `exclusive:` label or leaves the queue with no live run; a shared `ttp lock` then gets the resource."""
+    from ttp import daemon as dm, hold, locks
+    p = make(env)
+    tid = p.db.add_task("holds the board", kind="code")
+    p.db.update_task(tid, labels=json.dumps(["exclusive:board"]))
+    if case == "label removed while running":   # the daemon's reservation outlived the start
+        p.db.update_task(tid, status="running")
+        p.db.x("INSERT INTO runs(task,role,provider,started,status) VALUES(?,'worker','claude',?,'running')",
+               (tid, time.time()))
+    res = locks.reserve_path(p.state / "locks", "board")
+    locks.reserve(res, hold.who(tid))
+    dm.Daemon(p.base).reap_task_records()
+    assert locks.reserved_by(res) == f"task #{tid}"        # still wanted: kept
+    assert _treap_shared_lock(env, p, "board") == 75
+    if case == "blocked":
+        p.db.update_task(tid, status="blocked")
+        why = "the task is blocked with no live run"
+    else:
+        p.db.update_task(tid, labels=json.dumps(["resource:board"]))
+        why = "the task no longer holds it exclusively"
+    dm.Daemon(p.base).reap_task_records()
+    assert not res.exists()
+    assert _treap_shared_lock(env, p, "board") == 0
+    ev = p.db.q("SELECT text FROM events WHERE kind='task_record_released'")
+    assert [e["text"] for e in ev] == [f"Released the resource reservation board kept for task #{tid}: {why}."]
+    assert not _treap_alerts(p)                            # an open task's release is quiet
+
+
+@pytest.mark.parametrize("case", ["queued", "running", "own run waits", "urgent yield"])
+def test_taskreap_keeps_a_reservation_its_open_task_still_needs(env, case):
+    """Kept: a queued or running exclusive task's, its own run's while that run waits for the slot (even
+    once the label is gone), and an urgent task's lock yield's."""
+    from ttp import daemon as dm, hold, locks, preempt
+    p = make(env)
+    tid = p.db.add_task("holds the board", kind="code")
+    p.db.update_task(tid, labels=json.dumps(["exclusive:board" if case in ("queued", "running") else "resource:board"]))
+    run = None
+    if case in ("running", "own run waits"):
+        p.db.update_task(tid, status="running")
+        run = p.db.x("INSERT INTO runs(task,role,provider,started,status) VALUES(?,'worker','claude',?,'running')",
+                     (tid, time.time()))
+    res = locks.reserve_path(p.state / "locks", "board")
+    locks.reserve(res, hold.who(tid), run=str(run) if case == "own run waits" else None)
+    if case == "urgent yield":
+        preempt.yield_path(res.parent, "board").write_text(json.dumps({"for_task": tid, "project": p.name}))
+    dm.Daemon(p.base).reap_task_records()
+    assert locks.reserved_by(res) == f"task #{tid}"
+    assert not p.db.q("SELECT 1 FROM events WHERE kind='task_record_released'")
 
 
 def test_devq_drop_stops_a_running_job_and_leaves_other_projects_and_unrecorded_jobs(devq_dir):

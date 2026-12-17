@@ -6,7 +6,8 @@ Two records name a task rather than a live process, so the lock reaper (lockreap
 never frees them:
 - a reservation (`<lock>.reserved`, locks.reserve): dispatch reserves an exclusive resource for a ready
   task so new `ttp lock` commands wait. It lapses after locks.RESERVE_STALE_S unless refreshed; this
-  removes it at once, and removes one whose keeper died or whose expiry passed (locks.orphaned).
+  removes it at once, and removes one whose keeper died or whose expiry passed (locks.orphaned) or that
+  an open task no longer needs (unneeded: its `exclusive:` label was removed, or it left the queue).
 - a device-queue job (`ttp devq submit`): queued or running on a device runner's host under the task's
   id. Nothing else drops it when the task ends: it keeps the device until it ends or times out. Each
   submit records it here (LEDGER), and the sweep asks the runner's host to drop the task's jobs
@@ -70,10 +71,30 @@ def _ended_why(t: dict) -> str:
     return f"the task is {t['status']} with no live run"
 
 
-def reservations(p, dirs: list[Path], now: float, grace_s: float = GRACE_S) -> list[dict]:
-    """Remove each reservation in `dirs` held for a task of this project that ended, or whose keeper is
-    gone or whose expiry passed (locks.orphaned; quiet while the task is open): another project's
-    reservation is never touched."""
+def unneeded(p, cfg: dict, tid: int, lock: str, r: dict, path: Path) -> str:
+    """Why open task `tid` no longer needs reservation record `r` of `lock` at `path`: it no longer holds
+    the resource exclusively, or it left the queue with no live run; "" while its own run waits for the
+    slot in it (runner.py), its urgent lock yield wants it (check_lock_yield) or it may still start on it."""
+    from . import preempt
+    from .daemon import _exclusive
+    t = p.db.one("SELECT status, labels FROM tasks WHERE id=?", (tid,))
+    if not t or t["status"] in ENDED:
+        return ""
+    live = {str(x["id"]) for x in p.db.q("SELECT id FROM runs WHERE task=? AND status='running'", (tid,))}
+    y = locks.reservation_record(preempt.yield_path(path.parent, lock))
+    if str(r.get("run")) in live or (y.get("project") == p.name and y.get("for_task") == tid):
+        return ""
+    if lock not in {locks.canonical(cfg, x) for x in _exclusive(t)}:
+        return "the task no longer holds it exclusively"
+    if t["status"] != "queued" and not live:
+        return _ended_why(t)
+    return ""
+
+
+def reservations(p, cfg: dict, dirs: list[Path], now: float, grace_s: float = GRACE_S) -> list[dict]:
+    """Remove each reservation in `dirs` held for a task of this project that ended, that an open task no
+    longer needs (unneeded; quiet), or whose keeper is gone or whose expiry passed (locks.orphaned; quiet
+    while the task is open): another project's reservation is never touched."""
     out = []
     for d in dirs:
         try:
@@ -82,6 +103,7 @@ def reservations(p, dirs: list[Path], now: float, grace_s: float = GRACE_S) -> l
             continue
         for path in marks:
             r = locks.reservation_record(path)
+            name = path.name[:-len(".reserved")]
             who = str(r.get("holder") or "")
             tid = hold.task_of(hold.label(who, "?"), p.name) if who else None
             if tid is None:
@@ -91,13 +113,17 @@ def reservations(p, dirs: list[Path], now: float, grace_s: float = GRACE_S) -> l
                 # The task is still open: the daemon reserves for it again if it still needs one (a
                 # daemon restart orphans its reservations), so this is logged but not alerted.
                 why, quiet = got[1], not ended(p.db, tid, now, grace_s)
-            elif locks.reserved_by(path) == who and (t := ended(p.db, tid, now, grace_s)):
+            elif locks.reserved_by(path) != who:
+                continue
+            elif t := ended(p.db, tid, now, grace_s):
                 locks.unreserve(path, who)
                 why = _ended_why(t)
+            elif why := unneeded(p, cfg, tid, name, r, path):
+                locks.unreserve(path, who)
+                quiet = True
             else:
                 continue
             if not path.exists():
-                name = path.name[:-len(".reserved")]
                 out.append({"kind": "resource reservation", "name": name, "task": tid, "why": why, "quiet": quiet,
                             "key": f"{name}:{tid}:{r.get('since')}"})
     return out

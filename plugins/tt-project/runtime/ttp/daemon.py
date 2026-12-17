@@ -16490,7 +16490,8 @@ class Daemon:
 
     def reap_task_records(self) -> None:
         """Every taskreap.SWEEP_EVERY_S, model-free (ttp.taskreap): release the reservations and device-queue
-        jobs kept in the name of a task that ended with no live run; one low alert and event per record."""
+        jobs kept in the name of a task that ended with no live run, and the reservations an open task no longer
+        needs (taskreap.unneeded); one event per record, and one low alert for an ended task's."""
         from . import devq, taskreap
         now = time.time()
         if now < getattr(self, "_taskreap_due", 0.0):
@@ -16504,7 +16505,7 @@ class Daemon:
                                  INLINE_CHILD_S, input=devq.source(), grace=1)
             return (r.rc if r.rc is not None else 1), r.out or ""
         self._taskreap_state = getattr(self, "_taskreap_state", {})
-        got = taskreap.reservations(self.p, dirs, now) + \
+        got = taskreap.reservations(self.p, self.cfg, dirs, now) + \
             taskreap.device_jobs(self.p, runners, call, now, state=self._taskreap_state)
         for r in got:
             text = f"Released the {r['kind']} {r['name']} kept for task #{r['task']}: {r['why']}."
