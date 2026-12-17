@@ -918,17 +918,23 @@ def _side_why(rc: int | str | None, sub: Path) -> str:
 def sweep_bases(compare: Path) -> None:
     """Remove the base tree of each compare/<id>/ folder under `compare` whose invocation is over (it recorded its
     comparison, or its process is gone) and whose detached sides have all ended; the side logs and the record stay.
-    Anything else (another folder, a path that is no compare folder) is left alone."""
+    Anything else (another folder, a path that is no compare folder) is left alone. Best effort: a stray file, or a
+    folder that vanishes or cannot be read mid-sweep (another invocation removing it), is skipped on its own."""
     import shutil
     from . import liveness
     if compare.name != "compare":
         return
     for mine in compare.glob("*/"):
-        sides = [d for d in mine.iterdir() if d.is_dir() and d.name != "base"]
-        owner = mine / OWNER_FILE
-        over = (mine / COMPARE_FILE).exists() or not liveness.not_dead(owner.read_text() if owner.exists() else 0)
-        if over and (mine / "base").is_dir() and all(_side_ended(d) for d in sides):
-            shutil.rmtree(mine / "base", ignore_errors=True)
+        try:
+            if not mine.is_dir():
+                continue
+            sides = [d for d in mine.iterdir() if d.is_dir() and d.name != "base"]
+            owner = mine / OWNER_FILE
+            over = (mine / COMPARE_FILE).exists() or not liveness.not_dead(owner.read_text() if owner.exists() else 0)
+            if over and (mine / "base").is_dir() and all(_side_ended(d) for d in sides):
+                shutil.rmtree(mine / "base", ignore_errors=True)
+        except OSError:
+            continue
 
 
 def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Path, wait_s: float = SIDE_WAIT_S) -> int:
@@ -1002,5 +1008,5 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
     proven = None if running else all(r["base"] == "fail" and r["head"] == "pass" for r in got.values())
     durable_write(mine / COMPARE_FILE, json.dumps(
         {"head": head, "base": base, "narrow": entries, "files": got, "proven_new": proven}, indent=1) + "\n")
-    print(f"ttp checks: the comparison is recorded in {mine / 'checks-compare.json'}", flush=True)
+    print(f"ttp checks: the comparison is recorded in {mine / COMPARE_FILE}", flush=True)
     return cli.UPGRADE_BUSY if running else 0 if proven else 1

@@ -1794,6 +1794,29 @@ def test_the_next_base_proof_removes_the_trees_of_finished_invocations_and_keeps
     assert (over / "0-base").is_dir() and (over / "checks-compare.json").is_file()
 
 
+def test_the_sweep_skips_a_stray_file_and_a_vanished_folder_and_keeps_the_result_exit_code(env, tmp_path, monkeypatch):
+    import shutil
+    from ttp import cli, testpick
+    compare = tmp_path / "run" / "compare"
+    for name in ("a-gone", "b-over"):
+        (compare / name / "base").mkdir(parents=True)
+        (compare / name / "0-base").mkdir()
+        (compare / name / testpick.COMPARE_FILE).write_text("{}")
+    (compare / "0-stray.txt").write_text("x")
+
+    def ended(sub):
+        if sub.parent.name == "a-gone":
+            shutil.rmtree(sub.parent)   # another invocation removes the folder mid-sweep
+            raise FileNotFoundError(str(sub))
+        return True
+    monkeypatch.setattr(testpick, "_side_ended", ended)
+    monkeypatch.setattr(cli, "_checks_report", lambda run_dir: 3)
+    with pytest.raises(SystemExit) as r:
+        cli.main(["checks", "--result", str(compare / "b-over" / "0-base")])
+    assert r.value.code == 3
+    assert not (compare / "b-over" / "base").exists() and (compare / "0-stray.txt").is_file()
+
+
 def test_a_failed_base_clone_leaves_no_compare_folder(tmp_path, monkeypatch):
     from ttp import cleantree, testpick
     repo, _ = _pick_repo(tmp_path)
