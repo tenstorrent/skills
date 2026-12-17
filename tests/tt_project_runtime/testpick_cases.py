@@ -547,7 +547,8 @@ def test_only_a_tasks_ttp_checks_narrows_so_every_push_batch_runs_the_full_suite
                    and re.search(r"import testpick|testpick\.narrow\(", p.read_text(encoding="utf-8", errors="replace")))
     # batch.py narrows only an express landing's smoke checks (_express_checks); a normal batch runs the full set
     # handoffcheck.py reads testpick's selection helpers to name covering tests; it never narrows a check run
-    assert users == ["batch.py", "cli.py", "handoffcheck.py"]
+    # daemon.py reads testpick.checks_children to find a run's compare-side checks folders; it narrows nothing
+    assert users == ["batch.py", "cli.py", "daemon.py", "handoffcheck.py"]
     from ttp import batch, cli, handoffcheck
     import inspect
     assert inspect.getsource(batch).count("testpick.narrow(") == 1 and "testpick.narrow(" in inspect.getsource(batch.Batch._express_checks)

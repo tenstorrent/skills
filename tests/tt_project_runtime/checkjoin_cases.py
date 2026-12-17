@@ -494,8 +494,8 @@ def test_an_older_head_queued_after_a_newer_heads_checks_ended_runs_its_own_chec
     monkeypatch.setenv("TTP_TEST_POLL_S", "0.02")
     real = cli._checks_join_register
 
-    def register(p_, top, head, todo, purpose, env_, run_dir, arrived):
-        me = real(p_, top, head, todo, purpose, env_, run_dir, arrived)
+    def register(p_, top, head, todo, purpose, env_, run_dir, arrived, narrow=False):
+        me = real(p_, top, head, todo, purpose, env_, run_dir, arrived, narrow=narrow)
         rec = checkjoin.read(me)
         lead = checkjoin.register(p_.state, task=rec["task"], head="b" * 40, commit_ts=rec["commit_ts"] + 60,
                                   key="newer-key", group=rec["group"], run="run-lead", arrived=arrived - 980,
