@@ -38,6 +38,7 @@ FILE = "outside.json"
 SEEN_BY = "recorded by the run-end scan; no guard blocks writes outside protected paths"
 KIND = "outside_writes"
 MAX_PATHS = 15   # named in the prompt block and the event; the rest are counted
+OUTSIDE_WHY = "wrote outside its folders"   # how a false claim and the outside-writes observation name such a write
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 PATH_KEYS = ("file_path", "notebook_path", "path", "target", "destination", "dest", "source", "target_file")
 MCP_WRITE_RE = re.compile(r"write|edit|create|move|rename|delete|remove|patch|upload|mkdir|copy", re.I)
@@ -976,8 +977,12 @@ def _names(found: list[dict]) -> str:
         bits = [f["tool"]] + ([f"{LABEL.get(f['class'], f['class'])}: {f.get('why')}"] if f.get("class") else []) \
             + ([_state(f)] if _state(f) else [])
         return f"{f['path']} ({'; '.join(bits)})"
-    text = ", ".join(one(f) for f in found[:MAX_PATHS])
-    return text + (f", and {len(found) - MAX_PATHS} more" if len(found) > MAX_PATHS else "")
+    return names_of([one(f) for f in found])
+
+
+def names_of(items: list[str]) -> str:
+    """The first MAX_PATHS of `items`, comma-joined, and how many more there are."""
+    return ", ".join(items[:MAX_PATHS]) + (f", and {len(items) - MAX_PATHS} more" if len(items) > MAX_PATHS else "")
 
 
 def record(run_dir: Path, run_id: int, cwd: str, home: str | None = None, spec: str = "", own_base=None) -> dict | None:
@@ -1208,7 +1213,7 @@ def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
         writes = [w for w in claim_writes(run_dir, cwd, own_base, home, spec, started)
                   if not _inside(w, [os.path.normpath(os.path.expanduser(x)) for x in extra])] \
             if re.search(r"\boutside\b", claim, re.I) else []
-        why = effects + ([f"wrote outside its folders: {', '.join(writes[:5])}" + (f" and {len(writes) - 5} more" if len(writes) > 5 else "")]
+        why = effects + ([f"{OUTSIDE_WHY}: {names_of(writes)}"]
                          if writes else [])
         if why:
             false.append((claim.strip(), "; ".join(why)))
