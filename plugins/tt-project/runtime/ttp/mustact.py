@@ -207,18 +207,19 @@ def _names(text, key: str) -> bool:
     return bool(re.search(rf"(?<![\w./-]){re.escape(key)}(?![\w-]|\.\d)", str(text or "")))
 
 
-def _step(a: dict, owners: set) -> bool:
+def _step(a: dict, owners: set, held: set | None) -> bool:
     """Whether action `a` moves its deliverable: an owner task woken or changed (wake, a plan field, a step
-    replaced), an owner newly attached, a receipt or a drop with why. A new time, a justify or a reopen
+    replaced), an owner newly attached (`held`: the owners the item has now, once the batch applied; an
+    owner the batch refused is not one), a receipt or a drop with why. A new time, a justify or a reopen
     alone does not."""
     if a.get("type") == "task_update":
         return bool(a.get("wake_now") or any(a.get(f) not in (None, "") for f in STEP_FIELDS))
     why = str(a.get("why") or "").strip()
-    return bool({x for x in map(as_int, a.get("owners") or []) if x is not None} - owners
-                or str(a.get("evidence") or "").strip() or (why and not why.lower().startswith("reopen:")))
+    attached = held if held is not None else {as_int(x) for x in a.get("owners") or []} - {None}
+    return bool(attached - owners or str(a.get("evidence") or "").strip() or (why and not why.lower().startswith("reopen:")))
 
 
-def acted(it: dict, actions: list, applied) -> str | None:
+def acted(it: dict, actions: list, applied, held: set | None = None) -> str | None:
     """How an applied action of the turn acted on must-act item `it`; None when none did. For a deliverable
     (DELIVERABLE_KINDS) only a step that moves it counts: a reply, notify, noop or bare due move only talks."""
     deliverable = it.get("kind") in DELIVERABLE_KINDS
@@ -229,7 +230,7 @@ def acted(it: dict, actions: list, applied) -> str | None:
         if not isinstance(a, dict):
             continue
         t = a.get("type")
-        if deliverable and (t in ("reply", "notify", "noop") or t in ("obligation", "task_update") and not _step(a, owners)):
+        if deliverable and (t in ("reply", "notify", "noop") or t in ("obligation", "task_update") and not _step(a, owners, held)):
             continue
         if t in ("task_add", "task_update"):
             if any(_names(v, key) for v in a.values() if isinstance(v, str)):
@@ -296,9 +297,9 @@ def settle(p, ids, actions, applied, now: float | None = None) -> list[tuple[str
                 queuewait.record_act(db, str(it.get("episode") or ""), now,
                                      queuewait.fix_owner(db, it, actions, applied))
             continue
-        if acted(it, actions, applied):
-            continue
         o = obligations.get(db, it["key"])
+        if acted(it, actions, applied, set(obligations._owner_ids(o)) if o else None):
+            continue
         if o and not obligations._open(o):
             continue   # closed meanwhile (kept, dropped): nothing is owed
         if it.get("kind") == OWN_SUITE_KIND:   # the run ended meanwhile: nothing is owed
@@ -313,8 +314,9 @@ def settle(p, ids, actions, applied, now: float | None = None) -> list[tuple[str
         fp = ev["fingerprint"]
         if ev["kind"] != REWAKE_KIND:
             data = {"must_act": {**it, "of": fp, "kind": ev["kind"]}}
-            talked = " (talked, not acted: only a reply, notify, noop or new time)" \
-                if it.get("kind") in DELIVERABLE_KINDS and applied else ""
+            talked = " (talked, not acted: only a reply, notify, noop or new time)" if it.get("kind") in DELIVERABLE_KINDS \
+                and any(isinstance(actions[i], dict) and actions[i].get("type") in ("reply", "notify", "noop", "obligation")
+                        for i in applied or () if 0 <= i < len(actions)) else ""
             obligations._raise(db, now, f"{fp}:rewake", REWAKE_KIND,
                                f"Not acted on last turn{talked}. {ev['text'] or ''}", ev["task"], data)
             continue

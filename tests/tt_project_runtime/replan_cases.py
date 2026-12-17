@@ -294,6 +294,8 @@ def test_replan_a_deliverable_item_clears_only_on_a_step_that_moves_it(env):
                  {"type": "obligation", "key": "o9", "why": "no longer wanted"}):
         assert mustact.acted(it, [step], {0}), step
     assert mustact.acted(it, [{"type": "obligation", "key": "o9", "due": 5}, {"type": "task_update", "id": 7, "wake_now": True}], {0, 1})
+    attach = [{"type": "obligation", "key": "o9", "owners": [8]}]
+    assert not mustact.acted(it, attach, {0}, {7}) and mustact.acted(it, attach, {0}, {7, 8})   # an owner the batch refused is no step
     claim = {**it, "kind": ob.CLAIM_KIND}
     assert mustact.acted(claim, [{"type": "reply", "chat": "c1", "text": "on it"}], {0})
 
