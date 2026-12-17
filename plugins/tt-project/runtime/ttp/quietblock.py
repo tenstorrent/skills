@@ -32,8 +32,8 @@ def refile(result: dict, review: bool = False) -> dict | None:
 
 
 def note(db, task: dict, result: dict, now: float | None = None) -> None:
-    """Queue the filed hand-off's summary for the coordinator's next digest (inside the caller's transaction)."""
-    text = (f"#{task['id']} {task['title']}: handed off blocked with no question; filed {result['status']}. "
+    """Queue the blocked hand-off's summary for the coordinator's next digest."""
+    text = (f"#{task['id']} {task['title']}: handed off blocked with no question, so no high-severity wake. "
             f"Its summary: {str(result.get('summary') or '')[:1200]}")
     db.x("INSERT INTO events(ts,source,kind,severity,text,data,status,task) VALUES(?,?,?,?,?,?,?,?)",
          (time.time() if now is None else now, f"task:{task['id']}", KIND, "normal", text,
