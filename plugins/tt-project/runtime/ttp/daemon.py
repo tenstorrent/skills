@@ -2747,7 +2747,7 @@ class Daemon:
             self._last_cfg = now
             self.jev = babysit.wrap(self.cfg, Jev(self.cfg, db=self.p.db, pause=self._jev_pause), self.p.db,
                                     self._chat_pause, log=lambda m: log(self.p, m), quota=self._quota_on)
-        for step in (self.lift_boot_pause, self.reap_runs, self.warm_slop_cache, self.reap_waiting_checks, self.wake_after_reboot, self.resume_after_reboot, self.meter_running, self.watch_runs, self.watch_urgent_messages, self.check_steer_reads, self.relay_escalations, self.post_held_notifies, self.reconcile_tasks, self.retry_workspaces, self.tend_pushes,
+        for step in (self.lift_boot_pause, self.reap_runs, self.warm_slop_cache, self.reap_waiting_checks, self.reap_compare_sides, self.wake_after_reboot, self.resume_after_reboot, self.meter_running, self.watch_runs, self.watch_urgent_messages, self.check_steer_reads, self.relay_escalations, self.post_held_notifies, self.reconcile_tasks, self.retry_workspaces, self.tend_pushes,
                      self.verify_pushes,
                      self.tick_prune_worktrees, self.prune_leftovers, self.branch_cap, self.rollout_watch, self.rearm_watch, self.tt_share_watch, self.land_harness_worktrees, self.backup_branches, self.check_local_only, self.check_disk,
                      self.sweep_alerts, self.check_release, self.sync_shared_pauses, self.check_pause_ends, self.check_move, self.track_outages,
@@ -5065,7 +5065,10 @@ class Daemon:
         a run it follows): it leaves the queue and frees its lane; checks that hold a slot already run on
         to their end, except a live task's earlier run's once the task moved to a newer run and a head
         that run no longer checks (_checks_head_moved): its next run cannot adopt their result, so they
-        are stopped and its test workers freed. Runs started within REAP_CHECKS_WINDOW_S only."""
+        are stopped and its test workers freed. The same holds for the base-vs-head compare sides a run
+        started under its compare/ tree (each a `ttp checks --tests` run whose only reader was a process
+        of that run): once the run ended and their invocation is over, they are stopped too
+        (reap_compare_sides). Runs started within REAP_CHECKS_WINDOW_S only."""
         now = time.time()
         if now - getattr(self, "_reaped_checks", 0.0) < every_s:
             return
@@ -5118,6 +5121,49 @@ class Daemon:
                 continue
             log(self.p, f"run {r['id']}: asked its checks (pid {info['pid']}) to stop waiting for a host-wide "
                         f"checks slot: {why}")
+
+    def reap_compare_sides(self, every_s: float = 60.0) -> None:
+        """Stop the checks of the base-vs-head compare sides a run started under its compare/ tree once
+        neither the run nor the invocation that read them is left to want their result (checks_children
+        with over: the invocation recorded its comparison or its owner process is gone): a waiting side
+        leaves the checks queue (jobstop.ask_drop), a running one is ended (jobstop.end_checks) and its
+        test workers freed; a side a live task still waits on, or another run joined, stays
+        (_checks_still_wanted). Runs started within REAP_CHECKS_WINDOW_S only."""
+        from . import jobstop, testpick
+        now = time.time()
+        if now - getattr(self, "_reaped_sides", 0.0) < every_s:
+            return
+        self._reaped_sides = now
+        for r in self.p.db.q("SELECT id, dir, task FROM runs WHERE started > ? AND status != 'running'",
+                             (now - REAP_CHECKS_WINDOW_S,)):
+            for sub in testpick.checks_children(self._run_dir(r), over=True):
+                self._reap_side_checks(r, sub)
+
+    def _reap_side_checks(self, r: dict, sub: Path) -> None:
+        """Stop one compare side's checks (`sub` of run row `r`; checks_children): its only reader was a
+        process of the ended run, so it goes unless something still wants it (_checks_still_wanted) or
+        its group holds a process this may not signal (checks_refused)."""
+        from . import jobstop
+        waiting = (info := jobstop.waiting_checks(sub)) is not None
+        if not waiting and (info := jobstop.running_checks(sub)) is None:
+            return
+        if self._checks_still_wanted(sub, info):
+            return
+        if no := jobstop.checks_refused(self.p, sub, r["task"]):
+            log(self.p, f"run {r['id']}: its compare checks in {sub.parent.name}/{sub.name} stay: {no}")
+            return
+        why = f"its run {r['id']} ended, leaving no reader for its compare checks"
+        try:
+            if waiting:
+                if not jobstop.ask_drop(sub, info, why):
+                    return
+            else:
+                jobstop.end_checks(self.p, sub, why, r["task"])
+        except OSError as e:
+            log(self.p, f"run {r['id']}: its compare checks in {sub.parent.name}/{sub.name} not stopped: {e}")
+            return
+        log(self.p, f"run {r['id']}: stopped its compare checks (pid {info['pid']}) in "
+                   f"{sub.parent.name}/{sub.name}: {why}")
 
     def _moved_checks(self, now: float) -> list[dict]:
         """The ended worker runs of live tasks that have a newer worker run (re-dispatched, or woken again),

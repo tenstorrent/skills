@@ -917,6 +917,33 @@ def _side_why(rc: int | str | None, sub: Path) -> str:
     return (([x for x in said if "--tests:" in x] if ran else []) or said or [""])[-1][:WHY_CHARS]
 
 
+def checks_children(run_dir: Path, over: bool = False) -> list[Path]:
+    """The side folders under `run_dir`'s compare/ tree that hold a checks record (checks.pid): one
+    `ttp checks --tests` run per side of a base-vs-head comparison (base_vs_head); the base tree holds
+    none. With `over`, an invocation's sides come only once the invocation is over (its comparison is
+    recorded or its owner process is gone, the rule sweep_bases uses), so a live invocation's sides,
+    whose results it still reads, are left."""
+    from . import cli, liveness
+    compare = Path(run_dir) / "compare"
+    out: list[Path] = []
+    if not compare.is_dir():
+        return out
+    for mine in compare.iterdir():
+        try:
+            if not mine.is_dir():
+                continue
+            if over:
+                owner = mine / OWNER_FILE
+                if not (mine / COMPARE_FILE).exists() and liveness.not_dead(
+                        owner.read_text() if owner.exists() else 0):
+                    continue
+            out += [d for d in mine.iterdir() if d.is_dir() and d.name != "base"
+                    and (d / cli.CHECKS_PID).is_file()]
+        except OSError:
+            continue
+    return out
+
+
 def sweep_bases(compare: Path) -> None:
     """Remove the base tree of each compare/<id>/ folder under `compare` whose invocation is over (it recorded its
     comparison, or its process is gone) and whose detached sides have all ended; the side logs and the record stay.

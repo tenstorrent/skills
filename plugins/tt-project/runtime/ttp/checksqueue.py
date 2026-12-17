@@ -173,6 +173,8 @@ def _kind(p, d: Path) -> tuple[str, int | None]:
     if d.parent == Path(os.path.realpath(p.runs)):
         r = p.db.one("SELECT task FROM runs WHERE id=?", (int(d.name),)) if d.name.isdigit() else None
         return ("run", r["task"]) if r and r["task"] else ("", None)
+    if (side := jobstop.side_task(p, d)) is not None:
+        return "side", side["task"]
     return "", None
 
 

@@ -1315,6 +1315,21 @@ def precheck_task(p: Project, d: Path) -> int | None:
     return int(m[1])
 
 
+def side_task(p: Project, d: Path) -> dict | None:
+    """The run row of a base-vs-head compare side folder `d` (state/runs/<id>/compare/<tmp>/<n>-<side>,
+    a `ttp checks --tests` run the run's worker started), else None: its folder tree sits under the run
+    folder the db names, so its checks belong to that run's task."""
+    d = Path(d)
+    if d.parent.parent.name != "compare":
+        return None
+    run = d.parent.parent.parent
+    if run.name.isdigit() and run.parent == Path(os.path.realpath(p.runs)):
+        row = p.db.one("SELECT * FROM runs WHERE id=?", (int(run.name),))
+        if row and Path(os.path.realpath(row["dir"])) == run:
+            return row
+    return None
+
+
 def task_of(p: Project, rc: Path) -> dict | None:
     """The task whose run started the job at this .rc; for a review precheck's checks (precheck_task), the
     code task it checks."""
@@ -1323,6 +1338,8 @@ def task_of(p: Project, rc: Path) -> dict | None:
                  (str(d), str(d.resolve())))
     if t is None and (tid := precheck_task(p, d)) is not None:
         return p.db.one("SELECT * FROM tasks WHERE id=?", (tid,))
+    if t is None and (side := side_task(p, d)) is not None and side["task"]:
+        return p.db.one("SELECT * FROM tasks WHERE id=?", (side["task"],))
     if t is not None and (a := adopter(p, rc, t["id"])) is not None:   # a task continuing it took it over
         return a
     return t

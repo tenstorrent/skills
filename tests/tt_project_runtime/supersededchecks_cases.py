@@ -237,3 +237,71 @@ def test_the_live_coordinator_cancels_an_open_task_s_running_checks_after_an_aud
             _stop_checks_group(proc2)
     finally:
         _stop_checks_group(proc)
+
+
+def test_the_coordinator_s_cancel_stops_a_run_s_compare_sides_too(env, tmp_path):
+    """`ttp checks --cancel <run>` stops a run's own detached checks and the base-vs-head compare sides
+    under its compare/ tree (parked or running: the run's end left them no reader), and a side folder
+    names its checks directly. Without the coordinator's recorded why, an open task's sides stay."""
+    from ttp import jobstop
+    from ttp.runner import proc_start
+    p = make(env)
+    tid = p.db.add_task("spill", "s", kind="code", tier="light", origin="user")
+    p.db.update_task(tid, status="queued")   # the run bounced: the task stays open
+    d = p.runs / "checks-side"
+    d.mkdir(parents=True)
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+           (tid, "worker", "fake", time.time(), "ok", str(d)))
+    rid = p.db.one("SELECT id FROM runs WHERE dir=?", (str(d),))["id"]
+    # `ttp checks --cancel <run id>` resolves the folder named by its id
+    d = d.rename(p.runs / str(rid))
+    p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(d), rid))
+    (d / "compare" / "tmp1").mkdir(parents=True)
+    (d / "compare" / "tmp1" / "owner.pid").write_text("1000000000")
+    procs = {}
+    for name, waits in (("0-base", True), ("1-base", True)):
+        side = d / "compare" / "tmp1" / name
+        side.mkdir()
+        proc = subprocess.Popen([*STUB_SLEEP], start_new_session=True,
+                                env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)})
+        (side / "checks.pid").write_text(json.dumps({"pid": proc.pid, "started": proc_start(proc.pid),
+                                                      "ts": time.time()}))
+        if waits:
+            (side / "checks-slot.wait").write_text(json.dumps({"pid": proc.pid}))
+        procs[name] = (side, proc)
+    (d / "checks.pid").write_text(json.dumps({"pid": (own := subprocess.Popen(
+        [*STUB_SLEEP], start_new_session=True,
+        env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)})).pid,
+        "started": proc_start(own.pid), "ts": time.time()}))
+    coord = _coord_run(p, "coord-side", why="the sides hold the checks queue against their task's next run")
+    try:
+        # without the coordinator's recorded why the old refusal stands
+        r = _ttp_run(p, "checks", "--cancel", str(rid), "--why", "stale", env={"TTP_PROJECT": str(p.base)})
+        assert r.returncode == 3 and "is queued" in r.stderr, (r.stdout, r.stderr)
+        assert own.poll() is None and procs["0-base"][1].poll() is None
+        env = {"TTP_TASK": "", "TTP_ROLE": "coordinator", "TTP_PROJECT": str(p.base),
+               "TTP_RUN_ID": str(coord), "TTP_RUN_DIR": str(p.runs / "coord-side")}
+        r = _ttp_run(p, "checks", "--cancel", str(rid), "--why", "frees the sides' test workers",
+                     env=env, timeout=60)
+        assert r.returncode == 0 and "stopped the detached checks" in r.stdout, (r.stdout, r.stderr)
+        assert own.wait(timeout=10) == -signal.SIGTERM, "the run's own checks were kept"
+        for name in ("0-base", "1-base"):
+            assert procs[name][1].wait(timeout=10) == -signal.SIGTERM, f"the {name} side was kept"
+            drop = (procs[name][0] / "checks.dropped").read_text()
+            assert '"status": "dropped"' in drop and "frees the sides" in drop, (name, drop)
+        # a side folder names its checks directly: the last hold-out route works
+        side, proc = procs["1-base"]
+        side2 = d / "compare" / "tmp1" / "2-head"
+        side2.mkdir()
+        procs["2-head"] = (side2, proc2 := subprocess.Popen(
+            [*STUB_SLEEP], start_new_session=True,
+            env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)}))
+        (side2 / "checks.pid").write_text(json.dumps({"pid": proc2.pid, "started": proc_start(proc2.pid),
+                                                      "ts": time.time()}))
+        r = _ttp_run(p, "checks", "--cancel", str(side2), "--why", "no reader is left", env=env)
+        assert r.returncode == 0 and proc2.wait(timeout=10) == -signal.SIGTERM, (r.stdout, r.stderr)
+    finally:
+        for _, proc in {**procs, "own": ("", own)}.values():
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=10)

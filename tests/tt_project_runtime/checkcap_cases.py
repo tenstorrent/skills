@@ -15387,3 +15387,57 @@ def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, t
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait(timeout=STOP_WAIT_S)
+
+
+def test_a_bounced_run_s_compare_sides_stop_with_their_run(env, tmp_path, monkeypatch):
+    """A run's base-vs-head compare sides (each a `ttp checks --tests` run under its compare/ tree) never
+    hold the checks queue or its test workers past their run: once the run ended and the invocation that
+    read their result is over, a waiting side leaves the queue and a running one is ended. A side whose
+    invocation still runs, or that an open task's hand-off names, stays."""
+    from ttp import cli
+    from ttp.daemon import Daemon
+    from ttp.runner import proc_start
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    tid = p.db.add_task("checks", "s", kind="code", tier="light", origin="user")
+    p.db.update_task(tid, status="queued")   # the run bounced: the task stays open
+    d = tmp_path / "run"
+    (d / "compare" / "tmpdead").mkdir(parents=True)
+    (d / "compare" / "tmplive").mkdir(parents=True)
+    (d / "compare" / "tmpdead" / "owner.pid").write_text("1000000000")   # the invocation is over
+    (d / "compare" / "tmplive" / "owner.pid").write_text(str(os.getpid()))   # its invocation still runs
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+           (tid, "worker", "fake", time.time(), "ok", str(d)))
+    sides = {}
+    for name, tree, waits in (("0-base", "tmpdead", True), ("0-head", "tmpdead", False),
+                               ("0-base", "tmplive", True), ("kept-0-base", "tmpdead", True)):
+        side = d / "compare" / tree / name
+        side.mkdir()
+        proc = subprocess.Popen([*STUB_SLEEP], start_new_session=True,
+                                env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)})
+        (side / "checks.pid").write_text(json.dumps({"pid": proc.pid, "started": proc_start(proc.pid),
+                                                      "ts": time.time()}))
+        if waits:   # a parked side waits for a checks slot; a running one holds it
+            (side / cli.CHECKS_SLOT_WAIT).write_text(json.dumps({"pid": proc.pid}))
+        sides[f"{tree}/{name}"] = (side, proc)
+    # an open task's hand-off still names one side: its result is still wanted
+    other = p.db.add_task("waits", "s", kind="code", tier="light", origin="user")
+    p.db.update_task(other, status="queued")
+    p.db.x("UPDATE tasks SET result=? WHERE id=?",
+           (json.dumps({"retry_when": f"ttp checks --result {d / 'compare' / 'tmpdead' / 'kept-0-base'}"}), other))
+    try:
+        Daemon(p.base).reap_compare_sides(every_s=0)
+        why = json.loads((d / "compare" / "tmpdead" / "0-base" / cli.CHECKS_SLOT_CANCEL).read_text())
+        assert why["pid"] == sides["tmpdead/0-base"][1].pid and why["why"] == (
+            f"its run {p.db.one('SELECT id FROM runs WHERE dir=?', (str(d),))['id']} ended, leaving no "
+            "reader for its compare checks"), "a dead invocation's waiting side still holds the queue"
+        assert sides["tmpdead/0-head"][1].wait(timeout=STOP_WAIT_S) == -signal.SIGTERM, \
+            "a dead invocation's running side kept the test workers"
+        assert not (d / "compare" / "tmplive" / "0-base" / cli.CHECKS_SLOT_CANCEL).exists() and \
+            sides["tmplive/0-base"][1].poll() is None, "a live invocation's side was stopped"
+        assert not (d / "compare" / "tmpdead" / "kept-0-base" / cli.CHECKS_SLOT_CANCEL).exists() and \
+            sides["tmpdead/kept-0-base"][1].poll() is None, "a side an open task waits on was stopped"
+    finally:
+        for _, proc in sides.values():
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=STOP_WAIT_S)

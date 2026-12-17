@@ -9139,9 +9139,11 @@ def _checks_result(run_dir: Path, as_json: bool = False) -> int:
 def _checks_cancel(target: str, why: str | None) -> int:
     """`ttp checks --cancel <run id or folder> --why TEXT`: end that one run's detached checks as `ttp detach
     --stop` does (_detach_stop_checks: may_stop, then its own process group only, checked by pid and start
-    time), with a 'cancelled' receipt and its why (_checks_drop) beside its partial output. A run that no
-    longer runs and left no exit code gets the receipt alone. 0 once ended, 1 still running, 2 or 3 refused."""
-    from . import checksqueue, jobstop
+    time), with a 'cancelled' receipt and its why (_checks_drop) beside its partial output, and each
+    base-vs-head compare side under its compare/ tree (testpick.checks_children) the same way: a run's
+    end leaves them no reader. A run that no longer runs and left no exit code gets the receipt alone.
+    0 once ended, 1 still running, 2 or 3 refused."""
+    from . import checksqueue, jobstop, testpick
     if not (why or "").strip():
         print("ttp checks --cancel: --why is required", file=sys.stderr)
         return 2
@@ -9154,15 +9156,27 @@ def _checks_cancel(target: str, why: str | None) -> int:
     except ValueError as e:
         print(f"ttp checks --cancel: {e}", file=sys.stderr)
         return 3
-    if not (info := _read_checks_pid(run_dir)):
+    folders = [run_dir, *testpick.checks_children(run_dir)]
+    codes = [c for c in (_cancel_run_checks(p, f, why.strip()) for f in folders) if c is not None]
+    if not codes:
         print(f"ttp checks --cancel: run {run_dir.name} has no detached checks (checks.pid)", file=sys.stderr)
         return 3
-    code = _detach_stop_checks(run_dir / CHECKS_RC, why.strip(), "ttp checks --cancel")
-    if code == 0 and not (run_dir / CHECKS_RC).exists() and not _checks_elsewhere(info) and not _checks_alive(info):
-        ok, by = jobstop.may_stop(p, run_dir / CHECKS_RC, os.environ.get("TTP_TASK"), os.environ.get("TTP_RUN_ID"),
-                                  why.strip(), os.environ.get("TTP_PROJECT"), coordtools.coordinator_run())
+    return max(codes)
+
+
+def _cancel_run_checks(p, folder: Path, why: str) -> int | None:
+    """`ttp checks --cancel` on one checks folder of a run: its own, or one of its compare sides. Stops
+    its detached checks as `ttp detach --stop` does (_detach_stop_checks: may_stop, then its own process
+    group only, checked by pid and start time) and writes its 'cancelled' receipt (_checks_drop). None
+    when the folder holds no checks.pid (nothing to stop); the exit code of the stop otherwise."""
+    if not (info := _read_checks_pid(folder)):
+        return None
+    code = _detach_stop_checks(folder / CHECKS_RC, why, "ttp checks --cancel")
+    if code == 0 and not (folder / CHECKS_RC).exists() and not _checks_elsewhere(info) and not _checks_alive(info):
+        ok, by = jobstop.may_stop(p, folder / CHECKS_RC, os.environ.get("TTP_TASK"), os.environ.get("TTP_RUN_ID"),
+                                  why, os.environ.get("TTP_PROJECT"), coordtools.coordinator_run())
         if ok:
-            _checks_drop(run_dir, jobstop.stop_why(by, why, "ttp checks --cancel"), status="cancelled")
+            _checks_drop(folder, jobstop.stop_why(by, why, "ttp checks --cancel"), status="cancelled")
     return code
 
 
@@ -12212,9 +12226,11 @@ def _detach_stop_checks(rc: Path, given: str | None, cmd: str = "ttp detach --st
     from . import coordtools, jobstop
     from .push import _boxed
     run_dir = rc.parent
-    # a run's folder (state/runs/<id>) or the daemon's review precheck (state/prechecks/t<task>-<head>)
-    base = run_dir.parent.parent.parent if run_dir.parent.name in ("runs", "prechecks") else None
-    if base is None or not (base / "state").is_dir():
+    # a run's folder (state/runs/<id>), the daemon's review precheck (state/prechecks/t<task>-<head>) or
+    # a base-vs-head compare side of a run (state/runs/<id>/compare/<tmp>/<n>-<side>): any folder under
+    # the project root this state/ tree marks
+    base = next((a for a in run_dir.parents if (a / "state").is_dir()), None)
+    if base is None:
         print(f"{cmd}: {rc} is not the checks of a tt-project run", file=sys.stderr)
         return REFUSED_RC
     p = Project(base)
