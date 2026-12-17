@@ -1,10 +1,16 @@
 # The tt-project smoke suite: `pytest -m tt_smoke` runs these before a change lands (delivery.push_checks).
 # Kept under 5 min (300 s) on its host (gatetime.DEFAULT_MAX_S): an area with a slow test keeps a fast one here, and the runner starts the slowest first. The rest of the tests run
 # after landing (delivery.post_land_checks: `pytest -m "not tt_smoke"`).
+tests/test_tt_project_runtime.py::test_a_429_body_naming_requests_keeps_that_resource_beside_token_headers
+tests/test_tt_project_runtime.py::test_a_429_for_a_request_limit_leaves_the_window_size_and_never_spends_it
+tests/test_tt_project_runtime.py::test_a_429_whose_limit_names_no_resource_does_not_size_the_window
 tests/test_tt_project_runtime.py::test_a_project_cap_below_the_account_cap_is_named_as_the_one_that_binds
 tests/test_tt_project_runtime.py::test_a_project_cap_equal_to_the_account_cap_reads_as_the_account_cap
 tests/test_tt_project_runtime.py::test_a_project_cap_above_the_account_cap_says_it_is_the_projects_and_higher
 tests/test_tt_project_runtime.py::test_a_project_cap_is_named_when_the_account_cap_is_the_default_or_off
+tests/test_tt_project_runtime.py::test_a_token_size_below_this_hours_use_is_ignored
+tests/test_tt_project_runtime.py::test_a_token_size_is_judged_against_this_hours_uncached_tokens
+tests/test_tt_project_runtime.py::test_an_llm_tokens_429_still_sets_the_window_size
 tests/test_tt_project_runtime.py::test_an_unset_project_cap_uses_the_account_cap_and_says_nothing_of_a_project_cap
 # One test per line (file::name, all its parametrizations); a renamed or removed test fails
 # test_smoke_list_lines_are_unique_ids_in_the_three_required_files. Each case file keeps at least one test here.

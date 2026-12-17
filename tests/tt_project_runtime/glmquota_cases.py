@@ -80,7 +80,7 @@ def test_glm_quota_429_numbers_set_size_used_and_reset_and_the_off_switch_turns_
     got = glmquota.parse(body)
     assert got == {"limit": 100_000_000, "used": 105_832_148, "reset": _QUOTA_END, "window_s": 3600, "resource": "llm_tokens"}
     assert glmquota.parse("{}", {"X-RateLimit-Limit-Tokens": "500", "x-ratelimit-remaining-tokens": "120"}) == \
-        {"limit": 500, "used": 380}
+        {"limit": 500, "used": 380, "resource": "llm_tokens"}
     cfg = {"providers": {"chat": {"endpoint": "cloud"}}}   # no size set: counted, never paced
     now = _QUOTA_END - 1200
     glmquota.add("cloud", 1_000_000, now=now - 60)
@@ -96,6 +96,90 @@ def test_glm_quota_429_numbers_set_size_used_and_reset_and_the_off_switch_turns_
     assert glmquota.conf(off) == {} and glmquota.view(off, now) == {} and glmquota.line(off, now) == ""
     assert glmquota.paced(off, {"kind": "review"}, "worker", now) == ""
     assert glmquota.conf({"providers": {"chat": {}}}) == {}, "no endpoint: nothing to count"
+
+
+def test_a_429_for_a_request_limit_leaves_the_window_size_and_never_spends_it(monkeypatch, tmp_path):
+    from ttp import glmquota
+    _gq_home(monkeypatch, tmp_path)
+    now = _GQ_HOUR + 1500
+    glmquota.add("cloud", 30_000_000, now=now)   # our tokens of this window and UTC hour
+    body = {"error": {"code": "quota_exceeded", "message": "Quota exceeded for llm_requests (hourly limit: 1000)",
+                      "quota": {"limit": 1000, "used": 1000, "resource_type": "llm_requests",
+                                "resets_at": "2026-11-25T09:00:00Z"}}}
+    got = glmquota.parse(json.dumps(body))
+    assert got["resource"] == "llm_requests" and got["limit"] == 1000, got
+    glmquota.sync("cloud", got, now=now, spent=True)   # the bridge marks a quota 429 spent
+    st = glmquota._read(glmquota._file("cloud"))
+    assert "size" not in st and not st.get("spent"), st   # a request count is not this window's numbers
+    v = glmquota.view(_GQ_CFG, now)
+    assert v["size"] == _GQ_SIZE and not v["exhausted"] and not v["short"], v
+
+
+def test_a_429_whose_limit_names_no_resource_does_not_size_the_window(monkeypatch, tmp_path):
+    from ttp import glmquota
+    _gq_home(monkeypatch, tmp_path)
+    now = _GQ_HOUR + 1500
+    glmquota.add("cloud", 30_000_000, now=now)
+    body = {"error": {"code": "quota_exceeded", "message": "Too many requests",
+                      "quota": {"limit": 1000, "used": 1000, "resets_at": "2026-11-25T09:00:00Z"}}}
+    got = glmquota.parse(json.dumps(body))
+    assert "resource" not in got and got["limit"] == 1000, got
+    glmquota.sync("cloud", got, now=now, spent=True)
+    st = glmquota._read(glmquota._file("cloud"))
+    assert "size" not in st and st.get("spent"), st   # refused, so spent; but its limit is no token size
+    assert glmquota.view({"providers": {"chat": {"endpoint": "cloud"}}}, now)["size"] == 0
+    hdr = glmquota.parse("{}", {"x-quota-limit": "1000", "x-quota-remaining": "0"})
+    assert "resource" not in hdr
+    glmquota.sync("cloud", hdr, now=now + 60, spent=True)
+    assert "size" not in glmquota._read(glmquota._file("cloud"))
+
+
+def test_an_llm_tokens_429_still_sets_the_window_size(monkeypatch, tmp_path):
+    from ttp import glmquota
+    _gq_home(monkeypatch, tmp_path)
+    now = _GQ_HOUR + 1500
+    glmquota.add("cloud", 1_000_000, now=now)   # this hour's use, far below a real token limit
+    glmquota.sync("cloud", glmquota.parse(json.dumps(_QUOTA_BODY)), now=now, spent=True)
+    st = glmquota._read(glmquota._file("cloud"))
+    assert (st["size"], st["size_from"]) == (100_000_000, "429"), st
+    v = glmquota.view({"providers": {"chat": {"endpoint": "cloud"}}}, now)   # no size in the setting
+    assert v["size"] == 100_000_000 and v["size_from"] == "429", v
+
+
+def test_a_token_size_below_this_hours_use_is_ignored(monkeypatch, tmp_path):
+    from ttp import glmquota
+    _gq_home(monkeypatch, tmp_path)
+    now = _GQ_HOUR + 1500
+    glmquota.add("cloud", 5_000_000, now=now)   # 5M of our tokens this UTC hour
+    small = {"error": {"code": "quota_exceeded", "message": "Quota exceeded for llm_tokens (hourly limit: 1000)",
+                       "quota": {"limit": 1000, "used": 1000, "resource_type": "llm_tokens",
+                                 "resets_at": "2026-11-25T09:00:00Z"}}}
+    glmquota.sync("cloud", glmquota.parse(json.dumps(small)), now=now)
+    st = glmquota._read(glmquota._file("cloud"))
+    assert "size" not in st, "a limit below the tokens used this hour is not a token limit"
+    assert glmquota.view({"providers": {"chat": {"endpoint": "cloud"}}}, now)["size"] == 0
+    glmquota.sync("cloud", glmquota.parse(json.dumps(_QUOTA_BODY)), now=now + 60)   # one above it is taken
+    assert glmquota._read(glmquota._file("cloud"))["size"] == 100_000_000
+
+
+def test_a_token_size_is_judged_against_this_hours_uncached_tokens(monkeypatch, tmp_path):
+    from ttp import glmquota
+    _gq_home(monkeypatch, tmp_path)
+    now = _GQ_HOUR + 1500
+    glmquota.add("cloud", 150_000_000, now=now, cached=140_000_000)   # cached tokens the org may not count
+    glmquota.sync("cloud", glmquota.parse(json.dumps(_QUOTA_BODY)), now=now, spent=True)
+    assert glmquota._read(glmquota._file("cloud"))["size"] == 100_000_000
+
+
+def test_a_429_body_naming_requests_keeps_that_resource_beside_token_headers(monkeypatch, tmp_path):
+    from ttp import glmquota
+    _gq_home(monkeypatch, tmp_path)
+    got = glmquota.parse("Quota exceeded for llm_requests",
+                         {"x-ratelimit-limit-tokens": "1000", "x-ratelimit-remaining-tokens": "0"})
+    assert got["resource"] == "llm_requests", got
+    glmquota.sync("cloud", got, now=_GQ_HOUR + 1500, spent=True)
+    st = glmquota._read(glmquota._file("cloud"))
+    assert "size" not in st and not st.get("spent"), st
 
 
 def test_glm_quota_bridge_counts_each_answer_and_syncs_a_quota_429(mock_chat, monkeypatch, tmp_path):

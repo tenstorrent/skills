@@ -272,9 +272,10 @@ def _fit(rows: list) -> tuple[float, float] | None:
     return beta[2] + beta[4], math.sqrt(var)
 
 
-def _ours_hour(st: dict, now: float) -> int:
-    """Our own tokens in the UTC hour `now` falls in."""
-    return int(((st.get("hours") or {}).get(str(int(now - now % HOUR_S))) or [0])[0])
+def _ours_hour(st: dict, now: float, uncached: bool = False) -> int:
+    """Our own tokens in the UTC hour `now` falls in (`uncached`: without the cached ones)."""
+    row = (st.get("hours") or {}).get(str(int(now - now % HOUR_S))) or [0, 0]
+    return int(row[0]) - (int(row[1]) if uncached else 0)
 
 
 def _flat_or_not_ours(rows: list) -> bool:
@@ -370,7 +371,7 @@ def rearm_notice(key: str, now: float | None = None) -> str:
 
 
 def parse(detail: str, headers=None) -> dict:
-    """What a quota 429 gives: {limit, used, reset (epoch), window_s, resource (what ran out, e.g. llm_requests)},
+    """What a quota 429 gives: {limit, used, reset (epoch), window_s, resource (what the limit is for, e.g. llm_requests)},
     each only when present."""
     out: dict = {}
     if m := RESOURCE_RE.search(detail or ""):
@@ -389,6 +390,8 @@ def parse(detail: str, headers=None) -> dict:
     for name, k in (("x-ratelimit-limit-tokens", "limit"), ("x-quota-limit", "limit")):
         if k not in out and (h.get(name) or "").isdigit():
             out[k] = int(h[name])
+            if name == "x-ratelimit-limit-tokens" and "resource" not in out:
+                out["resource"] = "llm_tokens"   # the header names the resource its limit is for
     for name in ("x-ratelimit-remaining-tokens", "x-quota-remaining"):
         if "used" not in out and "limit" in out and (h.get(name) or "").isdigit():
             out["used"] = max(out["limit"] - int(h[name]), 0)
@@ -483,8 +486,12 @@ def pace_free(model: str, now: float | None = None, target=None, adaptive: bool 
 def sync(key: str, got: dict, window_s: float = 3600, now: float | None = None, spent: bool = False) -> None:
     """Take a quota 429's numbers (parse): its size, its reset, and used = max(ours, the server's). `spent`
     (a quota_exceeded answer): the window is used up; with no limit given, the tokens we had counted in it
-    are an observation of the size."""
+    are an observation of the size. A 429 for another resource (a request count) is not this window's quota:
+    none of its numbers are taken. Only a limit named for llm_tokens, and no smaller than our uncached tokens
+    this hour, sets the size."""
     if not key or not (got or spent):
+        return
+    if got.get("resource") not in (None, "llm_tokens"):
         return
     now = time.time() if now is None else now
     with _locked(key) as path:
@@ -497,7 +504,7 @@ def sync(key: str, got: dict, window_s: float = 3600, now: float | None = None, 
             st["reset"] = float(got["reset"])
         st = _roll(st, window_s, now)
         ours = int(st.get("used") or 0)
-        if int(got.get("limit") or 0) > 0:
+        if got.get("resource") == "llm_tokens" and int(got.get("limit") or 0) >= max(_ours_hour(st, now, True), 1):
             st["size"], st["size_from"] = int(got["limit"]), "429"
         if "used" in got:
             st["used"] = max(ours, int(got["used"]))
