@@ -3415,16 +3415,19 @@ def cmd_steer(a) -> None:
 def cmd_urgent_reply(a) -> None:
     """`ttp urgent-reply <chat> <text>`: the coordinator's mid-turn first finding for an urgent message,
     posted in that chat now instead of at the end of the turn (msgurgent.py). Only the coordinator's own
-    turn may, only to a chat with an open urgent message, and it closes that message's deadline."""
+    turn may, to a chat with an open urgent message, and the owner task the daemon started for an unanswered
+    one (msgurgent._start_owner), once; it closes that message's deadline."""
     from . import coordtools, msgparts, msgurgent
-    if os.environ.get(coordtools.ROLE_ENV) != "coordinator":
-        die("ttp urgent-reply is the coordinator's: workers report with `ttp note` and the hand-off")
     p = here()
     if p is None:
         die("ttp urgent-reply: no project here")
     chat = None if a.chat in ("", "all") else a.chat
-    if not msgurgent.open_for_chat(p.db, chat):
-        die(f"ttp urgent-reply: no urgent message awaits a reply in chat {a.chat}; answer with a reply action")
+    if os.environ.get(coordtools.ROLE_ENV) == "coordinator":
+        if not msgurgent.open_for_chat(p.db, chat):
+            die(f"ttp urgent-reply: no urgent message awaits a reply in chat {a.chat}; answer with a reply action")
+    elif not msgurgent.owner_may_post(p.db, chat, os.environ.get("TTP_TASK")):
+        die("ttp urgent-reply is the coordinator's, or the owner task's of an urgent message still unanswered in "
+            "that chat: workers report with `ttp note` and the hand-off")
     text = a.text.strip()
     if not text:
         die("ttp urgent-reply: the text is empty")

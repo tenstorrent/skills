@@ -238,10 +238,12 @@ REPLY_KINDS = ("reply", "ask")   # an outbound message of these kinds answers th
 def answered_since(db, chat: str | None, after: int) -> bool:
     """The coordinator answered in `chat` after message `after`: a reply or ask in that chat (a post with no
     chat answers only a message with none: an ask to every chat is no answer to one chat's message) that is
-    neither the daemon's fallback line nor ack-only."""
+    neither the daemon's fallback line nor ack-only (an ack-only reply to a message that asked a question
+    is the answer: "Yes.")."""
     chat = chat or "all"
     q = ",".join("?" * len(REPLY_KINDS))
-    return any(not ack_only(r["text"]) for r in db.q(
+    asked = "?" in str((db.one("SELECT text FROM messages WHERE id=?", (int(after),)) or {}).get("text") or "")
+    return any(asked or not ack_only(r["text"]) for r in db.q(
         f"SELECT text FROM messages WHERE direction='out' AND id>? AND kind IN ({q}) AND IFNULL(ref,'')!=? "
         "AND (chat=? OR (chat IS NULL AND ?='all'))", (int(after), *REPLY_KINDS, FALLBACK_REF, chat, chat)))
 

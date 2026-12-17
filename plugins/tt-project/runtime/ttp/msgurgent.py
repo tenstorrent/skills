@@ -19,7 +19,10 @@ or turn it off). For each one the daemon, with no model call:
    hears back within 5 minutes even when the turn is still thinking;
 5. at a missed first-finding deadline raises one high `urgent_msg_late` event whose must-act item wakes
    the coordinator at once past the batching holds (or, with a turn running, reaches that turn as a steer
-   update), and at a second miss (`second_s` later) notifies the user at high.
+   update), and at a second miss (`second_s` later) notifies the user at high. With a turn running and no
+   reply or owner yet, it also starts one light owner task (`owner_task`, default on) that reads the facts,
+   posts the first finding with `ttp urgent-reply` and owns the message's order, so the record settles; the
+   running turn is not cut and writes the full answer.
 
 A turn that has the message in its prompt is told first, before its digest (`lead`), to post what it
 knows with `ttp urgent-reply` before it reads anything; one still silent `nudge_s` (2.5 min) after
@@ -61,7 +64,8 @@ TAIL_BYTES = 65536   # how much of a run's output.jsonl tail is read to see whet
 ALERT_TEXT_CHARS = 600   # how much of the message an alert quotes
 DEFAULTS = {"enabled": True, "ack_s": 60, "first_s": 300, "second_s": 300, "markers": [], "keep_h": 24,
             "stale_s": 900, "read_s": 300, "cut_window_s": 1800, "nudge_s": 150, "hold_s": 270,
-            "fold_s": 3600}   # a follow-up folds into an unanswered episode no older than this
+            "fold_s": 3600,   # a follow-up folds into an unanswered episode no older than this
+            "owner_task": True}   # a deadline missed under a running turn starts one owner task for the message
 DONE_STATES = ("done", "failed", "cancelled")
 
 _MARK_RE = re.compile(r"^\s*(?:\[urgent\]|urgent\s*[:!\-]|\*\*urgent\*\*)", re.I)
@@ -322,6 +326,9 @@ def _tick(p, cfg: dict | None, now: float | None, steer) -> list[str]:
             rec["late"] = now
             changed = True
             out.append(f"late {key}")
+            if c["owner_task"] and turn_running(db):
+                rec["owner_task"] = _start_owner(p, rec, now)
+                out.append(f"owner {key} #{rec['owner_task']}")
             _late(p, db, rec, now, steer)
         if rec.get("late") is not None and rec.get("escalated") is None and now >= rec["second_due"]:
             rec["escalated"] = now
@@ -350,10 +357,40 @@ def _reached_text(rec: dict, p, now: float) -> str:
     return f"{state}{'; ' + how if how else ''}"
 
 
+def _start_owner(p, rec: dict, now: float) -> int:
+    """The one owner task of urgent message `rec`: it posts the first finding in the message's chat and
+    owns the message's order, so the record settles at once and the running turn writes the full answer."""
+    from . import obligations, spans
+    chat, mid = rec["chat"] or "all", rec["mid"]
+    text = (p.db.one("SELECT text FROM messages WHERE id=?", (mid,)) or {}).get("text") or ""
+    spec = (f"Urgent message #{mid} in chat {chat} (received {timefmt.short(rec['ts'], p, now)}) has no finding and the "
+            f"coordinator's turn is busy.\n\n{spans.wrap(text[:ALERT_TEXT_CHARS], f'urgent message #{mid}', spans.new_tag())}\n\n"
+            f"Read only the facts it needs (`ttp status`, `ttp task <project> show <id>`), then post the first finding "
+            f"once: `ttp urgent-reply {chat} \"<what you found, the time, who acts, the next check>\"`. Change no code, task "
+            f"or setting. Hand off done with the same text.")
+    with p.db.tx():
+        tid = p.db.add_task(f"Urgent first finding for message #{mid}", spec, kind="question", tier="light",
+                            priority=1, origin="daemon", reply_chat=chat)
+        obligations.add_order(p, f"post the first finding for urgent message #{mid}", mid, [tid], action_class="read",
+                              chat=rec["chat"], now=now)
+    return tid
+
+
+def owner_may_post(db, chat, task) -> bool:
+    """`task` is the owner task started for an urgent message of `chat` that no real reply has answered:
+    it may post that one first finding (`ttp urgent-reply`)."""
+    tid = as_int(task)
+    return tid is not None and any(
+        r.get("owner_task") == tid and r.get("chat") == chat and not chatdigest.answered_since(db, chat, r["mid"])
+        for r in records(db).values())
+
+
 def _late(p, db, rec: dict, now: float, steer) -> None:
     text = (f"Urgent message{'s' if rec.get('covers') else ''} {_covered_ids(rec)} in chat {rec['chat'] or 'all'} got no finding by "
-            f"{timefmt.short(rec['find_due'], p, now)} ({rec['why']}). Post the first finding in that chat now "
-            f"(`ttp urgent-reply`, or a reply action), with times.")
+            f"{timefmt.short(rec['find_due'], p, now)} ({rec['why']}). " + (
+                f"Task #{rec['owner_task']} reads the facts and posts the first finding; write the full answer."
+                if rec.get("owner_task") else
+                "Post the first finding in that chat now (`ttp urgent-reply`, or a reply action), with times."))
     it = {"key": f"urgent#{rec['mid']}", "chat": rec["chat"] or "all", "tasks": rec.get("tasks") or [],
           "kind": EVENT_KIND}
     from . import obligations

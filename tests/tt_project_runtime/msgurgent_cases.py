@@ -1576,3 +1576,111 @@ def test_urgent_a_reply_that_opens_with_an_ack_word_but_carries_facts_settles_it
     assert msgurgent.tick(p, p.config(), now=now + c["first_s"] + c["second_s"] + 1) == []
     assert not msgurgent.pending(p.db) and not _urg_outs(p, "alert"), "a real answer left it open"
 
+
+
+def _urg_owner_setup(env, text="urgent: the live stream is down"):
+    """A hooked long turn on a sibling urgent message, and this chat's urgent message with no answer yet."""
+    from ttp import msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    sibling = _urg_inbound(p, "urgent: the other stream is down", chat="c2", ts=now - 60)
+    mid = _urg_inbound(p, text, ts=now)
+    _urg_turn(p, env["tmp"], started=now - 60, hooked=True, messages=[sibling])
+    return p, c, now, mid
+
+
+def _urg_owner_tasks(p):
+    return p.db.q("SELECT * FROM tasks WHERE origin='daemon' AND reply_chat='c1'")
+
+
+def test_urgent_a_turn_that_ignores_the_message_past_find_due_gets_one_owner_task_attached_as_its_owner(env):
+    from ttp import msgurgent, obligations as ob
+    p, c, now, mid = _urg_owner_setup(env)
+    out, seen = [], []
+    for t in (1, 100, int(c["first_s"]) + 1, int(c["first_s"]) + 40, int(c["first_s"]) + 90):
+        out += msgurgent.tick(p, p.config(), now=now + t, steer=lambda text, k: seen.append(text))
+    tasks = _urg_owner_tasks(p)
+    assert len(tasks) == 1 and sum(o.startswith(f"owner {mid}") for o in out) == 1, out
+    tid = tasks[0]["id"]
+    assert msgurgent.records(p.db)[str(mid)]["owner_task"] == tid
+    assert tasks[0]["kind"] == "question" and tasks[0]["tier"] == "light" and f"#{mid}" in tasks[0]["title"]
+    assert any(tid in ob._owner_ids(o) and mid in ob.order_messages(p.db) for o in ob._items_view(p.db))
+    assert not msgurgent.pending(p.db), "the owner task did not settle the record"
+    assert [s for s in seen if f"Task #{tid} reads the facts" in s], seen
+
+
+def test_urgent_a_turn_that_replies_before_find_due_gets_no_owner_task(env):
+    from ttp import msgurgent
+    p, c, now, mid = _urg_owner_setup(env)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    p.db.post("out", "The stream encoder died; restarting it, next check in ten minutes.", chat="c1", kind="reply")
+    out = msgurgent.tick(p, p.config(), now=now + c["first_s"] + 1)
+    assert not _urg_owner_tasks(p) and not any(o.startswith("owner") for o in out), out
+
+
+def test_urgent_no_owner_task_without_a_running_turn_or_for_a_non_urgent_message(env):
+    from ttp import msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    _urg_inbound(p, "urgent: the live stream is down", ts=now)
+    _urg_inbound(p, "when you get a minute, rename the stage", chat="c3", ts=now)
+    for t in (1, c["first_s"] + 1, c["first_s"] + 60):
+        msgurgent.tick(p, p.config(), now=now + t)
+    assert not p.db.q("SELECT id FROM tasks WHERE origin='daemon'")
+
+
+def test_urgent_the_owner_tasks_post_settles_the_record_once_and_only_for_that_task(env, monkeypatch):
+    from ttp import cli, coordtools, msgurgent
+    p, c, now, mid = _urg_owner_setup(env)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + 1)
+    tid = _urg_owner_tasks(p)[0]["id"]
+    monkeypatch.chdir(p.root)
+    monkeypatch.setenv(coordtools.ROLE_ENV, "worker")
+    monkeypatch.setenv("TTP_TASK", str(tid + 1))
+    with pytest.raises(SystemExit):
+        cli.main(["urgent-reply", "c1", "a stranger's finding"])
+    monkeypatch.delenv("TTP_TASK")
+    with pytest.raises(SystemExit):
+        cli.main(["urgent-reply", "c1", "no task at all"])
+    assert not [o for o in _urg_outs(p, "reply")]
+    monkeypatch.setenv("TTP_TASK", str(tid))
+    cli.main(["urgent-reply", "c1", "The encoder died at 14:02; restarting it now, next check 14:40."])
+    replies = _urg_outs(p, "reply")
+    assert len(replies) == 1 and replies[0]["chat"] == "c1" and "next check 14:40" in replies[0]["text"]
+    with pytest.raises(SystemExit):
+        cli.main(["urgent-reply", "c1", "a second finding"])
+    assert len(_urg_outs(p, "reply")) == 1
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + 5)
+    assert not msgurgent.pending(p.db)
+    assert msgurgent.tick(p, p.config(), now=now + 2 * c["first_s"] + c["second_s"]) == [] and not _urg_outs(p, "alert")
+
+
+def test_urgent_with_the_owner_task_switch_off_no_task_starts_and_the_alert_path_is_unchanged(env):
+    from ttp import msgurgent
+    p, c, now, mid = _urg_owner_setup(env)
+    p.set_config("urgent_msg.owner_task", False)
+    assert msgurgent.config(p.config())["owner_task"] is False
+    out = []
+    for t in (1, c["first_s"] + 1, c["first_s"] + 40, c["first_s"] + c["second_s"] + 1):
+        out += msgurgent.tick(p, p.config(), now=now + t)
+    assert not _urg_owner_tasks(p) and not any(o.startswith("owner") for o in out), out
+    assert f"late {mid}" in out and f"escalated {mid}" in out
+    assert [m["kind"] for m in _urg_outs(p)][-2:] == ["urgent_late", "alert"]
+    assert "Task #" not in _urg_outs(p, "urgent_late")[0]["text"] and [r["mid"] for r in msgurgent.pending(p.db)] == [mid]
+
+
+def test_an_ack_word_answers_an_urgent_message_that_asked_a_question_but_not_one_that_did_not(env):
+    from ttp import chatdigest, msgurgent
+    p = _urgent_project(env)
+    now = time.time()
+    asked = _urg_inbound(p, "urgent: is the stream back up?", chat="c1", ts=now)
+    plain = _urg_inbound(p, "urgent: the stream is down", chat="c2", ts=now)
+    p.db.post("out", "Yes.", chat="c1", kind="reply")
+    p.db.post("out", "Got it.", chat="c2", kind="reply")
+    assert chatdigest.answered_since(p.db, "c1", asked)
+    assert not chatdigest.answered_since(p.db, "c2", plain)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    assert [r["mid"] for r in msgurgent.pending(p.db)] == [plain]
