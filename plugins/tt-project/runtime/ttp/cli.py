@@ -9169,6 +9169,7 @@ def _cancel_run_checks(p, folder: Path, why: str) -> int | None:
     its detached checks as `ttp detach --stop` does (_detach_stop_checks: may_stop, then its own process
     group only, checked by pid and start time) and writes its 'cancelled' receipt (_checks_drop). None
     when the folder holds no checks.pid (nothing to stop); the exit code of the stop otherwise."""
+    from . import coordtools, jobstop
     if not (info := _read_checks_pid(folder)):
         return None
     code = _detach_stop_checks(folder / CHECKS_RC, why, "ttp checks --cancel")
