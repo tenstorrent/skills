@@ -288,11 +288,34 @@ def test_text_and_multimodal_models_use_other_workflows():
 def test_general_plan_routes_text_and_multimodal_models():
     text = valid_contract()
     text["model"].update(category="text", task="text-generation")
-    assert contract_module.workflow_summary(text) == ["workflow=model_bringup_multigoal", "runner=text_multigoal.py"]
+    assert contract_module.workflow_summary(text) == ["workflow=model_bringup_text", "runner=text_multigoal.py"]
 
     multimodal = valid_contract()
     multimodal["model"].update(category="multimodal", task="vision-language")
     assert contract_module.workflow_summary(multimodal)[0] == "workflow=model_bringup_hybrid"
+
+
+def test_vla_routes_to_hybrid_with_action_before_task_eval():
+    contract = valid_contract(action_mode="iterative")
+    contract["model"].update(category="vla", task="vision-language-action")
+
+    workflow, runner, *prompts = contract_module.workflow_summary(contract)
+    assert workflow == "workflow=model_bringup_hybrid"
+    assert runner == "runner=hybrid_multigoal.py"
+    assert prompts[-3:] == [
+        "model_bringup_hybrid/04-multimodal-integrate.txt",
+        "model_bringup_hybrid/05-action.txt",
+        "model_bringup_hybrid/06-task-eval.txt",
+    ]
+    assert all((PLUGIN / "prompts" / name).is_file() for name in prompts)
+
+
+def test_vla_requires_action_mode():
+    contract = valid_contract()
+    contract["model"].update(category="vla", task="vision-language-action")
+
+    with pytest.raises(contract_module.ContractError, match=r"execution\.action_mode"):
+        contract_module.workflow_summary(contract)
 
 
 def test_cv_runner_builds_existing_prompt_paths(tmp_path):

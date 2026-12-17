@@ -446,7 +446,7 @@ def vision_prompt_plan(data: dict[str, Any]) -> list[str]:
     execution = data["execution"]
     category = model["category"]
     if category == "text":
-        raise ContractError("text models must use model_bringup_multigoal")
+        raise ContractError("text models must use text_multigoal.py")
     if category in HYBRID_CATEGORIES:
         raise ContractError("multimodal and VLA models require the hybrid workflow (hybrid_multigoal.py)")
     if category != "vision":
@@ -500,10 +500,9 @@ def workflow_summary(data: dict[str, Any]) -> list[str]:
     if category == "vision":
         return ["workflow=model_bringup_cv", *vision_prompt_plan(data)]
     if category == "text":
-        return ["workflow=model_bringup_multigoal", "runner=text_multigoal.py"]
+        return ["workflow=model_bringup_text", "runner=text_multigoal.py"]
     if category in HYBRID_CATEGORIES:
-        workflow = "model_bringup_vla" if category == "vla" else "model_bringup_hybrid"
-        return [f"workflow={workflow}", "runner=hybrid_multigoal.py", *hybrid_prompt_plan(data)]
+        return ["workflow=model_bringup_hybrid", "runner=hybrid_multigoal.py", *hybrid_prompt_plan(data)]
     return ["workflow=unsupported"]
 
 
