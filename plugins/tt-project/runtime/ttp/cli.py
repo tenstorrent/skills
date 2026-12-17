@@ -5915,6 +5915,7 @@ def _cmd_checks(a) -> None:
             env_why, real, ran_out = "", [], ""
             slow = local_fault = gave_way = False
             local_why = declined = ""   # why that host was busy (its spill wrapper declined the run, or it gave way to a device job), else ""
+            default_run = False   # set below: the failing check is testpick.named_run's default command
             if not timed_out:   # a package missing there: a fault of the spill env config (checkspill.env_off)
                 try:
                     with open(log, "rb") as f:
@@ -5924,9 +5925,13 @@ def _cmd_checks(a) -> None:
                     pass
                 env_why = push.env_problem(ran_out, top) or ""
                 extra_failed = bool(env_why) and str(failed) in {str(c) for c in mine}
+                from . import testpick
+                default_run = getattr(failed, "default_cmd", False)   # testpick.named_run's default command
                 env_fault = ("the command after `--` ran there with the spill env's python, which lacks the tree's "
                              "packages: run it with the tree's python (a bare `pytest` is the spill env's); not a fault of the change"
                              if extra_failed else
+                             "an env problem of the named tests' default command, never a host's." + testpick.TESTS_HINT
+                             if default_run else
                              "a fault of the spill env, not the change")
                 # Tests that also failed for a reason of their own make it the change's failure, never the env's.
                 real = push.assertion_failures(ran_out, top, push.one_pytest_run(failed or "")) if env_why else []
@@ -5954,7 +5959,10 @@ def _cmd_checks(a) -> None:
             env_cfg = p.config() if env_why and not real else None
             key = _commands_hash(todo)
             spent = bool(env_cfg) and checkspill.env_rerun_spent(checkspill.fails(p.state, head, key), env_cfg)
-            if not timed_out and rc != UPGRADE_BUSY:   # a host fault or timeout is the host's: never this head's record
+            # A host fault or timeout is the host's: never this head's record. Nor is the default tests
+            # command's own env problem (an import the checks env lacks): a record against the host would
+            # name a sound host as failing, in the queue-wait alert among others.
+            if not timed_out and rc != UPGRADE_BUSY and not (env_cfg and default_run):
                 from . import sharedchecks
                 ids = sharedchecks.failing_ids(ran_out, push.one_pytest_run(failed or ""))[0]
                 checkspill.fail_add(p.state, head, key, spilled.host,
@@ -5973,7 +5981,8 @@ def _cmd_checks(a) -> None:
             else:
                 if not (local_fault or declined):   # no ssh ran, or the host only declined (busy_add): the host stays in use
                     no_spill = checkspill.spill_off_add(no_spill, spilled.host, rc == UPGRADE_BUSY and not timed_out,
-                                                        env_cfg, cfg=p.config(), slow=slow, hang=hang)
+                                                        env_cfg, cfg=p.config(), slow=slow, hang=hang,
+                                                        tests_cmd=default_run)
                 if slow:
                     how += f": {remotecheck.COPY_TIMEOUT}, so that host is kept off this run"
                 if env_why:

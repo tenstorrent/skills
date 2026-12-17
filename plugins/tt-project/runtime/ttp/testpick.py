@@ -751,10 +751,11 @@ def named_run(entries: list[str], cfg: dict | None, host: str = ""):
     one a wrapper check's python3 resolves to. `host`: where the project's own pytest check runs, else the
     default host of its checks."""
     from . import push
-    cmd = ((cfg or {}).get("checks") or {}).get(TESTS_CMD) or ""
-    cmd = (shlex.join(map(str, cmd)) if isinstance(cmd, list) else str(cmd)).strip() or "python3 -m pytest"
+    set_cmd = ((cfg or {}).get("checks") or {}).get(TESTS_CMD) or ""
+    cmd = (shlex.join(map(str, set_cmd)) if isinstance(set_cmd, list) else str(set_cmd)).strip() or "python3 -m pytest"
     c = push.Check(" ".join([cmd, *map(shlex.quote, entries)]))
     c.targeted = c.named = True   # a part of the suite: never a verified-through marker
+    c.default_cmd = not set_cmd   # ttp's default command, not one the project chose: an import failure of it is its env's, never a host's
     c.scope = {"tests": len(entries), "of": len(entries)}   # priced as the targeted run it is (checklane.cost)
     c.host = host
     return c

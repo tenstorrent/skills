@@ -5303,6 +5303,57 @@ def test_import_only_failure_reruns_once(env, tmp_path, monkeypatch):
         got and got.close()
 
 
+def test_the_default_tests_commands_env_mark_names_the_command_not_a_host(tmp_path):
+    """spill_off_add marks an import failure of the named tests' default command as that command's own
+    (a `.tests` env mark): kept_off never holds the host, and env_off names the command's environment and
+    checks.tests_cmd, never a host, where a fault of the spill env config still names its hosts."""
+    from ttp import checkspill
+    cfg = {"checks": {}}
+    off = checkspill.spill_off_add("", "check-host-a", False, cfg, tests_cmd=True)
+    assert checkspill.env_off(off, cfg) == "" and checkspill.kept_off(off) == set(), "one host: not yet"
+    off = checkspill.spill_off_add(off, "check-host-b", False, cfg, tests_cmd=True)
+    assert checkspill.kept_off(off) == set(), "an env mark never keeps a host off"
+    why = checkspill.env_off(off, cfg)
+    assert "checks.tests_cmd" in why and "check-host-a" not in why and "check-host-b" not in why, why
+    general = checkspill.spill_off_add(off, "check-host-c", False, cfg)   # a spill env config fault
+    assert checkspill.env_off(general, cfg) and checkspill.env_off(general, {"checks": {"x": 1}}) == "", general
+    assert checkspill.env_off(checkspill.spill_off_add(off, "check-host-b", False, {"checks": {"other": 1}},
+                                                       tests_cmd=True), {"checks": {"other": 1}}) == "", \
+        "a changed checks config tries the hosts again"
+
+
+def test_the_default_tests_commands_import_failure_charges_no_spill_host(env, tmp_path, monkeypatch):
+    """`ttp checks --tests` with checks.tests_cmd unset runs the named tests with ttp's own default
+    command, whose checks env is the same on every host: a conftest import that env lacks is that
+    command's env problem, so no fail mark is recorded against the host, the line names checks.tests_cmd
+    as the fix, and the observation names the command's environment, not a host."""
+    from ttp import checkspill, cli
+    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a", "check-host-b"])
+    (repo / "conftest.py").write_text("import nosuchpkg12400\n")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "t.py").write_text("def test_t():\n    pass\n")
+    git = ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+    subprocess.run([*git, "add", "conftest.py", "tests"], check=True)
+    subprocess.run([*git, "commit", "-qm", "tests"], check=True)
+    p.set_config("delivery.push_checks", ["true"])   # no plain pytest check: the named run is the default command
+    lane = _spill_lane(p, repo)
+    _close_when_back(lane, run)
+    try:
+        with pytest.raises(SystemExit):
+            cli.main(["checks", "--tests", "tests/t.py"])
+    finally:
+        lane.close()
+    rec = json.loads((run / "checks-narrow.json").read_text())
+    assert checkspill.fails(p.state, rec["head"], cli._commands_hash(rec["commands"])) == [], \
+        "no fail mark against a host"
+    text = (run / "checks.log").read_text()
+    assert "set checks.tests_cmd to the pytest command the named tests run with" in text, text
+    assert "never a host" in text and "fault of the spill hosts" not in text, text
+    ev = p.db.q("SELECT text FROM events WHERE fingerprint LIKE 'checkspill:env:%'")
+    assert ev and all("checks.tests_cmd" in e["text"] and "check-host-a" not in e["text"]
+                      and "check-host-b" not in e["text"] for e in ev), ev
+
+
 def _assertion_and_import_log(n=30):
     """pytest output with `n` tests failing on assertions and one failing on an import of 'yaml'."""
     return ("=================================== FAILURES ===================================\n"

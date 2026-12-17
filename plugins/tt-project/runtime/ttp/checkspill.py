@@ -182,10 +182,12 @@ HANG_VERDICT_HOSTS = 2   # one check command stopped by its silence limit on thi
 HANG = "hang."   # spill_off_add's mark of a host where a check command hung (hang_mark): kept off, as a failure
 SLOW = "slow"   # spill_off_add's mark of a host whose tree copy timed out (remotecheck.COPY_TIMEOUT): kept off at once
 BUSY = "busy"   # spill_off_add's mark of a host whose spill wrapper declined the run (a busy host): kept off at once
+TESTS_MARK = "tests"   # spill_off_add's env-mark tail: the named tests' default command failed at import (testpick.named_run)
 WRAP_ENV = "TTP_CHECKS_WRAP_REFUSED"   # this run's spill hosts whose wrapper refused it, each with why (wrap_refused)
 WRAP_SAME_HOSTS = 3   # this many spill hosts (or every one listed) refusing a run for one reason: the wrapper's setting
 ENV_FAULT_HOSTS = 2   # the checks failed at import this often on spill hosts: one fault of the spill env config
 ENV_RETRY_S = 900   # after which (or once the checks config changes) a run tries the spill hosts again
+TESTS_KEY = "checks.tests_cmd"   # the default tests command's replacement setting (testpick.TESTS_CMD)
 FAILS_FILE = "checks-spill-fails.json"   # in the project state: where each head's checks failed on a spill host (fails)
 FAILS_KEEP_S = 2 * 86400
 YIELDS_FILE = "checks-spill-yields.jsonl"   # in the project state: each spill that gave way to a device job (yield_add)
@@ -2394,17 +2396,20 @@ def all_off(off: str) -> bool:
 
 
 def spill_off_add(off: str, host: str, fault: bool, env_cfg: dict | None = None, cfg: dict | None = None,
-                  slow: bool = False, hang: str = "", busy: bool = False) -> str:
+                  slow: bool = False, hang: str = "", busy: bool = False, tests_cmd: bool = False) -> str:
     """OFF_ENV's value after the checks did not pass on spill host `host`: `fault` when the host's own fault
     ended them (exit 75), else they failed or timed out there. `env_cfg`: they failed at import for want of a
     package (push.env_problem), a fault of the spill env config `env_cfg` (env_off), never of the host.
+    `tests_cmd`: the failing check is the named tests' default command (testpick.named_run), whose env is
+    ttp's own checks env, the same on every host: its env mark carries TESTS_MARK so no host is charged.
     A fault is marked with its time and the checks config `cfg` it ran under, so it expires (kept_off).
     `slow`: the copy of the tree there timed out (remotecheck.COPY_TIMEOUT), a fault kept off at once (kept_off):
     another full copy timeout on the same link would only add to the wait; the rerun goes elsewhere or here.
     `hang`: check command `hang` was stopped there by its silence limit (checkwall.Silent): marked per command
     (hang_mark), so the same command hanging on HANG_VERDICT_HOSTS hosts is the change's (hang_hosts).
     `busy`: its spill wrapper declined the run as busy (remotecheck.wrap_busy) or it gave way to a device job (remotecheck.yielded): kept off at once, never a fault."""
-    mark = (f"env.{_env_key(env_cfg)}.{int(time.time())}" if env_cfg is not None
+    mark = (f"env.{_env_key(env_cfg)}.{int(time.time())}" + (f".{TESTS_MARK}" if tests_cmd else "")
+            if env_cfg is not None
             else BUSY if busy else SLOW if slow else hang_mark(hang) if hang else f"fault.{_env_key(cfg) if cfg is not None else ''}.{int(time.time())}" if fault else "fail")
     return ",".join([*(e for e in off.split(",") if e and e != "1"), f"{host}:{mark}"])
 
@@ -2542,32 +2547,61 @@ def _env_key(cfg: dict | None) -> str:
 def env_off(off: str, cfg: dict, now: float | None = None) -> str:
     """Why OFF_ENV's value `off` keeps the checks off every spill host: they failed at import on
     ENV_FAULT_HOSTS times under the checks config `cfg` still has, in the last ENV_RETRY_S. One fault of
-    the spill env config, told once; "" once that config changes or the time passes, when all are tried again."""
+    the spill env config, told once; "" once that config changes or the time passes, when all are tried
+    again. A failure of the named tests' default command is told as that command's own env problem
+    (its checks env is ttp's, the same on every host), so no host is named."""
     now = time.time() if now is None else now
-    key, hit = _env_key(cfg), []
-    for h, _, why in (e.rpartition(":") for e in off.split(",") if e and e != "1"):
-        _, k, at = (why.split(".") + ["", ""])[:3] if why.startswith("env.") else ("", "", "")
-        if k == key and at.isdigit() and now - int(at) <= ENV_RETRY_S:
-            hit.append(h)
+    hit, tests = _env_marks(off, _env_key(cfg), now)
     if len(hit) < ENV_FAULT_HOSTS:
         return ""
+    if tests:
+        return _env_why()
     return (f"the checks failed at import on spill hosts {', '.join(dict.fromkeys(hit))}: one fault of the spill hosts' checks "
             f"env (checks.spill_wrap_cmd or the pinned checks env), not of a host or the change; every spill "
             f"host is tried again once the checks config changes or in {ENV_RETRY_S // 60} min")
 
 
+def _env_marks(off: str, key: str, now: float) -> tuple[list[str], bool]:
+    """The hosts OFF_ENV's value `off` records an env-config import failure on under checks-config key `key`
+    within ENV_RETRY_S, and whether any is the named tests' default command's own (TESTS_MARK)."""
+    hit, tests = [], False
+    for h, _, why in (e.rpartition(":") for e in off.split(",") if e and e != "1"):
+        bits = why.split(".") if why.startswith("env.") else []
+        _, k, at = (bits + ["", "", ""])[:3]
+        if k == key and at.isdigit() and now - int(at) <= ENV_RETRY_S:
+            hit.append(h)
+            tests = tests or bits[3:] == [TESTS_MARK]
+    return hit, tests
+
+
+def _env_why() -> str:
+    """env_off's and env_event's why for a failure of the named tests' default command: an env problem of
+    that command, which runs in ttp's own checks env, the same on every host, so no host is named."""
+    return ("the named tests' default command failed at import in the checks env it runs in, the same on "
+            f"every spill host: an env problem of that command, not of a host or the change; set {TESTS_KEY} "
+            f"to the pytest command the named tests run with; every spill host is tried again once the "
+            f"checks config changes or in {ENV_RETRY_S // 60} min")
+
+
 def env_event(db, off: str, cfg: dict) -> bool:
     """Raise one coordinator event when OFF_ENV's value `off` shows the spill env config fault (env_off): a
-    checks config change that breaks every spilled run within minutes is told at once, once per config."""
-    if not (why := env_off(off, cfg)):
+    checks config change that breaks every spilled run within minutes is told at once, once per config.
+    A failure of the named tests' default command is told as that command's own env problem, no host's."""
+    hit, tests = _env_marks(off, _env_key(cfg), time.time())
+    if len(hit) < ENV_FAULT_HOSTS:
         return False
+    why = _env_why() if tests else env_off(off, cfg)
     import sqlite3
-    fp = f"checkspill:env:{_env_key(cfg)}"
+    fp = f"checkspill:env:{_env_key(cfg)}" + (":tests" if tests else "")
     try:
         if db.q("SELECT 1 FROM events WHERE fingerprint=? LIMIT 1", (fp,)):
             return False
         from . import screen
-        text = (f"Spilled checks are failing at import: {why}. Check what last changed the checks config "
+        text = (f"Spilled checks are failing at import: {why}. Set {TESTS_KEY} to the pytest command "
+                "the named tests run with: the default command runs in the checks env, which lacks what "
+                "their conftest imports."
+                if tests else
+                f"Spilled checks are failing at import: {why}. Check what last changed the checks config "
                 f"(checks.spill_wrap_cmd, the pinned checks env) and restore a working value.")
         db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status) VALUES(?,?,?,?,?,?,?)",
              (time.time(), "daemon", "observation", fp, "high", text,

@@ -1374,6 +1374,18 @@ def test_narrow_to_entries_runs_what_no_check_holds_through_checks_tests_cmd(tmp
     assert str(todo[1]) == "env X=1 python3 -m pytest tests/test_plugin_catalogue.py::test_cat"
 
 
+def test_the_default_named_run_is_marked_as_the_command_no_project_chose(tmp_path):
+    """named_run marks the check it builds with ttp's own default command (checks.tests_cmd unset), so an
+    import failure of it is charged to that command's env, never to a spill host; a command the project
+    set is not that command."""
+    from ttp import testpick
+    for cfg in (None, {}, {"delivery": {"checks": {}}}):
+        assert getattr(testpick.named_run(["tests/a.py"], cfg), "default_cmd", False) is True, cfg
+    for cfg in ({"checks": {"tests_cmd": "env X=1 python3 -m pytest"}},
+                {"checks": {"tests_cmd": ["env", "X=1", "python3", "-m", "pytest"]}}):
+        assert getattr(testpick.named_run(["tests/a.py"], cfg), "default_cmd", True) is False, cfg
+
+
 def test_the_named_run_is_priced_as_the_targeted_run_it_is(tmp_path):
     from ttp import checklane, testpick
     c = testpick.named_run(["tests/a.py", "tests/b.py::test_b"], None)
