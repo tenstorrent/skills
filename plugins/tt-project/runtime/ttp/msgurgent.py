@@ -359,7 +359,9 @@ def _reached_text(rec: dict, p, now: float) -> str:
 
 def _start_owner(p, rec: dict, now: float) -> int:
     """The one owner task of urgent message `rec`: it posts the first finding in the message's chat and
-    owns the message's order, so the record settles at once and the running turn writes the full answer."""
+    owns the message's order, so the record settles at once and the running turn writes the full answer.
+    A work task, so the order may later get its change or device owner too; an order already recorded keeps
+    its class."""
     from . import obligations, spans
     chat, mid = rec["chat"] or "all", rec["mid"]
     text = (p.db.one("SELECT text FROM messages WHERE id=?", (mid,)) or {}).get("text") or ""
@@ -369,9 +371,10 @@ def _start_owner(p, rec: dict, now: float) -> int:
             f"once: `ttp urgent-reply {chat} \"<what you found, the time, who acts, the next check>\"`. Change no code, task "
             f"or setting. Hand off done with the same text.")
     with p.db.tx():
-        tid = p.db.add_task(f"Urgent first finding for message #{mid}", spec, kind="question", tier="light",
+        tid = p.db.add_task(f"Urgent first finding for message #{mid}", spec, kind="work", tier="light",
                             priority=1, origin="daemon", reply_chat=chat)
-        obligations.add_order(p, f"post the first finding for urgent message #{mid}", mid, [tid], action_class="read",
+        cls = ((obligations.open_order(p.db, mid) or {}).get("promise") or {}).get("class") or "read"
+        obligations.add_order(p, f"post the first finding for urgent message #{mid}", mid, [tid], action_class=cls,
                               chat=rec["chat"], now=now)
     return tid
 

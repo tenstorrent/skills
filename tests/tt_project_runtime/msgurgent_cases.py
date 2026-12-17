@@ -1604,7 +1604,7 @@ def test_urgent_a_turn_that_ignores_the_message_past_find_due_gets_one_owner_tas
     assert len(tasks) == 1 and sum(o.startswith(f"owner {mid}") for o in out) == 1, out
     tid = tasks[0]["id"]
     assert msgurgent.records(p.db)[str(mid)]["owner_task"] == tid
-    assert tasks[0]["kind"] == "question" and tasks[0]["tier"] == "light" and f"#{mid}" in tasks[0]["title"]
+    assert tasks[0]["kind"] == "work" and tasks[0]["tier"] == "light" and f"#{mid}" in tasks[0]["title"]
     assert any(tid in ob._owner_ids(o) and mid in ob.order_messages(p.db) for o in ob._items_view(p.db))
     assert not msgurgent.pending(p.db), "the owner task did not settle the record"
     assert [s for s in seen if f"Task #{tid} reads the facts" in s], seen
@@ -1695,3 +1695,17 @@ def test_an_ack_word_answers_an_urgent_message_that_asked_a_question_but_not_one
     assert not chatdigest.answered_since(p.db, "c2", plain)
     msgurgent.tick(p, p.config(), now=now + 1)
     assert [r["mid"] for r in msgurgent.pending(p.db)] == [plain]
+
+
+def test_urgent_an_owner_task_keeps_the_messages_order_class_and_its_later_change_owner(env):
+    from ttp import msgurgent, obligations as ob
+    p, c, now, mid = _urg_owner_setup(env)
+    ob.add_order(p, "restart the live stream", mid, action_class="change", now=now)
+    for t in (1, c["first_s"] + 1):
+        msgurgent.tick(p, p.config(), now=now + t)
+    tid = _urg_owner_tasks(p)[0]["id"]
+    o = ob.open_order(p.db, mid)
+    assert o["promise"]["class"] == "change" and o["promise"]["tasks"] == [tid] and o["text"] == "restart the live stream"
+    fix = p.db.add_task("restart the stream", kind="code")
+    ob.add_order(p, "restart the live stream", mid, [fix], action_class="change", now=now + c["first_s"] + 2)
+    assert ob.open_order(p.db, mid)["promise"]["tasks"] == sorted([tid, fix])
