@@ -283,7 +283,6 @@ def test_replan_a_deliverable_item_clears_only_on_a_step_that_moves_it(env):
     it = {"key": "o9", "chat": "c1", "tasks": [7], "kind": ob.PROMISE_KIND}
     for talk in ({"type": "reply", "chat": "c1", "text": "on it"}, {"type": "notify", "text": "o9 late"},
                  {"type": "noop", "why": "o9 is fine"}, {"type": "obligation", "key": "o9", "due": 5},
-                 {"type": "obligation", "key": "o9", "justify": "moved the run"},
                  {"type": "obligation", "key": "o9", "why": "reopen: filed by mistake"},
                  {"type": "task_update", "id": 7, "text": "o9: still late"}):
         assert not mustact.acted(it, [talk], {0}), talk
@@ -294,6 +293,7 @@ def test_replan_a_deliverable_item_clears_only_on_a_step_that_moves_it(env):
     assert mustact.acted(it, [{"type": "obligation", "key": "o9", "due": 5}, {"type": "task_update", "id": 7, "wake_now": True}], {0, 1})
     assert not mustact.acted(it, [{"type": "task_update", "id": 7, "priority": 1}], {0})   # a plan change is replan.plan_change's, passed in
     assert mustact.acted(it, [{"type": "task_update", "id": 7, "priority": 1}], {0}, "task_update #7 changes priority")
+    assert mustact.acted(it, [{"type": "obligation", "key": "o9", "justify": "moved the run"}], {0}, "justify: moved the run")
     assert mustact.acted({**it, "kind": ob.OVERDUE_KIND}, [{"type": "task_update", "id": 7, "wake_now": True}], {0})
     assert not mustact.acted({**it, "kind": ob.OVERDUE_KIND}, [{"type": "reply", "chat": "c1", "text": "on it"}], {0})
     claim = {**it, "kind": ob.CLAIM_KIND}
@@ -434,3 +434,11 @@ def test_replan_an_overdue_obligation_event_is_a_deliverable_must_act_item(env, 
     reply = [{"type": "reply", "chat": "c1", "text": "on it"}]
     mustact.settle(p, [ev["id"]], reply, {0}, now + 120)
     assert len(p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,))) == 1
+    assert "chat None" not in mustact.block(p.db, now + 120)
+
+
+def test_replan_a_justify_naming_what_changed_clears_a_deliverable_item(env, monkeypatch):
+    """The one rule: a justify of several words is a plan change in replan, so it also clears the must-act item."""
+    p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
+    say = [{"type": "obligation", "key": oid, "justify": "moved the run to the free box"}]
+    assert _settle_item(p, ob, late, say, {0}) == 0

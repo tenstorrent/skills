@@ -192,15 +192,15 @@ def block(db, ids, now: float | None = None) -> str:
             again = (" (urgent message with no finding yet: post the first finding in its chat now, with times, "
                      "before anything else; `ttp urgent-reply <chat> <text>` posts it mid-turn)")
         owners = f"; owners #{', #'.join(map(str, it.get('tasks') or []))}" if it.get("tasks") else "; no owner task"
-        out.append(f"- {it['key']} in chat {it['chat']}{owners}{again}: {first}")
+        out.append(f"- {it['key']} in chat {obligations._chat(it['chat'])}{owners}{again}: {first}")
     out += [x for x in unowned(db, now) if x.split(":", 1)[0] not in {y.split(" in chat", 1)[0] for y in out}]
     if not out:
         return ""
     return (f"## {SECTION}\nEach item below is late or did not hold. Act on every one in this turn: re-order or start its "
             "work (task_add or task_update naming its key, or updating its owner), record or close it "
             "(`obligation` with its key), or a noop whose `why` names its key and what is true. A promise or "
-            "order is cleared only by a step that moves it (an owner attached or woken, a task change, a receipt, "
-            "a drop with why), never by a reply, notify, noop or a new time alone. A chat reply "
+            "order is cleared only by a step that moves it (an owner attached or woken, a task change, a `justify` "
+            "naming what changed, a receipt, a drop with why), never by a reply, notify, noop or a new time alone. A chat reply "
             "only for a result, an outage or a blocker only the user can clear: routine updates wait for the "
             "chat's digest. An item with no such action wakes you once more, then goes in its chat's digest.\n"
             + "\n".join(out))
