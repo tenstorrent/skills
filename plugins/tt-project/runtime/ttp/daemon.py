@@ -5216,10 +5216,11 @@ class Daemon:
     def _next_run_waits(self, r: dict) -> str:
         """Why the ended run `r`'s running checks hold the test workers its task's next run ("newer") waits
         for, or "": that run's own checks wait in the queue and do not follow these (_checks_still_wanted),
-        so these cannot give it their result."""
-        from . import jobstop
+        so these cannot give it their result. Detached or foreground, as cli._checks_phase reads them."""
+        from . import cli
         nxt = self.p.db.one("SELECT id, dir FROM runs WHERE id=?", (r["newer"],))
-        if nxt and jobstop.waiting_checks(self._run_dir(nxt)) is not None:
+        if nxt and cli._checks_phase(self._run_dir(nxt)) in ("queued", "parked", "waiting_lane", "waiting_spill",
+                                                              "waiting_slot"):
             return f"its task's next run {nxt['id']} waits behind them with checks of its own"
         return ""
 

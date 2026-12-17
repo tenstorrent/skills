@@ -15342,7 +15342,7 @@ def test_overlapping_checks_lead_their_output_lines_with_their_command(tmp_path,
 
 
 
-@pytest.mark.parametrize("same_head", ["same", "moved", "gone", "no head", "next waits"])
+@pytest.mark.parametrize("same_head", ["same", "moved", "gone", "no head", "next waits", "next waits fg"])
 def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, tmp_path, monkeypatch,
                                                                          capsys, same_head):
     """A worker run that ended while its checks run (they hold the host's checks slot and test workers)
@@ -15373,12 +15373,13 @@ def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, t
         p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
                (tid, "worker", "fake", time.time(), status, str(d if status == "ok" else tmp_path / "next")))
     nxt = None
-    if same_head == "next waits":   # the next run's own checks (another key: they join nothing) wait for workers
+    if same_head.startswith("next waits"):   # the next run's own checks (another key: they join nothing) wait
         from ttp import cli
         nxt = subprocess.Popen([*STUB_SLEEP], start_new_session=True)
         (tmp_path / "next").mkdir()
-        (tmp_path / "next" / "checks.pid").write_text(json.dumps({"pid": nxt.pid, "started": proc_start(nxt.pid),
-                                                                  "ts": time.time(), "head": head}))
+        own = {"pid": nxt.pid, "started": proc_start(nxt.pid), "ts": time.time(), "since": time.time()}
+        (tmp_path / "next" / (cli.CHECKS_RUNNING if same_head.endswith("fg") else "checks.pid")).write_text(
+            json.dumps(own))   # a foreground run records only its checks.running
         (tmp_path / "next" / cli.CHECKS_SLOT_WAIT).write_text(json.dumps({"pid": nxt.pid}))
 
     def tick() -> None:   # the daemon's own call, right after its slower sweep of ended tasks' checks ran
@@ -15396,7 +15397,7 @@ def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, t
             from ttp import jobstop
             ev = p.db.one("SELECT text FROM events WHERE kind=? AND task=?", (jobstop.EVENT, tid))
             why = {"moved": "no longer the tree", "gone": "the tree they check is gone",
-                   "next waits": "waits behind them with checks of its own"}[same_head]
+                   "next waits": "waits behind them with checks of its own"}[same_head.removesuffix(" fg")]
             assert ev and "stopped the detached checks" in ev["text"] and why in ev["text"], ev
     finally:
         for q in (proc, nxt):
