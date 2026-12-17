@@ -1163,6 +1163,57 @@ def test_an_order_owner_ending_done_with_a_continue_follow_up_leaves_the_order_o
     assert ob.get(p.db, oid)["receipt"] is not None
 
 
+def test_an_order_owner_proposing_two_continue_follow_ups_stays_open_until_both_became_hops(env, monkeypatch):
+    """A hand-off that leaves the rest to two `continue:` follow-ups covers the order only once each became
+    a hop that ended met: one of the two becoming a met hop leaves the other part undone, so the order stays
+    owed; once the second follow-up also became a met hop of the owner the order closes."""
+    import json
+    import time as _t
+    from ttp import obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    oid = ob.add_order(p, "audit and fix the three gaps", mid, [tid], due=now + 7200, action_class="change",
+                       now=now).split()[1]
+    fups = [{"title": "continue: fix gap b", "spec": "gap b"}, {"title": "continue: fix gap c", "spec": "gap c"}]
+    p.db.update_task(tid, status="done", result=json.dumps(
+        {"status": "done", "summary": "audited all three; fixed gap a", "followups": fups}))
+    p.db.post("out", "the audit is done", chat="c1", kind="reply")
+    hop_b = p.db.add_task(fups[0]["title"], fups[0]["spec"], kind="code", parent=tid)
+    p.db.update_task(hop_b, status="done", result=json.dumps({"status": "done", "summary": "gap b fixed"}))
+    check(_t.time() + 60)
+    o = ob.get(p.db, oid)
+    assert o["receipt"] is None and str(hop_b) not in o["owners"], o
+    hop_c = p.db.add_task(fups[1]["title"], fups[1]["spec"], kind="code", parent=tid)
+    p.db.update_task(hop_c, status="done", result=json.dumps({"status": "done", "summary": "gap c fixed"}))
+    check(_t.time() + 120)
+    assert ob.get(p.db, oid)["receipt"] is not None
+
+
+def test_an_order_is_not_closed_by_a_met_continue_hop_of_a_follows_task(env, monkeypatch):
+    """A met `continue:` hop of a `follows:` task is no continuation of the owner: it never stands in for
+    the owner's own `continue:` follow-up, so the order stays owed until that follow-up itself became a met
+    hop of the owner."""
+    import json
+    import time as _t
+    from ttp import obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    oid = ob.add_order(p, "audit and fix the gaps", mid, [tid], due=now + 7200, action_class="change",
+                       now=now).split()[1]
+    rest = {"title": "continue: fix the two gaps", "spec": "gaps b and c"}
+    p.db.update_task(tid, status="done", result=json.dumps(
+        {"status": "done", "summary": "audited; fixed gap a", "followups": [rest]}))
+    p.db.post("out", "the audit is done", chat="c1", kind="reply")
+    follows = p.db.add_task("what next", "s", kind="code", labels=[f"follows:{tid}"])
+    p.db.update_task(follows, status="done", result=json.dumps({"status": "done", "summary": "answered"}))
+    hop = p.db.add_task(rest["title"], rest["spec"], kind="code", parent=follows)
+    p.db.update_task(hop, status="done", result=json.dumps({"status": "done", "summary": "both gaps fixed"}))
+    check(_t.time() + 60)
+    assert ob.get(p.db, oid)["receipt"] is None, "a hop of a follows: task is not the owner's continuation"
+    own = p.db.add_task(rest["title"], rest["spec"], kind="code", parent=tid)
+    p.db.update_task(own, status="done", result=json.dumps({"status": "done", "summary": "both gaps fixed"}))
+    check(_t.time() + 120)
+    assert ob.get(p.db, oid)["receipt"] is not None
+
+
 def test_a_met_order_owner_still_keeps_the_order(env, monkeypatch):
     import time as _t
     from ttp import obligations as ob

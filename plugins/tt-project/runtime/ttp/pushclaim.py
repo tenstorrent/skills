@@ -595,10 +595,8 @@ def _self_stopped(p, c: dict) -> bool:
 
 def _splits(result: dict) -> bool:
     """A hand-off that leaves its work to a `continue:` follow-up (chaincap.CONT_TITLE)."""
-    from .chaincap import CONT_TITLE
-    fups = result.get("followups")
-    return isinstance(fups, list) and any(isinstance(f, dict) and CONT_TITLE.match(str(f.get("title") or ""))
-                                          for f in fups)
+    from .chaincap import cont_followups
+    return bool(cont_followups(result))
 
 
 def claims_in_flight(p, cs: list[dict]) -> list[dict]:

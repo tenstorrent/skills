@@ -150,6 +150,13 @@ def caps(cfg: dict) -> dict:
     return out
 
 
+def cont_followups(result: dict) -> list[dict]:
+    """The `continue:`/`mechanical:` follow-ups a hand-off leaves its rest to (CONT_TITLE)."""
+    fups = (result or {}).get("followups")
+    return [f for f in (fups if isinstance(fups, list) else [])
+            if isinstance(f, dict) and CONT_TITLE.match(str(f.get("title") or ""))]
+
+
 def follows_id(task: dict) -> int | None:
     """The done task a follow-up was added to continue (its FOLLOWS label), whatever its title."""
     try:
