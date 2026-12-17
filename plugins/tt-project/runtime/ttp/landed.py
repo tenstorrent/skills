@@ -195,12 +195,6 @@ def _on_branch(repo: Path, sha: str, tip: str) -> bool | None:
             return False
     if top == base:
         return True
-    cherry = out("cherry", tip, top, base)
-    if cherry is None:
-        return None
-    left = {ln.split()[1] for ln in cherry.splitlines() if ln.startswith("+ ") and len(ln.split()) == 2}
-    if not left:
-        return True
     fmt = "--format=%H%x00%an%x00%ae%x00%at%x00%s"
     logs = [out("log", "--no-merges", fmt, f"{base}..{top}"), out("log", "--no-merges", fmt, f"{base}..{tip}"),
             out("log", "--format=%B", f"{base}..{tip}")]
@@ -208,6 +202,9 @@ def _on_branch(repo: Path, sha: str, tip: str) -> bool | None:
         return None
     mine = {k[0]: k[1] for ln in logs[0].splitlines() if (k := _key(ln))}
     theirs = {k[1] for ln in logs[1].splitlines() if (k := _key(ln))}
+    left = _unmatched(repo, tip, top, base, [k[0] for ln in logs[1].splitlines() if (k := _key(ln))], list(mine))
+    if left is None:
+        return None
     replayed = set(re.findall(rf"^{REPLAYED}: ([0-9a-f]{{40,64}})[ \t]*$", logs[2], re.M))
     return all(c in replayed or mine.get(c) in theirs for c in left)
 
@@ -309,17 +306,49 @@ def _undone(repo: Path, log: list, rev: str, sha: str, tip: str) -> bool:
     return any(pid == own and c != sha and _stands(repo, log, c) for c, pid in twins.items())
 
 
-def _patch_ids(repo: Path, *args: str) -> dict[str, str]:
-    """{commit: stable patch-id} of the commits `git log <args>` lists; {} when git failed."""
+def _patches(repo: Path, *args: str) -> dict[str, str] | None:
+    """{commit: stable patch-id} of the commits `git log <args>` lists (a commit with an empty patch has none);
+    None when git failed."""
     log = _git(repo, "log", "-p", "--no-color", "--no-ext-diff", "--format=commit %H", *args, timeout=60)
-    if log.returncode != 0 or not log.stdout:
+    if log.returncode != 0:
+        return None
+    if not log.stdout:
         return {}
     try:
         r = subprocess.run(["git", "-C", str(repo), "patch-id", "--stable"], input=log.stdout, text=True,
                            capture_output=True, timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     except (OSError, subprocess.SubprocessError):
-        return {}
+        return None
     return {c: pid for ln in r.stdout.splitlines() if len(parts := ln.split()) == 2 for pid, c in [parts]}
+
+
+def _patch_ids(repo: Path, *args: str) -> dict[str, str]:
+    """_patches, {} when git failed."""
+    return _patches(repo, *args) or {}
+
+
+_tip_ids: dict[tuple[str, str], tuple[str, dict[str, str]]] = {}   # (repo, tip) -> (oldest base read, {commit: patch-id})
+
+
+def _unmatched(repo: Path, tip: str, top: str, base: str, theirs: list[str], mine: list[str]) -> set[str] | None:
+    """The commits of `mine` (base..top, no merges) that `git cherry <tip> <top> <base>` marks "+": none of `theirs`
+    (base..tip, no merges) has their patch-id, an empty patch counting as one id. A cherry re-reads the whole tip side
+    per call; the tip side's patch-ids are read by one `git log -p` per tip, from the oldest base asked, and kept.
+    None when a git read failed."""
+    key, args = (str(repo), tip), ("--no-merges", "--no-renames", "--no-textconv")
+    floor, ids = _tip_ids.get(key, ("", {}))
+    if not floor or _git(repo, "merge-base", "--is-ancestor", floor, base).returncode != 0:
+        older = _git(repo, "merge-base", floor, base).stdout.strip() if floor else ""
+        floor = older or base
+        if (ids := _patches(repo, *args, f"{floor}..{tip}")) is None:
+            return None
+        if key not in _tip_ids and len(_tip_ids) >= 4:   # the tips a pool shares are few
+            _tip_ids.pop(next(iter(_tip_ids)))
+        _tip_ids[key] = floor, ids
+    if (ours := _patches(repo, *args, f"{base}..{top}")) is None:
+        return None
+    have = {ids.get(c, "") for c in theirs}
+    return {c for c in mine if ours.get(c, "") not in have}
 
 
 def _reverted_by(repo: Path, sha: str, tip: str) -> str | None:

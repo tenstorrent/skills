@@ -1384,3 +1384,60 @@ def test_a_failing_commit_scan_keeps_the_expect_probes_running_and_is_logged(env
     assert claimcheck.prerun(p, acts) is None
     assert [a["claims"][0]["_rc"] for a in acts] == [0, 1]
     assert len(lines) == 1 and "commit scan failed" in lines[0] and "scan broke" in lines[0], lines
+
+
+def _candidate_pool(path, n):
+    """A repo whose `main` holds a linear history, and `n` candidate branches off older points of it with one or
+    two commits each: every third one is replayed onto main as a copy (same patch, another sha), and one has an
+    empty commit. Returns (tip, [(head, replayed)])."""
+    _git_out(path, "init", "-q", "-b", "main")
+    _git_out(path, "config", "user.name", "t")
+    _git_out(path, "config", "user.email", "t@t")
+    _commit(path, "base.txt", "base\n")
+    points = []
+    for i in range(n):
+        _commit(path, f"main{i}.txt", f"main {i}\n")
+        points.append(_git_out(path, "rev-parse", "HEAD"))
+    heads = []
+    for i, point in enumerate(points):
+        _git_out(path, "checkout", "-q", "-b", f"cand{i}", point)
+        _commit(path, f"cand{i}.txt", f"candidate {i}\n")
+        if i % 4 == 1:
+            _git_out(path, "commit", "-q", "--allow-empty", "-m", "an empty step")
+        if i % 4 == 2:
+            _commit(path, f"cand{i}b.txt", f"second {i}\n")
+        heads.append(_git_out(path, "rev-parse", "HEAD"))
+    _git_out(path, "checkout", "-q", "main")
+    for i, head in enumerate(heads):
+        if i % 3 == 0:
+            _git_out(path, "cherry-pick", "--allow-empty", "--keep-redundant-commits", f"{points[i]}..{head}")
+    return _git_out(path, "rev-parse", "main"), [(h, i % 3 == 0) for i, h in enumerate(heads)]
+
+
+def _cherry_plus(path, tip, head, base):
+    return {ln.split()[1] for ln in _git_out(path, "cherry", tip, head, base).splitlines() if ln.startswith("+ ")}
+
+
+def test_the_commits_git_cherry_would_mark_come_from_one_patch_read_per_tip(tmp_path, monkeypatch):
+    """The patch-id comparison of a candidate with the push branch's tip lists what `git cherry` lists, for
+    candidates off older and newer points, and reads the tip side's patches once, not once per candidate."""
+    from ttp import landed
+    n = 12
+    tip, pool = _candidate_pool(tmp_path, n)
+    calls, real = [], landed._git
+    monkeypatch.setattr(landed, "_git", lambda repo, *a, **k: (calls.append(a), real(repo, *a, **k))[1])
+    landed._tip_ids.clear()
+
+    def check(head, replayed):
+        base = _git_out(tmp_path, "merge-base", tip, head)
+        mine = _git_out(tmp_path, "rev-list", "--no-merges", f"{base}..{head}").split()
+        theirs = _git_out(tmp_path, "rev-list", "--no-merges", f"{base}..{tip}").split()
+        got = landed._unmatched(tmp_path, tip, head, base, theirs, mine)
+        assert got == _cherry_plus(tmp_path, tip, head, base), (head, replayed)
+        assert (not got) == replayed
+    for head, replayed in pool:
+        check(head, replayed)
+    tip_reads = [a for a in calls if a[:1] == ("log",) and "-p" in a and any(x.endswith(f"..{tip}") for x in a)]
+    assert len(tip_reads) == 1 and not [a for a in calls if a[:1] == ("cherry",)]
+    for head, replayed in pool[::-1]:   # asked for an older base than the one read: read again from there
+        check(head, replayed)
