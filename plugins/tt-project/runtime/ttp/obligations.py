@@ -2336,8 +2336,9 @@ def _accepts(o: dict) -> bool:
 # whose status is one of UNMET_STATUSES, or whose summary starts with the cells mark (cells.marked:
 # 'partial:' or 'cells unreported:'), or that proposes a `continue:` or `mechanical:` follow-up
 # (chaincap.CONT_TITLE: the rest is left to a later hop), or that failed. One excused: another owner that
-# ended met carries its work on (_carried_tags: a continue, fix or re-review hop), or a done hop that
-# continues it (_continuations, an owner or not) ended met. Prose is not read for it (no keyword list):
+# ended met carries its work on (_carried_tags: a continue, fix or re-review hop), or its `continue:` or
+# `continues:` hops (_continuations, owners or not; no follow-up or review fix) all ended, each last of its
+# line done and met. Prose is not read for it (no keyword list):
 # a worker says so by its hand-off's status, a 'partial:' start or a `continue:` follow-up. Fails open: an
 # extra overdue wake costs a coordinator turn, a false close loses the order.
 UNMET_STATUSES = ("blocked", "failed", "waiting")
@@ -2363,7 +2364,7 @@ def _handoff_unmet(t) -> str | None:
 
 def unmet_handoff(db, ids, only=None) -> str | None:
     """Why the owners `ids` leave the acceptance unmet: the first one (of `only`, when given) whose checked
-    hand-off does (_handoff_unmet) and that no other owner nor done continuation, ended met, carries on;
+    hand-off does (_handoff_unmet) and that no other owner, ended met, carries on, nor its continuation hops;
     None when none does."""
     ids = sorted({int(t) for t in ids or []} | set(only or []))
     if not ids:
@@ -2374,10 +2375,16 @@ def unmet_handoff(db, ids, only=None) -> str | None:
     carried = {c for r in rows if r["status"] == "done" and not why[int(r["id"])]
                for c, how in _carried_tags(r).items() if how != "reviews"}   # a review passing meets nothing
 
-    def hop_met(t: int) -> bool:
-        done = [h["id"] for h in _continuations(db, t) if h["status"] == "done"]
-        return bool(done) and any(not _handoff_unmet(r) for r in db.q(
-            f"SELECT id, status, result FROM tasks WHERE id IN ({','.join('?' * len(done))})", done))
+    def hop_met(t: int) -> bool:   # its continuation hops all ended, each last of its line done and met
+        from .chaincap import CONT_TITLE, follows_id, is_review_fix, prev_of
+        from .db import continues_id
+        hops = [h for h in _continuations(db, t) if CONT_TITLE.match(h["title"] or "")
+                or continues_id(h) is not None and follows_id(h) is None and not is_review_fix(h)]
+        if not hops or any(h["status"] not in CLOSED for h in hops):
+            return False
+        ends = [h["id"] for h in hops if h["id"] not in {prev_of(x) for x in hops}]
+        return all(r["status"] == "done" and not _handoff_unmet(r) for r in db.q(
+            f"SELECT id, status, result FROM tasks WHERE id IN ({','.join('?' * len(ends))})", ends))
     return next((why[t] for t in sorted(why) if why[t] and str(t) not in carried
                  and (only is None or t in only) and not hop_met(t)), None)
 
