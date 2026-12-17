@@ -48,7 +48,7 @@ Read [the model contract](../model-bringup/references/model-contract.md) before 
 
 ## Routing
 
-- `text`: use the existing eleven-stage text workflow.
+- `text`: use `scripts/text_multigoal.py` for the existing eleven-stage text workflow.
 - `vision`: use `$functional-vision` and CV prompts.
 - `multimodal`: use the [composed workflow](../model-bringup/references/composed-workflows.md)
   for vision and language components and their integration.

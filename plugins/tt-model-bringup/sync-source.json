@@ -5,98 +5,98 @@
   "files": [
     {
       "source": ".agents/prompts/model_bringup_multigoal/01-functional-decoder.txt",
-      "destination": "prompts/model_bringup_multigoal/01-functional-decoder.txt",
+      "destination": "prompts/model_bringup_text/01-functional-decoder.txt",
       "blob": "960d0a474d572dd7f169938da171311438342295",
       "source_sha256": "afe16e47125b9615fca258965d44c52e7844a0c5e99f31183eb53147aa50d7c8",
       "packaged_sha256": "6b689bd4653658c7a3d5f987460a86cad5a4be1dcc63058a4fbef946834896b9"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/02-fused-decoder.txt",
-      "destination": "prompts/model_bringup_multigoal/02-fused-decoder.txt",
+      "destination": "prompts/model_bringup_text/02-fused-decoder.txt",
       "blob": "40bd12d6917899849a0d1e4376670ea51e3621f1",
       "source_sha256": "d79961f8c22be1d499d73cba1d059250606801f5b6cb47f5c5db2809edee6417",
       "packaged_sha256": "d79961f8c22be1d499d73cba1d059250606801f5b6cb47f5c5db2809edee6417"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/03-optimized-decoder.txt",
-      "destination": "prompts/model_bringup_multigoal/03-optimized-decoder.txt",
+      "destination": "prompts/model_bringup_text/03-optimized-decoder.txt",
       "blob": "96b53dbad52f26c32a9333dc55c7f84c2c1f7c3a",
       "source_sha256": "86a8ce4e96f9f1b1227ba87d9eb2ef8ba51ba3d84410318d88bf222e96e552d9",
       "packaged_sha256": "86a8ce4e96f9f1b1227ba87d9eb2ef8ba51ba3d84410318d88bf222e96e552d9"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/04-multichip-decoder.txt",
-      "destination": "prompts/model_bringup_multigoal/04-multichip-decoder.txt",
+      "destination": "prompts/model_bringup_text/04-multichip-decoder.txt",
       "blob": "d36726dce73b1f54ac67f959fc01df2161c2bb7a",
       "source_sha256": "dbb26cede472925099237a8bd025624f815f8bff6a826e589c871a12b65a65a9",
       "packaged_sha256": "dbb26cede472925099237a8bd025624f815f8bff6a826e589c871a12b65a65a9"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/05-optimized-multichip-decoder.txt",
-      "destination": "prompts/model_bringup_multigoal/05-optimized-multichip-decoder.txt",
+      "destination": "prompts/model_bringup_text/05-optimized-multichip-decoder.txt",
       "blob": "aeb4df1163ff0c03c341972220a7738ffb76c2a0",
       "source_sha256": "2153d6ef772602377aba44aa0f4b0676eccb52188fdabcd3983bfa61141205fb",
       "packaged_sha256": "2153d6ef772602377aba44aa0f4b0676eccb52188fdabcd3983bfa61141205fb"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/06-full-model.check.sh",
-      "destination": "prompts/model_bringup_multigoal/06-full-model.check.sh",
+      "destination": "prompts/model_bringup_text/06-full-model.check.sh",
       "blob": "836320fcff1f6ac4a5bf5fe740bf387c00001db9",
       "source_sha256": "d71d21efed8cd079a8a58ac8d1c572f00149cab8ea2838c182b9c1fb07805846",
       "packaged_sha256": "570f39713b951ceae5e32bf2b0bf68740cfbc36db4f31248baef96774e202713"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/06-full-model.txt",
-      "destination": "prompts/model_bringup_multigoal/06-full-model.txt",
+      "destination": "prompts/model_bringup_text/06-full-model.txt",
       "blob": "bff9bb890a6052bfa0fff9f06f12891ce1ad0f10",
       "source_sha256": "9ffedb6e7af6dcbbd32fc8002b5add7cd599967ef163eb9e0191af47bb14cf09",
       "packaged_sha256": "fb6ed32d707c84ae48069ce6fe533d870f84d599a11692fc375cefbae3138101"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/07-optimized-full-model.check.sh",
-      "destination": "prompts/model_bringup_multigoal/07-optimized-full-model.check.sh",
+      "destination": "prompts/model_bringup_text/07-optimized-full-model.check.sh",
       "blob": "cc6e7957b8b6e093595e1114686479a277e0d446",
       "source_sha256": "b65c6ad1294395b12a50ddcd55bcd5043b6569caddc88885f2dd441875c7fb1a",
       "packaged_sha256": "f22eaca030c42b906c4f5b985920d480d14d6e03d501f1c8e8c2fe53a072876c"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/07-optimized-full-model.txt",
-      "destination": "prompts/model_bringup_multigoal/07-optimized-full-model.txt",
+      "destination": "prompts/model_bringup_text/07-optimized-full-model.txt",
       "blob": "84927756cdd3f18bd213adac14014c953767681a",
       "source_sha256": "55dfaf78918a0fa1282cc5d7682418789ad4f95f5db37ff244eeca99e1bf01a0",
       "packaged_sha256": "55dfaf78918a0fa1282cc5d7682418789ad4f95f5db37ff244eeca99e1bf01a0"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/08-datatype-sweep.txt",
-      "destination": "prompts/model_bringup_multigoal/08-datatype-sweep.txt",
+      "destination": "prompts/model_bringup_text/08-datatype-sweep.txt",
       "blob": "29a35149aa4699d19f1a4a938f93d5da24fc02f5",
       "source_sha256": "2f104bfb9a6e777063a2843868ac9fc6351901b0b641a5d3bdcc73cad3310cb4",
       "packaged_sha256": "2f104bfb9a6e777063a2843868ac9fc6351901b0b641a5d3bdcc73cad3310cb4"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/09-vllm.check.sh",
-      "destination": "prompts/model_bringup_multigoal/09-vllm.check.sh",
+      "destination": "prompts/model_bringup_text/09-vllm.check.sh",
       "blob": "54873057b0cd77d369de89e8732a5f7bf6810027",
       "source_sha256": "e5860d4f3d9a3f5076062814db09b403ad7de9d0bef6d8aeec02325bccb626ba",
       "packaged_sha256": "a098cefdfd7fa4dc0d363bbb1f20ba545ea9c95e4a7bed4b0573631abb962c49"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/09-vllm.txt",
-      "destination": "prompts/model_bringup_multigoal/09-vllm.txt",
+      "destination": "prompts/model_bringup_text/09-vllm.txt",
       "blob": "fc930a5472158d07221c2c5440786a7c5aed9ed2",
       "source_sha256": "65e532c7e54a6e1bd348575f4471fa0708990fe93e91ef06bbfa9695c60ca727",
       "packaged_sha256": "d5faa42f694802861d1e04130cbce98e9f29ca9cf3dad4b68c33d3695ef164e8"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/10-optimized-vllm.check.sh",
-      "destination": "prompts/model_bringup_multigoal/10-optimized-vllm.check.sh",
+      "destination": "prompts/model_bringup_text/10-optimized-vllm.check.sh",
       "blob": "f591fa622e04bcb3258bf0cd5a1fdd47a1b2f983",
       "source_sha256": "a0412e5076c40f17077c5d172563c6e0e6c279da5234bcc21c356362713f9ae9",
       "packaged_sha256": "d13bdee83f2e42fea2d41ea48aabd1870f47a41b0cd0cca711a364979edbe967"
     },
     {
       "source": ".agents/prompts/model_bringup_multigoal/10-optimized-vllm.txt",
-      "destination": "prompts/model_bringup_multigoal/10-optimized-vllm.txt",
+      "destination": "prompts/model_bringup_text/10-optimized-vllm.txt",
       "blob": "7c661791b3c29bbad8de5ce8d50176d13633657f",
       "source_sha256": "6817dc59aa6d8cdc9c50404aa4e919240f1a07e3ce772dab04ae21d4561bec24",
       "packaged_sha256": "dbfe798db148d294479654ed1034ed541afdf214946f1aef79ce9435fea5fafc"

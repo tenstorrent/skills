@@ -500,7 +500,7 @@ def workflow_summary(data: dict[str, Any]) -> list[str]:
     if category == "vision":
         return ["workflow=model_bringup_cv", *vision_prompt_plan(data)]
     if category == "text":
-        return ["workflow=model_bringup_multigoal"]
+        return ["workflow=model_bringup_multigoal", "runner=text_multigoal.py"]
     if category in HYBRID_CATEGORIES:
         workflow = "model_bringup_vla" if category == "vla" else "model_bringup_hybrid"
         return [f"workflow={workflow}", "runner=hybrid_multigoal.py", *hybrid_prompt_plan(data)]
