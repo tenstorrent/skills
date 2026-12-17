@@ -220,7 +220,6 @@ def _parse_box(box: str, b: dict) -> dict:
             "gh_branch_prefixes": grants, "gh_policy_cmd": policy}
 
 
-
 def _parse_watch(w: dict) -> dict:
     """One checked watch entry: its label, its box, its box port and the target it forwards to."""
     host, _, to = str(w.get("target", "")).rpartition(":")
