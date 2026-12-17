@@ -4462,6 +4462,23 @@ def test_an_env_fault_batch_stays_held_while_its_fault_is_open_and_then_waits_on
     assert got == [] and "left of the 60 s gap" in why
 
 
+
+
+def test_the_next_try_reason_names_the_gap_key_actually_in_use(env, monkeypatch):
+    """When push_min_gap_s is the smaller of the two, the reason names push_min_gap_s, the key whose
+    value the wait really uses, never push_env_gap_s."""
+    from ttp import pushq
+    s = _pq(env, monkeypatch, push_batch_s=0)
+    s.p.set_config("delivery.push_min_gap_s", 30)
+    s.p.set_config("delivery.push_env_gap_s", 300)
+    now = time.time()
+    _pq_last_batch(s, "env_fault", now - 20)
+    when, why = pushq._next_try(s.p, {"backoff_until": 0, "approved": [{"id": 1}]}, {},
+                                {"id": "b1", "outcome": "env_fault"}, now)
+    assert 9 < when - now <= 10, (when - now, why)   # the smaller key's gap, 30 s, is the one waited
+    assert "delivery.push_min_gap_s" in why and "push_env" not in why, why
+
+
 def _pq_alone(s, name, priority=3, text=None):
     """Approve a head of its own that changes `name` over the target's tip (not the shared s.head)."""
     from ttp import pushq
@@ -15338,6 +15355,45 @@ def test_env_ok_with_a_sig_waits_only_on_that_fault_not_another_tasks(env, tmp_p
     assert envfault.retry_when(p, {"sig": sig["b"]}).endswith(f"checks --env-ok {sig['b']}")
 
 
+
+def test_a_push_batch_with_no_login_waits_push_min_gap_s_not_the_env_gap(env, monkeypatch):
+    """A push the remote refuses the way a missing GitHub login does (ghroute.push_hint) is the batch's
+    own outcome, never env_fault: no fault is recorded, nothing holds the queue, and the retry waits
+    delivery.push_min_gap_s in full, not the short env gap."""
+    from ttp import push, pushq
+    from ttp.daemon import Daemon
+    p, repo, origin, other = _push_setup(env, monkeypatch, ["true"])
+    p.set_config("delivery.push_rounds", 1)
+    p.set_config("delivery.push_queue", True)
+    hook = origin / "hooks" / "pre-receive"   # the remote's own refusal, as a missing login reads
+    hook.write_text("#!/bin/sh\necho 'git@github.com: Permission denied (publickey).' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    head = _entry(repo, "e1", {"a.txt": "a\n"})
+    marker = _batch_marker(p, [head], bid="n0")
+    p.db.x("INSERT INTO push_batches(id, marker, target, started) VALUES(?,?,?,?)",
+           ("n0", str(marker), "origin/proj", time.time() - 60))   # what pushq.start records
+    rc, m = _run_batch(p, marker, monkeypatch)
+    assert rc == push.BUSY and m["outcome"] == "no_login" and _statuses(m) == ["requeued"], (rc, m)
+    assert m["message"].startswith("push to origin/proj waits: "), m["message"]
+    assert not p.db.kv("env_faults"), "no environment fault is recorded for a missing login"
+    Daemon(p.base).tend_pushes()   # the daemon's own finalize: the row takes the marker's outcome
+    assert p.db.one("SELECT outcome FROM push_batches WHERE id='n0'")["outcome"] == "no_login"
+    def _approve():
+        t = p.db.add_task("review e1", "r", kind="review", origin="coordinator")
+        p.db.update_task(t, status="pushing")
+        with p.db.tx():
+            [rid] = pushq.approve(p, t, None, {"entries": [{"branch": "e1", "head": head}],
+                                               "target": "origin/proj"})
+        return rid
+    p.db.x("UPDATE push_queue SET status='held' WHERE id=?", (_approve(),))   # an earlier same-file one
+    rid = _approve()   # not independent: it shares every file with the held one, so the gap applies
+    rows, why = pushq.due(p, time.time())
+    assert rows == [] and "left of the 1800 s gap" in why and "held: environment fault" not in why, why
+    when, why = pushq._next_try(p, {"backoff_until": 0, "approved": [{"id": rid}]}, {},
+                                {"id": "n0", "outcome": "no_login"}, time.time())
+    assert "delivery.push_min_gap_s" in why and "push_env" not in why, why
+    assert [r["id"] for r in pushq.due(p, time.time() + 10 ** 6)[0]] == [rid], "the gap held them"
+
 def test_an_env_fault_batch_counts_no_tries_and_holds_the_queue_until_env_ok(env, monkeypatch):
     """(d, the queue) A batch that ended env_fault puts its approvals back with no try counted, and
     pushq.due() holds until `ttp checks --env-ok` passes, then resumes. A fault a task found in its
@@ -15460,6 +15516,8 @@ def test_a_push_batch_holds_the_heads_a_scope_refusal_names_and_pushes_the_rest_
     assert s["scope"] == "workflow" and s["entries"] == [2] and "gh auth status" in s["check"]
     files = _git_out(origin, "ls-tree", "-r", "--name-only", "proj").split()
     assert "a.txt" in files and "b.txt" in files and ".github/workflows/ci.yml" not in files
+
+
 
 
 def _scope_pq(env, monkeypatch, check="false"):

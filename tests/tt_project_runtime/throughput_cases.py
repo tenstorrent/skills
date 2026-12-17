@@ -509,6 +509,29 @@ def test_throughput_names_failed_push_batches_and_slow_push_checks_as_the_hold_n
     assert "3 push batch(es) that did not end clean (error 3)" in k["why"] and "b2 on origin/br" in k["why"]
     assert "remote cannot be reached" in k["why"] and "behind a running batch" not in k["why"]
     assert slowcomplaint._followups(p.db, {"lanes": rep["lanes"], "kept": kept}, [1], now)["opened"] is None
+
+def test_throughput_names_the_gap_an_env_fault_batch_really_waited(env, tmp_path):
+    """A push batch that ended env_fault made the next wait push_env_gap_s, not push_min_gap_s: the
+    failed-batches lane names the key whose gap was waited."""
+    import json
+    from ttp import throughput
+    p = make(env)
+    now = time.time()
+    p.set_config("delivery.push_batch_s", 1800)
+    code = _tp_task(p, "code change", now - 5 * 3600)
+    _tp_run(p, code, now - 5 * 3600, now - 5 * 3600 + 600)
+    m = tmp_path / "b0.json"
+    m.write_text(json.dumps({"id": "b0", "message": "env:missing-runner:pytest; the batch is held, not failed"}))
+    p.db.x("INSERT INTO push_batches(id, marker, target, started, ended, outcome) VALUES(?,?,?,?,?,?)",
+           ("b0", str(m), "origin/br", now - 4 * 3600, now - 4 * 3600 + 135, "env_fault"))
+    for c in (now - 4 * 3600 - 60, now - 4 * 3600 + 1000):   # approved before it, still waiting
+        p.db.x("INSERT INTO push_queue(task, branch, head, target, created, updated) VALUES(?,?,?,?,?,?)",
+               (code, "b", "h", "origin/br", c, now))
+    rep = throughput.measure(p.db, p.config(), now=now, gates={})
+    changes, kept = throughput.plan(p.db, p.config(), rep)
+    k = next(k for k in kept if k["lane"] == "push_batch")
+    assert "waited delivery.push_env_gap_s (60s)" in k["why"], k["why"]
+
     # The same rows behind a clean batch whose check runs take 25 min each: the push checks hold them.
     p.db.x("DELETE FROM push_batches")
     p.db.x("INSERT INTO push_batches(id, marker, target, started, ended, outcome, check_runs, check_s) "

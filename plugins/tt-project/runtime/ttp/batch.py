@@ -111,7 +111,8 @@ OVER_KEPT = 10                     # overshoot lines a check's tail keeps from i
 TOP_DEF = re.compile(r"^(?:async[ \t]+def|def|class)[ \t]+([A-Za-z_]\w*)", re.M)
 LEAD_KEY = re.compile(r"""["']?([A-Za-z_][\w.-]*)["']?[ \t]*[:=](?![=/])""")   # `"key":`, `key =`, `key:`
 TOP_START = re.compile(r"(?:@|(?:async[ \t]+)?def[ \t]|class[ \t])")
-EXIT = {"pushed": 0, "landed": 0, "nothing": 0, "busy": push.BUSY, "env_fault": push.BUSY, "moved": push.KEPT_MOVING,
+EXIT = {"pushed": 0, "landed": 0, "nothing": 0, "busy": push.BUSY, "env_fault": push.BUSY, "no_login": push.BUSY,
+        "moved": push.KEPT_MOVING,
         "worker_loss": push.BUSY, "script_torn": push.BUSY, "setup_fault": push.BUSY, "rejected": push.REJECTED, "refused": push.REFUSED, "tip_failed": push.CHECKS_FAILED,
         "yielded": 0, "stopped": push.BUSY}
 STOP_SUFFIX = ".stop"              # beside a batch's marker: a stop request (`ttp push --stop-batch`, push.stop_batch)
@@ -2067,7 +2068,9 @@ class Batch:
             if self._hold_scoped(tip, carried, r.stderr):
                 return "held"
             if hint := ghroute.push_hint(r.stderr):   # no GitHub login here: the host, not the batch
-                return self._all("requeued", "env_fault", f"push to {self.target} waits: {hint}",
+                # Its own outcome, not env_fault: no fault is recorded for it, so nothing holds the
+                # queue and the retry waits push_min_gap_s, never the short env gap.
+                return self._all("requeued", "no_login", f"push to {self.target} waits: {hint}",
                                  keep=("landed", "refused"))
             self.message = f"push to {self.target} was rejected: {_last(r.stderr, PUSH_ERROR_TAIL)}"
             say(self.message)

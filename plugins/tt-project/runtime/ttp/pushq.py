@@ -1773,14 +1773,18 @@ def _tracking_tip(p: Project, remote: str, branch: str) -> str:
     return _commit(p, f"refs/remotes/{remote}/{branch}")
 
 
-def _gap_for(d: dict, last: dict | None) -> float:
-    """The gap after the last batch: delivery.push_min_gap_s, or at most delivery.push_env_gap_s when it ended
-    env_fault (no code failed; envfault.held keeps the queue off while the fault is open, so the gap only
-    has to cover its probe)."""
+def _gap_for(d: dict, last: dict | None) -> tuple[float, str]:
+    """The gap after the last batch and the delivery key that set it: delivery.push_min_gap_s, or at most
+    delivery.push_env_gap_s when it ended env_fault — only the check-runner fault batch.py records with
+    envfault.record(queue=True), which envfault.held keeps the queue off for while it is open, so the gap
+    only has to cover its probe. A push that failed for want of a login records no fault (its own outcome,
+    "no_login"): nothing holds the queue for it, so it keeps push_min_gap_s."""
     gap = _num(d.get("push_min_gap_s"), DEFAULT_MIN_GAP_S, float, 0)
     if last and last["outcome"] == "env_fault":
-        gap = min(gap, _num(d.get("push_env_gap_s"), DEFAULT_ENV_GAP_S, float, 0))
-    return gap
+        env = _num(d.get("push_env_gap_s"), DEFAULT_ENV_GAP_S, float, 0)
+        if env < gap:
+            return env, "push_env_gap_s"
+    return gap, "push_min_gap_s"
 
 
 def _gap_left(db, now: float, gap: float) -> float:
@@ -2012,7 +2016,7 @@ def _start_why(db, d: dict, rows: list[dict], last: dict | None, untested: list[
     batch that did not end clean and the approvals the last batch left (fast ones aside)."""
     window = _num(d.get("push_batch_s"), DEFAULT_BATCH_S, float, 0)
     cap = int(_num(d.get("push_batch_max"), DEFAULT_BATCH_MAX, int, 1))   # starts a train; caps none
-    gap = _gap_for(d, last)
+    gap, _ = _gap_for(d, last)
     clean = not last or last["outcome"] in CLEAN_OUTCOMES
     why = wait = ""
     if last and last["outcome"] == "rebooted":   # none of its members is still approved
@@ -3315,7 +3319,7 @@ def _apply(p: Project, b: dict, m: dict, alert: Callable, now: float) -> None:
         # In the transaction that finalizes the batch: a crash before it commits records them again.
         _reopen_reverted(p, shipped)
         _resolve_upstream(p, shipped, version)
-        if outcome in ("moved", "busy", "env_fault", "worker_loss", "script_torn", "setup_fault", "rejected", "nothing", "landed", "pushed",
+        if outcome in ("moved", "busy", "env_fault", "no_login", "worker_loss", "script_torn", "setup_fault", "rejected", "nothing", "landed", "pushed",
                        "tip_failed", "yielded", "retargeted", "stopped") and back:
             stop = m.get("stop") if outcome == "stopped" and isinstance(m.get("stop"), dict) else {}
             _event(db, None, "push_requeued", f"push batch {b['id']} ended {outcome}: {len(back)} approval"
@@ -4376,8 +4380,7 @@ def _next_try(p: Project, sm: dict, bad: dict, last: dict | None, now: float, db
     d = _delivery(p)
     out = [(float(sm.get("backoff_until") or 0), "backing off after a batch that died")]
     if last and last["outcome"] not in CLEAN_OUTCOMES:
-        gap = _gap_for(d, last)
-        key = "push_env_gap_s" if last["outcome"] == "env_fault" else "push_min_gap_s"
+        gap, key = _gap_for(d, last)
         out.append((now + _gap_left(db or p.db, now, gap), f"the last batch did not end clean (delivery.{key})"))
     if bad.get("tip") and {a["id"] for a in sm["approved"]} <= set(bad.get("tried") or []):
         out.append((_bad_until(bad, _bad_tip_retry_s(d)),
