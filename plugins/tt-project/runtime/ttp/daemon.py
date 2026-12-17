@@ -844,6 +844,7 @@ COORD_JOURNAL = "apply.json"
 COORD_CUT_SKIP = 2
 dbmod.DICT_KV.add(REAP_KEY)
 REAP_CHECKS_WINDOW_S = 7 * 86400   # reap_waiting_checks looks at the runs started this recently
+GIT_READ_S = 20.0                  # a checks run's git read of its worktree is bounded by this
 STALL_SETTLE_S = 600   # after a daemon start, dispatch gets this long before a stall is raised
 STALL_GAP_S = 600      # checks further apart than this (a paused project): readiness counts again
 STALL_LIST_MAX = 30    # ready tasks listed in one stall observation
@@ -5162,7 +5163,7 @@ class Daemon:
             return ""
         try:
             tip = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True,
-                                 text=True, timeout=20)
+                                 text=True, timeout=GIT_READ_S)
         except (OSError, subprocess.SubprocessError):
             return ""
         if tip.returncode != 0:

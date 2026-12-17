@@ -3,6 +3,9 @@
 # collects these tests under its name. Add new checks-slot tests (checkcap) here, not there.
 from __future__ import annotations
 
+STUB_SLEEP = ("sleep", "300")   # a stub detached checks group leader that never ends by itself
+STOP_WAIT_S = 20.0              # the wait for a stopped stub checks group to die
+
 
 def test_checks_waiter_serves_a_pass_recorded_while_it_waited_and_runs_nothing(env, tmp_path, monkeypatch):
     # The same checks passed elsewhere while these waited for a slot: once they take it, the
@@ -15358,7 +15361,7 @@ def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, t
         (repo / "b.txt").write_text("b\n")
         subprocess.run([*git, "add", "b.txt"], check=True)
         subprocess.run([*git, "commit", "-qm", "b"], check=True)
-    proc = subprocess.Popen(["sleep", "300"], start_new_session=True,
+    proc = subprocess.Popen([*STUB_SLEEP], start_new_session=True,
                             env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)})
     worktree = str(repo / "gone") if same_head == "gone" else str(repo)
     record = {"pid": proc.pid, "started": proc_start(proc.pid), "ts": time.time(), "worktree": worktree}
@@ -15375,7 +15378,7 @@ def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, t
             Daemon(p.base).reap_waiting_checks(every_s=0)   # the second tick leaves them too
             assert proc.poll() is None
         else:
-            assert proc.wait(timeout=20) == -signal.SIGTERM, "the checks of a head the task moved past run on"
+            assert proc.wait(timeout=STOP_WAIT_S) == -signal.SIGTERM, "the checks of a head the task moved past run on"
             from ttp import jobstop
             ev = p.db.one("SELECT text FROM events WHERE kind=? AND task=?", (jobstop.EVENT, tid))
             why = {"moved": "no longer the tree", "gone": "the tree they check is gone"}[same_head]
@@ -15383,4 +15386,4 @@ def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, t
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=10)
+            proc.wait(timeout=STOP_WAIT_S)

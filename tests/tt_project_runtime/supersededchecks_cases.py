@@ -4,6 +4,8 @@
 # task's checks, and no remote check on a host off the spill list. Fake hosts only: no ssh.
 from __future__ import annotations
 
+STUB_SLEEP = ("sleep", "300")   # a stub checks group leader that never ends by itself
+
 
 def _coord_run(p, name, why="checks run under an old set"):
     """A coordinator run (its run dir); with `why`, a `ttp audit why` recorded in it. Its id."""
@@ -194,7 +196,7 @@ def _id_run(p, tid):
     p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
            (tid, "worker", "fake", time.time(), "running", str(d)))
     rid = p.db.one("SELECT id FROM runs WHERE dir=?", (str(d),))["id"]
-    proc = subprocess.Popen(["sleep", "300"], start_new_session=True,
+    proc = subprocess.Popen([*STUB_SLEEP], start_new_session=True,
                             env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)})
     (d / "checks.pid").write_text(json.dumps({"pid": proc.pid, "started": proc_start(proc.pid),
                                               "ts": time.time()}))
