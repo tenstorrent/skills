@@ -93,12 +93,14 @@ _VERDICT_RE = re.compile(rf"\b(?:{_FINAL}|failed|(?-i:FAIL(?:ED)?)|worse|regress
 # a verdict only as a rule or a condition: "the run fails if", "no check may fail"
 _RULE_RE = re.compile(r"\b(?:may|must|should|shall|would|could)\b", re.I)
 _FINAL_RE = re.compile(rf"\b{_FINAL}\b", re.I)
-# A reply that opens by naming itself the terminal or final reply ("Terminal reply to request <id>: ..."), as a
-# producer sends its finished answer, or by giving its diagnosis ("Root cause: ..."): a label of the whole reply,
-# which decides before a status line. "Final result:" is no label: _FINAL_RE's and the status line's rules read it.
-_LABEL_RE = re.compile(r"(?:(?P<final>(?:terminal|final) (?:reply|answer|diagnosis))(?: (?:to|for|on) "
-                       r"(?:the |your |this )?(?:request|note|question|task)(?: #?[\w-]+)?)?|root cause|diagnosis)\s*:",
-                       re.I)
+# A reply that opens by naming itself the terminal or final answer ("Terminal reply to request <id>: ..."), as a
+# producer sends its finished answer: a label of the whole reply, which decides before a later status line. A bare
+# "Root cause:" or "Diagnosis:" is no label (it may head "TBD"), and "Final result:" is read by _FINAL_RE's and the
+# status line's rules. A placeholder answer ("Final answer: TBD") is none.
+_LABEL_RE = re.compile(r"(?:terminal|final) (?:reply|answer|diagnosis)(?: (?:to|for|on) (?:the |your |this )?"
+                       r"(?:request|note|question|task)(?: #?[\w-]+)?)?\s*:", re.I)
+_PLACEHOLDER_RE = re.compile(r"\b(?:tb[ad]|to be (?:determined|decided|confirmed)|under (?:investigation|review)|"
+                             r"unclear|unknown)\b|\?", re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
                          r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
@@ -278,14 +280,15 @@ def _reports_result(text: str) -> bool:
 
 
 def _answers_by_label(text: str) -> bool:
-    """Whether reply `text` (the sender's own words) opens with a label (_LABEL_RE), after any reply mark and part
-    tag, and says nothing is still to come: in the first sentence after a terminal or final label ("Final answer:
-    will follow" waits; evidence words later, such as "not started", do not), anywhere after a bare diagnosis."""
+    """Whether reply `text` (the sender's own words) opens with a terminal label (_LABEL_RE), after any reply mark
+    and part tag, whose first sentence answers: no status line (that decides), placeholder or word saying more is
+    to come ("Final answer: will follow" waits). Evidence words in later sentences ("not started") do not count."""
     from .plainreply import first_sentence
     text = _PART_RE.sub("", _REPLY_MARK_RE.sub("", text), 1).lstrip()
     m = _LABEL_RE.match(text)
-    said = m and (first_sentence(text[m.end():]) if m.group("final") else text[m.end():].strip())
-    return bool(said) and not any(r.search(said) for r in (_PENDING_RE, _TO_COME_RE, _PARTIAL_RE))
+    said = m and first_sentence(text[m.end():])
+    return bool(said) and not any(r.search(said) for r in (_STATUS_RE, _PLACEHOLDER_RE, _PENDING_RE, _TO_COME_RE,
+                                                             _PARTIAL_RE))
 
 
 def _gives(clause: str) -> bool:
@@ -317,7 +320,8 @@ def part(text) -> tuple[int, int] | None:
 
 def packet_terminal(texts: list[str]) -> bool:
     """Whether the parts `texts` of one complete multi-part reply, read together, are a terminal result.
-    A status line in the sender's own words decides, as for one note, then closed() and a measured result
+    An opening terminal label (_answers_by_label), then a status line in the sender's own words decides, as for
+    one note, then closed() and a measured result
     (_VERDICT_RE's rule, which holds its own plan and open-item test). Else nothing in them may say more is to
     come (_INTERIM_RE: an acknowledgement or a plan stays one however many notes it spans), and either they
     read as terminal by terminal()'s own words test, or they hold a terminal word and the sender's appended
