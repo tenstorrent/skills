@@ -55,6 +55,7 @@ FOLDER = "post-land"
 EVENT = "post_land"
 BUSY_PASSES = 3   # passes a landing waits on a busy test lock (each after gatejudge's backoff) before it is unattributed
 CUT_RETRIES = 1   # reruns of a landing whose suite the wall cap or a stall ended (after the driver's own rerun) before it is reported as not run
+ENV = "env"   # the driver's outcome when the checks' pinned env cannot be made: nothing ran, the range waits
 DEAD_RETRIES = 2  # reruns of a landing whose driver died without a result (a reboot, a kill) before it is an error
 
 FIXED_WHY = "fixed forward by the commits landed since the checked one: they pass at the current tip of the target"
@@ -97,7 +98,7 @@ def _event(db, text: str, kind: str = "observation", queued: bool = True) -> Non
 def tend(p: Project, cfg: dict, now: float | None = None) -> str:
     """One daemon pass: settle a finished run, else start one for what landed since the last. Returns
     what it did ('' when nothing)."""
-    from . import push
+    from . import envfault, push
     now = time.time() if now is None else now
     d = cfg.get("delivery") or {}
     plc = push.check_list(d.get("post_land_checks"))
@@ -124,6 +125,9 @@ def tend(p: Project, cfg: dict, now: float | None = None) -> str:
                 return f"post-landing checks on {again['sha'][:10]}: the driver ended without a result, retried"
             got = {"outcome": "error", "why": f"the driver ended without a result {dead} times (a reboot, a kill "
                                               "or a crash)"}
+        if got.get("outcome") == ENV:   # the range waits, unskipped, until the fault closes (envfault.recheck)
+            db.set_kv(KEY, {**st, "job": None, "busy": 0, "dead": 0, "cut": 0, "env": got.get("fault")})
+            return f"post-landing checks on {job['sha'][:10]}: not run: {got.get('why')}; they run once the env is made"
         busy = int(st.get("busy") or 0) + 1 if got.get("outcome") == "busy" else 0
         if busy and busy < BUSY_PASSES:   # the test lock admitted nothing: rerun it, newer landings joining
             again = retry(p, _renew(p, st, job, plc, d), busy)
@@ -143,12 +147,14 @@ def tend(p: Project, cfg: dict, now: float | None = None) -> str:
         db.set_kv(KEY, {**st, "job": None, "busy": 0, "dead": 0, "cut": 0, "since": job["ended"],
                         "last": {**got, "sha": job["sha"]}})
         return apply(p, job, got)
+    if st.get("env") and envfault.recheck(p, now, envfault.PROBE_S, [st["env"]]):
+        return ""
     job = _range_job(p, st, plc, d, st.get("since") or 0, "since" not in st)
     if not job:
         return ""
     durable_write(Path(job["path"]), json.dumps(job))
     job["pid"] = spawn(p, Path(job["path"]))
-    db.set_kv(KEY, {**st, "job": job, "since": st.get("since", 0)})
+    db.set_kv(KEY, {**st, "job": job, "since": st.get("since", 0), "env": None})
     return f"post-landing checks started on {job['sha'][:10]}"
 
 
@@ -415,16 +421,19 @@ def drive(p: Project, job: dict, say=print) -> dict:
     base = str(Path(job["path"]).parent)
     checks = push.check_list(job["checks"] if "checks" in job else
                              (p.config().get("delivery") or {}).get("post_land_checks"))
+    lock = runnerenv.lock_of(p.config(), repo)   # the fault's when none resolves (push.env_wait's default)
     try:   # the project's lock as committed at the checked sha (an ignored one live from its root)
         lock = runnerenv.at_commit(p.config(), repo, job["sha"], base, p.root)
         env = push.check_env("target", job.get("good") or "", base, lock=lock, cfg=p.config())
-    except runnerenv.Unavailable as e:
-        # the project's own lock (push.env_wait's default), so the fault files the lock the checks
-        # would have used, not the harness's
-        envfault.record(p, runnerenv.fault(runnerenv.lock_of(p.config(), repo), e))   # kept open until the lock exists
-        return {"outcome": "error", "why": f"not run: {e}"}   # never unpinned
-    except Exception:
-        env = dict(os.environ)
+    except runnerenv.Unavailable as e:   # never unpinned
+        if job.get("good") and runnerenv.changed_by(repo, p.config(), job["good"], job["sha"]):
+            return {"outcome": "error", "why": f"not run: the checks.python_lock these landings changed: {e}"}
+        # the lock the env was built from, so the fault's recheck probes that env, not the root's working copy
+        fault = runnerenv.fault(lock, e, "post-landing checks")
+        envfault.record(p, fault)
+        if envfault.recheck(p, sigs=[fault["sig"]]):   # the host's, still open: the landings wait for it (tend)
+            return {"outcome": ENV, "fault": fault["sig"], "why": str(e)}
+        return {"outcome": "error", "why": f"not run: {e}"}   # a fault that closes at once holds nothing
 
     busy = gatejudge.settings(p.config())
     held = push.check_limit_s, push.check_queue_s, push.pool_wait_s, push.check_cfg

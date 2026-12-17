@@ -206,6 +206,63 @@ def test_post_land_checks_that_pass_record_the_pushed_sha_and_run_once_per_landi
     assert not p.db.q("SELECT id FROM tasks WHERE title LIKE 'Revert%' OR title LIKE 'Fix%'")
 
 
+def test_post_land_checks_pin_the_lock_the_checked_landing_commits_not_the_roots_working_copy(env, tmp_path,
+                                                                                               monkeypatch):
+    """A tracked checks.python_lock pins the post-landing run as the checked landing commits it: an edit
+    in the project root's working copy (another branch checked out, a pin in progress) never changes
+    the env the landing is judged in."""
+    from ttp import postland
+    out = tmp_path / "lock-seen"
+    check = "sh -c " + shlex.quote(
+        f'cat "$TTP_CHECKS_PYTHON_LOCK" > {shlex.quote(str(out))}; echo "= 1 passed in 0.1s ="')
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, check)
+    _fake_base(tmp_path, monkeypatch)
+    p.set_config("checks.python_lock", "pl0.txt")
+    (p.root / "pl0.txt").write_text("nosuchpkg==1\n")   # the working copy's: its env cannot be made
+    assert postland.tend(p, p.config()).startswith(f"post-landing checks started on {pushed[:10]}")
+    assert postland.tend(p, p.config()) == f"post-landing checks passed on {pushed[:10]}"
+    assert out.read_text() == "ok\n", out.read_text()
+
+
+def test_post_land_checks_on_a_lock_the_landings_changed_that_cannot_be_used_report_it_and_hold_nothing(
+        env, tmp_path, monkeypatch):
+    """A checks.python_lock the checked landings changed into one whose env cannot be made is theirs, never
+    the host's: the run reports why it did not happen and no env fault holds later landings' checks."""
+    from ttp import envfault, postland
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, _PL_PASS, bad_at={0: "nosuchpkg==1\n"})
+    _fake_base(tmp_path, monkeypatch)
+    p.set_config("checks.python_lock", "pl0.txt")
+    assert postland.tend(p, p.config()).startswith(f"post-landing checks started on {pushed[:10]}")
+    assert postland.tend(p, p.config()) == "error"
+    st = p.db.kv(postland.KEY)
+    assert "the checks.python_lock these landings changed" in st["last"]["why"] and not st.get("env"), st
+    assert not envfault.open_faults(p)
+
+
+def test_post_land_checks_on_a_lock_missing_everywhere_wait_for_it_and_then_check_the_same_landings(
+        env, tmp_path, monkeypatch):
+    """A checks.python_lock git-ignored and missing in the project root too: the run says why it did not
+    happen and records the env fault, never runs on the unpinned ambient env and never skips the landings:
+    they wait, unchecked, while the fault stays open, and are checked once the lock file is there."""
+    from ttp import envfault, postland
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, _PL_PASS)
+    runnerenv, _ = _fake_base(tmp_path, monkeypatch)
+    lock = _ignored_live_lock(p, p.root, missing=True)
+    assert postland.tend(p, p.config()).startswith(f"post-landing checks started on {pushed[:10]}")
+    said = postland.tend(p, p.config())
+    assert said.startswith(f"post-landing checks on {pushed[:10]}: not run: ") and "is ignored by git and missing at" in said
+    st = p.db.kv(postland.KEY)
+    assert st["job"] is None and st["env"] in envfault.open_faults(p) and not st.get("last"), st
+    assert postland.tend(p, p.config(), now=time.time() + 120) == ""   # still missing: the range waits
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("pytest==8.4.2\n")
+    runnerenv.ensure(lock)   # its env made, as the fault's probe starts it in the background
+    assert postland.tend(p, p.config(), now=time.time() + 240).startswith(
+        f"post-landing checks started on {pushed[:10]}")
+    assert postland.tend(p, p.config()) == f"post-landing checks passed on {pushed[:10]}"
+    assert not p.db.q("SELECT id FROM tasks WHERE title LIKE 'Revert%' OR title LIKE 'Fix%'")
+
+
 def test_post_land_failure_is_bisected_to_its_entry_reverted_through_the_push_queue_and_one_fix_task_queued(
         env, tmp_path, monkeypatch):
     import subprocess as sp

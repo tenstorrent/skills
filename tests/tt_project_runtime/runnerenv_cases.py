@@ -536,27 +536,30 @@ def test_post_landing_checks_whose_ignored_lock_is_missing_everywhere_do_not_run
     _fake_base(tmp_path, monkeypatch)
     _ignored_live_lock(p, p.root, missing=True)
     postland.tend(p, p.config())
-    postland.tend(p, p.config())
-    last = p.db.kv(postland.KEY)["last"]
-    assert last["outcome"] == "error" and last["why"].startswith("not run: ") and "is ignored by git and missing at" in last["why"]
+    said = postland.tend(p, p.config())
+    assert f"{pushed[:10]}: not run: " in said and "is ignored by git and missing at" in said, said
     assert not ran.exists()
     assert any(k.startswith("env:python-env:") for k in envfault.open_faults(p)), "no fault kept open"
 
 
 def test_post_land_checks_fault_a_lock_in_no_commit_under_the_projects_own_lock(env, tmp_path, monkeypatch):
     # A checks.python_lock that is in no commit and not git-ignored: the fault drive records names
-    # the project's configured lock, as push.env_wait records it, never the harness's own LOCK.
+    # the project's configured lock, as push.env_wait records it, never the harness's own LOCK. With no
+    # file to wait for it closes at once, so the run reports why it did not happen and holds nothing.
     from ttp import envfault, postland
     ran = tmp_path / "ran"
     p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, f"sh -c \"touch {ran}; {_PL_PASS}\"")
     p.set_config("checks.python_lock", "pins/not-in-commit.lock")
+    seen, record = [], envfault.record
+    monkeypatch.setattr(envfault, "record", lambda p, f, *a, **k: seen.append(f) or record(p, f, *a, **k))
     postland.tend(p, p.config())
     postland.tend(p, p.config())
     last = p.db.kv(postland.KEY)["last"]
     assert last["outcome"] == "error" and "is not in commit" in last["why"], last
     assert not ran.exists(), "the checks never ran"
-    (_, fault), = envfault.open_faults(p).items()
+    (fault,) = seen
     assert Path(fault["lock"]) == p.root / "pins/not-in-commit.lock", fault["lock"]
+    assert not envfault.open_faults(p) and not p.db.kv(postland.KEY).get("env")
 
 
 def test_the_fault_of_a_lock_missing_everywhere_stays_open_until_the_file_exists(env, tmp_path, monkeypatch):
