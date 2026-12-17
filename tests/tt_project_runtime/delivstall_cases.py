@@ -177,3 +177,24 @@ def test_a_reply_alone_does_not_act_on_a_stall_but_waking_its_owner_does(env, mo
     it = {"kind": "deliverable_stalled", "key": "o1", "chat": "c1", "tasks": [7]}
     assert mustact.acted(it, [{"type": "reply", "chat": "c1", "text": "still on it"}], {0}) is None
     assert mustact.acted(it, [{"type": "task_update", "id": 7, "wake_now": True}], {0})
+
+
+def test_an_owner_asleep_on_a_wait_naming_one_order_leaves_its_other_order_stalled(env, monkeypatch):
+    from ttp import obligations as ob
+    from ttp.db import dump_result
+    p, now, tid, oid, stalls, check = _started_order(env, monkeypatch)
+    check(now + 600)   # the first order's start is stamped before the second order exists
+    mid2 = p.db.post("in", "please build the other deliverable", chat="c1")
+    p.db.x("UPDATE messages SET ts=? WHERE id=?", (now, mid2))
+    oid2 = ob.add_order(p, "build the other deliverable", mid2, [tid], due=now + 24 * 3600,
+                        action_class="change", now=now).split()[1]
+    st = ob._load(p.db)
+    st["items"][oid2]["promise"]["started"] = now + 60
+    p.db.set_kv(ob.KV, st)
+    wake = now + 8 * 3600
+    p.db.update_task(tid, status="queued", not_before=wake, blocked_reason="waiting for its packet",
+                     result=dump_result({"status": "waiting", "waiting_for": f"obligation {oid}'s packet",
+                                         "retry_when": f'test "$(date +%s)" -ge {int(wake)}', "waiting_since": now}))
+    for h in (1, 2.5, 3):
+        check(now + h * 3600)
+    assert [e["fingerprint"] for e in stalls()] == [f"obligation:{oid2}:stall:1"]

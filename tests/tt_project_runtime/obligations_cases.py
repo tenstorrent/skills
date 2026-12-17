@@ -3040,8 +3040,8 @@ def test_obligation_outage_hold_still_covers_every_deliverable_of_an_asleep_owne
 
 
 def test_obligation_a_promise_beside_one_deliverable_keeps_the_owner_task_wide_cover(env, monkeypatch):
-    """Promises have no owner clock yet, so an owner of one plain deliverable and a promise still
-    counts as one-deliverable: its unnamed live job keeps it on time."""
+    """Plain deliverables and promises are counted apart: an owner of one plain deliverable and a
+    promise still counts as one-deliverable, so its unnamed live job keeps it on time."""
     from ttp import obligations as ob
     p, d, now, tid, check = _ob_setup(env, monkeypatch)
     oid = ob.add(p, "the only table", [tid], now=now)

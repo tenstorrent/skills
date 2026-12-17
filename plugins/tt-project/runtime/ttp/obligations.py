@@ -1010,11 +1010,18 @@ def _asleep_until(db, t, now: float, max_s: float, gates: dict) -> tuple[str, fl
     return f"start_when `{when.strip()[:120]}`", None, f"{d.get('why') or ''} {t['blocked_reason'] or ''} {when}"
 
 
+def _dkey(o: dict, tid: str) -> str:
+    """The `delivs` key of owner `tid` for the class of `o`: plain obligations and clocked orders or
+    promises are counted apart, so a promise beside one deliverable does not make two."""
+    return tid + ("p" if o.get("promise") else "")
+
+
 def _covers_o(o: dict, tid: str, delivs: dict[str, list[str]], names) -> bool:
     """Whether one owner's live job or asleep-on wait covers obligation `o`: an owner of exactly one
-    open deliverable keeps today's task-wide cover, one of several only a job or wait whose own `names`
-    include this deliverable (`ttp detach --for`, or the wait's retry_when/waiting_for/why/start_when)."""
-    return len(delivs.get(tid, ())) <= 1 or o["id"] in names
+    open deliverable of its class keeps today's task-wide cover, one of several only a job or wait
+    whose own `names` include this deliverable (`ttp detach --for`, or the wait's
+    retry_when/waiting_for/why/start_when)."""
+    return len(delivs.get(_dkey(o, tid), ())) <= 1 or o["id"] in names
 
 
 def _wait_named(cover: dict[str, tuple]) -> dict[str, set[str]]:
@@ -1038,11 +1045,9 @@ def _cover_state(db, obs, now: float, cfg=None, live: dict[str, list[dict]] | No
     cover = _owner_cover(db, obs, now, cfg, set((live or {}).keys()))
     delivs: dict[str, list[str]] = {}
     for o in obs:
-        if o.get("promise"):   # an order or promise is no deliverable of its owner's progress clock
-            continue
         for t, own in o["owners"].items():
             if not own.get("receipt"):   # a part its owner already delivered is no deliverable of it
-                delivs.setdefault(t, []).append(o["id"])
+                delivs.setdefault(_dkey(o, t), []).append(o["id"])
     return cover, delivs, _wait_named(cover)
 
 
@@ -1055,8 +1060,9 @@ def _serving(o: dict, late: list[str], delivs: dict[str, list[str]], waits: dict
     for t in late:
         jobs = (live or {}).get(t) or []
         names = set(waits.get(t, ())).union(*(j.get("for") or () for j in jobs))
-        if len(delivs.get(t, ())) > 1 and (jobs or t in waits) and o["id"] not in names:
-            out[t] = [k for k in sorted(names) if k in delivs[t]]
+        sibs = delivs.get(_dkey(o, t), ())
+        if len(sibs) > 1 and (jobs or t in waits) and o["id"] not in names:
+            out[t] = [k for k in sorted(names) if k in sibs]
     return out
 
 
