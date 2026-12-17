@@ -6956,7 +6956,7 @@ class Daemon:
             if sidefx.NO_EFFECTS_RE.search(sidefx.claim_text(result)) and not any(sidefx.OUTSIDE_WHY in why for _, why in false) and (
                     writes := sidefx.claim_writes(run_dir, cwd, self.p.base, spec=spec, started=r.get("started"))):
                 self.observe("daemon:outside-writes", f"run {r['id']} of task #{r['task']} claimed no side effects and "
-                             f"{sidefx.OUTSIDE_WHY}: {sidefx.names_of(writes)}. Not a false claim; check the paths are the ones "
+                             f"{sidefx.OUTSIDE_WHY}: {sidefx.joined_paths(writes)}. Not a false claim; check the paths are the ones "
                              "its task allowed.", hint="low",
                              key=f"outside_writes_seen:{r['id']}", pin=True)
         except Exception:   # the check only discloses: a failure never costs the run its end

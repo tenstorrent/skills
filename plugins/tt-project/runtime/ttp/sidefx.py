@@ -977,10 +977,10 @@ def _names(found: list[dict]) -> str:
         bits = [f["tool"]] + ([f"{LABEL.get(f['class'], f['class'])}: {f.get('why')}"] if f.get("class") else []) \
             + ([_state(f)] if _state(f) else [])
         return f"{f['path']} ({'; '.join(bits)})"
-    return names_of([one(f) for f in found])
+    return joined_paths([one(f) for f in found])
 
 
-def names_of(items: list[str]) -> str:
+def joined_paths(items: list[str]) -> str:
     """The first MAX_PATHS of `items`, comma-joined, and how many more there are."""
     return ", ".join(items[:MAX_PATHS]) + (f", and {len(items) - MAX_PATHS} more" if len(items) > MAX_PATHS else "")
 
@@ -1213,7 +1213,7 @@ def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
         writes = [w for w in claim_writes(run_dir, cwd, own_base, home, spec, started)
                   if not _inside(w, [os.path.normpath(os.path.expanduser(x)) for x in extra])] \
             if re.search(r"\boutside\b", claim, re.I) else []
-        why = effects + ([f"{OUTSIDE_WHY}: {names_of(writes)}"]
+        why = effects + ([f"{OUTSIDE_WHY}: {joined_paths(writes)}"]
                          if writes else [])
         if why:
             false.append((claim.strip(), "; ".join(why)))
