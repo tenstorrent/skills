@@ -1616,7 +1616,8 @@ def test_urgent_a_turn_that_replies_before_find_due_gets_no_owner_task(env):
     msgurgent.tick(p, p.config(), now=now + 1)
     p.db.post("out", "The stream encoder died; restarting it, next check in ten minutes.", chat="c1", kind="reply")
     out = msgurgent.tick(p, p.config(), now=now + c["first_s"] + 1)
-    assert not _urg_owner_tasks(p) and not any(o.startswith("owner") for o in out), out
+    assert not _urg_owner_tasks(p) and not any(o.startswith(f"owner {mid} ") for o in out), out
+    assert len(p.db.q("SELECT id FROM tasks WHERE origin='daemon' AND reply_chat='c2'")) == 1, "the unanswered one gets its owner"
 
 
 def test_urgent_no_owner_task_without_a_running_turn_or_for_a_non_urgent_message(env):
@@ -1625,10 +1626,16 @@ def test_urgent_no_owner_task_without_a_running_turn_or_for_a_non_urgent_message
     c = msgurgent.config(p.config())
     now = time.time()
     _urg_inbound(p, "urgent: the live stream is down", ts=now)
-    _urg_inbound(p, "when you get a minute, rename the stage", chat="c3", ts=now)
     for t in (1, c["first_s"] + 1, c["first_s"] + 60):
         msgurgent.tick(p, p.config(), now=now + t)
     assert not p.db.q("SELECT id FROM tasks WHERE origin='daemon'")
+    later = now + c["first_s"] + 120
+    _urg_inbound(p, "when you get a minute, rename the stage", chat="c3", ts=later)
+    _urg_inbound(p, "urgent: the backup stream is down", chat="c4", ts=later)
+    _urg_turn(p, env["tmp"], started=later, hooked=True)
+    for t in (1, c["first_s"] + 1, c["first_s"] + 60):
+        msgurgent.tick(p, p.config(), now=later + t)
+    assert [r["reply_chat"] for r in p.db.q("SELECT reply_chat FROM tasks WHERE origin='daemon'")] == ["c4"]
 
 
 def test_urgent_the_owner_tasks_post_settles_the_record_once_and_only_for_that_task(env, monkeypatch):
@@ -1663,13 +1670,16 @@ def test_urgent_with_the_owner_task_switch_off_no_task_starts_and_the_alert_path
     p, c, now, mid = _urg_owner_setup(env)
     p.set_config("urgent_msg.owner_task", False)
     assert msgurgent.config(p.config())["owner_task"] is False
-    out = []
+    out, seen = [], []
     for t in (1, c["first_s"] + 1, c["first_s"] + 40, c["first_s"] + c["second_s"] + 1):
-        out += msgurgent.tick(p, p.config(), now=now + t)
-    assert not _urg_owner_tasks(p) and not any(o.startswith("owner") for o in out), out
+        out += msgurgent.tick(p, p.config(), now=now + t, steer=lambda text, k: seen.append((k, text)))
+    assert not p.db.q("SELECT id FROM tasks WHERE origin='daemon'") and not any(o.startswith("owner") for o in out), out
     assert f"late {mid}" in out and f"escalated {mid}" in out
-    assert [m["kind"] for m in _urg_outs(p)][-2:] == ["urgent_late", "alert"]
-    assert "Task #" not in _urg_outs(p, "urgent_late")[0]["text"] and [r["mid"] for r in msgurgent.pending(p.db)] == [mid]
+    assert [m["kind"] for m in _urg_outs(p) if m["chat"] == "c1"] == ["urgent_ack", "urgent_late"]
+    assert [m for m in _urg_outs(p, "alert") if f"#{mid} " in m["text"]]
+    late = [text for k, text in seen if k == f"urgent-late-{mid}"]
+    assert len(late) == 1 and "Post the first finding in that chat now" in late[0] and "Task #" not in late[0]
+    assert mid in [r["mid"] for r in msgurgent.pending(p.db)]
 
 
 def test_an_ack_word_answers_an_urgent_message_that_asked_a_question_but_not_one_that_did_not(env):
