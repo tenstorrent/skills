@@ -1608,6 +1608,43 @@ def test_ack_wait_terminal_ignores_pending_words_in_appended_facts():
     assert ackwait.own_words(terminal + facts) == terminal
 
 
+def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past_an_interim_one(env, monkeypatch,
+                                                                                              capsys):
+    """A reply that reports measured results, a negative one too, is the answer whatever plan or open item it
+    adds; acknowledgements, plans and interim numbers still wait, sent as one note or in parts."""
+    from ttp import ackwait, cli, upstream
+    from ttp.project import register
+    p = make(env)
+    (env["tmp"] / "peer").mkdir()
+    register("peer", {"host": "testhost", "dir": str(env["tmp"] / "peer")})
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    request = "please run the sparse schedule experiment"
+    assert upstream.send(p.name, 4, "peer", request) == "sent"
+    fp = upstream.note_id("peer", request)
+    probe = ["probe", "--from", "peer", "--hash", fp, "--terminal"]
+    plan = f"[reply to note {fp}] On it: will run 10 renders next."
+    assert upstream.send("peer", 7, p.name, plan) == "sent"
+    assert _ack_wait(cli, *probe) == 1 and "only acknowledge or plan" in capsys.readouterr().out
+    result = (f"[reply to note {fp}] Terminal result of your schedule test. Ran: 10 renders, 4.2 s median "
+              "against 5.1 s dense (-18%). Quality: seed 42 27.8 dB pass; seed 52 x1.13 motion: FAIL. "
+              "Neither is proposed as a default. Open: full conformance pending.")
+    assert upstream.send("peer", 7, p.name, result) == "sent"
+    assert _ack_wait(cli, *probe) == 0, "a measured result with an open item is the answer"
+    for text in ("Experiment done. 10 renders: 4.2 s median, quality checks failed on 3. We will not pursue this.",
+                 "Ran it: 10 renders, 4.2 s median, quality check regressed. Next we will revert.",
+                 "re 3c59: ran it, 4.2 s median; the sparse schedule did not help."):
+        assert ackwait.terminal(text) is True, text
+    for text in ("on it, will run X next", "queued", "Will run 10 renders next; the last took 4.2 s.",
+                 "Acknowledged. Ran a quick check: 4.2 s; the full run follows.",
+                 "Ran the pilot: 4.2 s median. The full run is queued for tonight.",
+                 "Ran 3 of 10 renders so far: 4.2 s median, the rest is in progress.",
+                 "Ran it and it regressed; numbers follow.",
+                 "Can't run it on that card, so ran it on the smaller one: 12.3 ms per iteration."):
+        assert ackwait.terminal(text) is False, text
+    assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median.", "[2/2] Quality regressed; we will revert."])
+    assert not ackwait.packet_terminal(["[1/2] Ran 3 renders: 4.2 s median.", "[2/2] The other 7 follow."])
+
+
 def test_ack_wait_terminal_reads_a_multi_part_reply_as_one_and_still_waits_past_a_multi_part_plan(env, monkeypatch,
                                                                                                   capsys, tmp_path):
     """A terminal answer sent as `[k/N]` parts counts once every part is in, read as one: a finished task in the

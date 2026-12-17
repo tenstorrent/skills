@@ -78,6 +78,16 @@ _TERMINAL_RE = re.compile(r"\b(?:done|completed|finished|failed|failure|landed|p
 _PENDING_RE = re.compile(r"\b(?:acknowledg\w*|ack(?:ed|s)?|received|noted|will|going to|plan(?:s|ned)? to|planned|"
                          r"queued|scheduled|in progress|working on|started|starting|interim|later|soon|eta|"
                          r"next step|follows?|pending)\b", re.I)
+# A reply reporting a measured result answers, whatever plan or open item it adds ("next we revert", "conformance
+# pending"): its lead sentence says the work ran or how it came out with no pending word or refusal of its own (a
+# substitute run beside a refusal stays closed()'s to judge), the reply gives a measured number, and its only pending
+# words are plans (_PLAN_RE), never "queued", "follows" or "in progress".
+# A number alone is no result: an interim note quotes timings too.
+_RESULT_RE = re.compile(r"\b(?:(?:terminal|final) results?|ran|measured|fail(?:s|ed)?|pass(?:es)?|regress\w*|"
+                        r"did(?: not|n['’]t) help)\b", re.I)
+_MEASURED_RE = re.compile(r"\d\s*(?:%|(?:s|ms|sec(?:ond)?s?|min(?:ute)?s?|db|fps|w)\b)", re.I)
+_PLAN_RE = re.compile(r"will|going to|plan(?:s|ned)? to|planned|pending", re.I)
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
 # A reply that closes or declines the request without a result: it ends the wait, yet it is no success
@@ -192,7 +202,15 @@ def terminal(text: str) -> bool:
         return bool(_TERMINAL_STATUS.match(m.group(1).strip()))   # the first status line decides
     if closed(text):
         return True
-    return bool(_TERMINAL_RE.search(text)) and not _PENDING_RE.search(text)
+    return _reports_result(text) or bool(_TERMINAL_RE.search(text)) and not _PENDING_RE.search(text)
+
+
+def _reports_result(text: str) -> bool:
+    """Whether reply `text` (the sender's own words) reports a measured result (_RESULT_RE's rule)."""
+    body = _PART_TAG_RE.sub("", _REPLY_MARK_RE.sub("", text), 1)
+    lead = next((s for s in _SENTENCE_RE.split(body) if s.strip()), "")
+    return bool(_TERMINAL_RE.search(lead) or _RESULT_RE.search(lead)) and not _PENDING_RE.search(lead) and not _CLOSED_RE.search(lead) and bool(
+        _MEASURED_RE.search(body)) and all(_PLAN_RE.fullmatch(m.group(0)) for m in _PENDING_RE.finditer(body))
 
 
 # A reply split across notes: each opens, after any `[reply to note <id>] ` mark, with `[k/N]`, `(k/N)` or
@@ -228,7 +246,7 @@ def packet_terminal(texts: list[str]) -> bool:
     own = "\n".join(_REPLY_MARK_RE.sub("", own_words(t)) for t in texts)
     for m in _STATUS_RE.finditer(own):
         return bool(_TERMINAL_STATUS.match(m.group(1).strip()))
-    if closed(own):
+    if closed(own) or _reports_result(own):
         return True
     if _INTERIM_RE.search(own):
         return False
