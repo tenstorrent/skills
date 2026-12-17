@@ -34,6 +34,9 @@
   you detach stays as it is. The project flags a code task's own pytest job that runs past 30 minutes.
   Below the project root run pytest as `PYTHONPATH=$PWD python3 -m pytest --rootdir=. --confcutdir=.`.
 - Do the whole job in this change: every change the spec lists and the root cause. No unrelated rewrites.
+- A change that works only with settings active (a hook or check a key such as `worker.handoff_checks` switches on):
+  list them in result.json `needs_settings` (`key` or `key=<json>`); the digest reads it not live until the project
+  has loaded them (`ttp deployed --needs`). Never set them yourself.
 - Before the hand-off, try to break it (tt-project-harness self-check.md): tick each spec step;
   a guard or parser: test 3+ bypasses (feed hooks and guards under HOME, XDG_CONFIG_HOME and
   GH_CONFIG_DIR at a fresh `mktemp -d`); exit codes: an unexpected one, an interrupted run; no
