@@ -83,21 +83,22 @@ _PENDING_RE = re.compile(rf"\b(?:acknowledg\w*|ack(?:ed|s)?|received|noted|{_PLA
 # as a fact, not a rule or a condition (_RULE_RE, _CONDITION_RE), refuses and asks nothing, calls nothing partial or
 # still going (_PARTIAL_RE) and says nothing more is to come (_PENDING_RE, _TO_COME_RE) but "first" and two kinds
 # of addition that run or send nothing more (_MORE_RUNS_RE): a plan (_PLAN, "'ll") that decides on the result
-# (_DECISION_RE: "we will revert"), and, in a reply calling itself the final result in a sentence of its own
-# (_FINAL_RE), an open item ("Open: full conformance pending"). A number alone is no result: an interim note quotes
-# timings too.
-_VERDICT_RE = re.compile(r"\b(?:(?:terminal|final) results?|failed|(?-i:FAIL(?:ED)?)|worse|regressed|"
+# (_DECISION_RE: "we will revert") and adds no work after it ("and", "then"), and, in a reply calling itself the
+# final result in a sentence of its own (_FINAL_RE), an open item ("Open: full conformance pending"). A number alone
+# is no result: an interim note quotes timings too.
+_FINAL = r"(?:terminal|final) results?"
+_VERDICT_RE = re.compile(rf"\b(?:{_FINAL}|failed|(?-i:FAIL(?:ED)?)|worse|regressed|"
                          r"did(?: not|n['’]t) help)\b", re.I)
 # a verdict only as a rule or a condition: "the run fails if", "no check may fail"
 _RULE_RE = re.compile(r"\b(?:may|must|should|shall|would|could)\b", re.I)
-_FINAL_RE = re.compile(r"\b(?:terminal|final) results?\b", re.I)
+_FINAL_RE = re.compile(rf"\b{_FINAL}\b", re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
                          r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
                          r"(?:results?|numbers?) (?:are |is )?expected|on it|got it|looking (?:at|into)|"
                          r"taking (?:this|it)|preliminary|initial|first (?:numbers|results)|"
-                         r"(?:debugg|bisect|tun)ing|understood|agreed|makes sense|pass bar|threshold|criteri\w*|"
-                         r"overnight|kicked off|\w+ next)\b|"
+                         r"(?:debugg|bisect|tun|narrow|digg)ing|understood|agreed|makes sense|pass bar|threshold|"
+                         r"criteri\w*|overnight|kicked off|\w+ next)\b|"
                          r"(?:\bnot|n['’]t) (?:yet )?(?:complete|done|finished)\b", re.I)
 _DECISION_RE = re.compile(r"\b(?:revert(?:s|ed|ing)?|roll(?:ed|ing)? (?:\w+ )?back|drop(?:ped|ping)?|"
                           r"abandon(?:ed|ing)?|adopt(?:ed|ing)?|close[ds]?|"
@@ -106,7 +107,7 @@ _DECISION_RE = re.compile(r"\b(?:revert(?:s|ed|ing)?|roll(?:ed|ing)? (?:\w+ )?ba
 # a decision that waits on more: "we will revert after the full sweep", "drop it if the sweep confirms"
 _CONDITION_RE = re.compile(r"\b(?:after|if|when|unless|until|once)\b", re.I)
 _MORE_RUNS_RE = re.compile(r"\b(?:re)?(?:run|try|tries|start|finish|continu|repeat|resum|complet|measur|launch|send|"
-                           r"report|share|post|updat|benchmark|profil|investigat|look into|test|validat|"
+                           r"report|share|post|updat|get back|benchmark|profil|investigat|look into|test|validat|"
                            r"evaluat)\w*", re.I)
 _MEASURED_RE = re.compile(r"\d\s*(?:%|(?:s|ms|sec(?:ond)?s?|min(?:ute)?s?|db|fps|w)\b)", re.I)
 
@@ -243,7 +244,9 @@ def _reports_result(text: str) -> bool:
             continue
         if _MORE_RUNS_RE.search(sentence) or any(not re.fullmatch(rf"{_PLAN}|'ll", w, re.I) for w in more):
             return False
-        decides = _DECISION_RE.search(sentence) and not _CONDITION_RE.search(sentence)
+        decision = _DECISION_RE.search(sentence)
+        decides = decision and not _CONDITION_RE.search(sentence) and not re.search(r"\b(?:and|then)\b",
+                                                                                 sentence[decision.end():], re.I)
         if not (decides or final and all(re.fullmatch("pending", w, re.I) for w in more)):
             return False
     return True

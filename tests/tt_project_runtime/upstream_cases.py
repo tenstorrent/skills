@@ -1676,7 +1676,14 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Preliminary results: 4.2 s median, 5% worse than dense.",
                  "Understood, the check fails above 5 s.", "Makes sense: if the median is over 5 s, the run fails.",
                  "Agreed. Target is under 5 s median and no quality check may fail.",
-                 "Sample of 3 renders: 4.2 s median, 12% worse than baseline. Full sweep next."):
+                 "Sample of 3 renders: 4.2 s median, 12% worse than baseline. Full sweep next.",
+                 "Regressed 12%: 4.2 s. We will revert and get back to you.",
+                 "Regressed 12%: 4.2 s. We will revert before we get back to you.",
+                 "Regressed 12%: 4.2 s. We will revert and fix the kernel.",
+                 "Regressed 12%: 4.2 s. We will revert, then rebuild.",
+                 "Pilot failed at 4.2 s. We will drop the flag and rebuild.",
+                 "Regressed 12%: 4.2 s. We will drop the batch size to 8 and see how it goes.",
+                 "Regressed 12%: 4.2 s; narrowing it down.", "Regressed 12%: 4.2 s. We will revert; digging into it."):
         assert ackwait.terminal(text) is False, text
     assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will revert."])
     for parts in (["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] Final numbers to come."],
