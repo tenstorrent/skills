@@ -1381,6 +1381,7 @@ def test_the_default_named_run_is_marked_as_the_command_no_project_chose(tmp_pat
     from ttp import testpick
     for cfg in (None, {}, {"delivery": {"checks": {}}}):
         assert getattr(testpick.named_run(["tests/a.py"], cfg), "default_cmd", False) is True, cfg
+    assert testpick.named_run(["tests/a.py"], {"checks": {"tests_cmd": "  "}}).default_cmd is True, "a blank one is unset"
     for cfg in ({"checks": {"tests_cmd": "env X=1 python3 -m pytest"}},
                 {"checks": {"tests_cmd": ["env", "X=1", "python3", "-m", "pytest"]}}):
         assert getattr(testpick.named_run(["tests/a.py"], cfg), "default_cmd", True) is False, cfg

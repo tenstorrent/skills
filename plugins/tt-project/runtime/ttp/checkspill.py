@@ -2556,8 +2556,8 @@ def env_off(off: str, cfg: dict, now: float | None = None) -> str:
     if tests:   # its checks env is ttp's, the same on every host: no host is named
         from . import testpick
         return ("the named tests' default command failed at import in the checks env it runs in, the same on "
-                "every spill host: an env problem of that command, not of a host or the change; every spill host "
-                f"is tried again once the checks config changes or in {ENV_RETRY_S // 60} min." + testpick.TESTS_HINT)
+                f"every spill host: an env problem of that command, not of a host or the change: {testpick.TESTS_FIX}; "
+                f"every spill host is tried again once the checks config changes or in {ENV_RETRY_S // 60} min")
     return (f"the checks failed at import on spill hosts {', '.join(dict.fromkeys(hit))}: one fault of the spill hosts' checks "
             f"env (checks.spill_wrap_cmd or the pinned checks env), not of a host or the change; every spill "
             f"host is tried again once the checks config changes or in {ENV_RETRY_S // 60} min")
@@ -2565,15 +2565,16 @@ def env_off(off: str, cfg: dict, now: float | None = None) -> str:
 
 def _env_marks(off: str, key: str, now: float) -> tuple[list[str], bool]:
     """The hosts OFF_ENV's value `off` records an env-config import failure on under checks-config key `key`
-    within ENV_RETRY_S, and whether any is the named tests' default command's own (TESTS_MARK)."""
-    hit, tests = [], False
+    within ENV_RETRY_S, and whether each is the named tests' default command's own (TESTS_MARK): one failure of
+    another check there is the spill env config's, told with its hosts."""
+    hit, own = [], []
     for h, _, why in (e.rpartition(":") for e in off.split(",") if e and e != "1"):
         bits = why.split(".") if why.startswith("env.") else []
         _, k, at = (bits + ["", "", ""])[:3]
         if k == key and at.isdigit() and now - int(at) <= ENV_RETRY_S:
             hit.append(h)
-            tests = tests or bits[3:] == [TESTS_MARK]
-    return hit, tests
+            own.append(bits[3:] == [TESTS_MARK])
+    return hit, bool(own) and all(own)
 
 
 def env_event(db, off: str, cfg: dict) -> bool:

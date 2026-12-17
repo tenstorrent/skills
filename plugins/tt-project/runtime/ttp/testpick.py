@@ -733,7 +733,8 @@ def _not_committed(top: Path, head: str, entries: list[str]) -> str:
 
 
 TESTS_CMD = "tests_cmd"   # checks.tests_cmd: the pytest command `ttp checks --tests` runs named tests with (named_run)
-TESTS_HINT = f" Or set checks.{TESTS_CMD} to the pytest command the named tests run with."
+TESTS_FIX = f"set checks.{TESTS_CMD} to the pytest command the named tests run with"
+TESTS_HINT = f" Or {TESTS_FIX}."
 
 
 def _pytest_host(own: list) -> str:
@@ -751,11 +752,11 @@ def named_run(entries: list[str], cfg: dict | None, host: str = ""):
     one a wrapper check's python3 resolves to. `host`: where the project's own pytest check runs, else the
     default host of its checks."""
     from . import push
-    set_cmd = ((cfg or {}).get("checks") or {}).get(TESTS_CMD) or ""
-    cmd = (shlex.join(map(str, set_cmd)) if isinstance(set_cmd, list) else str(set_cmd)).strip() or "python3 -m pytest"
-    c = push.Check(" ".join([cmd, *map(shlex.quote, entries)]))
+    cmd = ((cfg or {}).get("checks") or {}).get(TESTS_CMD) or ""
+    cmd = (shlex.join(map(str, cmd)) if isinstance(cmd, list) else str(cmd)).strip()
+    c = push.Check(" ".join([cmd or "python3 -m pytest", *map(shlex.quote, entries)]))
     c.targeted = c.named = True   # a part of the suite: never a verified-through marker
-    c.default_cmd = not set_cmd   # ttp's default command, not one the project chose: an import failure of it is its env's, never a host's
+    c.default_cmd = not cmd   # ttp's default command, not one the project chose: an import failure of it is its env's, never a host's
     c.scope = {"tests": len(entries), "of": len(entries)}   # priced as the targeted run it is (checklane.cost)
     c.host = host
     return c

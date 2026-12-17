@@ -5320,6 +5320,10 @@ def test_the_default_tests_commands_env_mark_names_the_command_not_a_host(tmp_pa
     why = checkspill.env_off(general, cfg)
     assert "check-host-c" in why and "checks.spill_wrap_cmd" in why and "tests_cmd" not in why, why
     assert checkspill.env_off(general, {"checks": {"x": 1}}) == "", "a changed checks config tries the hosts again"
+    mixed = checkspill.spill_off_add(checkspill.spill_off_add("", "check-host-e", False, cfg),
+                                     "check-host-f", False, cfg, tests_cmd=True)   # another check's import failure too
+    why = checkspill.env_off(mixed, cfg)
+    assert "check-host-e" in why and "checks.spill_wrap_cmd" in why, why
 
 
 def test_the_default_tests_commands_import_failure_charges_no_spill_host(env, tmp_path, monkeypatch):
