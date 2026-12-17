@@ -9399,7 +9399,7 @@ def test_ttp_checks_drops_an_extra_command_the_project_checks_already_run(env, t
     assert cli._extra_checks(["pytest", "-q"], scoped) == (["pytest -q"], [])
 
 
-def test_ttp_checks_writes_the_worktree_paths_of_an_extra_command_relative_to_the_checkout(tmp_path):
+def test_ttp_checks_writes_the_worktree_paths_of_an_extra_command_relative_to_the_checkout(tmp_path, monkeypatch):
     """A command after `--` naming the worktree by its absolute path (a shell's expanded $PWD), through a link
     too, runs with that path relative to the checkout it runs in ("." for the worktree itself), so it may spill
     (checkspill.host_path) and never imports from the worktree. A path under an untracked entry (a linked
@@ -9416,13 +9416,16 @@ def test_ttp_checks_writes_the_worktree_paths_of_an_extra_command_relative_to_th
     subprocess.run(g + ["add", "lib", "tests"], check=True)
     subprocess.run(g + ["commit", "-qm", "c"], check=True)
     (tmp_path / "link").symlink_to(top)
+    top = top.resolve()
     for t in (str(top), str(tmp_path / "link")):
+        monkeypatch.setenv("PWD", t)   # the shell's own spelling, through a link too
         for c, want in ((f"env PYTHONPATH={t} python3 -m pytest -q tests/a.py", "env PYTHONPATH=. python3 -m pytest -q tests/a.py"),
                         (f"PYTHONPATH={t}/lib/:/srv/x pytest {t}/tests", "PYTHONPATH=lib/:/srv/x pytest tests"),
-                        (f"sh -c 'cd {t}/ && make check'", "sh -c 'cd . && make check'"),
+                        (f"sh -c 'cd {t}/lib && PYTHONPATH={t} make check'", f"sh -c 'cd {t}/lib && PYTHONPATH={t} make check'"),
+                        (f"cd {t}; pytest", f"cd {t}; pytest"),
                         (f"{t}/.venv/bin/python -m pytest -q {t}/tests", f"{t}/.venv/bin/python -m pytest -q tests"),
                         (f'pytest "--rootdir={t}" {t}-old/x {tmp_path}/other', f'pytest "--rootdir=." {t}-old/x {tmp_path}/other')):
-            assert cli._extra_checks([c], [], "", t) == ([want], []), c
+            assert cli._extra_checks([c], [], "", str(top)) == ([want], []), c
     got = cli._extra_checks([f"env PYTHONPATH={top} python3 -m pytest -q tests/a.py"], [], "", str(top))[0][0]
     assert not checkspill.host_path(got), got
     assert cli._extra_checks([f"pytest {top}"], [], "", "") == ([f"pytest {top}"], []), "no worktree: as written"
