@@ -111,6 +111,8 @@ def test_a_coordinator_obligation_action_attaches_an_owner_or_drops_with_a_why_n
     p.db.update_task(done, status="done")
     with pytest.raises(ValueError, match="is done, so not attached"):
         peerreq.act(p.db, k1, [done], "")
+    with pytest.raises(ValueError, match="no task #"):
+        peerreq.act(p.db, k1, [10 ** 6], "")
     assert peerreq.is_open(p.db, k1)
 
 
@@ -124,6 +126,8 @@ def test_an_owner_lapse_raises_the_unowned_item_again_and_a_reply_does_not_act_o
     peerreq.sweep(p, p.config(), now + 10)
     p.db.update_task(t, status="cancelled")
     peerreq.sweep(p, p.config(), now + 20)          # owner gone: the clock restarts
+    with pytest.raises(ValueError, match="is cancelled, so not attached"):   # attached once, closed now: no owner
+        peerreq.act(p.db, key, [t], "")
     assert peerreq.sweep(p, p.config(), now + 20 + 1801) == [key]
     assert peerreq.sweep(p, p.config(), now + 20 + 1900) == []
     it = {"key": key, "chat": "all", "tasks": [], "kind": mustact.PEER_KIND}

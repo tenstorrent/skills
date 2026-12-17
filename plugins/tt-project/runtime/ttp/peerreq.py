@@ -120,7 +120,7 @@ def act(db, key: str, owners: list, why: str) -> str:
     attaches no owner and drops nothing fails: an acknowledgement closes nothing."""
     st = db.kv(KV) or {}
     rec = st[key]
-    keep, left = obligations.fit_owners(db, owners, None, rec["owners"]) if owners else ([], [])
+    keep, left = obligations.fit_owners(db, obligations._owners_known(db, owners), None) if owners else ([], [])
     notes = [f"{key}: {x}" for x in left]
     if keep:
         rec["owners"] = sorted({*rec["owners"], *keep})

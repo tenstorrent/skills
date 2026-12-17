@@ -2596,9 +2596,11 @@ receiving project at once.
 
 An addressed note another project sends (`ttp note --to <project>`) opens a request record
 (`peerreq.py`) when this project's daemon reads it. The daemon never rule-settles that note: a turn
-sees it. A daemon page, an outage hand-off, a reply to one of this project's notes and a note its
-sender marked information only (`ttp note --to <project> --fyi`) open none. Only addressed notes open
-requests; an unaddressed note stays digest data. The digest lists each open request on one line.
+sees it. A daemon page, an outage hand-off, a reply to one of this project's notes, a confirmation
+(`ttp note --confirms`) and a note its sender marked information only (`ttp note --to <project> --fyi`)
+open none. Only addressed notes open
+requests; an unaddressed note stays digest data. The digest lists the ten oldest open requests, one line each,
+and counts the rest.
 
 A request's owner is a task whose title or spec names its key (`peer-<id>`, in the event text), or one the
 coordinator attached with an `obligation` action naming the key and `owners`; a failed, cancelled or
@@ -2606,7 +2608,7 @@ superseded task owns nothing. While a request has no owner, the obligations tick
 `peer_request_unowned` must-act item in each `peer.request_owner_s` window (default 1800 s); while its
 owner shows no task change, one in each `peer.owner_stall_s` window (default 7200 s). An answer that
 leaves it so (a noop, a reply) settles only that window's item. An `obligation` action on the key that
-attaches no owner (only closed tasks named) and gives no `why` fails. A request closes only on a terminal
+attaches no owner (only closed or unknown tasks named) and gives no `why` fails. A request closes only on a terminal
 reply to the note (`ttp note --reply`), its owner task done, or the coordinator's `obligation` action
 with the key, no owners and a `why` (a drop). An interim acknowledgement never closes it. No new
 polling: the check runs inside the obligations tick.
