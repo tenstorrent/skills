@@ -9,6 +9,7 @@ its result.json stub; each deletion lands in state/state-prune.jsonl. Nothing ou
 touched, and never state/archive or state/worktrees."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from . import unstarted
 from .db import OPEN_TASKS, TERMINAL_TASK_STATES
 from .detach import QUEUE
 from .project import durable_append
-from .worktree import LEFTOVERS_DIR
+from .worktree import LEFTOVERS_DIR, PRIVATE_FILE_MODE
 
 KEEP_NEWEST, KEEP_DAYS, DAY = 200, 14, 86400.0
 MANIFEST = "state-prune.jsonl"
@@ -184,6 +185,24 @@ def apply(p, rows: list[dict], dry_run: bool = False, now: float | None = None) 
     state/state-prune.jsonl; in a dry run nothing is written. Returns what it did, per row."""
     now = time.time() if now is None else now
     out = []
+    fd = None
+    if not dry_run and rows:                              # the lock worktree.sweep holds while it moves leftovers into a run
+        p.state.mkdir(parents=True, exist_ok=True)
+        fd = os.open(p.state / "prune.lock", os.O_RDWR | os.O_CREAT, PRIVATE_FILE_MODE)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return ["a worktree prune holds state/prune.lock; nothing pruned"]
+    try:
+        _apply_rows(p, rows, dry_run, now, out)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    return out
+
+
+def _apply_rows(p, rows, dry_run, now, out) -> None:
     for row in rows:
         folder = Path(row["path"])
         if not dry_run:
@@ -205,4 +224,3 @@ def apply(p, rows: list[dict], dry_run: bool = False, now: float | None = None) 
                 {"ts": round(now, 3), **row, "reason": "beyond keep_newest and keep_days"}) + "\n")
         out.append(f"{row['kind']} {row['path']}: {row['bytes'] / 1e9:.2f} GB in {row['files']} file(s)"
                    + (" would go" if dry_run else " pruned"))
-    return out

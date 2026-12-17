@@ -109,6 +109,24 @@ def test_a_dry_run_changes_nothing_and_reports_bytes_then_a_real_prune_stubs_and
     assert len(lines) == 1 and set(json.loads(lines[0])) >= {"ts", "path", "bytes", "files", "reason"}
 
 
+def test_nothing_is_pruned_while_a_worktree_prune_holds_the_prune_lock(env, tmp_path):
+    import fcntl
+    from ttp import stateprune
+    p = _sp_project(tmp_path)
+    d = _sp_run(p, 9, p.db.add_task("done", "s", status="done"), age_d=20, files=("result.json", "big.bin"))
+    rows = stateprune.plan(p, {"state_keep_newest": 0, "state_keep_days": 14})["prune"]
+    p.state.mkdir(parents=True, exist_ok=True)
+    fd = os.open(p.state / "prune.lock", os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        assert "prune.lock" in stateprune.apply(p, rows)[0]
+        assert (d / "big.bin").exists() and not (p.state / "state-prune.jsonl").exists()
+    finally:
+        os.close(fd)
+    stateprune.apply(p, rows)
+    assert not (d / "big.bin").exists()
+
+
 def test_a_folder_a_queued_job_or_open_task_names_is_kept(env, tmp_path):
     from ttp import stateprune
     p = _sp_project(tmp_path)
