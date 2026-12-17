@@ -9159,7 +9159,8 @@ def _checks_cancel(target: str, why: str | None) -> int:
         return 3
     code = _detach_stop_checks(run_dir / CHECKS_RC, why.strip(), "ttp checks --cancel")
     if code == 0 and not (run_dir / CHECKS_RC).exists() and not _checks_elsewhere(info) and not _checks_alive(info):
-        ok, by = jobstop.may_stop(p, run_dir / CHECKS_RC, os.environ.get("TTP_TASK"), os.environ.get("TTP_RUN_ID"))
+        ok, by = jobstop.may_stop(p, run_dir / CHECKS_RC, os.environ.get("TTP_TASK"), os.environ.get("TTP_RUN_ID"),
+                                  why.strip(), os.environ.get("TTP_PROJECT"), coordtools.coordinator_run())
         if ok:
             _checks_drop(run_dir, jobstop.stop_why(by, why, "ttp checks --cancel"), status="cancelled")
     return code

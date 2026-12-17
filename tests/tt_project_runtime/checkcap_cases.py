@@ -15339,12 +15339,13 @@ def test_overlapping_checks_lead_their_output_lines_with_their_command(tmp_path,
 
 
 
-@pytest.mark.parametrize("same_head", [True, False])
+@pytest.mark.parametrize("same_head", ["same", "moved", "gone", "no head"])
 def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, tmp_path, monkeypatch,
                                                                          capsys, same_head):
     """A worker run that ended while its checks run (they hold the host's checks slot and test workers)
     never holds the test-worker budget against its own task's next run: on the same head they stay for
-    the next run to adopt their result; on a head the worktree moved past they are stopped in one tick."""
+    the next run to adopt their result; on a head the worktree moved past (or a tree nothing can read)
+    they are stopped in one tick."""
     from ttp.daemon import Daemon
     from ttp.runner import proc_start
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
@@ -15353,20 +15354,23 @@ def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, t
     d = p.runs / "checks-bounced"
     d.mkdir(parents=True)
     head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    if not same_head:   # the task's worktree moved on: the checks' head is no longer its tip
+    if same_head == "moved":   # the task's worktree moved on: the checks' head is no longer its tip
         (repo / "b.txt").write_text("b\n")
         subprocess.run([*git, "add", "b.txt"], check=True)
         subprocess.run([*git, "commit", "-qm", "b"], check=True)
     proc = subprocess.Popen(["sleep", "300"], start_new_session=True,
                             env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)})
-    (d / "checks.pid").write_text(json.dumps({"pid": proc.pid, "started": proc_start(proc.pid),
-                                              "ts": time.time(), "head": head, "worktree": str(repo)}))
+    worktree = str(repo / "gone") if same_head == "gone" else str(repo)
+    record = {"pid": proc.pid, "started": proc_start(proc.pid), "ts": time.time(), "worktree": worktree}
+    if same_head != "no head":   # no head recorded: whether the checks still serve the task is unknown
+        record["head"] = head
+    (d / "checks.pid").write_text(json.dumps(record))
     for status in ("ok", "running"):   # the ended run, then the task's next run
         p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
                (tid, "worker", "fake", time.time(), status, str(d if status == "ok" else tmp_path / "next")))
     try:
         Daemon(p.base).reap_waiting_checks(every_s=0)
-        if same_head:
+        if same_head in ("same", "no head"):
             assert proc.poll() is None, "the same head's running checks were stopped"
             Daemon(p.base).reap_waiting_checks(every_s=0)   # the second tick leaves them too
             assert proc.poll() is None
@@ -15374,7 +15378,8 @@ def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, t
             assert proc.wait(timeout=20) == -signal.SIGTERM, "the checks of a head the task moved past run on"
             from ttp import jobstop
             ev = p.db.one("SELECT text FROM events WHERE kind=? AND task=?", (jobstop.EVENT, tid))
-            assert ev and "stopped the detached checks" in ev["text"] and "no longer the tree" in ev["text"], ev
+            why = {"moved": "no longer the tree", "gone": "the tree they check is gone"}[same_head]
+            assert ev and "stopped the detached checks" in ev["text"] and why in ev["text"], ev
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
