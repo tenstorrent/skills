@@ -87,7 +87,7 @@ def unneeded(p, cfg: dict, tid: int, lock: str, r: dict, path: Path) -> str:
         return ""
     if lock not in {locks.canonical(cfg, x) for x in _exclusive(t)}:
         return "the task no longer holds it exclusively"
-    if t["status"] != "queued" and not live and not jobstop.task_live_jobs(p, tid):
+    if t["status"] != "queued" and not live and not jobstop.task_job_count(p, tid):
         return _ended_why(t)
     return ""
 

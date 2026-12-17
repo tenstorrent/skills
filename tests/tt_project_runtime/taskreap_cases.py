@@ -124,7 +124,7 @@ def test_taskreap_keeps_a_reservation_its_open_task_still_needs(env, case, monke
         ["exclusive:board" if case in ("queued", "running", "detached job") else "resource:board"]))
     if case == "detached job":
         p.db.update_task(tid, status="blocked")
-        monkeypatch.setattr(jobstop, "task_live_jobs", lambda p, task: [Path("job.rc")] if task == tid else [])
+        monkeypatch.setattr(jobstop, "task_job_count", lambda p, task: int(task == tid))
     run = None
     if case in ("running", "own run waits"):
         p.db.update_task(tid, status="running")
