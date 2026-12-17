@@ -1748,7 +1748,7 @@ def test_ack_wait_terminal_waits_past_a_decision_that_promises_more_work_or_anot
 def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_labelled_plan(env, monkeypatch, capsys):
     """A reply opening "Terminal reply to request <id>:" is the sender's final answer, with no done word and
     evidence words ("still", "not started") in it or not; a label whose answer is a plan, a placeholder or a status
-    line waits, and a bare "Root cause:" is no label."""
+    line waits. A reply opening "Root cause:" with a finding is terminal too."""
     from ttp import ackwait, cli, upstream
     from ttp.project import register
     p = make(env)
@@ -1774,7 +1774,8 @@ def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_lab
     assert "replied: note " + upstream.note_id(p.name, answer) in capsys.readouterr().out
     for text in ("Final answer: will follow tomorrow.", "Final answer: still running the last seed.",
                  "Terminal reply: the rerun is queued.", "Final answer:", "Final result: pending",
-                 "Its terminal result comes on this thread.", "Root cause: a stuck memory training on one chip.",
+                 "Its terminal result comes on this thread.", "Root cause: TBD.", "Final reply: ok",
+                 "Final answer: need more data", "Diagnosis: probably the cache; we will confirm it.",
                  "Final diagnosis: TBD.", "Final answer: under investigation.", "Terminal reply: status: accepted.",
                  "Final answer: the chip?"):
         assert not ackwait.terminal(text), text
@@ -1782,6 +1783,7 @@ def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_lab
     # the label decides before a status line, and a later promise past its first sentence does not reopen it
     for text in ("Final answer: the chip, not the code.", "Terminal reply to task #7: the recipe. Result: worse.",
                  "Final diagnosis: a stuck memory training on one chip, not a software fault.",
+                 "Root cause: a stuck memory training on one chip; final result: not a software fault.",
                  "Terminal reply: done. A fix follows next week."):
         assert ackwait.terminal(text), text
         assert ackwait.packet_terminal([f"[reply to note {fp}] [1/2] {text}", "[2/2] x"]), text

@@ -93,14 +93,15 @@ _VERDICT_RE = re.compile(rf"\b(?:{_FINAL}|failed|(?-i:FAIL(?:ED)?)|worse|regress
 # a verdict only as a rule or a condition: "the run fails if", "no check may fail"
 _RULE_RE = re.compile(r"\b(?:may|must|should|shall|would|could)\b", re.I)
 _FINAL_RE = re.compile(rf"\b{_FINAL}\b", re.I)
-# A reply that opens by naming itself the terminal or final answer ("Terminal reply to request <id>: ..."), as a
-# producer sends its finished answer: a label of the whole reply, which decides before a later status line. A bare
-# "Root cause:" or "Diagnosis:" is no label (it may head "TBD"), and "Final result:" is read by _FINAL_RE's and the
-# status line's rules. A placeholder answer ("Final answer: TBD") is none.
-_LABEL_RE = re.compile(r"(?:terminal|final) (?:reply|answer|diagnosis)(?: (?:to|for|on) (?:the |your |this )?"
-                       r"(?:request|note|question|task)(?: #?[\w-]+)?)?\s*:", re.I)
+# A reply that opens by naming itself the terminal or final answer ("Terminal reply to request <id>: ...") or its
+# diagnosis ("Root cause: ..."), as a producer sends its finished answer: a label of the whole reply, which decides
+# before a later status line. "Final result:" is read by _FINAL_RE's and the status line's rules. An answer that is a
+# placeholder ("Root cause: TBD"), a bare acknowledgement ("Final reply: ok") or an open status is none.
+_LABEL_RE = re.compile(r"(?:(?:terminal|final) (?:reply|answer|diagnosis)(?: (?:to|for|on) (?:the |your |this )?"
+                       r"(?:request|note|question|task)(?: #?[\w-]+)?)?|root cause|diagnosis)\s*:", re.I)
 _PLACEHOLDER_RE = re.compile(r"\b(?:tb[ad]|to be (?:determined|decided|confirmed)|under (?:investigation|review)|"
-                             r"unclear|unknown)\b|\?", re.I)
+                             r"unclear|unknown|needs? more)\b|\?|^\W*(?:ok(?:ay)?|thanks|thank you|got it)\W*$", re.I)
+_OPEN_STATUS = re.compile(r"^(?:accepted|open|new|waiting|running|active|in[_ ]progress|todo)\b", re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
                          r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
@@ -281,14 +282,14 @@ def _reports_result(text: str) -> bool:
 
 def _answers_by_label(text: str) -> bool:
     """Whether reply `text` (the sender's own words) opens with a terminal label (_LABEL_RE), after any reply mark
-    and part tag, whose first sentence answers: no status line (that decides), placeholder or word saying more is
-    to come ("Final answer: will follow" waits). Evidence words in later sentences ("not started") do not count."""
+    and part tag, whose first sentence answers: no open status line ("status: accepted"), placeholder or word saying
+    more is to come ("Final answer: will follow" waits). Evidence words in later sentences ("not started") do not count."""
     from .plainreply import first_sentence
     text = _PART_RE.sub("", _REPLY_MARK_RE.sub("", text), 1).lstrip()
     m = _LABEL_RE.match(text)
     said = m and first_sentence(text[m.end():])
-    return bool(said) and not any(r.search(said) for r in (_STATUS_RE, _PLACEHOLDER_RE, _PENDING_RE, _TO_COME_RE,
-                                                             _PARTIAL_RE))
+    return bool(said) and not any(_OPEN_STATUS.match(m.group(1).strip()) for m in _STATUS_RE.finditer(said)) \
+        and not any(r.search(said) for r in (_PLACEHOLDER_RE, _PENDING_RE, _TO_COME_RE, _PARTIAL_RE))
 
 
 def _gives(clause: str) -> bool:
