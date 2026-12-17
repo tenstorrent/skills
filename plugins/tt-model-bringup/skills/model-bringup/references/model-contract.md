@@ -163,4 +163,6 @@ access and must also exclude copies of restricted sources from those inputs. Do 
 privileged container. The runner checks that it is in a container, rejects visible forbidden
 paths and checks reachable Git history. Those checks supplement the container's mount policy.
 An output tree strictly inside a forbidden parent is supported when its ancestors expose only
-the current run's output. Dry runs can still plan a restricted run outside the container.
+the current run's output. In restricted runs, the runner checks the entire write tree and
+accepts directories and regular files. Dry runs can still plan a restricted run outside the
+container.
