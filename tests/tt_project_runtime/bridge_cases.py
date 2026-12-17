@@ -3974,6 +3974,39 @@ def test_a_machine_hold_tears_down_refuses_and_hands_back_only_that_boxs_bridge(
     assert bridge.hold_pass(cfg, "linux") == [], "handed back once"
 
 
+def test_bridge_setup_installs_the_relay_copy_and_starts_one_service_per_session(tmp_path, monkeypatch):
+    """setup() through its own door: it writes the box's block over ssh, starts one service per session
+    (_start_service: the agent's and the gh-pull loop's) and installs the relay copy the session's
+    service argv names, readable by this account only."""
+    # cells: setup-entry, setup-relay-copy
+    import stat
+    import subprocess
+    from pathlib import Path
+    from ttp import bridge, bridge_watch, hoststate
+    monkeypatch.setattr(bridge, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(bridge, "RELAY", tmp_path / "bridge_relay.py")
+    monkeypatch.setattr(hoststate, "unit_dir", lambda: tmp_path / "units")
+    monkeypatch.setattr(bridge_watch, "install", lambda platform=None: "installed")
+    ran = {"box": [], "run": []}
+    monkeypatch.setattr(bridge, "_run_box", lambda b, script, timeout=40, inp=None:
+                        ran["box"].append(b) or subprocess.CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr(bridge, "_run", lambda argv, timeout=60, inp=None:
+                        ran["run"].append(" ".join(argv)) or subprocess.CompletedProcess(argv, 0, "", ""))
+    cfg = bridge.parse({"boxes": {"box-1": {"login": {"agent": "~/agents/login.sock"}, "gh_pull": True,
+                                   "agents": {"auto": {"agent": "env", "forward": [
+                                       {"name": "build-a", "target": "build-a.example.com", "port": 2301}]}}}}})
+    out = bridge.setup(cfg, ["box-1"], "linux")
+    assert out == ["box-1: block written (new config)", "box-1 auto: systemd user unit started",
+                   "box-1 gh-pull: systemd user unit started", "self-heal watch: installed"], out
+    assert bridge.RELAY.read_bytes() == Path(bridge.__file__).with_name("bridge_relay.py").read_bytes()
+    assert stat.S_IMODE(bridge.RELAY.stat().st_mode) == 0o600   # RELAY_MODE: this account reads it only
+    auto = (tmp_path / "units" / "com.tt-project.bridge.box-1.auto.service").read_text()
+    assert str(bridge.RELAY) in auto, "the session service runs the installed relay copy"
+    assert "gh-pull" in (tmp_path / "units" / "com.tt-project.bridge.box-1.gh-pull.service").read_text()
+    assert ran["box"] == ["box-1", "box-1"], ran["box"]   # the block write: one read, one write, over ssh
+    assert all("systemctl" in c for c in ran["run"]) and len(ran["run"]) == 6, ran["run"]
+
+
 def test_bridge_status_flags_a_gh_pull_loop_that_keeps_restarting(tmp_path, monkeypatch):
     """Each start of `ttp bridge gh-pull --loop` is recorded; status (the bridge heal check) fails with a
     CRASH LOOP line once it started CRASH_STARTS times within CRASH_WINDOW_S with no round finished, though its service file is there."""
