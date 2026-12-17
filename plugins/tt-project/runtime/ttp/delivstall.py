@@ -1,0 +1,112 @@
+"""Per-deliverable stall clock for open orders and promises (obligations.check calls check() per item).
+
+An order's owner can keep running other work while the order itself gets nothing, so no run of the
+owner counts here, nor daemon activity, a note, a chat reply or an alert about the item. Once an order
+started (a promise: once made), its clock runs from its last evidence for this key: an owner's `ttp
+obligation progress <key>` or milestone receipt, or the end of a hold that covered an owner (an open
+user ask, a recorded outage, a model-free wait: obligations._ask_clocks and _sleep_clocks). While an
+owner is so covered, nothing is raised. Past `coordinator.deliverable_clock_h` (default
+obligations.CLOCK_S) one high must-act `deliverable_stalled` event per episode; new evidence ends the
+episode and retires its event, and only a later stall opens the next one.
+"""
+from __future__ import annotations
+
+import math
+
+KIND = "deliverable_stalled"
+HOLDS = ("ask", "outage", "sleep")
+
+
+def clock_s(cfg) -> float:
+    from .obligations import CLOCK_S
+    try:
+        v = float(((cfg or {}).get("coordinator") or {}).get("deliverable_clock_h")) * 3600
+    except (TypeError, ValueError):
+        return CLOCK_S
+    return v if math.isfinite(v) and v > 0 else CLOCK_S
+
+
+def adopt(p, st: dict, now: float) -> bool:
+    """Make each open order's or promise's tasks that are still open its owners (obligations._attach): they
+    get the owner note and can file evidence and holds for its key. Returns whether a record changed."""
+    from .obligations import CLOSED, _attach, _open
+    changed = False
+    for o in st["items"].values():
+        pr = o.get("promise") or {}
+        if pr and not pr.get("claim") and _open(o):
+            tids = [t for t in pr.get("tasks") or [] if str(t) not in o["owners"]
+                    and (row := p.db.task(int(t))) and row["status"] not in CLOSED]
+            changed = bool(tids and _attach(p, o, tids, now, automatic=True)) or changed
+    return changed
+
+
+def start(o: dict) -> float | None:
+    """When the clock of open order or promise `o` starts: an order's first owner run, a promise's record
+    time; None for a claim, an unstarted order or one with no owner to file evidence."""
+    pr = o.get("promise") or {}
+    if not pr or pr.get("claim") or not o["owners"]:
+        return None
+    return pr.get("started") if pr.get("order") is not None else float(o["created"])
+
+
+def last_evidence(o: dict, since: float) -> tuple[float, str]:
+    """(when, what) of the newest evidence for `o`'s key, never before `since`."""
+    at, what = since, "started, nothing filed since"
+    for tid, own in o["owners"].items():
+        ev = max(own.get("evidence") or [], key=lambda e: e["at"], default=None)
+        for t, text in ((own.get("progress"), f"#{tid}: {ev['text'] if ev else 'progress'}"),
+                        *((own.get(f"{h}_end"), f"#{tid}'s {h} hold ended") for h in HOLDS)):
+            if t is not None and float(t) > at:
+                at, what = float(t), text
+    return at, what
+
+
+def held(o: dict, cover: dict[str, tuple]) -> str | None:
+    """The first owner held by an open ask, a recorded outage or a model-free wait, as '#<id> (<hold>)'."""
+    for tid, own in sorted(o["owners"].items(), key=lambda kv: int(kv[0])):
+        c = cover.get(tid)
+        if c and c[0] in ("ask", "outage", "asleep"):
+            return f"#{tid} ({c[0]} {c[1]})"
+        if (h := next((h for h in HOLDS if own.get(h) is not None), None)):
+            return f"#{tid} ({h})"
+    return None
+
+
+def check(p, o: dict, cover: dict[str, tuple], now: float, cfg, raised: list[str]) -> bool:
+    """Raise or end `o`'s stall episode. Returns whether `o` changed."""
+    from .obligations import _must_act_data, _open, _raise, _retire, _order_line
+    since = start(o) if _open(o) else None
+    if since is None:
+        return False
+    at, what = last_evidence(o, float(since))
+    stall = o.get("stall") or {}
+    fp = f"obligation:{o['id']}:stall:{stall.get('episode', 0)}"
+    if stall.get("at") is not None and at > stall["at"]:
+        o["stall"] = {"episode": stall["episode"], "at": None}
+        _retire(p.db, now, "new evidence", fp)
+        return True
+    if stall.get("at") is not None or now - at < clock_s(cfg) or held(o, cover):
+        return False
+    o["stall"] = {"episode": stall.get("episode", 0) + 1, "at": at}
+    fp = f"obligation:{o['id']}:stall:{o['stall']['episode']}"
+    ids = sorted(int(t) for t in o["owners"])
+    status = {str(t["id"]): t["status"] for t in
+              p.db.q(f"SELECT id, status FROM tasks WHERE id IN ({','.join('?' * len(ids))})", ids)}
+    owners = ", ".join(f"#{t} ({status.get(str(t), 'gone')})" for t in ids)
+    text = ((_order_line(o) if o["promise"].get("order") is not None else f"Promise {o['id']}: {o['text']}")
+            + f"\nNo evidence for {o['id']} in {(now - at) / 3600:.1f} h (last: {what}); owners {owners}. "
+              f"Their other work does not count. Have an owner record what it made "
+              f"(`ttp obligation progress {o['id']} \"<commit, file or URL>\"`), wake or start the task that "
+              f"produces it, or tell the user in that chat why it waits and until when.")
+    if _raise(p.db, now, fp, KIND, text, ids[0], _must_act_data(o)):
+        raised.append(fp)
+    return True
+
+
+def digest(o: dict, now: float) -> str:
+    """'; last evidence <h> h ago: <what>' for a started order or promise, else ''."""
+    since = start(o)
+    if since is None:
+        return ""
+    at, what = last_evidence(o, float(since))
+    return f"; last evidence {(now - at) / 3600:.1f} h ago: {what[:120]}"

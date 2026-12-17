@@ -107,6 +107,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import delivstall
+
 KV = "obligations"            # kv: {"next": n, "items": {id: record}, "runs": {run id: lines filed}}
 RUN_FILE = "obligations.jsonl"
 REFUSED_FILE = "obligations.refused"   # in a run folder: a key per record refused for good (file_runs)
@@ -1453,8 +1455,9 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
     with db.tx():
         st = _load(db)
         changed = bool(_attach_carriers(p, st, now))   # a chain carrying an owner's work on owns it too
-        cover = _owner_cover(db, [o for o in st["items"].values() if _open(o) and not o.get("promise")],
-                             now, cfg, set(live))
+        changed = delivstall.adopt(p, st, now) or changed
+        clocked = {k: o for k, o in st["items"].items() if _open(o) and (not o.get("promise") or delivstall.start(o))}
+        cover = _owner_cover(db, list(clocked.values()), now, cfg, set(live))
         from .stalegates import outage_owners
         cover |= {t: ("outage", m) for t, m in outage_owners(db, cfg, now).items() if t not in cover}
         for o in st["items"].values():
@@ -1466,9 +1469,10 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
             changed = _check_promise(p, o, st, now, raised) or changed
             kept, job_changed = _job_progress(o, jobs)
             changed = job_changed or changed
-            if _open(o) and not o.get("promise"):
+            if o["id"] in clocked:
                 changed = _ask_clocks(o, cover, now) | _ask_clocks(o, cover, now, "outage") | changed   # both run
                 changed = _sleep_clocks(o, cover, now) or changed
+            changed = delivstall.check(p, o, cover, now, cfg, raised) or changed
             late = [x for x in overdue(o, now, cover) if x[0] not in kept]   # a live job of its own still producing
             late_ids = [t for t, _ in late]
             covered = [t for t in o.get("covered") or [] if t in late_ids]   # an owner back on time leaves it
@@ -2242,7 +2246,7 @@ def promise_lines(db, now: float | None = None, where=None, sender: str = "") ->
     out = [f"## Promises made in chat: {len(rows)} open" + (f", {late} OVERDUE" if late else "")
            + " (send each deliverable in its chat; an honest update waits for its digest; close with `obligation` key + evidence)"]
     out += [f"- {o['id']} {o['text'][:200]} [{_promise_state(o, now, where)}"
-            + _measured_finish(db, o, now, where) + _peer_hold(sender, o, now, where) + "]"
+            + delivstall.digest(o, now) + _measured_finish(db, o, now, where) + _peer_hold(sender, o, now, where) + "]"
             for o in rows]
     return out
 
@@ -2563,7 +2567,8 @@ CLAIM_KIND = "claim_failed"
 # gate and the failed review or row), after waiting.landed_wait_dead_s; it is retired once a path appears.
 LANDING_STUCK_KIND = "order_landing_stuck"
 PROMISE_SLACK_KIND = "promise_slack"   # a promise far beyond its work, before its owner starts (_check_promise_slack)
-MUST_ACT_KINDS = (PROMISE_KIND, ORDER_LATE_KIND, ORDER_KIND, CLAIM_KIND, LANDING_STUCK_KIND, PROMISE_SLACK_KIND)
+MUST_ACT_KINDS = (PROMISE_KIND, ORDER_LATE_KIND, ORDER_KIND, CLAIM_KIND, LANDING_STUCK_KIND, PROMISE_SLACK_KIND,
+                  delivstall.KIND)
 ORDER_CLASSES = ("read", "change", "device")
 ORDER_START_S = 1800          # an order with no start_by: its owner's run starts within this after its reference time (_order_ts)
 # Words asking for it the same day: an order given no due is due by the end of the message's home-zone day

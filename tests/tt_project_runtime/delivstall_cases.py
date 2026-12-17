@@ -1,0 +1,110 @@
+# Per-deliverable stall clock tests (ttp/delivstall.py) of tests/test_tt_project_runtime.py, which runs this
+# file in its own namespace (see _include_cases there): helpers come from that file and obligations_cases.py.
+from __future__ import annotations
+
+
+def _started_order(env, monkeypatch, text="build the deliverable", tid=None, mid=None):
+    """An order owned by a task whose run started a minute after it; returns (p, now, tid, oid, stalls, check)."""
+    from ttp import delivstall, obligations as ob
+    p, d, now, tid0, check, mid0, raised = _order_setup(env, monkeypatch)
+    tid = tid0 if tid is None else tid
+    oid = ob.add_order(p, text, mid0 if mid is None else mid, [tid], due=now + 24 * 3600,
+                       action_class="change", now=now).split()[1]
+    p.db.x("INSERT INTO runs(task, role, started, status) VALUES(?,?,?,?)", (tid, "worker", now + 60, "running"))
+    return p, now, tid, oid, lambda: raised((delivstall.KIND,)), check
+
+
+def test_a_started_order_with_no_evidence_raises_one_stall_while_its_owner_works_on_other_things(env, monkeypatch):
+    """The owner keeps running (other runs, other work) for 3 h but files nothing for this order: one
+    deliverable_stalled must-act event, never repeated by later ticks; evidence ends the episode and
+    retires it, and only a later stall opens episode 2."""
+    import json
+    from ttp import obligations as ob
+    p, now, tid, oid, stalls, check = _started_order(env, monkeypatch)
+    check(now + 600)
+    for h in (1, 1.5):   # other runs of the owner are not evidence for this key
+        p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?,?,?,?,?)",
+               (tid, "worker", now + h * 3600, now + h * 3600 + 60, "done"))
+    check(now + 1.9 * 3600)
+    assert stalls() == []
+    for h in (2.1, 2.5, 3):
+        check(now + h * 3600)
+    evs = stalls()
+    assert [e["fingerprint"] for e in evs] == [f"obligation:{oid}:stall:1"]
+    assert json.loads(evs[0]["data"])["must_act"]["key"] == oid and evs[0]["task"] == tid
+    assert oid in evs[0]["text"] and f"#{tid} (" in evs[0]["text"] and "started, nothing filed" in evs[0]["text"]
+    assert f"ttp obligation progress {oid}" in evs[0]["text"]
+    ob.record(p, oid, "progress", "commit abc123", tid, now=now + 3.2 * 3600)
+    check(now + 3.3 * 3600)
+    assert [e["status"] for e in stalls()] == ["handled"], "new evidence ends the episode"
+    check(now + 5.1 * 3600)
+    assert len(stalls()) == 1
+    check(now + 5.3 * 3600)
+    assert [e["fingerprint"] for e in stalls()][-1] == f"obligation:{oid}:stall:2"
+    assert "commit abc123" in stalls()[-1]["text"]
+
+
+def test_an_unstarted_order_has_no_stall_clock(env, monkeypatch):
+    from ttp import delivstall, obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    ob.add_order(p, "build it", mid, [tid], due=now + 24 * 3600, action_class="change", now=now)
+    check(now + 4 * 3600)
+    assert raised((delivstall.KIND,)) == [] and raised((ob.ORDER_LATE_KIND,)) != []
+
+
+def test_a_second_order_of_the_same_owner_with_fresh_evidence_stays_quiet_while_the_first_is_stale(env, monkeypatch):
+    from ttp import obligations as ob
+    p, now, tid, oid, stalls, check = _started_order(env, monkeypatch)
+    mid2 = p.db.post("in", "also write the report", chat="c1")
+    p.db.x("UPDATE messages SET ts=? WHERE id=?", (now, mid2))
+    oid2 = ob.add_order(p, "write the report", mid2, [tid], due=now + 24 * 3600, action_class="change",
+                        now=now).split()[1]
+    check(now + 600)
+    for h in (1, 2, 3):
+        ob.record(p, oid2, "progress", f"report draft {h}", tid, now=now + h * 3600)
+    check(now + 3 * 3600 + 60)
+    assert [e["fingerprint"] for e in stalls()] == [f"obligation:{oid}:stall:1"]
+    assert f"last evidence 0.0 h ago: #{tid}: report draft 3" in "\n".join(ob.promise_lines(p.db, now + 3 * 3600 + 60))
+
+
+def test_an_order_owner_on_an_open_ask_is_covered_and_its_clock_restarts_when_the_ask_ends(env, monkeypatch):
+    import json
+    p, now, tid, oid, stalls, check = _started_order(env, monkeypatch)
+    check(now + 600)
+    aid = _ob_ask(p, now + 900)
+    p.db.update_task(tid, status="blocked", labels=json.dumps([f"waits:ask:{aid}"]))
+    for h in (1, 3, 5):
+        check(now + h * 3600)
+    assert stalls() == []
+    p.db.x("UPDATE messages SET handled=1 WHERE id=?", (aid,))
+    p.db.update_task(tid, status="queued")
+    check(now + 5 * 3600 + 300)
+    check(now + 7 * 3600 + 200)
+    assert stalls() == [], "the clock restarted when the ask ended"
+    check(now + 7 * 3600 + 400)
+    assert len(stalls()) == 1 and "ask hold ended" in stalls()[0]["text"]
+
+
+def test_an_order_owner_asleep_on_a_model_free_wait_is_shown_held_not_stalled(env, monkeypatch):
+    from ttp import startgate
+    p, now, tid, oid, stalls, check = _started_order(env, monkeypatch)
+    check(now + 600)
+    _ob_sleep(p, tid, now, "start_when")
+    startgate.record(p.db, tid, "test -e /nonexistent/quota-reset", 1, "not yet", now + 700)
+    for h in (2.1, 3, 4):
+        check(now + h * 3600)
+    assert stalls() == []
+
+
+def test_the_deliverable_clock_follows_its_config_key_and_starts_no_thread(env, monkeypatch):
+    import threading
+    from ttp import delivstall
+    assert delivstall.clock_s({"coordinator": {"deliverable_clock_h": 0.5}}) == 1800
+    assert delivstall.clock_s({"coordinator": {"deliverable_clock_h": "x"}}) == delivstall.clock_s({}) == 7200
+    p, now, tid, oid, stalls, check = _started_order(env, monkeypatch)
+    from ttp import obligations as ob
+    cfg = {"coordinator": {"deliverable_clock_h": 1}}
+    threads = threading.active_count()
+    ob.check(p, now + 600, cfg)
+    ob.check(p, now + 1.2 * 3600, cfg)
+    assert len(stalls()) == 1 and threading.active_count() == threads

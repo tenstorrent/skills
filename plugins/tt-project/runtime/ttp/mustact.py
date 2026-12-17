@@ -22,7 +22,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import obligations, replan
+from . import delivstall, obligations, replan
 from .util import as_int
 
 REWAKE_KIND = "must_act_rewake"
@@ -43,6 +43,7 @@ LATE = {obligations.PROMISE_KIND: "promise overdue", obligations.ORDER_KIND: "or
         obligations.ORDER_LATE_KIND: "order not started", obligations.CLAIM_KIND: "claim does not hold",
         obligations.LANDING_STUCK_KIND: "stuck behind a landing nothing can make",
         obligations.PROMISE_SLACK_KIND: "promise far beyond its work",
+        delivstall.KIND: "no evidence for an open order or promise within its clock",
         QUEUE_KIND: "queue wait", URGENT_MSG_KIND: "urgent message unanswered",
         MISSING_KIND: "guard refused a user-ordered step",
         STALE_GATE_KIND: "stuck behind a gate that no longer blocks",

@@ -883,7 +883,7 @@ EXTRA_KEYS = {
     # routine: routine wakes on the chat model (coordroute.py): {"mode" off|shadow|on, "provider", "model",
     # "effort", "heartbeat_h", "max_turns", "recent_actions"}; mode is the user's alone (coordinator.NEEDS_USER).
     "coordinator": {"routine", "lead_base_gap_s", "lead_max_gap_s", "lead_list_max", "charter_max_chars", "session", "status_footer", "agent_orders_as_user", "owner_identities", "max_review_tasks_per_day", "charter_approval_days", "approval_lookback_days", "reask_window_days", "blocker_sweep_h", "blocker_sweep_min_gap_h",
-                    "blocker_sweep_recheck_skip_h", "review_backlog_h", "user_pause_marker", "promise_default_h", "mitigation_due_h", "course_check",
+                    "blocker_sweep_recheck_skip_h", "review_backlog_h", "user_pause_marker", "promise_default_h", "deliverable_clock_h", "mitigation_due_h", "course_check",
                     "progress_check", "probe_stall_dispose_h", "routine_defaults", "echo_paths", "drift",
                     "reply_terms", "reply_max_terms", "reply_soft_chars"},   # plain-reply check (plainreply.py)
     # hold_s: how long a worker's normal notify from a blocked, waiting, failed or needs_review run waits
