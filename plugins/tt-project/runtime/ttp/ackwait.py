@@ -98,7 +98,8 @@ _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under 
                          r"(?:results?|numbers?) (?:are |is )?expected|on it|got it|looking (?:at|into)|"
                          r"taking (?:this|it)|preliminary|initial|first (?:numbers|results)|"
                          r"(?:debugg|bisect|tun|narrow|digg)ing|understood|agreed|makes sense|pass bar|threshold|"
-                         r"criteri\w*|overnight|kicked off|\w+ next)\b|"
+                         r"criteri\w*|overnight|kicked off|\w+ next|(?:get(?:ting)?|circl\w*) back|"
+                         r"follow(?:ing)? up)\b|"
                          r"(?:\bnot|n['’]t) (?:yet )?(?:complete|done|finished)\b", re.I)
 _DECISION_RE = re.compile(r"\b(?:revert(?:s|ed|ing)?|roll(?:ed|ing)? (?:\w+ )?back|drop(?:ped|ping)?|"
                           r"abandon(?:ed|ing)?|adopt(?:ed|ing)?|close[ds]?|"
@@ -107,7 +108,7 @@ _DECISION_RE = re.compile(r"\b(?:revert(?:s|ed|ing)?|roll(?:ed|ing)? (?:\w+ )?ba
 # a decision that waits on more: "we will revert after the full sweep", "drop it if the sweep confirms"
 _CONDITION_RE = re.compile(r"\b(?:after|if|when|unless|until|once)\b", re.I)
 _MORE_RUNS_RE = re.compile(r"\b(?:re)?(?:run|try|tries|start|finish|continu|repeat|resum|complet|measur|launch|send|"
-                           r"report|share|post|updat|get back|benchmark|profil|investigat|look into|test|validat|"
+                           r"report|share|post|updat|benchmark|profil|investigat|look into|test|validat|"
                            r"evaluat)\w*", re.I)
 _MEASURED_RE = re.compile(r"\d\s*(?:%|(?:s|ms|sec(?:ond)?s?|min(?:ute)?s?|db|fps|w)\b)", re.I)
 
@@ -236,18 +237,20 @@ def _reports_result(text: str) -> bool:
                                                  for s in SENTENCE_END.split(text)) \
             or _CLOSED_RE.search(text) or _PARTIAL_RE.search(text) or "?" in text:
         return False
-    sentences = [(s, [m.group(0) for r in (_PENDING_RE, _TO_COME_RE) for m in r.finditer(s)
+    sentences = [(s, [m for r in (_PENDING_RE, _TO_COME_RE) for m in r.finditer(s)
                       if not re.fullmatch("first", m.group(0), re.I)]) for s in SENTENCE_END.split(text)]
     final = any(_FINAL_RE.search(s) and not more for s, more in sentences)
     for sentence, more in sentences:
-        if not more:
-            continue
-        if _MORE_RUNS_RE.search(sentence) or any(not re.fullmatch(rf"{_PLAN}|'ll", w, re.I) for w in more):
-            return False
         decision = _DECISION_RE.search(sentence)
-        decides = decision and not _CONDITION_RE.search(sentence) and not re.search(r"\b(?:and|then)\b",
-                                                                                 sentence[decision.end():], re.I)
-        if not (decides or final and all(re.fullmatch("pending", w, re.I) for w in more)):
+        # a decision not in the past tense plans as "will" does: "Drop the flag and rebuild", "Reverting it"
+        if not more and not (decision and not decision.group(0).split()[0].lower().endswith("ed")):
+            continue
+        if _MORE_RUNS_RE.search(sentence) or any(not re.fullmatch(rf"{_PLAN}|'ll", m.group(0), re.I) for m in more):
+            return False
+        # a bare decision only: nothing from the plan on adds work ("and", "then", ", fix the kernel")
+        decides = decision and not _CONDITION_RE.search(sentence) and not re.search(
+            r"\b(?:and|then|plus)\b|[,&]", sentence[min((m.start() for m in more), default=0):], re.I)
+        if not (decides or final and more and all(re.fullmatch("pending", m.group(0), re.I) for m in more)):
             return False
     return True
 

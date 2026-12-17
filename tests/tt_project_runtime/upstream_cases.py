@@ -1635,7 +1635,9 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "re 3c59: ran it, 4.2 s median; the sparse schedule did not help.",
                  "Thanks. Experiment complete: 4.2 s median, quality failed on 3. We will not adopt it.",
                  "Ran the sweep: 4.2 s median vs 5.1 s dense; quality worse on 3 seeds. We'll not pursue it.",
-                 "Final result of the test. 4.2 s median, quality failed on 3. Open: full conformance pending."):
+                 "Final result of the test. 4.2 s median, quality failed on 3. Open: full conformance pending.",
+                 "Regressed on speed and quality: 4.2 s, so we will revert.", "Regressed 12%: 4.2 s. Reverting.",
+                 "We reverted the flag: 4.2 s, worse."):
         assert ackwait.terminal(text) is True, text
     for text in ("on it, will run X next", "queued", "Will run 10 renders next; the last took 4.2 s.",
                  "Acknowledged. Ran a quick check: 4.2 s; the full run follows.",
@@ -1683,14 +1685,25 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Regressed 12%: 4.2 s. We will revert, then rebuild.",
                  "Pilot failed at 4.2 s. We will drop the flag and rebuild.",
                  "Regressed 12%: 4.2 s. We will drop the batch size to 8 and see how it goes.",
-                 "Regressed 12%: 4.2 s; narrowing it down.", "Regressed 12%: 4.2 s. We will revert; digging into it."):
+                 "Regressed 12%: 4.2 s; narrowing it down.", "Regressed 12%: 4.2 s. We will revert; digging into it.",
+                 "Regressed 12%: 4.2 s. We will rebuild, then revert.",
+                 "Regressed 12%: 4.2 s. We will fix the kernel and then revert.",
+                 "Regressed 12%: 4.2 s. We will revert, fix the kernel.",
+                 "Regressed 12%: 4.2 s. We will revert & rebuild.",
+                 "Regressed 12%: 4.2 s. We will revert, plus rebuild.",
+                 "Regressed 12%: 4.2 s. We will revert; following up shortly.",
+                 "Regressed 12%: 4.2 s. We will revert, will circle back.",
+                 "Regressed 12%: 4.2 s. Drop the batch size to 8 and see how it goes.",
+                 "Regressed 12%: 4.2 s. Reverting and fixing the kernel.",
+                 "Final result: 4.2 s, failed. Drop the flag and rebuild."):
         assert ackwait.terminal(text) is False, text
     assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will revert."])
     for parts in (["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] Final numbers to come."],
                   ["[1/2] Pilot passed: 4.2 s median.", "[2/2] We will run the other 7 next."],
                   ["[1/2] Pilot passed: 4.2 s median.", "[2/2] The full benchmark is planned for tonight."],
                   ["[1/2] Pass 1 complete: 4.2 s median.", "[2/2] Pass 2 is running."],
-                  ["[1/2] Pilot: 4.2 s median, 3 failed.", "[2/2] We will close this out after the full sweep."]):
+                  ["[1/2] Pilot: 4.2 s median, 3 failed.", "[2/2] We will close this out after the full sweep."],
+                  ["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will rebuild, then revert."]):
         assert not ackwait.packet_terminal(parts), parts
 
 
