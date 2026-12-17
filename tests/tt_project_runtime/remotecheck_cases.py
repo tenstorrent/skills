@@ -5315,11 +5315,11 @@ def test_the_default_tests_commands_env_mark_names_the_command_not_a_host(tmp_pa
     assert checkspill.kept_off(off) == set(), "an env mark never keeps a host off"
     why = checkspill.env_off(off, cfg)
     assert "checks.tests_cmd" in why and "check-host-a" not in why and "check-host-b" not in why, why
-    general = checkspill.spill_off_add(off, "check-host-c", False, cfg)   # a spill env config fault
-    assert checkspill.env_off(general, cfg) and checkspill.env_off(general, {"checks": {"x": 1}}) == "", general
-    assert checkspill.env_off(checkspill.spill_off_add(off, "check-host-b", False, {"checks": {"other": 1}},
-                                                       tests_cmd=True), {"checks": {"other": 1}}) == "", \
-        "a changed checks config tries the hosts again"
+    general = checkspill.spill_off_add(checkspill.spill_off_add("", "check-host-c", False, cfg),
+                                       "check-host-d", False, cfg)   # a spill env config fault names its hosts
+    why = checkspill.env_off(general, cfg)
+    assert "check-host-c" in why and "checks.spill_wrap_cmd" in why and "tests_cmd" not in why, why
+    assert checkspill.env_off(general, {"checks": {"x": 1}}) == "", "a changed checks config tries the hosts again"
 
 
 def test_the_default_tests_commands_import_failure_charges_no_spill_host(env, tmp_path, monkeypatch):
