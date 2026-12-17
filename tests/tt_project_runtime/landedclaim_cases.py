@@ -1490,6 +1490,15 @@ def test_landing_times_of_many_replayed_heads_read_each_commits_patch_once(env, 
     assert "cherry" not in seen and len(seen) <= total, (len(seen), total)
 
 
+def test_a_patch_read_that_times_out_defers_the_caller_instead_of_reading_as_not_on_the_branch(tmp_path, monkeypatch):
+    from ttp import landed
+    _git_out(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "a.txt", "a\n")
+    monkeypatch.setattr(landed.gitmemo, "run", lambda cmd, *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, 1)))
+    with pytest.raises(subprocess.TimeoutExpired):
+        landed._patch_map(tmp_path, "-1", "HEAD")
+
+
 def test_two_different_changes_to_one_binary_file_are_not_the_same_patch(tmp_path):
     from ttp import landed
     _git_out(tmp_path, "init", "-q", "-b", "main")

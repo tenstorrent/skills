@@ -310,7 +310,8 @@ def _undone(repo: Path, log: list, rev: str, sha: str, tip: str) -> bool:
 
 def _patch_map(repo: Path, *args: str, stdin: str | None = None) -> dict[str, str] | None:
     """{commit: stable patch-id} of the commits `git log <args>` lists (a commit with an empty patch has none),
-    the revs read from `stdin` when given; None when git failed."""
+    the revs read from `stdin` when given; None when git failed (a timeout or spent budget propagates, so the
+    caller defers to the next tick)."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
         log = gitmemo.run(["git", "-C", str(repo), "log", "-p", "--binary", "--no-color", "--no-ext-diff",
@@ -321,7 +322,7 @@ def _patch_map(repo: Path, *args: str, stdin: str | None = None) -> dict[str, st
             return {}
         r = gitmemo.run(["git", "-C", str(repo), "patch-id", "--stable"], input=log.stdout, text=True,
                         capture_output=True, timeout=120, env=env)
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
         return None
     if r.returncode != 0:
         return None
