@@ -139,6 +139,7 @@ from . import (   # one name per line: two changes adding names merge without a 
 from . import untrusted
 from . import msgwake
 from . import branchcap
+from . import peerreq
 from . import memexpiry
 from . import urgent
 from . import msgurgent
@@ -1792,6 +1793,7 @@ def _digest_parts(p: Project, gates: dict, event_ids: list[int], msg_ids: list[i
     lines = tried.digest_lines(db, p, now, said)
     section("tried", lines, "\n".join(lines[1:]), f"## Tried work: {len(lines) - 1} ledger lines (as last turn)")
     section("followups", unstarted.followup_lines(p, now))
+    section("peer_requests", peerreq.digest_lines(db, now))
     recurring = sched.with_costs(db)
     lines = ["## Recurring"] if recurring else []
     for s in recurring:
@@ -4791,6 +4793,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
                           f"config_set {key} {'removed' if remove else json.dumps(value)} on the user's word in message "
                           + ", ".join(f"#{m}" for m in said),
                           json.dumps({"key": key, "value": value, "before": before, "messages": said}), "handled"))
+            elif t == "obligation" and peerreq.is_open(db, str(a.get("key") or "").strip()):
+                notes.append(peerreq.act(db, str(a["key"]).strip(), a.get("owners") or [], a.get("why")))
             elif t == "obligation":
                 # Its free text claims a user order only on the verbatim check memory_add passes.
                 said = [a.get(f) for f in ("text", "evidence", "why", "justify")] + [

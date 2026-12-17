@@ -668,6 +668,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Upstream notes (hand-off follow-ups titled `upstream: ...`) are filed in the user's inbox
     # ~/.tt-project/upstream.jsonl. With ingest on, this project's coordinator gets them as events.
     "upstream": {"ingest": False},
+    # A request another project's note makes (peerreq.py): the seconds it may wait for an owner task before one
+    # must-act item, and the seconds its owner task may sit unchanged before another.
+    "peer": {"request_owner_s": 1800, "owner_stall_s": 7200},
     # A wait on another project's reply must be model-free (ackwait.py): `ttp ack-wait probe`, the
     # project's own `<harness>/.../ack_wait.py probe`, or a command listed here (matched on its leading words).
     "ack_wait": {"probe_commands": []},
