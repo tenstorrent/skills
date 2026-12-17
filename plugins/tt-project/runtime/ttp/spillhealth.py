@@ -24,7 +24,9 @@ to connect are the workstation tunnel being down, not a fault there: they go out
 per outage (normal once it lasts BRIDGE_NORMAL_S) naming their ssh aliases only, and come back quietly, with
 one low event once none of them fails. When every probed host fails at once, the other failures are a config
 fault (one high event, none taken out) when at least CONFIG_FAULT_HOSTS of them fail; fewer are each handled
-as a host of their own. Each event has one fingerprint, whichever hosts are in the set."""
+as a host of their own. A failure the ssh shim marks as healing itself (a name that does not resolve, a
+route down, a refused start the host limits) never counts as one: one low transient event instead,
+deduplicated per failing host set. Each event has one fingerprint, whichever hosts are in the set."""
 from __future__ import annotations
 
 import fcntl
@@ -36,7 +38,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import checkspill, netwait, project, remotecheck, runnerenv
+from . import checkspill, netwait, project, reach, remotecheck, runnerenv, schedrun
 
 EVERY_S = 600
 RETRY_S, RETRY_MAX_S = 60, 240   # a host that failed is probed again after RETRY_S, doubling per failure up to RETRY_MAX_S
@@ -53,6 +55,9 @@ _LOOP = re.compile(r"(?<![\w.:])(?:127(?:\.\d{1,3}){3}|::1|localhost)(?: port \d
 # The ssh shim's own line while it holds a host-limit back-off (template/bin/lib/ttp-ssh): read from the
 # probe's stored answer, since the shim's record (sshmux.backoff_until) may have ended since the probe ran.
 SHIM_BACKOFF = "backing off after a refused connection start"
+# The lines the ssh shim prints for failures that heal themselves: a name that does not resolve
+# (reach.LOOKUP_FAILED), a route down (schedrun.ROUTE_DOWN) or a refused start the host limits.
+_TRANSIENT = (SHIM_BACKOFF, reach.LOOKUP_FAILED, schedrun.ROUTE_DOWN)
 
 
 def wrap_words(cfg: dict | None) -> list[str]:
@@ -197,16 +202,19 @@ def _told(db, fp: str, now: float) -> bool:
     return bool(db.q("SELECT 1 FROM events WHERE fingerprint=? AND ts>?", (fp, now - DEDUPE_S)))
 
 
-def _backoff_event(p, now: float, backs: set[str]) -> None:
-    """Hosts limiting connection starts are transient, never a config fault: one low event."""
-    if not backs:
+def _transient_event(p, now: float, hits: dict) -> None:
+    """Failures the ssh shim marks as healing themselves (a name that does not resolve, a route down, a
+    refused start the host limits) are never a config fault: one low event, deduplicated per host set."""
+    if not hits:
         return
     with p.db.tx():
-        if not _told(p.db, "spill-health-backoff", now):
-            checkspill._event(p.db, now, "spill-health-backoff", "low",
-                              f"The spill hosts {', '.join(sorted(backs))} are backing off after "
-                              f"refused connection starts (the hosts limit them): transient, and their "
-                              f"starts are retried by themselves; they stay out of the spill pool until one is accepted.")
+        fp = f"spill-health-backoff:{','.join(sorted(hits))}"
+        if not _told(p.db, fp, now):
+            why = _LOOP.sub("its forwarded route", hits[min(hits)]["why"])
+            checkspill._event(p.db, now, fp, "low",
+                              f"The spill hosts {', '.join(sorted(hits))} fail their health check for a "
+                              f"transient reason ({why}): it heals itself, and they stay out of the spill "
+                              f"pool until their probe passes again.")
 
 
 def _config_fault_event(p, now: float, rest: dict) -> None:
@@ -262,10 +270,10 @@ def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None)
                                       f"The workstation tunnel is back: {p.name}'s spill hosts behind it can be "
                                       f"reached again.")
         rest = {h: r for h, r in failing.items() if h not in tun}
-        backs = {h for h, r in failing.items() if SHIM_BACKOFF in r.get("why", "")}
-        _backoff_event(p, now, backs)
-        rest = {h: r for h, r in rest.items() if h not in backs}
-        tun |= backs
+        transient = {h: r for h, r in failing.items() if any(m in r.get("why", "") for m in _TRANSIENT)}
+        _transient_event(p, now, transient)
+        rest = {h: r for h, r in rest.items() if h not in transient}
+        tun |= set(transient)
         if len(rest) >= checkspill.CONFIG_FAULT_HOSTS and len(failing) == len(res):   # fewer: each its own host
             _config_fault_event(p, now, rest)
             failing = {h: r for h, r in failing.items() if h in tun}
