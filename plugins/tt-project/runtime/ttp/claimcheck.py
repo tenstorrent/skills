@@ -494,15 +494,15 @@ def handoff_mark(result: dict, p=None) -> str:
     in a worktree is not live there); ' (unverified: ...)' for one whose summary claims a live state and cites no evidence."""
     try:
         res = result if isinstance(result, dict) else {}
+        if res.get(FALSE_KEY):
+            return f" (false, by the run's own records: {'; '.join(map(str, res[FALSE_KEY]))[:600]})"
         needs = res.get("needs_settings")
         if p is not None and isinstance(needs, list) and needs:
-            from . import project, settingsreadback as sb
-            bad = sb.unverified(sb.readback(project.settings_at(p.base), needs))
+            from . import settingsreadback as sb
+            bad = sb.unverified(sb.readback(p.config(), needs))
             if bad:
                 return " (not live, not verified: " + "; ".join(
                     f"{r['key']} {r['state']}, loaded {json.dumps(r['loaded'])[:60]}" for r in bad)[:600] + ")"
-        if res.get(FALSE_KEY):
-            return f" (false, by the run's own records: {'; '.join(map(str, res[FALSE_KEY]))[:600]})"
         summary = str(res.get("summary") or "")
         if not detect(summary) or res.get("artifacts") or _EVIDENCE.search(summary):
             return ""

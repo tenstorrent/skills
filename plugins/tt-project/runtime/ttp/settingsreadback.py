@@ -12,6 +12,10 @@ it (project.settings_at: the defaults, the account settings and project.json lay
   inert     the key is empty or still its default: the committed code does nothing there;
   mismatch  a value was needed and the loaded one differs.
 Anything but a match is "not verified": a passing check in a worktree is not a live one (`unverified`).
+`INERT_WHEN_EMPTY` lists the keys whose empty default switches a guard off; a readback of every project
+names those still empty (`settings.inert`), informational unless a change needs them. The settings are read
+as the daemon reads them (`Project.config()` for the reporting project, `project.settings_at` for another
+project's folder, which writes nothing there). A mistyped key reads back as inert, never as a match.
 Callers: `ttp deployed --needs` (each project's readback and duplicates after an upgrade) and
 claimcheck.handoff_mark (a hand-off's needs_settings against its own project)."""
 from __future__ import annotations
@@ -23,6 +27,7 @@ from typing import Any
 from . import project
 
 MATCH, INERT, MISMATCH = "match", "inert", "mismatch"
+INERT_WHEN_EMPTY = ("worker.handoff_checks", "ask_gate.refuse")
 
 
 def _loaded(cfg: dict, key: str) -> Any:
@@ -79,9 +84,16 @@ def annotate(row: dict, entry: dict, needs: list) -> dict:
     """Add a project's readback to its `ttp deployed` row: its line names duplicates and, when `needs` is
     given, each key not matched, and the row becomes pending (not verified) while one is not."""
     from .overview import PENDING
-    cfg = project.settings_at(Path(str(entry.get("dir") or "")) / project.FOLDER)
-    bad, dups = unverified(readback(cfg, needs)), duplicates(cfg)
-    row["settings"] = {"readback": readback(cfg, needs), "duplicates": dups}
+    base = Path(str(entry.get("dir") or "")) / project.FOLDER
+    cfg = project.settings_at(base)
+    rows = readback(cfg, needs)
+    bad, dups = unverified(rows), duplicates(cfg)
+    try:   # the schedules a project keeps in its harness folder are settings too
+        dups += duplicates(json.loads((base / "harness" / "schedules.json").read_text()), "schedules")
+    except (OSError, ValueError):
+        pass
+    row["settings"] = {"readback": rows, "duplicates": dups,
+                       "inert": [r["key"] for r in readback(cfg, list(INERT_WHEN_EMPTY)) if r["state"] == INERT]}
     notes = [f"{r['key']} {r['state']} (needs {json.dumps(r['needed'])}, loaded {json.dumps(r['loaded'])[:60]})"
              for r in bad] + [f"duplicate entries in {d}" for d in dups]
     if notes:

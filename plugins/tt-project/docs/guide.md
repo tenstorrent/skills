@@ -4261,6 +4261,14 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   event). A retry that succeeds ends it with one low `deploy done after deferral` event; any other
   non-zero exit fails as above. A deferral still open after `delivery.after_push_defer_alert_h`
   (default 24; 0 never) raises one normal `after_push_deferred_long` event for the coordinator.
+  A change that works only with settings active (a hook, guard or check that a key such as
+  `worker.handoff_checks` or `ask_gate.refuse` switches on; both are empty by default, so the
+  committed code is inert) is verified only once the project has loaded them: its hand-off lists
+  them as `needs_settings` (`key` or `key=<json>`), the digest marks it `not live` until they read
+  back, and `ttp deployed --needs key,...` reads each project's loaded value (`match`, `inert`,
+  `mismatch`; anything else leaves the project pending). It also names duplicate list entries and
+  duplicate schedules an upgrade left, and `settings.inert` in `--json` lists the registered guard
+  keys still empty. It only reports; it never sets a key.
   After setup and upgrades, use `ttp deployed "$TTP_PUSHED_VERSION"
   --commit "$TTP_PUSHED_SHA" --after-push` as the final verification (after allowing new
   daemons to complete their first tick). This mode returns 0 for done or pending, and 1 for

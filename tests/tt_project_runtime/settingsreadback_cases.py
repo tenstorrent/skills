@@ -53,3 +53,20 @@ def test_a_check_that_passed_in_a_worktree_is_not_live_until_the_project_has_loa
     p.set_config("ask_gate.refuse", [{"label": "x", "all_of": ["y"], "reason": "z"}])
     assert "not live" not in claimcheck.handoff_mark(result, p)
     assert "not live" not in claimcheck.handoff_mark({"summary": "ok"}, p)
+
+
+def test_a_disproved_no_side_effects_claim_keeps_its_false_mark_over_the_not_live_one(env):
+    from ttp import claimcheck
+    p = make(env)
+    result = {"summary": "done", "needs_settings": ["ask_gate.refuse"], claimcheck.FALSE_KEY: ["it wrote a file"]}
+    assert "false, by the run's own records" in claimcheck.handoff_mark(result, p)
+
+
+def test_a_duplicated_schedule_file_entry_and_the_registered_inert_keys_show_in_the_json_row(env, tmp_path):
+    from ttp import overview
+    _deploy_lib("0.5.0")
+    base = _alpha(tmp_path)
+    (base / "harness" / "schedules.json").write_text(json.dumps([{"name": "daily"}, {"name": "daily"}]))
+    (row,) = overview.deployed(names=["alpha"])["projects"]
+    assert row["settings"]["duplicates"] == ["schedules"] and "duplicate entries in schedules" in row["line"]
+    assert row["settings"]["inert"] == ["worker.handoff_checks", "ask_gate.refuse"] and row["state"] == 0
