@@ -1748,8 +1748,9 @@ def test_ack_wait_terminal_waits_past_a_decision_that_promises_more_work_or_anot
 def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_labelled_plan(env, monkeypatch, capsys):
     """A done producer's reply opening "Terminal reply to request <id>:" is its final answer, with no done word and
     evidence words ("still", "not started") in it or not, as is one opening "Final result:" or "Final diagnosis:"
-    with a finding; a label whose answer is a plan, a placeholder, a guess or a status that is not terminal waits, so
-    does a later decision or word that the answer is to come, and a bare "Root cause:" or "Diagnosis:" is no label."""
+    with a finding; a label whose answer states no finding, or is a plan, a placeholder, a guess or a status that is
+    not terminal waits, so does a later decision or word that the answer or more is to come, and a bare "Root cause:"
+    or "Diagnosis:" is no label."""
     from ttp import ackwait, cli, upstream
     from ttp.project import register
     p = make(env)
@@ -1788,7 +1789,10 @@ def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_lab
                  "Final diagnosis: the cache is stale. Status: in progress.",
                  "Final diagnosis: the cache is stale. Will send the final result tomorrow.",
                  "Root cause: a stuck memory training on one chip; final result: not a software fault.",
-                 "Diagnosis: a stuck memory training on one chip."):
+                 "Diagnosis: a stuck memory training on one chip.", "Final answer: let me check.",
+                 "Final answer: next week.", "Final diagnosis: seems to be the cache.",
+                 "Final diagnosis: the cache, we think.", "Final answer: sounds good.",
+                 "Final diagnosis: the cache is stale. More to come."):
         assert not ackwait.terminal(text), text
         assert not ackwait.packet_terminal([f"[1/2] {text}", "[2/2] More to come."]), text
     # the label decides before the status line rule, a later promise of other work does not reopen it, and a result

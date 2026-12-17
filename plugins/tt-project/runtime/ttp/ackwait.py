@@ -105,12 +105,17 @@ _STATUS_WORDS = 2   # a longer result value after a label is a finding ("result:
 _PLACEHOLDER_RE = re.compile(r"\b(?:tb[ad]|to be (?:determined|decided|confirmed)|under (?:investigation|review)|"
                              r"unclear|unknown|unresolved|undetermined|inconclusive|ongoing|wip|n/?a|open|no idea|"
                              r"not (?:yet )?(?:known|determined|found|sure|clear)|needs? more|hard to say|see below|"
-                             r"possibl[ey]|could|suspect\w*|unconfirmed|theory|hypothes\w*|i think)\b|\?|"
+                             r"possibl[ey]|could|suspect\w*|unconfirmed|theory|hypothes\w*|i think|we think|seems?|"
+                             r"appears?|don['’]t know)\b|\?|"
                              r"^\W*(?:ok(?:ay)?|thanks|thank you|got it)\W*$|"
                              r"^\W*(?:after|when|once|until|depends|assigned|(?:we )?needs? to|can(?:not|'t) tell)\b",
                              re.I)
-# a later sentence of a labelled reply that says the answer itself is still to come ("Will send the final result")
+# the answer after a label states a finding ("the flicker is the recipe, not our port"), not just names something
+_FINDING_RE = re.compile(r"\b(?:is|are|was|were|not|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|caused by|due to|"
+                         r"comes? from)\b", re.I)
+# a later sentence of a labelled reply that says the answer itself, or more, is still to come
 _ANSWER_RE = re.compile(r"\b(?:answer|diagnosis|root cause|results?|reply)\b", re.I)
+_MORE_RE = re.compile(r"\b(?:more (?:to come|to follow|soon|later)|to follow)\b", re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
                          r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
@@ -291,26 +296,30 @@ def _reports_result(text: str) -> bool:
 
 def _answers_by_label(text: str) -> bool:
     """Whether reply `text` (the sender's own words) opens with a terminal label (_LABEL_RE), after any reply mark
-    and part tag, whose first sentence answers (a word, no placeholder, hedge or word saying more is to come:
-    "Final answer: will follow" waits) and whose later sentences hold no status that is not terminal or a verdict
-    ("status: accepted", "result: pending"; a result of more than a word or two, "result: not a software fault", is
-    a finding), no decision that gives no result and no word that the answer is still to come. Evidence words in
-    later sentences ("not started") do not count."""
+    and part tag, whose first sentence states a finding (_FINDING_RE, a verdict, a number or a terminal status, or
+    names one a status line gives: "the recipe. Result: worse"), with no placeholder, guess or word saying more is
+    to come ("Final answer: will follow" waits), and whose later sentences hold no status that is not terminal or a
+    verdict ("status: accepted", "result: pending"; a result of more than a word or two, "result: not a software
+    fault", is a finding), no decision that gives no result and no word that the answer, or more, is to come.
+    Evidence words in later sentences ("not started") do not count."""
     from .plainreply import first_sentence
     from .settinghold import SENTENCE_END
     text = _PART_RE.sub("", _REPLY_MARK_RE.sub("", text), 1).lstrip()
     m = _LABEL_RE.match(text)
     said = m and first_sentence(text[m.end():])
-    if not said or not re.search(r"[a-z]{2}", said, re.I) or any(
-            r.search(said) for r in (_PLACEHOLDER_RE, _PENDING_RE, _TO_COME_RE, _PARTIAL_RE, _HEDGE_RE)):
+    if not said or any(r.search(said) for r in (_PLACEHOLDER_RE, _PENDING_RE, _TO_COME_RE, _PARTIAL_RE, _HEDGE_RE)):
         return False
     rest = text[m.end():]
+    status = next((s.group(1).strip() for s in _STATUS_RE.finditer(rest)), "")
+    if not any(r.search(said) for r in (_FINDING_RE, _VERDICT_RE, _MEASURED_RE)) and not any(
+            _TERMINAL_STATUS.match(v) or _VERDICT_RE.search(v) for v in (said, status) if v):
+        return False
     if any(not (_TERMINAL_STATUS.match(v) or _VERDICT_RE.search(v))
            and (key.lower().startswith("status") or len(v.split()) <= _STATUS_WORDS)
            for v, key in ((s.group(1).strip(), s.group(0)) for s in _STATUS_RE.finditer(rest))):
         return False
     return not any(_DECISION_RE.search(s) and not _gives(s)
-                   or _ANSWER_RE.search(s) and (_TO_COME_RE.search(s) or _PENDING_RE.search(s))
+                   or _ANSWER_RE.search(s) and (_TO_COME_RE.search(s) or _PENDING_RE.search(s)) or _MORE_RE.search(s)
                    for s in SENTENCE_END.split(rest))
 
 
