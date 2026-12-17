@@ -79,7 +79,9 @@ def _live_lock(lock: Path, rel: str, top: str | Path, live: str | Path | None) -
     got = [q for q in (lock, Path(live or top) / rel) if q.is_file()]
     if got:
         return got[0]
-    raise Unavailable(f"checks.python_lock {rel} is ignored by git and missing at {Path(live or top) / rel}")
+    err = Unavailable(f"checks.python_lock {rel} is ignored by git and missing at {Path(live or top) / rel}")
+    err.lock = Path(live or top) / rel   # where it is expected: a fault of it (fault) is held on that file
+    raise err
 
 
 def at_commit(cfg: dict | None, top: str | Path, head: str, out: str | Path, live: str | Path | None = None) -> Path:
@@ -137,8 +139,10 @@ def fault(lock: Path | None, err: object, cmd: str = "") -> dict:
     """The envfault fault of the env of `lock` that could not be made: the host's, not the change's,
     so checks wait for it (envfault.record) and nothing is counted against a change. Its signature
     names the lock and the Python the env is made from (_python_of): a run under another Python
-    (ttp under macOS's own 3.9 while the daemon runs 3.12) faults on its own, never holding the rest."""
-    lock = Path(lock or LOCK)
+    (ttp under macOS's own 3.9 while the daemon runs 3.12) faults on its own, never holding the rest.
+    A lock that is missing everywhere (`err.lock`, _live_lock) is the fault's lock, `missing` until it exists."""
+    missing = getattr(err, "lock", None)
+    lock = Path(missing or lock or LOCK)
     try:
         text = lock.read_bytes()
         sig = hashlib.sha256(text).hexdigest()[:12]
@@ -148,7 +152,7 @@ def fault(lock: Path | None, err: object, cmd: str = "") -> dict:
     py = hashlib.sha256(f"{os.path.realpath(base)}\n{version}".encode()).hexdigest()[:6]
     return {"kind": "pyenv", "sig": f"{FAULT}{sig}-py{py}", "runner": "pinned Python env", "lock": str(lock),
             "python": base, "python_version": version.split()[0] if version else "",
-            "why": str(err)[-600:], "cmd": cmd or "python env"}
+            "why": str(err)[-600:], "cmd": cmd or "python env", **({"missing": True} if missing else {})}
 
 
 def _python_of(text: bytes, lock: Path | str) -> tuple[str, str]:

@@ -516,6 +516,52 @@ def test_ttp_push_from_a_fresh_worktree_reads_a_git_ignored_lock_live_from_the_p
     assert _git_out(origin, "rev-parse", "proj") == _git_out(wt, "rev-parse", "HEAD")
 
 
+def test_post_landing_checks_read_a_git_ignored_lock_live_from_the_project_root(env, tmp_path, monkeypatch):
+    # The post-landing driver is a fresh process with no lock of its own: its checks run in the pinned
+    # env of the project's checks.python_lock, an ignored one read live from the project's root.
+    from ttp import postland
+    out = tmp_path / "lock-seen"
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, f"sh -c \"printf %s \\\"$TTP_CHECKS_PYTHON_LOCK\\\" > {out}; {_PL_PASS}\"")
+    runnerenv, _ = _fake_base(tmp_path, monkeypatch)
+    lock = _ignored_live_lock(p, p.root)
+    assert postland.tend(p, p.config()).startswith("post-landing checks started")
+    assert postland.tend(p, p.config()) == f"post-landing checks passed on {pushed[:10]}"
+    assert out.read_text() == str(lock.resolve()), out.read_text()
+
+
+def test_post_landing_checks_whose_ignored_lock_is_missing_everywhere_do_not_run_unpinned(env, tmp_path, monkeypatch):
+    from ttp import postland
+    ran = tmp_path / "ran"
+    p, g, pushed, _ = _pl_land(env, tmp_path, monkeypatch, f"sh -c \"touch {ran}; {_PL_PASS}\"")
+    _fake_base(tmp_path, monkeypatch)
+    _ignored_live_lock(p, p.root, missing=True)
+    postland.tend(p, p.config())
+    postland.tend(p, p.config())
+    last = p.db.kv(postland.KEY)["last"]
+    assert last["outcome"] == "error" and last["why"].startswith("not run: ") and "is ignored by git and missing at" in last["why"]
+    assert not ran.exists()
+
+
+def test_the_fault_of_a_lock_missing_everywhere_stays_open_until_the_file_exists(env, tmp_path, monkeypatch):
+    # The fault names the live path the lock is expected at, not the worktree's: a batch worktree's
+    # removal or the missing file never clears it, so no batch or landing retries at once and faults again.
+    from ttp import envfault
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    runnerenv, _ = _fake_base(tmp_path, monkeypatch)
+    _ignored_live_lock(p, repo, missing=True)
+    wt = tmp_path / "gone-worktree"
+    with pytest.raises(runnerenv.Unavailable) as ex:
+        runnerenv.worktree_lock(p.config(), wt, repo)
+    f = runnerenv.fault(wt / "tt-project/harness/pins/python.lock", ex.value)
+    assert Path(f["lock"]) == repo / "tt-project/harness/pins/python.lock" and f["missing"]
+    envfault.record(p, f, None)
+    monkeypatch.setattr(runnerenv, "ready", lambda lock: True)
+    assert f["sig"] in envfault.recheck(p), "still missing: still open"
+    Path(f["lock"]).parent.mkdir(parents=True, exist_ok=True)
+    Path(f["lock"]).write_text("pytest==8.4.2\n")
+    assert f["sig"] not in envfault.recheck(p), "the file exists and its env is ready: closed"
+
+
 def test_a_live_ignored_lock_whose_env_cannot_be_made_holds_its_fault_on_that_live_file(env, tmp_path, monkeypatch):
     # The fault is the live file's (its content in the signature), never the worktree's missing path,
     # whose recheck would read as "lock gone" and retry at once: batch, landing and `ttp push` alike.
