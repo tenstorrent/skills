@@ -136,3 +136,44 @@ def test_an_order_owner_on_a_recorded_outage_is_covered(env, monkeypatch):
     for h in (0.2, 2.5, 4):
         check(now + h * 3600)
     assert stalls() == []
+
+
+def test_one_held_owner_does_not_cover_an_order_another_owner_could_move(env, monkeypatch):
+    import json
+    from ttp import obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    other = p.db.add_task("the second part", "make it", kind="work", tier="light", origin="coordinator")
+    oid = ob.add_order(p, "build both parts", mid, [tid, other], due=now + 24 * 3600, action_class="change",
+                       now=now).split()[1]
+    p.db.x("INSERT INTO runs(task, role, started, status) VALUES(?,?,?,?)", (other, "worker", now + 60, "running"))
+    check(now + 600)
+    aid = _ob_ask(p, now + 900)
+    p.db.update_task(tid, status="blocked", labels=json.dumps([f"waits:ask:{aid}"]))
+    check(now + 2.5 * 3600)
+    assert [e["fingerprint"] for e in raised(("deliverable_stalled",))] == [f"obligation:{oid}:stall:1"]
+
+
+def test_a_promise_clock_starts_when_it_gets_its_first_owner(env, monkeypatch):
+    from ttp import delivstall, obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    sent = p.db.x("INSERT INTO messages(ts,direction,kind,text,handled) VALUES(?,?,?,?,?)",
+                  (now, "out", "reply", "I'll post the report here tomorrow.", 1))
+    ob.record_promises(p, [(sent, "c1", "I'll post the report here tomorrow.")], {tid: "c1"}, now=now - 3 * 3600)
+    st = p.db.kv(ob.KV)
+    (o,) = [o for o in st["items"].values() if o.get("promise")]
+    assert delivstall.start(o) is None, "no owner yet: no clock"
+    ob._attach(p, o, [tid], now, automatic=True)   # owned 3 h after it was made
+    p.db.set_kv(ob.KV, st)
+    assert delivstall.start(o) == float(o["owners"][str(tid)]["since"])
+    check(now + 60)
+    check(now + 1.9 * 3600)
+    assert raised((delivstall.KIND,)) == []
+    check(now + 2.1 * 3600)
+    assert len(raised((delivstall.KIND,))) == 1
+
+
+def test_a_reply_alone_does_not_act_on_a_stall_but_waking_its_owner_does(env, monkeypatch):
+    from ttp import mustact
+    it = {"kind": "deliverable_stalled", "key": "o1", "chat": "c1", "tasks": [7]}
+    assert mustact.acted(it, [{"type": "reply", "chat": "c1", "text": "still on it"}], {0}) is None
+    assert mustact.acted(it, [{"type": "task_update", "id": 7, "wake_now": True}], {0})

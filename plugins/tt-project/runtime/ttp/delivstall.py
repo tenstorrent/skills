@@ -43,12 +43,14 @@ def adopt(p, st: dict, now: float) -> bool:
 
 def start(o: dict) -> float | None:
     """When the clock of open order or promise `o` starts: an order's first owner run, a promise's record
-    time; None for a claim, an unstarted order or one with no owner to file evidence (mustact and the due
+    time or its first owner's attach if later; None for a claim, an unstarted order or one with no owner to file evidence (mustact and the due
     events cover those)."""
     pr = o.get("promise") or {}
     if not pr or pr.get("claim") or not o["owners"]:
         return None
-    return pr.get("started") if pr.get("order") is not None else float(o["created"])
+    if pr.get("order") is not None:
+        return pr.get("started")
+    return max(float(o["created"]), min(float(own.get("since") or 0) for own in o["owners"].values()))
 
 
 def last_evidence(o: dict, since: float) -> tuple[float, str]:
@@ -67,16 +69,15 @@ def last_evidence(o: dict, since: float) -> tuple[float, str]:
 
 
 def held(o: dict, cover: dict[str, tuple]) -> str | None:
-    """The first owner held by an open ask, a recorded outage or a model-free wait, as '#<id> (<hold>)';
-    'all finished' once every owner finished (the order's landing checks own that state)."""
-    if all((cover.get(t) or ("",))[0] == "finished" for t in o["owners"]):
+    """'#<id> (<hold>)' of the first owner when every unfinished owner is held by an open ask, a recorded
+    outage or a model-free wait; 'all finished' once every owner finished (the order's landing checks own
+    that state); None while any owner could act."""
+    kinds = {t: (cover.get(t) or ("",))[0] for t in o["owners"]}
+    live = sorted((t for t, k in kinds.items() if k != "finished"), key=int)
+    if not live:
         return "all finished"
-    for tid, own in sorted(o["owners"].items(), key=lambda kv: int(kv[0])):
-        c = cover.get(tid)
-        if c and c[0] in ("ask", "outage", "asleep"):
-            return f"#{tid} ({c[0]} {c[1]})"
-        if (h := next((h for h in HOLDS if own.get(h) is not None), None)):
-            return f"#{tid} ({h})"
+    if all(kinds[t] in ("ask", "outage", "asleep") for t in live):
+        return f"#{live[0]} ({' '.join(map(str, cover[live[0]][:2]))})"
     return None
 
 
