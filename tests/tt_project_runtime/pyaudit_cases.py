@@ -20,6 +20,20 @@ def _pa_run(e, code, cwd):
     return subprocess.run([sys.executable, "-c", code], env=e, cwd=cwd, capture_output=True, text=True, timeout=60)
 
 
+def _boot_shim(tmp_path, body):
+    """The harness's own checks entry (`python -c <boot> ...`) as the judge sees it: the real ttp
+    package with its `main` replaced by `body`, so the writes in it are the package's own."""
+    shim = tmp_path / "boot" / "ttp"
+    shim.mkdir(parents=True)
+    init = str(RUNTIME / "ttp" / "__init__.py")
+    (shim / "__init__.py").write_text(f"exec(compile(open({init!r}).read(), {init!r}, 'exec'))\n"
+                                      f"__path__ = [{str(shim)!r}, {str(RUNTIME / 'ttp')!r}]\n")
+    real = str(RUNTIME / "ttp" / "remotecheck.py")
+    (shim / "remotecheck.py").write_text(f"exec(compile(open({real!r}).read(), {real!r}, 'exec'))\n"
+                                         "def main(args):\n    " + body.replace("\n", "\n    ") + "\n    return 0\n")
+    return str(shim.parent)
+
+
 def test_pyaudit_wire_puts_the_judge_first(env, cred_home):
     from ttp import pyaudit
     e = _pa_env(cred_home)
@@ -276,15 +290,7 @@ checkspill.down_add('box1', 'unreachable')
 assert os.path.isfile({str(down)!r})
 checkspill.down_clear('box1')
 assert not os.path.exists({str(down)!r})"""
-    shim = tmp_path / "boot" / "ttp"   # the entry's `main` is a stand-in; the writes are the real package's
-    shim.mkdir(parents=True)
-    init = str(RUNTIME / "ttp" / "__init__.py")
-    (shim / "__init__.py").write_text(f"exec(compile(open({init!r}).read(), {init!r}, 'exec'))\n"
-                                      f"__path__ = [{str(shim)!r}, {str(RUNTIME / 'ttp')!r}]\n")
-    real = str(RUNTIME / "ttp" / "remotecheck.py")   # the real module's code, its `main` replaced
-    (shim / "remotecheck.py").write_text(f"exec(compile(open({real!r}).read(), {real!r}, 'exec'))\n"
-                                         "def main(args):\n    " + body.replace("\n", "\n    ") + "\n    return 0\n")
-    r = subprocess.run([sys.executable, "-c", remotecheck._BOOT, str(shim.parent)], env=e, cwd=cred_home.work,
+    r = subprocess.run([sys.executable, "-c", remotecheck._BOOT, _boot_shim(tmp_path, body)], env=e, cwd=cred_home.work,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0 and "tt-project guard" not in r.stderr, r.stderr[-1500:]
     for code in (f"open({str(checkcap.slot_dir() / 'uploads' / 'x.lock')!r}, 'a')",
@@ -312,15 +318,7 @@ def test_pyaudit_lets_only_the_harness_checks_code_make_its_run_folder_in_check_
     body = f"""from ttp import checkdirs
 checkdirs.writable({str(made)!r}, create=True)
 assert os.path.isdir({str(made)!r})"""
-    shim = tmp_path / "boot" / "ttp"   # the entry's `main` is a stand-in; the write is the real package's
-    shim.mkdir(parents=True)
-    init = str(RUNTIME / "ttp" / "__init__.py")
-    (shim / "__init__.py").write_text(f"exec(compile(open({init!r}).read(), {init!r}, 'exec'))\n"
-                                      f"__path__ = [{str(shim)!r}, {str(RUNTIME / 'ttp')!r}]\n")
-    real = str(RUNTIME / "ttp" / "remotecheck.py")
-    (shim / "remotecheck.py").write_text(f"exec(compile(open({real!r}).read(), {real!r}, 'exec'))\n"
-                                         "def main(args):\n    " + body.replace("\n", "\n    ") + "\n    return 0\n")
-    r = subprocess.run([sys.executable, "-c", remotecheck._BOOT, str(shim.parent)], env=e, cwd=cred_home.work,
+    r = subprocess.run([sys.executable, "-c", remotecheck._BOOT, _boot_shim(tmp_path, body)], env=e, cwd=cred_home.work,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0 and "tt-project guard" not in r.stderr, r.stderr[-1500:]
     for code in (f"import os; os.makedirs({str(state / checkdirs.FOLDER / 'xyz')!r})",
@@ -328,6 +326,50 @@ assert os.path.isdir({str(made)!r})"""
                  f"open({str(state / 'runs' / 'f')!r}, 'w')"):
         r = _pa_run(e, code, cred_home.work)
         assert r.returncode != 0 and "writes outside its worktree" in r.stderr, (code, r.stderr[-800:])
+
+
+def test_pyaudit_makes_no_check_runs_entry_beside_a_folder_not_named_runs(env, cred_home, tmp_path):
+    """The check-runs exemption follows only a run folder in a `runs` folder: a run folder anywhere else
+    gets no check-runs entry, and even the harness's checks entry is refused when it makes a folder
+    there."""
+    from ttp import checkdirs, project, pyaudit, remotecheck
+    state = cred_home.home / "proj" / "tt-project" / "state"
+    cred_home.run = state / "elsewhere" / "r1"   # no `runs` folder: the project's records stay protected
+    cred_home.run.mkdir(parents=True)
+    e = {**_pa_env(cred_home, glm=True), "TTP_HOME": str(project.HOME_DIR), "TTP_RUN_DIR": str(cred_home.run)}
+    pol = json.loads(e[pyaudit.POLICY_ENV])
+    assert not any(h.rstrip("/").endswith(checkdirs.FOLDER) for h in pol["glm"]["harness"]), pol["glm"]["harness"]
+    made = state / checkdirs.FOLDER / "abc" / checkdirs.SCRATCH
+    body = f"""from ttp import checkdirs
+checkdirs.writable({str(made)!r}, create=True)"""
+    r = subprocess.run([sys.executable, "-c", remotecheck._BOOT, _boot_shim(tmp_path, body)], env=e,
+                       cwd=cred_home.work, capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0 and "writes outside its worktree" in r.stderr, r.stderr[-800:]
+    assert not made.exists()
+
+
+def test_pyaudit_the_check_runs_entry_follows_a_symlinked_state_folder(env, cred_home, tmp_path):
+    """A run folder reached through a link (`state -> state.noindex`, as a host keeps its records out
+    of an indexer) still gets its check-runs exemption: the entry names the real folder, because the
+    judge resolves every path it judges."""
+    from ttp import checkdirs, project, pyaudit, remotecheck
+    real = cred_home.home / "proj" / "tt-project" / "state.noindex"
+    real.mkdir(parents=True)
+    state = cred_home.home / "proj" / "tt-project" / "state"
+    state.symlink_to("state.noindex")
+    cred_home.run = state / "runs" / "r1"   # the link's path, as the run is given it
+    cred_home.run.mkdir(parents=True)
+    e = {**_pa_env(cred_home, glm=True), "TTP_HOME": str(project.HOME_DIR), "TTP_RUN_DIR": str(cred_home.run)}
+    pol = json.loads(e[pyaudit.POLICY_ENV])
+    assert str(real / checkdirs.FOLDER) in pol["glm"]["harness"], pol["glm"]["harness"]
+    made = state / checkdirs.FOLDER / "abc" / checkdirs.SCRATCH
+    body = f"""from ttp import checkdirs
+checkdirs.writable({str(made)!r}, create=True)
+assert os.path.isdir({str(made)!r})"""
+    r = subprocess.run([sys.executable, "-c", remotecheck._BOOT, _boot_shim(tmp_path, body)], env=e,
+                       cwd=cred_home.work, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and "tt-project guard" not in r.stderr, r.stderr[-1500:]
+    assert os.path.isdir(real / checkdirs.FOLDER / "abc" / checkdirs.SCRATCH), "made in the real records"
 
 
 def test_pyaudit_glm_run_an_aliased_replace_outside_its_roots_stays_a_write(env, cred_home):

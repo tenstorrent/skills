@@ -8357,6 +8357,25 @@ def test_a_guard_refusal_of_the_calling_run_is_never_recorded_as_a_check_hosts_e
     assert push.remote_fault(_spilled_cmd(), remotecheck.FAULT_RC, repo, ssh)["host"] == "check-host-a"
 
 
+def test_a_pinned_check_hosts_own_run_fault_says_not_pushing_and_records_no_host_fault(
+        env, tmp_path, monkeypatch):
+    """A check pinned to one host (delivery.checks_host: it never spills, so no other host can run it)
+    that fails for the calling run's own fault: the push is told so with `; not pushing`, and no host
+    fault, signature or events row is recorded against a host that was fine."""
+    from ttp import envfault, push, remotecheck
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    cmd = push.with_host(push.check_list(["true"]), "check-host-a")[0]
+    assert push.remote_host(cmd) == "check-host-a" and getattr(cmd, "was", None) is None, "pinned, never spilled"
+    for why in (remotecheck.GUARD_REFUSED + ": it writes outside its worktree",
+                remotecheck.HARNESS_FAULT + " (OSError: local scratch is gone)"):
+        said = []
+        assert push._host_verdict(cmd, remotecheck.FAULT_RC, repo, _fault_line("check-host-a", why),
+                                  said.append) == push.BUSY, why
+        assert said and "not the host or the change" in said[0] and said[0].endswith("; not pushing"), (why, said)
+    assert envfault.open_faults(p) == {}, "no environment fault for a host that was fine"
+    assert p.db.q("SELECT id FROM events") == [], "nobody is woken for the run's own error"
+
+
 def test_ttp_checks_on_a_pinned_host_reports_its_own_guard_refusal_without_a_host_fault(
         env, tmp_path, monkeypatch, capsys):
     """delivery.checks_host names the host and the run's own guard refuses a local step of the check (exit 75 with

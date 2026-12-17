@@ -6129,8 +6129,6 @@ def _cmd_checks(a) -> None:
                                                              "purpose": purpose, "infra_fault": "gate-rerun-busy"})
             print(f"ttp checks: {said}", file=sys.stderr)
             sys.exit(UPGRADE_BUSY)
-        # A check host ssh could not reach (or that could not take the tree) is the environment, as a
-        # missing runner is: wait for it, counting nothing against the change (envfault).
         if not passed and (why := push.local_fault(failed, rc, _log_since(out, log, check_start))):
             said = remotecheck.local_line(push.remote_host(failed), why)
             out.write(f"ttp checks: {said}\n")
@@ -6139,6 +6137,8 @@ def _cmd_checks(a) -> None:
                                                              "purpose": purpose, "infra_fault": "local-fault"})
             print(f"ttp checks: {said}", file=sys.stderr)
             sys.exit(UPGRADE_BUSY)
+        # A check host ssh could not reach (or that could not take the tree) is the environment, as a
+        # missing runner is: wait for it, counting nothing against the change (envfault).
         if not passed and (fault := push.remote_fault(failed, rc, top, _log_since(out, log, check_start))):
             envfault.record(p, fault, os.environ.get("TTP_TASK"))
             envfault.write_marker(run_dir, fault)
