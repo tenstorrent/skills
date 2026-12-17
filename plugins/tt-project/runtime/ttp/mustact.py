@@ -34,7 +34,7 @@ LIVE_CONT_KIND = "live_continue_unqueued"   # unstarted.live_continues: a live o
 OWN_SUITE_KIND = "own_suite_long"   # ownsuite.KIND: a code task's own detached pytest run past 30 min
 KINDS = (*obligations.MUST_ACT_KINDS, REWAKE_KIND, QUEUE_KIND, URGENT_MSG_KIND, MISSING_KIND, STALE_GATE_KIND,
          LIVE_CONT_KIND, OWN_SUITE_KIND)
-DELIVERABLE_KINDS = (obligations.PROMISE_KIND, obligations.ORDER_KIND, obligations.ORDER_LATE_KIND)
+DELIVERABLE_KINDS = (obligations.PROMISE_KIND, obligations.ORDER_KIND, obligations.ORDER_LATE_KIND, delivstall.KIND)
 STEP_FIELDS = (*replan.PLAN_FIELDS, "replace")   # what a task_update changes for its owner, besides a wake, to count as a step
 KV = "must_act"                 # {"told": {fingerprint: at}}: the model-free updates already posted
 TOLD_KEPT = 200

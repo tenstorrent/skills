@@ -109,8 +109,8 @@ def check(p, o: dict, cover: dict[str, tuple], now: float, cfg, raised: list[str
             + f"\nNo evidence for {o['id']} in {(now - at) / 3600:.1f} h (last: {what}); owners {owners}. "
               f"Their other work does not count. Have an owner record what it made "
               f"(`ttp obligation progress {o['id']} \"<commit, file or URL>\"`), wake or start the task that "
-              f"produces it, or tell the user in that chat why it waits and until when; never start around a "
-              f"hold, pause or spend cap.")
+              f"produces it; a reply alone does not move it. Never start around a hold, pause or spend cap: say "
+              f"in that chat what holds it and until when.")
     if _raise(p.db, now, fp, KIND, text, ids[0], _must_act_data(o)):
         raised.append(fp)
     return True
