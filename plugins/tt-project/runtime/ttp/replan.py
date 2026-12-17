@@ -58,7 +58,7 @@ def note_move(pr: dict, to: float, now: float, plan: str | None, user: int | Non
     del moves[:-KEPT]
 
 
-def _bare(m: dict) -> bool:
+def _unplanned_move(m: dict) -> bool:
     return bool(m.get("missed")) and not m.get("plan") and m.get("user") is None
 
 
@@ -69,7 +69,7 @@ def bare_moves(pr: dict) -> int:
     for m in reversed(pr.get("moves") or []):
         if m.get("plan") or m.get("user") is not None:
             break
-        n += m.get("via") == "due" and _bare(m)
+        n += m.get("via") == "due" and _unplanned_move(m)
     return n
 
 
@@ -248,7 +248,7 @@ def outcomes(items: list[dict], since: float, now: float) -> dict:
         end = (o.get("receipt") or {}).get("at") or (o.get("dropped") or {}).get("at") or now
         late.append(max(0.0, float(end) - first) / 3600)
     bare = sum(1 for o in items if o.get("promise") for m in o["promise"].get("moves") or []
-               if float(m["at"]) >= since and _bare(m))
+               if float(m["at"]) >= since and _unplanned_move(m))
     return {"missed": len(hit), "twice": sum(len(o["promise"]["misses"]) >= 2 for o in hit),
             "bare_moves": bare, "median_late_h": round(statistics.median(late), 1) if late else None}
 

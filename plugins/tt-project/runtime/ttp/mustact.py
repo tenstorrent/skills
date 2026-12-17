@@ -210,7 +210,7 @@ def _names(text, key: str) -> bool:
     return bool(re.search(rf"(?<![\w./-]){re.escape(key)}(?![\w-]|\.\d)", str(text or "")))
 
 
-def _step(a: dict, key: str, owners: set) -> str | None:
+def _owner_step(a: dict, key: str, owners: set) -> str | None:
     """The steps replan.plan_change does not decide: an owner woken, a receipt or a drop with why (a reopen is none)."""
     if a.get("type") == "task_update" and a.get("wake_now") and as_int(a.get("id")) in owners:
         return f"task_update wakes owner #{a['id']}"
@@ -224,7 +224,7 @@ def _step(a: dict, key: str, owners: set) -> str | None:
 def acted(it: dict, actions: list, applied, plan: str | None = None) -> str | None:
     """How an applied action of the turn acted on must-act item `it`; None when none did. For a deliverable
     (DELIVERABLE_KINDS) only a step counts, the one rule replan.plan_change decides (`plan`: its answer for the
-    batch) or _step: a reply, notify, noop or bare due move only talks."""
+    batch) or _owner_step: a reply, notify, noop or bare due move only talks."""
     deliverable = it.get("kind") in DELIVERABLE_KINDS
     if deliverable and plan:
         return plan
@@ -236,7 +236,7 @@ def acted(it: dict, actions: list, applied, plan: str | None = None) -> str | No
             continue
         t = a.get("type")
         if deliverable:
-            if step := _step(a, key, owners):
+            if step := _owner_step(a, key, owners):
                 return step
             continue
         if t in ("task_add", "task_update"):
