@@ -4599,8 +4599,8 @@ def _in_checkout(c: str, top: str, head: str = "HEAD") -> str:
         tracked = set(_git(Path(top), "ls-tree", "--name-only", head).splitlines())
     except (OSError, subprocess.SubprocessError):
         tracked = set()
-    return re.sub(rf"(?<![^{_CUT}=])(?:{roots})(?:(/+)(?=([^{_CUT}/]+))|/*(?=[{_CUT}]|$))",
-                  lambda m: "." if not m.group(1) else "" if m.group(2) in tracked else m.group(0), c)
+    return re.sub(rf"(?<![^{_CUT}=])(?:{roots})(?:(?P<sub>/+)(?=(?P<top>[^{_CUT}/]+))|/*(?=[{_CUT}]|$))",
+                  lambda m: "." if not m["sub"] else "" if m["top"] in tracked else m[0], c)
 
 
 def _extra_checks(extra: list[str], own: list, py: str = "", top: str = "", head: str = "HEAD") -> tuple[list[str], list[str]]:
