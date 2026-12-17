@@ -48,7 +48,9 @@ def validate_stage_evidence(
     _, cases, task_eval = STAGES[stage]
     validation = contract["validation"]
     configs = contract["model"].get("config_scope", {}).get("configs", ["default"])
-    outputs = validation["metrics"] if task_eval else validation["raw_outputs"]
+    outputs = validation["raw_outputs"]
+    if task_eval:
+        outputs = [*outputs, *validation["metrics"]]
     if contract["model"]["category"] == "vla":
         if stage == "hybrid-integration":
             outputs = validation["stage_outputs"]["integration"]

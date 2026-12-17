@@ -330,10 +330,14 @@ def test_vla_requires_action_mode():
         ("cv/03-functional-model", "functional_vision/parity.json", "vision", ["full_model"], ["logits"]),
         ("cv/04-stateful-sequence", "functional_vision/sequence_parity.json", "vision",
          ["initial", "next", "reset"], ["logits"]),
-        ("cv/05-task-eval", "functional_vision/task_eval.json", "vision", ["task_eval"], ["top-1", "top-5"]),
+        ("cv/05-task-eval", "functional_vision/task_eval.json", "vision",
+         ["task_eval"], ["logits", "top-1", "top-5"]),
         ("hybrid/04-multimodal-integrate", "multimodal/integration.json", "vla", ["composed"], ["logits"]),
         ("hybrid/05-action", "action/parity.json", "vla", ["upstream_conditioning", "composed"], ["trajectory"]),
-        ("hybrid/06-task-eval", "multimodal/task_eval.json", "multimodal", ["task_eval"], ["top-1", "top-5"]),
+        ("hybrid/06-task-eval", "multimodal/task_eval.json", "multimodal",
+         ["task_eval"], ["logits", "top-1", "top-5"]),
+        ("hybrid/06-task-eval", "multimodal/task_eval.json", "vla",
+         ["task_eval"], ["logits", "trajectory", "top-1", "top-5"]),
     ],
 )
 def test_stage_gate_checks_packaged_evidence(tmp_path, monkeypatch, stage, artifact, category, cases, names):
@@ -381,11 +385,26 @@ def test_stage_gate_checks_packaged_evidence(tmp_path, monkeypatch, stage, artif
     passed = run_gate()
     assert passed.returncode == 0, passed.stderr
 
-    comparisons[cases[-1]]["results"][names[0]]["value"] = 0 if names[0] == "logits" else 0.5
-    evidence_path.write_text(json.dumps(report), encoding="utf-8")
-    failed = run_gate()
-    assert failed.returncode == 2, failed.stderr
-    assert "does not satisfy" in failed.stderr
+    results = comparisons[cases[-1]]["results"]
+    if cases == ["task_eval"]:
+        for name in ("logits", "top-1"):
+            row = results.pop(name)
+            evidence_path.write_text(json.dumps(report), encoding="utf-8")
+            missing_result = run_gate()
+            assert missing_result.returncode == 2, missing_result.stderr
+            assert f"task_eval/{name}" in missing_result.stderr
+            results[name] = row
+
+    for name in names:
+        row = results[name]
+        value = row["value"]
+        row["value"] = 0 if rules[name]["operator"] == ">=" else value + 1
+        evidence_path.write_text(json.dumps(report), encoding="utf-8")
+        failed = run_gate()
+        assert failed.returncode == 2, failed.stderr
+        assert f"/{name}:" in failed.stderr
+        assert "does not satisfy" in failed.stderr
+        row["value"] = value
 
 
 def test_functional_gate_requires_every_configuration():

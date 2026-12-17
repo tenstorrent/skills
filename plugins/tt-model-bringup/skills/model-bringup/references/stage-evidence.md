@@ -28,13 +28,14 @@ threshold from the contract. Keep detailed commands, samples and per-step eviden
 | --- | --- | --- | --- |
 | CV 03 functional model | `doc/functional_vision/parity.json` | `full_model` | All raw outputs |
 | CV 04 stateful sequence | `doc/functional_vision/sequence_parity.json` | `initial`, `next`, `reset` | All raw outputs, including any declared recurrent state |
-| CV 05 task evaluation | `doc/functional_vision/task_eval.json` | `task_eval` | All task metrics |
+| CV 05 task evaluation | `doc/functional_vision/task_eval.json` | `task_eval` | All raw outputs and task metrics |
 | Hybrid 04 integration | `doc/multimodal/integration.json` | `composed` | All raw outputs for multimodal. For VLA, the `stage_outputs.integration` subset. |
 | VLA 05 action | `doc/action/parity.json` | `upstream_conditioning`, `composed` | The `stage_outputs.action` subset in both comparisons |
-| Hybrid 06 task evaluation | `doc/multimodal/task_eval.json` | `task_eval` | All task metrics |
+| Hybrid 06 task evaluation | `doc/multimodal/task_eval.json` | `task_eval` | All raw outputs and task metrics |
 
-`task_eval` also requires a positive integer `sample_count` alongside `results`. Keep the
-dataset split and sample selection identical across the reference and TTNN runs.
+`task_eval` also requires a positive integer `sample_count` alongside `results`. Record both
+raw-output comparisons and task scores from the evaluation run. Keep the dataset split and
+sample selection identical across the reference and TTNN runs.
 
 ## Stateful sequence
 
