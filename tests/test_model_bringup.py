@@ -47,7 +47,7 @@ def test_missing_dependency_stops_before_launch_or_artifacts(installed):
     plugin, target, env = installed
     env.pop('TT_AUTODEBUG_ROOT', None)
     result = run(sys.executable, str(plugin / 'scripts/multigoal'),
-                 str(plugin / 'prompts/model_bringup_multigoal/01-functional-decoder.txt'),
+                 str(plugin / 'prompts/model_bringup_text/01-functional-decoder.txt'),
                  '--dry-run', cwd=target, env=env)
     assert result.returncode != 0
     assert 'codex plugin add tt-autodebug@tenstorrent-skills' in result.stderr
@@ -66,7 +66,7 @@ def test_incomplete_dependency_is_rejected(installed):
 
 def test_clean_package_runs_all_goals_without_codex_or_old_framework(installed):
     plugin, target, env = installed
-    prompts = sorted((plugin / 'prompts/model_bringup_multigoal').glob('*.txt'))
+    prompts = sorted((plugin / 'prompts/model_bringup_text').glob('*.txt'))
     result = run(sys.executable, str(plugin / 'scripts/multigoal'), *map(str, prompts),
                  '--replace', 'HF_MODEL=org/model', '--replace', 'MODEL_DIR=models/autoports/org_model',
                  '--dry-run', cwd=target, env=env)
@@ -95,7 +95,7 @@ def test_environment_imports_offline_checker_without_model_dependencies(installe
 
 def test_goal_skill_references_and_objectives(monkeypatch):
     monkeypatch.setenv('TT_AUTODEBUG_ROOT', str(AUTODEBUG))
-    for path in (PLUGIN / 'prompts/model_bringup_multigoal').glob('*.txt'):
+    for path in (PLUGIN / 'prompts/model_bringup_text').glob('*.txt'):
         objective = runner.objective_from_prompt(runner.load_prompt(path, [('HF_MODEL', 'org/model')]))
         items, missing = runner.input_items_for_objective(Path('/unused'), objective)
         assert not missing
@@ -124,7 +124,7 @@ def test_skill_graph_and_package_links_resolve():
 def test_installed_gates_fail_critical_for_missing_evidence(installed, stage):
     plugin, target, env = installed
     env['MODEL_DIR'] = 'models/autoports/org_model'
-    result = run('bash', str(plugin / 'prompts/model_bringup_multigoal' / (stage + '.check.sh')),
+    result = run('bash', str(plugin / 'prompts/model_bringup_text' / (stage + '.check.sh')),
                  cwd=target, env=env)
     assert result.returncode == 2, result.stderr
     assert "can't open file" not in result.stderr
@@ -160,7 +160,7 @@ def test_full_model_gate_accepts_valid_evidence_and_rejects_context_reduction(in
     (doc / 'full_model').mkdir()
     (doc / 'full_model/serving_contract.json').write_text(json.dumps(valid_serving_contract()))
     env['MODEL_DIR'] = str(model)
-    gate = plugin / 'prompts/model_bringup_multigoal/06-full-model.check.sh'
+    gate = plugin / 'prompts/model_bringup_text/06-full-model.check.sh'
     result = run('bash', str(gate), cwd=target, env=env)
     assert result.returncode == 1, result.stderr + result.stdout
     assert 'evidence doc/full_model/logprobs.log does not exist' in result.stderr
@@ -230,7 +230,7 @@ def test_gates_fail_critical_for_malformed_serving_contract(installed, stage, fi
     path = doc / 'full_model/serving_contract.json'
     path.write_text(json.dumps(contract))
     env['MODEL_DIR'] = str(model)
-    gate = plugin / 'prompts/model_bringup_multigoal' / (stage + '.check.sh')
+    gate = plugin / 'prompts/model_bringup_text' / (stage + '.check.sh')
     result = run('bash', str(gate), cwd=target, env=env)
     assert result.returncode == 0, result.stderr + result.stdout
     contract['rows'][0][field] = value
@@ -282,7 +282,7 @@ def test_standalone_tti_checker_resolves_package_and_rejects_stock_evidence(inst
 @pytest.mark.parametrize('codes, expected, calls', [([0], 'pass', 1), ([1], 'advisory-fail', 1),
     ([2], 'critical-fail', 1), ([3, 3], 'check-error(exit3)', 2), ([3, 0], 'pass', 2)])
 def test_gate_exit_contract_and_infrastructure_retry(tmp_path, monkeypatch, codes, expected, calls):
-    prompt = PLUGIN / 'prompts/model_bringup_multigoal/06-full-model.txt'
+    prompt = PLUGIN / 'prompts/model_bringup_text/06-full-model.txt'
     sequence = iter(codes)
     seen = []
     def checker(*args):

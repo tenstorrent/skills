@@ -1,6 +1,6 @@
 {
   "name": "tt-model-bringup",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Bring text and computer-vision models to TTNN, with experimental composed stages for multimodal and vision-language-action models. Requires tt-autodebug. Codex multigoal setup automatically adds optional telemetry when tenstorrent/ar-dashboard is accessible.",
   "author": {
     "name": "Tenstorrent"

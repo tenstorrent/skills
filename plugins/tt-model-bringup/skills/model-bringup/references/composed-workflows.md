@@ -37,6 +37,7 @@ end-to-end run. Evaluate offline on recorded inputs against the declared metrics
 
 | Work | Text | Vision | Multimodal / VLA |
 | --- | --- | --- | --- |
+| Launcher | `text_multigoal.py` | `cv_multigoal.py` | `hybrid_multigoal.py` |
 | Functional components | Decoder | Vision modules | Vision/adapter and language backbone |
 | Full model | Full-model generator | Functional model | Multimodal integration; action path for VLA |
 | Correctness | Decoder and full-model checks | Stateful sequence when applicable and task evaluation | Component parity and offline composed task evaluation |

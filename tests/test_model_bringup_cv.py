@@ -288,7 +288,7 @@ def test_text_and_multimodal_models_use_other_workflows():
 def test_general_plan_routes_text_and_multimodal_models():
     text = valid_contract()
     text["model"].update(category="text", task="text-generation")
-    assert contract_module.workflow_summary(text) == ["workflow=model_bringup_multigoal"]
+    assert contract_module.workflow_summary(text) == ["workflow=model_bringup_multigoal", "runner=text_multigoal.py"]
 
     multimodal = valid_contract()
     multimodal["model"].update(category="multimodal", task="vision-language")
@@ -331,7 +331,7 @@ def test_shared_runner_detects_text_contract_without_explicit_flag(tmp_path, mon
     result = subprocess.run(
         [
             sys.executable, str(SCRIPTS / "multigoal"),
-            str(PLUGIN / "prompts/model_bringup_multigoal/01-functional-decoder.txt"),
+            str(PLUGIN / "prompts/model_bringup_text/01-functional-decoder.txt"),
             "--repo", str(tmp_path), "--replace", "HF_MODEL=example/model",
             "--replace", f"MODEL_DIR={model_dir}",
         ],

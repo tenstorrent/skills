@@ -73,7 +73,7 @@ For serving, follow [vLLM stack setup](../vllm-integration/references/serving-st
 ## Text execution
 
 For `model.category=text`, the existing eleven
-[goal templates](../../prompts/model_bringup_multigoal) run in order:
+[goal templates](../../prompts/model_bringup_text) run in order:
 
 1. Functional decoder — `functional-decoder`
 2. Fused decoder — `graph-fusing`
@@ -160,12 +160,13 @@ setup selected an integration, use its launcher instead of the command below; th
 launcher must retain the same prompt files, replacements and checks.
 
 ```bash
-python "$TT_MODEL_BRINGUP_ROOT/scripts/multigoal" \
-  "$TT_MODEL_BRINGUP_ROOT"/prompts/model_bringup_multigoal/*.txt \
+python "$TT_MODEL_BRINGUP_ROOT/scripts/text_multigoal.py" \
   --repo "$PWD" --replace HF_MODEL=org/model \
   --replace MODEL_DIR=models/autoports/org_model --dry-run
 ```
 
+The text launcher selects the eleven text prompts in stage order and forwards runner options.
+For a custom stage subset, pass the selected prompts directly to `scripts/multigoal`.
 The dry run validates package contents without starting Codex. Before the first live goal, the
 runner verifies both packages are enabled in the selected Codex home through `skills/list`. It
 binds short workflow skill names to their installed, qualified plugin names and paths.
