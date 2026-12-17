@@ -256,7 +256,6 @@ from . import netwait
 from . import reach
 from . import obligations
 from . import mustact
-from . import replan
 from . import onpassdry
 from . import outagemsg
 from . import pageto
@@ -7795,13 +7794,13 @@ class Daemon:
         applied: list = []
         held: list = []   # replies the chat digest held: applied, yet they answer no order
         skip, on_action = self._coord_journal(r)
-        plan_before, plan_since = replan.snapshot(db, actions), time.time()   # for mustact.settle (replan.plan_change)
+        batch_plan: dict = {}   # the actions as applied and their replan snapshot, for mustact.settle
         try:
             problems = coord.apply(self.p, actions, default_chat=default_chat,
                                    user_turn=coord.user_turn(db, note.get("messages") or []),
                                    turn=r.get("id"), messages=note.get("messages") or [], lean=self._lean_reap,
                                    applied=applied, skip_actions=skip, on_action=on_action, held=held,
-                                   fetched=claim_prefetch)
+                                   fetched=claim_prefetch, batch=batch_plan)
         except (Exception, gitmemo.GitMiss, StopRequested):
             # The live daemon left the apply (a round rolled back on a git miss, a stop, an error): no cut-off.
             # Only a reap the process died in leaves "on" set for the next reap to count.
@@ -7833,7 +7832,8 @@ class Daemon:
         left: list = []
         try:
             # A must-act item no applied action touched wakes once more, then goes in its chat's digest.
-            for key, text in mustact.settle(self.p, evs, actions, applied, before=plan_before, since=plan_since):
+            for key, text in mustact.settle(self.p, evs, batch_plan.get("actions", actions), applied,
+                                              before=batch_plan.get("before"), since=batch_plan.get("since")):
                 left.append(key)
                 self.observe("daemon:must-act", text, "normal", whole=True, key=key)
         except Exception:   # bookkeeping: the turn is settled either way

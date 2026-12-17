@@ -3169,7 +3169,7 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
           turn: int | None = None, messages: list[int] | None = None, lean: bool = False,
           applied: list | None = None, skip_actions: frozenset | set = frozenset(),
           on_action=None, deferred_tries: int = 0, held: list | None = None,
-          fetched: str | None = None) -> list[str]:
+          fetched: str | None = None, batch: dict | None = None) -> list[str]:
     """Apply validated actions. Returns human-readable notes about rejected ones, fed back next turn.
     Notes on actions applied with a change (NOTES_KEY) reach the next digest as information only.
     `messages`: the user messages the daemon started this turn for (a charter change they approved
@@ -3181,7 +3181,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
     text sent again by a later turn is still written. `lean`: the daemon applies this turn again after
     it was cut off applying it (Daemon._reap): the optional restriction checks, which may have held it,
     are skipped and a note says so. `applied`, when given, is filled with the indexes of the actions
-    that went through (mustact.settle). `on_action(i)` is called before action i is applied and the
+    that went through, and `batch` with the actions as applied (after actionforms), the replan snapshot
+    taken before them and the time they started (mustact.settle). `on_action(i)` is called before action i is applied and the
     indexes in `skip_actions` are refused unapplied (Daemon._coord_journal: an action the daemon was cut off
     in twice is skipped, so the rest of the turn still applies). A task_add or task_update whose git check
     timed out before it wrote anything is deferred, never rejected (actdefer; `deferred_tries`: its earlier
@@ -3231,6 +3232,8 @@ def apply(p: Project, actions: list[dict], default_chat: str | None = None, user
     due_moves: list[tuple[int, dict, str, str | None]] = []   # (index, action, key, plan) of `obligation` due moves
     started = time.time()   # an obligation owner attached from now on is this batch's (replan)
     plan_before = replan.snapshot(db, [a for _, a in order])   # owners' plan fields before the batch
+    if batch is not None:
+        batch.update(actions=actions, before=plan_before, since=started)
     for k, (i, a) in enumerate(order):
         t = a.get("type")
         key = f"{turn}.{i}" if turn is not None else None

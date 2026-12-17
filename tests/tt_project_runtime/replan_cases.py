@@ -442,3 +442,22 @@ def test_replan_a_justify_naming_what_changed_clears_a_deliverable_item(env, mon
     p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
     say = [{"type": "obligation", "key": oid, "justify": "moved the run to the free box"}]
     assert _settle_item(p, ob, late, say, {0}) == 0
+
+
+def test_replan_settle_reads_the_actions_as_applied_with_the_batchs_own_snapshot(env, monkeypatch):
+    """coord.apply rewrites a finished owner into its open heir (actionforms) and hands back the actions as
+    applied with the snapshot and start it took: settled on those, the new owner is a step; on the actions
+    as sent, it is not."""
+    from ttp import coordinator as coord, mustact
+    p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
+    done = p.db.add_task("first part", "s", kind="work", priority=2)
+    heir = p.db.add_task("second part", "s", kind="work", priority=2)
+    p.db.update_task(done, status="done", branch="b-part")
+    p.db.update_task(heir, branch="b-part")
+    sent = [{"type": "obligation", "key": oid, "owners": [done]}]
+    batch: dict = {}
+    assert coord.apply(p, [dict(a) for a in sent], applied=(applied := []), batch=batch) == []
+    assert batch["actions"][0]["owners"] == [heir] and set(batch) == {"actions", "before", "since"}, batch
+    assert _settle_item(p, ob, late, sent, set(applied), batch["before"], batch["since"]) == 1
+    p.db.x("DELETE FROM events WHERE kind=?", (mustact.REWAKE_KIND,))
+    assert _settle_item(p, ob, late, batch["actions"], set(applied), batch["before"], batch["since"]) == 0
