@@ -774,7 +774,7 @@ def record(p, oid: str, kind: str, evidence: str, task: int | None, now: float |
         raise ValueError(f"{kind} needs evidence: a commit, a file or a URL")
     now = time.time() if now is None else now
     from . import peerreq
-    if peerreq.has_key(p.db, oid):   # a request from another project keeps its owners in its own store
+    if oid.startswith(peerreq.PREFIX) and peerreq.has_key(p.db, oid):   # a request from another project: its own store
         return peerreq.record(p.db, oid, task, evidence, now)
     run_note = ""
     if task is not None:
@@ -2472,15 +2472,16 @@ def _handoff_unmet(t) -> str | None:
     return f"#{t['id']}'s hand-off leaves the rest to {rest[0][:120]!r}" if rest else None
 
 
-def unmet_handoff(db, ids, only=None) -> str | None:
+def unmet_handoff(db, ids, only=None, rows=None) -> str | None:
     """Why the owners `ids` leave the acceptance unmet: the first one (of `only`, when given) whose checked
     hand-off does (_handoff_unmet) and that no other owner, ended met, carries on, nor its continuation hops;
-    None when none does."""
+    None when none does. `rows`: task rows the caller already read, holding the owners'."""
     ids = sorted({int(t) for t in ids or []} | set(only or []))
     if not ids:
         return None
-    rows = {int(r["id"]): r for r in db.q(f"SELECT id, status, result, title, labels, parent FROM tasks "
-                                         f"WHERE id IN ({','.join('?' * len(ids))})", ids)}
+    rows = {int(r["id"]): r for r in (rows if rows is not None else db.q(
+        f"SELECT id, status, result, title, labels, parent FROM tasks WHERE id IN ({','.join('?' * len(ids))})", ids))
+            if int(r["id"]) in ids}
     why = {t: _handoff_unmet(r) for t, r in rows.items()}
     carried = {c for t, r in rows.items() if r["status"] == "done" and not why[t]
                for c, how in _carried_tags(r).items() if how != "reviews"}   # a review passing meets nothing

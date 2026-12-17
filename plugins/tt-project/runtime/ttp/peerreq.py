@@ -8,14 +8,15 @@ marked information only (`ttp note --to <p> --fyi`, FYI_PREFIX).
 
 Its owners (task id -> obligations.owner_record) are the tasks that name the request key (task_add or
 task_update text), those an `obligation` action attached (`act`), and the open tasks carrying a finished
-owner's work on (obligations._heirs); a task in a closed state but done (obligations.CLOSED) owns nothing.
+owner's work on once all finished (obligations._descends); a task in a closed state but done (obligations.CLOSED) owns nothing.
 Without a live owner, one must-act item, PEER_KIND, asks the coordinator for one in each
 `peer.request_owner_s` window (default 1800 s). An owned request runs the deliverable clock (delivstall):
 from its owners' evidence (`ttp obligation progress <key>` from an owner's run, obligations.record) or a
 hold's end, never a run start, one item in each `coordinator.deliverable_clock_h` window with none, and
 none while every live owner is held. An answer that leaves it unowned or quiet settles only that window's
 item. An interim acknowledgement never closes a request. It closes on our terminal reply (ackwait.find),
-an owner task done while no other owner or heir carries it on (the owner's receipt), or the
+an owner task done while no other owner or heir carries it on and no owner's hand-off leaves a rest
+(obligations.unmet_handoff: the owner's receipt), or the
 coordinator's drop with a reason (`act` with no owners).
 
 Model-free, run inside the obligations tick (Daemon.check_obligations): one task query and one inbox read
@@ -92,9 +93,11 @@ def sweep(p, cfg: dict, now: float) -> list[str]:
     if not live:
         return out
     ids = sorted({int(t) for r in live.values() for t in r["owners"]})
-    rows = {str(r["id"]): r for r in db.q(   # owners, and tasks changed since the oldest request came that name one
-        f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(ids))}) OR (updated >= ? AND (spec LIKE ? OR title LIKE ?))",
-        (*ids, min(r["ts"] for r in live.values()), f"%{PREFIX}%", f"%{PREFIX}%"))}
+    opn = obligations.NAMED_OPEN
+    rows = {str(r["id"]): r for r in db.q(   # owners, open tasks (heirs) and tasks changed since the oldest request came
+        f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(ids))}) OR status IN ({','.join('?' * len(opn))}) "
+        f"OR (updated >= ? AND (spec LIKE ? OR title LIKE ?))",
+        (*ids, *opn, min(r["ts"] for r in live.values()), f"%{PREFIX}%", f"%{PREFIX}%"))}
     for key, rec in live.items():
         for tid, t in rows.items():
             if tid not in rec["owners"] and _may_own(t, key):
@@ -105,17 +108,19 @@ def sweep(p, cfg: dict, now: float) -> list[str]:
     for key, rec in live.items():
         owners = rec["owners"]
         ended = [t for t in owners if cover.get(t, ("",))[0] == "finished"]
-        for t in ended:   # once each: a finished owner's open heirs carry its work on
-            if t in rows and not owners[t].get("ended"):
-                owners[t]["ended"] = now
-                for h in obligations._heirs(db, rows[t]):
-                    owners.setdefault(str(h), obligations.owner_record(now))
+        if ended and len(ended) == len(owners):   # all finished: their open heirs (obligations._descends) carry it on
+            done = {t: rows[t] for t in ended}
+            for r in rows.values():
+                if r["status"] in opn and obligations._descends(db, r, done):
+                    owners.setdefault(str(r["id"]), obligations.owner_record(now))
         alive = sorted((t for t in owners if t not in ended), key=int)
-        if not alive and any(cover[t][1] == "done" for t in ended):
+        if not alive and any(cover[t][1] == "done" for t in ended) \
+                and not obligations.unmet_handoff(db, ended, rows=rows.values()):   # nor a hand-off leaving a rest
             rec["closed"] = "owner receipt"
         elif ackwait.find(rec["from"], p.name, rec["fp"], want_terminal=True, inbox=inbox):   # `ttp note --reply`
             rec["closed"] = "terminal reply"
         if rec["closed"]:
+            obligations._retire(db, now, rec["closed"], prefix=f"{KIND}:{key}:")
             continue
         if bool(alive) != rec["owned"]:
             rec["owned"], rec["since"] = bool(alive), now
@@ -128,6 +133,8 @@ def sweep(p, cfg: dict, now: float) -> list[str]:
             at, what, window = rec["since"], "", own_s
             why = f"it has had no owner task for {int((now - at) // 60)} min"
         n = int((now - at) // window)   # the windows it has stayed so: each raises its own item
+        if rec.get("clock") and rec["clock"]["at"] != at:   # new evidence, a hold's end or new owners: earlier items are moot
+            obligations._retire(db, now, "clock moved", prefix=f"{KIND}:{key}:")
         rec["clock"] = {"who": alive, "at": at, "what": what, "held": held, "next": at + (n + 1) * window}
         text = (f"Request {key} from project {rec['from']} (note {rec['fp']}): {why}. Name {key} in a task_add or "
                 f"task_update (that task owns it), attach an owner with `obligation` (key {key}, owners), have an "

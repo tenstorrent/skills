@@ -2603,8 +2603,8 @@ requests; an unaddressed note stays digest data. The digest lists the ten oldest
 and counts the rest.
 
 A request's owners are the tasks whose title or spec names its key (`peer-<id>`, in the event text), those
-the coordinator attached with an `obligation` action naming the key and `owners`, and the open tasks
-carrying a finished owner's work on (its review, fix or `continues` hops); a failed, cancelled or
+the coordinator attached with an `obligation` action naming the key and `owners`, and, once all its owners
+finished, the open tasks carrying their work on (a review, fix or `continues` hop); a failed, cancelled or
 superseded task owns nothing. While a request has no live owner, the obligations tick raises one
 `peer_request_unowned` must-act item in each `peer.request_owner_s` window (default 1800 s). An owned
 request runs the deliverable clock: it counts from the owners' evidence (`ttp obligation progress <key>
@@ -2613,9 +2613,11 @@ change, and raises one item in each `coordinator.deliverable_clock_h` window wit
 every live owner is held (an open ask, an outage, a model-free wait). An answer that leaves it so (a
 noop, a reply) settles only that window's item. An `obligation` action on the key that attaches no owner
 (only closed or unknown tasks named) and gives no `why` fails. A request closes only on a terminal reply
-to the note (`ttp note --reply`), an owner task done while no other owner or open heir still carries it,
-or the coordinator's `obligation` action with the key, no owners and a `why` (a drop). An interim
-acknowledgement never closes it. Each digest line shows the owners, the last evidence and when the next
+to the note (`ttp note --reply`), an owner task done while no other owner or open heir still carries it
+and no owner's hand-off leaves a rest (a `continue:` follow-up, a partial or failed hand-off, as for an
+order's acceptance), or the coordinator's `obligation` action with the key, no owners and a `why` (a drop). An interim
+acknowledgement never closes it. A raised item still queued is retired once its clock moves (new evidence,
+a hold's end, new owners) or the request closes. Each digest line shows the owners, the last evidence and when the next
 item is raised. No new polling: the check runs inside the obligations tick, with one task query and one
 inbox read for all open requests.
 

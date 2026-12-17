@@ -111,7 +111,8 @@ def test_a_finished_owner_closes_a_request_only_when_no_other_owner_or_open_heir
     peerreq.act(p.db, key, [b], "")
     peerreq.sweep(p, p.config(), now + 10)
     p.db.update_task(a, status="done")
-    fix = p.db.add_task(f"Fix review #{a}: tighten it", "x")   # carries a's work on (obligations._heirs)
+    peerreq.sweep(p, p.config(), now + 15)
+    fix = p.db.add_task(f"Fix review #{a}: tighten it", "x")   # carries a's work on, made after a sweep saw a done
     peerreq.sweep(p, p.config(), now + 20)
     assert peerreq.is_open(p.db, key)   # b is still open
     p.db.update_task(b, status="done")
@@ -120,6 +121,57 @@ def test_a_finished_owner_closes_a_request_only_when_no_other_owner_or_open_heir
     p.db.update_task(fix, status="done")
     peerreq.sweep(p, p.config(), now + 40)
     assert not peerreq.is_open(p.db, key)
+
+
+def test_an_owner_done_leaving_a_rest_keeps_the_request_open_until_its_continuation_is_done(env):
+    import json
+    from ttp import peerreq
+    p = make(env)
+    now = time.time()
+    key = peerreq.key_of(_pr_note(p, now=now))
+    a = p.db.add_task(f"answer {key}", "x")
+    peerreq.sweep(p, p.config(), now + 10)
+    p.db.update_task(a, status="done", result=json.dumps({"status": "done", "summary": "half of it", "followups": [
+        {"title": "continue: the rest", "spec": "x"}]}))
+    assert peerreq.sweep(p, p.config(), now + 20) == [] and peerreq.is_open(p.db, key)   # a's hand-off leaves a rest
+    assert peerreq.sweep(p, p.config(), now + 20 + 1801) == [key]                         # and no owner carries it
+    rest = p.db.add_task("continue: the rest", "x")
+    p.db.update_task(rest, labels=json.dumps([f"continues:{a}"]))
+    peerreq.sweep(p, p.config(), now + 1900)
+    assert f"owner #{rest}" in peerreq.digest_lines(p.db, now + 1900)[1]
+    p.db.update_task(rest, status="done", result=json.dumps({"status": "done", "summary": "the rest"}))
+    peerreq.sweep(p, p.config(), now + 2000)
+    assert not peerreq.is_open(p.db, key)
+
+
+def test_a_held_owner_raises_nothing_and_its_clock_restarts_when_the_hold_ends(env):
+    import json
+    from ttp import peerreq
+    p = make(env)
+    now = time.time()
+    key = peerreq.key_of(_pr_note(p, now=now))
+    t = p.db.add_task(f"answer {key}", "x")
+    cfg = {**p.config(), "coordinator": {"deliverable_clock_h": 1}}
+    peerreq.sweep(p, cfg, now)
+    aid = _ob_ask(p, now + 600)
+    p.db.update_task(t, status="blocked", labels=json.dumps([f"waits:ask:{aid}"]))
+    assert peerreq.sweep(p, cfg, now + 3601) == [] and peerreq.sweep(p, cfg, now + 7300) == []
+    assert f"held: #{t}" in peerreq.digest_lines(p.db, now + 7300)[1]
+    p.db.x("UPDATE messages SET handled=1 WHERE id=?", (aid,))
+    p.db.update_task(t, status="queued")
+    assert peerreq.sweep(p, cfg, now + 7400) == [] and peerreq.sweep(p, cfg, now + 7400 + 3500) == []
+    assert peerreq.sweep(p, cfg, now + 7400 + 3601) == [key]   # one clock from the hold's end
+
+
+def test_the_store_drops_its_oldest_closed_requests_past_kept_and_never_an_open_one(env, monkeypatch):
+    from ttp import peerreq
+    monkeypatch.setattr(peerreq, "KEPT", 2)
+    p = make(env)
+    now = time.time()
+    k1, k2 = (peerreq.key_of(_pr_note(p, f"ask {i}", frm=f"peer{i}", now=now + i)) for i in (1, 2))
+    peerreq.act(p.db, k1, [], "done elsewhere")
+    k3, k4 = (peerreq.key_of(_pr_note(p, f"ask {i}", frm=f"peer{i}", now=now + i)) for i in (3, 4))
+    assert sorted(p.db.kv(peerreq.KV)) == sorted([k2, k3, k4])
 
 
 def test_a_sweep_reads_the_tasks_once_and_the_inbox_once_for_all_open_requests(env, monkeypatch):
