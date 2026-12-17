@@ -18,7 +18,8 @@ filed after a step wakes its task even when older, unrelated runs filled the cap
 approach failing max_task_runs times with no step since still holds it, and its run_cap event names the owner,
 the task's open deliverables and the last receipt.
 Progress is a hand-off of done or waiting, or a commit made inside the run (chaincap.code_commits).
-The task is blocked, and the coordinator gets one RUN_CAP_EVENT per requeue with a model-free summary:
+The task is blocked, and the coordinator gets one RUN_CAP_EVENT per hold (its requeue and the count's start,
+so a second hold after a real step is told too) with a model-free summary:
 each run's tier, end, spend and what it handed off, and the last error. The coordinator decides (a new
 approach, a narrower spec, cancel); its requeue starts the count again. 0 turns a cap off.
 Routine default (routinedefault.py): a task's first cap is only held and listed in the next digest, no
@@ -211,11 +212,13 @@ def check(p, cfg: dict, task: dict, reason: str = "") -> str:
         return ""
     text = summary(task, rows)
     keys = obligations.owned_open(db, task["id"])
-    receipt = ' '.join(since_step(p, task, rows)[1].split())[:LINE_CHARS] or "none since its last requeue"
+    fresh, receipt = since_step(p, task, rows)
+    receipt = ' '.join(receipt.split())[:LINE_CHARS] or "none since its last requeue"
     who = f"Owner: the coordinator. Deliverables: {', '.join(keys) or 'none'}. Last receipt: {receipt}."
     pr = passed(task)
     woke = f"Its retry_when probe `{pr['cmd']}` passed (exit {pr['rc']}), so its wait is over, but no run starts. " if pr else ""
-    fp = f"{RUN_CAP_EVENT}:{task['id']}:{req}"
+    start = len(rows) - len(fresh)   # runs since the requeue before the last real step: each step starts a new hold
+    fp = f"{RUN_CAP_EVENT}:{task['id']}:{req}" + (f":{start}" if start else "")
     # Routine default: the first cap only holds it and lists it in the next digest; the same task back wakes.
     quiet = (routinedefault.on(cfg) and not keys   # an owed deliverable is never held silently
              and not routinedefault.seen(db, RUN_CAP_EVENT, f"#{task['id']}"))

@@ -3174,6 +3174,40 @@ def test_a_wait_filed_after_a_real_step_wakes_its_task_past_older_runs_and_a_stu
     assert started2 == [] and len(p.db.q("SELECT 1 FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))) == 1
 
 
+def test_a_second_hold_after_a_step_in_one_requeue_window_files_its_own_item_once(env, monkeypatch):
+    """Each hold files one item: a held task delivered on while blocked, requeued by a source that keeps the
+    count (hold escalation) and held again after the same approach fails 4 more times gets a second queued
+    item naming the delivery as its last receipt; a restart inside that second hold files none."""
+    from ttp import holdescalate, obligations, runcap
+    p = make(env)
+    _no_events(p)
+    p.db.x("UPDATE tasks SET status='done'")
+    tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user", provider="claude")
+    oid = obligations.add(p, "the files", owners=[tid])
+    _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "same approach"})
+    p.db.update_task(tid, status="queued")
+    d, started = _reuse_daemon(p, monkeypatch)
+    d.dispatch()
+    assert started == [] and p.db.task(tid)["status"] == "blocked"
+    time.sleep(0.01)
+    obligations.deliver(p, [(1, None, [oid])])   # a reply delivers its key while it is blocked: a real step
+    assert not holdescalate._left_out(p.db, p.config(), p.db.task(tid), "rule", "convenience", False)
+    assert p.db.requeue(tid, by="holdescalate") == ""
+    d.dispatch()
+    assert started == [tid]
+    time.sleep(0.01)
+    _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "same approach"})
+    p.db.update_task(tid, status="queued")
+    d.dispatch()
+    ev = p.db.q("SELECT * FROM events WHERE kind=? ORDER BY id", (runcap.RUN_CAP_EVENT,))
+    assert started == [tid] and p.db.task(tid)["status"] == "blocked" and len(ev) == 2
+    assert ev[1]["status"] == "queued" and oid in ev[1]["text"] and f"reply #1 delivered {oid}" in ev[1]["text"]
+    d2, started2 = _reuse_daemon(p, monkeypatch)
+    p.db.update_task(tid, status="queued")
+    d2.dispatch()
+    assert started2 == [] and len(p.db.q("SELECT 1 FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))) == 2
+
+
 def test_hold_escalation_does_not_treat_a_task_with_a_filed_step_as_capped(env):
     from ttp import holdescalate, obligations, runcap
     p = make(env)
