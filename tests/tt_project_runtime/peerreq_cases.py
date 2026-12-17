@@ -17,7 +17,7 @@ def _pr_events(p):
     return p.db.q("SELECT * FROM events WHERE kind='peer_request_unowned' ORDER BY id")
 
 
-def test_an_addressed_note_from_another_project_opens_a_request_and_one_must_act_after_the_owner_window(env):
+def test_an_addressed_note_from_another_project_opens_a_request_and_one_must_act_per_owner_window(env):
     from ttp import peerreq
     p = make(env)
     now = time.time()
@@ -25,10 +25,11 @@ def test_an_addressed_note_from_another_project_opens_a_request_and_one_must_act
     key = peerreq.key_of(fp)
     assert peerreq.is_open(p.db, key)
     assert peerreq.sweep(p, p.config(), now + 60) == [] and _pr_events(p) == []
-    for t in (now + 1801, now + 2400, now + 3600):   # repeated ticks raise it once
+    for t in (now + 1801, now + 2400, now + 3599):   # repeated ticks in one window raise it once
         peerreq.sweep(p, p.config(), t)
     ev = _pr_events(p)
     assert len(ev) == 1 and key in ev[0]["text"] and "gamma" in ev[0]["text"]
+    assert peerreq.sweep(p, p.config(), now + 3601) == [key] and len(_pr_events(p)) == 2   # still unowned: the next window
     assert json.loads(ev[0]["data"])["must_act"]["kind"] == "peer_request_unowned"
     assert any(key in x for x in peerreq.digest_lines(p.db, now + 3600)) and "no owner" in peerreq.digest_lines(p.db, now)[1]
 
@@ -75,7 +76,7 @@ def test_a_request_note_event_is_never_rule_settled_but_an_fyi_one_still_is(env)
     assert wakesettle.settle_reason(p.db, rows[1], None, *args) == "upstream note: the daemon files it"
 
 
-def test_an_owner_task_naming_the_key_or_attached_owns_it_and_a_stalled_owner_is_raised_once(env):
+def test_an_owner_task_naming_the_key_or_attached_owns_it_and_a_stalled_owner_is_raised_once_per_window(env):
     from ttp import peerreq
     p = make(env)
     now = time.time()
@@ -86,8 +87,9 @@ def test_an_owner_task_naming_the_key_or_attached_owns_it_and_a_stalled_owner_is
     assert peerreq.sweep(p, p.config(), now) == [key]
     assert f"#{t}" in _pr_events(p)[0]["text"] and "no change" in _pr_events(p)[0]["text"]
     assert peerreq.sweep(p, p.config(), now + 60) == [] and len(_pr_events(p)) == 1
+    assert peerreq.sweep(p, p.config(), now + 6401) == [key] and len(_pr_events(p)) == 2   # still quiet: the next window
     p.db.update_task(t, status="done")
-    peerreq.sweep(p, p.config(), now + 120)
+    peerreq.sweep(p, p.config(), now + 6460)
     assert not peerreq.is_open(p.db, key)   # the owner's receipt closes it
 
 
@@ -107,7 +109,9 @@ def test_a_coordinator_obligation_action_attaches_an_owner_or_drops_with_a_why_n
     assert not peerreq.is_open(p.db, k2) and peerreq.is_open(p.db, k1)
     done = p.db.add_task("already finished", "x")
     p.db.update_task(done, status="done")
-    assert "is done, so not attached" in peerreq.act(p.db, k1, [done], "") and peerreq.is_open(p.db, k1)
+    with pytest.raises(ValueError, match="is done, so not attached"):
+        peerreq.act(p.db, k1, [done], "")
+    assert peerreq.is_open(p.db, k1)
 
 
 def test_an_owner_lapse_raises_the_unowned_item_again_and_a_reply_does_not_act_on_it(env):
@@ -121,7 +125,7 @@ def test_an_owner_lapse_raises_the_unowned_item_again_and_a_reply_does_not_act_o
     p.db.update_task(t, status="cancelled")
     peerreq.sweep(p, p.config(), now + 20)          # owner gone: the clock restarts
     assert peerreq.sweep(p, p.config(), now + 20 + 1801) == [key]
-    assert peerreq.sweep(p, p.config(), now + 20 + 3700) == []
+    assert peerreq.sweep(p, p.config(), now + 20 + 1900) == []
     it = {"key": key, "chat": "all", "tasks": [], "kind": mustact.PEER_KIND}
     acts = [{"type": "reply", "text": f"on it {key}"}, {"type": "notify", "text": key}]
     assert mustact.acted(it, acts, {0, 1}) is None
@@ -164,3 +168,50 @@ def test_a_restricted_route_lets_a_drop_with_a_why_through_only_for_an_open_requ
     assert coordroute._refusal({**drop, "key": "o1"}, p) == "obligation beyond attaching owners"
     assert coordroute._refusal({**drop, "why": ""}, p) == "obligation beyond attaching owners"
     assert coordroute._refusal({**drop, "text": "x"}, p) == "obligation beyond attaching owners"
+
+
+def test_an_answer_that_attaches_no_owner_fails_or_quiets_one_window_and_the_request_is_raised_again(env):
+    """Through the coordinator's apply and mustact.settle: an obligation naming only a closed task attaches
+    nothing, so it fails and the item is raised again at once; a noop naming the key settles only that window's
+    item, and the request is raised again in the next window while it has no owner."""
+    from ttp import coordinator, mustact, peerreq
+    p = make(env)
+    now = time.time()
+    key = peerreq.key_of(_pr_note(p, now=now))
+    assert peerreq.sweep(p, p.config(), now + 1801) == [key]
+    ev = _pr_events(p)[0]
+    done = p.db.add_task("already finished", "x")
+    p.db.update_task(done, status="done")
+    rewakes = lambda: len(p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,)))
+    acts, applied = [{"type": "obligation", "key": key, "owners": [done]}], []
+    problems = coordinator.apply(p, acts, applied=applied)
+    assert applied == [] and "is done, so not attached" in str(problems) and peerreq.is_open(p.db, key)
+    mustact.settle(p, [ev["id"]], acts, applied, now + 1900)
+    assert rewakes() == 1
+    acts, applied = [{"type": "noop", "why": f"{key}: later"}], []
+    coordinator.apply(p, acts, applied=applied)
+    mustact.settle(p, [ev["id"]], acts, applied, now + 1950)
+    assert applied == [0] and rewakes() == 1
+    assert peerreq.sweep(p, p.config(), now + 2000) == [] and peerreq.sweep(p, p.config(), now + 3601) == [key]
+
+
+def test_a_task_in_a_closed_state_but_done_owns_no_request(env):
+    from ttp import obligations, peerreq
+    p = make(env)
+    now = time.time()
+    keys = {}
+    for st in (s for s in obligations.CLOSED if s != "done"):
+        keys[st] = peerreq.key_of(_pr_note(p, f"ask {st}", now=now))
+        p.db.update_task(p.db.add_task(f"answer {keys[st]}", "x"), status=st)
+    assert sorted(peerreq.sweep(p, p.config(), now + 1801)) == sorted(keys.values())
+    assert all("no owner task" in e["text"] for e in _pr_events(p))
+
+
+def test_the_request_windows_come_from_peer_config_and_a_bad_value_takes_the_default(env):
+    from ttp import peerreq
+    p = make(env)
+    now = time.time()
+    key = peerreq.key_of(_pr_note(p, now=now))
+    for bad in (True, "600", -5, 1, 10 ** 9):   # 1 s is under the floor: a raise every tick
+        assert peerreq.sweep(p, {"peer": {"request_owner_s": bad}}, now + 601) == []
+    assert peerreq.sweep(p, {"peer": {"request_owner_s": 600}}, now + 601) == [key]
