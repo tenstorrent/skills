@@ -462,7 +462,7 @@ def record(p, f: dict, task: str | None = None, queue: bool = False, spilled: bo
             if task and task not in tasks:
                 tasks = (tasks + [task])[-20:]
             keep = {k: f.get(k) for k in ("kind", "name", "python", "module", "path", "cwd", "cmd", "runner",
-                                          "min", "version", "host", "why", "lock", "staging") if f.get(k) is not None}
+                                          "missing", "min", "version", "host", "why", "lock", "staging") if f.get(k) is not None}
             if old and old.get("queue") and not queue:
                 keep = {k: old[k] for k in keep.keys() | old.keys() if k in old}
             faults[sig] = {**keep, "since": (old or {}).get("since") or now, "last": now, "tasks": tasks,
