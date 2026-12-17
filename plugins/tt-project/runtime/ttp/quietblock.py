@@ -14,9 +14,9 @@ import json
 import time
 
 from . import alerts
+from .tried import SETTLED
 
 KIND = "blocked_status"
-SETTLED = ("landed", "kept", "shelved", "rejected")
 
 
 def refile(result: dict, review: bool = False) -> dict | None:
