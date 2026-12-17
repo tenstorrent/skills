@@ -1,0 +1,10 @@
+/goal Benchmark the accepted TTNN vision model MODEL_NAME with $tt-device-usage.
+
+Use MODEL_CONTRACT and the latest accepted model and task-eval evidence. Keep this stage measurement-only and scope searches outside forbidden roots. Measure the task API separately when the selected plan includes it.
+
+Completion requirements:
+- Record the exact implementation, device topology, configurations, inputs, commands, warmup and measurement boundary.
+- Report warmed latency and throughput for each supported configuration. Separate device time, host I/O, preprocessing and postprocessing when applicable.
+- For stateful models, preserve the declared reset and sequence protocol and distinguish first-frame from steady-state behavior.
+- Record measured results in MODEL_DIR/doc/functional_vision/benchmark.md and link raw evidence from the model README.
+- Commit stage-owned changes locally; never push.

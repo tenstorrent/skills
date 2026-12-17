@@ -13,7 +13,8 @@ import sys
 from typing import Any
 
 
-CATEGORIES = {"text", "vision", "multimodal", "other"}
+CATEGORIES = {"text", "vision", "multimodal", "vla", "other"}
+HYBRID_CATEGORIES = {"multimodal", "vla"}
 TASKS = {
     "text-generation",
     "classification",
@@ -23,6 +24,7 @@ TASKS = {
     "planning",
     "diffusion",
     "vision-language",
+    "vision-language-action",
     "other",
 }
 PROFILES = {"functional", "optimized", "release"}
@@ -62,7 +64,8 @@ ASSET_KEYS = {
 }
 ASSET_KINDS = {"source", "weights", "checkpoint", "dataset", "other"}
 ASSET_POLICIES = {"allowed", "restricted", "unknown"}
-EXECUTION_KEYS = {"profile", "topology", "serving", "state", "multichip_reason"}
+EXECUTION_KEYS = {"profile", "topology", "serving", "state", "multichip_reason", "benchmark", "action_mode"}
+ACTION_MODES = {"tokens", "continuous", "iterative"}
 PATH_KEYS = {"reference_root", "weights_root", "target_dir", "write_root", "forbidden_read_roots"}
 VALIDATION_KEYS = {
     "reference_framework",
@@ -271,18 +274,27 @@ def validate_contract(data: dict[str, Any]) -> dict[str, Any]:
     serving = _choice(execution, "serving", "execution", SERVING_MODES)
     state = _choice(execution, "state", "execution", STATE_MODES)
 
-    if category == "vision" and task in {"text-generation", "vision-language"}:
+    if category == "vision" and task in {"text-generation", "vision-language", "vision-language-action"}:
         raise ContractError(f"vision models cannot use task {task}")
     if category == "multimodal" and task != "vision-language":
         raise ContractError("multimodal models must use task vision-language")
+    if category == "vla":
+        if schema_version != 2 or task != "vision-language-action":
+            raise ContractError("VLA models require schema two and task vision-language-action")
+        _choice(execution, "action_mode", "execution", ACTION_MODES)
+    elif "action_mode" in execution:
+        raise ContractError("execution.action_mode is only valid for VLA")
+    if "benchmark" in execution:
+        if category != "vision" or not isinstance(execution["benchmark"], bool):
+            raise ContractError("execution.benchmark must be boolean and is only valid for vision")
     if category == "text" and task != "text-generation":
         raise ContractError("text models must use task text-generation")
     if category == "vision" and serving == "vllm":
         raise ContractError("pure vision models cannot use vllm serving")
     if profile == "functional" and serving != "none":
         raise ContractError("functional profile requires serving=none")
-    if state == "kv-cache" and category not in {"text", "multimodal"}:
-        raise ContractError("kv-cache state requires text or multimodal category")
+    if state == "kv-cache" and category not in {"text", *HYBRID_CATEGORIES}:
+        raise ContractError("kv-cache state requires text, multimodal or VLA category")
     if topology == "multichip":
         _string(execution, "multichip_reason", "execution")
 
@@ -435,8 +447,8 @@ def vision_prompt_plan(data: dict[str, Any]) -> list[str]:
     category = model["category"]
     if category == "text":
         raise ContractError("text models must use model_bringup_multigoal")
-    if category == "multimodal":
-        raise ContractError("multimodal models require the model-bringup hybrid workflow")
+    if category in HYBRID_CATEGORIES:
+        raise ContractError("multimodal and VLA models require the hybrid workflow (hybrid_multigoal.py)")
     if category != "vision":
         raise ContractError("CV multigoal requires model.category=vision")
 
@@ -455,8 +467,30 @@ def vision_prompt_plan(data: dict[str, Any]) -> list[str]:
         prompts.append("08-multichip-model.txt")
     if execution["serving"] == "task-api":
         prompts.append("09-task-api.txt")
+    if execution.get("benchmark"):
+        prompts.append("11-benchmark.txt")
     if execution["profile"] == "release":
         prompts.append("10-release-evidence.txt")
+    return prompts
+
+
+def hybrid_prompt_plan(data: dict[str, Any]) -> list[str]:
+    data = validate_contract(data)
+    category = data["model"]["category"]
+    if category not in HYBRID_CATEGORIES:
+        raise ContractError("hybrid multigoal requires model.category=multimodal or vla")
+    execution = data["execution"]
+    if execution["profile"] != "functional" or execution["topology"] == "multichip":
+        raise ContractError("hybrid multigoal currently supports functional single-chip bring-up only")
+    prompts = [
+        "model_bringup_cv/01-reference-contract.txt",
+        "model_bringup_hybrid/02-vision-components.txt",
+        "model_bringup_hybrid/03-text-components.txt",
+        "model_bringup_hybrid/04-multimodal-integrate.txt",
+    ]
+    if category == "vla":
+        prompts.append("model_bringup_hybrid/05-action.txt")
+    prompts.append("model_bringup_hybrid/06-task-eval.txt")
     return prompts
 
 
@@ -467,8 +501,9 @@ def workflow_summary(data: dict[str, Any]) -> list[str]:
         return ["workflow=model_bringup_cv", *vision_prompt_plan(data)]
     if category == "text":
         return ["workflow=model_bringup_multigoal"]
-    if category == "multimodal":
-        return ["workflow=model_bringup_hybrid", "vision_encoder=functional-vision", "decoder=text-workflow"]
+    if category in HYBRID_CATEGORIES:
+        workflow = "model_bringup_vla" if category == "vla" else "model_bringup_hybrid"
+        return [f"workflow={workflow}", "runner=hybrid_multigoal.py", *hybrid_prompt_plan(data)]
     return ["workflow=unsupported"]
 
 

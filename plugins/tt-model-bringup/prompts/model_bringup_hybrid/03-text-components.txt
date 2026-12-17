@@ -1,0 +1,10 @@
+/goal Use $functional-decoder, $full-model and $tt-device-usage to bring up the language components of MODEL_NAME.
+
+Use MODEL_CONTRACT and MODEL_DIR/doc/reference/component_contract.md. Apply the text skills to the language backbone, decoder and model-specific output head. Stage acceptance uses the pinned upstream multimodal conditioning fixture so this stage can be validated independently of the TTNN vision tower. Skip text-only task evaluation, optimization and serving. Keep all searches outside forbidden roots and changes inside MODEL_DIR.
+
+Completion requirements:
+- Implement the decoder entry point for the model's conditioning, including masks, positions and cache lifecycle as applicable.
+- Validate TTNN prefill and decode or backbone outputs with the same upstream conditioning and declared configurations.
+- Provide the output or state required by the integration stage and record component parity in MODEL_DIR/doc/multimodal/text.md.
+- Run $stage-review; fix findings; obtain clean-pass.
+- Commit stage-owned changes locally; never push.

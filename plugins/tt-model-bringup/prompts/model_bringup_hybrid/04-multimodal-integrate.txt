@@ -1,0 +1,10 @@
+/goal Integrate the functional TTNN vision and language components of MODEL_NAME using $tt-device-usage.
+
+Use MODEL_CONTRACT, MODEL_DIR/doc/reference/component_contract.md and the accepted vision and text evidence. Connect the actual TTNN components through the model's projector, embedding merge or other conditioning interface. Keep all searches outside forbidden roots and changes inside MODEL_DIR.
+
+Completion requirements:
+- Check the composed input, modality order, masks, positions and cache initialization against the pinned upstream reference.
+- Run every declared configuration on representative real multimodal inputs. Compare language outputs and any downstream conditioning state against upstream. The integrated TTNN path must consume TTNN vision results.
+- Provide the integrated entry point and parity evidence in MODEL_DIR/doc/multimodal/integration.md. For VLA, expose the accepted conditioning interface consumed by the action stage.
+- Run $stage-review; fix findings; obtain clean-pass.
+- Commit stage-owned changes locally; never push.

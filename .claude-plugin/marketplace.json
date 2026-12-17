@@ -23,7 +23,7 @@
     {
       "name": "tt-model-bringup",
       "source": "./plugins/tt-model-bringup",
-      "description": "Category-aware TTNN bring-up for text, computer-vision, and multimodal models with optional restricted workspaces. Text supports vLLM serving. Vision supports functional-first single-chip profiles. Requires tt-autodebug."
+      "description": "TTNN bring-up for text and computer vision, plus experimental functional multimodal and vision-language-action workflows. Supports optional restricted workspaces. Requires tt-autodebug."
     },
     {
       "name": "tt-debug-tools",

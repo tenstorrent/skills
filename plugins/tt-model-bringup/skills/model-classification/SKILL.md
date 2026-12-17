@@ -1,6 +1,6 @@
 ---
 name: model-classification
-description: Classify a model as text, vision, multimodal, or unsupported before TTNN bring-up, then write a pinned model contract that selects the correct workflow without inspecting forbidden target implementations.
+description: Classify a model as text, vision, multimodal, vision-language-action, or unsupported before TTNN bring-up. Write a model contract with immutable sources and the user's selected configuration scope.
 ---
 
 # Model classification
@@ -27,6 +27,8 @@ directory name or from an existing TTNN implementation.
    - `text`: autoregressive or text-only generation.
    - `vision`: image, detection, segmentation, BEV or planning.
    - `multimodal`: coupled vision and language generation.
+   - `vla`: vision and language conditioning used to predict action tokens, continuous
+     actions or iterative action outputs.
    - `other`: no supported workflow fits.
 4. Ask whether the port is pinned or generic.
 5. For `pinned`, record exactly one named configuration.
@@ -48,11 +50,14 @@ Read [the model contract](../model-bringup/references/model-contract.md) before 
 
 - `text`: use the existing eleven-stage text workflow.
 - `vision`: use `$functional-vision` and CV prompts.
-- `multimodal`: split vision and text ownership explicitly.
+- `multimodal`: use the [composed workflow](../model-bringup/references/composed-workflows.md)
+  for vision and language components and their integration.
+- `vla`: use the composed workflow with the action stage. Record the action mode from the
+  actual architecture and output interface.
 - `other`: stop and report the missing workflow.
 
-For multimodal models, `$functional-vision` owns the vision encoder and projector. Existing text
-skills own the decoder, generation, KV-cache and optional vLLM work. Do not treat a VLM as pure CV.
+For multimodal and VLA models, `$functional-vision` guides the vision encoder and projector.
+Existing text skills guide the language backbone, generation and KV-cache.
 
 ## Access boundary
 

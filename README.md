@@ -44,7 +44,7 @@ automatically for matching tasks; you can also ask your agent to make them expli
 | `tt-skills` | The finder: recommends relevant plugins and helps you install them with your approval |
 | `tt-review-skills` | PR and diff review for TTNN, Metalium, LLK, models, serving, multi-chip, trace, precision, testing, and L1 changes |
 | `tt-autodebug` | AutoDebug and AutoTriage investigate code issues and hangs; AutoFix tests hypotheses and repairs the cause |
-| `tt-model-bringup` | Category-aware TTNN bring-up for text, computer-vision, and multimodal models, with optional restricted workspaces. Text retains eleven decoder-to-vLLM benchmark stages, including required prefix caching and batched prefill with resume and burst checks. Vision adds functional modules, full-model parity, state gates and task metrics, with optimization, multichip and serving selected explicitly. Requires `tt-autodebug`. |
+| `tt-model-bringup` | TTNN bring-up for text, computer vision, and experimental multimodal/VLA composition, with optional restricted workspaces. Text retains eleven decoder-to-vLLM benchmark stages. Vision offers functional modules, full-model parity and task metrics, with optional optimization, multichip, serving and benchmarks. Requires `tt-autodebug`. |
 | `tt-debug-tools` | Drive the Tenstorrent debug tools and read their output: tt-triage, dprint, watcher, asserts, etc. See [`plugins/tt-debug-tools/README.md`](plugins/tt-debug-tools/README.md) |
 | `tt-buddy` | A coding agent with Tenstorrent operating principles: takes notes all the time, learns when needed, keeps the diff minimal. Device runs need [`tt-device-mcp`](https://github.com/tenstorrent/tt-device-mcp). See [`plugins/tt-buddy/README.md`](plugins/tt-buddy/README.md) |
 | `tt-serve-model` | Take a model from host discovery to a verified server on Tenstorrent hardware: discover the host (boards vs ASICs, `--tt-device` string, driver/firmware, hugepages, docker, device holders, reset verdict), retrieve the model (HF gating, tt-inference-server spec entry, image spec drift, GHCR tag/ancestry, tt-model-manager bundles, exact pull command), diagnose a launch (stage/hang/failure classification, mandatory docker flags, override safety, timing, displaced services) and verify the running server (health, correctness, mesh utilization, throughput/batching, reasoning-model checks). |
@@ -73,9 +73,11 @@ Ask your agent to use `tt-model-bringup` with the model ID or upstream repositor
 checkout. The finder recommends both `tt-model-bringup` and its `tt-autodebug` dependency if needed,
 and asks for approval to install them.
 
-The entrypoint first routes text, vision, multimodal and unsupported categories. Text retains its
+The entrypoint first routes text, vision, multimodal, VLA and unsupported categories. Text retains its
 existing stage workflow. Vision uses a pinned model contract and supports functional-only
 single-chip bring-up without mandatory optimization, multichip or serving work.
+Experimental [multimodal and VLA plans](plugins/tt-model-bringup/skills/model-bringup/references/composed-workflows.md)
+compose vision and language bring-up on one chip, adding an offline action stage for VLA.
 For top-k-driven vision outputs, parity aligns downstream tensors by selected candidate index
 and reports selection coverage separately.
 

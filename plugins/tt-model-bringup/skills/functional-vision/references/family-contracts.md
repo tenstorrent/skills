@@ -47,5 +47,12 @@ Select the contract from architecture and outputs, not model branding.
 ## Multimodal generation
 
 - Vision workflow owns encoder outputs and projector embeddings.
-- Text workflow owns decoder, KV-cache, sampling and generation.
-- vLLM is optional only after full multimodal correctness.
+- Text skills guide decoder, KV-cache, sampling and generation in the
+  [composed workflow](../../model-bringup/references/composed-workflows.md).
+- Verify projector outputs and the integrated language path against the same upstream fixture.
+
+## Vision-language-action
+
+- The composed workflow owns vision and language conditioning and the offline action stage.
+- The contract declares action representation, output dimensions, horizon and acceptance metrics.
+- Check action outputs both with upstream conditioning and with the integrated TTNN path.

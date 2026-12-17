@@ -1,0 +1,11 @@
+/goal Use $functional-vision and $tt-device-usage to bring up the vision components of MODEL_NAME.
+
+Use MODEL_CONTRACT and MODEL_DIR/doc/reference/component_contract.md. Limit this stage to the vision encoder and its projector or adapter, when present. Follow the functional-vision rules for permitted code reuse and intermediate parity. Keep all searches outside forbidden roots and changes inside MODEL_DIR.
+
+Completion requirements:
+- Reproduce the pinned upstream image or video preprocessing, including view, frame and token order.
+- Implement and check the tower and adapter separately against upstream intermediates for each declared configuration.
+- Record the projected features or conditioning output, shapes, layout and dtype at the decoder boundary.
+- Record implementation, parity and evidence in MODEL_DIR/doc/multimodal/vision.md.
+- Run $stage-review; fix findings; obtain clean-pass.
+- Commit stage-owned changes locally; never push.
