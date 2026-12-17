@@ -1426,9 +1426,9 @@ def plan(db: DB, cfg: dict, report: dict) -> tuple[list[dict], list[dict]]:
                 # Batches that ended unclean held them: their own events and alarms own the cause, so the
                 # lane is reported, never handed to a throughput task (no setting here would move it).
                 from .pushq import _gap_for
-                gap, gkey = _gap_for(_cfg(cfg, "delivery", {}) or {}, ln.get("failed_last") or {})
-                gap = int(gap)
                 last = ln.get("failed_last") or {}
+                gap, gkey = _gap_for(_cfg(cfg, "delivery", {}) or {}, last)
+                gap = int(gap)
                 outs = ", ".join(f"{o} {k}" for o, k in (ln.get("failed_outcomes") or {}).items())
                 why = (f"{nf} of {total} row(s) waited through {ln.get('failed_batches', 0)} push batch(es) that did "
                        f"not end clean ({outs}); each sent its rows back and the next waited delivery.{gkey} "
