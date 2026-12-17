@@ -114,7 +114,7 @@ def idle(p, task: dict, run: dict) -> bool:
             and committed(p, task, run) is False)
 
 
-def filed(db, tid: int) -> list[tuple[float, str]]:
+def filed_steps(db, tid: int) -> list[tuple[float, str]]:
     """What task `tid` filed on an obligation it owns as durable progress, a closing receipt or a delivery
     (a coordinator reply that delivered its key), oldest first. Evidence it already filed once is no second
     step, so a loop that repeats its progress is still a loop."""
@@ -140,7 +140,7 @@ def step_starts(p, task: dict, rows: list[dict], db=None) -> tuple[list[int], st
     ('' when none). A step is a done hand-off, or progress, a receipt or a delivery filed on an obligation the
     task owns: runs that began before it were spent on earlier work. A commit or artifact alone is no step."""
     db = db or getattr(p, "db", None)
-    steps = filed(db, task["id"]) if db is not None else []
+    steps = filed_steps(db, task["id"]) if db is not None else []
     at, receipt = steps[-1] if steps else (0.0, "")
     marks = [next((i for i, r in enumerate(rows) if r["started"] > a), len(rows)) for a, _ in steps]
     for i, r in enumerate(rows):
