@@ -7839,21 +7839,29 @@ def test_spill_hosts_backing_off_after_refused_starts_report_transient_below_hig
     monkeypatch.setattr(spillhealth, "check", lambda h, w, *_: res.get(h, {"state": "ok", "why": ""}))
     cfg, now = p.config(), time.time()
 
+    def round_(t):
+        spillhealth.probe(spillhealth.targets(cfg), t)
+        return spillhealth.apply(p, cfg, t)
+
     def events():
         return {r["fingerprint"].split(":")[0]: (r["severity"], r["text"]) for r in p.db.q(
             "SELECT fingerprint, severity, text FROM events WHERE fingerprint LIKE 'spill-health%'")}
 
-    assert spillhealth.apply(p, cfg, now) == hosts
+    def rows():
+        return p.db.q("SELECT COUNT(*) c FROM events WHERE fingerprint LIKE 'spill-health%'")[0]["c"]
+
+    assert round_(now) == hosts
     ev = events()
     assert "spill-health-config" not in ev and ev["spill-health-backoff"][0] == "low", ev
     assert "transient" in ev["spill-health-backoff"][1] and "spill-a, spill-b" in ev["spill-health-backoff"][1]
     assert all(checkspill.quarantined(p, h) for h in hosts)
-    spillhealth.apply(p, cfg, now + spillhealth.EVERY_S + 1)
-    assert len(events()) == 1, "the back-off is told once while it lasts"
+    n = rows()
+    round_(now + spillhealth.EVERY_S + 1)
+    assert rows() == n, "the back-off is told once while it lasts"
     # a real failure on the same hosts: the high config fault, so a back-off never masks it
     p.db.x("DELETE FROM events")
     res.update({h: {"state": "fail", "why": "ssh failed: Permission denied (publickey)."} for h in hosts})
-    spillhealth.apply(p, cfg, now + 2 * (spillhealth.EVERY_S + 1))
+    round_(now + 2 * (spillhealth.EVERY_S + 1))
     (sev, text), = events().values()
     assert sev == "high" and "a config fault" in text
 
