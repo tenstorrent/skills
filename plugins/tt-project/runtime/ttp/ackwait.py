@@ -107,10 +107,10 @@ _DECISION_RE = re.compile(r"\b(?:revert(?:s|ed|ing)?|roll(?:ed|ing)? (?:\w+ )?ba
                           r"(?:not|no longer) (?:\w+ )?pursu(?:e|ing))\b|"
                           r"n['’]t (?:\w+ )?pursu(?:e|ing)\b", re.I)
 # a decision that waits on more: "we will revert after the full sweep", "drop it if the sweep confirms"
-_CONDITION_RE = re.compile(r"\b(?:after|before|if|when|unless|until|once)\b", re.I)
+_CONDITION_RE = re.compile(r"\b(?:probably|maybe|perhaps|likely|might|after|before|if|when|unless|until|once)\b", re.I)
 # where a sentence's clauses meet: "Regressed 12%, so we will revert and rebuild" has four; after a decision, a
 # clause a word opens ("and rebuild") is more work, while one a mark opens (", 12% worse") may give a result
-_JOINS_RE = re.compile(r"[,;:&—]|\s[-–/]\s|\b(?:and|then|plus|so|but|while|besides|as well as)\b", re.I)
+_JOINS_RE = re.compile(r"[,;:&—]|\s[-–/]\s|\b(?:and|then|plus|so|but|or|while|besides|alongside|as well as|in addition to)\b", re.I)
 _MORE_RUNS_RE = re.compile(r"\b(?:re)?(?:run|try|tries|start|finish|continu|repeat|resum|complet|measur|launch|send|"
                            r"report|share|post|updat|benchmark|profil|investigat|look into|test|validat|"
                            r"evaluat)\w*", re.I)

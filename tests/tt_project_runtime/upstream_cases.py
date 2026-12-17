@@ -1715,7 +1715,10 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Regressed 12%: 4.2 s. We will revert but rewrite the kernel.",
                  "Regressed 12%: 4.2 s. We will revert while rewriting the kernel.",
                  "Regressed 12%: 4.2 s. We will revert as well as rewrite the kernel.",
-                 "Regressed 12%: 4.2 s. We will revert - rewrite the kernel."):
+                 "Regressed 12%: 4.2 s. We will revert - rewrite the kernel.",
+                 "Regressed 12%: 4.2 s. We will either revert or rewrite the kernel.",
+                 "Regressed 12%: 4.2 s. We will revert in addition to rewriting the kernel.",
+                 "Regressed 12%: 4.2 s. We will probably revert."):
         assert ackwait.terminal(text) is False, text
     assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will revert."])
     for parts in (["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] Final numbers to come."],
