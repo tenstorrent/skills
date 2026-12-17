@@ -270,7 +270,7 @@ def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None)
                                       f"The workstation tunnel is back: {p.name}'s spill hosts behind it can be "
                                       f"reached again.")
         rest = {h: r for h, r in failing.items() if h not in tun}
-        transient = {h: r for h, r in failing.items() if any(m in r.get("why", "") for m in _TRANSIENT)}
+        transient = {h: r for h, r in rest.items() if any(m in r.get("why", "") for m in _TRANSIENT)}
         _transient_event(p, now, transient)
         rest = {h: r for h, r in rest.items() if h not in transient}
         tun |= set(transient)
