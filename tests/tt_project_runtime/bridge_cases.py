@@ -2295,13 +2295,15 @@ def test_bridge_box_cleanup_reads_session_records_and_spares_reused_pids(tmp_pat
     import shlex
     import subprocess
     tag = "ttp-bridge-tag=aaaaaaaaaaaa/box-a/auto/"
-    stale = _sshd_up(subprocess.Popen(["bash", "-c", 'exec -a "sshd: u@notty" bash -c ' + shlex.quote(
-        f"sh -c ': {tag}0001; sleep 300; :' & wait")]), child=True)
-    reused = subprocess.Popen(["sleep", "300"])
-    other = _fake_sshd()
-    dead = subprocess.Popen(["true"])
-    dead.wait()
+    procs = []
     try:
+        stale = _sshd_up(subprocess.Popen(["bash", "-c", 'exec -a "sshd: u@notty" bash -c ' + shlex.quote(
+            f"sh -c ': {tag}0001; sleep 300; :' & wait")]), child=True)
+        procs.append(stale)
+        procs.append(reused := subprocess.Popen(["sleep", "300"]))
+        procs.append(other := _fake_sshd())
+        dead = subprocess.Popen(["true"])
+        dead.wait()
         recs = tmp_path / "cache" / "tt-project"
         recs.mkdir(parents=True)
         mine = "bridge-aaaaaaaaaaaa+box-a+auto+"
@@ -2322,7 +2324,7 @@ def test_bridge_box_cleanup_reads_session_records_and_spares_reused_pids(tmp_pat
         stale.wait(timeout=10)
         assert reused.poll() is None and other.poll() is None
     finally:
-        for p in (stale, reused, other):
+        for p in procs:
             if p.poll() is None:
                 p.kill()
                 p.wait()
@@ -2399,8 +2401,11 @@ def test_bridge_box_cleanup_spares_a_record_naming_a_reused_pid_another_account_
     # Records the cleanup must not act on: a start time that is not the process's (its pid was reused
     # by another sshd), another account's process, and another agent's or computer's record that names
     # a live sshd with its right start time. Nothing is ended and those processes keep running.
-    reused, other_agent, other_account = _fake_sshd(), _fake_sshd(), _fake_sshd()
+    procs = []
     try:
+        for _ in range(3):
+            procs.append(_fake_sshd())
+        reused, other_agent, other_account = procs
         recs = tmp_path / "cache" / "tt-project"
         recs.mkdir(parents=True)
         mine = "bridge-aaaaaaaaaaaa+box-a+auto+"
@@ -2417,7 +2422,7 @@ def test_bridge_box_cleanup_spares_a_record_naming_a_reused_pid_another_account_
         assert reused.poll() is None and other_agent.poll() is None and other_account.poll() is None
         assert len(list(recs.iterdir())) == 4
     finally:
-        for p in (reused, other_agent, other_account):
+        for p in procs:
             p.kill()
             p.wait()
 
@@ -2439,7 +2444,8 @@ def _start_time(pid):
 
 
 def _sshd_up(proc, child=False):
-    """proc once it runs under its sshd name (its exec done) and, with child, has started its session command."""
+    """proc once it runs under its sshd name (its exec done) and, with child, has started its session command;
+    one that never does is killed, not left running."""
     import subprocess
 
     def up():
@@ -2449,7 +2455,10 @@ def _sshd_up(proc, child=False):
             return False
         return name.startswith(b"sshd") and (not child or bool(subprocess.run(
             ["pgrep", "-P", str(proc.pid)], capture_output=True).stdout.strip()))
-    assert _wait_for(up), f"pid {proc.pid} never came up as an sshd session"
+    if not _wait_for(up):
+        proc.kill()
+        proc.wait()
+        raise AssertionError(f"pid {proc.pid} never came up as an sshd session")
     return proc
 
 
@@ -2543,10 +2552,13 @@ def test_bridge_box_cleanup_ends_a_childless_port_owner_and_kills_it_while_the_p
 def test_bridge_box_cleanup_refuses_live_agents_other_accounts_its_own_session_and_portless_pids(tmp_path):
     # cells: link-refusals, held-reported
     import os
-    live = _fake_sshd()      # the link's agent answers: another computer's live session, say
-    bystander = _fake_sshd()   # an sshd of this account that neither holds a port nor is linked
-    other = _fake_sshd()       # another account's sshd, whose agent link no longer answers
+    procs = []
     try:
+        for _ in range(3):
+            procs.append(_fake_sshd())
+        # live: the link's agent answers (another computer's live session, say); bystander: an sshd of this
+        # account that neither holds a port nor is linked; other: another account's, whose agent link no longer answers
+        live, bystander, other = procs
         out = _box_cleanup(tmp_path, [(2301, live.pid, 0)], link_pid=live.pid, agent_rc=0)
         assert f"kept link {live.pid} its agent answers" in out and "held 2301 ?" in out
         assert not [ln for ln in out if ln.startswith("ended")] and live.poll() is None
@@ -2555,7 +2567,7 @@ def test_bridge_box_cleanup_refuses_live_agents_other_accounts_its_own_session_a
         assert _box_cleanup(tmp_path, [], link_pid=other.pid, other=other.pid) == [f"kept link {other.pid} another account"]
         assert live.poll() is None and bystander.poll() is None and other.poll() is None
     finally:
-        for p in (live, bystander, other):
+        for p in procs:
             if p.poll() is None:
                 p.kill()
                 p.wait()
