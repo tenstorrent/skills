@@ -509,6 +509,20 @@ def test_throughput_names_failed_push_batches_and_slow_push_checks_as_the_hold_n
     assert "3 push batch(es) that did not end clean (error 3)" in k["why"] and "b2 on origin/br" in k["why"]
     assert "remote cannot be reached" in k["why"] and "behind a running batch" not in k["why"]
     assert slowcomplaint._followups(p.db, {"lanes": rep["lanes"], "kept": kept}, [1], now)["opened"] is None
+    # The same rows behind a clean batch whose check runs take 25 min each: the push checks hold them.
+    p.db.x("DELETE FROM push_batches")
+    p.db.x("INSERT INTO push_batches(id, marker, target, started, ended, outcome, check_runs, check_s) "
+           "VALUES('c0','m','origin/br',?,?,'pushed',2,3000)", (now - 4 * 3600, now - 3600))
+    rep = throughput.measure(p.db, p.config(), now=now, gates={})
+    assert _tp_lane(rep, "push_batch")["check_run_s"] == 1500
+    k = next(k for k in throughput.plan(p.db, p.config(), rep)[1] if k["lane"] == "push_batch")
+    assert k["info"] and k["holder"] == "push_checks", k
+    assert "each batch check run takes 25 min" in k["why"] and "delivery.post_land_checks" in k["why"]
+    # Under the smoke limit, the old reading stands and the lane may still get its task.
+    p.set_config("checks.smoke_max_s", 3600)
+    k = next(k for k in throughput.plan(p.db, p.config(), throughput.measure(p.db, p.config(), now=now,
+                                                                          gates={}))[1] if k["lane"] == "push_batch")
+    assert not k.get("info") and "2 of 2 row(s) waited behind a running batch" in k["why"], k
 
 
 def test_throughput_names_the_gap_an_env_fault_batch_really_waited(env, tmp_path):
@@ -534,20 +548,6 @@ def test_throughput_names_the_gap_an_env_fault_batch_really_waited(env, tmp_path
     k = next(k for k in kept if k["lane"] == "push_batch")
     assert "waited delivery.push_env_gap_s (60s)" in k["why"], k["why"]
 
-    # The same rows behind a clean batch whose check runs take 25 min each: the push checks hold them.
-    p.db.x("DELETE FROM push_batches")
-    p.db.x("INSERT INTO push_batches(id, marker, target, started, ended, outcome, check_runs, check_s) "
-           "VALUES('c0','m','origin/br',?,?,'pushed',2,3000)", (now - 4 * 3600, now - 3600))
-    rep = throughput.measure(p.db, p.config(), now=now, gates={})
-    assert _tp_lane(rep, "push_batch")["check_run_s"] == 1500
-    k = next(k for k in throughput.plan(p.db, p.config(), rep)[1] if k["lane"] == "push_batch")
-    assert k["info"] and k["holder"] == "push_checks", k
-    assert "each batch check run takes 25 min" in k["why"] and "delivery.post_land_checks" in k["why"]
-    # Under the smoke limit, the old reading stands and the lane may still get its task.
-    p.set_config("checks.smoke_max_s", 3600)
-    k = next(k for k in throughput.plan(p.db, p.config(), throughput.measure(p.db, p.config(), now=now,
-                                                                          gates={}))[1] if k["lane"] == "push_batch")
-    assert not k.get("info") and "2 of 2 row(s) waited behind a running batch" in k["why"], k
 
 def _tp_review(p, code_created, run_end, queued, started, labels=()):
     """A code task whose run ended at `run_end`, and its review queued at `queued`, first run at `started`."""
