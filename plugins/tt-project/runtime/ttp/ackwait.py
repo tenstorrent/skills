@@ -79,21 +79,25 @@ _PLAN = r"will|going to|plan(?:s|ned)? to|planned|pending"
 _PENDING_RE = re.compile(rf"\b(?:acknowledg\w*|ack(?:ed|s)?|received|noted|{_PLAN}|"
                          r"queued|scheduled|in progress|working on|started|starting|interim|later|soon|eta|"
                          r"next step|follows?)\b", re.I)
-# A reply reporting a measured result answers: it gives a measured number and a verdict (_TERMINAL_RE, _VERDICT_RE),
-# refuses and asks nothing, calls nothing partial or still going (_PARTIAL_RE) and says nothing more is to come
-# (_PENDING_RE, _TO_COME_RE) but "first" and two kinds of addition that run or send nothing more (_MORE_RUNS_RE):
-# a plan (_PLAN, "'ll") that decides on the result (_DECISION_RE: "we will revert"), and, in a reply calling itself
-# the final result in a sentence of its own (_FINAL_RE), an open item ("Open: full conformance pending"). A number
-# alone is no result: an interim note quotes timings too.
-_VERDICT_RE = re.compile(r"\b(?:(?:terminal|final) results?|fail(?:s|ed)?|worse|regress(?:ed|es)|"
+# A reply reporting a measured result answers: it gives a measured number and a verdict (_TERMINAL_RE, _VERDICT_RE)
+# as a fact, not a rule or a condition (_RULE_RE, _CONDITION_RE), refuses and asks nothing, calls nothing partial or
+# still going (_PARTIAL_RE) and says nothing more is to come (_PENDING_RE, _TO_COME_RE) but "first" and two kinds
+# of addition that run or send nothing more (_MORE_RUNS_RE): a plan (_PLAN, "'ll") that decides on the result
+# (_DECISION_RE: "we will revert"), and, in a reply calling itself the final result in a sentence of its own
+# (_FINAL_RE), an open item ("Open: full conformance pending"). A number alone is no result: an interim note quotes
+# timings too.
+_VERDICT_RE = re.compile(r"\b(?:(?:terminal|final) results?|failed|(?-i:FAIL(?:ED)?)|worse|regressed|"
                          r"did(?: not|n['’]t) help)\b", re.I)
+# a verdict only as a rule or a condition: "the run fails if", "no check may fail"
+_RULE_RE = re.compile(r"\b(?:may|must|should|shall|would|could)\b", re.I)
 _FINAL_RE = re.compile(r"\b(?:terminal|final) results?\b", re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
                          r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
                          r"(?:results?|numbers?) (?:are |is )?expected|on it|got it|looking (?:at|into)|"
                          r"taking (?:this|it)|preliminary|initial|first (?:numbers|results)|"
-                         r"(?:debugg|bisect|tun)ing)\b|"
+                         r"(?:debugg|bisect|tun)ing|understood|agreed|makes sense|pass bar|threshold|criteri\w*|"
+                         r"overnight|kicked off|\w+ next)\b|"
                          r"(?:\bnot|n['’]t) (?:yet )?(?:complete|done|finished)\b", re.I)
 _DECISION_RE = re.compile(r"\b(?:revert(?:s|ed|ing)?|roll(?:ed|ing)? (?:\w+ )?back|drop(?:ped|ping)?|"
                           r"abandon(?:ed|ing)?|adopt(?:ed|ing)?|close[ds]?|"
@@ -226,7 +230,9 @@ def _reports_result(text: str) -> bool:
     """Whether reply `text` (the sender's own words) reports a measured result (_VERDICT_RE's rule)."""
     from .settinghold import SENTENCE_END
     text = _REPLY_MARK_RE.sub("", text)
-    if not (_MEASURED_RE.search(text) and (_TERMINAL_RE.search(text) or _VERDICT_RE.search(text))) \
+    if not _MEASURED_RE.search(text) or not any((_TERMINAL_RE.search(s) or _VERDICT_RE.search(s))
+                                                 and not _CONDITION_RE.search(s) and not _RULE_RE.search(s)
+                                                 for s in SENTENCE_END.split(text)) \
             or _CLOSED_RE.search(text) or _PARTIAL_RE.search(text) or "?" in text:
         return False
     sentences = [(s, [m.group(0) for r in (_PENDING_RE, _TO_COME_RE) for m in r.finditer(s)
