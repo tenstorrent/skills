@@ -22279,8 +22279,10 @@ def test_on_pass_must_be_a_final_hand_off():
     assert "metrics must be a dict" in on_pass_problem({**DONE_ON_PASS, "metrics": "9"})
 
 
-@pytest.mark.parametrize("probe", ["exit 127", "exit 126", "exit 2"])
+@pytest.mark.parametrize("probe", ["exit 127", "exit 126", "exit 2", "(exit 2"])
 def test_an_unexpected_probe_exit_keeps_the_task_asleep_and_files_one_note(env, probe):
+    """One stuck event per broken retry_when: probe_never_passes when it can never pass (127, a syntax
+    error), else retry_probe_broken; never both."""
     p = make(env)
     from ttp import daemon as dmod
     d = dmod.Daemon(p.base)
@@ -22293,8 +22295,10 @@ def test_an_unexpected_probe_exit_keeps_the_task_asleep_and_files_one_note(env, 
     task = p.db.task(tid)
     assert "woke" not in json.loads(task["result"]) and task["status"] == "queued"
     assert f"broken (exit {probe.split()[1]})" in (task["blocked_reason"] or "")
-    [ev] = p.db.q("SELECT text FROM events WHERE kind='retry_probe_broken' AND task=?", (tid,))
-    assert probe in ev["text"] and "sleeps on" in ev["text"]
+    [ev] = p.db.q("SELECT kind, text FROM events WHERE kind IN ('retry_probe_broken','probe_never_passes') "
+                  "AND task=?", (tid,))
+    assert probe in ev["text"]
+    assert ev["kind"] == ("retry_probe_broken" if probe in ("exit 126", "exit 2") else "probe_never_passes")
 
 
 @pytest.mark.parametrize("tail", ["&& exit 1", "&& exit 1 || exit 1"])

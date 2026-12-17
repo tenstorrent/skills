@@ -17661,8 +17661,12 @@ class Daemon:
                      "queued", tid))
         log(self.p, f"task {tid} {kind} ({why}); raised to the coordinator")
 
-    def _retry_probe_broken(self, task: dict, probe: str, rc, now: float) -> None:
-        """A waiting task's retry_when exited with none of 0, 1, 75, 255: one event, and it sleeps on."""
+    def _retry_probe_broken(self, task: dict, probe: str, rc, now: float, text: str) -> None:
+        """A waiting task's retry_when exited with none of 0, 1, 75, 255: one event, and it sleeps on.
+        A probe that can never pass (exit 127, a syntax error, a gone dir) has its probe_never_passes
+        event for this wait instead."""
+        if self._flag_never_passes(task, probe, rc, text):
+            return
         self._probe_broken_event(
             task, probe, rc, now, "retry_probe_broken", "waits on its retry_when, but the probe is broken",
             f"; only 0 = over and 1, 75 or 255 = not yet are valid): {probe[:300]}. The task sleeps on; decide: "
@@ -17960,7 +17964,7 @@ class Daemon:
                 # an unexpected exit raises one event and sleeps on. A gh logout sleeps on to its timer
                 # (_hold_waiting folds it into the host's gh-auth alert).
                 if _unexpected_exit(rc):
-                    self._retry_probe_broken(task, probe, rc, now)
+                    self._retry_probe_broken(task, probe, rc, now, outs[id(proc)])
                     continue
                 if ownrunhold.hold(self.p, self.cfg, load_result(task["result"])):
                     continue   # its own checks or push still run: they settle model-free when they end
@@ -19384,21 +19388,22 @@ class Daemon:
         if not got or got[0] != text or got[2] != probe:
             self._probe_out[tid] = (text, now, probe)
 
-    def _flag_never_passes(self, task: dict, probe: str, rc, text: str, stale: bool = False) -> None:
+    def _flag_never_passes(self, task: dict, probe: str, rc, text: str, stale: bool = False) -> bool:
         """One `probe_never_passes` event per wait for a waiting task whose probe can never pass
         (waitheal.never_passes; at wait_stale also the same output for max_hold_s while a task it names
         has ended). Checked when the wait starts, on each verdict and at wait_stale. The task keeps
-        its timer and its probe; the coordinator decides. A probe that exits 0 passed: its task wakes."""
+        its timer and its probe; the coordinator decides. A probe that exits 0 passed: its task wakes.
+        True once this wait has its event."""
         prev = load_result(task["result"])
         if rc == 0 or detach.failed_check(probe, rc) or prev.get("status") != "waiting" \
                 or prev.get("retry_when") != probe:
-            return
+            return False
         tid, db = task["id"], self.p.db
         since = prev.get("waiting_since")
         since = float(since) if isinstance(since, (int, float)) else float(task["updated"] or 0)
         fp = f"probe_never_passes:{tid}:{since:.0f}"
         if db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
-            return
+            return True
         try:
             why = waitheal.never_passes(self.p, probe, rc, text)
             got = self._probe_out.get(tid)
@@ -19409,15 +19414,16 @@ class Daemon:
                        f"{', '.join(ended)} it names has ended")
         except Exception as e:   # a check of the wait must never break the wait
             log(self.p, f"task {tid}: could not check its probe: {type(e).__name__}: {e}")
-            return
+            return False
         if not why:
-            return
+            return False
         db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) VALUES(?,?,?,?,?,?,?,?)",
              (time.time(), "daemon", "probe_never_passes", fp, "normal",
               f"#{tid} {task['title']} waits on a probe that can never pass: {why}. Blocking gate: "
               f"{probe[:200]}; last output: {text or '(none yet)'}. Decide: fix its probe (`ttp task set-when "
               f"{tid} \"<cmd>\"`), clear it (\"\") so it wakes at its timer, or cancel the task.", "queued", tid))
         log(self.p, f"task {tid} probe can never pass: {why}; raised to the coordinator")
+        return True
 
     def _restart_runner(self, runner: str, tid: int, now: float) -> None:
         """A waiting task's `ttp devq probe` found its job pending and runner `runner` down: run `ttp
@@ -19538,7 +19544,8 @@ class Daemon:
             gh_down = _unexpected_exit(rc) and self._gh_logged_out(rc, (self._probe_out.get(tid) or ("",))[0], now)
             broken = _unexpected_exit(rc) and not gh_down
             if broken:
-                self._retry_probe_broken(task, str(prev.get("retry_when") or ""), rc, now)
+                self._retry_probe_broken(task, str(prev.get("retry_when") or ""), rc, now,
+                                         (self._probe_out.get(tid) or ("",))[0])
             start, peer = self._peer_hold(task, prev, since, max_hold, now)
             if now >= start + max_hold:   # a user-marker gate is timed from when the marker appeared
                 start = max(start, userpause.gate_opened(prev.get("retry_when"), self.cfg, self.p.root, now) or 0)
