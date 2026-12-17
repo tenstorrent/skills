@@ -17846,16 +17846,21 @@ def test_must_act_overdue_promise_wakes_past_the_holds_rewakes_once_then_tells_i
     assert mustact.settle(p, [ev["id"], re1["id"]], [{"type": "noop"}], [0]) == [] and len(infos()) == 1
 
 
-@pytest.mark.parametrize("acted", [
-    {"type": "reply", "chat": "c1", "text": "Not ready yet: the checks run until 19:00 PDT."},
-    {"type": "obligation", "key": "o1", "evidence": "sent the candidate sha abc123 in chat c1"}])
-def test_must_act_item_a_turn_acted_on_does_not_rewake(env, monkeypatch, acted):
+def test_must_act_item_a_turn_acted_on_does_not_rewake(env, monkeypatch):
     from ttp import mustact
     p, d, ev, o, turn, told, _ = _must_act_setup(env, monkeypatch)
     assert o["id"] == "o1"
-    assert turn([acted]) is not None
+    assert turn([{"type": "obligation", "key": "o1", "evidence": "sent the candidate sha abc123 in chat c1"}]) is not None
     assert p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,)) == []
     assert turn([{"type": "noop"}]) is None and told == []
+
+
+def test_must_act_promise_a_reply_alone_talks_and_rewakes(env, monkeypatch):
+    from ttp import mustact
+    p, d, ev, o, turn, told, _ = _must_act_setup(env, monkeypatch)
+    assert turn([{"type": "reply", "chat": "c1", "text": "Not ready yet: the checks run until 19:00 PDT."}]) is not None
+    [re1] = p.db.q("SELECT id, text FROM events WHERE kind=?", (mustact.REWAKE_KIND,))
+    assert "talked, not acted" in re1["text"]
 
 
 def test_must_act_claim_failed_by_the_claim_tick_wakes_the_coordinator(env, monkeypatch):

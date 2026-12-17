@@ -35,7 +35,7 @@ OWN_SUITE_KIND = "own_suite_long"   # ownsuite.KIND: a code task's own detached 
 KINDS = (*obligations.MUST_ACT_KINDS, REWAKE_KIND, QUEUE_KIND, URGENT_MSG_KIND, MISSING_KIND, STALE_GATE_KIND,
          LIVE_CONT_KIND, OWN_SUITE_KIND)
 DELIVERABLE_KINDS = (obligations.PROMISE_KIND, obligations.ORDER_KIND, obligations.ORDER_LATE_KIND)
-STEP_FIELDS = (*replan.PLAN_FIELDS, "wake_now", "replace")   # what a task_update changes for its owner to count as a step
+STEP_FIELDS = (*replan.PLAN_FIELDS, "replace")   # what a task_update changes for its owner, besides a wake, to count as a step
 KV = "must_act"                 # {"told": {fingerprint: at}}: the model-free updates already posted
 TOLD_KEPT = 200
 SECTION = "Must act now"
@@ -207,12 +207,15 @@ def _names(text, key: str) -> bool:
     return bool(re.search(rf"(?<![\w./-]){re.escape(key)}(?![\w-]|\.\d)", str(text or "")))
 
 
-def _obligation_step(a: dict) -> bool:
-    """Whether `obligation` action `a` moves its deliverable: an owner attached, a receipt or a drop with why;
-    a new time, a justify or a reopen alone does not."""
+def _step(a: dict, owners: set) -> bool:
+    """Whether action `a` moves its deliverable: an owner task woken or changed (wake, a plan field, a step
+    replaced), an owner newly attached, a receipt or a drop with why. A new time, a justify or a reopen
+    alone does not."""
+    if a.get("type") == "task_update":
+        return bool(a.get("wake_now") or any(a.get(f) not in (None, "") for f in STEP_FIELDS))
     why = str(a.get("why") or "").strip()
-    return bool(a.get("owners") or str(a.get("evidence") or "").strip()
-                or (why and not why.lower().startswith("reopen:")))
+    return bool({x for x in map(as_int, a.get("owners") or []) if x is not None} - owners
+                or str(a.get("evidence") or "").strip() or (why and not why.lower().startswith("reopen:")))
 
 
 def acted(it: dict, actions: list, applied) -> str | None:
@@ -226,8 +229,7 @@ def acted(it: dict, actions: list, applied) -> str | None:
         if not isinstance(a, dict):
             continue
         t = a.get("type")
-        if deliverable and (t in ("reply", "notify", "noop") or t == "obligation" and not _obligation_step(a)
-                            or t == "task_update" and not any(a.get(f) not in (None, "") for f in STEP_FIELDS)):
+        if deliverable and (t in ("reply", "notify", "noop") or t in ("obligation", "task_update") and not _step(a, owners)):
             continue
         if t in ("task_add", "task_update"):
             if any(_names(v, key) for v in a.values() if isinstance(v, str)):
@@ -311,8 +313,10 @@ def settle(p, ids, actions, applied, now: float | None = None) -> list[tuple[str
         fp = ev["fingerprint"]
         if ev["kind"] != REWAKE_KIND:
             data = {"must_act": {**it, "of": fp, "kind": ev["kind"]}}
+            talked = " (talked, not acted: only a reply, notify, noop or new time)" \
+                if it.get("kind") in DELIVERABLE_KINDS and applied else ""
             obligations._raise(db, now, f"{fp}:rewake", REWAKE_KIND,
-                               f"Not acted on last turn. {ev['text'] or ''}", ev["task"], data)
+                               f"Not acted on last turn{talked}. {ev['text'] or ''}", ev["task"], data)
             continue
         first = str(it.get("of") or fp)
         if first in ((db.kv(KV) or {}).get("told") or {}):

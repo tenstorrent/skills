@@ -99,3 +99,4 @@
 +137: ask_user's `credential` field and charter_update's `covers`/`excepts` wording (credclass.py)
 +164: the smallest-measurement-versus-total-cost planning rule
 +150: memory_add's `applies_to` field (a restriction's scope: machine aliases, resource names, task kinds)
++240: a promise or order clears only by a step that moves it (never a reply, notify, noop or new time), and a third bare new time is refused

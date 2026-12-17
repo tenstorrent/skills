@@ -1720,7 +1720,7 @@ def test_an_order_whose_owners_are_all_deferred_or_dropped_is_no_late_start(env,
     assert ob.order_starts(p.db, now - 1, now + 1, now + 2 * 3600) == (1, 1)
 
 
-def test_must_act_lists_an_order_with_no_owner_from_10_minutes_until_an_owner_or_a_reply(env, monkeypatch):
+def test_must_act_lists_an_order_with_no_owner_from_10_minutes_until_an_owner(env, monkeypatch):
     from ttp import mustact, obligations as ob
     p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
     oid = ob.add_order(p, "build it", mid, [], action_class="change", now=now).split()[1]
@@ -1734,7 +1734,7 @@ def test_must_act_lists_an_order_with_no_owner_from_10_minutes_until_an_owner_or
     ob.add_order(p, "other", m2, [], action_class="read", now=now)
     assert len(mustact.unowned(p.db, now + 900)) == 1
     p.db.post("out", "on it: done by 10:00", chat="c1", kind="reply")
-    assert mustact.unowned(p.db, now + 900) == []
+    assert len(mustact.unowned(p.db, now + 900)) == 1   # a reply is talk: the order still has no owner
 
 
 def test_must_act_bounds_a_slow_obligations_read_and_says_it_was_not_read(env, monkeypatch):
