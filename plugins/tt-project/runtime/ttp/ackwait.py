@@ -79,14 +79,14 @@ _PLAN = r"will|going to|plan(?:s|ned)? to|planned|pending"
 _PENDING_RE = re.compile(rf"\b(?:acknowledg\w*|ack(?:ed|s)?|received|noted|{_PLAN}|"
                          r"queued|scheduled|in progress|working on|started|starting|interim|later|soon|eta|"
                          r"next step|follows?)\b", re.I)
-# A reply reporting a measured result answers: it gives a measured number, refuses nothing, and its lead sentence
-# says how the work came out with no pending word of its own: a verdict (_TERMINAL_RE, _VERDICT_RE), which a plan
-# or open item (_PLAN) may follow ("next we revert", "conformance pending") though never "queued", "follows" or "in
-# progress", or only that it ran (_RAN_RE), with no pending word anywhere ("ran the pilot, the full run is planned").
-# A number alone is no result: an interim note quotes timings too.
-_VERDICT_RE = re.compile(r"\b(?:(?:terminal|final) results?|fail(?:s|ed)?|regress(?:ed|es)|did(?: not|n['’]t) help)\b",
-                         re.I)
-_RAN_RE = re.compile(r"\b(?:ran|measured)\b", re.I)
+# A reply reporting a measured result answers: it gives a measured number and a verdict (_TERMINAL_RE, _VERDICT_RE),
+# refuses nothing, and says nothing more is to come (_PENDING_RE, _TO_COME_RE) but plans and open items (_PLAN,
+# "first", "'ll": "we will revert", "conformance pending") that run or send nothing more (_MORE_RUNS_RE: "will run
+# pass 2", "will send the numbers"). A number alone is no result: an interim note quotes timings too.
+_VERDICT_RE = re.compile(r"\b(?:(?:terminal|final) results?|complete|fail(?:s|ed)?|worse|regress(?:ed|es)|"
+                         r"did(?: not|n['’]t) help)\b", re.I)
+_MORE_RUNS_RE = re.compile(r"\b(?:re)?(?:run|try|tries|start|finish|continu|repeat|resum|complet|measur|launch|send|"
+                           r"report|share|post|updat)\w*", re.I)
 _MEASURED_RE = re.compile(r"\d\s*(?:%|(?:s|ms|sec(?:ond)?s?|min(?:ute)?s?|db|fps|w)\b)", re.I)
 
 
@@ -208,14 +208,15 @@ def terminal(text: str) -> bool:
 def _reports_result(text: str) -> bool:
     """Whether reply `text` (the sender's own words) reports a measured result (_VERDICT_RE's rule)."""
     from .settinghold import SENTENCE_END
-    body = _PART_TAG_RE.sub("", _REPLY_MARK_RE.sub("", text).lstrip(), 1)
-    end = SENTENCE_END.search(body)
-    lead = body[:end.start()] if end else body
-    if _PENDING_RE.search(lead) or _CLOSED_RE.search(body) or not _MEASURED_RE.search(body):
+    if not (_MEASURED_RE.search(text) and (_TERMINAL_RE.search(text) or _VERDICT_RE.search(text))) \
+            or _CLOSED_RE.search(text):
         return False
-    if _TERMINAL_RE.search(lead) or _VERDICT_RE.search(lead):
-        return all(re.fullmatch(_PLAN, m.group(0), re.I) for m in _PENDING_RE.finditer(body))
-    return bool(_RAN_RE.search(lead)) and not _PENDING_RE.search(body)
+    for sentence in SENTENCE_END.split(text):
+        more = [m.group(0) for r in (_PENDING_RE, _TO_COME_RE) for m in r.finditer(sentence)]
+        plans = [w for w in more if not re.fullmatch("first", w, re.I)]
+        if any(not re.fullmatch(rf"{_PLAN}|'ll", w, re.I) for w in plans) or plans and _MORE_RUNS_RE.search(sentence):
+            return False
+    return True
 
 
 # A reply split across notes: each opens, after any `[reply to note <id>] ` mark, with `[k/N]`, `(k/N)` or

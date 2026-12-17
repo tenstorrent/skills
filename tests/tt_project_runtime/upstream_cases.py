@@ -1632,24 +1632,28 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
     assert _ack_wait(cli, *probe) == 0, "a measured result with an open item is the answer"
     for text in ("Experiment done. 10 renders: 4.2 s median, quality checks failed on 3. We will not pursue this.",
                  "Ran it: 10 renders, 4.2 s median, quality check regressed. Next we will revert.",
-                 "re 3c59: ran it, 4.2 s median; the sparse schedule did not help."):
+                 "re 3c59: ran it, 4.2 s median; the sparse schedule did not help.",
+                 "Thanks. Experiment complete: 4.2 s median, quality failed on 3. We will not adopt it.",
+                 "Ran the sweep: 4.2 s median vs 5.1 s dense; quality worse on 3 seeds. We'll not pursue it."):
         assert ackwait.terminal(text) is True, text
     for text in ("on it, will run X next", "queued", "Will run 10 renders next; the last took 4.2 s.",
                  "Acknowledged. Ran a quick check: 4.2 s; the full run follows.",
-                 "Ran the pilot: 4.2 s median. The full run is queued for tonight.",
-                 "Ran 3 of 10 renders so far: 4.2 s median, the rest is in progress.",
-                 "Ran it and it regressed; numbers follow.",
+                 "Ran 3 of 10 renders so far: 4.2 s median.", "Ran 3 renders: 4.2 s median; more to come.",
+                 "We ran the first 2 of 5 cells (12 min each); running the rest now.",
+                 "I ran out of memory after 5 min, retrying with a smaller batch.",
+                 "Smoke test passed in 40 s. The full suite will run tonight.",
+                 "Pilot passed: 4.2 s median. The full run is planned for tonight.",
+                 "Ran 3 of 10 renders, 1 failed: 4.2 s median. We will run the remaining 7 tomorrow.",
+                 "First batch failed after 3 min. Will retry with a smaller batch.",
+                 "Pass 1 done: 4.2 s. Going to start pass 2.", "Done: 4.2 s median, 2 failed; we will send the table.",
+                 "Failed on 2 seeds (4.2 s median); the rest is in progress.",
                  "Can't run it on that card, so ran it on the smaller one: 12.3 ms per iteration.",
-                 "Ran it on the smaller card: 12.3 ms per iteration. We cannot run it on the big card.",
-                 "Ran the pilot: 4.2 s median. The full run is planned for tonight.",
-                 "Ran 3 of 10 renders: 4.2 s median. We will run the remaining 7 tomorrow.",
-                 "Ran the warmup: 30 s. Going to start the real run now.",
-                 "Ran into a disk error after 20 min. Will retry tomorrow.",
-                 "Ran the regression tests: 4 s. Full results pending."):
+                 "Ran it on the smaller card: 12.3 ms per iteration, worse. We cannot run it on the big card."):
         assert ackwait.terminal(text) is False, text
     assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will revert."])
-    assert not ackwait.packet_terminal(["[1/2] Ran 3 renders: 4.2 s median.", "[2/2] The other 7 follow."])
-    assert not ackwait.packet_terminal(["[1/2] Ran 3 renders: 4.2 s median.", "[2/2] We will run the other 7 next."])
+    for parts in (["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] Final numbers to come."],
+                  ["[1/2] Pilot passed: 4.2 s median.", "[2/2] We will run the other 7 next."]):
+        assert not ackwait.packet_terminal(parts), parts
 
 
 def test_ack_wait_terminal_reads_a_multi_part_reply_as_one_and_still_waits_past_a_multi_part_plan(env, monkeypatch,
