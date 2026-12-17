@@ -7712,8 +7712,6 @@ def test_every_spill_host_failing_to_connect_through_the_tunnel_is_one_low_bridg
     assert not any(checkspill.quarantined(p, h) for h in hosts)
     # a route that is not loopback, or an auth failure through the tunnel: the high config fault, once
     p.db.x("DELETE FROM events")
-    for h in hosts:
-        (project.HOME_DIR / "ssh-backoff" / h).unlink()
     res.update({h: {"state": "fail", "why": "ssh failed: Permission denied (publickey)."} for h in hosts})
     t += spillhealth.EVERY_S + 1
     assert round_(t) == []
@@ -7736,13 +7734,11 @@ def test_spill_hosts_behind_loopback_forwards_failing_with_a_bare_ssh_failure_or
     """cells: spill_bridge_bare. Every spill host behind a loopback forward failing with a bare `ssh failed` (no
     connect text) or a connection reset is the tunnel dropping: one low bridge event, no config fault. The same
     bare failure on hosts with direct routes stays the high config fault."""
-    from ttp import checkspill, machines, netwait, project, spillhealth
+    from ttp import checkspill, machines, netwait, spillhealth
     hosts = ["spill-a", "spill-b"]
     p = _health_setup(env, tmp_path, monkeypatch, hosts)
     for h in hosts:
         machines.add(h)
-        (project.HOME_DIR / "ssh-backoff").mkdir(parents=True, exist_ok=True)
-        (project.HOME_DIR / "ssh-backoff" / h).write_text(f"{int(time.time() + 10 * spillhealth.EVERY_S)} 60\n")
     loop = {h: "127.0.0.1" for h in hosts}
     monkeypatch.setattr(netwait, "_ssh_config", lambda h, env=None, p=None: {"hostname": loop.get(h, h)})
     res = {}
@@ -7829,16 +7825,14 @@ def test_tunnel_down_spill_hosts_beside_one_other_failure_are_the_bridge_event_a
 
 def test_spill_hosts_backing_off_after_refused_starts_report_transient_below_high(env, tmp_path, monkeypatch):
     """cells: spill_backoff_transient. Every spill host failing its health check on the ssh shim's own
-    back-off (the hosts limit connection starts) is a transient refusal, never a config fault: one
-    low event and no per-host one, no high one, the hosts out of the pool until a start is accepted; a real
-    failure on the same hosts, with no back-off held, still raises the high config fault."""
-    from ttp import checkspill, machines, netwait, project, spillhealth
+    back-off line (the hosts limit connection starts) is a transient refusal, never a config fault: one
+    low event and no per-host one, no high one, the hosts out of the pool until a start is accepted; a real failure beside it
+    still raises the high config fault."""
+    from ttp import checkspill, machines, netwait, spillhealth
     hosts = ["spill-a", "spill-b"]
     p = _health_setup(env, tmp_path, monkeypatch, hosts)
     for h in hosts:
         machines.add(h)
-        (project.HOME_DIR / "ssh-backoff").mkdir(parents=True, exist_ok=True)
-        (project.HOME_DIR / "ssh-backoff" / h).write_text(f"{int(time.time() + 10 * spillhealth.EVERY_S)} 60\n")
     monkeypatch.setattr(netwait, "_ssh_config", lambda h, env=None, p=None: {"hostname": h + ".example"})
     backing = "ssh failed: ssh spill-a: backing off after a refused connection start (the host limits them); retry at 12:16:10, in 45s"
     res = {h: {"state": "fail", "why": backing} for h in hosts}
@@ -7867,8 +7861,6 @@ def test_spill_hosts_backing_off_after_refused_starts_report_transient_below_hig
     assert rows() == n, "the back-off is told once while it lasts"
     # a real failure on the same hosts: the high config fault, so a back-off never masks it
     p.db.x("DELETE FROM events")
-    for h in hosts:
-        (project.HOME_DIR / "ssh-backoff" / h).unlink()
     res.update({h: {"state": "fail", "why": "ssh failed: Permission denied (publickey)."} for h in hosts})
     round_(now + 2 * (spillhealth.EVERY_S + 1))
     (sev, text), = events().values()

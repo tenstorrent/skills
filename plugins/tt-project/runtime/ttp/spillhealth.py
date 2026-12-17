@@ -36,7 +36,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import checkspill, netwait, project, remotecheck, runnerenv, sshmux
+from . import checkspill, netwait, project, remotecheck, runnerenv
 
 EVERY_S = 600
 RETRY_S, RETRY_MAX_S = 60, 240   # a host that failed is probed again after RETRY_S, doubling per failure up to RETRY_MAX_S
@@ -50,6 +50,9 @@ DEDUPE_S = 6 * 3600
 _CONNECT = re.compile(r"timed out|connection refused|banner exchange|kex_exchange_identification|"
                       r"connection closed by|closed by remote host|connection reset|broken pipe|no route to host|network is unreachable", re.I)
 _LOOP = re.compile(r"(?<![\w.:])(?:127(?:\.\d{1,3}){3}|::1|localhost)(?: port \d+)?", re.I)
+# The ssh shim's own line while it holds a host-limit back-off (template/bin/lib/ttp-ssh): read from the
+# probe's stored answer, since the shim's record (sshmux.backoff_until) may have ended since the probe ran.
+SHIM_BACKOFF = "backing off after a refused connection start"
 
 
 def wrap_words(cfg: dict | None) -> list[str]:
@@ -238,9 +241,8 @@ def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None)
                                       f"The workstation tunnel is back: {p.name}'s spill hosts behind it can be "
                                       f"reached again.")
         rest = {h: r for h, r in failing.items() if h not in tun}
-        # The shim's back-off record: the host limits connection starts, transient, never a config fault.
-        backs = {h for h in failing if sshmux.backoff_until(h, now)}
-        if backs:
+        backs = {h for h, r in failing.items() if SHIM_BACKOFF in r.get("why", "")}
+        if backs:   # the hosts limit connection starts: transient, never a config fault
             with p.db.tx():
                 if not _told(p.db, "spill-health-backoff", now):
                     checkspill._event(p.db, now, "spill-health-backoff", "low",

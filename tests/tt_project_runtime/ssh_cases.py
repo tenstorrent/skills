@@ -1120,6 +1120,8 @@ def test_a_name_resolution_failure_never_starts_a_host_limit_backoff(tmp_path, s
             f.unlink()
     out, _ = _spawn_wrappers(tmp_path, short_cm, 1, FAKE_RC=255, FAKE_OPEN_ERR=_REFUSED)
     assert "backing off" in out[0][1] and _backoff_rec(tmp_path)[1] == "60", "a real refused start still backs off"
+    from ttp import spillhealth
+    assert spillhealth.SHIM_BACKOFF in out[0][1], "the spill health check recognises the shim's back-off line"
 
 
 def test_a_loopback_forward_that_accepted_the_start_and_cut_it_is_named_apart_from_a_refusal(tmp_path, short_cm):
