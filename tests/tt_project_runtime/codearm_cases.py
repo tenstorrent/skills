@@ -4672,10 +4672,78 @@ def test_code_arm_the_guard_leaves_alternate_served_tasks_out_of_both_sides(env)
     _ca_alt(p, now, 1, 20)   # 20 misses Kimi served: the old guard read them as GLM's
     row = codearm.guard_check(p.db, cfg, now + 1)
     arms = row["table"]["arms"]
-    assert (arms["glm"]["decided"], arms["sonnet"]["decided"]) == (10, 10) and row["table"]["alt_tasks"] == 21
+    assert (arms["glm"]["decided"], arms["sonnet"]["decided"]) == (10, 10)
+    assert arms["alt"]["decided"] == 21 and arms["alt"]["one_round"] == 1
     assert arms["glm"]["one_round"] == before["table"]["arms"]["glm"]["one_round"] == 9 and not row["tripped"]
     assert any("21 decided tasks served by a quota alternate" in ln for ln in codearm.guard_report_lines(row))
     assert not any("quota alternate" in ln for ln in codearm.guard_report_lines(before))
+
+
+def _ca_reviewed(p, now, arm, served, verdict, land, note=None):
+    """A task dealt `arm` whose worker run was served by `served` (provider, model; a quota-alternate route
+    `note` makes it alternate-served), with a first review verdict ("done" | "failed" | None) and a landed
+    change (`land`)."""
+    from ttp import codearm
+    t = _ca_task(p)
+    p.db.set_kv(f"{codearm.ARM_KV}{t['id']}", {"arm": arm, "why": "coin", "seed": "", "ts": now})
+    p.db.x("UPDATE tasks SET status=? WHERE id=?", ("done" if land else "failed", t["id"]))
+    if land:
+        p.db.x("INSERT INTO push_queue(task,branch,head,target,status,created,updated,landed_sha) "
+               "VALUES(?,?,?,?,?,?,?,?)", (t["id"], f"b{t['id']}", "h", "main", "landed", now, now, "abc"))
+    if verdict:
+        r = p.db.add_task(f"review #{t['id']}", "s", kind="review", origin="daemon", labels=[f"auto_review:{t['id']}"])
+        p.db.x("UPDATE tasks SET status=? WHERE id=?", (verdict, r))
+    p.db.x("INSERT INTO runs(task,role,provider,model,started,ended,status,cost_usd,note) VALUES(?,?,?,?,?,?,?,?,?)",
+           (t["id"], "worker", *served, now - 60, now - 30, "ok", 0.0,
+            json.dumps(note if note is not None else {codearm.KEY: {"arm": arm}})))
+    return t["id"]
+
+
+def test_code_arm_alternate_served_work_is_a_row_of_its_own(env):
+    """A day with alternate-served tasks: their decided counts and first-review fails are the alt row's, never
+    glm's or claude's, and the digest table shows the row beside the arms'."""
+    from ttp import codearm
+    p = make(env)
+    now = time.time()
+    alt_note = {"route": {"quota_alt": {"to": "moonshotai/Kimi-K3.1-Pro"}}}
+    ids = [
+        _ca_reviewed(p, now, "glm", _CA_ON_GLM, "failed", False),                       # glm-served miss
+        _ca_reviewed(p, now, "glm", _CA_ON_GLM, "done", True),                          # glm-served landing
+        _ca_reviewed(p, now, "glm", ("chat", "glm-test"), "failed", False, alt_note),   # alternate-served
+        _ca_reviewed(p, now, "glm", ("chat", "glm-test"), "done", True, alt_note),
+        _ca_reviewed(p, now, "claude", _CA_ON_OPUS, "done", True),                      # the claude baseline
+    ]
+    tab = codearm.day_table(p.db, _ca_cfg(), now - 3600, now + 60)
+    g, alt = tab["arms"]["glm"], tab["arms"]["alt"]
+    assert (g["tasks"], g["reviewed"], g["review_fails"], g["decided"], g["one_round"]) == (4, 2, 1, 2, 1)
+    assert (alt["tasks"], alt["reviewed"], alt["review_fails"], alt["decided"], alt["one_round"]) == (0, 2, 1, 2, 1)
+    lines = codearm.table_lines(tab)
+    assert any(ln.startswith("- glm: 4 tasks, first-try review fails 1/2") for ln in lines)
+    assert any(ln.startswith("- alt: 2 decided tasks served by a quota alternate, first-try review fails 1/2")
+               and "counted for neither arm" in ln for ln in lines)
+    assert any("2 decided tasks served by a quota alternate model are left out of both sides" in ln
+               for ln in codearm.guard_report_lines(codearm.guard_check(p.db, _ca_cfg(), now + 1)))
+
+
+def test_code_arm_the_guard_decides_on_served_counts_once_glm_served_the_minimum(env):
+    """The guard compares served counts: it switches back when GLM's served work is worse than the claude
+    baseline's over min_tasks decided tasks, holds when it is not, and alternate-served work moves neither."""
+    from ttp import codearm
+    p = make(env)
+    cfg = _ca_cfg(glm_share=0.5, glm_guard_min=5)
+    now = time.time()
+    for _ in range(4):   # decided tasks glm itself served, without a revert
+        _ca_reverted(p, "glm", _CA_ON_GLM, None, now)
+    _ca_alt(p, now, 1, 20)   # 21 decided tasks a quota alternate served
+    row = codearm.guard_check(p.db, cfg, now + 1)
+    assert row["table"]["arms"]["alt"]["decided"] == 21 and not row["tripped"], "alternate-served work moves neither side"
+    for _ in range(11):   # glm-served work past the minimum now, and worse than the baseline's
+        _ca_reverted(p, "glm", _CA_ON_GLM, True, now)
+    for _ in range(5):
+        _ca_reverted(p, "claude", _CA_ON_OPUS, None, now)
+    row = codearm.guard_check(p.db, cfg, now + 1)
+    assert row["table"]["arms"]["glm"]["decided"] == 15 and row["reverts_vs"] == "claude" and row["tripped"]
+    assert "GLM-served work had 11 reverts in 15 decided tasks" in row["why"]
 
 
 def test_code_arm_a_revert_of_alternate_served_work_counts_for_neither_arm(env):
@@ -4686,6 +4754,7 @@ def test_code_arm_a_revert_of_alternate_served_work_counts_for_neither_arm(env):
     _ca_reverted(p, "glm", _CA_ON_GLM, True, now)
     arms = codearm.day_table(p.db, _ca_cfg(), now - 3600, now + 60)["arms"]
     assert (arms["glm"]["reverts"], arms["sonnet"]["reverts"], arms["claude"]["reverts"]) == (1, 0, 0)
+    assert arms["alt"]["reverts"] == 1
 
 
 def test_code_arm_a_hold_under_an_older_rule_is_judged_again_on_what_glm_served_and_clears(env):
@@ -4702,7 +4771,7 @@ def test_code_arm_a_hold_under_an_older_rule_is_judged_again_on_what_glm_served_
     assert codearm.held(p.db, cfg)
     row = codearm.guard_run(p.db, cfg, now + 120)
     assert row["released"] and not row["tripped"] and not codearm.held(p.db, cfg)
-    assert row["table"]["arms"]["glm"]["decided"] == 3 and row["table"]["alt_tasks"] == 21
+    assert row["table"]["arms"]["glm"]["decided"] == 3 and row["table"]["arms"]["alt"]["decided"] == 21
     assert any("small sample: glm has 3 decided" in ln for ln in codearm.guard_report_lines(row))
     assert p.db.kv(codearm.OFF_KV)["rule"] == codearm.GUARD_RULE
     t = _ca_task(p)

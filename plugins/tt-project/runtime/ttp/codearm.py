@@ -567,6 +567,14 @@ def _served_arm(db, tid: int, arm: str) -> str:
     return "sonnet" if "sonnet" in str(run["model"] or "").lower() else "claude"
 
 
+def _served_row(db, tid: int, root: int, arm: str, rescued: bool) -> str:
+    """The row that owns a lineage's served work: the server of its deciding task `tid` (GLM's when Claude rescued
+    it: the miss is the arm's that was dealt the task), the alternate's when a quota alternate served any of its
+    work (checked at `root`, the lineage's first task; glmshare.judge_quota weighs that work, never the guard)."""
+    served = "glm" if rescued else _served_arm(db, tid, arm)   # Claude's rescue is the GLM work's miss
+    return ALT if ALT in (served, _served_arm(db, root, arm)) else served
+
+
 def _account_run(a: dict, run, cfg: dict) -> None:
     """Add one worker run's latest chat bridge counts and cost to its arm."""
     n = _note(run["note"])
@@ -590,12 +598,13 @@ def _account_run(a: dict, run, cfg: dict) -> None:
 def day_table(db, cfg: dict, since: float, until: float) -> dict:
     """Per arm, over new code tasks given an arm in [since, until): tasks, first-try review fails, rounds to land,
     time to land, bounces, reverts within 3 days, server waits and refusals, tokens (uncached in, cached in, out),
-    $ and the switch-back rate (decided tasks that landed within one fix round). Decided tasks and reverts count
-    for the model that served the change (_served_arm), the rest for the arm the task was given."""
+    $ and the switch-back rate (decided tasks that landed within one fix round). First-review fails, decided
+    tasks and reverts count for the model that served the change (_served_arm), the rest for the arm the task was
+    given; a quota alternate's served work is the alt row, weighed by neither side."""
     from . import chaincap, landed
     out = {a: {"tasks": 0, "reviewed": 0, "review_fails": 0, "landed": 0, "rounds": 0, "land_s": [], "bounces": 0,
                "reverts": 0, "decided": 0, "one_round": 0, "waits": 0, "refusals": 0, "hung": 0, "wait_s": 0.0, "in": 0,
-               "cached": 0, "out": 0, "usd": 0.0} for a in ARMS}
+               "cached": 0, "out": 0, "usd": 0.0} for a in (*ARMS, ALT)}
     reverts: dict[int, float] = {}
     for r in db.q("SELECT id, title, created FROM tasks WHERE title LIKE 'Revert #%' AND created>=? ORDER BY id", (since,)):
         # only a revert that landed on the push branch counts: one that failed its checks reverted nothing
@@ -611,7 +620,6 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
         if tail.isdigit() and isinstance(rec, dict) and rec.get("arm") in ARMS:
             roots[int(tail)] = rec["arm"]
     lines: dict[int, list[dict]] = {}
-    alt_tasks = 0
     for k in db.q("SELECT id FROM tasks WHERE kind='code' AND created>=?", (since,)):
         c = chaincap.chain(db, int(k["id"]))
         if c and c[0]["id"] in roots and len(c) > len(lines.get(c[0]["id"]) or []):
@@ -625,9 +633,6 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
         root, ids = ch[0], [c["id"] for c in ch]
         fr = db.one("SELECT status FROM tasks WHERE kind='review' AND status IN ('done','failed') AND labels LIKE ? "
                     "ORDER BY id LIMIT 1", (f'%"auto_review:{rid}"%',))
-        if fr:
-            a["reviewed"] += 1
-            a["review_fails"] += fr["status"] == "failed"
         fixes = sum(1 for c in ch[1:] if chaincap.is_review_fix(c))
         lands = [i for i in ids if landed.recorded(db, i)[0]]
         got = bool(lands)
@@ -641,18 +646,20 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
             if q and q["t"]:
                 land_t = float(q["t"])
                 a["land_s"].append(land_t - float(root.get("created") or land_t))
-        if got or settled:   # for the model that served its last landed (else last) change, as its reverts are; a Claude fix round of GLM work counts as the GLM arm's, never in one round
+        if fr or got or settled:   # served work: for the model that served it, so the quality signal is never mixed with another model's work
             rescued = any(str((recorded(db, i) or {}).get("why") or "").startswith(FIX_WHY) for i in ids)
-            served = "glm" if rescued else _served_arm(db, (lands or ids)[-1], arm)   # Claude's rescue is the GLM work's miss
-            if ALT in (served, _served_arm(db, ids[0], arm)):
-                alt_tasks += 1
-            else:
-                out[served]["decided"] += 1
-                out[served]["one_round"] += got and fixes <= 1 and not rescued
+            if fr:   # the first review judged the root's change: its fail is the serving model's
+                f = out[_served_row(db, rid, rid, arm, rescued)]
+                f["reviewed"] += 1
+                f["review_fails"] += fr["status"] == "failed"
+            if got or settled:   # a Claude fix round of GLM work counts as the GLM arm's, never in one round
+                s = out[_served_row(db, (lands or ids)[-1], rid, arm, rescued)]
+                s["decided"] += 1
+                s["one_round"] += got and fixes <= 1 and not rescued
         base = land_t or float(root.get("created") or 0)
         for i in ids:
-            if i in reverts and reverts[i] - base <= REVERT_S and (who := _served_arm(db, i, arm)) != ALT:
-                out[who]["reverts"] += 1
+            if i in reverts and reverts[i] - base <= REVERT_S:
+                out[_served_arm(db, i, arm)]["reverts"] += 1
         for run in db.q(f"SELECT cost_usd, note, provider, model, dir FROM runs WHERE role='worker' AND task IN "
                         f"({','.join('?' * len(ids))})", tuple(ids)):
             _account_run(a, run, cfg)
@@ -662,7 +669,7 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
         a["rounds_per_landed"] = round(a["rounds"] / a["landed"], 2) if a["landed"] else None
         a["fail_rate"] = round(a["review_fails"] / a["reviewed"], 4) if a["reviewed"] else None
         a["one_round_rate"] = round(a["one_round"] / a["decided"], 4) if a["decided"] else None
-    return {"since": since, "until": until, "arms": out, "alt_tasks": alt_tasks}
+    return {"since": since, "until": until, "arms": out}
 
 
 def _revert_base(arms: dict, min_tasks: int) -> str:
@@ -782,7 +789,7 @@ def guard_report_lines(row: dict) -> list[str]:
             fr = f"{a['fail_rate']:.0%} of {a['reviewed']}" if a.get("fail_rate") is not None else "n/a"
             out.append(f"  - {name}: first-review fails {fr}, {a['bounces'] / a['tasks']:.2g} bounces per task, "
                        f"${a['usd'] / a['tasks']:.2f} per task")
-    if (alt := (row.get("table") or {}).get("alt_tasks")):
+    if (alt := (arms.get(ALT) or {}).get("decided")):
         out.append(f"  - {alt} decided tasks served by a quota alternate model are left out of both sides")
     for name in ("glm", "sonnet"):   # the arms the guard compares
         if (n := (arms.get(name) or {}).get("decided", 0)) < row["min_tasks"]:
@@ -806,6 +813,10 @@ def table_lines(tab: dict, held_why: str = "", held_ts: float = 0.0) -> list[str
                    f"({rounds} fix rounds, median {land} to land), bounces {a['bounces']}, reverts {a['reverts']}, "
                    f"server waits {a['waits']} ({a['wait_s']:g} s), refusals {a['refusals']}, hung {a['hung']}, tokens in "
                    f"{a['in']:,} uncached + {a['cached']:,} cached, out {a['out']:,}, ${a['usd']:.2f}")
+    if (alt := (tab.get("arms") or {}).get(ALT)) and alt["decided"]:
+        fr = f"{alt['review_fails']}/{alt['reviewed']}" if alt["reviewed"] else "0/0"
+        out.append(f"- alt: {alt['decided']} decided tasks served by a quota alternate, first-try review fails {fr}, "
+                   f"reverts {alt['reverts']}: counted for neither arm")
     if held_why:
         since = time.strftime(" since %m-%d %H:%M", time.localtime(held_ts)) if held_ts else ""
         out.append(f"- switched back{since}: {held_why}")
