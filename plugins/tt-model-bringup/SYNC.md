@@ -93,7 +93,8 @@ report completeness; accuracy acceptance belongs to the bringup owner.
   The shared runner checks forbidden roots before a live run. Restricted runs require an
   operator-prepared container with curated files and Git history.
 - `text_multigoal.py` selects the existing 11 text stages from `prompts/model_bringup_text/`.
-  Update explicit paths in older commands. The manifest preserves the original upstream paths.
+  Update explicit paths in older commands. `sync-source.json` keeps upstream sources under
+  `.agents/prompts/model_bringup_multigoal/`.
 - The experimental `hybrid_multigoal.py` composes and evaluates vision and language components
   on one chip. Multimodal and VLA use the same `model_bringup_hybrid` workflow. VLA adds an
   offline action stage before task evaluation.
