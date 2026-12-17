@@ -1746,8 +1746,8 @@ def test_ack_wait_terminal_waits_past_a_decision_that_promises_more_work_or_anot
 
 
 def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_labelled_plan(env, monkeypatch, capsys):
-    """A reply opening "Terminal reply to request <id>:" is the sender's final answer, a diagnosis with no done word
-    and evidence words ("still", "not started") in it or not; one labelled final whose first sentence is a plan waits."""
+    """A reply opening "Terminal reply to request <id>:" or "Root cause:" is the sender's final answer, with no done
+    word and evidence words ("still", "not started") in it or not; a label whose answer is a plan waits."""
     from ttp import ackwait, cli, upstream
     from ttp.project import register
     p = make(env)
@@ -1771,12 +1771,18 @@ def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_lab
     assert upstream.send("peer", 7, p.name, answer) == "sent"
     assert _ack_wait(cli, *probe, *after) == 0
     assert "replied: note " + upstream.note_id(p.name, answer) in capsys.readouterr().out
-    for text in ("Final answer: will follow tomorrow.", "Final result: still running the last seed.",
+    for text in ("Final answer: will follow tomorrow.", "Final answer: still running the last seed.",
                  "Terminal reply: the rerun is queued.", "Final answer:", "Final result: pending",
-                 "Its terminal result comes on this thread."):
+                 "Its terminal result comes on this thread.", "Diagnosis: probably the cache; we will confirm it.",
+                 "Root cause: not yet found."):
         assert not ackwait.terminal(text), text
         assert not ackwait.packet_terminal([f"[1/2] {text}", "[2/2] More to come."]), text
-    assert ackwait.packet_terminal([f"[reply to note {fp}] [1/2] Final answer: the chip, not the code.", "[2/2] x"])
+    # the label decides before a status line, and a later promise past its first sentence does not reopen it
+    for text in ("Final answer: the chip, not the code.", "Terminal reply to task #7: the recipe. Result: worse.",
+                 "Root cause: a stuck memory training on one chip; final result: not a software fault.",
+                 "Terminal reply: done. A fix follows next week."):
+        assert ackwait.terminal(text), text
+        assert ackwait.packet_terminal([f"[reply to note {fp}] [1/2] {text}", "[2/2] x"]), text
 
 
 def test_ack_wait_terminal_reads_a_multi_part_reply_as_one_and_still_waits_past_a_multi_part_plan(env, monkeypatch,

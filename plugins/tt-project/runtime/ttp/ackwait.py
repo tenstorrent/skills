@@ -93,10 +93,12 @@ _VERDICT_RE = re.compile(rf"\b(?:{_FINAL}|failed|(?-i:FAIL(?:ED)?)|worse|regress
 # a verdict only as a rule or a condition: "the run fails if", "no check may fail"
 _RULE_RE = re.compile(r"\b(?:may|must|should|shall|would|could)\b", re.I)
 _FINAL_RE = re.compile(rf"\b{_FINAL}\b", re.I)
-# A reply that opens by naming itself the terminal or final answer ("Terminal reply to request <id>: ..."), as a
-# producer sends its finished result: a label of the whole reply, read like a status line (one still decides first).
-_LABEL_RE = re.compile(r"(?:terminal|final) (?:reply|result|answer)(?: (?:to|for|on) (?:the |your |this )?"
-                       r"(?:request|note|question)(?: [0-9a-f]{8,64})?)?\s*:", re.I)
+# A reply that opens by naming itself the terminal or final reply ("Terminal reply to request <id>: ..."), as a
+# producer sends its finished answer, or by giving its diagnosis ("Root cause: ..."): a label of the whole reply,
+# which decides before a status line. "Final result:" is no label: _FINAL_RE's and the status line's rules read it.
+_LABEL_RE = re.compile(r"(?:(?P<final>(?:terminal|final) (?:reply|answer|diagnosis))(?: (?:to|for|on) "
+                       r"(?:the |your |this )?(?:request|note|question|task)(?: #?[\w-]+)?)?|root cause|diagnosis)\s*:",
+                       re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
                          r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
@@ -232,9 +234,11 @@ def terminal(text: str) -> bool:
     # the sender's own words only: the appended task records ("status: done" of a task it names, "queued",
     # "work") are no verdict and no sign more is to come
     text = own_words(text)
+    if _labelled(text):
+        return True
     for m in _STATUS_RE.finditer(text):
         return bool(_TERMINAL_STATUS.match(m.group(1).strip()))   # the first status line decides
-    if closed(text) or _labelled(text):
+    if closed(text):
         return True
     return _reports_result(text) or bool(_TERMINAL_RE.search(text)) and not _PENDING_RE.search(text)
 
@@ -274,13 +278,14 @@ def _reports_result(text: str) -> bool:
 
 
 def _labelled(text: str) -> bool:
-    """Whether reply `text` (the sender's own words) opens with a terminal label (_LABEL_RE), after any reply
-    mark and part tag, whose first sentence says nothing is still to come ("Final answer: will follow" waits)."""
-    from .settinghold import SENTENCE_END
+    """Whether reply `text` (the sender's own words) opens with a label (_LABEL_RE), after any reply mark and part
+    tag, and says nothing is still to come: in the first sentence after a terminal or final label ("Final answer:
+    will follow" waits; evidence words later, such as "not started", do not), anywhere after a bare diagnosis."""
+    from .plainreply import first_sentence
     text = _PART_RE.sub("", _REPLY_MARK_RE.sub("", text), 1).lstrip()
     m = _LABEL_RE.match(text)
-    first = m and SENTENCE_END.split(text[m.end():].strip(), 1)[0]
-    return bool(first) and not any(r.search(first) for r in (_PENDING_RE, _TO_COME_RE, _PARTIAL_RE))
+    said = m and (first_sentence(text[m.end():]) if m.group("final") else text[m.end():].strip())
+    return bool(said) and not any(r.search(said) for r in (_PENDING_RE, _TO_COME_RE, _PARTIAL_RE))
 
 
 def _gives(clause: str) -> bool:
@@ -320,9 +325,11 @@ def packet_terminal(texts: list[str]) -> bool:
     evidence words such as "started" or "queued" beside it do not hold the wait. Pending words with no terminal
     one ("queued the reruns", "started cell 1") wait, whatever its records show."""
     own = "\n".join(_REPLY_MARK_RE.sub("", own_words(t)) for t in texts)
+    if _labelled(own):
+        return True
     for m in _STATUS_RE.finditer(own):
         return bool(_TERMINAL_STATUS.match(m.group(1).strip()))
-    if closed(own) or _labelled(own) or _reports_result(own):
+    if closed(own) or _reports_result(own):
         return True
     if _INTERIM_RE.search(own):
         return False
