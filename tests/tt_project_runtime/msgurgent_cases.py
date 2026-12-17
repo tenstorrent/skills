@@ -1668,6 +1668,7 @@ def test_urgent_the_owner_tasks_post_settles_the_record_once_and_only_for_that_t
 def test_urgent_with_the_owner_task_switch_off_no_task_starts_and_the_alert_path_is_unchanged(env):
     from ttp import msgurgent
     p, c, now, mid = _urg_owner_setup(env)
+    assert c["owner_task"] is True, "the switch is on by default"
     p.set_config("urgent_msg.owner_task", False)
     assert msgurgent.config(p.config())["owner_task"] is False
     out, seen = [], []
