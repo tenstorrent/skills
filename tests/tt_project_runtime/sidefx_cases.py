@@ -1016,3 +1016,51 @@ def test_a_finished_run_whose_run_json_is_newer_than_its_outside_write_still_fla
                                 result=claim, rc=0)
     res = json.loads((run_dir / "result.json").read_text())
     assert any(f"wrote outside its folders: {made}" in x for x in res.get(claimcheck.FALSE_KEY, [])), res
+
+
+def test_claim_check_leaves_the_harness_push_record_and_the_tasks_notes_folder_out_of_the_writes(tmp_path, scratch_home, monkeypatch):
+    """The push record `ttp push` writes and the task's own t<N> notes folder are the harness's and the task's
+    own: no outside write. Another file beside them, or another task's notes folder, still is."""
+    from ttp import sidefx
+    base, wt, rd, other = tmp_path / "proj" / "tt-project", tmp_path / "wt", tmp_path / "run", tmp_path / "elsewhere"
+    record, notes = base / "state" / "pushes" / "t7-1.json", base / "t7" / "STATE.md"
+    other_notes = base / "t8" / "STATE.md"
+    for f in (record, notes, other_notes, other / "x.txt"):
+        f.parent.mkdir(parents=True, exist_ok=True)
+    for d in (wt, rd):
+        d.mkdir()
+    (rd / "run.json").write_text(json.dumps({"env": {"TTP_TASK": "7"}}))
+    started = time.time() - 60
+    for f in (record, notes, other_notes, other / "x.txt"):
+        f.write_text("x")
+    calls = [("Bash", {"command": f"echo x > {f}"}) for f in (record, notes, other_notes, other / "x.txt")]
+    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
+    monkeypatch.setattr(sidefx, "peer_effects", lambda *args: [])
+    assert sidefx.claim_writes(rd, str(wt), base, str(scratch_home), started=started) == [str(other_notes), str(other / "x.txt")]
+    result = {"status": "done", "summary": "No side effects outside the worktree."}
+    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls[:2])))
+    assert sidefx.claim_check(rd, result, str(wt), base, "demo", str(scratch_home), started=started) == ([], [])
+
+
+def test_a_write_outside_the_folders_alone_is_no_false_claim_but_a_low_observation(env, tmp_path):
+    """A hand-off sentence that says nothing about where the run wrote is not marked false by a write outside the
+    folders, and no high event is raised: the daemon reports the paths as a low observation. A sentence that
+    says `outside` still is false when the write contradicts it."""
+    from ttp.daemon import Daemon
+    from ttp import claimcheck
+    p = make(env)
+    wt, out = tmp_path / "wt", tmp_path / "out"
+    wt.mkdir(), out.mkdir()
+    made = out / "made.txt"
+    made.write_text("x")
+    calls = _claude_calls(("Bash", {"command": f"echo a > {made}"}))
+    unrelated = {"status": "done", "summary": "Step 1 is done and nothing else changed in the suite.\nPushed."}
+    rid, run_dir, _ = _sidefx_run(Daemon(p.base), calls, wt, result=unrelated, rc=0)
+    assert claimcheck.FALSE_KEY not in json.loads((run_dir / "result.json").read_text())
+    assert p.db.q("SELECT * FROM events WHERE kind=?", (claimcheck.KIND,)) == []
+    seen = p.db.q("SELECT * FROM issues WHERE source='daemon:outside-writes' AND title LIKE ?", (f"run {rid} of task%wrote outside%",))
+    assert [e["severity"] for e in seen] == ["low"]
+    assert p.db.q("SELECT * FROM events WHERE kind='observation'") == []
+    said = {"status": "done", "summary": "No side effects outside the worktree."}
+    _, run_dir, _ = _sidefx_run(Daemon(p.base), calls, wt, result=said, rc=0)
+    assert claimcheck.FALSE_KEY in json.loads((run_dir / "result.json").read_text())

@@ -6945,6 +6945,12 @@ class Daemon:
                 result[claimcheck.FALSE_KEY] = [f"{c[:160]} ({why[:400]})" for c, why in false]
                 durable_write(run_dir / RESULT_FILE, json.dumps(result, indent=1))
                 claimcheck.raise_false(db, false, f"task #{r['task']} hand-off (run {r['id']})")
+            elif not effects and sidefx.NO_EFFECTS_RE.search(sidefx.claim_text(result)) and (
+                    writes := sidefx.claim_writes(run_dir, cwd, self.p.base, spec=spec, started=r.get("started"))):
+                self.observe("daemon:outside-writes", f"run {r['id']} of task #{r['task']} claimed no side effects and wrote outside "
+                             f"its folders: {', '.join(writes[:5])}" + (f" and {len(writes) - 5} more" if len(writes) > 5 else "")
+                             + ". Not a false claim; check the paths are the ones its task allowed.", hint="low",
+                             key=f"outside_writes_seen:{r['id']}", pin=True)
             elif effects:
                 fp = f"peer_effects:{r['id']}"
                 if not db.one("SELECT 1 FROM events WHERE fingerprint=?", (fp,)):

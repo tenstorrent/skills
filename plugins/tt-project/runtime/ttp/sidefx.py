@@ -1158,27 +1158,47 @@ def _happened(f: dict, since: float) -> bool:
         return False
 
 
-def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
-                home: str | None = None, spec: str = "", started: float | None = None) -> tuple[list[str], list[str]]:
-    """(the run's effects on other projects, its hand-off's false 'no side effects' claims). A claim in its
-    summary or message ('no side effects', 'nothing outside X touched') is false when the run's own records
-    show an effect on another project or a write outside its working folder, run dir, the folders its task's
-    `spec` names and the X it names; a path counts only when the write happened (_happened) since the run's
-    recorded `started` (run.json's mtime when none: a secret mask rewrites that file at the run's end)."""
-    effects = peer_effects(run_dir, own_base, own_name)
+def claim_text(result) -> str:
+    """The hand-off text a 'no side effects' claim is read from."""
+    res = result if isinstance(result, dict) else {}
+    return "\n".join(str(res.get(k) or "") for k in ("summary", "message", "conclusion"))
+
+
+def claim_writes(run_dir: Path, cwd: str, own_base, home: str | None = None, spec: str = "",
+                 started: float | None = None) -> list[str]:
+    """The paths a run really wrote outside its folders (scan(), _happened since the run's recorded `started`,
+    run.json's mtime when none: a secret mask rewrites that file at the run's end), without the files the
+    harness writes for its tasks: the push record in state/pushes and the task's own notes folder t<N> in
+    the project's folder `own_base`."""
     since = started or 0.0
     if not started:
         with contextlib.suppress(OSError):
             since = (Path(run_dir) / "run.json").stat().st_mtime
-    res = result if isinstance(result, dict) else {}
-    text = "\n".join(str(res.get(k) or "") for k in ("summary", "message", "conclusion"))
+    task = _run_task(run_dir)
+    own = [os.path.normpath(os.path.join(str(own_base), "state", "pushes"))]
+    own += [os.path.normpath(os.path.join(str(own_base), f"t{task}"))] if task else []
+    own += [os.path.realpath(x) for x in own]
+    return [f["path"] for f in scan(Path(run_dir), cwd, home, spec)
+            if f["class"] == "write" and f["status"] != "refused" and _happened(f, since)
+            and not _inside(f["path"], own)]
+
+
+def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
+                home: str | None = None, spec: str = "", started: float | None = None) -> tuple[list[str], list[str]]:
+    """(the run's effects on other projects, its hand-off's false 'no side effects' claims). A claim in its
+    summary or message ('no side effects', 'nothing outside X touched') is false when the run's own records
+    show an effect on another project, or, for a claim line that itself says `outside`, a write outside its
+    working folder, run dir, the folders its task's `spec` names and the X it names (claim_writes). A write
+    outside the folders contradicts no other claim: the daemon reports it apart, as an observation."""
+    effects = peer_effects(run_dir, own_base, own_name)
+    text = claim_text(result)
     false = []
     for m in NO_EFFECTS_RE.finditer(text):
         claim = text[max(0, text.rfind("\n", 0, m.start()) + 1):][:240].split("\n", 1)[0]
         extra = [x.group(1) for x in OUTSIDE_RE.finditer(claim)]
-        writes = [f["path"] for f in scan(Path(run_dir), cwd, home, spec)
-                  if f["class"] == "write" and f["status"] != "refused" and _happened(f, since)
-                  and not _inside(f["path"], [os.path.normpath(os.path.expanduser(x)) for x in extra])]
+        writes = [w for w in claim_writes(run_dir, cwd, own_base, home, spec, started)
+                  if not _inside(w, [os.path.normpath(os.path.expanduser(x)) for x in extra])] \
+            if re.search(r"\boutside\b", claim, re.I) else []
         why = effects + ([f"wrote outside its folders: {', '.join(writes[:5])}" + (f" and {len(writes) - 5} more" if len(writes) > 5 else "")]
                          if writes else [])
         if why:
