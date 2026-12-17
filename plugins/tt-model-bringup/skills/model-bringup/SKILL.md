@@ -1,6 +1,6 @@
 ---
 name: model-bringup
-description: Implement text, computer-vision, and multimodal models in TTNN through category-specific staged workflows. Text models retain decoder, multi-chip, vLLM, and benchmark stages; vision models use functional-first single-chip bring-up with optional later stages. Requires separately installed tt-autodebug.
+description: Implement text, computer-vision, multimodal, and vision-language-action models in TTNN. Use staged decoder, component, full-model, evaluation, and optional performance workflows appropriate to the model. Requires separately installed tt-autodebug.
 ---
 
 # Model bring-up
@@ -110,12 +110,13 @@ stateful-sequence and task-eval goals. It excludes fusion, optimization, datatyp
 serving. Multichip runs only when topology explicitly requests it. `optimized` and `release` add
 only stages explicitly selected by the contract.
 Pure vision never uses vLLM. A requested multichip topology must record a capacity or throughput
-reason; single-chip is the default.
+reason; single-chip is the default. Set `execution.benchmark=true` for a separate measurement
+stage after the selected implementation and task API stages.
 
-For `model.category=multimodal`, `$functional-vision` owns the vision encoder and projector handoff.
-The text workflow owns the decoder, generation, KV-cache and optional vLLM stages. Do not launch
-the pure-CV runner for a multimodal contract. For `model.category=other`, stop and report the missing
-workflow instead of forcing the model through text or vision stages.
+For `model.category=multimodal` or `vla`, use the experimental functional single-chip
+[composed workflow](references/composed-workflows.md). It stages vision and language components,
+integrates both outputs and adds an action stage for VLA. For `model.category=other`, stop
+and report the missing workflow.
 
 Resume an interrupted CV stage with the same contract, Codex home and persistent log directory:
 

@@ -19,6 +19,8 @@ Completion requirements:
 - Mark unknown commercial or redistribution terms explicitly.
 - Write MODEL_DIR/doc/reference/source_manifest.json.
 - Write MODEL_DIR/doc/reference/golden_plan.md.
+- For multimodal or VLA, record the pinned upstream component and integration boundaries in
+  MODEL_DIR/doc/reference/component_contract.md using the model-bringup composed-workflows guide.
 - Instantiate every contract-supported upstream PyTorch configuration.
 - Run one upstream forward per configuration. If the upstream runtime is blocked, follow
   $functional-vision's reference-runtime gate and record the failure now, not in a later stage.

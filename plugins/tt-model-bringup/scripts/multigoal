@@ -25,7 +25,7 @@ from environment import ROOT, DEPENDENCY_SKILLS, dependency_root, environment
 from telemetry_hooks import load_telemetry
 from bringup_isolation import verify_run_isolation
 from check_model_contract import (
-    ContractError, load_contract, validate_reference_checkout, validate_weight_identity,
+    HYBRID_CATEGORIES, ContractError, load_contract, validate_reference_checkout, validate_weight_identity,
 )
 
 
@@ -1320,7 +1320,7 @@ def main() -> int:
             contract = load_contract(contract_path)
             if not args.dry_run:
                 verify_run_isolation(contract, repo)
-            if contract["model"]["category"] == "vision":
+            if contract["model"]["category"] in {"vision", *HYBRID_CATEGORIES}:
                 validate_reference_checkout(contract, repo)
                 validate_weight_identity(contract, repo)
         except (ContractError, OSError) as exc:

@@ -1,0 +1,10 @@
+/goal Evaluate the integrated MODEL_NAME for TASK_FAMILY using $functional-vision task-evaluation guidance and $tt-device-usage.
+
+Use MODEL_CONTRACT and the accepted integrated entry point. Keep the evaluation offline and use the exact samples, upstream revision and comparison protocol declared by the contract. Keep all searches outside forbidden roots and changes inside MODEL_DIR.
+
+Completion requirements:
+- Compare declared raw outputs and host-side postprocessing against upstream for each configuration.
+- Run the declared task metrics, record thresholds, sample counts and reproducible commands, and apply the long-evaluation approval gate from functional-vision.
+- Write MODEL_DIR/doc/multimodal/task_eval.json and update the root README with component ownership, evidence and licensed assets.
+- Run $stage-review; fix findings; obtain clean-pass.
+- Commit stage-owned changes locally; never push.

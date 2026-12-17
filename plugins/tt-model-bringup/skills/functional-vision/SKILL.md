@@ -53,8 +53,8 @@ parallelize, serve or release the model.
 
 For temporal models, validate an empty-state frame, a stateful next frame and a scene reset. For
 iterative models, fix seeds and iteration counts, then compare each iteration. For multimodal
-models, stop after the vision encoder and projector handoff contract; text generation belongs to
-the text workflow.
+and VLA models, stop after the vision encoder and projector handoff. The composed workflow owns
+language generation, integration and actions.
 
 ## Reusable TTNN blocks
 

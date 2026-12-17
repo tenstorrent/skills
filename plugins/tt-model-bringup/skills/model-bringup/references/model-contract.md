@@ -18,14 +18,17 @@ python "$TT_MODEL_BRINGUP_ROOT/scripts/check_model_contract.py" \
 
 ## Values
 
-- Categories: `text`, `vision`, `multimodal`, `other`.
+- Categories: `text`, `vision`, `multimodal`, `vla`, `other`.
 - Profiles: `functional`, `optimized`, `release`.
 - Topologies: `single-chip`, `auto`, `multichip`.
 - Serving: `none`, `task-api`, `vllm`.
 - State: `stateless`, `temporal`, `iterative`, `kv-cache`.
 
-Pure vision cannot use `vllm`. Functional work requires `serving=none`. Text and multimodal models
-own KV-cache state. Source revision must be a full Git commit.
+Pure vision cannot use `vllm`. Functional work requires `serving=none`. Text, multimodal and VLA
+can use KV-cache state. Source revision must be a full Git commit. Vision may set the optional
+boolean `execution.benchmark`. A VLA contract requires task `vision-language-action` and
+`execution.action_mode` (`tokens`, `continuous` or `iterative`). See the
+[composed workflow](composed-workflows.md) for component boundaries and supported execution.
 
 Ask the user to select configuration scope before implementation. `pinned` names exactly one
 configuration. `generic` names at least two initially supported configurations. Set
