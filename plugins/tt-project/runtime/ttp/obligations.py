@@ -2334,16 +2334,18 @@ def _accepts(o: dict) -> bool:
 # An owner's checked hand-off that leaves its acceptance unmet keeps the obligation open: its owners
 # finishing is no receipt (unmet_handoff). It counts for a task that ended (or is blocked) with a hand-off
 # whose status is one of UNMET_STATUSES, or whose summary starts with the cells mark (cells.marked:
-# 'partial:' or 'cells unreported:'), or that failed. One excused: another owner that ended met carries
+# 'partial:' or 'cells unreported:'), or that proposes a `continue:` follow-up (chaincap.CONT_TITLE: the
+# rest is left to a later hop), or that failed. One excused: another owner that ended met carries
 # its work on (_carried_tags: a continue, fix or re-review hop). Prose is not read for it (no keyword list):
-# a worker says so by its hand-off's status or a 'partial:' start. Fails open: an extra overdue wake costs a
-# coordinator turn, a false close loses the order.
+# a worker says so by its hand-off's status, a 'partial:' start or a `continue:` follow-up. Fails open: an
+# extra overdue wake costs a coordinator turn, a false close loses the order.
 UNMET_STATUSES = ("blocked", "failed", "waiting")
 
 
 def _handoff_unmet(t) -> str | None:
     """Why task row `t`'s own hand-off leaves its acceptance unmet, or None."""
     from . import cells
+    from .chaincap import CONT_TITLE
     from .db import load_result
     if t["status"] not in CLOSED + ("blocked",):
         return None
@@ -2353,7 +2355,9 @@ def _handoff_unmet(t) -> str | None:
         return f"#{t['id']}'s hand-off is marked {summary[:120]!r}"
     if t["status"] == "failed" or hs in UNMET_STATUSES:
         return f"#{t['id']} ended {t['status']} with a {hs or 'no'} hand-off" + (f": {summary[:120]!r}" if summary else "")
-    return None
+    rest = [str(f.get("title")) for f in res.get("followups") or [] if isinstance(f, dict)
+            and CONT_TITLE.match(str(f.get("title") or ""))]
+    return f"#{t['id']}'s hand-off leaves the rest to {rest[0][:120]!r}" if rest else None
 
 
 def unmet_handoff(db, ids, only=None) -> str | None:

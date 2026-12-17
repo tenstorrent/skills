@@ -1122,6 +1122,37 @@ def test_an_order_is_not_kept_by_its_owner_ending_with_a_hand_off_that_leaves_ac
     assert ob.get(p.db, oid)["receipt"] is not None
 
 
+def test_an_order_owner_ending_done_with_a_continue_follow_up_leaves_the_order_open(env, monkeypatch):
+    """A done hand-off that leaves the rest to a `continue:` follow-up covers only part of the order: neither a
+    later reply to the chat (_kept_promise), a reply whose `delivers` names it (_delivered_change) nor a
+    receipt citing that owner closes it; the owner shows done and lines() says why. Other follow-ups
+    do not hold it open."""
+    import json
+    import time as _t
+    from ttp import obligations as ob
+    p, d, now, tid, check, mid, raised = _order_setup(env, monkeypatch)
+    oid = ob.add_order(p, "audit and fix the three gaps", mid, [tid], due=now + 7200, action_class="change",
+                       now=now).split()[1]
+    rest = {"title": "continue: fix the two gaps the audit found unmet", "spec": "gaps b and c"}
+    p.db.update_task(tid, status="done", result=json.dumps(
+        {"status": "done", "summary": "audited all three; fixed gap a", "followups": [rest]}))
+    p.db.post("out", "the audit is done", chat="c1", kind="reply")
+    check(_t.time() + 60)
+    out = p.db.post("out", "here is the audit", chat="c1", kind="reply")
+    [note] = ob.deliver(p, [(out, "c1", [oid])], now=_t.time() + 70)
+    assert "not closed" in note and "continue: fix the two gaps" in note, note
+    check(_t.time() + 120)
+    assert "receipt recorded as progress" in ob.record(p, oid, "receipt", f"#{tid} finished the audit", None)
+    o = ob.get(p.db, oid)
+    assert o["receipt"] is None and p.db.task(tid)["status"] == "done", o
+    line = next(ln for ln in ob.lines(p.db) if ln.startswith(oid))
+    assert "held open:" in line and f"#{tid}" in line and "continue:" in line, line
+    p.db.update_task(tid, result=json.dumps({"status": "done", "summary": "fixed all three gaps",
+                                             "followups": [{"title": "tidy the docs", "spec": "s"}]}))
+    check(_t.time() + 180)
+    assert ob.get(p.db, oid)["receipt"] is not None
+
+
 def test_a_met_order_owner_still_keeps_the_order(env, monkeypatch):
     import time as _t
     from ttp import obligations as ob
