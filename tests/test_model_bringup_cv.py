@@ -27,6 +27,7 @@ def load(name: str, path: pathlib.Path):
 contract_module = load("model_contract", SCRIPTS / "check_model_contract.py")
 cv_runner = load("cv_multigoal", SCRIPTS / "cv_multigoal.py")
 import bringup_isolation
+import check_stage_evidence
 
 
 def valid_contract(**execution_overrides):
@@ -298,6 +299,11 @@ def test_general_plan_routes_text_and_multimodal_models():
 def test_vla_routes_to_hybrid_with_action_before_task_eval():
     contract = valid_contract(action_mode="iterative")
     contract["model"].update(category="vla", task="vision-language-action")
+    contract["validation"]["raw_outputs"].append("trajectory")
+    contract["validation"]["acceptance"]["trajectory"] = {
+        "metric": "max_abs_error", "operator": "<=", "value": 0.05, "unit": "m",
+    }
+    contract["validation"]["stage_outputs"] = {"integration": ["logits"], "action": ["trajectory"]}
 
     workflow, runner, *prompts = contract_module.workflow_summary(contract)
     assert workflow == "workflow=model_bringup_hybrid"
@@ -316,6 +322,83 @@ def test_vla_requires_action_mode():
 
     with pytest.raises(contract_module.ContractError, match=r"execution\.action_mode"):
         contract_module.workflow_summary(contract)
+
+
+@pytest.mark.parametrize(
+    ("stage", "artifact", "category", "cases", "names"),
+    [
+        ("cv/03-functional-model", "functional_vision/parity.json", "vision", ["full_model"], ["logits"]),
+        ("cv/04-stateful-sequence", "functional_vision/sequence_parity.json", "vision",
+         ["initial", "next", "reset"], ["logits"]),
+        ("cv/05-task-eval", "functional_vision/task_eval.json", "vision", ["task_eval"], ["top-1", "top-5"]),
+        ("hybrid/04-multimodal-integrate", "multimodal/integration.json", "vla", ["composed"], ["logits"]),
+        ("hybrid/05-action", "action/parity.json", "vla", ["upstream_conditioning", "composed"], ["trajectory"]),
+        ("hybrid/06-task-eval", "multimodal/task_eval.json", "multimodal", ["task_eval"], ["top-1", "top-5"]),
+    ],
+)
+def test_stage_gate_checks_packaged_evidence(tmp_path, monkeypatch, stage, artifact, category, cases, names):
+    contract = valid_contract(state="temporal" if "sequence" in stage else "stateless")
+    if category == "multimodal":
+        contract["model"].update(category=category, task="vision-language")
+    if category == "vla":
+        contract["model"].update(category=category, task="vision-language-action")
+        contract["execution"]["action_mode"] = "iterative"
+        contract["validation"]["raw_outputs"].append("trajectory")
+        contract["validation"]["acceptance"]["trajectory"] = {
+            "metric": "max_abs_error", "operator": "<=", "value": 0.05, "unit": "m",
+        }
+        contract["validation"]["stage_outputs"] = {"integration": ["logits"], "action": ["trajectory"]}
+
+    model_dir = tmp_path / contract["paths"]["target_dir"]
+    evidence_path = model_dir / "doc" / artifact
+    evidence_path.parent.mkdir(parents=True)
+    contract_path = model_dir / "doc/model_contract.json"
+    contract_path.write_text(json.dumps(contract), encoding="utf-8")
+    monkeypatch.setenv("MODEL_DIR", contract["paths"]["target_dir"])
+    monkeypatch.setenv("MODEL_CONTRACT", str(contract_path))
+    gate = PLUGIN / "prompts" / f"model_bringup_{stage}.check.sh"
+
+    def run_gate():
+        return subprocess.run(["bash", str(gate)], cwd=tmp_path, capture_output=True, text=True)
+
+    missing = run_gate()
+    assert missing.returncode == 2, missing.stderr
+    rules = contract["validation"]["acceptance"]
+    comparisons = {
+        case: {
+            "sample_count": 5,
+            "results": {
+                name: {key: rules[name][key] for key in ("metric", "unit", "value")} for name in names
+            },
+        }
+        for case in cases
+    }
+    report = {
+        "contract_sha256": hashlib.sha256(contract_path.read_bytes()).hexdigest(),
+        "configurations": {"default": comparisons},
+    }
+    evidence_path.write_text(json.dumps(report), encoding="utf-8")
+    passed = run_gate()
+    assert passed.returncode == 0, passed.stderr
+
+    comparisons[cases[-1]]["results"][names[0]]["value"] = 0 if names[0] == "logits" else 0.5
+    evidence_path.write_text(json.dumps(report), encoding="utf-8")
+    failed = run_gate()
+    assert failed.returncode == 2, failed.stderr
+    assert "does not satisfy" in failed.stderr
+
+
+def test_functional_gate_requires_every_configuration():
+    contract = valid_contract()
+    contract["model"]["config_scope"].update(mode="generic", configs=["default", "large"])
+    evidence = {
+        "contract_sha256": "expected",
+        "configurations": {
+            "default": {"full_model": {"results": {"logits": {"metric": "pcc", "unit": "ratio", "value": 1.0}}}},
+        },
+    }
+    with pytest.raises(check_stage_evidence.EvidenceError, match="large"):
+        check_stage_evidence.validate_stage_evidence("cv-functional", contract, "expected", evidence)
 
 
 def test_cv_runner_builds_existing_prompt_paths(tmp_path):

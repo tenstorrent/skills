@@ -6,5 +6,6 @@ Completion requirements:
 - Check the composed input, modality order, masks, positions and cache initialization against the pinned upstream reference.
 - Run every declared configuration on representative real multimodal inputs. Compare language outputs and any downstream conditioning state against upstream. The integrated TTNN path must consume TTNN vision results.
 - Provide the integrated entry point and parity evidence in MODEL_DIR/doc/multimodal/integration.md. For VLA, expose the accepted conditioning interface consumed by the action stage.
+- Write MODEL_DIR/doc/multimodal/integration.json using the model-bringup stage evidence guide for the composed comparison.
 - Run $stage-review; fix findings; obtain clean-pass.
 - Commit stage-owned changes locally; never push.

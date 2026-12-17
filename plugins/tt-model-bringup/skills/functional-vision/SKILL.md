@@ -77,6 +77,7 @@ adaptations and parity results in the existing work log.
 ## Evidence
 
 Before final review, read [the generated README guide](references/generated-readme.md).
+Use the [stage evidence format](../model-bringup/references/stage-evidence.md) for runner checks.
 
 Write at the model root:
 
@@ -87,6 +88,7 @@ Write under `MODEL_DIR/doc/functional_vision/`:
 - `README.md`: commands, results, limitations and artifact paths.
 - `work_log.md`: concise stage decisions and failures.
 - `parity.json`: declared intermediate and raw-output comparisons.
+- `sequence_parity.json`: initial, next-step and reset comparisons for stateful models.
 - `task_eval.json`: dataset, metric protocol and results.
 - `fallback_audit.txt`: measured-path host fallback audit.
 

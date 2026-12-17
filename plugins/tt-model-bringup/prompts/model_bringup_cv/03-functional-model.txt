@@ -17,7 +17,8 @@ Completion requirements:
 - Test representative real weights and inputs.
 - Prove repeated inference is deterministic when expected.
 - Prove the measured path has no Torch fallback.
-- Leave functional parity and fallback-audit artifacts.
+- Write MODEL_DIR/doc/functional_vision/parity.json in the model-bringup stage evidence format.
+- Leave the fallback-audit artifact.
 - Generate MODEL_DIR/README.md from the assembled package.
 - Follow the functional-vision generated README guide.
 - Disclose every contract asset and restricted license term.
