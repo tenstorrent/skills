@@ -4717,7 +4717,7 @@ def _prestage_skip(a, p: Project | None, top: str, head: str, tree: str, cmds: l
         todo, _ = push.applicable(Path(top), head, cmds, lambda m: None, base, candidate=purpose == "candidate")
     except push.ScopeError:
         return ""
-    todo, _ = _ran_again(todo, own, vpy, top, head)
+    todo, _ = _ran_again(todo, own, vpy, top)
     if not todo:
         return "no check applies on this head"
     if _recorded_pass(p, tree, todo, purpose):
