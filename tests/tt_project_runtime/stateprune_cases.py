@@ -197,7 +197,9 @@ def test_a_declared_glob_stays_in_state_and_a_receipt_an_open_check_or_follow_up
         {"glob": "runs/*", "keep_newest": 0, "keep_days": 0}]})
     assert [r["path"] for r in got["prune"]] == [str(p.state / "keepme")], got["prune"]   # not runs/, not outside
     live, named, done, asked = (p.state / "check-reports" / (c * 32) for c in "abcd")
-    p.db.x("INSERT INTO messages(ts,direction,text,handled) VALUES(?,?,?,?)", (time.time(), "out", f"look in {asked}", 0))
+    for kind in ("ask", "alert"):   # an unanswered ask keeps a folder, an old alert does not
+        p.db.x("INSERT INTO messages(ts,direction,kind,text,handled) VALUES(?,?,?,?,?)",
+               (time.time(), "out", kind, f"look in {asked if kind == 'ask' else done}", 0))
     for d in (live, named, done, asked):
         d.mkdir(parents=True)
         os.utime(d, old)

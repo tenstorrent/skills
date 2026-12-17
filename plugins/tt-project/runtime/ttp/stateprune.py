@@ -131,7 +131,7 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
     open_up = [str(x["id"]) for x in unstarted.open_followups(p.db, now)]   # follow-ups not yet taken up
     texts = [r["text"] or "" for r in p.db.q(
         f"SELECT COALESCE(result, '') || ' ' || spec AS text FROM tasks WHERE {OPEN_TASKS} "
-        "UNION ALL SELECT text FROM messages WHERE handled=0 "   # unanswered asks and replies
+        "UNION ALL SELECT text FROM messages WHERE handled=0 AND (direction='in' OR kind='ask') "   # unanswered asks and replies
         "UNION ALL SELECT text FROM events WHERE (kind='followup_proposed' AND (status!='handled' OR id IN "
         f"({','.join(open_up) or '0'}))) OR (kind='upstream_note' AND status='queued')")]
     for q in (p.state / QUEUE).glob("*.json"):
