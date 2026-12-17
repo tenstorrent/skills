@@ -1611,7 +1611,7 @@ def test_ack_wait_terminal_ignores_pending_words_in_appended_facts():
 def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past_an_interim_one(env, monkeypatch,
                                                                                               capsys):
     """A reply that reports measured results, a negative one too, is the answer whatever plan or open item it
-    adds; acknowledgements, plans and interim numbers still wait, sent as one note or in parts."""
+    adds; a plan before it waits."""
     from ttp import ackwait, cli, upstream
     from ttp.project import register
     p = make(env)
@@ -1644,6 +1644,12 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Dropping the flag gave 4.2 s, 12% worse.", "Regressed 12% at 4.2 s, so reverting.",
                  "Regressed 12%: 4.2 s. We will drop it, 12% worse."):
         assert ackwait.terminal(text) is True, text
+
+
+def test_ack_wait_terminal_waits_past_a_plan_or_an_interim_result_in_one_note_or_in_parts():
+    """Acknowledgements, plans, interim numbers and a decision that promises more work or another reply are not
+    the answer, sent as one note or in parts: in doubt, not terminal."""
+    from ttp import ackwait
     for text in ("on it, will run X next", "queued", "Will run 10 renders next; the last took 4.2 s.",
                  "Acknowledged. Ran a quick check: 4.2 s; the full run follows.",
                  "Ran 3 of 10 renders so far: 4.2 s median.", "Ran 3 renders: 4.2 s median; more to come.",
