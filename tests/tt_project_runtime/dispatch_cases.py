@@ -3208,6 +3208,26 @@ def test_a_second_hold_after_a_step_in_one_requeue_window_files_its_own_item_onc
     assert started2 == [] and len(p.db.q("SELECT 1 FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))) == 2
 
 
+def test_a_task_back_at_its_cap_wakes_the_coordinator_after_a_loud_first_hold(env):
+    """Only a task's first hold may be quiet: one held loudly for its owed key, then held again with nothing
+    owed (its receipt closed the key), still files a queued item."""
+    from ttp import obligations, runcap
+    p = make(env)
+    _no_events(p)
+    tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user")
+    oid = obligations.add(p, "the files", owners=[tid])
+    _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "same approach"})
+    assert runcap.check(p, p.config(), p.db.task(tid))
+    time.sleep(0.01)
+    obligations.record(p, oid, "receipt", "sent all files", tid)
+    p.db.update_task(tid, status="queued")
+    time.sleep(0.01)
+    _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "same approach"})
+    assert not obligations.owned_open(p.db, tid) and runcap.check(p, p.config(), p.db.task(tid))
+    ev = p.db.q("SELECT status FROM events WHERE kind=? ORDER BY id", (runcap.RUN_CAP_EVENT,))
+    assert [e["status"] for e in ev] == ["queued", "queued"]
+
+
 def test_hold_escalation_does_not_treat_a_task_with_a_filed_step_as_capped(env):
     from ttp import holdescalate, obligations, runcap
     p = make(env)

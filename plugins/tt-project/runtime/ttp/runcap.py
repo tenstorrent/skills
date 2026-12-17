@@ -221,7 +221,7 @@ def check(p, cfg: dict, task: dict, reason: str = "") -> str:
     fp = f"{RUN_CAP_EVENT}:{task['id']}:{req}" + (f":{start}" if start else "")
     # Routine default: the first cap only holds it and lists it in the next digest; the same task back wakes.
     quiet = (routinedefault.on(cfg) and not keys   # an owed deliverable is never held silently
-             and not routinedefault.seen(db, RUN_CAP_EVENT, f"#{task['id']}"))
+             and not db.one("SELECT 1 FROM events WHERE task=? AND kind=?", (task["id"], RUN_CAP_EVENT)))
     with db.tx():
         db.x("UPDATE tasks SET status='blocked', blocked_reason=?, updated=? WHERE id=? AND status='queued'",
              (f"run cap: {reason}"[:500], time.time(), task["id"]))
