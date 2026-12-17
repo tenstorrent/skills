@@ -196,16 +196,18 @@ def _on_branch(repo: Path, sha: str, tip: str) -> bool | None:
     if top == base:
         return True
     fmt = "--format=%H%x00%an%x00%ae%x00%at%x00%s"
-    logs = [out("log", "--no-merges", fmt, f"{base}..{top}"), out("log", "--no-merges", fmt, f"{base}..{tip}"),
-            out("log", "--format=%B", f"{base}..{tip}")]
+    logs = [out("log", "--no-merges", fmt, f"{base}..{top}"), out("log", "--no-merges", fmt, f"{base}..{tip}")]
     if None in logs:
         return None
     mine = {k[0]: k[1] for ln in logs[0].splitlines() if (k := _key(ln))}
     theirs = {k[1] for ln in logs[1].splitlines() if (k := _key(ln))}
     left = _unmatched(repo, tip, top, base, [k[0] for ln in logs[1].splitlines() if (k := _key(ln))], list(mine))
-    if left is None:
+    if not left:
+        return None if left is None else True
+    body = out("log", "--format=%B", f"{base}..{tip}")
+    if body is None:
         return None
-    replayed = set(re.findall(rf"^{REPLAYED}: ([0-9a-f]{{40,64}})[ \t]*$", logs[2], re.M))
+    replayed = set(re.findall(rf"^{REPLAYED}: ([0-9a-f]{{40,64}})[ \t]*$", body, re.M))
     return all(c in replayed or mine.get(c) in theirs for c in left)
 
 
@@ -309,7 +311,7 @@ def _undone(repo: Path, log: list, rev: str, sha: str, tip: str) -> bool:
 def _patches(repo: Path, *args: str) -> dict[str, str] | None:
     """{commit: stable patch-id} of the commits `git log <args>` lists (a commit with an empty patch has none);
     None when git failed."""
-    log = _git(repo, "log", "-p", "--no-color", "--no-ext-diff", "--format=commit %H", *args, timeout=60)
+    log = _git(repo, "log", "-p", "--binary", "--no-color", "--no-ext-diff", "--format=commit %H", *args, timeout=60)
     if log.returncode != 0:
         return None
     if not log.stdout:

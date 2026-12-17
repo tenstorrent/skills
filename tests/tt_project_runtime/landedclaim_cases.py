@@ -1435,9 +1435,33 @@ def test_the_commits_git_cherry_would_mark_come_from_one_patch_read_per_tip(tmp_
         got = landed._unmatched(tmp_path, tip, head, base, theirs, mine)
         assert got == _cherry_plus(tmp_path, tip, head, base), (head, replayed)
         assert (not got) == replayed
+        assert landed.on_branch(tmp_path, head, tip) is replayed
     for head, replayed in pool:
         check(head, replayed)
     tip_reads = [a for a in calls if a[:1] == ("log",) and "-p" in a and any(x.endswith(f"..{tip}") for x in a)]
     assert len(tip_reads) == 1 and not [a for a in calls if a[:1] == ("cherry",)]
     for head, replayed in pool[::-1]:   # asked for an older base than the one read: read again from there
         check(head, replayed)
+
+
+def test_two_different_changes_to_one_binary_file_are_not_the_same_patch(tmp_path):
+    from ttp import landed
+    _git_out(tmp_path, "init", "-q", "-b", "main")
+    _git_out(tmp_path, "config", "user.name", "t")
+    _git_out(tmp_path, "config", "user.email", "t@t")
+    blob = tmp_path / "blob.bin"
+    blob.write_bytes(b"a\0b")
+    _git_out(tmp_path, "add", "blob.bin")
+    _git_out(tmp_path, "commit", "-q", "-m", "base")
+    base = _git_out(tmp_path, "rev-parse", "HEAD")
+    _git_out(tmp_path, "checkout", "-q", "-b", "cand")
+    blob.write_bytes(b"a\0c")
+    _git_out(tmp_path, "commit", "-q", "-am", "candidate")
+    head = _git_out(tmp_path, "rev-parse", "HEAD")
+    _git_out(tmp_path, "checkout", "-q", "main")
+    blob.write_bytes(b"a\0d")
+    _git_out(tmp_path, "commit", "-q", "-am", "other")
+    tip = _git_out(tmp_path, "rev-parse", "HEAD")
+    landed._tip_ids.clear()
+    assert landed._unmatched(tmp_path, tip, head, base, [tip], [head]) == {head} == _cherry_plus(tmp_path, tip, head, base)
+    assert landed.on_branch(tmp_path, head, tip) is False
