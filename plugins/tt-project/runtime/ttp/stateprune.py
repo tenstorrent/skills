@@ -41,7 +41,7 @@ def measure(path: Path) -> tuple[int, int]:
     return blocks * 512, files
 
 
-def _names(folder: Path) -> set[str] | None:
+def _entries(folder: Path) -> set[str] | None:
     """A folder's entry names; None when it cannot be listed (such a folder is kept)."""
     try:
         return {x.name for x in os.scandir(folder)}
@@ -73,7 +73,7 @@ def _in_flight(folder: Path, names: set[str]) -> str | None:
     return None
 
 
-def _kids(folder: Path, pattern: str | None = None) -> list[Path]:
+def _subdirs(folder: Path, pattern: str | None = None) -> list[Path]:
     """A folder's direct subfolders (optionally with names fitting `pattern`), never a link; an
     unreadable or missing folder has none."""
     try:
@@ -90,7 +90,7 @@ def _task_open(p, tid) -> bool:
     return row is None or row["status"] not in TERMINAL_TASK_STATES
 
 
-def _reason(p, kind: str, folder: Path, names: set[str], texts: list[str], queued: set[str]) -> str | None:
+def _keep_reason(p, kind: str, folder: Path, names: set[str], texts: list[str], queued: set[str]) -> str | None:
     """Why `folder` is not a prune candidate, or None when its task or operation is terminal."""
     if folder.name in queued:
         return "a job of it is queued"
@@ -127,20 +127,20 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
     except OSError:
         queued = set()
     groups = [(kind, kind, int(disk.get(NEWEST_KEY, KEEP_NEWEST)), float(disk.get(DAYS_KEY, KEEP_DAYS)),
-               [(_names(f), f) for f in _kids(p.state / rel, pattern)]) for kind, rel, pattern in KINDS]
+               [(_entries(f), f) for f in _subdirs(p.state / rel, pattern)]) for kind, rel, pattern in KINDS]
     for entry in disk.get(PRUNE_KEY) or []:
         matches = [m for m in p.state.glob(entry.get("glob") or "!")
                    if m.is_dir() and not m.is_symlink()
                    and str(m.relative_to(p.state)).split(os.sep)[0] not in SKIP]
         groups.append(("declared", f"declared {entry.get('glob', '')}",
                        int(entry.get("keep_newest", KEEP_NEWEST)), float(entry.get("keep_days", KEEP_DAYS)),
-                       [(_names(m), m) for m in matches]))
+                       [(_entries(m), m) for m in matches]))
     prune, kinds = [], {}
     for kind, label, newest, days, items in groups:
         stats = kinds[label] = {"count": len(items), "prunable": 0, "bytes": 0, "kept": {}}
         done = []
         for names, folder in items:
-            why = "the folder is unreadable" if names is None else _reason(p, kind, folder, names, texts, queued)
+            why = "the folder is unreadable" if names is None else _keep_reason(p, kind, folder, names, texts, queued)
             if why:
                 stats["kept"][why] = stats["kept"].get(why, 0) + 1
             else:
