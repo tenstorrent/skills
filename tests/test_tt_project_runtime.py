@@ -22279,19 +22279,22 @@ def test_on_pass_must_be_a_final_hand_off():
     assert "metrics must be a dict" in on_pass_problem({**DONE_ON_PASS, "metrics": "9"})
 
 
-@pytest.mark.parametrize("probe, why", [("exit 127", "probe broken: exit 127"),
-                                        ("exit 2", "probe broken: exit 2")])
-def test_a_broken_probe_wakes_the_task_at_its_timer(env, probe, why):
+@pytest.mark.parametrize("probe", ["exit 127", "exit 126", "exit 2"])
+def test_an_unexpected_probe_exit_keeps_the_task_asleep_and_files_one_note(env, probe):
     p = make(env)
     from ttp import daemon as dmod
-    from ttp.prompts import worker_task
     d = dmod.Daemon(p.base)
     tid = _due_waiting_task(p, probe)
-    _settle_probe(d, tid)
-    p.db.update_task(tid, not_before=time.time() - 1)
-    d.probe_waiting()
-    assert _ready(p, tid)
-    assert f"Woken because: {why}." in worker_task(p, p.db.task(tid), str(p.root), None)
+    for _ in range(3):   # each time its timer runs out
+        _settle_probe(d, tid)
+        p.db.update_task(tid, not_before=time.time() - 1)
+        d.probe_waiting()
+        assert not _ready(p, tid)
+    task = p.db.task(tid)
+    assert "woke" not in json.loads(task["result"]) and task["status"] == "queued"
+    assert f"broken (exit {probe.split()[1]})" in (task["blocked_reason"] or "")
+    [ev] = p.db.q("SELECT text FROM events WHERE kind='retry_probe_broken' AND task=?", (tid,))
+    assert probe in ev["text"] and "sleeps on" in ev["text"]
 
 
 @pytest.mark.parametrize("tail", ["&& exit 1", "&& exit 1 || exit 1"])

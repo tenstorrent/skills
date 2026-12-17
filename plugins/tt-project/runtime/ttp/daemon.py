@@ -693,6 +693,12 @@ PR_FINISH_LINE = ("Take it to the finish line for human review: CI green (a chec
                   "merge it or request reviewers. Anything you post on GitHub ends with {tag}.")
 PROBE_EVERY_S = 180     # how often a waiting task's `retry_when` (or a deferred one's `start_when`) probe runs
 NOT_YET_RCS = (1, 75, 255)   # probe exits meaning "not yet": 1, EX_TEMPFAIL (a busy `ttp lock`), ssh unreachable
+
+
+def _unexpected_exit(rc) -> bool:
+    """A probe's exit code that is none of 0 and NOT_YET_RCS (127, 126, 2, a signal): not a verdict string
+    such as a timeout. A retry_when with one never wakes its task as if its wait ended."""
+    return isinstance(rc, int) and rc != 0 and rc not in NOT_YET_RCS
 PREMISE_HELD = "its premise command (`premise_cmd:`)"   # _start_hold's held_by words for an unrun premise
 JOB_STEP_FAILED = "a step of its detached job failed"   # its driver reported it (Daemon._step_failed)
 JOB_FAILED = "detached job failed"   # what a `ttp detach --check` exit detach.FAILED_RC found (Daemon._job_failed)
@@ -17639,6 +17645,29 @@ class Daemon:
                 db.update_task(t["id"], labels=without_deferral(json.loads(t["labels"] or "[]")), not_before=None)
                 self._release_hold(db.task(t["id"]), over, now)
 
+    def _probe_broken_event(self, task: dict, probe: str, rc, now: float, kind: str, head: str, tail: str) -> None:
+        """One `kind` event per task and probe for a probe whose exit is none of 0, 1, 75, 255, for the
+        coordinator to decide: `head`, then the exit and its last output in brackets, then `tail`."""
+        tid = task["id"]
+        fp = f"{kind}:{tid}:{hashlib.sha256(probe.encode()).hexdigest()[:12]}"
+        if self.p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
+            return
+        why = rc if isinstance(rc, str) else f"exit {rc}"
+        raw = self._probe_raw(tid, probe)[:300]   # a signal, a kill or its last output
+        detail = raw if raw.startswith(why) else f"{why}; its last run: {raw}" if raw else why
+        self.p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (now, "daemon", kind, fp, "normal", f"#{tid} {task['title']} {head} ({detail}{tail}",
+                     "queued", tid))
+        log(self.p, f"task {tid} {kind} ({why}); raised to the coordinator")
+
+    def _retry_probe_broken(self, task: dict, probe: str, rc, now: float) -> None:
+        """A waiting task's retry_when exited with none of 0, 1, 75, 255: one event, and it sleeps on."""
+        self._probe_broken_event(
+            task, probe, rc, now, "retry_probe_broken", "waits on its retry_when, but the probe is broken",
+            f"; only 0 = over and 1, 75 or 255 = not yet are valid): {probe[:300]}. The task sleeps on; decide: "
+            f"task_update retry_when with a fixed probe, requeue the task, or cancel it.")
+
     def _hold_probe(self, task: dict, probe: str, now: float) -> str:
         """A `when:` hold's probe, run like a start_when: why it is over once it exited 0, or once a
         `ttp detach --check` exited detach.FAILED_RC (the jobs ended, one failed: the why says so), else ''."""
@@ -17657,19 +17686,10 @@ class Daemon:
                 self._probe_rc.pop(tid, None)
                 return f"the push its when probe waits on finished without pushing: {probe[:300]}"
             if got[0] not in NOT_YET_RCS:
-                fp = f"hold_probe_broken:{tid}:{hashlib.sha256(probe.encode()).hexdigest()[:12]}"
-                if not self.p.db.one("SELECT id FROM events WHERE fingerprint=?", (fp,)):
-                    why = got[0] if isinstance(got[0], str) else f"exit {got[0]}"
-                    raw = self._probe_raw(tid, probe)[:300]   # a signal, a kill or its last output
-                    detail = raw if raw.startswith(why) else f"{why}; its last run: {raw}" if raw else why
-                    self.p.db.x("INSERT INTO events(ts,source,kind,fingerprint,severity,text,status,task) "
-                                "VALUES(?,?,?,?,?,?,?,?)",
-                                (now, "daemon", "hold_probe_broken", fp, "normal",
-                                 f"#{tid} {task['title']} is held until its probe passes, but the probe is broken "
-                                 f"({detail}; only 0 = over and 1, 75 or 255 = not yet are valid): {probe[:300]}. It "
-                                 f"keeps running; decide: task_update waits_on with a fixed probe, requeue the "
-                                 f"task, or cancel it.", "queued", tid))
-                    log(self.p, f"task {tid} hold_probe_broken ({why}); raised to the coordinator")
+                self._probe_broken_event(
+                    task, probe, got[0], now, "hold_probe_broken", "is held until its probe passes, but the probe is broken",
+                    f"; only 0 = over and 1, 75 or 255 = not yet are valid): {probe[:300]}. It keeps running; decide: "
+                    f"task_update waits_on with a fixed probe, requeue the task, or cancel it.")
         if tid not in self._probes and now - self._probed.get(tid, 0) >= self._poll_s():
             self._start_probe(tid, probe, now, "waits_on when")
         return ""
@@ -17811,9 +17831,10 @@ class Daemon:
         `retry_after_s` timer runs out while the probe still says "not yet", the task sleeps another
         `retry_after_s` instead of spending a worker run to find that out. "Not yet" is any exit in
         NOT_YET_RCS: 1, 75 (a busy `ttp lock`) and 255 (ssh could not reach the host a remote marker
-        lives on; only when the host named really does not answer, _own_255). A broken probe
-        (any other exit, a timeout, a probe that cannot start) wakes it at its timer so a worker can
-        fix the probe. Past `waiting.max_hold_s` after the hand-off (for a wait on a live detached job, local
+        lives on; only when the host named really does not answer, _own_255). An unexpected
+        exit (any other number: 126, 127, ...) never wakes it: one `retry_probe_broken` event goes to the
+        coordinator and it sleeps on. A timeout or a probe that cannot start wakes it at its timer so a
+        worker can fix the probe. Past `waiting.max_hold_s` after the hand-off (for a wait on a live detached job, local
         or mirrored from another host, or on a queued or running `ttp checks` run, after its log last
         advanced: detach.last_progress, checksgone.last_progress) a "not yet" keeps it asleep too (a model run cannot
         make the probe pass) and raises one `wait_stale` event for the coordinator.
@@ -17935,8 +17956,12 @@ class Daemon:
                 self._checks_gone_release(task, dirs, now)   # checks that left the queue: never "not yet" for good
             elif gated == "changed" and rc is not None and rc not in NOT_YET_RCS \
                     and not self._gh_logged_out(rc, outs[id(proc)], now):
-                # A new answer after a skip that no branch above handles: wake now, not at the backoff.
-                # A gh logout sleeps on to its timer (_hold_waiting folds it into the host's gh-auth alert).
+                # A new answer after a skip that no branch above handles: wake now, not at the backoff;
+                # an unexpected exit raises one event and sleeps on. A gh logout sleeps on to its timer
+                # (_hold_waiting folds it into the host's gh-auth alert).
+                if _unexpected_exit(rc):
+                    self._retry_probe_broken(task, probe, rc, now)
+                    continue
                 if ownrunhold.hold(self.p, self.cfg, load_result(task["result"])):
                     continue   # its own checks or push still run: they settle model-free when they end
                 self._wake_waiting(task, f"its probe's answer changed (exit {rc})", now, kind="probe_changed")
@@ -19496,11 +19521,10 @@ class Daemon:
             self._job_failed(task, now)
         elif fresh and _push_not_landed(prev.get("retry_when"), rc):
             self._push_finished_unpushed(task, now)
-        elif fresh and rc not in NOT_YET_RCS and not (gh_down := self._gh_logged_out(
-                rc, (self._probe_out.get(tid) or ("",))[0], now)):
+        elif fresh and rc not in NOT_YET_RCS and not _unexpected_exit(rc):   # a verdict string: a timeout, a probe that cannot start
             raw = self._probe_raw(tid, str(prev.get("retry_when") or ""))
-            self._wake_waiting(task, f"probe broken: {rc if isinstance(rc, str) else f'exit {rc}'}"
-                               + (f" ({raw[:300]})" if raw else ""), now, {"probe_raw": raw} if raw else None, kind="probe_broken")
+            self._wake_waiting(task, f"probe broken: {rc}" + (f" ({raw[:300]})" if raw else ""), now,
+                               {"probe_raw": raw} if raw else None, kind="probe_broken")
         elif fresh and (dirs := self._checks_gone(tid, str(prev.get("retry_when") or ""), now)):
             self._checks_gone_release(task, dirs, now)
         elif fresh and self._plan_check(task, prev, now):
@@ -19508,7 +19532,13 @@ class Daemon:
         elif fresh:
             # 75 is EX_TEMPFAIL (e.g. a busy `ttp lock`); 255 is ssh failing to reach the host
             # (a reboot or a network blip). Both mean "not yet". A model run cannot make a "not yet"
-            # probe pass, so past `max_hold_s` the coordinator decides instead of a wake.
+            # probe pass, so past `max_hold_s` the coordinator decides instead of a wake. Any other
+            # exit is a broken probe: one event for the coordinator, and the task sleeps on, never
+            # woken as if its wait ended.
+            gh_down = _unexpected_exit(rc) and self._gh_logged_out(rc, (self._probe_out.get(tid) or ("",))[0], now)
+            broken = _unexpected_exit(rc) and not gh_down
+            if broken:
+                self._retry_probe_broken(task, str(prev.get("retry_when") or ""), rc, now)
             start, peer = self._peer_hold(task, prev, since, max_hold, now)
             if now >= start + max_hold:   # a user-marker gate is timed from when the marker appeared
                 start = max(start, userpause.gate_opened(prev.get("retry_when"), self.cfg, self.p.root, now) or 0)
@@ -19533,15 +19563,16 @@ class Daemon:
             what = self._wait_what(tid, prev)
             says = "host unreachable" if rc == 255 else \
                 "gh has no login on this host and no delivery.gh_route answers (the host's gh-auth condition)" if gh_down \
-                else "not yet"
+                else f"broken (exit {rc})" if broken else "not yet"
             db = self.p.db
             db.update_task(tid, not_before=nb, blocked_reason=(
                 f"waiting for {what}; its probe says {says}; next try "
                 f"{timefmt.short(nb, self.p)}")[:500])
             try:
                 probe = str(prev.get("retry_when") or "")
-                progress.note_probe(db, tid, probe, rc, startgate.reason(
-                    db, probe, rc, (self._probe_out.get(tid) or ("",))[0]), at)
+                if not broken:
+                    progress.note_probe(db, tid, probe, rc, startgate.reason(
+                        db, probe, rc, (self._probe_out.get(tid) or ("",))[0]), at)
             except Exception as e:   # counting must never keep a wait from sleeping
                 log(self.p, f"progress check: could not count task {tid}'s probe: {type(e).__name__}: {e}")
             log(self.p, f"task {tid} retry_when probe still failing"
