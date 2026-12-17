@@ -65,11 +65,13 @@ def test_an_interim_ack_keeps_a_request_open_and_a_terminal_reply_closes_it(env)
 def test_a_request_note_event_is_never_rule_settled_but_an_fyi_one_still_is(env):
     from ttp import peerreq, wakesettle
     p = make(env)
-    fp, fyi = _pr_note(p), _pr_note(p, peerreq.FYI_PREFIX + "just so you know")
-    e = lambda f: {"kind": "upstream_note", "data": json.dumps({"note": f})}
+    _pr_note(p, "please add the rule")
+    _pr_note(p, peerreq.FYI_PREFIX + "just so you know")
+    rows = p.db.q("SELECT * FROM events WHERE kind='upstream_note' ORDER BY id")
+    assert len(rows) == 2
     args = ((), False, time.time(), 60.0, set())
-    assert wakesettle.settle_reason(p.db, e(fp), None, *args) is None
-    assert wakesettle.settle_reason(p.db, e(fyi), None, *args) == "upstream note: the daemon files it"
+    assert wakesettle.settle_reason(p.db, rows[0], None, *args) is None
+    assert wakesettle.settle_reason(p.db, rows[1], None, *args) == "upstream note: the daemon files it"
 
 
 def test_an_owner_task_naming_the_key_or_attached_owns_it_and_a_stalled_owner_is_raised_once(env):
@@ -93,14 +95,18 @@ def test_a_coordinator_obligation_action_attaches_an_owner_or_drops_with_a_why_n
     p = make(env)
     now = time.time()
     k1, k2 = peerreq.key_of(_pr_note(p, "ask one", now=now)), peerreq.key_of(_pr_note(p, "ask two", now=now))
-    assert "acknowledgement closes nothing" in peerreq.act(p.db, k1, [], "")
+    with pytest.raises(ValueError, match="acknowledgement closes nothing"):
+        peerreq.act(p.db, k1, [], "")
     assert peerreq.is_open(p.db, k1)
     t = p.db.add_task("handle the ask", "x")
     assert "attached" in peerreq.act(p.db, k1, [t], "")
-    peerreq.sweep(p, p.config(), now + 4000)
-    assert _pr_events(p) == [] or "no owner" not in _pr_events(p)[0]["text"]   # owned: not the unowned item
     assert "dropped: not ours" in peerreq.act(p.db, k2, [], "not ours")
+    peerreq.sweep(p, p.config(), now + 4000)
+    assert _pr_events(p) == []   # k1 is owned and fresh, k2 dropped
     assert not peerreq.is_open(p.db, k2) and peerreq.is_open(p.db, k1)
+    done = p.db.add_task("already finished", "x")
+    p.db.update_task(done, status="done")
+    assert "is done, so not attached" in peerreq.act(p.db, k1, [done], "") and peerreq.is_open(p.db, k1)
 
 
 def test_an_owner_lapse_raises_the_unowned_item_again_and_a_reply_does_not_act_on_it(env):
@@ -121,12 +127,25 @@ def test_an_owner_lapse_raises_the_unowned_item_again_and_a_reply_does_not_act_o
     assert mustact.acted(it, [{"type": "obligation", "key": key, "why": "x"}], {0})
 
 
+def test_a_paused_project_keeps_the_raised_request_item_queued_and_stays_paused(env):
+    from ttp import peerreq
+    p = make(env)
+    now = time.time()
+    key = peerreq.key_of(_pr_note(p, now=now))
+    p.db.set_kv("paused", True)
+    assert peerreq.sweep(p, p.config(), now + 1801) == [key]
+    assert [e["status"] for e in _pr_events(p)] == ["queued"] and p.db.kv("paused", False) is True
+
+
 def test_the_digest_has_one_line_per_open_request_and_none_when_all_closed(env):
     from ttp import peerreq
     p = make(env)
     now = time.time()
     k = peerreq.key_of(_pr_note(p, now=now))
     lines = peerreq.digest_lines(p.db, now + 120)
+    for i in range(11):
+        _pr_note(p, f"ask {i}", frm=f"peer{i}", now=now)
+    assert len(peerreq.digest_lines(p.db, now)) == 12 and "and 2 more" in peerreq.digest_lines(p.db, now)[-1]
     assert len(lines) == 2 and k in lines[1] and "2 min old" in lines[1]
     peerreq.act(p.db, k, [], "answered elsewhere")
     assert peerreq.digest_lines(p.db, now + 120) == []

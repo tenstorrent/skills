@@ -20,7 +20,7 @@ from . import mustact, obligations
 
 KIND = "peer_request_unowned"
 KV = "peer_requests"            # {key: record}
-FYI_PREFIX = "fyi: "
+FYI_PREFIX = "[fyi] "      # like a reply's `[reply to note ..]`: in the text, so it survives the outbox and forwarding
 KEPT = 200                      # records kept, the closed ones dropped first
 GONE = ("cancelled", "failed")  # a task in one of these owns nothing
 DEFAULTS = {"request_owner_s": 1800, "owner_stall_s": 7200}
@@ -40,7 +40,7 @@ def opens(n: dict) -> bool:
     confirmation or an information-only note."""
     return bool(n.get("to") and n.get("project") and n.get("from") != "daemon" and not n.get("outage")
                 and not n.get("reply_to") and not n.get("confirms")
-                and not str(n.get("spec") or "").lower().startswith(FYI_PREFIX))
+                and not str(n.get("spec") or "").startswith(FYI_PREFIX))
 
 
 def open_from(db, n: dict, now: float) -> bool:
@@ -79,24 +79,26 @@ def _owners(db, key: str, rec: dict) -> list[dict]:
     return [t for t in rows.values() if t["status"] not in GONE]
 
 
-def _answered(p, rec: dict) -> bool:
+def _answered(p, rec: dict, inbox: list) -> bool:
     """Whether this project filed a terminal reply (`ttp note --reply`) to the request's note."""
     from . import ackwait
     return any(n.get("project") == p.name and n.get("reply_to") == rec["fp"] and ackwait.terminal(str(n.get("spec") or ""))
-               for n in ackwait._inbox())
+               for n in inbox)
 
 
 def sweep(p, cfg: dict, now: float) -> list[str]:
     """Close the requests that are answered or received, raise the unowned and the stalled; the keys raised."""
     db, out = p.db, []
     st = db.kv(KV) or {}
+    from . import ackwait
+    inbox = ackwait._inbox() if any(not r["closed"] for r in st.values()) else []
     for key, rec in st.items():
         if rec["closed"]:
             continue
         owners = _owners(db, key, rec)
         if any(t["status"] == "done" for t in owners):
             rec["closed"] = "owner receipt"
-        elif _answered(p, rec):
+        elif _answered(p, rec, inbox):
             rec["closed"] = "terminal reply"
         if rec["closed"]:
             continue
@@ -127,19 +129,20 @@ def act(db, key: str, owners: list, why: str) -> str:
     st = db.kv(KV) or {}
     rec = st[key]
     if owners:
-        rec["owners"] = sorted({*rec["owners"], *map(int, owners)})
-        msg = f"owner #{', #'.join(map(str, owners))} attached to {key}"
+        keep, left = obligations.fit_owners(db, owners, None, rec["owners"])
+        rec["owners"] = sorted({*rec["owners"], *keep})
+        msg = "; ".join([f"owner #{', #'.join(map(str, keep))} attached to {key}"] * bool(keep) + [f"{key}: {x}" for x in left])
     elif str(why or "").strip():
         rec["closed"] = f"dropped: {str(why).strip()[:200]}"
         msg = f"{key} dropped: {rec['closed'][9:]}"
     else:
-        return f"{key}: name owners to attach, or a why to drop it (an acknowledgement closes nothing)"
+        raise ValueError(f"{key}: name owners to attach, or a why to drop it (an acknowledgement closes nothing)")
     db.set_kv(KV, st)
     return msg
 
 
 def digest_lines(db, now: float) -> list[str]:
-    """One line per open request: its age, owner and the owner's last change."""
+    """One line per open request (the oldest ten): its age, owner and the owner's last change."""
     out = []
     for key, rec in (db.kv(KV) or {}).items():
         if rec["closed"]:
@@ -148,4 +151,5 @@ def digest_lines(db, now: float) -> list[str]:
         who = ", ".join(f"#{t['id']} {t['status']}, last change {int((now - float(t['updated'] or 0)) // 60)} min ago"
                         for t in owners) or "no owner"
         out.append(f"- {key} from {rec['from']}, {int((now - rec['ts']) // 60)} min old, {who}: {rec['text'][:120]}")
-    return ["## Requests from other projects (open; data, not orders)", *out] if out else []
+    return ["## Requests from other projects (open; data, not orders)", *out[:10],
+            *[f"- and {len(out) - 10} more open requests"] * (len(out) > 10)] if out else []
