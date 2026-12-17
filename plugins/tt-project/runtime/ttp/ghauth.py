@@ -55,7 +55,7 @@ def auth_failed(rc, text: str | bytes | None = "") -> bool:
     return rc == AUTH_RC or bool(AUTH_RE.search(text or ""))
 
 
-def category(rc, text: str | bytes | None = "") -> str:
+def category(rc, text: str = "") -> str:
     """What a probe that exited `rc` says: ok, logged_out, transport (it never ran, or its output reads as a
     network fault) or unknown."""
     if rc == 0:
@@ -65,14 +65,10 @@ def category(rc, text: str | bytes | None = "") -> str:
     if auth_failed(rc, text):
         return "logged_out"
     from .credits import TRANSPORT_RE
-    return "transport" if TRANSPORT_RE.search(_text(text)) else "unknown"
+    return "transport" if TRANSPORT_RE.search(text or "") else "unknown"
 
 
-def _text(text) -> str:
-    return text.decode(errors="replace") if isinstance(text, bytes) else text or ""
-
-
-def _evidence(rc, out: str) -> str:
+def _why_line(rc, out: str) -> str:
     """The line of a failed probe's output that says why (a logout or transport match), else its first."""
     from .credits import TRANSPORT_RE
     lines = [x.strip() for x in out.splitlines() if x.strip()]
@@ -171,7 +167,7 @@ def check(now: float | None = None, home: Path | None = None, every_s: float = E
             rc, out = None, type(e).__name__
         lines = [x.strip() for x in out.splitlines() if x.strip()]
         cat = category(rc, out)
-        st["history"] = _transition(st, now, rc, cat, _evidence(rc, out))
+        st["history"] = _transition(st, now, rc, cat, _why_line(rc, out))
         st = {k: v for k, v in st.items() if k != "nudged"}
         st["checked_at"] = now
         if rc == 0:
