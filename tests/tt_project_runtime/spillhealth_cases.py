@@ -135,3 +135,26 @@ def test_the_backoff_dedupe_fingerprint_covers_the_failing_host_set(env, tmp_pat
                                                        "spill-health-backoff:spill-a,spill-c"]
     round_(now + 3 * (spillhealth.EVERY_S + 1))
     assert len(_health_events(p)) == 2, "the same set again is still deduplicated"
+
+
+def test_the_daemon_spill_health_step_reports_a_transient_round_low_never_as_a_config_fault(
+        env, tmp_path, monkeypatch):
+    """Daemon.check_spill_health, the step the daemon really runs: a round every host fails for a
+    reason the ssh shim marks as healing itself (a name that does not resolve) is one low transient
+    event naming the hosts, never the high config fault, and the hosts go out of the pool quietly."""
+    from ttp import checkspill, daemon as dm
+    hosts = ["spill-a", "spill-b"]
+    why = ("ssh failed: ssh spill-a: name lookup failed (could not resolve hostname): "
+           "the host was never tried; no host-limit backoff")
+    res = {h: {"state": "fail", "why": why.replace("spill-a", h)} for h in hosts}
+    p, _, _ = _transient_setup(env, tmp_path, monkeypatch, hosts, res)
+    monkeypatch.setenv("TTP_TEST_SPILL_HEALTH", "1")
+    d = dm.Daemon(p.base)
+    d.check_spill_health()   # the probe round runs in the daemon's own thread
+    d._spill_health.join(10)
+    d._spill_health_at = 0.0
+    d.check_spill_health()   # and its shared results are applied by the daemon's step
+    ev = _health_events(p)
+    assert [(fp, sev) for fp, sev, _ in ev] == [("spill-health-backoff:spill-a,spill-b", "low")], ev
+    assert "name lookup failed" in ev[0][2] and "config fault" not in ev[0][2]
+    assert all(checkspill.quarantined(p, h) for h in hosts)
