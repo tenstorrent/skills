@@ -1701,8 +1701,8 @@ def test_urgent_the_owner_tasks_post_settles_the_record_once_and_only_for_that_t
     assert not msgurgent.pending(p.db)
     assert not [o for o in msgurgent.tick(p, p.config(), now=now + 2 * c["first_s"] + c["second_s"]) if f" {mid}" in o]
     assert not [m for m in _urg_outs(p, "alert") if f"#{mid} " in m["text"]]
-    # The urgent must-act item has no settle step of its own (mustact.settle leaves it to this watchdog): it
-    # closes by never being raised again once the post is in.
+    # The urgent must-act item has no settle step of its own (mustact.settle leaves it to this watchdog): the post
+    # closes it through the record (owner_may_post and _answered above); this only guards against a second item.
     assert len([r for r in p.db.q("SELECT data FROM events WHERE kind=?", (msgurgent.EVENT_KIND,))
                 if f"urgent#{mid}" in (r["data"] or "")]) == 1
 
