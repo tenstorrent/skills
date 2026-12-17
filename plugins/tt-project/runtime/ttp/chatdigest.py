@@ -60,7 +60,7 @@ _MATTERS = re.compile(
 # only of these says nothing a user can act on.
 _ACK_WORDS = frozenset("got it on noted ok okay will do understood acknowledged ack thanks thank you sure roger yes right "
                        "that i we m ll re ve am now looking look checking check investigating starting into at in for "
-                       "the a heads up so much".split())
+                       "the a heads up so much working this me let update shortly soon".split())
 _PROGRESS = re.compile(
     r"\b(?:queued|waits?|waiting|still (?:running|queued|waiting)|in progress|under way|eta|expected finish|"
     r"on track|no change|unchanged|held (?:by|for|behind)|behind)\b", re.I)

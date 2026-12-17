@@ -156,7 +156,7 @@ def test_only_a_whole_acknowledgement_waits_as_an_ack_and_a_fact_after_an_ack_wo
     from ttp import chatdigest
     p = make(env)
     for t in ("Got it, on it.", "Thanks, looking into it now.", "I\u2019m on it.", "Ack, investigating now.",
-              "_On it._"):
+              "_On it._", "Working on it.", "Let me check.", "On it, will update shortly."):
         assert chatdigest.why_hold(p.db, t, {"type": "reply"}, "c1") == "ack", t
     for t in ("Thanks, the stream is live again after a restart.", "Yes, the encoder crashed; restarting it now.",
               "Ok, \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u043b."):   # a word in another script

@@ -143,10 +143,11 @@ def _answered(db, rec: dict) -> bool:
 
 
 def _order_owned(db, rec: dict) -> bool:
-    """An order of one of the record's messages has an owner task, or was delivered."""
+    """An order of one of the record's messages, recorded or linked, has an owner task, or was delivered."""
     from . import obligations
     ids = {int(m) for m in (rec["mid"], *(rec.get("covers") or []))}
-    return any(as_int((o.get("promise") or {}).get("order")) in ids and (o.get("receipt") or obligations._owner_ids(o))
+    return any(ids & {as_int(m) for m in ((o.get("promise") or {}).get("order"), *(o.get("orders") or []))}
+               and (o.get("receipt") or obligations._owner_ids(o))
                for o in obligations._items_view(db) if not o.get("dropped"))
 
 

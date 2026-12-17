@@ -1513,6 +1513,21 @@ def test_urgent_only_the_coordinators_reply_or_an_owner_task_settles_it_never_a_
     assert not msgurgent.pending(p.db), "an owner task attached to its order did not settle it"
 
 
+def test_urgent_a_message_linked_to_an_order_with_an_owner_is_settled(env):
+    from ttp import msgurgent, obligations as ob
+    p = _urgent_project(env)
+    now = time.time()
+    first = p.db.post("in", "build the encoder", chat="c1")
+    tid = p.db.add_task("build", "s", kind="work", tier="light", origin="user")
+    oid = ob.add_order(p, "build the encoder", first, [tid], action_class="change", now=now).split()[1]
+    mid = _urg_inbound(p, "urgent: the encoder build is the blocker now", ts=now)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    assert [r["mid"] for r in msgurgent.pending(p.db)] == [mid]
+    ob.link_order(p, oid, mid)
+    msgurgent.tick(p, p.config(), now=now + 2)
+    assert not msgurgent.pending(p.db), "a message linked to an order with an owner task stayed open"
+
+
 def test_urgent_a_long_turn_on_other_work_is_not_cut_and_the_sender_hears_the_facts_before_the_deadline(env):
     from ttp import hook, msgurgent
     p = _urgent_project(env)
