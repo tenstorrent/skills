@@ -80,20 +80,20 @@ _PENDING_RE = re.compile(rf"\b(?:acknowledg\w*|ack(?:ed|s)?|received|noted|{_PLA
                          r"queued|scheduled|in progress|working on|started|starting|interim|later|soon|eta|"
                          r"next step|follows?)\b", re.I)
 # A reply reporting a measured result answers: it gives a measured number and a verdict (_TERMINAL_RE, _VERDICT_RE),
-# refuses nothing, calls nothing partial (_PARTIAL_RE) and says nothing more is to come (_PENDING_RE, _TO_COME_RE)
-# but "first" and two kinds of addition that run or send nothing more (_MORE_RUNS_RE): a plan (_PLAN, "'ll") that
-# decides on the result (_DECISION_RE: "we will revert"), and, in a reply calling itself the final result in a
-# sentence of its own (_FINAL_RE), an open item ("Open: full conformance pending"). A number alone is no result: an
-# interim note quotes timings too.
+# refuses nothing, calls nothing partial or still going (_PARTIAL_RE) and says nothing more is to come
+# (_PENDING_RE, _TO_COME_RE) but "first" and two kinds of addition that run or send nothing more (_MORE_RUNS_RE):
+# a plan (_PLAN, "'ll") that decides on the result (_DECISION_RE: "we will revert"), and, in a reply calling itself
+# the final result in a sentence of its own (_FINAL_RE), an open item ("Open: full conformance pending"). A number
+# alone is no result: an interim note quotes timings too.
 _VERDICT_RE = re.compile(r"\b(?:(?:terminal|final) results?|complete|fail(?:s|ed)?|worse|regress(?:ed|es)|"
                          r"did(?: not|n['’]t) help)\b", re.I)
 _FINAL_RE = re.compile(r"\b(?:terminal|final) results?\b", re.I)
-_PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come)\b|"
+_PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|running|(?:is|are) next|"
+                         r"tomorrow|tonight|waiting|checking|again|keep (?:going|at))\b|"
                          r"(?:\bnot|n['’]t) (?:yet )?(?:complete|done|finished)\b", re.I)
-_DECISION_RE = re.compile(r"\b(?:revert\w*|roll\w* back|drop\w*|abandon\w*|keep\w*|kept|pursu\w*|adopt\w*|"
-                          r"propos\w*|close\w*)\b", re.I)
+_DECISION_RE = re.compile(r"\b(?:revert\w*|roll\w* back|drop\w*|abandon\w*|pursu\w*|adopt\w*|close\w*)\b", re.I)
 _MORE_RUNS_RE = re.compile(r"\b(?:re)?(?:run|try|tries|start|finish|continu|repeat|resum|complet|measur|launch|send|"
-                           r"report|share|post|updat)\w*", re.I)
+                           r"report|share|post|updat|benchmark|profil|investigat|look into)\w*", re.I)
 _MEASURED_RE = re.compile(r"\d\s*(?:%|(?:s|ms|sec(?:ond)?s?|min(?:ute)?s?|db|fps|w)\b)", re.I)
 
 

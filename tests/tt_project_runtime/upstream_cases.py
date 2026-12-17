@@ -1655,12 +1655,19 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Final results will come tomorrow; first numbers: 4.2 s, 2 seeds failed.",
                  "Pass 1 failed after 3 min. We will look into it and get back to you.",
                  "The run isn't complete: 3 of 10 renders at 4.2 s median.",
-                 "Cell 1 regressed by 12%; cells 2-4 are still running."):
+                 "Cell 1 regressed by 12%; cells 2-4 are still running.",
+                 "Pass 1 complete: 4.2 s median. Pass 2 is running.", "Seed 42 complete at 4.2 s. Seed 52 is next.",
+                 "Sweep 1 complete: 4.2 s median. Sweep 2 tomorrow.",
+                 "Got 4.2 s, worse than 3.9 s dense. Checking whether it's noise.",
+                 "Quality worse at 4.2 s. We will keep at it.",
+                 "Cell 1 failed at 4.2 s. We will drop the flag and benchmark again.",
+                 "Failed after 5 min, out of memory. Will propose a fix tomorrow."):
         assert ackwait.terminal(text) is False, text
     assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will revert."])
     for parts in (["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] Final numbers to come."],
                   ["[1/2] Pilot passed: 4.2 s median.", "[2/2] We will run the other 7 next."],
-                  ["[1/2] Pilot passed: 4.2 s median.", "[2/2] The full benchmark is planned for tonight."]):
+                  ["[1/2] Pilot passed: 4.2 s median.", "[2/2] The full benchmark is planned for tonight."],
+                  ["[1/2] Pass 1 complete: 4.2 s median.", "[2/2] Pass 2 is running."]):
         assert not ackwait.packet_terminal(parts), parts
 
 
