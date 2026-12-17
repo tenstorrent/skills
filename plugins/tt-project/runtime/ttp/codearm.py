@@ -648,8 +648,8 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
                 a["land_s"].append(land_t - float(root.get("created") or land_t))
         if fr or got or settled:   # served work: for the model that served it, so the quality signal is never mixed with another model's work
             rescued = any(str((recorded(db, i) or {}).get("why") or "").startswith(FIX_WHY) for i in ids)
-            if fr:   # the first review judged the root's change: its fail is the serving model's
-                f = out[_served_row(db, rid, rid, arm, rescued)]
+            if fr:   # the first review judged the root's change: its fail is the model's that served it
+                f = out[_served_row(db, rid, rid, arm, False)]
                 f["reviewed"] += 1
                 f["review_fails"] += fr["status"] == "failed"
             if got or settled:   # a Claude fix round of GLM work counts as the GLM arm's, never in one round
@@ -673,20 +673,21 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
 
 
 def _revert_base(arms: dict, min_tasks: int) -> str:
-    """The arm GLM's reverts are compared with: Sonnet, else the Claude baseline, whichever has `min_tasks`
-    decided tasks; "" when neither (and GLM has too few itself) gives a verdict."""
+    """The arm GLM's served first-review fails and reverts are compared with: Sonnet, else the Claude baseline,
+    whichever has `min_tasks` decided tasks; "" when neither (and GLM has too few itself) gives a verdict."""
     if arms["glm"]["decided"] < min_tasks:
         return ""
     return next((n for n in ("sonnet", "claude") if arms[n]["decided"] >= min_tasks), "")
 
 
-def _reverts_worse(g: dict, b: dict, pts: float, worse_p: float) -> bool:
-    """GLM's reverts per decided task past the baseline's by more than `pts` points and significantly so: the
-    rollout judge's rule (a margin and `worse_p`, one-sided two-proportion test)."""
+def _rate_worse(g: dict, b: dict, key: str, per: str, pts: float, worse_p: float) -> bool:
+    """GLM's `key` per `per` (reverts per decided task, first-review fails per reviewed task) past the baseline's
+    by more than `pts` points and significantly so: the rollout judge's rule (a margin and `worse_p`, one-sided
+    two-proportion test)."""
     from . import glmshare
-    p = glmshare._worse_p(g, b, (("reverts",), "decided"))
-    return (round((g["reverts"] / g["decided"] - b["reverts"] / b["decided"]) * 100, 1) > pts
-            and p is not None and p <= worse_p)
+    p = glmshare._worse_p(g, b, ((key,), per))
+    return (p is not None and p <= worse_p
+            and round((g[key] / g[per] - b[key] / b[per]) * 100, 1) > pts)
 
 
 def _one_round_p(g: dict, b: dict) -> float:
@@ -701,8 +702,8 @@ def _one_round_p(g: dict, b: dict) -> float:
 def guard_check(db, cfg: dict, now: float | None = None, full: bool = False) -> dict:
     """The switch-back row: trips when GLM's landed-within-one-fix-round rate is more than `pts` points below
     Sonnet's (each with `min_tasks` decided tasks) and significantly so (_one_round_p at most glmshare's worse_p),
-    or its reverts per decided task are significantly more than the
-    baseline's (_revert_base, _reverts_worse; only reverts that landed, counted for the model that served the
+    or its first-review fails per reviewed task or reverts per decided task are significantly more than the
+    baseline's (_revert_base, _rate_worse; only reverts that landed; both counted for the model that served the
     change). The tasks that tripped it never count again once the setting changes (re-armed). `full` judges again the
     window the last stored trip was judged over, up to now (a rule change): tasks it excluded stay out."""
     now = time.time() if now is None else now
@@ -723,8 +724,10 @@ def guard_check(db, cfg: dict, now: float | None = None, full: bool = False) -> 
     if enough and gap > s["pts"] and p <= worse_p:
         why = (f"GLM-served work landed within one fix round {g['one_round_rate']:.0%} of {g['decided']} tasks against Sonnet's "
                f"{so['one_round_rate']:.0%} of {so['decided']}: {gap:g} points below (limit {s['pts']:g}), p = {p:.3f}")
-    elif vs and _reverts_worse(g, tab["arms"][vs], s["pts"], worse_p):
-        b = tab["arms"][vs]
+    elif vs and _rate_worse(g, b := tab["arms"][vs], "review_fails", "reviewed", s["pts"], worse_p):
+        why = (f"GLM-served work failed its first review {g['fail_rate']:.0%} of {g['reviewed']} tasks against "
+               f"{vs.capitalize()}'s {b['fail_rate']:.0%} of {b['reviewed']}")
+    elif vs and _rate_worse(g, b, "reverts", "decided", s["pts"], worse_p):
         why = (f"GLM-served work had {g['reverts']} reverts in {g['decided']} decided tasks within 3 days against "
                f"{vs.capitalize()}'s {b['reverts']} in {b['decided']}")
     return {"ts": now, "table": tab, "enough": enough, "gap_pts": gap, "p": None if p is None else round(p, 4), "pts": s["pts"], "min_tasks": s["min_tasks"],
@@ -796,7 +799,7 @@ def guard_report_lines(row: dict) -> list[str]:
             out.append(f"  - small sample: {name} has {n} decided tasks, under the guard's {row['min_tasks']}, so "
                        "their landing rates are not compared")
     if "reverts_vs" in row and not row["reverts_vs"]:   # an older row has no such key: nothing to say
-        out.append(f"  - reverts not compared: GLM and a baseline arm need {row['min_tasks']} decided tasks each")
+        out.append(f"  - first-review fails and reverts not compared: GLM and a baseline arm need {row['min_tasks']} decided tasks each")
     return out
 
 

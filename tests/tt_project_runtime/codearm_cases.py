@@ -4725,25 +4725,29 @@ def test_code_arm_alternate_served_work_is_a_row_of_its_own(env):
                for ln in codearm.guard_report_lines(codearm.guard_check(p.db, _ca_cfg(), now + 1)))
 
 
-def test_code_arm_the_guard_decides_on_served_counts_once_glm_served_the_minimum(env):
-    """The guard compares served counts: it switches back when GLM's served work is worse than the claude
-    baseline's over min_tasks decided tasks, holds when it is not, and alternate-served work moves neither."""
+def test_code_arm_the_guard_compares_first_review_fails_on_served_counts(env):
+    """The guard compares the first-review fails of GLM-served work with the claude baseline's once each has
+    min_tasks decided tasks: it holds while GLM's are no worse, switches back once they are, and fails of work a
+    quota alternate served move neither side."""
     from ttp import codearm
     p = make(env)
     cfg = _ca_cfg(glm_share=0.5, glm_guard_min=5)
     now = time.time()
-    for _ in range(4):   # decided tasks glm itself served, without a revert
-        _ca_reverted(p, "glm", _CA_ON_GLM, None, now)
-    _ca_alt(p, now, 1, 20)   # 21 decided tasks a quota alternate served
+    alt_note = {"route": {"quota_alt": {"to": "moonshotai/Kimi-K3.1-Pro"}}}
+    for i in range(10):
+        _ca_reviewed(p, now, "claude", _CA_ON_OPUS, "failed" if i == 0 else "done", True)
+        _ca_reviewed(p, now, "glm", ("chat", "glm-test"), "failed", True, alt_note)
+    for i in range(5):
+        _ca_reviewed(p, now, "glm", _CA_ON_GLM, "failed" if i == 0 else "done", True)
     row = codearm.guard_check(p.db, cfg, now + 1)
-    assert row["table"]["arms"]["alt"]["decided"] == 21 and not row["tripped"], "alternate-served work moves neither side"
-    for _ in range(11):   # glm-served work past the minimum now, and worse than the baseline's
-        _ca_reverted(p, "glm", _CA_ON_GLM, True, now)
-    for _ in range(5):
-        _ca_reverted(p, "claude", _CA_ON_OPUS, None, now)
+    arms = row["table"]["arms"]
+    assert (arms["glm"]["review_fails"], arms["glm"]["reviewed"], arms["alt"]["review_fails"]) == (1, 5, 10)
+    assert row["reverts_vs"] == "claude" and not row["tripped"]
+    for _ in range(10):   # GLM-served work now fails its first review far more often than the baseline's
+        _ca_reviewed(p, now, "glm", _CA_ON_GLM, "failed", True)
     row = codearm.guard_check(p.db, cfg, now + 1)
-    assert row["table"]["arms"]["glm"]["decided"] == 15 and row["reverts_vs"] == "claude" and row["tripped"]
-    assert "GLM-served work had 11 reverts in 15 decided tasks" in row["why"]
+    assert row["tripped"] and row["why"].startswith("GLM-served work failed its first review 73% of 15 tasks "
+                                                    "against Claude's 10% of 10")
 
 
 def test_code_arm_a_revert_of_alternate_served_work_counts_for_neither_arm(env):
@@ -4851,7 +4855,7 @@ def test_code_arm_revert_verdict_needs_enough_decided_tasks_and_a_significant_ra
         _ca_reverted(p, "sonnet", _CA_ON_SONNET, None, now)   # Sonnet is under the minimum
     row = codearm.guard_check(p.db, cfg, now + 1)
     assert (row["reverts_vs"], row["tripped"]) == ("", False), "no arm to compare with"
-    assert any(ln.startswith("  - reverts not compared") for ln in codearm.guard_report_lines(row))
+    assert any(ln.startswith("  - first-review fails and reverts not compared") for ln in codearm.guard_report_lines(row))
     for _ in range(15):
         _ca_reverted(p, "claude", _CA_ON_OPUS, None, now)
     row = codearm.guard_check(p.db, cfg, now + 1)
