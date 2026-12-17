@@ -106,6 +106,7 @@ def test_the_coordinators_first_reply_closes_the_deadline(env):
     _urg_inbound(p, "urgent: also broken", chat="c2", ts=now)
     msgurgent.tick(p, p.config(), now=now + 1)
     p.db.post("out", "digest line", chat="c1", kind="digest")
+    p.db.post("out", "On it.", chat="c1", kind="reply")
     p.db.post("out", "it is fixed", chat="c2", kind="reply")
     c1 = msgurgent.open_for_chat(p.db, 'c1')[0]['mid']
     assert msgurgent.tick(p, p.config(), now=now + 302) == [f"hold {c1}", f"late {c1}"]
@@ -1488,3 +1489,54 @@ def test_urgent_a_record_waiting_for_the_next_turn_is_looked_at_again_and_the_al
     msgurgent.tick(p, p.config(), now=now + c["first_s"] + c["second_s"] + 1)
     text = _urg_outs(p, "alert")[0]["text"]
     assert "a turn has it in its prompt" in text and "waits for the next turn" not in text, text
+
+
+def test_urgent_only_the_coordinators_reply_or_an_owner_task_settles_it_never_a_daemon_line(env):
+    from ttp import chatdigest, msgurgent, obligations as ob
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    mid = _urg_inbound(p, "urgent: the live stream is down", ts=now)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + c["second_s"] + 1)
+    assert [m["kind"] for m in _urg_outs(p)] == ["urgent_ack", "urgent_late", "alert"]
+    p.db.post("out", "task 7 finished: tests pass", chat="c1", kind="reply", ref=chatdigest.FALLBACK_REF)
+    p.db.post("out", "digest line", chat="c1", kind="digest")
+    msgurgent.tick(p, p.config(), now=now + 2 * c["first_s"] + c["second_s"])
+    assert [r["mid"] for r in msgurgent.pending(p.db)] == [mid], "an alert, a holding note, a fallback line or an ack-only text settled it"
+    assert len(_urg_outs(p, "alert")) == 1, "a repeated tick raised the alert again"
+    ob.add_order(p, "fix the stream", mid, [], action_class="change", now=now)
+    msgurgent.tick(p, p.config(), now=now + 2 * c["first_s"] + c["second_s"])
+    assert msgurgent.pending(p.db), "an order with no owner settled it"
+    ob.attach(p, ob.items(p.db)[0]["id"], [p.db.add_task("fix", "s", kind="work", tier="light", origin="user")], now=now + 1)
+    msgurgent.tick(p, p.config(), now=now + 2 * c["first_s"] + c["second_s"])
+    assert not msgurgent.pending(p.db), "an owner task attached to its order did not settle it"
+
+
+def test_urgent_a_long_turn_on_other_work_is_not_cut_and_the_sender_hears_the_facts_before_the_deadline(env):
+    from ttp import hook, msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    sibling = _urg_inbound(p, "urgent: the other stream is down", chat="c2", ts=now - 60)
+    mid = _urg_inbound(p, "urgent: the live stream is down", ts=now)
+    run = _urg_turn(p, env["tmp"], provider="claude", started=now - 60, hooked=True, messages=[sibling])
+    out = msgurgent.tick(p, p.config(), now=now + 1)
+    assert f"reach {mid} steer" in out and not (run / "STOP").exists()
+    mine = lambda out, what: [o for o in out if o == f"{what} {mid}"]
+    for t in range(2, int(c["first_s"] + c["second_s"] + c["read_s"] + 200), 30):
+        out += msgurgent.tick(p, p.config(), now=now + t)
+        text, off = hook.unread_update(run)   # the turn keeps working: it reads each update at a tool call
+        if text:
+            hook.mark_seen(run, off)
+    assert not (run / "STOP").exists(), "the working turn was cut for it"
+    assert [len(mine(out, w)) for w in ("hold", "late", "escalated")] == [1, 1, 1], out
+    notes = [m for m in _urg_outs(p, "urgent_late") if m["chat"] == "c1" and "Holding note" in m["text"]]
+    assert len(notes) == 1 and "A coordinator turn has been running since" in notes[0]["text"]
+    assert len([m for m in _urg_outs(p, "alert") if m["text"].startswith(f"Urgent message #{mid} in chat c1 still has no reply")]) == 1
+    assert mid in [r["mid"] for r in msgurgent.pending(p.db)], "the alert counted as progress"
+    p.db.x("UPDATE runs SET status='ok'")   # the turn ends with it unanswered: the next turn starts at once
+    assert msgurgent.next_turn_due(p.db, p.config())
+    p.db.post("out", "the stream is back at 10:05", chat="c1", kind="reply")
+    msgurgent.tick(p, p.config(), now=now + 2 * c["first_s"] + c["second_s"])
+    assert mid not in [r["mid"] for r in msgurgent.pending(p.db)]

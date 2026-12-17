@@ -223,6 +223,12 @@ def _asked(db, chat: str | None) -> bool:
     return bool(last and last["direction"] == "in" and "?" in str(last["text"] or ""))
 
 
+def ack_only(text: str) -> bool:
+    """A short "on it" / "noted" text that says nothing a user can act on (why_hold's 'ack' rule)."""
+    body = str(text or "").split(FOOTER, 1)[0].strip()
+    return bool(body and _ACK.match(body) and len(body) <= 160 and not _MATTERS.search(body))
+
+
 def why_hold(db, text: str, a: dict, chat: str | None) -> str:
     """Why this post waits for the digest ('ack', 'progress', 'forecast correction'); '' sends it now."""
     if (a.get("delivers") or a.get("cites") or a.get("claims") or a.get("outage") is True
@@ -234,7 +240,7 @@ def why_hold(db, text: str, a: dict, chat: str | None) -> str:
     from . import obligations   # a promise the user relies on is not routine: it goes now and is tracked
     if obligations.commitments(body):
         return ""
-    if _ACK.match(body) and len(body) <= 160:
+    if ack_only(body):
         return "ack"
     if _CORRECTION.search(body):
         return "forecast correction"

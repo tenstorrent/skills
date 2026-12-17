@@ -47,6 +47,7 @@ import time
 from pathlib import Path
 
 from . import cacherefresh, coordroute, timefmt   # coordroute: a lane or shadow turn reads no messages
+from .util import as_int
 
 KV = "urgent_msgs"             # {message id: record}: the deadlines, kept on disk
 CURSOR = "urgent_msg_cursor"   # the last inbound message id looked at
@@ -135,12 +136,24 @@ def _owners(db, text: str) -> list[int]:
 
 
 def _answered(db, rec: dict) -> bool:
-    """The coordinator's first substantive reply in the record's chat since the message arrived."""
+    """The record is settled: the coordinator's first substantive reply in its chat since the message
+    arrived (a daemon fallback line or an ack-only text is none), or an owner task on its order. A daemon
+    ack, holding note and alert settle nothing."""
+    from . import chatdigest
     chat = rec.get("chat")
     q = ",".join("?" * len(REPLY_KINDS))
-    row = db.one(f"SELECT id FROM messages WHERE direction='out' AND id>? AND kind IN ({q}) AND "
-                 f"(chat IS ? OR chat=?) LIMIT 1", (rec["mid"], *REPLY_KINDS, chat, chat or ""))
-    return bool(row)
+    rows = db.q(f"SELECT text FROM messages WHERE direction='out' AND id>? AND kind IN ({q}) AND "
+                f"IFNULL(ref,'')!=? AND (chat IS ? OR chat=?)",
+                (rec["mid"], *REPLY_KINDS, chatdigest.FALLBACK_REF, chat, chat or ""))
+    return any(not chatdigest.ack_only(r["text"]) for r in rows) or _order_owned(db, rec)
+
+
+def _order_owned(db, rec: dict) -> bool:
+    """An order of one of the record's messages has an owner task, or was delivered."""
+    from . import obligations
+    ids = {int(m) for m in (rec["mid"], *(rec.get("covers") or []))}
+    return any(as_int((o.get("promise") or {}).get("order")) in ids and (o.get("receipt") or obligations._owner_ids(o))
+               for o in obligations._items_view(db) if not o.get("dropped"))
 
 
 def _covered_ids(rec: dict) -> str:
@@ -308,7 +321,7 @@ def _tick(p, cfg: dict | None, now: float | None, steer) -> list[str]:
             many = rec.get("covers")
             db.post("out", _tagged(db, f"Holding note, not a finding: your urgent message{'s ' + _covered_ids(rec) if many else ''} from "
                                        f"{timefmt.short(rec['ts'], p, now)} {'are' if many else 'is'} with the coordinator, which has not "
-                                       f"posted its first finding yet. Next check {timefmt.short(max(rec['find_due'], now + 60), p, now)}."),
+                                       f"posted its first finding yet ({_reached_text(rec, p, now)}). Next check {timefmt.short(max(rec['find_due'], now + 60), p, now)}."),
                     chat=rec["chat"], kind="urgent_late", severity="high", keep_tag=True)
         if rec.get("late") is None and now >= rec["find_due"]:
             rec["late"] = now
@@ -322,7 +335,7 @@ def _tick(p, cfg: dict | None, now: float | None, steer) -> list[str]:
             db.post("out", f"Urgent message{'s' if rec.get('covers') else ''} {_covered_ids(rec)} in chat {rec['chat'] or 'all'} still "
                       f"{'have' if rec.get('covers') else 'has'} no reply after "
                       f"{int((now - rec['ts']) // 60)} min (received {timefmt.short(rec['ts'], p, now)}). "
-                      f"{_reached_text(rec, p, now)}",
+                      f"{_reached_text(rec, p, now)}; nothing has answered by {timefmt.short(rec['late'], p, now)}.",
                   chat=None, kind="alert", severity="high")
     if changed:
         db.set_kv(KV, recs)
@@ -331,7 +344,7 @@ def _tick(p, cfg: dict | None, now: float | None, steer) -> list[str]:
 
 def _reached_text(rec: dict, p, now: float) -> str:
     """The coordinator's turn state as it is now, and what the reach ladder did with the message, for the
-    escalated alert."""
+    holding note and the escalated alert."""
     run = _running(p.db)
     since = run["started"] if run else cacherefresh.in_flight_since()   # a refresh or compaction turn has no run row
     state = (f"A coordinator turn has been running since {timefmt.short(since, p, now)}" if since is not None
@@ -339,7 +352,7 @@ def _reached_text(rec: dict, p, now: float) -> str:
     how = (f"a turn that had read nothing was cut for it at {timefmt.short(rec['cut'], p, now)}" if rec.get("cut")
            else {"steer": "it was steered into a running turn", "in_turn": "a turn has it in its prompt",
                  "next": "it waits for the next turn"}.get(rec.get("reached")))
-    return f"{state}{'; ' + how if how else ''}; nothing has answered by {timefmt.short(rec['late'], p, now)}."
+    return f"{state}{'; ' + how if how else ''}"
 
 
 def _late(p, db, rec: dict, now: float, steer) -> None:
