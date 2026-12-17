@@ -209,6 +209,15 @@ def _backoff_event(p, now: float, backs: set[str]) -> None:
                               f"starts are retried by themselves; they stay out of the spill pool until one is accepted.")
 
 
+def _config_fault_event(p, now: float, rest: dict) -> None:
+    with p.db.tx():
+        if not _told(p.db, "spill-health-config", now):
+            why = _LOOP.sub("its forwarded route", next(iter(rest.values()))["why"])
+            checkspill._event(p.db, now, "spill-health-config", "high",
+                              f"Every spill host failed its health check at once ({', '.join(sorted(rest))}): "
+                              f"a config fault, so none was taken out. {why}")
+
+
 def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None) -> list[str]:
     """Act on the shared results for project `p`'s `tg` (default: targets): hosts it took out (quarantined) or brought back."""
     now = time.time() if now is None else now
@@ -258,12 +267,7 @@ def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None)
         rest = {h: r for h, r in rest.items() if h not in backs}
         tun |= backs
         if len(rest) >= checkspill.CONFIG_FAULT_HOSTS and len(failing) == len(res):   # fewer: each its own host
-            with p.db.tx():
-                if not _told(p.db, "spill-health-config", now):
-                    why = _LOOP.sub("its forwarded route", next(iter(rest.values()))["why"])
-                    checkspill._event(p.db, now, "spill-health-config", "high",
-                                      f"Every spill host failed its health check at once ({', '.join(sorted(rest))}): "
-                                      f"a config fault, so none was taken out. {why}")
+            _config_fault_event(p, now, rest)
             failing = {h: r for h, r in failing.items() if h in tun}
     for host, r in res.items():
         with p.db.tx():
