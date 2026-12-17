@@ -1639,10 +1639,17 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Ran the pilot: 4.2 s median. The full run is queued for tonight.",
                  "Ran 3 of 10 renders so far: 4.2 s median, the rest is in progress.",
                  "Ran it and it regressed; numbers follow.",
-                 "Can't run it on that card, so ran it on the smaller one: 12.3 ms per iteration."):
+                 "Can't run it on that card, so ran it on the smaller one: 12.3 ms per iteration.",
+                 "Ran it on the smaller card: 12.3 ms per iteration. We cannot run it on the big card.",
+                 "Ran the pilot: 4.2 s median. The full run is planned for tonight.",
+                 "Ran 3 of 10 renders: 4.2 s median. We will run the remaining 7 tomorrow.",
+                 "Ran the warmup: 30 s. Going to start the real run now.",
+                 "Ran into a disk error after 20 min. Will retry tomorrow.",
+                 "Ran the regression tests: 4 s. Full results pending."):
         assert ackwait.terminal(text) is False, text
-    assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median.", "[2/2] Quality regressed; we will revert."])
+    assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will revert."])
     assert not ackwait.packet_terminal(["[1/2] Ran 3 renders: 4.2 s median.", "[2/2] The other 7 follow."])
+    assert not ackwait.packet_terminal(["[1/2] Ran 3 renders: 4.2 s median.", "[2/2] We will run the other 7 next."])
 
 
 def test_ack_wait_terminal_reads_a_multi_part_reply_as_one_and_still_waits_past_a_multi_part_plan(env, monkeypatch,

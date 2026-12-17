@@ -75,19 +75,19 @@ _TERMINAL_STATUS = re.compile(r"^(?:done|complete[d]?|finished|failed|failure|er
 _TERMINAL_RE = re.compile(r"\b(?:done|completed|finished|failed|failure|landed|pushed|passed|succeeded|rejected|"
                           r"aborted|won'?t ?fix|wontfix|cannot proceed|can't proceed|blocked (?:on|by)|"
                           r"prerequisites?)\b", re.I)
-_PENDING_RE = re.compile(r"\b(?:acknowledg\w*|ack(?:ed|s)?|received|noted|will|going to|plan(?:s|ned)? to|planned|"
+_PLAN = r"will|going to|plan(?:s|ned)? to|planned|pending"
+_PENDING_RE = re.compile(rf"\b(?:acknowledg\w*|ack(?:ed|s)?|received|noted|{_PLAN}|"
                          r"queued|scheduled|in progress|working on|started|starting|interim|later|soon|eta|"
-                         r"next step|follows?|pending)\b", re.I)
-# A reply reporting a measured result answers, whatever plan or open item it adds ("next we revert", "conformance
-# pending"): its lead sentence says the work ran or how it came out with no pending word or refusal of its own (a
-# substitute run beside a refusal stays closed()'s to judge), the reply gives a measured number, and its only pending
-# words are plans (_PLAN_RE), never "queued", "follows" or "in progress".
+                         r"next step|follows?)\b", re.I)
+# A reply reporting a measured result answers: it gives a measured number, refuses nothing, and its lead sentence
+# says how the work came out with no pending word of its own: a verdict (_TERMINAL_RE, _VERDICT_RE), which a plan
+# or open item (_PLAN) may follow ("next we revert", "conformance pending") though never "queued", "follows" or "in
+# progress", or only that it ran (_RAN_RE), with no pending word anywhere ("ran the pilot, the full run is planned").
 # A number alone is no result: an interim note quotes timings too.
-_RESULT_RE = re.compile(r"\b(?:(?:terminal|final) results?|ran|measured|fail(?:s|ed)?|pass(?:es)?|regress\w*|"
-                        r"did(?: not|n['’]t) help)\b", re.I)
+_VERDICT_RE = re.compile(r"\b(?:(?:terminal|final) results?|fail(?:s|ed)?|regress(?:ed|es)|did(?: not|n['’]t) help)\b",
+                         re.I)
+_RAN_RE = re.compile(r"\b(?:ran|measured)\b", re.I)
 _MEASURED_RE = re.compile(r"\d\s*(?:%|(?:s|ms|sec(?:ond)?s?|min(?:ute)?s?|db|fps|w)\b)", re.I)
-_PLAN_RE = re.compile(r"will|going to|plan(?:s|ned)? to|planned|pending", re.I)
-_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
 # A reply that closes or declines the request without a result: it ends the wait, yet it is no success
@@ -206,11 +206,16 @@ def terminal(text: str) -> bool:
 
 
 def _reports_result(text: str) -> bool:
-    """Whether reply `text` (the sender's own words) reports a measured result (_RESULT_RE's rule)."""
-    body = _PART_TAG_RE.sub("", _REPLY_MARK_RE.sub("", text), 1)
-    lead = next((s for s in _SENTENCE_RE.split(body) if s.strip()), "")
-    return bool(_TERMINAL_RE.search(lead) or _RESULT_RE.search(lead)) and not _PENDING_RE.search(lead) and not _CLOSED_RE.search(lead) and bool(
-        _MEASURED_RE.search(body)) and all(_PLAN_RE.fullmatch(m.group(0)) for m in _PENDING_RE.finditer(body))
+    """Whether reply `text` (the sender's own words) reports a measured result (_VERDICT_RE's rule)."""
+    from .settinghold import SENTENCE_END
+    body = _PART_TAG_RE.sub("", _REPLY_MARK_RE.sub("", text).lstrip(), 1)
+    end = SENTENCE_END.search(body)
+    lead = body[:end.start()] if end else body
+    if _PENDING_RE.search(lead) or _CLOSED_RE.search(body) or not _MEASURED_RE.search(body):
+        return False
+    if _TERMINAL_RE.search(lead) or _VERDICT_RE.search(lead):
+        return all(re.fullmatch(_PLAN, m.group(0), re.I) for m in _PENDING_RE.finditer(body))
+    return bool(_RAN_RE.search(lead)) and not _PENDING_RE.search(body)
 
 
 # A reply split across notes: each opens, after any `[reply to note <id>] ` mark, with `[k/N]`, `(k/N)` or
