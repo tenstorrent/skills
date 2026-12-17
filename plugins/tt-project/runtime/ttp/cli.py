@@ -4580,6 +4580,26 @@ def checks_env_line(p: Project) -> str | None:
             f"{e.get('run') or '?'} at {when} ({what}): {e['problem']}")
 
 
+_CUT = r"\s'\":;&|)"   # what ends a path word in a command line (a PYTHONPATH list's `:` too)
+
+
+def _in_checkout(c: str, top: str) -> str:
+    """Command `c` with each path of the worktree `top` (a shell's expanded `$PWD`) written relative to the
+    checkout, `top` itself as ".": the checks run in a clean checkout of the commit, here or on a spill host,
+    never in `top`, and a path of this machine would keep a test suite and its whole run here
+    (checkspill.host_path). A path under an untracked top-level entry (a linked `.venv`) is not in that checkout
+    and stays as written, so it keeps its run here as before."""
+    if not top:
+        return c
+    roots = "|".join(map(re.escape, sorted({top.rstrip("/"), os.path.realpath(top)}, key=len, reverse=True)))
+    try:
+        tracked = set(_git(Path(top), "ls-tree", "--name-only", "HEAD").splitlines())
+    except (OSError, subprocess.SubprocessError):
+        tracked = set()
+    return re.sub(rf"(?<![^{_CUT}=])(?:{roots})(?:(/+)(?=([^{_CUT}/]+))|/*(?=[{_CUT}]|$))",
+                  lambda m: "." if not m.group(1) else "" if m.group(2) in tracked else m.group(0), c)
+
+
 def _extra_checks(extra: list[str], own: list, py: str = "", top: str = "") -> tuple[list[str], list[str]]:
     """(the commands given after `--`, the ones dropped). One word is a shell command line as
     written (`ttp checks -- 'FOO=1 pytest -q'`). Several words that each hold whitespace are one
@@ -4599,6 +4619,7 @@ def _extra_checks(extra: list[str], own: list, py: str = "", top: str = "") -> t
         given = [w for w in extra if w.strip()]
     else:
         given = [shlex.join(extra)]
+    given = [_in_checkout(c, top) for c in given]
     seen = {_same_run_key(c, py, top) for c in own if not (getattr(c, "if_exists", "") or getattr(c, "if_changed", ()))}
     mine, dropped = [], []
     for c in given:
