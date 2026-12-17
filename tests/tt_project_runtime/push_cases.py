@@ -9426,6 +9426,14 @@ def test_ttp_checks_writes_the_worktree_paths_of_an_extra_command_relative_to_th
     got = cli._extra_checks([f"env PYTHONPATH={top} python3 -m pytest -q tests/a.py"], [], "", str(top))[0][0]
     assert not checkspill.host_path(got), got
     assert cli._extra_checks([f"pytest {top}"], [], "", "") == ([f"pytest {top}"], []), "no worktree: as written"
+    c = f"pytest {top}/lib"
+    head = subprocess.run(g + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    assert cli._extra_checks([c], [], "", str(top), head)[0] == ["pytest lib"]
+    (top / "lib").rename(top / "lib2")   # the worktree moves on from the commit being checked
+    subprocess.run(g + ["add", "-A"], check=True)
+    subprocess.run(g + ["commit", "-qm", "d"], check=True)
+    assert cli._extra_checks([c], [], "", str(top))[0] == [c], "the worktree's HEAD has no lib"
+    assert cli._extra_checks([c], [], "", str(top), head)[0] == ["pytest lib"], "the checked commit still has lib"
 
 
 def test_ttp_checks_drops_an_extra_pytest_run_of_paths_inside_a_project_pytest_path(env, tmp_path, monkeypatch, capsys):
