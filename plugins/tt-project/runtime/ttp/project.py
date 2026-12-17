@@ -536,7 +536,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # obligation owner's) continue and next-step follow-ups are queued at once under the same caps (urgentfup).
     # With requeue, a code task whose change is neither approved nor landed is re-queued for that hop
     # itself (chaincap.requeue: same id, worktree and branch) instead of a new task.
-    # A task that ran max_task_runs times since its last explicit requeue, or whose last max_idle_runs
+    # A task that ran max_task_runs times since its last real step or explicit requeue, or whose last max_idle_runs
     # runs spent money with no hand-off and no commit, is not started again (0 turns one off): it is
     # blocked and the coordinator gets one run_cap event summing up its runs (runcap). A run that handed off
     # waiting on its own checks or job counts toward max_self_waits instead of max_task_runs.

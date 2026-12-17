@@ -21,7 +21,7 @@ its own runs. Each run that ended in the window counts once, in the first bucket
   review_rounds  reviews past the `waste.review_rounds`th round of one change's chain
   crashed        crashed, stalled or timed-out runs (budget.wasted) on tasks that later finished
   over_runs      a task's tries past its `waste.max_runs`th that brought no new result; tries are counted as the run
-                 cap counts them: since the task's last explicit requeue, a wait on its own checks or spec no try.
+                 cap counts them: since the task's last real step or explicit requeue, a wait on its own checks or spec no try.
                  One that did (a done or
                  waiting hand-off that is not its previous run's again, or a commit inside it: the run stop's
                  runcap.committed) is a continuation: listed apart with its rank and the limit, not avoidable.
@@ -270,10 +270,14 @@ def report(db, since: float, now: float, cfg: dict | None = None, p=None) -> dic
             if r["task"] in last:
                 prev[r["id"]] = last[r["task"]]
             last[r["task"]] = r
-    for tid in ids:   # the rank as the run cap counts: since the last explicit requeue, a wait on its own checks or spec is no try
+    for tid in ids:   # the rank as the run cap counts: since the last real step or explicit requeue, a wait on its own checks or spec is no try
         task = db.one("SELECT * FROM tasks WHERE id=?", (tid,)) or {}
+        rows = runcap.runs(db, tid)[0]
+        tail = runcap.since_step(p, task, rows, db)[0]
         tries = 0
-        for r in runcap.runs(db, tid)[0]:
+        for r in rows:
+            if tail and r["id"] == tail[0]["id"]:
+                tries = 0
             if not (runcap.self_wait(r) or runcap.spec_wait(p, task, r)):
                 tries += 1
                 rank[r["id"]] = tries
