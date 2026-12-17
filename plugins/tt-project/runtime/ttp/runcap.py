@@ -11,7 +11,7 @@ batch or Slurm job, a planned window) is a step of one try, not a retry: it coun
 `chains.max_self_waits` (12) instead, so a task mid-gate is not blocked while a fix-and-recheck loop still
 ends; a spec-change wake that hands the wait back is also part of that try but is not a self-wait.
 The idle rule and the task's budget bound it too.
-The max_task_runs count restarts at the task's last real step (since_step: a done hand-off or progress
+The max_task_runs and max_self_waits counts restart at the task's last real step (since_step: a done hand-off or progress
 filed on an obligation it owns; a commit or artifact alone is no step until the owner files it as evidence), so a wait
 filed after a step wakes its task even when older, unrelated runs filled the cap; each done hand-off restarts the count
 (max_attempts and the budget still bound that loop); the same
