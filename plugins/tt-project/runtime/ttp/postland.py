@@ -415,8 +415,8 @@ def drive(p: Project, job: dict, say=print) -> dict:
     base = str(Path(job["path"]).parent)
     checks = push.check_list(job["checks"] if "checks" in job else
                              (p.config().get("delivery") or {}).get("post_land_checks"))
-    try:   # the project's lock, as batch checks and landings read it (an ignored one live from its root)
-        lock = runnerenv.worktree_lock(p.config(), repo, p.root)
+    try:   # the project's lock as committed at the checked sha (an ignored one live from its root)
+        lock = runnerenv.at_commit(p.config(), repo, job["sha"], base, p.root)
         env = push.check_env("target", job.get("good") or "", base, lock=lock, cfg=p.config())
     except runnerenv.Unavailable as e:
         envfault.record(p, runnerenv.fault(None, e))   # kept open until the lock exists

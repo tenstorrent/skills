@@ -16,6 +16,7 @@ import shutil
 import time
 from pathlib import Path
 
+from . import unstarted
 from .db import OPEN_TASKS, TERMINAL_TASK_STATES
 from .detach import QUEUE
 from .project import durable_append
@@ -127,10 +128,12 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
     Reading the database, the folders and their sizes is all it does; nothing is deleted."""
     disk = {} if disk is None else disk
     now = time.time() if now is None else now
+    open_up = [str(x["id"]) for x in unstarted.open_followups(p.db, now)]   # follow-ups not yet taken up
     texts = [r["text"] or "" for r in p.db.q(
-        f"SELECT COALESCE(result, '') || ' ' || spec AS text FROM tasks WHERE {OPEN_TASKS} UNION ALL SELECT text FROM events "
-        "WHERE kind='followup_proposed' AND status!='handled' UNION ALL SELECT text FROM messages "
-        "WHERE direction='in' AND handled=0")]            # what an open hand-off, follow-up or reply names
+        f"SELECT COALESCE(result, '') || ' ' || spec AS text FROM tasks WHERE {OPEN_TASKS} "
+        "UNION ALL SELECT text FROM messages WHERE handled=0 "   # unanswered asks and replies
+        "UNION ALL SELECT text FROM events WHERE (kind='followup_proposed' AND (status!='handled' OR id IN "
+        f"({','.join(open_up) or '0'}))) OR (kind='upstream_note' AND status='queued')")]
     for q in (p.state / QUEUE).glob("*.json"):
         try:
             texts.append(q.read_text())                    # a queued job's record names its folder
@@ -139,6 +142,8 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
     groups = [(kind, kind, int(disk.get(NEWEST_KEY, KEEP_NEWEST)), float(disk.get(DAYS_KEY, KEEP_DAYS)),
                [(_names_in(f), f) for f in _subdirs(p.state / rel, pattern)]) for kind, rel, pattern in KINDS]
     for entry in disk.get(PRUNE_KEY) or []:
+        if not isinstance(entry, dict):
+            continue
         pat = Path(entry.get("glob") or "!")
         matches = [] if pat.is_absolute() or ".." in pat.parts else [
             m for m in p.state.glob(str(pat)) if m.is_dir() and not m.is_symlink()
@@ -159,7 +164,7 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
                 try:
                     done.append((folder.stat().st_mtime, folder))
                 except OSError:
-                    stats["kept"]["the folder is unreadable"] = 1
+                    stats["kept"]["the folder is unreadable"] = stats["kept"].get("the folder is unreadable", 0) + 1
         done.sort(reverse=True)                       # newest first: keep_newest counts from the top
         for i, (mtime, folder) in enumerate(done):
             if i < newest:

@@ -569,7 +569,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # worktree_leftovers_keep_days (0 = never).
     "disk": {"min_free_pct": 5, "min_free_gb": 150, "resume_free_gb": None, "worktree_retention_days": None,
              "cache_dirs": None, "worktree_leftovers_max_mb": 50, "worktree_leftovers_keep_days": 30,
-             "worktree_archive_max_mb": 200},
+             "worktree_archive_max_mb": 200, "state_keep_newest": 200, "state_keep_days": 14,
+             "state_prune_paths": []},
     # Workers and reviewers run with the project's Python venv active (VIRTUAL_ENV, PATH), so a
     # fresh task worktree does not rebuild one. "auto" finds .venv or venv in the project root; a
     # path (absolute, or relative to the project root) names one; "" turns it off. A working
