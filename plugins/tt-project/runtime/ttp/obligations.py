@@ -1019,8 +1019,8 @@ def _covers_o(o: dict, tid: str, delivs: dict[str, list[str]], names) -> bool:
 
 def _wait_named(cover: dict[str, tuple]) -> dict[str, set[str]]:
     """Per asleep owner, the obligation keys its wait names (a waiting hand-off's retry_when and
-    waiting_for, a deferral's why and start_when)."""
-    return {t: {f"o{int(k)}" for k in SPEC_KEY.findall(c[3] or "")} for t, c in cover.items() if c[0] == "asleep"}
+    waiting_for, a deferral's why and start_when), read by `named`: a line that says "obligation"."""
+    return {t: set(named(c[3])) for t, c in cover.items() if c[0] == "asleep"}
 
 
 def _cover_slice(o: dict, cover: dict[str, tuple], delivs: dict[str, list[str]], waits: dict[str, set[str]]
@@ -1374,7 +1374,7 @@ def anomaly_text(o: dict, late: list[tuple[str, float]], status: dict[str, str],
         parts.append(f"#{tid} ({st}{tail}) has no durable progress for {age / 3600:.1f} h"
                      + "".join(f"; {_quiet_job(o, tid, j)}" for j in (live or {}).get(tid, []))
                      + (f"; its job or wait serves {', '.join(sib) or 'one of its other deliverables'}, not"
-                        f" this one: start its job with `ttp detach --for {o['id']}` or name {o['id']} in its wait"
+                        f" this one: start its job with `ttp detach --for {o['id']}` or name obligation {o['id']} in its wait"
                         if sib is not None else ""))
     return (f"Obligation {o['id']} is still owed to the user: {o['text']}\n- " + "\n- ".join(parts)
             + f"\nGet it moving: attach or start the owner that produces it (`ttp obligation attach`), or "

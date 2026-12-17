@@ -2894,3 +2894,243 @@ def test_owner_due_and_order_of_decode_the_obligations_once_per_change(env, monk
     assert ob.owner_due(p.db) == {tid: math.inf, other: math.inf}, "a changed record is read afresh"
     p.db.set_kv(ob.KV, {})
     assert ob.owner_due(p.db) == {} and ob.open_keys_by_task(p.db) == {}
+
+
+def test_obligation_job_results_cover_only_the_deliverable_the_job_names(env, monkeypatch):
+    """An owner of two open deliverables: its live job's results keep on time only the one the job
+    names with `ttp detach --for`; the sibling ages on its own clock, and its overdue text names the
+    sibling the job serves and the --for fix."""
+    from ttp import obligations as ob
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    o1 = ob.add(p, "the named table", [tid], now=now)
+    o2 = ob.add(p, "the other table", [tid], now=now)
+    rc, job, report = _ob_detached(p, monkeypatch, tid, now, for_keys=[o1])
+    try:
+        report(now + 1.5 * 3600, "cell 3 of 6 done")
+        evs = check(now + 2 * 3600 + 60)
+        assert [e["fingerprint"] for e in evs] == [f"obligation:{o2}:1"], "only the unnamed sibling goes late"
+        text = evs[0]["text"]
+        assert f"its job or wait serves {o1}" in text and f"`ttp detach --for {o2}" in text, text
+        assert ob.get(p.db, o1)["owners"][str(tid)]["job"], "the named one keeps its job cover"
+        assert not ob.get(p.db, o2)["owners"][str(tid)].get("job"), "the sibling keeps no job cover"
+        lines = ob.lines(p.db, now + 2 * 3600 + 60)
+        assert "OVERDUE" in lines[1] and "OVERDUE" not in lines[0], lines
+        assert [e["fingerprint"] for e in check(now + 3 * 3600)] == [f"obligation:{o2}:1"], \
+            "repeated ticks raise no duplicate events"
+    finally:
+        job.close()
+
+
+def test_obligation_owner_asleep_on_a_wait_covers_only_the_deliverable_it_names(env, monkeypatch):
+    """An owner of two open deliverables asleep on a waiting hand-off: the wait covers only the
+    deliverable its retry_when/waiting_for names; the sibling ages on its own clock and its overdue
+    text names the sibling the wait serves."""
+    from ttp import obligations as ob
+    from ttp.db import dump_result
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    o1 = ob.add(p, "the packet to send", [tid], now=now)
+    o2 = ob.add(p, "the other table", [tid], now=now)
+    wake = now + 6 * 3600
+    p.db.update_task(tid, status="queued", not_before=wake, blocked_reason="waiting for its packet; its probe says not yet",
+                     result=dump_result({"status": "waiting", "waiting_for": f"obligation {o1}'s packet",
+                                         "retry_when": f'test "$(date +%s)" -ge {int(wake)}', "waiting_since": now}))
+    evs = check(now + 2 * 3600 + 60)
+    assert [e["fingerprint"] for e in evs] == [f"obligation:{o2}:1"], "the sibling the wait does not name goes late"
+    text = evs[0]["text"]
+    assert f"its job or wait serves {o1}" in text and f"`ttp detach --for {o2}" in text, text
+    assert ob.get(p.db, o1)["owners"][str(tid)]["sleep"], "the named one keeps its sleep cover"
+    assert not ob.get(p.db, o2)["owners"][str(tid)].get("sleep"), "the sibling keeps no sleep cover"
+    lines = ob.lines(p.db, now + 2 * 3600 + 60)
+    assert "asleep on" in lines[0] and "OVERDUE" not in lines[0], lines
+    assert "OVERDUE" in lines[1] and "asleep on" not in lines[1], lines
+    assert [e["fingerprint"] for e in check(now + 3 * 3600)] == [f"obligation:{o2}:1"], \
+        "repeated ticks raise no duplicate events"
+
+
+def test_obligation_results_glob_job_covers_only_the_deliverable_it_names(env, monkeypatch, tmp_path):
+    """A job declaring a results glob and `--for` keeps only the named deliverable on time from its
+    new files."""
+    import os
+    from ttp import obligations as ob
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    work = tmp_path / "work"
+    (work / "out").mkdir(parents=True)
+    o1 = ob.add(p, "the named table", [tid], now=now)
+    o2 = ob.add(p, "the other table", [tid], now=now)
+    rc, job, report = _ob_detached(p, monkeypatch, tid, now, for_keys=[o1], results="out/*.json", cwd=str(work))
+    try:
+        f = work / "out" / "unit-1.json"
+        f.write_text("{}")
+        os.utime(f, (now + 1.5 * 3600, now + 1.5 * 3600))
+        evs = check(now + 2 * 3600 + 60)
+        assert [e["fingerprint"] for e in evs] == [f"obligation:{o2}:1"], "a new file keeps only the named one on time"
+        assert ob.get(p.db, o1)["owners"][str(tid)]["job"], "the named one keeps its job cover"
+        assert not ob.get(p.db, o2)["owners"][str(tid)].get("job"), "the sibling keeps no job cover"
+    finally:
+        job.close()
+
+
+def test_obligation_each_job_covers_only_the_deliverable_it_names(env, monkeypatch):
+    """An owner of two deliverables with two live jobs, each naming one: a job's result keeps on time
+    only the deliverable that job names, however the other job reports, and a quiet job that does
+    name its deliverable gets the quiet-job fix, not the sibling note."""
+    import json as _json
+    from ttp import obligations as ob
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    o1 = ob.add(p, "the first table", [tid], now=now)
+    o2 = ob.add(p, "the second table", [tid], now=now)
+    rc_a, job_a, report_a = _ob_job(p, monkeypatch, tid, now, name="job-a")
+    report_a(now + 1.4 * 3600, "cell of a")
+    rc_b, job_b, report_b = _ob_job(p, monkeypatch, tid, now, name="job-b")
+    entries = [{"name": n, "rc": str(r), "log": str(r.with_suffix(".log")), "started": now, "status": "running",
+                "for": [k]} for n, r, k in (("job-a", rc_a, o1), ("job-b", rc_b, o2))]
+    (rc_a.parent / "detached.json").write_text(_json.dumps(entries))
+    p.db.update_task(tid, status="queued")
+    try:
+        report_b(now + 1.6 * 3600, "cell of b")
+        assert check(now + 2 * 3600 + 60) == [], "each deliverable is kept by its own job's latest result"
+        report_b(now + 3.3 * 3600, "another cell of b")
+        evs = check(now + 3.5 * 3600)
+        assert [e["fingerprint"] for e in evs] == [f"obligation:{o1}:1"], "job b's result never keeps o1"
+        text = evs[0]["text"]
+        assert "job job-a (" in text and "reported no result in 2 h" in text, text
+        assert "its job or wait serves" not in text, "its job names this deliverable: no sibling note"
+    finally:
+        job_a.close()
+        job_b.close()
+
+
+@pytest.mark.parametrize("gate", ["start_after", "start_when"])
+def test_obligation_deferral_naming_a_deliverable_covers_only_that_one(env, monkeypatch, gate):
+    """A deferred owner of two deliverables (a start_after time or a start_when probe) covers the one
+    its recorded reason names; the sibling ages on its own clock."""
+    from ttp import obligations as ob
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    o1 = ob.add(p, "the packet to send", [tid], now=now)
+    o2 = ob.add(p, "the other table", [tid], now=now)
+    wake = now + 6 * 3600
+    label = f"start_after:{wake:.0f}" if gate == "start_after" else "start_when:test -e /nonexistent-marker"
+    p.db.update_task(tid, status="queued", not_before=wake, labels=[label, f"deferred_since:{now:.0f}",
+                                                                      f"start_why:holds until obligation {o1}'s packet is ready"])
+    evs = check(now + 2 * 3600 + 60)
+    assert [e["fingerprint"] for e in evs] == [f"obligation:{o2}:1"]
+    assert ob.get(p.db, o1)["owners"][str(tid)]["sleep"] and not ob.get(p.db, o2)["owners"][str(tid)].get("sleep")
+
+
+def test_obligation_outage_hold_still_covers_every_deliverable_of_an_asleep_owner(env, monkeypatch):
+    """A machine-hold on an owner covers all its deliverables, also those its model-free
+    wait does not name."""
+    from ttp import obligations as ob
+    from ttp import stalegates
+    from ttp.db import dump_result
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    o1 = ob.add(p, "the packet to send", [tid], now=now)
+    o2 = ob.add(p, "the other table", [tid], now=now)
+    wake = now + 6 * 3600
+    p.db.update_task(tid, status="queued", not_before=wake, blocked_reason="waiting for its packet",
+                     result=dump_result({"status": "waiting", "waiting_for": f"obligation {o1}'s packet",
+                                         "retry_when": f'test "$(date +%s)" -ge {int(wake)}', "waiting_since": now}))
+    assert [e["fingerprint"] for e in check(now + 2 * 3600 + 60)] == [f"obligation:{o2}:1"], "no outage: o2 goes late"
+    p.db.x("DELETE FROM events")
+    monkeypatch.setattr(stalegates, "outage_owners", lambda db, cfg, at: {str(tid): "box-a"})
+    st = ob._load(p.db)
+    st["items"][o2]["raised"], st["items"][o2]["covered"] = None, []
+    p.db.set_kv(ob.KV, st)
+    assert check(now + 3 * 3600) == [], "the outage holds the owner for o2 too"
+
+
+def test_obligation_a_promise_beside_one_deliverable_keeps_the_owner_task_wide_cover(env, monkeypatch):
+    """Promises have no owner clock yet, so an owner of one plain deliverable and a promise still
+    counts as one-deliverable: its unnamed live job keeps it on time."""
+    from ttp import obligations as ob
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    oid = ob.add(p, "the only table", [tid], now=now)
+    pid = ob.add(p, "the promised reply", [tid], now=now)
+    st = ob._load(p.db)
+    st["items"][pid]["promise"] = {"due": now + 9 * 3600, "chat": "c1", "tasks": [tid]}
+    p.db.set_kv(ob.KV, st)
+    rc, job, report = _ob_detached(p, monkeypatch, tid, now)
+    try:
+        report(now + 1.5 * 3600, "cell 3 of 6 done")
+        assert f"obligation:{oid}:1" not in [e["fingerprint"] for e in check(now + 2 * 3600 + 60)]
+    finally:
+        job.close()
+
+
+def test_obligation_a_part_the_owner_already_delivered_is_no_deliverable_of_it(env, monkeypatch):
+    """An owner whose own part of one obligation has its receipt (the obligation stays open for other
+    owners) and who works on another counts as owning one deliverable: its unnamed live job covers it."""
+    from ttp import obligations as ob
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    o1 = ob.add(p, "the shared packet", [tid], now=now)
+    o2 = ob.add(p, "the only table left", [tid], now=now)
+    st = ob._load(p.db)
+    st["items"][o1]["owners"][str(tid)]["receipt"] = {"at": now, "evidence": "its part"}
+    p.db.set_kv(ob.KV, st)
+    rc, job, report = _ob_detached(p, monkeypatch, tid, now)
+    try:
+        report(now + 1.5 * 3600, "cell 3 of 6 done")
+        assert f"obligation:{o2}:1" not in [e["fingerprint"] for e in check(now + 2 * 3600 + 60)]
+    finally:
+        job.close()
+
+
+def test_obligation_single_deliverable_owner_keeps_its_task_wide_cover(env, monkeypatch):
+    """An owner of exactly one open deliverable keeps today's rule: its live job's results and its
+    model-free wake keep it on time with no `--for` and no obligation named in the wait."""
+    from ttp import obligations as ob
+    from ttp.db import dump_result
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    oid = ob.add(p, "the only table", [tid], now=now)
+    rc, job, report = _ob_detached(p, monkeypatch, tid, now)
+    try:
+        report(now + 1.5 * 3600, "cell 3 of 6 done")
+        assert check(now + 2 * 3600 + 60) == [], "a live job's unnamed result still covers its one deliverable"
+    finally:
+        job.close()
+    wake = now + 6 * 3600
+    p.db.update_task(tid, status="queued", not_before=wake, blocked_reason="waiting for a quota reset; its probe says not yet",
+                     result=dump_result({"status": "waiting", "waiting_for": "an external quota reset",
+                                         "retry_when": f'test "$(date +%s)" -ge {int(wake)}', "waiting_since": now}))
+    assert check(now + 4 * 3600) == [], "an unnamed model-free wait still covers its one deliverable"
+    assert f"#{tid} asleep on retry_when" in ob.lines(p.db, now + 4 * 3600)[0]
+
+
+def test_detach_for_names_the_obligations_a_job_s_results_keep_on_time(env, monkeypatch, tmp_path):
+    """`ttp detach --for <key>` (repeatable, deduped) lands in the job's registry entry and the start
+    notice, and needs the command that starts a job."""
+    from ttp import obligations as ob
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    ob.add(p, "the results table", [tid], now=now)
+    run_dir = p.runs / "90"
+    run_dir.mkdir(parents=True)
+    r = _ttp_run(p, "detach", "job1", "--for", "o1", "--for", "o2", "--for", "o1", "--", "true",
+                 env={"TTP_HOME": str(env["home"]), "TTP_HOST": "testhost", "TTP_RUN_DIR": str(run_dir),
+                      "TTP_TASK": str(tid), "TTP_RUN_ID": "90"})
+    assert r.returncode == 0, r.stderr
+    entry = json.loads((run_dir / "detached.json").read_text())[0]
+    assert entry["for"] == ["o1", "o2"], entry
+    assert "for: o1/o2" in r.stdout, r.stdout
+    r = _ttp_run(p, "detach", "job1", "--for", "o1", env={"TTP_HOME": str(env["home"]), "TTP_RUN_DIR": str(run_dir),
+                                                           "TTP_TASK": str(tid)})
+    assert r.returncode != 0 and "--for goes with the command" in r.stderr, r.stderr
+    r = _ttp_run(p, "detach", "--check", "job1", "--for", "o1",
+                 env={"TTP_HOME": str(env["home"]), "TTP_RUN_DIR": str(run_dir), "TTP_TASK": str(tid)})
+    assert r.returncode != 0 and "--for goes with the command" in r.stderr, r.stderr
+    r = _ttp_run(p, "detach", "job2", "--for", "2967", "--", "true",
+                 env={"TTP_HOME": str(env["home"]), "TTP_RUN_DIR": str(run_dir), "TTP_TASK": str(tid)})
+    assert r.returncode != 0 and "--for takes obligation keys" in r.stderr, r.stderr
+
+
+def test_obligation_a_model_name_in_a_wait_is_not_read_as_a_deliverable_key(env, monkeypatch):
+    from ttp import obligations as ob
+    from ttp.db import dump_result
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    o1 = ob.add(p, "the packet to send", [tid], now=now)
+    o2 = ob.add(p, "the other table", [tid], now=now)
+    wake = now + 6 * 3600
+    p.db.update_task(tid, status="queued", not_before=wake, blocked_reason="waiting for a quota reset",
+                     result=dump_result({"status": "waiting", "waiting_for": f"the {o1} model's quota reset",
+                                         "retry_when": f'test "$(date +%s)" -ge {int(wake)}', "waiting_since": now}))
+    evs = check(now + 2 * 3600 + 60)
+    assert sorted(e["fingerprint"] for e in evs) == sorted([f"obligation:{o1}:1", f"obligation:{o2}:1"])
