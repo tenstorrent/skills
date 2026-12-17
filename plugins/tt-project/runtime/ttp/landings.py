@@ -14,6 +14,8 @@ import re
 import time
 from pathlib import Path
 
+from .budget import result_wait
+
 CAUSES = ("run", "checks run", "checks slot", "review", "push queue or batch", "busy resource", "dependency",
           "deferral", "own job", "retry wait", "ask or user", "late landing record", "queue", "unknown")
 # Earlier wins on overlap: a worker run outranks everything, a measured wait outranks a marker.
@@ -23,10 +25,10 @@ PRIORITY = {c: i for i, c in enumerate(CAUSES)}
 _MARKED = "checks run (marker)"
 PRIORITY[_MARKED] = PRIORITY["push queue or batch"] + 0.5
 OWN = "own job"
-# What an own-job wait waits on, read from its `for` and `probe` text; painted as "own job: <type>", shown split.
-JOB_TYPES = (("validate", re.compile(r"\bvalidate\b")),
-             ("full suite", re.compile(r"\b(?:full|required|whole)\b[^;|]{0,24}\bsuite\b|\bsuite\b[^;|]{0,12}\bfull\b")),
-             ("targeted tests", re.compile(r"\bpytest\b|\btests?\b|--tests\b|--base\b|base proof|\s-k\s")))
+# What an own-job wait waits on, read from its `for` text; painted as "own job: <type>", shown split.
+JOB_TYPES = (("full suite", re.compile(r"\b(?:full|required|whole)\b[^;|]{0,24}\bsuite\b|\bsuite\b[^;|]{0,12}\bfull\b")),
+             ("validate", re.compile(r"\bvalidate\b")),
+             ("targeted tests", re.compile(r"\bpytest\b|\btests\b|--tests\b|--base\b|base proof")))
 JOB_OTHER = "other"
 for _t in (*(t for t, _ in JOB_TYPES), JOB_OTHER):
     PRIORITY[f"{OWN}: {_t}"] = PRIORITY[OWN]
@@ -168,16 +170,10 @@ class Ctx:
         return None
 
 
-def _pooled(probe: str) -> bool:
-    """A probe on a run the pooled `ttp checks` holds: a wait on it is checks time, though the worker filed it as
-    its own wait (unblock.classify_wait keeps an explicit `self` wait_kind as a hand-off)."""
-    from .unblock import OTHER_WORK_PROBE, OWN_CHECKS_PROBE
-    return bool(OWN_CHECKS_PROBE.search(probe)) and not OTHER_WORK_PROBE.search(probe)
-
-
 def job_type(data: dict) -> str:
-    """The kind of job a task_waiting event's own-job wait is on: validate, full suite, targeted tests, other."""
-    text = f"{data.get('for') or ''} {data.get('probe') or ''}".lower()
+    """The kind of job a task_waiting event's own-job wait is on, read from its `for` text: full suite,
+    validate, targeted tests, else other."""
+    text = str(data.get("for") or "").lower()
     return next((t for t, rx in JOB_TYPES if rx.search(text)), JOB_OTHER)
 
 
@@ -220,8 +216,8 @@ def intervals(ctx: Ctx, t: dict, end: float) -> list[tuple[float, float, str]]:
             if k == "task_waiting":
                 c = _WAIT_CAUSE.get((data.get("wait"), data.get("why")),
                                     OWN if data.get("wait") == "self" else "deferral")
-                if c == OWN and _pooled(str(data.get("probe") or "")):
-                    c = "checks run"
+                if c == OWN and (rw := result_wait(data.get("probe"))):
+                    c = "checks run" if rw[0] == "checks" else "push queue or batch"   # a run the pools hold, not an own job
                 marks.append((ts, _MARKED if c == "checks run" else "review" if review and c == OWN
                               else f"{OWN}: {job_type(data)}" if c == OWN else c))
             elif k in ("task_failed", "task_requeued"):
