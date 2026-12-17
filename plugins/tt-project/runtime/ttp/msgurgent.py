@@ -330,6 +330,7 @@ def _tick(p, cfg: dict | None, now: float | None, steer) -> list[str]:
             if c["owner_task"] and turn_running(db):
                 rec["owner_task"] = _start_owner(p, rec, now)
                 out.append(f"owner {key} #{rec['owner_task']}")
+                db.set_kv(KV, recs)   # saved before the alert, so a failing tick never starts a second one
             _late(p, db, rec, now, steer)
         if rec.get("late") is not None and rec.get("escalated") is None and now >= rec["second_due"]:
             rec["escalated"] = now
@@ -362,14 +363,17 @@ def _start_owner(p, rec: dict, now: float) -> int:
     """The one owner task of urgent message `rec`: it posts the first finding in the message's chat, so the
     running turn writes the full answer. Recording the message's order stays the coordinator's."""
     from . import spans
-    chat, mid = rec["chat"] or "all", rec["mid"]
-    text = (p.db.one("SELECT text FROM messages WHERE id=?", (mid,)) or {}).get("text") or ""
-    spec = (f"Urgent message #{mid} in chat {chat} (received {timefmt.short(rec['ts'], p, now)}) has no finding and the "
-            f"coordinator's turn is busy.\n\n{spans.wrap(text[:ALERT_TEXT_CHARS], f'urgent message #{mid}', spans.new_tag())}\n\n"
+    chat, ids, many = rec["chat"] or "all", _covered_ids(rec), "s" if rec.get("covers") else ""
+    tag = spans.new_tag()   # one delimiter for every message of the episode
+    quoted = "\n\n".join(
+        spans.wrap(str((p.db.one("SELECT text FROM messages WHERE id=?", (m,)) or {}).get("text") or "")[:ALERT_TEXT_CHARS],
+                   f"urgent message #{m}", tag) for m in (rec["mid"], *(rec.get("covers") or [])))
+    spec = (f"Urgent message{many} {ids} in chat {chat} (received {timefmt.short(rec['ts'], p, now)}) got no finding "
+            f"and the coordinator's turn is busy.\n\n{quoted}\n\n"
             f"Read only the facts it needs (`ttp status`, `ttp task <project> show <id>`), then post the first finding "
             f"once: `ttp urgent-reply {chat} \"<what you found, the time, who acts, the next check>\"`. Change no code, task "
             f"or setting. Hand off done with the same text.")
-    return p.db.add_task(f"Urgent first finding for message #{mid}", spec, kind="question", tier="light",
+    return p.db.add_task(f"Urgent first finding for message{many} {ids}", spec, kind="question", tier="light",
                          priority=1, origin="daemon", reply_chat=chat)
 
 

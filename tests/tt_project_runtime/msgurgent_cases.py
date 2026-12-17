@@ -1658,8 +1658,21 @@ def test_urgent_no_owner_task_without_a_running_turn_or_for_a_non_urgent_message
     assert [r["reply_chat"] for r in p.db.q("SELECT reply_chat FROM tasks WHERE origin='daemon'")] == ["c4"]
 
 
+def test_urgent_the_owner_task_of_a_folded_episode_quotes_every_message_it_covers(env):
+    from ttp import msgurgent
+    p, c, now, mid = _urg_owner_setup(env)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    more = _urg_inbound(p, "urgent: also the backup is failing", ts=now + 30)
+    msgurgent.tick(p, p.config(), now=now + 31)
+    assert msgurgent.records(p.db)[str(mid)].get("covers") == [more]
+    msgurgent.tick(p, p.config(), now=now + c["first_s"] + 1)
+    tasks = _urg_owner_tasks(p)
+    assert len(tasks) == 1 and f"#{mid} and #{more}" in tasks[0]["title"], tasks
+    assert "the live stream is down" in tasks[0]["spec"] and "the backup is failing" in tasks[0]["spec"]
+
+
 def test_urgent_the_owner_tasks_post_settles_the_record_once_and_only_for_that_task(env, monkeypatch):
-    from ttp import cli, coordtools, msgurgent, mustact
+    from ttp import cli, coordtools, msgurgent
     p, c, now, mid = _urg_owner_setup(env)
     msgurgent.tick(p, p.config(), now=now + 1)
     msgurgent.tick(p, p.config(), now=now + c["first_s"] + 1)
@@ -1674,12 +1687,13 @@ def test_urgent_the_owner_tasks_post_settles_the_record_once_and_only_for_that_t
         cli.main(["urgent-reply", "c1", "no task at all"])
     assert not [o for o in _urg_outs(p, "reply")]
     monkeypatch.setenv("TTP_TASK", str(tid))
+    assert msgurgent.owner_may_post(p.db, "c1", tid)
     cli.main(["urgent-reply", "c1", "The encoder died at 14:02; restarting it now, next check 14:40."])
     replies = _urg_outs(p, "reply")
     assert len(replies) == 1 and replies[0]["chat"] == "c1" and "next check 14:40" in replies[0]["text"]
     with pytest.raises(SystemExit):
         cli.main(["urgent-reply", "c1", "a second finding"])
-    assert len(_urg_outs(p, "reply")) == 1
+    assert len(_urg_outs(p, "reply")) == 1 and not msgurgent.owner_may_post(p.db, "c1", tid)
     p.db.x("UPDATE tasks SET status='done' WHERE id=?", (tid,))
     rec = msgurgent.records(p.db)[str(mid)]
     assert msgurgent._answered(p.db, {**rec, "owner_task": None}), "the post is a real reply, apart from the owner"
@@ -1687,9 +1701,10 @@ def test_urgent_the_owner_tasks_post_settles_the_record_once_and_only_for_that_t
     assert not msgurgent.pending(p.db)
     assert not [o for o in msgurgent.tick(p, p.config(), now=now + 2 * c["first_s"] + c["second_s"]) if f" {mid}" in o]
     assert not [m for m in _urg_outs(p, "alert") if f"#{mid} " in m["text"]]
-    ev = [r["id"] for r in p.db.q("SELECT id, data FROM events WHERE kind=?", (msgurgent.EVENT_KIND,))
-          if f"urgent#{mid}" in (r["data"] or "")]
-    assert ev and mustact.settle(p, ev, [], []) == [], "the must-act item is raised again after the owner's post"
+    # The urgent must-act item has no settle step of its own (mustact.settle leaves it to this watchdog): it
+    # closes by never being raised again once the post is in.
+    assert len([r for r in p.db.q("SELECT data FROM events WHERE kind=?", (msgurgent.EVENT_KIND,))
+                if f"urgent#{mid}" in (r["data"] or "")]) == 1
 
 
 def test_urgent_with_the_owner_task_switch_off_no_task_starts_and_the_alert_path_is_unchanged(env):

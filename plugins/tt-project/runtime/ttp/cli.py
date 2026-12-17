@@ -18383,7 +18383,7 @@ def ttp_parser():
                         "and alerts, which are what a relayer passes on)")
     s.set_defaults(fn=cmd_listen)
 
-    s = sub.add_parser("urgent-reply", help="coordinator only: post the first finding for an urgent message now")
+    s = sub.add_parser("urgent-reply", help="coordinator or the urgent owner task: post the first finding for an urgent message now")
     s.add_argument("chat", help="the chat the urgent message came in")
     s.add_argument("text", help="the finding, with times")
     s.set_defaults(fn=cmd_urgent_reply)

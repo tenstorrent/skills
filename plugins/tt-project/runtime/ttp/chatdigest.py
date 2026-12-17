@@ -243,7 +243,7 @@ def answered_since(db, chat: str | None, after: int) -> bool:
     """The coordinator answered in `chat` after message `after`: a reply or ask in that chat (a post with no
     chat answers only a message with none: an ask to every chat is no answer to one chat's message) that is
     neither the daemon's fallback line nor ack-only (an ack-only "yes" to a message that asked a question is
-    the answer: "Yes, do it now."; "Looking into it now." is not)."""
+    the answer: "Yes, do it now."; "Looking into it now." is not; only message `after` itself counts as asking)."""
     chat = chat or "all"
     q = ",".join("?" * len(REPLY_KINDS))
     asked = "?" in str((db.one("SELECT text FROM messages WHERE id=?", (int(after),)) or {}).get("text") or "")
