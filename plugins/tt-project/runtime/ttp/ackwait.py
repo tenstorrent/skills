@@ -85,11 +85,13 @@ _PENDING_RE = re.compile(rf"\b(?:acknowledg\w*|ack(?:ed|s)?|received|noted|{_PLA
 # a plan (_PLAN, "'ll") that decides on the result (_DECISION_RE: "we will revert"), and, in a reply calling itself
 # the final result in a sentence of its own (_FINAL_RE), an open item ("Open: full conformance pending"). A number
 # alone is no result: an interim note quotes timings too.
-_VERDICT_RE = re.compile(r"\b(?:(?:terminal|final) results?|complete|fail(?:s|ed)?|worse|regress(?:ed|es)|"
+_VERDICT_RE = re.compile(r"\b(?:(?:terminal|final) results?|fail(?:s|ed)?|worse|regress(?:ed|es)|"
                          r"did(?: not|n['’]t) help)\b", re.I)
 _FINAL_RE = re.compile(r"\b(?:terminal|final) results?\b", re.I)
-_PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|running|(?:is|are) next|"
-                         r"tomorrow|tonight|waiting|checking|again|keep (?:going|at))\b|"
+_PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
+                         r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
+                         r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
+                         r"(?:results?|numbers?) (?:are |is )?expected)\b|"
                          r"(?:\bnot|n['’]t) (?:yet )?(?:complete|done|finished)\b", re.I)
 _DECISION_RE = re.compile(r"\b(?:revert\w*|roll\w* back|drop\w*|abandon\w*|pursu\w*|adopt\w*|close\w*)\b", re.I)
 _MORE_RUNS_RE = re.compile(r"\b(?:re)?(?:run|try|tries|start|finish|continu|repeat|resum|complet|measur|launch|send|"
@@ -215,6 +217,7 @@ def terminal(text: str) -> bool:
 def _reports_result(text: str) -> bool:
     """Whether reply `text` (the sender's own words) reports a measured result (_VERDICT_RE's rule)."""
     from .settinghold import SENTENCE_END
+    text = _REPLY_MARK_RE.sub("", text)
     if not (_MEASURED_RE.search(text) and (_TERMINAL_RE.search(text) or _VERDICT_RE.search(text))) \
             or _CLOSED_RE.search(text) or _PARTIAL_RE.search(text):
         return False

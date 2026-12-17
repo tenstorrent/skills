@@ -1661,7 +1661,12 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Got 4.2 s, worse than 3.9 s dense. Checking whether it's noise.",
                  "Quality worse at 4.2 s. We will keep at it.",
                  "Cell 1 failed at 4.2 s. We will drop the flag and benchmark again.",
-                 "Failed after 5 min, out of memory. Will propose a fix tomorrow."):
+                 "Failed after 5 min, out of memory. Will propose a fix tomorrow.",
+                 "Cell 1 regressed by 12% vs dense; rerunning with warmup to confirm.",
+                 "Pass 1 complete: 4.2 s median. Moving on to pass 2.", "Run 1 of 3 complete: 4.2 s median.",
+                 "Did not help at batch 1 (4.2 s vs 4.1 s). Trying batch 8 to see if it holds.",
+                 "Phase A regressed 5%; phase B results expected Friday.",
+                 "[reply to note 0123456789abc5db] Sparse regressed."):
         assert ackwait.terminal(text) is False, text
     assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will revert."])
     for parts in (["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] Final numbers to come."],
