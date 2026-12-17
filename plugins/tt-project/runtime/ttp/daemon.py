@@ -17668,11 +17668,11 @@ class Daemon:
                      "queued", tid))
         log(self.p, f"task {tid} {kind} ({why}); raised to the coordinator")
 
-    def _retry_probe_broken(self, task: dict, probe: str, rc, now: float, text: str) -> None:
+    def _retry_probe_broken(self, task: dict, probe: str, rc, now: float) -> None:
         """A waiting task's retry_when exited with none of 0, 1, 75, 255: one event, and it sleeps on.
         A probe that can never pass (exit 127, a syntax error, a gone dir) has its probe_never_passes
         event for this wait instead."""
-        if self._flag_never_passes(task, probe, rc, text):
+        if self._flag_never_passes(task, probe, rc, (self._probe_out.get(task["id"]) or ("",))[0]):
             return
         self._probe_broken_event(
             task, probe, rc, now, "retry_probe_broken", "waits on its retry_when, but the probe is broken",
@@ -17972,7 +17972,7 @@ class Daemon:
                 # an unexpected exit raises one event and sleeps on. A gh logout sleeps on to its timer
                 # (_hold_waiting folds it into the host's gh-auth alert).
                 if _unexpected_exit(rc):
-                    self._retry_probe_broken(task, probe, rc, now, outs[id(proc)])
+                    self._retry_probe_broken(task, probe, rc, now)
                     continue
                 if ownrunhold.hold(self.p, self.cfg, load_result(task["result"])):
                     continue   # its own checks or push still run: they settle model-free when they end
@@ -19549,8 +19549,7 @@ class Daemon:
             gh_down = _unexpected_exit(rc) and self._gh_logged_out(rc, (self._probe_out.get(tid) or ("",))[0], now)
             broken = _unexpected_exit(rc) and not gh_down
             if broken:
-                self._retry_probe_broken(task, str(prev.get("retry_when") or ""), rc, now,
-                                         (self._probe_out.get(tid) or ("",))[0])
+                self._retry_probe_broken(task, str(prev.get("retry_when") or ""), rc, now)
             start, peer = self._peer_hold(task, prev, since, max_hold, now)
             if now >= start + max_hold:   # a user-marker gate is timed from when the marker appeared
                 start = max(start, userpause.gate_opened(prev.get("retry_when"), self.cfg, self.p.root, now) or 0)
@@ -19562,8 +19561,7 @@ class Daemon:
             # A pure time gate whose epoch is still ahead is not stuck: no turn could make it pass sooner.
             # Nor is a user pause (userpause): only the user's word lifts it. Nor a reply wait while
             # its peer is recovering (ackwait.peer_recovering): it raises once the peer can act again.
-            # Nor a gh logout: the host's one gh-auth alert asks the user. Nor a broken probe: its one
-            # event above already asks the coordinator.
+            # Nor a gh logout (the host's one gh-auth alert asks the user) or a broken probe (its event).
             if held and (gate is None or gate <= now) and not gh_down and not broken \
                     and not userpause.is_probe(prev.get("retry_when"), self.cfg) \
                     and not (peer if peer is not None else
