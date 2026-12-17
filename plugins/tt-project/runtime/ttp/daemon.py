@@ -829,6 +829,7 @@ REAP_CHECKS_WINDOW_S = 7 * 86400   # reap_waiting_checks looks at the runs start
 STALL_SETTLE_S = 600   # after a daemon start, dispatch gets this long before a stall is raised
 STALL_GAP_S = 600      # checks further apart than this (a paused project): readiness counts again
 STALL_LIST_MAX = 30    # ready tasks listed in one stall observation
+OUTSIDE_WRITES_MAX = 5   # paths one outside-writes observation names
 PRE_GRANT_KEY = "pre_grant_raised"   # kv: pregrant.fault_key -> when it was last raised
 PRE_GRANT_REUSE_S = 30                # dispatch reuses a pre-grant check's answer this long
 PRE_GRANT_TICK_S = 5                  # a tick starts no new pre-grant check once its checks took this long
@@ -6956,7 +6957,8 @@ class Daemon:
             if sidefx.NO_EFFECTS_RE.search(sidefx.claim_text(result)) and not any("wrote outside" in why for _, why in false) and (
                     writes := sidefx.claim_writes(run_dir, cwd, self.p.base, spec=spec, started=r.get("started"))):
                 self.observe("daemon:outside-writes", f"run {r['id']} of task #{r['task']} claimed no side effects and wrote outside "
-                             f"its folders: {', '.join(writes[:5])}" + (f" and {len(writes) - 5} more" if len(writes) > 5 else "")
+                             f"its folders: {', '.join(writes[:OUTSIDE_WRITES_MAX])}"
+                             + (f" and {len(writes) - OUTSIDE_WRITES_MAX} more" if len(writes) > OUTSIDE_WRITES_MAX else "")
                              + ". Not a false claim; check the paths are the ones its task allowed.", hint="low",
                              key=f"outside_writes_seen:{r['id']}", pin=True)
         except Exception:   # the check only discloses: a failure never costs the run its end
