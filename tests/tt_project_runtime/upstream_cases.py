@@ -1670,7 +1670,10 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "10 renders: 4.2 s median, 3 failed. We will pursue a fix.",
                  "10 renders: 4.2 s median, 3 failed. We will dig into the frame drops.",
                  "Pilot regressed: 4.2 s vs 3.9 s. Will revert when the full sweep is in.",
-                 "Pilot regressed: 4.2 s vs 3.9 s. We will revert and validate on the full set."):
+                 "Pilot regressed: 4.2 s vs 3.9 s. We will revert and validate on the full set.",
+                 "On it. Sparse regressed 12% on seed 42 in your note; looking into it.",
+                 "Which commit regressed 12%? I can't find it.",
+                 "Preliminary results: 4.2 s median, 5% worse than dense."):
         assert ackwait.terminal(text) is False, text
     assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will revert."])
     for parts in (["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] Final numbers to come."],
