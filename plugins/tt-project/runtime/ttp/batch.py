@@ -2697,9 +2697,9 @@ class Batch:
         if not os.environ.get("VIRTUAL_ENV") and (pv := worktree.project_venv(self.p, self.wt)):
             base = {**os.environ, **worktree.venv_env(pv, os.environ.get("PATH", ""))}
         try:
-            # the lock a fresh worktree lacks (one its checkout ignores) is read live from the project root
-            return push.check_env("target", self.tip, self.check_run_dir, self.branch,
-                                  lock=push.runnerenv.worktree_lock(cfg, self.wt, self.p.root), cfg=cfg, base=base)
+            # an ignored lock a fresh worktree never has is read live from the project root (worktree_lock)
+            return push.check_env("target", self.tip, self.check_run_dir, self.branch, cfg=cfg,
+                                  lock=push.runnerenv.worktree_lock(cfg, self.wt, self.p.root), base=base)
         except push.runnerenv.Unavailable as e:
             if head and push.runnerenv.changed_by(self.wt, cfg, self.tip or "", head):
                 raise
