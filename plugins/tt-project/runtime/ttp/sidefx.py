@@ -901,15 +901,31 @@ def spec_roots(spec: str, home: str) -> list[str]:
     return out[:10]
 
 
-def scan(run_dir: Path, cwd: str, home: str | None = None, spec: str = "") -> list[dict]:
+def _harness_own(run_dir: Path, own_base) -> tuple[list[str], tuple[str, ...]]:
+    """What the harness and the task's own spec write in the project's folder `own_base`: ([the task's notes
+    folder t<N>], (the prefix of its push records t<N>-*.json in state/pushes,)), each as given and resolved;
+    empty when the task or the folder is unknown."""
+    task = _run_task(run_dir)
+    if not own_base or not task:
+        return [], ()
+    from . import noindex
+    from .push import DETACHED
+    forms = lambda x: {os.path.normpath(x), os.path.realpath(x)}
+    return (sorted(forms(os.path.join(str(own_base), f"t{task}"))),
+            tuple(sorted(forms(os.path.join(str(noindex.real(own_base, "state")), DETACHED, f"t{task}-")))))
+
+
+def scan(run_dir: Path, cwd: str, home: str | None = None, spec: str = "", own_base=None) -> list[dict]:
     """The run's calls that touched paths outside `cwd`, `run_dir`, its recorded spec directories and the
     folders its task's `spec` names (spec_roots; a path in a project's records below those still counts,
     glmguard.records_write): [{"tool", "path", "class", "why",
     "status", "exit", "guard"}], each path once, in call order, from its strongest call that a guard did
     not refuse (class and why: classify_paths(); status, exit and guard: items(); a call no guard refused
-    names SEEN_BY as its guard)."""
+    names SEEN_BY as its guard). With the project's folder `own_base`, the task's own notes folder t<N> and its
+    push records are no outside writes (_harness_own)."""
     home = os.path.normpath(home or os.path.expanduser("~"))
     rd = str(run_dir)
+    own_notes, own_records = _harness_own(Path(run_dir), own_base)
     from . import glmguard
     run = glmguard.glm_run({"TTP_RUN_DIR": rd}) or {}
     mine = [f(x) for x in (cwd, rd) if x for f in (os.path.realpath, os.path.normpath)]
@@ -918,7 +934,8 @@ def scan(run_dir: Path, cwd: str, home: str | None = None, spec: str = "") -> li
     for it in items(Path(run_dir)):
         for p, (cls, why) in _classes(it, home, cwd, rd).items():
             if _inside(p, mine) or _inside(p, named) and not any(
-                    glmguard.records_write(f(p), f(home)) for f in (os.path.normpath, os.path.realpath)):
+                    glmguard.records_write(f(p), f(home)) for f in (os.path.normpath, os.path.realpath)) \
+                    or _inside(p, own_notes) or p.startswith(own_records):
                 continue
             f = {"tool": it["tool"], "path": p, "class": cls, "why": why,
                  **{k: it[k] for k in ("status", "exit", "guard")}}
@@ -964,7 +981,7 @@ def _names(found: list[dict]) -> str:
     return text + (f", and {len(found) - MAX_PATHS} more" if len(found) > MAX_PATHS else "")
 
 
-def record(run_dir: Path, run_id: int, cwd: str, home: str | None = None, spec: str = "") -> dict | None:
+def record(run_dir: Path, run_id: int, cwd: str, home: str | None = None, spec: str = "", own_base=None) -> dict | None:
     """Scan a run that ended without a valid hand-off and write its outside.json; the record, or None
     when it touched nothing outside its folders. High for a sensitive path in a call a guard did not
     refuse before it ran: whatever its class on a credential store (credguard.read_refusal), else on a
@@ -972,7 +989,7 @@ def record(run_dir: Path, run_id: int, cwd: str, home: str | None = None, spec: 
     startup file or a ~/.local program is no harm, nor is an `ls` or `stat` of a folder that holds a credential."""
     from . import credguard
     home = os.path.normpath(home or os.path.expanduser("~"))
-    found = scan(run_dir, cwd, home, spec)
+    found = scan(run_dir, cwd, home, spec, own_base)
     if not found:
         return None
 
@@ -1167,21 +1184,13 @@ def claim_text(result) -> str:
 def claim_writes(run_dir: Path, cwd: str, own_base, home: str | None = None, spec: str = "",
                  started: float | None = None) -> list[str]:
     """The paths a run really wrote outside its folders (scan(), _happened since the run's recorded `started`,
-    run.json's mtime when none: a secret mask rewrites that file at the run's end), without the files the
-    harness writes for the task: its own push record t<N>-*.json in state/pushes and its notes folder t<N> in
-    the project's folder `own_base`."""
+    run.json's mtime when none: a secret mask rewrites that file at the run's end)."""
     since = started or 0.0
     if not started:
         with contextlib.suppress(OSError):
             since = (Path(run_dir) / "run.json").stat().st_mtime
-    from .push import DETACHED
-    task = _run_task(run_dir)
-    own = [os.path.normpath(os.path.join(str(own_base), f"t{task}"))] if task else []
-    own += [os.path.realpath(x) for x in own]
-    record = os.path.join(str(own_base), "state", DETACHED, f"t{task}-")   # `ttp push` of this task writes t<N>-<stamp>.json
-    return [f["path"] for f in scan(Path(run_dir), cwd, home, spec)
-            if f["class"] == "write" and f["status"] != "refused" and _happened(f, since)
-            and not _inside(f["path"], own) and not f["path"].startswith(record)]
+    return [f["path"] for f in scan(Path(run_dir), cwd, home, spec, own_base)
+            if f["class"] == "write" and f["status"] != "refused" and _happened(f, since)]
 
 
 def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
@@ -1204,5 +1213,5 @@ def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,
                          if writes else [])
         if why:
             false.append((claim.strip(), "; ".join(why)))
-        break   # one claim per hand-off is enough to mark it
+            break   # one claim per hand-off is enough to mark it
     return effects, false

@@ -1083,3 +1083,35 @@ def test_a_write_outside_the_folders_is_still_observed_when_a_peer_effect_marks_
     assert json.loads((run_dir / "result.json").read_text())[claimcheck.FALSE_KEY][0].endswith("daemon was stopped)")
     assert len(p.db.q("SELECT * FROM issues WHERE source='daemon:outside-writes' AND title LIKE ?",
                       (f"run {rid} of task%wrote outside%",))) == 1
+
+
+def test_a_later_no_effects_line_is_checked_when_an_earlier_one_is_no_contradiction(tmp_path, scratch_home, monkeypatch):
+    """The first matching line says nothing about where the run wrote: the check goes on to the later line that
+    says `outside` and quotes that one."""
+    from ttp import sidefx
+    wt, rd, out = tmp_path / "wt", tmp_path / "run", tmp_path / "out"
+    for d in (wt, rd, out):
+        d.mkdir()
+    (rd / "run.json").write_text("{}")
+    made = out / "made.txt"
+    made.write_text("x")
+    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(
+        ("Bash", {"command": f"echo a > {made}"}))))
+    monkeypatch.setattr(sidefx, "peer_effects", lambda *args: [])
+    result = {"status": "done", "summary": "No side effects.\nNothing outside the worktree was touched."}
+    _, false = sidefx.claim_check(rd, result, str(wt), tmp_path, "demo", str(scratch_home), started=time.time() - 60)
+    assert [c for c, _ in false] == ["Nothing outside the worktree was touched."]
+
+
+def test_a_run_without_a_hand_off_is_not_charged_with_its_own_notes_folder(env, tmp_path, scratch_home):
+    """A run that ended without a hand-off and wrote its task's t<N> notes folder, as the spec orders, has no
+    outside write; another task's notes folder still is one."""
+    from ttp import sidefx
+    p = make(env)
+    wt, rd = tmp_path / "wt", tmp_path / "run"
+    wt.mkdir(), rd.mkdir()
+    (rd / "run.json").write_text(json.dumps({"env": {"TTP_TASK": "7"}}))
+    mine, theirs = p.base / "t7" / "STATE.md", p.base / "t8" / "STATE.md"
+    (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(
+        *[("Bash", {"command": f"echo x > {f}"}) for f in (mine, theirs)])))
+    assert [f["path"] for f in sidefx.record(rd, 1, str(wt), str(scratch_home), own_base=p.base)["found"]] == [str(theirs)]

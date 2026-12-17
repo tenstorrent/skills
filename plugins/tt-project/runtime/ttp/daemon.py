@@ -6970,7 +6970,7 @@ class Daemon:
         try:
             cwd = str((json.loads((run_dir / "run.json").read_text()) or {}).get("cwd") or "")
             task = db.task(r["task"]) or {"id": r["task"], "title": ""}
-            rec = sidefx.record(run_dir, r["id"], cwd, spec=str(task.get("spec") or ""))
+            rec = sidefx.record(run_dir, r["id"], cwd, spec=str(task.get("spec") or ""), own_base=self.p.base)
             fp = f"{sidefx.KIND}:{r['id']}"
             if not rec or db.one("SELECT 1 FROM events WHERE fingerprint=?", (fp,)):
                 return
