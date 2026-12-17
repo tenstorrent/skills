@@ -3135,6 +3135,54 @@ def test_a_task_at_its_run_cap_is_blocked_and_the_coordinator_told_once(env, mon
     assert runcap.check(p, p.config(), p.db.task(tid)) == "", "0 turns the cap off"
 
 
+def test_a_wait_filed_after_a_real_step_wakes_its_task_past_older_runs_and_a_stuck_task_is_held_once(env, monkeypatch):
+    """The run cap counts runs since the task's last real step: a wait filed after an artifact wakes the task
+    though 4 older runs on other work filled the cap. The same approach failing 4 more times holds it with one
+    must-act item naming the owner, the open deliverable and the last receipt; limits and earlier runs stay."""
+    from ttp import obligations, probewake, runcap
+    p = make(env)
+    _no_events(p)
+    p.db.x("UPDATE tasks SET status='done'")
+    tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user", provider="claude")
+    oid = obligations.add(p, "the files", owners=[tid])
+    _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "other work"})
+    _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": "sent the files", "artifacts": ["files.tar"],
+                                    "retry_when": "test -e ready"})
+    woke = {"status": "waiting", probewake.KEY: probewake.record("test -e ready", 0, "", time.time())}
+    p.db.update_task(tid, status="queued", result=json.dumps(woke))
+    d, started = _reuse_daemon(p, monkeypatch)
+    d.dispatch()
+    assert started == [tid] and p.db.task(tid)["status"] != "blocked"
+    assert not p.db.q("SELECT 1 FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))
+    _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "same approach"})
+    p.db.update_task(tid, status="queued")
+    d.dispatch()
+    d.dispatch()
+    ev = p.db.q("SELECT * FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))
+    assert started == [tid] and p.db.task(tid)["status"] == "blocked" and len(ev) == 1
+    assert "Owner: the coordinator" in ev[0]["text"] and oid in ev[0]["text"] and "sent the files" in ev[0]["text"]
+    assert ev[0]["status"] == "queued", "an owed deliverable is never held silently"
+    assert len(runcap.runs(p.db, tid)[0]) == 9 and p.config()["chains"]["max_task_runs"] == 4
+    d2, started2 = _reuse_daemon(p, monkeypatch)   # a restart repeats no run and no item
+    p.db.update_task(tid, status="queued")
+    d2.dispatch()
+    assert started2 == [] and len(p.db.q("SELECT 1 FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))) == 1
+
+
+def test_a_step_that_is_a_new_summary_alone_does_not_restart_the_run_count(env):
+    """Only a done hand-off, a new artifact or a commit is a real step: the same artifact listed again and a
+    reworded wait do not reset the count."""
+    from ttp import runcap
+    p = make(env)
+    tid = p.db.add_task("loops", "s", kind="work", tier="light", origin="user")
+    _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": "a", "artifacts": ["x"]})
+    _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": "b", "artifacts": ["x"]})
+    _ended_runs(p, tid, 2, handoff={"status": "waiting", "summary": "c"})
+    assert "max_task_runs 4" in runcap.check(p, p.config(), p.db.task(tid))
+    rows, _ = runcap.runs(p.db, tid)
+    assert len(runcap.since_step(p, p.db.task(tid), rows)[0]) == 3
+
+
 def test_a_capped_waiting_task_whose_probe_passed_tells_the_coordinator_once(env):
     from ttp import probewake, runcap
     p = make(env)

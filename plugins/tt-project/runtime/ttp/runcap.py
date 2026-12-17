@@ -11,6 +11,10 @@ batch or Slurm job, a planned window) is a step of one try, not a retry: it coun
 `chains.max_self_waits` (12) instead, so a task mid-gate is not blocked while a fix-and-recheck loop still
 ends; a spec-change wake that hands the wait back is also part of that try but is not a self-wait.
 The idle rule and the task's budget bound it too.
+The max_task_runs count restarts at the task's last real step (since_step: a commit, a done hand-off or a new
+artifact), so a wait filed after a step wakes its task even when older, unrelated runs filled the cap; the same
+approach failing max_task_runs times with no step since still holds it, and its run_cap event names the owner,
+the task's open deliverables and the last receipt.
 Progress is a hand-off of done or waiting, or a commit made inside the run (chaincap.code_commits).
 The task is blocked, and the coordinator gets one RUN_CAP_EVENT per requeue with a model-free summary:
 each run's tier, end, spend and what it handed off, and the last error. The coordinator decides (a new
@@ -24,7 +28,7 @@ import json
 import time
 from pathlib import Path
 
-from . import chaincap, probewake, routinedefault, unblock, waketier
+from . import chaincap, obligations, probewake, routinedefault, unblock, waketier
 from .db import load_result
 from .carry import ROLE as CARRY_ROLE
 from .dispatchguard import EXPLICIT_SOURCES, REQUEUED
@@ -108,14 +112,39 @@ def idle(p, task: dict, run: dict) -> bool:
             and committed(p, task, run) is False)
 
 
-def why(p, cfg: dict, task: dict, rows: list[dict]) -> str:
-    most, nidle, nself = limits(cfg)
+def _artifacts(run: dict) -> set[str]:
+    arts = handoff(run).get("artifacts")
+    return {str(a) for a in arts if a} if isinstance(arts, list) else set()
+
+
+def since_step(p, task: dict, rows: list[dict]) -> tuple[list[dict], dict | None]:
+    """`rows` after the task's last real step, and the run that made it (its last receipt; None when none did).
+    A step is a done hand-off, an artifact no earlier run listed, or a commit inside the run."""
+    seen: set[str] = set()
+    at = -1
+    for i, r in enumerate(rows):
+        arts = _artifacts(r)
+        if handoff(r).get("status") == "done" or arts - seen or committed(p, task, r) is True:
+            at = i
+        seen |= arts
+    return rows[at + 1:], (rows[at] if at >= 0 else None)
+
+
+def _tries(p, task: dict, rows: list[dict]) -> tuple[int, int, int]:
+    """(tries, waits, own waits) among `rows`: waits on the task's own checks, jobs or spec changes are no try."""
     own_waits = sum(1 for r in rows if self_wait(r))
     waits = own_waits + sum(1 for r in rows if spec_wait(p, task, r))
-    tries = len(rows) - waits
+    return len(rows) - waits, waits, own_waits
+
+
+def why(p, cfg: dict, task: dict, rows: list[dict]) -> str:
+    most, nidle, nself = limits(cfg)
+    tries, waits, own_waits = _tries(p, task, rows)
+    if most and tries >= most:
+        tries, waits, _ = _tries(p, task, since_step(p, task, rows)[0])   # git is read only for a task at the cap
     if most and tries >= most:
         also = f", not counting {waits} waits on its own checks, jobs or spec changes" if waits else ""
-        return (f"it already ran {tries} times since its last explicit requeue{also} "
+        return (f"it already ran {tries} times since its last real step or explicit requeue{also} "
                 f"(chains.max_task_runs {most})")
     if nself and own_waits >= nself:
         return (f"it handed off {own_waits} waits on its own checks or jobs since its last explicit requeue "
@@ -156,9 +185,15 @@ def check(p, cfg: dict, task: dict, reason: str = "") -> str:
     if not rows or not (reason := reason or why(p, cfg, task, rows)):
         return ""
     text = summary(task, rows)
+    keys = obligations.owned_open(db, task["id"])
+    last = since_step(p, task, rows)[1]
+    receipt = (f"run {last['id']}: {' '.join(str(handoff(last).get('summary') or 'no summary').split())[:LINE_CHARS]}"
+               if last else "none since its last requeue")
+    text += (f" Owner: the coordinator. Deliverables: {', '.join(keys) or 'none'}. Last receipt: {receipt}.")
     fp = f"{RUN_CAP_EVENT}:{task['id']}:{req}"
     # Routine default: the first cap only holds it and lists it in the next digest; the same task back wakes.
-    quiet = routinedefault.on(cfg) and not routinedefault.seen(db, RUN_CAP_EVENT, f"#{task['id']}")
+    quiet = (routinedefault.on(cfg) and not keys   # an owed deliverable is never held silently
+             and not routinedefault.seen(db, RUN_CAP_EVENT, f"#{task['id']}"))
     with db.tx():
         db.x("UPDATE tasks SET status='blocked', blocked_reason=?, updated=? WHERE id=? AND status='queued'",
              (f"run cap: {reason}"[:500], time.time(), task["id"]))
