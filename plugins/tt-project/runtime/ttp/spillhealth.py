@@ -197,6 +197,18 @@ def _told(db, fp: str, now: float) -> bool:
     return bool(db.q("SELECT 1 FROM events WHERE fingerprint=? AND ts>?", (fp, now - DEDUPE_S)))
 
 
+def _backoff_event(p, now: float, backs: set[str]) -> None:
+    """Hosts limiting connection starts are transient, never a config fault: one low event."""
+    if not backs:
+        return
+    with p.db.tx():
+        if not _told(p.db, "spill-health-backoff", now):
+            checkspill._event(p.db, now, "spill-health-backoff", "low",
+                              f"The spill hosts {', '.join(sorted(backs))} are backing off after "
+                              f"refused connection starts (the hosts limit them): transient, and their "
+                              f"starts are retried by themselves; they stay out of the spill pool until one is accepted.")
+
+
 def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None) -> list[str]:
     """Act on the shared results for project `p`'s `tg` (default: targets): hosts it took out (quarantined) or brought back."""
     now = time.time() if now is None else now
@@ -242,13 +254,7 @@ def apply(p, cfg: dict | None, now: float | None = None, tg: list | None = None)
                                       f"reached again.")
         rest = {h: r for h, r in failing.items() if h not in tun}
         backs = {h for h, r in failing.items() if SHIM_BACKOFF in r.get("why", "")}
-        if backs:   # the hosts limit connection starts: transient, never a config fault
-            with p.db.tx():
-                if not _told(p.db, "spill-health-backoff", now):
-                    checkspill._event(p.db, now, "spill-health-backoff", "low",
-                                      f"The spill hosts {', '.join(sorted(backs))} are backing off after "
-                                      f"refused connection starts (the hosts limit them): transient, and their "
-                                      f"starts are retried by themselves; they stay out of the spill pool until one is accepted.")
+        _backoff_event(p, now, backs)
         rest = {h: r for h, r in rest.items() if h not in backs}
         tun |= backs
         if len(rest) >= checkspill.CONFIG_FAULT_HOSTS and len(failing) == len(res):   # fewer: each its own host
