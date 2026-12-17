@@ -42,7 +42,7 @@ def measure(path: Path) -> tuple[int, int]:
     return blocks * 512, files
 
 
-def _entries(folder: Path) -> set[str] | None:
+def _names_in(folder: Path) -> set[str] | None:
     """A folder's entry names; None when it cannot be listed (such a folder is kept)."""
     try:
         return {x.name for x in os.scandir(folder)}
@@ -140,7 +140,7 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
         except OSError:
             pass
     groups = [(kind, kind, int(disk.get(NEWEST_KEY, KEEP_NEWEST)), float(disk.get(DAYS_KEY, KEEP_DAYS)),
-               [(_entries(f), f) for f in _subdirs(p.state / rel, pattern)]) for kind, rel, pattern in KINDS]
+               [(_names_in(f), f) for f in _subdirs(p.state / rel, pattern)]) for kind, rel, pattern in KINDS]
     for entry in disk.get(PRUNE_KEY) or []:
         pat = Path(entry.get("glob") or "!")
         matches = [] if pat.is_absolute() or ".." in pat.parts else [
@@ -148,7 +148,7 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
             and (rel := m.relative_to(p.state).parts) and rel[0] not in SKIP]
         groups.append(("declared", f"declared {entry.get('glob', '')}",
                        int(entry.get("keep_newest", KEEP_NEWEST)), float(entry.get("keep_days", KEEP_DAYS)),
-                       [(_entries(m), m) for m in matches]))
+                       [(_names_in(m), m) for m in matches]))
     prune, kinds = [], {}
     for kind, label, newest, days, items in groups:
         stats = kinds[label] = {"count": len(items), "prunable": 0, "bytes": 0, "kept": {}}
