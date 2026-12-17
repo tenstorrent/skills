@@ -27,13 +27,14 @@ def clock_s(cfg) -> float:
 
 
 def adopt(p, st: dict, now: float) -> bool:
-    """Make each open order's or promise's tasks that are still open its owners (obligations._attach): they
-    get the owner note and can file evidence and holds for its key. Returns whether a record changed."""
+    """Make each open order's tasks that are still open its owners (obligations._attach): they get the owner
+    note and can file evidence and holds for its key. A chat promise's tasks stay as they are. Returns whether
+    a record changed."""
     from .obligations import CLOSED, _attach, _open
     changed = False
     for o in st["items"].values():
         pr = o.get("promise") or {}
-        if pr and not pr.get("claim") and _open(o):
+        if pr.get("order") is not None and not pr.get("claim") and _open(o):
             tids = [t for t in pr.get("tasks") or [] if str(t) not in o["owners"]
                     and (row := p.db.task(int(t))) and row["status"] not in CLOSED]
             changed = bool(tids and _attach(p, o, tids, now, automatic=True)) or changed
@@ -42,7 +43,8 @@ def adopt(p, st: dict, now: float) -> bool:
 
 def start(o: dict) -> float | None:
     """When the clock of open order or promise `o` starts: an order's first owner run, a promise's record
-    time; None for a claim, an unstarted order or one with no owner to file evidence."""
+    time; None for a claim, an unstarted order or one with no owner to file evidence (mustact and the due
+    events cover those)."""
     pr = o.get("promise") or {}
     if not pr or pr.get("claim") or not o["owners"]:
         return None
@@ -58,11 +60,17 @@ def last_evidence(o: dict, since: float) -> tuple[float, str]:
                         *((own.get(f"{h}_end"), f"#{tid}'s {h} hold ended") for h in HOLDS)):
             if t is not None and float(t) > at:
                 at, what = float(t), text
+    for name, m in (o.get("milestones") or {}).items():
+        if (r := m.get("receipt")) and float(r["at"]) > at:
+            at, what = float(r["at"]), f"milestone {name}: {r.get('evidence') or 'receipt'}"
     return at, what
 
 
 def held(o: dict, cover: dict[str, tuple]) -> str | None:
-    """The first owner held by an open ask, a recorded outage or a model-free wait, as '#<id> (<hold>)'."""
+    """The first owner held by an open ask, a recorded outage or a model-free wait, as '#<id> (<hold>)';
+    'all finished' once every owner finished (the order's landing checks own that state)."""
+    if all((cover.get(t) or ("",))[0] == "finished" for t in o["owners"]):
+        return "all finished"
     for tid, own in sorted(o["owners"].items(), key=lambda kv: int(kv[0])):
         c = cover.get(tid)
         if c and c[0] in ("ask", "outage", "asleep"):
@@ -75,11 +83,15 @@ def held(o: dict, cover: dict[str, tuple]) -> str | None:
 def check(p, o: dict, cover: dict[str, tuple], now: float, cfg, raised: list[str]) -> bool:
     """Raise or end `o`'s stall episode. Returns whether `o` changed."""
     from .obligations import _must_act_data, _open, _raise, _retire, _order_line
-    since = start(o) if _open(o) else None
-    if since is None:
-        return False
-    at, what = last_evidence(o, float(since))
     stall = o.get("stall") or {}
+    since = start(o) if _open(o) else None
+    if since is None:   # closed, dropped or no clock: an episode still open ends with it
+        if stall.get("at") is None:
+            return False
+        o["stall"] = {"episode": stall["episode"], "at": None}
+        _retire(p.db, now, "closed", prefix=f"obligation:{o['id']}:stall:")
+        return True
+    at, what = last_evidence(o, float(since))
     fp = f"obligation:{o['id']}:stall:{stall.get('episode', 0)}"
     if stall.get("at") is not None and at > stall["at"]:
         o["stall"] = {"episode": stall["episode"], "at": None}
@@ -97,7 +109,8 @@ def check(p, o: dict, cover: dict[str, tuple], now: float, cfg, raised: list[str
             + f"\nNo evidence for {o['id']} in {(now - at) / 3600:.1f} h (last: {what}); owners {owners}. "
               f"Their other work does not count. Have an owner record what it made "
               f"(`ttp obligation progress {o['id']} \"<commit, file or URL>\"`), wake or start the task that "
-              f"produces it, or tell the user in that chat why it waits and until when.")
+              f"produces it, or tell the user in that chat why it waits and until when; never start around a "
+              f"hold, pause or spend cap.")
     if _raise(p.db, now, fp, KIND, text, ids[0], _must_act_data(o)):
         raised.append(fp)
     return True

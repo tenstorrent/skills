@@ -22,6 +22,9 @@ def test_a_started_order_with_no_evidence_raises_one_stall_while_its_owner_works
     from ttp import obligations as ob
     p, now, tid, oid, stalls, check = _started_order(env, monkeypatch)
     check(now + 600)
+    p.db.x("INSERT INTO runs(task, role, started, status) VALUES(?,?,?,?)",   # a long coordinator turn
+           (None, "coordinator", now + 700, "running"))
+    p.db.post("in", "urgent: how is it going?", chat="c1")   # left unanswered: an alert, not progress
     for h in (1, 1.5):   # other runs of the owner are not evidence for this key
         p.db.x("INSERT INTO runs(task, role, started, ended, status) VALUES(?,?,?,?,?)",
                (tid, "worker", now + h * 3600, now + h * 3600 + 60, "done"))
@@ -108,3 +111,28 @@ def test_the_deliverable_clock_follows_its_config_key_and_starts_no_thread(env, 
     ob.check(p, now + 600, cfg)
     ob.check(p, now + 1.2 * 3600, cfg)
     assert len(stalls()) == 1 and threading.active_count() == threads
+
+
+def test_a_closed_order_retires_its_open_stall_and_finished_owners_raise_none(env, monkeypatch):
+    from ttp import obligations as ob
+    p, now, tid, oid, stalls, check = _started_order(env, monkeypatch)
+    check(now + 600)
+    check(now + 2.5 * 3600)
+    assert [e["status"] for e in stalls()] == ["queued"]
+    ob.drop(p, oid, "no longer wanted", now=now + 2.6 * 3600)
+    check(now + 2.7 * 3600)
+    assert [e["status"] for e in stalls()] == ["handled"]
+    p2, now2, tid2, oid2, stalls2, check2 = _started_order(env, monkeypatch, text="ship the fix")
+    check2(now2 + 600)
+    p2.db.update_task(tid2, status="done")   # waits on its landing: order_landing_stuck owns that
+    check2(now2 + 3 * 3600)
+    assert [e for e in stalls2() if oid2 in e["fingerprint"]] == []
+
+
+def test_an_order_owner_on_a_recorded_outage_is_covered(env, monkeypatch):
+    from ttp import stalegates
+    p, now, tid, oid, stalls, check = _started_order(env, monkeypatch)
+    monkeypatch.setattr(stalegates, "outage_owners", lambda db, cfg, now: {str(tid): "box1"})
+    for h in (0.2, 2.5, 4):
+        check(now + h * 3600)
+    assert stalls() == []
