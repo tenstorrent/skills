@@ -58,12 +58,13 @@ def test_state_prune_keeps_the_newest_n_and_prunes_completed_beyond_it(env, tmp_
     from ttp import stateprune
     p = _sp_project(tmp_path)
     t = p.db.add_task("done", "s", status="done")
-    for rid, age in ((1, 40), (2, 30), (3, 20), (4, 16)):
+    for rid, age in ((1, 40), (2, 30), (3, 20)):
         _sp_run(p, rid, t, age_d=age)
+    _sp_run(p, 4, t, age_d=10)                    # beyond keep_newest, within keep_days: kept
     _sp_run(p, 5, t, age_d=2)
-    got = stateprune.plan(p, {**_SP_DISK, "state_keep_newest": 2})
+    got = stateprune.plan(p, {**_SP_DISK, "state_keep_newest": 1})
     assert [r["path"] for r in got["prune"]] == [str(p.runs / "1"), str(p.runs / "2"), str(p.runs / "3")]
-    assert got["kinds"]["runs"]["kept"] == {"within keep_newest": 2}   # the newest two: ids 5 and 4
+    assert got["kinds"]["runs"]["kept"] == {"within keep_newest": 1, "newer than keep_days": 1}
 
 
 def test_a_declared_prune_path_follows_its_own_rules_and_stays_off_forbidden_folders(env, tmp_path):
@@ -105,6 +106,32 @@ def test_a_dry_run_changes_nothing_and_reports_bytes_then_a_real_prune_stubs_and
     assert json.loads((d / "result.json").read_text())["status"] == "done"   # the kept stub
     lines = (p.state / "state-prune.jsonl").read_text().strip().splitlines()
     assert len(lines) == 1 and set(json.loads(lines[0])) >= {"ts", "path", "bytes", "files", "reason"}
+
+
+def test_a_folder_a_queued_job_or_open_task_names_is_kept(env, tmp_path):
+    from ttp import stateprune
+    p = _sp_project(tmp_path)
+    t = p.db.add_task("done", "s", status="done")
+    _sp_run(p, 21, t, age_d=25)                     # a queued job's run: kept
+    q = p.state / "detach-queue"
+    q.mkdir(parents=True)
+    (q / "21-soak.json").write_text("{}")
+    _sp_run(p, 22, t, age_d=25)                      # named by an open task's probe: kept
+    p.db.add_task("open", "s", status="queued")
+    p.db.x("UPDATE tasks SET result=? WHERE id=(SELECT MAX(id) FROM tasks)",
+           (json.dumps({"retry_when": f"ttp checks --result {p.runs / '22'}"}),))
+    r = p.state / "check-reports" / ("a" * 32)       # a receipt with checks running: kept
+    r.mkdir(parents=True)
+    (r / "checks.running").write_text("{}")
+    os.utime(r, (time.time() - 25 * 86400,) * 2)
+    p.db.add_task("open2", "s", status="queued")
+    p.db.x("UPDATE tasks SET result=? WHERE id=(SELECT MAX(id) FROM tasks)",
+           (json.dumps({"retry_when": "nothing"}),))
+    got = stateprune.plan(p, {"state_keep_newest": 0, "state_keep_days": 0})
+    assert got["prune"] == [], got["prune"]
+    kept = {k: got["kinds"][k]["kept"] for k in ("runs", "receipts")}
+    assert kept["runs"] == {"a job of it is queued": 1, "an open task names it": 1}, kept
+    assert kept["receipts"] == {"the checks are running": 1}, kept
 
 
 def test_the_cli_prunes_state_and_keeps_task_show_working(env, tmp_path, capsys):
