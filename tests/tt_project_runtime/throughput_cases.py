@@ -528,8 +528,9 @@ def test_throughput_names_the_gap_an_env_fault_batch_really_waited(env, tmp_path
     for c in (now - 4 * 3600 - 60, now - 4 * 3600 + 1000):   # approved before it, still waiting
         p.db.x("INSERT INTO push_queue(task, branch, head, target, created, updated) VALUES(?,?,?,?,?,?)",
                (code, "b", "h", "origin/br", c, now))
-    rep = throughput.measure(p.db, p.config(), now=now, gates={})
-    changes, kept = throughput.plan(p.db, p.config(), rep)
+    rep = throughput.review(p, p.config(), do_apply=True, gates={}, now=now)   # the entry the daemon uses
+    changes, kept = rep["changes"], rep["kept"]
+    assert not changes, changes   # an information lane: nothing is ever set
     k = next(k for k in kept if k["lane"] == "push_batch")
     assert "waited delivery.push_env_gap_s (60s)" in k["why"], k["why"]
 
