@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import stat
 import subprocess
 import sys
 from typing import Any
@@ -26,6 +27,29 @@ def _check_hidden(path: pathlib.Path, write_root: pathlib.Path) -> None:
         raise ContractError(f"forbidden read root is visible in the run workspace: {path}")
     for child in path.iterdir():
         _check_hidden(child, write_root)
+
+
+def _check_write_tree(write_root: pathlib.Path) -> None:
+    try:
+        try:
+            root_mode = write_root.lstat().st_mode
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(root_mode):
+            raise ContractError(f"paths.write_root must be a directory: {write_root}")
+
+        directories = [write_root]
+        while directories:
+            for path in directories.pop().iterdir():
+                mode = path.lstat().st_mode
+                if stat.S_ISDIR(mode):
+                    directories.append(path)
+                elif stat.S_ISLNK(mode):
+                    raise ContractError(f"symlink in restricted paths.write_root: {path}")
+                elif not stat.S_ISREG(mode):
+                    raise ContractError(f"non-regular file in restricted paths.write_root: {path}")
+    except OSError as exc:
+        raise ContractError(f"could not inspect restricted paths.write_root: {exc}") from exc
 
 
 def verify_run_isolation(contract: dict[str, Any], repo: pathlib.Path) -> None:
@@ -57,6 +81,7 @@ def verify_run_isolation(contract: dict[str, Any], repo: pathlib.Path) -> None:
         if path == write_root or write_root in path.parents:
             raise ContractError("forbidden roots must not be inside or equal to paths.write_root")
         _check_hidden(path, write_root)
+    _check_write_tree(write_root)
 
     # A normal checkout can still expose a deleted model through reachable Git history.
     literal = [f":(top,literal){root}" for root in forbidden]
