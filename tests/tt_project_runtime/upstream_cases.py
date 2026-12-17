@@ -1792,7 +1792,10 @@ def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_lab
                  "Diagnosis: a stuck memory training on one chip.", "Final answer: let me check.",
                  "Final answer: next week.", "Final diagnosis: seems to be the cache.",
                  "Final diagnosis: the cache, we think.", "Final answer: sounds good.",
-                 "Final diagnosis: the cache is stale. More to come."):
+                 "Final diagnosis: the cache is stale. More to come.",
+                 "Final diagnosis: the cache is stale. We will rerun to confirm.",
+                 "Final answer: the regression is in the new kernel. Not yet verified.",
+                 "Terminal reply: the request is accepted."):
         assert not ackwait.terminal(text), text
         assert not ackwait.packet_terminal([f"[1/2] {text}", "[2/2] More to come."]), text
     # the label decides before the status line rule, a later promise of other work does not reopen it, and a result

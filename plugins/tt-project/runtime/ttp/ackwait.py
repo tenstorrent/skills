@@ -106,15 +106,17 @@ _PLACEHOLDER_RE = re.compile(r"\b(?:tb[ad]|to be (?:determined|decided|confirmed
                              r"unclear|unknown|unresolved|undetermined|inconclusive|ongoing|wip|n/?a|open|no idea|"
                              r"not (?:yet )?(?:known|determined|found|sure|clear)|needs? more|hard to say|see below|"
                              r"possibl[ey]|could|suspect\w*|unconfirmed|theory|hypothes\w*|i think|we think|seems?|"
-                             r"appears?|don['’]t know)\b|\?|"
+                             r"appears?|don['’]t know|i believe|i guess|my guess|unverified|to be verified|too early|"
+                             r"accepted|assigned|being worked|the plan is)\b|\?|"
                              r"^\W*(?:ok(?:ay)?|thanks|thank you|got it)\W*$|"
                              r"^\W*(?:after|when|once|until|depends|assigned|(?:we )?needs? to|can(?:not|'t) tell)\b",
                              re.I)
 # the answer after a label states a finding ("the flicker is the recipe, not our port"), not just names something
 _FINDING_RE = re.compile(r"\b(?:is|are|was|were|not|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|caused by|due to|"
                          r"comes? from)\b", re.I)
-# a later sentence of a labelled reply that says the answer itself, or more, is still to come
-_ANSWER_RE = re.compile(r"\b(?:answer|diagnosis|root cause|results?|reply)\b", re.I)
+# a later sentence of a labelled reply that says the answer itself, its check ("A rerun will confirm it") or more
+# is still to come
+_ANSWER_RE = re.compile(r"\b(?:answer|diagnosis|root cause|results?|reply|confirm\w*|verif\w*)\b", re.I)
 _MORE_RE = re.compile(r"\b(?:more (?:to come|to follow|soon|later)|to follow)\b", re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
