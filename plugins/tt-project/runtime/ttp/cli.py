@@ -13488,6 +13488,29 @@ def _prune_after_setup() -> None:
         print(f"release prune skipped: {e}", file=sys.stderr)
 
 
+def _prune_state(p: Project, a) -> None:
+    """`ttp prune <name> --state`: the retention-bounded prune of finished run, precheck and
+    receipt folders under the project's state/ (stateprune.plan). Prints each kind's counts and
+    physically reclaimable bytes (st_blocks, never logical size) and why each kept class is kept;
+    --dry-run changes nothing, and each real deletion is logged to state/state-prune.jsonl."""
+    from . import stateprune
+    dry = bool(getattr(a, "dry_run", False))
+    got = stateprune.plan(p, p.config().get("disk", {}))
+    for label, k in got["kinds"].items():
+        kept = ", ".join(f"{n} {why}" for why, n in k["kept"].items()) or "none kept"
+        print(f"{label}: {k['count']} folder(s), {k['prunable']} prunable, "
+              f"{k['bytes'] / 1e9:.2f} GB (st_blocks); kept: {kept}")
+    rows = got["prune"]
+    print(f"{'would free' if dry else 'freeing'} {sum(k['bytes'] for k in got['kinds'].values()) / 1e9:.2f} GB "
+          f"in {len(rows)} folder(s) under {p.state}"
+          + ("; --dry-run: nothing was deleted" if dry else ""))
+    lines = stateprune.apply(p, rows, dry_run=dry)
+    for line in lines[:20]:
+        print("  " + line)
+    if len(lines) > 20:
+        print(f"  ... and {len(lines) - 20} more (each in {p.state / stateprune.MANIFEST})")
+
+
 def cmd_prune(a) -> None:
     """One sweep over finished tasks' worktrees and the worktrees workers left in finished runs'
     directories (state/runs/<id>/...), with the daemon's checks: clear build and cache
@@ -13524,6 +13547,8 @@ def cmd_prune(a) -> None:
             print(f"  tracked changes ({len(e.get('paths') or [])} file(s)): "
                   f"git apply {archive.task_dir(p, a.archived) / e['file']}  (on {str(m.get('head') or '?')[:12]})")
         return
+    if getattr(a, "state", False):
+        return _prune_state(p, a)
     dry = getattr(a, "dry_run", False)
     disk = p.config().get("disk", {})
     before = shutil.disk_usage(p.worktrees).free if p.worktrees.is_dir() else 0
@@ -18269,6 +18294,10 @@ def ttp_parser():
                                 "built alone so a script skips the slow ones; health then leaves out unacked upstream fixes")
         if name == "prune":
             s.add_argument("--dry-run", action="store_true", help="change nothing; list what a sweep would do")
+            s.add_argument("--state", action="store_true",
+                           help="instead: prune finished run, precheck and receipt folders under the "
+                                "project's state/ beyond the retention bounds (disk.state_keep_newest, "
+                                "disk.state_keep_days), keeping a stub of each pruned run")
             s.add_argument("--releases", action="store_true",
                            help="instead: remove old releases under ~/.tt-project/lib, keeping the current one, "
                                 "those a project, service or live process runs, newer ones, ones replaced less than "
