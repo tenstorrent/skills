@@ -11746,6 +11746,11 @@ def cmd_detach(a) -> None:
         die("--progress-file is for a local job: the daemon reads the file here")
     if progress_file is not None and not progress_file.strip():
         die("--progress-file needs the path of a log or heartbeat file the job writes")
+    for_keys = list(dict.fromkeys(k.strip() for k in (getattr(a, "for_keys", None) or []) if k.strip()))
+    if bad := [k for k in for_keys if not re.fullmatch(r"o\d+", k)]:
+        die(f"--for takes obligation keys such as o12, not {bad[0]!r}")
+    if for_keys and (a.check is not None or not a.command):
+        die("--for goes with the command that starts a job: name the obligation keys its results keep on time")
     from . import spendcap
     spend_opts = (getattr(a, "spend_cmd", None), getattr(a, "spend_cap", None), getattr(a, "spend_every", None))
     if any(x is not None for x in spend_opts) and (a.remote or a.check is not None):
@@ -11887,6 +11892,7 @@ def cmd_detach(a) -> None:
                  **({"remote": remote} if remote else {}),
                  **({"locks": job_locks} if job_locks else {}),
                  **({"results": results, "cwd": os.getcwd()} if results else {}),
+                 **({"for": for_keys} if for_keys else {}),
                  **({"progress_file": os.path.abspath(progress_file)} if progress_file else {}),
                  **({"spend": spendcap.entry(*spend_opts)} if spend_opts[0] is not None else {}),
                  **({"idle_ok": jobuse.declared({"idle_ok": idle_ok})} if idle_ok is not None else {}),
@@ -11905,6 +11911,8 @@ def cmd_detach(a) -> None:
              if spend_opts[0] is not None else "")
           + (f"results: each new file matching {results} under {os.getcwd()} counts as a result report\n"
              if results else _results_reminder(state))
+          + (f"for: {'/'.join(for_keys)} (its results keep those obligations' clocks running)\n"
+             if for_keys else "")
           + (f"progress file: {os.path.abspath(progress_file)} (a recent write to it counts as the job's progress)\n"
              if progress_file else "")
           + (f"idle by design: {jobuse.declared({'idle_ok': idle_ok})} (no under-use alarm while it says so)\n"
@@ -12553,7 +12561,8 @@ def _start_options(a) -> None:
              "--step": str, "--retry": int, "--retry-rc": str, "--retry-delay": float,
              **({"--dir": str} if a.remote else {"--remote-host": str, "--remote-pid": str, "--remote-marker": str,
                                                   "--idle-ok": str,
-                                                  "--results": str, "--progress-file": str, "--spend-cmd": str, "--spend-cap": float,
+                                                  "--results": str, "--for": list, "--progress-file": str,
+                                                  "--spend-cmd": str, "--spend-cap": float,
                                                   "--spend-every": int})}
     while words and words[0].startswith("-") and words[0] != "--":
         w = words.pop(0)
@@ -12571,7 +12580,8 @@ def _start_options(a) -> None:
                 die(f"{key} needs a value")
             val = words.pop(0)
         if kind is list:   # repeatable
-            a.lock = [*(getattr(a, "lock", None) or []), val]
+            name = "for_keys" if key == "--for" else "lock"
+            setattr(a, name, [*(getattr(a, name, None) or []), val])
             continue
         try:
             setattr(a, key[2:].replace("-", "_"), kind(val))
@@ -19528,6 +19538,9 @@ def ttp_parser():
                    help="a log or heartbeat file the job writes itself (not stdout), relative to its working dir: "
                    "a recent write to it counts as progress, so a healthy job with an empty stdout log is not "
                    "called stalled")
+    s.add_argument("--for", dest="for_keys", action="append", metavar="KEY",
+                   help="obligation key(s) (`ttp obligation list`) this job's results keep on time, repeatable: "
+                        "an owner of several open deliverables keeps only the ones its job or wait names")
     s.add_argument("--set", metavar="NAME",
                    help="with --progress-file and no command: set the progress file of this running job of the "
                    "calling task, without restarting it (a relative path is read from the current dir); refused "

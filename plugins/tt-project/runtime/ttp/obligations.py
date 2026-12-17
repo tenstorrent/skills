@@ -972,9 +972,9 @@ def _max_sleep_s(cfg) -> float:
         return DEFER_MAX_DAYS * 86400
 
 
-def _asleep_until(db, t, now: float, max_s: float, gates: dict) -> tuple[str, float | None] | None:
-    """(what it sleeps on, its known wake or None) for an owner asleep by design on a model-free wake with a
-    recorded reason, else None (module doc)."""
+def _asleep_until(db, t, now: float, max_s: float, gates: dict) -> tuple[str, float | None, str | None] | None:
+    """(what it sleeps on, its known wake or None, the texts its wait names) for an owner asleep by
+    design on a model-free wake with a recorded reason, else None (module doc)."""
     from . import detach, ends
     from .db import deferral, load_result
     from .sweepskip import _dead_refs
@@ -994,12 +994,12 @@ def _asleep_until(db, t, now: float, max_s: float, gates: dict) -> tuple[str, fl
             return None
         if now - since >= max_s or _dead_refs(db, t, probe):
             return None
-        return f"retry_when `{probe.strip()[:120]}`", None
+        return f"retry_when `{probe.strip()[:120]}`", None, f"{probe} {prev.get('waiting_for') or ''} {t['blocked_reason'] or ''}"
     d = deferral(t)
     if not (d.get("why") or t["blocked_reason"]):
         return None
     if d.get("after") is not None and d["after"] > now:
-        return "start_after", d["after"]
+        return "start_after", d["after"], f"{d.get('why') or ''} {t['blocked_reason'] or ''}"
     when = d.get("when")
     if not when or detach.CHECK_RE.search(when) or now - float(d.get("since") or t["created"]) >= max_s \
             or _dead_refs(db, t, when):
@@ -1007,15 +1007,64 @@ def _asleep_until(db, t, now: float, max_s: float, gates: dict) -> tuple[str, fl
     got = gates.get(str(t["id"])) or {}
     if got.get("when") == when and got.get("rc") not in ends.NOT_YET_RCS:
         return None   # broken, or it passed and the task starts
-    return f"start_when `{when.strip()[:120]}`", None
+    return f"start_when `{when.strip()[:120]}`", None, f"{d.get('why') or ''} {t['blocked_reason'] or ''} {when}"
+
+
+def _covers_o(o: dict, tid: str, delivs: dict[str, list[str]], names) -> bool:
+    """Whether one owner's live job or asleep-on wait covers obligation `o`: an owner of exactly one
+    open deliverable keeps today's task-wide cover, one of several only a job or wait whose own `names`
+    include this deliverable (`ttp detach --for`, or the wait's retry_when/waiting_for/why/start_when)."""
+    return len(delivs.get(tid, ())) <= 1 or o["id"] in names
+
+
+def _wait_named(cover: dict[str, tuple]) -> dict[str, set[str]]:
+    """Per asleep owner, the obligation keys its wait names (a waiting hand-off's retry_when and
+    waiting_for, a deferral's why and start_when)."""
+    return {t: {f"o{int(k)}" for k in SPEC_KEY.findall(c[3] or "")} for t, c in cover.items() if c[0] == "asleep"}
+
+
+def _cover_slice(o: dict, cover: dict[str, tuple], delivs: dict[str, list[str]], waits: dict[str, set[str]]
+                 ) -> dict[str, tuple]:
+    """The cover entries that apply to obligation `o`: a hold (an open ask, a recorded machine hold,
+    a finished owner) covers every deliverable; an asleep owner covers only one its wait names, once
+    it owns several."""
+    return {t: c for t, c in cover.items() if c[0] != "asleep" or _covers_o(o, t, delivs, waits.get(t, ()))}
+
+
+def _cover_state(db, obs, now: float, cfg=None, live: dict[str, list[dict]] | None = None):
+    """(owner cover, each owner's open deliverables, the keys each owner's waits name) for the
+    per-deliverable cover: check() and lines() share it, and the orders and promises clock reuses
+    the same rule through _covers_o."""
+    obs = [o for o in obs if _open(o) and not o.get("promise")]   # orders and promises have no owner clock yet
+    cover = _owner_cover(db, obs, now, cfg, set((live or {}).keys()))
+    delivs: dict[str, list[str]] = {}
+    for o in obs:
+        for t, own in o["owners"].items():
+            if not own.get("receipt"):   # a part its owner already delivered is no deliverable of it
+                delivs.setdefault(t, []).append(o["id"])
+    return cover, delivs, _wait_named(cover)
+
+
+def _serving(o: dict, late: list[str], delivs: dict[str, list[str]], waits: dict[str, set[str]],
+             live: dict[str, list[dict]] | None) -> dict[str, list[str]]:
+    """Per late owner of several deliverables whose live job or asleep-on wait names none of this one,
+    the sibling keys it does name: what the overdue text points at beside the `--for` fix. An owner
+    with one open deliverable, no job and no wait, or whose job or wait names this one gets no entry."""
+    out = {}
+    for t in late:
+        jobs = (live or {}).get(t) or []
+        names = set(waits.get(t, ())).union(*(j.get("for") or () for j in jobs))
+        if len(delivs.get(t, ())) > 1 and (jobs or t in waits) and o["id"] not in names:
+            out[t] = [k for k in sorted(names) if k in delivs[t]]
+    return out
 
 
 def _owner_cover(db, obs, now: float | None = None, cfg=None, jobs=()) -> dict[str, tuple]:
     """Per owner task id of these obligations that cannot act now: ("finished", its status, or "gone" for
     a task that no longer exists), ("ask", the id of the open user ask it is blocked on: a hold anchored
     on it, or an open ask naming it as #<id> while it is blocked or waiting), or ("asleep", what it sleeps
-    on, its known wake or None) (_asleep_until; never an owner in `jobs`, those with a live job). Database reads
-    only."""
+    on, its known wake or None, the texts its wait names) (_asleep_until; never an owner in `jobs`,
+    those with a live job). Database reads only."""
     from . import startgate, waits
     ids = sorted({int(t) for o in obs for t in o["owners"]})
     if not ids:
@@ -1223,9 +1272,9 @@ def _result_file(job: dict, now: float) -> tuple[float, str] | None:
     return best
 
 
-def _job_results(p, st: dict, now: float, live: dict[str, list[dict]] | None = None) -> dict[str, dict]:
-    """Per owner of an open obligation (task id), the latest result a `ttp detach` job of one of its own
-    runs made on this boot within CLOCK_S, while that job still runs: a `result` report (progress.py;
+def _job_results(p, st: dict, now: float, live: dict[str, list[dict]] | None = None) -> dict[str, dict[str, dict]]:
+    """Per owner of an open obligation (task id) and per job, the latest result a `ttp detach` job of one
+    of its own runs made on this boot within CLOCK_S, while that job still runs: a `result` report (progress.py;
     progress._alive reads detach.state: a job that wrote its .rc or is gone does not), or a new file
     matching the results glob the job declared (`ttp detach --results`, _result_file; `live` is
     _live_jobs). A pid or a growing log alone never counts. check reads it before its transaction: it
@@ -1235,11 +1284,13 @@ def _job_results(p, st: dict, now: float, live: dict[str, list[dict]] | None = N
         return {}
     from . import progress
     from .runner import same_boot
-    out: dict[str, dict] = {}
+    out: dict[str, dict[str, dict]] = {}
+    names = {j["rc"]: j.get("for") or [] for js in (live or {}).values() for j in js}   # the keys each job names
     for tid, jobs in (live or {}).items():
         for j in jobs:
-            if (hit := _result_file(j, now)) and (tid not in out or hit[0] > out[tid]["ts"]):
-                out[tid] = {"ts": hit[0], "job": j["rc"], "task": tid, "reason": f"new result file {hit[1]}"}
+            if hit := _result_file(j, now):
+                out.setdefault(tid, {})[j["rc"]] = {"ts": hit[0], "job": j["rc"], "task": tid, "for": names[j["rc"]],
+                                                    "reason": f"new result file {hit[1]}"}
     recs = [r for r in progress.entries(p.state)
             if r["kind"] == "result" and r.get("job") and str(r.get("task") or "") in owners
             and 0 <= now - progress._ts(r, 0.0) < CLOCK_S and same_boot(r.get("boot"))]
@@ -1247,29 +1298,31 @@ def _job_results(p, st: dict, now: float, live: dict[str, list[dict]] | None = N
         return out
     status, runs = _owner_runs(p, owners)
     alive: dict[str, bool] = {}
-    seen: set[str] = set()
+    seen: set[tuple] = set()
     for r in sorted(recs, key=lambda x: progress._ts(x, 0.0), reverse=True):
         tid, run = str(r["task"]), runs.get(str(r.get("run") or ""))
-        if tid in seen or status.get(tid, "gone") in CLOSED + ("gone",) or not run or str(run["task"]) != tid \
+        if (tid, r.get("job")) in seen or status.get(tid, "gone") in CLOSED + ("gone",) or not run or str(run["task"]) != tid \
                 or Path(r["job"]).parent.resolve() != Path(run["dir"]).resolve():   # a job its own run started
             continue
         if r["job"] not in alive:
             alive[r["job"]] = progress._alive(r)
         if alive[r["job"]]:
-            seen.add(tid)
-            if tid not in out or progress._ts(r, 0.0) > float(out[tid]["ts"]):
-                out[tid] = r
+            seen.add((tid, r["job"]))
+            if progress._ts(r, 0.0) > float(out.get(tid, {}).get(r["job"], {}).get("ts", 0)):
+                out.setdefault(tid, {})[r["job"]] = {**r, "for": names.get(r["job"], [])}
     return out
 
 
-def _job_progress(o: dict, jobs: dict[str, dict]) -> tuple[set[str], bool]:
-    """The owners of o a live job's result (_job_results) keeps on time, each recorded on its owner as
+def _job_progress(o: dict, jobs: dict[str, dict[str, dict]], delivs: dict[str, list[str]]) -> tuple[set[str], bool]:
+    """The owners of o a live job's result (_job_results; of an owner of several deliverables, a job
+    naming o) keeps on time, each recorded on its owner as
     `job` ({"at", "text"}, dropped once no live job's result is fresh); and whether a record changed. The
     clock itself is not reset: once the job ends or goes quiet for CLOCK_S, the owner is late again from
     its own last progress."""
     kept, changed = set(), False
     for tid, own in o["owners"].items():
-        r = jobs.get(tid)
+        r = max((x for x in jobs.get(tid, {}).values() if _covers_o(o, tid, delivs, x["for"])),
+                key=lambda x: float(x["ts"]), default=None)
         if not r or float(r["ts"]) < float(own["since"]):
             if own.pop("job", None) is not None:
                 changed = True
@@ -1295,7 +1348,8 @@ def _quiet_job(o: dict, tid: str, j: dict) -> str:
 
 
 def anomaly_text(o: dict, late: list[tuple[str, float]], status: dict[str, str],
-                 live: dict[str, list[dict]] | None = None, candidates: list[dict] | None = None) -> str:
+                 live: dict[str, list[dict]] | None = None, candidates: list[dict] | None = None,
+                 serving: dict[str, list[str]] | None = None) -> str:
     parts = []
     for tid, age in late:
         if not tid and o["owners"]:
@@ -1315,8 +1369,12 @@ def anomaly_text(o: dict, late: list[tuple[str, float]], status: dict[str, str],
             continue
         st = status.get(tid, "gone")
         tail = " without a receipt" if st in CLOSED or st == "gone" else ""
+        sib = (serving or {}).get(tid)
         parts.append(f"#{tid} ({st}{tail}) has no durable progress for {age / 3600:.1f} h"
-                     + "".join(f"; {_quiet_job(o, tid, j)}" for j in (live or {}).get(tid, [])))
+                     + "".join(f"; {_quiet_job(o, tid, j)}" for j in (live or {}).get(tid, []))
+                     + (f"; its job or wait serves {', '.join(sib) or 'one of its other deliverables'}, not"
+                        f" this one: start its job with `ttp detach --for {o['id']}` or name {o['id']} in its wait"
+                        if sib is not None else ""))
     return (f"Obligation {o['id']} is still owed to the user: {o['text']}\n- " + "\n- ".join(parts)
             + f"\nGet it moving: attach or start the owner that produces it (`ttp obligation attach`), or "
               f"have the owner record progress or its receipt.")
@@ -1457,9 +1515,9 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
         changed = bool(_attach_carriers(p, st, now))   # a chain carrying an owner's work on owns it too
         changed = delivstall.adopt(p, st, now) or changed
         clocked = {k: o for k, o in st["items"].items() if _open(o) and (not o.get("promise") or delivstall.start(o))}
-        cover = _owner_cover(db, list(clocked.values()), now, cfg, set(live))
+        cover, delivs, waits = _cover_state(db, clocked.values(), now, cfg, live)
         from .stalegates import outage_owners
-        cover |= {t: ("outage", m) for t, m in outage_owners(db, cfg, now).items() if t not in cover}
+        outages = outage_owners(db, cfg, now)
         for o in st["items"].values():
             if (ev := _delivered_change(db, o)) is not None:   # a reply delivered it and its last owner finished
                 _close_order(db, o, now, ev)
@@ -1467,13 +1525,15 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
                 continue
             changed = _check_milestones(p, o, now, raised) or changed
             changed = _check_promise(p, o, st, now, raised) or changed
-            kept, job_changed = _job_progress(o, jobs)
+            kept, job_changed = _job_progress(o, jobs, delivs)
             changed = job_changed or changed
+            cov = _cover_slice(o, cover, delivs, waits)
+            cov |= {t: ("outage", m) for t, m in outages.items() if t not in cov}   # a hold covers every deliverable
             if o["id"] in clocked:
-                changed = _ask_clocks(o, cover, now) | _ask_clocks(o, cover, now, "outage") | changed   # both run
-                changed = _sleep_clocks(o, cover, now) or changed
-            changed = delivstall.check(p, o, cover, now, cfg, raised) or changed
-            late = [x for x in overdue(o, now, cover) if x[0] not in kept]   # a live job of its own still producing
+                changed = _ask_clocks(o, cov, now) | _ask_clocks(o, cov, now, "outage") | changed   # both run
+                changed = _sleep_clocks(o, cov, now) or changed
+            changed = delivstall.check(p, o, cov, now, cfg, raised) or changed
+            late = [x for x in overdue(o, now, cov) if x[0] not in kept]   # a live job of its own still producing
             late_ids = [t for t, _ in late]
             covered = [t for t in o.get("covered") or [] if t in late_ids]   # an owner back on time leaves it
             if not late:
@@ -1497,7 +1557,9 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
             ids = [int(t) for t, _ in late if t] or [int(t) for t in sorted(o["owners"], key=int)]   # no live owner: all of them
             status = {str(t["id"]): t["status"] for t in
                       db.q(f"SELECT id, status FROM tasks WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
-            text = anomaly_text(o, late, status, live, _candidates(db, o) if "" in late_ids and o["owners"] else None)
+            text = anomaly_text(o, late, status, live,
+                               _candidates(db, o) if "" in late_ids and o["owners"] else None,
+                               _serving(o, late_ids, delivs, waits, live))
             _raise(db, now, fp, OVERDUE_KIND, text, ids[0] if ids else None, _must_act_data(o))
             raised.append(fp)
         if changed:
@@ -1510,8 +1572,7 @@ def lines(db, now: float | None = None, where=None, open_only: bool = False) -> 
     now = time.time() if now is None else now
     out = []
     obs = items(db)
-    cover = _owner_cover(db, [o for o in obs if _open(o) and not o.get("promise")], now,
-                         where if isinstance(where, dict) else None)
+    cover, delivs, waits = _cover_state(db, obs, now, where if isinstance(where, dict) else None)
     for o in obs:
         if open_only and (o["receipt"] or o.get("dropped")):
             continue
@@ -1530,9 +1591,10 @@ def lines(db, now: float | None = None, where=None, open_only: bool = False) -> 
             if pr.get("order") is not None and not pr.get("started"):
                 state += f"; not started (start by {timefmt.long(pr['start_by'], where)})"
         else:
-            late = {t for t, _ in overdue(o, now, cover)
+            cov = _cover_slice(o, cover, delivs, waits)
+            late = {t for t, _ in overdue(o, now, cov)
                     if not (o["owners"].get(t) or {}).get("job") or now - o["owners"][t]["job"]["at"] >= CLOCK_S}
-            owners = ", ".join(_owner_state(t, w, cover.get(t), late, now)
+            owners = ", ".join(_owner_state(t, w, cov.get(t), late, now)
                                for t, w in sorted(o["owners"].items(), key=lambda kv: int(kv[0])))
             state = "owed; " + (f"owners: {owners}" + ("; no live owner left OVERDUE" if "" in late else "")
                                 if owners else "no owner attached" + (" OVERDUE" if late else ""))
