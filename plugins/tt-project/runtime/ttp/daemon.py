@@ -5045,7 +5045,9 @@ class Daemon:
         (cli.CHECKS_SLOT_CANCEL) names the waiter by pid and start time and why, and only that process
         honours it, only while it waits (for its lane, a slot, its test slots while parked on its lane, or
         a run it follows): it leaves the queue and frees its lane; checks that hold a slot already run on
-        to their end. Runs started within REAP_CHECKS_WINDOW_S only."""
+        to their end, except a live task's earlier run's once the task moved to a newer run and a head
+        that run no longer checks (_checks_head_moved): its next run cannot adopt their result, so they
+        are stopped and its test workers freed. Runs started within REAP_CHECKS_WINDOW_S only."""
         now = time.time()
         if now - getattr(self, "_reaped_checks", 0.0) < every_s:
             return
@@ -5059,6 +5061,24 @@ class Daemon:
                              (now - REAP_CHECKS_WINDOW_S, *ended)) + self._moved_checks(now):
             run_dir = self._run_dir(r)
             if (info := jobstop.waiting_checks(run_dir)) is None:
+                # Checks that already run their commands hold the checks slot and test workers: a live
+                # task's earlier run left them (bounce, fallback, restart, hand-off; _moved_checks); its
+                # next run waits behind them, so they go only while they still serve that next run.
+                if not r.get("newer") or (info := jobstop.running_checks(run_dir)) is None:
+                    continue
+                if self._checks_still_wanted(run_dir, info):
+                    continue
+                why = self._checks_head_moved(run_dir, info)
+                if not why:
+                    continue   # the same head still: the task's next run adopts their result
+                if no := jobstop.checks_refused(self.p, run_dir, r["task"]):
+                    continue   # their group holds a process this may not signal
+                try:
+                    jobstop.end_checks(self.p, run_dir, why, r["task"])
+                except OSError as e:
+                    log(self.p, f"run {r['id']}: running checks not stopped ({why}): {e}")
+                    continue
+                log(self.p, f"run {r['id']}: stopped its checks (pid {info['pid']}) that its task moved past: {why}")
                 continue
             if r.get("newer") and self._checks_still_wanted(run_dir, info):
                 continue
@@ -5115,6 +5135,22 @@ class Daemon:
         if any(x.get("follows") in mine and x.get("alive") is not False and not x.get("outcome") for x in recs):
             return "another run follows them"
         return ""
+
+    def _checks_head_moved(self, run_dir: Path, info: dict) -> str:
+        """Why the ended run's running checks (checks.pid `info`) check a head its task no longer holds, or
+        "": their worktree still sits at their recorded head, so the task's next run checks the same tree
+        and adopts their result, and they are kept."""
+        head, tree = str(info.get("head") or ""), info.get("worktree")
+        if not head:
+            return ""
+        try:
+            tip = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True,
+                                 text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        if tip.returncode != 0:
+            return "the tree they check is gone"
+        return "" if tip.stdout.strip() == head else f"their head {head[:12]} is no longer the tree's"
 
     def reap_runs(self) -> None:
         up = self._awake.tick()

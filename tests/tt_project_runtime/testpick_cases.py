@@ -1196,12 +1196,22 @@ def test_a_full_run_on_a_tree_with_only_a_narrow_pass_runs_the_checks(env, tmp_p
 def test_a_narrow_run_never_joins_the_queue_a_full_run_of_the_task_waits_in(env, tmp_path, monkeypatch):
     cli, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {"tests/t.py": "def test_t():\n    pass\n"}, False)
     p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
-    joined = []
-    monkeypatch.setattr(cli, "_checks_join_register", lambda *args: joined.append(args))
+    monkeypatch.setenv("TTP_TASK", "7")   # a record needs the run's task
+    from ttp import checkjoin
+    recs = []
+    real = cli._checks_join_register
+
+    def register(*a, **k):
+        me = real(*a, **k)
+        if me is not None:
+            recs.append(checkjoin.read(me))
+        return me
+
+    monkeypatch.setattr(cli, "_checks_join_register", register)
     cli.main(["checks", "--tests", "tests/t.py"])
-    assert joined == []   # a waiting full run on an older head is not replaced by it
+    assert len(recs) == 1 and not recs[0].get("lane"), "a narrow run records no lane of the full runs"
     cli.main(["checks"])
-    assert len(joined) == 1
+    assert len(recs) == 2 and recs[1].get("lane"), recs
 
 
 def test_a_narrow_run_that_ends_without_a_verdict_leaves_the_full_pass_record_alone(env, tmp_path, monkeypatch, capsys):

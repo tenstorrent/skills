@@ -183,3 +183,55 @@ def test_no_remote_check_starts_on_a_host_taken_off_the_spill_list(env, tmp_path
     assert "no longer one of the project's spill hosts" in checkspill.off_list(str(p.base), "spill-b")
     monkeypatch.setattr(remotecheck, "_git", lambda *a: pytest.fail("checked out a commit for a host off the list"))
     assert remotecheck.main(["--host", "spill-b", "--spill", str(p.base), "--", "make t"]) == remotecheck.FAULT_RC
+
+
+def _id_run(p, tid):
+    """A run of task tid whose folder is named by its id (as `ttp checks --cancel <id>` resolves it) with
+    live detached checks (a sleeping group leader, TTP_TASK tid)."""
+    from ttp.runner import proc_start
+    d = p.runs / "checks-narrow"
+    d.mkdir(parents=True, exist_ok=True)
+    p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
+           (tid, "worker", "fake", time.time(), "running", str(d)))
+    rid = p.db.one("SELECT id FROM runs WHERE dir=?", (str(d),))["id"]
+    proc = subprocess.Popen(["sleep", "300"], start_new_session=True,
+                            env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)})
+    (d / "checks.pid").write_text(json.dumps({"pid": proc.pid, "started": proc_start(proc.pid),
+                                              "ts": time.time()}))
+    out = p.runs / str(rid)
+    d.rename(out)
+    p.db.x("UPDATE runs SET dir=? WHERE id=?", (str(out), rid))
+    return out, proc
+
+
+def test_the_live_coordinator_cancels_an_open_task_s_running_checks_after_an_audit_why(env, tmp_path):
+    """`ttp checks --cancel` from the live coordinator, after `ttp audit why`, stops the checks of an
+    open task (queued: its run bounced and left them running) that hold the test-worker budget: the
+    refusal 'its task #<id> is queued' no longer turns the coordinator away."""
+    from ttp import jobstop
+    p = make(env)
+    tid = p.db.add_task("narrow the search", "s", kind="code", tier="light", origin="user")
+    p.db.update_task(tid, status="queued")   # its run bounced to a newer one: the task stays open
+    d, proc = _id_run(p, tid)
+    coord = _coord_run(p, "coord-live", why="the checks hold every test worker against the task's next run")
+    try:
+        env = {"TTP_TASK": "", "TTP_ROLE": "coordinator", "TTP_PROJECT": str(p.base),
+               "TTP_RUN_ID": str(coord), "TTP_RUN_DIR": str(p.runs / "coord-live")}
+        r = _ttp_run(p, "checks", "--cancel", d.name, "--why", "frees the test workers for the task's next run",
+                     env=env)
+        assert r.returncode == 0 and "stopped the detached checks" in r.stdout, (r.stdout, r.stderr)
+        assert proc.wait(timeout=10) == -signal.SIGTERM, "the checks kept the test workers"
+        ev = p.db.one("SELECT text FROM events WHERE kind=? AND task=?", (jobstop.EVENT, tid))
+        assert ev and "stopped by the coordinator" in ev["text"], ev
+        # without the audit intent the old refusal stands
+        d2, proc2 = _id_run(p, tid)
+        try:
+            bare = _coord_run(p, "coord-bare", why="")
+            r = _ttp_run(p, "checks", "--cancel", d2.name, "--why", "stale",
+                         env={"TTP_PROJECT": str(p.base), "TTP_RUN_ID": str(bare)})
+            assert r.returncode == 3 and "refused" in r.stderr and "is queued" in r.stderr, (r.stdout, r.stderr)
+            assert proc2.poll() is None
+        finally:
+            _stop_checks_group(proc2)
+    finally:
+        _stop_checks_group(proc)

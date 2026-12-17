@@ -5431,8 +5431,9 @@ def _cmd_checks(a) -> None:
         slot = None
         light = bool(todo) and checklane.all_light(todo, cfg, mine + [h for _, h in held] if getattr(a, "light", False) else ())
         # The task's same checks queued twice run one suite; a newer head's supersede an older waiter (checkjoin).
-        if todo and not hit and not light and not getattr(a, "release", False) and not getattr(a, "tests", None):
-            join_rec = _checks_join_register(p, str(top), head, todo, purpose, pre_env, Path(run_dir), arrived)
+        if todo and not hit and not light and not getattr(a, "release", False):
+            join_rec = _checks_join_register(p, str(top), head, todo, purpose, pre_env, Path(run_dir), arrived,
+                                             narrow=bool(getattr(a, "tests", None)))
             arrived = _checks_replace(p, join_rec, out, arrived)
         while todo and not hit:
             try:
@@ -6613,10 +6614,11 @@ def _checks_cancelled(run_dir: Path) -> str:
 
 
 def _checks_join_register(p: Project | None, top: str, head: str, todo: list, purpose: str, env: dict,
-                          run_dir: Path, arrived: float) -> Path | None:
-    """This run's checkjoin record, for a task's full checks, keyed on `head`'s tree (any task's same checks
-    on it join one run); None without a project, task or tree, or when it cannot be written (the checks
-    then queue as before)."""
+                          run_dir: Path, arrived: float, narrow: bool = False) -> Path | None:
+    """This run's checkjoin record, keyed on `head`'s tree (any task's same checks on it join one run);
+    None without a project, task or tree, or when it cannot be written (the checks then queue as before).
+    A narrow run (`--tests`) records no lane: it joins only another run of the same key, never another
+    task's checks of the same repository, and never replaces or displaces a waiting or running record."""
     from . import checkjoin, testslots
     task = os.environ.get("TTP_TASK") or ""
     if not p or not task.isdigit() or not head:
@@ -6639,7 +6641,8 @@ def _checks_join_register(p: Project | None, top: str, head: str, todo: list, pu
         return checkjoin.register(p.state, task=task, head=head, commit_ts=commit_ts,
                                   key=checkjoin.key(repo, tree, cmds, purpose, envs),
                                   group=checkjoin.group(task, repo, cmds, purpose, envs),
-                                  run=run_dir.name, arrived=arrived, lane=checkjoin.lane(task, repo, purpose))
+                                  run=run_dir.name, arrived=arrived,
+                                  lane="" if narrow else checkjoin.lane(task, repo, purpose))
     except OSError:
         return None
 
@@ -12205,7 +12208,7 @@ def _detach_stop_checks(rc: Path, given: str | None, cmd: str = "ttp detach --st
     0 once stopped or when they no longer run, 1 when they still run, 2 outside a tt-project run or
     precheck, 3 when refused (`cmd`, the command the caller ran, starts each refusal and is named in the
     receipt). A sandboxed caller queues the stop for the daemon."""
-    from . import jobstop
+    from . import coordtools, jobstop
     from .push import _boxed
     run_dir = rc.parent
     # a run's folder (state/runs/<id>) or the daemon's review precheck (state/prechecks/t<task>-<head>)
@@ -12215,15 +12218,16 @@ def _detach_stop_checks(rc: Path, given: str | None, cmd: str = "ttp detach --st
         return REFUSED_RC
     p = Project(base)
     caller, run = os.environ.get("TTP_TASK") or "", os.environ.get("TTP_RUN_ID") or ""
+    ctx = (os.environ.get("TTP_PROJECT"), coordtools.coordinator_run())   # the live coordinator's own stop
     if _boxed():
-        ok, why = jobstop.may_stop(p, rc, caller, run)
+        ok, why = jobstop.may_stop(p, rc, caller, run, given, *ctx)
         if not ok:
             print(f"{cmd}: {why}", file=sys.stderr)
             return 3
         jobstop.request(p, rc, caller, run, given, cmd)
         print(f"checks of run {run_dir.name}: queued; the daemon stops them within seconds ({why})")
         return 0
-    code, text, _ = jobstop.stop_checks(p, run_dir, caller, run, given, cmd)
+    code, text, _ = jobstop.stop_checks(p, run_dir, caller, run, given, cmd, *ctx)
     print(text if code != 3 else f"{cmd}: {text}", file=sys.stderr if code == 3 else sys.stdout)
     return code
 

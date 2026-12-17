@@ -396,8 +396,8 @@ def _fake_lead(monkeypatch, tmp_path, lead_pid, **over):
     from ttp import checkjoin, cli
     real, leads = cli._checks_join_register, []
 
-    def register(p, top, head, todo, purpose, env_, run_dir, arrived):
-        me = real(p, top, head, todo, purpose, env_, run_dir, arrived)
+    def register(p, top, head, todo, purpose, env_, run_dir, arrived, narrow=False):
+        me = real(p, top, head, todo, purpose, env_, run_dir, arrived, narrow=narrow)
         rec = checkjoin.read(me)
         path = checkjoin.register(p.state, task=rec["task"], head=over.get("head", rec["head"]),
                                   commit_ts=rec["commit_ts"] + over.get("later", 0.0),
@@ -708,3 +708,60 @@ def test_a_run_that_joined_one_later_superseded_never_reports_the_newer_trees_pa
     assert got == [0] and ran.exists(), got
     res = json.loads((run / "checks.json").read_text())
     assert res["head"] == own and "joined" not in res, res   # its own checks ran: no other tree's verdict
+
+
+def test_a_narrow_run_joins_the_ended_run_s_own_checks_and_runs_no_second_suite(env, tmp_path, monkeypatch,
+                                                                                capsys):
+    """A run that ends while its targeted checks still run (bounce, fallback, restart or hand-off) keeps
+    them: its task's next run queues the same checks on the same head and adopts their result instead of
+    running a second suite behind them."""
+    from ttp import checkjoin, cli, prguard
+    from ttp.runner import proc_start
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    monkeypatch.setenv("TTP_TASK", "7")
+    monkeypatch.setenv("TTP_TEST_POLL_S", "0.02")
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
+    ran = tmp_path / "ran"
+    (repo / "tests").mkdir()
+    (repo / "tests" / "t.py").write_text(f"def test_t():\n    open({str(ran)!r}, \"w\")\n")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "t"], check=True)
+    lead_proc = subprocess.Popen(["sleep", "300"])
+    real, leads = cli._checks_join_register, []
+
+    def register(me_real, *a, **k):
+        me = me_real(*a, **k)
+        rec = checkjoin.read(me)
+        path = checkjoin.register(p.state, task=rec["task"], head=rec["head"], commit_ts=rec["commit_ts"],
+                                  key=rec["key"], group=rec["group"], run="501", arrived=rec["arrived"],
+                                  pid=lead_proc.pid, lane="")   # the ended run's own narrow record
+        checkjoin.update(path, phase=checkjoin.RUNNING)
+        leads.append(path)
+        return me
+
+    monkeypatch.setattr(cli, "_checks_join_register", lambda *a, **k: register(real, *a, **k))
+    t, got = _main_in_thread(["checks", "--tests", "tests/t.py"])
+    try:
+        assert _wait_for(lambda: checkjoin.JOINED in _join_phases(p), 30), _join_phases(p)
+        checkjoin.finish(leads[0], passed=True, head=checkjoin.read(leads[0])["head"], rc=0)
+        t.join(60)
+    finally:
+        lead_proc.kill()
+        lead_proc.wait()
+    assert got == [0] and not ran.exists(), "the follower adopted the ended run's result and ran nothing"
+    res = json.loads((run / "checks.json").read_text())   # the narrow record joins like a full one's
+    assert res["passed"] is True and res["joined"]["run"] == "501", res
+
+
+def test_a_narrow_record_never_holds_or_takes_a_lane_of_the_full_runs(tmp_path):
+    """A narrow run's record carries no lane, so it never replaces or displaces the task's full checks,
+    whatever their heads: it joins only another run of the very same key."""
+    from ttp import checkjoin as cj
+    me = _join_rec("narrow", phase="running")
+    me.pop("lane", None)
+    full = _join_rec("full", head="b" * 40, key="k", group="g", commit_ts=50.0)
+    mine = {**me, "lane": ""}   # what cli registers for a --tests run
+    assert cj.displaced({**me, "head": "b" * 40, "commit_ts": 100.0}, [full, mine]) == []
+    assert cj.replaced({**me, "head": "b" * 40, "commit_ts": 100.0}, [full, mine]) == []
+    # the same key still joins: the join rule never reads the lane
+    assert cj.target(me, [me, {**mine, "id": "lead", "phase": "running", "run": "501"}])[1] == cj.JOINED

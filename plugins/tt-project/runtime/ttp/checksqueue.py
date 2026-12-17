@@ -230,8 +230,10 @@ def act(p, d: Path, action: str, who: str, why: str, until: str) -> tuple[int, s
         if no := jobstop.precheck_read(p, d):
             return 3, f"refused: {no}"
         if action == "cancel" and info.get("held"):   # past its review's verdict: stopped as `ttp checks --cancel` does
+            from . import coordtools
             code, text, _ = jobstop.stop_checks(p, d, os.environ.get("TTP_TASK"), os.environ.get("TTP_RUN_ID"),
-                                                f"{why} (asked by {who})", "ttp checks cancel")
+                                                f"{why} (asked by {who})", "ttp checks cancel",
+                                                os.environ.get("TTP_PROJECT"), coordtools.coordinator_run())
             if code != 3:
                 log(p, d, "cancel", who, why, task)
             return (0 if code == 0 else 3 if code == 3 else 1), text

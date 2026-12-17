@@ -636,6 +636,18 @@ def waiting_checks(run_dir: Path) -> dict | None:
     return info
 
 
+def running_checks(run_dir: Path) -> dict | None:
+    """The checks.pid record of the run's detached checks while they run their commands on a host (alive,
+    no exit code yet, not waiting in the checks queue), else None: none ran, they ended, or they still
+    wait for a slot (waiting_checks). Such checks hold the host's checks slot and test workers."""
+    from .cli import CHECKS_RC, CHECKS_SLOT_WAIT, _checks_alive, _read_checks_pid
+    info = _read_checks_pid(Path(run_dir))
+    if not isinstance(info.get("pid"), int) or (Path(run_dir) / CHECKS_RC).exists() \
+            or (Path(run_dir) / CHECKS_SLOT_WAIT).exists() or not _checks_alive(info):
+        return None
+    return info
+
+
 def ask_drop(run_dir: Path, info: dict, why: str) -> bool:
     """Ask the run's waiting checks (`info`, waiting_checks) to leave the queue with `why`: a cancel request
     (cli.CHECKS_SLOT_CANCEL) only that process honours, only while it waits; it records checks.dropped and
@@ -869,13 +881,16 @@ def sweep_prechecks(p: Project, now: float | None = None) -> list[dict]:
 
 
 def stop_checks(p: Project, run_dir: Path, caller: str | None, caller_run: str | None = None,
-                given: str | None = None, cmd: str = STOP_CMD) -> tuple[int, str, dict | None]:
+                given: str | None = None, cmd: str = STOP_CMD, caller_project: str | None = None,
+                coordinator: bool | None = None) -> tuple[int, str, dict | None]:
     """`ttp detach --stop <run>/checks.rc`: stop the run's detached checks (end_checks) when may_stop allows
     it and checks_refused does not refuse it. (0, what, summary) once stopped or when they no longer run,
     (3, why, None) when refused (a live pid whose start time is not the recorded one too), (1, why, summary)
     when they still run after the stop. A stopped run keeps its output and gets a receipt with the why
     (_checks_drop: 'cancelled', or 'dropped' for the coordinator's stop, whose task reruns them); `cmd`, the
-    command that asked, is named in it."""
+    command that asked, is named in it. `caller_project` and `coordinator` say whose stop this is when the
+    caller is not this process (a stop request the daemon serves); by default this process' own project
+    and role, so the live coordinator's stop carries its own context through may_stop."""
     from .cli import CHECKS_RC, _checks_alive, _checks_drop, _read_checks_pid
     from .runner import proc_start
     run_dir = Path(run_dir)
@@ -887,7 +902,10 @@ def stop_checks(p: Project, run_dir: Path, caller: str | None, caller_run: str |
             return 3, (f"refused: pid {pid} of run {run_dir.name}'s checks.pid is now another process (start "
                        f"{now}, recorded {info['started']}); nothing was signalled"), None
         return 0, f"the checks of run {run_dir.name} no longer run; nothing to stop", None
-    ok, why = may_stop(p, rc, caller, caller_run)
+    from . import coordtools
+    ok, why = may_stop(p, rc, caller, caller_run, given,
+                       os.environ.get("TTP_PROJECT") if caller_project is None else caller_project,
+                       coordtools.coordinator_run() if coordinator is None else coordinator)
     if not ok:
         return 3, why, None
     t = task_of(p, rc)
@@ -1777,7 +1795,8 @@ def serve_requests(p: Project) -> list[dict]:
         caller, run = m.get("caller"), m.get("run")
         from .cli import CHECKS_PID, CHECKS_RC
         if rc.name == CHECKS_RC and (rc.parent / CHECKS_PID).is_file() and not detach._entry(rc):
-            _, _, r = stop_checks(p, rc.parent, caller, run, m.get("why"), str(m.get("cmd") or STOP_CMD))
+            _, _, r = stop_checks(p, rc.parent, caller, run, m.get("why"), str(m.get("cmd") or STOP_CMD),
+                                  m.get("project"), m.get("coordinator") is True)
             if r:
                 out.append(r)
             q.unlink(missing_ok=True)
