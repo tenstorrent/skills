@@ -1105,14 +1105,14 @@ def _owner_cover(db, obs, now: float | None = None, cfg=None, jobs=(), rows=None
 
 
 def hold_cover(db, obs, now: float, cfg, jobs=(), rows=None) -> dict[str, tuple]:
-    """_owner_cover plus the owners a recorded machine outage holds (stalegates.outage_owners)."""
+    """_owner_cover plus the owners held by a machine recorded down (stalegates.outage_owners)."""
     from .stalegates import outage_owners
     cover = _owner_cover(db, obs, now, cfg, jobs, rows)
     return cover | {t: ("outage", m) for t, m in outage_owners(db, cfg, now).items() if t not in cover}
 
 
 def hold_clocks(o: dict, cover: dict[str, tuple], now: float) -> bool:
-    """Record each owner's hold (ask, outage, asleep); its clock restarts when one ends. Whether a record changed."""
+    """Record each owner's hold (an ask, a machine down, asleep), whose end restarts its clock; whether a record changed."""
     return _ask_clocks(o, cover, now) | _ask_clocks(o, cover, now, "outage") | _sleep_clocks(o, cover, now)   # all run
 
 
