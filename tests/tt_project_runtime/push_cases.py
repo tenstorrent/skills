@@ -4419,7 +4419,8 @@ def test_an_env_fault_batch_waits_push_env_gap_s_and_other_outcomes_push_min_gap
     _pq_last_batch(s, "env_fault", now - 20)
     got, why = pushq.due(s.p, now)
     assert got == [] and "40 s left of the 60 s gap" in why, why
-    assert 39 < pushq._next_try(s.p, {"backoff_until": 0, "approved": [{"id": rid}]}, {}, {"id": "b1", "outcome": "env_fault"}, now)[0] - now <= 40
+    when, why = pushq._next_try(s.p, {"backoff_until": 0, "approved": [{"id": rid}]}, {}, {"id": "b1", "outcome": "env_fault"}, now)
+    assert 39 < when - now <= 40 and "delivery.push_env_gap_s" in why, why
     assert [r["id"] for r in pushq.due(s.p, now + 40)[0]] == [rid], "once the short gap passed"
     s.p.set_config("delivery.push_min_gap_s", 30)
     assert [r["id"] for r in pushq.due(s.p, now + 10)[0]] == [rid], "never longer than push_min_gap_s"
@@ -4432,6 +4433,33 @@ def test_an_env_fault_batch_waits_push_env_gap_s_and_other_outcomes_push_min_gap
         s.p.set_config("delivery.push_env_gap_s", 60)
         got, why = pushq.due(s.p, now + 40)
         assert got == [] and "1740 s left of the 1800 s gap" in why, (outcome, why)
+    s.p.db.x("UPDATE push_batches SET outcome='pushed'")
+    assert [r["id"] for r in pushq.due(s.p, now)[0]] == [rid], "a clean batch has no gap"
+
+
+def test_an_env_fault_batch_stays_held_while_its_fault_is_open_and_then_waits_only_the_short_gap(env, monkeypatch):
+    from ttp import cli, envfault, pushq
+    s = _pq(env, monkeypatch, push_batch_s=0)
+    s.p.db.update_task(s.review, status="done")
+    _pq_earlier(s)
+    rid = _pq_review(s)[1]
+    now = time.time()
+    _pq_last_batch(s, "env_fault", now - 20)
+    f = envfault.precheck(["python3 -m ttp_missing_runner_mod -q"], s.repo)
+    envfault.record(s.p, f, queue=True)
+    got, why = pushq.due(s.p, now + 40)
+    assert got == [] and why.startswith("held: environment fault"), "the open fault holds past the short gap"
+    mod = env["tmp"] / "mods"
+    mod.mkdir()
+    (mod / "ttp_missing_runner_mod.py").write_text("")
+    monkeypatch.setenv("PYTHONPATH", str(mod))   # the runner is back
+    monkeypatch.chdir(s.p.root)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["checks", "--env-ok"])
+    assert e.value.code == 0
+    assert [r["id"] for r in pushq.due(s.p, now + 40)[0]] == [rid], "the short gap passed: no 1800 s wait"
+    got, why = pushq.due(s.p, now + 10)
+    assert got == [] and "left of the 60 s gap" in why
 
 
 def _pq_alone(s, name, priority=3, text=None):

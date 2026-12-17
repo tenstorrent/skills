@@ -4377,7 +4377,8 @@ def _next_try(p: Project, sm: dict, bad: dict, last: dict | None, now: float, db
     out = [(float(sm.get("backoff_until") or 0), "backing off after a batch that died")]
     if last and last["outcome"] not in CLEAN_OUTCOMES:
         gap = _gap_for(d, last)
-        out.append((now + _gap_left(db or p.db, now, gap), "the last batch did not end clean (delivery.push_min_gap_s)"))
+        key = "push_env_gap_s" if last["outcome"] == "env_fault" else "push_min_gap_s"
+        out.append((now + _gap_left(db or p.db, now, gap), f"the last batch did not end clean (delivery.{key})"))
     if bad.get("tip") and {a["id"] for a in sm["approved"]} <= set(bad.get("tried") or []):
         out.append((_bad_until(bad, _bad_tip_retry_s(d)),
                     f"every approval waiting was tried on the failing tip {_short_sha(bad['tip'])}"))
