@@ -1639,7 +1639,9 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Regressed on speed and quality: 4.2 s, so we will revert.", "Regressed 12%: 4.2 s. Reverting.",
                  "We reverted the flag: 4.2 s, worse.", "Throughput regressed: a 12% drop, 4.2 s median.",
                  "Ran 10 renders: 4.2 s median, close to dense, quality failed on 3. We will not pursue it.",
-                 "Following up on your request: 10 renders, 4.2 s median, quality failed. We will not pursue it."):
+                 "Following up on your request: 10 renders, 4.2 s median, quality failed. We will not pursue it.",
+                 "Following up: 4.2 s median, quality failed on 3. We will not pursue it.",
+                 "Dropping the flag gave 4.2 s, 12% worse.", "Regressed 12% at 4.2 s, so reverting."):
         assert ackwait.terminal(text) is True, text
     for text in ("on it, will run X next", "queued", "Will run 10 renders next; the last took 4.2 s.",
                  "Acknowledged. Ran a quick check: 4.2 s; the full run follows.",
@@ -1701,7 +1703,10 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Regressed 12%: 4.2 s. We reverted and will fix the kernel.",
                  "Regressed 12%: 4.2 s. We reverted, then fix the kernel.",
                  "Regressed 12%: 4.2 s. Dropped the flag and rebuild.", "Regressed 12%: 4.2 s. Reverted, rebuilding.",
-                 "Regressed 12%: 4.2 s. We reverted and are fixing the kernel."):
+                 "Regressed 12%: 4.2 s. We reverted and are fixing the kernel.",
+                 "Regressed 12%: 4.2 s. Reverted, kernel fix coming.", "Regressed 12%, so we revert and rebuild it.",
+                 "Regressed 12%: 4.2 s. Decision: revert and rebuild the kernel.",
+                 "Regressed 12%: 4.2 s. We're dropping it and rewriting the kernel."):
         assert ackwait.terminal(text) is False, text
     assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will revert."])
     for parts in (["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] Final numbers to come."],
