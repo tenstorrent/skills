@@ -80,19 +80,23 @@ require separate hardware measurements with recorded implementation identity,
 protocol and sample coverage. Benchmark completion checks measurement integrity and
 report completeness; accuracy acceptance belongs to the bringup owner.
 
-## CV path isolation (0.2.1)
+## CV, multimodal/VLA and restricted workspaces (0.2.0)
 
-CV stages scope Git status and diffs to the generated model directory. Functional implementation,
-fusion and optimization can inspect specific permitted TTNN ops, tests and model examples.
-Repository-wide discovery and reads under forbidden roots remain excluded. The pinned upstream
-runtime remains the source of reference outputs and metrics.
-
-## CV contract and README disclosures (0.2.3)
-
-New CV contracts use schema two. They record the user's pinned-versus-generic configuration
-choice and structured licensing policy for every external asset. Existing schema-one contracts
-remain readable for resuming earlier runs. Generated READMEs disclose restricted or unknown terms
-and link Torch-inspected structures for every supported configuration.
+- CV uses schema-two contracts that record the user's pinned or generic configuration scope
+  and licensing policy for external assets. Existing schema-one contracts remain readable on
+  resume. Generated READMEs disclose restricted or unknown terms and link Torch-inspected
+  structures for each configuration.
+- CV stages scope Git status and diffs to the generated directory. Functional, fusion and
+  optimization stages can consult permitted TTNN ops, tests and model examples. The pinned
+  upstream runtime provides goldens and reference metrics. A standalone benchmark is optional.
+- The validator rejects dirty upstream checkouts and verifies weight artifact paths and digests.
+  The shared runner checks forbidden roots before a live run. Restricted runs require an
+  operator-prepared container with curated files and Git history.
+- `text_multigoal.py` selects the existing 11 text stages from `prompts/model_bringup_text/`.
+  Update explicit paths in older commands. The manifest preserves the original upstream paths.
+- The experimental `hybrid_multigoal.py` composes and evaluates vision and language components
+  on one chip. Multimodal and VLA use the same `model_bringup_hybrid` workflow. VLA adds an
+  offline action stage before task evaluation.
 
 ## Trace allocation guidance (0.1.19)
 
