@@ -3992,7 +3992,8 @@ def test_bridge_setup_installs_the_relay_copy_and_starts_one_service_per_session
                         ran["box"].append(b) or subprocess.CompletedProcess([], 0, "", ""))
     monkeypatch.setattr(bridge, "_run", lambda argv, timeout=60, inp=None:
                         ran["run"].append(" ".join(argv)) or subprocess.CompletedProcess(argv, 0, "", ""))
-    cfg = bridge.parse({"boxes": {"box-1": {"login": {"agent": "~/agents/login.sock"}, "gh_pull": True,
+    login_sock = str(tmp_path / "agents" / "login.sock")
+    cfg = bridge.parse({"boxes": {"box-1": {"login": {"agent": login_sock}, "gh_pull": True,
                                    "agents": {"auto": {"agent": "env", "forward": [
                                        {"name": "build-a", "target": "build-a.example.com", "port": 2301}]}}}}})
     out = bridge.setup(cfg, ["box-1"], "linux")
@@ -4002,6 +4003,7 @@ def test_bridge_setup_installs_the_relay_copy_and_starts_one_service_per_session
     assert stat.S_IMODE(bridge.RELAY.stat().st_mode) == 0o600   # RELAY_MODE: this account reads it only
     auto = (tmp_path / "units" / "com.tt-project.bridge.box-1.auto.service").read_text()
     assert str(bridge.RELAY) in auto, "the session service runs the installed relay copy"
+    assert login_sock in auto, "the session service logs in through the agent socket under tmp_path"
     assert "gh-pull" in (tmp_path / "units" / "com.tt-project.bridge.box-1.gh-pull.service").read_text()
     assert ran["box"] == ["box-1", "box-1"], ran["box"]   # the block write: one read, one write, over ssh
     assert all("systemctl" in c for c in ran["run"]) and len(ran["run"]) == 6, ran["run"]
