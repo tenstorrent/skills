@@ -43,6 +43,8 @@ AUTH_RE = re.compile(r"not logged in(?:to)?\b|\bgh auth login\b|token .{0,60}\bi
                      r"bad credentials|HTTP 401\b", re.I)
 HISTORY_N = 10         # transitions kept in the state file's `history`
 RECENT_N = 3           # of them, shown in the alert
+LINE_MAX = 120         # characters of a probe's output line kept in the history
+ERROR_MAX = 200        # characters of the logged-out error kept in the state and the alert
 # A URL's credentials and the account gh names ("account <login>"): never kept in the history.
 _PRIVATE_RE = re.compile(r"(?<=://)[^/\s@]+@|(?<=\baccount )\S+", re.I)
 _USES_RE = re.compile(r"(?<![\w-])gh\s+\w|\bttp ci\b")
@@ -91,7 +93,7 @@ def _transition(st: dict, now: float, rc, cat: str, line: str) -> list:
     hist = [h for h in st.get("history") or [] if isinstance(h, dict)]
     if hist and (hist[-1].get("rc"), hist[-1].get("category")) == (rc, cat) or cat == "ok" and not hist:
         return hist
-    line = _redacted(line, 120) if cat != "ok" else ""
+    line = _redacted(line, LINE_MAX) if cat != "ok" else ""
     return (hist + [{"at": now, "rc": rc, "category": cat, "line": line}])[-HISTORY_N:]
 
 
@@ -180,7 +182,7 @@ def check(now: float | None = None, home: Path | None = None, every_s: float = E
             st = {"ok": True, "checked_at": now, "history": st["history"]}
         elif cat == "logged_out":
             st.update(ok=False, since=st.get("since") if st.get("ok") is False else now,
-                      error=_redacted(why, 200))
+                      error=_redacted(why, ERROR_MAX))
         _write(home, st)
         return st
     try:
