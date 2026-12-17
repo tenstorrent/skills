@@ -49,10 +49,11 @@ def grid_sample(x: torch.Tensor, grid: torch.Tensor, align_corners: bool = False
 
 # ---- ONNX-semantics helpers (Reshape-0, empty Concat, NonZero, GatherND, ScatterND) ----
 
-def onnx_reshape(x: torch.Tensor, shape) -> torch.Tensor:
-    """ONNX Reshape semantics: a 0 in `shape` copies the input dim."""
+def onnx_reshape(x: torch.Tensor, shape, allowzero: bool = False) -> torch.Tensor:
+    """ONNX Reshape semantics: with allowzero=0 a 0 in `shape` copies the input dim; with allowzero=1 it is a literal 0."""
     shape = shape.tolist() if isinstance(shape, torch.Tensor) else list(shape)
-    shape = [x.shape[i] if s == 0 else s for i, s in enumerate(shape)]
+    if not allowzero:
+        shape = [x.shape[i] if s == 0 else s for i, s in enumerate(shape)]
     return x.reshape(shape)
 
 
@@ -79,3 +80,65 @@ def scatter_nd(data: torch.Tensor, idx: torch.Tensor, updates: torch.Tensor) -> 
     flat = idx.reshape(-1, k).long()
     out[tuple(flat[:, j] for j in range(k))] = updates.reshape(-1, *updates.shape[idx.dim() - 1:])
     return out
+
+
+# ---- ONNX Resize mode=linear (from the SegFormer test copy; bit-identical to onnxruntime on every case tested) ----
+
+def _linear_axis_coords(n_in: int, n_out: int, scale: float, coord: str):
+    """Per-output-position (lo index, hi index, weight_lo, weight_hi), float32 maths in onnxruntime's operation order.
+
+    source coordinate (scale is the float32 out/in ratio):
+      half_pixel          (i + 0.5) / scale - 0.5
+      pytorch_half_pixel  same, but 0 when the output size is 1
+      align_corners       i * (n_in - 1) / (n_out - 1)   (0 when the output size is 1)
+      asymmetric          i / scale
+    clamped to [0, n_in - 1]; lo = floor, hi = min(lo + 1, n_in - 1); weight_hi = coord - lo, weight_lo = hi - coord;
+    when lo == hi (last row/column) both weights are 0.5, as in onnxruntime (0.5*a + 0.5*a == a exactly).
+    """
+    i = torch.arange(n_out, dtype=torch.float32)
+    s = torch.tensor(scale, dtype=torch.float32)
+    if coord == "half_pixel" or (coord == "pytorch_half_pixel" and n_out > 1):
+        c = (i + 0.5) / s - 0.5
+    elif coord == "pytorch_half_pixel":
+        c = torch.zeros_like(i)
+    elif coord == "align_corners":
+        c = i * float(n_in - 1) / float(n_out - 1) if n_out > 1 else torch.zeros_like(i)
+    elif coord == "asymmetric":
+        c = i / s
+    else:
+        raise NotImplementedError(coord)
+    c = c.clamp(0.0, float(n_in - 1))
+    lo = torch.floor(c)
+    hi = torch.clamp(lo + 1.0, max=float(n_in - 1))
+    w_hi, w_lo = c - lo, hi - c
+    same = lo == hi
+    half = torch.full_like(c, 0.5)
+    return lo.to(torch.int64), hi.to(torch.int64), torch.where(same, half, w_lo), torch.where(same, half, w_hi)
+
+
+def resize_linear(x: torch.Tensor, axes, out_sizes, scales, coord: str = "half_pixel") -> torch.Tensor:
+    """ONNX Resize(mode=linear, antialias=0, exclude_outside=0).
+
+    Two resized axes (bilinear, what the SegFormer decoder uses): four index_select gathers, each weighted by the product of the two
+    per-axis weights, summed in onnxruntime's order -> bit-identical to onnxruntime on every case tested. Any other number of resized
+    axes: one two-tap linear interpolation per axis (equal to ORT to ~1 ulp). Built from arange / floor / clamp / index_select / mul / add.
+    """
+    cs = [_linear_axis_coords(x.shape[ax], n, sc, coord) for ax, n, sc in zip(axes, out_sizes, scales)]
+
+    def bc(v, ax):
+        shape = [1] * x.dim()
+        shape[ax] = v.numel()
+        return v.reshape(shape)
+
+    if len(axes) == 2:
+        (a0, a1), ((lo0, hi0, wl0, wh0), (lo1, hi1, wl1, wh1)) = axes, cs
+        out = None
+        for i0, w0 in ((lo0, wl0), (hi0, wh0)):
+            for i1, w1 in ((lo1, wl1), (hi1, wh1)):
+                g = torch.index_select(torch.index_select(x, a0, i0), a1, i1)
+                term = (bc(w0, a0) * bc(w1, a1)) * g
+                out = term if out is None else out + term
+        return out
+    for ax, (lo, hi, wl, wh) in zip(axes, cs):
+        x = torch.index_select(x, ax, lo) * bc(wl, ax) + torch.index_select(x, ax, hi) * bc(wh, ax)
+    return x
