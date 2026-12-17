@@ -2592,7 +2592,7 @@ that acks wait for the chat digest. During a long turn it posts it with `ttp urg
 (coordinator turns only, and only to a chat with an open urgent message) instead of waiting for the
 turn's end. If a turn is running and the message is past its first-finding deadline with no reply and no
 owner, the daemon starts one light owner task for it (`urgent_msg.owner_task`, default true) that posts
-the first finding the same way, once, and owns the message's order; the turn is not cut and writes the
+the first finding the same way, once, and is the message's owner; the turn is not cut and writes the
 full answer. A `ttp note --to` has no chat to ack in: a marked note becomes a high event that wakes the
 receiving project at once.
 

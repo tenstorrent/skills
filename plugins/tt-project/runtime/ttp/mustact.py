@@ -188,7 +188,7 @@ def block(db, ids, now: float | None = None) -> str:
             again = (" (stale gate: re-home, re-point or clear it now (task_update naming the key, a config_set such "
                      "as machines.allowed, or an owner for the promise), or a noop whose `why` names the key and the "
                      "rule that truly holds it; never lift a user's hold or pause)")
-        if ev["kind"] == URGENT_MSG_KIND:
+        if ev["kind"] == URGENT_MSG_KIND and not it.get("owner_task"):   # an owner task posts it (msgurgent._start_owner)
             again = (" (urgent message with no finding yet: post the first finding in its chat now, with times, "
                      "before anything else; `ttp urgent-reply <chat> <text>` posts it mid-turn)")
         owners = f"; owners #{', #'.join(map(str, it.get('tasks') or []))}" if it.get("tasks") else "; no owner task"

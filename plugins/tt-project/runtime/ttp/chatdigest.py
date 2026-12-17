@@ -229,7 +229,11 @@ def _asked(db, chat: str | None) -> bool:
 def ack_only(text: str) -> bool:
     """The whole text is an acknowledgement ("Got it, on it.", "Thanks, looking into it now.", an emoji): no
     word in any script but _ACK_WORDS, so no fact, task, number or time (why_hold's 'ack' rule)."""
-    return set(re.findall(r"[^\W_]+", str(text or "").split(FOOTER, 1)[0].lower())) <= _ACK_WORDS
+    return _words(text) <= _ACK_WORDS
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[^\W_]+", str(text or "").split(FOOTER, 1)[0].lower()))
 
 
 REPLY_KINDS = ("reply", "ask")   # an outbound message of these kinds answers the sender
@@ -238,12 +242,12 @@ REPLY_KINDS = ("reply", "ask")   # an outbound message of these kinds answers th
 def answered_since(db, chat: str | None, after: int) -> bool:
     """The coordinator answered in `chat` after message `after`: a reply or ask in that chat (a post with no
     chat answers only a message with none: an ask to every chat is no answer to one chat's message) that is
-    neither the daemon's fallback line nor ack-only (an ack-only reply to a message that asked a question
-    is the answer: "Yes.")."""
+    neither the daemon's fallback line nor ack-only (an ack-only "yes" to a message that asked a question is
+    the answer: "Yes, do it now."; "Looking into it now." is not)."""
     chat = chat or "all"
     q = ",".join("?" * len(REPLY_KINDS))
     asked = "?" in str((db.one("SELECT text FROM messages WHERE id=?", (int(after),)) or {}).get("text") or "")
-    return any(asked or not ack_only(r["text"]) for r in db.q(
+    return any(not ack_only(r["text"]) or asked and "yes" in _words(r["text"]) for r in db.q(
         f"SELECT text FROM messages WHERE direction='out' AND id>? AND kind IN ({q}) AND IFNULL(ref,'')!=? "
         "AND (chat=? OR (chat IS NULL AND ?='all'))", (int(after), *REPLY_KINDS, FALLBACK_REF, chat, chat)))
 

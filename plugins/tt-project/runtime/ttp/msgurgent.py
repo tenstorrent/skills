@@ -20,8 +20,8 @@ or turn it off). For each one the daemon, with no model call:
 5. at a missed first-finding deadline raises one high `urgent_msg_late` event whose must-act item wakes
    the coordinator at once past the batching holds (or, with a turn running, reaches that turn as a steer
    update), and at a second miss (`second_s` later) notifies the user at high. With a turn running and no
-   reply or owner yet, it also starts one light owner task (`owner_task`, default on) that reads the facts,
-   posts the first finding with `ttp urgent-reply` and owns the message's order, so the record settles; the
+   reply or owner yet, it also starts one light owner task (`owner_task`, default on) that reads the facts
+   and posts the first finding with `ttp urgent-reply`; the record settles with it as the owner, and the
    running turn is not cut and writes the full answer.
 
 A turn that has the message in its prompt is told first, before its digest (`lead`), to post what it
@@ -141,9 +141,10 @@ def _owners(db, text: str) -> list[int]:
 
 def _answered(db, rec: dict) -> bool:
     """The record is settled: the coordinator's first substantive reply in its chat since the message
-    arrived (a daemon fallback line or an ack-only text is none), or an owner task on its order. A daemon
-    ack, holding note and alert settle nothing."""
-    return chatdigest.answered_since(db, rec.get("chat"), rec["mid"]) or _order_owned(db, rec)
+    arrived (a daemon fallback line or an ack-only text is none), an owner task on its order, or the owner
+    task the daemon started for it (_start_owner). A daemon ack, holding note and alert settle nothing."""
+    return bool(chatdigest.answered_since(db, rec.get("chat"), rec["mid"]) or _order_owned(db, rec)
+                or rec.get("owner_task"))
 
 
 def _order_owned(db, rec: dict) -> bool:
@@ -358,11 +359,9 @@ def _reached_text(rec: dict, p, now: float) -> str:
 
 
 def _start_owner(p, rec: dict, now: float) -> int:
-    """The one owner task of urgent message `rec`: it posts the first finding in the message's chat and
-    owns the message's order, so the record settles at once and the running turn writes the full answer.
-    A work task, so the order may later get its change or device owner too; an order already recorded keeps
-    its class."""
-    from . import obligations, spans
+    """The one owner task of urgent message `rec`: it posts the first finding in the message's chat, so the
+    running turn writes the full answer. Recording the message's order stays the coordinator's."""
+    from . import spans
     chat, mid = rec["chat"] or "all", rec["mid"]
     text = (p.db.one("SELECT text FROM messages WHERE id=?", (mid,)) or {}).get("text") or ""
     spec = (f"Urgent message #{mid} in chat {chat} (received {timefmt.short(rec['ts'], p, now)}) has no finding and the "
@@ -370,13 +369,8 @@ def _start_owner(p, rec: dict, now: float) -> int:
             f"Read only the facts it needs (`ttp status`, `ttp task <project> show <id>`), then post the first finding "
             f"once: `ttp urgent-reply {chat} \"<what you found, the time, who acts, the next check>\"`. Change no code, task "
             f"or setting. Hand off done with the same text.")
-    with p.db.tx():
-        tid = p.db.add_task(f"Urgent first finding for message #{mid}", spec, kind="work", tier="light",
-                            priority=1, origin="daemon", reply_chat=chat)
-        cls = ((obligations.open_order(p.db, mid) or {}).get("promise") or {}).get("class") or "read"
-        obligations.add_order(p, f"post the first finding for urgent message #{mid}", mid, [tid], action_class=cls,
-                              chat=rec["chat"], now=now)
-    return tid
+    return p.db.add_task(f"Urgent first finding for message #{mid}", spec, kind="question", tier="light",
+                         priority=1, origin="daemon", reply_chat=chat)
 
 
 def owner_may_post(db, chat, task) -> bool:
@@ -394,8 +388,8 @@ def _late(p, db, rec: dict, now: float, steer) -> None:
                 f"Task #{rec['owner_task']} reads the facts and posts the first finding; write the full answer."
                 if rec.get("owner_task") else
                 "Post the first finding in that chat now (`ttp urgent-reply`, or a reply action), with times."))
-    it = {"key": f"urgent#{rec['mid']}", "chat": rec["chat"] or "all", "tasks": rec.get("tasks") or [],
-          "kind": EVENT_KIND}
+    it = {"key": f"urgent#{rec['mid']}", "chat": rec["chat"] or "all", "kind": EVENT_KIND, "owner_task": rec.get("owner_task"),
+          "tasks": sorted({*(rec.get("tasks") or []), *([rec["owner_task"]] if rec.get("owner_task") else [])})}
     from . import obligations
     obligations._raise(db, now, f"urgent#{rec['mid']}:late", EVENT_KIND, text, None, {"must_act": it})
     if steer is not None:
