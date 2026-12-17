@@ -35,8 +35,17 @@ def test_a_blocked_hand_off_with_a_settled_outcome_and_no_question_is_filed_done
 
 
 def test_a_blocked_hand_off_with_a_question_or_nothing_settled_still_wakes_the_coordinator(env):
-    for hand in ({"question": "Which box?", "retry_when": "false"}, {"question": "ok?", "outcome": "kept"}, {}):
+    for hand in ({"question": "Which box?", "retry_when": "false"}, {"question": "ok?", "outcome": "kept"},
+                 {"blocked_reason": "needs a credential", "retry_when": "false"}, {}):
         p, tid, after = _blocked_finish(env, **hand)
         assert after["status"] == "blocked", hand
         assert p.db.one("SELECT severity FROM events WHERE task=? AND kind='task_blocked'", (tid,)), hand
         assert not p.db.q("SELECT id FROM events WHERE task=? AND kind='blocked_status'", (tid,)), hand
+
+
+def test_a_blocked_review_with_a_settled_outcome_is_never_filed_done():
+    from ttp import quietblock
+    hand = {"status": "blocked", "outcome": "rejected", "summary": "s"}
+    assert quietblock.refile(hand, review=True) is None
+    assert quietblock.refile(hand)["status"] == "done"
+    assert quietblock.refile({**hand, "retry_when": "false"}, review=True)["status"] == "waiting"

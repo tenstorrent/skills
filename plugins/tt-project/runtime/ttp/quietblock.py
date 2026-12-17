@@ -19,13 +19,14 @@ KIND = "blocked_status"
 SETTLED = ("landed", "kept", "shelved", "rejected")
 
 
-def refile(result: dict) -> dict | None:
-    """The `waiting` or `done` hand-off a question-less blocked one is filed as, else None."""
-    if result.get("status") != "blocked" or str(result.get("question") or "").strip():
+def refile(result: dict, review: bool = False) -> dict | None:
+    """The `waiting` or `done` hand-off a question-less blocked one is filed as, else None. A blocked_reason
+    counts as a question, and a review's settled outcome is never filed `done` (that reads as approval)."""
+    if result.get("status") != "blocked" or str(result.get("question") or result.get("blocked_reason") or "").strip():
         return None
     if str(result.get("retry_when") or "").strip():
         return {**result, "status": "waiting"}
-    if str(result.get("outcome") or "").strip().lower() in SETTLED:
+    if not review and str(result.get("outcome") or "").strip().lower() in SETTLED:
         return {**result, "status": "done"}
     return None
 

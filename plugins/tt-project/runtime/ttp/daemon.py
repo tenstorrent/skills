@@ -8897,6 +8897,10 @@ class Daemon:
                     and (redo := self._handoff_resume(r, task, usage, run_dir,
                                                       f"it ended without a valid hand-off: {bad}")):
                 rstatus, result = None, {}
+        if status == "ok" and rstatus == "blocked" and (
+                quiet := quietblock.refile(result, task["kind"] == "review" or carry.is_review_run(task, r))):
+            result, rstatus = quiet, quiet["status"]
+            quietblock.note(self.p.db, task, result)
         # A project's own result rule (`done` plus a verdict): the change must not proceed. The task is
         # stored failed, so its fix and re-review follow and nothing is approved, but the review itself
         # worked: it shows as changes_needed and spends no attempt (db.CHANGES_NEEDED).
@@ -9057,9 +9061,6 @@ class Daemon:
                 status, rstatus = "ok", "waiting"
             result = {**result, "retry_when": locks.job_probe([j["rc"] for j in jobs], push._own_ttp(self.p)),
                       "waiting_for": result.get("waiting_for") or f"detached jobs: {listing}"[:300]}
-        if status == "ok" and rstatus == "blocked" and (quiet := quietblock.refile(result)):
-            result, rstatus = quiet, quiet["status"]
-            quietblock.note(self.p.db, task, result)
         if status == "ok" and rstatus in ("failed", "blocked"):
             from . import checkgaps
             gap_wait = checkgaps.wait(self.p, task, result, run_dir, self.cfg)

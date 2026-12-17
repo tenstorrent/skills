@@ -73,7 +73,7 @@ ROUTINE_KINDS = frozenset({
     "occupancy_unknown", "run_cap", "steer_unread", "idle_capacity", "continue_auto", "lane_wait",
     "resource_resumed", "job_underuse", "schedule_gap", "job_relaunched", "premise_check",
     "resource_pause_removed", "checks_flaky_test", "queue_wait", "ready_not_started", "dispatch_held",
-    "checks_slot_wait", "urgent_started"})
+    "checks_slot_wait", "urgent_started", "blocked_status"})
 ROUTINE_DUE = (None, "", "look", "idle")
 # A due look naming a chat, a reply or a person to tell: the coordinator's own session answers people.
 _TO_PERSON = re.compile(r"(?i)\b(?:chat|reply|replies|tell|answer|notify)\b")
