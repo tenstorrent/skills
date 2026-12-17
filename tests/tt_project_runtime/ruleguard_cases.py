@@ -1504,10 +1504,10 @@ def test_the_guards_listing_names_a_spill_hosts_ssh_config_apart_from_protected_
     user's own."""
     from ttp import ruleguard
     cfg = {"guards": {"protected_paths": ["/srv/keys"]},
-           "delivery": {"checks_spill_hosts": [{"host": "check-host-a", "ssh_config": "/home/me/ssh-check-host-a.conf"}]}}
+           "delivery": {"checks_spill_hosts": [{"host": "check-host-a", "ssh_config": "/etc/ttp-test/ssh-check-host-a.conf"}]}}
     line = next(x for x in ruleguard.listing(cfg) if x.startswith("protected_paths"))
     assert "guards.protected_paths: /srv/keys" in line and "spill hosts' ssh configs:" in line \
-        and "/home/me/ssh-check-host-a.conf" in line
+        and "/etc/ttp-test/ssh-check-host-a.conf" in line
 
 
 def test_machine_change_list_shows_a_closed_entry_whose_undo_the_guard_still_refuses(env, monkeypatch, capsys):
