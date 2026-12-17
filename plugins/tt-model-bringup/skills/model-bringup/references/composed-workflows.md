@@ -32,6 +32,8 @@ and point to the reproducible fixture for each configuration:
 Capture the fixtures by executing the pinned upstream model. Use upstream conditioning to validate
 the decoder and action components independently. Use generated TTNN component outputs for the
 end-to-end run. Evaluate offline on recorded inputs against the declared metrics.
+Write [runner-checked stage evidence](stage-evidence.md) for integration, VLA actions and task
+evaluation. In a VLA contract, partition raw outputs into the integration and action stages.
 
 ## Stage alignment
 

@@ -98,6 +98,8 @@ report completeness; accuracy acceptance belongs to the bringup owner.
 - The experimental `hybrid_multigoal.py` composes and evaluates vision and language components
   on one chip. Multimodal and VLA use the same `model_bringup_hybrid` workflow. VLA adds an
   offline action stage before task evaluation.
+- CV parity, stateful sequence and task evaluation, plus Hybrid integration, action and task
+  evaluation, have runner-side gates that apply contract acceptance rules to JSON evidence.
 
 ## Trace allocation guidance (0.1.19)
 

@@ -6,5 +6,6 @@ Completion requirements:
 - Preserve the contract's observation and state inputs, output ordering, units, coordinate convention and horizon.
 - For tokens, compare token decoding and the resulting actions. For continuous outputs, compare raw and postprocessed actions. For an iterative head, use matched initial noise and check stepwise and final outputs.
 - Compare final outputs of the integrated VLA path for every declared configuration and record evidence in MODEL_DIR/doc/action/parity.md.
+- Write MODEL_DIR/doc/action/parity.json in the model-bringup stage evidence format for both upstream conditioning and the composed path.
 - Run $stage-review; fix findings; obtain clean-pass.
 - Commit stage-owned changes locally; never push.

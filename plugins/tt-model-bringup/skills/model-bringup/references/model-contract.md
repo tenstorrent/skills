@@ -27,7 +27,9 @@ python "$TT_MODEL_BRINGUP_ROOT/scripts/check_model_contract.py" \
 Pure vision cannot use `vllm`. Functional work requires `serving=none`. Text, multimodal and VLA
 can use KV-cache state. Source revision must be a full Git commit. Vision may set the optional
 boolean `execution.benchmark`. A VLA contract requires task `vision-language-action` and
-`execution.action_mode` (`tokens`, `continuous` or `iterative`). See the
+`execution.action_mode` (`tokens`, `continuous` or `iterative`). Partition VLA raw outputs
+using `validation.stage_outputs.integration` and `validation.stage_outputs.action`. See the
+[stage evidence format](stage-evidence.md) and the
 [composed workflow](composed-workflows.md) for component boundaries and supported execution.
 
 Ask the user to select configuration scope before implementation. `pinned` names exactly one

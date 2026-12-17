@@ -5,6 +5,6 @@ Use MODEL_CONTRACT and the accepted integrated entry point. Keep the evaluation 
 Completion requirements:
 - Compare declared raw outputs and host-side postprocessing against upstream for each configuration.
 - Run the declared task metrics, record thresholds, sample counts and reproducible commands, and apply the long-evaluation approval gate from functional-vision.
-- Write MODEL_DIR/doc/multimodal/task_eval.json and update the root README with component ownership, evidence and licensed assets.
+- Write MODEL_DIR/doc/multimodal/task_eval.json in the model-bringup stage evidence format. Update the root README with component ownership, evidence and licensed assets.
 - Run $stage-review; fix findings; obtain clean-pass.
 - Commit stage-owned changes locally; never push.

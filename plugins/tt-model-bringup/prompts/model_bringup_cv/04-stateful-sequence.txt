@@ -8,10 +8,12 @@ Scope every Git command and file inventory to MODEL_DIR or an authorized upstrea
 
 Completion requirements:
 - Validate empty-state or initial-iteration behavior.
-- Validate the next frame or next iteration.
-- Validate scene reset or deterministic restart.
+- Validate the next frame or iteration using each implementation's own preceding state.
+- At a scene boundary or deterministic restart, compare against a fresh upstream run using the
+  same input or seed. Include a cold-start control.
 - Compare every state tensor declared by the contract.
 - Fix seeds and schedules for iterative models.
-- Record ordered-sequence evidence and limitations.
+- Write MODEL_DIR/doc/functional_vision/sequence_parity.json in the model-bringup stage evidence
+  format. Record per-step measurements and sequence limitations in the work log.
 - Run $stage-review; fix findings; obtain `clean-pass`.
 - Commit stage-owned changes locally; never push.

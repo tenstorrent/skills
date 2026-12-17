@@ -28,7 +28,7 @@ Completion requirements:
 - Verify README asset disclosures match the contract.
 - Verify every Torch structure artifact link resolves.
 - Validate every local README link before review.
-- Write MODEL_DIR/doc/functional_vision/task_eval.json.
+- Write MODEL_DIR/doc/functional_vision/task_eval.json in the model-bringup stage evidence format.
 - Complete the functional-vision evidence set.
 - Run $stage-review; fix findings; obtain `clean-pass`.
 - Commit stage-owned changes locally; never push.

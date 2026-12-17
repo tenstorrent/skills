@@ -76,6 +76,7 @@ VALIDATION_KEYS = {
     "postprocessing",
     "risks",
     "acceptance",
+    "stage_outputs",
 }
 ACCEPTANCE_KEYS = {"metric", "operator", "value", "unit"}
 ACCEPTANCE_METRICS = {
@@ -230,6 +231,17 @@ def _acceptance(parent: dict[str, Any], expected: set[str]) -> None:
             raise ContractError(f"validation.acceptance.{name} error or delta threshold must be non-negative")
 
 
+def _vla_stage_outputs(validation: dict[str, Any], raw_outputs: set[str]) -> None:
+    outputs = _mapping(validation, "stage_outputs")
+    prefix = "validation.stage_outputs"
+    _reject_unknown(outputs, {"integration", "action"}, prefix)
+    integration = _strings(outputs, "integration", prefix, required=True)
+    action = _strings(outputs, "action", prefix, required=True)
+    names = integration + action
+    if len(names) != len(set(names)) or set(names) != raw_outputs:
+        raise ContractError(f"{prefix} must partition validation.raw_outputs without duplicates")
+
+
 def validate_contract(data: dict[str, Any]) -> dict[str, Any]:
     schema_version = data.get("schema_version")
     if schema_version not in SCHEMA_VERSIONS:
@@ -311,6 +323,10 @@ def validate_contract(data: dict[str, Any]) -> dict[str, Any]:
     _string(validation, "reference_framework", "validation")
     raw_outputs = _strings(validation, "raw_outputs", "validation", required=True)
     metrics = _strings(validation, "metrics", "validation", required=True)
+    if category == "vla":
+        _vla_stage_outputs(validation, set(raw_outputs))
+    elif "stage_outputs" in validation:
+        raise ContractError("validation.stage_outputs is only valid for VLA")
     _string(validation, "dataset", "validation")
     _strings(validation, "preprocessing", "validation", required=True)
     _strings(validation, "postprocessing", "validation", required=False)
