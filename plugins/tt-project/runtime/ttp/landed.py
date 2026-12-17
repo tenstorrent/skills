@@ -308,7 +308,7 @@ def _undone(repo: Path, log: list, rev: str, sha: str, tip: str) -> bool:
     return any(pid == own and c != sha and _stands(repo, log, c) for c, pid in twins.items())
 
 
-def _patches(repo: Path, *args: str) -> dict[str, str] | None:
+def _patch_map(repo: Path, *args: str) -> dict[str, str] | None:
     """{commit: stable patch-id} of the commits `git log <args>` lists (a commit with an empty patch has none);
     None when git failed."""
     log = _git(repo, "log", "-p", "--binary", "--no-color", "--no-ext-diff", "--format=commit %H", *args, timeout=60)
@@ -325,8 +325,8 @@ def _patches(repo: Path, *args: str) -> dict[str, str] | None:
 
 
 def _patch_ids(repo: Path, *args: str) -> dict[str, str]:
-    """_patches, {} when git failed."""
-    return _patches(repo, *args) or {}
+    """_patch_map, {} when git failed."""
+    return _patch_map(repo, *args) or {}
 
 
 _tip_ids: dict[tuple[str, str], tuple[str, dict[str, str]]] = {}   # (repo, tip) -> (oldest base read, {commit: patch-id})
@@ -342,12 +342,12 @@ def _unmatched(repo: Path, tip: str, top: str, base: str, theirs: list[str], min
     if not floor or _git(repo, "merge-base", "--is-ancestor", floor, base).returncode != 0:
         older = _git(repo, "merge-base", floor, base).stdout.strip() if floor else ""
         floor = older or base
-        if (ids := _patches(repo, *args, f"{floor}..{tip}")) is None:
+        if (ids := _patch_map(repo, *args, f"{floor}..{tip}")) is None:
             return None
         if key not in _tip_ids and len(_tip_ids) >= 4:   # the tips a pool shares are few
             _tip_ids.pop(next(iter(_tip_ids)))
         _tip_ids[key] = floor, ids
-    if (ours := _patches(repo, *args, f"{base}..{top}")) is None:
+    if (ours := _patch_map(repo, *args, f"{base}..{top}")) is None:
         return None
     have = {ids.get(c, "") for c in theirs}
     return {c for c in mine if ours.get(c, "") not in have}
