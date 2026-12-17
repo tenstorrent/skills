@@ -3591,7 +3591,10 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   set: the named commands skip the wrapper everywhere, the rest keep it here, and a run with any wrapped command
   spills only because of `checks.wrap_needs_device: false`. `checks.spill_wrap_cmd` (default none) is the wrapper
   checks run behind on a spill host (a relative path in the copy of the commit there, else a name on its PATH);
-  a wrapped command with one may spill without `checks.wrap_needs_device: false`. Per check (`delivery.push_checks`
+  a wrapped command with one may spill without `checks.wrap_needs_device: false`. On a spill host the run's temp root (`/tmp/ttp-rc-<id>`) is passed to the wrapper as `$1` of the check's shell and exported
+  as `TMPDIR`; the harness removes it when the run ends, also after a failure, a timeout or a kill, and the spill probe removes one a dead run left. A wrapper or
+  test that makes scratch dirs anywhere else (its own short temp root, say) owns them: put them under that temp root, or remove them in the wrapper
+  when the command ends, because the harness never deletes a path it did not make. Per check (`delivery.push_checks`
   entries too), `"spill": true` lets it spill even with `"host": "local"`, `"spill": false` keeps it here (left out:
   a check with host `local` stays here, others follow the pool rules), and `"spill_wrap_cmd"` overrides the
   project's remote wrapper. `"parallel_with_previous": true` (push rounds) starts a check that runs here while the check
