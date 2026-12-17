@@ -4580,30 +4580,7 @@ def checks_env_line(p: Project) -> str | None:
             f"{e.get('run') or '?'} at {when} ({what}): {e['problem']}")
 
 
-_CUT = r"\s'\":;&|)"   # what ends a path word in a command line (a PYTHONPATH list's `:` too)
-
-
-def _in_checkout(c: str, top: str, head: str = "HEAD") -> str:
-    """Command `c` with each path of the worktree `top` (a shell's expanded `$PWD`) written relative to the
-    checkout of `head`, `top` itself as ".": the checks run in a clean checkout of the commit, here or on a spill host,
-    never in `top`, and a path of this machine would keep a test suite and its whole run here
-    (checkspill.host_path). A path under an untracked top-level entry (a linked `.venv`) is not in that checkout
-    and stays as written, so it keeps its run here as before; so does a command that changes directory first, as
-    a relative path would then mean another place."""
-    if not top or re.search(r"(?<![\w./-])(?:cd|pushd)(?![\w./-])", c):
-        return c
-    from . import pushpass
-    pwd = os.environ.get("PWD", "")   # the shell's own spelling of the worktree, through a link too
-    roots = "|".join(map(re.escape, pushpass._roots(Path(top)) + ([pwd.rstrip("/")] if pwd.rstrip("/") and os.path.realpath(pwd) == top else [])))
-    try:
-        tracked = set(_git(Path(top), "ls-tree", "--name-only", head).splitlines())
-    except (OSError, subprocess.SubprocessError):
-        tracked = set()
-    return re.sub(rf"(?<![^{_CUT}=])(?:{roots})(?:(?P<sub>/+)(?=(?P<top>[^{_CUT}/]+))|/*(?=[{_CUT}]|$))",
-                  lambda m: "." if not m["sub"] else "" if m["top"] in tracked else m[0], c)
-
-
-def _extra_checks(extra: list[str], own: list, py: str = "", top: str = "", head: str = "HEAD") -> tuple[list[str], list[str]]:
+def _extra_checks(extra: list[str], own: list, py: str = "", top: str = "") -> tuple[list[str], list[str]]:
     """(the commands given after `--`, the ones dropped). One word is a shell command line as
     written (`ttp checks -- 'FOO=1 pytest -q'`). Several words that each hold whitespace are one
     command each (`-- 'pytest -q tests/a.py' 'ruff check .'`); any other several words are argv,
@@ -4622,7 +4599,6 @@ def _extra_checks(extra: list[str], own: list, py: str = "", top: str = "", head
         given = [w for w in extra if w.strip()]
     else:
         given = [shlex.join(extra)]
-    given = [_in_checkout(c, top, head) for c in given]
     seen = {_same_run_key(c, py, top) for c in own if not (getattr(c, "if_exists", "") or getattr(c, "if_changed", ()))}
     mine, dropped = [], []
     for c in given:
@@ -5068,7 +5044,7 @@ def _cmd_checks(a) -> None:
         venv_vars = {**on, "PATH": devstub.front(runnerenv.apply({**os.environ, **on}, lock))["PATH"]}
     # The python a bare pytest runs with (push.venv_cmd): an extra spelled with it runs the same tests.
     vpy = str(push.venv_python(top, {**os.environ, **venv_vars}) or "")
-    mine, dropped = _extra_checks(a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd, own, vpy, top, head)
+    mine, dropped = _extra_checks(a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd, own, vpy, top)
     if purpose == "candidate" and mine and source == "delivery.push_checks":   # postland runs in this repo
         # the slow suite runs once, after landing, never before it
         later = push.check_list(d.get("post_land_checks"))

@@ -3969,64 +3969,6 @@ def test_a_split_run_keeps_a_plain_agent_cli_command_after_the_dashes_here(env, 
     assert len(ran) == 1 and len(here) == 1 and REMOTE_MARK not in here[0], (ran, here, text)
 
 
-def _worktree_suite_run(env, tmp_path, monkeypatch, suite_rc: int = 0):
-    """A run of a spilled check and a host "local" claude check, with a test suite after `--` naming the worktree
-    by its absolute path (`env PYTHONPATH=<worktree> make check`, a shell's expanded $PWD), the lane here busy,
-    on a spill host that is this machine but where only system folders count as its own: (checks.json,
-    checks.log, {log: lines} of where each part ran, the PYTHONPATH the suite saw)."""
-    import threading
-    from ttp import checkspill, cli
-    plain = checkspill._SYSTEM_DIRS
-    p, repo, run, remote = _spill_setup(env, tmp_path, monkeypatch, ["check-host-a"])
-    monkeypatch.setattr(checkspill, "_SYSTEM_DIRS", plain)   # the worktree's path is one of this machine only
-    bin_, logs = tmp_path / "fakebin", tmp_path / "logs"
-    bin_.mkdir()
-    logs.mkdir()
-    for name, body in (("claude", f"pwd >> {logs}/validate.log"),
-                       ("make", f'pwd >> {logs}/suite.log\necho "$PYTHONPATH" >> {logs}/pythonpath.log\nexit {suite_rc}')):
-        (bin_ / name).write_text(f"#!/bin/sh\n{body}\n")
-        (bin_ / name).chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_SSH_FAIL", "claude plugin validate")   # a spill host lacks the claude CLI
-    p.set_config("delivery.push_checks", [f"pwd >> {logs}/smoke.log",
-                                          {"run": "claude plugin validate . --strict", "host": "local"}])
-    lane = _spill_lane(p, repo)
-    late = threading.Timer(15.0, lane.close)
-    late.start()
-    try:
-        cli.main(["checks", "--fresh", "--", f"env PYTHONPATH={repo} make check"])
-    except SystemExit as e:   # a failing run exits 1
-        assert e.code == 1 and suite_rc, e.code
-    finally:
-        late.cancel()
-        lane.close()
-    ran = {f.stem: f.read_text().splitlines() for f in logs.iterdir()}
-    return json.loads((run / "checks.json").read_text()), (run / "checks.log").read_text(), ran, repo
-
-
-def test_a_suite_after_the_dashes_naming_the_worktree_spills_while_validate_runs_here(env, tmp_path, monkeypatch):
-    """A test suite given after `--` with the worktree's absolute path (PYTHONPATH=<worktree>) names it relative to
-    the checkout, so it spills beside the project's spilled check while the host "local" validate runs here, in
-    one passing verdict; no part carries this machine's worktree path, and the suite imports from the checkout
-    it runs in, never the worktree."""
-    rec, text, ran, repo = _worktree_suite_run(env, tmp_path, monkeypatch)
-    assert rec["passed"] is True and rec["spilled_to"] == "check-host-a", (rec, text)
-    for part in ("smoke", "suite"):
-        assert len(ran[part]) == 1 and REMOTE_MARK in ran[part][0], (part, ran, text)
-    assert len(ran["validate"]) == 1 and REMOTE_MARK not in ran["validate"][0], (ran, text)
-    assert ran["pythonpath"] == ["."], ran
-    assert "$ env PYTHONPATH=. make check (on check-host-a)" in text, text
-    assert str(repo) not in json.dumps(rec["commands"]), rec
-
-
-def test_a_failing_spilled_suite_after_the_dashes_fails_the_split_run(env, tmp_path, monkeypatch):
-    """The spilled suite after `--` failing fails the run, though the parts here and the project's spilled check
-    passed: its rerun here, whose result counts, fails too."""
-    rec, text, ran, _ = _worktree_suite_run(env, tmp_path, monkeypatch, suite_rc=1)
-    assert rec["passed"] is False and "env PYTHONPATH=. make check (on check-host-a)" in text, (rec, text)
-    assert [REMOTE_MARK in x for x in ran["suite"]] == [True, False], (ran, text)
-
-
 def test_a_split_off_check_timing_out_here_is_the_verdict_without_a_rerun(env, tmp_path, monkeypatch):
     """A check split off to run here stopped at its silence limit: that timeout is the run's verdict, never a
     spill host fault that reruns the checks (and puts the host off spilling)."""
