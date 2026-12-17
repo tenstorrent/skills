@@ -510,6 +510,7 @@ def test_throughput_names_failed_push_batches_and_slow_push_checks_as_the_hold_n
     assert "remote cannot be reached" in k["why"] and "behind a running batch" not in k["why"]
     assert slowcomplaint._followups(p.db, {"lanes": rep["lanes"], "kept": kept}, [1], now)["opened"] is None
 
+
 def test_throughput_names_the_gap_an_env_fault_batch_really_waited(env, tmp_path):
     """A push batch that ended env_fault made the next wait push_env_gap_s, not push_min_gap_s: the
     failed-batches lane names the key whose gap was waited."""
