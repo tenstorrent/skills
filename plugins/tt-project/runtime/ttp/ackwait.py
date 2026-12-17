@@ -80,11 +80,18 @@ _PENDING_RE = re.compile(rf"\b(?:acknowledg\w*|ack(?:ed|s)?|received|noted|{_PLA
                          r"queued|scheduled|in progress|working on|started|starting|interim|later|soon|eta|"
                          r"next step|follows?)\b", re.I)
 # A reply reporting a measured result answers: it gives a measured number and a verdict (_TERMINAL_RE, _VERDICT_RE),
-# refuses nothing, and says nothing more is to come (_PENDING_RE, _TO_COME_RE) but plans and open items (_PLAN,
-# "first", "'ll": "we will revert", "conformance pending") that run or send nothing more (_MORE_RUNS_RE: "will run
-# pass 2", "will send the numbers"). A number alone is no result: an interim note quotes timings too.
+# refuses nothing, calls nothing partial (_PARTIAL_RE) and says nothing more is to come (_PENDING_RE, _TO_COME_RE)
+# but "first" and two kinds of addition that run or send nothing more (_MORE_RUNS_RE): a plan (_PLAN, "'ll") that
+# decides on the result (_DECISION_RE: "we will revert"), and, in a reply calling itself the final result in a
+# sentence of its own (_FINAL_RE), an open item ("Open: full conformance pending"). A number alone is no result: an
+# interim note quotes timings too.
 _VERDICT_RE = re.compile(r"\b(?:(?:terminal|final) results?|complete|fail(?:s|ed)?|worse|regress(?:ed|es)|"
                          r"did(?: not|n['’]t) help)\b", re.I)
+_FINAL_RE = re.compile(r"\b(?:terminal|final) results?\b", re.I)
+_PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come)\b|"
+                         r"(?:\bnot|n['’]t) (?:yet )?(?:complete|done|finished)\b", re.I)
+_DECISION_RE = re.compile(r"\b(?:revert\w*|roll\w* back|drop\w*|abandon\w*|keep\w*|kept|pursu\w*|adopt\w*|"
+                          r"propos\w*|close\w*)\b", re.I)
 _MORE_RUNS_RE = re.compile(r"\b(?:re)?(?:run|try|tries|start|finish|continu|repeat|resum|complet|measur|launch|send|"
                            r"report|share|post|updat)\w*", re.I)
 _MEASURED_RE = re.compile(r"\d\s*(?:%|(?:s|ms|sec(?:ond)?s?|min(?:ute)?s?|db|fps|w)\b)", re.I)
@@ -209,12 +216,17 @@ def _reports_result(text: str) -> bool:
     """Whether reply `text` (the sender's own words) reports a measured result (_VERDICT_RE's rule)."""
     from .settinghold import SENTENCE_END
     if not (_MEASURED_RE.search(text) and (_TERMINAL_RE.search(text) or _VERDICT_RE.search(text))) \
-            or _CLOSED_RE.search(text):
+            or _CLOSED_RE.search(text) or _PARTIAL_RE.search(text):
         return False
-    for sentence in SENTENCE_END.split(text):
-        more = [m.group(0) for r in (_PENDING_RE, _TO_COME_RE) for m in r.finditer(sentence)]
-        plans = [w for w in more if not re.fullmatch("first", w, re.I)]
-        if any(not re.fullmatch(rf"{_PLAN}|'ll", w, re.I) for w in plans) or plans and _MORE_RUNS_RE.search(sentence):
+    sentences = [(s, [m.group(0) for r in (_PENDING_RE, _TO_COME_RE) for m in r.finditer(s)
+                      if not re.fullmatch("first", m.group(0), re.I)]) for s in SENTENCE_END.split(text)]
+    final = any(_FINAL_RE.search(s) and not more for s, more in sentences)
+    for sentence, more in sentences:
+        if not more:
+            continue
+        if _MORE_RUNS_RE.search(sentence) or any(not re.fullmatch(rf"{_PLAN}|'ll", w, re.I) for w in more):
+            return False
+        if not (_DECISION_RE.search(sentence) or final and all(re.fullmatch("pending", w, re.I) for w in more)):
             return False
     return True
 
@@ -243,7 +255,8 @@ def part(text) -> tuple[int, int] | None:
 
 def packet_terminal(texts: list[str]) -> bool:
     """Whether the parts `texts` of one complete multi-part reply, read together, are a terminal result.
-    A status line in the sender's own words decides, as for one note. Else nothing in them may say more is to
+    A status line in the sender's own words decides, as for one note, then closed() and a measured result
+    (_VERDICT_RE's rule, which holds its own plan and open-item test). Else nothing in them may say more is to
     come (_INTERIM_RE: an acknowledgement or a plan stays one however many notes it spans), and either they
     read as terminal by terminal()'s own words test, or they hold a terminal word and the sender's appended
     task records show a task of its done, failed or cancelled: a finished owner task backs the answer, so

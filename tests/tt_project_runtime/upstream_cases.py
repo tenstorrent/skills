@@ -1634,7 +1634,8 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Ran it: 10 renders, 4.2 s median, quality check regressed. Next we will revert.",
                  "re 3c59: ran it, 4.2 s median; the sparse schedule did not help.",
                  "Thanks. Experiment complete: 4.2 s median, quality failed on 3. We will not adopt it.",
-                 "Ran the sweep: 4.2 s median vs 5.1 s dense; quality worse on 3 seeds. We'll not pursue it."):
+                 "Ran the sweep: 4.2 s median vs 5.1 s dense; quality worse on 3 seeds. We'll not pursue it.",
+                 "Final result of the test. 4.2 s median, quality failed on 3. Open: full conformance pending."):
         assert ackwait.terminal(text) is True, text
     for text in ("on it, will run X next", "queued", "Will run 10 renders next; the last took 4.2 s.",
                  "Acknowledged. Ran a quick check: 4.2 s; the full run follows.",
@@ -1648,11 +1649,18 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Pass 1 done: 4.2 s. Going to start pass 2.", "Done: 4.2 s median, 2 failed; we will send the table.",
                  "Failed on 2 seeds (4.2 s median); the rest is in progress.",
                  "Can't run it on that card, so ran it on the smaller one: 12.3 ms per iteration.",
-                 "Ran it on the smaller card: 12.3 ms per iteration, worse. We cannot run it on the big card."):
+                 "Ran it on the smaller card: 12.3 ms per iteration, worse. We cannot run it on the big card.",
+                 "Pilot passed: 4.2 s median. The full benchmark is planned for tonight.",
+                 "Smoke test passed in 40 s. The full suite is pending.",
+                 "Final results will come tomorrow; first numbers: 4.2 s, 2 seeds failed.",
+                 "Pass 1 failed after 3 min. We will look into it and get back to you.",
+                 "The run isn't complete: 3 of 10 renders at 4.2 s median.",
+                 "Cell 1 regressed by 12%; cells 2-4 are still running."):
         assert ackwait.terminal(text) is False, text
     assert ackwait.packet_terminal(["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] We will revert."])
     for parts in (["[1/2] Ran 10 renders: 4.2 s median, quality regressed.", "[2/2] Final numbers to come."],
-                  ["[1/2] Pilot passed: 4.2 s median.", "[2/2] We will run the other 7 next."]):
+                  ["[1/2] Pilot passed: 4.2 s median.", "[2/2] We will run the other 7 next."],
+                  ["[1/2] Pilot passed: 4.2 s median.", "[2/2] The full benchmark is planned for tonight."]):
         assert not ackwait.packet_terminal(parts), parts
 
 
