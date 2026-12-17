@@ -338,17 +338,20 @@ _commit_pids: dict[str, dict[str, str]] = {}   # repo -> {commit: patch-id, "" f
 
 def _pids_of(repo: Path, commits: list[str]) -> dict[str, str] | None:
     """{commit: stable patch-id ("" when its patch is empty)} of `commits` (no merges, no renames): each commit is
-    read once per process, the unread ones by one `git log -p`. None when a git read failed."""
-    known = _commit_pids.setdefault(str(repo), {})
-    todo = [c for c in dict.fromkeys(commits) if c not in known]
+    read once per process where ids name one history (gitcache.history_fixed), the unread ones by one `git log -p`.
+    None when a git read failed."""
+    known = _commit_pids.setdefault(str(repo), {}) if gitcache.history_fixed(repo) else {}
+    ids = {c: known[c] for c in commits if c in known}
+    todo = [c for c in dict.fromkeys(commits) if c not in ids]
     if todo:
         if (got := _patch_map(repo, "--no-walk=unsorted", "--stdin", "--no-renames", "--no-textconv",
                               stdin="\n".join(todo))) is None:
             return None
-        if len(known) > 200000:
+        ids.update({c: got.get(c, "") for c in todo})
+        if len(known) + len(todo) > 200000:
             known.clear()
-        known.update({c: got.get(c, "") for c in todo})
-    return {c: known[c] for c in commits if c in known}
+        known.update(ids)
+    return ids
 
 
 def _unmatched(repo: Path, tip: str, top: str, base: str, theirs: list[str], mine: list[str]) -> set[str] | None:

@@ -197,6 +197,12 @@ def _history_fixed(common: str) -> bool:
     return not hit[1]
 
 
+def history_fixed(repo: Path | str) -> bool:
+    """Whether commit ids name one history in `repo` for good: not shallow, no grafts, no replace refs."""
+    dirs = _dirs(repo)
+    return bool(dirs and _history_fixed(dirs[1]))
+
+
 def _packs(common: str) -> tuple:
     """The pack directory's stat: gc and repack, which may drop unreachable commits, change it."""
     alts = [a for a in os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "").split(os.pathsep) if a]
