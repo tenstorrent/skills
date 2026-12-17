@@ -11,7 +11,7 @@ action with the key attached (`act`); a task in a closed state (obligations.CLOS
 an owner, one must-act item, PEER_KIND, asks the coordinator for one in each `peer.request_owner_s`
 window (default 1800 s); an owner with no task change raises one in each `peer.owner_stall_s` window
 (default 7200 s). An answer that leaves it unowned or quiet settles only that window's item. An interim
-acknowledgement never closes a request. It closes on our terminal reply (ackwait.terminal), an owner
+acknowledgement never closes a request. It closes on our terminal reply (ackwait.find), an owner
 task done (the owner's receipt), or the coordinator's drop with a reason (`act` with no owners).
 
 Model-free, run inside the obligations tick (Daemon.check_obligations)."""
@@ -76,20 +76,12 @@ def _owner_tasks(db, key: str, rec: dict) -> list[dict]:
     return [t for t in rows.values() if t["status"] == "done" or t["status"] not in obligations.CLOSED]
 
 
-def _replied(p, rec: dict, inbox: list) -> bool:
-    """Whether this project filed a terminal reply (`ttp note --reply`) to the request's note."""
-    from . import ackwait
-    return any(n.get("project") == p.name and n.get("reply_to") == rec["fp"] and ackwait.terminal(str(n.get("spec") or ""))
-               for n in inbox)
-
-
 def sweep(p, cfg: dict, now: float) -> list[str]:
     """Close the requests that are answered or received; raise each unowned or stalled one once per window it
     stays so; the keys raised."""
+    from . import ackwait
     db, out = p.db, []
     st = db.kv(KV) or {}
-    from . import ackwait
-    inbox = ackwait._inbox() if any(not r["closed"] for r in st.values()) else []
     own_s, stall_s = (num_in((cfg.get("peer") or {}).get(k), 60, 7 * 86400, DEFAULT_CONFIG["peer"][k])
                       for k in ("request_owner_s", "owner_stall_s"))
     for key, rec in st.items():
@@ -98,7 +90,7 @@ def sweep(p, cfg: dict, now: float) -> list[str]:
         owners = _owner_tasks(db, key, rec)
         if any(t["status"] == "done" for t in owners):
             rec["closed"] = "owner receipt"
-        elif _replied(p, rec, inbox):
+        elif ackwait.find(rec["from"], p.name, rec["fp"], want_terminal=True):   # our terminal reply (`ttp note --reply`)
             rec["closed"] = "terminal reply"
         if rec["closed"]:
             continue
