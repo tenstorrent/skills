@@ -112,14 +112,19 @@ def test_taskreap_releases_a_reservation_its_open_task_no_longer_needs_and_logs_
     assert not _treap_alerts(p)                            # an open task's release is quiet
 
 
-@pytest.mark.parametrize("case", ["queued", "running", "own run waits", "urgent yield"])
-def test_taskreap_keeps_a_reservation_its_open_task_still_needs(env, case):
+@pytest.mark.parametrize("case", ["queued", "running", "own run waits", "urgent yield", "detached job"])
+def test_taskreap_keeps_a_reservation_its_open_task_still_needs(env, case, monkeypatch):
     """Kept: a queued or running exclusive task's, its own run's while that run waits for the slot (even
-    once the label is gone), and an urgent task's lock yield's."""
-    from ttp import daemon as dm, hold, locks, preempt
+    once the label is gone), an urgent task's lock yield's, and an exclusive task's whose detached job
+    still runs while the task is out of the queue."""
+    from ttp import daemon as dm, hold, jobstop, locks, preempt
     p = make(env)
     tid = p.db.add_task("holds the board", kind="code")
-    p.db.update_task(tid, labels=json.dumps(["exclusive:board" if case in ("queued", "running") else "resource:board"]))
+    p.db.update_task(tid, labels=json.dumps(
+        ["exclusive:board" if case in ("queued", "running", "detached job") else "resource:board"]))
+    if case == "detached job":
+        p.db.update_task(tid, status="blocked")
+        monkeypatch.setattr(jobstop, "task_live_jobs", lambda p, task: [Path("job.rc")] if task == tid else [])
     run = None
     if case in ("running", "own run waits"):
         p.db.update_task(tid, status="running")

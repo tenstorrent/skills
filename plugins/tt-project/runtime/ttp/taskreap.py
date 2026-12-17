@@ -73,9 +73,10 @@ def _ended_why(t: dict) -> str:
 
 def unneeded(p, cfg: dict, tid: int, lock: str, r: dict, path: Path) -> str:
     """Why open task `tid` no longer needs reservation record `r` of `lock` at `path`: it no longer holds
-    the resource exclusively, or it left the queue with no live run; "" while its own run waits for the
-    slot in it (runner.py), its urgent lock yield wants it (check_lock_yield) or it may still start on it."""
-    from . import preempt
+    the resource exclusively, or it left the queue with no live run or detached job; "" while its own run
+    waits for the slot in it (runner.py), its urgent lock yield wants it (check_lock_yield) or it may still
+    start on it."""
+    from . import jobstop, preempt
     from .daemon import _exclusive
     t = p.db.one("SELECT status, labels FROM tasks WHERE id=?", (tid,))
     if not t or t["status"] in ENDED:
@@ -86,7 +87,7 @@ def unneeded(p, cfg: dict, tid: int, lock: str, r: dict, path: Path) -> str:
         return ""
     if lock not in {locks.canonical(cfg, x) for x in _exclusive(t)}:
         return "the task no longer holds it exclusively"
-    if t["status"] != "queued" and not live:
+    if t["status"] != "queued" and not live and not jobstop.task_live_jobs(p, tid):
         return _ended_why(t)
     return ""
 
