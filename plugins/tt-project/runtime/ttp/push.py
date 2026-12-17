@@ -1050,15 +1050,17 @@ def runner_wait(cmds: list, repo: Path, env: dict, say: Callable[[str], None], p
     return BUSY
 
 
-def env_wait(p: Project | None, repo: Path, base: str, head: str, err: Exception, say: Callable[[str], None]) -> int:
+def env_wait(p: Project | None, repo: Path, base: str, head: str, err: Exception, say: Callable[[str], None],
+             lock: Path | None = None) -> int:
     """The checks' pinned Python env could not be made (`err`, runnerenv.Unavailable): CHECKS_FAILED when
     `head` changed checks.python_lock in `repo` from `base` itself (runnerenv.changed_by), else BUSY, a
-    host fault recorded and said with its retry_when as runner_wait does: nothing counted against the change."""
+    host fault recorded against `lock` (default lock_of in `repo`) and said with its retry_when as runner_wait
+    does: nothing counted against the change."""
     cfg = p.config() if p else {}
     if runnerenv.changed_by(repo, cfg, base, head):
         say(f"{err}; this change edits checks.python_lock; not pushing")
         return CHECKS_FAILED
-    fault = runnerenv.fault(runnerenv.lock_of(cfg, repo), err)
+    fault = runnerenv.fault(lock or runnerenv.lock_of(cfg, repo), err)
     envfault.record(p, fault, os.environ.get("TTP_TASK"))
     say(f"{envfault.line(fault)}; not pushing. Hand off `waiting`; retry_when: {envfault.retry_when(p, fault)}")
     return BUSY
@@ -5894,7 +5896,7 @@ def _run(p: Project, repo: Path, own: bool = False, recorded: dict | None = None
             print(f"ttp push: {runnerenv.describe(runnerenv.ensure(check_lock))}", file=sys.stderr)
     except runnerenv.Unavailable as e:
         tracked = _git(repo, "rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{branch}").stdout.strip()
-        return env_wait(p, repo, tracked, "HEAD", e, lambda m: print(f"ttp push: {m}", file=sys.stderr))
+        return env_wait(p, repo, tracked, "HEAD", e, lambda m: print(f"ttp push: {m}", file=sys.stderr), check_lock)
     if own:   # delivery.push_exclude_paths guards the push branch only
         args = _own_args(p, repo, remote, branch)
         rc = publish(repo, remote, branch, checks, hold=lambda: take(p, remote, branch, wait_s),

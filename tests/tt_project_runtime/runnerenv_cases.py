@@ -516,6 +516,57 @@ def test_ttp_push_from_a_fresh_worktree_reads_a_git_ignored_lock_live_from_the_p
     assert _git_out(origin, "rev-parse", "proj") == _git_out(wt, "rev-parse", "HEAD")
 
 
+def test_a_live_ignored_lock_whose_env_cannot_be_made_holds_its_fault_on_that_live_file(env, tmp_path, monkeypatch):
+    # The fault is the live file's (its content in the signature), never the worktree's missing path,
+    # whose recheck would read as "lock gone" and retry at once: batch, landing and `ttp push` alike.
+    from types import SimpleNamespace
+    from ttp import batch, envfault, push
+    bad = "--no-index\nnosuchpkg==1\n"
+    p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
+    runnerenv, _ = _fake_base(tmp_path, monkeypatch)
+    lock = _ignored_live_lock(p, repo)
+    lock.write_text(bad)
+    me = SimpleNamespace(wt=repo, tip="", check_run_dir=str(run), branch="b", p=p)
+    with pytest.raises(envfault.Fault) as fe:
+        batch.Batch._check_env(me)
+    assert Path(fe.value.fault["lock"]).resolve() == lock.resolve(), fe.value.fault["lock"]
+    land, p2, repo2, t, head = _land_setup(env, monkeypatch, ["true"])
+    lock2 = _ignored_live_lock(p2, repo2)
+    lock2.write_text(bad)
+    assert land.land(p2, repo2, head, t, [].append) == push.BUSY
+    assert runnerenv.fault(lock2, "")["sig"] in envfault.open_faults(p2)
+    p3, repo3, origin, other = _push_setup(env, monkeypatch, ["true"])
+    lock3 = _ignored_live_lock(p3, repo3)
+    lock3.write_text(bad + "# push\n")
+    _commit(repo3, ".gitignore", "tt-project/\n")
+    wt = tmp_path / "wt"
+    _git_out(repo3, "worktree", "add", "-q", "-b", "t1", str(wt))
+    _commit(wt, "mine.txt", "mine\n")
+    monkeypatch.chdir(wt)
+    assert _ttp("push") == push.BUSY
+    assert runnerenv.fault(lock3, "")["sig"] in envfault.open_faults(p3)
+
+
+def test_a_push_batch_split_probe_runs_in_the_pinned_env_of_the_batchs_full_checks(env, tmp_path, monkeypatch):
+    # A split probe of a few test ids runs in the env of the batch's full checks (Batch._check_env): the
+    # project's lock, here a git-ignored one read live from the project root, never the plugin's default.
+    from ttp import batch
+    p, repo, origin, other = _push_setup(env, monkeypatch, [_FLAKY_CHECK, _SECOND_CHECK])
+    runnerenv, _ = _fake_base(tmp_path, monkeypatch)
+    lock = _ignored_live_lock(p, repo)
+    tip = _git_out(origin, "rev-parse", "proj")
+    _ids_stub(monkeypatch, tip, lambda tree, sel: {_NEW_ID} if (tree / "e3.txt").exists() else set())
+    stub, probed = batch._stream, []
+
+    def seen(cmd, cwd, env=None, **kw):
+        if (env or {}).get("TTP_PYTEST_SELECT"):
+            probed.append(env.get(runnerenv.LOCK_ENV))
+        return stub(cmd, cwd, env, **kw)
+    monkeypatch.setattr(batch, "_stream", seen)
+    rc, m = _run_batch(p, _batch_marker(p, _entries(repo, 4)), monkeypatch)
+    assert m["checks"]["id_probes"] == 2 and set(probed) == {str(lock.resolve())}, (probed, m)
+
+
 def test_a_checks_python_lock_ignored_and_missing_everywhere_names_what_to_fix(env, tmp_path, monkeypatch):
     # No live file either: the batch's checks and a landing each say the lock is ignored by git and
     # where it is missing, and wait on the host fault rather than run unpinned or fail the change.

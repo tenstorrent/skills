@@ -2690,7 +2690,7 @@ class Batch:
         that cannot be made is the host's fault (envfault.Fault: the batch is held, not failed), unless
         `head` changed checks.python_lock itself (runnerenv.changed_by): runnerenv.Unavailable then."""
         cfg = self.p.config()
-        lock = push.runnerenv.lock_of(cfg, self.wt)   # the fault's lock when the env cannot be made
+        lock = push.runnerenv.lock_of(cfg, self.wt)   # the fault's lock when none could be resolved
         # the project's venv, as `ttp checks` turns it on, behind the pinned env's bin: a task's own pass
         # then ran with this python3 (_task_carried)
         base = None
@@ -2698,8 +2698,8 @@ class Batch:
             base = {**os.environ, **worktree.venv_env(pv, os.environ.get("PATH", ""))}
         try:
             # an ignored lock a fresh worktree never has is read live from the project root (worktree_lock)
-            return push.check_env("target", self.tip, self.check_run_dir, self.branch, cfg=cfg,
-                                  lock=push.runnerenv.worktree_lock(cfg, self.wt, self.p.root), base=base)
+            lock = push.runnerenv.worktree_lock(cfg, self.wt, self.p.root)
+            return push.check_env("target", self.tip, self.check_run_dir, self.branch, lock=lock, cfg=cfg, base=base)
         except push.runnerenv.Unavailable as e:
             if head and push.runnerenv.changed_by(self.wt, cfg, self.tip or "", head):
                 raise
@@ -3243,7 +3243,7 @@ class Batch:
         tail) when one is new there; False when the probe cannot tell (out of time, another exit): the
         full checks decide then."""
         cmd = fail[0]
-        env = push.check_env("target", self.tip, self.check_run_dir, self.branch, cfg=self.p.config())
+        env = self._check_env(head)
         self._runners([_here(cmd)], env)
         slot = self._slot(head)
         started, cpu0 = time.time(), checkcap.child_cpu_s()
