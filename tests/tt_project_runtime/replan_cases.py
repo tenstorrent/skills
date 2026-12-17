@@ -434,7 +434,7 @@ def test_replan_an_overdue_obligation_event_is_a_deliverable_must_act_item(env, 
     reply = [{"type": "reply", "chat": "c1", "text": "on it"}]
     mustact.settle(p, [ev["id"]], reply, {0}, now + 120)
     assert len(p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,))) == 1
-    assert "chat None" not in mustact.block(p.db, now + 120)
+    assert "chat None" not in mustact.block(p.db, [ev["id"]], now + 120)
 
 
 def test_replan_a_justify_naming_what_changed_clears_a_deliverable_item(env, monkeypatch):
