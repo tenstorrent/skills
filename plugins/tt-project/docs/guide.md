@@ -956,6 +956,10 @@ coordinator with that evidence.
   coordinator closes it (`obligation` with its key, or a sweep outcome `closed` or `retired`).
   A reply whose `delivers` names an obligation or promise (`o1`) or its owner task (`#12`) marks it
   delivered; it closes once every owner task finished. A promise is delivered only in its own chat.
+  Each open promise, and each order once its first owner run starts, has its own evidence clock
+  (`coordinator.deliverable_clock_h`, 2 h): only `ttp obligation progress <key> ...` or a milestone
+  receipt for that key resets it, not other work of its owners; past it, with no owner on an open
+  ask, outage or model-free wait, one high must-act `deliverable_stalled` event per episode.
   Large sweeps split into durable consecutive batches, one per turn, with disjoint item coverage.
   `coordinator.sweep_prompt_chars` bounds the sweep section (12000 characters by default, clamped
   to 2048–16000); reasons and diagnoses are clipped to 200 characters each. This bounds added sweep
