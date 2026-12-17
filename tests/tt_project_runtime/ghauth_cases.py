@@ -71,7 +71,7 @@ def test_the_host_gh_check_runs_once_per_period_skips_while_another_daemon_check
     assert ghauth.down() is None
 
 
-def _probe(ghauth, answer, t, rc, err=""):
+def _gh_probe(ghauth, answer, t, rc, err=""):
     answer(rc, err)
     return ghauth.check(t, every_s=0)
 
@@ -82,15 +82,15 @@ def test_the_gh_history_keeps_a_logout_and_its_recovery_apart_from_a_network_fai
     from ttp import ghauth
     answer, _calls = _stub_gh(env, monkeypatch)
     t = 1_000_000.0
-    _probe(ghauth, answer, t, 4, "github.com\n  X Failed to log in\n  To get started, please run:  gh auth login")
-    st = _probe(ghauth, answer, t + 1, 0, "Logged in to github.com account someone (keyring)")
+    _gh_probe(ghauth, answer, t, 4, "github.com\n  X Failed to log in\n  To get started, please run:  gh auth login")
+    st = _gh_probe(ghauth, answer, t + 1, 0, "Logged in to github.com account someone (keyring)")
     assert st["ok"] is True
     assert [(h["rc"], h["category"]) for h in st["history"]] == [(4, "logged_out"), (0, "ok")]
     assert "gh auth login" in st["history"][0]["line"], "the line that says why, not the host header"
     assert "someone" not in json.dumps(st["history"]), "an ok keeps no line"
     secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
-    _probe(ghauth, answer, t + 2, 1, f"error connecting to https://user:hunter2pw@api.github.com token={secret}")
-    st = _probe(ghauth, answer, t + 3, 0)
+    _gh_probe(ghauth, answer, t + 2, 1, f"error connecting to https://user:hunter2pw@api.github.com token={secret}")
+    st = _gh_probe(ghauth, answer, t + 3, 0)
     assert [(h["rc"], h["category"]) for h in st["history"]][-2:] == [(1, "transport"), (0, "ok")]
     kept = json.dumps(st["history"])
     assert secret not in kept and "hunter2pw" not in kept and "connecting" in kept, kept
@@ -101,19 +101,19 @@ def test_a_steady_gh_ok_and_a_repeated_failure_add_nothing_and_the_ring_stays_bo
     from ttp import ghauth
     answer, _calls = _stub_gh(env, monkeypatch)
     t = 1_000_000.0
-    assert _probe(ghauth, answer, t, 0)["history"] == []
+    assert _gh_probe(ghauth, answer, t, 0)["history"] == []
     for i in range(3):
-        st = _probe(ghauth, answer, t + 1 + i, 4, "not logged in")
+        st = _gh_probe(ghauth, answer, t + 1 + i, 4, "not logged in")
     assert len(st["history"]) == 1 and st["since"] == t + 1, "a repeated failure is one transition"
-    st = _probe(ghauth, answer, t + 4, 1, "X Rate limit exceeded for github.com account someone (keyring)")
+    st = _gh_probe(ghauth, answer, t + 4, 1, "X Rate limit exceeded for github.com account someone (keyring)")
     assert [(h["rc"], h["category"]) for h in st["history"]][-1] == (1, "unknown"), "neither a logout nor a network fault"
     assert "someone" not in json.dumps(st["history"]) and "Rate limit" in st["history"][-1]["line"]
     for i in range(ghauth.HISTORY_N + 5):   # alternating failures: every probe is a transition
-        st = _probe(ghauth, answer, t + 10 + i, 4 if i % 2 else 1, "not logged in" if i % 2 else "i/o timeout")
+        st = _gh_probe(ghauth, answer, t + 10 + i, 4 if i % 2 else 1, "not logged in" if i % 2 else "i/o timeout")
     assert len(st["history"]) == ghauth.HISTORY_N
     assert [h["at"] for h in st["history"]] == [t + 15 + i for i in range(ghauth.HISTORY_N)], "oldest dropped"
-    _probe(ghauth, answer, t + 100, 0)
-    st = _probe(ghauth, answer, t + 101, 0)
+    _gh_probe(ghauth, answer, t + 100, 0)
+    st = _gh_probe(ghauth, answer, t + 101, 0)
     assert st["history"][-1]["category"] == "ok" and st["history"][-1]["at"] == t + 100, "a second ok adds nothing"
 
 
@@ -124,7 +124,7 @@ def test_the_logout_error_and_the_alert_text_carry_no_token_or_url_credentials(e
     gho = "gho_" + "Z9y8X7w6V5u4T3s2R1q0P9o8"
     err = (f"github.com\n  X Failed to log in to github.com account someone (keyring)\n"
            f"  - The token {gho} is invalid (via https://user:hunter2pw@api.github.com), token={ghp}")
-    st = _probe(ghauth, answer, 1_000_000.0, 1, err)
+    st = _gh_probe(ghauth, answer, 1_000_000.0, 1, err)
     assert st["ok"] is False and "is invalid" in st["error"], "the line that says why, not the host header"
     alert = ghauth.text(st, "lab-1", "21:00")
     for kept in (json.dumps(st), alert):
@@ -138,7 +138,7 @@ def test_the_gh_alert_text_ends_with_the_last_few_probe_transitions(env, monkeyp
     assert "Recent gh checks" not in ghauth.text({"error": "not logged in"}, "lab-1", "21:00")
     for i, (rc, err) in enumerate([(1, "i/o timeout"), (0, ""), (4, "not logged in"), (1, "i/o timeout"),
                                    (4, "not logged in")]):
-        st = _probe(ghauth, answer, t + 3600 * i, rc, err)
+        st = _gh_probe(ghauth, answer, t + 3600 * i, rc, err)
     alert = ghauth.text(st, "lab-1", "21:00", where="UTC")
     at = [timefmt.short(t + 3600 * i, "UTC") for i in (2, 3, 4)]
     assert alert.endswith(f" Recent gh checks: logged_out (exit 4) at {at[0]}; transport (exit 1) at {at[1]}; "
@@ -149,7 +149,7 @@ def test_a_gh_call_that_never_ran_is_a_transport_failure_and_keeps_the_last_answ
     from ttp import ghauth
     answer, _calls = _stub_gh(env, monkeypatch)
     t = 1_000_000.0
-    _probe(ghauth, answer, t, 4)
+    _gh_probe(ghauth, answer, t, 4)
     monkeypatch.setattr(ghauth.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(TimeoutError("x")))
     st = ghauth.check(t + 1, every_s=0)
     assert st["ok"] is False and st["history"][-1]["category"] == "transport" and st["history"][-1]["rc"] is None
