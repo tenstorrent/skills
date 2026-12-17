@@ -1168,19 +1168,20 @@ def claim_writes(run_dir: Path, cwd: str, own_base, home: str | None = None, spe
                  started: float | None = None) -> list[str]:
     """The paths a run really wrote outside its folders (scan(), _happened since the run's recorded `started`,
     run.json's mtime when none: a secret mask rewrites that file at the run's end), without the files the
-    harness writes for its tasks: the push record in state/pushes and the task's own notes folder t<N> in
+    harness writes for the task: its own push record t<N>-*.json in state/pushes and its notes folder t<N> in
     the project's folder `own_base`."""
     since = started or 0.0
     if not started:
         with contextlib.suppress(OSError):
             since = (Path(run_dir) / "run.json").stat().st_mtime
+    from .push import DETACHED
     task = _run_task(run_dir)
-    own = [os.path.normpath(os.path.join(str(own_base), "state", "pushes"))]
-    own += [os.path.normpath(os.path.join(str(own_base), f"t{task}"))] if task else []
+    own = [os.path.normpath(os.path.join(str(own_base), f"t{task}"))] if task else []
     own += [os.path.realpath(x) for x in own]
+    record = os.path.join(str(own_base), "state", DETACHED, f"t{task}-")   # `ttp push` of this task writes t<N>-<stamp>.json
     return [f["path"] for f in scan(Path(run_dir), cwd, home, spec)
             if f["class"] == "write" and f["status"] != "refused" and _happened(f, since)
-            and not _inside(f["path"], own)]
+            and not _inside(f["path"], own) and not f["path"].startswith(record)]
 
 
 def claim_check(run_dir: Path, result: dict, cwd: str, own_base, own_name: str,

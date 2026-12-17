@@ -1019,24 +1019,24 @@ def test_a_finished_run_whose_run_json_is_newer_than_its_outside_write_still_fla
 
 
 def test_claim_check_leaves_the_harness_push_record_and_the_tasks_notes_folder_out_of_the_writes(tmp_path, scratch_home, monkeypatch):
-    """The push record `ttp push` writes and the task's own t<N> notes folder are the harness's and the task's
-    own: no outside write. Another file beside them, or another task's notes folder, still is."""
+    """The task's own push record `ttp push` writes and its own t<N> notes folder are the harness's and the task's
+    own: no outside write. Another task's push record or notes folder, or another file, still is."""
     from ttp import sidefx
     base, wt, rd, other = tmp_path / "proj" / "tt-project", tmp_path / "wt", tmp_path / "run", tmp_path / "elsewhere"
     record, notes = base / "state" / "pushes" / "t7-1.json", base / "t7" / "STATE.md"
-    other_notes = base / "t8" / "STATE.md"
-    for f in (record, notes, other_notes, other / "x.txt"):
+    other_notes, other_record = base / "t8" / "STATE.md", base / "state" / "pushes" / "t8-1.json"
+    for f in (record, notes, other_notes, other_record, other / "x.txt"):
         f.parent.mkdir(parents=True, exist_ok=True)
     for d in (wt, rd):
         d.mkdir()
     (rd / "run.json").write_text(json.dumps({"env": {"TTP_TASK": "7"}}))
     started = time.time() - 60
-    for f in (record, notes, other_notes, other / "x.txt"):
+    for f in (record, notes, other_notes, other_record, other / "x.txt"):
         f.write_text("x")
-    calls = [("Bash", {"command": f"echo x > {f}"}) for f in (record, notes, other_notes, other / "x.txt")]
+    calls = [("Bash", {"command": f"echo x > {f}"}) for f in (record, notes, other_notes, other_record, other / "x.txt")]
     (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls)))
     monkeypatch.setattr(sidefx, "peer_effects", lambda *args: [])
-    assert sidefx.claim_writes(rd, str(wt), base, str(scratch_home), started=started) == [str(other_notes), str(other / "x.txt")]
+    assert sidefx.claim_writes(rd, str(wt), base, str(scratch_home), started=started) == [str(other_notes), str(other_record), str(other / "x.txt")]
     result = {"status": "done", "summary": "No side effects outside the worktree."}
     (rd / "output.jsonl").write_text("".join(json.dumps(x) + "\n" for x in _claude_calls(*calls[:2])))
     assert sidefx.claim_check(rd, result, str(wt), base, "demo", str(scratch_home), started=started) == ([], [])
@@ -1064,3 +1064,22 @@ def test_a_write_outside_the_folders_alone_is_no_false_claim_but_a_low_observati
     said = {"status": "done", "summary": "No side effects outside the worktree."}
     _, run_dir, _ = _sidefx_run(Daemon(p.base), calls, wt, result=said, rc=0)
     assert claimcheck.FALSE_KEY in json.loads((run_dir / "result.json").read_text())
+
+
+def test_a_write_outside_the_folders_is_still_observed_when_a_peer_effect_marks_the_claim_false(env, tmp_path, monkeypatch):
+    """A peer effect makes the claim false on its own; a write beside it is not lost: the claim line names no
+    `outside`, so claim_false lists only the effect and the write goes out as the low observation."""
+    from ttp.daemon import Daemon
+    from ttp import claimcheck, sidefx
+    p = make(env)
+    wt, out = tmp_path / "wt", tmp_path / "out"
+    wt.mkdir(), out.mkdir()
+    made = out / "made.txt"
+    made.write_text("x")
+    monkeypatch.setattr(sidefx, "peer_effects", lambda *args: ["project peer's daemon was stopped"])
+    claim = {"status": "done", "summary": "No side effects."}
+    rid, run_dir, _ = _sidefx_run(Daemon(p.base), _claude_calls(("Bash", {"command": f"echo a > {made}"})), wt,
+                                  result=claim, rc=0)
+    assert json.loads((run_dir / "result.json").read_text())[claimcheck.FALSE_KEY][0].endswith("daemon was stopped)")
+    assert len(p.db.q("SELECT * FROM issues WHERE source='daemon:outside-writes' AND title LIKE ?",
+                      (f"run {rid} of task%wrote outside%",))) == 1
