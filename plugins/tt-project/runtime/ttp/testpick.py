@@ -920,26 +920,30 @@ def _side_why(rc: int | str | None, sub: Path) -> str:
 def checks_children(run_dir: Path, over: bool = False) -> list[Path]:
     """The side folders under `run_dir`'s compare/ tree that hold a checks record (checks.pid): one
     `ttp checks --tests` run per side of a base-vs-head comparison (base_vs_head); the base tree holds
-    none. With `over`, an invocation's sides come only once the invocation is over (its comparison is
-    recorded or its owner process is gone, the rule sweep_bases uses), so a live invocation's sides,
-    whose results it still reads, are left."""
-    from . import cli, liveness
+    none. With `over`, an invocation's sides come only once the invocation is over (_invocation_over), so
+    a live invocation's sides, whose results it still reads, are left."""
+    from . import cli
     compare = Path(run_dir) / "compare"
     out: list[Path] = []
     try:
         for mine in compare.iterdir():
             if not mine.is_dir():
                 continue
-            if over:
-                owner = mine / OWNER_FILE
-                if not (mine / COMPARE_FILE).exists() and liveness.not_dead(
-                        owner.read_text() if owner.exists() else 0):
-                    continue
+            if over and not _invocation_over(mine):
+                continue
             out += [d for d in mine.iterdir() if d.is_dir() and d.name != "base"
                     and (d / cli.CHECKS_PID).is_file()]
     except OSError:   # a folder that vanishes or cannot be read mid-walk is skipped on its own
         pass
     return out
+
+
+def _invocation_over(mine: Path) -> bool:
+    """The base-vs-head invocation of compare folder `mine` is over: it recorded its comparison, or its owner
+    process is gone."""
+    from . import liveness
+    owner = mine / OWNER_FILE
+    return (mine / COMPARE_FILE).exists() or not liveness.not_dead(owner.read_text() if owner.exists() else 0)
 
 
 def sweep_bases(compare: Path) -> None:
@@ -948,7 +952,6 @@ def sweep_bases(compare: Path) -> None:
     Anything else (another folder, a path that is no compare folder) is left alone. Best effort: a stray file, or a
     folder that vanishes or cannot be read mid-sweep (another invocation removing it), is skipped on its own."""
     import shutil
-    from . import liveness
     if compare.name != "compare":
         return
     for mine in compare.glob("*/"):
@@ -956,9 +959,7 @@ def sweep_bases(compare: Path) -> None:
             if not mine.is_dir():
                 continue
             sides = [d for d in mine.iterdir() if d.is_dir() and d.name != "base"]
-            owner = mine / OWNER_FILE
-            over = (mine / COMPARE_FILE).exists() or not liveness.not_dead(owner.read_text() if owner.exists() else 0)
-            if over and (mine / "base").is_dir() and all(_side_ended(d) for d in sides):
+            if _invocation_over(mine) and (mine / "base").is_dir() and all(_side_ended(d) for d in sides):
                 shutil.rmtree(mine / "base", ignore_errors=True)
         except OSError:
             continue

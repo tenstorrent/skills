@@ -166,7 +166,8 @@ def push_batch(info: dict) -> bool:
 
 
 def _kind(p, d: Path) -> tuple[str, int | None]:
-    """("run" | "precheck" | "", task id) of a run folder of this project."""
+    """("run" | "precheck" | "side" | "", task id) of a run folder of this project (side: a run's compare
+    side, jobstop.side_task)."""
     from . import jobstop
     if (tid := jobstop.precheck_task(p, d)) is not None:
         return "precheck", tid

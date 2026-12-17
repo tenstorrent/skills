@@ -640,12 +640,11 @@ def running_checks(run_dir: Path) -> dict | None:
     """The checks.pid record of the run's detached checks while they run their commands on a host (alive,
     no exit code yet, not waiting in the checks queue), else None: none ran, they ended, or they still
     wait for a slot (waiting_checks). Such checks hold the host's checks slot and test workers."""
-    from .cli import CHECKS_RC, CHECKS_SLOT_WAIT, _checks_alive, _read_checks_pid
-    info = _read_checks_pid(Path(run_dir))
-    if not isinstance(info.get("pid"), int) or (Path(run_dir) / CHECKS_RC).exists() \
-            or (Path(run_dir) / CHECKS_SLOT_WAIT).exists() or not _checks_alive(info):
+    from .cli import _checks_phase, _read_checks_pid
+    if _checks_phase(Path(run_dir)) != "running":
         return None
-    return info
+    info = _read_checks_pid(Path(run_dir))
+    return info if isinstance(info.get("pid"), int) else None
 
 
 def ask_drop(run_dir: Path, info: dict, why: str) -> bool:

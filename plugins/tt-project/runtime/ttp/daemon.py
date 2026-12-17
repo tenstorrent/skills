@@ -844,7 +844,6 @@ COORD_JOURNAL = "apply.json"
 COORD_CUT_SKIP = 2
 dbmod.DICT_KV.add(REAP_KEY)
 REAP_CHECKS_WINDOW_S = 7 * 86400   # reap_waiting_checks looks at the runs started this recently
-GIT_READ_S = 20.0                  # a checks run's git read of its worktree is bounded by this
 STALL_SETTLE_S = 600   # after a daemon start, dispatch gets this long before a stall is raised
 STALL_GAP_S = 600      # checks further apart than this (a paused project): readiness counts again
 STALL_LIST_MAX = 30    # ready tasks listed in one stall observation
@@ -5070,16 +5069,17 @@ class Daemon:
         of that run): once the run ended and their invocation is over, they are stopped too
         (reap_compare_sides). Runs started within REAP_CHECKS_WINDOW_S only."""
         now = time.time()
-        if now - getattr(self, "_reaped_checks", 0.0) < every_s:
-            return
-        self._reaped_checks = now
         from . import jobstop
-        ended = (*TERMINAL_TASK_STATES, "exhausted")
-        marks = ",".join("?" * len(ended))
-        for r in self.p.db.q(f"SELECT runs.id, runs.dir, runs.task, tasks.status FROM runs LEFT JOIN tasks ON tasks.id=runs.task "
-                             f"WHERE runs.started > ? AND (tasks.status IN ({marks}) OR (tasks.id IS NULL AND "
-                             "(runs.task IS NOT NULL OR runs.status != 'running')))",
-                             (now - REAP_CHECKS_WINDOW_S, *ended)) + self._moved_checks(now):
+        rows = self._moved_checks(now)   # every tick: a live task's next run may wait behind these
+        if now - getattr(self, "_reaped_checks", 0.0) >= every_s:
+            self._reaped_checks = now
+            ended = (*TERMINAL_TASK_STATES, "exhausted")
+            marks = ",".join("?" * len(ended))
+            rows = self.p.db.q(f"SELECT runs.id, runs.dir, runs.task, tasks.status FROM runs LEFT JOIN tasks ON tasks.id=runs.task "
+                               f"WHERE runs.started > ? AND (tasks.status IN ({marks}) OR (tasks.id IS NULL AND "
+                               "(runs.task IS NOT NULL OR runs.status != 'running')))",
+                               (now - REAP_CHECKS_WINDOW_S, *ended)) + rows
+        for r in rows:
             run_dir = self._run_dir(r)
             if (info := jobstop.waiting_checks(run_dir)) is None:
                 # Checks that already run their commands hold the checks slot and test workers: a live
@@ -5089,11 +5089,12 @@ class Daemon:
                     continue
                 if self._checks_still_wanted(run_dir, info):
                     continue
-                why = self._checks_head_moved(run_dir, info)
+                why = self._checks_head_moved(run_dir, info) or self._next_run_waits(r)
                 if not why:
                     continue   # the same head still: the task's next run adopts their result
                 if no := jobstop.checks_refused(self.p, run_dir, r["task"]):
-                    continue   # their group holds a process this may not signal
+                    log(self.p, f"run {r['id']}: its running checks stay ({why}): {no}")
+                    continue
                 try:
                     jobstop.end_checks(self.p, run_dir, why, r["task"])
                 except OSError as e:
@@ -5208,13 +5209,22 @@ class Daemon:
         if not head:
             return ""
         try:
-            tip = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True,
-                                 text=True, timeout=GIT_READ_S)
+            tip = worktree._git(Path(str(tree)), "rev-parse", "HEAD", check=False)
         except (OSError, subprocess.SubprocessError):
             return ""
-        if tip.returncode != 0:
+        if not tip:
             return "the tree they check is gone"
-        return "" if tip.stdout.strip() == head else f"their head {head[:12]} is no longer the tree's"
+        return "" if tip == head else f"their head {head[:12]} is no longer the tree's"
+
+    def _next_run_waits(self, r: dict) -> str:
+        """Why the ended run `r`'s running checks hold the test workers its task's next run ("newer") waits
+        for, or "": that run's own checks wait in the queue and do not follow these (_checks_still_wanted),
+        so these cannot give it their result."""
+        from . import jobstop
+        nxt = self.p.db.one("SELECT id, dir FROM runs WHERE id=?", (r["newer"],))
+        if nxt and jobstop.waiting_checks(self._run_dir(nxt)) is not None:
+            return f"its task's next run {nxt['id']} waits behind them with checks of its own"
+        return ""
 
     def reap_runs(self) -> None:
         up = self._awake.tick()

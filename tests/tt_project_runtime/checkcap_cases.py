@@ -15342,13 +15342,14 @@ def test_overlapping_checks_lead_their_output_lines_with_their_command(tmp_path,
 
 
 
-@pytest.mark.parametrize("same_head", ["same", "moved", "gone", "no head"])
+@pytest.mark.parametrize("same_head", ["same", "moved", "gone", "no head", "next waits"])
 def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, tmp_path, monkeypatch,
                                                                          capsys, same_head):
     """A worker run that ended while its checks run (they hold the host's checks slot and test workers)
     never holds the test-worker budget against its own task's next run: on the same head they stay for
-    the next run to adopt their result; on a head the worktree moved past (or a tree nothing can read)
-    they are stopped in one tick."""
+    the next run to adopt their result; on a head the worktree moved past (or a tree nothing can read),
+    or once the next run's own checks of another kind wait behind them, they are stopped on the next
+    daemon tick, whatever the slower sweep of ended tasks' checks last ran."""
     from ttp.daemon import Daemon
     from ttp.runner import proc_start
     p, repo, run, git = _checks_repo(env, tmp_path, monkeypatch)
@@ -15371,22 +15372,37 @@ def test_a_moved_run_s_running_checks_stay_on_their_head_and_stop_past_it(env, t
     for status in ("ok", "running"):   # the ended run, then the task's next run
         p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
                (tid, "worker", "fake", time.time(), status, str(d if status == "ok" else tmp_path / "next")))
+    nxt = None
+    if same_head == "next waits":   # the next run's own checks (another key: they join nothing) wait for workers
+        from ttp import cli
+        nxt = subprocess.Popen([*STUB_SLEEP], start_new_session=True)
+        (tmp_path / "next").mkdir()
+        (tmp_path / "next" / "checks.pid").write_text(json.dumps({"pid": nxt.pid, "started": proc_start(nxt.pid),
+                                                                  "ts": time.time(), "head": head}))
+        (tmp_path / "next" / cli.CHECKS_SLOT_WAIT).write_text(json.dumps({"pid": nxt.pid}))
+
+    def tick() -> None:   # the daemon's own call, right after its slower sweep of ended tasks' checks ran
+        daemon = Daemon(p.base)
+        daemon._reaped_checks = time.time()
+        daemon.reap_waiting_checks()
     try:
-        Daemon(p.base).reap_waiting_checks(every_s=0)
+        tick()
         if same_head in ("same", "no head"):
             assert proc.poll() is None, "the same head's running checks were stopped"
-            Daemon(p.base).reap_waiting_checks(every_s=0)   # the second tick leaves them too
+            tick()   # the second tick leaves them too
             assert proc.poll() is None
         else:
             assert proc.wait(timeout=STOP_WAIT_S) == -signal.SIGTERM, "the checks of a head the task moved past run on"
             from ttp import jobstop
             ev = p.db.one("SELECT text FROM events WHERE kind=? AND task=?", (jobstop.EVENT, tid))
-            why = {"moved": "no longer the tree", "gone": "the tree they check is gone"}[same_head]
+            why = {"moved": "no longer the tree", "gone": "the tree they check is gone",
+                   "next waits": "waits behind them with checks of its own"}[same_head]
             assert ev and "stopped the detached checks" in ev["text"] and why in ev["text"], ev
     finally:
-        if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=STOP_WAIT_S)
+        for q in (proc, nxt):
+            if q is not None and q.poll() is None:
+                os.killpg(q.pid, signal.SIGKILL)
+                q.wait(timeout=STOP_WAIT_S)
 
 
 def test_a_bounced_run_s_compare_sides_stop_with_their_run(env, tmp_path, monkeypatch):

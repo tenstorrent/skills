@@ -12229,8 +12229,8 @@ def _detach_stop_checks(rc: Path, given: str | None, cmd: str = "ttp detach --st
     run_dir = rc.parent
     # a run's folder (state/runs/<id>), the daemon's review precheck (state/prechecks/t<task>-<head>) or
     # a base-vs-head compare side of a run (state/runs/<id>/compare/<tmp>/<n>-<side>): any folder under
-    # the project root this state/ tree marks
-    base = next((a for a in run_dir.parents if (a / "state").is_dir()), None)
+    # the project root above it
+    base = next((a for a in run_dir.parents if Project(a).exists()), None)
     if base is None:
         print(f"{cmd}: {rc} is not the checks of a tt-project run", file=sys.stderr)
         return REFUSED_RC
