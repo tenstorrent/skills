@@ -18497,8 +18497,7 @@ class Daemon:
             prev = load_result(t["result"])
             if prev.get("status") != "waiting":
                 continue
-            since = prev.get("waiting_since")
-            since = since if isinstance(since, (int, float)) else t["updated"]
+            since = _wait_since(t, prev)
             if not since or since >= self.boot_at:
                 continue
             if (dfr := deferral(t)).get("when") or (dfr.get("after") or 0) > time.time():
