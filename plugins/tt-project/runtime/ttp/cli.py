@@ -4838,7 +4838,10 @@ def _cmd_checks(a) -> None:
             die("no project found for the check gap probe")
         sys.exit(0 if checkgaps.ready(p, a.gap, getattr(a, "gap_config", None)) else 1)
     if a.result:
-        sys.exit(_checks_passed(Path(a.result)) if a.passed else _checks_result(Path(a.result), bool(getattr(a, "json", False))))
+        from . import testpick
+        rc = _checks_passed(Path(a.result)) if a.passed else _checks_result(Path(a.result), bool(getattr(a, "json", False)))
+        testpick.sweep_bases(Path(os.path.realpath(a.result)).parent.parent)   # a compared side's folder: its base tree is spent once all ended
+        sys.exit(rc)
     if getattr(a, "cancel", None):
         sys.exit(_checks_cancel(a.cancel, getattr(a, "why", None)))
     if getattr(a, "reap", False):

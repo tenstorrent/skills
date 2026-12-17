@@ -1744,3 +1744,63 @@ def test_two_base_proofs_in_one_run_folder_keep_their_own_trees_and_records(tmp_
     assert testpick.base_vs_head(str(repo), "HEAD", "HEAD", entry, run) == 1 and inner == [1]
     assert all(ok for ok, _ in trees) and len({d for _, d in trees}) == 2, trees
     assert len(list((run / "compare").glob("*/checks-compare.json"))) == 2
+
+
+def test_a_side_that_ends_after_the_wait_has_its_base_tree_removed_by_ttp_checks_result(env, tmp_path, monkeypatch):
+    from ttp import cli, testpick
+    cli_, p, run, mark = _fast_cli(env, tmp_path, monkeypatch, {
+        "fix.txt": "x\n", "tests/t.py": "import os\n\n\ndef test_t():\n    assert os.path.exists('fix.txt')\n"}, False)
+    p.set_config("delivery.push_checks", ["python3 -m pytest -q tests/t.py"])
+    _fake_side(tmp_path, monkeypatch, [(75, None, True, None)])
+    monkeypatch.setattr(cli, "_checks_report", lambda run_dir: 1)
+    monkeypatch.setattr(testpick, "side_wait_s", lambda p: 0)
+    with pytest.raises(SystemExit) as r:
+        cli.main(["checks", "--tests", "tests/t.py", "--base", "HEAD~1"])
+    assert r.value.code == 75
+    (tree,) = (run / "compare").glob("*/base")
+    side = tree.parent / "0-base"
+    with pytest.raises(SystemExit):
+        cli.main(["checks", "--result", str(side)])   # the side still runs
+    assert tree.is_dir()
+    monkeypatch.setattr(cli, "_checks_report", lambda run_dir: 0)   # it has ended now
+    with pytest.raises(SystemExit):
+        cli.main(["checks", "--result", str(side)])
+    assert not tree.exists() and (tree.parent / "checks-compare.json").is_file() and side.is_dir()
+
+
+def test_the_next_base_proof_removes_the_trees_of_finished_invocations_and_keeps_the_rest(tmp_path, monkeypatch):
+    from ttp import testpick
+    repo, _ = _pick_repo(tmp_path)
+    run = tmp_path / "run"
+    ended = {"done": True}
+    monkeypatch.setattr(testpick, "_side_ended", lambda sub: ended.get(sub.parent.name, True))
+
+    def folder(name, record=False, owner=None, side="0-base"):
+        d = run / "compare" / name
+        (d / "base").mkdir(parents=True)
+        (d / side).mkdir()
+        if record:
+            (d / "checks-compare.json").write_text("{}")
+        if owner:
+            (d / testpick.OWNER_FILE).write_text(str(owner))
+        return d
+    over, killed, mid_run, side_runs = (folder("over", record=True), folder("killed", owner=2 ** 22 + 7),
+                                        folder("mid", owner=os.getpid()), folder("running", record=True))
+    ended["running"] = False
+    monkeypatch.setattr(testpick, "_sub_checks", lambda *a: 1)
+    testpick.base_vs_head(str(repo), "HEAD", "HEAD", ["tests/test_r.py::test_foo"], run)
+    assert [d.name for d in (over, killed, mid_run, side_runs) if (d / "base").exists()] == ["mid", "running"]
+    assert (over / "0-base").is_dir() and (over / "checks-compare.json").is_file()
+
+
+def test_a_failed_base_clone_leaves_no_compare_folder(tmp_path, monkeypatch):
+    from ttp import cleantree, testpick
+    repo, _ = _pick_repo(tmp_path)
+    run = tmp_path / "run"
+
+    def fail(*a, **k):
+        raise cleantree.Error("clone failed")
+    monkeypatch.setattr(cleantree, "clone", fail)
+    with pytest.raises(ValueError, match="clone failed"):
+        testpick.base_vs_head(str(repo), "HEAD", "HEAD", ["tests/test_r.py::test_foo"], run)
+    assert not list((run / "compare").iterdir())
