@@ -1745,6 +1745,40 @@ def test_ack_wait_terminal_waits_past_a_decision_that_promises_more_work_or_anot
         assert not ackwait.packet_terminal(parts), parts
 
 
+def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_labelled_plan(env, monkeypatch, capsys):
+    """A reply opening "Terminal reply to request <id>:" is the sender's final answer, a diagnosis with no done word
+    and evidence words ("still", "not started") in it or not; one labelled final whose first sentence is a plan waits."""
+    from ttp import ackwait, cli, upstream
+    from ttp.project import register
+    p = make(env)
+    (env["tmp"] / "peer").mkdir()
+    register("peer", {"host": "testhost", "dir": str(env["tmp"] / "peer")})
+    monkeypatch.setenv("TTP_PROJECT", str(p.base))
+    request = "please find why the clip flickers at 4 steps"
+    assert upstream.send(p.name, 4, "peer", request) == "sent"
+    fp = upstream.note_id("peer", request)
+    probe = ["probe", "--from", "peer", "--hash", fp, "--terminal"]
+    earlier = f"[reply to note {fp}] first look: the cache is not the cause"
+    assert upstream.send("peer", 6, p.name, earlier) == "sent"
+    after = ["--after", upstream.note_id(p.name, earlier)]
+    accepted = f"[reply to note {fp}] status: accepted. Task 7 owns the diagnosis; its terminal result comes here."
+    assert upstream.send("peer", 7, p.name, accepted) == "sent"
+    assert _ack_wait(cli, *probe, *after) == 1
+    assert "only acknowledge or plan" in capsys.readouterr().out
+    answer = (f"[reply to note {fp}] Terminal reply to request {fp}: the flicker is the recipe's 4-step schedule, "
+              "not our port. On blocks still present in every clip both runs rise alike. Widening (not started) "
+              "would need two more seeds.")
+    assert upstream.send("peer", 7, p.name, answer) == "sent"
+    assert _ack_wait(cli, *probe, *after) == 0
+    assert "replied: note " + upstream.note_id(p.name, answer) in capsys.readouterr().out
+    for text in ("Final answer: will follow tomorrow.", "Final result: still running the last seed.",
+                 "Terminal reply: the rerun is queued.", "Final answer:", "Final result: pending",
+                 "Its terminal result comes on this thread."):
+        assert not ackwait.terminal(text), text
+        assert not ackwait.packet_terminal([f"[1/2] {text}", "[2/2] More to come."]), text
+    assert ackwait.packet_terminal([f"[reply to note {fp}] [1/2] Final answer: the chip, not the code.", "[2/2] x"])
+
+
 def test_ack_wait_terminal_reads_a_multi_part_reply_as_one_and_still_waits_past_a_multi_part_plan(env, monkeypatch,
                                                                                                   capsys, tmp_path):
     """A terminal answer sent as `[k/N]` parts counts once every part is in, read as one: a finished task in the

@@ -93,6 +93,10 @@ _VERDICT_RE = re.compile(rf"\b(?:{_FINAL}|failed|(?-i:FAIL(?:ED)?)|worse|regress
 # a verdict only as a rule or a condition: "the run fails if", "no check may fail"
 _RULE_RE = re.compile(r"\b(?:may|must|should|shall|would|could)\b", re.I)
 _FINAL_RE = re.compile(rf"\b{_FINAL}\b", re.I)
+# A reply that opens by naming itself the terminal or final answer ("Terminal reply to request <id>: ..."), as a
+# producer sends its finished result: a label of the whole reply, read like a status line (one still decides first).
+_LABEL_RE = re.compile(r"(?:terminal|final) (?:reply|result|answer)(?: (?:to|for|on) (?:the |your |this )?"
+                       r"(?:request|note|question)(?: [0-9a-f]{8,64})?)?\s*:", re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
                          r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
@@ -230,7 +234,7 @@ def terminal(text: str) -> bool:
     text = own_words(text)
     for m in _STATUS_RE.finditer(text):
         return bool(_TERMINAL_STATUS.match(m.group(1).strip()))   # the first status line decides
-    if closed(text):
+    if closed(text) or _labelled(text):
         return True
     return _reports_result(text) or bool(_TERMINAL_RE.search(text)) and not _PENDING_RE.search(text)
 
@@ -267,6 +271,16 @@ def _reports_result(text: str) -> bool:
         if not (decides or final and more and all(re.fullmatch("pending", m.group(0), re.I) for m in more)):
             return False
     return True
+
+
+def _labelled(text: str) -> bool:
+    """Whether reply `text` (the sender's own words) opens with a terminal label (_LABEL_RE), after any reply
+    mark and part tag, whose first sentence says nothing is still to come ("Final answer: will follow" waits)."""
+    from .settinghold import SENTENCE_END
+    text = _PART_RE.sub("", _REPLY_MARK_RE.sub("", text), 1).lstrip()
+    m = _LABEL_RE.match(text)
+    first = m and SENTENCE_END.split(text[m.end():].strip(), 1)[0]
+    return bool(first) and not any(r.search(first) for r in (_PENDING_RE, _TO_COME_RE, _PARTIAL_RE))
 
 
 def _gives(clause: str) -> bool:
@@ -308,7 +322,7 @@ def packet_terminal(texts: list[str]) -> bool:
     own = "\n".join(_REPLY_MARK_RE.sub("", own_words(t)) for t in texts)
     for m in _STATUS_RE.finditer(own):
         return bool(_TERMINAL_STATUS.match(m.group(1).strip()))
-    if closed(own) or _reports_result(own):
+    if closed(own) or _labelled(own) or _reports_result(own):
         return True
     if _INTERIM_RE.search(own):
         return False
