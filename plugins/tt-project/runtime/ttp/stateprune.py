@@ -181,6 +181,13 @@ def apply(p, rows: list[dict], dry_run: bool = False, now: float | None = None) 
             except OSError:
                 pass                                   # no result.json: nothing to keep
         if not dry_run:
+            try:
+                changed = folder.stat().st_mtime != row["mtime"]
+            except OSError:
+                changed = False
+            if changed:                                   # it moved on since the plan: keep it whole
+                out.append(f"{row['kind']} {row['path']}: changed since the plan; kept")
+                continue
             shutil.rmtree(folder, ignore_errors=True)
             if row["kind"] == "runs":
                 folder.mkdir(parents=True, exist_ok=True)
