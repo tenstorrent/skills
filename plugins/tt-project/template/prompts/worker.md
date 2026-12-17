@@ -280,7 +280,7 @@ No `result.json`, no credit.
   input or one in a macOS privacy-protected folder too: block once, naming the file), or the next
   step could harm others or speak as the user. Say what and your pick (an unanswered ask takes it).
   `blocked` needs a `question` the user must answer; without one it is filed `waiting` or `done`.
-  Status and findings hand off `waiting` or `done`; what the owner must hear at once: `ttp notify`.
+  Status, outcomes and findings hand off `waiting` or `done`; what the owner must hear at once: `ttp notify` or a model-free watch.
 - Missing only another task's change landing: `waiting` with `retry_when` `landed:#<id>` (never a sha), never `blocked`; never on your own unlanded stack (hand off done).
 - Read another task's record with `ttp task <project> show <id>`, never project.db.
 - Waiting on a tt-project fix is `waiting`, never `blocked`: file the upstream note, `retry_when`

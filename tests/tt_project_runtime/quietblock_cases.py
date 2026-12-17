@@ -39,7 +39,7 @@ def test_a_blocked_hand_off_with_a_question_or_nothing_settled_still_wakes_the_c
                  {"blocked_reason": "needs a credential", "retry_when": "false"}, {}):
         p, tid, after = _blocked_finish(env, **hand)
         assert after["status"] == "blocked", hand
-        assert p.db.one("SELECT severity FROM events WHERE task=? AND kind='task_blocked'", (tid,)), hand
+        assert p.db.one("SELECT severity FROM events WHERE task=? AND kind='task_blocked'", (tid,))["severity"] == "high", hand
         assert not p.db.q("SELECT id FROM events WHERE task=? AND kind='blocked_status'", (tid,)), hand
 
 

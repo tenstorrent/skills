@@ -6,7 +6,7 @@ the coordinator at high severity for nothing:
 - no `question` and a settled `outcome` (landed, kept, shelved, rejected) and no probe: there is
   nothing left to wait on, so it is filed `done`.
 Either way the summary is never dropped: a queued ride-along `blocked_status` event of normal
-severity carries it into the coordinator's next digest, which no turn starts for.
+severity carries it into the coordinator's next due digest (at the latest after RIDE_ALONG_MAX_S).
 A hand-off with a question, or with neither a probe nor a settled outcome, stays `blocked`."""
 from __future__ import annotations
 
