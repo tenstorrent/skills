@@ -1,15 +1,12 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
 """A retention-bounded prune of a project's finished state output: run folders (state/runs/<id>),
-the daemon's review prechecks (state/prechecks/<task>-<head>), check receipts
-(state/check-reports/<uuid>) and folders the project declares itself (disk.state_prune_paths,
-each entry {glob, keep_newest, keep_days} under state/, for its own schedule or watcher output).
+review prechecks (state/prechecks/<task>-<head>), check receipts (state/check-reports/<uuid>) and
+folders the project declares (disk.state_prune_paths entries {glob, keep_newest, keep_days}).
 A folder is a candidate only when its task or operation is provably terminal, and only what is
-beyond both disk.state_keep_newest (200, the newest completed of a kind) and
-disk.state_keep_days (14) goes. A pruned run keeps a stub (its result.json), so task and run
-lookups still find the outcome; each deletion is logged to state/state-prune.jsonl. Nothing
-outside state/ is touched, and never state/archive or state/worktrees.
-"""
+beyond both disk.state_keep_newest (200) and disk.state_keep_days (14) goes. A pruned run keeps
+its result.json stub; each deletion lands in state/state-prune.jsonl. Nothing outside state/ is
+touched, and never state/archive or state/worktrees."""
 from __future__ import annotations
 
 import json
@@ -53,10 +50,8 @@ def _names(folder: Path) -> set[str] | None:
 
 
 def _in_flight(folder: Path, names: set[str]) -> str | None:
-    """Why the operation in a folder is not finished, or None when it is terminal: a job its
-    detached.json records that has not written its exit code (.rc), a note the run could not file
-    itself, a live wait marker, or a lock file in it that is still held (a lock of unknown state
-    counts as held)."""
+    """Why a folder's operation is not finished (a job without its .rc, an unfiled note, a live
+    wait, a held lock), or None when it is terminal."""
     from . import locks
     from .detach import CLOSED
     if "notes-to.jsonl" in names:                     # notes a sandboxed worker could not file
