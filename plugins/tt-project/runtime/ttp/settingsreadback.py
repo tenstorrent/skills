@@ -25,11 +25,10 @@ from . import project
 MATCH, INERT, MISMATCH = "match", "inert", "mismatch"
 
 
-def _get(cfg: dict, key: str) -> Any:
-    cur: Any = cfg
-    for part in key.split("."):
-        cur = cur.get(part) if isinstance(cur, dict) else None
-    return cur
+def _loaded(cfg: dict, key: str) -> Any:
+    from .claimcheck import _config_value   # the one dotted lookup of a live setting
+    got = _config_value(cfg, key)
+    return None if got is KeyError else got
 
 
 def readback(cfg: dict, needs: list) -> list[dict]:
@@ -41,7 +40,7 @@ def readback(cfg: dict, needs: list) -> list[dict]:
             want = json.loads(raw) if eq else None
         except ValueError:
             want = raw
-        loaded, default = _get(cfg, key), _get(project.DEFAULT_CONFIG, key)
+        loaded, default = _loaded(cfg, key), _loaded(project.DEFAULT_CONFIG, key)
         if eq and loaded == want:
             state = MATCH
         elif eq:
