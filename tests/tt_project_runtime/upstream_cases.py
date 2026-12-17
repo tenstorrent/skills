@@ -1642,7 +1642,10 @@ def test_ack_wait_terminal_counts_a_measured_result_beside_a_plan_and_waits_past
                  "Following up on your request: 10 renders, 4.2 s median, quality failed. We will not pursue it.",
                  "Following up: 4.2 s median, quality failed on 3. We will not pursue it.",
                  "Dropping the flag gave 4.2 s, 12% worse.", "Regressed 12% at 4.2 s, so reverting.",
-                 "Regressed 12%: 4.2 s. We will drop it, 12% worse."):
+                 "Regressed 12%: 4.2 s. We will drop it, 12% worse.",
+                 "Ran 10 renders: 4.2 s median, 12% worse than before.",
+                 "Ran 10 renders: 4.2 s median, 12% worse than before. We will not pursue it.",
+                 "Ran 10 renders: 4.2 s median, quality failed, likely due to the flag. We will not pursue it."):
         assert ackwait.terminal(text) is True, text
 
 
