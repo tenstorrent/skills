@@ -106,9 +106,10 @@ _PLACEHOLDER_RE = re.compile(r"\b(?:tb[ad]|to be (?:determined|decided|confirmed
                              r"unclear|unknown|unresolved|undetermined|inconclusive|ongoing|wip|n/?a|open|no idea|"
                              r"not (?:yet )?(?:known|determined|found|sure|clear)|needs? more|hard to say|see below|"
                              r"possibl[ey]|could|suspect\w*|unconfirmed|theory|hypothes\w*|i think|we think|seems?|"
-                             r"appears?|don['’]t know|i believe|i guess|my (?:best )?guess|unverified|to be verified|"
-                             r"too early|accepted|assigned|being (?:worked|investigated|looked (?:at|into))|"
-                             r"the plan is|placeholder|not ready)\b|\?|"
+                             r"appears?|don['’]t know|(?:i|we) believe|i guess|(?:my|our) (?:best )?guess|unverified|"
+                             r"to be verified|too early|accepted|assigned|"
+                             r"being (?:worked|investigated|looked (?:at|into))|the plan is|placeholder|"
+                             r"not ready)\b|\?|"
                              r"^\W*(?:ok(?:ay)?|thanks|thank you|got it)\W*$|"
                              r"^\W*(?:after|when|once|until|depends|assigned|(?:we )?needs? to|can(?:not|'t) tell)\b",
                              re.I)
@@ -307,9 +308,8 @@ def _answers_by_label(text: str) -> bool:
     names one a status line gives: "the recipe. Result: worse"), with no placeholder, guess or word saying more is
     to come ("Final answer: will follow" waits), and whose later sentences hold no status that is not terminal or a
     verdict ("status: accepted", "result: pending"; a result of more than a word or two, "result: not a software
-    fault", is a finding), no sentence opening with a decision that gives no result ("Drop the flag and rebuild"; a
-    planned one waits on its plan word, and "dropped blocks" within a sentence is none) and no word that the answer,
-    or more, is to come. Evidence words in later sentences ("not started") do not count."""
+    fault", is a finding), no decision on more work (_decides_more; a planned one waits on its plan word) and no
+    word that the answer, or more, is to come. Evidence words in later sentences ("not started") do not count."""
     from .plainreply import first_sentence
     from .settinghold import SENTENCE_END
     text = _PART_RE.sub("", _REPLY_MARK_RE.sub("", text), 1).lstrip()
@@ -326,10 +326,24 @@ def _answers_by_label(text: str) -> bool:
            and (key.lower().startswith("status") or len(v.split()) <= _STATUS_WORDS)
            for v, key in ((s.group(1).strip(), s.group(0)) for s in _STATUS_RE.finditer(rest))):
         return False
-    return not any(_DECISION_RE.match(s.lstrip()) and not _gives(s)
+    return not any(_decides_more(s)
                    or _ANSWER_RE.search(s) and any(r.search(s) for r in (_TO_COME_RE, _PENDING_RE, _PARTIAL_RE))
                    or _MORE_RE.search(s) or _UNCONFIRMED_RE.search(s)
                    for s in SENTENCE_END.split(rest))
+
+
+def _decides_more(sentence: str) -> bool:
+    """Whether a later `sentence` of a labelled reply decides on more work: it opens with a decision ("Drop the flag
+    and rebuild") or a decision's clause is followed by one a word opens ("failed, drop it and rebuild", "we revert
+    and rerun"), unless that clause only gives a result ("a 12% drop"). "dropped blocks, dense attention" is none."""
+    if _DECISION_RE.match(sentence.lstrip()) and not _gives(sentence):
+        return True
+    for d in _DECISION_RE.finditer(sentence):
+        start = max((m.end() for m in _JOINS_RE.finditer(sentence, 0, d.start())), default=0)
+        after = next(_JOINS_RE.finditer(sentence, d.end()), None)
+        if after and after.group(0)[0].isalpha() and not _gives(sentence[start:after.start()]):
+            return True
+    return False
 
 
 def _gives(clause: str) -> bool:
