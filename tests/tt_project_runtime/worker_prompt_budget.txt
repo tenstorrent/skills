@@ -102,7 +102,7 @@ code +140: the --urgent rule for notes that stop ongoing harm
 question +140: the --urgent rule for notes that stop ongoing harm
 every +140: the --urgent rule for notes that stop ongoing harm
 system +140: the --urgent rule for notes that stop ongoing harm
-code +140: the blocked hand-off needs a question rule
-question +140: the blocked hand-off needs a question rule
-every +140: the blocked hand-off needs a question rule
-system +140: the blocked hand-off needs a question rule
+code +200: the blocked hand-off needs a question rule
+question +200: the blocked hand-off needs a question rule
+every +200: the blocked hand-off needs a question rule
+system +200: the blocked hand-off needs a question rule
