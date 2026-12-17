@@ -4,7 +4,7 @@
 # task's checks, and no remote check on a host off the spill list. Fake hosts only: no ssh.
 from __future__ import annotations
 
-STUB_SLEEP = ("sleep", "300")   # a stub checks group leader that never ends by itself
+SUPERSEDED_STUB_SLEEP = ("sleep", "300")   # a stub checks group leader that never ends by itself
 
 
 def _coord_run(p, name, why="checks run under an old set"):
@@ -196,7 +196,7 @@ def _id_run(p, tid):
     p.db.x("INSERT INTO runs(task,role,provider,started,status,dir) VALUES(?,?,?,?,?,?)",
            (tid, "worker", "fake", time.time(), "running", str(d)))
     rid = p.db.one("SELECT id FROM runs WHERE dir=?", (str(d),))["id"]
-    proc = subprocess.Popen([*STUB_SLEEP], start_new_session=True,
+    proc = subprocess.Popen([*SUPERSEDED_STUB_SLEEP], start_new_session=True,
                             env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)})
     (d / "checks.pid").write_text(json.dumps({"pid": proc.pid, "started": proc_start(proc.pid),
                                               "ts": time.time()}))
@@ -262,7 +262,7 @@ def test_the_coordinator_s_cancel_stops_a_run_s_compare_sides_too(env, tmp_path)
     for name, waits in (("0-base", True), ("1-base", True)):
         side = d / "compare" / "tmp1" / name
         side.mkdir()
-        proc = subprocess.Popen([*STUB_SLEEP], start_new_session=True,
+        proc = subprocess.Popen([*SUPERSEDED_STUB_SLEEP], start_new_session=True,
                                 env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)})
         (side / "checks.pid").write_text(json.dumps({"pid": proc.pid, "started": proc_start(proc.pid),
                                                       "ts": time.time()}))
@@ -270,7 +270,7 @@ def test_the_coordinator_s_cancel_stops_a_run_s_compare_sides_too(env, tmp_path)
             (side / "checks-slot.wait").write_text(json.dumps({"pid": proc.pid}))
         procs[name] = (side, proc)
     (d / "checks.pid").write_text(json.dumps({"pid": (own := subprocess.Popen(
-        [*STUB_SLEEP], start_new_session=True,
+        [*SUPERSEDED_STUB_SLEEP], start_new_session=True,
         env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)})).pid,
         "started": proc_start(own.pid), "ts": time.time()}))
     coord = _coord_run(p, "coord-side", why="the sides hold the checks queue against their task's next run")
@@ -294,7 +294,7 @@ def test_the_coordinator_s_cancel_stops_a_run_s_compare_sides_too(env, tmp_path)
         side2 = d / "compare" / "tmp1" / "2-head"
         side2.mkdir()
         procs["2-head"] = (side2, proc2 := subprocess.Popen(
-            [*STUB_SLEEP], start_new_session=True,
+            [*SUPERSEDED_STUB_SLEEP], start_new_session=True,
             env={**os.environ, "TTP_TASK": str(tid), "TTP_PROJECT": str(p.base)}))
         (side2 / "checks.pid").write_text(json.dumps({"pid": proc2.pid, "started": proc_start(proc2.pid),
                                                       "ts": time.time()}))
