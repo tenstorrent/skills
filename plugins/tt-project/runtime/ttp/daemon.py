@@ -2746,7 +2746,7 @@ class Daemon:
             self._last_cfg = now
             self.jev = babysit.wrap(self.cfg, Jev(self.cfg, db=self.p.db, pause=self._jev_pause), self.p.db,
                                     self._chat_pause, log=lambda m: log(self.p, m), quota=self._quota_on)
-        for step in (self.lift_boot_pause, self.reap_runs, self.warm_slop_cache, self.reap_waiting_checks, self.reap_compare_sides, self.wake_after_reboot, self.resume_after_reboot, self.meter_running, self.watch_runs, self.watch_urgent_messages, self.check_steer_reads, self.relay_escalations, self.post_held_notifies, self.reconcile_tasks, self.retry_workspaces, self.tend_pushes,
+        for step in (self.lift_boot_pause, self.reap_runs, self.warm_slop_cache, self.reap_waiting_checks, self.wake_after_reboot, self.resume_after_reboot, self.meter_running, self.watch_runs, self.watch_urgent_messages, self.check_steer_reads, self.relay_escalations, self.post_held_notifies, self.reconcile_tasks, self.retry_workspaces, self.tend_pushes,
                      self.verify_pushes,
                      self.tick_prune_worktrees, self.prune_leftovers, self.branch_cap, self.rollout_watch, self.rearm_watch, self.tt_share_watch, self.land_harness_worktrees, self.backup_branches, self.check_local_only, self.check_disk,
                      self.sweep_alerts, self.check_release, self.sync_shared_pauses, self.check_pause_ends, self.check_move, self.track_outages,
@@ -5079,6 +5079,7 @@ class Daemon:
                                f"WHERE runs.started > ? AND (tasks.status IN ({marks}) OR (tasks.id IS NULL AND "
                                "(runs.task IS NOT NULL OR runs.status != 'running')))",
                                (now - REAP_CHECKS_WINDOW_S, *ended)) + rows
+            self.reap_compare_sides(now)
         for r in rows:
             run_dir = self._run_dir(r)
             if (info := jobstop.waiting_checks(run_dir)) is None:
@@ -5123,18 +5124,14 @@ class Daemon:
             log(self.p, f"run {r['id']}: asked its checks (pid {info['pid']}) to stop waiting for a host-wide "
                         f"checks slot: {why}")
 
-    def reap_compare_sides(self, every_s: float = 60.0) -> None:
+    def reap_compare_sides(self, now: float) -> None:
         """Stop the checks of the base-vs-head compare sides a run started under its compare/ tree once
         neither the run nor the invocation that read them is left to want their result (checks_children
         with over: the invocation recorded its comparison or its owner process is gone): a waiting side
         leaves the checks queue (jobstop.ask_drop), a running one is ended (jobstop.end_checks) and its
         test workers freed; a side a live task still waits on, or another run joined, stays
         (_checks_still_wanted). Runs started within REAP_CHECKS_WINDOW_S only."""
-        from . import jobstop, testpick
-        now = time.time()
-        if now - getattr(self, "_reaped_sides", 0.0) < every_s:
-            return
-        self._reaped_sides = now
+        from . import testpick
         for r in self.p.db.q("SELECT id, dir, task FROM runs WHERE started > ? AND status != 'running'",
                              (now - REAP_CHECKS_WINDOW_S,)):
             for sub in testpick.checks_children(self._run_dir(r), over=True):

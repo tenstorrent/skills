@@ -15441,7 +15441,7 @@ def test_a_bounced_run_s_compare_sides_stop_with_their_run(env, tmp_path, monkey
     p.db.x("UPDATE tasks SET result=? WHERE id=?",
            (json.dumps({"retry_when": f"ttp checks --result {d / 'compare' / 'tmpdead' / 'kept-0-base'}"}), other))
     try:
-        Daemon(p.base).reap_compare_sides(every_s=0)
+        Daemon(p.base).reap_waiting_checks(every_s=0)
         why = json.loads((d / "compare" / "tmpdead" / "0-base" / cli.CHECKS_SLOT_CANCEL).read_text())
         assert why["pid"] == sides["tmpdead/0-base"][1].pid and why["why"] == (
             f"its run {p.db.one('SELECT id FROM runs WHERE dir=?', (str(d),))['id']} ended, leaving no "
