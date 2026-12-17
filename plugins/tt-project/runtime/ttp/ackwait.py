@@ -94,19 +94,23 @@ _VERDICT_RE = re.compile(rf"\b(?:{_FINAL}|failed|(?-i:FAIL(?:ED)?)|worse|regress
 _RULE_RE = re.compile(r"\b(?:may|must|should|shall|would|could)\b", re.I)
 _FINAL_RE = re.compile(rf"\b{_FINAL}\b", re.I)
 # A reply that opens by naming itself the terminal or final answer ("Terminal reply to request <id>: ...", "Final
-# result: ...") or its diagnosis ("Root cause: ..."), as a producer sends its finished answer: a label of the whole
-# reply, which decides before a later status line. An answer that is a placeholder ("Root cause: TBD"), a bare
-# acknowledgement ("Final reply: ok") or a status that is not terminal ("status: accepted") is none, and a decision
-# in a later sentence ("Drop the flag and rebuild") waits as in _reports_result.
-_LABEL_RE = re.compile(r"(?:(?:terminal|final) (?:reply|answer|diagnosis|result)"
-                       r"(?: (?:to|for|on) (?:the |your |this )?(?:request|note|question|task)(?: #?[\w-]+)?)?|"
-                       r"root cause|diagnosis)\s*:", re.I)
-_STATUS_WORDS = 2   # a longer result value in a label's answer is a finding ("result: not a software fault")
+# result: ..."), as a producer sends its finished answer: a label of the whole reply, which decides before the status
+# line rule. A bare "Root cause:" or "Diagnosis:" is no label: only the sender's own "terminal" or "final" commits it.
+# An answer that is a placeholder ("Final diagnosis: TBD"), a bare acknowledgement ("Final reply: ok"), a deferral
+# ("after the sweep") or a guess ("possibly the cache") is none.
+_LABEL_RE = re.compile(r"(?:terminal|final) (?:reply|answer|diagnosis|result)"
+                       r"(?: (?:to|for|on) (?:the |your |this )?(?:request|note|question|task)(?: #?[\w-]+)?)?\s*:",
+                       re.I)
+_STATUS_WORDS = 2   # a longer result value after a label is a finding ("result: not a software fault")
 _PLACEHOLDER_RE = re.compile(r"\b(?:tb[ad]|to be (?:determined|decided|confirmed)|under (?:investigation|review)|"
-                             r"unclear|unknown|needs? more|hard to say|see below)\b|\?|"
+                             r"unclear|unknown|unresolved|undetermined|inconclusive|ongoing|wip|n/?a|open|no idea|"
+                             r"not (?:yet )?(?:known|determined|found|sure|clear)|needs? more|hard to say|see below|"
+                             r"possibl[ey]|could|suspect\w*|unconfirmed|theory|hypothes\w*|i think)\b|\?|"
                              r"^\W*(?:ok(?:ay)?|thanks|thank you|got it)\W*$|"
                              r"^\W*(?:after|when|once|until|depends|assigned|(?:we )?needs? to|can(?:not|'t) tell)\b",
                              re.I)
+# a later sentence of a labelled reply that says the answer itself is still to come ("Will send the final result")
+_ANSWER_RE = re.compile(r"\b(?:answer|diagnosis|root cause|results?|reply)\b", re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
                          r"tomorrow|tonight|waiting|checking|again|keep (?:going|at)|moving on|kicking off|"
                          r"(?:re)?(?:runn|try|tri|measur|launch|benchmark|profil|investigat|resum|continu)ing|"
@@ -287,21 +291,27 @@ def _reports_result(text: str) -> bool:
 
 def _answers_by_label(text: str) -> bool:
     """Whether reply `text` (the sender's own words) opens with a terminal label (_LABEL_RE), after any reply mark
-    and part tag, whose first sentence answers: no placeholder, word saying more is to come ("Final answer: will
-    follow" waits), hedge, deferral ("after the sweep") or status that is not terminal ("status: accepted"; a
-    result of more than a word or two, "result: not a software fault", is a finding), and no later sentence holds
-    a decision that gives no result. Evidence words in later sentences ("not started") do not count."""
+    and part tag, whose first sentence answers (a word, no placeholder, hedge or word saying more is to come:
+    "Final answer: will follow" waits) and whose later sentences hold no status that is not terminal or a verdict
+    ("status: accepted", "result: pending"; a result of more than a word or two, "result: not a software fault", is
+    a finding), no decision that gives no result and no word that the answer is still to come. Evidence words in
+    later sentences ("not started") do not count."""
     from .plainreply import first_sentence
     from .settinghold import SENTENCE_END
     text = _PART_RE.sub("", _REPLY_MARK_RE.sub("", text), 1).lstrip()
     m = _LABEL_RE.match(text)
     said = m and first_sentence(text[m.end():])
-    statuses = [v for v, key in ((s.group(1).strip(), s.group(0).lower()) for s in _STATUS_RE.finditer(said or ""))
-                if key.startswith("status") or len(v.split()) <= _STATUS_WORDS]
-    return bool(said) and not any(r.search(said) for r in (_PLACEHOLDER_RE, _PENDING_RE, _TO_COME_RE, _PARTIAL_RE,
-                                                               _HEDGE_RE)) \
-        and all(_TERMINAL_STATUS.match(v) for v in statuses) \
-        and not any(_DECISION_RE.search(s) and not _gives(s) for s in SENTENCE_END.split(text[m.end():]))
+    if not said or not re.search(r"[a-z]{2}", said, re.I) or any(
+            r.search(said) for r in (_PLACEHOLDER_RE, _PENDING_RE, _TO_COME_RE, _PARTIAL_RE, _HEDGE_RE)):
+        return False
+    rest = text[m.end():]
+    if any(not (_TERMINAL_STATUS.match(v) or _VERDICT_RE.search(v))
+           and (key.lower().startswith("status") or len(v.split()) <= _STATUS_WORDS)
+           for v, key in ((s.group(1).strip(), s.group(0)) for s in _STATUS_RE.finditer(rest))):
+        return False
+    return not any(_DECISION_RE.search(s) and not _gives(s)
+                   or _ANSWER_RE.search(s) and (_TO_COME_RE.search(s) or _PENDING_RE.search(s))
+                   for s in SENTENCE_END.split(rest))
 
 
 def _gives(clause: str) -> bool:

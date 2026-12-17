@@ -1747,9 +1747,9 @@ def test_ack_wait_terminal_waits_past_a_decision_that_promises_more_work_or_anot
 
 def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_labelled_plan(env, monkeypatch, capsys):
     """A done producer's reply opening "Terminal reply to request <id>:" is its final answer, with no done word and
-    evidence words ("still", "not started") in it or not, as is one opening "Final result:" or "Root cause:" with a
-    finding; a label whose answer is a plan, a placeholder or a status that is not terminal waits, and so does a later
-    decision that gives no result."""
+    evidence words ("still", "not started") in it or not, as is one opening "Final result:" or "Final diagnosis:"
+    with a finding; a label whose answer is a plan, a placeholder, a guess or a status that is not terminal waits, so
+    does a later decision or word that the answer is to come, and a bare "Root cause:" or "Diagnosis:" is no label."""
     from ttp import ackwait, cli, upstream
     from ttp.project import register
     p = make(env)
@@ -1781,16 +1781,20 @@ def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_lab
                  "Final diagnosis: TBD.", "Final answer: under investigation.", "Terminal reply: status: accepted.",
                  "Final answer: the chip?", "Final result: we will revert after the sweep.",
                  "Final result: 4.2 s, failed. Drop the flag and rebuild.", "Terminal reply: status: review.",
-                 "Diagnosis: hard to say.", "Root cause: see below.", "Terminal reply: status: accepted by task 7.",
-                 "Final answer: after the sweep finishes.", "Diagnosis: assigned to task 7.",
-                 "Root cause: cannot tell without a rerun.", "Diagnosis: probably the cache."):
+                 "Final diagnosis: hard to say.", "Final answer: see below.",
+                 "Terminal reply: status: accepted by task 7.", "Final answer: after the sweep finishes.",
+                 "Final diagnosis: assigned to task 7.", "Final diagnosis: probably the cache.",
+                 "Final diagnosis: could be the cache.", "Final diagnosis: unresolved.", "Final answer: -",
+                 "Final diagnosis: the cache is stale. Status: in progress.",
+                 "Final diagnosis: the cache is stale. Will send the final result tomorrow.",
+                 "Root cause: a stuck memory training on one chip; final result: not a software fault.",
+                 "Diagnosis: a stuck memory training on one chip."):
         assert not ackwait.terminal(text), text
         assert not ackwait.packet_terminal([f"[1/2] {text}", "[2/2] More to come."]), text
-    # the label decides before a status line, and a later promise past its first sentence does not reopen it; a status
+    # the label decides before the status line rule, a later promise of other work does not reopen it, and a result
     # of more than a word or two is a finding
     for text in ("Final answer: the chip, not the code.", "Terminal reply to task #7: the recipe. Result: worse.",
                  "Final diagnosis: a stuck memory training on one chip, not a software fault.",
-                 "Root cause: a stuck memory training on one chip; final result: not a software fault.",
                  "Terminal reply: done. A fix follows next week.",
                  "Final result: the hang is a stuck training on one chip."):
         assert ackwait.terminal(text), text
