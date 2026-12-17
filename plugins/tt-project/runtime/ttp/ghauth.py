@@ -56,21 +56,38 @@ def auth_failed(rc, text: str | bytes | None = "") -> bool:
 
 
 def category(rc, text: str | bytes | None = "") -> str:
-    """What a probe that exited `rc` says: ok, logged_out, transport (it never ran, a timeout) or unknown."""
+    """What a probe that exited `rc` says: ok, logged_out, transport (it never ran, or its output reads as a
+    network fault) or unknown."""
     if rc == 0:
         return "ok"
     if rc is None:
         return "transport"
-    return "logged_out" if auth_failed(rc, text) else "unknown"
+    if auth_failed(rc, text):
+        return "logged_out"
+    from .credits import TRANSPORT_RE
+    return "transport" if TRANSPORT_RE.search(_text(text)) else "unknown"
+
+
+def _text(text) -> str:
+    return text.decode(errors="replace") if isinstance(text, bytes) else text or ""
+
+
+def _evidence(rc, out: str) -> str:
+    """The line of a failed probe's output that says why (a logout or transport match), else its first."""
+    from .credits import TRANSPORT_RE
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    hit = next((x for x in lines if AUTH_RE.search(x) or TRANSPORT_RE.search(x)), None)
+    return hit or (lines[0] if lines else f"exit {rc}")
 
 
 def _transition(st: dict, now: float, rc, cat: str, line: str) -> list:
-    """`st`'s history plus this probe: a failure always, an ok only after a non-ok (a steady ok adds nothing,
-    so the evidence of the last failures is not pushed out). The line is redacted, never a token or a URL's
-    credentials; an ok keeps none (gh's own ok output names the account)."""
+    """`st`'s history plus this probe when it differs from the last entry in exit code or category (a steady
+    ok or a repeated failure adds nothing, so older evidence is not pushed out); an ok with no history adds
+    nothing. The line is redacted, never a token or a URL's credentials; an ok keeps none (gh's own ok
+    output names the account)."""
     from . import benchreplay
     hist = [h for h in st.get("history") or [] if isinstance(h, dict)]
-    if cat == "ok" and (not hist or hist[-1].get("category") == "ok"):
+    if hist and (hist[-1].get("rc"), hist[-1].get("category")) == (rc, cat) or cat == "ok" and not hist:
         return hist
     line = _URL_USERINFO_RE.sub("", benchreplay.redact(line))[:120] if cat != "ok" else ""
     return (hist + [{"at": now, "rc": rc, "category": cat, "line": line}])[-HISTORY_N:]
@@ -154,7 +171,7 @@ def check(now: float | None = None, home: Path | None = None, every_s: float = E
             rc, out = None, type(e).__name__
         lines = [x.strip() for x in out.splitlines() if x.strip()]
         cat = category(rc, out)
-        st["history"] = _transition(st, now, rc, cat, lines[0] if lines else f"exit {rc}")
+        st["history"] = _transition(st, now, rc, cat, _evidence(rc, out))
         st = {k: v for k, v in st.items() if k != "nudged"}
         st["checked_at"] = now
         if rc == 0:

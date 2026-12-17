@@ -78,39 +78,40 @@ def _probe(ghauth, answer, t, rc, err=""):
 
 def test_the_gh_history_keeps_a_logout_and_its_recovery_apart_from_a_network_failure(env, monkeypatch):
     """A later success keeps each earlier failure's exit code and category, so a logout and a transport
-    fault stay tellable afterwards; no token or URL credential is kept."""
+    fault stay tellable afterwards; the line is the one that says why, and no token or URL credential is kept."""
     from ttp import ghauth
     answer, _calls = _stub_gh(env, monkeypatch)
     t = 1_000_000.0
-    _probe(ghauth, answer, t, 4, "To get started with GitHub CLI, please run:  gh auth login")
+    _probe(ghauth, answer, t, 4, "github.com\n  X Failed to log in\n  To get started, please run:  gh auth login")
     st = _probe(ghauth, answer, t + 1, 0, "Logged in to github.com account someone (keyring)")
     assert st["ok"] is True
     assert [(h["rc"], h["category"]) for h in st["history"]] == [(4, "logged_out"), (0, "ok")]
+    assert "gh auth login" in st["history"][0]["line"], "the line that says why, not the host header"
     assert "someone" not in json.dumps(st["history"]), "an ok keeps no line"
     secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
     _probe(ghauth, answer, t + 2, 1, f"error connecting to https://user:hunter2pw@api.github.com token={secret}")
     st = _probe(ghauth, answer, t + 3, 0)
-    assert [(h["rc"], h["category"]) for h in st["history"]][-2:] == [(1, "unknown"), (0, "ok")]
+    assert [(h["rc"], h["category"]) for h in st["history"]][-2:] == [(1, "transport"), (0, "ok")]
     kept = json.dumps(st["history"])
     assert secret not in kept and "hunter2pw" not in kept and "connecting" in kept, kept
     assert ghauth.read()["history"] == st["history"], "persisted"
 
 
-def test_a_steady_gh_ok_adds_nothing_and_a_repeated_failure_keeps_a_bounded_ring(env, monkeypatch):
+def test_a_steady_gh_ok_and_a_repeated_failure_add_nothing_and_the_ring_stays_bounded(env, monkeypatch):
     from ttp import ghauth
     answer, _calls = _stub_gh(env, monkeypatch)
     t = 1_000_000.0
-    st = _probe(ghauth, answer, t, 0)
-    assert st["history"] == []
-    for i in range(ghauth.HISTORY_N + 5):
+    assert _probe(ghauth, answer, t, 0)["history"] == []
+    for i in range(3):
         st = _probe(ghauth, answer, t + 1 + i, 4, "not logged in")
+    assert len(st["history"]) == 1 and st["since"] == t + 1, "a repeated failure is one transition"
+    for i in range(ghauth.HISTORY_N + 5):   # alternating failures: every probe is a transition
+        st = _probe(ghauth, answer, t + 10 + i, 4 if i % 2 else 1, "not logged in" if i % 2 else "i/o timeout")
     assert len(st["history"]) == ghauth.HISTORY_N
-    assert [h["at"] for h in st["history"]] == [t + 6 + i for i in range(ghauth.HISTORY_N)], "oldest dropped"
-    assert st["ok"] is False and st["since"] == t + 1, "the logout keeps its start"
-    st = _probe(ghauth, answer, t + 100, 0)
+    assert [h["at"] for h in st["history"]] == [t + 15 + i for i in range(ghauth.HISTORY_N)], "oldest dropped"
+    _probe(ghauth, answer, t + 100, 0)
     st = _probe(ghauth, answer, t + 101, 0)
-    assert len(st["history"]) == ghauth.HISTORY_N + 0 and st["history"][-1]["category"] == "ok"
-    assert [h["category"] for h in st["history"]].count("ok") == 1, "a second ok in a row adds nothing"
+    assert st["history"][-1]["category"] == "ok" and st["history"][-1]["at"] == t + 100, "a second ok adds nothing"
 
 
 def test_a_gh_call_that_never_ran_is_a_transport_failure_and_keeps_the_last_answer(env, monkeypatch):
