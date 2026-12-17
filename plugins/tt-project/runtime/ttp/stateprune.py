@@ -16,6 +16,8 @@ import shutil
 import time
 from pathlib import Path
 
+from .db import OPEN_TASKS, TERMINAL_TASK_STATES
+from .detach import QUEUE
 from .project import durable_append
 
 KEEP_NEWEST, KEEP_DAYS, DAY = 200, 14, 86400.0
@@ -24,8 +26,7 @@ NEWEST_KEY, DAYS_KEY, PRUNE_KEY = "state_keep_newest", "state_keep_days", "state
 # kind, state-relative folder, name pattern of a candidate folder
 KINDS = (("runs", "runs", r"\d+"), ("prechecks", "prechecks", r"t\d+-[0-9a-f]+"),
          ("receipts", "check-reports", r"[0-9a-f]{32}"))
-SKIP = ("archive", "worktrees")   # state/ children a prune never touches
-OPEN_TASKS_SQL = "SELECT result FROM tasks WHERE status NOT IN ('done','failed','cancelled')"
+SKIP = ("archive", "worktrees", "check-runs", QUEUE) + tuple(rel for _, rel, _ in KINDS)   # a declared glob never matches these
 
 
 def measure(path: Path) -> tuple[int, int]:
@@ -52,12 +53,17 @@ def _entries(folder: Path) -> set[str] | None:
 def _in_flight(folder: Path, names: set[str]) -> str | None:
     """Why a folder's operation is not finished (a job without its .rc, an unfiled note, a live
     wait, a held lock), or None when it is terminal."""
-    from . import locks
+    from . import liveness, locks
     from .detach import CLOSED
     if "notes-to.jsonl" in names:                     # notes a sandboxed worker could not file
         return "a note is still unfiled"
-    if "checks.running" in names:                      # a checks run in flight writes this marker
-        return "the checks are running"
+    if "checks.running" in names:                      # a finished checks run marks its end in it
+        try:
+            info = json.loads((folder / "checks.running").read_text())
+        except (OSError, ValueError):
+            info = {}
+        if isinstance(info, dict) and "ended" not in info and liveness.pid_alive(info.get("pid")):
+            return "the checks are running"
     if "detached.json" in names:
         try:
             jobs = json.loads((folder / "detached.json").read_text())
@@ -85,33 +91,36 @@ def _subdirs(folder: Path, pattern: str | None = None) -> list[Path]:
 
 def _task_open(p, tid) -> bool:
     """Whether `tid` is a task that is not terminal (a task with no row reads as open)."""
-    from .db import TERMINAL_TASK_STATES
     row = p.db.one("SELECT status FROM tasks WHERE id=?", (tid,)) if tid else None
     return row is None or row["status"] not in TERMINAL_TASK_STATES
 
 
-def _keep_reason(p, kind: str, folder: Path, names: set[str], texts: list[str], queued: set[str]) -> str | None:
+def _keep_reason(p, kind: str, folder: Path, names: set[str], texts: list[str]) -> str | None:
     """Why `folder` is not a prune candidate, or None when its task or operation is terminal."""
-    if folder.name in queued:
-        return "a job of it is queued"
     if kind == "runs":
         row = p.db.one("SELECT status, task FROM runs WHERE id=?", (int(folder.name),))
         if row is None:
             return "it has no run record"             # an unknown folder is never provably finished
         if row["status"] == "running":
             return "the run is running"
-        if _task_open(p, row["task"]):
-            return "an open task's run"
+        if row["task"] is not None and _task_open(p, row["task"]):
+            return "an open task's run"                 # a run of no task is decided by its own status
+        if names == {"result.json"}:
+            return "already pruned to its stub"
     elif kind == "prechecks":
         m = re.fullmatch(r"t(\d+)-[0-9a-f]+", folder.name)
         if not m or _task_open(p, int(m.group(1))):
             return "an open task's precheck"           # a name that does not parse is kept as well
         if "checks.rc" not in names:
             return "the checks are running"            # the precheck's own exit code is missing
+    elif kind == "receipts":
+        alloc = p.state / "check-runs" / folder.name   # the check's allocation until it is finished
+        if alloc.is_dir() and not (alloc / "finished").exists():
+            return "its check has not finished"
     if (why := _in_flight(folder, names)) is not None:
         return why
     if any(str(folder) in t or f"{folder.parent.name}/{folder.name}" in t for t in texts):
-        return "an open task names it"                 # a probe or artifact of an open hand-off
+        return "an open task or queued job names it"   # a probe or artifact of an open hand-off, a job to start
     return None
 
 
@@ -121,17 +130,22 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
     Reading the database, the folders and their sizes is all it does; nothing is deleted."""
     disk = {} if disk is None else disk
     now = time.time() if now is None else now
-    texts = [r["result"] or "" for r in p.db.q(OPEN_TASKS_SQL)]
-    try:
-        queued = {x.name.split("-", 1)[0] for x in (p.state / "detach-queue").iterdir()}
-    except OSError:
-        queued = set()
+    texts = [r["text"] or "" for r in p.db.q(
+        f"SELECT result AS text FROM tasks WHERE {OPEN_TASKS} UNION ALL SELECT text FROM events "
+        "WHERE kind='followup_proposed' AND status!='handled' UNION ALL SELECT text FROM messages "
+        "WHERE direction='in' AND handled=0")]            # what an open hand-off, follow-up or reply names
+    for q in (p.state / QUEUE).glob("*.json"):
+        try:
+            texts.append(q.read_text())                    # a queued job's record names its folder
+        except OSError:
+            pass
     groups = [(kind, kind, int(disk.get(NEWEST_KEY, KEEP_NEWEST)), float(disk.get(DAYS_KEY, KEEP_DAYS)),
                [(_entries(f), f) for f in _subdirs(p.state / rel, pattern)]) for kind, rel, pattern in KINDS]
     for entry in disk.get(PRUNE_KEY) or []:
-        matches = [m for m in p.state.glob(entry.get("glob") or "!")
-                   if m.is_dir() and not m.is_symlink()
-                   and str(m.relative_to(p.state)).split(os.sep)[0] not in SKIP]
+        pat = Path(entry.get("glob") or "!")
+        matches = [] if pat.is_absolute() or ".." in pat.parts else [
+            m for m in p.state.glob(str(pat)) if m.is_dir() and not m.is_symlink()
+            and (rel := m.relative_to(p.state).parts) and rel[0] not in SKIP]
         groups.append(("declared", f"declared {entry.get('glob', '')}",
                        int(entry.get("keep_newest", KEEP_NEWEST)), float(entry.get("keep_days", KEEP_DAYS)),
                        [(_entries(m), m) for m in matches]))
@@ -140,7 +154,7 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
         stats = kinds[label] = {"count": len(items), "prunable": 0, "bytes": 0, "kept": {}}
         done = []
         for names, folder in items:
-            why = "the folder is unreadable" if names is None else _keep_reason(p, kind, folder, names, texts, queued)
+            why = "the folder is unreadable" if names is None else _keep_reason(p, kind, folder, names, texts)
             if why:
                 stats["kept"][why] = stats["kept"].get(why, 0) + 1
             else:
@@ -163,31 +177,27 @@ def plan(p, disk: dict | None = None, now: float | None = None) -> dict:
 
 
 def apply(p, rows: list[dict], dry_run: bool = False, now: float | None = None) -> list[str]:
-    """Delete each planned row (a run keeps a stub: its result.json), logging each deletion to
+    """Delete each planned row (a run keeps its result.json as a stub), logging each deletion to
     state/state-prune.jsonl; in a dry run nothing is written. Returns what it did, per row."""
     now = time.time() if now is None else now
     out = []
     for row in rows:
         folder = Path(row["path"])
-        stub = None
-        if row["kind"] == "runs":
-            try:
-                stub = (folder / "result.json").read_bytes()
-            except OSError:
-                pass                                   # no result.json: nothing to keep
         if not dry_run:
             try:
                 changed = folder.stat().st_mtime != row["mtime"]
             except OSError:
-                changed = False
-            if changed:                                   # it moved on since the plan: keep it whole
+                changed = True
+            if changed:                                   # it moved on (or is gone) since the plan: keep it whole
                 out.append(f"{row['kind']} {row['path']}: changed since the plan; kept")
                 continue
-            shutil.rmtree(folder, ignore_errors=True)
-            if row["kind"] == "runs":
-                folder.mkdir(parents=True, exist_ok=True)
-                if stub:
-                    (folder / "result.json").write_bytes(stub)
+            if row["kind"] == "runs":                     # a run keeps its result.json and its place in the order
+                for x in folder.iterdir():
+                    if x.name != "result.json":
+                        shutil.rmtree(x, ignore_errors=True) if x.is_dir() and not x.is_symlink() else x.unlink(missing_ok=True)
+                os.utime(folder, (row["mtime"], row["mtime"]))
+            else:
+                shutil.rmtree(folder, ignore_errors=True)
             durable_append(p.state / MANIFEST, json.dumps(
                 {"ts": round(now, 3), **row, "reason": "beyond keep_newest and keep_days"}) + "\n")
         out.append(f"{row['kind']} {row['path']}: {row['bytes'] / 1e9:.2f} GB in {row['files']} file(s)"

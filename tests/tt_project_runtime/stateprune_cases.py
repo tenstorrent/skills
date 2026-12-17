@@ -19,7 +19,7 @@ def _sp_project(tmp_path):
     return p
 
 
-def _sp_run(p, rid, task=None, status="ok", age_d=20.0, files=("result.json",), text='{"status": "done"}'):
+def _sp_run(p, rid, task=None, status="ok", age_d=20.0, files=("result.json", "output.jsonl"), text='{"status": "done"}'):
     """A run folder of `age_d` days with its runs row: the shape the daemon really stores."""
     d = p.runs / str(rid)
     d.mkdir(parents=True)
@@ -115,14 +115,14 @@ def test_a_folder_a_queued_job_or_open_task_names_is_kept(env, tmp_path):
     _sp_run(p, 21, t, age_d=25)                     # a queued job's run: kept
     q = p.state / "detach-queue"
     q.mkdir(parents=True)
-    (q / "21-soak.json").write_text("{}")
+    (q / "21-soak.json").write_text(json.dumps({"rc": str(p.runs / "21" / "soak.rc")}))
     _sp_run(p, 22, t, age_d=25)                      # named by an open task's probe: kept
     p.db.add_task("open", "s", status="queued")
     p.db.x("UPDATE tasks SET result=? WHERE id=(SELECT MAX(id) FROM tasks)",
            (json.dumps({"retry_when": f"ttp checks --result {p.runs / '22'}"}),))
     r = p.state / "check-reports" / ("a" * 32)       # a receipt with checks running: kept
     r.mkdir(parents=True)
-    (r / "checks.running").write_text("{}")
+    (r / "checks.running").write_text(json.dumps({"pid": os.getpid()}))
     os.utime(r, (time.time() - 25 * 86400,) * 2)
     p.db.add_task("open2", "s", status="queued")
     p.db.x("UPDATE tasks SET result=? WHERE id=(SELECT MAX(id) FROM tasks)",
@@ -130,7 +130,7 @@ def test_a_folder_a_queued_job_or_open_task_names_is_kept(env, tmp_path):
     got = stateprune.plan(p, {"state_keep_newest": 0, "state_keep_days": 0})
     assert got["prune"] == [], got["prune"]
     kept = {k: got["kinds"][k]["kept"] for k in ("runs", "receipts")}
-    assert kept["runs"] == {"a job of it is queued": 1, "an open task names it": 1}, kept
+    assert kept["runs"] == {"an open task or queued job names it": 2}, kept
     assert kept["receipts"] == {"the checks are running": 1}, kept
 
 
@@ -158,3 +158,46 @@ def test_the_cli_prunes_state_and_keeps_task_show_working(env, tmp_path, capsys)
     assert (p.state / "state-prune.jsonl").is_file(), "no manifest line was written"
     cli.main(["task", p.name, "show", str(tid)])   # the stub keeps the task's run lookup working
     assert "done thing" in capsys.readouterr().out
+
+
+def test_a_pruned_run_stays_in_order_is_not_listed_again_and_finished_markers_do_not_keep_it(env, tmp_path):
+    from ttp import stateprune
+    p = _sp_project(tmp_path)
+    t = p.db.add_task("done", "s", status="done")
+    old = _sp_run(p, 1, t, age_d=30, files=("result.json", "out.log", "checks.running"))
+    (old / "checks.running").write_text(json.dumps({"pid": os.getpid(), "ended": 1, "rc": 0}))   # ended: no hold
+    os.utime(old, (time.time() - 30 * 86400,) * 2)
+    _sp_run(p, 2, None, age_d=30)                              # a run of no task: its own status decides
+    got = stateprune.plan(p, {"state_keep_newest": 0, "state_keep_days": 14})
+    assert [r["path"] for r in got["prune"]] == [str(old), str(p.runs / "2")], got["prune"]
+    stateprune.apply(p, got["prune"])
+    assert sorted(x.name for x in old.iterdir()) == ["result.json"]
+    assert abs(old.stat().st_mtime - (time.time() - 30 * 86400)) < 60, "the stub took the time of the prune"
+    again = stateprune.plan(p, {"state_keep_newest": 0, "state_keep_days": 14})
+    assert again["prune"] == [] and again["kinds"]["runs"]["kept"] == {"already pruned to its stub": 2}
+
+
+def test_a_declared_glob_stays_in_state_and_a_receipt_an_open_check_or_follow_up_names_is_kept(env, tmp_path):
+    from ttp import stateprune
+    p = _sp_project(tmp_path)
+    t = p.db.add_task("done", "s", status="done")
+    out = tmp_path / "outside" / "x"
+    out.mkdir(parents=True)
+    old = (time.time() - 40 * 86400,) * 2
+    for rel in ("keepme/x", "runs/9"):
+        (p.state / rel).mkdir(parents=True)
+        os.utime(p.state / rel, old)
+    got = stateprune.plan(p, {"state_keep_newest": 0, "state_keep_days": 0, "state_prune_paths": [
+        {"glob": "../../outside/*", "keep_newest": 0, "keep_days": 0}, {"glob": str(tmp_path / "*"),
+         "keep_newest": 0, "keep_days": 0}, {"glob": "*", "keep_newest": 0, "keep_days": 0},
+        {"glob": "runs/*", "keep_newest": 0, "keep_days": 0}]})
+    assert [r["path"] for r in got["prune"]] == [str(p.state / "keepme")], got["prune"]   # not runs/, not outside
+    live, named, done = (p.state / "check-reports" / (c * 32) for c in "abc")
+    for d in (live, named, done):
+        d.mkdir(parents=True)
+        os.utime(d, old)
+    (p.state / "check-runs" / live.name).mkdir(parents=True)             # its allocation is not finished
+    p.db.x("INSERT INTO events(ts,source,kind,text,status,task) VALUES(?,?,?,?,?,?)",
+           (time.time(), "task:1", "followup_proposed", f"probe {named}", "queued", t))
+    got = stateprune.plan(p, {"state_keep_newest": 0, "state_keep_days": 0})
+    assert [r["path"] for r in got["prune"] if r["kind"] == "receipts"] == [str(done)], got["prune"]

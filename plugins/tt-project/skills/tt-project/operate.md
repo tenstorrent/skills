@@ -357,6 +357,11 @@ Every project cuts its queue times with the resources its charter allows (the te
   GB freed and why each other one was kept. Each keep reason is logged once. It then deletes landed
   tasks' local branches whose worktree is gone, as the daemon does hourly (tip kept as
   `refs/ttp-archive/<branch>`, recovery list `state/branch-deletions.jsonl`; `delivery.delete_landed_branches`, docs/guide.md).
+  `ttp prune <name> --state [--dry-run]` frees finished run, precheck and check-receipt folders under
+  `state/` instead: only those whose task or operation is terminal, beyond both the newest
+  `disk.state_keep_newest` (200) and `disk.state_keep_days` (14) per kind; a pruned run keeps its
+  `result.json`; `disk.state_prune_paths` (`{glob, keep_newest, keep_days}` entries, relative to `state/`)
+  adds folders the project names. Each deletion is logged in `state/state-prune.jsonl`.
 - Workers and reviewers run with the project's Python venv active (`VIRTUAL_ENV`, `PATH`; their
   prompt names it), so a fresh worktree does not rebuild one. `worktree.venv`: `auto` (default) finds
   `.venv` or `venv` in the project root, a path names another, `""` turns it off. A worktree with a
