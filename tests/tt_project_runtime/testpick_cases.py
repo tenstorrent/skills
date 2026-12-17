@@ -1695,6 +1695,7 @@ def test_a_base_proof_started_while_an_earlier_side_still_runs_gets_a_folder_of_
     (side.parent / "base").mkdir()
     (side.parent / "base" / "kept").write_text("tree\n")
     monkeypatch.setattr(testpick, "_sub_checks", lambda *a: 1)
+    monkeypatch.setattr(testpick, "_side_ended", lambda sub: sub != side)   # the earlier side still runs
     assert testpick.base_vs_head(str(repo), "HEAD", "HEAD", ["tests/test_r.py::test_foo"], run) == 1
     assert (side.parent / "base" / "kept").exists() and (side / "checks.pid").exists()
     assert len(list((run / "compare").glob("*/checks-compare.json"))) == 1
