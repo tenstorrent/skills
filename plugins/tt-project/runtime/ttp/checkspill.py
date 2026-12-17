@@ -2553,14 +2553,13 @@ def env_off(off: str, cfg: dict, now: float | None = None) -> str:
     hit, tests = _env_marks(off, _env_key(cfg), now)
     if len(hit) < ENV_FAULT_HOSTS:
         return ""
-    if tests:   # its checks env is ttp's, the same on every host: no host is named
-        from . import testpick
-        return ("the named tests' default command failed at import in the checks env it runs in, the same on "
-                f"every spill host: an env problem of that command, not of a host or the change: {testpick.TESTS_FIX}; "
-                f"every spill host is tried again once the checks config changes or in {ENV_RETRY_S // 60} min")
-    return (f"the checks failed at import on spill hosts {', '.join(dict.fromkeys(hit))}: one fault of the spill hosts' checks "
-            f"env (checks.spill_wrap_cmd or the pinned checks env), not of a host or the change; every spill "
-            f"host is tried again once the checks config changes or in {ENV_RETRY_S // 60} min")
+    from . import testpick
+    return (("the named tests' default command failed at import in the checks env it runs in, the same on every "
+             f"spill host: an env problem of that command, not of a host or the change: {testpick.TESTS_FIX}"
+             if tests else   # its checks env is ttp's, the same on every host: no host is named
+             f"the checks failed at import on spill hosts {', '.join(dict.fromkeys(hit))}: one fault of the spill hosts' checks "
+             f"env (checks.spill_wrap_cmd or the pinned checks env), not of a host or the change")
+            + f"; every spill host is tried again once the checks config changes or in {ENV_RETRY_S // 60} min")
 
 
 def _env_marks(off: str, key: str, now: float) -> tuple[list[str], bool]:
@@ -2582,7 +2581,7 @@ def env_event(db, off: str, cfg: dict) -> bool:
     A failure of the named tests' default command is told as that command's own env problem, no host's."""
     if not (why := env_off(off, cfg)):
         return False
-    tests = _env_marks(off, _env_key(cfg), time.time())[1]
+    _, tests = _env_marks(off, _env_key(cfg), time.time())
     import sqlite3
     fp = f"checkspill:env:{_env_key(cfg)}" + (":tests" if tests else "")
     try:
