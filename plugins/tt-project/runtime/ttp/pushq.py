@@ -294,6 +294,7 @@ CYCLE_SAID_KEY = "push_queue_cycle_said"   # kv: the announced power cycle a hel
 DEFAULT_BATCH_S = 300           # delivery.push_batch_s: the oldest approval waits at most this long for running reviews
 DEFAULT_BATCH_MAX = 8           # delivery.push_batch_max: start at once with this many (no longer a batch's most: one train takes every approval)
 DEFAULT_MIN_GAP_S = 1800        # delivery.push_min_gap_s: after a batch that did not end clean, the least time to the next start
+DEFAULT_ENV_GAP_S = 60          # delivery.push_env_gap_s: the gap after an env_fault batch (a check host or runner was missing, no code failed)
 DEFAULT_BAD_TIP_RETRY_S = 1800  # delivery.push_bad_tip_retry_s: approvals all tried on a known-bad tip run again after this
 CLEAN_OUTCOMES = ("pushed", "landed", "nothing")   # the tip passed and the push went: no gap after these
 FAST_PRIORITY = 2               # an approval of this priority or better goes in the next batch, ahead of routine ones (fast_ids)
@@ -1772,6 +1773,16 @@ def _tracking_tip(p: Project, remote: str, branch: str) -> str:
     return _commit(p, f"refs/remotes/{remote}/{branch}")
 
 
+def _gap_for(d: dict, last: dict | None) -> float:
+    """The gap after the last batch: delivery.push_min_gap_s, or at most delivery.push_env_gap_s when it ended
+    env_fault (no code failed; envfault.held keeps the queue off while the fault is open, so the gap only
+    has to cover its probe)."""
+    gap = _num(d.get("push_min_gap_s"), DEFAULT_MIN_GAP_S, float, 0)
+    if last and last["outcome"] == "env_fault":
+        gap = min(gap, _num(d.get("push_env_gap_s"), DEFAULT_ENV_GAP_S, float, 0))
+    return gap
+
+
 def _gap_left(db, now: float, gap: float) -> float:
     """Seconds until delivery.push_min_gap_s has passed since the last batch ended, from the end it
     recorded in push_batches (a dead batch's is when finalize found it), so a restart or a failed batch
@@ -2001,7 +2012,7 @@ def _start_why(db, d: dict, rows: list[dict], last: dict | None, untested: list[
     batch that did not end clean and the approvals the last batch left (fast ones aside)."""
     window = _num(d.get("push_batch_s"), DEFAULT_BATCH_S, float, 0)
     cap = int(_num(d.get("push_batch_max"), DEFAULT_BATCH_MAX, int, 1))   # starts a train; caps none
-    gap = _num(d.get("push_min_gap_s"), DEFAULT_MIN_GAP_S, float, 0)
+    gap = _gap_for(d, last)
     clean = not last or last["outcome"] in CLEAN_OUTCOMES
     why = wait = ""
     if last and last["outcome"] == "rebooted":   # none of its members is still approved
@@ -4365,7 +4376,7 @@ def _next_try(p: Project, sm: dict, bad: dict, last: dict | None, now: float, db
     d = _delivery(p)
     out = [(float(sm.get("backoff_until") or 0), "backing off after a batch that died")]
     if last and last["outcome"] not in CLEAN_OUTCOMES:
-        gap = _num(d.get("push_min_gap_s"), DEFAULT_MIN_GAP_S, float, 0)
+        gap = _gap_for(d, last)
         out.append((now + _gap_left(db or p.db, now, gap), "the last batch did not end clean (delivery.push_min_gap_s)"))
     if bad.get("tip") and {a["id"] for a in sm["approved"]} <= set(bad.get("tried") or []):
         out.append((_bad_until(bad, _bad_tip_retry_s(d)),

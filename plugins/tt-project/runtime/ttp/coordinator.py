@@ -529,6 +529,7 @@ USER_SETTABLE = {
     "delivery.push_batch_s": lambda v: push_queue_number("push_batch_s", v),
     "delivery.push_batch_max": lambda v: push_queue_number("push_batch_max", v),
     "delivery.push_min_gap_s": lambda v: push_queue_number("push_min_gap_s", v),
+    "delivery.push_env_gap_s": lambda v: push_queue_number("push_env_gap_s", v),
     "delivery.push_bad_tip_retry_s": lambda v: push_queue_number("push_bad_tip_retry_s", v),
     "delivery.push_age_s": lambda v: push_queue_number("push_age_s", v),
     "delivery.push_landing_alert_h": lambda v: push_queue_number("push_landing_alert_h", v),

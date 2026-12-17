@@ -4407,6 +4407,33 @@ def test_the_gap_and_the_bad_tip_hold_still_apply_after_a_failing_tip(env, monke
     assert pushq.due(s.p, now + pushq.DEFAULT_BAD_TIP_RETRY_S + 1)[0]
 
 
+def test_an_env_fault_batch_waits_push_env_gap_s_and_other_outcomes_push_min_gap_s(env, monkeypatch):
+    from ttp import project, pushq
+    assert pushq.DEFAULT_ENV_GAP_S == project.PUSH_QUEUE_DEFAULTS["push_env_gap_s"] == 60
+    assert project.push_queue_number("push_env_gap_s", "0") == 0
+    s = _pq(env, monkeypatch, push_batch_s=0)
+    s.p.db.update_task(s.review, status="done")
+    _pq_earlier(s)
+    rid = _pq_review(s)[1]
+    now = time.time()
+    _pq_last_batch(s, "env_fault", now - 20)
+    got, why = pushq.due(s.p, now)
+    assert got == [] and "40 s left of the 60 s gap" in why, why
+    assert 39 < pushq._next_try(s.p, {"backoff_until": 0, "approved": [{"id": rid}]}, {}, {"id": "b1", "outcome": "env_fault"}, now)[0] - now <= 40
+    assert [r["id"] for r in pushq.due(s.p, now + 40)[0]] == [rid], "once the short gap passed"
+    s.p.set_config("delivery.push_min_gap_s", 30)
+    assert [r["id"] for r in pushq.due(s.p, now + 10)[0]] == [rid], "never longer than push_min_gap_s"
+    s.p.set_config("delivery.push_min_gap_s", 1800)
+    s.p.set_config("delivery.push_env_gap_s", 300)
+    got, why = pushq.due(s.p, now + 40)
+    assert got == [] and "280 s left of the 300 s gap" in why, "configurable"
+    for outcome in ("tip_failed", "died"):
+        s.p.db.x("UPDATE push_batches SET outcome=?", (outcome,))
+        s.p.set_config("delivery.push_env_gap_s", 60)
+        got, why = pushq.due(s.p, now + 40)
+        assert got == [] and "1760 s left of the 1800 s gap" in why, (outcome, why)
+
+
 def _pq_alone(s, name, priority=3, text=None):
     """Approve a head of its own that changes `name` over the target's tip (not the shared s.head)."""
     from ttp import pushq

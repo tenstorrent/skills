@@ -4202,7 +4202,8 @@ the pick order, so it takes the first starts. A resumed resource ramps only its 
   from its recorded end so a restart never stretches the wait; none after a clean batch, though a
   new batch never starts while the last one's after_push still runs; a full batch, a
   priority 1-2 review's approval, or one the last batch requeued unchecked after a failing change
-  starts at once; 0 = off). `push_bad_tip_retry_s` (default 1800, above 0): once the push branch tip fails its
+  starts at once; 0 = off). `push_env_gap_s` (default 60): the gap instead, when it is shorter, after a batch that
+  ended env_fault (a check host or runner was missing, no code failed); the queue stays held while that fault is open. `push_bad_tip_retry_s` (default 1800, above 0): once the push branch tip fails its
   own checks, approvals already tried on it run again this long after its last failure; one not yet tried that
   changes only tests goes alone at once, as it may fix the tip, unless a priority 1-2 or urgent one starts a
   train at once; with none waiting, nothing checks the tip again until one
@@ -4778,6 +4779,7 @@ is open raises one `cap_wait` event naming the key.
 | suite lock | one full suite per worktree | a second run of the same suite | safety |
 | `checks.host_max` | from the host's cores and load | suites on one host | safety |
 | `delivery.push_min_gap_s` | 1800 s, only after a batch that did not end clean | the next push | safety |
+| `delivery.push_env_gap_s` | 60 s, only after an env_fault batch (at most push_min_gap_s) | the next push | safety |
 | `delivery.push_bad_tip_retry_s` | 1800 s: approvals all tried on a push branch tip that fails its own checks run again after this | the next push | safety |
 | `budget.max_parallel_workers` | 6 | worker runs at once | safety (spend) |
 | `machine.worker_limit` | auto (laptops and workstations): binds only under real pressure (then the cores, 2-32), paced down | worker runs at once across all projects on the machine | safety (host) |
