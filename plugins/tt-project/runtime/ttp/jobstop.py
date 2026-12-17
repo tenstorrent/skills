@@ -1325,7 +1325,8 @@ def side_task(p: Project, d: Path) -> dict | None:
     run = d.parent.parent.parent
     if run.name.isdigit() and run.parent == Path(os.path.realpath(p.runs)):
         row = p.db.one("SELECT * FROM runs WHERE id=?", (int(run.name),))
-        if row and Path(os.path.realpath(row["dir"])) == run:
+        # a row whose start was cut short has no dir recorded; its folder is still named by its id
+        if row and Path(os.path.realpath(row["dir"] or run)) == run:
             return row
     return None
 

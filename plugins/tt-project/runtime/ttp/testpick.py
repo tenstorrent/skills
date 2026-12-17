@@ -926,10 +926,8 @@ def checks_children(run_dir: Path, over: bool = False) -> list[Path]:
     from . import cli, liveness
     compare = Path(run_dir) / "compare"
     out: list[Path] = []
-    if not compare.is_dir():
-        return out
-    for mine in compare.iterdir():
-        try:
+    try:
+        for mine in compare.iterdir():
             if not mine.is_dir():
                 continue
             if over:
@@ -939,8 +937,8 @@ def checks_children(run_dir: Path, over: bool = False) -> list[Path]:
                     continue
             out += [d for d in mine.iterdir() if d.is_dir() and d.name != "base"
                     and (d / cli.CHECKS_PID).is_file()]
-        except OSError:
-            continue
+    except OSError:   # a folder that vanishes or cannot be read mid-walk is skipped on its own
+        pass
     return out
 
 
