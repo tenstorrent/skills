@@ -2289,11 +2289,11 @@ def test_a_users_loosening_of_a_restriction_names_the_tools_still_enforcing_the_
     base = f"# demo\n\n## Restrictions\n- {item}\n- Never merge.\n"
     (p.root / "bin").mkdir(exist_ok=True)
     gate = p.root / "bin" / "reset-gate.sh"
-    gate.write_text("#!/bin/sh\n# skip the reset while a neighbour is serving\nexit 0\n")
+    gate.write_text("#!/bin/sh\n# skip the chip reset while a neighbour is serving\nexit 0\n")
     (p.harness / "hooks").mkdir(exist_ok=True)
     (p.harness / "hooks" / "pre.sh").write_text("#!/bin/sh\necho unrelated\n")
     assert coord.apply(p, [{"type": "schedule_set", "name": "gate-watch", "kind": "command", "every": "1h",
-                            "command": "bin/check-peers --serving --before-reset"}]) == []
+                            "command": "bin/check-peers --serving --before-chip-reset"}]) == []
 
     def tools():
         return [r["text"] for r in p.db.q("SELECT text FROM events WHERE kind='restriction_tools'")]
@@ -2309,7 +2309,7 @@ def test_a_users_loosening_of_a_restriction_names_the_tools_still_enforcing_the_
         assert "pre.sh" not in out[0]
         # the removal after the loosening folds into the open update task the loosening queued
         assert ("priority-1 task #1 " if k == 0 else "Added them to open task #1,") in out[0], out
-        assert gate.read_text().startswith("#!/bin/sh\n# skip the reset"), "the check never edits a tool"
+        assert gate.read_text().startswith("#!/bin/sh\n# skip the chip reset"), "the check never edits a tool"
     fam = p.db.q("SELECT spec FROM tasks")
     assert len(fam) == 1 and "More Restrictions changes for this task:" in fam[0]["spec"], fam
     assert "restriction_tools" in coord.UNBLOCK_KINDS
