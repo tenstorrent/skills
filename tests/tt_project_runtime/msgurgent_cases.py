@@ -1503,7 +1503,7 @@ def test_urgent_only_the_coordinators_reply_or_an_owner_task_settles_it_never_a_
     p.db.post("out", "task 7 finished: tests pass", chat="c1", kind="reply", ref=chatdigest.FALLBACK_REF)
     p.db.post("out", "digest line", chat="c1", kind="digest")
     msgurgent.tick(p, p.config(), now=now + 2 * c["first_s"] + c["second_s"])
-    assert [r["mid"] for r in msgurgent.pending(p.db)] == [mid], "an alert, a holding note, a fallback line or an ack-only text settled it"
+    assert [r["mid"] for r in msgurgent.pending(p.db)] == [mid], "an alert, a holding note, a fallback line or a digest line settled it"
     assert len(_urg_outs(p, "alert")) == 1, "a repeated tick raised the alert again"
     ob.add_order(p, "fix the stream", mid, [], action_class="change", now=now)
     msgurgent.tick(p, p.config(), now=now + 2 * c["first_s"] + c["second_s"])
@@ -1540,3 +1540,24 @@ def test_urgent_a_long_turn_on_other_work_is_not_cut_and_the_sender_hears_the_fa
     p.db.post("out", "the stream is back at 10:05", chat="c1", kind="reply")
     msgurgent.tick(p, p.config(), now=now + 2 * c["first_s"] + c["second_s"])
     assert mid not in [r["mid"] for r in msgurgent.pending(p.db)]
+
+
+@pytest.mark.parametrize("reply", ["OK, I started task 12 to fix the stream; next step is a restart at 10:20.",
+                                   "Thanks, the stream is live again since 10:05 after a restart.",
+                                   "Yes, the encoder crashed; restarting it now."])
+def test_urgent_a_reply_that_opens_with_an_ack_word_but_carries_facts_settles_it_and_a_bare_ack_never(env, reply):
+    from ttp import msgurgent
+    p = _urgent_project(env)
+    c = msgurgent.config(p.config())
+    now = time.time()
+    mid = _urg_inbound(p, "urgent: the live stream is down", ts=now)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    for ack in ("Got it.", "On it.", "Thanks, looking into it now.", "Roger that.", "I've got it, looking at it now."):
+        p.db.post("out", ack, chat="c1", kind="reply")
+    p.db.post("out", "Which branch should task 9 land on?", kind="ask")   # an ask to every chat, about other work
+    p.db.post("out", "The checks queue runs 8 at a time again.", chat="c2", kind="reply")
+    assert msgurgent.tick(p, p.config(), now=now + c["first_s"] - 30) == [f"hold {mid}"], "an ack or another chat's post settled it"
+    p.db.post("out", reply, chat="c1", kind="reply")
+    assert msgurgent.tick(p, p.config(), now=now + c["first_s"] + c["second_s"] + 1) == []
+    assert not msgurgent.pending(p.db) and not _urg_outs(p, "alert"), "a real answer left it open"
+

@@ -152,6 +152,17 @@ def test_an_unacted_must_act_item_reaches_the_digest_not_the_chat(env, monkeypat
     assert "promise overdue" in p.db.one("SELECT text FROM messages WHERE id=?", (mid,))["text"]
 
 
+def test_only_a_whole_acknowledgement_waits_as_an_ack_and_a_fact_after_an_ack_word_goes_at_once(env):
+    from ttp import chatdigest
+    p = make(env)
+    for t in ("Got it, on it.", "Thanks, looking into it now.", "I\u2019m on it.", "Ack, investigating now.",
+              "_On it._"):
+        assert chatdigest.why_hold(p.db, t, {"type": "reply"}, "c1") == "ack", t
+    for t in ("Thanks, the stream is live again after a restart.", "Yes, the encoder crashed; restarting it now.",
+              "Ok, \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u043b."):   # a word in another script
+        assert chatdigest.why_hold(p.db, t, {"type": "reply"}, "c1") == "", t
+
+
 def test_promises_claims_and_steps_for_the_user_go_at_once_and_are_tracked(env, monkeypatch):
     """A post that commits to a time, carries claims or asks the user to act is never held: a held promise
     would skip promise tracking, and a held ask would leave the user's step unseen for hours."""

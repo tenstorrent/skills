@@ -56,8 +56,11 @@ _MATTERS = re.compile(
     r"\?|\b(?:done|finished|completed?|landed|pushed|merged|passed|fail(?:ed|s|ure)?|broken|fixed|results?|"
     r"outage|down|unreachable|offline|decid(?:e|ed|ing)|decision|chose|picked|override|blocked|approve|"
     r"need (?:you|your)|your (?:yes|word|answer|call|go)|ask \d+|ready)\b", re.I)
-_ACK = re.compile(r"^\W*(?:got it|on it|noted|ok(?:ay)?|will do|understood|acknowledged|thanks|thank you|"
-                  r"sure|roger|yes|right)\b", re.I)
+# An acknowledgement's words and its filler (m, ll, re, ve: the tails of I'm, I'll, we're, I've): a text made
+# only of these says nothing a user can act on.
+_ACK_WORDS = frozenset("got it on noted ok okay will do understood acknowledged ack thanks thank you sure roger yes right "
+                       "that i we m ll re ve am now looking look checking check investigating starting into at in for "
+                       "the a heads up so much".split())
 _PROGRESS = re.compile(
     r"\b(?:queued|waits?|waiting|still (?:running|queued|waiting)|in progress|under way|eta|expected finish|"
     r"on track|no change|unchanged|held (?:by|for|behind)|behind)\b", re.I)
@@ -224,9 +227,23 @@ def _asked(db, chat: str | None) -> bool:
 
 
 def ack_only(text: str) -> bool:
-    """A short "on it" / "noted" text that says nothing a user can act on (why_hold's 'ack' rule)."""
-    body = str(text or "").split(FOOTER, 1)[0].strip()
-    return bool(body and _ACK.match(body) and len(body) <= 160 and not _MATTERS.search(body))
+    """The whole text is an acknowledgement ("Got it, on it.", "Thanks, looking into it now.", an emoji): no
+    word in any script but _ACK_WORDS, so no fact, task, number or time (why_hold's 'ack' rule)."""
+    return set(re.findall(r"[^\W_]+", str(text or "").split(FOOTER, 1)[0].lower())) <= _ACK_WORDS
+
+
+REPLY_KINDS = ("reply", "ask")   # an outbound message of these kinds answers the sender
+
+
+def answered_since(db, chat: str | None, after: int) -> bool:
+    """The coordinator answered in `chat` after message `after`: a reply or ask in that chat (a post with no
+    chat answers only a message with none: an ask to every chat is no answer to one chat's message) that is
+    neither the daemon's fallback line nor ack-only."""
+    chat = chat or "all"
+    q = ",".join("?" * len(REPLY_KINDS))
+    return any(not ack_only(r["text"]) for r in db.q(
+        f"SELECT text FROM messages WHERE direction='out' AND id>? AND kind IN ({q}) AND IFNULL(ref,'')!=? "
+        "AND (chat=? OR (chat IS NULL AND ?='all'))", (int(after), *REPLY_KINDS, FALLBACK_REF, chat, chat)))
 
 
 def why_hold(db, text: str, a: dict, chat: str | None) -> str:

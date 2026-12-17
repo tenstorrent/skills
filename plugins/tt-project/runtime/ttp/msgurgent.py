@@ -12,7 +12,8 @@ or turn it off). For each one the daemon, with no model call:
    5 min), in the project's home zone, ending with the project's AI tag;
 2. keeps the deadlines on disk (kv `urgent_msgs`), so a restart loses none and each fires once;
 3. closes a record at the coordinator's first substantive reply in that chat after receipt (kind reply
-   or ask: not the ack, a holding note or a digest line);
+   or ask: not the ack, a holding note, an alert, a digest line, the daemon's fallback line or an
+   ack-only text), or once an owner task is attached to its order;
 4. with still no reply `hold_s` (4.5 min) after receipt, posts a holding note in the sender's chat (marked
    as not a finding: when it was received, that the coordinator is on it, the next check), so the chat
    hears back within 5 minutes even when the turn is still thinking;
@@ -46,7 +47,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cacherefresh, coordroute, timefmt   # coordroute: a lane or shadow turn reads no messages
+from . import cacherefresh, chatdigest, coordroute, timefmt   # coordroute: a lane or shadow turn reads no messages
 from .util import as_int
 
 KV = "urgent_msgs"             # {message id: record}: the deadlines, kept on disk
@@ -58,7 +59,6 @@ EVENT_KIND = "urgent_msg_late"
 CUT_KV = "urgent_last_cut"   # when the reach ladder last cut a coordinator turn
 TAIL_BYTES = 65536   # how much of a run's output.jsonl tail is read to see whether it is compacting
 ALERT_TEXT_CHARS = 600   # how much of the message an alert quotes
-REPLY_KINDS = ("reply", "ask")   # an outbound message of these kinds answers the sender
 DEFAULTS = {"enabled": True, "ack_s": 60, "first_s": 300, "second_s": 300, "markers": [], "keep_h": 24,
             "stale_s": 900, "read_s": 300, "cut_window_s": 1800, "nudge_s": 150, "hold_s": 270,
             "fold_s": 3600}   # a follow-up folds into an unanswered episode no older than this
@@ -139,13 +139,7 @@ def _answered(db, rec: dict) -> bool:
     """The record is settled: the coordinator's first substantive reply in its chat since the message
     arrived (a daemon fallback line or an ack-only text is none), or an owner task on its order. A daemon
     ack, holding note and alert settle nothing."""
-    from . import chatdigest
-    chat = rec.get("chat")
-    q = ",".join("?" * len(REPLY_KINDS))
-    rows = db.q(f"SELECT text FROM messages WHERE direction='out' AND id>? AND kind IN ({q}) AND "
-                f"IFNULL(ref,'')!=? AND (chat IS ? OR chat=?)",
-                (rec["mid"], *REPLY_KINDS, chatdigest.FALLBACK_REF, chat, chat or ""))
-    return any(not chatdigest.ack_only(r["text"]) for r in rows) or _order_owned(db, rec)
+    return chatdigest.answered_since(db, rec.get("chat"), rec["mid"]) or _order_owned(db, rec)
 
 
 def _order_owned(db, rec: dict) -> bool:
