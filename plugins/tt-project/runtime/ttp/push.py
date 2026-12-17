@@ -524,6 +524,12 @@ def remote_fault(c: Any, rc: int | None, cwd: str | Path, said: str = "") -> dic
     return f
 
 
+def local_fault(c: Any, rc: int | None, said: str) -> str:
+    """Why remote check `c` exited remotecheck.FAULT_RC for a fault of the calling run itself (remotecheck.local_why:
+    its guard, its own spill code), never its host's: no environment fault records it; else ""."""
+    return remotecheck.local_why(said, h) if rc == remotecheck.FAULT_RC and (h := remote_host(c)) else ""
+
+
 def harness_plan_problem(cmd: str) -> str | None:
     """Why a `purpose: harness` check is not exactly `ttp check-plan --purpose harness
     (--definition-commit <full hex> | --definition-at-head) --definition-path <repo path>`: its
@@ -5626,8 +5632,8 @@ def _host_verdict(cmd: Any, rc: int, repo: Path, text: str, say: Callable[[str],
         cmd.wrap_busy = "a device job needs the box"
         say(f"spill host {host}: the check gave way to a device job ({cmd.wrap_busy}); not a fault")
         return BUSY
-    if rc == remotecheck.FAULT_RC and (host := remote_host(cmd)) and (why := remotecheck.local_why(text, host)):
-        say(f"{remotecheck.local_line(host, why)}; not pushing")
+    if why := local_fault(cmd, rc, text):
+        say(remotecheck.local_line(remote_host(cmd), why) + ("" if spilled else "; not pushing"))
         return BUSY
     if fault := remote_fault(cmd, rc, repo, text):
         p = None

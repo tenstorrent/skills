@@ -65,6 +65,7 @@ STOP_RC = 143
 FAULT_TEXT_MAX = 300
 GUARD_REFUSED = "the run's guard refused a command before it started"
 HARNESS_FAULT = "the checks' own spill code failed"
+OWN_FAULTS = (GUARD_REFUSED, HARNESS_FAULT)   # a fault of the calling run itself, never its check host's
 GUARD_WORDS = "tt-project guard:"   # how the run's write guard starts the refusal it raises
 # A failure line of a timing-sensitive test (a timeout, a deadline, an elapsed-time assert): such a failure on
 # a host whose CPU demand is near its cores at the end of the run is the host's load, not the change (_fault).
@@ -363,7 +364,7 @@ def local_why(text: str, host: str) -> str:
     """The reason of the last fault of `host` that `text` names when it is this run's own (its guard refused a
     local step, or the spill code failed here): never the host's, so no environment fault records it; else ""."""
     why = said_why(text, host)
-    return why if why.startswith((GUARD_REFUSED, HARNESS_FAULT)) else ""
+    return why if why.startswith(OWN_FAULTS) else ""
 
 
 def local_line(host: str, why: str) -> str:
@@ -469,7 +470,7 @@ def _staged(why: str) -> str:
 
 def _fault(host: str, why: str) -> int:
     # this run's own environment or harness (the ssh agent here, its guard): neither the host nor the change
-    here = sshagent.WHY in why or GUARD_REFUSED in why or HARNESS_FAULT in why
+    here = sshagent.WHY in why or why.startswith(OWN_FAULTS)
     _say(f"environment fault {SIG}{host}: {why}. "
          + ("Not the host and not the change: the run waits and retries" if here else "This is the host, not the change"))
     return FAULT_RC

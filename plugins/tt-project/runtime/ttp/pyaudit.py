@@ -37,9 +37,10 @@ def policy(env, cwd: str, run_dir: str, cfg: dict | None, zp: str) -> dict:
     if glmguard.glm_run(env) is not None:
         slots = checkcap.slot_dir()   # the checks code's upload locks and spill-down marks (remotecheck, checkspill)
         write = glmguard._roots(cwd, run_dir, glmguard._scratch(run_dir, env), env)
-        runs = Path(run_dir).parent.parent / checkdirs.FOLDER   # where `ttp checks` makes its own run folder, for any task
+        runs = Path(run_dir).parent   # beside it, `ttp checks` makes its own run folder, for any task
         pol["glm"] = {"run_dir": run_dir, "roots": write,
-                      "harness": [str(slots / "uploads"), str(slots / "spill-down"), str(runs)],
+                      "harness": [str(slots / "uploads"), str(slots / "spill-down"),
+                                  *([str(runs.parent / checkdirs.FOLDER)] if runs.name == "runs" else [])],
                       "boot": remotecheck._BOOT,
                       "own": glmguard._own_roots(cwd, run_dir, env), "home": home, "task": str(env.get("TTP_TASK") or ""),
                       "harmless": list(sidefx.HARMLESS), "records": sorted(glmguard.RUN_RECORDS),
