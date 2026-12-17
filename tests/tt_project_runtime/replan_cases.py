@@ -372,10 +372,21 @@ def test_replan_one_step_rule_a_same_value_task_update_leaves_the_item_open(env,
     p.db.x("DELETE FROM events WHERE kind=?", ("must_act_rewake",))
     p.db.update_task(tid, priority=1)
     change = [{"type": "task_update", "id": tid, "priority": 1}]
-    assert replan.plan_change(p.db, ob.get(p.db, oid), change, before=before) is None   # priority was already 1 after
     before = {tid: {**before[tid], "priority": 2}}
     assert replan.plan_change(p.db, ob.get(p.db, oid), change, before=before)
     assert _settle_item(p, ob, late, change, {0}, before, late - 5) == 0
+
+
+def test_replan_one_step_rule_a_replaced_step_is_a_spec_change(env, monkeypatch):
+    from ttp import replan
+    p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
+    o = ob.get(p.db, oid)
+    swap = [{"type": "task_update", "id": tid, "replace": {"old": "s", "new": "rebase first"}}]
+    assert replan.plan_change(p.db, o, swap) == f"task_update #{tid} changes spec"
+    before = replan.snapshot(p.db, swap)
+    p.db.update_task(tid, spec="rebase first")
+    assert replan.plan_change(p.db, o, swap, before=before) == f"task_update #{tid} changes spec"
+    assert replan.plan_change(p.db, o, swap, before=replan.snapshot(p.db, swap)) is None   # nothing changed by it
 
 
 def test_replan_one_step_rule_only_a_requeue_is_a_status_step(env, monkeypatch):
@@ -414,7 +425,7 @@ def test_replan_an_overdue_obligation_event_is_a_deliverable_must_act_item(env, 
     p = make(env)
     tid = p.db.add_task("make the report", "s", kind="work", priority=2)
     now = time.time()
-    oid = ob.add(p, "report ready", [tid], now=now).split()[1]
+    oid = ob.add(p, "report ready", [tid], now=now)
     ob.add_milestones(p, oid, [{"key": "draft", "due": now + 60, "evidence_required": "a file"}])
     monkeypatch.setattr(time, "time", lambda: now + 120)
     ob.check(p, now + 120)

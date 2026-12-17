@@ -4,7 +4,7 @@ Each open promise, order or claim (obligations.py) keeps its `misses` (a due tha
 delivered) and `moves` (each later due, with the plan change or the user's message behind it). At
 action apply, a due move on an obligation whose current due has passed counts as re-planned when the
 same batch changes the plan on its critical path (plan_change): a task_add naming it or continuing an owner, a
-task_update of an owner changing priority, resources, depends_on, status or spec, an owner attached, a
+task_update of an owner changing priority, resources, depends_on, spec (a step replaced too) or status (a requeue), an owner attached, a
 config_set on a key the obligation or its owners name (the bottleneck), or a `justify` naming what
 changed. A move with none is applied as sent but never hidden (bare_move): its chat's digest says the
 promise was missed and moved, and the daily review counts it. A move citing the user's own message, sent in its chat after its due was set, is the user's move. A reply giving a new time in the chat of
@@ -78,7 +78,7 @@ def refusal(o: dict, due_text: str) -> str:
     own = ", ".join(f"#{t}" for t in owners) or "its owner"
     return (f"{o['id']} missed its due ({due_text}): a new time alone is refused. Change the plan on its critical "
             f"path in the same batch: a task_add naming {o['id']} (new owner, split or continue), a task_update of "
-            f"{own} changing priority, resources, depends_on, status or spec (a new approach), an `obligation` "
+            f"{own} changing priority, resources, depends_on, spec (a new approach or a step replaced) or status (a requeue), an `obligation` "
             f"with key {o['id']} and new `owners`, a config_set on the bottleneck it waits on, or `justify` naming "
             f"what changed; or cite the user's message asking for the move (`message`). Else tell its chat what is "
             f"true, with a time from Expected finish (`ttp eta {o['id']}`).")
@@ -128,17 +128,19 @@ def _changed(db, a: dict, before: dict[int, dict] | None) -> list[str]:
     whose column differs now; without (not applied): those whose value differs from the task's. A spec
     update is appended to the spec, so it counts only when its text is not in the spec already."""
     named = [f for f in PLAN_FIELDS if a.get(f) not in (None, "")]
+    if isinstance(a.get("replace"), dict) and "spec" not in named:
+        named.append("spec")   # a step replaced rewrites the spec
     t = db.task(int(a["id"])) if named else None
     if not t:
         return []
     was = before.get(int(a["id"])) if before is not None else {f: t[c] for f, c in PLAN_COLS.items()}
     if was is None:
         return []
-    named = [f for f in named if f != "spec" or str(a["spec"]).strip() not in str(was["spec"] or "")]
+    named = [f for f in named if f != "spec" or not a.get("spec") or str(a["spec"]).strip() not in str(was["spec"] or "")]
     named = [f for f in named if f != "status" or a["status"] == "queued"]   # only a requeue starts work
     if before is not None:
         return [f for f in named if was[f] != t[PLAN_COLS[f]]]
-    return [f for f in named if str(a[f]) != str(was[f])]
+    return [f for f in named if a.get(f) in (None, "") or str(a[f]) != str(was[f])]
 
 
 def _bottleneck_text(db, o: dict, owners: set[int]) -> str:
