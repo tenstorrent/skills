@@ -908,11 +908,10 @@ def _harness_own(run_dir: Path, own_base) -> tuple[list[str], tuple[str, ...]]:
     task = _run_task(run_dir)
     if not own_base or not task:
         return [], ()
-    from . import noindex
     from .push import DETACHED
     forms = lambda x: {os.path.normpath(x), os.path.realpath(x)}
     return (sorted(forms(os.path.join(str(own_base), f"t{task}"))),
-            tuple(sorted(forms(os.path.join(str(noindex.real(own_base, "state")), DETACHED, f"t{task}-")))))
+            tuple(sorted(forms(os.path.join(str(own_base), "state", DETACHED, f"t{task}-")))))
 
 
 def scan(run_dir: Path, cwd: str, home: str | None = None, spec: str = "", own_base=None) -> list[dict]:
