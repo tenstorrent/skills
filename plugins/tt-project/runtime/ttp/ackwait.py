@@ -106,9 +106,9 @@ _PLACEHOLDER_RE = re.compile(r"\b(?:tb[ad]|to be (?:determined|decided|confirmed
                              r"unclear|unknown|unresolved|undetermined|inconclusive|ongoing|wip|n/?a|open|no idea|"
                              r"not (?:yet )?(?:known|determined|found|sure|clear)|needs? more|hard to say|see below|"
                              r"possibl[ey]|could|suspect\w*|unconfirmed|theory|hypothes\w*|i think|we think|seems?|"
-                             r"appears?|don['’]t know|i believe|i guess|my guess|unverified|to be verified|too early|"
-                             r"accepted|assigned|being (?:worked|investigated|looked at)|the plan is|placeholder|"
-                             r"not ready)\b|\?|"
+                             r"appears?|don['’]t know|i believe|i guess|my (?:best )?guess|unverified|to be verified|"
+                             r"too early|accepted|assigned|being (?:worked|investigated|looked (?:at|into))|"
+                             r"the plan is|placeholder|not ready)\b|\?|"
                              r"^\W*(?:ok(?:ay)?|thanks|thank you|got it)\W*$|"
                              r"^\W*(?:after|when|once|until|depends|assigned|(?:we )?needs? to|can(?:not|'t) tell)\b",
                              re.I)
@@ -116,8 +116,11 @@ _PLACEHOLDER_RE = re.compile(r"\b(?:tb[ad]|to be (?:determined|decided|confirmed
 _FINDING_RE = re.compile(r"\b(?:is|are|was|were|not|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|caused by|due to|"
                          r"comes? from)\b", re.I)
 # a later sentence of a labelled reply that says the answer itself, its check ("A rerun will confirm it") or more
-# is still to come, or plans more ("I'll rerun tonight"); an evidence word ("not started", "still") is none
-_ANSWER_RE = re.compile(r"\b(?:answer|diagnosis|root cause|results?|reply|confirm\w*|verif\w*)\b", re.I)
+# is still to come ("Still confirming", "To be confirmed"), or plans more ("I'll rerun tonight"); an evidence word
+# ("not started", "still") alone is none
+_ANSWER_RE = re.compile(r"\b(?:answer|diagnosis|root cause|results?|reply|confirm\w*|verif\w*|re-?run\w*)\b", re.I)
+_UNCONFIRMED_RE = re.compile(r"\b(?:to be (?:determined|confirmed|verified)|unconfirmed|unverified|tb[ad]|awaiting|"
+                             r"needs? (?:confirm|verif)\w*)\b", re.I)
 _MORE_RE = re.compile(r"\b(?:more (?:to come|to follow|soon|later)|to follow|will(?! not| never)|going to|in progress|"
                       r"under ?way|report back|get back|re-?check\w*|double-check\w*)\b|'ll\b", re.I)
 _PARTIAL_RE = re.compile(r"\b(?:still|so far|partial\w*|incomplete|yet to|under ?way|to come|(?:is|are) next|"
@@ -304,8 +307,9 @@ def _answers_by_label(text: str) -> bool:
     names one a status line gives: "the recipe. Result: worse"), with no placeholder, guess or word saying more is
     to come ("Final answer: will follow" waits), and whose later sentences hold no status that is not terminal or a
     verdict ("status: accepted", "result: pending"; a result of more than a word or two, "result: not a software
-    fault", is a finding), no decision that gives no result and no word that the answer, or more, is to come.
-    Evidence words in later sentences ("not started") do not count."""
+    fault", is a finding), no sentence opening with a decision that gives no result ("Drop the flag and rebuild"; a
+    planned one waits on its plan word, and "dropped blocks" within a sentence is none) and no word that the answer,
+    or more, is to come. Evidence words in later sentences ("not started") do not count."""
     from .plainreply import first_sentence
     from .settinghold import SENTENCE_END
     text = _PART_RE.sub("", _REPLY_MARK_RE.sub("", text), 1).lstrip()
@@ -322,8 +326,9 @@ def _answers_by_label(text: str) -> bool:
            and (key.lower().startswith("status") or len(v.split()) <= _STATUS_WORDS)
            for v, key in ((s.group(1).strip(), s.group(0)) for s in _STATUS_RE.finditer(rest))):
         return False
-    return not any(_DECISION_RE.search(s) and not _gives(s)
-                   or _ANSWER_RE.search(s) and (_TO_COME_RE.search(s) or _PENDING_RE.search(s)) or _MORE_RE.search(s)
+    return not any(_DECISION_RE.match(s.lstrip()) and not _gives(s)
+                   or _ANSWER_RE.search(s) and any(r.search(s) for r in (_TO_COME_RE, _PENDING_RE, _PARTIAL_RE))
+                   or _MORE_RE.search(s) or _UNCONFIRMED_RE.search(s)
                    for s in SENTENCE_END.split(rest))
 
 

@@ -1769,7 +1769,8 @@ def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_lab
     assert _ack_wait(cli, *probe, *after) == 1
     assert "only acknowledge or plan" in capsys.readouterr().out
     answer = (f"[reply to note {fp}] Terminal reply to request {fp}: the flicker is the recipe's 4-step schedule, "
-              "not our port. On blocks still present in every clip both runs rise alike. Widening (not started) "
+              "not our port. Bind table: same config, dropped blocks. On blocks still present in every clip both runs "
+              "rise alike; forward 2 is the first above it. Widening (not started) "
               "would need two more seeds. [facts at send time from peer's records: #7 'flicker diagnosis' (code, "
               "done)]")
     assert upstream.send("peer", 7, p.name, answer) == "sent"
@@ -1798,7 +1799,10 @@ def test_ack_wait_terminal_counts_a_reply_labelled_terminal_and_waits_past_a_lab
                  "Terminal reply: the request is accepted.",
                  "Final diagnosis: the cache is stale. I'll rerun tonight to double-check.",
                  "Final answer: the hang is on one chip. Will report back.",
-                 "Final diagnosis: the cache is stale. A rerun is under way."):
+                 "Final diagnosis: the cache is stale. A rerun is under way.",
+                 "Final diagnosis: the cache is stale. To be confirmed.",
+                 "Final answer: it is the cache. Still confirming.",
+                 "Final answer: the cache is stale. Rerun pending."):
         assert not ackwait.terminal(text), text
         assert not ackwait.packet_terminal([f"[1/2] {text}", "[2/2] More to come."]), text
     # the label decides before the status line rule, a later promise of other work does not reopen it, and a result
