@@ -792,8 +792,10 @@ def guard_report_lines(row: dict) -> list[str]:
             fr = f"{a['fail_rate']:.0%} of {a['reviewed']}" if a.get("fail_rate") is not None else "n/a"
             out.append(f"  - {name}: first-review fails {fr}, {a['bounces'] / a['tasks']:.2g} bounces per task, "
                        f"${a['usd'] / a['tasks']:.2f} per task")
-    if (alt := (arms.get(ALT) or {}).get("decided")):
-        out.append(f"  - {alt} decided tasks served by a quota alternate model are left out of both sides")
+    alt = arms.get(ALT) or {"decided": (row.get("table") or {}).get("alt_tasks") or 0, "reviewed": 0}   # an older row's count
+    if alt["decided"] or alt["reviewed"]:
+        out.append(f"  - {alt['decided']} decided tasks served by a quota alternate model ({alt['reviewed']} first-reviewed) "
+                   "are left out of both sides")
     for name in ("glm", "sonnet"):   # the arms the guard compares
         if (n := (arms.get(name) or {}).get("decided", 0)) < row["min_tasks"]:
             out.append(f"  - small sample: {name} has {n} decided tasks, under the guard's {row['min_tasks']}, so "
@@ -816,7 +818,7 @@ def table_lines(tab: dict, held_why: str = "", held_ts: float = 0.0) -> list[str
                    f"({rounds} fix rounds, median {land} to land), bounces {a['bounces']}, reverts {a['reverts']}, "
                    f"server waits {a['waits']} ({a['wait_s']:g} s), refusals {a['refusals']}, hung {a['hung']}, tokens in "
                    f"{a['in']:,} uncached + {a['cached']:,} cached, out {a['out']:,}, ${a['usd']:.2f}")
-    if (alt := (tab.get("arms") or {}).get(ALT)) and alt["decided"]:
+    if (alt := (tab.get("arms") or {}).get(ALT)) and (alt["decided"] or alt["reviewed"]):
         fr = f"{alt['review_fails']}/{alt['reviewed']}" if alt["reviewed"] else "0/0"
         out.append(f"- alt: {alt['decided']} decided tasks served by a quota alternate, first-try review fails {fr}, "
                    f"reverts {alt['reverts']}: counted for neither arm")

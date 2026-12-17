@@ -4721,8 +4721,30 @@ def test_code_arm_alternate_served_work_is_a_row_of_its_own(env):
     assert any(ln.startswith("- glm: 4 tasks, first-try review fails 1/2") for ln in lines)
     assert any(ln.startswith("- alt: 2 decided tasks served by a quota alternate, first-try review fails 1/2")
                and "counted for neither arm" in ln for ln in lines)
-    assert any("2 decided tasks served by a quota alternate model are left out of both sides" in ln
+    assert any("2 decided tasks served by a quota alternate model (2 first-reviewed) are left out of both sides" in ln
                for ln in codearm.guard_report_lines(codearm.guard_check(p.db, _ca_cfg(), now + 1)))
+
+
+def test_code_arm_alternate_work_still_in_its_fix_rounds_shows_in_the_alt_row(env):
+    """A first review of alternate-served work whose task is not decided yet still shows in the alt row of the
+    table and the guard report; a guard row stored before the alt row had its own entry keeps its count."""
+    from ttp import codearm
+    p = make(env)
+    now = time.time()
+    t = _ca_reviewed(p, now, "glm", ("chat", "glm-test"), "failed", False,
+                     {"route": {"quota_alt": {"to": "moonshotai/Kimi-K3.1-Pro"}}})
+    p.db.x("UPDATE tasks SET status='queued' WHERE id=?", (t,))   # its fix round still to come
+    row = codearm.guard_check(p.db, _ca_cfg(), now + 1)
+    alt = row["table"]["arms"]["alt"]
+    assert (alt["decided"], alt["reviewed"], alt["review_fails"]) == (0, 1, 1)
+    assert any(ln.startswith("- alt: 0 decided tasks served by a quota alternate, first-try review fails 1/1")
+               for ln in codearm.table_lines(row["table"]))
+    assert any("0 decided tasks served by a quota alternate model (1 first-reviewed)" in ln
+               for ln in codearm.guard_report_lines(row))
+    old = {**row, "table": {**row["table"], "alt_tasks": 26,
+                            "arms": {k: v for k, v in row["table"]["arms"].items() if k != "alt"}}}
+    assert any("26 decided tasks served by a quota alternate model (0 first-reviewed)" in ln
+               for ln in codearm.guard_report_lines(old))
 
 
 def test_code_arm_the_guard_compares_first_review_fails_on_served_counts(env):
