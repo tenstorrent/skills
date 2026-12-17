@@ -2,6 +2,8 @@
 
 Use MODEL_CONTRACT and MODEL_DIR/doc/reference/component_contract.md. Apply the text skills to the language backbone, decoder and model-specific output head. Stage acceptance uses the pinned upstream multimodal conditioning fixture so this stage can be validated independently of the TTNN vision tower. Skip text-only task evaluation, optimization and serving. Keep all searches outside forbidden roots and changes inside MODEL_DIR.
 
+For PCC checks that use random weights or random inputs, follow the input-control check in the model-bringup stage evidence guide.
+
 Completion requirements:
 - Implement the decoder entry point for the model's conditioning, including masks, positions and cache lifecycle as applicable.
 - Validate TTNN prefill and decode or backbone outputs with the same upstream conditioning and declared configurations.

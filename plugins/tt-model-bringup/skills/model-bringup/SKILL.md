@@ -118,6 +118,9 @@ For `model.category=multimodal` or `vla`, use the experimental functional single
 integrates both outputs and adds an action stage for VLA. For `model.category=other`, stop
 and report the missing workflow.
 
+In vision, multimodal and VLA stages, pair PCC checks that use random weights or random
+inputs with the [input-control check](references/stage-evidence.md#input-control-check).
+
 Resume an interrupted CV stage with the same contract, Codex home and persistent log directory:
 
 ```bash

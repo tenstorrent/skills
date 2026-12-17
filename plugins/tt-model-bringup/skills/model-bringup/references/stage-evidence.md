@@ -37,6 +37,29 @@ threshold from the contract. Keep detailed commands, samples and per-step eviden
 raw-output comparisons and task scores from the evaluation run. Keep the dataset split and
 sample selection identical across the reference and TTNN runs.
 
+## Input-control check
+
+For each configuration validated with random weights or random inputs, pair the normal PCC
+check with a negative control at the boundary under test. This also applies to component
+checks and isolated VLA action checks.
+
+1. Run TTNN and the upstream reference on the same input `A` with the same weights. Draw
+   random weights once and reuse those values throughout the check.
+2. Run the reference again with input `B`, changing only the input the boundary should respond
+   to. Use a reproducible perturbation, such as another seeded image for a vision tower or
+   another conditioning tensor for an isolated projector or action head. Keep all other
+   inputs fixed, including starting state and model noise when they are outside the perturbation.
+3. Require `PCC(TTNN(A), reference(A))` to meet the stage threshold and
+   `PCC(TTNN(A), reference(B))` to fall strictly below the same threshold. Both scores must
+   be finite. Also record `PCC(reference(A), reference(B))` to show how much the perturbation
+   moved the reference.
+
+Record the inputs or seeds, boundary, threshold and all three scores in the work log. If the
+reference outputs remain too similar, choose a perturbation or an intermediate that isolates
+the input's contribution, such as the block output minus its residual input. Keep the original
+parity comparison and resolve the input control before accepting the stage. The work log holds
+the control evidence for stage review, and the runner's parity JSON holds the matched result.
+
 ## Stateful sequence
 
 Start both implementations from the specified empty state or initial noise. Feed each
