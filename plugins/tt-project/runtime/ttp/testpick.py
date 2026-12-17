@@ -938,7 +938,7 @@ def base_vs_head(top: str, head: str, ref: str, entries: list[str], run_dir: Pat
     invocations in one run folder never share a tree, a log or a record. Prints and records (checks-compare.json
     in that folder) fail-on-base / pass-on-head per entry;
     0 only when every entry fails on the base and passes on the head, 75 while a side still runs after `wait_s`
-    (its folder is named; the base worktree stays for it); ValueError for a ref or test file the comparison cannot
+    (its folder is named; the base worktree stays until a later call sees every side ended: sweep_bases); ValueError for a ref or test file the comparison cannot
     start from."""
     import json
     import shutil
