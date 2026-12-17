@@ -3136,7 +3136,7 @@ def test_a_task_at_its_run_cap_is_blocked_and_the_coordinator_told_once(env, mon
 
 
 def test_a_wait_filed_after_a_real_step_wakes_its_task_past_older_runs_and_a_stuck_task_is_held_once(env, monkeypatch):
-    """The run cap counts runs since the task's last real step: a wait filed after an artifact wakes the task
+    """The run cap counts runs since the task's last real step: a wait filed after progress on an owned obligation wakes the task
     though 4 older runs on other work filled the cap. The same approach failing 4 more times holds it with one
     must-act item naming the owner, the open deliverable and the last receipt; limits and earlier runs stay."""
     from ttp import obligations, probewake, runcap
@@ -3156,6 +3156,9 @@ def test_a_wait_filed_after_a_real_step_wakes_its_task_past_older_runs_and_a_stu
     d.dispatch()
     assert started == [tid] and p.db.task(tid)["status"] != "blocked"
     assert not p.db.q("SELECT 1 FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))
+    d0, again = _reuse_daemon(p, monkeypatch)   # a restart right after the wake starts it no second time
+    d0.dispatch()
+    assert again == []
     _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "same approach"})
     p.db.update_task(tid, status="queued", result=json.dumps({"status": "waiting", "summary": "same approach"}))
     d.dispatch()
@@ -3169,6 +3172,20 @@ def test_a_wait_filed_after_a_real_step_wakes_its_task_past_older_runs_and_a_stu
     p.db.update_task(tid, status="queued")
     d2.dispatch()
     assert started2 == [] and len(p.db.q("SELECT 1 FROM events WHERE kind=?", (runcap.RUN_CAP_EVENT,))) == 1
+
+
+def test_hold_escalation_does_not_treat_a_task_with_a_filed_step_as_capped(env):
+    from ttp import holdescalate, obligations, runcap
+    p = make(env)
+    _no_events(p)
+    tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user")
+    oid = obligations.add(p, "the files", owners=[tid])
+    _ended_runs(p, tid, 4, handoff={"status": "waiting", "summary": "other work"})
+    left_out = lambda: holdescalate._left_out(p.db, p.config(), p.db.task(tid), "rule", "convenience", False)
+    assert left_out(), "capped: its run_cap event is the signal"
+    time.sleep(0.01)
+    obligations.record(p, oid, "progress", "sent 8 files", tid)
+    assert not left_out(), "dispatch would not cap it, so the hold must still escalate"
 
 
 def test_a_new_summary_or_artifact_alone_does_not_restart_the_run_count(env):

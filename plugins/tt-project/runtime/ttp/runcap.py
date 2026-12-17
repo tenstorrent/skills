@@ -115,25 +115,27 @@ def idle(p, task: dict, run: dict) -> bool:
 def filed(db, tid: int) -> tuple[float, str]:
     """When and what task `tid` last filed on an obligation as durable progress or a closing receipt. Evidence
     it already filed once does not count again, so a loop that repeats its progress is still a loop."""
-    seen: set[str] = set()
-    best = (0.0, "")
+    got = []
     for o in obligations._items_view(db):
-        got = [(e.get("at"), e.get("text")) for e in sorted(((o.get("owners") or {}).get(str(tid)) or {})
-                                                            .get("evidence") or [], key=lambda e: e.get("at") or 0)]
+        got += [(float(e.get("at") or 0), e.get("text")) for e in
+                ((o.get("owners") or {}).get(str(tid)) or {}).get("evidence") or []]
         if (o.get("receipt") or {}).get("task") == tid:
-            got.append((o["receipt"].get("at"), o["receipt"].get("evidence")))
-        for at, text in got:
-            if text not in seen and float(at or 0) > best[0]:
-                best = (float(at), str(text or ""))
-            seen.add(text)
+            got.append((float(o["receipt"].get("at") or 0), o["receipt"].get("evidence")))
+    seen: set = set()
+    best = (0.0, "")
+    for at, text in sorted(got, key=lambda g: g[0]):
+        if text not in seen and at > best[0]:
+            best = (at, str(text or ""))
+        seen.add(text)
     return best
 
 
-def since_step(p, task: dict, rows: list[dict]) -> tuple[list[dict], str]:
+def since_step(p, task: dict, rows: list[dict], db=None) -> tuple[list[dict], str]:
     """`rows` after the task's last real step, and its last receipt ('' when none). A step is a done
     hand-off, or progress or a receipt the task filed on an obligation it owns: runs that began before it
     were spent on earlier work. A commit is no step: a loop that commits every run is still a loop."""
-    at, receipt = filed(p.db, task["id"]) if p is not None else (0.0, "")
+    db = db or getattr(p, "db", None)
+    at, receipt = filed(db, task["id"]) if db is not None else (0.0, "")
     rows = [r for r in rows if r["started"] > at]
     cut = -1
     for i, r in enumerate(rows):
@@ -149,9 +151,9 @@ def _tries(p, task: dict, rows: list[dict]) -> tuple[int, int, int]:
     return len(rows) - waits, waits, own_waits
 
 
-def why(p, cfg: dict, task: dict, rows: list[dict]) -> str:
+def why(p, cfg: dict, task: dict, rows: list[dict], db=None) -> str:
     most, nidle, nself = limits(cfg)
-    tries, waits, own_waits = _tries(p, task, since_step(p, task, rows)[0])
+    tries, waits, own_waits = _tries(p, task, since_step(p, task, rows, db)[0])
     if most and tries >= most:
         also = f", not counting {waits} waits on its own checks, jobs or spec changes" if waits else ""
         return (f"it already ran {tries} times since its last real step or explicit requeue{also} "

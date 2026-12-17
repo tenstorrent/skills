@@ -152,7 +152,7 @@ def _left_out(db: DB, raw: dict, t: dict, rule: str, safety: str, fresh: bool) -
     """A convenience hold that raises nothing: a fresh one this rule let proceed and put straight back (one try
     per run, no loop), or one dispatch would refuse at once (its run_cap event already asks the coordinator)."""
     return safety == "convenience" and (fresh and _again(db, t, rule)
-                                        or bool(runcap.why(None, raw, t, runcap.runs(db, t["id"])[0])))
+                                        or bool(runcap.why(None, raw, t, runcap.runs(db, t["id"])[0], db)))
 
 
 def _prior(db: DB, state: dict, t: dict, rule: str) -> str | None:
