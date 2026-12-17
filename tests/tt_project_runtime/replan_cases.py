@@ -299,7 +299,7 @@ def test_replan_a_deliverable_item_clears_only_on_a_step_that_moves_it(env):
 
 
 def test_replan_a_reply_only_turn_leaves_an_overdue_item_open_and_rewakes_it_once(env, monkeypatch):
-    from ttp import coordinator as coord, mustact
+    from ttp import mustact
     p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
     ob.check(p, late)
     (ev,) = p.db.q("SELECT * FROM events WHERE kind=?", (ob.PROMISE_KIND,))
@@ -307,11 +307,15 @@ def test_replan_a_reply_only_turn_leaves_an_overdue_item_open_and_rewakes_it_onc
     assert len(p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,))) == 1
     mustact.settle(p, [ev["id"]], [{"type": "reply", "chat": "c1", "text": "still on it"}], {0}, late + 60)
     assert len(p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,))) == 1   # once per state
-    p2, ob2, oid2, tid2, _, late2 = _rp_setup(env, monkeypatch)
-    ob2.check(p2, late2)
-    (ev2,) = p2.db.q("SELECT * FROM events WHERE kind=?", (ob2.PROMISE_KIND,))
-    mustact.settle(p2, [ev2["id"]], [{"type": "task_update", "id": tid2, "wake_now": True}], {0}, late2)
-    assert not p2.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,))
+
+
+def test_replan_waking_the_owner_clears_an_overdue_item(env, monkeypatch):
+    from ttp import mustact
+    p, ob, oid, tid, other, late = _rp_setup(env, monkeypatch)
+    ob.check(p, late)
+    (ev,) = p.db.q("SELECT * FROM events WHERE kind=?", (ob.PROMISE_KIND,))
+    mustact.settle(p, [ev["id"]], [{"type": "task_update", "id": tid, "wake_now": True}], {0}, late)
+    assert not p.db.q("SELECT id FROM events WHERE kind=?", (mustact.REWAKE_KIND,))
 
 
 def test_replan_an_unowned_order_stays_listed_after_a_reply(env):
@@ -321,7 +325,7 @@ def test_replan_an_unowned_order_stays_listed_after_a_reply(env):
     now = time.time()
     mid = p.db.x("INSERT INTO messages(ts,direction,kind,text,handled,chat) VALUES(?,?,?,?,?,?)",
                  (now - 3600, "in", "user", "do the thing", 1, "c1"))
-    ob.add_order(p, "do the thing", mid, [])
+    ob.add_order(p, "do the thing", mid, [], action_class="change")
     assert mustact._unowned(p.db, now)
     p.db.x("INSERT INTO messages(ts,direction,kind,text,handled,chat) VALUES(?,?,?,?,?,?)",
            (now - 60, "out", "reply", "on it", 1, "c1"))
