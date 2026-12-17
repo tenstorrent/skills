@@ -649,7 +649,7 @@ def day_table(db, cfg: dict, since: float, until: float) -> dict:
         if fr or got or settled:   # served work: for the model that served it, so the quality signal is never mixed with another model's work
             rescued = any(str((recorded(db, i) or {}).get("why") or "").startswith(FIX_WHY) for i in ids)
             if fr:   # the first review judged the root's change: its fail is the model's that served it
-                f = out[_served_row(db, rid, rid, arm, False)]
+                f = out[_served_arm(db, rid, arm)]
                 f["reviewed"] += 1
                 f["review_fails"] += fr["status"] == "failed"
             if got or settled:   # a Claude fix round of GLM work counts as the GLM arm's, never in one round
