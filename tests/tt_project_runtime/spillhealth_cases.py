@@ -30,8 +30,8 @@ def _health_events(p):
 
 def test_all_spill_hosts_failing_on_a_name_lookup_is_one_low_transient_event_never_a_config_fault(
         env, tmp_path, monkeypatch):
-    """A resolver outage never pages as a config fault: the shim's name-lookup line makes the round one low
-    transient event, the hosts go out of the pool quietly, and no per-host event is written."""
+    """A resolver failure never pages as a config fault: the shim's name-lookup line makes the round one
+    low transient event, the hosts go out of the pool quietly, and no per-host event is written."""
     from ttp import checkspill
     hosts = ["spill-a", "spill-b"]
     why = ("ssh failed: ssh spill-a: name lookup failed (could not resolve hostname): "
