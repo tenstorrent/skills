@@ -207,7 +207,7 @@ def _names(text, key: str) -> bool:
     return bool(re.search(rf"(?<![\w./-]){re.escape(key)}(?![\w-]|\.\d)", str(text or "")))
 
 
-def _step(a: dict, owners: set, held: set | None) -> bool:
+def _moves_item(a: dict, owners: set, held: set | None) -> bool:
     """Whether action `a` moves its deliverable: an owner task woken or changed (wake, a plan field, a step
     replaced), an owner newly attached (`held`: the owners the item has now, once the batch applied; an
     owner the batch refused is not one), a receipt or a drop with why. A new time, a justify or a reopen
@@ -230,7 +230,7 @@ def acted(it: dict, actions: list, applied, held: set | None = None) -> str | No
         if not isinstance(a, dict):
             continue
         t = a.get("type")
-        if deliverable and (t in ("reply", "notify", "noop") or t in ("obligation", "task_update") and not _step(a, owners, held)):
+        if deliverable and (t in ("reply", "notify", "noop") or t in ("obligation", "task_update") and not _moves_item(a, owners, held)):
             continue
         if t in ("task_add", "task_update"):
             if any(_names(v, key) for v in a.values() if isinstance(v, str)):
