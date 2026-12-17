@@ -2334,9 +2334,10 @@ def _accepts(o: dict) -> bool:
 # An owner's checked hand-off that leaves its acceptance unmet keeps the obligation open: its owners
 # finishing is no receipt (unmet_handoff). It counts for a task that ended (or is blocked) with a hand-off
 # whose status is one of UNMET_STATUSES, or whose summary starts with the cells mark (cells.marked:
-# 'partial:' or 'cells unreported:'), or that proposes a `continue:` follow-up (chaincap.CONT_TITLE: the
-# rest is left to a later hop), or that failed. One excused: another owner that ended met carries
-# its work on (_carried_tags: a continue, fix or re-review hop). Prose is not read for it (no keyword list):
+# 'partial:' or 'cells unreported:'), or that proposes a `continue:` or `mechanical:` follow-up
+# (chaincap.CONT_TITLE: the rest is left to a later hop), or that failed. One excused: another owner that
+# ended met carries its work on (_carried_tags: a continue, fix or re-review hop), or a done hop that
+# continues it (_continuations, an owner or not) ended met. Prose is not read for it (no keyword list):
 # a worker says so by its hand-off's status, a 'partial:' start or a `continue:` follow-up. Fails open: an
 # extra overdue wake costs a coordinator turn, a false close loses the order.
 UNMET_STATUSES = ("blocked", "failed", "waiting")
@@ -2362,7 +2363,8 @@ def _handoff_unmet(t) -> str | None:
 
 def unmet_handoff(db, ids, only=None) -> str | None:
     """Why the owners `ids` leave the acceptance unmet: the first one (of `only`, when given) whose checked
-    hand-off does (_handoff_unmet) and that no other owner, ended met, carries on; None when none does."""
+    hand-off does (_handoff_unmet) and that no other owner nor done continuation, ended met, carries on;
+    None when none does."""
     ids = sorted({int(t) for t in ids or []} | set(only or []))
     if not ids:
         return None
@@ -2371,8 +2373,13 @@ def unmet_handoff(db, ids, only=None) -> str | None:
     why = {int(r["id"]): _handoff_unmet(r) for r in rows}
     carried = {c for r in rows if r["status"] == "done" and not why[int(r["id"])]
                for c, how in _carried_tags(r).items() if how != "reviews"}   # a review passing meets nothing
+
+    def hop_met(t: int) -> bool:
+        done = [h["id"] for h in _continuations(db, t) if h["status"] == "done"]
+        return bool(done) and any(not _handoff_unmet(r) for r in db.q(
+            f"SELECT id, status, result FROM tasks WHERE id IN ({','.join('?' * len(done))})", done))
     return next((why[t] for t in sorted(why) if why[t] and str(t) not in carried
-                 and (only is None or t in only)), None)
+                 and (only is None or t in only) and not hop_met(t)), None)
 
 
 def live_owner_ids(db, o: dict) -> list[int]:

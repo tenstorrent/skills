@@ -1125,8 +1125,8 @@ def test_an_order_is_not_kept_by_its_owner_ending_with_a_hand_off_that_leaves_ac
 def test_an_order_owner_ending_done_with_a_continue_follow_up_leaves_the_order_open(env, monkeypatch):
     """A done hand-off that leaves the rest to a `continue:` follow-up covers only part of the order: neither a
     later reply to the chat (_kept_promise), a reply whose `delivers` names it (_delivered_change) nor a
-    receipt citing that owner closes it; the owner shows done and lines() says why. Other follow-ups
-    do not hold it open."""
+    receipt citing that owner closes it; the owner shows done and lines() says why. The daemon's `continue:`
+    hop (not an owner) ending met closes it; its other follow-ups do not hold it open."""
     import json
     import time as _t
     from ttp import obligations as ob
@@ -1147,9 +1147,14 @@ def test_an_order_owner_ending_done_with_a_continue_follow_up_leaves_the_order_o
     assert o["receipt"] is None and p.db.task(tid)["status"] == "done", o
     line = next(ln for ln in ob.lines(p.db) if ln.startswith(oid))
     assert "held open:" in line and f"#{tid}" in line and "continue:" in line, line
-    p.db.update_task(tid, result=json.dumps({"status": "done", "summary": "fixed all three gaps",
-                                             "followups": [{"title": "tidy the docs", "spec": "s"}]}))
+    hop = p.db.add_task(rest["title"], rest["spec"], kind="code", parent=tid)
+    p.db.update_task(hop, status="done", result=json.dumps({"status": "done", "summary": "fixed gap b",
+                                                           "followups": [dict(rest, title="continue: gap c")]}))
     check(_t.time() + 180)
+    assert ob.get(p.db, oid)["receipt"] is None and str(hop) not in ob.get(p.db, oid)["owners"]
+    p.db.update_task(hop, result=json.dumps({"status": "done", "summary": "fixed gaps b and c",
+                                             "followups": [{"title": "tidy the docs", "spec": "s"}]}))
+    check(_t.time() + 240)
     assert ob.get(p.db, oid)["receipt"] is not None
 
 
