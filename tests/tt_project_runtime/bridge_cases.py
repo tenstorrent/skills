@@ -3982,7 +3982,8 @@ def test_bridge_setup_installs_the_relay_copy_and_starts_one_service_per_session
     import stat
     import subprocess
     from pathlib import Path
-    from ttp import bridge, bridge_watch, hoststate
+    from ttp import bridge, bridge_watch, hoststate, project
+    monkeypatch.setattr(project, "HOME_DIR", tmp_path)   # held_boxes reads fleet holds, outages and pauses
     monkeypatch.setattr(bridge, "HOME_DIR", tmp_path)
     monkeypatch.setattr(bridge, "RELAY", tmp_path / "bridge_relay.py")
     monkeypatch.setattr(hoststate, "unit_dir", lambda: tmp_path / "units")
