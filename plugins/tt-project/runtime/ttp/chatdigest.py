@@ -239,16 +239,19 @@ def _words(text: str) -> set[str]:
 REPLY_KINDS = ("reply", "ask")   # an outbound message of these kinds answers the sender
 
 
-def answered_since(db, chat: str | None, after: int) -> bool:
+def answered_since(db, chat: str | None, after: int, covers=()) -> bool:
     """The coordinator answered in `chat` after message `after`: a reply or ask in that chat (a post with no
     chat answers only a message with none: an ask to every chat is no answer to one chat's message) that is
-    neither the daemon's fallback line nor ack-only (an ack-only "yes" to a message that asked a question is
-    the answer: "Yes, do it now."; "Looking into it now." is not; only message `after` itself counts as asking)."""
+    neither the daemon's fallback line nor ack-only (an ack-only "yes" sent after a message that asked a
+    question is the answer: "Yes, do it now."; "Looking into it now." is not). `covers` are the further
+    messages of a folded episode: any of them, with `after`, may be the one that asked."""
     chat = chat or "all"
     q = ",".join("?" * len(REPLY_KINDS))
-    asked = "?" in str((db.one("SELECT text FROM messages WHERE id=?", (int(after),)) or {}).get("text") or "")
-    return any(not ack_only(r["text"]) or asked and "yes" in _words(r["text"]) for r in db.q(
-        f"SELECT text FROM messages WHERE direction='out' AND id>? AND kind IN ({q}) AND IFNULL(ref,'')!=? "
+    ids = [int(i) for i in (after, *covers)]
+    asked = [r["id"] for r in db.q(f"SELECT id, text FROM messages WHERE id IN ({','.join('?' * len(ids))})", ids)
+             if "?" in str(r["text"] or "")]
+    return any(not ack_only(r["text"]) or asked and r["id"] > min(asked) and "yes" in _words(r["text"]) for r in db.q(
+        f"SELECT id, text FROM messages WHERE direction='out' AND id>? AND kind IN ({q}) AND IFNULL(ref,'')!=? "
         "AND (chat=? OR (chat IS NULL AND ?='all'))", (int(after), *REPLY_KINDS, FALLBACK_REF, chat, chat)))
 
 

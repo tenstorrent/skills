@@ -1740,3 +1740,21 @@ def test_an_ack_word_answers_an_urgent_message_that_asked_a_question_but_not_one
     assert not chatdigest.answered_since(p.db, "c3", working), "a working-on-it ack is no answer to a question"
     msgurgent.tick(p, p.config(), now=now + 1)
     assert [r["mid"] for r in msgurgent.pending(p.db)] == [plain, working]
+
+
+def test_an_ack_word_answers_a_folded_episode_when_a_later_message_asked_the_question(env):
+    from ttp import msgurgent
+    p = _urgent_project(env)
+    now = time.time()
+    lead = _urg_inbound(p, "urgent: the stream is down", chat="c1", ts=now)
+    msgurgent.tick(p, p.config(), now=now + 1)
+    p.db.post("out", "Yes.", chat="c1", kind="reply")
+    more = _urg_inbound(p, "urgent: can you restart it?", chat="c1", ts=now + 30)
+    msgurgent.tick(p, p.config(), now=now + 31)
+    rec = msgurgent.records(p.db)[str(lead)]
+    assert rec["covers"] == [more]
+    assert not msgurgent._answered(p.db, rec), "a yes sent before the question was asked answers nothing"
+    p.db.post("out", "Yes.", chat="c1", kind="reply")
+    assert msgurgent._answered(p.db, msgurgent.records(p.db)[str(lead)])
+    msgurgent.tick(p, p.config(), now=now + 32)
+    assert not msgurgent.pending(p.db)

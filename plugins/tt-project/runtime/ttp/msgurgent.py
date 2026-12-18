@@ -143,7 +143,7 @@ def _answered(db, rec: dict) -> bool:
     """The record is settled: the coordinator's first substantive reply in its chat since the message
     arrived (a daemon fallback line or an ack-only text is none), an owner task on its order, or the owner
     task the daemon started for it (_start_owner). A daemon ack, holding note and alert settle nothing."""
-    return bool(chatdigest.answered_since(db, rec.get("chat"), rec["mid"]) or _order_owned(db, rec)
+    return bool(chatdigest.answered_since(db, rec.get("chat"), rec["mid"], rec.get("covers") or ()) or _order_owned(db, rec)
                 or rec.get("owner_task"))
 
 
@@ -382,7 +382,7 @@ def owner_may_post(db, chat, task) -> bool:
     it may post that one first finding (`ttp urgent-reply`)."""
     tid = as_int(task)
     return tid is not None and any(
-        r.get("owner_task") == tid and r.get("chat") == chat and not chatdigest.answered_since(db, chat, r["mid"])
+        r.get("owner_task") == tid and r.get("chat") == chat and not chatdigest.answered_since(db, chat, r["mid"], r.get("covers") or ())
         for r in records(db).values())
 
 
