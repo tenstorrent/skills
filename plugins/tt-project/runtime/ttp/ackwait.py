@@ -52,13 +52,12 @@ def _inbox() -> list[dict]:
         return []
 
 
-def replies(me: str, frm: str, h: str, after=(), inbox=None) -> list[dict]:
+def replies(me: str, frm: str, h: str, after=()) -> list[dict]:
     """Every note project `frm` filed for project `me` that names `h`, in inbox order. `after` (note ids):
-    replies already consumed, the cursor: none of them, and no reply filed before the last of them, counts.
-    `inbox`: the notes a caller already read (_inbox), for many lookups on one read."""
+    replies already consumed, the cursor: none of them, and no reply filed before the last of them, counts."""
     h, seen = check_hash(h), {check_hash(x) for x in after or ()}
     out = []
-    for n in _inbox() if inbox is None else inbox:
+    for n in _inbox():
         if n.get("to") != me or n.get("project") != frm or h not in str(n.get("spec") or "").lower():
             continue
         if str(n.get("fp") or "").lower() in seen:
@@ -405,14 +404,13 @@ def _joined(parts: list[dict]) -> dict:
             "parts": [str(n.get("fp") or "") for n in parts]}
 
 
-def _scan(me: str, frm: str, h: str, after=(), inbox=None) -> tuple[list, dict]:
+def _scan(me: str, frm: str, h: str, after=()) -> tuple[list, dict]:
     """Project `frm`'s replies to `me` naming `h` past the cursor `after`, in inbox order: a single note as
     itself, a complete multi-part reply as the list of its parts; and the packets still missing parts, by
-    (sender task, N). A later part joins its packet by the sender's task and N even when it does not name `h`.
-    `inbox`: as in replies()."""
+    (sender task, N). A later part joins its packet by the sender's task and N even when it does not name `h`."""
     h, seen = check_hash(h), {check_hash(x) for x in after or ()}
     stream, open_ = [], {}
-    for n in _inbox() if inbox is None else inbox:
+    for n in _inbox():
         if n.get("to") != me or n.get("project") != frm:
             continue
         if str(n.get("fp") or "").lower() in seen:
@@ -438,14 +436,14 @@ def _scan(me: str, frm: str, h: str, after=(), inbox=None) -> tuple[list, dict]:
     return stream, open_
 
 
-def find(me: str, frm: str, h: str, after=(), want_terminal: bool = False, inbox=None) -> dict | None:
+def find(me: str, frm: str, h: str, after=(), want_terminal: bool = False) -> dict | None:
     """The first note project `frm` filed for project `me` that names `h` past the consumed replies `after`
     (and, with `want_terminal`, that reads as a terminal result), or None. With `want_terminal`, a reply sent
     as parts (`[k/N]` ...) counts once every part is in, read as one (packet_terminal), and stands as one note
     (the last part's id, all parts' text); a part alone never counts."""
     if not want_terminal:
-        return next(iter(replies(me, frm, h, after, inbox)), None)
-    for n in _scan(me, frm, h, after, inbox)[0]:
+        return next(iter(replies(me, frm, h, after)), None)
+    for n in _scan(me, frm, h, after)[0]:
         if isinstance(n, list):
             if packet_terminal([x.get("spec") for x in n]):
                 return _joined(n)

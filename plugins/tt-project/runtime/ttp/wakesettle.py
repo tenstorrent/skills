@@ -219,12 +219,7 @@ def settle_reason(db, e: dict, task: dict | None, owners, plain_done, now: float
     if kind in RECHECK_KINDS:
         return _recheck(db, e, now, window, ruled)
     if kind == "upstream_note":
-        from . import peerreq
-        try:
-            note = (json.loads(e.get("data") or "{}") or {}).get("note")
-        except (TypeError, ValueError, AttributeError):
-            note = None
-        return None if note and peerreq.has_fp(db, note) else "upstream note: the daemon files it"
+        return "upstream note: the daemon files it"
     if kind == "task_done":
         if not task or task.get("kind") not in TASK_KINDS or task.get("reply_chat"):
             return None

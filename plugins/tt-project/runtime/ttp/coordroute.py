@@ -382,11 +382,8 @@ def _refusal(a, p=None) -> str:
                    None) if p is not None else None
         if screen.holds_mute(match) or old and (old.get("hold") or screen.holds_mute(match, old)):
             return "observation_mute of a device hold"
-    if t == "obligation":
-        from . import peerreq
-        drop = p is not None and peerreq.is_open(p.db, str(a.get("key") or "").strip()) and a.get("why")
-        if not (set(a) <= {"type", "key", "owners", "why"} and a.get("key") and (a.get("owners") or drop)):
-            return "obligation beyond attaching owners"
+    if t == "obligation" and not (set(a) <= {"type", "key", "owners", "why"} and a.get("key") and a.get("owners")):
+        return "obligation beyond attaching owners"
     return ""
 
 

@@ -851,8 +851,6 @@ def _file_notes(p: project.Project, sources, offsets: dict, known: set, seen: li
             sev, text = _note_event(n, cap)
             if n.get("project") and (n["project"], n.get("host")) != me:
                 routes[n["fp"]] = _route_of(n, src, now)
-                from . import peerreq
-                peerreq.open_from(p.db, n, now)
             # A daemon's page with a fingerprint (an overdue machine change, alerts.change_fingerprint)
             # reaches the coordinator once: a copy of one this project already has is kept, handled.
             page_fp = str(n.get("page_fp") or "") if to and n.get("from") == "daemon" else ""

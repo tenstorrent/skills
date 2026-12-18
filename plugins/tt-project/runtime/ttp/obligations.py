@@ -130,8 +130,6 @@ PROMISE_FINISH_SLACK_S = 60   # a reply this close before an owner's last update
 
 
 SPEC_KEY = re.compile(r"(?<![\w./-])o(\d+)(?![\w-]|\.\d)")
-PEER_PREFIX = "peer-"   # a request from another project (peerreq.key_of): a deliverable of its owners too
-PEER_KEY = re.compile(rf"(?<![\w./-]){PEER_PREFIX}\w{{8}}(?![\w-]|\.\d)")
 
 
 def named(text: str) -> list[str]:
@@ -407,7 +405,7 @@ def _attach(p, o: dict, tids, now: float, automatic: bool = False) -> list[int]:
     for tid, t in tasks.items():
         if str(tid) in o["owners"]:
             continue
-        o["owners"][str(tid)] = owner_record(now)
+        o["owners"][str(tid)] = {"since": now, "progress": None, "evidence": []}
         if f"## Obligation {oid} " not in (t["spec"] or ""):
             db.update_task(tid, spec=(t["spec"] or "").rstrip() + "\n\n" + _owner_note(o, p) + "\n")
         new.append(tid)
@@ -612,11 +610,6 @@ def _candidates(db, o: dict, limit: int = 10) -> list[dict]:
 
 
 
-def owner_record(now: float) -> dict:
-    """A new owner's record: its clock runs from `now` until it files progress (_record_progress)."""
-    return {"since": now, "progress": None, "evidence": []}
-
-
 def _record_progress(own: dict, evidence: str, now: float) -> None:
     own["progress"] = max(float(own.get("progress") or 0), now)
     own["evidence"] = (own.get("evidence") or [])[-(EVIDENCE_KEPT - 1):] + [{"at": now, "text": evidence}]
@@ -686,7 +679,7 @@ def _adopt_owner(p, oid: str, task: int, now: float) -> None:
         if _detached(o, task):
             return
         if t["status"] in CLOSED:   # its run's records are filed after it ended: nothing to tell it
-            o["owners"].setdefault(str(task), owner_record(now))
+            o["owners"].setdefault(str(task), {"since": now, "progress": None, "evidence": []})
         else:
             _attach(p, o, [task], now, automatic=True)
         o.setdefault("history", []).append({"at": now, "event": "attached", "task": task,
@@ -775,9 +768,6 @@ def record(p, oid: str, kind: str, evidence: str, task: int | None, now: float |
     if not evidence:
         raise ValueError(f"{kind} needs evidence: a commit, a file or a URL")
     now = time.time() if now is None else now
-    from . import peerreq
-    if oid.startswith(peerreq.PREFIX) and peerreq.has_key(p.db, oid):   # a request from another project: its own store
-        return peerreq.record(p.db, oid, task, evidence, now)
     run_note = ""
     if task is not None:
         _adopt_owner(p, oid, int(task), now)   # first: the landing check then judges its receipt as any owner's
@@ -1029,10 +1019,9 @@ def _covers_o(o: dict, tid: str, delivs: dict[str, list[str]], names) -> bool:
 
 
 def _wait_named(cover: dict[str, tuple]) -> dict[str, set[str]]:
-    """Per asleep owner, the deliverable keys its wait names (a waiting hand-off's retry_when and
-    waiting_for, a deferral's why and start_when): an obligation key by `named` (a line that says
-    "obligation"), a request key (PEER_KEY) anywhere."""
-    return {t: set(named(c[3])) | set(PEER_KEY.findall(c[3])) for t, c in cover.items() if c[0] == "asleep"}
+    """Per asleep owner, the obligation keys its wait names (a waiting hand-off's retry_when and
+    waiting_for, a deferral's why and start_when), read by `named`: a line that says "obligation"."""
+    return {t: set(named(c[3])) for t, c in cover.items() if c[0] == "asleep"}
 
 
 def _cover_slice(o: dict, cover: dict[str, tuple], delivs: dict[str, list[str]], waits: dict[str, set[str]]
@@ -1043,14 +1032,13 @@ def _cover_slice(o: dict, cover: dict[str, tuple], delivs: dict[str, list[str]],
     return {t: c for t, c in cover.items() if c[0] != "asleep" or _covers_o(o, t, delivs, waits.get(t, ()))}
 
 
-def _cover_state(db, obs, now: float, cfg=None, live: dict[str, list[dict]] | None = None, rows=None, also=()):
+def _cover_state(db, obs, now: float, cfg=None, live: dict[str, list[dict]] | None = None):
     """(owner cover, each owner's open deliverables, the keys each owner's waits name) for the
-    per-deliverable cover over the open obligations `obs`: check(), lines() and peerreq.sweep share it, and the
-    orders and promises clock reuses the same rule through _covers_o. `also`: items whose owners' deliverables
-    count too (peerreq's requests beside the obligations), covered by no hold of their own here; `rows` as _owner_cover."""
-    cover = _owner_cover(db, obs, now, cfg, set((live or {}).keys()), rows)
+    per-deliverable cover over the open obligations `obs`: check() and lines() share it, and the
+    orders and promises clock reuses the same rule through _covers_o."""
+    cover = _owner_cover(db, obs, now, cfg, set((live or {}).keys()))
     delivs: dict[str, list[str]] = {}
-    for o in (*obs, *also):
+    for o in obs:
         for t, own in o["owners"].items():
             if _accepts(o) and not own.get("receipt"):   # an owner's deliverables: obligations and orders, not
                 delivs.setdefault(t, []).append(o["id"])   # a promise, nor a part it already delivered
@@ -1072,20 +1060,19 @@ def _serving(o: dict, late: list[str], delivs: dict[str, list[str]], waits: dict
     return out
 
 
-def _owner_cover(db, obs, now: float | None = None, cfg=None, jobs=(), rows=None) -> dict[str, tuple]:
+def _owner_cover(db, obs, now: float | None = None, cfg=None, jobs=()) -> dict[str, tuple]:
     """Per owner task id of these obligations that cannot act now: ("finished", its status, or "gone" for
     a task that no longer exists), ("ask", the id of the open user ask it is blocked on: a hold anchored
     on it, or an open ask naming it as #<id> while it is blocked or waiting), or ("asleep", what it sleeps
     on, its known wake or None, the texts its wait names) (_asleep_until; never an owner in `jobs`,
-    those with a live job). Database reads only; `rows` (id -> task row),
-    the owners' rows a caller already read, saves the task query."""
+    those with a live job). Database reads only."""
     from . import startgate, waits
     ids = sorted({int(t) for o in obs for t in o["owners"]})
     if not ids:
         return {}
     now = time.time() if now is None else now
-    rows = rows if rows is not None else {str(t["id"]): t for t in
-                                          db.q(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(ids))})", ids)}
+    rows = {str(t["id"]): t for t in
+            db.q(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(ids))})", ids)}
     asks, gates, out = None, None, {}
     for tid in map(str, ids):
         t = rows.get(tid)
@@ -1106,19 +1093,6 @@ def _owner_cover(db, obs, now: float | None = None, cfg=None, jobs=(), rows=None
             if sleep:
                 out[tid] = ("asleep", *sleep)
     return out
-
-
-def hold_slice(o: dict, cover: dict[str, tuple], delivs: dict[str, list[str]], waits: dict[str, set[str]],
-               outages: dict[str, str]) -> dict[str, tuple]:
-    """_cover_slice plus the owners held by a machine recorded down (`outages`: stalegates.outage_owners), a hold
-    that covers every deliverable: what check() and peerreq.sweep clock `o` under."""
-    cov = _cover_slice(o, cover, delivs, waits)
-    return cov | {t: ("outage", m) for t, m in outages.items() if t not in cov}
-
-
-def hold_clocks(o: dict, cover: dict[str, tuple], now: float) -> bool:
-    """Record each owner's hold (an ask, a machine down, asleep), whose end restarts its clock; whether a record changed."""
-    return _ask_clocks(o, cover, now) | _ask_clocks(o, cover, now, "outage") | _sleep_clocks(o, cover, now)   # all run
 
 
 def _sleep_clocks(o: dict, cover: dict[str, tuple], now: float) -> bool:
@@ -1526,7 +1500,6 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
     """Raise one keyed observation per stall (file_runs first). An episode covers the owners late when it
     was raised: none again while they stay late, a new one when an owner it does not cover runs late, and
     it ends once no owner is late. Returns the fingerprints raised."""
-    from . import peerreq
     now = time.time() if now is None else now
     if cfg is None:
         try:
@@ -1543,7 +1516,7 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
         changed = bool(_attach_carriers(p, st, now))   # a chain carrying an owner's work on owns it too
         changed = delivstall.adopt(p, st, now) or changed
         clocked = {k: o for k, o in st["items"].items() if _clocked(o)}
-        cover, delivs, waits = _cover_state(db, clocked.values(), now, cfg, live, also=peerreq.deliverables(db))
+        cover, delivs, waits = _cover_state(db, clocked.values(), now, cfg, live)
         from .stalegates import outage_owners
         outages = outage_owners(db, cfg, now)
         for o in st["items"].values():
@@ -1555,9 +1528,11 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
             changed = _check_promise(p, o, st, now, raised) or changed
             kept, job_changed = _job_progress(o, jobs, delivs)
             changed = job_changed or changed
-            cov = hold_slice(o, cover, delivs, waits, outages)
+            cov = _cover_slice(o, cover, delivs, waits)
+            cov |= {t: ("outage", m) for t, m in outages.items() if t not in cov}   # a hold covers every deliverable
             if o["id"] in clocked:
-                changed = hold_clocks(o, cov, now) or changed
+                changed = _ask_clocks(o, cov, now) | _ask_clocks(o, cov, now, "outage") | changed   # both run
+                changed = _sleep_clocks(o, cov, now) or changed
             changed = delivstall.check(p, o, cov, now, cfg, raised) or changed
             late = [x for x in overdue(o, now, cov) if x[0] not in kept]   # a live job of its own still producing
             late_ids = [t for t, _ in late]
@@ -1594,12 +1569,12 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
 
 
 def lines(db, now: float | None = None, where=None, open_only: bool = False) -> list[str]:
-    from . import peerreq, timefmt
+    from . import timefmt
     now = time.time() if now is None else now
     out = []
     obs = items(db)
     cover, delivs, waits = _cover_state(db, [o for o in obs if _clocked(o)], now,
-                                        where if isinstance(where, dict) else None, also=peerreq.deliverables(db))
+                                        where if isinstance(where, dict) else None)
     for o in obs:
         if open_only and (o["receipt"] or o.get("dropped")):
             continue
@@ -2477,16 +2452,15 @@ def _handoff_unmet(t) -> str | None:
     return f"#{t['id']}'s hand-off leaves the rest to {rest[0][:120]!r}" if rest else None
 
 
-def unmet_handoff(db, ids, only=None, rows=None) -> str | None:
+def unmet_handoff(db, ids, only=None) -> str | None:
     """Why the owners `ids` leave the acceptance unmet: the first one (of `only`, when given) whose checked
     hand-off does (_handoff_unmet) and that no other owner, ended met, carries on, nor its continuation hops;
-    None when none does. `rows`: task rows the caller already read, holding the owners'."""
+    None when none does."""
     ids = sorted({int(t) for t in ids or []} | set(only or []))
     if not ids:
         return None
-    rows = {int(r["id"]): r for r in (rows if rows is not None else db.q(
-        f"SELECT id, status, result, title, labels, parent FROM tasks WHERE id IN ({','.join('?' * len(ids))})", ids))
-            if int(r["id"]) in ids}
+    rows = {int(r["id"]): r for r in db.q(f"SELECT id, status, result, title, labels, parent FROM tasks "
+                                         f"WHERE id IN ({','.join('?' * len(ids))})", ids)}
     why = {t: _handoff_unmet(r) for t, r in rows.items()}
     carried = {c for t, r in rows.items() if r["status"] == "done" and not why[t]
                for c, how in _carried_tags(r).items() if how != "reviews"}   # a review passing meets nothing

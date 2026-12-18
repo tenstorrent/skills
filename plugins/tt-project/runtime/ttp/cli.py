@@ -38,7 +38,7 @@ _STARTED_BY = (os.getpid(), os.getppid())
 from . import __version__, poll_s  # noqa: E402
 from .db import (CHANGES_NEEDED, OPEN_TASKS, REPLIES_ONLY, SUPERSEDED, TERMINAL_TASK_STATES, UnknownField, chat_floor,
                  pick_fields, task_outcome)
-from . import links, outbox, peerreq, redact
+from . import links, outbox, redact
 from .devq import unmask_devices
 from .detach import VERDICT_SH as _DETACH_VERDICT_SH
 from . import chatgone, checksqueue, checkwait, devstub, hoststate, remotecheck, runnerenv, setupfault, sshcmd, syntaxfault, timefmt, workerloss
@@ -3304,10 +3304,6 @@ def cmd_note(a) -> None:
         die("ttp note: the note's text is required")
     if not run_dir:
         die("ttp note only works inside a tt-project run")
-    if getattr(a, "fyi", False):
-        if not a.to or getattr(a, "urgent", False):
-            die("ttp note: --fyi goes with --to, and not with --urgent")
-        a.text = peerreq.FYI_PREFIX + a.text   # information only: the receiver opens no request for it
     a.sent_text = a.text   # the leak scan reads what was asked to be sent, before masking (_note_to)
     a.text = redact.scrub(a.text)   # progress.md and a note's recipients keep no key or secret
     if getattr(a, "reply", None) and a.to:
@@ -18415,8 +18411,6 @@ def ttp_parser():
     s.add_argument("--reply", metavar="FP",
                    help="answer note FP (its `[note <fp>]`) from another project, over the route it came by, "
                         "even when that project is not in `ttp list`; a repeat exits 3 as with --to")
-    s.add_argument("--fyi", action="store_true",
-                   help="with --to: information only; the other project opens no tracked request for the note")
     s.add_argument("--severity", choices=["low", "normal", "high"], default="normal",
                    help="with --to: the severity of the event the other project's coordinator gets")
     s.add_argument("--urgent", action="store_true",

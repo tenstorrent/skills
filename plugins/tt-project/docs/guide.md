@@ -2596,35 +2596,6 @@ the first finding the same way, once, and is the message's owner; the turn is no
 full answer. A `ttp note --to` has no chat to ack in: a marked note becomes a high event that wakes the
 receiving project at once.
 
-### A request from another project is tracked work
-
-An addressed note another project sends (`ttp note --to <project>`) opens a request record
-(`peerreq.py`) when this project's daemon reads it. The daemon never rule-settles that note: a turn
-sees it. A daemon page, an outage hand-off, a reply to one of this project's notes, a confirmation
-(`ttp note --confirms`) and a note its sender marked information only (`ttp note --to <project> --fyi`)
-open none. Only addressed notes open
-requests; an unaddressed note stays digest data. The digest lists the ten oldest open requests, one line each,
-and counts the rest.
-
-A request's owners are the tasks whose title or spec names its key (`peer-<id>`, in the event text), those
-the coordinator attached with an `obligation` action naming the key and `owners`, and, once all its owners
-finished, the open tasks carrying their work on (a review, fix or `continues` hop); a failed, cancelled or
-superseded task owns nothing. While a request has no live owner, the obligations tick raises one
-`peer_request_unowned` must-act item in each `peer.request_owner_s` window (default 1800 s). An owned
-request runs the deliverable clock: it counts from the owners' evidence (`ttp obligation progress <key>
-"<commit, file or URL>"` from an owner's run) or the end of a hold, never from a run start or a task
-change, and raises one item in each `coordinator.deliverable_clock_h` window with no evidence, none while
-every live owner is held (an open ask, an outage, a model-free wait). An answer that leaves it so (a
-noop, a reply) settles only that window's item. An `obligation` action on the key that attaches no owner
-(only closed or unknown tasks named) and gives no `why` fails. A request closes only on a terminal reply
-to the note (`ttp note --reply`), an owner task done while no other owner or open heir still carries it
-and the hand-offs of the owners attached last leave no rest (a `continue:` follow-up, a partial or failed hand-off, as for an
-order's acceptance), or the coordinator's `obligation` action with the key, no owners and a `why` (a drop). An interim
-acknowledgement never closes it. A raised item still queued is retired once its clock moves (new evidence,
-a hold's end, new owners) or the request closes. Each digest line shows the owners, the last evidence and when the next
-item is raised. No new polling: the check runs inside the obligations tick, with one task query and one
-inbox read for all open requests, plus the hops read for the heirs of a request whose owners all finished.
-
 ### A missed promise changes the plan
 
 A promise, order or claim whose due passes with nothing delivered records a miss (replan.py). Moving

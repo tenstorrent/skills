@@ -65,7 +65,6 @@ from . import rolerestore
 from . import spawnwatch
 from . import workercpu
 from . import ownsuite
-from . import peerreq
 from . import stalegates
 from . import blockledger
 from . import eta, jobscale
@@ -13550,8 +13549,6 @@ class Daemon:
                 log(self.p, f"obligation record refused: {line}")
             for fp in obligations.check(self.p, now, self.cfg):
                 log(self.p, f"obligation overdue: raised {fp}")
-            for key in peerreq.sweep(self.p, self.cfg, now):
-                log(self.p, f"peer request {key}: raised")
         except Exception:
             log(self.p, "obligations: check failed\n" + traceback.format_exc())
 

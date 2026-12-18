@@ -33,10 +33,9 @@ URGENT_MSG_KIND = "urgent_msg_late"   # msgurgent.EVENT_KIND: an urgent message 
 MISSING_KIND = "missing_entry"   # missingentry.KIND: a guard or allowlist refused a step the user ordered
 STALE_GATE_KIND = "stale_gate"   # stalegates.KIND: a task or promise behind a gate that no longer truly blocks it
 LIVE_CONT_KIND = "live_continue_unqueued"   # unstarted.live_continues: a live order's `continue:` follow-up not queued
-PEER_KIND = "peer_request_unowned"   # peerreq.KIND: a request from another project with no owner, or an owner gone quiet
 OWN_SUITE_KIND = "own_suite_long"   # ownsuite.KIND: a code task's own detached pytest run past 30 min
 KINDS = (*obligations.MUST_ACT_KINDS, REWAKE_KIND, QUEUE_KIND, URGENT_MSG_KIND, MISSING_KIND, STALE_GATE_KIND,
-         LIVE_CONT_KIND, OWN_SUITE_KIND, PEER_KIND)
+         LIVE_CONT_KIND, OWN_SUITE_KIND)
 DELIVERABLE_KINDS = (obligations.PROMISE_KIND, obligations.ORDER_KIND, obligations.ORDER_LATE_KIND, obligations.OVERDUE_KIND,
                      delivstall.KIND)
 KV = "must_act"                 # {"told": {fingerprint: at}}: the model-free updates already posted
@@ -51,8 +50,7 @@ LATE = {obligations.PROMISE_KIND: "promise overdue", obligations.ORDER_KIND: "or
         MISSING_KIND: "guard refused a user-ordered step",
         STALE_GATE_KIND: "stuck behind a gate that no longer blocks",
         LIVE_CONT_KIND: "a live order's continue: follow-up is not queued",
-        OWN_SUITE_KIND: "a code task's own pytest run is long: pooled `ttp checks` is the way",
-        PEER_KIND: "a request from another project needs an owner or a drop"}
+        OWN_SUITE_KIND: "a code task's own pytest run is long: pooled `ttp checks` is the way"}
 
 
 def item(ev) -> dict | None:
@@ -252,8 +250,6 @@ def acted(it: dict, actions: list, applied, plan: str | None = None) -> str | No
             return f"obligation action on {key}"
         elif t == "noop" and any(_names(v, key) for v in a.values() if isinstance(v, str)):
             return f"noop names {key}"
-        elif it.get("kind") == PEER_KIND:   # a reply or notify is no owner: only a task, an obligation or a noop acts
-            continue
         elif queue:   # any config change, or words naming the item (the rule that holds it)
             if t == "config_set" and it.get("kind") != OWN_SUITE_KIND:
                 return "config_set"
@@ -320,10 +316,6 @@ def settle(p, ids, actions, applied, now: float | None = None, before: dict | No
         if it.get("kind") == OWN_SUITE_KIND:   # the run ended meanwhile: nothing is owed
             from . import ownsuite
             if not ownsuite.live({"rc": it.get("rc")}):
-                continue
-        if it.get("kind") == PEER_KIND:   # answered, received or dropped meanwhile: nothing is owed
-            from . import peerreq
-            if not peerreq.is_open(db, it["key"]):
                 continue
         if it.get("kind") == LIVE_CONT_KIND:   # dropped or taken up meanwhile: nothing is owed
             from . import unstarted
