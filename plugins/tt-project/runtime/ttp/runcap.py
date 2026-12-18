@@ -117,16 +117,11 @@ def idle(p, task: dict, run: dict) -> bool:
 
 def filed_steps(db, tid: int) -> list[tuple[float, str]]:
     """What task `tid` filed on an obligation it owns as a receipt or a delivery, oldest first: a new
-    receipt (the obligation's, a milestone's or its own part of one) or a reply that delivered its key.
-    Filed evidence text is no step at all — reworded progress is still a loop — and a receipt whose
-    words it already filed is no second step either."""
-    seen: set = set()
-    fresh = []
-    for at, text in sorted(obligations.filed_receipts(db, tid), key=lambda g: g[0]):
-        if text not in seen and at > 0:
-            fresh.append((at, str(text or "")))
-        seen.add(text)
-    return fresh
+    receipt (the obligation's, a milestone's or its own part of one) or a reply that delivered its
+    key. Each is a filing the store holds once, so nothing here repeats; filed evidence text is no
+    step at all, and a task that rewords its progress every run is still a loop."""
+    return sorted(((at, str(text or "")) for at, text in obligations.filed_receipts(db, tid) if at > 0),
+                   key=lambda g: g[0])
 
 
 def step_starts(p, task: dict, rows: list[dict], db=None) -> tuple[list[int], str]:
