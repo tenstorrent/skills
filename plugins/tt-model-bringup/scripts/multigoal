@@ -1333,7 +1333,7 @@ def main() -> int:
                 )
             if not args.dry_run:
                 verify_run_isolation(contract, repo)
-            if category in {"vision", *HYBRID_CATEGORIES}:
+            if category in {"text", "vision", *HYBRID_CATEGORIES}:
                 validate_reference_checkout(contract, repo)
                 validate_weight_identity(contract, repo)
         except (ContractError, OSError) as exc:

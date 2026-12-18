@@ -603,6 +603,43 @@ def test_hybrid_launcher_accepts_multimodal_contract_with_shared_cv_stage(
     assert "/model_bringup_cv/01-reference-contract.txt" in manifest.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    "problem,expected_error",
+    [(None, None), ("reference", "reference checkout must be clean"), ("weights", "weight artifact SHA-256 mismatch")],
+)
+def test_text_launcher_validates_pinned_assets(tmp_path, monkeypatch, pinned_reference_checkout, problem, expected_error):
+    reference, contract = pinned_reference_checkout
+    contract["model"].update(category="text", task="text-generation")
+    weights = tmp_path / "weights"
+    weights.mkdir()
+    artifact = weights / contract["model"]["weights_file"]
+    artifact.write_bytes(b"weights")
+    contract["paths"]["weights_root"] = str(weights)
+    contract["model"]["weights_digest"] = "sha256:" + hashlib.sha256(artifact.read_bytes()).hexdigest()
+    if problem == "reference":
+        (reference / "model.py").write_text("MODEL = False\n", encoding="utf-8")
+    if problem == "weights":
+        artifact.write_bytes(b"different weights")
+
+    model_dir = contract["paths"]["target_dir"]
+    path = tmp_path / model_dir / "doc/model_contract.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(contract), encoding="utf-8")
+    monkeypatch.setenv("TT_AUTODEBUG_ROOT", str(ROOT / "plugins/tt-autodebug"))
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS / "text_multigoal.py"), "--repo", str(tmp_path),
+         "--replace", "HF_MODEL=example/model", "--replace", f"MODEL_DIR={model_dir}", "--dry-run"],
+        capture_output=True, text=True,
+    )
+
+    if expected_error:
+        assert result.returncode == 2, result.stderr
+        assert expected_error in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+
+
 def test_reference_checkout_must_match_pinned_commit(tmp_path, pinned_reference_checkout):
     reference, contract = pinned_reference_checkout
     assert contract_module.validate_reference_checkout(contract, tmp_path) == reference
