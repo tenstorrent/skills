@@ -134,6 +134,12 @@ source-origin mismatches and reference checkouts that do not match the pinned co
 staged, unstaged or non-ignored untracked files. Use a fresh checkout and keep generated artifacts
 outside the reference tree.
 
+`validation.preprocessing` entries must state the exact input convention (channel order, mean, std,
+value range, resize/pad), each with the evidence that fixed it (upstream doc location, checkpoint
+statistic, real-sample check); see
+[input preprocessing provenance](../../functional-vision/references/validation-gates.md#input-preprocessing-provenance).
+A name such as `normalize` alone is not enough.
+
 Acceptance metrics use `pcc`, `cosine_similarity`, error, delta, `exact`, or `task_score` rules.
 Higher-is-better metrics require `>=`; errors and deltas require `<=`; every rule names its unit.
 Multichip topology requires `execution.multichip_reason`.
