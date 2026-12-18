@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import pathlib
 import re
 import subprocess
@@ -218,6 +219,8 @@ def _acceptance(parent: dict[str, Any], expected: set[str]) -> None:
         threshold = rule.get("value")
         if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
             raise ContractError(f"validation.acceptance.{name}.value must be numeric")
+        if isinstance(threshold, float) and not math.isfinite(threshold):
+            raise ContractError(f"validation.acceptance.{name}.value must be finite")
         _string(rule, "unit", f"validation.acceptance.{name}")
         if metric in HIGHER_IS_BETTER and operator != ">=":
             raise ContractError(f"validation.acceptance.{name} metric {metric} requires operator >=")
