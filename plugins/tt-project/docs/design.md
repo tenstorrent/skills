@@ -284,7 +284,9 @@ counted as successes. Each claim below needs its own evidence and one owner.
 
 - Liveness is not progress. A fresh heartbeat, busy workers and finished tasks say the daemon
   runs, not that the user's goal moves. Progress is a durable outcome: an obligation's 2 h
-  durable-progress clock per owner, and a milestone with a due time that raises one
+  durable-progress clock per owner, a 2 h evidence clock per started order or promise
+  (`delivstall.py`: other work of its owners counts for nothing, one `deliverable_stalled`
+  episode until evidence for that key), and a milestone with a due time that raises one
   `obligation_overdue` episode however busy the project is. The last completed tick is kept apart
   from the heartbeat, which a long tick's steps also touch for the watchdogs.
 - Files are not running code. The daemon captures a runtime identity receipt once, at startup
