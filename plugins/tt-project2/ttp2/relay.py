@@ -167,13 +167,13 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
 
 def relay_loop(host: str) -> None:
     gh = shutil.which("gh")
-    back = 3.0
+    back = 5.0
     while True:
         try:
             r = subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool pull"], capture_output=True,
                                text=True, timeout=60)
             reqs = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else []
-            back = 3.0 if r.returncode == 0 else min(back * 2, 120)
+            back = (1.0 if reqs else 5.0) if r.returncode == 0 else min(back * 2, 120)
             for req in reqs:
                 try:
                     res = serve_one(host, req, gh)
