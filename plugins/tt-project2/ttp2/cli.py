@@ -152,7 +152,7 @@ def cmd_say(a):
         print(f"answer to ask #{a.ask} sent to {q['who']}")
     elif a.to:
         daemon.deliver(name, a.to, text, sender="user")
-        print(f"sent to {a.to} (#{row['id']})")
+        print(f"sent to {a.to} (#{row['id']}). {daemon.busy(name, a.to)}".strip())
     else:
         store.event(name, "user", text, urgent=True, chat=row["id"])
         print(f"sent (#{row['id']}); the coordinator answers in the chat")
@@ -212,7 +212,7 @@ def cmd_listen(a):
     beat = (store.read_json(store.home() / "daemon.json", {}) or {}).get("beat", 0)
     if store.now() - beat > 300:
         print(f"ttp2: warning: the daemon on {store.host()} last ran {store.fmt_age(store.now() - beat)} ago "
-              "(ttp2 daemon status)", file=sys.stderr)
+              "(ttp2 status)", file=sys.stderr)
     t0 = store.now()
     while True:
         new = [r for r in store.rows(store.pdir(name) / "chat.jsonl") if r["id"] > after and r["from"] != "user"]
@@ -268,7 +268,7 @@ def cmd_stream(a):
         print(f"stream {a.name} started on {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why}), in {cwd}")
     elif a.op == "tell":
         daemon.deliver(name, a.name, text_arg(a.goal), sender=sender)
-        print(f"queued for {a.name}; it reads it at the start of its next turn")
+        print(f"queued for {a.name}. " + (daemon.busy(name, a.name) or "It reads it at the start of its next turn."))
     elif a.op == "log":
         metas = sorted((m for p in daemon.turn_dir(name).glob(f"*-{a.name}.json") if (m := store.read_json(p))),
                        key=lambda m: m["started"])
@@ -359,8 +359,9 @@ def cmd_status(a):
     for n in names:
         print(report.header(n, store.project(n)), "\n")
     d = store.read_json(store.home() / "daemon.json", {}) or {}
-    print(f"daemon: pid {d.get('pid')}, last beat {store.fmt_age(store.now() - d.get('beat', 0))} ago"
-          if d.get("beat") else "daemon: not running (ttp2 daemon install)")
+    age = store.now() - d.get("beat", 0)
+    print(f"daemon: pid {d.get('pid')}, lib {d.get('lib')}, last beat {store.fmt_age(age)} ago"
+          + ("" if age < 300 else "  <- not running?") if d.get("beat") else "daemon: not running (ttp2 daemon install)")
 
 
 def cmd_report(a):
@@ -381,15 +382,11 @@ def cmd_budget(a):
 
 
 def cmd_route(a):
-    if a.klass:
-        spec, why = route.pick(a.klass)
-        print(f"{a.klass}: {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why})")
-        return
     cfg = route.load()
-    for k in cfg["classes"]:
+    for k in [a.klass] if a.klass else cfg["classes"]:
         spec, why = route.pick(k)
         print(f"{k}: {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why})")
-    for k, rows in cfg["bench"].items():
+    for k, rows in ({} if a.klass else cfg["bench"]).items():
         for r in rows:
             print(f"  bench {k} {r['engine']}:{r['model']}:{r.get('effort') or '-'} on {r['set']}: {r['pass']}/{r['n']} "
                   f"{'valid' if r.get('valid') else 'NOT VALID'} ({r.get('why')})")
@@ -500,7 +497,7 @@ def cmd_push(a):
     if not top or not url or not branch:
         die(f"not on a branch in a git checkout with a remote named {a.remote}")
     force = ["--force-with-lease"] if a.force else []
-    if relay.logged_in(relay.real_gh()) or not url.startswith(("https://github.com/", "git@github.com:")):
+    if relay.logged_in(hold.real("gh")) or not url.startswith(("https://github.com/", "git@github.com:")):
         sys.exit(subprocess.call(["git", "push", a.remote, branch, *force]))
     seen = git("rev-parse", "--verify", "-q", f"refs/remotes/{a.remote}/{branch}")   # what a forced push may replace
     # remote branches this one builds on: the workstation takes their history from GitHub, not from here
@@ -578,12 +575,6 @@ def cmd_daemon(a):
     home = store.home()
     if a.op == "run":
         daemon.run()
-    elif a.op == "status":
-        d = store.read_json(home / "daemon.json", {}) or {}
-        age = store.now() - d.get("beat", 0)
-        print(f"pid {d.get('pid')}, lib {d.get('lib')}, last beat {store.fmt_age(age)} ago"
-              + ("" if age < 300 else "  <- not running?"))
-        sys.exit(0 if age < 300 else 1)
     else:
         exe, path = home / "bin" / "ttp2", os.environ.get("PATH", "")
         if not exe.exists():
@@ -719,7 +710,7 @@ def main(argv: list[str] | None = None) -> None:
     s = add("push", cmd_push, "git push, through the workstation when this machine has no GitHub login")
     s.add_argument("remote", nargs="?", default="origin"); s.add_argument("branch", nargs="?"); s.add_argument("--force", action="store_true")
     s = add("install", cmd_install, "install this copy here or on --host"); s.add_argument("--host")
-    s = add("daemon", cmd_daemon, "run, install, status"); s.add_argument("op", choices=["run", "install", "status"])
+    s = add("daemon", cmd_daemon, "run, install"); s.add_argument("op", choices=["run", "install"])
     s = add("gh-spool", relay.cmd_spool, argparse.SUPPRESS); s.add_argument("op", choices=["pull", "put"])
     a = p.parse_args(options_first(sub, argv))
     if a.cmd == "budget" and a.op in ("set", "raise") and (a.usd is None or (a.op == "raise" and not a.why)):

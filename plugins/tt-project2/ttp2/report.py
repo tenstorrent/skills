@@ -8,6 +8,7 @@ Everything comes from the ledger (one row per turn), the items list and the asks
 """
 from __future__ import annotations
 
+import collections
 import statistics
 
 from . import budget, hold, store
@@ -23,7 +24,7 @@ def items(name: str) -> dict:
         elif r.get("item") in out:
             it = out[r["item"]]
             if r["op"] == "done":
-                it.update(done=r["ts"], evidence=r.get("evidence", ""))
+                it.update(done=r["ts"], evidence=r.get("evidence", ""), by=r.get("who", ""))
             elif r["op"] == "drop":
                 it.update(dropped=r["ts"], evidence=r.get("evidence", ""))
     return out
@@ -105,7 +106,9 @@ def full(name: str | None, days: float = 1) -> str:
     per = by(lambda r: (f"{r['project']}/" if name is None else "") + r["who"])
     table("By agent", per)
     table("By kind", by(lambda r: r.get("kind", "?")))
-    table("By model", by(lambda r: f"{r.get('engine')}:{r.get('model') or 'default'}:{r.get('effort') or '-'}"))
+    def model(r):
+        return f"{r.get('engine')}:{r.get('model') or 'default'}:{r.get('effort') or '-'}"
+    table("By model", by(model))
     cold = [r for r in led if r.get("cold")]
     failed = [r for r in led if not r.get("ok") and not r.get("stopped")]
     tok = {k: sum(r.get(k) or 0 for r in led) for k in ("in", "out", "cache_read", "cache_write")}
@@ -139,6 +142,14 @@ def full(name: str | None, days: float = 1) -> str:
     else:
         out.append(f"- Delivered: nothing in this window for {store.usd(total)}. If work was done, it was not recorded "
                    "(ttp2 item done) or not finished.")
+    streams = [r for r in led if r.get("role") == "stream"]      # what a model costs per item its streams deliver
+    last = {(r.get("project"), r["who"]): model(r) for r in streams}
+    got = collections.Counter(last.get((n, it.get("by")), "not by a stream") for n, it in delivered)
+    spend = {k: sum(r.get("usd") or 0 for r in streams if model(r) == k) for k in {*map(model, streams), *got}}
+    if spend:
+        out.append("- Per delivered item, by the model of the stream that marked it done (its streams' spend / items): "
+                   + "; ".join(f"{k} {store.usd(v)} / {got[k]}" + (f" = {store.usd(v / got[k])} each" if got[k] and v else "")
+                               for k, v in sorted(spend.items(), key=lambda x: -x[1])))
     stale = [(n, it) for n, it in opened if now - it["added"] > 3 * 86400]
     if opened:
         out.append(f"- Open items: {len(opened)}, of which {len(stale)} older than 3 days"

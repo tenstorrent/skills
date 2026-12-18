@@ -75,15 +75,6 @@ def spool():
     return d
 
 
-def real_gh() -> str | None:
-    """The gh further down PATH than our shim."""
-    mine = str(store.LIB / "bin")
-    for d in os.environ.get("PATH", "").split(os.pathsep):
-        if d and os.path.realpath(d) != os.path.realpath(mine) and os.access(os.path.join(d, "gh"), os.X_OK):
-            return os.path.join(d, "gh")
-    return None
-
-
 def logged_in(gh: str | None) -> bool:
     return bool(gh) and subprocess.run([gh, "auth", "status"], capture_output=True).returncode == 0
 
@@ -101,10 +92,7 @@ def request(kind: str, payload: dict, wait_s: int = 180) -> tuple[int, str, str]
             return res["code"], res.get("out", ""), res.get("err", "")
         time.sleep(0.5)
     for sub in ("req", "taken"):
-        try:
-            os.unlink(d / sub / f"{rid}.json")
-        except OSError:
-            pass
+        (d / sub / f"{rid}.json").unlink(missing_ok=True)
     return 75, "", (f"ttp2: no GitHub relay answered in {wait_s} s (this machine has no gh login; the user's "
                     "workstation runs gh for it and may be asleep). Nothing was sent. Go on with other work and "
                     "retry later: ttp2 wait --minutes 20 --note 'GitHub relay'\n")
@@ -124,10 +112,7 @@ def cmd_spool(a) -> None:
     else:
         res = json.loads(sys.stdin.read())
         store.write_json(d / "res" / f"{res['id']}.json", res)
-        try:
-            os.unlink(d / "taken" / f"{res['id']}.json")
-        except OSError:
-            pass
+        (d / "taken" / f"{res['id']}.json").unlink(missing_ok=True)
 
 
 def serve_one(host: str, req: dict, gh: str) -> dict:

@@ -230,10 +230,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
                 error=r["error"], result=r["result"][-6000:])
     store.write_json(d / f"{tid}.json", meta)
     for ext in ("prompt", "exit", "stop") + (("out", "err") if r["ok"] else ()):
-        try:
-            os.unlink(d / f"{tid}.{ext}")
-        except OSError:
-            pass
+        (d / f"{tid}.{ext}").unlink(missing_ok=True)
     log(f"{name}/{who}: turn {tid} {'ok' if r['ok'] else 'stopped' if by_hand else 'FAILED'} in {secs / 60:.1f} min, "
         f"${r['usd']:.2f}" + ("" if r["ok"] else f": {r['error'][:200]}"))
     with store.agent(name, who) as a:
@@ -377,6 +374,17 @@ def deliver(name: str, who: str, text: str, sender: str = "ttp2") -> None:
         a["inbox"].append({"ts": store.now(), "from": sender, "text": text})
         if sender in ("user", "coordinator"):
             a.update(not_before=0, fails=0)   # a word from them is a reason to try again now
+
+
+def busy(name: str, who: str) -> str:
+    """For a stream in a turn: since when, and how to deliver a message now. '' otherwise."""
+    a = store.read_json(store.agent_path(name, who)) or {}
+    m = store.read_json(turn_dir(name) / f"{a['turn']}.json") if a.get("turn") and a.get("role") == "stream" else None
+    if not m or m.get("status") != "running":
+        return ""
+    return (f"{who} is in a turn since {store.clock(m['started'])} ({store.fmt_age(store.now() - m['started'])}) and "
+            f"reads messages when it ends. To deliver now: `ttp2 stream stop {who} && ttp2 stream resume {who}` (kills "
+            "what the turn runs in its foreground; the session is kept and the stopped turn's messages are read again).")
 
 
 def close_ask(name: str, ask_id: int, status: str, answer: str) -> dict | None:
@@ -615,6 +623,11 @@ def step(name: str) -> None:
                 if a["role"] != "coordinator":
                     store.event(name, "stream_idle", f"{who}'s last turn ended while the daemon was down, so its end "
                                 f"was not processed. Check its last report: ttp2 stream log {who}", who=who)
+            elif a["role"] == "stream" and a.get("late") != m["id"] and any(store.now() - x["ts"] > 900 for x in a["inbox"]):
+                with store.agent(name, who) as b:     # once per turn
+                    b["late"] = m["id"]
+                store.event(name, "stream_busy", f"{len(a['inbox'])} message(s) wait for {who}, the oldest over 15 min. "
+                            + busy(name, who), who=who)
             continue
         (coordinator_turn if a["role"] == "coordinator" else stream_turn)(name, cfg, a)
 

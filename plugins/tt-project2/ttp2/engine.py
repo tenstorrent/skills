@@ -136,9 +136,7 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
             r.update(result=res.get("result") or "", session=res.get("session_id", ""),
                      usd=float(res.get("total_cost_usd") or 0), calls=int(res.get("num_turns") or 0),
                      out=u.get("output_tokens", 0), cache_read=u.get("cache_read_input_tokens", 0),
-                     cache_write=u.get("cache_creation_input_tokens", 0))
-            r["in"] = u.get("input_tokens", 0)
-            r["billed"] = True
+                     cache_write=u.get("cache_creation_input_tokens", 0), billed=True, **{"in": u.get("input_tokens", 0)})
             r["limit"] = res.get("subtype") in ("error_max_budget_usd", "error_max_turns")
             r["ok"] = not res.get("is_error") and res.get("subtype", "success") == "success"
             if not r["ok"]:

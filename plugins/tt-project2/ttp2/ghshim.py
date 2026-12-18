@@ -11,10 +11,9 @@ import re
 import subprocess
 import sys
 
-from . import relay
+from . import hold, relay
 
 MARK = "[Authored by AI]"
-BODY = ({"--body": "--body", "-b": "--body"}, {"--body-file": "--body", "-F": "--body"})
 NEEDS_TEXT = {("pr", "create"), ("pr", "comment"), ("issue", "create"), ("issue", "comment")}
 
 
@@ -25,7 +24,7 @@ def text_options(noun: str, verb: str) -> tuple[dict, dict]:
     if noun in ("pr", "issue") and verb == "close":
         return {"--comment": "--comment", "-c": "--comment"}, {}
     if noun in ("pr", "issue") and verb in ("create", "comment", "review", "edit"):
-        return BODY
+        return {"--body": "--body", "-b": "--body"}, {"--body-file": "--body", "-F": "--body"}
     return {}, {}
 
 
@@ -101,7 +100,7 @@ def for_relay(argv: list[str]) -> list[str]:
 
 def main() -> None:
     argv, stdin = fix(sys.argv[1:])
-    gh = relay.real_gh()
+    gh = hold.real("gh")
     if relay.logged_in(gh) or argv[:1] in (["auth"], ["--version"], ["version"], ["help"]) or not argv:
         if not gh:
             sys.exit("ttp2 gh: gh is not installed on this machine")

@@ -15,7 +15,7 @@ unless the user asks this chat to do something itself.
 |---|---|
 | Install | `<plugin-root>/bin/ttp2 install`, then `ttp2 daemon install` (starts at login, restarts by itself) |
 | Install on a box | `<plugin-root>/bin/ttp2 install --host <ssh-alias>`, then `ssh <ssh-alias> '~/.tt-project2/bin/ttp2 daemon install'` |
-| Check | `ttp2 daemon status`, `ttp2 status` |
+| Check | `ttp2 status` |
 
 ## Projects
 

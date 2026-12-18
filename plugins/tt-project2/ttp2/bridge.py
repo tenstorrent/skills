@@ -33,9 +33,7 @@ def upstream_key(tt: dict) -> str:
     own = (store.read_json(store.home() / "secrets.json", {}) or {}).get(tt.get("secret") or "")
     if own:
         return own
-    if not tt.get("key_file"):
-        return ""
-    node = store.read_json(Path(tt["key_file"]).expanduser(), {}) or {}
+    node = (store.read_json(Path(tt["key_file"]).expanduser(), {}) if tt.get("key_file") else {}) or {}
     for k in tt.get("key_path", []):
         node = node.get(k, {}) if isinstance(node, dict) else {}
     return node if isinstance(node, str) else ""

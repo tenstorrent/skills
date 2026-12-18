@@ -411,6 +411,26 @@ def test_stop_holds_for_a_running_stream(home):
     assert [m["status"] for m in metas] == ["stopped"] and not list(daemon.turn_dir("p").glob("*.stop"))
 
 
+def test_message_behind_a_long_turn_says_so_and_coordinator_hears_once(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 1)
+    run_cli("stream", "tell", "s", "go\nSLEEP: 30", who="coordinator")
+    spin(lambda: daemon.busy("p", "s"))
+    told = run_cli("say", "p", "hello", "--to", "s").stdout + run_cli("stream", "tell", "s", "more", "-p", "p").stdout
+    assert told.count("s is in a turn since") == 2 and "`ttp2 stream stop s && ttp2 stream resume s`" in told
+    with store.agent("p", "s") as b:
+        for m in b["inbox"]:
+            m["ts"] -= 1000
+    for _ in range(3):
+        daemon.step("p")
+    busy = [e for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "stream_busy"]
+    assert len(busy) == 1 and "2 message(s) wait for s" in busy[0]["text"] and "in a turn since" in busy[0]["text"]
+    run_cli("stream", "stop", "s")                                   # the advertised way to deliver now works
+    run_cli("stream", "resume", "s")
+    spin(lambda: any("hello" in m.get("text", "") for t in daemon.running_turns("p") for m in t["messages"]))
+
+
 def test_agent_cannot_act_as_the_user_by_clearing_its_name(home):
     new_project(home)
     store.write_json(budget.path(), {"daily_usd": 50})
@@ -695,10 +715,12 @@ def test_report_counts_deliveries(home):
     assert "1 open" in report.header("p", store.project("p"))
     r = run_cli("item", "done", "1", "-p", "p")
     assert r.returncode != 0 and "evidence" in r.stderr             # done needs proof
-    run_cli("item", "done", "1", "--evidence", "https://github.com/o/r/pull/1", "-p", "p")
-    budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "usd": 4.0, "ok": True, "cold": True})
+    run_cli("item", "done", "1", "--evidence", "https://github.com/o/r/pull/1", who="s")
+    budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "usd": 4.0, "ok": True, "cold": True,
+                   "engine": "claude", "model": "fable", "effort": "xhigh"})
     full = report.full("p", 1)
     assert "Delivered: 1 items, $4.00 per item" in full and "Cold starts" in full
+    assert "claude:fable:xhigh $4.00 / 1 = $4.00 each" in full                  # cost per item by the deliverer's model
     assert "delivered in 24 h for $4.00" in report.header("p", store.project("p"))
 
 
@@ -770,7 +792,7 @@ def test_relayed_push_takes_history_from_github_not_from_the_box(home, tmp_path,
     git(box, "commit", "-q", "-am", "new on the box")
     git(box, "branch", "fresh")
     tip = git(box, "rev-parse", "HEAD")
-    for k, v in {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": f"url.{hub}.insteadOf",
+    for k, v in {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": f"url.{hub}.insteadOf",
                  "GIT_CONFIG_VALUE_0": "https://github.com/o/r", "GIT_CONFIG_KEY_1": "url./.insteadOf",
                  "GIT_CONFIG_VALUE_1": "h:/"}.items():
         monkeypatch.setenv(k, v)
