@@ -27,8 +27,10 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    work goes to the session that already knows the area. Context is not free: every model call
    re-reads the whole session, so cost per call grows with its size, and a session left to itself
    can grow to a million tokens. A Claude session therefore compacts at a set size (`context` in
-   models.json: 150k for the coordinator, which often wakes cold, 200k for a stream). The daily
-   report shows the context each agent re-read per call, so the number is tuned from measurements.
+   models.json: 150k for the coordinator, 200k for a stream). Turns of one session come minutes
+   apart, so a turn asks for the one-hour prompt cache: with the five-minute one almost every turn
+   would write its whole context again. The daily report shows the context each agent re-read per
+   call and the turns that started after the cache ran out, so both are tuned from measurements.
 2. **The loop is model-free.** The daemon holds no model. It starts turns, keeps clocks and reads
    exit codes. A wait costs nothing. The coordinator is woken only by the user, by a stream that is
    done, blocked or spinning, by an ask that ran out, by the daily review or by a spend alarm.

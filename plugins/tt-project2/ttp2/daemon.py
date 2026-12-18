@@ -118,7 +118,7 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(),
                 "status": "running", "engine": a["engine"], "model": a.get("model"), "effort": a.get("effort"),
                 "messages": messages, "timeout": setting(cfg, "turn_timeout_s")[role],
-                "cold": bool(prev_end) and store.now() - prev_end > 300, "first": not a.get("started"),
+                "cold": bool(prev_end) and store.now() - prev_end > 3600, "first": not a.get("started"),
                 "session": a.get("session", "")}
         store.write_json(d / f"{tid}.json", meta)
         env = engine.env_for(name, who, a["engine"], model_cfg)

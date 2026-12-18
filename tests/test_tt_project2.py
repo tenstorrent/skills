@@ -727,6 +727,13 @@ def test_bridge_end_to_end_keeps_the_key_private(monkeypatch):
         cfg = route.model_cfg("claude", "opus", role)
         assert engine.env_for("p", "s", "claude", cfg)["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == window
     assert route.model_cfg("codex", None) is None
+    # a session's turns come minutes apart: its cache lives an hour, unless the user set the lifetime themselves
+    assert engine.env_for("p", "s", "claude")["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h"
+    os.environ["CLAUDE_CODE_PROMPT_CACHE_TTL"] = "5m"
+    try:
+        assert engine.env_for("p", "s", "claude")["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "5m"
+    finally:
+        del os.environ["CLAUDE_CODE_PROMPT_CACHE_TTL"]
 
 
 def test_report_counts_deliveries(home):
@@ -739,7 +746,7 @@ def test_report_counts_deliveries(home):
     budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "usd": 4.0, "ok": True, "cold": True,
                    "engine": "claude", "model": "fable", "effort": "xhigh"})
     full = report.full("p", 1)
-    assert "Delivered: 1 items, $4.00 per item" in full and "Cold starts" in full
+    assert "Delivered: 1 items, $4.00 per item" in full and "Cold starts (a session resumed more than an hour" in full
     assert "claude:fable:xhigh $4.00 / 1 = $4.00 each" in full                  # cost per item by the deliverer's model
     assert "delivered in 24 h for $4.00" in report.header("p", store.project("p"))
 

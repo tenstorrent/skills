@@ -114,11 +114,11 @@ def full(name: str | None, days: float = 1) -> str:
     tok = {k: sum(r.get(k) or 0 for r in led) for k in ("in", "out", "cache_read", "cache_write")}
     out.append(f"- Tokens: output {tok['out'] / 1e6:.2f}M, context re-read from cache {tok['cache_read'] / 1e6:.1f}M, "
                f"context written to cache {tok['cache_write'] / 1e6:.2f}M, uncached input {tok['in'] / 1e6:.2f}M. "
-               f"Cache writes are what a cold or new session costs; re-reads grow with context size times tool calls.")
-    out.append(f"- Cold starts (a session resumed more than 5 min after its last turn): {len(cold)} of {len(led)} turns, "
-               f"{store.usd(sum(r.get('usd') or 0 for r in cold))}, {sum(r.get('cache_write') or 0 for r in cold) / 1e6:.2f}M "
-               f"tokens written to cache (a reload shows as a large write). Failed turns: {len(failed)}, "
-               f"{store.usd(sum(r.get('usd') or 0 for r in failed))}.")
+               f"A token costs most when it is first written to the cache; re-reads grow with context size times tool calls.")
+    out.append(f"- Cold starts (a session resumed more than an hour after its last turn: its cache has run out, so the whole "
+               f"context is written again): {len(cold)} of {len(led)} turns, "
+               f"{sum(r.get('cache_write') or 0 for r in cold) / 1e6:.2f}M tokens written to cache in them. "
+               f"Failed turns: {len(failed)}, {store.usd(sum(r.get('usd') or 0 for r in failed))}.")
     out.append("- Context per model call (each call re-reads it; `context` in models.json sets where a session compacts): "
                + "; ".join(f"{k} {v[3] / v[4] / 1000:.0f}k tokens over {v[4]} calls" for k, v in per[:8] if v[4]))
     coord = [r for r in led if r.get("role") == "coordinator"]
