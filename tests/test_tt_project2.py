@@ -381,6 +381,10 @@ def test_stop_holds_for_a_running_stream(home):
     for _ in range(5):
         daemon.step("p")
     assert agent("s")["status"] == "stopped" and agent("s")["turns"] == 1
+    a = agent("s")                                                    # a stop is no failure: no count, no retry wait
+    assert not a.get("fails") and a.get("not_before", 0) <= store.now() and a["inbox"][0]["text"] == "Begin."
+    metas = [store.read_json(f) for f in daemon.turn_dir("p").glob("*-s.json")]
+    assert [m["status"] for m in metas] == ["stopped"] and not list(daemon.turn_dir("p").glob("*.stop"))
 
 
 def test_agent_cannot_act_as_the_user_by_clearing_its_name(home):

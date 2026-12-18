@@ -272,6 +272,7 @@ def cmd_stream(a):
         if a.op == "stop":
             for m in daemon.running_turns(name):
                 if m["who"] == a.name:
+                    (daemon.turn_dir(name) / f"{m['id']}.stop").touch()      # the daemon reads it: stopped, not failed
                     daemon.kill_turn(m)
         print(f"{a.name}: {a.op} done")
     elif a.op == "set":

@@ -107,7 +107,7 @@ def full(name: str | None, days: float = 1) -> str:
     table("By kind", by(lambda r: r.get("kind", "?")))
     table("By model", by(lambda r: f"{r.get('engine')}:{r.get('model') or 'default'}:{r.get('effort') or '-'}"))
     cold = [r for r in led if r.get("cold")]
-    failed = [r for r in led if not r.get("ok")]
+    failed = [r for r in led if not r.get("ok") and not r.get("stopped")]
     tok = {k: sum(r.get(k) or 0 for r in led) for k in ("in", "out", "cache_read", "cache_write")}
     out.append(f"- Tokens: output {tok['out'] / 1e6:.2f}M, context re-read from cache {tok['cache_read'] / 1e6:.1f}M, "
                f"context written to cache {tok['cache_write'] / 1e6:.2f}M, uncached input {tok['in'] / 1e6:.2f}M. "

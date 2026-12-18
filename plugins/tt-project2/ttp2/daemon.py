@@ -201,26 +201,33 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
         r["usd"] = 0.0                        # hosted on our own machines, or a CLI that reports no dollars
     elif not r["billed"]:                     # it ended without printing its bill: count an estimate
         r["usd"], est = budget.estimate(meta.get("model"), secs), True
+    by_hand = not r["ok"] and (d / f"{tid}.stop").exists()     # `ttp2 stream stop` ended it: no failure
+    if by_hand:
+        r["error"] = "stopped by `ttp2 stream stop`"
     budget.record({"project": name, "who": who, "role": meta["role"], "kind": meta["kind"], "engine": meta["engine"],
                    "model": meta.get("model"), "effort": meta.get("effort"), "usd": r["usd"], "in": r["in"],
                    "out": r["out"], "cache_read": r["cache_read"], "cache_write": r["cache_write"],
                    "calls": r["calls"], "secs": round(secs), "ok": r["ok"], "cold": meta.get("cold", False),
-                   "turn": tid, **({"est": True} if est else {})})
-    meta.update(status="ok" if r["ok"] else "failed", ended=store.now(), usd=r["usd"], error=r["error"],
-                result=r["result"][-6000:])
+                   "turn": tid, **({"est": True} if est else {}), **({"stopped": True} if by_hand else {})})
+    meta.update(status="ok" if r["ok"] else "stopped" if by_hand else "failed", ended=store.now(), usd=r["usd"],
+                error=r["error"], result=r["result"][-6000:])
     store.write_json(d / f"{tid}.json", meta)
-    for ext in ("prompt", "exit") + (("out", "err") if r["ok"] else ()):
+    for ext in ("prompt", "exit", "stop") + (("out", "err") if r["ok"] else ()):
         try:
             os.unlink(d / f"{tid}.{ext}")
         except OSError:
             pass
-    log(f"{name}/{who}: turn {tid} {'ok' if r['ok'] else 'FAILED'} in {secs / 60:.1f} min, ${r['usd']:.2f}"
-        + ("" if r["ok"] else f": {r['error'][:200]}"))
+    log(f"{name}/{who}: turn {tid} {'ok' if r['ok'] else 'stopped' if by_hand else 'FAILED'} in {secs / 60:.1f} min, "
+        f"${r['usd']:.2f}" + ("" if r["ok"] else f": {r['error'][:200]}"))
     with store.agent(name, who) as a:
         stopped = a["status"] == "stopped"
         a.update(turn=None, last_end=store.now(), usd=round(a.get("usd", 0) + r["usd"], 4),
                  turns=a.get("turns", 0) + 1)
-        (after_ok if r["ok"] else after_limit if r["limit"] else after_fail)(name, cfg, a, r, meta)
+        if by_hand:                           # nothing is counted against it; what it was told is read again
+            a["inbox"][:0] = [m for m in meta.get("messages", []) if not m.get("event")]
+            a.update(status="idle", started=a.get("started") or bool(meta.get("first") and (r["usd"] > 0 or r["session"])))
+        else:
+            (after_ok if r["ok"] else after_limit if r["limit"] else after_fail)(name, cfg, a, r, meta)
         if stopped:
             a["status"] = "stopped"           # a stream the coordinator stopped stays stopped
 
