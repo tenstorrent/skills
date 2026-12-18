@@ -152,10 +152,10 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
                 return {"code": 2, "err": "ttp2 relay: a forced push needs the commit this machine last saw on the "
                                           "remote branch; run `git fetch` there first\n"}
             force = [f"--force-with-lease=refs/heads/{branch}:{req['expect']}"]
-        repo = store.home() / "relay-git" / hashlib.sha1(url.encode()).hexdigest()[:16]
+        name = re.sub(r"^(https://github\.com/|git@github\.com:)|\.git$", "", url).lower()    # one copy per repository,
+        repo = store.home() / "relay-git" / hashlib.sha1(name.encode()).hexdigest()[:16]      # however its URL is spelt
         with _push_lock:                            # pushes share these copies: one at a time
-            if not repo.exists():
-                subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)
+            subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)            # harmless when it exists
             for junk in (repo / "objects" / "pack").glob("tmp_pack_*"):    # left by a fetch that timed out
                 if store.now() - junk.stat().st_mtime > 900:
                     junk.unlink(missing_ok=True)

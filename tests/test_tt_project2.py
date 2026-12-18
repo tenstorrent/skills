@@ -783,6 +783,10 @@ def test_relayed_push_takes_history_from_github_not_from_the_box(home, tmp_path,
     res = relay.serve_one("h", {**req, "branch": "fresh", "bases": ["work"]}, "")   # the box names what it builds on
     assert res["code"] == 0, res
     assert git(hub, "rev-parse", "fresh") == tip
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{hub}.insteadOf")                  # the same repository by ssh:
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "git@github.com:O/r.git")              # no second copy of its history
+    assert relay.serve_one("h", {**req, "url": "git@github.com:O/r.git", "branch": "fresh"}, "")["code"] == 0
+    assert len(list((tmp_path / "home" / "relay-git").iterdir())) == 1
 
 
 def test_prompts_stay_small():
