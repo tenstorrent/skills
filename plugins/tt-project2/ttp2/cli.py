@@ -500,9 +500,20 @@ def cmd_push(a):
 # ---------------------------------------------------------------- install, daemon, remote
 
 def remote(host: str, argv: list[str]) -> int:
-    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host,
-           "$HOME/.tt-project2/bin/ttp2 " + shlex.join(argv)]
-    return subprocess.call(cmd)
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30",
+           "-o", "ServerAliveCountMax=4", host, "$HOME/.tt-project2/bin/ttp2 " + shlex.join(argv)]
+    if argv[0] != "listen":
+        return subprocess.call(cmd)
+    # A listener waits for hours, so a dropped connection must not end it. Its place is kept on the
+    # far side, so it goes on from where it was.
+    wait = 5
+    while True:
+        r = subprocess.call(cmd)
+        if r != 255:
+            return r
+        print(f"ttp2: lost the connection to {host}; trying again in {wait} s", file=sys.stderr, flush=True)
+        time.sleep(wait)
+        wait = min(wait * 2, 300)
 
 
 def cmd_install(a):

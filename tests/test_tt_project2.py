@@ -754,6 +754,21 @@ def test_held_machine_is_refused_without_a_model(home):
     assert run_cli("hold", "rm", "box-7", "box-7.lab").returncode == 0 and not hold.holds()
 
 
+def test_listener_on_another_machine_outlives_a_dropped_connection(home, monkeypatch):
+    tools = home / "tools"
+    tools.mkdir()
+    (tools / "ssh").write_text(f'#!/bin/sh\nn=$(cat {tools}/n 2>/dev/null || echo 0); echo $((n+1)) > {tools}/n\n'
+                               '[ "$n" = 0 ] && exit 255\necho "MSG $*"; exit 3\n')
+    (tools / "ssh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    assert cli.remote("far", ["listen", "p", "--once"]) == 3          # the drop was retried, a real end is passed on
+    assert (tools / "n").read_text().strip() == "2"
+    (tools / "n").unlink()
+    assert cli.remote("far", ["status", "p"]) == 255                  # anything else fails at once
+    assert (tools / "n").read_text().strip() == "1"
+
+
 def test_install_from_source_and_never_from_the_installed_copy(home, monkeypatch):
     monkeypatch.setenv("HOME", str(home))                       # the PATH link goes to a scratch ~/.local/bin
     assert run_cli("install").returncode == 0
