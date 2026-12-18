@@ -435,6 +435,40 @@ def test_message_behind_a_long_turn_says_so_and_coordinator_hears_once(home):
     spin(lambda: any("hello" in m.get("text", "") for t in daemon.running_turns("p") for m in t["messages"]))
 
 
+def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home, monkeypatch):
+    monkeypatch.setattr(bridge, "limited", {})
+    new_project(home)
+    for s in "abc":
+        run_cli("stream", "new", s, "goal\nSLEEP: 30", "--engine", "tt", "--model", "zai-org/GLM-5.3", who="coordinator")
+    tt = lambda: [m for m in daemon.running_turns("p") if m["engine"] == "tt"]
+    spin(lambda: len(tt()) == 2)
+    for _ in range(3):
+        daemon.step("p")
+    held = [s for s in "abc" if agent(s)["status"] != "running"]
+    assert len(tt()) == 2 and len(held) == 1 and "held: 2 tt turns run on this machine, at most 2" in run_cli(
+        "stream", "-p", "p", "ls").stdout
+    # TT Cloud answers 429: the bridge holds the model to the hour's end and refuses further calls itself
+    calls = []
+    monkeypatch.setattr(bridge, "call_upstream", lambda body, t: calls.append(1) or (429, {"error": "quota"}))
+    d = bridge.start({})
+    req = lambda: urllib.request.Request(f"http://127.0.0.1:{d['bridge_port']}/v1/messages", headers={
+        "authorization": f"Bearer {d['bridge_token']}"}, data=json.dumps({"model": "zai-org/GLM-5.3", "max_tokens": 5,
+                                                                          "messages": []}).encode())
+    for code in (429, 400):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req(), timeout=10)
+        assert e.value.code == code
+    assert len(calls) == 1 and bridge.held_until("zai-org/GLM-5.3") == (store.now() // 3600 + 1) * 3600
+    victim = tt()[0]
+    os.killpg(victim["pid"], signal.SIGKILL)               # its turn fails under the quota: not counted as a try
+    spin(lambda: agent(victim["who"])["status"] != "running")
+    for _ in range(3):
+        daemon.step("p")
+    a = agent(victim["who"])
+    assert not a.get("fails") and a["inbox"][0]["text"] == "Begin." and "hourly quota (429)" in a["held"]
+    assert len(tt()) == 1 and all("hourly quota" in agent(s)["held"] for s in held)
+
+
 def test_agent_cannot_act_as_the_user_by_clearing_its_name(home):
     new_project(home)
     store.write_json(budget.path(), {"daily_usd": 50})

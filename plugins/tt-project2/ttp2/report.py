@@ -50,6 +50,8 @@ def header(name: str, cfg: dict) -> str:
             bits.append(f"- {a['state_text'][:140]}")
         bits.append(f"| last turn {store.fmt_age(now - a['last_end'])} ago" if a.get("last_end") else "| no turn yet")
         bits.append(f"| today {len(mine)} turns ${sum(r.get('usd') or 0 for r in mine):.2f}")
+        if a.get("held") and a["status"] == "idle":
+            bits.append(f"| {a['held']}")
         if a.get("wait"):
             w = a["wait"]
             bits.append(f"| wakes on: {w['note'][:80]} (by {store.clock(w['deadline'])})")

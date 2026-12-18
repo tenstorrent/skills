@@ -25,18 +25,19 @@ from pathlib import Path
 from . import route, store
 
 _slots: dict = {}
+limited: dict = {}      # model -> end of the hour in which TT Cloud answered 429: no calls, no new turns till then
+
+
+def held_until(model: str | None) -> float:
+    return limited.get(model or route.load()["tt"]["default"], 0)
 
 
 def upstream_key(tt: dict) -> str:
-    if os.environ.get("TTP2_TT_KEY"):
-        return os.environ["TTP2_TT_KEY"]
-    own = (store.read_json(store.home() / "secrets.json", {}) or {}).get(tt.get("secret") or "")
-    if own:
-        return own
     node = (store.read_json(Path(tt["key_file"]).expanduser(), {}) if tt.get("key_file") else {}) or {}
     for k in tt.get("key_path", []):
         node = node.get(k, {}) if isinstance(node, dict) else {}
-    return node if isinstance(node, str) else ""
+    return (os.environ.get("TTP2_TT_KEY") or (store.read_json(store.home() / "secrets.json", {}) or {}).get(tt.get("secret") or "")
+            or (node if isinstance(node, str) else ""))
 
 
 def _text(content) -> str:
@@ -120,9 +121,8 @@ def to_anthropic(resp: dict, model: str) -> dict:
         content.append({"type": "text", "text": ""})
     u = resp.get("usage") or {}
     cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
-    stop = {"tool_calls": "tool_use", "length": "max_tokens"}.get(choice.get("finish_reason"), "end_turn")
-    if any(b["type"] == "tool_use" for b in content):
-        stop = "tool_use"
+    stop = "tool_use" if any(b["type"] == "tool_use" for b in content) else \
+        {"tool_calls": "tool_use", "length": "max_tokens"}.get(choice.get("finish_reason"), "end_turn")
     return {"id": f"msg_{uuid.uuid4().hex[:24]}", "type": "message", "role": "assistant", "model": model,
             "content": content, "stop_reason": stop, "stop_sequence": None,
             "usage": {"input_tokens": max(0, (u.get("prompt_tokens") or 0) - cached),
@@ -137,22 +137,15 @@ def sse_events(message: dict):
     yield "message_start", {"type": "message_start", "message": start}
     for i, b in enumerate(message["content"]):
         if b["type"] == "thinking":
-            yield "content_block_start", {"type": "content_block_start", "index": i,
-                                          "content_block": {"type": "thinking", "thinking": "", "signature": ""}}
-            yield "content_block_delta", {"type": "content_block_delta", "index": i,
-                                          "delta": {"type": "thinking_delta", "thinking": b["thinking"]}}
-            yield "content_block_delta", {"type": "content_block_delta", "index": i,
-                                          "delta": {"type": "signature_delta", "signature": b["signature"]}}
+            first, deltas = {**b, "thinking": "", "signature": ""}, [{"type": "thinking_delta", "thinking": b["thinking"]},
+                                                                      {"type": "signature_delta", "signature": b["signature"]}]
         elif b["type"] == "text":
-            yield "content_block_start", {"type": "content_block_start", "index": i,
-                                          "content_block": {"type": "text", "text": ""}}
-            yield "content_block_delta", {"type": "content_block_delta", "index": i,
-                                          "delta": {"type": "text_delta", "text": b["text"]}}
+            first, deltas = {**b, "text": ""}, [{"type": "text_delta", "text": b["text"]}]
         else:
-            yield "content_block_start", {"type": "content_block_start", "index": i,
-                                          "content_block": {"type": "tool_use", "id": b["id"], "name": b["name"], "input": {}}}
-            yield "content_block_delta", {"type": "content_block_delta", "index": i,
-                                          "delta": {"type": "input_json_delta", "partial_json": json.dumps(b["input"])}}
+            first, deltas = {**b, "input": {}}, [{"type": "input_json_delta", "partial_json": json.dumps(b["input"])}]
+        yield "content_block_start", {"type": "content_block_start", "index": i, "content_block": first}
+        for delta in deltas:
+            yield "content_block_delta", {"type": "content_block_delta", "index": i, "delta": delta}
         yield "content_block_stop", {"type": "content_block_stop", "index": i}
     yield "message_delta", {"type": "message_delta",
                             "delta": {"stop_reason": message["stop_reason"], "stop_sequence": None},
@@ -168,8 +161,7 @@ def call_upstream(body: dict, tt: dict, timeout: float = 1800) -> tuple[int, dic
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
-        raw = e.read().decode(errors="replace")[:800]
-        return e.code, {"error": raw}
+        return e.code, {"error": e.read().decode(errors="replace")[:800]}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
         return 599, {"error": f"{type(e).__name__}: {e}"}
 
@@ -208,6 +200,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._error(404, "not_found_error", self.path)
         tt = route.load()["tt"]
         body = to_openai(req, tt)
+        if store.now() < limited.get(body["model"], 0):     # not retryable: the turn ends and waits for the hour
+            return self._error(400, "invalid_request_error", f"{body['model']} is at TT Cloud's hourly quota until "
+                               f"{store.clock(limited[body['model']])}; ttp2 starts the turn again then")
         slot = _slots.setdefault(body["model"], threading.BoundedSemaphore(int(tt.get("max_inflight", 7))))
         box: dict = {}
 
@@ -229,6 +224,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if stream and t.is_alive():
                     self._send("ping", {"type": "ping"})
             status, resp = box.get("status", 599), box.get("resp", {"error": "no answer"})
+            if status == 429:
+                limited[body["model"]] = (store.now() // 3600 + 1) * 3600
             if status != 200:
                 kind = "rate_limit_error" if status == 429 else "overloaded_error" if status >= 500 else "api_error"
                 text = f"TT Cloud answered {status}: {resp.get('error')}"

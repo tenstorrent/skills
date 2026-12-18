@@ -19,13 +19,14 @@ import tempfile
 import time
 import traceback
 
-from . import budget, engine, prwatch, relay, report, route, store
+from . import budget, bridge, engine, prwatch, relay, report, route, store
 
 TICK_S = 2.0
 STATE_RE = re.compile(r"^\**STATE:\**\s*(working|waiting|done|blocked)\b[\s:.\-–—]*(.*)$", re.I | re.M)
 DEFAULTS = {
     "debounce_s": 45,            # routine events wait this long so one coordinator turn reads several
     "turn_timeout_s": {"coordinator": 1800, "stream": 14400},
+    "tt_turns_max": 2,           # TT Cloud's hourly quota is the whole company's: hosted turns at once, machine-wide
     "ask_minutes": 30,
     "auto_continue_max": 8,      # "STATE: working" turns in a row before the coordinator hears of it
     "dangling_wait_min": 30,     # a "waiting" stream with nothing set to wake it is woken after this
@@ -95,14 +96,27 @@ def inside_turn() -> bool:
     return False
 
 
-def all_running() -> int:
-    return sum(1 for n in store.projects() if (store.pdir(n) / "project.json").exists()
-               for m in running_turns(n) if m["who"] != "coordinator")
+def machine_turns() -> list[dict]:
+    return [m for n in store.projects() if (store.pdir(n) / "project.json").exists() for m in running_turns(n)]
+
+
+def tt_hold(cfg: dict, a: dict) -> str:
+    """Why a hosted-model (engine tt) turn may not start now; '' if it may."""
+    if a.get("engine") != "tt":
+        return ""
+    until, cap = bridge.held_until(a.get("model")), setting(cfg, "tt_turns_max")
+    n = sum(m["engine"] == "tt" for m in machine_turns())
+    return (f"held: its model hit TT Cloud's hourly quota (429), until {store.clock(until)}" if store.now() < until
+            else f"held: {n} tt turns run on this machine, at most {cap}" if n >= cap else "")
 
 
 def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: list, allow_usd: float) -> None:
     """Record the turn, take its messages, then start it. In that order: a turn that runs is always
     on record, and a message is only taken once its turn is."""
+    with store.agent(name, who) as a:
+        held = a["held"] = tt_hold(cfg, a)    # `ttp2 stream ls` says why it waits
+    if held:
+        return
     bud, d = budget.load(), turn_dir(name)
     with store.agent(name, who) as a:
         role = a["role"]
@@ -170,11 +184,8 @@ def reap(name: str, cfg: dict) -> None:
         tid = meta["id"]
         exit_file = d / f"{tid}.exit"
         if exit_file.exists():
-            try:
-                code = int(exit_file.read_text().strip() or 1)
-            except ValueError:
-                code = 1
-            finish(name, cfg, meta, code, "")
+            code = exit_file.read_text().strip()
+            finish(name, cfg, meta, int(code) if code.lstrip("-").isdigit() else 1, "")
         elif store.now() - meta["started"] > meta["timeout"]:
             kill_turn(meta)
             finish(name, cfg, meta, 124, f"stopped after {meta['timeout'] // 60} min, the turn's time limit")
@@ -199,10 +210,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     _procs.pop(tid, None)
 
     def text(ext):
-        try:
-            return (d / f"{tid}.{ext}").read_text(errors="replace")
-        except OSError:
-            return ""
+        return (d / f"{tid}.{ext}").read_text(errors="replace") if (d / f"{tid}.{ext}").exists() else ""
     r = engine.parse(meta["engine"], text("out"), text("err"), code)
     secs = store.now() - meta["started"]
     est = False
@@ -219,6 +227,8 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     else:
         r["usd"], bill = turn_cost(bill, sid, r["usd"])
     by_hand = not r["ok"] and (d / f"{tid}.stop").exists()     # `ttp2 stream stop` ended it: no failure
+    # nor, for a stream, is TT Cloud's hourly quota running out under it: it starts again in the next hour
+    quota = not r["ok"] and meta["engine"] == "tt" and meta["role"] == "stream" and store.now() < bridge.held_until(meta.get("model"))
     if by_hand:
         r["error"] = "stopped by `ttp2 stream stop`"
     budget.record({"project": name, "who": who, "role": meta["role"], "kind": meta["kind"], "engine": meta["engine"],
@@ -237,7 +247,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
         stopped = a["status"] == "stopped"
         a.update(turn=None, last_end=store.now(), usd=round(a.get("usd", 0) + r["usd"], 4),
                  turns=a.get("turns", 0) + 1, bill=bill)
-        if by_hand:                           # nothing is counted against it; what it was told is read again
+        if by_hand or quota:                  # nothing is counted against it; what it was told is read again
             a["inbox"][:0] = [m for m in meta.get("messages", []) if not m.get("event")]
             a.update(status="idle", started=a.get("started") or bool(meta.get("first") and (r["usd"] > 0 or r["session"])))
         else:
@@ -522,7 +532,7 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
 def stream_turn(name: str, cfg: dict, a: dict) -> None:
     if not a.get("inbox") or store.now() < a.get("not_before", 0) or a["status"] == "stopped":
         return
-    if all_running() >= budget.load()["max_parallel"]:
+    if sum(m["who"] != "coordinator" for m in machine_turns()) >= budget.load()["max_parallel"]:
         return
     kind = a.get("kind", "work")
     from_user = any(m.get("from") == "user" for m in a["inbox"])
@@ -643,7 +653,6 @@ def run() -> None:
     except OSError:
         raise SystemExit("ttp2: a daemon is already running on this machine")
     d = store.read_json(home / "daemon.json", {}) or {}
-    from . import bridge
     d.update(pid=os.getpid(), started=store.now(), lib=str(store.LIB), **bridge.start(d))
     store.write_json(home / "daemon.json", d)
     log(f"daemon up, pid {os.getpid()}, lib {store.LIB}")

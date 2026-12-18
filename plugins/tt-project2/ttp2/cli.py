@@ -29,13 +29,9 @@ def die(msg: str):
 
 
 def resolve(name: str | None) -> str:
-    if name:
-        return name
-    if ENV_PROJECT:
-        return ENV_PROJECT
-    local = [n for n in store.projects()]
-    if len(local) == 1:
-        return local[0]
+    local = list(store.projects())
+    if name or ENV_PROJECT or len(local) == 1:
+        return name or ENV_PROJECT or local[0]
     die("which project? " + (", ".join(local) if local else "none yet: ttp2 new <name> --root <dir>"))
 
 
@@ -51,12 +47,9 @@ def text_arg(words: list[str]) -> str:
 def linkify(text: str, links: dict) -> str:
     """Turn bare ticket keys and PR numbers into links, from the project's `links` map."""
     for key, url in (links or {}).items():
-        if key == "PR":
-            pat = r"(?<![\[\w/])PR #?(\d+)\b(?!\]|\w)"
-            text = re.sub(pat, lambda m: f"[PR {m.group(1)}]({url.format(n=m.group(1))})", text)
-        else:
-            pat = rf"(?<![\[\w/-]){re.escape(key)}-(\d+)\b(?!\])"
-            text = re.sub(pat, lambda m: f"[{key}-{m.group(1)}]({url.format(n=m.group(1))})", text)
+        pat = r"(?<![\[\w/])PR #?(\d+)\b(?!\]|\w)" if key == "PR" else rf"(?<![\[\w/-]){re.escape(key)}-(\d+)\b(?!\])"
+        label = "PR " if key == "PR" else f"{key}-"
+        text = re.sub(pat, lambda m: f"[{label}{m.group(1)}]({url.format(n=m.group(1))})", text)
     return text
 
 
@@ -135,8 +128,7 @@ def cmd_pause(a):
 
 def cmd_say(a):
     words = list(a.words)
-    name = ENV_PROJECT or (words.pop(0) if words and words[0] in store.projects() else None)
-    name = resolve(name)
+    name = resolve(ENV_PROJECT or (words.pop(0) if words and words[0] in store.projects() else None))
     cfg = store.project(name)
     text = text_arg(words)
     if WHO:                                             # an agent speaks to the user
