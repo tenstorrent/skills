@@ -227,7 +227,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
 
 def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     who, result = a["name"], r["result"].strip()
-    a.update(started=True, fails=0, not_before=0, last_result=result[-6000:])
+    a.update(started=True, fails=0, limits=0, not_before=0, last_result=result[-6000:])
     if meta["engine"] == "codex" and r["session"]:
         a["session"] = r["session"]
     if a["role"] == "coordinator":
@@ -289,8 +289,14 @@ def after_limit(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     a.update(started=True, fails=0, last_result=(r["result"] or a.get("last_result", ""))[-6000:])
     text = f"{who}'s turn was stopped at its limit after ${r['usd']:.2f} ({r['error'][:100]})."
     if a["role"] == "coordinator":
+        n = a["limits"] = a.get("limits", 0) + 1
         a["status"] = "idle"
-        store.chat(name, "ttp2", "notice", text + " It goes on at the next event, with its context intact.")
+        if n <= 2:      # nobody above the coordinator can tell it to go on: wake it twice by itself, then wait
+            a["not_before"] = store.now() + (600 if n == 1 else 3600)
+            store.event(name, "limit", text + " Go on from where you stopped, in smaller steps: give long "
+                        "reading and long work to a stream.")
+        store.chat(name, "ttp2", "notice", text + (" It goes on by itself after a pause." if n <= 2 else
+                                                   " It goes on at the next event, with its context intact."))
     else:
         a["status"] = "blocked"
         store.event(name, "stream_spinning", text + f" Look at what it is doing (ttp2 stream log {who}) and tell it "
@@ -461,7 +467,8 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
     events = [e for e in store.rows(store.pdir(name) / "events.jsonl") if e["id"] > a.get("cursor", 0)]
     pending = events + [{"id": None, "kind": "message", "text": m["text"], "ts": m["ts"], "sender": m["from"]}
                         for m in a.get("inbox", [])]
-    if not pending or store.now() < a.get("not_before", 0):
+    fresh = any(e["kind"] == "user" and e["ts"] > a.get("last_end", 0) for e in pending)
+    if not pending or (store.now() < a.get("not_before", 0) and not fresh):   # a new word from the user ends a pause
         return
     urgent = any(e.get("urgent") or e["kind"] == "user" for e in pending)
     if not urgent and store.now() - min(e["ts"] for e in pending) < setting(cfg, "debounce_s"):

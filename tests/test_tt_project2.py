@@ -305,6 +305,31 @@ def test_turn_that_hits_its_spend_limit_is_not_retried(home):
                for e in store.rows(store.pdir("p") / "events.jsonl"))
 
 
+def test_coordinator_stopped_at_its_limit_goes_on_by_itself_twice(home):
+    new_project(home, goal="plan\nHIT_LIMIT")
+    for n in (1, 2, 3):
+        spin(lambda: agent("coordinator")["turns"] == n and agent("coordinator")["status"] == "idle")
+        a = agent("coordinator")
+        assert a["limits"] == n and (a["not_before"] > store.now() + 500) == (n <= 2)
+        if n < 3:
+            daemon.step("p")
+            assert agent("coordinator")["status"] == "idle"             # it waits out its pause first
+            (store.home() / "fake-reply").write_text("x")
+            with store.agent("p", "coordinator") as b:
+                b["not_before"] = 0                                     # the pause is over
+            store.event("p", "note", "HIT_LIMIT")                       # and the next turn stops at its limit too
+    assert "goes on at the next event" in chat_texts()[-1]
+    for _ in range(5):
+        daemon.step("p")
+        time.sleep(0.1)
+    assert agent("coordinator")["turns"] == 3                           # after two tries nothing wakes it by itself
+    run_cli("say", "p", "go on")
+    with store.agent("p", "coordinator") as b:
+        b["not_before"] = store.now() + 900
+    spin(lambda: agent("coordinator")["turns"] == 4)                    # the user never waits out a pause
+    assert agent("coordinator")["limits"] == 0
+
+
 def test_first_turn_that_fails_after_it_made_its_session_resumes_it(home):
     new_project(home)
     run_cli("stream", "new", "s", "goal\nHIT_LIMIT", who="coordinator")     # the goal is in the first prompt only
