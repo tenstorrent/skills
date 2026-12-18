@@ -19,8 +19,8 @@ def build_command(
     runner_args: list[str],
 ) -> list[str]:
     prompts = [PROMPTS / name for name in vision_prompt_plan(contract)]
-    return stage_command(contract_path, contract, repo, runner_args, prompts)
+    return stage_command(contract_path, contract, repo, runner_args, prompts, workflow="cv")
 
 
 if __name__ == "__main__":
-    raise SystemExit(run_workflow("Plan and run CV bring-up goals.", PROMPTS, vision_prompt_plan))
+    raise SystemExit(run_workflow("Plan and run CV bring-up goals.", PROMPTS, vision_prompt_plan, workflow="cv"))

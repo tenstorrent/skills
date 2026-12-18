@@ -26,6 +26,8 @@ def stage_command(
     repo: pathlib.Path,
     runner_args: list[str],
     prompts: list[pathlib.Path],
+    *,
+    workflow: str,
 ) -> list[str]:
     for path in prompts:
         if not path.is_file():
@@ -45,13 +47,15 @@ def stage_command(
     command = [sys.executable, str(ROOT / "scripts" / "multigoal"), *map(str, prompts), "--repo", str(repo)]
     for key, value in replacements.items():
         command.extend(["--replace", f"{key}={value}"])
-    return [*command, *runner_args, "--bringup-contract", str(contract_path)]
+    return [*command, *runner_args, "--bringup-workflow", workflow, "--bringup-contract", str(contract_path)]
 
 
 def run_workflow(
     description: str,
     prompt_root: pathlib.Path,
     plan: Callable[[dict[str, Any]], list[str]],
+    *,
+    workflow: str,
 ) -> int:
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--contract", required=True, type=pathlib.Path)
@@ -66,7 +70,9 @@ def run_workflow(
     try:
         contract = load_contract(contract_path)
         names = plan(contract)
-        command = stage_command(contract_path, contract, repo, runner_args, [prompt_root / name for name in names])
+        command = stage_command(
+            contract_path, contract, repo, runner_args, [prompt_root / name for name in names], workflow=workflow
+        )
         if args.print_plan:
             validate_reference_checkout(contract, repo)
             validate_weight_identity(contract, repo)

@@ -67,7 +67,7 @@ def test_incomplete_dependency_is_rejected(installed):
 def test_clean_package_runs_all_goals_without_codex_or_old_framework(installed):
     plugin, target, env = installed
     prompts = sorted((plugin / 'prompts/model_bringup_text').glob('*.txt'))
-    result = run(sys.executable, str(plugin / 'scripts/multigoal'), *map(str, prompts),
+    result = run(sys.executable, str(plugin / 'scripts/text_multigoal.py'),
                  '--replace', 'HF_MODEL=org/model', '--replace', 'MODEL_DIR=models/autoports/org_model',
                  '--dry-run', cwd=target, env=env)
     assert result.returncode == 0, result.stderr
