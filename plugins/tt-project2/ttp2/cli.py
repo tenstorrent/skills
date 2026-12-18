@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from . import budget, daemon, engine, relay, report, route, store
+from . import budget, daemon, engine, hold, relay, report, route, store
 
 WHO = os.environ.get("TTP2_WHO", "")          # set inside a turn: "coordinator" or a stream's name
 ENV_PROJECT = os.environ.get("TTP2_PROJECT", "")
@@ -392,6 +392,28 @@ def cmd_bench(a):
           f"{'valid' if r['valid'] else 'NOT VALID, it is not used for routing'} ({why})")
 
 
+def cmd_hold(a):
+    """Machines nobody of ours touches: lent out, reserved or someone else's."""
+    with store.locked(hold.path()):
+        h = store.read_json(hold.path(), {}) or {}
+        if a.op == "add":
+            if not a.names or not a.why:
+                die('usage: ttp2 hold add <every name the machine goes by>... --why "<who has it, until when>"')
+            for n in a.names:
+                h[n.lower()] = {"why": a.why.rstrip("."), "since": store.now(), "by": WHO or "user"}
+        elif a.op == "rm":
+            if WHO:
+                die("only the user takes a machine off hold")
+            for n in a.names:
+                h.pop(n.lower(), None)
+        if a.op != "ls":
+            store.write_json(hold.path(), h)
+    for n, v in sorted(h.items()):
+        print(f"{n}: {v['why']} (since {store.clock(v['since'], '%m-%d')}, by {v['by']})")
+    if not h:
+        print("no machine is on hold")
+
+
 def cmd_lock(a):
     """Hold a named resource (a box, a device) while a command runs; others wait their turn."""
     d = store.home() / "locks"
@@ -566,7 +588,7 @@ def cmd_daemon(a):
 
 def forward_if_remote(argv: list[str]) -> None:
     """A command about a project that lives on another machine runs there, with the same words."""
-    if WHO or not argv or argv[0] in ("new", "connect", "ls", "install", "daemon", "gh-spool", "budget", "lock", "push", "secret"):
+    if WHO or not argv or argv[0] in ("new", "connect", "ls", "install", "daemon", "gh-spool", "budget", "lock", "hold", "push", "secret"):
         return
     reg = store.projects()
     for word in argv[1:4]:
@@ -657,6 +679,8 @@ def main(argv: list[str] | None = None) -> None:
     s = add("lock", cmd_lock, "hold a shared resource while a command runs")
     s.add_argument("--wait", type=int, default=3600); s.add_argument("--probe", action="store_true", help="exit 0 free, 75 held")
     s.add_argument("resource"); s.add_argument("command", nargs=argparse.REMAINDER)
+    s = add("hold", cmd_hold, "machines nobody of ours touches: add <names> --why, ls, rm (the user only)")
+    s.add_argument("op", choices=["add", "rm", "ls"]); s.add_argument("names", nargs="*"); s.add_argument("--why")
     s = add("secret", cmd_secret, "secrets: set (typed by the user), ls, run <name>=<ENV_VAR> -- <command>")
     s.add_argument("op", choices=["set", "ls", "run"]); s.add_argument("rest", nargs=argparse.REMAINDER)
     s = add("push", cmd_push, "git push, through the workstation when this machine has no GitHub login")

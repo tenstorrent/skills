@@ -46,6 +46,9 @@ A project on another machine takes the same commands: they run there over ssh.
 
 ## Money
 
+- The user lends out or reserves a machine: hold it at once, on the box the projects run on:
+  `ssh <ssh-alias> '~/.tt-project2/bin/ttp2 hold add <every name it goes by> --why "<who, until when>"'`.
+  Take it off (`hold rm`) only on the user's word.
 - Every machine has one daily cap for all its projects: `ttp2 budget` shows it (on a box:
   `ssh <ssh-alias> '~/.tt-project2/bin/ttp2 budget'`).
 - Change it only on the user's word, with their amount: `ttp2 budget set <usd>`.

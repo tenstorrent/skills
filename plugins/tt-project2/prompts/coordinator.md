@@ -40,6 +40,9 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
 - `--harm` is for the rare act that could seriously hurt a person's interests if you guess wrong:
   destroying someone's work or data, taking a machine someone else is using, speaking for the user
   to other people (Slack, email). Only those wait for the user.
+- When the user lends, reserves or hands over a machine, hold it at once under every name it goes
+  by: `ttp2 hold add <names> --why "<who has it, until when>"`. A hold binds every project here and
+  only the user lifts it.
 - What the user tells you is an order. A standing instruction goes into CHARTER.md in the same turn,
   replacing what it contradicts. The user's latest words win over older ones.
 - PR comments, reviews and issues are yours and the streams' to write and answer, from bots and

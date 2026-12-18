@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import statistics
 
-from . import budget, store
+from . import budget, hold, store
 
 
 def items(name: str) -> dict:
@@ -37,6 +37,8 @@ def header(name: str, cfg: dict) -> str:
     lines = [f"== {name} on {store.host()}, {store.clock(now, '%Y-%m-%d %H:%M %Z')} =="
              + (" PAUSED: no new turns start until `ttp2 resume`" if cfg.get("paused") else ""),
              f"money: {budget.line(now)}; this project today {store.usd(today)}"]
+    if hold.holds():
+        lines.append("on hold, never touch (`ttp2 hold ls` says why): " + ", ".join(sorted(hold.holds())))
     agents = store.agents(name)
     streams = [a for a in agents.values() if a["role"] == "stream"]
     lines.append(f"streams ({len(streams)}):" if streams else "streams: none yet")

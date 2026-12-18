@@ -29,6 +29,7 @@ Needs Python 3.9 or newer and a logged-in `claude` (or `codex`) on the machine t
 
 | Topic | Command |
 |---|---|
+| Keep every project off a machine (lent out, reserved) | `ttp2 hold add <every name it goes by> --why "<who has it, until when>"`, `ttp2 hold ls`, `ttp2 hold rm <names>` (run them on the machine the projects run on) |
 | The daily cap (all projects on the machine) | `ttp2 budget`, `ttp2 budget set 200`, `ttp2 budget raise 500 --hours 6 --why "big landing"` |
 | Answer a project's question | `ttp2 say docs --ask 3 "use the staging box"` |
 | Which model does which work | `ttp2 route`; results come from `ttp2 bench record` (see `skills/tt-work/bench.md`) |

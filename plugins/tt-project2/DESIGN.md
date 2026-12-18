@@ -47,7 +47,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    its rules. One project, started with `--self` on a checkout of this source, also gets every
    project's numbers and what they said about the harness, and must fix the harness's largest
    waste and prune its prompts and code (`prompts/daily-harness.md`).
-8. **Small enough to read.** The runtime is under 2,900 lines and each prompt under 7 KB; tests fail
+8. **Small enough to read.** The runtime is under 3,000 lines and each prompt under 7 KB; tests fail
    when either grows past that.
 
 ## Parts
@@ -62,6 +62,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | PR watcher | `ttp2/prwatch.py` | Polls a PR with `gh` and sends only what changed: new comments, check results, merge |
 | Bridge | `ttp2/bridge.py` | Lets Claude Code drive a Tenstorrent-hosted model: Anthropic Messages in, OpenAI chat completions out. The upstream key stays in the daemon |
 | GitHub | `bin/gh`, `ttp2/ghshim.py`, `ttp2/relay.py` | Adds "[Authored by AI]" to every post. On a machine with no GitHub login, calls are queued and run by the user's workstation, which pulls them |
+| Holds | `bin/ssh`, `bin/scp`, `bin/rsync`, `ttp2/hold.py` | `ttp2 hold add <names> --why ...` keeps every project off a lent or reserved machine: the three commands refuse a held name. Only the user lifts a hold |
 | CLI | `ttp2/cli.py` | The user's chat and the agents use the same commands |
 | Prompts | `prompts/` | Coordinator, stream, the two daily reviews, charter template |
 | Skills | `skills/` | The chat side, Tenstorrent boxes and devices, benchmarks, coding style |
@@ -115,7 +116,9 @@ billed per token.
 - A web app or dashboard. All talk is chat.
 - Prompts built from state files, hand-off documents between runs, memory files next to the session.
 - Per-project budget knobs, provider failover tables, effort pickers.
-- A machine registry and a device queue. The charter lists machines; `ttp2 lock` serialises a shared
+- A machine registry and a device queue. The charter lists machines; `ttp2 hold` keeps every
+  project off a machine that is lent out or reserved (its `ssh`, `scp` and `rsync` refuse the held
+  names; a name that is not listed passes, so hold every name); `ttp2 lock` serialises a shared
   one; a device job runs detached and `ttp2 wait` watches its result file.
 
 A need that comes back with evidence gets the smallest thing that meets it. The daily review is

@@ -59,7 +59,8 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
 - Read the matching skill in the tt-project2 plugin's `skills/` folder before you first use a box, a
   device, Slurm or a broker. CHARTER.md lists the machines you may use and those that are held.
 - Hold a shared box or device while you use it: `ttp2 lock <name> -- <command>`.
-- Never reset, reboot or take a machine that someone else's job is using. Never touch a held machine.
+- Never reset, reboot or take a machine that someone else's job is using.
+- A machine on hold (`ttp2 hold ls`) is not touched at all: no login, copy, job, reset or check.
 - Start long device jobs detached, then `ttp2 wait` on their result file.
 
 ## Chat and the work list
