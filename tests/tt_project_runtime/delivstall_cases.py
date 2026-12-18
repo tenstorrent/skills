@@ -198,3 +198,18 @@ def test_an_owner_asleep_on_a_wait_naming_one_order_leaves_its_other_order_stall
     for h in (1, 2.5, 3):
         check(now + h * 3600)
     assert [e["fingerprint"] for e in stalls()] == [f"obligation:{oid2}:stall:1"]
+
+
+def test_an_owner_asleep_on_a_wait_naming_a_plain_obligation_leaves_its_order_stalled(env, monkeypatch):
+    from ttp import obligations as ob
+    from ttp.db import dump_result
+    p, now, tid, oid, stalls, check = _started_order(env, monkeypatch)
+    check(now + 600)
+    plain = ob.add(p, "the plain table", [tid], now=now)
+    wake = now + 8 * 3600
+    p.db.update_task(tid, status="queued", not_before=wake, blocked_reason="waiting for its table",
+                     result=dump_result({"status": "waiting", "waiting_for": f"obligation {plain}'s table",
+                                         "retry_when": f'test "$(date +%s)" -ge {int(wake)}', "waiting_since": now}))
+    for h in (1, 2.5, 3):
+        check(now + h * 3600)
+    assert [e["fingerprint"] for e in stalls()] == [f"obligation:{oid}:stall:1"]

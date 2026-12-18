@@ -1010,18 +1010,12 @@ def _asleep_until(db, t, now: float, max_s: float, gates: dict) -> tuple[str, fl
     return f"start_when `{when.strip()[:120]}`", None, f"{d.get('why') or ''} {t['blocked_reason'] or ''} {when}"
 
 
-def _dkey(o: dict, tid: str) -> str:
-    """The `delivs` key of owner `tid` for the class of `o`: plain obligations and clocked orders or
-    promises are counted apart, so a promise beside one deliverable does not make two."""
-    return tid + ("p" if o.get("promise") else "")
-
-
 def _covers_o(o: dict, tid: str, delivs: dict[str, list[str]], names) -> bool:
     """Whether one owner's live job or asleep-on wait covers obligation `o`: an owner of exactly one
     open deliverable of its class keeps today's task-wide cover, one of several only a job or wait
     whose own `names` include this deliverable (`ttp detach --for`, or the wait's
     retry_when/waiting_for/why/start_when)."""
-    return len(delivs.get(_dkey(o, tid), ())) <= 1 or o["id"] in names
+    return len(delivs.get(tid, ())) <= 1 or o["id"] in names
 
 
 def _wait_named(cover: dict[str, tuple]) -> dict[str, set[str]]:
@@ -1046,8 +1040,8 @@ def _cover_state(db, obs, now: float, cfg=None, live: dict[str, list[dict]] | No
     delivs: dict[str, list[str]] = {}
     for o in obs:
         for t, own in o["owners"].items():
-            if not own.get("receipt"):   # a part its owner already delivered is no deliverable of it
-                delivs.setdefault(_dkey(o, t), []).append(o["id"])
+            if _accepts(o) and not own.get("receipt"):   # an owner's deliverables: obligations and orders, not
+                delivs.setdefault(t, []).append(o["id"])   # a promise, nor a part it already delivered
     return cover, delivs, _wait_named(cover)
 
 
@@ -1060,7 +1054,7 @@ def _serving(o: dict, late: list[str], delivs: dict[str, list[str]], waits: dict
     for t in late:
         jobs = (live or {}).get(t) or []
         names = set(waits.get(t, ())).union(*(j.get("for") or () for j in jobs))
-        sibs = delivs.get(_dkey(o, t), ())
+        sibs = delivs.get(t, ())
         if len(sibs) > 1 and (jobs or t in waits) and o["id"] not in names:
             out[t] = [k for k in sorted(names) if k in sibs]
     return out
@@ -1579,7 +1573,7 @@ def lines(db, now: float | None = None, where=None, open_only: bool = False) -> 
     now = time.time() if now is None else now
     out = []
     obs = items(db)
-    cover, delivs, waits = _cover_state(db, [o for o in obs if _open(o) and not o.get("promise")], now,
+    cover, delivs, waits = _cover_state(db, [o for o in obs if _open(o) and _accepts(o)], now,
                                         where if isinstance(where, dict) else None)
     for o in obs:
         if open_only and (o["receipt"] or o.get("dropped")):
