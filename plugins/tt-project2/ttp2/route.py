@@ -32,6 +32,9 @@ DEFAULT = {
     # cheapest first; "tt" models cost us nothing per token
     "cost_rank": ["tt", "codex", "claude:haiku", "claude:sonnet", "claude:opus", "claude:fable"],
     "margin": 0.10, "min_n": 10, "origin_min": 0.80, "reference_min": 0.95,
+    # Tokens at which Claude Code compacts a Claude session (at least 100000; 0: the CLI's own rule, which
+    # can be 1M). Every call re-reads the whole context, so cost per call grows with this number.
+    "context": {"coordinator": 150000, "stream": 200000},
     "tt": {
         "base_url": "https://console.tenstorrent.com/v1",
         "secret": "tt-cloud",            # `ttp2 secret set tt-cloud`; or key_file + key_path to read another store
@@ -57,11 +60,13 @@ def load() -> dict:
     return cfg
 
 
-def model_cfg(engine: str, model: str | None) -> dict | None:
+def model_cfg(engine: str, model: str | None, role: str = "stream") -> dict | None:
+    cfg = load()
+    if engine == "claude":
+        return {"context": cfg["context"].get(role, 0)}
     if engine != "tt":
         return None
-    tt = load()["tt"]
-    return tt["models"].get(model or tt["default"], {})
+    return cfg["tt"]["models"].get(model or cfg["tt"]["default"], {})
 
 
 def _rank(cfg: dict, row: dict) -> int:

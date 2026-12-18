@@ -44,9 +44,9 @@ def env_for(project: str, who: str, engine: str, model_cfg: dict | None = None) 
         env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{d.get('bridge_port', 0)}",
                    ANTHROPIC_AUTH_TOKEN=d.get("bridge_token", ""), ANTHROPIC_API_KEY="",
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
-        window = (model_cfg or {}).get("context")
-        if window:
-            env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(int(window))
+    window = (model_cfg or {}).get("context")
+    if window:
+        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(int(window))
     return env
 
 

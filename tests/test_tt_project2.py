@@ -628,6 +628,11 @@ def test_bridge_end_to_end_keeps_the_key_private(monkeypatch):
     env = engine.env_for("p", "s", "tt", {"context": 128000})
     assert "upstream-secret" not in json.dumps(env) and env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "128000"
     assert env["ANTHROPIC_BASE_URL"].endswith(str(d["bridge_port"])) and env["ANTHROPIC_AUTH_TOKEN"] == d["bridge_token"]
+    # a Claude session compacts at a set size too: left alone it can grow to 1M tokens, re-read on every call
+    for role, window in (("coordinator", "150000"), ("stream", "200000")):
+        cfg = route.model_cfg("claude", "opus", role)
+        assert engine.env_for("p", "s", "claude", cfg)["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == window
+    assert route.model_cfg("codex", None) is None
 
 
 def test_report_counts_deliveries(home):

@@ -88,17 +88,20 @@ def full(name: str | None, days: float = 1) -> str:
         agg: dict = {}
         for r in led:
             k = key(r)
-            a = agg.setdefault(k, [0.0, 0, 0.0])
+            a = agg.setdefault(k, [0.0, 0, 0.0, 0, 0])
             a[0] += r.get("usd") or 0
             a[1] += 1
             a[2] += r.get("secs") or 0
+            a[3] += (r.get("cache_read") or 0) + (r.get("cache_write") or 0) + (r.get("in") or 0)
+            a[4] += r.get("calls") or 0
         return sorted(agg.items(), key=lambda x: -x[1][0])
 
     def table(title, rows):
         out.append(f"- {title}: " + "; ".join(
             f"{k} {store.usd(v[0])} ({v[0] / total:.0%}, {v[1]} turns, {v[2] / 3600:.1f} h)" if total else f"{k} {v[1]} turns"
             for k, v in rows[:8]))
-    table("By agent", by(lambda r: (f"{r['project']}/" if name is None else "") + r["who"]))
+    per = by(lambda r: (f"{r['project']}/" if name is None else "") + r["who"])
+    table("By agent", per)
     table("By kind", by(lambda r: r.get("kind", "?")))
     table("By model", by(lambda r: f"{r.get('engine')}:{r.get('model') or 'default'}:{r.get('effort') or '-'}"))
     cold = [r for r in led if r.get("cold")]
@@ -111,6 +114,8 @@ def full(name: str | None, days: float = 1) -> str:
                f"{store.usd(sum(r.get('usd') or 0 for r in cold))}, {sum(r.get('cache_write') or 0 for r in cold) / 1e6:.2f}M "
                f"tokens written to cache (a reload shows as a large write). Failed turns: {len(failed)}, "
                f"{store.usd(sum(r.get('usd') or 0 for r in failed))}.")
+    out.append("- Context per model call (each call re-reads it; `context` in models.json sets where a session compacts): "
+               + "; ".join(f"{k} {v[3] / v[4] / 1000:.0f}k tokens over {v[4]} calls" for k, v in per[:8] if v[4]))
     coord = [r for r in led if r.get("role") == "coordinator"]
     if coord:
         out.append(f"- Coordinator: {len(coord)} turns, {store.usd(sum(r.get('usd') or 0 for r in coord))} "

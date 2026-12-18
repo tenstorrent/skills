@@ -109,7 +109,7 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         tid = f"{int(store.now() * 1000)}-{who}"
         prompt = d / f"{tid}.prompt"
         prompt.write_text(engine.first_prompt(a, body))
-        model_cfg = route.model_cfg(a["engine"], a.get("model"))
+        model_cfg = route.model_cfg(a["engine"], a.get("model"), role)
         max_usd = min(allow_usd, bud["turn_usd"][role])
         line = engine.shell_line(engine.argv_for(a, max_usd, model_cfg), prompt, d / f"{tid}.out",
                                  d / f"{tid}.err", d / f"{tid}.exit")
