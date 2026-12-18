@@ -18,6 +18,23 @@ from check_model_contract import (
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROMPTS = ROOT / "prompts"
+LAUNCHER_OPTIONS = ("--repo", "--bringup-workflow", "--bringup-contract")
+
+
+def reject_launcher_overrides(runner_args: list[str], replacements: dict[str, str]) -> None:
+    # Match the runner's argparse syntax, including --option=value and abbreviations.
+    parser = argparse.ArgumentParser(add_help=False)
+    for option in LAUNCHER_OPTIONS:
+        parser.add_argument(option)
+    parser.add_argument("--replace", action="append", default=[])
+    options, _ = parser.parse_known_args(runner_args)
+    for option in LAUNCHER_OPTIONS:
+        if getattr(options, option[2:].replace("-", "_")) is not None:
+            raise ContractError(f"{option} is set by the launcher and cannot be passed after --")
+    for replacement in options.replace:
+        key, _, _ = replacement.partition("=")
+        if key in replacements:
+            raise ContractError(f"--replace {key} is set by the model contract and cannot be passed after --")
 
 
 def stage_command(
@@ -44,6 +61,7 @@ def stage_command(
     }
     if model["category"] == "vla":
         replacements["ACTION_MODE"] = contract["execution"]["action_mode"]
+    reject_launcher_overrides(runner_args, replacements)
     command = [sys.executable, str(ROOT / "scripts" / "multigoal"), *map(str, prompts), "--repo", str(repo)]
     for key, value in replacements.items():
         command.extend(["--replace", f"{key}={value}"])
