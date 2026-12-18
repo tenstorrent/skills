@@ -35,6 +35,11 @@ SKILL_RE = re.compile(r"\$([A-Za-z0-9][A-Za-z0-9_-]*)")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SHELL_PROFILE_CONFIG = "shell_environment_policy.experimental_use_profile"
 DEFAULT_SHELL_PROFILE_CONFIG = f"{SHELL_PROFILE_CONFIG}=false"
+WORKFLOW_CATEGORIES = {
+    "text": {"text"},
+    "cv": {"vision"},
+    "hybrid": HYBRID_CATEGORIES,
+}
 
 # Stage check scripts exit with: 0 = pass, 1 = advisory failure (recorded,
 # pipeline continues), 2 = critical failure (after remediation attempts are
@@ -246,6 +251,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--repo", type=pathlib.Path, default=pathlib.Path.cwd())
     parser.add_argument("--bringup-contract", type=pathlib.Path,
                         help="Model contract. Defaults to MODEL_DIR/doc/model_contract.json when present.")
+    parser.add_argument("--bringup-workflow", choices=WORKFLOW_CATEGORIES,
+                        help="Workflow selected by the launcher. Any model contract must match it.")
     parser.add_argument("--codex-home", type=pathlib.Path)
     parser.add_argument(
         "--codex-bin",
@@ -1318,9 +1325,15 @@ def main() -> int:
             if recorded and contract_path != pathlib.Path(recorded):
                 raise ContractError("resume requires the originally recorded model contract")
             contract = load_contract(contract_path)
+            category = contract["model"]["category"]
+            if args.bringup_workflow and category not in WORKFLOW_CATEGORIES[args.bringup_workflow]:
+                expected = " or ".join(sorted(WORKFLOW_CATEGORIES[args.bringup_workflow]))
+                raise ContractError(
+                    f"{args.bringup_workflow} workflow requires model.category={expected}; contract declares {category}"
+                )
             if not args.dry_run:
                 verify_run_isolation(contract, repo)
-            if contract["model"]["category"] in {"vision", *HYBRID_CATEGORIES}:
+            if category in {"vision", *HYBRID_CATEGORIES}:
                 validate_reference_checkout(contract, repo)
                 validate_weight_identity(contract, repo)
         except (ContractError, OSError) as exc:

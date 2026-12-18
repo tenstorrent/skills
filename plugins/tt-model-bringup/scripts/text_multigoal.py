@@ -14,7 +14,8 @@ def main() -> int:
         print(f"No text bring-up prompts found in {prompt_dir}", file=sys.stderr)
         return 2
 
-    return subprocess.call([sys.executable, str(scripts / "multigoal"), *map(str, prompts), *sys.argv[1:]])
+    command = [sys.executable, str(scripts / "multigoal"), *map(str, prompts)]
+    return subprocess.call([*command, *sys.argv[1:], "--bringup-workflow", "text"])
 
 
 if __name__ == "__main__":

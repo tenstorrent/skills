@@ -436,6 +436,7 @@ def test_cv_runner_builds_existing_prompt_paths(tmp_path):
     contract_path = tmp_path / "contract.json"
     command = cv_runner.build_command(contract_path, contract, tmp_path, ["--dry-run"])
     assert "--dry-run" in command
+    assert command[command.index("--bringup-workflow") + 1] == "cv"
     assert command[-2:] == ["--bringup-contract", str(contract_path)]
     assert str(PLUGIN / "scripts" / "multigoal") in command
     assert all((PLUGIN / "prompts" / "model_bringup_cv" / name).is_file()
@@ -476,6 +477,30 @@ def test_shared_runner_detects_text_contract_without_explicit_flag(tmp_path, mon
     assert result.returncode == 2, result.stderr
     assert "Model bring-up rejected:" in result.stderr
     assert "isolated" in result.stderr
+
+
+@pytest.mark.parametrize("category,task", [("vision", "classification"), ("multimodal", "vision-language")])
+@pytest.mark.parametrize("explicit_contract", [False, True])
+def test_text_launcher_rejects_wrong_contract_category(tmp_path, monkeypatch, category, task, explicit_contract):
+    contract = valid_contract()
+    contract["model"].update(category=category, task=task)
+    model_dir = contract["paths"]["target_dir"]
+    path = tmp_path / ("explicit.json" if explicit_contract else f"{model_dir}/doc/model_contract.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(contract), encoding="utf-8")
+    monkeypatch.setenv("TT_AUTODEBUG_ROOT", str(ROOT / "plugins/tt-autodebug"))
+    command = [
+        sys.executable, str(SCRIPTS / "text_multigoal.py"), "--repo", str(tmp_path),
+        "--replace", "HF_MODEL=example/model", "--replace", f"MODEL_DIR={model_dir}",
+    ]
+    if explicit_contract:
+        command.extend(["--bringup-contract", str(path)])
+
+    result = subprocess.run(command, capture_output=True, text=True)
+
+    assert result.returncode == 2, result.stderr
+    assert f"text workflow requires model.category=text; contract declares {category}" in result.stderr
+    assert not list(tmp_path.glob("bringup/artifacts/multigoal-runs/*/manifest.txt"))
 
 
 def test_isolated_workspace_rejects_visible_or_historical_port(tmp_path, monkeypatch):
@@ -550,6 +575,32 @@ def pinned_reference_checkout(tmp_path):
     contract["model"]["source_revision"] = revision
     contract["paths"]["reference_root"] = str(reference)
     return reference, contract
+
+
+def test_hybrid_launcher_accepts_multimodal_contract_with_shared_cv_stage(
+    tmp_path, monkeypatch, pinned_reference_checkout
+):
+    _, contract = pinned_reference_checkout
+    contract["model"].update(category="multimodal", task="vision-language")
+    weights = tmp_path / "weights"
+    weights.mkdir()
+    artifact = weights / contract["model"]["weights_file"]
+    artifact.write_bytes(b"weights")
+    contract["paths"]["weights_root"] = str(weights)
+    contract["model"]["weights_digest"] = "sha256:" + hashlib.sha256(artifact.read_bytes()).hexdigest()
+    path = tmp_path / "model_contract.json"
+    path.write_text(json.dumps(contract), encoding="utf-8")
+    monkeypatch.setenv("TT_AUTODEBUG_ROOT", str(ROOT / "plugins/tt-autodebug"))
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS / "hybrid_multigoal.py"), "--repo", str(tmp_path),
+         "--contract", str(path), "--", "--dry-run"],
+        capture_output=True, text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    manifest, = tmp_path.glob("bringup/artifacts/multigoal-runs/*/manifest.txt")
+    assert "/model_bringup_cv/01-reference-contract.txt" in manifest.read_text(encoding="utf-8")
 
 
 def test_reference_checkout_must_match_pinned_commit(tmp_path, pinned_reference_checkout):
