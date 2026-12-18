@@ -496,15 +496,22 @@ def cmd_push(a):
     def git(*args):
         return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
     top, branch = git("rev-parse", "--show-toplevel"), a.branch or git("symbolic-ref", "--short", "-q", "HEAD")
-    url = git("remote", "get-url", a.remote)
+    url = git("remote", "get-url", "--push", a.remote)
     if not top or not url or not branch:
         die(f"not on a branch in a git checkout with a remote named {a.remote}")
     force = ["--force-with-lease"] if a.force else []
     if relay.logged_in(relay.real_gh()) or not url.startswith(("https://github.com/", "git@github.com:")):
         sys.exit(subprocess.call(["git", "push", a.remote, branch, *force]))
     seen = git("rev-parse", "--verify", "-q", f"refs/remotes/{a.remote}/{branch}")   # what a forced push may replace
-    code, out, err = relay.request("push", {"path": top, "branch": branch, "url": url, "force": a.force,
-                                            "expect": seen}, wait_s=900)
+    # remote branches this one builds on: the workstation takes their history from GitHub, not from here
+    merged = git("for-each-ref", "--merged", branch, "--sort=-committerdate", "--count=4",
+                 "--format=%(refname:lstrip=3)", f"refs/remotes/{a.remote}").split()
+    code, out, err = relay.request("push", {"path": top, "branch": branch, "url": url, "force": a.force, "expect": seen,
+                                            "bases": [b for b in merged if b not in ("HEAD", branch)][:3]}, wait_s=900)
+    if code == 75 and "no GitHub relay answered" in err:
+        err = (f"ttp2: the workstation has not finished this push in 15 min. It may still be working on it (the first "
+               f"push of a big repository copies its history once) or be asleep. Do not push again yet. Check with "
+               f"`git ls-remote {a.remote} refs/heads/{branch}`, e.g. ttp2 wait --minutes 20 --note 'push of {branch}'\n")
     sys.stdout.write(out)
     sys.stderr.write(err)
     sys.exit(code)

@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 import signal
+import shutil
 import subprocess
 import sys
 import threading
@@ -742,6 +743,46 @@ def test_github_relay_runs_allowed_calls_only(home):
     subprocess.run(exe + ["put"], input=json.dumps({"id": reqs[0]["id"], **res}), text=True, check=True)
     t.join(20)
     assert got["r"][0] == 0 and got["r"][1].strip() == "pr view 7"
+
+
+def test_relayed_push_takes_history_from_github_not_from_the_box(home, tmp_path, monkeypatch):
+    """The link to a lab box can be slow and a repository's history large: the workstation takes what GitHub
+    already has from GitHub, so only the new commits come from the box. A box copy with no history proves the order:
+    git refuses its branch unless the history is already there."""
+    def git(cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+    hub, seed = tmp_path / "hub.git", tmp_path / "seed"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(hub)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
+    for n in range(3):
+        (seed / "f").write_text(f"{n}\n")
+        git(seed, "add", "f")
+        git(seed, "commit", "-q", "-m", f"c{n}")
+    git(seed, "push", "-q", str(hub), "main:main")
+    (seed / "f").write_text("only on work\n")
+    git(seed, "commit", "-q", "-am", "w")
+    git(seed, "push", "-q", str(hub), "main:work")                  # work is one commit past main
+    box = tmp_path / "box"                              # the lab box: the tip only, then one new commit
+    subprocess.run(["git", "clone", "-q", "--depth", "1", "-b", "work", f"file://{hub}", str(box)], check=True)
+    (box / "f").write_text("new\n")
+    git(box, "commit", "-q", "-am", "new on the box")
+    git(box, "branch", "fresh")
+    tip = git(box, "rev-parse", "HEAD")
+    for k, v in {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": f"url.{hub}.insteadOf",
+                 "GIT_CONFIG_VALUE_0": "https://github.com/o/r", "GIT_CONFIG_KEY_1": "url./.insteadOf",
+                 "GIT_CONFIG_VALUE_1": "h:/"}.items():
+        monkeypatch.setenv(k, v)
+    req = {"kind": "push", "url": "https://github.com/o/r", "path": str(box)}
+    res = relay.serve_one("h", {**req, "branch": "work"}, "")
+    assert res["code"] == 0, res
+    assert git(hub, "rev-parse", "work") == tip
+    shutil.rmtree(tmp_path / "home" / "relay-git")                  # a first push again
+    res = relay.serve_one("h", {**req, "branch": "fresh"}, "")      # not on GitHub yet: no history to take there
+    assert res["code"] != 0 and git(hub, "branch", "--list", "fresh") == ""
+    res = relay.serve_one("h", {**req, "branch": "fresh", "bases": ["work"]}, "")   # the box names what it builds on
+    assert res["code"] == 0, res
+    assert git(hub, "rev-parse", "fresh") == tip
 
 
 def test_prompts_stay_small():

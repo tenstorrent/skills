@@ -153,16 +153,44 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
                                           "remote branch; run `git fetch` there first\n"}
             force = [f"--force-with-lease=refs/heads/{branch}:{req['expect']}"]
         repo = store.home() / "relay-git" / hashlib.sha1(url.encode()).hexdigest()[:16]
-        if not repo.exists():
-            subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)
-        f = subprocess.run(["git", "-C", str(repo), "fetch", "-q", f"{host}:{path}", f"+{branch}:refs/heads/{branch}"],
-                           capture_output=True, text=True, timeout=600)
-        if f.returncode != 0:
-            return {"code": f.returncode, "err": f"fetch from {host} failed: {f.stderr[-500:]}"}
-        p = subprocess.run(["git", "-C", str(repo), "push", *force, url, f"refs/heads/{branch}:refs/heads/{branch}"],
-                           capture_output=True, text=True, timeout=600)
-        return {"code": p.returncode, "out": p.stdout, "err": p.stderr[-2000:]}
+        with _push_lock:                            # pushes share these copies: one at a time
+            if not repo.exists():
+                subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)
+            for junk in (repo / "objects" / "pack").glob("tmp_pack_*"):    # left by a fetch that timed out
+                if store.now() - junk.stat().st_mtime > 900:
+                    junk.unlink(missing_ok=True)
+            # The link to the box can be slow and the history large. Take what GitHub already has from GitHub
+            # first: the branch itself, the branches the box says it builds on, and the default branch. Then only
+            # the new commits come from the box. Best effort: a branch that is new on GitHub has no ref there.
+            bases = [b for b in req.get("bases") or [] if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", b)][:3]
+            for ref, to in [(f"refs/heads/{b}", f"refs/ttp2/github/{b}") for b in [branch, *bases]] + \
+                           [("HEAD", "refs/ttp2/github/HEAD")]:
+                try:
+                    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--no-tags", url, f"+{ref}:{to}"],
+                                   capture_output=True, text=True, timeout=1800)
+                except subprocess.TimeoutExpired:
+                    pass
+            try:
+                f = subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--no-tags", f"{host}:{path}",
+                                    f"+{branch}:refs/heads/{branch}"], capture_output=True, text=True, timeout=600)
+            except subprocess.TimeoutExpired:
+                return {"code": 75, "err": f"ttp2 relay: copying {branch} from {host} did not finish in 600 s. What "
+                                           "was copied is kept, so a retry goes on from there: run ttp2 push again.\n"}
+            if f.returncode != 0:
+                return {"code": f.returncode, "err": f"fetch from {host} failed: {f.stderr[-500:]}"}
+            p = subprocess.run(["git", "-C", str(repo), "push", *force, url,
+                                f"refs/heads/{branch}:refs/heads/{branch}"], capture_output=True, text=True, timeout=600)
+            return {"code": p.returncode, "out": p.stdout, "err": p.stderr[-2000:]}
     return {"code": 2, "err": f"ttp2 relay: unknown request kind {req['kind']}\n"}
+
+
+def answer(host: str, req: dict, gh: str) -> None:
+    try:
+        res = serve_one(host, req, gh)
+    except Exception as e:      # a bad request must not stop the relay
+        res = {"code": 1, "err": f"ttp2 relay: {type(e).__name__}: {e}\n"}
+    subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool put"],
+                   input=json.dumps({"id": req["id"], **res}), text=True, timeout=60)
 
 
 def relay_loop(host: str) -> None:
@@ -175,18 +203,17 @@ def relay_loop(host: str) -> None:
             reqs = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else []
             back = (1.0 if reqs else 5.0) if r.returncode == 0 else min(back * 2, 120)
             for req in reqs:
-                try:
-                    res = serve_one(host, req, gh)
-                except Exception as e:      # a bad request must not stop the relay
-                    res = {"code": 1, "err": f"ttp2 relay: {type(e).__name__}: {e}\n"}
-                subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool put"],
-                               input=json.dumps({"id": req["id"], **res}), text=True, timeout=60)
+                if req.get("kind") == "push":       # can take minutes: gh calls must not wait behind it
+                    threading.Thread(target=answer, args=(host, req, gh), daemon=True).start()
+                else:
+                    answer(host, req, gh)
         except Exception:
             back = min(back * 2, 120)
         time.sleep(back)
 
 
 _serving: set = set()
+_push_lock = threading.Lock()
 
 
 def start_threads() -> None:
