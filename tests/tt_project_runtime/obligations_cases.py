@@ -3134,3 +3134,37 @@ def test_obligation_a_model_name_in_a_wait_is_not_read_as_a_deliverable_key(env,
                                          "retry_when": f'test "$(date +%s)" -ge {int(wake)}', "waiting_since": now}))
     evs = check(now + 2 * 3600 + 60)
     assert sorted(e["fingerprint"] for e in evs) == sorted([f"obligation:{o1}:1", f"obligation:{o2}:1"])
+
+
+def test_obligation_a_model_name_in_one_wait_field_is_not_named_by_obligation_in_another(env, monkeypatch):
+    from ttp import obligations as ob
+    from ttp.db import dump_result
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    o1 = ob.add(p, "the packet to send", [tid], now=now)
+    o2 = ob.add(p, "the other table", [tid], now=now)
+    wake = now + 6 * 3600
+    p.db.update_task(tid, status="queued", not_before=wake, blocked_reason=f"holds obligation {o2}",
+                     result=dump_result({"status": "waiting", "waiting_for": f"the {o1} model's quota reset",
+                                         "retry_when": f'test "$(date +%s)" -ge {int(wake)}', "waiting_since": now}))
+    evs = check(now + 2 * 3600 + 60)
+    assert [e["fingerprint"] for e in evs] == [f"obligation:{o1}:1"]
+
+
+def test_obligation_list_counts_the_deliverables_the_tick_counts(env, monkeypatch):
+    """An order attached to an owner but not yet started is no deliverable of it for the tick, nor for
+    the list: the one obligation keeps its cover (asleep) in both."""
+    from ttp import obligations as ob
+    from ttp.db import dump_result
+    p, d, now, tid, check = _ob_setup(env, monkeypatch)
+    o1 = ob.add(p, "the packet to send", [tid], now=now)
+    mid = p.db.post("in", "please build the other deliverable", chat="c1")
+    o2 = ob.add_order(p, "build the other deliverable", mid, [tid], due=now + 24 * 3600,
+                      action_class="change", now=now).split()[1]
+    wake = now + 6 * 3600
+    p.db.update_task(tid, status="queued", not_before=wake, blocked_reason="waiting for its packet",
+                     result=dump_result({"status": "waiting", "waiting_for": "a reset",
+                                         "retry_when": f'test "$(date +%s)" -ge {int(wake)}', "waiting_since": now}))
+    assert not ob.delivstall.start(ob._load(p.db)["items"][o2])
+    assert check(now + 2 * 3600 + 60) == []
+    line = next(ln for ln in ob.lines(p.db, now + 2 * 3600 + 60) if ln.startswith(f"{o1}  "))
+    assert f"#{tid} asleep on" in line, line

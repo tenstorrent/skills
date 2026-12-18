@@ -994,12 +994,12 @@ def _asleep_until(db, t, now: float, max_s: float, gates: dict) -> tuple[str, fl
             return None
         if now - since >= max_s or _dead_refs(db, t, probe):
             return None
-        return f"retry_when `{probe.strip()[:120]}`", None, f"{probe} {prev.get('waiting_for') or ''} {t['blocked_reason'] or ''}"
+        return f"retry_when `{probe.strip()[:120]}`", None, f"{probe}\n{prev.get('waiting_for') or ''}\n{t['blocked_reason'] or ''}"
     d = deferral(t)
     if not (d.get("why") or t["blocked_reason"]):
         return None
     if d.get("after") is not None and d["after"] > now:
-        return "start_after", d["after"], f"{d.get('why') or ''} {t['blocked_reason'] or ''}"
+        return "start_after", d["after"], f"{d.get('why') or ''}\n{t['blocked_reason'] or ''}"
     when = d.get("when")
     if not when or detach.CHECK_RE.search(when) or now - float(d.get("since") or t["created"]) >= max_s \
             or _dead_refs(db, t, when):
@@ -1007,12 +1007,12 @@ def _asleep_until(db, t, now: float, max_s: float, gates: dict) -> tuple[str, fl
     got = gates.get(str(t["id"])) or {}
     if got.get("when") == when and got.get("rc") not in ends.NOT_YET_RCS:
         return None   # broken, or it passed and the task starts
-    return f"start_when `{when.strip()[:120]}`", None, f"{d.get('why') or ''} {t['blocked_reason'] or ''} {when}"
+    return f"start_when `{when.strip()[:120]}`", None, f"{d.get('why') or ''}\n{t['blocked_reason'] or ''}\n{when}"
 
 
 def _covers_o(o: dict, tid: str, delivs: dict[str, list[str]], names) -> bool:
     """Whether one owner's live job or asleep-on wait covers obligation `o`: an owner of exactly one
-    open deliverable of its class keeps today's task-wide cover, one of several only a job or wait
+    open deliverable keeps today's task-wide cover, one of several only a job or wait
     whose own `names` include this deliverable (`ttp detach --for`, or the wait's
     retry_when/waiting_for/why/start_when)."""
     return len(delivs.get(tid, ())) <= 1 or o["id"] in names
@@ -1515,7 +1515,7 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
         st = _load(db)
         changed = bool(_attach_carriers(p, st, now))   # a chain carrying an owner's work on owns it too
         changed = delivstall.adopt(p, st, now) or changed
-        clocked = {k: o for k, o in st["items"].items() if _open(o) and (not o.get("promise") or delivstall.start(o))}
+        clocked = {k: o for k, o in st["items"].items() if _clocked(o)}
         cover, delivs, waits = _cover_state(db, clocked.values(), now, cfg, live)
         from .stalegates import outage_owners
         outages = outage_owners(db, cfg, now)
@@ -1573,7 +1573,7 @@ def lines(db, now: float | None = None, where=None, open_only: bool = False) -> 
     now = time.time() if now is None else now
     out = []
     obs = items(db)
-    cover, delivs, waits = _cover_state(db, [o for o in obs if _open(o) and _accepts(o)], now,
+    cover, delivs, waits = _cover_state(db, [o for o in obs if _clocked(o)], now,
                                         where if isinstance(where, dict) else None)
     for o in obs:
         if open_only and (o["receipt"] or o.get("dropped")):
@@ -2389,6 +2389,11 @@ DELIVERIES_KEPT = 500            # entries kept: the replies a fallback window c
 
 def _owner_ids(o: dict) -> list[int]:
     return sorted({int(t) for t in o["owners"]} | set((o.get("promise") or {}).get("tasks") or []))
+
+
+def _clocked(o: dict) -> bool:
+    """Whether the obligations tick clocks `o`: open, and an obligation or a promise whose start is stamped."""
+    return _open(o) and (not o.get("promise") or delivstall.start(o))
 
 
 def _accepts(o: dict) -> bool:
