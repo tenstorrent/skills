@@ -235,7 +235,7 @@ def test_an_owner_on_a_machine_recorded_down_holds_its_request_and_its_clock_res
     assert peerreq.sweep(p, cfg, now + 3601) == []
     assert f"held: #{t} (outage box-a)" in peerreq.digest_lines(p.db, now + 3601)[1]
     assert peerreq.sweep(p, cfg, now + 7400) == [] and peerreq.sweep(p, cfg, now + 7400 + 3500) == []
-    assert peerreq.sweep(p, cfg, now + 7400 + 3601) == [key]   # one clock from the outage's end
+    assert peerreq.sweep(p, cfg, now + 7400 + 3601) == [key]   # one clock from the hold's end
 
 
 def test_the_store_drops_its_oldest_closed_requests_past_kept_and_never_an_open_one(env, monkeypatch):
