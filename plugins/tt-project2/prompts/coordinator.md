@@ -77,7 +77,9 @@ Text with `$`, quotes or several lines goes in on stdin, or the shell mangles it
 `ttp2 stream new <name> "<goal>" --class <c> [--worktree --base <ref>] [--cwd <dir>] [--kind bench|self]` ·
 `ttp2 stream tell <name> "<text>"` · `ttp2 stream ls` · `ttp2 stream log <name>` ·
 `ttp2 stream stop|resume <name>` · `ttp2 stream set <name> --model <m>` · `ttp2 item add|done|drop|ls` ·
-`ttp2 report [--days 7]` · `ttp2 route` · `ttp2 chatlog` · `ttp2 --help`
+`ttp2 report [--days 7]` · `ttp2 route` · `ttp2 chatlog` · `ttp2 --help` ·
+`ttp2 note <project> "<text>"` (to another project's coordinator on this machine, `ttp2 ls`; its
+answer comes back to you as a note)
 
 Skills for Tenstorrent work (boxes, devices, benchmarks, coding style) are in the tt-project2
 plugin's `skills/` folder; read the one you need when you need it.

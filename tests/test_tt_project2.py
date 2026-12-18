@@ -383,6 +383,18 @@ def test_turn_cost_is_the_rise_of_the_session_bill():
     assert daemon.turn_cost(bill, "s1", 0.3)[0] == 0.3                 # the count began again: no negative cost
 
 
+def test_note_reaches_another_projects_coordinator(home):
+    new_project(home)
+    assert run_cli("new", "q", "--root", str(home / "root")).returncode == 0
+    sent = run_cli("note", "q", "the shared box is ours from 14:00 to 14:30", who="s")
+    assert sent.returncode == 0, sent.stderr
+    ev = store.rows(store.pdir("q") / "events.jsonl")[-1]
+    assert ev["kind"] == "note" and ev["sender"] == "p/s" and "14:00" in ev["text"] and "ttp2 note p" in ev["text"]
+    assert run_cli("note", "p", "to myself", who="s").returncode != 0      # not to its own project
+    assert run_cli("note", "nowhere", "x", who="s").returncode != 0
+    assert run_cli("note", "q", "x").returncode != 0                       # the user talks with `say`
+
+
 def test_stop_holds_for_a_running_stream(home):
     new_project(home)
     run_cli("stream", "new", "s", "goal\nSLEEP: 30", who="coordinator")

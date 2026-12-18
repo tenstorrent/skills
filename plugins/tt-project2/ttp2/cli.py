@@ -158,6 +158,18 @@ def cmd_say(a):
         print(f"sent (#{row['id']}); the coordinator answers in the chat")
 
 
+def cmd_note(a):
+    """A word from one project's agent to another project's coordinator on this machine."""
+    if not WHO:
+        die("note is for agents. To talk to a project: ttp2 say <project> \"...\"")
+    if a.project == ENV_PROJECT or not (store.pdir(a.project) / "project.json").exists():
+        die(f"no other project {a.project!r} on this machine (ttp2 ls). For one that runs elsewhere, write it in "
+            "chat as \"For <name>: ...\" and the user's side passes it on.")
+    store.event(a.project, "note", f"{text_arg(a.words)}\n(answer with: ttp2 note {ENV_PROJECT} \"...\")",
+                sender=f"{ENV_PROJECT}/{WHO}")
+    print(f"left for {a.project}'s coordinator; its answer comes to your coordinator as a note")
+
+
 def cmd_ask(a):
     if not WHO:
         die("ask is for agents. To talk to a project: ttp2 say <project> \"...\"")
@@ -654,6 +666,8 @@ def main(argv: list[str] | None = None) -> None:
     s = add("say", cmd_say, "user: talk to a project. agent: write to the chat")
     s.add_argument("words", nargs="*"); s.add_argument("--ask", type=int, help="this answers that ask")
     s.add_argument("--to", help="send straight to one stream")
+    s = add("note", cmd_note, "agent: tell another project's coordinator on this machine something")
+    s.add_argument("project"); s.add_argument("words", nargs="*")
     s = add("ask", cmd_ask, "agent: a question in chat with a default taken after 30 min")
     s.add_argument("words", nargs="*"); s.add_argument("--default", required=True)
     s.add_argument("--harm", action="store_true", help="acting without an answer could harm someone: wait for the user")
