@@ -269,6 +269,17 @@ def test_acceptance_rejects_wrong_direction_and_range():
         contract_module.validate_contract(contract)
 
 
+@pytest.mark.parametrize("threshold", ["NaN", "Infinity", "-Infinity", "1e400"])
+def test_load_contract_rejects_non_finite_acceptance_threshold(tmp_path, threshold):
+    contract = valid_contract()
+    contract["validation"]["acceptance"]["top-5"]["value"] = "THRESHOLD_PLACEHOLDER"
+    path = tmp_path / "model_contract.json"
+    path.write_text(json.dumps(contract).replace('"THRESHOLD_PLACEHOLDER"', threshold), encoding="utf-8")
+
+    with pytest.raises(contract_module.ContractError, match=r"validation\.acceptance\.top-5\.value must be finite"):
+        contract_module.load_contract(path)
+
+
 def test_multichip_requires_a_reason():
     contract = valid_contract(profile="optimized", topology="multichip")
     with pytest.raises(contract_module.ContractError, match="multichip_reason"):
