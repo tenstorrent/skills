@@ -220,6 +220,7 @@ def test_an_owner_asleep_on_a_wait_naming_only_its_request_leaves_its_obligation
                      result=dump_result({"status": "waiting", "waiting_for": f"the reply to {key}", "waiting_since": now,
                                          "retry_when": f'test "$(date +%s)" -ge {int(wake)}'}))
     assert ob.check(p, now + 2 * 3600 + 60) == [f"obligation:{o}:1"]   # the wait serves the request, not the obligation
+    assert "OVERDUE" in ob.lines(p.db, now + 2 * 3600 + 60)[0]
 
 
 def test_an_owner_on_a_machine_recorded_down_holds_its_request_and_its_clock_restarts_after(env, monkeypatch):
