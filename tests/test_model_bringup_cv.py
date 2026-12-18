@@ -434,13 +434,38 @@ def test_functional_gate_requires_every_configuration():
 def test_cv_runner_builds_existing_prompt_paths(tmp_path):
     contract = valid_contract()
     contract_path = tmp_path / "contract.json"
-    command = cv_runner.build_command(contract_path, contract, tmp_path, ["--dry-run"])
-    assert "--dry-run" in command
+    runner_args = ["--dry-run", "--effort", "high", "--replace=EXTRA_LABEL=example"]
+    command = cv_runner.build_command(contract_path, contract, tmp_path, runner_args)
+    assert command[command.index("--dry-run"):command.index("--bringup-workflow")] == runner_args
     assert command[command.index("--bringup-workflow") + 1] == "cv"
     assert command[-2:] == ["--bringup-contract", str(contract_path)]
     assert str(PLUGIN / "scripts" / "multigoal") in command
     assert all((PLUGIN / "prompts" / "model_bringup_cv" / name).is_file()
                for name in contract_module.vision_prompt_plan(contract))
+
+
+@pytest.mark.parametrize(
+    "runner_args,option",
+    [
+        (["--repo", "alternate"], "--repo"),
+        (["--repo=alternate"], "--repo"),
+        (["--bringup-c=alternate.json"], "--bringup-contract"),
+        (["--bringup-workflow", "cv"], "--bringup-workflow"),
+        (["--replace", "MODEL_DIR=alternate"], "--replace MODEL_DIR"),
+        (["--repl=UPSTREAM_REVISION=alternate"], "--replace UPSTREAM_REVISION"),
+    ],
+)
+def test_cv_launcher_rejects_reserved_runner_args(tmp_path, runner_args, option):
+    path = tmp_path / "contract.json"
+    path.write_text(json.dumps(valid_contract()), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS / "cv_multigoal.py"), "--repo", str(tmp_path),
+         "--contract", str(path), "--", *runner_args],
+        capture_output=True, text=True,
+    )
+
+    assert result.returncode == 2, result.stderr
+    assert f"Bring-up workflow rejected: {option} is set by" in result.stderr
 
 
 @pytest.mark.parametrize("category", ["text", "vision"])
