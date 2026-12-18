@@ -60,6 +60,8 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
   device, Slurm or a broker. CHARTER.md lists the machines you may use and those that are held.
 - Hold a shared box or device while you use it: `ttp2 lock <name> -- <command>`.
 - Never reset, reboot or take a machine that someone else's job is using.
+- Stop only processes you started, by their process id. Never by name or pattern (`pkill`,
+  `killall`, `pgrep | xargs kill`): other projects run the same programs on the same machine.
 - A machine on hold (`ttp2 hold ls`) is not touched at all: no login, copy, job, reset or check.
 - Start long device jobs detached, then `ttp2 wait` on their result file.
 
