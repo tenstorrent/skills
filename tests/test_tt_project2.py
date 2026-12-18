@@ -700,6 +700,17 @@ def test_prompts_stay_small():
     assert (LIB / "prompts" / "daily-harness.md").stat().st_size <= 2500
 
 
+def test_install_from_source_and_never_from_the_installed_copy(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))                       # the PATH link goes to a scratch ~/.local/bin
+    assert run_cli("install").returncode == 0
+    installed = store.home() / "bin" / "ttp2"
+    assert (home / ".local" / "bin" / "ttp2").resolve() == installed.resolve()
+    assert (store.home() / "lib" / "current" / "prompts" / "stream.md").exists()
+    again = subprocess.run([str(installed), "install"], capture_output=True, text=True)
+    assert again.returncode != 0 and "installed copy" in again.stderr      # it would copy itself: say so
+    assert len(list((store.home() / "lib").glob("[0-9]*"))) == 1
+
+
 def test_version_is_the_same_everywhere():
     version = (LIB / "VERSION").read_text().strip()
     for host in (".claude-plugin", ".codex-plugin"):

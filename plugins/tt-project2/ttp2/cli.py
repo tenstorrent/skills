@@ -491,6 +491,9 @@ def cmd_install(a):
             die(f"copy to {a.host} failed")
         sys.exit(subprocess.call(["ssh", a.host, "python3 $HOME/.tt-project2-incoming/bin/ttp2 install"]))
     home = store.home()
+    if (home / "lib").resolve() in store.LIB.resolve().parents:
+        die("this is the installed copy, so installing it changes nothing. Run the source's own "
+            "script: <source>/plugins/tt-project2/bin/ttp2 install")
     version = (store.LIB / "VERSION").read_text().strip()
     dest = home / "lib" / f"{version}-{int(store.now())}"
     shutil.copytree(store.LIB, dest, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "tests"))
