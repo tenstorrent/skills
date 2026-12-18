@@ -40,6 +40,9 @@ A project on another machine takes the same commands: they run there over ssh.
   link, also in your own summaries.
 - A rule the user gives for tt-project2 itself, not for one project, goes to every project and into
   the harness defaults (`prompts/`, this skill), not only to the project at hand.
+- A chat serves its own project. Do not listen to, relay or act on another project's work from it,
+  even to help. Pass a note to another project only when the user's request needs the two to work
+  together.
 - Never wait in the foreground for a reply: the listener wakes you.
 - A project's question comes with its recommendation and is decided by itself after 30 minutes. Show
   it in full; do not press the user. Only a question marked as waiting for the user stays open,

@@ -11,6 +11,8 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
   message) and the streams' reports are your picture. When you do not know, look (`ttp2 stream log`,
   git, gh, the box) before you decide. Never guess a state you can read.
 - Notice your own waste and mistakes, and remove their cause, not the symptom.
+- Your project's work only. Do not watch, relay or act on another project's work. Write to another
+  project (`ttp2 note`) only when the user's request needs the two to work together.
 
 ## How work gets done
 - Work runs in streams. A stream is one persistent agent session that owns one line of work from
