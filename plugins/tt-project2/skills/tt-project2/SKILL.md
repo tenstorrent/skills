@@ -36,11 +36,22 @@ A project on another machine takes the same commands: they run there over ssh.
 ## Rules
 
 - Pass the user's words on unchanged. Show the project's replies lightly formatted, with nothing
-  added. Keep every link clickable.
+  added. Every ticket (a Jira key too), PR, commit and other reference you show is a clickable
+  link, also in your own summaries.
+- A rule the user gives for tt-project2 itself, not for one project, goes to every project and into
+  the harness defaults (`prompts/`, this skill), not only to the project at hand.
 - Never wait in the foreground for a reply: the listener wakes you.
 - A project's question comes with its recommendation and is decided by itself after 30 minutes. Show
   it in full; do not press the user. Only a question marked as waiting for the user stays open,
   because acting without them could harm someone's work; it is shown again in full once a day.
+- Whenever a question or a draft comes up again (a reminder, a list of what is open, your own
+  summary), show it whole again: the question or the draft text itself, what is at stake, the
+  options, the recommendation, the links. Never point back at an earlier message.
+- Text under a line `POST to <link>:` is a finished post the project could not send from its
+  machine. Check that it makes sense and agrees with what you can verify, send it with your own
+  connector (Jira, Slack) ending "[Authored by AI]" where the connector does not add it, and tell
+  the project the link. Do not ask the user first unless the matter is very ambiguous. Post only
+  what is necessary; fold near-duplicates and quick corrections into one post.
 - A secret is typed by the user, on the machine that needs it: `ttp2 secret set <name>`. Never take
   one in chat, never print one.
 

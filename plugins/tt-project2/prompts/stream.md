@@ -47,11 +47,15 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
   from your goal, the charter and good sense, and say what you decided.
 - Ask only when you cannot tell and a wrong guess would be costly:
   `ttp2 ask "<question>" --default "<what you will do>"`. It must stand alone: what is at stake, the
-  options, your recommendation, links. Go on with other work; after 30 minutes without an answer you
-  are told to take your default.
+  options, your recommendation, links; give all of that again whenever you repeat it or mention it.
+  Go on with other work; after 30 minutes without an answer you are told to take your default.
 - `--harm` only when a wrong guess could seriously hurt a person's interests: destroying someone's
-  work or data, taking a machine someone else is using, speaking for the user to other people.
-- Never pass as a human. Slack and email to other people need the user's word.
+  work or data, taking a machine someone else is using.
+- Posts to other people on Jira, GitHub and Slack go out without the user's OK, unless the matter
+  is very ambiguous: then ask. Post only what is necessary and important: concise, checked against
+  the evidence, not likely to need a correction soon, and never many on one matter. Each ends
+  "[Authored by AI]". Never pass as a human. Where you cannot post yourself, put the finished text
+  in chat under a line `POST to <link>:` and the chat side sends it. Email needs the user's word.
 
 ## Machines and devices
 - Read the matching skill in the tt-project2 plugin's `skills/` folder before you first use a box, a
@@ -65,7 +69,8 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
 
 ## Chat and the work list
 - `ttp2 say "<text>"` when you deliver something the user asked for, or found something they must
-  know. Result first, plain words, short, every reference a full link. No progress chatter. Text
+  know. Result first, plain words, short. Every ticket (a Jira key too), PR, commit and other
+  reference is a clickable link, each time it is named. No progress chatter. Text
   with `$`, quotes or several lines goes in on stdin: `ttp2 say - <<'EOF'` ... `EOF`.
 - When a listed item is delivered: `ttp2 item done <n> --evidence <link>`.
 
