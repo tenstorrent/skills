@@ -3321,6 +3321,28 @@ def test_a_receipt_filed_between_runs_restarts_the_run_count(env):
     assert "max_task_runs 4" in runcap.check(p, p.config(), p.db.task(tid))
 
 
+def test_a_co_owner_refiling_its_part_receipt_each_run_still_hits_the_run_cap(env):
+    """A task's part receipt on a shared obligation is filed once: filing it again in new words every run
+    while the other owner works is no new step, so the task still reaches chains.max_task_runs."""
+    from ttp import obligations, runcap
+    p = make(env)
+    _no_events(p)
+    tid = p.db.add_task("owes files", "s", kind="work", tier="light", origin="user")
+    other = p.db.add_task("owes the rest", "s", kind="work", tier="light", origin="user")
+    oid = obligations.add(p, "the files", owners=[tid, other])
+    _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": "try"})
+    time.sleep(0.01)
+    obligations.record(p, oid, "receipt", "sent my part", tid)   # the one step
+    for i in range(4):
+        time.sleep(0.01)
+        _ended_runs(p, tid, 1, handoff={"status": "waiting", "summary": f"try {i}"})
+        time.sleep(0.01)
+        obligations.record(p, oid, "receipt", f"sent my part again ({i})", tid)
+    rows, _ = runcap.runs(p.db, tid)
+    assert runcap.since_step(p, p.db.task(tid), rows) == (rows[1:], "sent my part")
+    assert "max_task_runs 4" in runcap.check(p, p.config(), p.db.task(tid))
+
+
 def test_self_waits_are_counted_from_the_last_real_step(env):
     from ttp import obligations, runcap
     p = make(env)

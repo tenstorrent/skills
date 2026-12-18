@@ -740,7 +740,7 @@ def _record_receipt(p, o: dict, oid: str, own: dict | None, evidence: str, task:
             msg = f"not landed: {landing[1]}; record the receipt after it lands"
         return msg, f"obligation receipt on {oid}: {msg}"
     if own is not None and (rest := _parts_open(p.db, o, str(task))):
-        own["receipt"] = {"at": now, "evidence": evidence}
+        own["receipt"] = own.get("receipt") or {"at": now, "evidence": evidence}
         _record_progress(own, evidence, now)
         return (f"#{task}'s part of {oid} has its receipt; {oid} stays owed until "
                 f"{', '.join(rest)} have receipts or the coordinator files the receipt"), ""
