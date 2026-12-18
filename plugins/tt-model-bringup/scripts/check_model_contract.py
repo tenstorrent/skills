@@ -502,7 +502,7 @@ def hybrid_prompt_plan(data: dict[str, Any]) -> list[str]:
     if category not in HYBRID_CATEGORIES:
         raise ContractError("hybrid multigoal requires model.category=multimodal or vla")
     execution = data["execution"]
-    if execution["profile"] != "functional" or execution["topology"] == "multichip":
+if execution["profile"] != "functional" or execution["topology"] != "single-chip":
         raise ContractError("hybrid multigoal currently supports functional single-chip bring-up only")
     prompts = [
         "model_bringup_cv/01-reference-contract.txt",
