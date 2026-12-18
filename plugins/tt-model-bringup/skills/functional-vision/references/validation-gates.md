@@ -26,6 +26,44 @@ attempts fail. Then:
 - Label the reference `transcribed` in parity and task-evaluation artifacts. Never report
   agreement with it as upstream parity.
 
+## Input preprocessing provenance
+
+A port and its reference can agree perfectly on inputs that the released weights were never
+trained on. Comparing both sides on the same assumed inputs cannot detect a wrong assumption, so
+establish the convention independently before building any golden:
+
+1. Search the upstream repository's documentation (README, `docs/`, issues linked from them) for a
+   note on preprocessing for the released checkpoint. Configs drift from checkpoints: a later
+   config edit may not match the weights that were published. When docs and config disagree, treat
+   it as an open question and test it, do not pick the config by default.
+2. Inspect the checkpoint for the input scale it expects, for example the first normalisation layer
+   (`bn1.running_var` near 1e4 implies 0-255 caffe-style input; near 1 implies standardised input)
+   and the first convolution's weight scale.
+3. Run the unmodified reference on a few real dataset samples under each candidate convention
+   (channel order, mean/std, 0-1 vs 0-255, resize/pad) and compare against ground truth. The
+   candidate that gives confident, plausible outputs is the convention; a reference that is
+   near-blind (low scores, outputs at chance) means the convention is wrong.
+4. Record the chosen convention in `validation.preprocessing` of the model contract (channel
+   order, mean, std, value range, resize/pad) with the evidence for it: doc location, checkpoint
+   statistic and the real-sample check. Generate synthetic goldens only after this is done, and
+   make the same constants the default of the port's host preprocessing.
+5. For an ONNX source, the graph usually has no normalisation nodes and no documentation of the
+   input convention. Treat it exactly the same way: infer it from real data with ONNX Runtime and
+   record the evidence. ORT and the converted PyTorch only prove graph equivalence, not input
+   semantics.
+
+## Real-data check
+
+Synthetic-input parity cannot show that a port is correct on the task, and a task that depends on
+convention (see above) can hide a systematic error. Before the final review run the port and the
+reference on the contract's real dataset samples (or an authorised subset, with the licence terms
+recorded) in the same order, including the first frame and later frames for stateful models.
+Report, per raw output, minimum and median PCC and error over frames, the worst frame, task-level
+agreement (for example matched detections, trajectory L2) and the task metric of both reference and
+port against ground truth. A reference that scores near chance on the real samples invalidates the
+run: fix the input convention first. A cold-cache first run and a warm run must agree; keep input
+files and reference outputs fixed while a run is in progress.
+
 ## Top-k selection
 
 Run selectors independently, retain upstream indices and align downstream tensors by shared

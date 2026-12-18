@@ -20,7 +20,9 @@ parallelize, serve or release the model.
 ## Functional workflow
 
 1. Reproduce upstream preprocessing and reference inference;
-   [run the upstream runtime](references/validation-gates.md#reference-runtime).
+   [run the upstream runtime](references/validation-gates.md#reference-runtime), and
+   [establish the input convention independently](references/validation-gates.md#input-preprocessing-provenance)
+   before capturing any golden.
 2. Instantiate every contract-supported PyTorch configuration.
 3. Capture each instantiated model's printed Torch structure.
 4. Capture deterministic module-level PyTorch goldens.
@@ -33,7 +35,8 @@ parallelize, serve or release the model.
    [align top-k selections](references/validation-gates.md#top-k-selection) before PCC.
 10. Validate state reset and sequence behavior when required.
 11. [Estimate and run the contract's task metric](references/validation-gates.md#task-evaluation).
-12. Run `$stage-review` and repair every finding.
+12. Run the [real-data check](references/validation-gates.md#real-data-check).
+13. Run `$stage-review` and repair every finding.
 
 ## Required boundaries
 
@@ -106,6 +109,8 @@ weights, datasets, private logs or large tensors into Git.
 - Full raw outputs meet contract thresholds.
 - Stateful gates pass when applicable.
 - Task metrics meet the contract for every configuration.
+- The contract records the input convention with its evidence, and the port's defaults match it.
+- The reference scores sensibly on real samples, and the port matches it there.
 - Runtime fallback audit is clean.
 - Repeated inference is deterministic when expected.
 - Root README matches the final generated package.
