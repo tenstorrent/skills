@@ -4,7 +4,8 @@
   REPLY: <text to the end> the turn's final message
   COST: <usd>   SLEEP: <seconds>   FAIL_TURN   (exit 1 with no result)   HIT_LIMIT (stopped at its spend limit)
 A file $TTP2_HOME/fake-reply is the reply of every turn that has no REPLY.
-A --resume of a session it never saw fails the way the real CLI does."""
+A --resume of a session it never saw fails the way the real CLI does, and like the real CLI it prints
+what the whole session has cost so far, not what this call cost."""
 import json
 import os
 import re
@@ -25,11 +26,16 @@ if not resume and os.path.exists(f):
 if resume and not os.path.exists(f):
     sys.stderr.write(f"No conversation found with session ID: {sid}\n")
     sys.exit(1)
+cost = re.search(r"^COST: ([\d.]+)", prompt, re.M)
+cost = 0.0 if "FAIL_TURN" in prompt else 3.0 if "HIT_LIMIT" in prompt else float(cost.group(1)) if cost else 0.25
+total = cost                              # like the real CLI, the bill is the whole session's so far
+if os.path.exists(f):
+    total += sum(json.loads(line).get("cost", 0) for line in open(f))
 with open(f, "a") as fh:
-    fh.write(json.dumps({"argv": args, "prompt": prompt}) + "\n")
+    fh.write(json.dumps({"argv": args, "prompt": prompt, "cost": cost}) + "\n")
 if "HIT_LIMIT" in prompt:                 # the CLI's own answer when --max-budget-usd runs out
     print(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "result": "",
-                      "session_id": sid, "total_cost_usd": 3.0, "usage": {}}))
+                      "session_id": sid, "total_cost_usd": total, "usage": {}}))
     sys.exit(1)
 if "FAIL_TURN" in prompt:
     sys.stderr.write("boom\n")
@@ -43,9 +49,8 @@ m = re.search(r"^REPLY: (.*)", prompt, re.M | re.S)
 always = os.path.join(os.environ["TTP2_HOME"], "fake-reply")      # a reply for every turn of a test
 if not m and os.path.exists(always):
     m = re.search(r"(.*)", open(always).read(), re.S)
-cost = re.search(r"^COST: ([\d.]+)", prompt, re.M)
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                   "result": m.group(1).strip() if m else "ok", "session_id": sid,
-                  "total_cost_usd": float(cost.group(1)) if cost else 0.25, "num_turns": 3,
+                  "total_cost_usd": total, "num_turns": 3,
                   "usage": {"input_tokens": 10, "output_tokens": 200, "cache_read_input_tokens": 5000,
                             "cache_creation_input_tokens": 1000}}))

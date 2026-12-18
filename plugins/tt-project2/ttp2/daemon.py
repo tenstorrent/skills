@@ -118,7 +118,8 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(),
                 "status": "running", "engine": a["engine"], "model": a.get("model"), "effort": a.get("effort"),
                 "messages": messages, "timeout": setting(cfg, "turn_timeout_s")[role],
-                "cold": bool(prev_end) and store.now() - prev_end > 300, "first": not a.get("started")}
+                "cold": bool(prev_end) and store.now() - prev_end > 300, "first": not a.get("started"),
+                "session": a.get("session", "")}
         store.write_json(d / f"{tid}.json", meta)
         env = engine.env_for(name, who, a["engine"], model_cfg)
         taken = [m for m in messages if not m.get("event")]
@@ -183,6 +184,16 @@ def reap(name: str, cfg: dict) -> None:
                 finish(name, cfg, meta, 137, "the turn's process was gone with no exit code (killed or reboot)")
 
 
+def turn_cost(bill: dict | None, sid: str, total: float) -> tuple[float, dict]:
+    """The Claude CLI prints what the whole session has cost so far, not what this turn cost. So a turn
+    costs the rise since the session's last bill, less the estimates already counted for turns that
+    printed no bill (the next bill includes them). Returns the turn's cost and the new bill state."""
+    if not bill or bill.get("session") != sid:
+        bill = {"total": 0.0, "est": 0.0}
+    rise = total - bill["total"] if total >= bill["total"] else total      # a lower total: the count began again
+    return round(max(0.0, rise - bill["est"]), 4), {"session": sid, "total": total, "est": 0.0}
+
+
 def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> None:
     d, tid, who = turn_dir(name), meta["id"], meta["who"]
     _procs.pop(tid, None)
@@ -197,10 +208,16 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     est = False
     if forced_error:
         r["ok"], r["error"] = False, forced_error
+    before = store.read_json(store.agent_path(name, who)) or {}
+    sid, bill = meta.get("session") or before.get("session", ""), before.get("bill")
     if meta["engine"] != "claude":
         r["usd"] = 0.0                        # hosted on our own machines, or a CLI that reports no dollars
     elif not r["billed"]:                     # it ended without printing its bill: count an estimate
         r["usd"], est = budget.estimate(meta.get("model"), secs), True
+        same = bill if bill and bill.get("session") == sid else {"total": 0.0, "est": 0.0}
+        bill = {"session": sid, "total": same["total"], "est": round(same["est"] + r["usd"], 4)}
+    else:
+        r["usd"], bill = turn_cost(bill, sid, r["usd"])
     by_hand = not r["ok"] and (d / f"{tid}.stop").exists()     # `ttp2 stream stop` ended it: no failure
     if by_hand:
         r["error"] = "stopped by `ttp2 stream stop`"
@@ -222,7 +239,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     with store.agent(name, who) as a:
         stopped = a["status"] == "stopped"
         a.update(turn=None, last_end=store.now(), usd=round(a.get("usd", 0) + r["usd"], 4),
-                 turns=a.get("turns", 0) + 1)
+                 turns=a.get("turns", 0) + 1, bill=bill)
         if by_hand:                           # nothing is counted against it; what it was told is read again
             a["inbox"][:0] = [m for m in meta.get("messages", []) if not m.get("event")]
             a.update(status="idle", started=a.get("started") or bool(meta.get("first") and (r["usd"] > 0 or r["session"])))

@@ -372,6 +372,17 @@ def test_waiting_on_nothing_ends_blocked_not_in_a_loop(home):
     assert not agent("s").get("wait")
 
 
+def test_turn_cost_is_the_rise_of_the_session_bill():
+    cost, bill = daemon.turn_cost(None, "s1", 2.13)                    # the first bill of a session
+    assert cost == 2.13 and bill == {"session": "s1", "total": 2.13, "est": 0.0}
+    cost, bill = daemon.turn_cost(bill, "s1", 2.36)                    # the CLI printed the session's total
+    assert cost == 0.23
+    cost, _ = daemon.turn_cost({**bill, "est": 0.4}, "s1", 3.36)       # a killed turn was counted at $0.40 already
+    assert cost == 0.6
+    assert daemon.turn_cost(bill, "s2", 0.5)[0] == 0.5                 # a new session starts from nothing
+    assert daemon.turn_cost(bill, "s1", 0.3)[0] == 0.3                 # the count began again: no negative cost
+
+
 def test_stop_holds_for_a_running_stream(home):
     new_project(home)
     run_cli("stream", "new", "s", "goal\nSLEEP: 30", who="coordinator")
