@@ -34,7 +34,8 @@ def header(name: str, cfg: dict) -> str:
     day = budget.day_start(now)
     led = [r for r in budget.ledger() if r.get("project") == name]
     today = sum(r.get("usd") or 0 for r in led if r["ts"] >= day)
-    lines = [f"== {name} on {store.host()}, {store.clock(now, '%Y-%m-%d %H:%M %Z')} ==",
+    lines = [f"== {name} on {store.host()}, {store.clock(now, '%Y-%m-%d %H:%M %Z')} =="
+             + (" PAUSED: no new turns start until `ttp2 resume`" if cfg.get("paused") else ""),
              f"money: {budget.line(now)}; this project today {store.usd(today)}"]
     agents = store.agents(name)
     streams = [a for a in agents.values() if a["role"] == "stream"]
