@@ -3168,3 +3168,28 @@ def test_obligation_list_counts_the_deliverables_the_tick_counts(env, monkeypatc
     assert check(now + 2 * 3600 + 60) == []
     line = next(ln for ln in ob.lines(p.db, now + 2 * 3600 + 60) if ln.startswith(f"{o1}  "))
     assert f"#{tid} asleep on" in line, line
+
+
+def test_filed_receipts_counts_each_receipt_branch_and_deliveries_not_evidence(env):
+    """What the run cap counts as a filed step, by branch: an obligation receipt, a milestone
+    receipt, a part receipt and a delivery count for the task that filed them; another owner's
+    filing, plain progress evidence and a receipt a reopen undid do not."""
+    from ttp import obligations as ob
+    p = make(env)
+    now = time.time()
+    a = p.db.add_task("owner a", "x", kind="work", tier="light", origin="user")
+    b = p.db.add_task("owner b", "x", kind="work", tier="light", origin="user")
+    oid = ob.add(p, "the files", [a, b], now=now,
+                 milestones=[{"key": "m1", "due": now + 7200, "evidence_required": "the files"}])
+    ob.record(p, oid, "progress", "half done", a, now=now + 10)
+    assert ob.filed_receipts(p.db, a) == [], "filed evidence text is no step"
+    ob.record(p, oid, "receipt", "part done", b, now=now + 20)   # b's part, not a's step
+    assert ob.filed_receipts(p.db, a) == [] and ob.filed_receipts(p.db, b) == [(now + 20, "part done")]
+    ob.record(p, oid, "receipt", "all files sent", a, now=now + 30)   # b's part done: the key closes
+    assert ob.filed_receipts(p.db, a) == [(now + 30, "all files sent")]
+    ob.reopen(p, oid, "wrong files", now=now + 40)   # the receipt and parts it undid are no steps
+    assert ob.filed_receipts(p.db, a) == [] and ob.filed_receipts(p.db, b) == []
+    ob.record(p, oid, "receipt", "milestone done", a, now=now + 50, milestone="m1")
+    ob.deliver(p, [(7, None, [oid])], now=now + 60)
+    assert ob.filed_receipts(p.db, a) == [(now + 50, "milestone done"),
+                                         (now + 60, f"reply #7 delivered {oid}")]
