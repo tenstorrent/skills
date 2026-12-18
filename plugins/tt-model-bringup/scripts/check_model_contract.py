@@ -434,9 +434,12 @@ def validate_weight_identity(data: dict[str, Any], repo: pathlib.Path) -> pathli
         if actual != expected:
             raise ContractError(f"weight artifact SHA-256 mismatch: {weight_file}")
         return weight_file
-    manifest_path = repo / digest.removeprefix("manifest:")
+    manifest_path = (repo / digest.removeprefix("manifest:")).resolve()
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest_path.relative_to(repo.resolve())
+    except ValueError as exc:
+        raise ContractError(f"weight digest manifest is outside repository: {manifest_path}") from exc
+    try:
     except FileNotFoundError as exc:
         raise ContractError(f"weight digest manifest does not exist: {manifest_path}") from exc
     except json.JSONDecodeError as exc:
