@@ -205,6 +205,38 @@ def test_an_owner_asleep_on_a_wait_naming_only_its_obligation_leaves_its_request
     assert f"held: #{t} (asleep" in peerreq.digest_lines(p.db, now + 7300)[1]
 
 
+def test_an_owner_asleep_on_a_wait_naming_only_its_request_leaves_its_obligation_on_the_clock(env):
+    from ttp import obligations as ob
+    from ttp import peerreq
+    from ttp.db import dump_result
+    p = make(env)
+    now = time.time()
+    key = peerreq.key_of(_pr_note(p, now=now))
+    t = p.db.add_task(f"answer {key}", "x")
+    o = ob.add(p, "the packet to send", [t], now=now)
+    peerreq.sweep(p, p.config(), now)
+    wake = now + 6 * 3600
+    p.db.update_task(t, status="queued", not_before=wake, blocked_reason="waiting; its probe says not yet",
+                     result=dump_result({"status": "waiting", "waiting_for": f"the reply to {key}", "waiting_since": now,
+                                         "retry_when": f'test "$(date +%s)" -ge {int(wake)}'}))
+    assert ob.check(p, now + 2 * 3600 + 60) == [f"obligation:{o}:1"]   # the wait serves the request, not the obligation
+
+
+def test_an_owner_on_a_machine_recorded_down_holds_its_request_and_its_clock_restarts_after(env, monkeypatch):
+    from ttp import peerreq, stalegates
+    p = make(env)
+    now = time.time()
+    key = peerreq.key_of(_pr_note(p, now=now))
+    t = p.db.add_task(f"answer {key}", "x")
+    cfg = {**p.config(), "coordinator": {"deliverable_clock_h": 1}}
+    peerreq.sweep(p, cfg, now)
+    monkeypatch.setattr(stalegates, "outage_owners", lambda db, cfg, at: {str(t): "box-a"} if at < now + 7300 else {})
+    assert peerreq.sweep(p, cfg, now + 3601) == []
+    assert f"held: #{t} (outage box-a)" in peerreq.digest_lines(p.db, now + 3601)[1]
+    assert peerreq.sweep(p, cfg, now + 7400) == [] and peerreq.sweep(p, cfg, now + 7400 + 3500) == []
+    assert peerreq.sweep(p, cfg, now + 7400 + 3601) == [key]   # one clock from the outage's end
+
+
 def test_the_store_drops_its_oldest_closed_requests_past_kept_and_never_an_open_one(env, monkeypatch):
     from ttp import peerreq
     monkeypatch.setattr(peerreq, "KEPT", 2)

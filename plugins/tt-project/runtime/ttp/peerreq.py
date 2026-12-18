@@ -77,6 +77,12 @@ def is_open(db, key: str) -> bool:
     return bool(rec) and not rec["closed"]
 
 
+def deliverables(db, st: dict | None = None) -> list[dict]:
+    """The open requests (of store `st`, else the stored one) as items the per-deliverable cover counts beside the
+    obligations (obligations._cover_state): each an owner holds is one of its deliverables."""
+    return [{"id": k, "owners": r["owners"]} for k, r in ((db.kv(KV) or {}) if st is None else st).items() if not r["closed"]]
+
+
 def _may_own(t: dict, key: str) -> bool:
     """Whether task row `t` owns request `key` by naming it: open, or done (the owner's receipt)."""
     return (t["status"] == "done" or t["status"] not in obligations.CLOSED) \
@@ -103,9 +109,9 @@ def sweep(p, cfg: dict, now: float) -> list[str]:
             if tid not in rec["owners"] and _may_own(t, key):
                 rec["owners"][tid] = obligations.owner_record(now)
     from .stalegates import outage_owners
-    reqs = [{"id": k, "owners": r["owners"]} for k, r in live.items()]   # a request is a deliverable of its owners
+    reqs = deliverables(db, live)
     cover_all, delivs, waits = obligations._cover_state(
-        db, reqs, now, cfg, rows=rows, also=[o for o in obligations.items(db) if obligations._clocked(o)])
+        db, reqs, now, cfg, rows=rows, also=[o for o in obligations._items_view(db) if obligations._clocked(o)])
     outages = outage_owners(db, cfg, now)
     inbox, clock = ackwait._inbox(), delivstall.clock_s(cfg)
     own_s = num_in((cfg.get("peer") or {}).get("request_owner_s"), 60, 7 * 86400, DEFAULT_CONFIG["peer"]["request_owner_s"])

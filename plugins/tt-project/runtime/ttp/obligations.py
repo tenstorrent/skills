@@ -1029,8 +1029,9 @@ def _covers_o(o: dict, tid: str, delivs: dict[str, list[str]], names) -> bool:
 
 
 def _wait_named(cover: dict[str, tuple]) -> dict[str, set[str]]:
-    """Per asleep owner, the obligation keys its wait names (a waiting hand-off's retry_when and
-    waiting_for, a deferral's why and start_when), read by `named`: a line that says "obligation"."""
+    """Per asleep owner, the deliverable keys its wait names (a waiting hand-off's retry_when and
+    waiting_for, a deferral's why and start_when): an obligation key by `named` (a line that says
+    "obligation"), a request key (PEER_KEY) anywhere."""
     return {t: set(named(c[3])) | set(PEER_KEY.findall(c[3])) for t, c in cover.items() if c[0] == "asleep"}
 
 
@@ -1525,6 +1526,7 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
     """Raise one keyed observation per stall (file_runs first). An episode covers the owners late when it
     was raised: none again while they stay late, a new one when an owner it does not cover runs late, and
     it ends once no owner is late. Returns the fingerprints raised."""
+    from . import peerreq
     now = time.time() if now is None else now
     if cfg is None:
         try:
@@ -1541,7 +1543,7 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
         changed = bool(_attach_carriers(p, st, now))   # a chain carrying an owner's work on owns it too
         changed = delivstall.adopt(p, st, now) or changed
         clocked = {k: o for k, o in st["items"].items() if _clocked(o)}
-        cover, delivs, waits = _cover_state(db, clocked.values(), now, cfg, live)
+        cover, delivs, waits = _cover_state(db, clocked.values(), now, cfg, live, also=peerreq.deliverables(db))
         from .stalegates import outage_owners
         outages = outage_owners(db, cfg, now)
         for o in st["items"].values():
@@ -1592,12 +1594,12 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
 
 
 def lines(db, now: float | None = None, where=None, open_only: bool = False) -> list[str]:
-    from . import timefmt
+    from . import peerreq, timefmt
     now = time.time() if now is None else now
     out = []
     obs = items(db)
     cover, delivs, waits = _cover_state(db, [o for o in obs if _clocked(o)], now,
-                                        where if isinstance(where, dict) else None)
+                                        where if isinstance(where, dict) else None, also=peerreq.deliverables(db))
     for o in obs:
         if open_only and (o["receipt"] or o.get("dropped")):
             continue
