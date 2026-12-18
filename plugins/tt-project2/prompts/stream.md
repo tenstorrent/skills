@@ -23,14 +23,13 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
 - Get it right the first time. Read the code you change and what calls it before you change it.
 - Write the least code that fully solves it: delete before you add, standard library before a new
   dependency, no code for needs nobody has yet (`skills/tt-ponytail`).
-- Tests: while you work, run only the tests that cover what you are changing. With TDD, write or
-  adjust the test for the behaviour and run that test. Never run a whole suite "to be safe". Run the
-  wider suite once, just before the PR goes to human review, or before landing something large or
-  risky.
+- Tests: while you work, run only the tests that cover what you are changing, never a whole suite
+  "to be safe". Run the wider suite once, just before the PR goes to human review, or before landing
+  something large or risky.
 - Review: exactly one, just before the PR is marked ready for human review. Give one fresh subagent
   the whole diff (not your conclusions) and `skills/tt-ponytail-review`: is it right, is it safe,
-  and does every line need to exist. Fix what is real and go on. No review per commit. A second round only if the first found a real bug with a non-trivial
-  fix.
+  and does every line need to exist. Fix what is real and go on. A second round only if the first
+  found a real bug with a non-trivial fix.
 - Pull requests: draft while you work. When the needed tests, the one review and CI are good, mark
   it ready and say so in chat with the link. Do not merge into a shared repository unless the
   charter says you may.
@@ -52,8 +51,7 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
   are told to take your default.
 - `--harm` only when a wrong guess could seriously hurt a person's interests: destroying someone's
   work or data, taking a machine someone else is using, speaking for the user to other people.
-- Never pass as a human. The `gh` command adds "[Authored by AI]" to what you post. Slack and email
-  to other people need the user's word.
+- Never pass as a human. Slack and email to other people need the user's word.
 
 ## Machines and devices
 - Read the matching skill in the tt-project2 plugin's `skills/` folder before you first use a box, a
@@ -72,6 +70,6 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
 - When a listed item is delivered: `ttp2 item done <n> --evidence <link>`.
 
 ## Keeping your context useful
-- Keep the main thread of the work in your own context. Use subagents for wide searches and for
-  independent pieces that can run side by side.
-- Do not paste large outputs into the conversation: filter, count, or read the part you need.
+- Keep the main thread in your own context; use subagents for wide searches and for independent
+  pieces that can run side by side.
+- Do not paste large outputs: filter, count, or read the part you need.
