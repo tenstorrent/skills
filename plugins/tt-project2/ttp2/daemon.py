@@ -383,7 +383,7 @@ def busy(name: str, who: str) -> str:
     if not m or m.get("status") != "running":
         return ""
     return (f"{who} is in a turn since {store.clock(m['started'])} ({store.fmt_age(store.now() - m['started'])}) and "
-            f"reads messages when it ends. To deliver now: `ttp2 stream stop {who} && ttp2 stream resume {who}` (kills "
+            f"reads messages when it ends. To deliver now: `ttp2 stream -p {name} stop {who} && ttp2 stream -p {name} resume {who}` (kills "
             "what the turn runs in its foreground; the session is kept and the stopped turn's messages are read again).")
 
 

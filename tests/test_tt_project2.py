@@ -418,7 +418,7 @@ def test_message_behind_a_long_turn_says_so_and_coordinator_hears_once(home):
     run_cli("stream", "tell", "s", "go\nSLEEP: 30", who="coordinator")
     spin(lambda: daemon.busy("p", "s"))
     told = run_cli("say", "p", "hello", "--to", "s").stdout + run_cli("stream", "tell", "s", "more", "-p", "p").stdout
-    assert told.count("s is in a turn since") == 2 and "`ttp2 stream stop s && ttp2 stream resume s`" in told
+    assert told.count("s is in a turn since") == 2 and "`ttp2 stream -p p stop s && ttp2 stream -p p resume s`" in told
     with store.agent("p", "s") as b:
         for m in b["inbox"]:
             m["ts"] -= 1000
@@ -426,8 +426,8 @@ def test_message_behind_a_long_turn_says_so_and_coordinator_hears_once(home):
         daemon.step("p")
     busy = [e for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "stream_busy"]
     assert len(busy) == 1 and "2 message(s) wait for s" in busy[0]["text"] and "in a turn since" in busy[0]["text"]
-    run_cli("stream", "stop", "s")                                   # the advertised way to deliver now works
-    run_cli("stream", "resume", "s")
+    run_cli("stream", "-p", "p", "stop", "s")                        # the advertised way to deliver now works
+    run_cli("stream", "-p", "p", "resume", "s")
     spin(lambda: any("hello" in m.get("text", "") for t in daemon.running_turns("p") for m in t["messages"]))
 
 
