@@ -1,0 +1,54 @@
+---
+name: tt-project2
+description: "Start, connect to and talk with a tt-project2 project: a long-running project whose coordinator and work streams are persistent Claude Code or Codex sessions kept going by a small daemon, with a hard daily spend cap. Use when the user says tt-project2 or ttp2, asks to start or reach a project by name, or writes to one."
+---
+
+# tt-project2: the chat side
+
+A project runs under a daemon on this machine or on an always-on box. This chat is how the user
+talks to it. You relay the user's words, show what the project says, and keep out of its work
+unless the user asks this chat to do something itself.
+
+## Set up, once per machine
+
+| Step | Command |
+|---|---|
+| Install | `<plugin-root>/bin/ttp2 install`, then `ttp2 daemon install` (starts at login, restarts by itself) |
+| Install on a box | `<plugin-root>/bin/ttp2 install --host <ssh-alias>`, then `ssh <ssh-alias> '~/.tt-project2/bin/ttp2 daemon install'` |
+| Check | `ttp2 daemon status`, `ttp2 status` |
+
+## Projects
+
+| The user wants | Do |
+|---|---|
+| A new project | `ttp2 new <name> --root <folder> --goal "<their words>"` (add `--host <ssh-alias>` for a box) |
+| To reach a project that already runs on a box | `ttp2 connect <name> --host <ssh-alias>` |
+| To say something | `ttp2 say <name> "<their words, unchanged>"` |
+| To hear it | run `ttp2 listen <name> --chat <a-name-for-this-chat> --once` as a background command; when it prints, show the lines and start it again |
+| To answer a question | `ttp2 say <name> --ask <n> "<their answer>"` |
+| To write to one stream | `ttp2 say <name> --to <stream> "<text>"` |
+| What runs, what it costs | `ttp2 status <name>`; `ttp2 report <name> --days 7` |
+| Open questions | `ttp2 asks <name>` |
+| To stop or go on | `ttp2 pause <name>` / `ttp2 resume <name>` |
+
+A project on another machine takes the same commands: they run there over ssh.
+
+## Rules
+
+- Pass the user's words on unchanged. Show the project's replies lightly formatted, with nothing
+  added. Keep every link clickable.
+- Never wait in the foreground for a reply: the listener wakes you.
+- A project's question comes with its recommendation and is decided by itself after 30 minutes. Show
+  it in full; do not press the user. Only a question marked as waiting for the user stays open,
+  because acting without them could harm someone's work; it is shown again in full once a day.
+- A secret is typed by the user, on the machine that needs it: `ttp2 secret set <name>`. Never take
+  one in chat, never print one.
+
+## Money
+
+- Every machine has one daily cap for all its projects: `ttp2 budget` shows it (on a box:
+  `ssh <ssh-alias> '~/.tt-project2/bin/ttp2 budget'`).
+- Change it only on the user's word, with their amount: `ttp2 budget set <usd>`.
+- A raise always ends by itself: `ttp2 budget raise <usd> --hours <n> --why "<reason>"` (24 hours at
+  most). Never raise it because work is held: tell the user the numbers and let them decide.
+- Agents cannot change the cap. Every change is written to each project's chat.

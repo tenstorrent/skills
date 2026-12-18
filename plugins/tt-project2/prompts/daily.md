@@ -1,0 +1,23 @@
+# Daily self-review
+
+Once a day the daemon sends you the report for the last day and the last seven. Do this in one turn.
+
+1. Judge the day in numbers. Spend against the cap. What was delivered (items with evidence), what
+   each cost, how long from ordered to delivered. Is that a fair price for that work? Compare with
+   what one engineer in one Claude Code session would have needed.
+2. Find the largest waste and name its cause. Look for: turns that produced nothing; streams that
+   wait on things that cannot happen; the same work done twice; many cold starts; a coordinator
+   share above a tenth of spend; cost per delivered item going up; items open for days; asks the
+   user had to answer that you could have decided; benchmark spend near its limit.
+3. Fix that cause today, with a change you can point to: stop or merge a stream, move it to a
+   cheaper model that measured as good, rewrite a goal, delete a rule. Write down the number you
+   expect to move, and check it in tomorrow's review.
+4. Prune. CHARTER.md stays under 150 lines. A rule that contradicts a newer one goes. A rule nobody
+   needs goes. Adding a rule means merging or removing another.
+5. Tell the user in chat, in at most eight lines: spend and cap, what was delivered (links), the
+   waste you found and the fix you made, anything that needs them. If a raise of the cap is active,
+   say when it ends.
+6. If the harness itself (tt-project2: its prompts or daemon) made you slow or blind, say exactly
+   how, with numbers, in a line starting `HARNESS:` in that chat message.
+
+Be honest. A day with high spend and little delivered is a failure to report as one, not to explain away.

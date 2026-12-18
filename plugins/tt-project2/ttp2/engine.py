@@ -1,0 +1,150 @@
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""One agent turn = one headless run of Claude Code or Codex that resumes the agent's own session.
+
+The agent's session is the memory: every turn continues it, and the CLI compacts it by its own
+rules. Nothing here builds prompts out of state files or starts fresh sessions for follow-up work.
+
+Engines:
+  claude  Claude Code with the machine's own login.
+  codex   Codex CLI with the machine's own login.
+  tt      Claude Code pointed at this daemon's bridge to a Tenstorrent-hosted model (bridge.py).
+"""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import uuid
+from pathlib import Path
+
+from . import store
+
+NO_SESSION = ("No conversation found", "no rollout found", "session not found", "No session found")
+
+
+def new_session() -> str:
+    return str(uuid.uuid4())
+
+
+def system_prompt(role: str) -> str:
+    text = (store.LIB / "prompts" / ("coordinator.md" if role == "coordinator" else "stream.md")).read_text()
+    return f"{text}\nThe tt-project2 folder on this machine (its `skills/` and `prompts/`): {store.LIB}\n"
+
+
+def env_for(project: str, who: str, engine: str, model_cfg: dict | None = None) -> dict:
+    env = dict(os.environ)
+    env.update(TTP2_PROJECT=project, TTP2_WHO=who, TTP2_HOME=str(store.home()),
+               PATH=f"{store.LIB / 'bin'}{os.pathsep}{env.get('PATH', '')}")
+    for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "TTP2_TT_KEY"):
+        env.pop(k, None)          # not a parent Claude session's identity, and never the TT key: agents get the bridge's token
+    if engine == "tt":
+        d = store.read_json(store.home() / "daemon.json", {}) or {}
+        env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{d.get('bridge_port', 0)}",
+                   ANTHROPIC_AUTH_TOKEN=d.get("bridge_token", ""), ANTHROPIC_API_KEY="",
+                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+        window = (model_cfg or {}).get("context")
+        if window:
+            env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(int(window))
+    return env
+
+
+def argv_for(agent: dict, max_usd: float, model_cfg: dict | None = None) -> list[str]:
+    engine, model, effort = agent["engine"], agent.get("model") or "", agent.get("effort") or ""
+    sid, resumed = agent["session"], bool(agent.get("started"))
+    if engine == "codex":
+        cmd = [shutil.which("codex") or "codex", "exec"]
+        if resumed:
+            cmd += ["resume", sid]
+        cmd += ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]
+        if model:
+            cmd += ["-m", model]
+        if effort:
+            cmd += ["-c", f'model_reasoning_effort="{effort}"']
+        return cmd + ["-"]
+    cmd = [shutil.which("claude") or "claude", "-p", "--output-format", "json",
+           "--permission-mode", "bypassPermissions",
+           "--append-system-prompt", system_prompt(agent["role"]),
+           "--max-budget-usd", f"{max(0.5, max_usd):.2f}"]
+    if model:
+        cmd += ["--model", model]
+    if effort and engine == "claude":
+        cmd += ["--effort", effort]
+    # Questions go to chat with a default and a 30 minute clock (ttp2 ask): a dialog would block for good.
+    blocked = ["AskUserQuestion"] + (["WebFetch", "WebSearch"] if engine == "tt" else [])
+    cmd += ["--disallowedTools", *blocked]
+    cmd += ["--resume", sid] if resumed else ["--session-id", sid]
+    return cmd
+
+
+def shell_line(argv: list[str], prompt: Path, out: Path, err: Path, exit_file: Path) -> str:
+    """The turn as one shell line: it outlives a daemon restart and leaves its exit code on disk."""
+    return (f"{shlex.join(argv)} < {shlex.quote(str(prompt))} > {shlex.quote(str(out))} "
+            f"2> {shlex.quote(str(err))}; echo $? > {shlex.quote(str(exit_file))}")
+
+
+def first_prompt(agent: dict, body: str) -> str:
+    """Codex has no system-prompt flag: its rules ride at the top of the first message."""
+    if agent["engine"] == "codex" and not agent.get("started"):
+        return f"{system_prompt(agent['role'])}\n\n---\n\n{body}"
+    return body
+
+
+def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None = 0) -> dict:
+    """What a finished turn says: ok, result text, session id, dollars, tokens, error."""
+    r = {"ok": False, "result": "", "session": "", "usd": 0.0, "in": 0, "out": 0, "cache_read": 0,
+         "cache_write": 0, "calls": 0, "error": "", "no_session": False,
+         "billed": False, "limit": False}       # billed: the CLI printed its result; limit: it stopped at its own limit
+    if engine == "codex":
+        for line in out_text.splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            t = ev.get("type", "")
+            if t == "thread.started":
+                r["session"] = ev.get("thread_id", "")
+            elif t == "item.completed" and (ev.get("item") or {}).get("type") == "agent_message":
+                r["result"] = ev["item"].get("text", "")
+            elif t == "turn.completed":
+                u = ev.get("usage") or {}
+                r["cache_read"] += u.get("cached_input_tokens", 0)
+                r["in"] += u.get("input_tokens", 0) - u.get("cached_input_tokens", 0)
+                r["out"] += u.get("output_tokens", 0)
+                r["calls"] += 1
+            elif t in ("error", "turn.failed"):
+                r["error"] = str(ev.get("message") or (ev.get("error") or {}).get("message") or ev)[:500]
+        r["ok"] = bool(r["result"]) and not r["error"] and exit_code == 0
+    else:
+        res = None
+        try:
+            doc = json.loads(out_text)
+            docs = doc if isinstance(doc, list) else [doc]
+        except ValueError:
+            docs = []
+            for line in out_text.splitlines():
+                try:
+                    docs.append(json.loads(line))
+                except ValueError:
+                    continue
+        for d in docs:
+            if isinstance(d, dict) and d.get("type") == "result":
+                res = d
+        if res:
+            u = res.get("usage") or {}
+            r.update(result=res.get("result") or "", session=res.get("session_id", ""),
+                     usd=float(res.get("total_cost_usd") or 0), calls=int(res.get("num_turns") or 0),
+                     out=u.get("output_tokens", 0), cache_read=u.get("cache_read_input_tokens", 0),
+                     cache_write=u.get("cache_creation_input_tokens", 0))
+            r["in"] = u.get("input_tokens", 0)
+            r["billed"] = True
+            r["limit"] = res.get("subtype") in ("error_max_budget_usd", "error_max_turns")
+            r["ok"] = not res.get("is_error") and res.get("subtype", "success") == "success"
+            if not r["ok"]:
+                r["error"] = f"{res.get('subtype', 'error')}: {(res.get('result') or '')[:400]}"
+    if not r["ok"] and not r["error"]:
+        tail = (err_text or out_text or "").strip()[-600:]
+        r["error"] = f"exit {exit_code}: {tail}" if tail else f"exit {exit_code} with no output"
+    r["no_session"] = any(s.lower() in (r["error"] + err_text).lower() for s in NO_SESSION)
+    return r

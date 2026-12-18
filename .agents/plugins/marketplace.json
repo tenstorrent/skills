@@ -90,6 +90,18 @@
       "category": "Developer Tools"
     },
     {
+      "name": "tt-project2",
+      "source": {
+        "source": "local",
+        "path": "./plugins/tt-project2"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    },
+    {
       "name": "tt-serve-model",
       "source": {
         "source": "local",

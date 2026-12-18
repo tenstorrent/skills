@@ -1,0 +1,182 @@
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""State on disk: plain JSON and JSON-lines files under one home directory.
+
+Layout (HOME is ~/.tt-project2, or $TTP2_HOME):
+  budget.json  ledger.jsonl  projects.json  models.json  daemon.json
+  projects/<name>/project.json  CHARTER.md  chat.jsonl  events.jsonl  items.jsonl
+  projects/<name>/agents/<who>.json     one per agent: "coordinator" or a stream name
+  projects/<name>/turns/<id>.{json,out,err,exit}
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import socket
+import time
+from pathlib import Path
+
+LIB = Path(__file__).resolve().parent.parent
+
+
+def home() -> Path:
+    return Path(os.environ.get("TTP2_HOME") or "~/.tt-project2").expanduser()
+
+
+def now() -> float:
+    return time.time()
+
+
+def host() -> str:
+    return socket.gethostname().split(".")[0]
+
+
+def read_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, obj) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1, sort_keys=True)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def locked(path):
+    """An exclusive lock for a read-modify-write of one file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(f"{path}.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        yield
+
+
+def append(path, row: dict) -> dict:
+    """Append one row to a JSON-lines file. Rows get a running "id" where the caller left it out."""
+    path = Path(path)
+    with locked(path):
+        if "id" not in row:
+            row = {"id": _last_id(path) + 1, **row}
+        with open(path, "a") as f:
+            f.write(json.dumps(row, sort_keys=True) + "\n")
+    return row
+
+
+def _last_id(path) -> int:
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size, back = f.tell(), 65536
+            while True:                      # one row can be longer than the first look back
+                f.seek(max(0, size - back))
+                for line in reversed(f.read().splitlines()):
+                    try:
+                        return int(json.loads(line).get("id", 0))
+                    except (ValueError, AttributeError):
+                        continue
+                if back >= size:
+                    return 0
+                back *= 8
+    except OSError:
+        return 0
+
+
+def rows(path) -> list[dict]:
+    out = []
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    continue      # a torn last line: the writer finishes it
+    except OSError:
+        pass
+    return out
+
+
+def projects() -> dict:
+    return read_json(home() / "projects.json", {}) or {}
+
+
+def pdir(name: str) -> Path:
+    return home() / "projects" / name
+
+
+def project(name: str) -> dict:
+    cfg = read_json(pdir(name) / "project.json")
+    if cfg is None:
+        raise SystemExit(f"ttp2: no project named {name!r} on {host()} (ttp2 ls)")
+    return cfg
+
+
+def agent_path(name: str, who: str) -> Path:
+    return pdir(name) / "agents" / f"{who}.json"
+
+
+def agents(name: str) -> dict:
+    out = {}
+    for p in sorted((pdir(name) / "agents").glob("*.json")):
+        a = read_json(p)
+        if a:
+            out[a["name"]] = a
+    return out
+
+
+@contextlib.contextmanager
+def agent(name: str, who: str):
+    """Read-modify-write one agent's state: `with agent(p, who) as a: a[...] = ...`."""
+    path = agent_path(name, who)
+    with locked(path):
+        a = read_json(path)
+        if a is None:
+            raise SystemExit(f"ttp2: {name} has no agent {who!r} (ttp2 stream ls)")
+        yield a
+        write_json(path, a)
+
+
+def event(name: str, kind: str, text: str, **extra) -> dict:
+    """Something the coordinator must see. `urgent` wakes it at once (a user's message)."""
+    return append(pdir(name) / "events.jsonl", {"ts": now(), "kind": kind, "text": text, **extra})
+
+
+def chat(name: str, sender: str, kind: str, text: str, **extra) -> dict:
+    """One line of the project's chat. sender is "user" or the agent's name."""
+    return append(pdir(name) / "chat.jsonl", {"ts": now(), "from": sender, "kind": kind, "text": text, **extra})
+
+
+def clock(ts: float | None = None, fmt: str = "%m-%d %H:%M") -> str:
+    """A time for people: in the user's time zone (`tz` in budget.json), not the machine's."""
+    import datetime
+    import zoneinfo
+    name = (read_json(home() / "budget.json", {}) or {}).get("tz") or "America/Los_Angeles"
+    try:
+        zone = zoneinfo.ZoneInfo(name)
+    except Exception:
+        zone = None
+    return datetime.datetime.fromtimestamp(now() if ts is None else ts, zone).strftime(fmt)
+
+
+def usd(x: float) -> str:
+    return f"${x:.2f}" if 0 < abs(x) < 10 else f"${x:.0f}"
+
+
+def fmt_age(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 90:
+        return f"{seconds}s"
+    if seconds < 5400:
+        return f"{seconds // 60}m"
+    if seconds < 172800:
+        return f"{seconds / 3600:.1f}h"
+    return f"{seconds // 86400}d"

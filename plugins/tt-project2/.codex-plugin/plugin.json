@@ -1,0 +1,35 @@
+{
+  "name": "tt-project2",
+  "version": "2.0.0",
+  "description": "Long-running projects run by persistent Claude Code or Codex sessions: one coordinator and a few work streams per project, kept going by a small daemon with a hard daily spend cap, chat-only questions that decide themselves after 30 minutes, and model routing from valid benchmarks.",
+  "author": {
+    "name": "Tenstorrent"
+  },
+  "homepage": "https://github.com/tenstorrent/skills",
+  "repository": "https://github.com/tenstorrent/skills",
+  "license": "Apache-2.0",
+  "keywords": [
+    "tenstorrent",
+    "project",
+    "agents",
+    "automation",
+    "coordinator"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Tenstorrent Project 2",
+    "shortDescription": "Long-running projects on persistent agent sessions, with a hard spend cap",
+    "longDescription": "Start a named project from any chat. A small local daemon keeps one coordinator session and a few persistent work-stream sessions going, wakes them only when something needs them, enforces one daily spend cap per machine, and routes work to the cheapest model that a valid benchmark supports. All talk happens in chat; a question decides itself after 30 minutes.",
+    "developerName": "Tenstorrent",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Persistent coordinator and work streams",
+      "Hard daily spend cap with self-ending raises",
+      "Benchmark-based model routing"
+    ],
+    "websiteURL": "https://github.com/tenstorrent/skills",
+    "defaultPrompt": [
+      "Start a tt-project2 project called docs-refresh that keeps our README accurate"
+    ]
+  }
+}

@@ -1,0 +1,198 @@
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""GitHub for machines that hold no GitHub login (lab boxes keep none, by security rule).
+
+On such a machine the `gh` shim and `ttp2 push` leave a request in a spool folder and wait.
+The user's workstation, where gh is logged in, pulls requests over ssh, runs them and sends the
+results back. The lab machine never holds a token and never reaches the workstation.
+
+  lab box:      bin/gh -> spool/req/<id>.json ... waits for spool/res/<id>.json
+  workstation:  daemon thread per lab host: ssh host ttp2 gh-spool pull | run | ssh host ttp2 gh-spool put
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+from . import store
+
+# What the workstation runs for a lab box: reads, and the posts an agent needs. None = any sub-command.
+ALLOW = {"pr": {"view", "list", "create", "comment", "edit", "ready", "review", "checks", "diff", "status", "close",
+                "reopen"},
+         "issue": {"view", "list", "create", "comment", "edit", "close", "reopen", "status"},
+         "run": {"view", "list", "watch", "rerun"}, "repo": {"view", "list"}, "release": {"view", "list"},
+         "workflow": {"view", "list", "run"}, "label": {"list", "create"}, "search": None, "status": None, "api": None}
+
+
+def refused(argv: list[str]) -> str:
+    """Why this gh call is not relayed, or "". The workstation's gh has the user's full rights, and a
+    lab agent may have read hostile text, so: no deletes, no local files, no ref or merge writes."""
+    if not argv or argv[0] not in ALLOW:
+        return "this gh command"
+    verbs = ALLOW[argv[0]]
+    if verbs is not None and (len(argv) < 2 or argv[1] not in verbs):
+        return f"gh {' '.join(argv[:2])}"
+    if argv[0] != "api":
+        return ""
+    method, writes = "", False
+    for i, a in enumerate(argv):
+        nxt = argv[i + 1] if i + 1 < len(argv) else ""
+        if a in ("-X", "--method"):
+            method = nxt
+        elif a.startswith("--method="):
+            method = a[9:]
+        elif a.startswith("-X") and len(a) > 2:
+            method = a[2:]
+        elif a in ("-f", "-F", "--field", "--raw-field") or a.startswith(("--field=", "--raw-field=", "--input")):
+            writes = True
+            if (a in ("-F", "--field") and "=@" in nxt) or (a.startswith("--field=") and "=@" in a):
+                return "a field read from a file on the workstation"
+            if (a == "--input" and nxt != "-") or (a.startswith("--input=") and a != "--input=-"):
+                return "--input from a file on the workstation"
+    method = method.upper() or ("POST" if writes else "GET")
+    if method == "DELETE":
+        return "a DELETE"
+    if method != "GET" and re.search(r"/git/refs|/merge\b|/merges\b|/branches/|/contents/|/hooks|/keys|/collaborators|/actions/secrets",
+                                     " ".join(argv)):
+        return "a write to refs, merges, files or repository settings"
+    return ""
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=auto",
+       "-o", "ControlPath=~/.ssh/ttp2-%C", "-o", "ControlPersist=600"]
+
+
+def spool():
+    d = store.home() / "gh-spool"
+    for sub in ("req", "res", "taken"):
+        (d / sub).mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def real_gh() -> str | None:
+    """The gh further down PATH than our shim."""
+    mine = str(store.LIB / "bin")
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if d and os.path.realpath(d) != os.path.realpath(mine) and os.access(os.path.join(d, "gh"), os.X_OK):
+            return os.path.join(d, "gh")
+    return None
+
+
+def logged_in(gh: str | None) -> bool:
+    return bool(gh) and subprocess.run([gh, "auth", "status"], capture_output=True).returncode == 0
+
+
+def request(kind: str, payload: dict, wait_s: int = 180) -> tuple[int, str, str]:
+    """Lab side: ask the workstation to run something. Returns (code, stdout, stderr)."""
+    d = spool()
+    rid = uuid.uuid4().hex
+    store.write_json(d / "req" / f"{rid}.json", {"id": rid, "kind": kind, "ts": store.now(), **payload})
+    t0 = store.now()
+    while store.now() - t0 < wait_s:
+        res = store.read_json(d / "res" / f"{rid}.json")
+        if res:
+            os.unlink(d / "res" / f"{rid}.json")
+            return res["code"], res.get("out", ""), res.get("err", "")
+        time.sleep(0.5)
+    for sub in ("req", "taken"):
+        try:
+            os.unlink(d / sub / f"{rid}.json")
+        except OSError:
+            pass
+    return 75, "", (f"ttp2: no GitHub relay answered in {wait_s} s (this machine has no gh login; the user's "
+                    "workstation runs gh for it and may be asleep). Nothing was sent. Go on with other work and "
+                    "retry later: ttp2 wait --minutes 20 --note 'GitHub relay'\n")
+
+
+def cmd_spool(a) -> None:
+    """Workstation calls these over ssh."""
+    d = spool()
+    if a.op == "pull":
+        out = []
+        for p in sorted((d / "req").glob("*.json")):
+            r = store.read_json(p)
+            if r:
+                os.replace(p, d / "taken" / p.name)
+                out.append(r)
+        print(json.dumps(out))
+    else:
+        res = json.loads(sys.stdin.read())
+        store.write_json(d / "res" / f"{res['id']}.json", res)
+        try:
+            os.unlink(d / "taken" / f"{res['id']}.json")
+        except OSError:
+            pass
+
+
+def serve_one(host: str, req: dict, gh: str) -> dict:
+    """Workstation side: run one request with the local login."""
+    if req["kind"] == "gh":
+        argv = req["argv"]
+        why = refused(argv)
+        if why:
+            return {"code": 2, "err": f"ttp2 relay: {why} is not relayed to the workstation\n"}
+        empty = store.home() / "relay-cwd"          # no checkout here: gh must not pick up local files or a repo
+        empty.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run([gh, *argv], input=req.get("stdin") or "", capture_output=True, text=True, timeout=150,
+                           cwd=empty)
+        return {"code": r.returncode, "out": r.stdout, "err": r.stderr}
+    if req["kind"] == "push":
+        branch, url, path, force = req["branch"], req["url"], req["path"], []
+        if (branch in ("main", "master") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch)
+                or not url.startswith(("https://github.com/", "git@github.com:")) or not path.startswith("/")):
+            return {"code": 2, "err": "ttp2 relay: only branches other than main/master are pushed, and only to GitHub\n"}
+        if req.get("force"):
+            if not re.fullmatch(r"[0-9a-f]{40}", req.get("expect") or ""):
+                return {"code": 2, "err": "ttp2 relay: a forced push needs the commit this machine last saw on the "
+                                          "remote branch; run `git fetch` there first\n"}
+            force = [f"--force-with-lease=refs/heads/{branch}:{req['expect']}"]
+        repo = store.home() / "relay-git" / hashlib.sha1(url.encode()).hexdigest()[:16]
+        if not repo.exists():
+            subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)
+        f = subprocess.run(["git", "-C", str(repo), "fetch", "-q", f"{host}:{path}", f"+{branch}:refs/heads/{branch}"],
+                           capture_output=True, text=True, timeout=600)
+        if f.returncode != 0:
+            return {"code": f.returncode, "err": f"fetch from {host} failed: {f.stderr[-500:]}"}
+        p = subprocess.run(["git", "-C", str(repo), "push", *force, url, f"refs/heads/{branch}:refs/heads/{branch}"],
+                           capture_output=True, text=True, timeout=600)
+        return {"code": p.returncode, "out": p.stdout, "err": p.stderr[-2000:]}
+    return {"code": 2, "err": f"ttp2 relay: unknown request kind {req['kind']}\n"}
+
+
+def relay_loop(host: str) -> None:
+    gh = shutil.which("gh")
+    back = 3.0
+    while True:
+        try:
+            r = subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool pull"], capture_output=True,
+                               text=True, timeout=60)
+            reqs = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else []
+            back = 3.0 if r.returncode == 0 else min(back * 2, 120)
+            for req in reqs:
+                try:
+                    res = serve_one(host, req, gh)
+                except Exception as e:      # a bad request must not stop the relay
+                    res = {"code": 1, "err": f"ttp2 relay: {type(e).__name__}: {e}\n"}
+                subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool put"],
+                               input=json.dumps({"id": req["id"], **res}), text=True, timeout=60)
+        except Exception:
+            back = min(back * 2, 120)
+        time.sleep(back)
+
+
+_serving: set = set()
+
+
+def start_threads() -> None:
+    """On a machine with a gh login, serve every other machine that holds one of our projects."""
+    hosts = {e["host"] for e in store.projects().values() if e.get("host") and e["host"] != store.host()} - _serving
+    if hosts and logged_in(shutil.which("gh")):
+        for h in sorted(hosts):
+            _serving.add(h)
+            threading.Thread(target=relay_loop, args=(h,), daemon=True).start()

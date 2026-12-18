@@ -1,0 +1,631 @@
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""The loop that never ends. One process per machine, all projects, no model inside.
+
+Each tick, per project: collect finished turns, run out ask clocks, check wait conditions, look at
+watched pull requests, and start a turn for every agent that has something to read. All thinking is
+in the agents' own sessions; this file only moves messages, keeps time and holds the money limit.
+
+It cannot get stuck on a model: turns are separate processes with a time limit, their results are
+files, and a restarted daemon picks running turns up from disk.
+"""
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+import tempfile
+import time
+import traceback
+
+from . import budget, engine, prwatch, relay, report, route, store
+
+TICK_S = 2.0
+STATE_RE = re.compile(r"^\**STATE:\**\s*(working|waiting|done|blocked)\b[\s:.\-–—]*(.*)$", re.I | re.M)
+DEFAULTS = {
+    "debounce_s": 45,            # routine events wait this long so one coordinator turn reads several
+    "turn_timeout_s": {"coordinator": 1800, "stream": 14400},
+    "ask_minutes": 30,
+    "auto_continue_max": 8,      # "STATE: working" turns in a row before the coordinator hears of it
+    "dangling_wait_min": 30,     # a "waiting" stream with nothing set to wake it is woken after this
+    "pr_poll_s": 300,
+}
+
+
+def setting(cfg: dict, key: str):
+    d, v = DEFAULTS[key], cfg.get(key)
+    if isinstance(d, dict):
+        return {**d, **(v if isinstance(v, dict) else {})}
+    return d if v is None else v
+
+
+def log(msg: str) -> None:
+    line = f"{store.clock(fmt='%m-%d %H:%M:%S')} {msg}"
+    try:
+        p = store.home() / "daemon.log"
+        if p.exists() and p.stat().st_size > 20_000_000:
+            os.replace(p, f"{p}.1")
+        with open(p, "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------- turns
+
+def turn_dir(name: str):
+    d = store.pdir(name) / "turns"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+_procs: dict = {}     # turn id -> Popen, for turns this daemon process started itself
+
+
+def running_turns(name: str) -> list[dict]:
+    """Turns in flight, from the agents that say they have one."""
+    out = []
+    for a in store.agents(name).values():
+        m = store.read_json(turn_dir(name) / f"{a['turn']}.json") if a.get("turn") else None
+        if m and m.get("status") == "running":
+            out.append(m)
+    return out
+
+
+def inside_turn() -> bool:
+    """Is this process a descendant of a running turn? Used to tell an agent from the user even when
+    the agent's own environment says otherwise."""
+    pids = {m.get("pid") for n in store.projects() if (store.pdir(n) / "project.json").exists()
+            for m in running_turns(n)} - {0, None}
+    pid = os.getpid()
+    for _ in range(30):
+        if not pids or pid <= 1:
+            return False
+        if pid in pids:
+            return True
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                pid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+            if not out.isdigit():
+                return False
+            pid = int(out)
+    return False
+
+
+def all_running() -> int:
+    return sum(1 for n in store.projects() if (store.pdir(n) / "project.json").exists()
+               for m in running_turns(n) if m["who"] != "coordinator")
+
+
+def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: list, allow_usd: float) -> None:
+    """Record the turn, take its messages, then start it. In that order: a turn that runs is always
+    on record, and a message is only taken once its turn is."""
+    bud, d = budget.load(), turn_dir(name)
+    with store.agent(name, who) as a:
+        role = a["role"]
+        tid = f"{int(store.now() * 1000)}-{who}"
+        prompt = d / f"{tid}.prompt"
+        prompt.write_text(engine.first_prompt(a, body))
+        model_cfg = route.model_cfg(a["engine"], a.get("model"))
+        max_usd = min(allow_usd, bud["turn_usd"][role])
+        line = engine.shell_line(engine.argv_for(a, max_usd, model_cfg), prompt, d / f"{tid}.out",
+                                 d / f"{tid}.err", d / f"{tid}.exit")
+        cwd = a.get("cwd") or cfg["root"]
+        prev_end = a.get("last_end") or 0
+        meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(),
+                "status": "running", "engine": a["engine"], "model": a.get("model"), "effort": a.get("effort"),
+                "messages": messages, "timeout": setting(cfg, "turn_timeout_s")[role],
+                "cold": bool(prev_end) and store.now() - prev_end > 300, "first": not a.get("started")}
+        store.write_json(d / f"{tid}.json", meta)
+        env = engine.env_for(name, who, a["engine"], model_cfg)
+        taken = [m for m in messages if not m.get("event")]
+        a["inbox"] = [m for m in a["inbox"] if m not in taken]
+        if role == "coordinator":
+            a["cursor"] = max([a.get("cursor", 0)] + [m["event"] for m in messages if m.get("event")])
+        a.update(status="running", turn=tid)
+    try:
+        proc = subprocess.Popen(["/bin/sh", "-c", line], cwd=cwd if os.path.isdir(cwd) else cfg["root"], env=env,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        finish(name, cfg, meta, 127, f"the turn could not be started: {e}")
+        return
+    _procs[tid] = proc
+    meta["pid"] = proc.pid
+    store.write_json(d / f"{tid}.json", meta)
+    log(f"{name}/{who}: turn {tid} started ({meta['engine']} {meta['model']} {meta['effort']}, {kind}, up to ${max_usd:.0f})")
+
+
+def kill_turn(meta: dict) -> None:
+    try:
+        os.killpg(meta["pid"], signal.SIGTERM)
+        time.sleep(2)
+        os.killpg(meta["pid"], signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def gone(meta: dict) -> bool:
+    """Has the turn's process ended? Our own child is asked directly, which also clears it away."""
+    p = _procs.get(meta["id"])
+    if p is not None:
+        return p.poll() is not None
+    if not meta.get("pid"):
+        return True
+    try:
+        os.kill(meta["pid"], 0)
+        return False
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+
+
+def reap(name: str, cfg: dict) -> None:
+    d = turn_dir(name)
+    for meta in running_turns(name):
+        tid = meta["id"]
+        exit_file = d / f"{tid}.exit"
+        if exit_file.exists():
+            try:
+                code = int(exit_file.read_text().strip() or 1)
+            except ValueError:
+                code = 1
+            finish(name, cfg, meta, code, "")
+        elif store.now() - meta["started"] > meta["timeout"]:
+            kill_turn(meta)
+            finish(name, cfg, meta, 124, f"stopped after {meta['timeout'] // 60} min, the turn's time limit")
+        elif gone(meta) and store.now() - meta["started"] > 10:
+            time.sleep(0.5)
+            if not exit_file.exists():
+                finish(name, cfg, meta, 137, "the turn's process was gone with no exit code (killed or reboot)")
+
+
+def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> None:
+    d, tid, who = turn_dir(name), meta["id"], meta["who"]
+    _procs.pop(tid, None)
+
+    def text(ext):
+        try:
+            return (d / f"{tid}.{ext}").read_text(errors="replace")
+        except OSError:
+            return ""
+    r = engine.parse(meta["engine"], text("out"), text("err"), code)
+    secs = store.now() - meta["started"]
+    est = False
+    if forced_error:
+        r["ok"], r["error"] = False, forced_error
+    if meta["engine"] != "claude":
+        r["usd"] = 0.0                        # hosted on our own machines, or a CLI that reports no dollars
+    elif not r["billed"]:                     # it ended without printing its bill: count an estimate
+        r["usd"], est = budget.estimate(meta.get("model"), secs), True
+    budget.record({"project": name, "who": who, "role": meta["role"], "kind": meta["kind"], "engine": meta["engine"],
+                   "model": meta.get("model"), "effort": meta.get("effort"), "usd": r["usd"], "in": r["in"],
+                   "out": r["out"], "cache_read": r["cache_read"], "cache_write": r["cache_write"],
+                   "calls": r["calls"], "secs": round(secs), "ok": r["ok"], "cold": meta.get("cold", False),
+                   "turn": tid, **({"est": True} if est else {})})
+    meta.update(status="ok" if r["ok"] else "failed", ended=store.now(), usd=r["usd"], error=r["error"],
+                result=r["result"][-6000:])
+    store.write_json(d / f"{tid}.json", meta)
+    for ext in ("prompt", "exit") + (("out", "err") if r["ok"] else ()):
+        try:
+            os.unlink(d / f"{tid}.{ext}")
+        except OSError:
+            pass
+    log(f"{name}/{who}: turn {tid} {'ok' if r['ok'] else 'FAILED'} in {secs / 60:.1f} min, ${r['usd']:.2f}"
+        + ("" if r["ok"] else f": {r['error'][:200]}"))
+    with store.agent(name, who) as a:
+        stopped = a["status"] == "stopped"
+        a.update(turn=None, last_end=store.now(), usd=round(a.get("usd", 0) + r["usd"], 4),
+                 turns=a.get("turns", 0) + 1)
+        (after_ok if r["ok"] else after_limit if r["limit"] else after_fail)(name, cfg, a, r, meta)
+        if stopped:
+            a["status"] = "stopped"           # a stream the coordinator stopped stays stopped
+
+
+def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
+    who, result = a["name"], r["result"].strip()
+    a.update(started=True, fails=0, not_before=0, last_result=result[-6000:])
+    if meta["engine"] == "codex" and r["session"]:
+        a["session"] = r["session"]
+    if a["role"] == "coordinator":
+        a["status"] = "idle"
+        return
+    found = STATE_RE.findall(result)
+    state, why = (found[-1][0].lower(), found[-1][1].strip()) if found else ("", "")
+    same = bool(state) and (state, why) == (a.get("state"), a.get("state_text"))
+    a.update(state=state, state_text=why)
+    a["same_state"] = a.get("same_state", 0) + 1 if same else 0
+    tail = result[-1800:]
+    if state != "waiting":
+        a["dangling"] = 0
+    if state == "working":
+        a["continues"] = a.get("continues", 0) + 1
+        if a["continues"] >= setting(cfg, "auto_continue_max"):
+            a.update(status="blocked", continues=0)
+            store.event(name, "stream_spinning", f"{who} ended {setting(cfg, 'auto_continue_max')} turns in a row "
+                        f"still 'working'. Look at what it is doing and steer it.\nLast report:\n{tail}", who=who)
+        else:
+            a["status"] = "idle"
+            a["inbox"].append({"ts": store.now(), "from": "ttp2", "text": "Continue."})
+        return
+    a["continues"] = 0
+    if state == "waiting":
+        a["status"] = "waiting"
+        watched = [u for u, snap in (a.get("prs") or {}).items() if snap.get("errors", 0) < 6]
+        if a.get("wait") or watched or a["inbox"] or open_asks(name, who):
+            a["dangling"] = 0
+        else:                                 # nothing is set to wake it: the daemon does, a few times
+            n = a["dangling"] = a.get("dangling", 0) + 1
+            if n >= 3:
+                a.update(status="blocked", dangling=0)
+                store.event(name, "stream_spinning", f"{who} ended 3 turns in a row waiting ({why}) with nothing set "
+                            "to wake it. Tell it what to wait on, or what to do instead.", who=who)
+            else:
+                mins = setting(cfg, "dangling_wait_min") * 2 ** (n - 1)
+                a["wait"] = {"cmd": None, "every": 60, "next": 0, "deadline": store.now() + mins * 60, "note":
+                             "you ended a turn waiting with nothing set to wake you (ttp2 wait); check and go on"}
+        if a["same_state"] == 3:
+            store.event(name, "stream_spinning", f"{who} has reported the same wait 4 turns in a row: {why}\n"
+                        f"Check that the thing it waits for can still happen.", who=who)
+    elif state == "done":
+        a["status"] = "done"
+        a["wait"] = None
+        store.event(name, "stream_done", f"{who} is done: {why}\n{tail}", who=who)
+    elif state == "blocked":
+        a["status"] = "blocked"
+        store.event(name, "stream_blocked", f"{who} is blocked: {why}\n{tail}", who=who)
+    else:
+        a["status"] = "idle"
+        store.event(name, "stream_idle", f"{who} ended a turn without a STATE line.\n{tail}", who=who)
+
+
+def after_limit(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
+    """The turn ran into its own spend or step limit. Real work was done and paid for, so it is not
+    retried blindly: someone decides whether going on is worth the money."""
+    who = a["name"]
+    a.update(started=True, fails=0, last_result=(r["result"] or a.get("last_result", ""))[-6000:])
+    text = f"{who}'s turn was stopped at its limit after ${r['usd']:.2f} ({r['error'][:100]})."
+    if a["role"] == "coordinator":
+        a["status"] = "idle"
+        store.chat(name, "ttp2", "notice", text + " It goes on at the next event, with its context intact.")
+    else:
+        a["status"] = "blocked"
+        store.event(name, "stream_spinning", text + f" Look at what it is doing (ttp2 stream log {who}) and tell it "
+                    "to go on only if that is worth the money.", who=who)
+
+
+def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
+    who = a["name"]
+    n = a["fails"] = a.get("fails", 0) + 1
+    a["status"] = "idle"
+    a["inbox"][:0] = [m for m in meta.get("messages", []) if not m.get("event")]   # re-read next turn
+    if a["role"] == "coordinator":
+        a["cursor"] = min([a.get("cursor", 0)] + [m["event"] - 1 for m in meta.get("messages", []) if m.get("event")])
+    a["not_before"] = store.now() + min(60 * 2 ** n, 1800)      # every retry waits, and waits longer each time
+    if meta.get("first") and (r["usd"] > 0 or r["session"]):
+        a["started"] = True               # the CLI made the session before it failed: the retry resumes it
+    if r["no_session"] or (meta.get("first") and "already in use" in r["error"]):
+        a.update(session=engine.new_session(), started=False)
+        if not (a["inbox"] and a["inbox"][0].get("handoff")):
+            a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "handoff": True, "text":
+                                  "Your earlier session could not be resumed, so this is a new one. Your goal: "
+                                  f"{a.get('goal', '')}\nRead CHARTER.md and your last reports (ttp2 stream log {who}) "
+                                  "first." + (f"\nYour last report:\n{a.get('last_result', '')[-1500:]}"
+                                              if a.get("last_result") else "")})
+    if n == 3 and a["role"] == "coordinator":
+        store.chat(name, "ttp2", "notice", f"The coordinator's turn failed 3 times in a row: {r['error'][:300]}\n"
+                   "It keeps retrying every 30 minutes. `ttp2 status` shows more.")
+    elif n == 3:
+        store.event(name, "stream_failed", f"{who}'s turn failed 3 times in a row: {r['error'][:400]}\n"
+                    "It retries a few more times. Fix the cause, or stop it and start a new stream.", who=who)
+    elif n >= 6 and a["role"] != "coordinator":
+        a.update(status="blocked", not_before=store.now() + 86400)
+        store.event(name, "stream_failed", f"{who} failed {n} turns in a row and is held for a day: "
+                    f"{r['error'][:300]}\n`ttp2 stream tell {who} \"...\"` retries it now.", who=who)
+
+
+# ---------------------------------------------------------------- asks
+
+def asks_path(name: str):
+    return store.pdir(name) / "asks.json"
+
+
+def open_asks(name: str, who: str | None = None) -> list[dict]:
+    return [q for q in store.read_json(asks_path(name), []) or []
+            if q["status"] == "open" and (who is None or q["who"] == who)]
+
+
+def deliver(name: str, who: str, text: str, sender: str = "ttp2") -> None:
+    """A message for one agent: an event for the coordinator, an inbox line for a stream."""
+    if who == "coordinator":
+        store.event(name, "message", text, sender=sender)
+        return
+    with store.agent(name, who) as a:
+        a["inbox"].append({"ts": store.now(), "from": sender, "text": text})
+        if sender in ("user", "coordinator"):
+            a.update(not_before=0, fails=0)   # a word from them is a reason to try again now
+
+
+def close_ask(name: str, ask_id: int, status: str, answer: str) -> dict | None:
+    with store.locked(asks_path(name)):
+        asks = store.read_json(asks_path(name), []) or []
+        q = next((x for x in asks if x["id"] == ask_id and x["status"] == "open"), None)
+        if q:
+            q.update(status=status, answer=answer, closed=store.now())
+            store.write_json(asks_path(name), asks)
+    return q
+
+
+def run_asks(name: str, cfg: dict) -> None:
+    for q in open_asks(name):
+        quoted = "> " + q["text"].replace("\n", "\n> ")
+        if q.get("harm"):
+            if store.now() - q.get("posted", q["ts"]) > 86400:
+                store.chat(name, q["who"], "ask", f"Still open, ask #{q['id']} (it waits for you, because acting "
+                           f"without your word could harm someone's work):\n{quoted}\nMy recommendation: {q['default']}",
+                           ask=q["id"])
+                with store.locked(asks_path(name)):
+                    asks = store.read_json(asks_path(name), [])
+                    next(x for x in asks if x["id"] == q["id"])["posted"] = store.now()
+                    store.write_json(asks_path(name), asks)
+        elif store.now() >= q["deadline"]:
+            if close_ask(name, q["id"], "defaulted", q["default"]):
+                store.chat(name, q["who"], "notice", f"No answer in {setting(cfg, 'ask_minutes')} min to ask "
+                           f"#{q['id']}, so I went with: {q['default']}\n{quoted}", ask=q["id"])
+                deliver(name, q["who"], f"Ask #{q['id']} got no answer in {setting(cfg, 'ask_minutes')} min. "
+                        f"Go on with your default: {q['default']}")
+
+
+# ---------------------------------------------------------------- waits and background checks
+
+_jobs: dict = {}      # (project, who, what) -> Popen of a model-free check
+
+
+def job(key, cmd: str, cwd: str, timeout: int = 120):
+    """Run a shell check without blocking the loop. Returns None while it runs, then (code, output)."""
+    j = _jobs.get(key)
+    if j is None:
+        out = tempfile.TemporaryFile()        # a file, not a pipe: a long output must not block the check
+        env = {k: v for k, v in os.environ.items() if k != "TTP2_TT_KEY"}
+        env["PATH"] = f"{store.LIB / 'bin'}{os.pathsep}{env.get('PATH', '')}"      # gh goes through our shim
+        p = subprocess.Popen(cmd, shell=True, cwd=cwd if os.path.isdir(cwd) else None, stdin=subprocess.DEVNULL,
+                             stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        _jobs[key] = (p, store.now(), timeout, out)
+        return None
+    p, t0, limit, out = j
+    if p.poll() is None:
+        if store.now() - t0 <= limit:
+            return None
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    del _jobs[key]
+    out.seek(0)
+    text = out.read(4_000_000).decode(errors="replace")
+    out.close()
+    return (124, f"the check ran over {limit} s and was stopped") if p.returncode is None else (p.returncode, text)
+
+
+def run_waits(name: str, cfg: dict) -> None:
+    for who, a in store.agents(name).items():
+        w = a.get("wait")
+        if not w or a["status"] == "running":
+            continue
+        msg = None
+        if store.now() >= w["deadline"]:
+            msg = (f"Wait over ({w['note']})." if not w.get("cmd")
+                   else f"Wait timed out: {w['note']}. The check never passed: {w['cmd']}")
+        elif w.get("cmd") and store.now() >= w.get("next", 0):
+            got = job((name, who, "wait"), w["cmd"], a.get("cwd") or cfg["root"])
+            if got is None:
+                continue
+            if got[0] == 0:
+                msg = f"Wait passed: {w['note']}.\nCheck output:\n{got[1].strip()[-800:]}"
+            else:
+                with store.agent(name, who) as b:
+                    if b.get("wait"):
+                        b["wait"]["next"] = store.now() + max(30, w.get("every", 60))
+        if msg:
+            with store.agent(name, who) as b:
+                b["wait"] = None
+            deliver(name, who, msg)
+
+
+def run_prs(name: str, cfg: dict) -> None:
+    for who, a in store.agents(name).items():
+        for url, snap in (a.get("prs") or {}).items():
+            if store.now() < snap.get("next", 0):
+                continue
+            got = job((name, who, url), prwatch.command(url), cfg["root"], 240)
+            if got is None:
+                continue
+            new_snap, news = prwatch.diff(url, snap, got[0], got[1])
+            new_snap["next"] = store.now() + setting(cfg, "pr_poll_s")
+            with store.agent(name, who) as b:
+                if url in (b.get("prs") or {}):
+                    if new_snap.get("closed"):
+                        del b["prs"][url]
+                    else:
+                        b["prs"][url] = new_snap
+            if news:
+                deliver(name, who, news, sender="github")
+
+
+# ---------------------------------------------------------------- dispatch
+
+def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
+    events = [e for e in store.rows(store.pdir(name) / "events.jsonl") if e["id"] > a.get("cursor", 0)]
+    pending = events + [{"id": None, "kind": "message", "text": m["text"], "ts": m["ts"], "sender": m["from"]}
+                        for m in a.get("inbox", [])]
+    if not pending or store.now() < a.get("not_before", 0):
+        return
+    urgent = any(e.get("urgent") or e["kind"] == "user" for e in pending)
+    if not urgent and store.now() - min(e["ts"] for e in pending) < setting(cfg, "debounce_s"):
+        return
+    kind = "user" if urgent else "work"
+    ok, why, usd = budget.allow(kind)
+    if not ok:
+        cap_notice(name, cfg, why, urgent)
+        return
+    lines = [report.header(name, cfg), "", "New since your last turn:"]
+    for e in pending:
+        t = store.clock(e["ts"])
+        label = e["kind"] + (f" #{e['chat']}" if e.get("chat") else "") + (f" from {e['sender']}" if e.get("sender") else "")
+        lines.append(f"- [{t} {label}] {e['text']}")
+    msgs = [{"event": e["id"]} for e in events] + list(a.get("inbox", []))
+    start_turn(name, cfg, "coordinator", "\n".join(lines), kind, msgs, usd)
+
+
+def stream_turn(name: str, cfg: dict, a: dict) -> None:
+    if not a.get("inbox") or store.now() < a.get("not_before", 0) or a["status"] == "stopped":
+        return
+    if all_running() >= budget.load()["max_parallel"]:
+        return
+    kind = a.get("kind", "work")
+    from_user = any(m.get("from") == "user" for m in a["inbox"])
+    ok, why, usd = budget.allow("user" if from_user else kind)
+    if not ok:
+        cap_notice(name, cfg, why, from_user)
+        return
+    msgs = list(a["inbox"])
+    parts = []
+    if not a.get("started"):
+        parts.append(f"You are the stream `{a['name']}` of project `{name}`. Your goal:\n{a.get('goal', '')}\n")
+    for m in msgs:
+        t = store.clock(m["ts"])
+        parts.append(f"[{t} from {m['from']}] {m['text']}")
+    start_turn(name, cfg, a["name"], "\n\n".join(parts), "user" if from_user else kind, msgs, usd)
+
+
+def cap_notice(name: str, cfg: dict, why: str, for_user: bool) -> None:
+    """Say once a day, per reason, that the limit holds work. No model is asked."""
+    state_p = store.pdir(name) / "notices.json"
+    st = store.read_json(state_p, {}) or {}
+    day = f"{int(budget.day_start())}:"
+    told = [k for k in st.get("cap") or [] if isinstance(st.get("cap"), list) and k.startswith(day)]
+    key = day + ("user" if for_user else "work")
+    if key in told:
+        return
+    st["cap"] = told + [key]
+    store.write_json(state_p, st)
+    store.chat(name, "ttp2", "notice", f"Work is held by the spend limit: {why}. {budget.line()}.\n"
+               "It resumes by itself at the day's reset. To raise it for a while, run on that machine: "
+               "`ttp2 budget raise <usd> --hours <n> --why <reason>`.")
+
+
+def daily(name: str, cfg: dict) -> None:
+    state_p = store.pdir(name) / "notices.json"
+    st = store.read_json(state_p, {}) or {}
+    day = int(budget.day_start())
+    if st.get("daily") == day:
+        return
+    first = "daily" not in st
+    st["daily"] = day
+    store.write_json(state_p, st)
+    if first:
+        return
+    text = ("Daily self-review is due. Follow prompts/daily.md in the tt-project2 folder: "
+            f"{store.LIB / 'prompts' / 'daily.md'}\n\n{report.full(name, days=1)}\n\n{report.full(name, days=7)}")
+    if cfg.get("self"):       # the project that owns the harness's own source also reviews the harness
+        others = [n for n in store.projects() if n != name and (store.pdir(n) / "project.json").exists()]
+        notes = [f"{n}: {r['text']}" for n in others for r in store.rows(store.pdir(n) / "chat.jsonl")
+                 if r["ts"] > store.now() - 86400 and "HARNESS:" in r["text"]]
+        text += (f"\n\nYou also own the harness itself. Then follow {store.LIB / 'prompts' / 'daily-harness.md'}\n\n"
+                 + report.full(None, days=1) + "\n\nWhat projects said about the harness in the last day:\n"
+                 + ("\n".join(notes)[-6000:] or "(nothing)"))
+    store.event(name, "daily", text)
+
+
+def pace_alarm() -> None:
+    cfg = budget.load()
+    limit, _ = budget.cap(cfg=cfg)
+    hour = budget.spent(store.now() - 3600)
+    st_p = store.home() / "alarms.json"
+    st = store.read_json(st_p, {}) or {}
+    if hour <= cfg["pace_alarm_x"] * limit / 24 or store.now() - st.get("pace", 0) < 6 * 3600:
+        return
+    st["pace"] = store.now()
+    store.write_json(st_p, st)
+    top: dict = {}
+    for r in budget.ledger():
+        if r["ts"] >= store.now() - 3600:
+            k = (r["project"], r["who"])
+            top[k] = top.get(k, 0) + (r.get("usd") or 0)
+    rank = sorted(top.items(), key=lambda x: -x[1])[:5]
+    text = (f"Spending fast: {store.usd(hour)} in the last hour, {hour / (limit / 24):.1f}x the even pace for a "
+            f"${limit:.0f} day. Top: " + ", ".join(f"{p}/{w} {store.usd(v)}" for (p, w), v in rank)
+            + ". Check that this is worth it; cut or slow the least valuable work.")
+    for p in {p for (p, _w), _v in rank}:
+        store.event(p, "alarm", text)
+        store.chat(p, "ttp2", "notice", text)
+
+
+def step(name: str) -> None:
+    cfg = store.read_json(store.pdir(name) / "project.json")
+    if not cfg or cfg.get("paused"):
+        if cfg:
+            reap(name, cfg)
+        return
+    reap(name, cfg)
+    run_asks(name, cfg)
+    run_waits(name, cfg)
+    run_prs(name, cfg)
+    daily(name, cfg)
+    for who, a in store.agents(name).items():
+        if a["status"] == "running":
+            m = store.read_json(turn_dir(name) / f"{a['turn']}.json") if a.get("turn") else None
+            if not m or m.get("status") != "running":      # its turn is over or gone (a crash in between): heal
+                with store.agent(name, who) as b:
+                    b.update(status="idle", turn=None)
+                if a["role"] != "coordinator":
+                    store.event(name, "stream_idle", f"{who}'s last turn ended while the daemon was down, so its end "
+                                f"was not processed. Check its last report: ttp2 stream log {who}", who=who)
+            continue
+        (coordinator_turn if a["role"] == "coordinator" else stream_turn)(name, cfg, a)
+
+
+def run() -> None:
+    home = store.home()
+    home.mkdir(parents=True, exist_ok=True)
+    os.chmod(home, 0o700)                 # tokens and secrets live here: nobody else on the machine reads them
+    lock = open(home / "daemon.lock", "w")
+    import fcntl
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise SystemExit("ttp2: a daemon is already running on this machine")
+    d = store.read_json(home / "daemon.json", {}) or {}
+    from . import bridge
+    d.update(pid=os.getpid(), started=store.now(), lib=str(store.LIB), **bridge.start(d))
+    store.write_json(home / "daemon.json", d)
+    log(f"daemon up, pid {os.getpid()}, lib {store.LIB}")
+    last_slow = 0.0
+    while True:
+        t0 = store.now()
+        for name in list(store.projects()):
+            if not (store.pdir(name) / "project.json").exists():
+                continue          # a project that lives on another machine
+            try:
+                step(name)
+            except SystemExit as e:
+                log(f"{name}: {e}")
+            except Exception:
+                log(f"{name}: step failed, going on\n{traceback.format_exc()}")
+        if t0 - last_slow > 60:
+            last_slow = t0
+            try:
+                pace_alarm()
+                relay.start_threads()
+                d["beat"] = t0
+                store.write_json(home / "daemon.json", d)
+                current = (home / "lib" / "current").resolve()
+                if current.exists() and current != store.LIB and (current / "bin" / "ttp2").exists():
+                    log(f"new version at {current}: restarting into it (running turns go on)")
+                    os.execv(str(current / "bin" / "ttp2"), ["ttp2", "daemon", "run"])
+            except Exception:
+                log(f"slow checks failed, going on\n{traceback.format_exc()}")
+        time.sleep(max(0.2, TICK_S - (store.now() - t0)))

@@ -116,6 +116,23 @@ Install or enable it only after the user chooses it:
 - **Claude Code:** run `/plugin install tt-project@tenstorrent-skills` after adding the
   `tenstorrent/skills` marketplace.
 
+## `tt-project2`
+
+Use when the user wants a long-running project and cares most about cost and speed: each line of
+work is one persistent Claude Code or Codex session that keeps its context, a small daemon keeps the
+sessions going, one daily spend cap covers the whole machine, and all talk happens in chat. It has
+no web app, no task queue and no review stages. It runs locally or on an always-on box.
+
+Do not recommend it for work the user wants done in the current chat. Recommend `tt-project`
+instead when the user asks for its web app or its per-task workers.
+
+Install or enable it only after the user chooses it:
+
+- **Codex / ChatGPT desktop:** select `tt-project2` under **Tenstorrent Skills** in the Plugins
+  Directory.
+- **Claude Code:** run `/plugin install tt-project2@tenstorrent-skills` after adding the
+  `tenstorrent/skills` marketplace.
+
 ## `tt-serve-model`
 
 Use for any stage of deploying a model on Tenstorrent hardware, from an untouched host to a server

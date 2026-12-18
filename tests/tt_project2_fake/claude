@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""A stand-in for `claude -p` in tests. Directives in the prompt drive it, each on its own line:
+  RUN: <shell command>     run it (the turn's environment has TTP2_PROJECT / TTP2_WHO)
+  REPLY: <text to the end> the turn's final message
+  COST: <usd>   SLEEP: <seconds>   FAIL_TURN   (exit 1 with no result)   HIT_LIMIT (stopped at its spend limit)
+A file $TTP2_HOME/fake-reply is the reply of every turn that has no REPLY.
+A --resume of a session it never saw fails the way the real CLI does."""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+args = sys.argv[1:]
+prompt = sys.stdin.read()
+resume = "--resume" in args
+sid = args[args.index("--resume" if resume else "--session-id") + 1]
+d = os.path.join(os.environ["TTP2_HOME"], "fake-sessions")
+os.makedirs(d, exist_ok=True)
+f = os.path.join(d, sid)
+if not resume and os.path.exists(f):
+    sys.stderr.write(f"Error: Session ID {sid} is already in use.\n")
+    sys.exit(1)
+if resume and not os.path.exists(f):
+    sys.stderr.write(f"No conversation found with session ID: {sid}\n")
+    sys.exit(1)
+with open(f, "a") as fh:
+    fh.write(json.dumps({"argv": args, "prompt": prompt}) + "\n")
+if "HIT_LIMIT" in prompt:                 # the CLI's own answer when --max-budget-usd runs out
+    print(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "result": "",
+                      "session_id": sid, "total_cost_usd": 3.0, "usage": {}}))
+    sys.exit(1)
+if "FAIL_TURN" in prompt:
+    sys.stderr.write("boom\n")
+    sys.exit(1)
+m = re.search(r"^SLEEP: ([\d.]+)", prompt, re.M)
+if m:
+    time.sleep(float(m.group(1)))
+for m in re.finditer(r"^RUN: (.+)$", prompt, re.M):
+    subprocess.run(m.group(1), shell=True)
+m = re.search(r"^REPLY: (.*)", prompt, re.M | re.S)
+always = os.path.join(os.environ["TTP2_HOME"], "fake-reply")      # a reply for every turn of a test
+if not m and os.path.exists(always):
+    m = re.search(r"(.*)", open(always).read(), re.S)
+cost = re.search(r"^COST: ([\d.]+)", prompt, re.M)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                  "result": m.group(1).strip() if m else "ok", "session_id": sid,
+                  "total_cost_usd": float(cost.group(1)) if cost else 0.25, "num_turns": 3,
+                  "usage": {"input_tokens": 10, "output_tokens": 200, "cache_read_input_tokens": 5000,
+                            "cache_creation_input_tokens": 1000}}))

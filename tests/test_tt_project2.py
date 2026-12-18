@@ -1,0 +1,706 @@
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""Fast tests for tt-project2. No model is called: tests/tt_project2_fake/claude stands in for the CLI."""
+import http.server
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+LIB = REPO / "plugins" / "tt-project2"
+FAKE = REPO / "tests" / "tt_project2_fake"
+sys.path.insert(0, str(LIB))
+
+from ttp2 import bridge, budget, cli, daemon, engine, ghshim, prwatch, relay, report, route, store  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("TTP2_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", f"{FAKE}{os.pathsep}{os.environ['PATH']}")
+    for k in ("TTP2_WHO", "TTP2_PROJECT"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(cli, "WHO", "")
+    monkeypatch.setattr(cli, "ENV_PROJECT", "")
+    budget._cache.clear()
+    daemon._jobs.clear()
+    (tmp_path / "root").mkdir()
+    yield tmp_path
+    for meta in (daemon.running_turns("p") if (store.pdir("p") / "turns").exists() else []):
+        try:
+            os.killpg(meta["pid"], signal.SIGKILL)                  # no turn outlives its test
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def run_cli(*argv, who=None, project="p"):
+    env = dict(os.environ)
+    if who:
+        env.update(TTP2_WHO=who, TTP2_PROJECT=project)
+    return subprocess.run([sys.executable, str(LIB / "bin" / "ttp2"), *argv], env=env, capture_output=True, text=True)
+
+
+def new_project(home, goal=None):
+    r = run_cli("new", "p", "--root", str(home / "root"), *(["--goal", goal] if goal else []))
+    assert r.returncode == 0, r.stderr
+    cfg = store.project("p")
+    cfg.update(debounce_s=0, ask_minutes=30)
+    store.write_json(store.pdir("p") / "project.json", cfg)
+
+
+def spin(until, seconds=20):
+    """Tick the daemon until `until()` is true."""
+    t0 = time.time()
+    while time.time() - t0 < seconds:
+        daemon.step("p")
+        if until():
+            return
+        time.sleep(0.05)
+    raise AssertionError("condition not reached; daemon.log:\n" + (store.home() / "daemon.log").read_text()[-2000:])
+
+
+def chat_texts():
+    return [r["text"] for r in store.rows(store.pdir("p") / "chat.jsonl")]
+
+
+def agent(who):
+    return store.read_json(store.agent_path("p", who))
+
+
+# ---------------------------------------------------------------- money
+
+def test_there_is_always_a_cap():
+    assert budget.cap()[0] == budget.DEFAULT["daily_usd"]
+    store.write_json(budget.path(), {"daily_usd": 0})
+    assert budget.cap()[0] == budget.DEFAULT["daily_usd"]          # 0 or broken never means "no limit"
+    store.write_json(budget.path(), {"daily_usd": "lots"})
+    assert budget.load()["daily_usd"] == budget.DEFAULT["daily_usd"]
+
+
+def test_cap_gates_by_kind():
+    store.write_json(budget.path(), {"daily_usd": 100})
+    assert budget.allow("work")[0]
+    budget.record({"project": "p", "who": "s", "kind": "bench", "usd": 10.0})
+    assert not budget.allow("bench")[0]                             # benchmarks: a tenth of the day
+    assert budget.allow("work")[0]
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 81.0})
+    ok, why, _ = budget.allow("work")
+    assert not ok and "kept for the user" in why                    # background work stops at 90%
+    assert budget.allow("user")[0]
+    budget.record({"project": "p", "who": "s", "kind": "user", "usd": 9.0})
+    assert not budget.allow("user")[0]                              # 100%: nothing runs
+
+
+def test_raise_ends_by_itself_and_agents_cannot_raise(monkeypatch):
+    store.write_json(budget.path(), {"daily_usd": 100})
+    with pytest.raises(SystemExit):
+        budget.raise_cap(500, 0, "no end time")                     # a raise needs an end
+    with pytest.raises(SystemExit):
+        budget.raise_cap(500, 100, "too long")
+    budget.raise_cap(500, 2, "big landing")
+    assert budget.cap()[0] == 500
+    assert budget.cap(now=store.now() + 3 * 3600)[0] == 100         # back to base with no one acting
+    monkeypatch.setenv("TTP2_WHO", "coordinator")
+    with pytest.raises(SystemExit):
+        budget.raise_cap(900, 1, "agent wants more")
+    with pytest.raises(SystemExit):
+        budget.set_base(900)
+
+
+def test_cap_change_is_announced_in_chat(home):
+    new_project(home)
+    budget.set_base(250)
+    assert any("changed from $300 to $250" in t for t in chat_texts())
+
+
+# ---------------------------------------------------------------- the loop
+
+def test_user_message_wakes_coordinator_and_it_answers(home):
+    new_project(home)
+    run_cli("say", "p", "hi\nRUN: ttp2 say 'hello back, see DIIM-12'\nCOST: 1.5")
+    spin(lambda: any(r["from"] == "coordinator" and "hello back" in r["text"]
+                     for r in store.rows(store.pdir("p") / "chat.jsonl")))
+    spin(lambda: agent("coordinator")["status"] == "idle")
+    led = budget.ledger()
+    assert led[-1]["usd"] == 1.5 and led[-1]["kind"] == "user" and led[-1]["role"] == "coordinator"
+    a = agent("coordinator")
+    assert a["started"] and a["cursor"] >= 1 and a["turns"] == 1
+    sess = store.home() / "fake-sessions" / a["session"]
+    first = json.loads(sess.read_text().splitlines()[0])
+    assert "--session-id" in first["argv"] and "AskUserQuestion" in first["argv"]
+    assert "money: spend today" in first["prompt"]                  # the status block is on top of every turn
+    run_cli("say", "p", "second")
+    spin(lambda: agent("coordinator")["turns"] == 2)
+    second = json.loads(sess.read_text().splitlines()[1])
+    assert "--resume" in second["argv"]                             # same session: the memory is the session
+
+
+def test_stream_keeps_one_session_and_waits_without_a_model(home):
+    new_project(home)
+    flag = home / "ready"
+    run_cli("stream", "new", "build", "ship the thing", who="coordinator")
+    run_cli("stream", "tell", "build", f"go\nRUN: ttp2 wait --cmd 'test -e {flag}' --every 30 --note 'the build'\n"
+            "REPLY: started.\nSTATE: waiting - the build", who="coordinator")
+    spin(lambda: agent("build")["status"] == "waiting")
+    a = agent("build")
+    assert a["wait"]["cmd"] and a["turns"] == 1
+    turns_before = len(budget.ledger())
+    for _ in range(5):
+        daemon.step("p")
+    assert len(budget.ledger()) == turns_before                     # waiting costs nothing
+    flag.write_text("x")
+    with store.agent("p", "build") as b:
+        b["wait"]["next"] = 0
+        b["inbox"].append({"ts": store.now(), "from": "coordinator", "text": "now\nREPLY: all shipped\nSTATE: done - shipped https://x/1"})
+    spin(lambda: agent("build")["status"] == "done")
+    a2 = agent("build")
+    assert a2["session"] == a["session"] and a2["turns"] == 2
+    ev = store.rows(store.pdir("p") / "events.jsonl")
+    assert any(e["kind"] == "stream_done" and "shipped" in e["text"] for e in ev)
+
+
+def test_waiting_with_nothing_to_wake_it_cannot_hang(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    run_cli("stream", "tell", "s", "x\nREPLY: STATE: waiting - something vague", who="coordinator")
+    spin(lambda: agent("s")["status"] == "waiting")
+    w = agent("s")["wait"]
+    assert w and w["deadline"] <= store.now() + 31 * 60             # the daemon set a wake-up itself
+
+
+def test_ask_takes_the_default_after_the_clock(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 1)
+    r = run_cli("ask", "Use box A or box B for the soak? A is free, B is faster.", "--default", "box A", who="s")
+    assert "ask #1" in r.stdout
+    assert any("Ask #1" in t and "recommendation: box A" in t for t in chat_texts())
+    asks = store.read_json(daemon.asks_path("p"))
+    asks[0]["deadline"] = store.now() - 1
+    store.write_json(daemon.asks_path("p"), asks)
+    daemon.run_asks("p", store.project("p"))
+    assert store.read_json(daemon.asks_path("p"))[0]["status"] == "defaulted"
+    note = [t for t in chat_texts() if "No answer in 30 min" in t][0]
+    assert "box A" in note and "> Use box A or box B" in note       # the question is quoted in full
+    assert any("Go on with your default: box A" in m["text"] for m in agent("s")["inbox"])
+
+
+def test_harm_ask_waits_and_answer_reaches_the_asker(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 1)
+    run_cli("ask", "Delete the old results folder on the box?", "--default", "keep it", "--harm", who="s")
+    asks = store.read_json(daemon.asks_path("p"))
+    asks[0]["deadline"] = store.now() - 1
+    store.write_json(daemon.asks_path("p"), asks)
+    daemon.run_asks("p", store.project("p"))
+    assert store.read_json(daemon.asks_path("p"))[0]["status"] == "open"     # never defaults
+    r = run_cli("say", "p", "--ask", "1", "yes delete it")
+    assert r.returncode == 0, r.stderr
+    assert store.read_json(daemon.asks_path("p"))[0]["status"] == "answered"
+    assert any("answered ask #1: yes delete it" in m["text"] for m in agent("s")["inbox"])
+
+
+def test_cap_reached_holds_work_and_says_so_once(home):
+    new_project(home)
+    store.write_json(budget.path(), {"daily_usd": 10})
+    budget.record({"project": "p", "who": "x", "kind": "work", "usd": 10.0})
+    run_cli("say", "p", "do something")
+    for _ in range(5):
+        daemon.step("p")
+    assert agent("coordinator")["turns"] == 0
+    assert sum("held by the spend limit" in t for t in chat_texts()) == 1
+
+
+def test_failed_turn_is_retried_and_lost_session_restarts(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "the goal text", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 1)
+    run_cli("stream", "tell", "s", "x\nFAIL_TURN", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 2)
+    a = agent("s")
+    assert a["fails"] == 1 and a["not_before"] > store.now() + 60   # backs off, keeps the message
+    assert any("FAIL_TURN" in m["text"] for m in a["inbox"])
+    with store.agent("p", "s") as b:
+        b.update(inbox=[{"ts": 1, "from": "coordinator", "text": "go on"}], not_before=0, fails=0)
+    (store.home() / "fake-sessions" / a["session"]).unlink()        # the CLI lost the session
+    spin(lambda: agent("s")["turns"] == 3)
+    assert agent("s")["not_before"] > store.now()                   # even this retry waits: no tight loop
+    with store.agent("p", "s") as b:
+        b["not_before"] = 0
+    spin(lambda: agent("s")["turns"] == 4 and agent("s")["started"])
+    a4 = agent("s")
+    assert a4["session"] != a["session"] and a4["fails"] == 0 and a4["not_before"] == 0
+    first = json.loads((store.home() / "fake-sessions" / a4["session"]).read_text().splitlines()[0])
+    assert "--session-id" in first["argv"]                          # a new session, told where it stands
+    assert "could not be resumed" in first["prompt"] and "the goal text" in first["prompt"] and "go on" in first["prompt"]
+
+
+def test_turn_over_its_time_limit_is_stopped(home):
+    new_project(home)
+    cfg = store.project("p")
+    cfg["turn_timeout_s"] = {"coordinator": 1, "stream": 1}
+    store.write_json(store.pdir("p") / "project.json", cfg)
+    run_cli("say", "p", "x\nSLEEP: 30")
+    spin(lambda: agent("coordinator")["turns"] == 1, seconds=15)
+    assert agent("coordinator")["fails"] == 1
+    assert "time limit" in sorted(daemon.turn_dir("p").glob("*.json"))[-1].read_text()
+
+
+def test_killed_turn_is_counted_at_an_estimate(home):
+    new_project(home)
+    budget.record({"project": "p", "who": "x", "kind": "work", "engine": "claude", "model": "fable", "usd": 6.0, "secs": 600})
+    budget._cache.clear()
+    assert budget.estimate("fable", 300) == 3.0 and budget.estimate("other", 100) == 1.0
+    cfg = store.project("p")
+    cfg["turn_timeout_s"] = {"coordinator": 1, "stream": 1}
+    store.write_json(store.pdir("p") / "project.json", cfg)
+    run_cli("say", "p", "x\nSLEEP: 30")
+    spin(lambda: agent("coordinator")["turns"] == 1, seconds=15)
+    row = budget.ledger()[-1]
+    assert row["est"] and 0 < row["usd"] < 1                        # not free just because it was killed
+
+
+def test_lock_probe_and_secrets(home):
+    assert run_cli("lock", "--probe", "box1").returncode == 0
+    held = subprocess.Popen([sys.executable, str(LIB / "bin" / "ttp2"), "lock", "box1", "--", "sleep", "5"])
+    try:
+        for _ in range(50):
+            if run_cli("lock", "--probe", "box1").returncode == 75:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("the lock was never seen as held")
+    finally:
+        held.kill()
+    assert run_cli("secret", "set", "k").returncode != 0            # typed by the user only: not from a pipe
+    assert run_cli("secret", "set", "k", who="s").returncode != 0   # and never by an agent
+    store.write_json(store.home() / "secrets.json", {"k": "v-123"})
+    r = run_cli("secret", "run", "k=MY_VAR", "--", "sh", "-c", "echo got-$MY_VAR")
+    assert r.stdout.strip() == "got-v-123" and run_cli("secret", "ls").stdout.strip() == "k"
+    assert bridge.upstream_key({"secret": "k"}) == "v-123"
+
+
+def test_turn_that_hits_its_spend_limit_is_not_retried(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 1)
+    run_cli("stream", "tell", "s", "x\nHIT_LIMIT", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 2)
+    a = agent("s")
+    assert a["status"] == "blocked" and not a["inbox"] and a["fails"] == 0
+    for _ in range(10):
+        daemon.step("p")
+    assert agent("s")["turns"] == 2                                 # nothing spends that money again by itself
+    assert budget.ledger()[-1]["usd"] == 3.0
+    assert any(e["kind"] == "stream_spinning" and "stopped at its limit" in e["text"]
+               for e in store.rows(store.pdir("p") / "events.jsonl"))
+
+
+def test_first_turn_that_fails_after_it_made_its_session_resumes_it(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal\nHIT_LIMIT", who="coordinator")     # the goal is in the first prompt only
+    spin(lambda: agent("s")["turns"] == 1)
+    a = agent("s")
+    assert a["started"] and a["status"] == "blocked"                # its session exists: the next turn resumes
+    run_cli("stream", "tell", "s", "go on", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 2 and agent("s")["status"] != "running")
+    assert agent("s")["session"] == a["session"]
+
+
+def test_stream_that_keeps_failing_is_held(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 1)
+    run_cli("stream", "tell", "s", "x\nFAIL_TURN", who="coordinator")
+    for n in range(2, 8):
+        spin(lambda: agent("s")["turns"] == n)
+        if n < 7:
+            with store.agent("p", "s") as b:
+                b["not_before"] = 0
+    a = agent("s")
+    assert a["status"] == "blocked" and a["not_before"] > store.now() + 80000
+    run_cli("stream", "tell", "s", "fixed, try again", who="coordinator")
+    assert agent("s")["not_before"] == 0 and agent("s")["fails"] == 0   # a word from the coordinator retries now
+
+
+def test_waiting_on_nothing_ends_blocked_not_in_a_loop(home):
+    new_project(home)
+    (store.home() / "fake-reply").write_text("STATE: waiting - for something")
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    pauses = []
+    for n in (1, 2):
+        spin(lambda: agent("s")["turns"] == n and agent("s")["status"] == "waiting")
+        pauses.append(agent("s")["wait"]["deadline"] - store.now())
+        with store.agent("p", "s") as b:
+            b["wait"]["deadline"] = 0
+    assert pauses[1] > 1.9 * pauses[0]                              # each pause is longer
+    spin(lambda: agent("s")["turns"] == 3 and agent("s")["status"] == "blocked")
+    assert not agent("s").get("wait")
+
+
+def test_stop_holds_for_a_running_stream(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal\nSLEEP: 30", who="coordinator")
+    spin(lambda: agent("s")["status"] == "running" and daemon.running_turns("p")[0]["pid"])
+    run_cli("stream", "stop", "s", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 1, seconds=15)              # the killed turn is noticed at once
+    for _ in range(5):
+        daemon.step("p")
+    assert agent("s")["status"] == "stopped" and agent("s")["turns"] == 1
+
+
+def test_agent_cannot_act_as_the_user_by_clearing_its_name(home):
+    new_project(home)
+    store.write_json(budget.path(), {"daily_usd": 50})
+    out = home / "out.txt"
+    run_cli("stream", "new", "s", f"goal\nRUN: env -u TTP2_WHO ttp2 budget set 99999 > {out} 2>&1; echo code=$? >> {out}",
+            who="coordinator")
+    spin(lambda: agent("s")["turns"] == 1)
+    assert "Refused" in out.read_text() and "code=1" in out.read_text()
+    assert budget.cap()[0] == 50
+
+
+def test_broken_settings_fall_back_instead_of_stopping_the_loop(home):
+    store.write_json(budget.path(), {"daily_usd": float("inf"), "tz": "Pacific/Nowhere", "day_start": "8",
+                                     "share": None, "turn_usd": {"stream": "lots"}, "max_parallel": 0,
+                                     "raise": {"usd": 1e6, "until": store.now() + 365 * 86400, "set": store.now()}})
+    cfg = budget.load()
+    assert cfg["daily_usd"] == 300 and cfg["tz"] == "America/Los_Angeles" and cfg["day_start"] == "08:00"
+    assert cfg["share"] == budget.DEFAULT["share"] and cfg["turn_usd"]["stream"] == 30 and cfg["max_parallel"] == 4
+    assert budget.cap()[0] == 300 and budget.allow("work")[0]       # a raise no tool could have written is ignored
+    new_project(home)
+    cfg = store.project("p")
+    cfg["turn_timeout_s"] = {"stream": 7200}                        # half a setting: the other half keeps its default
+    assert daemon.setting(cfg, "turn_timeout_s") == {"coordinator": 1800, "stream": 7200}
+
+
+def test_long_rows_and_long_check_output(home):
+    new_project(home)
+    path = store.pdir("p") / "chat.jsonl"
+    store.chat("p", "user", "say", "a")
+    store.chat("p", "user", "say", "x" * 200_000)                   # longer than one look back
+    assert store.chat("p", "user", "say", "b")["id"] == 3 and len(store.rows(path)) == 3
+    key = ("p", "s", "big")
+    cmd = f"{sys.executable} -c \"print('y' * 300000 + 'END')\""
+    got = None
+    for _ in range(100):
+        got = daemon.job(key, cmd, str(home))
+        if got:
+            break
+        time.sleep(0.1)
+    assert got[0] == 0 and len(got[1]) > 300000 and got[1].strip().endswith("END")   # whole, and it did not block
+
+
+def test_cap_notice_is_said_once_per_reason(home):
+    new_project(home)
+    for _ in range(4):
+        daemon.cap_notice("p", {}, "cap reached", True)
+        daemon.cap_notice("p", {}, "cap reached", False)
+    assert sum("held by the spend limit" in t for t in chat_texts()) == 2
+
+
+def test_agent_left_running_by_a_crash_is_healed(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 1)
+    done = sorted(daemon.turn_dir("p").glob("*-s.json"))[-1]
+    with store.agent("p", "s") as b:
+        b.update(status="running", turn=done.name[:-5], inbox=[{"ts": 1, "from": "coordinator", "text": "next"}])
+    spin(lambda: agent("s")["turns"] == 2)                          # healed, and its mail is read
+
+
+def test_working_state_continues_but_not_forever(home):
+    new_project(home)
+    cfg = store.project("p")
+    cfg["auto_continue_max"] = 2
+    store.write_json(store.pdir("p") / "project.json", cfg)
+    (store.home() / "fake-reply").write_text("still at it\nSTATE: working - more")
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    spin(lambda: agent("s")["status"] == "blocked")
+    assert agent("s")["turns"] == 2                                 # stopped at the limit, not looping on
+    assert any(e["kind"] == "stream_spinning" for e in store.rows(store.pdir("p") / "events.jsonl"))
+
+
+# ---------------------------------------------------------------- pieces
+
+def test_state_line_parsing():
+    f = daemon.STATE_RE.findall
+    assert f("did it\nSTATE: done - merged https://x")[-1] == ("done", "merged https://x")
+    assert f("**STATE:** waiting — CI")[-1][0] == "waiting"
+    assert not f("the state: done")
+
+
+def test_engine_parse_claude_and_codex():
+    r = engine.parse("claude", json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "hi",
+                                           "session_id": "s1", "total_cost_usd": 0.5, "usage": {"output_tokens": 7}}))
+    assert r["ok"] and r["usd"] == 0.5 and r["out"] == 7
+    r = engine.parse("claude", "", "No conversation found with session ID: x", 1)
+    assert not r["ok"] and r["no_session"]
+    r = engine.parse("claude", json.dumps({"type": "result", "subtype": "error_max_budget_usd", "is_error": True,
+                                           "result": "", "total_cost_usd": 30}))
+    assert not r["ok"] and r["usd"] == 30
+    out = "\n".join(json.dumps(x) for x in [
+        {"type": "thread.started", "thread_id": "t9"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "done\nSTATE: done - x"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_tokens": 80, "output_tokens": 9}}])
+    r = engine.parse("codex", out)
+    assert r["ok"] and r["session"] == "t9" and r["cache_read"] == 80 and r["in"] == 20
+
+
+def test_engine_argv():
+    a = {"engine": "claude", "model": "opus", "effort": "high", "session": "u1", "started": False, "role": "stream"}
+    argv = engine.argv_for(a, 12)
+    assert argv[argv.index("--session-id") + 1] == "u1" and "--max-budget-usd" in argv and "bypassPermissions" in argv
+    a["started"] = True
+    assert "--resume" in engine.argv_for(a, 12)
+    c = engine.argv_for({"engine": "codex", "model": "", "effort": "high", "session": "t1", "started": True, "role": "stream"}, 5)
+    assert c[1:4] == ["exec", "resume", "t1"] and c[-1] == "-"
+    t = engine.argv_for({"engine": "tt", "model": "zai-org/GLM-5.3", "effort": "", "session": "u", "started": False, "role": "stream"}, 5)
+    assert "WebSearch" in t and "--effort" not in t
+
+
+def test_route_needs_a_valid_benchmark():
+    assert route.pick("code")[0]["model"] == "opus"
+    row = {"engine": "tt", "model": "zai-org/GLM-5.3", "effort": "max", "pass": 11, "n": 12, "set": "replay-a",
+           "origin": "claude:opus"}
+    r, why = route.record("code", dict(row))
+    assert not r["valid"] and "not measured" in why                 # the origin model must be run first
+    r, why = route.record("code", {"engine": "claude", "model": "opus", "effort": "high", "pass": 2, "n": 12,
+                                   "set": "replay-a", "origin": "claude:opus"})
+    assert not r["valid"] and "broken" in why                       # origin fails its own work: the set is broken
+    assert route.pick("code")[0]["model"] == "opus"                 # an invalid set routes nothing
+    route.record("code", {"engine": "claude", "model": "opus", "effort": "high", "pass": 12, "n": 12,
+                          "set": "replay-a", "origin": "claude:opus"})
+    spec, why = route.pick("code")
+    assert spec == {"engine": "tt", "model": "zai-org/GLM-5.3", "effort": "max"}, why   # within 10%: cheapest wins
+    route.record("code", {**row, "pass": 7})
+    assert route.pick("code")[0]["model"] == "opus"                 # 58% is not within 10% of 100%
+    r, why = route.record("device", {"engine": "tt", "model": "m", "pass": 50, "n": 60, "set": "public", "origin": "none"})
+    assert not r["valid"] and "reference" in why
+
+
+def test_pr_watch_reports_only_changes():
+    url = "https://github.com/o/r/pull/7"
+    def out(comments, checks, state="OPEN", inline=()):
+        return json.dumps({"title": "T", "state": state, "comments": comments, "reviews": [], "statusCheckRollup": checks,
+                           "reviewDecision": "", "mergeable": "MERGEABLE"}) + f"\n{prwatch.SEP}\n" + json.dumps(list(inline))
+    c1 = {"id": "1", "author": {"login": "bot"}, "body": "old", "url": "u1"}
+    snap, news = prwatch.diff(url, {}, 0, out([c1], [{"name": "ci", "status": "IN_PROGRESS"}]))
+    assert "1 earlier comment" in news
+    snap, news = prwatch.diff(url, snap, 0, out([c1], [{"name": "ci", "status": "IN_PROGRESS"}]))
+    assert news == ""                                               # nothing new: no message, no model turn
+    c2 = {"id": "2", "author": {"login": "alice"}, "body": "please rename x", "url": "u2"}
+    mine = {"id": "3", "author": {"login": "me"}, "body": "renamed.\n\n[Authored by AI]", "url": "u3"}
+    snap, news = prwatch.diff(url, snap, 0, out([c1, c2, mine], [{"name": "ci", "conclusion": "FAILURE"}],
+                                                inline=[{"id": 9, "user": "bob", "body": "nit", "path": "a.py", "line": 3, "url": "u9"}]))
+    assert "@alice: please rename x" in news and "@bob on a.py:3" in news and "checks failing (1): ci" in news
+    assert "renamed" not in news                                    # our own posts are skipped
+    snap, news = prwatch.diff(url, snap, 0, out([c1, c2, mine], [{"name": "ci", "conclusion": "SUCCESS"}], state="MERGED"))
+    assert "all 1 green" in news and "state: MERGED" in news and snap["closed"]
+    snap, news = prwatch.diff(url, snap, 1, "HTTP 502")
+    assert news == "" and snap["errors"] == 1
+
+
+def test_gh_shim_marks_every_post(tmp_path):
+    f = tmp_path / "body.md"
+    f.write_text("from a file")
+    assert ghshim.fix(["pr", "comment", "1", "--body", "hi"])[0][-1].endswith("hi\n\n[Authored by AI]")
+    assert ghshim.fix(["pr", "create", "--title", "t", "--body-file", str(f)])[0][-2:] == ["--body", "from a file\n\n[Authored by AI]"]
+    assert ghshim.fix(["issue", "comment", "1", "-b", "x\n\n[Authored by AI]"])[0][-1].count("[Authored by AI]") == 1
+    assert ghshim.fix(["api", "repos/o/r/pulls/1/comments", "-f", "body=ok", "-F", "line=3"])[0][3] == "body=ok\n\n[Authored by AI]"
+    assert ghshim.fix(["pr", "view", "1", "--json", "body"])[0] == ["pr", "view", "1", "--json", "body"]
+    with pytest.raises(SystemExit):
+        ghshim.fix(["pr", "create", "--fill"])
+    assert ghshim.fix(["pr", "close", "1", "--comment", "not needed"])[0][-1].endswith("[Authored by AI]")
+    assert ghshim.fix(["pr", "edit", "1", f"--body-file={f}"])[0][-1] == "from a file\n\n[Authored by AI]"
+    assert ghshim.fix(["release", "create", "v1", "--notes", "n"])[0][-1].endswith("[Authored by AI]")
+    assert ghshim.fix(["pr", "review", "1", "--comment", "--body", "x"])[0][3:] == ["--comment", "--body", "x\n\n[Authored by AI]"]
+    with pytest.raises(SystemExit):
+        ghshim.fix(["api", "graphql", "-f", "query=mutation { addComment(input: {body: \"hi\"}) { clientMutationId } }"])
+
+
+def test_relayed_gh_names_repo_and_branch(tmp_path, monkeypatch):
+    repo = tmp_path / "co"
+    subprocess.run(f"git init -q -b feat/x {repo} && git -C {repo} remote add origin git@github.com:acme/widgets.git",
+                   shell=True, check=True)
+    monkeypatch.chdir(repo)
+    assert ghshim.for_relay(["pr", "view", "--json", "title"]) == ["pr", "view", "feat/x", "--json", "title", "-R", "acme/widgets"]
+    assert ghshim.for_relay(["pr", "create", "--title", "t", "--body", "b"])[-4:] == ["-R", "acme/widgets", "--head", "feat/x"]
+    assert ghshim.for_relay(["pr", "comment", "12", "--body", "b"])[-2:] == ["-R", "acme/widgets"]
+    assert ghshim.for_relay(["api", "repos/{owner}/{repo}/pulls"]) == ["api", "repos/acme/widgets/pulls"]
+    assert ghshim.for_relay(["pr", "view", "https://github.com/o/r/pull/3"]) == ["pr", "view", "https://github.com/o/r/pull/3"]
+
+
+def test_options_may_follow_the_words(home):
+    new_project(home)
+    run_cli("item", "add", "-- starts with a dash", "--who", "s", "-p", "p")
+    run_cli("item", "add", "second", "item", "-p", "p", "--who", "t")
+    its = report.items("p")
+    assert [(i["text"], i["who"]) for i in its.values()] == [("-- starts with a dash", "s"), ("second item", "t")]
+    env = dict(os.environ, TTP2_WHO="s", TTP2_PROJECT="p")
+    subprocess.run([sys.executable, str(LIB / "bin" / "ttp2"), "say", "-"], env=env, text=True, check=True,
+                   input='cost $0.67, "quoted"\nand a second line\n')           # stdin keeps every character
+    assert chat_texts()[-1] == 'cost $0.67, "quoted"\nand a second line'
+
+
+def test_times_are_in_the_users_zone_and_small_money_keeps_its_cents():
+    store.write_json(budget.path(), {"daily_usd": 100, "tz": "America/Los_Angeles"})
+    assert store.clock(1797563977, "%Y-%m-%d %H:%M %Z") == "2026-12-17 19:19 PST"      # 03:19 UTC on the 18th
+    assert store.usd(0.27) == "$0.27" and store.usd(57) == "$57" and store.usd(0) == "$0"
+
+
+def test_linkify():
+    links = {"DIIM": "https://t.atlassian.net/browse/DIIM-{n}", "PR": "https://github.com/o/r/pull/{n}"}
+    out = cli.linkify("see DIIM-957 and PR 67606, not GLM-5 or [DIIM-1](x)", links)
+    assert "[DIIM-957](https://t.atlassian.net/browse/DIIM-957)" in out and "[PR 67606](https://github.com/o/r/pull/67606)" in out
+    assert "GLM-5 " in out and out.count("DIIM-1]") == 1
+
+
+def test_bridge_translation_roundtrip():
+    tt = route.load()["tt"]
+    req = {"model": "zai-org/GLM-5.3", "max_tokens": 100, "system": [{"type": "text", "text": "be brief"}],
+           "tools": [{"name": "Bash", "description": "run", "input_schema": {"type": "object"}},
+                     {"type": "web_search_20260209", "name": "web_search"}],
+           "messages": [
+               {"role": "user", "content": "list files"},
+               {"role": "assistant", "content": [{"type": "thinking", "thinking": "I should ls", "signature": "ttp2"},
+                                                 {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]},
+               {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "a.py"}]},
+                                            {"type": "text", "text": "and now?"}]}]}
+    body = bridge.to_openai(req, tt)
+    roles = [m["role"] for m in body["messages"]]
+    assert roles == ["system", "user", "assistant", "tool", "user"]
+    assert body["messages"][2]["reasoning_content"] == "I should ls"          # earlier thinking is passed back
+    assert body["messages"][2]["tool_calls"][0]["function"]["arguments"] == '{"command": "ls"}'
+    assert len(body["tools"]) == 1 and body["reasoning_effort"] == "max"
+    side = bridge.to_openai({"model": "claude-haiku", "messages": []}, tt)
+    assert side["model"] == tt["default"] and side["reasoning_effort"] == "low"   # side calls think little
+    msg = bridge.to_anthropic({"choices": [{"finish_reason": "tool_calls", "message": {
+        "reasoning_content": "hm", "content": "ok", "tool_calls": [{"id": "c1", "function": {"name": "Bash", "arguments": '{"command": "pwd"}'}}]}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 9, "prompt_tokens_details": {"cached_tokens": 60}}}, "m")
+    assert [b["type"] for b in msg["content"]] == ["thinking", "text", "tool_use"] and msg["stop_reason"] == "tool_use"
+    assert msg["usage"] == {"input_tokens": 40, "cache_read_input_tokens": 60, "cache_creation_input_tokens": 0, "output_tokens": 9}
+    names = [n for n, _ in bridge.sse_events(msg)]
+    assert names[0] == "message_start" and names[-2:] == ["message_delta", "message_stop"] and names.count("content_block_stop") == 3
+
+
+def test_bridge_end_to_end_keeps_the_key_private(monkeypatch):
+    seen = {}
+
+    class Up(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            seen["auth"] = self.headers.get("authorization")
+            seen["body"] = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            data = json.dumps({"choices": [{"finish_reason": "stop", "message": {"content": "pong"}}],
+                               "usage": {"prompt_tokens": 5, "completion_tokens": 1}}).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+    up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}})
+    monkeypatch.setenv("TTP2_TT_KEY", "upstream-secret")
+    d = bridge.start({})
+    store.write_json(store.home() / "daemon.json", d)
+    url = f"http://127.0.0.1:{d['bridge_port']}/v1/messages"
+    body = json.dumps({"model": "zai-org/GLM-5.3", "max_tokens": 5, "stream": True,
+                       "messages": [{"role": "user", "content": "ping"}]}).encode()
+    bad = urllib.request.Request(url, data=body, headers={"x-api-key": "wrong"})
+    with pytest.raises(urllib.error.HTTPError):
+        urllib.request.urlopen(bad, timeout=10)
+    ok = urllib.request.Request(url, data=body, headers={"authorization": f"Bearer {d['bridge_token']}"})
+    text = urllib.request.urlopen(ok, timeout=10).read().decode()
+    assert "event: message_stop" in text and '"text": "pong"' in text
+    assert seen["auth"] == "Bearer upstream-secret" and seen["body"]["messages"][0]["content"] == "ping"
+    env = engine.env_for("p", "s", "tt", {"context": 128000})
+    assert "upstream-secret" not in json.dumps(env) and env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "128000"
+    assert env["ANTHROPIC_BASE_URL"].endswith(str(d["bridge_port"])) and env["ANTHROPIC_AUTH_TOKEN"] == d["bridge_token"]
+
+
+def test_report_counts_deliveries(home):
+    new_project(home)
+    run_cli("item", "add", "ship the fix", "--who", "s", "-p", "p")
+    assert "1 open" in report.header("p", store.project("p"))
+    r = run_cli("item", "done", "1", "-p", "p")
+    assert r.returncode != 0 and "evidence" in r.stderr             # done needs proof
+    run_cli("item", "done", "1", "--evidence", "https://github.com/o/r/pull/1", "-p", "p")
+    budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "usd": 4.0, "ok": True, "cold": True})
+    full = report.full("p", 1)
+    assert "Delivered: 1 items, $4.00 per item" in full and "Cold starts" in full
+    assert "delivered in 24 h for $4.00" in report.header("p", store.project("p"))
+
+
+def test_harness_project_gets_every_projects_numbers_daily(home):
+    new_project(home)
+    r = run_cli("new", "meta", "--root", str(home / "root"), "--self")
+    assert r.returncode == 0, r.stderr
+    store.chat("p", "coordinator", "say", "all fine.\nHARNESS: 14 cold starts cost $31 because waits end every 5 min")
+    for n in ("p", "meta"):
+        store.write_json(store.pdir(n) / "notices.json", {"daily": 0})   # a day has passed
+        daemon.daily(n, store.project(n))
+    ev = lambda n: [e for e in store.rows(store.pdir(n) / "events.jsonl") if e["kind"] == "daily"][-1]["text"]
+    assert "daily-harness.md" in ev("meta") and "14 cold starts cost $31" in ev("meta") and "all projects" in ev("meta")
+    assert "daily-harness.md" not in ev("p") and "daily.md" in ev("p")
+    daemon.daily("p", store.project("p"))
+    assert len([e for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "daily"]) == 1   # once a day
+
+
+def test_github_relay_runs_allowed_calls_only(home):
+    assert relay.serve_one("h", {"kind": "gh", "argv": ["repo", "delete", "o/r"]}, "/bin/echo")["code"] == 2
+    assert relay.serve_one("h", {"kind": "gh", "argv": ["api", "-X", "DELETE", "repos/o/r"]}, "/bin/echo")["code"] == 2
+    assert relay.serve_one("h", {"kind": "gh", "argv": ["auth", "token"]}, "/bin/echo")["code"] == 2
+    for bad in (["api", "-XDELETE", "repos/o/r"], ["api", "--method=delete", "x"], ["pr", "merge", "1"],
+                ["release", "upload", "v1", "/etc/passwd"], ["repo", "clone", "o/r"], ["api", "x", "-F", "t=@/etc/passwd"],
+                ["api", "repos/o/r/git/refs/heads/main", "-X", "PATCH", "-f", "sha=x"], ["api", "x", "--input", "/etc/passwd"]):
+        assert relay.refused(bad), bad
+    for good in (["pr", "view", "1"], ["api", "repos/o/r/pulls/1/comments", "-f", "body=hi"], ["api", "graphql", "-f", "query=q"],
+                 ["run", "view", "5", "--log-failed"], ["api", "repos/o/r/git/refs/heads/main"]):
+        assert not relay.refused(good), good
+    forced = {"kind": "push", "branch": "b", "url": "https://github.com/o/r", "path": "/x", "force": True}
+    assert "git fetch" in relay.serve_one("h", forced, "")["err"]     # a forced push must say what it replaces
+    assert relay.serve_one("h", {"kind": "push", "branch": "main", "url": "https://github.com/o/r", "path": "/x"}, "")["code"] == 2
+    got = {}
+    t = threading.Thread(target=lambda: got.update(r=relay.request("gh", {"argv": ["pr", "view", "7"]}, wait_s=20)))
+    t.start()
+    exe = [sys.executable, str(LIB / "bin" / "ttp2"), "gh-spool"]
+    for _ in range(100):                                            # the workstation's side of the exchange
+        reqs = json.loads(subprocess.run(exe + ["pull"], capture_output=True, text=True).stdout or "[]")
+        if reqs:
+            break
+        time.sleep(0.1)
+    res = relay.serve_one("h", reqs[0], "/bin/echo")
+    subprocess.run(exe + ["put"], input=json.dumps({"id": reqs[0]["id"], **res}), text=True, check=True)
+    t.join(20)
+    assert got["r"][0] == 0 and got["r"][1].strip() == "pr view 7"
+
+
+def test_prompts_stay_small():
+    """The prompt is the harness's own context cost on every call. It must not grow back."""
+    assert (LIB / "prompts" / "coordinator.md").stat().st_size <= 7000
+    assert (LIB / "prompts" / "stream.md").stat().st_size <= 6000
+    assert (LIB / "prompts" / "daily.md").stat().st_size <= 2500
+    assert (LIB / "prompts" / "daily-harness.md").stat().st_size <= 2500
+
+
+def test_version_is_the_same_everywhere():
+    version = (LIB / "VERSION").read_text().strip()
+    for host in (".claude-plugin", ".codex-plugin"):
+        assert json.loads((LIB / host / "plugin.json").read_text())["version"] == version
+
+
+def test_runtime_stays_small():
+    lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
+    assert lines <= 2900, f"{lines} lines: the runtime is meant to stay a thin wrapper"

@@ -1,0 +1,47 @@
+# tt-project2
+
+Long-running projects run by persistent agent sessions. One coordinator and a few work streams per
+project, each a Claude Code or Codex session that keeps its context for the life of the work. A
+small daemon without a model in it keeps them going, enforces one daily spend cap per machine, and
+wakes an agent only when something needs it. You talk to a project in chat.
+
+Why it exists and how it is built: [DESIGN.md](DESIGN.md).
+
+## Install
+
+    plugins/tt-project2/bin/ttp2 install        # copies itself to ~/.tt-project2, puts ttp2 on PATH
+    ttp2 daemon install                         # starts at login, restarts by itself
+
+On an always-on box, from your workstation:
+
+    plugins/tt-project2/bin/ttp2 install --host <ssh-alias>
+    ssh <ssh-alias> '~/.tt-project2/bin/ttp2 daemon install'
+
+Needs Python 3.9 or newer and a logged-in `claude` (or `codex`) on the machine that runs the project.
+
+## Use
+
+    ttp2 new docs --root ~/src/docs --goal "Keep the README accurate; open a PR for each fix"
+    ttp2 say docs "Also check the install steps on a clean machine"
+    ttp2 listen docs --once          # prints what the project says next
+    ttp2 status docs                 # streams, open questions, today's spend
+    ttp2 report docs --days 7        # spend, deliveries and waste
+
+| Topic | Command |
+|---|---|
+| The daily cap (all projects on the machine) | `ttp2 budget`, `ttp2 budget set 200`, `ttp2 budget raise 500 --hours 6 --why "big landing"` |
+| Answer a project's question | `ttp2 say docs --ask 3 "use the staging box"` |
+| Which model does which work | `ttp2 route`; results come from `ttp2 bench record` (see `skills/tt-work/bench.md`) |
+| A secret | `ttp2 secret set <name>` (typed, hidden); agents use it with `ttp2 secret run <name>=<ENV_VAR> -- <command>` |
+| Tenstorrent-hosted models | `ttp2 secret set tt-cloud`, then a stream with `--engine tt --model <model>` |
+
+To let the harness improve itself, start one project on a checkout of this repository with
+`ttp2 new <name> --root <checkout> --self`: once a day it reviews every project's numbers and fixes
+the harness's largest waste with a pull request.
+
+A project's standing rules live in its charter, `~/.tt-project2/projects/<name>/CHARTER.md`, which
+the coordinator keeps short.
+
+## Tests
+
+    pytest tests/test_tt_project2.py     # from the repository root; no model is called

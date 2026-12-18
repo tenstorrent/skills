@@ -1,0 +1,127 @@
+# tt-project2: design
+
+## Why a second harness
+
+tt-project (the first one) was measured on one deployment over 16 days and five projects:
+
+| Finding | Number |
+|---|---|
+| Spend through the harness | $57k; days up to $7k |
+| Worker runs that started a new session | over 97% (1,511 of 1,514 in one project) |
+| Context re-read per worker run | 2.7 million cached tokens; cache writes were 37 to 46% of cost |
+| Coordinator turns | about 720 a day, a fifth of all spend, mostly on its own bookkeeping events |
+| "Done" tasks in a week against changes that landed | 3,209 against 182 |
+| Size | 300,000 lines of Python, a 68 KB coordinator prompt, a 24 KB worker prompt |
+
+One engineer in one Claude Code session did the same kind of work about ten times faster. The
+difference was not the model. It was that the session kept its context, and nothing stood between
+it and the work: no task queue, no review stage, no test stage, no landing queue, no prompt built
+fresh for every step.
+
+So tt-project2 is that session, kept alive. Everything else is as small as it can be.
+
+## Principles
+
+1. **The session is the memory.** A coordinator and each work stream is one persistent Claude Code
+   or Codex session. Every turn resumes it. The CLI compacts it by its own rules. Nothing is
+   rebuilt from state files, and follow-up work goes to the session that already knows the area.
+2. **The loop is model-free.** The daemon holds no model. It starts turns, keeps clocks and reads
+   exit codes. A wait costs nothing. The coordinator is woken only by the user, by a stream that is
+   done, blocked or spinning, by an ask that ran out, by the daily review or by a spend alarm.
+3. **Never block on the user.** Questions go to chat with a recommendation and are decided by the
+   asker after 30 minutes. Only an act that could seriously harm someone's interests waits; such a
+   question is shown again in full once a day. The CLI's own question dialog is switched off,
+   because a dialog cannot be unblocked afterwards.
+4. **There is always a cap.** One daily cap per machine, across all projects. A raise ends by
+   itself. Agents cannot change it. Every change is written to chat.
+5. **Quality without stages.** A stream runs only the tests that cover its change, the wider suite
+   once before human review, and exactly one review just before the PR is marked ready.
+6. **Measured routing.** A class of work goes to the cheapest model that a valid benchmark supports.
+   A benchmark whose origin model fails its own past work is rejected as broken.
+7. **It watches itself.** Once a day each coordinator gets its own numbers (spend per delivered
+   item, cold starts, failed turns, its own share of spend) and must fix the largest waste and prune
+   its rules. One project, started with `--self` on a checkout of this source, also gets every
+   project's numbers and what they said about the harness, and must fix the harness's largest
+   waste and prune its prompts and code (`prompts/daily-harness.md`).
+8. **Small enough to read.** The runtime is under 2,900 lines and each prompt under 7 KB; tests fail
+   when either grows past that.
+
+## Parts
+
+| Part | File | What it does |
+|---|---|---|
+| Daemon | `ttp2/daemon.py` | One per machine. Each tick, per project: collect finished turns, run out ask clocks, check waits, look at watched PRs, the daily review, start turns |
+| Turn runner | `ttp2/engine.py` | One turn = `claude -p --resume <session>` (or `codex exec resume`) as a detached shell line that leaves output and exit code on disk, so a restarted daemon picks running turns up again |
+| Money | `ttp2/budget.py` | The cap, its gates by kind of work, self-ending raises, the ledger |
+| Report | `ttp2/report.py` | The status block on top of each coordinator turn, and the daily numbers |
+| Routing | `ttp2/route.py` | Model per class of work from benchmark rows that pass the validity rules |
+| PR watcher | `ttp2/prwatch.py` | Polls a PR with `gh` and sends only what changed: new comments, check results, merge |
+| Bridge | `ttp2/bridge.py` | Lets Claude Code drive a Tenstorrent-hosted model: Anthropic Messages in, OpenAI chat completions out. The upstream key stays in the daemon |
+| GitHub | `bin/gh`, `ttp2/ghshim.py`, `ttp2/relay.py` | Adds "[Authored by AI]" to every post. On a machine with no GitHub login, calls are queued and run by the user's workstation, which pulls them |
+| CLI | `ttp2/cli.py` | The user's chat and the agents use the same commands |
+| Prompts | `prompts/` | Coordinator, stream, the two daily reviews, charter template |
+| Skills | `skills/` | The chat side, Tenstorrent boxes and devices, benchmarks, coding style |
+
+State is plain files under `~/.tt-project2/` (or `$TTP2_HOME`): one JSON file per agent, JSON-lines
+logs for chat, events, the work list and the spend ledger.
+
+## A stream's turn
+
+A turn starts when a message is in the stream's inbox (the coordinator, the user, GitHub, a wait
+that passed). It ends with one line:
+
+| Line | The daemon then |
+|---|---|
+| `STATE: done - ...` | tells the coordinator |
+| `STATE: blocked - ...` | tells the coordinator |
+| `STATE: waiting - ...` | wakes the stream when its `ttp2 wait` check passes, its PR changes, an ask is answered or the time is up. A wait with nothing set to end it is ended after 30 minutes |
+| `STATE: working - ...` | continues it at once, eight times at most, then tells the coordinator it is spinning |
+| none | tells the coordinator |
+
+A failed turn is retried with growing pauses (up to 30 minutes). After three failures the
+coordinator is told; after six a stream is held for a day, until someone writes to it. A turn that
+stops at its own spend limit is not retried: the coordinator decides whether going on is worth the
+money. A session the CLI can no longer resume is replaced by a new one that gets the goal and the
+last report. A turn over its time limit is stopped and counted at an estimated cost.
+
+## Money rules
+
+| Rule | Value |
+|---|---|
+| Cap | $300 a day per machine unless set; 0 or a broken setting means the default, never "no limit" |
+| Background work stops | at 90% of the cap, so the user's own messages still get answers |
+| Benchmarks | at most 10% of the cap |
+| Harness self-work | at most 5% |
+| One turn | at most $6 (coordinator), $30 (stream), and never more than what is left |
+| A raise | needs an amount, hours (24 at most) and a reason; ends by itself |
+| Spending fast | an hour above three times the even pace raises one alarm in chat |
+
+Known limits: turns that are already running when the cap is reached may finish, so a day can end
+over the cap by at most the running turns' own limits. Agents run as the same operating-system user
+as the daemon. The cap holds against mistakes and runaway loops (an agent's `ttp2` calls are told
+from the user's by the process tree, not only by its environment), but not against an agent that
+sets out to edit the files; for that, run the daemon under another user. A turn that is killed leaves no bill; it is
+counted at the week's average cost per second for its model. Codex reports tokens, not dollars, so
+its turns count as $0 against the cap; so do turns on Tenstorrent-hosted models, which are not
+billed per token.
+
+## What was left out on purpose
+
+- Tasks, task kinds, a task database, review tasks, check stages, a landing queue.
+- A web app or dashboard. All talk is chat.
+- Prompts built from state files, hand-off documents between runs, memory files next to the session.
+- Per-project budget knobs, provider failover tables, effort pickers.
+- A machine registry and a device queue. The charter lists machines; `ttp2 lock` serialises a shared
+  one; a device job runs detached and `ttp2 wait` watches its result file.
+
+A need that comes back with evidence gets the smallest thing that meets it. The daily review is
+where that evidence is weighed, and where a rule that no longer earns its place is removed.
+
+## Moving a project from tt-project
+
+1. Install tt-project2 beside tt-project (they share nothing) and set its cap so both together stay
+   inside the user's limit.
+2. Start the project anew with its goal and a short charter: the standing rules that still hold,
+   the machines, the repositories. Do not import old tasks or memory files.
+3. Stop the old project (`ttp stop <name>`) once the new one has taken over its open work.
+4. Compare after a week: delivered items per dollar and per day, from `ttp2 report --days 7`.
