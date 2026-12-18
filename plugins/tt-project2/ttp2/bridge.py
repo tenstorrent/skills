@@ -67,7 +67,7 @@ def to_openai(req: dict, tt: dict) -> dict:
             msg = {"role": "assistant", "content": _text([b for b in blocks if b.get("type") == "text"]) or None}
             think = "\n".join(b.get("thinking", "") for b in blocks if b.get("type") == "thinking")
             if think:
-                msg["reasoning_content"] = msg["reasoning"] = think
+                msg["reasoning_content"] = think      # this field only: TT Cloud answers 400 to `reasoning` beside it
             calls = [{"id": b["id"], "type": "function",
                       "function": {"name": b["name"], "arguments": json.dumps(b.get("input") or {})}}
                      for b in blocks if b.get("type") == "tool_use"]

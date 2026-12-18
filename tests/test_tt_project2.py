@@ -632,7 +632,8 @@ def test_bridge_translation_roundtrip():
     body = bridge.to_openai(req, tt)
     roles = [m["role"] for m in body["messages"]]
     assert roles == ["system", "user", "assistant", "tool", "user"]
-    assert body["messages"][2]["reasoning_content"] == "I should ls"          # earlier thinking is passed back
+    assert body["messages"][2]["reasoning_content"] == "I should ls"          # earlier thinking is passed back,
+    assert "reasoning" not in body["messages"][2]                             # once: a second copy is a 400
     assert body["messages"][2]["tool_calls"][0]["function"]["arguments"] == '{"command": "ls"}'
     assert len(body["tools"]) == 1 and body["reasoning_effort"] == "max"
     side = bridge.to_openai({"model": "claude-haiku", "messages": []}, tt)
