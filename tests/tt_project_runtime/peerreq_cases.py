@@ -91,7 +91,7 @@ def test_an_owned_request_runs_on_its_owners_evidence_and_a_task_change_never_re
     assert peerreq.sweep(p, cfg, now + 3601) == [key] and peerreq.sweep(p, cfg, now + 3700) == []
     assert "filed no evidence" in _pr_events(p)[-1]["text"] and f"#{t}" in _pr_events(p)[-1]["text"]
     assert "evidence on" in obligations.record(p, key, "progress", "commit abc123", t, now=now + 3700)
-    assert peerreq.sweep(p, cfg, now + 3800) == []
+    assert peerreq.sweep(p, cfg, now + 3800) == [] and _pr_events(p)[-1]["status"] == "handled"   # evidence retires it
     line = peerreq.digest_lines(p.db, now + 3800)[1]
     assert f"owner #{t}, last evidence 1 min ago (#{t}: commit abc123), next raise in 58 min" in line
     assert peerreq.sweep(p, cfg, now + 3700 + 3601) == [key] and "commit abc123" in _pr_events(p)[-1]["text"]
@@ -100,6 +100,7 @@ def test_an_owned_request_runs_on_its_owners_evidence_and_a_task_change_never_re
     p.db.update_task(t, status="done")
     peerreq.sweep(p, cfg, now + 7400)
     assert not peerreq.is_open(p.db, key)   # the owner's receipt closes it
+    assert [e["status"] for e in _pr_events(p)] == ["handled", "handled"]   # and retires its queued item
 
 
 def test_a_finished_owner_closes_a_request_only_when_no_other_owner_or_open_heir_carries_it(env):
@@ -141,6 +142,22 @@ def test_an_owner_done_leaving_a_rest_keeps_the_request_open_until_its_continuat
     assert f"owner #{rest}" in peerreq.digest_lines(p.db, now + 1900)[1]
     p.db.update_task(rest, status="done", result=json.dumps({"status": "done", "summary": "the rest"}))
     peerreq.sweep(p, p.config(), now + 2000)
+    assert not peerreq.is_open(p.db, key)
+
+
+def test_an_earlier_owner_that_failed_never_keeps_open_a_request_a_later_owner_finished(env):
+    from ttp import peerreq
+    p = make(env)
+    now = time.time()
+    key = peerreq.key_of(_pr_note(p, now=now))
+    a = p.db.add_task(f"answer {key}", "x")
+    peerreq.sweep(p, p.config(), now + 10)
+    p.db.update_task(a, status="failed")
+    peerreq.sweep(p, p.config(), now + 20)
+    b = p.db.add_task(f"answer {key} again", "x")
+    peerreq.sweep(p, p.config(), now + 30)
+    p.db.update_task(b, status="done")
+    peerreq.sweep(p, p.config(), now + 40)
     assert not peerreq.is_open(p.db, key)
 
 

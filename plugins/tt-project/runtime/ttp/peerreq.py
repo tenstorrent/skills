@@ -15,12 +15,12 @@ from its owners' evidence (`ttp obligation progress <key>` from an owner's run, 
 hold's end, never a run start, one item in each `coordinator.deliverable_clock_h` window with none, and
 none while every live owner is held. An answer that leaves it unowned or quiet settles only that window's
 item. An interim acknowledgement never closes a request. It closes on our terminal reply (ackwait.find),
-an owner task done while no other owner or heir carries it on and no owner's hand-off leaves a rest
-(obligations.unmet_handoff: the owner's receipt), or the
+an owner task done while no other owner or heir carries it on and the hand-offs of the owners attached
+last leave no rest (obligations.unmet_handoff: the owner's receipt), or the
 coordinator's drop with a reason (`act` with no owners).
 
 Model-free, run inside the obligations tick (Daemon.check_obligations): one task query and one inbox read
-a sweep."""
+a sweep, plus the hops a request whose owners all finished reads for its heirs and their hand-offs."""
 from __future__ import annotations
 
 import time
@@ -114,9 +114,10 @@ def sweep(p, cfg: dict, now: float) -> list[str]:
                 if r["status"] in opn and obligations._descends(db, r, done):
                     owners.setdefault(str(r["id"]), obligations.owner_record(now))
         alive = sorted((t for t in owners if t not in ended), key=int)
-        if not alive and any(cover[t][1] == "done" for t in ended) \
-                and not obligations.unmet_handoff(db, ended, rows=rows.values()):   # nor a hand-off leaving a rest
-            rec["closed"] = "owner receipt"
+        fin = [t for t in ended if cover[t][1] == "done"]
+        last = [int(t) for t in fin if owners[t]["since"] == max(owners[u]["since"] for u in fin)]
+        if not alive and last and not obligations.unmet_handoff(db, ended, only=last, rows=rows.values()):
+            rec["closed"] = "owner receipt"   # the owners attached last ended done, their hand-offs leaving no rest
         elif ackwait.find(rec["from"], p.name, rec["fp"], want_terminal=True, inbox=inbox):   # `ttp note --reply`
             rec["closed"] = "terminal reply"
         if rec["closed"]:

@@ -2614,12 +2614,12 @@ every live owner is held (an open ask, an outage, a model-free wait). An answer 
 noop, a reply) settles only that window's item. An `obligation` action on the key that attaches no owner
 (only closed or unknown tasks named) and gives no `why` fails. A request closes only on a terminal reply
 to the note (`ttp note --reply`), an owner task done while no other owner or open heir still carries it
-and no owner's hand-off leaves a rest (a `continue:` follow-up, a partial or failed hand-off, as for an
+and the hand-offs of the owners attached last leave no rest (a `continue:` follow-up, a partial or failed hand-off, as for an
 order's acceptance), or the coordinator's `obligation` action with the key, no owners and a `why` (a drop). An interim
 acknowledgement never closes it. A raised item still queued is retired once its clock moves (new evidence,
 a hold's end, new owners) or the request closes. Each digest line shows the owners, the last evidence and when the next
 item is raised. No new polling: the check runs inside the obligations tick, with one task query and one
-inbox read for all open requests.
+inbox read for all open requests, plus the hops read for the heirs of a request whose owners all finished.
 
 ### A missed promise changes the plan
 
