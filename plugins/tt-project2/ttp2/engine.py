@@ -12,6 +12,7 @@ Engines:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -28,9 +29,12 @@ def new_session() -> str:
     return str(uuid.uuid4())
 
 
+def rules(role: str) -> Path:
+    return store.LIB / "prompts" / ("coordinator.md" if role == "coordinator" else "stream.md")
+
+
 def system_prompt(role: str) -> str:
-    text = (store.LIB / "prompts" / ("coordinator.md" if role == "coordinator" else "stream.md")).read_text()
-    return f"{text}\nThe tt-project2 folder on this machine (its `skills/` and `prompts/`): {store.LIB}\n"
+    return f"{rules(role).read_text()}\nThe tt-project2 folder on this machine (its `skills/` and `prompts/`): {store.LIB}\n"
 
 
 def env_for(project: str, who: str, engine: str, model_cfg: dict | None = None) -> dict:
@@ -44,8 +48,7 @@ def env_for(project: str, who: str, engine: str, model_cfg: dict | None = None) 
         env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{d.get('bridge_port', 0)}",
                    ANTHROPIC_AUTH_TOKEN=d.get("bridge_token", ""), ANTHROPIC_API_KEY="",
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
-    window = (model_cfg or {}).get("context")
-    if window:
+    if window := (model_cfg or {}).get("context"):
         env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(int(window))
     return env
 
@@ -85,17 +88,20 @@ def shell_line(argv: list[str], prompt: Path, out: Path, err: Path, exit_file: P
 
 
 def first_prompt(agent: dict, body: str) -> str:
-    """Codex has no system-prompt flag: its rules ride at the top of the first message."""
-    if agent["engine"] == "codex" and not agent.get("started"):
-        return f"{system_prompt(agent['role'])}\n\n---\n\n{body}"
-    return body
+    """Rules reach a session once, at its start: Codex has no system-prompt flag, so they ride on top of its first message,
+    and a resumed Claude session keeps its first --append-system-prompt. A session begun under older rules is told to read."""
+    old, agent["rules"] = agent.get("rules"), hashlib.sha1(rules(agent["role"]).read_bytes()).hexdigest()[:12]
+    if not agent.get("started"):
+        return f"{system_prompt(agent['role'])}\n\n---\n\n{body}" if agent["engine"] == "codex" else body
+    return body if old == agent["rules"] else (
+        f"The rules for your role changed after this session began, and a resumed session does not see that by itself. Read "
+        f"{rules(agent['role'])} now, whole: it replaces the rules you started with. Then go on.\n\n---\n\n{body}")
 
 
 def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None = 0) -> dict:
     """What a finished turn says: ok, result text, session id, dollars, tokens, error."""
-    r = {"ok": False, "result": "", "session": "", "usd": 0.0, "in": 0, "out": 0, "cache_read": 0,
-         "cache_write": 0, "calls": 0, "error": "", "no_session": False,
-         "billed": False, "limit": False}       # billed: the CLI printed its result; limit: it stopped at its own limit
+    r = {"ok": False, "result": "", "session": "", "usd": 0.0, "in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "calls": 0,
+         "error": "", "no_session": False, "billed": False, "limit": False}   # billed: the CLI printed its result; limit: it hit its own
     if engine == "codex":
         for line in out_text.splitlines():
             try:
@@ -111,13 +117,11 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
                 u = ev.get("usage") or {}
                 r["cache_read"] += u.get("cached_input_tokens", 0)
                 r["in"] += u.get("input_tokens", 0) - u.get("cached_input_tokens", 0)
-                r["out"] += u.get("output_tokens", 0)
-                r["calls"] += 1
+                r["out"], r["calls"] = r["out"] + u.get("output_tokens", 0), r["calls"] + 1
             elif t in ("error", "turn.failed"):
                 r["error"] = str(ev.get("message") or (ev.get("error") or {}).get("message") or ev)[:500]
         r["ok"] = bool(r["result"]) and not r["error"] and exit_code == 0
     else:
-        res = None
         try:
             doc = json.loads(out_text)
             docs = doc if isinstance(doc, list) else [doc]
@@ -128,21 +132,17 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
                     docs.append(json.loads(line))
                 except ValueError:
                     continue
-        for d in docs:
-            if isinstance(d, dict) and d.get("type") == "result":
-                res = d
-        if res:
+        if res := next((d for d in reversed(docs) if isinstance(d, dict) and d.get("type") == "result"), None):
             u = res.get("usage") or {}
             r.update(result=res.get("result") or "", session=res.get("session_id", ""),
                      usd=float(res.get("total_cost_usd") or 0), calls=int(res.get("num_turns") or 0),
                      out=u.get("output_tokens", 0), cache_read=u.get("cache_read_input_tokens", 0),
-                     cache_write=u.get("cache_creation_input_tokens", 0), billed=True, **{"in": u.get("input_tokens", 0)})
-            r["limit"] = res.get("subtype") in ("error_max_budget_usd", "error_max_turns")
-            r["ok"] = not res.get("is_error") and res.get("subtype", "success") == "success"
+                     cache_write=u.get("cache_creation_input_tokens", 0), billed=True, **{"in": u.get("input_tokens", 0)},
+                     limit=res.get("subtype") in ("error_max_budget_usd", "error_max_turns"),
+                     ok=not res.get("is_error") and res.get("subtype", "success") == "success")
             if not r["ok"]:
                 r["error"] = f"{res.get('subtype', 'error')}: {(res.get('result') or '')[:400]}"
     if not r["ok"] and not r["error"]:
-        tail = (err_text or out_text or "").strip()[-600:]
-        r["error"] = f"exit {exit_code}: {tail}" if tail else f"exit {exit_code} with no output"
+        r["error"] = f"exit {exit_code}: {(err_text or out_text or '').strip()[-600:] or 'no output'}"
     r["no_session"] = any(s.lower() in (r["error"] + err_text).lower() for s in NO_SESSION)
     return r

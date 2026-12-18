@@ -160,10 +160,14 @@ def test_stream_keeps_one_session_and_waits_without_a_model(home):
     flag.write_text("x")
     with store.agent("p", "build") as b:
         b["wait"]["next"] = 0
+        b["rules"] = "older"                                        # its rules file was edited after the session began
         b["inbox"].append({"ts": store.now(), "from": "coordinator", "text": "now\nREPLY: all shipped\nSTATE: done - shipped https://x/1"})
     spin(lambda: agent("build")["status"] == "done")
     a2 = agent("build")
     assert a2["session"] == a["session"] and a2["turns"] == 2
+    # a resumed session keeps the rules it began with: the turn after an edit tells it to read them again, once
+    first, second = (json.loads(line)["prompt"] for line in open(store.home() / "fake-sessions" / a["session"]))
+    assert "stream.md now" in second and "stream.md now" not in first and a2["rules"] == a["rules"] != "older"
     ev = store.rows(store.pdir("p") / "events.jsonl")
     assert any(e["kind"] == "stream_done" and "shipped" in e["text"] for e in ev)
 

@@ -31,6 +31,9 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    apart, so a turn asks for the one-hour prompt cache: with the five-minute one almost every turn
    would write its whole context again. The daily report shows the context each agent re-read per
    call and the turns that started after the cache ran out, so both are tuned from measurements.
+   A session gets its role's rules once, when it starts: a resumed Claude Code session keeps the
+   system prompt it began with (measured). So when a rules file changes, each running session's
+   next turn opens with a line telling it to read the file again.
 2. **The loop is model-free.** The daemon holds no model. It starts turns, keeps clocks and reads
    exit codes. A wait costs nothing. The coordinator is woken only by the user, by a stream that is
    done, blocked or spinning, by an ask that ran out, by the daily review or by a spend alarm.
