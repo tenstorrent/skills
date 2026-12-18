@@ -180,6 +180,31 @@ def test_a_held_owner_raises_nothing_and_its_clock_restarts_when_the_hold_ends(e
     assert peerreq.sweep(p, cfg, now + 7400 + 3601) == [key]   # one clock from the hold's end
 
 
+def test_an_owner_asleep_on_a_wait_naming_only_its_obligation_leaves_its_request_on_the_clock(env):
+    from ttp import obligations as ob
+    from ttp import peerreq
+    from ttp.db import dump_result
+    p = make(env)
+    now = time.time()
+    key = peerreq.key_of(_pr_note(p, now=now))
+    t = p.db.add_task(f"answer {key}", "x")
+    o = ob.add(p, "the packet to send", [t], now=now)
+    cfg = {**p.config(), "coordinator": {"deliverable_clock_h": 1}}
+    peerreq.sweep(p, cfg, now)
+    wake = now + 6 * 3600
+
+    def sleep_on(what):
+        p.db.update_task(t, status="queued", not_before=wake, blocked_reason="waiting; its probe says not yet",
+                         result=dump_result({"status": "waiting", "waiting_for": what, "waiting_since": now,
+                                             "retry_when": f'test "$(date +%s)" -ge {int(wake)}'}))
+
+    sleep_on(f"obligation {o}'s packet")
+    assert peerreq.sweep(p, cfg, now + 3601) == [key]   # the wait serves the obligation, not the request
+    sleep_on(f"the reply to {key}")
+    assert peerreq.sweep(p, cfg, now + 7300) == []   # a wait naming the request holds it
+    assert f"held: #{t} (asleep" in peerreq.digest_lines(p.db, now + 7300)[1]
+
+
 def test_the_store_drops_its_oldest_closed_requests_past_kept_and_never_an_open_one(env, monkeypatch):
     from ttp import peerreq
     monkeypatch.setattr(peerreq, "KEPT", 2)

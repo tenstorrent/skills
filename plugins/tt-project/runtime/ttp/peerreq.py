@@ -31,7 +31,7 @@ from .util import num_in
 
 KIND = "peer_request_unowned"
 KV = "peer_requests"            # {key: record}
-PREFIX = "peer-"                # every request key starts so (key_of)
+PREFIX = obligations.PEER_PREFIX   # every request key starts so (key_of)
 FYI_PREFIX = "[fyi] "      # like a reply's `[reply to note ..]`: in the text, so it survives the outbox and forwarding
 KEPT = 200                      # records kept, the closed ones dropped first
 
@@ -102,11 +102,16 @@ def sweep(p, cfg: dict, now: float) -> list[str]:
         for tid, t in rows.items():
             if tid not in rec["owners"] and _may_own(t, key):
                 rec["owners"][tid] = obligations.owner_record(now)
-    cover = obligations.hold_cover(db, list(live.values()), now, cfg, rows=rows)
+    from .stalegates import outage_owners
+    reqs = [{"id": k, "owners": r["owners"]} for k, r in live.items()]   # a request is a deliverable of its owners
+    cover_all, delivs, waits = obligations._cover_state(
+        db, reqs, now, cfg, rows=rows, also=[o for o in obligations.items(db) if obligations._clocked(o)])
+    outages = outage_owners(db, cfg, now)
     inbox, clock = ackwait._inbox(), delivstall.clock_s(cfg)
     own_s = num_in((cfg.get("peer") or {}).get("request_owner_s"), 60, 7 * 86400, DEFAULT_CONFIG["peer"]["request_owner_s"])
-    for key, rec in live.items():
-        owners = rec["owners"]
+    for req in reqs:
+        key, rec = req["id"], live[req["id"]]
+        owners, cover = rec["owners"], obligations.hold_slice(req, cover_all, delivs, waits, outages)
         ended = [t for t in owners if cover.get(t, ("",))[0] == "finished"]
         if ended and len(ended) == len(owners):   # all finished: their open heirs (obligations._descends) carry it on
             done = {t: rows[t] for t in ended}

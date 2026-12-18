@@ -130,6 +130,8 @@ PROMISE_FINISH_SLACK_S = 60   # a reply this close before an owner's last update
 
 
 SPEC_KEY = re.compile(r"(?<![\w./-])o(\d+)(?![\w-]|\.\d)")
+PEER_PREFIX = "peer-"   # a request from another project (peerreq.key_of): a deliverable of its owners too
+PEER_KEY = re.compile(rf"(?<![\w./-]){PEER_PREFIX}\w{{8}}(?![\w-]|\.\d)")
 
 
 def named(text: str) -> list[str]:
@@ -1029,7 +1031,7 @@ def _covers_o(o: dict, tid: str, delivs: dict[str, list[str]], names) -> bool:
 def _wait_named(cover: dict[str, tuple]) -> dict[str, set[str]]:
     """Per asleep owner, the obligation keys its wait names (a waiting hand-off's retry_when and
     waiting_for, a deferral's why and start_when), read by `named`: a line that says "obligation"."""
-    return {t: set(named(c[3])) for t, c in cover.items() if c[0] == "asleep"}
+    return {t: set(named(c[3])) | set(PEER_KEY.findall(c[3])) for t, c in cover.items() if c[0] == "asleep"}
 
 
 def _cover_slice(o: dict, cover: dict[str, tuple], delivs: dict[str, list[str]], waits: dict[str, set[str]]
@@ -1040,13 +1042,14 @@ def _cover_slice(o: dict, cover: dict[str, tuple], delivs: dict[str, list[str]],
     return {t: c for t, c in cover.items() if c[0] != "asleep" or _covers_o(o, t, delivs, waits.get(t, ()))}
 
 
-def _cover_state(db, obs, now: float, cfg=None, live: dict[str, list[dict]] | None = None):
+def _cover_state(db, obs, now: float, cfg=None, live: dict[str, list[dict]] | None = None, rows=None, also=()):
     """(owner cover, each owner's open deliverables, the keys each owner's waits name) for the
-    per-deliverable cover over the open obligations `obs`: check() and lines() share it, and the
-    orders and promises clock reuses the same rule through _covers_o."""
-    cover = _owner_cover(db, obs, now, cfg, set((live or {}).keys()))
+    per-deliverable cover over the open obligations `obs`: check(), lines() and peerreq.sweep share it, and the
+    orders and promises clock reuses the same rule through _covers_o. `also`: items whose owners' deliverables
+    count too (peerreq's requests beside the obligations), covered by no hold of their own here; `rows` as _owner_cover."""
+    cover = _owner_cover(db, obs, now, cfg, set((live or {}).keys()), rows)
     delivs: dict[str, list[str]] = {}
-    for o in obs:
+    for o in (*obs, *also):
         for t, own in o["owners"].items():
             if _accepts(o) and not own.get("receipt"):   # an owner's deliverables: obligations and orders, not
                 delivs.setdefault(t, []).append(o["id"])   # a promise, nor a part it already delivered
@@ -1104,11 +1107,12 @@ def _owner_cover(db, obs, now: float | None = None, cfg=None, jobs=(), rows=None
     return out
 
 
-def hold_cover(db, obs, now: float, cfg, jobs=(), rows=None) -> dict[str, tuple]:
-    """_owner_cover plus the owners held by a machine recorded down (stalegates.outage_owners)."""
-    from .stalegates import outage_owners
-    cover = _owner_cover(db, obs, now, cfg, jobs, rows)
-    return cover | {t: ("outage", m) for t, m in outage_owners(db, cfg, now).items() if t not in cover}
+def hold_slice(o: dict, cover: dict[str, tuple], delivs: dict[str, list[str]], waits: dict[str, set[str]],
+               outages: dict[str, str]) -> dict[str, tuple]:
+    """_cover_slice plus the owners held by a machine recorded down (`outages`: stalegates.outage_owners), a hold
+    that covers every deliverable: what check() and peerreq.sweep clock `o` under."""
+    cov = _cover_slice(o, cover, delivs, waits)
+    return cov | {t: ("outage", m) for t, m in outages.items() if t not in cov}
 
 
 def hold_clocks(o: dict, cover: dict[str, tuple], now: float) -> bool:
@@ -1549,8 +1553,7 @@ def check(p, now: float | None = None, cfg: dict | None = None) -> list[str]:
             changed = _check_promise(p, o, st, now, raised) or changed
             kept, job_changed = _job_progress(o, jobs, delivs)
             changed = job_changed or changed
-            cov = _cover_slice(o, cover, delivs, waits)
-            cov |= {t: ("outage", m) for t, m in outages.items() if t not in cov}   # a hold covers every deliverable
+            cov = hold_slice(o, cover, delivs, waits, outages)
             if o["id"] in clocked:
                 changed = hold_clocks(o, cov, now) or changed
             changed = delivstall.check(p, o, cov, now, cfg, raised) or changed
