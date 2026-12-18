@@ -39,7 +39,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 4. **There is always a cap.** One daily cap per machine, across all projects. A raise ends by
    itself. Agents cannot change it. Every change is written to chat.
 5. **Quality without stages.** A stream runs only the tests that cover its change, the wider suite
-   once before human review, and exactly one review just before the PR is marked ready.
+   once before human review, and exactly one review just before the PR is reported ready. The PR stays draft: only the user takes it out of draft, asks for reviewers or merges (the gh shim refuses those from agents).
 6. **Measured routing.** A class of work goes to the cheapest model that a valid benchmark supports.
    A benchmark whose origin model fails its own past work is rejected as broken.
 7. **It watches itself.** Once a day each coordinator gets its own numbers (spend per delivered

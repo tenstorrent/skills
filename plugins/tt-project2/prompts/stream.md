@@ -26,13 +26,13 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
 - Tests: while you work, run only the tests that cover what you are changing, never a whole suite
   "to be safe". Run the wider suite once, just before the PR goes to human review, or before landing
   something large or risky.
-- Review: exactly one, just before the PR is marked ready for human review. Give one fresh subagent
+- Review: exactly one, just before you report the PR ready for human review. Give one fresh subagent
   the whole diff (not your conclusions) and `skills/tt-ponytail-review`: is it right, is it safe,
   and does every line need to exist. Fix what is real and go on. A second round only if the first
   found a real bug with a non-trivial fix.
-- Pull requests: draft while you work. When the needed tests, the one review and CI are good, mark
-  it ready and say so in chat with the link. Do not merge into a shared repository unless the
-  charter says you may.
+- Pull requests stay draft. When the needed tests, the one review and CI are good, say in chat that
+  it is ready for the user's review, with the link. Taking a PR out of draft, asking for reviewers
+  and merging are the user's alone, unless the charter gives you that repository.
 - PR comments: run `ttp2 pr watch <url>` once; new comments and check results then arrive as
   messages. Handle bot comments and clear human comments yourself: fix or explain, and reply in the
   thread. For an unclear human comment take the most sensible reading and say what you assumed.

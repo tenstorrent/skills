@@ -40,8 +40,12 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
     """argv with the mark on every text, files read into the call, and stdin if the call needs it."""
     out, stdin, i, has_text = [], None, 0, False
     TEXT, FILES = text_options(*(argv + ["", ""])[:2])
-    posts = bool(TEXT)
-    is_api = argv[:1] == ["api"]
+    posts, is_api, mine = bool(TEXT), argv[:1] == ["api"], bool(os.environ.get("TTP2_USER_OK"))
+    if not mine and (argv[:2] in (["pr", "ready"], ["pr", "merge"]) and "--undo" not in argv or any(
+            argv[0] == "pr" and re.match(r"--(add-)?reviewer|-r$", a) or is_api and "requested_reviewers" in a
+            and {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"} & set(argv) for a in argv)):
+        sys.exit("ttp2 gh: taking a pull request out of draft, asking for reviewers and merging are the user's. Keep it draft and "
+                 "say in chat that it is ready for review. Only where CHARTER.md gives you this repository: TTP2_USER_OK=1 gh ...")
     while i < len(argv):
         a = argv[i]
         key, eq, val = a.partition("=")
@@ -67,6 +71,8 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
     if tuple(argv[:2]) in NEEDS_TEXT and not has_text and "--web" not in argv:
         sys.exit(f"ttp2 gh: give the text with --body (the mark {MARK} is added for you); "
                  "--fill and the editor are not used by agents")
+    if argv[:2] == ["pr", "create"] and not mine and not {"--draft", "-d"} & set(out):
+        out.insert(2, "--draft")
     whole = " ".join(out) + (stdin or "")
     if is_api and "graphql" in argv and "mutation" in whole and re.search(r"\bbody\b", whole) and MARK not in whole:
         sys.exit(f"ttp2 gh: a GraphQL call that posts text must end that text with {MARK}")
@@ -108,6 +114,5 @@ def main() -> None:
             sys.exit(subprocess.run([gh, *argv], input=stdin, text=True).returncode)
         os.execv(gh, [gh, *argv])
     code, out, err = relay.request("gh", {"argv": for_relay(argv), "stdin": stdin})
-    sys.stdout.write(out)
-    sys.stderr.write(err)
+    sys.stdout.write(out); sys.stderr.write(err)
     sys.exit(code)

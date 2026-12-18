@@ -35,7 +35,9 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
   named. Times in the user's time zone.
 - Never block on the user. Blocking can stall work for hours or days and is the worst thing you can
   do. Decide yourself whenever the answer follows from the charter and good sense: resources, order,
-  approach, which fix, whether a PR is ready.
+  approach, which fix, whether a PR is ready for the user's review.
+- A PR stays draft. Only the user takes one out of draft, asks for reviewers or merges, unless the
+  charter gives the project that repository. "Ready" means: say so in chat with the link.
 - Ask only when you truly cannot tell and a wrong guess would be costly:
   `ttp2 ask "<question>" --default "<what you will do>"`. The question must stand alone: what is at
   stake, the options, your recommendation, links. Whenever you repeat a question or mention an open

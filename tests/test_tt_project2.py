@@ -583,6 +583,26 @@ def test_pr_watch_reports_only_changes():
     assert news == "" and snap["errors"] == 1
 
 
+def test_gh_shim_leaves_draft_reviewers_and_merges_to_the_user(monkeypatch):
+    monkeypatch.delenv("TTP2_USER_OK", raising=False)
+    for argv in (["pr", "ready", "1"], ["pr", "merge", "1", "--squash"], ["pr", "edit", "1", "--add-reviewer", "x"],
+                 ["pr", "create", "--title", "t", "--body", "b", "--reviewer=x"],
+                 ["api", "repos/o/r/pulls/1/requested_reviewers", "-f", "reviewers[]=x"]):
+        with pytest.raises(SystemExit) as e:
+            ghshim.fix(argv)
+        assert "the user" in str(e.value), argv
+    assert ghshim.fix(["pr", "ready", "1", "--undo"])[0] == ["pr", "ready", "1", "--undo"]           # back to draft is fine
+    assert ghshim.fix(["api", "repos/o/r/pulls/1/requested_reviewers", "--jq", ".users"])[0][0] == "api"   # reading is fine
+    with pytest.raises(SystemExit):
+        ghshim.fix(["pr", "create", "--title", "t", "--body", "b", "-r", "x"])
+    assert ghshim.fix(["pr", "comment", "1", "--body", "the reviewer asked"])[0][:2] == ["pr", "comment"]
+    assert ghshim.fix(["pr", "create", "--title", "t", "--body", "b"])[0][:3] == ["pr", "create", "--draft"]   # an agent's PR is a draft
+    assert ghshim.fix(["pr", "create", "-d", "--title", "t", "--body", "b"])[0].count("--draft") == 0
+    monkeypatch.setenv("TTP2_USER_OK", "1")                          # the charter names this repository as the project's own
+    assert ghshim.fix(["pr", "ready", "1"])[0] == ["pr", "ready", "1"]
+    assert "--draft" not in ghshim.fix(["pr", "create", "--title", "t", "--body", "b"])[0]
+
+
 def test_gh_shim_marks_every_post(tmp_path):
     f = tmp_path / "body.md"
     f.write_text("from a file")
