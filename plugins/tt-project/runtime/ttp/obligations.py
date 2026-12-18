@@ -1842,8 +1842,8 @@ def owned_open(db, tid: int) -> list[str]:
 def filed_receipts(db, tid: int) -> list[tuple[float, str]]:
     """What task `tid` filed on obligations it owns as a receipt or a delivery: (when, what) pairs of
     the obligation's receipt, one of its milestones' or its own part of it, or a reply that delivered
-    a key it owns and no reopen voided. Filed progress text is none of these: rewording the evidence
-    is not new progress, so a task that files fresh words every run is still a loop."""
+    a key it owns (a delivery a reopen voided is not). Filed progress text is none of these: rewording
+    the evidence is not new progress, so a task that files fresh words every run is still a loop."""
     got = []
     for o in _items_view(db):
         mine = (o.get("owners") or {}).get(str(tid))
