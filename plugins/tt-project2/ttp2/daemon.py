@@ -209,8 +209,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     d, tid, who = turn_dir(name), meta["id"], meta["who"]
     _procs.pop(tid, None)
 
-    def text(ext):
-        return (d / f"{tid}.{ext}").read_text(errors="replace") if (d / f"{tid}.{ext}").exists() else ""
+    text = lambda ext: (d / f"{tid}.{ext}").read_text(errors="replace") if (d / f"{tid}.{ext}").exists() else ""  # noqa: E731
     r = engine.parse(meta["engine"], text("out"), text("err"), code)
     secs = store.now() - meta["started"]
     est = False

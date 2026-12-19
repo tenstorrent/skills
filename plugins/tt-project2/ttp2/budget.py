@@ -69,13 +69,10 @@ def load() -> dict:
 def day_start(now: float | None = None, cfg: dict | None = None) -> float:
     cfg = cfg or load()
     now = store.now() if now is None else now
-    tz = zoneinfo.ZoneInfo(cfg["tz"])
     hh, mm = (int(x) for x in cfg["day_start"].split(":"))
-    t = datetime.datetime.fromtimestamp(now, tz)
+    t = datetime.datetime.fromtimestamp(now, zoneinfo.ZoneInfo(cfg["tz"]))
     start = t.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if start > t:
-        start -= datetime.timedelta(days=1)
-    return start.timestamp()
+    return (start - datetime.timedelta(days=int(start > t))).timestamp()      # the day began yesterday
 
 
 def cap(now: float | None = None, cfg: dict | None = None) -> tuple[float, dict | None]:

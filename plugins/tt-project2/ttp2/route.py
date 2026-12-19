@@ -4,8 +4,10 @@
 
 models.json (in the ttp2 home) overrides the defaults below. A stream is created with a class
 (code, device, research, optimize, mechanical); `pick` returns the cheapest model whose measured
-pass rate is within `margin` of the best one for that class. With no valid result the class default
-is used, so an unmeasured model never gets work by accident.
+pass rate is within `margin` of the best one for that class, the fastest (seconds per case) among
+equals. With no valid result the class default is used, so an unmeasured model never gets work by
+accident. Cases taken from a model cheaper than the class default are too easy to judge that class:
+such a set counts for a class only if its origin costs at least as much as the default, or it is public.
 
 A benchmark row counts only when:
 - it has at least `min_n` cases, and
@@ -64,30 +66,36 @@ def model_cfg(engine: str, model: str | None, role: str = "stream") -> dict | No
     cfg = load()
     if engine == "claude":
         return {"context": cfg["context"].get(role, 0)}
-    if engine != "tt":
-        return None
-    return cfg["tt"]["models"].get(model or cfg["tt"]["default"], {})
+    return cfg["tt"]["models"].get(model or cfg["tt"]["default"], {}) if engine == "tt" else None
 
 
 def _rank(cfg: dict, row: dict) -> int:
-    keys = [row["engine"], f"{row['engine']}:{row.get('model')}"]
-    order = cfg["cost_rank"]
+    keys, order = [row["engine"], f"{row['engine']}:{row.get('model')}"], cfg["cost_rank"]
     return min((order.index(k) for k in keys if k in order), default=len(order))
+
+
+def too_easy(cfg: dict, klass: str, r: dict) -> str:
+    """Why a set does not count for this class ('' if it does)."""
+    d, o = cfg["classes"].get(klass) or cfg["classes"]["code"], r.get("origin") or ""
+    if o in ("", "none", "public") or _rank(cfg, dict(zip(("engine", "model"), o.split(":", 1)))) >= _rank(cfg, d):
+        return ""
+    return f"set '{r['set']}' comes from {o}'s work, cheaper than the class default {d['engine']}:{d['model']}"
 
 
 def pick(klass: str) -> tuple[dict, str]:
     """The model for a class of work and the reason, in words."""
     cfg = load()
-    default = cfg["classes"].get(klass) or cfg["classes"]["code"]
     rows = [r for r in cfg["bench"].get(klass, []) if r.get("valid") and r["n"] >= cfg["min_n"]]
+    out = sorted({too_easy(cfg, klass, r) for r in rows} - {""})
+    rows, note = [r for r in rows if not too_easy(cfg, klass, r)], "".join(f"; left out: {w}" for w in out)
     if not rows:
-        return dict(default), f"class default (no valid benchmark for '{klass}' yet)"
+        return dict(cfg["classes"].get(klass) or cfg["classes"]["code"]), f"class default (no valid benchmark for '{klass}' yet{note})"
     best = max(r["pass"] / r["n"] for r in rows)
     ok = [r for r in rows if r["pass"] / r["n"] >= best - cfg["margin"]]
-    r = min(ok, key=lambda r: (_rank(cfg, r), -r["pass"] / r["n"]))
+    r = min(ok, key=lambda r: (_rank(cfg, r), -r["pass"] / r["n"], r.get("secs") or float("inf")))
     return ({"engine": r["engine"], "model": r["model"], "effort": r.get("effort", "")},
-            f"cheapest within {cfg['margin']:.0%} of the best on '{r['set']}': {r['pass']}/{r['n']} "
-            f"(best {best:.0%})")
+            f"cheapest within {cfg['margin']:.0%} of the best on '{r['set']}': {r['pass']}/{r['n']} (best {best:.0%}"
+            + (f", {r['secs']:.0f} s a case" if r.get("secs") else "") + f"){note}")
 
 
 def record(klass: str, row: dict) -> tuple[dict, str]:
@@ -103,7 +111,7 @@ def record(klass: str, row: dict) -> tuple[dict, str]:
             r["valid"], r["why"] = _judge(cfg, r, same)
         user.setdefault("bench", {})[klass] = rows
         store.write_json(path(), user)
-    return row, row["why"]
+    return row, row["why"] + (f"; not used for '{klass}': {e}" if (e := too_easy(cfg, klass, row)) else "")
 
 
 def _judge(cfg: dict, r: dict, same_set: list[dict]) -> tuple[bool, str]:
@@ -119,8 +127,7 @@ def _judge(cfg: dict, r: dict, same_set: list[dict]) -> tuple[bool, str]:
     o = next((x for x in same_set if f"{x['engine']}:{x['model']}" == origin), None)
     if o is None:
         return False, f"the origin model {origin} is not measured on this set yet; run it first"
-    rate = o["pass"] / o["n"]
-    if rate < cfg["origin_min"]:
+    if o["pass"] / o["n"] < cfg["origin_min"]:
         return False, (f"the origin model {origin} passes only {o['pass']}/{o['n']} of cases taken from its own work: "
                        "the cases or the grader are broken. Fix them before comparing models")
     return True, f"origin model {origin} passes {o['pass']}/{o['n']}"

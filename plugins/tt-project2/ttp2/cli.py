@@ -312,10 +312,7 @@ def cmd_pr(a):
     who = a.who or WHO or die("which stream? --who")
     with store.agent(name, who) as ag:
         prs = ag.setdefault("prs", {})
-        if a.op == "watch":
-            prs.setdefault(a.url, {})
-        else:
-            prs.pop(a.url, None)
+        prs.setdefault(a.url, {}) if a.op == "watch" else prs.pop(a.url, None)
     print(f"{who} {'now watches' if a.op == 'watch' else 'stopped watching'} {a.url}"
           + (": new comments, check results and merges arrive as messages" if a.op == "watch" else ""))
 
@@ -386,7 +383,7 @@ def cmd_route(a):
 
 def cmd_bench(a):
     row = {"engine": a.engine, "model": a.model, "effort": a.effort or "", "pass": a.passed, "n": a.n, "set": a.set,
-           "origin": a.origin, "reference_pass": a.reference_pass, "ts": store.now(), "notes": a.notes or ""}
+           "origin": a.origin, "reference_pass": a.reference_pass, "ts": store.now(), "notes": a.notes or "", "secs": a.secs}
     if not 0 <= a.passed <= a.n:
         die("--pass must be between 0 and --n")
     r, why = route.record(a.klass, row)
@@ -691,7 +688,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--engine", required=True); s.add_argument("--model", required=True); s.add_argument("--effort")
     s.add_argument("--pass", dest="passed", type=int, required=True); s.add_argument("--n", type=int, required=True)
     s.add_argument("--set", required=True); s.add_argument("--origin", default=""); s.add_argument("--reference-pass", type=float)
-    s.add_argument("--notes")
+    s.add_argument("--notes"); s.add_argument("--secs", type=float, help="measured seconds per case")
     s = add("lock", cmd_lock, "hold a shared resource while a command runs")
     s.add_argument("--wait", type=int, default=3600); s.add_argument("--probe", action="store_true", help="exit 0 free, 75 held")
     s.add_argument("resource"); s.add_argument("command", nargs=argparse.REMAINDER)

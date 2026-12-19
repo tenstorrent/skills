@@ -605,6 +605,27 @@ def test_route_needs_a_valid_benchmark():
     assert not r["valid"] and "reference" in why
 
 
+def test_route_leaves_out_sets_easier_than_the_class_and_breaks_ties_on_speed(home):
+    def row(model, p=12, engine="tt", **kw):
+        return {"engine": engine, "model": model, "effort": "", "pass": p, "n": 12, "set": "replay",
+                "origin": "claude:sonnet", **kw}
+    for klass in ("code", "mechanical"):
+        for r in (row("sonnet", engine="claude"), row("zai-org/GLM-5.3", secs=540), row("old-row"),
+                  row("moonshotai/Kimi-K3.1-Pro", secs=180)):
+            route.record(klass, r)
+    spec, why = route.pick("code")              # cases from Sonnet's work cannot tell models apart for Opus's class
+    assert spec == {"engine": "claude", "model": "opus", "effort": "high"}, why
+    assert "left out" in why and "'replay'" in why and "claude:sonnet" in why
+    spec, why = route.pick("mechanical")        # tied on cost and pass rate: the faster; a row without seconds loses
+    assert spec["model"] == "moonshotai/Kimi-K3.1-Pro" and "left out" not in why, why
+    out = run_cli("bench", "record", "--class", "code", "--engine", "tt", "--model", "m", "--pass", "12", "--n", "12",
+                  "--set", "replay", "--origin", "claude:sonnet", "--secs", "100").stdout
+    assert "not used for 'code'" in out and "claude:sonnet" in out, out
+    assert [r.get("secs") for r in route.load()["bench"]["code"] if r["model"] == "m"] == [100.0]
+    route.record("code", {**row("zai-org/GLM-5.3"), "set": "pub", "origin": "public", "reference_pass": 1.0})
+    assert route.pick("code")[0]["model"] == "zai-org/GLM-5.3"     # a public set with passing references counts anywhere
+
+
 def test_pr_watch_reports_only_changes():
     url = "https://github.com/o/r/pull/7"
     def out(comments, checks, state="OPEN", inline=()):
