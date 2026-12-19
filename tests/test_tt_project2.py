@@ -172,6 +172,48 @@ def test_stream_keeps_one_session_and_waits_without_a_model(home):
     assert any(e["kind"] == "stream_done" and "shipped" in e["text"] for e in ev)
 
 
+def test_watchers_run_without_a_model_and_wake_the_coordinator_once_per_finding(home):
+    new_project(home)
+    out, wf = home / "out", store.pdir("p") / "watchers.json"
+    out.write_text("")
+    r = run_cli("watch", "add", "disk", "--every", "5m", "--", f"cat {out}; echo progress noise >&2; exit $(cat {home}/rc || echo 0)",
+                who="coordinator")
+    assert r.returncode == 0 and "disk: every 5 min" in r.stdout, (r.stdout, r.stderr)
+    for bad in ("20s", "0m"):                                       # at least a minute
+        assert run_cli("watch", "add", "x", "--every", bad, "--", "true").returncode != 0
+    run_cli("watch", "add", "q", "--every", "1h", "--", "grep", "disk full", "log", who="coordinator")
+    assert store.read_json(wf)["q"]["cmd"] == "grep 'disk full' log"                      # words keep their quoting
+    run_cli("watch", "rm", "q", who="coordinator")
+    heard = lambda: [e["text"] for e in store.rows(store.pdir("p") / "events.jsonl") if e.get("sender") == "watch:disk"]
+
+    def tick(text, rc=0):
+        out.write_text(text)
+        (home / "rc").write_text(str(rc))
+        with store.locked(wf):
+            ws = store.read_json(wf)
+            ran, ws["disk"]["next"] = ws["disk"].get("ran"), 0
+            store.write_json(wf, ws)
+        spin(lambda: store.read_json(wf)["disk"].get("ran") != ran)
+        assert store.read_json(wf)["disk"]["next"] >= store.now() + 290                       # then every 5 min
+        return heard()
+    assert tick("") == []                                          # silence and stderr are no finding; no turn, no model
+    assert len(budget.ledger()) == 0
+    got = tick('{"text": "h1 / 150 GB free", "severity": "high", "key": "h1:/"}\n{"text": "all fine", "severity": "low"}\n'
+               "box alpha is down\n")
+    assert len(got) == 1 and "h1 / 150 GB free" in got[0] and "box alpha is down" in got[0] and "all fine" not in got[0]
+    got = tick('{"text": "h1 / 140 GB free", "key": "h1:/"}\nbox alpha is down\nbox beta is down\n')
+    assert len(got) == 2 and "box beta" in got[1] and "alpha" not in got[1] and "h1" not in got[1]   # repeats stay quiet
+    got = tick("", rc=3)
+    assert len(got) == 3 and "exit 3" in got[2] and "disk.err" in got[2]
+    assert "progress noise" in (store.pdir("p") / "watch" / "disk.err").read_text()
+    assert len(tick("", rc=3)) == 3                                # a failure that goes on is told once a day
+    got = tick("".join(f"line {c}\n" for c in "abcdefghijklmnopqrstuvwxyz"))
+    assert len(got) == 4 and got[3].count("\n- ") == 20 and "and 6 more" in got[3]          # a flood is cut short
+    ls = run_cli("watch", "ls", who="coordinator").stdout
+    assert "disk: every 5 min" in ls and "exit 0" in ls
+    assert run_cli("watch", "rm", "disk", who="coordinator").returncode == 0 and "disk" not in store.read_json(wf)
+
+
 def test_waiting_with_nothing_to_wake_it_cannot_hang(home):
     new_project(home)
     run_cli("stream", "new", "s", "goal", who="coordinator")
@@ -808,11 +850,13 @@ def test_report_counts_deliveries(home):
     r = run_cli("item", "done", "1", "-p", "p")
     assert r.returncode != 0 and "evidence" in r.stderr             # done needs proof
     run_cli("item", "done", "1", "--evidence", "https://github.com/o/r/pull/1", who="s")
+    iid = run_cli("item", "add", "ship the docs", "--who", "s", "-p", "p").stdout.split("#")[1].split()[0]
+    run_cli("item", "done", iid, "--evidence", "https://github.com/o/r/pull/2", who="coordinator")   # counts for s
     budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "usd": 4.0, "ok": True, "cold": True,
                    "engine": "claude", "model": "fable", "effort": "xhigh"})
     full = report.full("p", 1)
-    assert "Delivered: 1 items, $4.00 per item" in full and "Cold starts (a session resumed more than an hour" in full
-    assert "claude:fable:xhigh $4.00 / 1 = $4.00 each" in full                  # cost per item by the deliverer's model
+    assert "Delivered: 2 items, $2.00 per item" in full and "Cold starts (a session resumed more than an hour" in full
+    assert "claude:fable:xhigh $4.00 / 2 = $2.00 each" in full                  # cost per item by the deliverer's model
     assert "delivered in 24 h for $4.00" in report.header("p", store.project("p"))
 
 

@@ -42,8 +42,7 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
   `ttp2 ask "<question>" --default "<what you will do>"`. The question must stand alone: what is at
   stake, the options, your recommendation, links. Whenever you repeat a question or mention an open
   one, give all of that again: the user never digs through history. Keep working on other things.
-  After 30 minutes without an answer you are told to go with your default; do that and say what
-  you decided.
+  After 30 minutes without an answer you are told to take your default: do, and say so.
 - `--harm` is for the rare act that could seriously hurt a person's interests if you guess wrong:
   destroying someone's work or data, taking a machine someone else is using. Only those wait for
   the user.
@@ -65,7 +64,7 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
 - What costs: every tool call re-reads the caller's whole context; a session that resumes after
   more than five minutes pays to load its context again; a new session pays to learn everything
   again. So: few turns, few sessions, compact messages, and waiting done by the daemon
-  (`ttp2 wait`), never by polling.
+  (`ttp2 wait`; a check that recurs: `ttp2 watch add`), never by polling.
 - Models: `ttp2 stream new --class code|device|research|optimize|mechanical` picks the cheapest
   model that measured as good for that class. Name a model by hand only with a reason.
   Tenstorrent-hosted models cost nothing per token: use them wherever a valid benchmark supports it.

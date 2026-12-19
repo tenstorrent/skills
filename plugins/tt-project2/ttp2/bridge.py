@@ -43,13 +43,8 @@ def upstream_key(tt: dict) -> str:
 def _text(content) -> str:
     if isinstance(content, str):
         return content
-    out = []
-    for b in content or []:
-        if b.get("type") == "text":
-            out.append(b.get("text", ""))
-        elif b.get("type") == "image":
-            out.append("[image left out: this model reads text only]")
-    return "\n".join(out)
+    return "\n".join(b.get("text", "") if b["type"] == "text" else "[image left out: this model reads text only]"
+                     for b in content or [] if b.get("type") in ("text", "image"))
 
 
 def to_openai(req: dict, tt: dict) -> dict:
@@ -64,13 +59,11 @@ def to_openai(req: dict, tt: dict) -> dict:
         blocks = m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"]}]
         if m["role"] == "assistant":
             msg = {"role": "assistant", "content": _text([b for b in blocks if b.get("type") == "text"]) or None}
-            think = "\n".join(b.get("thinking", "") for b in blocks if b.get("type") == "thinking")
-            if think:
+            if think := "\n".join(b.get("thinking", "") for b in blocks if b.get("type") == "thinking"):
                 msg["reasoning_content"] = think      # this field only: TT Cloud answers 400 to `reasoning` beside it
-            calls = [{"id": b["id"], "type": "function",
-                      "function": {"name": b["name"], "arguments": json.dumps(b.get("input") or {})}}
-                     for b in blocks if b.get("type") == "tool_use"]
-            if calls:
+            if calls := [{"id": b["id"], "type": "function",
+                          "function": {"name": b["name"], "arguments": json.dumps(b.get("input") or {})}}
+                         for b in blocks if b.get("type") == "tool_use"]:
                 msg["tool_calls"] = calls
             msgs.append(msg)
         else:
@@ -78,8 +71,7 @@ def to_openai(req: dict, tt: dict) -> dict:
                 if b.get("type") == "tool_result":
                     body = _text(b.get("content")) or ("(error)" if b.get("is_error") else "(no output)")
                     msgs.append({"role": "tool", "tool_call_id": b["tool_use_id"], "content": body})
-            rest = _text([b for b in blocks if b.get("type") in ("text", "image")])
-            if rest:
+            if rest := _text([b for b in blocks if b.get("type") in ("text", "image")]):
                 msgs.append({"role": "user", "content": rest})
     body = {"model": model, "messages": msgs, "max_tokens": req.get("max_tokens", 8192), "stream": False}
     tools = [{"type": "function", "function": {"name": t["name"], "description": t.get("description", ""),
@@ -102,8 +94,7 @@ def to_anthropic(resp: dict, model: str) -> dict:
     choice = (resp.get("choices") or [{}])[0]
     msg = choice.get("message") or {}
     content = []
-    think = msg.get("reasoning_content") or msg.get("reasoning")
-    if think:
+    if think := msg.get("reasoning_content") or msg.get("reasoning"):
         content.append({"type": "thinking", "thinking": think, "signature": "ttp2"})
     if msg.get("content"):
         content.append({"type": "text", "text": msg["content"]})
@@ -176,9 +167,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _json(self, code: int, obj: dict, extra: dict | None = None):
         data = json.dumps(obj).encode()
         self.send_response(code)
-        self.send_header("content-type", "application/json")
-        self.send_header("content-length", str(len(data)))
-        for k, v in (extra or {}).items():
+        for k, v in {"content-type": "application/json", "content-length": str(len(data)), **(extra or {})}.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
@@ -214,9 +203,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         stream = bool(req.get("stream"))
         if stream:
             self.send_response(200)
-            self.send_header("content-type", "text/event-stream")
-            self.send_header("cache-control", "no-cache")
-            self.send_header("connection", "close")
+            for k, v in {"content-type": "text/event-stream", "cache-control": "no-cache", "connection": "close"}.items():
+                self.send_header(k, v)
             self.end_headers()
         try:
             while t.is_alive():

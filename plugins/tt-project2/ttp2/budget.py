@@ -138,9 +138,7 @@ def estimate(model: str | None, secs: float) -> float:
     rows = [r for r in ledger() if r.get("engine") == "claude" and r.get("ts", 0) > store.now() - 7 * 86400
             and r.get("usd") and r.get("secs") and not r.get("est")]
     same = [r for r in rows if r.get("model") == model] or rows
-    if not same:
-        return 0.0
-    return round(secs * sum(r["usd"] for r in same) / sum(r["secs"] for r in same), 2)
+    return round(secs * sum(r["usd"] for r in same) / sum(r["secs"] for r in same), 2) if same else 0.0
 
 
 def record(row: dict) -> dict:
@@ -198,8 +196,8 @@ def line(now: float | None = None) -> str:
     limit, r = cap(now, cfg)
     start = day_start(now, cfg)
     used, hour = spent(start), spent(now - 3600)
-    left_h = (start + 86400 - now) / 3600
-    out = f"spend today {store.usd(used)} of ${limit:.0f} cap ({used / limit:.0%}), last hour {store.usd(hour)}, day resets in {left_h:.1f} h"
+    out = (f"spend today {store.usd(used)} of ${limit:.0f} cap ({used / limit:.0%}), last hour {store.usd(hour)}, "
+           f"day resets in {(start + 86400 - now) / 3600:.1f} h")
     if r:
         out += f"; raise to ${r['usd']:.0f} ends in {(r['until'] - now) / 3600:.1f} h, then ${cfg['daily_usd']:.0f}"
     return out

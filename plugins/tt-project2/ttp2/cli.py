@@ -137,8 +137,7 @@ def cmd_say(a):
         return
     row = store.chat(name, "user", "say", text, **({"ask": a.ask} if a.ask else {}))
     if a.ask:
-        q = daemon.close_ask(name, a.ask, "answered", text)
-        if not q:
+        if not (q := daemon.close_ask(name, a.ask, "answered", text)):
             die(f"ask #{a.ask} is not open (ttp2 asks {name})")
         daemon.deliver(name, q["who"], f"The user answered ask #{a.ask}: {text}", sender="user")
         print(f"answer to ask #{a.ask} sent to {q['who']}")
@@ -273,17 +272,13 @@ def cmd_stream(a):
                 ag.update(status="stopped", wait=None)
             elif ag["status"] == "stopped":
                 ag["status"] = "idle"
-        if a.op == "stop":
-            for m in daemon.running_turns(name):
-                if m["who"] == a.name:
-                    (daemon.turn_dir(name) / f"{m['id']}.stop").touch()      # the daemon reads it: stopped, not failed
-                    daemon.kill_turn(m)
+        for m in [m for m in daemon.running_turns(name) if a.op == "stop" and m["who"] == a.name]:
+            (daemon.turn_dir(name) / f"{m['id']}.stop").touch()      # the daemon reads it: stopped, not failed
+            daemon.kill_turn(m)
         print(f"{a.name}: {a.op} done")
     elif a.op == "set":
         with store.agent(name, a.name) as ag:
-            for k in ("engine", "model", "effort"):
-                if getattr(a, k):
-                    ag[k] = getattr(a, k)
+            ag.update({k: getattr(a, k) for k in ("engine", "model", "effort") if getattr(a, k)})
             if a.engine or a.model:          # another model cannot continue this one's session
                 ag.update(session=engine.new_session(), started=False)
                 ag["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "text":
@@ -305,6 +300,24 @@ def cmd_wait(a):
     print(f"set. End your turn now with 'STATE: waiting - {a.note}'. You are woken "
           + (f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min."
              if a.cmd else f"in {minutes:g} min."))
+
+
+def cmd_watch(a):
+    """Checks the daemon runs on a period with no model; a new line one prints wakes the coordinator."""
+    p = store.pdir(resolve(a.project)) / "watchers.json"
+    with store.locked(p):
+        ws = store.read_json(p, {}) or {}
+        if a.op == "add":
+            m, words = re.fullmatch(r"([1-9]\d*)([mhd])", a.every or ""), a.command[a.command[:1] == ["--"]:]
+            cmd = words[0] if len(words) == 1 else shlex.join(words)      # one shell line, or words to quote
+            if not (m and cmd and re.fullmatch(r"[\w.-]+", a.name or "")):
+                die("usage: ttp2 watch add <name> --every <n>m|h|d -- <shell command>")
+            ws[a.name] = {"cmd": cmd, "every": int(m[1]) * {"m": 60, "h": 3600, "d": 86400}[m[2]], "next": 0, "seen": {}}
+        elif a.op == "rm" and ws.pop(a.name, None) is None:
+            die(f"no watcher named {a.name}")
+        store.write_json(p, ws)
+    print("\n".join(f"{n}: every {w['every'] // 60} min, " + (f"last ran {store.clock(w['ran'])}, exit {w['code']}"
+                     if w.get("ran") else "not run yet") + f": {w['cmd']}" for n, w in sorted(ws.items())) or "no watchers")
 
 
 def cmd_pr(a):
@@ -518,9 +531,8 @@ def remote(host: str, argv: list[str]) -> int:
 
 def cmd_install(a):
     if a.host:
-        r = subprocess.call(["rsync", "-a", "--delete", "--exclude", "__pycache__", "--exclude", ".pytest_cache",
-                             f"{store.LIB}/", f"{a.host}:.tt-project2-incoming/"])
-        if r != 0:
+        if subprocess.call(["rsync", "-a", "--delete", "--exclude", "__pycache__", "--exclude", ".pytest_cache",
+                            f"{store.LIB}/", f"{a.host}:.tt-project2-incoming/"]) != 0:
             die(f"copy to {a.host} failed")
         sys.exit(subprocess.call(["ssh", a.host, "python3 $HOME/.tt-project2-incoming/bin/ttp2 install"]))
     home = store.home()
@@ -668,6 +680,9 @@ def main(argv: list[str] | None = None) -> None:
     s = add("item", cmd_item, "the work list: add, done, drop, ls")
     s.add_argument("op", choices=["add", "done", "drop", "ls"]); s.add_argument("words", nargs="*")
     s.add_argument("--evidence"); s.add_argument("--who"); s.add_argument("--all", action="store_true"); s.add_argument("-p", "--project")
+    s = add("watch", cmd_watch, "checks run on a period with no model; what they print wakes the coordinator")
+    s.add_argument("op", choices=["add", "rm", "ls"]); s.add_argument("name", nargs="?"); s.add_argument("--every")
+    s.add_argument("-p", "--project"); s.add_argument("command", nargs=argparse.REMAINDER)
     s = add("status", cmd_status, "what runs, money, asks"); s.add_argument("project", nargs="?")
     s = add("report", cmd_report, "spend, deliveries and waste"); s.add_argument("project", nargs="?"); s.add_argument("--days", type=float, default=1)
     s = add("budget", cmd_budget, "the spend cap: show, set, raise")

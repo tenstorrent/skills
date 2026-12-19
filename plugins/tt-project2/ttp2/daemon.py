@@ -12,8 +12,10 @@ files, and a restarted daemon picks running turns up from disk.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -65,12 +67,9 @@ _procs: dict = {}     # turn id -> Popen, for turns this daemon process started 
 
 def running_turns(name: str) -> list[dict]:
     """Turns in flight, from the agents that say they have one."""
-    out = []
-    for a in store.agents(name).values():
-        m = store.read_json(turn_dir(name) / f"{a['turn']}.json") if a.get("turn") else None
-        if m and m.get("status") == "running":
-            out.append(m)
-    return out
+    metas = (store.read_json(turn_dir(name) / f"{a['turn']}.json") if a.get("turn") else None
+             for a in store.agents(name).values())
+    return [m for m in metas if m and m.get("status") == "running"]
 
 
 def inside_turn() -> bool:
@@ -127,11 +126,10 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         line = engine.shell_line(engine.argv_for(a, max_usd, model_cfg), prompt, d / f"{tid}.out",
                                  d / f"{tid}.err", d / f"{tid}.exit")
         cwd = a.get("cwd") or cfg["root"]
-        prev_end = a.get("last_end") or 0
         meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(),
                 "status": "running", "engine": a["engine"], "model": a.get("model"), "effort": a.get("effort"),
                 "messages": messages, "timeout": setting(cfg, "turn_timeout_s")[role],
-                "cold": bool(prev_end) and store.now() - prev_end > 3600, "first": not a.get("started"),
+                "cold": bool(a.get("last_end")) and store.now() - a["last_end"] > 3600, "first": not a.get("started"),
                 "session": a.get("session", "")}
         store.write_json(d / f"{tid}.json", meta)
         env = engine.env_for(name, who, a["engine"], model_cfg)
@@ -205,7 +203,6 @@ def turn_cost(bill: dict | None, sid: str, total: float) -> tuple[float, dict]:
 def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> None:
     d, tid, who = turn_dir(name), meta["id"], meta["who"]
     _procs.pop(tid, None)
-
     text = lambda ext: (d / f"{tid}.{ext}").read_text(errors="replace") if (d / f"{tid}.{ext}").exists() else ""  # noqa: E731
     r = engine.parse(meta["engine"], text("out"), text("err"), code)
     secs = store.now() - meta["started"]
@@ -298,8 +295,7 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
             store.event(name, "stream_spinning", f"{who} has reported the same wait 4 turns in a row: {why}\n"
                         f"Check that the thing it waits for can still happen.", who=who)
     elif state == "done":
-        a["status"] = "done"
-        a["wait"] = None
+        a.update(status="done", wait=None)
         store.event(name, "stream_done", f"{who} is done: {why}\n{tail}", who=who)
     elif state == "blocked":
         a["status"] = "blocked"
@@ -396,8 +392,7 @@ def busy(name: str, who: str) -> str:
 def close_ask(name: str, ask_id: int, status: str, answer: str) -> dict | None:
     with store.locked(asks_path(name)):
         asks = store.read_json(asks_path(name), []) or []
-        q = next((x for x in asks if x["id"] == ask_id and x["status"] == "open"), None)
-        if q:
+        if q := next((x for x in asks if x["id"] == ask_id and x["status"] == "open"), None):
             q.update(status=status, answer=answer, closed=store.now())
             store.write_json(asks_path(name), asks)
     return q
@@ -497,6 +492,40 @@ def run_prs(name: str, cfg: dict) -> None:
                 deliver(name, who, news, sender="github")
 
 
+def run_watchers(name: str, cfg: dict) -> None:
+    """`ttp2 watch`: each stdout line is a finding (a JSON line gives "text", and "key" and "severity" if it
+    likes); a new one wakes the coordinator, the same one again only after a day. stderr goes to a file."""
+    p = store.pdir(name) / "watchers.json"
+    for wn, w in (store.read_json(p, {}) or {}).items():
+        if store.now() < w["next"]:
+            continue
+        (err := store.pdir(name) / "watch" / f"{wn}.err").parent.mkdir(exist_ok=True)
+        if (got := job((name, "watch", wn, w["cmd"]), f"{{ {w['cmd']}\n}} 2>{shlex.quote(str(err))}", cfg["root"],
+                       min(3600, max(120, w["every"])))) is None:
+            continue
+        found = []                                              # (key, text)
+        for line in filter(str.strip, got[1].splitlines()):
+            try:
+                o = json.loads(line) if line.startswith("{") else {"text": line}
+            except ValueError:
+                o = {"text": line}
+            if o.get("text") and str(o.get("severity", "")).lower() not in ("low", "info", "debug"):
+                found.append((str(o.get("key") or re.sub(r"\d+", "#", str(o["text"])))[:300], str(o["text"])[:600]))
+        if got[0] and not found:
+            found = [(f"exit {got[0]}", f"the check failed (exit {got[0]}) and printed nothing; its stderr: {err}")]
+        seen = {k: t for k, t in w["seen"].items() if store.now() - t < 86400}
+        new = [t for k, t in dict(found[:500]).items() if k not in seen]
+        seen = {**{k: store.now() for k, _ in found[:500]}, **seen}
+        with store.locked(p):
+            if (ws := store.read_json(p, {}) or {}).get(wn, {}).get("cmd") != w["cmd"]:
+                continue                                        # removed or replaced while it ran
+            ws[wn].update(seen=seen, ran=store.now(), code=got[0], next=store.now() + w["every"])
+            store.write_json(p, ws)
+        if new:
+            deliver(name, "coordinator", f"Watcher {wn}:\n- " + "\n- ".join(new[:20])
+                    + (f"\n(and {len(new) - 20} more)" if len(new) > 20 else ""), sender=f"watch:{wn}")
+
+
 # ---------------------------------------------------------------- dispatch
 
 def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
@@ -516,9 +545,8 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
         return
     lines = [report.header(name, cfg), "", "New since your last turn:"]
     for e in pending:
-        t = store.clock(e["ts"])
         label = e["kind"] + (f" #{e['chat']}" if e.get("chat") else "") + (f" from {e['sender']}" if e.get("sender") else "")
-        lines.append(f"- [{t} {label}] {e['text']}")
+        lines.append(f"- [{store.clock(e['ts'])} {label}] {e['text']}")
     msgs = [{"event": e["id"]} for e in events] + list(a.get("inbox", []))
     start_turn(name, cfg, "coordinator", "\n".join(lines), kind, msgs, usd)
 
@@ -535,12 +563,8 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
         cap_notice(name, cfg, why, from_user)
         return
     msgs = list(a["inbox"])
-    parts = []
-    if not a.get("started"):
-        parts.append(f"You are the stream `{a['name']}` of project `{name}`. Your goal:\n{a.get('goal', '')}\n")
-    for m in msgs:
-        t = store.clock(m["ts"])
-        parts.append(f"[{t} from {m['from']}] {m['text']}")
+    parts = [] if a.get("started") else [f"You are the stream `{a['name']}` of project `{name}`. Your goal:\n{a.get('goal', '')}\n"]
+    parts += [f"[{store.clock(m['ts'])} from {m['from']}] {m['text']}" for m in msgs]
     start_turn(name, cfg, a["name"], "\n\n".join(parts), "user" if from_user else kind, msgs, usd)
 
 
@@ -609,14 +633,14 @@ def pace_alarm() -> None:
 
 def step(name: str) -> None:
     cfg = store.read_json(store.pdir(name) / "project.json")
+    if cfg:
+        reap(name, cfg)
     if not cfg or cfg.get("paused"):
-        if cfg:
-            reap(name, cfg)
         return
-    reap(name, cfg)
     run_asks(name, cfg)
     run_waits(name, cfg)
     run_prs(name, cfg)
+    run_watchers(name, cfg)
     daily(name, cfg)
     for who, a in store.agents(name).items():
         if a["status"] == "running":

@@ -93,15 +93,12 @@ def _last_id(path) -> int:
 
 def rows(path) -> list[dict]:
     out = []
-    try:
-        with open(path) as f:
-            for line in f:
-                try:
-                    out.append(json.loads(line))
-                except ValueError:
-                    continue      # a torn last line: the writer finishes it
-    except OSError:
-        pass
+    with contextlib.suppress(OSError), open(path) as f:
+        for line in f:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue      # a torn last line: the writer finishes it
     return out
 
 
@@ -114,8 +111,7 @@ def pdir(name: str) -> Path:
 
 
 def project(name: str) -> dict:
-    cfg = read_json(pdir(name) / "project.json")
-    if cfg is None:
+    if (cfg := read_json(pdir(name) / "project.json")) is None:
         raise SystemExit(f"ttp2: no project named {name!r} on {host()} (ttp2 ls)")
     return cfg
 
@@ -125,12 +121,7 @@ def agent_path(name: str, who: str) -> Path:
 
 
 def agents(name: str) -> dict:
-    out = {}
-    for p in sorted((pdir(name) / "agents").glob("*.json")):
-        a = read_json(p)
-        if a:
-            out[a["name"]] = a
-    return out
+    return {a["name"]: a for p in sorted((pdir(name) / "agents").glob("*.json")) if (a := read_json(p))}
 
 
 @contextlib.contextmanager
@@ -138,8 +129,7 @@ def agent(name: str, who: str):
     """Read-modify-write one agent's state: `with agent(p, who) as a: a[...] = ...`."""
     path = agent_path(name, who)
     with locked(path):
-        a = read_json(path)
-        if a is None:
+        if (a := read_json(path)) is None:
             raise SystemExit(f"ttp2: {name} has no agent {who!r} (ttp2 stream ls)")
         yield a
         write_json(path, a)
@@ -160,10 +150,9 @@ def clock(ts: float | None = None, fmt: str = "%m-%d %H:%M") -> str:
     import datetime
     import zoneinfo
     name = (read_json(home() / "budget.json", {}) or {}).get("tz") or "America/Los_Angeles"
-    try:
+    zone = None
+    with contextlib.suppress(Exception):
         zone = zoneinfo.ZoneInfo(name)
-    except Exception:
-        zone = None
     return datetime.datetime.fromtimestamp(now() if ts is None else ts, zone).strftime(fmt)
 
 

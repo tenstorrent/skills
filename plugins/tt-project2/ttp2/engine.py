@@ -57,10 +57,8 @@ def argv_for(agent: dict, max_usd: float, model_cfg: dict | None = None) -> list
     engine, model, effort = agent["engine"], agent.get("model") or "", agent.get("effort") or ""
     sid, resumed = agent["session"], bool(agent.get("started"))
     if engine == "codex":
-        cmd = [shutil.which("codex") or "codex", "exec"]
-        if resumed:
-            cmd += ["resume", sid]
-        cmd += ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]
+        cmd = [shutil.which("codex") or "codex", "exec", *(["resume", sid] if resumed else []),
+               "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]
         if model:
             cmd += ["-m", model]
         if effort:
@@ -70,10 +68,8 @@ def argv_for(agent: dict, max_usd: float, model_cfg: dict | None = None) -> list
            "--permission-mode", "bypassPermissions",
            "--append-system-prompt", system_prompt(agent["role"]),
            "--max-budget-usd", f"{max(0.5, max_usd):.2f}"]
-    if model:
-        cmd += ["--model", model]
-    if effort and engine == "claude":
-        cmd += ["--effort", effort]
+    cmd += ["--model", model] if model else []
+    cmd += ["--effort", effort] if effort and engine == "claude" else []
     # Questions go to chat with a default and a 30 minute clock (ttp2 ask): a dialog would block for good.
     blocked = ["AskUserQuestion"] + (["WebFetch", "WebSearch"] if engine == "tt" else [])
     cmd += ["--disallowedTools", *blocked]

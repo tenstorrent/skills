@@ -142,8 +142,7 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
     """Workstation side: run one request with the local login."""
     if req["kind"] == "gh":
         argv = req["argv"]
-        why = refused(argv, req.get("stdin") or "")
-        if why:
+        if why := refused(argv, req.get("stdin") or ""):
             return {"code": 2, "err": f"ttp2 relay: not relayed to the workstation: {why}\n"}
         (empty := store.home() / "relay-cwd").mkdir(parents=True, exist_ok=True)   # no checkout: no local files or repo
         r = subprocess.run([gh, *argv], input=req.get("stdin") or "", capture_output=True, text=True, timeout=150,

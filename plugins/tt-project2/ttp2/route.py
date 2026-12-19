@@ -91,8 +91,8 @@ def pick(klass: str) -> tuple[dict, str]:
     if not rows:
         return dict(cfg["classes"].get(klass) or cfg["classes"]["code"]), f"class default (no valid benchmark for '{klass}' yet{note})"
     best = max(r["pass"] / r["n"] for r in rows)
-    ok = [r for r in rows if r["pass"] / r["n"] >= best - cfg["margin"]]
-    r = min(ok, key=lambda r: (_rank(cfg, r), -r["pass"] / r["n"], r.get("secs") or float("inf")))
+    r = min((r for r in rows if r["pass"] / r["n"] >= best - cfg["margin"]),
+            key=lambda r: (_rank(cfg, r), -r["pass"] / r["n"], r.get("secs") or float("inf")))
     return ({"engine": r["engine"], "model": r["model"], "effort": r.get("effort", "")},
             f"cheapest within {cfg['margin']:.0%} of the best on '{r['set']}': {r['pass']}/{r['n']} (best {best:.0%}"
             + (f", {r['secs']:.0f} s a case" if r.get("secs") else "") + f"){note}")

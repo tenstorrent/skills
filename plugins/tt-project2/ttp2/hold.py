@@ -68,8 +68,7 @@ def targets(tool: str, argv: list[str]) -> list[str]:
 
 
 def refusal(tool: str, argv: list[str]) -> str:
-    held = holds()
-    for h in targets(tool, argv) if held else []:
+    for h in targets(tool, argv) if (held := holds()) else []:
         for name in (h, h.split(".")[0]):
             if name in held:
                 return (f"ttp2: {name} is on hold: {held[name].get('why', '')}. No login, copy, job, reset or "
@@ -80,10 +79,8 @@ def refusal(tool: str, argv: list[str]) -> str:
 
 def main(tool: str) -> None:
     argv = sys.argv[1:]
-    no = refusal(tool, argv)
-    if no:
+    if no := refusal(tool, argv):
         sys.exit(no)
-    exe = real(tool)
-    if not exe:
+    if not (exe := real(tool)):
         sys.exit(f"ttp2: {tool} is not installed on this machine")
     os.execv(exe, [tool, *argv])

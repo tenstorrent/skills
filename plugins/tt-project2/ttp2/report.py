@@ -40,8 +40,7 @@ def header(name: str, cfg: dict) -> str:
              f"money: {budget.line(now)}; this project today {store.usd(today)}"]
     if hold.holds():
         lines.append("on hold, never touch (`ttp2 hold ls` says why): " + ", ".join(sorted(hold.holds())))
-    agents = store.agents(name)
-    streams = [a for a in agents.values() if a["role"] == "stream"]
+    streams = [a for a in store.agents(name).values() if a["role"] == "stream"]
     lines.append(f"streams ({len(streams)}):" if streams else "streams: none yet")
     for a in streams:
         mine = [r for r in led if r["who"] == a["name"] and r["ts"] >= day]
@@ -113,10 +112,6 @@ def full(name: str | None, days: float = 1) -> str:
                f"Failed turns: {len(failed)}, {store.usd(sum(r.get('usd') or 0 for r in failed))}.")
     out.append("- Context per model call (each call re-reads it; `context` in models.json sets where a session compacts): "
                + "; ".join(f"{k} {v[3] / v[4] / 1000:.0f}k tokens over {v[4]} calls" for k, v in per[:8] if v[4]))
-    coord = [r for r in led if r.get("role") == "coordinator"]
-    if coord:
-        out.append(f"- Coordinator: {len(coord)} turns, {store.usd(sum(r.get('usd') or 0 for r in coord))} "
-                   f"({sum(r.get('usd') or 0 for r in coord) / total:.0%} of spend)." if total else "")
     names = [name] if name else [n for n in store.projects() if (store.pdir(n) / "project.json").exists()]
     delivered, opened, cycle = [], [], []
     for n in names:
@@ -136,10 +131,11 @@ def full(name: str | None, days: float = 1) -> str:
                    "(ttp2 item done) or not finished.")
     streams = [r for r in led if r.get("role") == "stream"]      # what a model costs per item its streams deliver
     last = {(r.get("project"), r["who"]): model(r) for r in streams}
-    got = collections.Counter(last.get((n, it.get("by")), "not by a stream") for n, it in delivered)
+    got = collections.Counter(last.get((n, it.get("by"))) or last.get((n, it["who"]), "not by a stream") for n, it in delivered)
     spend = {k: sum(r.get("usd") or 0 for r in streams if model(r) == k) for k in {*map(model, streams), *got}}
     if spend:
-        out.append("- Per delivered item, by the model of the stream that marked it done (its streams' spend / items): "
+        out.append("- Per delivered item, by the model of its stream (the one that marked it done, else its owner; "
+                   "their spend / items): "
                    + "; ".join(f"{k} {store.usd(v)} / {got[k]}" + (f" = {store.usd(v / got[k])} each" if got[k] and v else "")
                                for k, v in sorted(spend.items(), key=lambda x: -x[1])))
     stale = [(n, it) for n, it in opened if now - it["added"] > 3 * 86400]

@@ -135,5 +135,7 @@ where that evidence is weighed, and where a rule that no longer earns its place 
    inside the user's limit.
 2. Start the project anew with its goal and a short charter: the standing rules that still hold,
    the machines, the repositories. Do not import old tasks or memory files.
-3. Stop the old project (`ttp stop <name>`) once the new one has taken over its open work.
+3. Start its model-free watchers on the new side (`ttp2 watch add`) before the old project is
+   paused: pausing it stops its command schedules too. Stop the old project (`ttp stop <name>`)
+   once the new one has taken over its open work.
 4. Compare after a week: delivered items per dollar and per day, from `ttp2 report --days 7`.

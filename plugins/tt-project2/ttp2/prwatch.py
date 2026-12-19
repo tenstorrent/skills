@@ -54,13 +54,11 @@ def diff(url: str, snap: dict, code: int, output: str) -> tuple[dict, str]:
                     "where": f" on {c.get('path')}:{c.get('line')}" if c.get("path") else ""} for c in inline])
     fresh = [c for c in comments if c["id"] not in seen and not c["body"].rstrip().endswith(MARK)]
     snap["seen"] = sorted(seen | {c["id"] for c in comments})
-    if first:
-        if comments:
-            news.append(f"- watching from now; {len(comments)} earlier comment(s) are not repeated here "
-                        "(read them with gh if you have not)")
-    else:
-        for c in fresh:
-            news.append(f"- @{c['user']}{c['where']}: {c['body'].strip()[:700]} ({c['url']})")
+    if not first:
+        news += [f"- @{c['user']}{c['where']}: {c['body'].strip()[:700]} ({c['url']})" for c in fresh]
+    elif comments:
+        news.append(f"- watching from now; {len(comments)} earlier comment(s) are not repeated here "
+                    "(read them with gh if you have not)")
     checks = pr.get("statusCheckRollup") or []
     failing = sorted({c.get("name") or c.get("context") or "?" for c in checks
                       if (c.get("conclusion") or c.get("state") or "").upper() in BAD})
@@ -79,6 +77,4 @@ def diff(url: str, snap: dict, code: int, output: str) -> tuple[dict, str]:
         snap[key] = val
     if pr.get("state") in ("MERGED", "CLOSED"):
         snap["closed"] = True
-    if not news:
-        return snap, ""
-    return snap, f"PR {url} ({pr.get('title', '')}):\n" + "\n".join(news)
+    return snap, f"PR {url} ({pr.get('title', '')}):\n" + "\n".join(news) if news else ""
