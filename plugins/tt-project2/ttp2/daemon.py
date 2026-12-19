@@ -516,7 +516,7 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
     if not urgent and store.now() - min(e["ts"] for e in pending) < setting(cfg, "debounce_s"):
         return
     kind = "user" if urgent else "work"
-    ok, why, usd = budget.allow(kind)
+    ok, why, usd = budget.allow(kind, engine=a["engine"])
     if not ok:
         cap_notice(name, cfg, why, urgent)
         return
@@ -536,7 +536,7 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
         return
     kind = a.get("kind", "work")
     from_user = any(m.get("from") == "user" for m in a["inbox"])
-    ok, why, usd = budget.allow("user" if from_user else kind)
+    ok, why, usd = budget.allow("user" if from_user else kind, engine=a["engine"])
     if not ok:
         cap_notice(name, cfg, why, from_user)
         return

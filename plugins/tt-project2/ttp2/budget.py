@@ -114,14 +114,14 @@ def spent(since: float, kind: str | None = None, until: float | None = None) -> 
                if r.get("ts", 0) >= since and (until is None or r["ts"] < until) and (kind is None or r.get("kind") == kind))
 
 
-def allow(kind: str, now: float | None = None) -> tuple[bool, str, float]:
+def allow(kind: str, now: float | None = None, engine: str = "") -> tuple[bool, str, float]:
     """May a turn of this kind start now? Returns (yes, why not, dollars it may spend)."""
+    if engine == "tt":
+        return True, "", 1e6          # a hosted model costs nothing per token: the money stop does not hold it
     cfg = load()
     now = store.now() if now is None else now
-    limit, _ = cap(now, cfg)
-    start = day_start(now, cfg)
-    used = spent(start)
-    left = limit - used
+    (limit, _), start = cap(now, cfg), day_start(now, cfg)
+    left = limit - (used := spent(start))
     if left <= 0.05:
         return False, f"daily cap ${limit:.0f} reached (${used:.0f} spent)", 0.0
     if kind != "user" and used >= cfg["work_stop"] * limit:

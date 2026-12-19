@@ -223,6 +223,12 @@ def test_cap_reached_holds_work_and_says_so_once(home):
         daemon.step("p")
     assert agent("coordinator")["turns"] == 0
     assert sum("held by the spend limit" in t for t in chat_texts()) == 1
+    # a hosted model costs nothing per token: the money stop does not hold its turns back
+    for s, eng in (("free", "tt"), ("paid", "claude")):
+        run_cli("stream", "new", s, "goal", "--engine", eng, "--model", "zai-org/GLM-5.3" if eng == "tt" else "opus",
+                who="coordinator")
+    spin(lambda: agent("free")["turns"] == 1)
+    assert agent("paid")["turns"] == 0 and agent("coordinator")["turns"] == 0
 
 
 def test_failed_turn_is_retried_and_lost_session_restarts(home):
