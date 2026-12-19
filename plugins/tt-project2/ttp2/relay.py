@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import uuid
+from urllib.parse import unquote
 
 from . import store
 
@@ -32,9 +33,11 @@ ALLOW = {"pr": {"view", "list", "create", "comment", "edit", "ready", "review", 
          "workflow": {"view", "list", "run"}, "label": {"list", "create"}, "search": None, "status": None, "api": None}
 
 
-def refused(argv: list[str]) -> str:
+def refused(argv: list[str], stdin: str = "") -> str:
     """Why this gh call is not relayed, or "". The workstation's gh has the user's full rights, and a
     lab agent may have read hostile text, so: no deletes, no local files, no ref or merge writes."""
+    if argv[:2] == ["pr", "merge"]:
+        return merge_refused(argv)
     if not argv or argv[0] not in ALLOW:
         return "this gh command"
     verbs = ALLOW[argv[0]]
@@ -42,28 +45,50 @@ def refused(argv: list[str]) -> str:
         return f"gh {' '.join(argv[:2])}"
     if argv[0] != "api":
         return ""
-    method, writes = "", False
-    for i, a in enumerate(argv):
-        nxt = argv[i + 1] if i + 1 < len(argv) else ""
-        if a in ("-X", "--method"):
-            method = nxt
-        elif a.startswith("--method="):
-            method = a[9:]
-        elif a.startswith("-X") and len(a) > 2:
-            method = a[2:]
+    methods, writes = set(), False      # every token is read as a flag too: a value cannot hide one from this check
+    for a, nxt in zip(argv, argv[1:] + [""]):
+        if re.fullmatch(r"-[^-X].+", a):
+            return "a short flag joined to its value or to other flags (write each flag and value apart)"
+        if a.startswith(("-X", "--method")):
+            methods.add(((a[2:].lstrip("=") if a[1] == "X" else a[9:]) or nxt).upper())
         elif a in ("-f", "-F", "--field", "--raw-field") or a.startswith(("--field=", "--raw-field=", "--input")):
             writes = True
-            if (a in ("-F", "--field") and "=@" in nxt) or (a.startswith("--field=") and "=@" in a):
+            if "=@" in (nxt if a in ("-F", "--field") else a if a.startswith("--field=") else ""):
                 return "a field read from a file on the workstation"
-            if (a == "--input" and nxt != "-") or (a.startswith("--input=") and a != "--input=-"):
+            if a.startswith("--input") and a != "--input=-" and (a, nxt) != ("--input", "-"):
                 return "--input from a file on the workstation"
-    method = method.upper() or ("POST" if writes else "GET")
-    if method == "DELETE":
+    if "DELETE" in methods:
         return "a DELETE"
-    if method != "GET" and re.search(r"/git/refs|/merge\b|/merges\b|/branches/|/contents/|/hooks|/keys|/collaborators|/actions/secrets",
-                                     " ".join(argv)):
+    if (methods - {"GET"} or writes and not methods) and re.search(        # GitHub reads a path %-decoded
+            r"/git/refs|/merges?\b|/branches/|/contents/|/hooks|/keys|/collaborators|/actions/secrets|/transfer|/rulesets|"
+            r"\brepos/[^/\s]+/[^/\s]+/?(\s|$)|mutation\b.*(mergePullRequest|mergeBranch|\w+merge\b|\w+refs?\b|"
+            r"\w+repository\b|protectionrule|ruleset|commitonbranch)", unquote(" ".join(argv) + " " + stdin), re.I | re.S):
         return "a write to refs, merges, files or repository settings"
     return ""
+
+
+def merge_refused(argv: list[str]) -> str:
+    """`gh pr merge` runs only for a repository the user listed on the workstation (a box cannot write
+    the list), only of the head that was tested, and never with --admin, --auto or a branch delete."""
+    f = store.home() / "merge-repos"
+    listed = {x.split("#")[0].strip().lower() for x in (f.read_text().splitlines() if f.exists() else [])} - {""}
+    args, repos, sha = [p for a in argv[2:] for p in (a.split("=", 1) if a.startswith("--") else [a])], set(), ""
+    while args:
+        a = args.pop(0)
+        if a in ("-R", "--repo", "--match-head-commit") and args:
+            repos, sha = (repos, args.pop(0)) if a == "--match-head-commit" else (repos | {args.pop(0).lower()}, sha)
+        elif m := re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/\d+", a):
+            repos.add(m[1].lower())
+        elif not (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", a) or a in ("--squash", "-s", "--merge", "-m", "--rebase", "-r")):
+            return f"gh pr merge {a}"
+    if not repos or not repos <= listed:
+        return (f"gh pr merge in {', '.join(sorted(repos)) or 'a repository not named with -R'}: not on the user's list. "
+                f"The user adds a repository on the workstation, one owner/repo per line: echo owner/repo >> {f}")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return "gh pr merge without --match-head-commit <full sha of the head that was tested>"
+    return ""
+
+
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=auto",
        "-o", "ControlPath=~/.ssh/ttp2-%C", "-o", "ControlPersist=600"]
 
@@ -86,8 +111,7 @@ def request(kind: str, payload: dict, wait_s: int = 180) -> tuple[int, str, str]
     store.write_json(d / "req" / f"{rid}.json", {"id": rid, "kind": kind, "ts": store.now(), **payload})
     t0 = store.now()
     while store.now() - t0 < wait_s:
-        res = store.read_json(d / "res" / f"{rid}.json")
-        if res:
+        if res := store.read_json(d / "res" / f"{rid}.json"):
             os.unlink(d / "res" / f"{rid}.json")
             return res["code"], res.get("out", ""), res.get("err", "")
         time.sleep(0.5)
@@ -104,8 +128,7 @@ def cmd_spool(a) -> None:
     if a.op == "pull":
         out = []
         for p in sorted((d / "req").glob("*.json")):
-            r = store.read_json(p)
-            if r:
+            if r := store.read_json(p):
                 os.replace(p, d / "taken" / p.name)
                 out.append(r)
         print(json.dumps(out))
@@ -119,11 +142,10 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
     """Workstation side: run one request with the local login."""
     if req["kind"] == "gh":
         argv = req["argv"]
-        why = refused(argv)
+        why = refused(argv, req.get("stdin") or "")
         if why:
-            return {"code": 2, "err": f"ttp2 relay: {why} is not relayed to the workstation\n"}
-        empty = store.home() / "relay-cwd"          # no checkout here: gh must not pick up local files or a repo
-        empty.mkdir(parents=True, exist_ok=True)
+            return {"code": 2, "err": f"ttp2 relay: not relayed to the workstation: {why}\n"}
+        (empty := store.home() / "relay-cwd").mkdir(parents=True, exist_ok=True)   # no checkout: no local files or repo
         r = subprocess.run([gh, *argv], input=req.get("stdin") or "", capture_output=True, text=True, timeout=150,
                            cwd=empty)
         return {"code": r.returncode, "out": r.stdout, "err": r.stderr}
@@ -179,8 +201,7 @@ def answer(host: str, req: dict, gh: str) -> None:
 
 
 def relay_loop(host: str) -> None:
-    gh = shutil.which("gh")
-    back = 5.0
+    gh, back = shutil.which("gh"), 5.0
     while True:
         try:
             r = subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool pull"], capture_output=True,

@@ -418,16 +418,7 @@ def cmd_lock(a):
     d = store.home() / "locks"
     d.mkdir(parents=True, exist_ok=True)
     with open(d / re.sub(r"[^A-Za-z0-9_.-]", "_", a.resource), "a+") as f:
-        if a.probe:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                f.seek(0)
-                print(f"held by {f.read().strip()[-200:]}")
-                sys.exit(75)
-            print("free")
-            return
-        if not a.command:
+        if not (a.command or a.probe):
             die("usage: ttp2 lock <resource> -- <command>   |   ttp2 lock --probe <resource>")
         t0 = store.now()
         while True:
@@ -435,10 +426,15 @@ def cmd_lock(a):
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError:
+                f.seek(0)
+                if a.probe:
+                    print(f"held by {f.read().strip()[-200:]}")
+                    sys.exit(75)
                 if store.now() - t0 > a.wait:
-                    f.seek(0)
                     die(f"{a.resource} is still held after {a.wait} s by: {f.read().strip()[-200:]}")
                 time.sleep(2)
+        if a.probe:
+            return print("free")
         f.seek(0)
         f.truncate()
         f.write(f"{ENV_PROJECT}/{WHO or 'user'} since {store.clock()}: {shlex.join(a.command)[:150]}\n")
@@ -513,13 +509,11 @@ def remote(host: str, argv: list[str]) -> int:
     # A listener waits for hours, so a dropped connection must not end it. Its place is kept on the
     # far side, so it goes on from where it was.
     wait = 5
-    while True:
-        r = subprocess.call(cmd)
-        if r != 255:
-            return r
+    while (r := subprocess.call(cmd)) == 255:
         print(f"ttp2: lost the connection to {host}; trying again in {wait} s", file=sys.stderr, flush=True)
         time.sleep(wait)
         wait = min(wait * 2, 300)
+    return r
 
 
 def cmd_install(a):
@@ -537,15 +531,13 @@ def cmd_install(a):
     dest = home / "lib" / f"{version}-{int(store.now())}"
     shutil.copytree(store.LIB, dest, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "tests"))
     cur = home / "lib" / "current"
-    tmp = home / "lib" / f".current.{os.getpid()}"
-    os.symlink(dest, tmp)
+    os.symlink(dest, tmp := home / "lib" / f".current.{os.getpid()}")
     os.replace(tmp, cur)
     (home / "bin").mkdir(exist_ok=True)
     wrapper = home / "bin" / "ttp2"
     wrapper.write_text(f'#!/bin/sh\nexec python3 "{cur}/bin/ttp2" "$@"\n')
     wrapper.chmod(0o755)
-    local = os.path.expanduser("~/.local/bin")
-    os.makedirs(local, exist_ok=True)
+    os.makedirs(local := os.path.expanduser("~/.local/bin"), exist_ok=True)
     link = os.path.join(local, "ttp2")
     if os.path.islink(link) or not os.path.exists(link):
         if os.path.islink(link):
@@ -582,9 +574,8 @@ def cmd_daemon(a):
 <key>StandardOutPath</key><string>{home}/daemon.err</string>
 </dict></plist>
 """)
-            uid = os.getuid()
-            subprocess.call(["launchctl", "bootout", f"gui/{uid}", plist], stderr=subprocess.DEVNULL)
-            r = subprocess.call(["launchctl", "bootstrap", f"gui/{uid}", plist])
+            subprocess.call(["launchctl", "bootout", f"gui/{os.getuid()}", plist], stderr=subprocess.DEVNULL)
+            r = subprocess.call(["launchctl", "bootstrap", f"gui/{os.getuid()}", plist])
         else:
             unit = os.path.expanduser("~/.config/systemd/user/ttp2.service")
             os.makedirs(os.path.dirname(unit), exist_ok=True)

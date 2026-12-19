@@ -860,6 +860,49 @@ def test_github_relay_runs_allowed_calls_only(home):
     assert got["r"][0] == 0 and got["r"][1].strip() == "pr view 7"
 
 
+def test_relay_merges_only_listed_repos_at_the_tested_head(home):
+    sha, run = "a" * 40, lambda argv: relay.serve_one("h", {"kind": "gh", "argv": argv}, "/bin/echo")
+    ok = ["pr", "merge", "7", "-R", "o/r", "--squash", "--match-head-commit", sha]
+    store.home().mkdir(parents=True, exist_ok=True)
+    r = run(ok)                                                    # no list yet: refused, and told how to add one
+    assert r["code"] == 2 and "o/r" in r["err"] and str(store.home() / "merge-repos") in r["err"], r
+    (store.home() / "merge-repos").write_text("O/R\n\n# a comment on a/b\nx/y  # since today\n")
+    assert run(ok)["code"] == 0 and run(ok)["out"].strip() == " ".join(ok)
+    assert not relay.refused(["pr", "merge", "https://github.com/x/y/pull/3", "--rebase", f"--match-head-commit={sha}"])
+    assert not relay.refused(["pr", "merge", "ttp2/a-b", "-R", "x/y", "-s", "--match-head-commit", sha])   # the shim names the branch
+    for bad in (ok[:-2],                                           # no tested head named
+                ok[:-1] + ["abc"], ok + ["--admin"], ok + ["--auto"], ok + ["-d"], ok + ["--delete-branch"],
+                ["pr", "merge", "7", "-R", "o/other", "--match-head-commit", sha],
+                ["pr", "merge", "7", "--match-head-commit", sha],                     # which repository?
+                ["pr", "merge", "https://github.com/o/other/pull/3", "-R", "o/r", "--match-head-commit", sha],
+                ["pr", "merge", "-branch", "-R", "o/r", "--match-head-commit", sha],
+                ["pr", "merge", "7", "-R", "o/r", "-F", "/etc/passwd", "--match-head-commit", sha]):
+        assert relay.refused(bad), bad
+    assert "--match-head-commit" in relay.refused(ok[:-2])
+    # still no push to main and no ref write through the api, listed or not
+    assert relay.serve_one("h", {"kind": "push", "branch": "main", "url": "https://github.com/o/r", "path": "/x"}, "")["code"] == 2
+    for bad in (["api", "repos/o/r/pulls/7/merge", "-X", "PUT"], ["api", "repos/o/r/pulls/7/merge", "-iXPUT"],
+                ["api", "-X", "PUT", "repos/o/r/pulls/7/merge", "-p", "-X"],       # a stray -X must not hide the PUT
+                ["api", "gists", "-F", "--k=@/home/u/.config/gh/hosts.yml"], ["api", "gists", "--field", "--k=@/etc/passwd"],
+                ["api", "gists", "-Fk=@/etc/passwd"], ["api", "gists", "-F=k=@/etc/passwd"],
+                ["api", "repos/o/r/pulls/7/%6derge", "-X", "PUT"], ["api", "-X", "PATCH", "repos/o/r", "-f", "default_branch=x"],
+                ["api", "repos/o/r/transfer", "-f", "new_owner=x"],
+                ["api", "graphql", "-f", "query=mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}"],
+                ["api", "graphql", "-f", "query=mutation{ a: updateRef #c\n (input:{refId:\"x\",oid:\"y\",force:true}){clientMutationId}}"],
+                ["api", "graphql", "-f", "query=mutation{createCommitOnBranch(input:{}){clientMutationId}}"]):
+        assert relay.refused(bad), bad
+    assert relay.serve_one("h", {"kind": "gh", "argv": ["api", "graphql", "--input", "-"], "stdin":
+                                 '{"query":"mutation{enablePullRequestAutoMerge(input:{}){clientMutationId}}"}'}, "/bin/echo")["code"] == 2
+    for good in (["api", "graphql", "-f", "query=mutation{addPullRequestReviewThreadReply(input:{body:\"will merge "
+                  "this repository's refs\"}){comment{id}}}"], ["api", "repos/o/r/issues/3/comments", "-f", "body=50% done"]):
+        assert not relay.refused(good), good
+    assert relay.refused(["pr", "merge", "7", "-R", "a/b", "--match-head-commit", sha])
+    assert relay.refused(["pr", "merge", "7", "-R", "", "--match-head-commit", sha])
+    with pytest.raises(SystemExit) as e:                           # the shim on the box says the same
+        ghshim.fix(["pr", "merge", "7"])
+    assert "--match-head-commit" in str(e.value) and "merge-repos" in str(e.value), e.value
+
+
 def test_relayed_push_takes_history_from_github_not_from_the_box(home, tmp_path, monkeypatch):
     """The link to a lab box can be slow and a repository's history large: the workstation takes what GitHub
     already has from GitHub, so only the new commits come from the box. A box copy with no history proves the order:

@@ -52,29 +52,24 @@ def header(name: str, cfg: dict) -> str:
         bits.append(f"| today {len(mine)} turns ${sum(r.get('usd') or 0 for r in mine):.2f}")
         if a.get("held") and a["status"] == "idle":
             bits.append(f"| {a['held']}")
-        if a.get("wait"):
-            w = a["wait"]
+        if w := a.get("wait"):
             bits.append(f"| wakes on: {w['note'][:80]} (by {store.clock(w['deadline'])})")
         if a.get("prs"):
             bits.append(f"| watches {len(a['prs'])} PR(s)")
         if a.get("inbox"):
             bits.append(f"| {len(a['inbox'])} message(s) queued")
         lines.append(" ".join(bits))
-    asks = [q for q in store.read_json(store.pdir(name) / "asks.json", []) or [] if q["status"] == "open"]
-    for q in asks:
+    for q in [q for q in store.read_json(store.pdir(name) / "asks.json", []) or [] if q["status"] == "open"]:
         left = "waits for the user" if q.get("harm") else f"default in {max(0, (q['deadline'] - now) / 60):.0f} min"
         lines.append(f"ask #{q['id']} from {q['who']} ({left}): {q['text'][:120]}")
     its = items(name)
     open_items = [i for i in its.values() if not i["done"] and not i["dropped"]]
     done_24 = [i for i in its.values() if i["done"] and i["done"] >= now - 86400]
     spend_24 = sum(r.get("usd") or 0 for r in led if r["ts"] >= now - 86400)
-    line = f"work list: {len(open_items)} open"
-    if open_items:
-        line += f" (oldest {store.fmt_age(now - min(i['added'] for i in open_items))})"
-    line += f", {len(done_24)} delivered in 24 h for {store.usd(spend_24)}"
-    if done_24:
-        line += f" ({store.usd(spend_24 / len(done_24))} each)"
-    lines.append(line)
+    lines.append(f"work list: {len(open_items)} open"
+                 + (f" (oldest {store.fmt_age(now - min(i['added'] for i in open_items))})" if open_items else "")
+                 + f", {len(done_24)} delivered in 24 h for {store.usd(spend_24)}"
+                 + (f" ({store.usd(spend_24 / len(done_24))} each)" if done_24 else ""))
     return "\n".join(lines)
 
 
@@ -92,21 +87,16 @@ def full(name: str | None, days: float = 1) -> str:
     def by(key):
         agg: dict = {}
         for r in led:
-            k = key(r)
-            a = agg.setdefault(k, [0.0, 0, 0.0, 0, 0])
-            a[0] += r.get("usd") or 0
-            a[1] += 1
-            a[2] += r.get("secs") or 0
-            a[3] += (r.get("cache_read") or 0) + (r.get("cache_write") or 0) + (r.get("in") or 0)
-            a[4] += r.get("calls") or 0
+            k = key(r)      # spend, turns, seconds, context tokens, model calls
+            agg[k] = [x + y for x, y in zip(agg.get(k, [0] * 5), (r.get("usd") or 0, 1, r.get("secs") or 0, (
+                r.get("cache_read") or 0) + (r.get("cache_write") or 0) + (r.get("in") or 0), r.get("calls") or 0))]
         return sorted(agg.items(), key=lambda x: -x[1][0])
 
     def table(title, rows):
         out.append(f"- {title}: " + "; ".join(
             f"{k} {store.usd(v[0])} ({v[0] / total:.0%}, {v[1]} turns, {v[2] / 3600:.1f} h)" if total else f"{k} {v[1]} turns"
             for k, v in rows[:8]))
-    per = by(lambda r: (f"{r['project']}/" if name is None else "") + r["who"])
-    table("By agent", per)
+    table("By agent", per := by(lambda r: (f"{r['project']}/" if name is None else "") + r["who"]))
     table("By kind", by(lambda r: r.get("kind", "?")))
     def model(r):
         return f"{r.get('engine')}:{r.get('model') or 'default'}:{r.get('effort') or '-'}"

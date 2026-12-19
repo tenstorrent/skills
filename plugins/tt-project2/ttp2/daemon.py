@@ -11,6 +11,7 @@ files, and a restarted daemon picks running turns up from disk.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import signal
@@ -43,14 +44,12 @@ def setting(cfg: dict, key: str):
 
 def log(msg: str) -> None:
     line = f"{store.clock(fmt='%m-%d %H:%M:%S')} {msg}"
-    try:
+    with contextlib.suppress(OSError):
         p = store.home() / "daemon.log"
         if p.exists() and p.stat().st_size > 20_000_000:
             os.replace(p, f"{p}.1")
         with open(p, "a") as f:
             f.write(line + "\n")
-    except OSError:
-        pass
 
 
 # ---------------------------------------------------------------- turns
@@ -154,12 +153,10 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
 
 
 def kill_turn(meta: dict) -> None:
-    try:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(meta["pid"], signal.SIGTERM)
         time.sleep(2)
         os.killpg(meta["pid"], signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
 
 
 def gone(meta: dict) -> bool:
@@ -446,10 +443,8 @@ def job(key, cmd: str, cwd: str, timeout: int = 120):
     if p.poll() is None:
         if store.now() - t0 <= limit:
             return None
-        try:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(p.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
     del _jobs[key]
     out.seek(0)
     text = out.read(4_000_000).decode(errors="replace")

@@ -45,7 +45,9 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
             argv[0] == "pr" and re.match(r"--(add-)?reviewer|-r$", a) or is_api and "requested_reviewers" in a
             and {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"} & set(argv) for a in argv)):
         sys.exit("ttp2 gh: taking a pull request out of draft, asking for reviewers and merging are the user's. Keep it draft and "
-                 "say in chat that it is ready for review. Only where CHARTER.md gives you this repository: TTP2_USER_OK=1 gh ...")
+                 "say in chat that it is ready for review. Only where CHARTER.md gives you this repository: TTP2_USER_OK=1 gh ...; "
+                 "a merge from a lab box also needs -R owner/repo, --match-head-commit <tested sha> and the repository "
+                 "on the user's list on the workstation (~/.tt-project2/merge-repos)")
     while i < len(argv):
         a = argv[i]
         key, eq, val = a.partition("=")
