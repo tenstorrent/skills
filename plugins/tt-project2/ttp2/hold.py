@@ -28,11 +28,10 @@ def holds() -> dict:
 
 
 def real(tool: str) -> str | None:
-    """The tool further down PATH than our shim."""
-    mine = os.path.realpath(store.LIB / "bin")
+    """The tool further down PATH than every ttp2 shim: another install's shim would call ours back, without end."""
     for d in os.environ.get("PATH", "").split(os.pathsep):
-        if d and os.path.realpath(d) != mine and os.access(os.path.join(d, tool), os.X_OK):
-            return os.path.join(d, tool)
+        if d and os.access(exe := os.path.join(d, tool), os.X_OK) and not os.path.exists(os.path.dirname(os.path.realpath(exe)) + "/../ttp2/hold.py"):
+            return exe
     return None
 
 

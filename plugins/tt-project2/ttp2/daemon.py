@@ -33,8 +33,7 @@ DEFAULTS = {
     "ask_minutes": 30,
     "auto_continue_max": 8,      # "STATE: working" turns in a row before the coordinator hears of it
     "dangling_wait_min": 30,     # a "waiting" stream with nothing set to wake it is woken after this
-    "pr_poll_s": 300,
-}
+    "pr_poll_s": 300}
 
 
 def setting(cfg: dict, key: str):
@@ -63,6 +62,7 @@ def turn_dir(name: str):
 
 
 _procs: dict = {}     # turn id -> Popen, for turns this daemon process started itself
+_down: dict = {}      # turn id -> the daemon's last beat before it was down, for turns found dead when it came back
 
 
 def running_turns(name: str) -> list[dict]:
@@ -205,7 +205,8 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     _procs.pop(tid, None)
     text = lambda ext: (d / f"{tid}.{ext}").read_text(errors="replace") if (d / f"{tid}.{ext}").exists() else ""  # noqa: E731
     r = engine.parse(meta["engine"], text("out"), text("err"), code)
-    secs = store.now() - meta["started"]
+    secs = (max([_down.pop(tid)] + [p.stat().st_mtime for x in ("out", "err", "exit") if (p := d / f"{tid}.{x}").exists()])
+            if tid in _down else store.now()) - meta["started"]
     est = False
     if forced_error:
         r["ok"], r["error"] = False, forced_error
@@ -413,9 +414,9 @@ def run_asks(name: str, cfg: dict) -> None:
         elif store.now() >= q["deadline"]:
             if close_ask(name, q["id"], "defaulted", q["default"]):
                 store.chat(name, q["who"], "notice", f"No answer in {setting(cfg, 'ask_minutes')} min to ask "
-                           f"#{q['id']}, so I went with: {q['default']}\n{quoted}", ask=q["id"])
+                           f"#{q['id']}, so I went with: {q['default']}{late(q['deadline'])}\n{quoted}", ask=q["id"])
                 deliver(name, q["who"], f"Ask #{q['id']} got no answer in {setting(cfg, 'ask_minutes')} min. "
-                        f"Go on with your default: {q['default']}")
+                        f"Go on with your default: {q['default']}{late(q['deadline'])}")
 
 
 # ---------------------------------------------------------------- waits and background checks
@@ -455,7 +456,7 @@ def run_waits(name: str, cfg: dict) -> None:
         msg = None
         if store.now() >= w["deadline"]:
             msg = (f"Wait over ({w['note']})." if not w.get("cmd")
-                   else f"Wait timed out: {w['note']}. The check never passed: {w['cmd']}")
+                   else f"Wait timed out: {w['note']}. The check never passed: {w['cmd']}") + late(w["deadline"])
         elif w.get("cmd") and store.now() >= w.get("next", 0):
             got = job((name, who, "wait"), w["cmd"], a.get("cwd") or cfg["root"])
             if got is None:
@@ -660,6 +661,17 @@ def step(name: str) -> None:
         (coordinator_turn if a["role"] == "coordinator" else stream_turn)(name, cfg, a)
 
 
+def late(due: float) -> str:
+    return f" (due {store.clock(due)}, handled late: the daemon was down or the project paused)" if store.now() - due > 600 else ""
+
+
+def came_back(beat) -> None:          # after a gap in the daemon's beat, every project's chat hears it once
+    if beat and store.now() - beat > 600:
+        _down.update({m["id"]: beat for n in store.projects() if (store.pdir(n) / "project.json").exists()
+                      for m in running_turns(n) if gone(m)})
+        budget._announce(f"The ttp2 daemon on {store.host()} was down from {store.clock(beat)} to {store.clock()}: asks and waits due then come late.")
+
+
 def run() -> None:
     home = store.home()
     home.mkdir(parents=True, exist_ok=True)
@@ -670,8 +682,8 @@ def run() -> None:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         raise SystemExit("ttp2: a daemon is already running on this machine")
-    d = store.read_json(home / "daemon.json", {}) or {}
-    d.update(pid=os.getpid(), started=store.now(), lib=str(store.LIB), **bridge.start(d))
+    came_back((d := store.read_json(home / "daemon.json", {}) or {}).get("beat"))
+    d.update(pid=os.getpid(), started=store.now(), beat=store.now(), lib=str(store.LIB), **bridge.start(d))
     store.write_json(home / "daemon.json", d)
     log(f"daemon up, pid {os.getpid()}, lib {store.LIB}")
     last_slow = 0.0

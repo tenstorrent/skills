@@ -592,9 +592,9 @@ def cmd_daemon(a):
             unit = os.path.expanduser("~/.config/systemd/user/ttp2.service")
             os.makedirs(os.path.dirname(unit), exist_ok=True)
             with open(unit, "w") as f:
-                f.write(f"[Unit]\nDescription=tt-project2 daemon\n\n[Service]\nExecStart={exe} daemon run\n"
-                        f"Environment=PATH={path}\nRestart=always\nRestartSec=5\nKillMode=process\n\n"
-                        "[Install]\nWantedBy=default.target\n")
+                f.write(f"[Unit]\nDescription=tt-project2 daemon\nStartLimitIntervalSec=0\n\n[Service]\nExecStart={exe} daemon run\n"
+                        f"Environment=PATH={path}\nRestart=always\nRestartSec=5\nKillMode=process\nOOMPolicy=continue\n"
+                        "TasksMax=4096\nMemoryMax=40%\n\n[Install]\nWantedBy=default.target\n")
             subprocess.call(["systemctl", "--user", "daemon-reload"])
             r = subprocess.call(["systemctl", "--user", "enable", "--now", "ttp2.service"])
         print("daemon installed: it starts at login and restarts if it ever exits" if r == 0 else "daemon install failed")

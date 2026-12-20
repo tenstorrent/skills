@@ -21,16 +21,13 @@ from __future__ import annotations
 from . import store
 
 DEFAULT = {
-    "roles": {
-        "coordinator": {"engine": "claude", "model": "fable", "effort": "high"},
-    },
+    "roles": {"coordinator": {"engine": "claude", "model": "fable", "effort": "high"}},
     "classes": {
         "code": {"engine": "claude", "model": "opus", "effort": "high"},
         "device": {"engine": "claude", "model": "opus", "effort": "high"},
         "research": {"engine": "claude", "model": "opus", "effort": "high"},
         "optimize": {"engine": "claude", "model": "opus", "effort": "xhigh"},
-        "mechanical": {"engine": "claude", "model": "sonnet", "effort": "medium"},
-    },
+        "mechanical": {"engine": "claude", "model": "sonnet", "effort": "medium"}},
     # cheapest first; "tt" models cost us nothing per token
     "cost_rank": ["tt", "codex", "claude:haiku", "claude:sonnet", "claude:opus", "claude:fable"],
     "margin": 0.10, "min_n": 10, "origin_min": 0.80, "reference_min": 0.95,
@@ -40,8 +37,7 @@ DEFAULT = {
     "tt": {
         "base_url": "https://console.tenstorrent.com/v1",
         "secret": "tt-cloud",            # `ttp2 secret set tt-cloud`; or key_file + key_path to read another store
-        "key_file": "", "key_path": [],
-        "default": "zai-org/GLM-5.3", "max_inflight": 7,
+        "key_file": "", "key_path": [], "default": "zai-org/GLM-5.3", "max_inflight": 7,
         "models": {
             "zai-org/GLM-5.3": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "max"}},
             "moonshotai/Kimi-K3.1-Pro": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "high"}},

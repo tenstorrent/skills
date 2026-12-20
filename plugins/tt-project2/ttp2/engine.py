@@ -64,10 +64,8 @@ def argv_for(agent: dict, max_usd: float, model_cfg: dict | None = None) -> list
         if effort:
             cmd += ["-c", f'model_reasoning_effort="{effort}"']
         return cmd + ["-"]
-    cmd = [shutil.which("claude") or "claude", "-p", "--output-format", "json",
-           "--permission-mode", "bypassPermissions",
-           "--append-system-prompt", system_prompt(agent["role"]),
-           "--max-budget-usd", f"{max(0.5, max_usd):.2f}"]
+    cmd = [shutil.which("claude") or "claude", "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
+           "--append-system-prompt", system_prompt(agent["role"]), "--max-budget-usd", f"{max(0.5, max_usd):.2f}"]
     cmd += ["--model", model] if model else []
     cmd += ["--effort", effort] if effort and engine == "claude" else []
     # Questions go to chat with a default and a 30 minute clock (ttp2 ask): a dialog would block for good.

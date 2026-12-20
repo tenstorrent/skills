@@ -322,6 +322,59 @@ def test_killed_turn_is_counted_at_an_estimate(home):
     assert row["est"] and 0 < row["usd"] < 1                        # not free just because it was killed
 
 
+def test_a_turn_found_dead_after_an_outage_is_counted_to_its_last_sign_of_life(home):
+    new_project(home)
+    budget.record({"project": "p", "who": "x", "kind": "work", "engine": "claude", "model": "fable", "usd": 6.0, "secs": 600})
+    t0, tid, d = store.now() - 76000, "1-coordinator", daemon.turn_dir("p")
+    d.mkdir(parents=True, exist_ok=True)
+    (dead := subprocess.Popen(["true"])).wait()
+    store.write_json(d / f"{tid}.json", {"id": tid, "who": "coordinator", "role": "coordinator", "kind": "work", "pid": dead.pid,
+                                         "started": t0, "status": "running", "engine": "claude", "model": "fable",
+                                         "timeout": 14400, "session": "s1"})
+    for x in ("prompt", "out", "err"):
+        (d / f"{tid}.{x}").write_text("")
+        os.utime(d / f"{tid}.{x}", (t0 + 100, t0 + (100 if x == "out" else 1)))
+    with store.agent("p", "coordinator") as a:
+        a.update(turn=tid, status="running")
+    budget._cache.clear()
+    daemon.came_back(t0 + 50)                                            # the daemon's last beat before it went down
+    daemon.reap("p", store.project("p"))
+    row = budget.ledger()[-1]
+    assert row["est"] and row["secs"] == 100 and row["usd"] == 1.0        # not the 21 hours the daemon was down
+
+
+def test_the_daemon_unit_survives_an_oom_kill(home):
+    (fake := home / "fakebin").mkdir()
+    (fake / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+    (fake / "systemctl").chmod(0o755)
+    (store.home() / "bin").mkdir(parents=True)
+    (store.home() / "bin" / "ttp2").write_text("")
+    env = {**os.environ, "HOME": str(home), "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}
+    subprocess.run([sys.executable, str(LIB / "bin" / "ttp2"), "daemon", "install"], env=env, check=True, capture_output=True)
+    unit = (home / ".config" / "systemd" / "user" / "ttp2.service").read_text()
+    assert "Restart=always" in unit and "OOMPolicy=continue" in unit     # a turn killed for memory leaves it up
+    assert "TasksMax=" in unit and "MemoryMax=" in unit                   # and no turn of ours can take the whole box
+
+
+def test_after_an_outage_the_daemon_says_so_and_late_wakes_explain_themselves(home):
+    new_project(home)
+    daemon.came_back(store.now() - 60)
+    assert not any("down" in t for t in chat_texts())
+    daemon.came_back(store.now() - 7200)
+    assert sum("was down from" in t for t in chat_texts()) == 1
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    with store.agent("p", "s") as a:
+        a["wait"] = {"note": "soak", "deadline": store.now() - 3600}
+    daemon.run_waits("p", store.project("p"))
+    assert "late" in agent("s")["inbox"][-1]["text"]
+    run_cli("ask", "Box A or B?", "--default", "box A", who="s")
+    asks = store.read_json(daemon.asks_path("p"))
+    asks[0]["deadline"] = store.now() - 3600
+    store.write_json(daemon.asks_path("p"), asks)
+    daemon.run_asks("p", store.project("p"))
+    assert "late" in chat_texts()[-1] and "late" in agent("s")["inbox"][-1]["text"]
+
+
 def test_lock_probe_and_secrets(home):
     assert run_cli("lock", "--probe", "box1").returncode == 0
     held = subprocess.Popen([sys.executable, str(LIB / "bin" / "ttp2"), "lock", "box1", "--", "sleep", "5"])
@@ -1026,6 +1079,19 @@ def test_held_machine_is_refused_without_a_model(home):
     assert ssh("-p", "22", "other", "uptime").stdout == "REAL -p 22 other uptime\n"   # the rest reaches the real ssh
     assert "on hold, never touch" in run_cli("status", "p").stdout and "box-7" in run_cli("hold", "ls").stdout
     assert run_cli("hold", "rm", "box-7", "box-7.lab").returncode == 0 and not hold.holds()
+
+
+def test_a_shim_never_calls_another_installs_shim(home, monkeypatch):
+    other = home / "lib-old"                                     # an older install's bin, still on a turn's PATH
+    (other / "bin").mkdir(parents=True)
+    (other / "ttp2").mkdir()
+    (other / "ttp2" / "hold.py").write_text("")
+    (tools := home / "tools").mkdir()
+    for d in (other / "bin", tools):
+        (d / "ssh").write_text("#!/bin/sh\n")
+        (d / "ssh").chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, (LIB / "bin", other / "bin", tools))))
+    assert hold.real("ssh") == str(tools / "ssh")                # it would call ours back: a process chain without end
 
 
 def test_listener_on_another_machine_outlives_a_dropped_connection(home, monkeypatch):

@@ -123,8 +123,7 @@ def to_anthropic(resp: dict, model: str) -> dict:
 
 def sse_events(message: dict):
     """The finished message as the event sequence a streaming client expects."""
-    start = {**message, "content": [], "stop_reason": None,
-             "usage": {**message["usage"], "output_tokens": 0}}
+    start = {**message, "content": [], "stop_reason": None, "usage": {**message["usage"], "output_tokens": 0}}
     yield "message_start", {"type": "message_start", "message": start}
     for i, b in enumerate(message["content"]):
         if b["type"] == "thinking":
