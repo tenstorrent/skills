@@ -178,8 +178,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         def work():
             with slot:
                 box["status"], box["resp"] = call_upstream(body, tt)
-        t = threading.Thread(target=work, daemon=True)
-        t.start()
+        (t := threading.Thread(target=work, daemon=True)).start()
         if stream := bool(req.get("stream")):
             self.send_response(200)
             for k, v in {"content-type": "text/event-stream", "cache-control": "no-cache", "connection": "close"}.items():

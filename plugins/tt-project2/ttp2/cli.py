@@ -8,7 +8,7 @@ is reached over ssh with the same arguments.
 """
 from __future__ import annotations
 
-import argparse, fcntl, os, pwd, re, shlex, shutil, subprocess, sys, time
+import argparse, fcntl, getpass, json, os, pwd, re, shlex, shutil, subprocess, sys, time
 
 from . import budget, daemon, engine, hold, relay, report, route, store
 
@@ -71,9 +71,8 @@ def cmd_new(a):
     store.write_json(d / "project.json", {"name": name, "root": root, "created": store.now(), "links": {}, **({"self": True} if a.self_ else {})})
     (d / "CHARTER.md").write_text((store.LIB / "prompts" / "CHARTER.template.md").read_text().replace("{name}", name).replace(
         "{goal}", a.goal or "(the user has not said yet: ask in chat)"))
-    spec = route.load()["roles"]["coordinator"]
     store.write_json(store.agent_path(name, "coordinator"), {
-        "name": "coordinator", "role": "coordinator", **spec, "cwd": root, "session": engine.new_session(),
+        "name": "coordinator", "role": "coordinator", **route.load()["roles"]["coordinator"], "cwd": root, "session": engine.new_session(),
         "started": False, "status": "idle", "inbox": [], "cursor": 0, "created": store.now(), "turns": 0, "usd": 0})
     if a.goal:
         store.chat(name, "user", "say", a.goal)
@@ -133,7 +132,8 @@ def cmd_say(a):
         if (miss := [q for q in qs if flat(q["text"]) not in said or flat(q["default"]) not in said]) or (m and not qs and not nums):
             die(f"not sent: it puts a decision to the user ({m.group(0) if m else 'an open ask'!r}). If it is about an open ask, include it word "
                 "for word:\n" + "".join(f"Ask #{q['id']}: {q['text']}\nMy recommendation: {q['default']}\n" for q in miss)
-                + "If it is a new decision: ttp2 ask \"<question, with its options>\" --default \"<what you will do>\". If neither, reword it.")
+                + "If it is a new decision that could hurt people or that the user kept for themselves: ttp2 ask \"<question, with its options>\" "
+                "--default \"<what you will do>\" --harm or --gate \"<their words>\". Otherwise decide yourself and say what you decided.")
         row = store.chat(name, WHO, "say", text)
         print(f"sent to chat as #{row['id']}")
         return
@@ -168,24 +168,27 @@ def cmd_ask(a):
     name = resolve(None)
     cfg = store.project(name)
     text, default = linkify(text_arg(a.words), cfg.get("links")), linkify(a.default, cfg.get("links"))
-    minutes = daemon.setting(cfg, "ask_minutes")
+    if not (a.harm or a.gate):       # the user decides only what could hurt people, or what they kept for themselves
+        if WHO == "coordinator":
+            die("not asked: nothing here can hurt people and the user set no gate on it (--gate \"<their words>\"), so decide yourself, "
+                "act, and say in chat what you decided and why")
+        daemon.deliver(name, "coordinator", f"{WHO} asks you to decide (the user decides only what could hurt people, or what they gated): "
+                       f"{text}\nIts recommendation: {default}\nDecide and tell it: ttp2 stream tell {WHO} \"...\"", sender=WHO)
+        print("sent to the coordinator to decide; go on with other work, its answer comes as a message")
+        return
     with store.locked(daemon.asks_path(name)):
         asks = store.read_json(daemon.asks_path(name), []) or []
         q = {"id": max([x["id"] for x in asks], default=0) + 1, "ts": store.now(), "who": WHO, "text": text,
-             "default": default, "harm": bool(a.harm), "deadline": store.now() + minutes * 60, "status": "open", "posted": store.now()}
+             "default": default, "harm": bool(a.harm), "gate": a.gate, "status": "open", "posted": store.now()}
         asks.append(q)
         store.write_json(daemon.asks_path(name), asks)
-    rule = ("This one waits for you: acting without your word could harm someone's work."
-            if a.harm else f"If you do not answer within {minutes} min, I go with my recommendation.")
+    rule = "This one waits for you: " + ("acting without your word could hurt someone." if a.harm else f"you kept it for yourself: {a.gate}")
     store.chat(name, WHO, "ask", f"Ask #{q['id']}: {text}\nMy recommendation: {default}\n{rule}\n"
                f"To answer: ttp2 say {name} --ask {q['id']} \"...\"", ask=q["id"])
-    print(f"ask #{q['id']} is in the chat. " + ("It stays open until the user answers; work on other things."
-          if a.harm else f"Go on with other work; in {minutes} min without an answer you are told to take your default."))
-
+    print(f"ask #{q['id']} is in the chat. It stays open until the user answers; work on other things.")
 
 def cmd_asks(a):
-    name = resolve(a.project)
-    for q in store.read_json(daemon.asks_path(name), []) or []:
+    for q in store.read_json(daemon.asks_path(resolve(a.project)), []) or []:
         if q["status"] == "open" or a.all:
             print(f"#{q['id']} [{q['status']}] from {q['who']}, {store.fmt_age(store.now() - q['ts'])} ago: {q['text']}\n"
                   f"   recommendation: {q['default']}" + (f"\n   answer: {q.get('answer')}" if q.get("answer") else ""))
@@ -219,8 +222,7 @@ def cmd_listen(a):
 
 
 def cmd_chatlog(a):
-    name = resolve(a.project)
-    for r in store.rows(store.pdir(name) / "chat.jsonl")[-a.n:]:
+    for r in store.rows(store.pdir(resolve(a.project)) / "chat.jsonl")[-a.n:]:
         print(fmt_chat(r))
 
 
@@ -248,8 +250,7 @@ def cmd_stream(a):
         cwd = os.path.abspath(os.path.expanduser(a.cwd)) if a.cwd else cfg["root"]
         if a.worktree:
             cwd = str(store.home() / "wt" / name / a.name)
-            branch = a.branch or f"ttp2/{a.name}"
-            r = subprocess.run(["git", "-C", cfg["root"], "worktree", "add", "-b", branch, cwd] + ([a.base] if a.base else []),
+            r = subprocess.run(["git", "-C", cfg["root"], "worktree", "add", "-b", a.branch or f"ttp2/{a.name}", cwd] + ([a.base] if a.base else []),
                                capture_output=True, text=True)
             if r.returncode != 0:
                 die(f"git worktree failed: {r.stderr.strip()[-300:]}")
@@ -342,9 +343,8 @@ def cmd_item(a):
     if a.op == "add":
         print(f"item #{store.append(path, {'ts': store.now(), 'op': 'add', 'text': text_arg(a.words), 'who': a.who or WHO or 'user'})['id']} added")
     elif a.op in ("done", "drop"):
-        its = report.items(name)
         iid = int(a.words[0]) if a.words and a.words[0].isdigit() else die("which item? give its number")
-        if iid not in its:
+        if iid not in report.items(name):
             die(f"no item #{iid}")
         if not a.evidence:
             die("--evidence: the link or commit that shows it (for drop: why)")
@@ -400,11 +400,10 @@ def cmd_route(a):
 
 
 def cmd_bench(a):
-    row = {"engine": a.engine, "model": a.model, "effort": a.effort or "", "pass": a.passed, "n": a.n, "set": a.set,
-           "origin": a.origin, "reference_pass": a.reference_pass, "ts": store.now(), "notes": a.notes or "", "secs": a.secs}
     if not 0 <= a.passed <= a.n:
         die("--pass must be between 0 and --n")
-    r, why = route.record(a.klass, row)
+    r, why = route.record(a.klass, {"engine": a.engine, "model": a.model, "effort": a.effort or "", "pass": a.passed, "n": a.n, "set": a.set,
+                                    "origin": a.origin, "reference_pass": a.reference_pass, "ts": store.now(), "notes": a.notes or "", "secs": a.secs})
     print(f"recorded {a.engine}:{a.model} {a.passed}/{a.n} on {a.set} for class {a.klass}: "
           f"{'valid' if r['valid'] else 'NOT VALID, it is not used for routing'} ({why})")
 
@@ -468,13 +467,12 @@ def cmd_secret(a):
     elif a.op == "set":
         if WHO or not sys.stdin.isatty() or len(a.rest) != 1:
             die("usage, by the user at a terminal: ttp2 secret set <name>   (it asks for the value, hidden)")
-        import getpass
         with store.locked(p):
             have = store.read_json(p, {}) or {}
             have[a.rest[0]] = getpass.getpass(f"{a.rest[0]}: ").strip()
             tmp = f"{p}.{os.getpid()}"
             with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                f.write(__import__("json").dumps(have))
+                f.write(json.dumps(have))
             os.replace(tmp, p)
         print(f"stored {a.rest[0]} on {store.host()}")
     else:
@@ -663,9 +661,10 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--to", help="send straight to one stream")
     s = add("note", cmd_note, "agent: tell another project's coordinator on this machine something")
     s.add_argument("project"); s.add_argument("words", nargs="*")
-    s = add("ask", cmd_ask, "agent: a question in chat with a default taken after 30 min")
+    s = add("ask", cmd_ask, "agent: a decision for the user (--harm or --gate); without them it goes to the coordinator")
     s.add_argument("words", nargs="*"); s.add_argument("--default", required=True)
-    s.add_argument("--harm", action="store_true", help="acting without an answer could harm someone: wait for the user")
+    s.add_argument("--harm", action="store_true", help="acting without an answer could hurt someone: wait for the user")
+    s.add_argument("--gate", help="the user's own words that kept this decision for themselves")
     s = add("asks", cmd_asks, "open questions"); s.add_argument("project", nargs="?"); s.add_argument("--all", action="store_true")
     s = add("listen", cmd_listen, "print what the project says in chat")
     s.add_argument("project", nargs="?"); s.add_argument("--after", type=int); s.add_argument("--once", action="store_true")

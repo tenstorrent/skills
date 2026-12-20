@@ -36,10 +36,10 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    next turn opens with a line telling it to read the file again.
 2. **The loop is model-free.** The daemon holds no model. It starts turns, keeps clocks and reads
    exit codes. A wait costs nothing. The coordinator is woken only by the user, by a stream that is
-   done, blocked or spinning, by an ask that ran out, by the daily review or by a spend alarm.
-3. **Never block on the user.** Questions go to chat with a recommendation and are decided by the
-   asker after 30 minutes. Only an act that could seriously harm someone's interests waits; such a
-   question is shown again in full once a day. The CLI's own question dialog is switched off,
+   done, blocked or spinning, by a stream's ask, by the daily review or by a spend alarm.
+3. **Never block on the user.** Projects decide engineering choices themselves; a stream's question
+   goes to its coordinator. The user is asked only when a step could hurt people or they kept the
+   call for themselves; such a question waits and is shown again in full once a day. The CLI's own question dialog is switched off,
    because a dialog cannot be unblocked afterwards.
 4. **There is always a cap.** One daily cap per machine, across all projects. It counts every Claude Code
    session on the machine (ttp2 turns, old-harness projects, the user's chats), priced from their logs,

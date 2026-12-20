@@ -50,9 +50,8 @@ def load() -> dict:
 
 def model_cfg(engine: str, model: str | None, role: str = "stream") -> dict | None:
     cfg = load()
-    if engine == "claude":
-        return {"context": cfg["context"].get(role, 0)}
-    return cfg["tt"]["models"].get(model or cfg["tt"]["default"], {}) if engine == "tt" else None
+    return {"context": cfg["context"].get(role, 0)} if engine == "claude" else (
+        cfg["tt"]["models"].get(model or cfg["tt"]["default"], {}) if engine == "tt" else None)
 
 
 def _rank(cfg: dict, row: dict) -> int:

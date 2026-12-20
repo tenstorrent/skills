@@ -21,7 +21,7 @@ STATE_RE = re.compile(r"^\**STATE:\**\s*(working|waiting|done|blocked)\b[\s:.\-â
 DEFAULTS = {"debounce_s": 45,            # routine events wait this long so one coordinator turn reads several
     "turn_timeout_s": {"coordinator": 1800, "stream": 14400},
     "tt_turns_max": 2,           # TT Cloud's hourly quota is the whole company's: hosted turns at once, machine-wide
-    "ask_minutes": 30, "auto_continue_max": 8,      # "STATE: working" turns in a row before the coordinator hears of it
+    "auto_continue_max": 8,      # "STATE: working" turns in a row before the coordinator hears of it
     "dangling_wait_min": 30,     # a "waiting" stream with nothing set to wake it is woken after this
     "pr_poll_s": 300, "turn_limits": store.LIMITS}
 
@@ -193,10 +193,9 @@ def gone(meta: dict) -> bool:
 
 
 def reap(name: str, cfg: dict) -> None:
-    d = turn_dir(name)
     for meta in running_turns(name):
         tid = meta["id"]
-        exit_file = d / f"{tid}.exit"
+        exit_file = turn_dir(name) / f"{tid}.exit"
         if exit_file.exists():
             code = exit_file.read_text().strip()
             finish(name, cfg, meta, int(code) if code.lstrip("-").isdigit() else 1, "")
@@ -419,23 +418,16 @@ def close_ask(name: str, ask_id: int, status: str, answer: str) -> dict | None:
     return q
 
 
-def run_asks(name: str, cfg: dict) -> None:
-    for q in open_asks(name):
-        quoted = "> " + q["text"].replace("\n", "\n> ")
-        if q.get("harm"):
-            if store.now() - q.get("posted", q["ts"]) > 86400:
-                store.chat(name, q["who"], "ask", f"Still open, ask #{q['id']} (it waits for you, because acting "
-                           f"without your word could harm someone's work):\n{quoted}\nMy recommendation: {q['default']}", ask=q["id"])
-                with store.locked(asks_path(name)):
-                    asks = store.read_json(asks_path(name), [])
-                    next(x for x in asks if x["id"] == q["id"])["posted"] = store.now()
-                    store.write_json(asks_path(name), asks)
-        elif store.now() >= q["deadline"]:
-            if close_ask(name, q["id"], "defaulted", q["default"]):
-                store.chat(name, q["who"], "notice", f"No answer in {setting(cfg, 'ask_minutes')} min to ask "
-                           f"#{q['id']}, so I went with: {q['default']}{late(q['deadline'])}\n{quoted}", ask=q["id"])
-                deliver(name, q["who"], f"Ask #{q['id']} got no answer in {setting(cfg, 'ask_minutes')} min. "
-                        f"Go on with your default: {q['default']}{late(q['deadline'])}")
+def run_asks(name: str) -> None:
+    for q in open_asks(name):          # only what could hurt people or what the user gated is asked; it waits for their word
+        if store.now() - q.get("posted", q["ts"]) > 86400:
+            quoted = "> " + q["text"].replace("\n", "\n> ")
+            store.chat(name, q["who"], "ask", f"Still open, ask #{q['id']} (it waits for your word):\n{quoted}\n"
+                       f"My recommendation: {q['default']}", ask=q["id"])
+            with store.locked(asks_path(name)):
+                asks = store.read_json(asks_path(name), [])
+                next(x for x in asks if x["id"] == q["id"])["posted"] = store.now()
+                store.write_json(asks_path(name), asks)
 
 
 # ---------------------------------------------------------------- waits and background checks
@@ -448,8 +440,7 @@ def job(key, cmd: str, cwd: str, timeout: int = 120):
     j = _jobs.get(key)
     if j is None:
         out = tempfile.TemporaryFile()        # a file, not a pipe: a long output must not block the check
-        env = {k: v for k, v in os.environ.items() if k != "TTP2_TT_KEY"}
-        env["PATH"] = store.tool_path()      # gh goes through our shim
+        env = {**{k: v for k, v in os.environ.items() if k != "TTP2_TT_KEY"}, "PATH": store.tool_path()}      # gh goes through our shim
         argv, unit = store.scoped(["/bin/sh", "-c", cmd], ("check", os.getpid(), time.time_ns()), 64, "2%")
         with contextlib.suppress(OSError):    # it could not fork: tried again next loop
             _jobs[key] = (subprocess.Popen(argv, cwd=cwd if os.path.isdir(cwd) else None, stdin=subprocess.DEVNULL, stdout=out,
@@ -573,9 +564,8 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
 
 
 def stream_turn(name: str, cfg: dict, a: dict) -> None:
-    if not any(not m.get("quiet") for m in a.get("inbox", [])) or store.now() < a.get("not_before", 0) or a["status"] == "stopped":
-        return
-    if sum(m["who"] != "coordinator" for m in machine_turns()) >= budget.load()["max_parallel"]:
+    if (not any(not m.get("quiet") for m in a.get("inbox", [])) or store.now() < a.get("not_before", 0) or a["status"] == "stopped"
+            or sum(m["who"] != "coordinator" for m in machine_turns()) >= budget.load()["max_parallel"]):
         return
     kind = a.get("kind", "work")
     from_user = any(m.get("from") == "user" for m in a["inbox"])
@@ -650,7 +640,7 @@ def step(name: str) -> None:
         reap(name, cfg)
     if not cfg or cfg.get("paused"):
         return
-    run_asks(name, cfg)
+    run_asks(name)
     run_waits(name, cfg)
     run_prs(name, cfg)
     run_watchers(name, cfg)

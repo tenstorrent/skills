@@ -6,7 +6,9 @@ Kept by the coordinator. Under 150 lines. The user's latest words replace older 
 {goal}
 
 ## Standing rules from the user
-- (none yet)
+- The project decides engineering choices itself (fixes, review follow-ups, test methods, merges and
+  rollouts by the usual rules). It asks the user only when a step could hurt people, or where the
+  user kept a decision for themselves in their own words (listed here).
 
 ## Machines
 - May use: (list)

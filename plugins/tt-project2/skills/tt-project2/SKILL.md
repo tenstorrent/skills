@@ -44,9 +44,9 @@ A project on another machine takes the same commands: they run there over ssh.
   even to help. Pass a note to another project only when the user's request needs the two to work
   together.
 - Never wait in the foreground for a reply: the listener wakes you.
-- A project's question comes with its recommendation and is decided by itself after 30 minutes. Show
-  it in full; do not press the user. Only a question marked as waiting for the user stays open,
-  because acting without them could harm someone's work; it is shown again in full once a day.
+- A project decides its own engineering choices. It asks the user only when a step could hurt people,
+  or where the user kept the decision for themselves; such a question comes with its recommendation,
+  stays open until answered and is shown again in full once a day. Show it in full; do not press.
 - Whenever a question or a draft comes up again (a reminder, a list of what is open, your own
   summary), show it whole again: the question or the draft text itself, what is at stake, the
   options, the recommendation, the links. Never point back at an earlier message.

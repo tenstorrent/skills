@@ -32,10 +32,9 @@ def header(name: str, cfg: dict) -> str:
     now = store.now()
     day = budget.day_start(now)
     led = [r for r in budget.ledger() if r.get("project") == name]
-    today = sum(r.get("usd") or 0 for r in led if r["ts"] >= day)
     lines = [f"== {name} on {store.host()}, {store.clock(now, '%Y-%m-%d %H:%M %Z')} =="
              + (" PAUSED: no new turns start until `ttp2 resume`" if cfg.get("paused") else ""),
-             f"money: {budget.line(now)}; this project today {store.usd(today)}"]
+             f"money: {budget.line(now)}; this project today {store.usd(sum(r.get('usd') or 0 for r in led if r['ts'] >= day))}"]
     if hold.holds():
         lines.append("on hold, never touch (`ttp2 hold ls` says why): " + ", ".join(sorted(hold.holds())))
     streams = [a for a in store.agents(name).values() if a["role"] == "stream"]
@@ -51,8 +50,7 @@ def header(name: str, cfg: dict) -> str:
                 f"| watches {len(a['prs'])} PR(s)" if a.get("prs") else "", f"| {len(a['inbox'])} message(s) queued" if a.get("inbox") else ""]
         lines.append(" ".join(filter(None, bits)))
     for q in [q for q in store.read_json(store.pdir(name) / "asks.json", []) or [] if q["status"] == "open"]:
-        left = "waits for the user" if q.get("harm") else f"default in {max(0, (q['deadline'] - now) / 60):.0f} min"
-        lines.append(f"ask #{q['id']} from {q['who']} ({left}): {q['text'][:120]}")
+        lines.append(f"ask #{q['id']} from {q['who']} (waits for the user): {q['text'][:120]}")
     its = items(name)
     open_items = [i for i in its.values() if not i["done"] and not i["dropped"]]
     done_24 = [i for i in its.values() if i["done"] and i["done"] >= now - 86400]
@@ -128,6 +126,5 @@ def full(name: str | None, days: float = 1) -> str:
     for n in names:
         if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if q["ts"] >= since]:
             out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, "
-                       f"{sum(q['status'] == 'defaulted' for q in asks)} went with the default after the wait, "
                        f"{sum(q['status'] == 'open' for q in asks)} open.")
     return "\n".join(x for x in out if x)

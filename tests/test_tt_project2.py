@@ -57,7 +57,7 @@ def new_project(home, goal=None):
     r = run_cli("new", "p", "--root", str(home / "root"), *(["--goal", goal] if goal else []))
     assert r.returncode == 0, r.stderr
     cfg = store.project("p")
-    cfg.update(debounce_s=0, ask_minutes=30)
+    cfg.update(debounce_s=0)
     store.write_json(store.pdir("p") / "project.json", cfg)
 
 
@@ -319,21 +319,25 @@ def test_waiting_with_nothing_to_wake_it_cannot_hang(home):
     assert w and w["deadline"] <= store.now() + 31 * 60             # the daemon set a wake-up itself
 
 
-def test_ask_takes_the_default_after_the_clock(home):
+def test_only_what_could_hurt_people_or_the_user_gated_is_asked_of_the_user(home):
     new_project(home)
     run_cli("stream", "new", "s", "goal", who="coordinator")
     spin(lambda: agent("s")["turns"] == 1)
-    r = run_cli("ask", "Use box A or box B for the soak? A is free, B is faster.", "--default", "box A", who="s")
-    assert "ask #1" in r.stdout
-    assert any("Ask #1" in t and "recommendation: box A" in t for t in chat_texts())
+    n = len(chat_texts())
+    r = run_cli("ask", "Fix the review's should-fix items 1-4 or leave them?", "--default", "fix all four", who="s")
+    assert r.returncode == 0 and "coordinator" in r.stdout and len(chat_texts()) == n and not daemon.open_asks("p")
+    ev = store.rows(store.pdir("p") / "events.jsonl")[-1]
+    assert "should-fix items 1-4" in ev["text"] and "fix all four" in ev["text"] and "stream tell s" in ev["text"]   # the coordinator decides
+    r = run_cli("ask", "Merge PR 7 now?", "--default", "merge it", who="coordinator")
+    assert r.returncode != 0 and "decide yourself" in r.stderr and len(chat_texts()) == n
+    r = run_cli("ask", "Roll f201 to the new firmware?", "--default", "roll it", "--gate", "chat #9: ask me before any rollout", who="s")
+    assert r.returncode == 0 and "chat #9: ask me before any rollout" in chat_texts()[-1]
     asks = store.read_json(daemon.asks_path("p"))
-    asks[0]["deadline"] = store.now() - 1
+    asks[0]["ts"] = asks[0]["posted"] = store.now() - 90000
     store.write_json(daemon.asks_path("p"), asks)
-    daemon.run_asks("p", store.project("p"))
-    assert store.read_json(daemon.asks_path("p"))[0]["status"] == "defaulted"
-    note = [t for t in chat_texts() if "No answer in 30 min" in t][0]
-    assert "box A" in note and "> Use box A or box B" in note       # the question is quoted in full
-    assert any("Go on with your default: box A" in m["text"] for m in agent("s")["inbox"])
+    daemon.run_asks("p")
+    assert daemon.open_asks("p") and "Still open, ask #1" in chat_texts()[-1]     # it waits for the user, never defaults
+    assert "ask #1 from s (waits for the user)" in report.header("p", store.project("p"))
 
 
 def test_harm_ask_waits_and_answer_reaches_the_asker(home):
@@ -344,7 +348,7 @@ def test_harm_ask_waits_and_answer_reaches_the_asker(home):
     asks = store.read_json(daemon.asks_path("p"))
     asks[0]["deadline"] = store.now() - 1
     store.write_json(daemon.asks_path("p"), asks)
-    daemon.run_asks("p", store.project("p"))
+    daemon.run_asks("p")
     assert store.read_json(daemon.asks_path("p"))[0]["status"] == "open"     # never defaults
     r = run_cli("say", "p", "--ask", "1", "yes delete it")
     assert r.returncode == 0, r.stderr
@@ -573,12 +577,6 @@ def test_after_an_outage_the_daemon_says_so_and_late_wakes_explain_themselves(ho
         a["wait"] = {"note": "soak", "deadline": store.now() - 3600}
     daemon.run_waits("p", store.project("p"))
     assert "late" in agent("s")["inbox"][-1]["text"]
-    run_cli("ask", "Box A or B?", "--default", "box A", who="s")
-    asks = store.read_json(daemon.asks_path("p"))
-    asks[0]["deadline"] = store.now() - 3600
-    store.write_json(daemon.asks_path("p"), asks)
-    daemon.run_asks("p", store.project("p"))
-    assert "late" in chat_texts()[-1] and "late" in agent("s")["inbox"][-1]["text"]
 
 
 def test_lock_probe_and_secrets(home):
@@ -1399,7 +1397,7 @@ def test_runtime_stays_small():
 def test_a_word_to_the_user_about_a_decision_carries_its_ask_whole_or_is_refused(home):
     new_project(home)
     q, d = "Pair-pin: fix should-fix items 1-4 (pin file, picker, models, spill test) on a new branch, or leave them?", "fix all four"
-    assert run_cli("ask", q, "--default", d, who="s").returncode == 0
+    assert run_cli("ask", q, "--default", d, "--gate", "the user: pair-pin is mine to call", who="s").returncode == 0
     n = len(chat_texts())
     for text in ("Waiting on your yes for the pair-pin fixes.", "Ask #1 is still open.", "I fix items 1-4 only if you say so.",
                  "Should I roll f201 now?", "Pair-pin fixes still open; I go with fix all four at 14:00.", "Do you want me to roll f201?",

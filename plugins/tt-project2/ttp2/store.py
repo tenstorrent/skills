@@ -10,7 +10,7 @@ Layout (HOME is ~/.tt-project2, or $TTP2_HOME):
 """
 from __future__ import annotations
 
-import contextlib, fcntl, json, os, re, shutil, socket, subprocess, time
+import contextlib, datetime, fcntl, json, os, re, shutil, socket, subprocess, time, zoneinfo
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent
@@ -193,7 +193,6 @@ def chat(name: str, sender: str, kind: str, text: str, **extra) -> dict:
 
 def clock(ts: float | None = None, fmt: str = "%m-%d %H:%M") -> str:
     """A time for people: in the user's time zone (`tz` in budget.json), not the machine's."""
-    import datetime, zoneinfo
     zone = None
     with contextlib.suppress(Exception):
         zone = zoneinfo.ZoneInfo((read_json(home() / "budget.json", {}) or {}).get("tz") or "America/Los_Angeles")

@@ -33,9 +33,8 @@ def system_prompt(role: str) -> str:
 
 
 def env_for(project: str, who: str, engine: str, model_cfg: dict | None = None) -> dict:
-    env = dict(os.environ)
-    env.update(TTP2_PROJECT=project, TTP2_WHO=who, TTP2_HOME=str(store.home()), PATH=store.tool_path(),
-               CLAUDE_CODE_PROMPT_CACHE_TTL=env.get("CLAUDE_CODE_PROMPT_CACHE_TTL", "1h"))   # turns come minutes apart: 5 min would re-write it all
+    env = dict(os.environ, TTP2_PROJECT=project, TTP2_WHO=who, TTP2_HOME=str(store.home()), PATH=store.tool_path(),
+               CLAUDE_CODE_PROMPT_CACHE_TTL=os.environ.get("CLAUDE_CODE_PROMPT_CACHE_TTL", "1h"))   # turns come minutes apart: 5 min would re-write it all
     for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "TTP2_TT_KEY"):
         env.pop(k, None)          # not a parent Claude session's identity, and never the TT key: agents get the bridge's token
     if engine == "tt":
@@ -54,7 +53,7 @@ def argv_for(agent: dict, max_usd: float, model_cfg: dict | None = None) -> list
         return [shutil.which("codex") or "codex", "exec", *(["resume", sid] if resumed else []), "--json", "--skip-git-repo-check",
                 "--dangerously-bypass-approvals-and-sandbox", *(["-m", model] if model else []),
                 *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []), "-"]
-    # Questions go to chat with a default and a 30 minute clock (ttp2 ask): a dialog would block for good.
+    # Questions go to the coordinator or the chat (ttp2 ask): a dialog would block for good.
     blocked = ["AskUserQuestion"] + (["WebFetch", "WebSearch"] if engine == "tt" else [])
     return [shutil.which("claude") or "claude", "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
             "--append-system-prompt", system_prompt(agent["role"]), "--max-budget-usd", f"{max(0.5, max_usd):.2f}",

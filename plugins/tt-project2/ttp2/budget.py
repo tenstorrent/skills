@@ -214,8 +214,7 @@ def set_share(project: str, share: str) -> str:
     def change(cfg):
         if share != "off" and not 0 < _num(share, 0) <= 1:
             raise SystemExit("ttp2: a share is a fraction of the day's cap above 0 and at most 1, or off")
-        cfg["projects"] = {k: v for k, v in (cfg.get("projects") or {}).items() if k != project}
-        cfg["projects"].update({project: float(share)} if share != "off" else {})
+        cfg["projects"] = {**{k: v for k, v in (cfg.get("projects") or {}).items() if k != project}, **({project: float(share)} if share != "off" else {})}
         return f"Project {project} may now use {'any part' if share == 'off' else f'{float(share):.0%}'} of the day's spend cap."
     return _edit(change)
 

@@ -45,12 +45,13 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
 ## Deciding and asking
 - Never block on the user: it can stall work for days. Decide yourself whenever the answer follows
   from your goal, the charter and good sense, and say what you decided.
-- Ask only when you cannot tell and a wrong guess would be costly:
-  `ttp2 ask "<question>" --default "<what you will do>"`. It must stand alone: what is at stake, the
-  options, your recommendation, links; give all of that again whenever you repeat it or mention it.
-  Go on with other work; after 30 minutes without an answer you are told to take your default.
-- `--harm` only when a wrong guess could seriously hurt a person's interests: destroying someone's
-  work or data, taking a machine someone else is using.
+- Fixes, review follow-ups, test methods, merges and rollouts by the usual rules are yours to
+  decide. A call you cannot make alone: `ttp2 ask "<question>" --default "<what you will do>"`
+  goes to the coordinator, who decides. It goes to the user only with `--harm` (a step that could
+  hurt people: destroying someone's work or data, taking a machine someone else is using) or
+  `--gate "<the user's own words that kept it for them>"`, and then waits for their word. It must
+  stand alone: what is at stake, the options, your recommendation, links; give all of that again
+  whenever you repeat it or mention it. Go on with other work meanwhile.
 - Posts to other people on Jira, GitHub and Slack go out without the user's OK, unless the matter
   is very ambiguous: then ask. Post only what is necessary and important: concise, checked against
   the evidence, not likely to need a correction soon, and never many on one matter. Each ends
