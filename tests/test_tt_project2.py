@@ -259,6 +259,40 @@ def test_watchers_run_without_a_model_and_wake_the_coordinator_once_per_finding(
     assert run_cli("watch", "rm", "disk", who="coordinator").returncode == 0 and "disk" not in store.read_json(wf)
 
 
+def test_a_watcher_wakes_the_stream_that_owns_the_work(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    for to in ("nobody", "../agents/s"):
+        assert run_cli("watch", "add", "w", "--to", to, "--every", "5m", "--", "echo x", who="coordinator").returncode
+    assert run_cli("watch", "add", "w", "--to", "s", "--every", "5m", "--", "echo job 7 ended", who="coordinator").returncode == 0
+    assert "to s" in run_cli("watch", "ls").stdout
+    wf, inbox = store.pdir("p") / "watchers.json", lambda: " ".join(m["text"] for m in store.read_json(store.agent_path("p", "s"))["inbox"])
+    heard = lambda: " ".join(e["text"] for e in store.rows(store.pdir("p") / "events.jsonl") if e.get("sender") == "watch:w")
+
+    def until(cond):
+        t0 = time.time()
+        while not cond():
+            daemon.run_watchers("p", store.project("p"))
+            time.sleep(0.05)
+            assert time.time() - t0 < 20
+    until(lambda: "job 7 ended" in inbox())
+    assert heard() == ""                                            # the coordinator is not woken for it
+    with store.agent("p", "s") as a:
+        a["status"] = "blocked"
+    store.write_json(wf, {"w": {**store.read_json(wf)["w"], "cmd": "echo box beta is down", "next": 0}})
+    until(lambda: "box beta" in heard())                         # a stream held for its coordinator: that one hears
+
+
+def test_agents_are_given_lib_current_which_outlives_the_next_install(home, monkeypatch):
+    (home / "home" / "lib").mkdir(parents=True)
+    (cur := home / "home" / "lib" / "current").symlink_to(LIB)
+    old = home / "home" / "lib" / "2.0.0-1" / "bin"
+    monkeypatch.setenv("PATH", f"{old}{os.pathsep}{os.environ['PATH']}")
+    assert f"{cur}\n" in engine.system_prompt("stream")
+    for path in (engine.env_for("p", "s", "claude")["PATH"], store.tool_path()):
+        assert path.startswith(f"{cur}/bin{os.pathsep}") and str(old) not in path     # an old install's bin is gone
+
+
 def test_an_agent_puts_a_stream_on_fable_only_on_the_users_order(home):
     new_project(home)
     r = run_cli("stream", "new", "f", "goal", "--model", "fable", who="coordinator")

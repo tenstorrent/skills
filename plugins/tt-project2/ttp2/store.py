@@ -22,7 +22,7 @@ LIB = Path(__file__).resolve().parent.parent
 
 
 def home() -> Path:
-    return Path(os.environ.get("TTP2_HOME") or "~/.tt-project2").expanduser()
+    return Path(os.environ.get("TTP2_HOME") or "~/.tt-project2").expanduser().absolute()
 
 
 def now() -> float:
@@ -114,6 +114,17 @@ def projects() -> dict:
 def local() -> list[str]:
     """Projects that live on this machine."""
     return [n for n in projects() if (pdir(n) / "project.json").exists()]
+
+
+def lib() -> Path:
+    """The lib folder named to agents and their tools: lib/current while it is this one, as it outlives the next install."""
+    return cur if (cur := home() / "lib" / "current").resolve() == LIB else LIB
+
+
+def tool_path(ours: bool = True) -> str:
+    """PATH for turns and checks: our shims first, no other install's bin (it may be deleted, or its shim call ours without end)."""
+    return os.pathsep.join([str(lib() / "bin")] * ours + [d for d in os.environ.get("PATH", "").split(os.pathsep)
+                                                       if d and not d.startswith(str(home() / "lib") + os.sep)])
 
 
 def pdir(name: str) -> Path:

@@ -298,21 +298,21 @@ def cmd_wait(a):
 
 
 def cmd_watch(a):
-    """Checks the daemon runs on a period with no model; a new line one prints wakes the coordinator."""
-    p = store.pdir(resolve(a.project)) / "watchers.json"
+    """Checks the daemon runs on a period with no model; a new line one prints wakes the coordinator, or the stream --to."""
+    p = store.pdir(name := resolve(a.project)) / "watchers.json"
     with store.locked(p):
         ws = store.read_json(p, {}) or {}
         if a.op == "add":
             m, words = re.fullmatch(r"([1-9]\d*)([mhd])", a.every or ""), a.command[a.command[:1] == ["--"]:]
             cmd = words[0] if len(words) == 1 else shlex.join(words)      # one shell line, or words to quote
-            if not (m and cmd and re.fullmatch(r"[\w.-]+", a.name or "")):
-                die("usage: ttp2 watch add <name> --every <n>m|h|d -- <shell command>")
-            ws[a.name] = {"cmd": cmd, "every": int(m[1]) * {"m": 60, "h": 3600, "d": 86400}[m[2]], "next": 0, "seen": {}}
+            if not (m and cmd and re.fullmatch(r"[\w.-]+", a.name or "")) or a.to and a.to not in store.agents(name):
+                die("usage: ttp2 watch add <name> --every <n>m|h|d [--to <stream>] -- <shell command>")
+            ws[a.name] = {"cmd": cmd, "every": int(m[1]) * {"m": 60, "h": 3600, "d": 86400}[m[2]], "next": 0, "seen": {}, "to": a.to}
         elif a.op == "rm" and ws.pop(a.name, None) is None:
             die(f"no watcher named {a.name}")
         store.write_json(p, ws)
-    print("\n".join(f"{n}: every {w['every'] // 60} min, " + (f"last ran {store.clock(w['ran'])}, exit {w['code']}"
-                     if w.get("ran") else "not run yet") + f": {w['cmd']}" for n, w in sorted(ws.items())) or "no watchers")
+    print("\n".join(f"{n}: every {w['every'] // 60} min, to {w.get('to') or 'coordinator'}, " + (f"last ran {store.clock(w['ran'])}, "
+                     f"exit {w['code']}" if w.get("ran") else "not run yet") + f": {w['cmd']}" for n, w in sorted(ws.items())) or "no watchers")
 
 
 def cmd_pr(a):
@@ -355,7 +355,7 @@ def cmd_status(a):
         print(report.header(n, store.project(n)), "\n")
     d = store.read_json(store.home() / "daemon.json", {}) or {}
     age = store.now() - d.get("beat", 0)
-    print(f"daemon: pid {d.get('pid')}, lib {d.get('lib')}, last beat {store.fmt_age(age)} ago"
+    print(f"daemon: pid {d.get('pid')}, lib {os.path.basename(d.get('lib') or '')}, last beat {store.fmt_age(age)} ago"
           + ("" if age < 300 else "  <- not running?") if d.get("beat") else "daemon: not running (ttp2 daemon install)")
 
 
@@ -562,7 +562,7 @@ def cmd_daemon(a):
     if a.op == "run":
         daemon.run()
     else:
-        exe, path = home / "bin" / "ttp2", os.environ.get("PATH", "")
+        exe, path = home / "bin" / "ttp2", store.tool_path(ours=False)
         if not exe.exists():
             die("run `ttp2 install` first")
         if sys.platform == "darwin":
@@ -671,8 +671,8 @@ def main(argv: list[str] | None = None) -> None:
     s = add("item", cmd_item, "the work list: add, done, drop, ls")
     s.add_argument("op", choices=["add", "done", "drop", "ls"]); s.add_argument("words", nargs="*")
     s.add_argument("--evidence"); s.add_argument("--who"); s.add_argument("--all", action="store_true"); s.add_argument("-p", "--project")
-    s = add("watch", cmd_watch, "checks run on a period with no model; what they print wakes the coordinator")
-    s.add_argument("op", choices=["add", "rm", "ls"]); s.add_argument("name", nargs="?"); s.add_argument("--every")
+    s = add("watch", cmd_watch, "checks run on a period with no model; what they print wakes the coordinator or the stream --to")
+    s.add_argument("op", choices=["add", "rm", "ls"]); s.add_argument("name", nargs="?"); s.add_argument("--every"); s.add_argument("--to")
     s.add_argument("-p", "--project"); s.add_argument("command", nargs=argparse.REMAINDER)
     s = add("status", cmd_status, "what runs, money, asks"); s.add_argument("project", nargs="?")
     s = add("report", cmd_report, "spend, deliveries and waste"); s.add_argument("project", nargs="?"); s.add_argument("--days", type=float, default=1)

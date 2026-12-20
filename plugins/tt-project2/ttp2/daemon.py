@@ -417,7 +417,7 @@ def job(key, cmd: str, cwd: str, timeout: int = 120):
     if j is None:
         out = tempfile.TemporaryFile()        # a file, not a pipe: a long output must not block the check
         env = {k: v for k, v in os.environ.items() if k != "TTP2_TT_KEY"}
-        env["PATH"] = f"{store.LIB / 'bin'}{os.pathsep}{env.get('PATH', '')}"      # gh goes through our shim
+        env["PATH"] = store.tool_path()      # gh goes through our shim
         p = subprocess.Popen(cmd, shell=True, cwd=cwd if os.path.isdir(cwd) else None, stdin=subprocess.DEVNULL,
                              stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True)
         _jobs[key] = (p, store.now(), timeout, out)
@@ -481,7 +481,7 @@ def run_prs(name: str, cfg: dict) -> None:
 
 
 def run_watchers(name: str, cfg: dict) -> None:
-    """`ttp2 watch`: each output line is a finding (JSON gives "text", "key", "severity"); a new one wakes the coordinator; a repeat, after a day."""
+    """`ttp2 watch`: each output line (JSON: "text", "key", "severity") is a finding; a new one wakes the coordinator or the --to stream."""
     p = store.pdir(name) / "watchers.json"
     for wn, w in (store.read_json(p, {}) or {}).items():
         if store.now() < w["next"]:
@@ -508,8 +508,9 @@ def run_watchers(name: str, cfg: dict) -> None:
                 continue                                        # removed or replaced while it ran
             ws[wn].update(seen=seen, ran=store.now(), code=got[0], next=store.now() + w["every"])
             store.write_json(p, ws)
-        if new:
-            deliver(name, "coordinator", f"Watcher {wn}:\n- " + "\n- ".join(new[:20])
+        if new:                                                 # to its stream while it runs; held, stopped or gone: coordinator
+            st = (store.read_json(store.agent_path(name, w["to"])) or {}).get("status") if w.get("to") else None
+            deliver(name, w["to"] if st in ("idle", "waiting", "running") else "coordinator", f"Watcher {wn}:\n- " + "\n- ".join(new[:20])
                     + (f"\n(and {len(new) - 20} more)" if len(new) > 20 else ""), sender=f"watch:{wn}")
 
 
@@ -556,8 +557,7 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
 
 def cap_notice(name: str, cfg: dict, why: str, for_user: bool) -> None:
     """Say once a day, per reason, that the limit holds work. No model is asked."""
-    state_p = store.pdir(name) / "notices.json"
-    st = store.read_json(state_p, {}) or {}
+    st = store.read_json(state_p := store.pdir(name) / "notices.json", {}) or {}
     day = f"{int(budget.day_start())}:"
     told = [k for k in st.get("cap") or [] if isinstance(st.get("cap"), list) and k.startswith(day)]
     key = day + ("user" if for_user else "work")
@@ -571,23 +571,20 @@ def cap_notice(name: str, cfg: dict, why: str, for_user: bool) -> None:
 
 
 def daily(name: str, cfg: dict) -> None:
-    state_p = store.pdir(name) / "notices.json"
-    st = store.read_json(state_p, {}) or {}
-    day = int(budget.day_start())
-    if st.get("daily") == day:
+    st = store.read_json(state_p := store.pdir(name) / "notices.json", {}) or {}
+    if st.get("daily") == (day := int(budget.day_start())):
         return
-    first = "daily" not in st
-    st["daily"] = day
+    first, st["daily"] = "daily" not in st, day
     store.write_json(state_p, st)
     if first:
         return
     text = ("Daily self-review is due. Follow prompts/daily.md in the tt-project2 folder: "
-            f"{store.LIB / 'prompts' / 'daily.md'}\n\n{report.full(name, days=1)}\n\n{report.full(name, days=7)}")
+            f"{store.lib() / 'prompts' / 'daily.md'}\n\n{report.full(name, days=1)}\n\n{report.full(name, days=7)}")
     if cfg.get("self"):       # the project that owns the harness's own source also reviews the harness
         others = [n for n in store.local() if n != name]
         notes = [f"{n}: {r['text']}" for n in others for r in store.rows(store.pdir(n) / "chat.jsonl")
                  if r["ts"] > store.now() - 86400 and "HARNESS:" in r["text"]]
-        text += (f"\n\nYou also own the harness itself. Then follow {store.LIB / 'prompts' / 'daily-harness.md'}\n\n"
+        text += (f"\n\nYou also own the harness itself. Then follow {store.lib() / 'prompts' / 'daily-harness.md'}\n\n"
                  + report.full(None, days=1) + "\n\nWhat projects said about the harness in the last day:\n"
                  + ("\n".join(notes)[-6000:] or "(nothing)"))
     store.event(name, "daily", text)
@@ -597,17 +594,14 @@ def pace_alarm() -> None:
     cfg = budget.load()
     limit, _ = budget.cap(cfg=cfg)
     hour = budget.spent(store.now() - 3600)
-    st_p = store.home() / "alarms.json"
-    st = store.read_json(st_p, {}) or {}
+    st = store.read_json(st_p := store.home() / "alarms.json", {}) or {}
     if hour <= cfg["pace_alarm_x"] * limit / 24 or store.now() - st.get("pace", 0) < 6 * 3600:
         return
     st["pace"] = store.now()
     store.write_json(st_p, st)
     top: dict = {}
-    for r in budget.ledger():
-        if r["ts"] >= store.now() - 3600:
-            k = (r["project"], r["who"])
-            top[k] = top.get(k, 0) + (r.get("usd") or 0)
+    for r in (r for r in budget.ledger() if r["ts"] >= store.now() - 3600):
+        top[k] = top.get(k := (r["project"], r["who"]), 0) + (r.get("usd") or 0)
     rank = sorted(top.items(), key=lambda x: -x[1])[:5]
     text = (f"Spending fast: {store.usd(hour)} in the last hour, {hour / (limit / 24):.1f}x the even pace for a "
             f"${limit:.0f} day. Top: " + ", ".join(f"{p}/{w} {store.usd(v)}" for (p, w), v in rank)

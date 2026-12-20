@@ -34,12 +34,12 @@ def rules(role: str) -> Path:
 
 
 def system_prompt(role: str) -> str:
-    return f"{rules(role).read_text()}\nThe tt-project2 folder on this machine (its `skills/` and `prompts/`): {store.LIB}\n"
+    return f"{rules(role).read_text()}\nThe tt-project2 folder on this machine (its `skills/` and `prompts/`): {store.lib()}\n"
 
 
 def env_for(project: str, who: str, engine: str, model_cfg: dict | None = None) -> dict:
     env = dict(os.environ)
-    env.update(TTP2_PROJECT=project, TTP2_WHO=who, TTP2_HOME=str(store.home()), PATH=f"{store.LIB / 'bin'}{os.pathsep}{env.get('PATH', '')}",
+    env.update(TTP2_PROJECT=project, TTP2_WHO=who, TTP2_HOME=str(store.home()), PATH=store.tool_path(),
                CLAUDE_CODE_PROMPT_CACHE_TTL=env.get("CLAUDE_CODE_PROMPT_CACHE_TTL", "1h"))   # turns come minutes apart: 5 min would re-write it all
     for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "TTP2_TT_KEY"):
         env.pop(k, None)          # not a parent Claude session's identity, and never the TT key: agents get the bridge's token
