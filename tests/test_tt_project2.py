@@ -735,6 +735,28 @@ def test_working_state_continues_but_not_forever(home):
     assert any(e["kind"] == "stream_spinning" for e in store.rows(store.pdir("p") / "events.jsonl"))
 
 
+def test_a_wait_is_spinning_when_it_stands_long_or_keeps_waking_fast(home, monkeypatch):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    clock, cfg, meta = [1e9], store.project("p"), {"engine": "claude"}
+    monkeypatch.setattr(store, "now", lambda: clock[0])
+    alarms = lambda: sum(e["kind"] == "stream_spinning" for e in store.rows(store.pdir("p") / "events.jsonl"))
+
+    def turns(why, n, gap_h):
+        for _ in range(n):
+            with store.agent("p", "s") as a:
+                a["wait"] = {"cmd": None, "note": "x"}
+                daemon.after_ok("p", cfg, a, {"result": f"STATE: waiting - {why}", "session": None}, meta)
+            clock[0] += gap_h * 3600
+    turns("CI on PR 5", 7, 1)                                       # a sound hourly wait, set again: 6 h, quiet
+    assert alarms() == 0
+    turns("CI on PR 5", 4, 1)                                       # still the same wait after 8 h: told once
+    assert alarms() == 1
+    turns("route to f202", 1, 2)
+    turns("route to f202", 6, 0.1)                                  # later woken 4 times in under an hour, no progress: told once
+    assert alarms() == 2
+
+
 # ---------------------------------------------------------------- pieces
 
 def test_state_line_parsing():

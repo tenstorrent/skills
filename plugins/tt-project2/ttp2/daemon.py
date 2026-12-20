@@ -251,11 +251,9 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     found = STATE_RE.findall(result)
     state, why = (found[-1][0].lower(), found[-1][1].strip()) if found else ("", "")
     same = bool(state) and (state, why) == (a.get("state"), a.get("state_text"))
-    a.update(state=state, state_text=why)
-    a["same_state"] = a.get("same_state", 0) + 1 if same else 0
+    a.update(state=state, state_text=why, same_state=a.get("same_state", 0) + 1 if same else 0, dangling=a.get("dangling", 0) * (state == "waiting"),
+             same_since=same and a.get("same_since") or store.now(), same_at=(a.get("same_at", []) if same else [])[-3:] + [store.now()])
     tail = result[-1800:]
-    if state != "waiting":
-        a["dangling"] = 0
     if state == "working":
         a["continues"] = a.get("continues", 0) + 1
         if a["continues"] >= setting(cfg, "auto_continue_max"):
@@ -282,8 +280,10 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
                 mins = setting(cfg, "dangling_wait_min") * 2 ** (n - 1)
                 a["wait"] = {"cmd": None, "every": 60, "next": 0, "deadline": store.now() + mins * 60, "note":
                              "you ended a turn waiting with nothing set to wake you (ttp2 wait); check and go on"}
-        if a["same_state"] == 3:
-            store.event(name, "stream_spinning", f"{who} has reported the same wait 4 turns in a row: {why}\n"
+        n, hours = a["same_state"] + 1, (store.now() - a["same_since"]) / 3600  # alarm once per wait: stood 8 h, or 4 wakes in 1 h
+        if (hours >= 8 or len(a["same_at"]) == 4 and store.now() - a["same_at"][0] < 3600) and a.get("spun") != a["same_since"]:
+            a["spun"] = a["same_since"]
+            store.event(name, "stream_spinning", f"{who} has reported the same wait {n} turns in a row over {hours:.1f} h: {why}\n"
                         f"Check that the thing it waits for can still happen.", who=who)
     elif state == "done":
         a.update(status="done", wait=None)
