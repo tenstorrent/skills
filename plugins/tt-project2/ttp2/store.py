@@ -119,20 +119,22 @@ def tool_path(ours: bool = True) -> str:
                                                        if d and not d.startswith(str(home() / "lib") + os.sep)])
 
 
-LIMITS = {"tasks": 512, "memory": "8%"}       # a turn and all it starts, or one kept job: a runaway takes only itself
+LIMITS, COORD = {"tasks": 512, "memory": "8%"}, {"tasks": 4096, "memory": "40%", "coord": True}   # a turn and all it starts: a runaway takes only itself
 
 
-def scoped(argv: list, words: tuple, tasks: int, memory: str) -> tuple[list, str]:
-    """argv in its own systemd scope in ttp2.slice: capped, first for the OOM killer, ended as one (scope_end); its pid is argv's."""
-    unit = re.sub(r"[^A-Za-z0-9_.-]", "_", "-".join(map(str, ("ttp2",) + words)))
+def scoped(argv: list, words: tuple, tasks: int, memory: str, coord: bool = False) -> tuple[list, str]:
+    """argv in its own scope, ended as one, pid kept: in ttp2.slice, capped, OOM-killed first. A coordinator's turn sits outside those caps and
+    is the last the box's OOM killer takes (the daemon at -1000 lets it go to -950); within its own cap a runaway it started still can be."""
+    unit = re.sub(r"[^A-Za-z0-9_.-]", "_", "-".join(map(str, (f"ttp2{'coord' * coord}",) + words)))
+    pre = ["/bin/sh", "-c", f'echo {-950 if coord else 500} 2>/dev/null >/proc/self/oom_score_adj; exec "$0" "$@"']
     if not (shutil.which("systemd-run") and os.path.exists(f"/run/user/{os.getuid()}/bus")):
-        return argv, unit
-    return ["systemd-run", "--user", "--scope", "-q", "--collect", f"--unit={unit}", "--slice=ttp2.slice", "-p", f"TasksMax={tasks}",
-            "-p", f"MemoryMax={memory}", "--"] + ["choom", "-n", "500", "--"] * bool(shutil.which("choom")) + argv, unit
+        return pre + argv, unit
+    return ["systemd-run", "--user", "--scope", "-q", "--collect", f"--unit={unit}", f"--slice={unit.split('-')[0]}.slice", "-p", f"TasksMax={tasks}",
+            "-p", f"MemoryMax={memory}", "--"] + pre + argv, unit
 
 
 def scope_dir(unit: str) -> Path:
-    return Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/ttp2.slice/{unit}.scope")
+    return Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/{unit.split('-')[0]}.slice/{unit}.scope")
 
 
 def scope_end(unit: str | None) -> list[str]:

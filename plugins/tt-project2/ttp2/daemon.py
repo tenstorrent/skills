@@ -121,7 +121,7 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         if role == "coordinator":
             a["cursor"] = max([a.get("cursor", 0)] + [m["event"] for m in messages if m.get("event")])
         a.update(status="running", turn=tid)
-    argv, meta["unit"] = store.scoped(["/bin/sh", "-c", line], (name, tid), **setting(cfg, "turn_limits"))
+    argv, meta["unit"] = store.scoped(["/bin/sh", "-c", line], (name, tid), **(store.COORD if role == "coordinator" else setting(cfg, "turn_limits")))
     try:
         proc = subprocess.Popen(argv, cwd=cwd if os.path.isdir(cwd) else cfg["root"], env=env, stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as e:
@@ -162,7 +162,7 @@ def procs() -> str:
             names.update([(p / "comm").read_text().strip()] * (p.stat().st_uid == os.getuid()))
     sl = ""
     with contextlib.suppress(OSError):                 # the turns' own cap, which forking may have hit
-        sl = " ttp2.slice holds {} of {} tasks.".format(*((store.scope_dir("-").parent / f"pids.{x}").read_text().strip() for x in ("current", "max")))
+        sl = " ttp2.slice holds {} of {} tasks.".format(*((store.scope_dir("ttp2-").parent / f"pids.{x}").read_text().strip() for x in ("current", "max")))
     return f"{sum(names.values())} processes run under this user, most: " + ", ".join(f"{k} {v}" for k, v in names.most_common(5)) + "." + sl
 
 
@@ -692,6 +692,7 @@ def run() -> None:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         raise SystemExit("ttp2: a daemon is already running on this machine")
+    subprocess.run(["sh", "-c", f"sudo -n choom -n -1000 -p {os.getpid()}"], capture_output=True, stdin=subprocess.DEVNULL)   # it mends the rest
     came_back((d := store.read_json(home / "daemon.json", {}) or {}).get("beat"))
     d.update(pid=os.getpid(), started=store.now(), beat=store.now(), lib=str(store.LIB), **bridge.start(d))
     store.write_json(home / "daemon.json", d)

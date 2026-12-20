@@ -530,7 +530,9 @@ def test_a_turn_runs_capped_and_what_it_started_ends_with_it_unless_kept(home):
     run_cli("say", "p", f"x\nRUN: cat /proc/self/cgroup /proc/self/oom_score_adj > {cg}\nRUN: sleep 987.123 > /dev/null 2>&1 &\n"
             f"RUN: cd {home} && ttp2 keep 'sleep 987.124'\nRUN: bash -c 'exec -a \"ssh: m [mux]\" sleep 987.126' > /dev/null 2>&1 &")
     spin(lambda: agent("coordinator")["turns"] == 1)
-    assert "/ttp2.slice/ttp2-p-" in cg.read_text() and cg.read_text().split()[-1] == "500"   # capped, first for the OOM killer
+    assert "/ttp2coord.slice/ttp2coord-p-" in cg.read_text()     # a coordinator: outside the streams' caps, so it can mend things
+    own = open("/proc/self/oom_score_adj").read().strip()     # -1000 in the daemon, when sudo let it lower itself
+    assert cg.read_text().split()[-1] == ("-950" if own == "-1000" else own)   # then the box's OOM killer takes a coordinator last
     spin(lambda: not procs_named("sleep", "987.123"), seconds=5)     # a leftover ends with its turn
     kept = procs_named("sleep", "987.124")
     assert kept, "a kept job outlives its turn"
@@ -548,9 +550,12 @@ def test_a_turn_whose_processes_reach_the_cap_is_stopped_whole(home, monkeypatch
     cfg = store.project("p")
     cfg["turn_limits"] = {"tasks": 32}
     store.write_json(store.pdir("p") / "project.json", cfg)
-    run_cli("say", "p", "x\nRUN: bash -c 'while :; do sleep 987.125 & done'")     # a fork bomb, as a runaway is
-    spin(lambda: agent("coordinator")["turns"] == 1, seconds=30)
-    assert "cap" in sorted(daemon.turn_dir("p").glob("*.json"))[-1].read_text()
+    cg = store.home() / "cg"
+    run_cli("stream", "new", "s", f"x\nRUN: cat /proc/self/cgroup /proc/self/oom_score_adj > {cg}\n"
+            "RUN: bash -c 'while :; do sleep 987.125 & done'", who="coordinator")     # a fork bomb, as a runaway is
+    spin(lambda: agent("s").get("turns") == 1, seconds=30)
+    assert "/ttp2.slice/ttp2-p-" in cg.read_text() and cg.read_text().split()[-1] == "500"   # a stream: capped, first for the OOM killer
+    assert "cap" in next(t for t in daemon.turn_dir("p").glob("*-s.json")).read_text()
     assert not procs_named("sleep", "987.125")
 
 

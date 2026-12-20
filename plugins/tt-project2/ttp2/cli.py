@@ -597,7 +597,8 @@ def cmd_daemon(a):
             open(unit, "w").write(f"[Unit]\nDescription=tt-project2 daemon\nStartLimitIntervalSec=0\n\n[Service]\nExecStart={exe} daemon run\n"
                                   f"Environment=PATH={path}\nRestart=always\nRestartSec=5\nKillMode=mixed\nOOMPolicy=continue\n"
                                   "TasksMax=4096\nMemoryMax=40%\n\n[Install]\nWantedBy=default.target\n")
-            open(os.path.join(os.path.dirname(unit), "ttp2.slice"), "w").write("[Slice]\nTasksMax=8192\nMemoryMax=50%\n")   # all turns: one cap
+            [open(os.path.join(os.path.dirname(unit), f"{sl}.slice"), "w").write("[Slice]\nTasksMax=8192\nMemoryMax=50%\n")
+             for sl in ("ttp2", "ttp2coord")]           # streams together, coordinators together: streams at their caps leave coordinators room
             subprocess.call(["systemctl", "--user", "daemon-reload"])
             r = subprocess.call(["systemctl", "--user", "enable", "--now", "ttp2.service"])
             me, sh = pwd.getpwuid(os.getuid()).pw_name, str(store.LIB / "ttp2" / "watchdog.sh")   # root's timer, outside the user's manager
