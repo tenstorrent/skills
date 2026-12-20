@@ -28,11 +28,12 @@ def holds() -> dict:
 
 
 def real(tool: str) -> str | None:
-    """The tool further down PATH than every ttp2 shim: another install's shim would call ours back, without end."""
+    """The first tool on PATH after the last ttp2 shim: one before it (a project's wrapper, another install's shim) calls ours back, without end."""
+    found = None
     for d in os.environ.get("PATH", "").split(os.pathsep):
-        if d and os.access(exe := os.path.join(d, tool), os.X_OK) and not os.path.exists(os.path.dirname(os.path.realpath(exe)) + "/../ttp2/hold.py"):
-            return exe
-    return None
+        if d and os.access(exe := os.path.join(d, tool), os.X_OK):
+            found = None if os.path.exists(os.path.dirname(os.path.realpath(exe)) + "/../ttp2/hold.py") else found or exe
+    return found
 
 
 def _host(word: str) -> str:
@@ -48,16 +49,14 @@ def targets(tool: str, argv: list[str]) -> list[str]:
         a = argv[i]
         if not a.startswith("-") or len(a) == 1:
             out.append(_host(a))                  # the destination; what follows is the remote command
-            ssh = real("ssh")
-            cfg = subprocess.run([ssh, "-G", *argv[:i + 1]], capture_output=True, text=True).stdout if ssh else ""
+            cfg = subprocess.run([ssh, "-G", *argv[:i + 1]], capture_output=True, text=True).stdout if (ssh := real("ssh")) else ""
             for line in cfg.splitlines():         # what the user's ssh config turns the name into
                 key, _, val = line.partition(" ")
                 if key in ("hostname", "proxyjump") and val != "none":
                     out += [_host(h) for h in val.split(",")]
             break
         if a[1] in SSH_VALUE:
-            val = a[2:] or (argv[i + 1] if i + 1 < len(argv) else "")
-            i += 0 if a[2:] else 1
+            val, i = a[2:] or (argv[i + 1] if i + 1 < len(argv) else ""), i + (0 if a[2:] else 1)
             jump = re.match(r"(?i)proxyjump[=\s]+(.*)", val) if a[1] == "o" else None
             if a[1] == "J" or jump:
                 out += [_host(h) for h in (jump.group(1) if jump else val).split(",")]
@@ -76,8 +75,9 @@ def refusal(tool: str, argv: list[str]) -> str:
 
 
 def main(tool: str) -> None:
-    argv = sys.argv[1:]
-    if no := refusal(tool, argv):
+    argv, depth = sys.argv[1:], int(os.environ.get("TTP2_SHIM_DEPTH") or 0) + 1
+    os.environ["TTP2_SHIM_DEPTH"] = str(depth)        # a wrapper that runs our shim again by name is stopped, not run without end
+    if no := f"ttp2: {tool} came back through a wrapper {depth} times; stopped" if depth > 8 else refusal(tool, argv):
         sys.exit(no)
     if not (exe := real(tool)):
         sys.exit(f"ttp2: {tool} is not installed on this machine")

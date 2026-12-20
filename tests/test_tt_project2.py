@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
 """Fast tests for tt-project2. No model is called: tests/tt_project2_fake/claude stands in for the CLI."""
+import contextlib
 import http.server
 import json
 import os
@@ -1185,7 +1186,7 @@ def test_held_machine_is_refused_without_a_model(home):
     (tools / "ssh").write_text('#!/bin/sh\nif [ "$1" != -G ]; then echo "REAL $*"; exit; fi\n'
                                'case "$*" in *alias*) echo "hostname box-7.lab";; *) echo "hostname x";; esac\n')
     (tools / "ssh").chmod(0o755)
-    env = {**os.environ, "PATH": f"{LIB / 'bin'}{os.pathsep}{tools}{os.pathsep}{os.environ['PATH']}"}
+    env = {**os.environ, "PATH": os.pathsep.join(map(str, (LIB / "bin", tools, "/usr/bin", "/bin")))}   # no other ttp2 bin after
 
     def ssh(*argv):
         return subprocess.run(["ssh", *argv], env=env, capture_output=True, text=True)
@@ -1207,6 +1208,33 @@ def test_a_shim_never_calls_another_installs_shim(home, monkeypatch):
         (d / "ssh").chmod(0o755)
     monkeypatch.setenv("PATH", os.pathsep.join(map(str, (LIB / "bin", other / "bin", tools))))
     assert hold.real("ssh") == str(tools / "ssh")                # it would call ours back: a process chain without end
+
+
+def test_a_projects_own_ssh_wrapper_before_our_shim_does_not_loop_through_the_guard(home):
+    new_project(home)
+    assert run_cli("hold", "add", "other-box", "--why", "lent", who="coordinator").returncode == 0   # so the guard looks up -G
+    (wrap := home / "wrap").mkdir()                               # a project's ssh: runs the next ssh on PATH after its own folder
+    (wrap / "ssh").write_text('#!/bin/sh\nme=$(dirname "$0"); past=; IFS=:\n'
+                              'for d in $PATH; do [ -n "$past" ] && [ -x "$d/ssh" ] && exec "$d/ssh" "$@"; [ "$d" = "$me" ] && past=1; done\n')
+    (tools := home / "tools").mkdir()
+    (tools / "ssh").write_text('#!/bin/sh\n[ "$1" = -G ] && { echo "hostname far.example"; exit 0; }\necho "REAL $*"\n')
+    for d in (wrap, tools):
+        (d / "ssh").chmod(0o755)
+    (back := home / "back").mkdir()                               # one after our shim that runs the first ssh on PATH but itself
+    (back / "ssh").write_text('#!/bin/sh\nIFS=:\nfor d in $PATH; do [ "$d/ssh" != "$0" ] && [ -x "$d/ssh" ] && exec "$d/ssh" "$@"; done\n')
+    (back / "ssh").chmod(0o755)
+
+    def run(first, *path):
+        env = {**os.environ, "PATH": os.pathsep.join(map(str, (*path, "/usr/bin", "/bin")))}
+        p = subprocess.Popen([str(first), "box1", "true"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             start_new_session=True)
+        try:
+            return p.communicate(timeout=20)
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)                  # a loop is a growing process chain: end all of it
+    assert run(wrap / "ssh", wrap, LIB / "bin", tools)[0].strip() == "REAL box1 true"
+    assert "came back" in run(LIB / "bin" / "ssh", LIB / "bin", back, tools)[1]   # such a loop is stopped, not run without end
 
 
 def test_listener_on_another_machine_outlives_a_dropped_connection(home, monkeypatch):
