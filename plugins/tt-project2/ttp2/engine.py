@@ -57,22 +57,15 @@ def argv_for(agent: dict, max_usd: float, model_cfg: dict | None = None) -> list
     engine, model, effort = agent["engine"], agent.get("model") or "", agent.get("effort") or ""
     sid, resumed = agent["session"], bool(agent.get("started"))
     if engine == "codex":
-        cmd = [shutil.which("codex") or "codex", "exec", *(["resume", sid] if resumed else []),
-               "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]
-        if model:
-            cmd += ["-m", model]
-        if effort:
-            cmd += ["-c", f'model_reasoning_effort="{effort}"']
-        return cmd + ["-"]
-    cmd = [shutil.which("claude") or "claude", "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
-           "--append-system-prompt", system_prompt(agent["role"]), "--max-budget-usd", f"{max(0.5, max_usd):.2f}"]
-    cmd += ["--model", model] if model else []
-    cmd += ["--effort", effort] if effort and engine == "claude" else []
+        return [shutil.which("codex") or "codex", "exec", *(["resume", sid] if resumed else []), "--json", "--skip-git-repo-check",
+                "--dangerously-bypass-approvals-and-sandbox", *(["-m", model] if model else []),
+                *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []), "-"]
     # Questions go to chat with a default and a 30 minute clock (ttp2 ask): a dialog would block for good.
     blocked = ["AskUserQuestion"] + (["WebFetch", "WebSearch"] if engine == "tt" else [])
-    cmd += ["--disallowedTools", *blocked]
-    cmd += ["--resume", sid] if resumed else ["--session-id", sid]
-    return cmd
+    return [shutil.which("claude") or "claude", "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
+            "--append-system-prompt", system_prompt(agent["role"]), "--max-budget-usd", f"{max(0.5, max_usd):.2f}",
+            *(["--model", model] if model else []), *(["--effort", effort] if effort and engine == "claude" else []),
+            "--disallowedTools", *blocked, *(["--resume", sid] if resumed else ["--session-id", sid])]
 
 
 def shell_line(argv: list[str], prompt: Path, out: Path, err: Path, exit_file: Path) -> str:
@@ -82,8 +75,8 @@ def shell_line(argv: list[str], prompt: Path, out: Path, err: Path, exit_file: P
 
 
 def first_prompt(agent: dict, body: str) -> str:
-    """Rules reach a session once, at its start: Codex has no system-prompt flag, so they ride on top of its first message,
-    and a resumed Claude session keeps its first --append-system-prompt. A session begun under older rules is told to read."""
+    """Rules reach a session once, at its start: Codex has no system-prompt flag, so they ride on its first message, and a resumed
+    Claude session keeps its first --append-system-prompt. A session begun under older rules is told to read."""
     old, agent["rules"] = agent.get("rules"), hashlib.sha1(rules(agent["role"]).read_bytes()).hexdigest()[:12]
     if not agent.get("started"):
         return f"{system_prompt(agent['role'])}\n\n---\n\n{body}" if agent["engine"] == "codex" else body
@@ -97,11 +90,7 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
     r = {"ok": False, "result": "", "session": "", "usd": 0.0, "in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "calls": 0,
          "error": "", "no_session": False, "billed": False, "limit": False}   # billed: the CLI printed its result; limit: it hit its own
     if engine == "codex":
-        for line in out_text.splitlines():
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
+        for ev in store.jsonl(out_text.splitlines()):
             t = ev.get("type", "")
             if t == "thread.started":
                 r["session"] = ev.get("thread_id", "")
@@ -120,12 +109,7 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
             doc = json.loads(out_text)
             docs = doc if isinstance(doc, list) else [doc]
         except ValueError:
-            docs = []
-            for line in out_text.splitlines():
-                try:
-                    docs.append(json.loads(line))
-                except ValueError:
-                    continue
+            docs = store.jsonl(out_text.splitlines())
         if res := next((d for d in reversed(docs) if isinstance(d, dict) and d.get("type") == "result"), None):
             u = res.get("usage") or {}
             r.update(result=res.get("result") or "", session=res.get("session_id", ""),

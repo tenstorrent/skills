@@ -91,19 +91,29 @@ def _last_id(path) -> int:
         return 0
 
 
-def rows(path) -> list[dict]:
+def jsonl(lines) -> list[dict]:
     out = []
-    with contextlib.suppress(OSError), open(path) as f:
-        for line in f:
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                continue      # a torn last line: the writer finishes it
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue      # a torn last line: the writer finishes it
     return out
+
+
+def rows(path) -> list[dict]:
+    with contextlib.suppress(OSError), open(path) as f:
+        return jsonl(f)
+    return []
 
 
 def projects() -> dict:
     return read_json(home() / "projects.json", {}) or {}
+
+
+def local() -> list[str]:
+    """Projects that live on this machine."""
+    return [n for n in projects() if (pdir(n) / "project.json").exists()]
 
 
 def pdir(name: str) -> Path:
@@ -149,10 +159,9 @@ def clock(ts: float | None = None, fmt: str = "%m-%d %H:%M") -> str:
     """A time for people: in the user's time zone (`tz` in budget.json), not the machine's."""
     import datetime
     import zoneinfo
-    name = (read_json(home() / "budget.json", {}) or {}).get("tz") or "America/Los_Angeles"
     zone = None
     with contextlib.suppress(Exception):
-        zone = zoneinfo.ZoneInfo(name)
+        zone = zoneinfo.ZoneInfo((read_json(home() / "budget.json", {}) or {}).get("tz") or "America/Los_Angeles")
     return datetime.datetime.fromtimestamp(now() if ts is None else ts, zone).strftime(fmt)
 
 
@@ -162,10 +171,5 @@ def usd(x: float) -> str:
 
 def fmt_age(seconds: float) -> str:
     seconds = max(0, int(seconds))
-    if seconds < 90:
-        return f"{seconds}s"
-    if seconds < 5400:
-        return f"{seconds // 60}m"
-    if seconds < 172800:
-        return f"{seconds / 3600:.1f}h"
-    return f"{seconds // 86400}d"
+    return (f"{seconds}s" if seconds < 90 else f"{seconds // 60}m" if seconds < 5400 else f"{seconds / 3600:.1f}h" if seconds < 172800
+            else f"{seconds // 86400}d")

@@ -40,6 +40,7 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
     """argv with the mark on every text, files read into the call, and stdin if the call needs it."""
     out, stdin, i, has_text = [], None, 0, False
     TEXT, FILES = text_options(*(argv + ["", ""])[:2])
+    opts = {**{k: (v, marked) for k, v in TEXT.items()}, **{k: (v, lambda p: marked(_read(p))) for k, v in FILES.items()}}
     posts, is_api, mine = bool(TEXT), argv[:1] == ["api"], bool(os.environ.get("TTP2_USER_OK"))
     if not mine and (argv[:2] in (["pr", "ready"], ["pr", "merge"]) and "--undo" not in argv or any(
             argv[0] == "pr" and re.match(r"--(add-)?reviewer|-r$", a) or is_api and "requested_reviewers" in a
@@ -52,14 +53,8 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
         a = argv[i]
         key, eq, val = a.partition("=")
         nxt = argv[i + 1] if i + 1 < len(argv) else None
-        if posts and a in TEXT and nxt is not None:
-            out += [TEXT[a], marked(nxt)]; has_text = True; i += 2
-        elif posts and eq and key in TEXT and key.startswith("--"):
-            out += [TEXT[key], marked(val)]; has_text = True; i += 1
-        elif posts and a in FILES and nxt is not None:
-            out += [FILES[a], marked(_read(nxt))]; has_text = True; i += 2
-        elif posts and eq and key in FILES and key.startswith("--"):
-            out += [FILES[key], marked(_read(val))]; has_text = True; i += 1
+        if posts and key in opts and (eq and key.startswith("--") or not eq and nxt is not None):
+            out += [opts[key][0], opts[key][1](val if eq else nxt)]; has_text = True; i += 1 + (not eq)
         elif is_api and a in ("-f", "-F", "--field", "--raw-field") and nxt is not None and nxt.startswith("body="):
             val = nxt[5:]
             if a in ("-F", "--field") and val.startswith("@"):
@@ -71,8 +66,7 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
         else:
             out.append(a); i += 1
     if tuple(argv[:2]) in NEEDS_TEXT and not has_text and "--web" not in argv:
-        sys.exit(f"ttp2 gh: give the text with --body (the mark {MARK} is added for you); "
-                 "--fill and the editor are not used by agents")
+        sys.exit(f"ttp2 gh: give the text with --body (the mark {MARK} is added for you); --fill and the editor are not used by agents")
     if argv[:2] == ["pr", "create"] and not mine and not {"--draft", "-d"} & set(out):
         out.insert(2, "--draft")
     whole = " ".join(out) + (stdin or "")

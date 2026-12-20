@@ -74,11 +74,9 @@ def cmd_new(a):
         reg[name] = {"root": root}
         store.write_json(store.home() / "projects.json", reg)
     d = store.pdir(name)
-    store.write_json(d / "project.json", {"name": name, "root": root, "created": store.now(), "links": {},
-                                          **({"self": True} if a.self_ else {})})
-    charter = (store.LIB / "prompts" / "CHARTER.template.md").read_text().replace("{name}", name).replace(
-        "{goal}", a.goal or "(the user has not said yet: ask in chat)")
-    (d / "CHARTER.md").write_text(charter)
+    store.write_json(d / "project.json", {"name": name, "root": root, "created": store.now(), "links": {}, **({"self": True} if a.self_ else {})})
+    (d / "CHARTER.md").write_text((store.LIB / "prompts" / "CHARTER.template.md").read_text().replace("{name}", name).replace(
+        "{goal}", a.goal or "(the user has not said yet: ask in chat)"))
     spec = route.load()["roles"]["coordinator"]
     store.write_json(store.agent_path(name, "coordinator"), {
         "name": "coordinator", "role": "coordinator", **spec, "cwd": root, "session": engine.new_session(),
@@ -156,8 +154,7 @@ def cmd_note(a):
     if a.project == ENV_PROJECT or not (store.pdir(a.project) / "project.json").exists():
         die(f"no other project {a.project!r} on this machine (ttp2 ls). For one that runs elsewhere, write it in "
             "chat as \"For <name>: ...\" and the user's side passes it on.")
-    store.event(a.project, "note", f"{text_arg(a.words)}\n(answer with: ttp2 note {ENV_PROJECT} \"...\")",
-                sender=f"{ENV_PROJECT}/{WHO}")
+    store.event(a.project, "note", f"{text_arg(a.words)}\n(answer with: ttp2 note {ENV_PROJECT} \"...\")", sender=f"{ENV_PROJECT}/{WHO}")
     print(f"left for {a.project}'s coordinator; its answer comes to your coordinator as a note")
 
 
@@ -202,8 +199,7 @@ def cmd_listen(a):
     after = a.after if a.after is not None else int(store.read_json(cur_p, 0) or 0)
     beat = (store.read_json(store.home() / "daemon.json", {}) or {}).get("beat", 0)
     if store.now() - beat > 300:
-        print(f"ttp2: warning: the daemon on {store.host()} last ran {store.fmt_age(store.now() - beat)} ago "
-              "(ttp2 status)", file=sys.stderr)
+        print(f"ttp2: warning: the daemon on {store.host()} last ran {store.fmt_age(store.now() - beat)} ago (ttp2 status)", file=sys.stderr)
     t0 = store.now()
     while True:
         new = [r for r in store.rows(store.pdir(name) / "chat.jsonl") if r["id"] > after and r["from"] != "user"]
@@ -228,6 +224,8 @@ def cmd_chatlog(a):
 # ---------------------------------------------------------------- streams
 
 def cmd_stream(a):
+    if WHO and not a.ordered and "fable" in (a.model or a.op == "new" and not a.engine and route.pick(a.klass)[0]["model"] or "").lower():
+        die("a stream runs on Fable only on the user's order: give it with --ordered \"<the user's words, chat #>\"")
     name = resolve(a.project)
     cfg = store.project(name)
     sender = WHO or "user"
@@ -255,17 +253,15 @@ def cmd_stream(a):
         store.write_json(store.agent_path(name, a.name), {
             "name": a.name, "role": "stream", "goal": text_arg(a.goal), "kind": a.kind, **spec,
             "cwd": cwd, "session": engine.new_session(), "started": False, "status": "idle", "created": store.now(),
-            "inbox": [{"ts": store.now(), "from": sender, "text": "Begin."}], "turns": 0, "usd": 0, "prs": {}})
+            "inbox": [{"ts": store.now(), "from": sender, "text": "Begin."}], "turns": 0, "usd": 0, "prs": {}, "ordered": a.ordered})
         print(f"stream {a.name} started on {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why}), in {cwd}")
     elif a.op == "tell":
         daemon.deliver(name, a.name, text_arg(a.goal), sender=sender)
         print(f"queued for {a.name}. " + (daemon.busy(name, a.name) or "It reads it at the start of its next turn."))
     elif a.op == "log":
-        metas = sorted((m for p in daemon.turn_dir(name).glob(f"*-{a.name}.json") if (m := store.read_json(p))),
-                       key=lambda m: m["started"])
+        metas = sorted((m for p in daemon.turn_dir(name).glob(f"*-{a.name}.json") if (m := store.read_json(p))), key=lambda m: m["started"])
         for m in metas[-a.n:]:
-            print(f"--- {store.clock(m['started'])} {m['status']} "
-                  f"${m.get('usd', 0):.2f} {m.get('error') or ''}\n{m.get('result', '')}\n")
+            print(f"--- {store.clock(m['started'])} {m['status']} ${m.get('usd', 0):.2f} {m.get('error') or ''}\n{m.get('result', '')}\n")
     elif a.op in ("stop", "resume"):
         with store.agent(name, a.name) as ag:
             if a.op == "stop":
@@ -278,7 +274,7 @@ def cmd_stream(a):
         print(f"{a.name}: {a.op} done")
     elif a.op == "set":
         with store.agent(name, a.name) as ag:
-            ag.update({k: getattr(a, k) for k in ("engine", "model", "effort") if getattr(a, k)})
+            ag.update({k: getattr(a, k) for k in ("engine", "model", "effort", "ordered") if getattr(a, k)})
             if a.engine or a.model:          # another model cannot continue this one's session
                 ag.update(session=engine.new_session(), started=False)
                 ag["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "text":
@@ -295,8 +291,7 @@ def cmd_wait(a):
     if not minutes or minutes > 24 * 60:
         die("give --minutes (at most 1440). With --cmd it is the time limit, default 60")
     with store.agent(name, WHO) as ag:
-        ag["wait"] = {"cmd": a.cmd, "every": max(30, a.every), "next": 0, "deadline": store.now() + minutes * 60,
-                      "note": a.note}
+        ag["wait"] = {"cmd": a.cmd, "every": max(30, a.every), "next": 0, "deadline": store.now() + minutes * 60, "note": a.note}
     print(f"set. End your turn now with 'STATE: waiting - {a.note}'. You are woken "
           + (f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min."
              if a.cmd else f"in {minutes:g} min."))
@@ -334,8 +329,7 @@ def cmd_item(a):
     name = resolve(a.project)
     path = store.pdir(name) / "items.jsonl"
     if a.op == "add":
-        r = store.append(path, {"ts": store.now(), "op": "add", "text": text_arg(a.words), "who": a.who or WHO or "user"})
-        print(f"item #{r['id']} added")
+        print(f"item #{store.append(path, {'ts': store.now(), 'op': 'add', 'text': text_arg(a.words), 'who': a.who or WHO or 'user'})['id']} added")
     elif a.op in ("done", "drop"):
         its = report.items(name)
         iid = int(a.words[0]) if a.words and a.words[0].isdigit() else die("which item? give its number")
@@ -356,8 +350,7 @@ def cmd_item(a):
 # ---------------------------------------------------------------- status, money, models
 
 def cmd_status(a):
-    names = [a.project] if a.project else ([ENV_PROJECT] if ENV_PROJECT else
-                                           [n for n in store.projects() if (store.pdir(n) / "project.json").exists()])
+    names = [a.project] if a.project else ([ENV_PROJECT] if ENV_PROJECT else store.local())
     for n in names:
         print(report.header(n, store.project(n)), "\n")
     d = store.read_json(store.home() / "daemon.json", {}) or {}
@@ -371,16 +364,17 @@ def cmd_report(a):
 
 
 def cmd_budget(a):
-    if a.op == "set":
-        print(budget.set_base(a.usd))
-    elif a.op == "raise":
-        print(budget.raise_cap(a.usd, a.hours, a.why))
+    if a.op == "share":
+        print(budget.set_share(*a.args))
+    elif a.op in ("set", "raise"):
+        print(budget.set_base(float(a.args[0])) if a.op == "set" else budget.raise_cap(float(a.args[0]), a.hours, a.why))
     else:
         print(budget.line())
         cfg = budget.load()
         print(f"base cap ${cfg['daily_usd']:.0f} a day on {store.host()}, day starts {cfg['day_start']} {cfg['tz']}; "
               f"benchmarks at most {cfg['share']['bench']:.0%}, harness self-work {cfg['share']['self']:.0%}; "
-              f"background work stops at {cfg['work_stop']:.0%} so the user's own messages still get answers")
+              f"background work stops at {cfg['work_stop']:.0%} so the user's own messages still get answers; project shares: "
+              + (", ".join(f"{k} {v:.0%}" for k, v in sorted(cfg["projects"].items())) or "none"))
 
 
 def cmd_route(a):
@@ -428,8 +422,7 @@ def cmd_hold(a):
 
 def cmd_lock(a):
     """Hold a named resource (a box, a device) while a command runs; others wait their turn."""
-    d = store.home() / "locks"
-    d.mkdir(parents=True, exist_ok=True)
+    (d := store.home() / "locks").mkdir(parents=True, exist_ok=True)
     with open(d / re.sub(r"[^A-Za-z0-9_.-]", "_", a.resource), "a+") as f:
         if not (a.command or a.probe):
             die("usage: ttp2 lock <resource> -- <command>   |   ttp2 lock --probe <resource>")
@@ -612,8 +605,7 @@ def forward_if_remote(argv: list[str]) -> None:
 
 
 def options_first(sub, argv: list[str]) -> list[str]:
-    """`ttp2 say p --ask 3 yes do it` and `ttp2 say p yes do it --ask 3` must both work, and a message
-    may start with a dash. argparse does neither, so options are moved ahead of the words."""
+    """`ttp2 say p --ask 3 yes do it` and `ttp2 say p yes do it --ask 3` must both work, and a message may start with a dash: options go first."""
     s = sub.choices.get(argv[0]) if argv else None
     if s is None or argv[0] in ("lock", "secret"):       # these pass the rest on as a command, untouched
         return argv
@@ -636,8 +628,7 @@ def options_first(sub, argv: list[str]) -> list[str]:
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not WHO and daemon.inside_turn():
-        die("this runs inside an agent's turn but without its identity (TTP2_WHO was removed). Refused: "
-            "the user's commands are the user's.")
+        die("this runs inside an agent's turn but without its identity (TTP2_WHO was removed). Refused: the user's commands are the user's.")
     forward_if_remote(argv)
     p = argparse.ArgumentParser(prog="ttp2", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -671,7 +662,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("goal", nargs="*"); s.add_argument("-p", "--project"); s.add_argument("--class", dest="klass", default="code")
     s.add_argument("--kind", default="work", choices=["work", "bench", "self"]); s.add_argument("--engine", choices=["claude", "codex", "tt"])
     s.add_argument("--model"); s.add_argument("--effort"); s.add_argument("--cwd"); s.add_argument("--worktree", action="store_true")
-    s.add_argument("--base"); s.add_argument("--branch"); s.add_argument("-n", type=int, default=3)
+    s.add_argument("--base"); s.add_argument("--branch"); s.add_argument("-n", type=int, default=3); s.add_argument("--ordered")
     s = add("wait", cmd_wait, "agent: be woken by a check or a timer instead of polling")
     s.add_argument("--note", required=True); s.add_argument("--cmd"); s.add_argument("--every", type=int, default=60)
     s.add_argument("--minutes", type=float)
@@ -686,7 +677,7 @@ def main(argv: list[str] | None = None) -> None:
     s = add("status", cmd_status, "what runs, money, asks"); s.add_argument("project", nargs="?")
     s = add("report", cmd_report, "spend, deliveries and waste"); s.add_argument("project", nargs="?"); s.add_argument("--days", type=float, default=1)
     s = add("budget", cmd_budget, "the spend cap: show, set, raise")
-    s.add_argument("op", nargs="?", default="show", choices=["show", "set", "raise"]); s.add_argument("usd", nargs="?", type=float)
+    s.add_argument("op", nargs="?", default="show", choices=["show", "set", "raise", "share"]); s.add_argument("args", nargs="*")
     s.add_argument("--hours", type=float, default=0); s.add_argument("--why", default="")
     s = add("route", cmd_route, "which model does which class of work"); s.add_argument("klass", nargs="?")
     s = add("bench", cmd_bench, "record a benchmark result for routing")
@@ -708,8 +699,8 @@ def main(argv: list[str] | None = None) -> None:
     s = add("daemon", cmd_daemon, "run, install"); s.add_argument("op", choices=["run", "install"])
     s = add("gh-spool", relay.cmd_spool, argparse.SUPPRESS); s.add_argument("op", choices=["pull", "put"])
     a = p.parse_args(options_first(sub, argv))
-    if a.cmd == "budget" and a.op in ("set", "raise") and (a.usd is None or (a.op == "raise" and not a.why)):
-        die("usage: ttp2 budget set <usd> | ttp2 budget raise <usd> --hours <n> --why <reason>")
+    if a.cmd == "budget" and a.op != "show" and (len(a.args) != 1 + (a.op == "share") or (a.op == "raise" and not a.why)):
+        die("usage: ttp2 budget set <usd> | raise <usd> --hours <n> --why <reason> | share <project> <fraction|off>")
     if a.cmd == "lock" and a.command[:1] == ["--"]:
         a.command = a.command[1:]
     a.fn(a)

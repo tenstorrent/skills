@@ -41,8 +41,10 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    asker after 30 minutes. Only an act that could seriously harm someone's interests waits; such a
    question is shown again in full once a day. The CLI's own question dialog is switched off,
    because a dialog cannot be unblocked afterwards.
-4. **There is always a cap.** One daily cap per machine, across all projects. A raise ends by
-   itself. Agents cannot change it. Every change is written to chat.
+4. **There is always a cap.** One daily cap per machine, across all projects. It counts every Claude Code
+   session on the machine (ttp2 turns, old-harness projects, the user's chats), priced from their logs,
+   or ttp2's own ledger when that is more. A raise ends by itself. Agents cannot change it, nor put a
+   stream on Fable without the user's order (`--ordered`). Every change is written to chat.
 5. **Quality without stages.** A stream runs only the tests that cover its change, the wider suite
    once before human review, and exactly one review just before the PR is reported ready. The PR stays draft: only the user takes it out of draft, asks for reviewers or merges (the gh shim refuses those from agents).
 6. **Measured routing.** A class of work goes to the cheapest model that a valid benchmark supports.
@@ -102,6 +104,7 @@ last report. A turn over its time limit is stopped and counted at an estimated c
 | Background work stops | at 90% of the cap, so the user's own messages still get answers |
 | Benchmarks | at most 10% of the cap |
 | Harness self-work | at most 5% |
+| One project | at most its share, if the user or the lead set one (`ttp2 budget share <project> 0.3`) |
 | One turn | at most $6 (coordinator), $30 (stream), and never more than what is left |
 | A raise | needs an amount, hours (24 at most) and a reason; ends by itself |
 | Spending fast | an hour above three times the even pace raises one alarm in chat |
@@ -113,14 +116,15 @@ from the user's by the process tree, not only by its environment), but not again
 sets out to edit the files; for that, run the daemon under another user. A turn that is killed leaves no bill; it is
 counted at the week's average cost per second for its model. Codex reports tokens, not dollars, so
 its turns count as $0 against the cap; so do turns on Tenstorrent-hosted models, which are not
-billed per token.
+billed per token. The all-in meter sees only this machine's Claude logs: codex sessions outside ttp2
+and chats on other machines are not in it.
 
 ## What was left out on purpose
 
 - Tasks, task kinds, a task database, review tasks, check stages, a landing queue.
 - A web app or dashboard. All talk is chat.
 - Prompts built from state files, hand-off documents between runs, memory files next to the session.
-- Per-project budget knobs, provider failover tables, effort pickers.
+- Provider failover tables, effort pickers.
 - A machine registry and a device queue. The charter lists machines; `ttp2 hold` keeps every
   project off a machine that is lent out or reserved (its `ssh`, `scp` and `rsync` refuse the held
   names; a name that is not listed passes, so hold every name); `ttp2 lock` serialises a shared
@@ -131,8 +135,8 @@ where that evidence is weighed, and where a rule that no longer earns its place 
 
 ## Moving a project from tt-project
 
-1. Install tt-project2 beside tt-project (they share nothing) and set its cap so both together stay
-   inside the user's limit.
+1. Install tt-project2 beside tt-project (they share nothing) and set its cap to the user's whole limit:
+   it counts the old projects' sessions too.
 2. Start the project anew with its goal and a short charter: the standing rules that still hold,
    the machines, the repositories. Do not import old tasks or memory files.
 3. Start its model-free watchers on the new side (`ttp2 watch add`) before the old project is

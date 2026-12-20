@@ -38,19 +38,16 @@ DEFAULTS = {
 
 def setting(cfg: dict, key: str):
     d, v = DEFAULTS[key], cfg.get(key)
-    if isinstance(d, dict):
-        return {**d, **(v if isinstance(v, dict) else {})}
-    return d if v is None else v
+    return {**d, **(v if isinstance(v, dict) else {})} if isinstance(d, dict) else d if v is None else v
 
 
 def log(msg: str) -> None:
-    line = f"{store.clock(fmt='%m-%d %H:%M:%S')} {msg}"
     with contextlib.suppress(OSError):
         p = store.home() / "daemon.log"
         if p.exists() and p.stat().st_size > 20_000_000:
             os.replace(p, f"{p}.1")
         with open(p, "a") as f:
-            f.write(line + "\n")
+            f.write(f"{store.clock(fmt='%m-%d %H:%M:%S')} {msg}\n")
 
 
 # ---------------------------------------------------------------- turns
@@ -67,16 +64,13 @@ _down: dict = {}      # turn id -> the daemon's last beat before it was down, fo
 
 def running_turns(name: str) -> list[dict]:
     """Turns in flight, from the agents that say they have one."""
-    metas = (store.read_json(turn_dir(name) / f"{a['turn']}.json") if a.get("turn") else None
-             for a in store.agents(name).values())
+    metas = (store.read_json(turn_dir(name) / f"{a['turn']}.json") if a.get("turn") else None for a in store.agents(name).values())
     return [m for m in metas if m and m.get("status") == "running"]
 
 
 def inside_turn() -> bool:
-    """Is this process a descendant of a running turn? Used to tell an agent from the user even when
-    the agent's own environment says otherwise."""
-    pids = {m.get("pid") for n in store.projects() if (store.pdir(n) / "project.json").exists()
-            for m in running_turns(n)} - {0, None}
+    """Is this process a descendant of a running turn? Tells an agent from the user even when its environment says otherwise."""
+    pids = {m.get("pid") for n in store.local() for m in running_turns(n)} - {0, None}
     pid = os.getpid()
     for _ in range(30):
         if not pids or pid <= 1:
@@ -95,7 +89,7 @@ def inside_turn() -> bool:
 
 
 def machine_turns() -> list[dict]:
-    return [m for n in store.projects() if (store.pdir(n) / "project.json").exists() for m in running_turns(n)]
+    return [m for n in store.local() for m in running_turns(n)]
 
 
 def tt_hold(cfg: dict, a: dict) -> str:
@@ -109,8 +103,7 @@ def tt_hold(cfg: dict, a: dict) -> str:
 
 
 def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: list, allow_usd: float) -> None:
-    """Record the turn, take its messages, then start it. In that order: a turn that runs is always
-    on record, and a message is only taken once its turn is."""
+    """Record the turn, take its messages, then start it: a turn that runs is always on record, a message taken only once its turn is."""
     with store.agent(name, who) as a:
         held = a["held"] = tt_hold(cfg, a)    # `ttp2 stream ls` says why it waits
     if held:
@@ -123,8 +116,7 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         prompt.write_text(engine.first_prompt(a, body))
         model_cfg = route.model_cfg(a["engine"], a.get("model"), role)
         max_usd = min(allow_usd, bud["turn_usd"][role])
-        line = engine.shell_line(engine.argv_for(a, max_usd, model_cfg), prompt, d / f"{tid}.out",
-                                 d / f"{tid}.err", d / f"{tid}.exit")
+        line = engine.shell_line(engine.argv_for(a, max_usd, model_cfg), prompt, d / f"{tid}.out", d / f"{tid}.err", d / f"{tid}.exit")
         cwd = a.get("cwd") or cfg["root"]
         meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(),
                 "status": "running", "engine": a["engine"], "model": a.get("model"), "effort": a.get("effort"),
@@ -191,9 +183,8 @@ def reap(name: str, cfg: dict) -> None:
 
 
 def turn_cost(bill: dict | None, sid: str, total: float) -> tuple[float, dict]:
-    """The Claude CLI prints what the whole session has cost so far, not what this turn cost. So a turn
-    costs the rise since the session's last bill, less the estimates already counted for turns that
-    printed no bill (the next bill includes them). Returns the turn's cost and the new bill state."""
+    """The Claude CLI prints the session's total so far. A turn costs the rise since the last bill, less the estimates already counted
+    for turns that printed none (the next bill includes them). Returns the turn's cost and the new bill state."""
     if not bill or bill.get("session") != sid:
         bill = {"total": 0.0, "est": 0.0}
     rise = total - bill["total"] if total >= bill["total"] else total      # a lower total: the count began again
@@ -239,8 +230,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
         f"${r['usd']:.2f}" + ("" if r["ok"] else f": {r['error'][:200]}"))
     with store.agent(name, who) as a:
         stopped = a["status"] == "stopped"
-        a.update(turn=None, last_end=store.now(), usd=round(a.get("usd", 0) + r["usd"], 4),
-                 turns=a.get("turns", 0) + 1, bill=bill)
+        a.update(turn=None, last_end=store.now(), usd=round(a.get("usd", 0) + r["usd"], 4), turns=a.get("turns", 0) + 1, bill=bill)
         if by_hand or quota:                  # nothing is counted against it; what it was told is read again
             a["inbox"][:0] = [m for m in meta.get("messages", []) if not m.get("event")]
             a.update(status="idle", started=a.get("started") or bool(meta.get("first") and (r["usd"] > 0 or r["session"])))
@@ -307,8 +297,7 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
 
 
 def after_limit(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
-    """The turn ran into its own spend or step limit. Real work was done and paid for, so it is not
-    retried blindly: someone decides whether going on is worth the money."""
+    """The turn hit its own spend or step limit. Real work was paid for, so it is not retried blindly: someone decides if going on is worth it."""
     who = a["name"]
     a.update(started=True, fails=0, last_result=(r["result"] or a.get("last_result", ""))[-6000:])
     text = f"{who}'s turn was stopped at its limit after ${r['usd']:.2f} ({r['error'][:100]})."
@@ -317,8 +306,7 @@ def after_limit(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
         a["status"] = "idle"
         if n <= 2:      # nobody above the coordinator can tell it to go on: wake it twice by itself, then wait
             a["not_before"] = store.now() + (600 if n == 1 else 3600)
-            store.event(name, "limit", text + " Go on from where you stopped, in smaller steps: give long "
-                        "reading and long work to a stream.")
+            store.event(name, "limit", text + " Go on from where you stopped, in smaller steps: give long reading and long work to a stream.")
         store.chat(name, "ttp2", "notice", text + (" It goes on by itself after a pause." if n <= 2 else
                                                    " It goes on at the next event, with its context intact."))
     else:
@@ -364,8 +352,7 @@ def asks_path(name: str):
 
 
 def open_asks(name: str, who: str | None = None) -> list[dict]:
-    return [q for q in store.read_json(asks_path(name), []) or []
-            if q["status"] == "open" and (who is None or q["who"] == who)]
+    return [q for q in store.read_json(asks_path(name), []) or [] if q["status"] == "open" and (who is None or q["who"] == who)]
 
 
 def deliver(name: str, who: str, text: str, sender: str = "ttp2") -> None:
@@ -494,8 +481,7 @@ def run_prs(name: str, cfg: dict) -> None:
 
 
 def run_watchers(name: str, cfg: dict) -> None:
-    """`ttp2 watch`: each stdout line is a finding (a JSON line gives "text", and "key" and "severity" if it
-    likes); a new one wakes the coordinator, the same one again only after a day. stderr goes to a file."""
+    """`ttp2 watch`: each output line is a finding (JSON gives "text", "key", "severity"); a new one wakes the coordinator; a repeat, after a day."""
     p = store.pdir(name) / "watchers.json"
     for wn, w in (store.read_json(p, {}) or {}).items():
         if store.now() < w["next"]:
@@ -531,8 +517,7 @@ def run_watchers(name: str, cfg: dict) -> None:
 
 def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
     events = [e for e in store.rows(store.pdir(name) / "events.jsonl") if e["id"] > a.get("cursor", 0)]
-    pending = events + [{"id": None, "kind": "message", "text": m["text"], "ts": m["ts"], "sender": m["from"]}
-                        for m in a.get("inbox", [])]
+    pending = events + [{"id": None, "kind": "message", "text": m["text"], "ts": m["ts"], "sender": m["from"]} for m in a.get("inbox", [])]
     fresh = any(e["kind"] == "user" and e["ts"] > a.get("last_end", 0) for e in pending)
     if not pending or (store.now() < a.get("not_before", 0) and not fresh):   # a new word from the user ends a pause
         return
@@ -540,7 +525,7 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
     if not urgent and store.now() - min(e["ts"] for e in pending) < setting(cfg, "debounce_s"):
         return
     kind = "user" if urgent else "work"
-    ok, why, usd = budget.allow(kind, engine=a["engine"])
+    ok, why, usd = budget.allow(kind, engine=a["engine"], project=name)
     if not ok:
         cap_notice(name, cfg, why, urgent)
         return
@@ -559,7 +544,7 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
         return
     kind = a.get("kind", "work")
     from_user = any(m.get("from") == "user" for m in a["inbox"])
-    ok, why, usd = budget.allow("user" if from_user else kind, engine=a["engine"])
+    ok, why, usd = budget.allow("user" if from_user else kind, engine=a["engine"], project=name)
     if not ok:
         cap_notice(name, cfg, why, from_user)
         return
@@ -599,7 +584,7 @@ def daily(name: str, cfg: dict) -> None:
     text = ("Daily self-review is due. Follow prompts/daily.md in the tt-project2 folder: "
             f"{store.LIB / 'prompts' / 'daily.md'}\n\n{report.full(name, days=1)}\n\n{report.full(name, days=7)}")
     if cfg.get("self"):       # the project that owns the harness's own source also reviews the harness
-        others = [n for n in store.projects() if n != name and (store.pdir(n) / "project.json").exists()]
+        others = [n for n in store.local() if n != name]
         notes = [f"{n}: {r['text']}" for n in others for r in store.rows(store.pdir(n) / "chat.jsonl")
                  if r["ts"] > store.now() - 86400 and "HARNESS:" in r["text"]]
         text += (f"\n\nYou also own the harness itself. Then follow {store.LIB / 'prompts' / 'daily-harness.md'}\n\n"
@@ -655,8 +640,7 @@ def step(name: str) -> None:
             elif a["role"] == "stream" and a.get("late") != m["id"] and any(store.now() - x["ts"] > 900 for x in a["inbox"]):
                 with store.agent(name, who) as b:     # once per turn
                     b["late"] = m["id"]
-                store.event(name, "stream_busy", f"{len(a['inbox'])} message(s) wait for {who}, the oldest over 15 min. "
-                            + busy(name, who), who=who)
+                store.event(name, "stream_busy", f"{len(a['inbox'])} message(s) wait for {who}, the oldest over 15 min. " + busy(name, who), who=who)
             continue
         (coordinator_turn if a["role"] == "coordinator" else stream_turn)(name, cfg, a)
 
@@ -667,8 +651,7 @@ def late(due: float) -> str:
 
 def came_back(beat) -> None:          # after a gap in the daemon's beat, every project's chat hears it once
     if beat and store.now() - beat > 600:
-        _down.update({m["id"]: beat for n in store.projects() if (store.pdir(n) / "project.json").exists()
-                      for m in running_turns(n) if gone(m)})
+        _down.update({m["id"]: beat for n in store.local() for m in running_turns(n) if gone(m)})
         budget._announce(f"The ttp2 daemon on {store.host()} was down from {store.clock(beat)} to {store.clock()}: asks and waits due then come late.")
 
 
@@ -689,9 +672,7 @@ def run() -> None:
     last_slow = 0.0
     while True:
         t0 = store.now()
-        for name in list(store.projects()):
-            if not (store.pdir(name) / "project.json").exists():
-                continue          # a project that lives on another machine
+        for name in store.local():
             try:
                 step(name)
             except SystemExit as e:

@@ -41,20 +41,15 @@ def upstream_key(tt: dict) -> str:
 
 
 def _text(content) -> str:
-    if isinstance(content, str):
-        return content
-    return "\n".join(b.get("text", "") if b["type"] == "text" else "[image left out: this model reads text only]"
-                     for b in content or [] if b.get("type") in ("text", "image"))
+    return content if isinstance(content, str) else "\n".join(b.get("text", "") if b["type"] == "text" else
+        "[image left out: this model reads text only]" for b in content or [] if b.get("type") in ("text", "image"))
 
 
 def to_openai(req: dict, tt: dict) -> dict:
     model = req.get("model") or ""
-    aux = "/" not in model              # Claude Code's own small-model calls (titles, summaries)
-    if aux:
+    if aux := "/" not in model:         # Claude Code's own small-model calls (titles, summaries)
         model = tt["default"]
-    msgs = []
-    if req.get("system"):
-        msgs.append({"role": "system", "content": _text(req["system"])})
+    msgs = [{"role": "system", "content": _text(req["system"])}] if req.get("system") else []
     for m in req.get("messages", []):
         blocks = m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"]}]
         if m["role"] == "assistant":
@@ -106,8 +101,7 @@ def to_anthropic(resp: dict, model: str) -> dict:
                 raise ValueError
         except ValueError:
             args = {"_unparsed_arguments": fn.get("arguments")}
-        content.append({"type": "tool_use", "id": c.get("id") or f"toolu_{uuid.uuid4().hex[:20]}",
-                        "name": fn.get("name", ""), "input": args})
+        content.append({"type": "tool_use", "id": c.get("id") or f"toolu_{uuid.uuid4().hex[:20]}", "name": fn.get("name", ""), "input": args})
     if not content:
         content.append({"type": "text", "text": ""})
     u = resp.get("usage") or {}
@@ -137,16 +131,14 @@ def sse_events(message: dict):
         for delta in deltas:
             yield "content_block_delta", {"type": "content_block_delta", "index": i, "delta": delta}
         yield "content_block_stop", {"type": "content_block_stop", "index": i}
-    yield "message_delta", {"type": "message_delta",
-                            "delta": {"stop_reason": message["stop_reason"], "stop_sequence": None},
+    yield "message_delta", {"type": "message_delta", "delta": {"stop_reason": message["stop_reason"], "stop_sequence": None},
                             "usage": {"output_tokens": message["usage"]["output_tokens"]}}
     yield "message_stop", {"type": "message_stop"}
 
 
 def call_upstream(body: dict, tt: dict, timeout: float = 1800) -> tuple[int, dict]:
     req = urllib.request.Request(tt["base_url"].rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"content-type": "application/json",
-                                          "authorization": f"Bearer {upstream_key(tt)}"})
+                                 headers={"content-type": "application/json", "authorization": f"Bearer {upstream_key(tt)}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, json.loads(r.read())
@@ -219,8 +211,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if stream:
                     self._send("error", {"type": "error", "error": {"type": kind, "message": text}})
                 else:
-                    self._error(429 if status == 429 else 529 if status >= 500 else status, kind, text,
-                                {"retry-after": "30"})
+                    self._error(429 if status == 429 else 529 if status >= 500 else status, kind, text, {"retry-after": "30"})
                 return
             message = to_anthropic(resp, body["model"])
             if stream:
@@ -239,8 +230,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def start(saved: dict) -> dict:
-    """Start the bridge in this process. The same port and token come back after a daemon restart,
-    so a turn that is running against the old daemon finds the new one."""
+    """Start the bridge in this process. The same port and token come back after a restart, so a running turn finds the new daemon."""
     Handler.token = saved.get("bridge_token") or secrets.token_urlsafe(24)
     for port in (saved.get("bridge_port") or 0, 0):
         try:

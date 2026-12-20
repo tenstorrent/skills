@@ -44,20 +44,15 @@ def header(name: str, cfg: dict) -> str:
     lines.append(f"streams ({len(streams)}):" if streams else "streams: none yet")
     for a in streams:
         mine = [r for r in led if r["who"] == a["name"] and r["ts"] >= day]
-        bits = [f"  {a['name']} [{a['status']}] {a.get('engine')}:{a.get('model') or 'default'}"]
-        if a.get("state_text"):
-            bits.append(f"- {a['state_text'][:140]}")
-        bits.append(f"| last turn {store.fmt_age(now - a['last_end'])} ago" if a.get("last_end") else "| no turn yet")
-        bits.append(f"| today {len(mine)} turns ${sum(r.get('usd') or 0 for r in mine):.2f}")
-        if a.get("held") and a["status"] == "idle":
-            bits.append(f"| {a['held']}")
-        if w := a.get("wait"):
-            bits.append(f"| wakes on: {w['note'][:80]} (by {store.clock(w['deadline'])})")
-        if a.get("prs"):
-            bits.append(f"| watches {len(a['prs'])} PR(s)")
-        if a.get("inbox"):
-            bits.append(f"| {len(a['inbox'])} message(s) queued")
-        lines.append(" ".join(bits))
+        bits = [f"  {a['name']} [{a['status']}] {a.get('engine')}:{a.get('model') or 'default'}",
+                f"- {a['state_text'][:140]}" if a.get("state_text") else "",
+                f"| last turn {store.fmt_age(now - a['last_end'])} ago" if a.get("last_end") else "| no turn yet",
+                f"| today {len(mine)} turns ${sum(r.get('usd') or 0 for r in mine):.2f}",
+                f"| {a['held']}" if a.get("held") and a["status"] == "idle" else "",
+                f"| wakes on: {w['note'][:80]} (by {store.clock(w['deadline'])})" if (w := a.get("wait")) else "",
+                f"| watches {len(a['prs'])} PR(s)" if a.get("prs") else "",
+                f"| {len(a['inbox'])} message(s) queued" if a.get("inbox") else ""]
+        lines.append(" ".join(filter(None, bits)))
     for q in [q for q in store.read_json(store.pdir(name) / "asks.json", []) or [] if q["status"] == "open"]:
         left = "waits for the user" if q.get("harm") else f"default in {max(0, (q['deadline'] - now) / 60):.0f} min"
         lines.append(f"ask #{q['id']} from {q['who']} ({left}): {q['text'][:120]}")
@@ -74,8 +69,7 @@ def header(name: str, cfg: dict) -> str:
 
 def full(name: str | None, days: float = 1) -> str:
     """Numbers for one project (or the whole machine with name=None) over the last `days`."""
-    now = store.now()
-    since = now - days * 86400
+    since = (now := store.now()) - days * 86400
     led = [r for r in budget.ledger() if r["ts"] >= since and (name is None or r.get("project") == name)]
     total = sum(r.get("usd") or 0 for r in led)
     label = f"last {days:g} day(s)" + (f", {name}" if name else f", all projects on {store.host()}")
@@ -112,18 +106,17 @@ def full(name: str | None, days: float = 1) -> str:
                f"Failed turns: {len(failed)}, {store.usd(sum(r.get('usd') or 0 for r in failed))}.")
     out.append("- Context per model call (each call re-reads it; `context` in models.json sets where a session compacts): "
                + "; ".join(f"{k} {v[3] / v[4] / 1000:.0f}k tokens over {v[4]} calls" for k, v in per[:8] if v[4]))
-    names = [name] if name else [n for n in store.projects() if (store.pdir(n) / "project.json").exists()]
-    delivered, opened, cycle = [], [], []
+    names = [name] if name else store.local()
+    delivered, opened = [], []
     for n in names:
         for it in items(n).values():
             if it["done"] and it["done"] >= since:
                 delivered.append((n, it))
-                cycle.append(it["done"] - it["added"])
             elif not it["done"] and not it["dropped"]:
                 opened.append((n, it))
     if delivered:
         out.append(f"- Delivered: {len(delivered)} items, {store.usd(total / len(delivered))} per item, median "
-                   f"{statistics.median(cycle) / 3600:.1f} h from ordered to delivered.")
+                   f"{statistics.median(it['done'] - it['added'] for _n, it in delivered) / 3600:.1f} h from ordered to delivered.")
         for n, it in delivered[:25]:
             out.append(f"  - {it['text'][:110]} ({it['who']}; {it['evidence'][:140]})")
     else:

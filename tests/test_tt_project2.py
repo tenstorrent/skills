@@ -26,6 +26,7 @@ from ttp2 import bridge, budget, cli, daemon, engine, ghshim, hold, prwatch, rel
 @pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("TTP2_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))        # the all-in meter reads only these logs
     monkeypatch.setenv("PATH", f"{FAKE}{os.pathsep}{os.environ['PATH']}")
     for k in ("TTP2_WHO", "TTP2_PROJECT"):
         monkeypatch.delenv(k, raising=False)
@@ -98,6 +99,50 @@ def test_cap_gates_by_kind():
     assert budget.allow("user")[0]
     budget.record({"project": "p", "who": "s", "kind": "user", "usd": 9.0})
     assert not budget.allow("user")[0]                              # 100%: nothing runs
+
+
+def claude_log(home, path, ts, model, usage, msg="m1"):
+    (f := home / "claude" / "projects" / path).parent.mkdir(parents=True, exist_ok=True)
+    with f.open("a") as fh:
+        fh.write(json.dumps({"type": "assistant", "requestId": "r-" + msg, "message": {"id": msg, "model": model, "usage": usage},
+                             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(ts))}) + "\n")
+
+
+def test_cap_counts_every_claude_session_on_the_machine(home):
+    store.write_json(budget.path(), {"daily_usd": 100})
+    now = store.now()
+    claude_log(home, "-old/a.jsonl", budget.day_start() - 60, "claude-fable-5-2", {"output_tokens": 9_000_000}, "y")
+    for _ in range(2):                              # one call is logged once per content block: counted once
+        claude_log(home, "-old/a.jsonl", now, "claude-fable-5-2", {"output_tokens": 2_000_000})        # $80
+    claude_log(home, "-old/a/subagents/b.jsonl", now, "claude-sonnet-5-5", {"input_tokens": 1_000_000}, "m2")   # $2
+    claude_log(home, "-tt/t.jsonl", now, "zai-org/GLM-5.3", {"output_tokens": 9_000_000}, "m9")         # a tt model: free
+    ok, _, left = budget.allow("work")
+    assert ok and abs(left - 18) < 0.01
+    claude_log(home, "-chat/c.jsonl", now, "claude-opus-5-5", {"output_tokens": 300_000, "cache_read_input_tokens": 1_000_000,
+               "cache_creation": {"ephemeral_1h_input_tokens": 500_000}}, "m3")        # 6 + 0.2 + 4 = $10.20
+    store.write_json(p := store.home() / "sessions.json", {**store.read_json(p), "ts": 0})     # 5 minutes on
+    ok, why, _ = budget.allow("work")
+    assert not ok and "kept for the user" in why
+    assert "$92" in budget.line() and "every Claude session" in budget.line()
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 100.0})     # the ledger counts when it is more
+    assert not budget.allow("user")[0]
+
+
+def test_a_project_share_of_the_cap(home, monkeypatch):
+    store.write_json(budget.path(), {"daily_usd": 100})
+    assert run_cli("budget", "share", "p", "0.2", who="coordinator").returncode      # an agent cannot set it
+    r = run_cli("budget", "share", "p", "0.2")
+    assert r.returncode == 0 and "20%" in r.stdout
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 15.0})
+    ok, _, left = budget.allow("work", project="p")
+    assert ok and abs(left - 5) < 0.01
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 5.0})
+    ok, why, _ = budget.allow("work", project="p")
+    assert not ok and "p has used its 20%" in why
+    assert budget.allow("work", project="q")[0]
+    assert "p 20%" in run_cli("budget").stdout
+    run_cli("budget", "share", "p", "off")
+    assert budget.allow("work", project="p")[0]
 
 
 def test_raise_ends_by_itself_and_agents_cannot_raise(monkeypatch):
@@ -212,6 +257,20 @@ def test_watchers_run_without_a_model_and_wake_the_coordinator_once_per_finding(
     ls = run_cli("watch", "ls", who="coordinator").stdout
     assert "disk: every 5 min" in ls and "exit 0" in ls
     assert run_cli("watch", "rm", "disk", who="coordinator").returncode == 0 and "disk" not in store.read_json(wf)
+
+
+def test_an_agent_puts_a_stream_on_fable_only_on_the_users_order(home):
+    new_project(home)
+    r = run_cli("stream", "new", "f", "goal", "--model", "fable", who="coordinator")
+    assert r.returncode and "user" in r.stderr and not store.agent_path("p", "f").exists()
+    r = run_cli("stream", "new", "f", "goal", "--model", "fable", "--ordered", "chat #12: put f on Fable", who="coordinator")
+    assert r.returncode == 0, r.stderr
+    assert agent("f")["model"] == "fable" and "chat #12" in agent("f")["ordered"]
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    assert run_cli("stream", "set", "s", "--model", "Fable", who="coordinator").returncode
+    assert agent("s")["model"] == "opus"
+    assert run_cli("stream", "set", "s", "--model", "fable", "-p", "p").returncode == 0     # the user at the terminal
+    assert agent("s")["model"] == "fable"
 
 
 def test_waiting_with_nothing_to_wake_it_cannot_hang(home):

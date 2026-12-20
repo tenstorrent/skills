@@ -43,8 +43,7 @@ def targets(tool: str, argv: list[str]) -> list[str]:
     """The machines a command line reaches: the destination and every jump host."""
     out, i = [], 0
     if tool != "ssh":                             # scp, rsync: [user@]host:path
-        return [m.group(1).lower() for a in argv
-                for m in [re.match(r"(?:[^@/:\s]+@)?([^/:\s]+):", a)] if m and not a.startswith("-")]
+        return [m.group(1).lower() for a in argv for m in [re.match(r"(?:[^@/:\s]+@)?([^/:\s]+):", a)] if m and not a.startswith("-")]
     while i < len(argv):
         a = argv[i]
         if not a.startswith("-") or len(a) == 1:

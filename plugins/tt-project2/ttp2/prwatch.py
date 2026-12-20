@@ -42,9 +42,7 @@ def diff(url: str, snap: dict, code: int, output: str) -> tuple[dict, str]:
         return snap, (f"PR {url}: GitHub could not be read {snap['errors']} times in a row ({e}). Check the link "
                       "and gh access, or stop watching it (ttp2 pr unwatch)." if snap["errors"] % 6 == 0 else "")
     snap["errors"] = 0
-    first = "seen" not in snap
-    seen = set(snap.get("seen", []))
-    news = []
+    first, seen, news = "seen" not in snap, set(snap.get("seen", [])), []
     comments = ([{"id": f"c{c.get('id')}", "user": (c.get("author") or {}).get("login", "?"), "body": c.get("body", ""),
                   "url": c.get("url", ""), "where": ""} for c in pr.get("comments", [])]
                 + [{"id": f"r{c.get('id')}", "user": (c.get("author") or {}).get("login", "?"),
@@ -57,17 +55,13 @@ def diff(url: str, snap: dict, code: int, output: str) -> tuple[dict, str]:
     if not first:
         news += [f"- @{c['user']}{c['where']}: {c['body'].strip()[:700]} ({c['url']})" for c in fresh]
     elif comments:
-        news.append(f"- watching from now; {len(comments)} earlier comment(s) are not repeated here "
-                    "(read them with gh if you have not)")
+        news.append(f"- watching from now; {len(comments)} earlier comment(s) are not repeated here (read them with gh if you have not)")
     checks = pr.get("statusCheckRollup") or []
-    failing = sorted({c.get("name") or c.get("context") or "?" for c in checks
-                      if (c.get("conclusion") or c.get("state") or "").upper() in BAD})
-    pending = [c for c in checks if (c.get("status") or c.get("state") or "").upper()
-               in ("QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "EXPECTED")]
+    failing = sorted({c.get("name") or c.get("context") or "?" for c in checks if (c.get("conclusion") or c.get("state") or "").upper() in BAD})
+    pending = [c for c in checks if (c.get("status") or c.get("state") or "").upper() in ("QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "EXPECTED")]
     ci = "failed:" + ",".join(failing) if failing else ("pending" if pending or not checks else "green")
     if ci != snap.get("ci") and ci != "pending":
-        news.append(f"- checks: all {len(checks)} green" if ci == "green"
-                    else f"- checks failing ({len(failing)}): {', '.join(failing[:12])}")
+        news.append(f"- checks: all {len(checks)} green" if ci == "green" else f"- checks failing ({len(failing)}): {', '.join(failing[:12])}")
     if ci != "pending" or "ci" not in snap:
         snap["ci"] = ci
     for key, label in (("reviewDecision", "review decision"), ("mergeable", "mergeable"), ("state", "state")):

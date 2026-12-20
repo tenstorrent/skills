@@ -33,8 +33,8 @@ ALLOW = {"pr": {"view", "list", "create", "comment", "edit", "ready", "review", 
 
 
 def refused(argv: list[str], stdin: str = "") -> str:
-    """Why this gh call is not relayed, or "". The workstation's gh has the user's full rights, and a
-    lab agent may have read hostile text, so: no deletes, no local files, no ref or merge writes."""
+    """Why this gh call is not relayed, or "". The workstation's gh has the user's full rights and a lab agent may have read hostile text:
+    no deletes, no local files, no ref or merge writes."""
     if argv[:2] == ["pr", "merge"]:
         return merge_refused(argv)
     if not argv or argv[0] not in ALLOW:
@@ -67,8 +67,7 @@ def refused(argv: list[str], stdin: str = "") -> str:
 
 
 def merge_refused(argv: list[str]) -> str:
-    """`gh pr merge` runs only for a repository the user listed on the workstation (a box cannot write
-    the list), only of the head that was tested, and never with --admin, --auto or a branch delete."""
+    """`gh pr merge` runs only for a repository the user listed, only of the tested head, never with --admin, --auto or a delete."""
     f = store.home() / "merge-repos"
     listed = {x.split("#")[0].strip().lower() for x in (f.read_text().splitlines() if f.exists() else [])} - {""}
     args, repos, sha = [p for a in argv[2:] for p in (a.split("=", 1) if a.startswith("--") else [a])], set(), ""
@@ -144,8 +143,7 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
         if why := refused(argv, req.get("stdin") or ""):
             return {"code": 2, "err": f"ttp2 relay: not relayed to the workstation: {why}\n"}
         (empty := store.home() / "relay-cwd").mkdir(parents=True, exist_ok=True)   # no checkout: no local files or repo
-        r = subprocess.run([gh, *argv], input=req.get("stdin") or "", capture_output=True, text=True, timeout=150,
-                           cwd=empty)
+        r = subprocess.run([gh, *argv], input=req.get("stdin") or "", capture_output=True, text=True, timeout=150, cwd=empty)
         return {"code": r.returncode, "out": r.stdout, "err": r.stderr}
     if req["kind"] == "push":
         branch, url, path, force = req["branch"], req["url"], req["path"], []
@@ -164,9 +162,8 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
             for junk in (repo / "objects" / "pack").glob("tmp_pack_*"):    # left by a fetch that timed out
                 if store.now() - junk.stat().st_mtime > 900:
                     junk.unlink(missing_ok=True)
-            # The link to the box can be slow and the history large. Take what GitHub already has from GitHub
-            # first: the branch itself, the branches the box says it builds on, and the default branch. Then only
-            # the new commits come from the box. Best effort: a branch that is new on GitHub has no ref there.
+            # The link to the box can be slow and the history large: first take what GitHub already has from GitHub (the branch, the
+            # branches the box builds on, the default branch), so only new commits come from the box. Best effort: a new branch has no ref.
             bases = [b for b in req.get("bases") or [] if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", b)][:3]
             for ref, to in [(f"refs/heads/{b}", f"refs/ttp2/github/{b}") for b in [branch, *bases]] + \
                            [("HEAD", "refs/ttp2/github/HEAD")]:
@@ -194,16 +191,14 @@ def answer(host: str, req: dict, gh: str) -> None:
         res = serve_one(host, req, gh)
     except Exception as e:      # a bad request must not stop the relay
         res = {"code": 1, "err": f"ttp2 relay: {type(e).__name__}: {e}\n"}
-    subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool put"],
-                   input=json.dumps({"id": req["id"], **res}), text=True, timeout=60)
+    subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool put"], input=json.dumps({"id": req["id"], **res}), text=True, timeout=60)
 
 
 def relay_loop(host: str) -> None:
     gh, back = shutil.which("gh"), 5.0
     while True:
         try:
-            r = subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool pull"], capture_output=True,
-                               text=True, timeout=60)
+            r = subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool pull"], capture_output=True, text=True, timeout=60)
             reqs = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else []
             back = (1.0 if reqs else 5.0) if r.returncode == 0 else min(back * 2, 120)
             for req in reqs:
