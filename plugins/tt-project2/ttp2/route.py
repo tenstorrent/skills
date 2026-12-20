@@ -20,29 +20,19 @@ from __future__ import annotations
 
 from . import store
 
-DEFAULT = {
-    "roles": {"coordinator": {"engine": "claude", "model": "fable", "effort": "high"}},
-    "classes": {
-        "code": {"engine": "claude", "model": "opus", "effort": "high"},
-        "device": {"engine": "claude", "model": "opus", "effort": "high"},
-        "research": {"engine": "claude", "model": "opus", "effort": "high"},
-        "optimize": {"engine": "claude", "model": "opus", "effort": "xhigh"},
-        "mechanical": {"engine": "claude", "model": "sonnet", "effort": "medium"}},
-    # cheapest first; "tt" models cost us nothing per token
+DEFAULT = {"roles": {"coordinator": {"engine": "claude", "model": "fable", "effort": "high"}}, "classes": {
+        "code": {"engine": "claude", "model": "opus", "effort": "high"}, "device": {"engine": "claude", "model": "opus", "effort": "high"},
+        "research": {"engine": "claude", "model": "opus", "effort": "high"}, "optimize": {"engine": "claude", "model": "opus", "effort": "xhigh"},
+        "mechanical": {"engine": "claude", "model": "sonnet", "effort": "medium"}}, # cheapest first; "tt" models cost us nothing per token
     "cost_rank": ["tt", "codex", "claude:haiku", "claude:sonnet", "claude:opus", "claude:fable"],
     "margin": 0.10, "min_n": 10, "origin_min": 0.80, "reference_min": 0.95,
     # Tokens at which Claude Code compacts a Claude session (at least 100000; 0: the CLI's own rule, which
     # can be 1M). Every call re-reads the whole context, so cost per call grows with this number.
-    "context": {"coordinator": 150000, "stream": 200000},
-    "tt": {
-        "base_url": "https://console.tenstorrent.com/v1",
+    "context": {"coordinator": 150000, "stream": 200000}, "tt": {"base_url": "https://console.tenstorrent.com/v1",
         "secret": "tt-cloud",            # `ttp2 secret set tt-cloud`; or key_file + key_path to read another store
-        "key_file": "", "key_path": [], "default": "zai-org/GLM-5.3", "max_inflight": 7,
-        "models": {
+        "key_file": "", "key_path": [], "default": "zai-org/GLM-5.3", "max_inflight": 7, "models": {
             "zai-org/GLM-5.3": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "max"}},
-            "moonshotai/Kimi-K3.1-Pro": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "high"}},
-        },
-    },
+            "moonshotai/Kimi-K3.1-Pro": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "high"}},},},
     "bench": {},      # class -> list of result rows (ttp2 bench record)
 }
 
@@ -99,8 +89,7 @@ def record(klass: str, row: dict) -> tuple[dict, str]:
     with store.locked(path()):
         user = store.read_json(path(), {}) or {}
         cfg = load()
-        rows = [r for r in user.get("bench", {}).get(klass, [])
-                if (r["engine"], r["model"], r.get("effort"), r["set"]) !=
+        rows = [r for r in user.get("bench", {}).get(klass, []) if (r["engine"], r["model"], r.get("effort"), r["set"]) !=
                 (row["engine"], row["model"], row.get("effort"), row["set"])] + [row]
         same = [r for r in rows if r["set"] == row["set"]]
         for r in same:

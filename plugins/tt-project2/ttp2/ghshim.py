@@ -6,10 +6,7 @@
 """
 from __future__ import annotations
 
-import os
-import re
-import subprocess
-import sys
+import os, re, subprocess, sys
 
 from . import hold, relay
 
@@ -94,15 +91,14 @@ def for_relay(argv: list[str]) -> list[str]:
         return out
     if out[:2] == ["pr", "create"] and not any(a in ("--head", "-H") or a.startswith("--head=") for a in out):
         out += ["--head", branch]
-    elif out[0] == "pr" and out[1:2] and out[1] not in ("create", "list", "status") and (
-            len(out) == 2 or out[2].startswith("-")):
+    elif out[0] == "pr" and out[1:2] and out[1] not in ("create", "list", "status") and (len(out) == 2 or out[2].startswith("-")):
         out.insert(2, branch)                 # "the pull request of this branch"
     return out
 
 
 def main() -> None:
     argv, stdin = fix(sys.argv[1:])
-    gh = hold.real("gh")
+    gh = hold.exe("gh")
     if relay.logged_in(gh) or argv[:1] in (["auth"], ["--version"], ["version"], ["help"]) or not argv:
         if not gh:
             sys.exit("ttp2 gh: gh is not installed on this machine")

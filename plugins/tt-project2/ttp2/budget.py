@@ -13,22 +13,12 @@ Rules the code holds, whatever a prompt says:
 """
 from __future__ import annotations
 
-import datetime
-import glob
-import json
-import math
-import os
-import re
-import time
-import zoneinfo
+import datetime, glob, json, math, os, re, time, zoneinfo
 
 from . import store
 
-DEFAULT = {
-    "daily_usd": 300.0,                 # base cap for this machine
-    "day_start": "08:00",
-    "tz": "America/Los_Angeles",
-    "raise": None,                      # {"usd":, "until":, "why":}
+DEFAULT = {"daily_usd": 300.0,                 # base cap for this machine
+    "day_start": "08:00", "tz": "America/Los_Angeles", "raise": None,                      # {"usd":, "until":, "why":}
     "share": {"bench": 0.10, "self": 0.05},   # most of a day's cap that benchmarks / harness self-work may use
     "work_stop": 0.90,                  # background work stops here; the rest is kept for the user's own messages
     "turn_usd": {"coordinator": 6.0, "stream": 30.0},   # most one turn may spend
@@ -49,8 +39,7 @@ def path():
 
 def _num(v, default: float) -> float:
     try:
-        v = float(v)
-        return v if math.isfinite(v) and v > 0 else default
+        return v if math.isfinite(v := float(v)) and v > 0 else default
     except (TypeError, ValueError):
         return default
 
@@ -92,8 +81,7 @@ def cap(now: float | None = None, cfg: dict | None = None) -> tuple[float, dict 
     r = cfg.get("raise")
     try:
         usd, until, since = float(r["usd"]), float(r["until"]), float(r["set"])
-        if (math.isfinite(usd) and usd > cfg["daily_usd"] and since <= now < until
-                and until - since <= MAX_RAISE_H * 3600 + 60):
+        if (math.isfinite(usd) and usd > cfg["daily_usd"] and since <= now < until and until - since <= MAX_RAISE_H * 3600 + 60):
             return usd, r
     except (TypeError, ValueError, KeyError):
         pass
@@ -209,15 +197,11 @@ def _announce(text: str) -> None:
         store.chat(name, "ttp2", "notice", text)
 
 
-def _refuse_agents() -> None:
+def _edit(change) -> str:
+    """Refuse agents, change the settings file under its lock, tell every project's chat."""
     if os.environ.get("TTP2_WHO"):
         raise SystemExit("ttp2: the spend cap is the user's to change, not an agent's. "
                          "If work is about to hit it, say so in chat with the numbers and cut the least valuable work.")
-
-
-def _edit(change) -> str:
-    """Refuse agents, change the settings file under its lock, tell every project's chat."""
-    _refuse_agents()
     with store.locked(path()):
         cfg = store.read_json(path(), {}) or {}
         msg = change(cfg)
@@ -263,12 +247,10 @@ def line(now: float | None = None) -> str:
     """One line for status headers and chat."""
     cfg = load()
     now = store.now() if now is None else now
-    limit, r = cap(now, cfg)
-    start = day_start(now, cfg)
+    (limit, r), start = cap(now, cfg), day_start(now, cfg)
     all_in, own, hour = used(start), spent(start), spent(now - 3600)
     out = (f"spend today {store.usd(all_in)} of ${limit:.0f} cap ({all_in / limit:.0%}; every Claude session on this machine, "
-           f"ttp2 turns {store.usd(own)}), ttp2 last hour {store.usd(hour)}, "
-           f"day resets in {(start + 86400 - now) / 3600:.1f} h")
+           f"ttp2 turns {store.usd(own)}), ttp2 last hour {store.usd(hour)}, " f"day resets in {(start + 86400 - now) / 3600:.1f} h")
     if r:
         out += f"; raise to ${r['usd']:.0f} ends in {(r['until'] - now) / 3600:.1f} h, then ${cfg['daily_usd']:.0f}"
     return out

@@ -8,9 +8,7 @@ merge or close. Our own posts (they end "[Authored by AI]") are skipped.
 """
 from __future__ import annotations
 
-import json
-import re
-import shlex
+import json, re, shlex
 
 MARK = "[Authored by AI]"
 SEP = "===TTP2-INLINE==="
@@ -23,8 +21,7 @@ def command(url: str) -> str:
         return f"echo 'not a GitHub pull request link: {url}'; exit 2"
     o, r, n = m.groups()
     fields = "number,title,state,isDraft,mergeable,reviewDecision,statusCheckRollup,comments,reviews,url"
-    return (f"gh pr view {shlex.quote(url)} --json {fields} && echo && echo {SEP} && "
-            f"gh api repos/{o}/{r}/pulls/{n}/comments --paginate "
+    return (f"gh pr view {shlex.quote(url)} --json {fields} && echo && echo {SEP} && " f"gh api repos/{o}/{r}/pulls/{n}/comments --paginate "
             "--jq '[.[] | {id: .id, user: .user.login, body: .body, path: .path, line: .line, url: .html_url}]'")
 
 

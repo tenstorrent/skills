@@ -11,29 +11,19 @@ files, and a restarted daemon picks running turns up from disk.
 """
 from __future__ import annotations
 
-import contextlib
-import json
-import os
-import re
-import shlex
-import signal
-import subprocess
-import tempfile
-import time
-import traceback
+import collections, contextlib, errno, fcntl, json, os, re, shlex, signal, subprocess, tempfile, time, traceback
+from pathlib import Path
 
 from . import budget, bridge, engine, prwatch, relay, report, route, store
 
 TICK_S = 2.0
 STATE_RE = re.compile(r"^\**STATE:\**\s*(working|waiting|done|blocked)\b[\s:.\-–—]*(.*)$", re.I | re.M)
-DEFAULTS = {
-    "debounce_s": 45,            # routine events wait this long so one coordinator turn reads several
+DEFAULTS = {"debounce_s": 45,            # routine events wait this long so one coordinator turn reads several
     "turn_timeout_s": {"coordinator": 1800, "stream": 14400},
     "tt_turns_max": 2,           # TT Cloud's hourly quota is the whole company's: hosted turns at once, machine-wide
-    "ask_minutes": 30,
-    "auto_continue_max": 8,      # "STATE: working" turns in a row before the coordinator hears of it
+    "ask_minutes": 30, "auto_continue_max": 8,      # "STATE: working" turns in a row before the coordinator hears of it
     "dangling_wait_min": 30,     # a "waiting" stream with nothing set to wake it is woken after this
-    "pr_poll_s": 300}
+    "pr_poll_s": 300, "turn_limits": store.LIMITS}
 
 
 def setting(cfg: dict, key: str):
@@ -60,6 +50,8 @@ def turn_dir(name: str):
 
 _procs: dict = {}     # turn id -> Popen, for turns this daemon process started itself
 _down: dict = {}      # turn id -> the daemon's last beat before it was down, for turns found dead when it came back
+_forks: dict = {"n": 0, "until": 0, "since": 0, "told": set()}     # turns that could not fork: machine-wide, so one backoff
+FULL_S, _full = 30, {}     # a turn at its task cap this long is a runaway: a moment there is only a failed fork, which the agent sees
 
 
 def running_turns(name: str) -> list[dict]:
@@ -106,7 +98,7 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
     """Record the turn, take its messages, then start it: a turn that runs is always on record, a message taken only once its turn is."""
     with store.agent(name, who) as a:
         held = a["held"] = tt_hold(cfg, a)    # `ttp2 stream ls` says why it waits
-    if held:
+    if held or store.now() < _forks["until"]:
         return
     bud, d = budget.load(), turn_dir(name)
     with store.agent(name, who) as a:
@@ -121,21 +113,33 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(),
                 "status": "running", "engine": a["engine"], "model": a.get("model"), "effort": a.get("effort"),
                 "messages": messages, "timeout": setting(cfg, "turn_timeout_s")[role],
-                "cold": bool(a.get("last_end")) and store.now() - a["last_end"] > 3600, "first": not a.get("started"),
-                "session": a.get("session", "")}
+                "cold": bool(a.get("last_end")) and store.now() - a["last_end"] > 3600, "first": not a.get("started"), "session": a.get("session", "")}
         store.write_json(d / f"{tid}.json", meta)
         env = engine.env_for(name, who, a["engine"], model_cfg)
-        taken = [m for m in messages if not m.get("event")]
+        taken, cursor = [m for m in messages if not m.get("event")], a.get("cursor", 0)
         a["inbox"] = [m for m in a["inbox"] if m not in taken]
         if role == "coordinator":
             a["cursor"] = max([a.get("cursor", 0)] + [m["event"] for m in messages if m.get("event")])
         a.update(status="running", turn=tid)
+    argv, meta["unit"] = store.scoped(["/bin/sh", "-c", line], (name, tid), **setting(cfg, "turn_limits"))
     try:
-        proc = subprocess.Popen(["/bin/sh", "-c", line], cwd=cwd if os.path.isdir(cwd) else cfg["root"], env=env,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
+        proc = subprocess.Popen(argv, cwd=cwd if os.path.isdir(cwd) else cfg["root"], env=env, stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as e:
-        finish(name, cfg, meta, 127, f"the turn could not be started: {e}")
+        if e.errno not in (errno.EAGAIN, errno.ENOMEM):
+            return finish(name, cfg, meta, 127, f"the turn could not be started: {e}")
+        [(d / f"{tid}.{ext}").unlink(missing_ok=True) for ext in ("json", "prompt")]   # as if never begun: its messages wait for the next try
+        with store.agent(name, who) as a:
+            a["inbox"][:0] = taken
+            a.update(status="idle", turn=None, **({"cursor": cursor} if role == "coordinator" else {}))
+        _forks.update(n=_forks["n"] + 1, until=store.now() + min(15 * 2 ** _forks["n"], 600), since=_forks["since"] or store.now())
+        if name not in _forks["told"]:
+            _forks["told"].add(name)
+            store.chat(name, "ttp2", "notice", f"A turn could not start: {e.strerror}. {procs()} Retried, waiting longer each time; told here when it works")
         return
+    if _forks["n"]:
+        for p in _forks["told"]:
+            store.chat(p, "ttp2", "notice", f"Turns start again; for {(store.now() - _forks['since']) / 60:.0f} min they could not fork.")
+        _forks.update(n=0, since=0, told=set())
     _procs[tid] = proc
     meta["pid"] = proc.pid
     store.write_json(d / f"{tid}.json", meta)
@@ -146,7 +150,30 @@ def kill_turn(meta: dict) -> None:
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(meta["pid"], signal.SIGTERM)
         time.sleep(2)
+        store.scope_end(meta.get("unit"))
         os.killpg(meta["pid"], signal.SIGKILL)
+
+
+def procs() -> str:
+    """Who holds the processes, read from /proc and the cgroup files: forking is what fails."""
+    names = collections.Counter()
+    for p in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):
+            names.update([(p / "comm").read_text().strip()] * (p.stat().st_uid == os.getuid()))
+    sl = ""
+    with contextlib.suppress(OSError):                 # the turns' own cap, which forking may have hit
+        sl = " ttp2.slice holds {} of {} tasks.".format(*((store.scope_dir("-").parent / f"pids.{x}").read_text().strip() for x in ("current", "max")))
+    return f"{sum(names.values())} processes run under this user, most: " + ", ".join(f"{k} {v}" for k, v in names.most_common(5)) + "." + sl
+
+
+def scope_full(unit: str | None) -> int:
+    """A turn's cap when its processes have stayed at it for FULL_S: a runaway, ended before it starves the rest."""
+    with contextlib.suppress(OSError, ValueError):
+        cur, cap = (int((store.scope_dir(unit or "-") / f"pids.{x}").read_text()) for x in ("current", "max"))
+        if cur < cap * 0.9:                                # clearly below: a runaway that replaces its children still counts as full
+            _full.pop(unit, None)
+        return cap * (cur >= cap and store.now() - _full.setdefault(unit, store.now()) >= FULL_S)
+    return 0
 
 
 def gone(meta: dict) -> bool:
@@ -176,6 +203,9 @@ def reap(name: str, cfg: dict) -> None:
         elif store.now() - meta["started"] > meta["timeout"]:
             kill_turn(meta)
             finish(name, cfg, meta, 124, f"stopped after {meta['timeout'] // 60} min, the turn's time limit")
+        elif (cap := scope_full(meta.get("unit"))):
+            kill_turn(meta)
+            finish(name, cfg, meta, 137, f"its processes reached the cap of {cap} tasks: the turn and all it started were stopped")
         elif gone(meta) and store.now() - meta["started"] > 10:
             time.sleep(0.5)
             if not exit_file.exists():
@@ -194,6 +224,7 @@ def turn_cost(bill: dict | None, sid: str, total: float) -> tuple[float, dict]:
 def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> None:
     d, tid, who = turn_dir(name), meta["id"], meta["who"]
     _procs.pop(tid, None)
+    left = sorted(set(store.scope_end(meta.get("unit"))))    # all a turn started ends with it, but shared ssh masters
     text = lambda ext: (d / f"{tid}.{ext}").read_text(errors="replace") if (d / f"{tid}.{ext}").exists() else ""  # noqa: E731
     r = engine.parse(meta["engine"], text("out"), text("err"), code)
     secs = (max([_down.pop(tid)] + [p.stat().st_mtime for x in ("out", "err", "exit") if (p := d / f"{tid}.{x}").exists()])
@@ -238,6 +269,9 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
             (after_ok if r["ok"] else after_limit if r["limit"] else after_fail)(name, cfg, a, r, meta)
         if stopped:
             a["status"] = "stopped"           # a stream the coordinator stopped stays stopped
+        if left and a["role"] == "stream":    # told with its next turn, not woken for it
+            a["inbox"].append({"ts": store.now(), "from": "ttp2", "quiet": True, "text": f"Your last turn left {', '.join(left)} running: stopped "
+                               "with it. A job that must outlive its turn: `ttp2 keep \"<command>\"`."})
 
 
 def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
@@ -331,8 +365,7 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
             a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "handoff": True, "text":
                                   "Your earlier session could not be resumed, so this is a new one. Your goal: "
                                   f"{a.get('goal', '')}\nRead CHARTER.md and your last reports (ttp2 stream log {who}) "
-                                  "first." + (f"\nYour last report:\n{a.get('last_result', '')[-1500:]}"
-                                              if a.get("last_result") else "")})
+                                  "first." + (f"\nYour last report:\n{a.get('last_result', '')[-1500:]}" if a.get("last_result") else "")})
     if n == 3 and a["role"] == "coordinator":
         store.chat(name, "ttp2", "notice", f"The coordinator's turn failed 3 times in a row: {r['error'][:300]}\n"
                    "It keeps retrying every 30 minutes. `ttp2 status` shows more.")
@@ -392,8 +425,7 @@ def run_asks(name: str, cfg: dict) -> None:
         if q.get("harm"):
             if store.now() - q.get("posted", q["ts"]) > 86400:
                 store.chat(name, q["who"], "ask", f"Still open, ask #{q['id']} (it waits for you, because acting "
-                           f"without your word could harm someone's work):\n{quoted}\nMy recommendation: {q['default']}",
-                           ask=q["id"])
+                           f"without your word could harm someone's work):\n{quoted}\nMy recommendation: {q['default']}", ask=q["id"])
                 with store.locked(asks_path(name)):
                     asks = store.read_json(asks_path(name), [])
                     next(x for x in asks if x["id"] == q["id"])["posted"] = store.now()
@@ -418,16 +450,19 @@ def job(key, cmd: str, cwd: str, timeout: int = 120):
         out = tempfile.TemporaryFile()        # a file, not a pipe: a long output must not block the check
         env = {k: v for k, v in os.environ.items() if k != "TTP2_TT_KEY"}
         env["PATH"] = store.tool_path()      # gh goes through our shim
-        p = subprocess.Popen(cmd, shell=True, cwd=cwd if os.path.isdir(cwd) else None, stdin=subprocess.DEVNULL,
-                             stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True)
-        _jobs[key] = (p, store.now(), timeout, out)
+        argv, unit = store.scoped(["/bin/sh", "-c", cmd], ("check", os.getpid(), time.time_ns()), 64, "2%")
+        with contextlib.suppress(OSError):    # it could not fork: tried again next loop
+            _jobs[key] = (subprocess.Popen(argv, cwd=cwd if os.path.isdir(cwd) else None, stdin=subprocess.DEVNULL, stdout=out,
+                                           stderr=subprocess.STDOUT, env=env, start_new_session=True),
+                          store.now(), timeout, out, unit)
         return None
-    p, t0, limit, out = j
+    p, t0, limit, out, unit = j
     if p.poll() is None:
         if store.now() - t0 <= limit:
             return None
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(p.pid, signal.SIGKILL)
+    store.scope_end(unit)                     # all of it, also what it left behind
     del _jobs[key]
     out.seek(0)
     text = out.read(4_000_000).decode(errors="replace")
@@ -487,8 +522,7 @@ def run_watchers(name: str, cfg: dict) -> None:
         if store.now() < w["next"]:
             continue
         (err := store.pdir(name) / "watch" / f"{wn}.err").parent.mkdir(exist_ok=True)
-        if (got := job((name, "watch", wn, w["cmd"]), f"{{ {w['cmd']}\n}} 2>{shlex.quote(str(err))}", cfg["root"],
-                       min(3600, max(120, w["every"])))) is None:
+        if (got := job((name, "watch", wn, w["cmd"]), f"{{ {w['cmd']}\n}} 2>{shlex.quote(str(err))}", cfg["root"], min(3600, max(120, w["every"])))) is None:
             continue
         found = []                                              # (key, text)
         for line in filter(str.strip, got[1].splitlines()):
@@ -539,7 +573,7 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
 
 
 def stream_turn(name: str, cfg: dict, a: dict) -> None:
-    if not a.get("inbox") or store.now() < a.get("not_before", 0) or a["status"] == "stopped":
+    if not any(not m.get("quiet") for m in a.get("inbox", [])) or store.now() < a.get("not_before", 0) or a["status"] == "stopped":
         return
     if sum(m["who"] != "coordinator" for m in machine_turns()) >= budget.load()["max_parallel"]:
         return
@@ -585,8 +619,7 @@ def daily(name: str, cfg: dict) -> None:
         notes = [f"{n}: {r['text']}" for n in others for r in store.rows(store.pdir(n) / "chat.jsonl")
                  if r["ts"] > store.now() - 86400 and "HARNESS:" in r["text"]]
         text += (f"\n\nYou also own the harness itself. Then follow {store.lib() / 'prompts' / 'daily-harness.md'}\n\n"
-                 + report.full(None, days=1) + "\n\nWhat projects said about the harness in the last day:\n"
-                 + ("\n".join(notes)[-6000:] or "(nothing)"))
+                 + report.full(None, days=1) + "\n\nWhat projects said about the harness in the last day:\n" + ("\n".join(notes)[-6000:] or "(nothing)"))
     store.event(name, "daily", text)
 
 
@@ -631,7 +664,7 @@ def step(name: str) -> None:
                 if a["role"] != "coordinator":
                     store.event(name, "stream_idle", f"{who}'s last turn ended while the daemon was down, so its end "
                                 f"was not processed. Check its last report: ttp2 stream log {who}", who=who)
-            elif a["role"] == "stream" and a.get("late") != m["id"] and any(store.now() - x["ts"] > 900 for x in a["inbox"]):
+            elif a["role"] == "stream" and a.get("late") != m["id"] and any(store.now() - x["ts"] > 900 and not x.get("quiet") for x in a["inbox"]):
                 with store.agent(name, who) as b:     # once per turn
                     b["late"] = m["id"]
                 store.event(name, "stream_busy", f"{len(a['inbox'])} message(s) wait for {who}, the oldest over 15 min. " + busy(name, who), who=who)
@@ -646,7 +679,8 @@ def late(due: float) -> str:
 def came_back(beat) -> None:          # after a gap in the daemon's beat, every project's chat hears it once
     if beat and store.now() - beat > 600:
         _down.update({m["id"]: beat for n in store.local() for m in running_turns(n) if gone(m)})
-        budget._announce(f"The ttp2 daemon on {store.host()} was down from {store.clock(beat)} to {store.clock()}: asks and waits due then come late.")
+        budget._announce(f"The ttp2 daemon on {store.host()} was down from {store.clock(beat)} to {store.clock()}: asks and waits due then come late."
+                         + " The watchdog restarted it." * ((w := store.home() / "watchdog.log").exists() and w.stat().st_mtime > beat))
 
 
 def run() -> None:
@@ -654,7 +688,6 @@ def run() -> None:
     home.mkdir(parents=True, exist_ok=True)
     os.chmod(home, 0o700)                 # tokens and secrets live here: nobody else on the machine reads them
     lock = open(home / "daemon.lock", "w")
-    import fcntl
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:

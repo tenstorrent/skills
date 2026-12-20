@@ -8,15 +8,7 @@ is reached over ssh with the same arguments.
 """
 from __future__ import annotations
 
-import argparse
-import fcntl
-import os
-import re
-import shlex
-import shutil
-import subprocess
-import sys
-import time
+import argparse, fcntl, os, pwd, re, shlex, shutil, subprocess, sys, time
 
 from . import budget, daemon, engine, hold, relay, report, route, store
 
@@ -108,8 +100,7 @@ def cmd_ls(a):
         cfg = store.read_json(store.pdir(name) / "project.json", {}) or {}
         ag = store.agents(name)
         run = [w for w, x in ag.items() if x["status"] == "running"]
-        print(f"{name}: {cfg.get('root')}{' [paused]' if cfg.get('paused') else ''}, {len(ag) - 1} streams, "
-              f"running: {', '.join(run) or 'nothing'}")
+        print(f"{name}: {cfg.get('root')}{' [paused]' if cfg.get('paused') else ''}, {len(ag) - 1} streams, " f"running: {', '.join(run) or 'nothing'}")
     print(budget.line())
 
 
@@ -168,8 +159,7 @@ def cmd_ask(a):
     with store.locked(daemon.asks_path(name)):
         asks = store.read_json(daemon.asks_path(name), []) or []
         q = {"id": max([x["id"] for x in asks], default=0) + 1, "ts": store.now(), "who": WHO, "text": text,
-             "default": default, "harm": bool(a.harm), "deadline": store.now() + minutes * 60, "status": "open",
-             "posted": store.now()}
+             "default": default, "harm": bool(a.harm), "deadline": store.now() + minutes * 60, "status": "open", "posted": store.now()}
         asks.append(q)
         store.write_json(daemon.asks_path(name), asks)
     rule = ("This one waits for you: acting without your word could harm someone's work."
@@ -250,8 +240,7 @@ def cmd_stream(a):
                                capture_output=True, text=True)
             if r.returncode != 0:
                 die(f"git worktree failed: {r.stderr.strip()[-300:]}")
-        store.write_json(store.agent_path(name, a.name), {
-            "name": a.name, "role": "stream", "goal": text_arg(a.goal), "kind": a.kind, **spec,
+        store.write_json(store.agent_path(name, a.name), {"name": a.name, "role": "stream", "goal": text_arg(a.goal), "kind": a.kind, **spec,
             "cwd": cwd, "session": engine.new_session(), "started": False, "status": "idle", "created": store.now(),
             "inbox": [{"ts": store.now(), "from": sender, "text": "Begin."}], "turns": 0, "usd": 0, "prs": {}, "ordered": a.ordered})
         print(f"stream {a.name} started on {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why}), in {cwd}")
@@ -277,10 +266,20 @@ def cmd_stream(a):
             ag.update({k: getattr(a, k) for k in ("engine", "model", "effort", "ordered") if getattr(a, k)})
             if a.engine or a.model:          # another model cannot continue this one's session
                 ag.update(session=engine.new_session(), started=False)
-                ag["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "text":
-                                       "You take this stream over from another model. Your last reports: "
+                ag["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "text": "You take this stream over from another model. Your last reports: "
                                        f"ttp2 stream log {a.name}. Last one:\n{ag.get('last_result', '')[-1500:]}"})
         print(f"{a.name}: now {ag['engine']}:{ag.get('model')}:{ag.get('effort')}")
+
+
+def cmd_keep(a):
+    """A job that outlives the turn that starts it (all else a turn started ends with it): its own capped scope, output in a log."""
+    (argv, unit), log = store.scoped(["/bin/sh", "-c", a.command], ("keep", ENV_PROJECT, WHO or "user", time.time_ns()), **store.LIMITS), a.log
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=open(log, "ab"), stderr=subprocess.STDOUT, start_new_session=True)
+    while argv[0] == "systemd-run" and p.poll() is None and unit not in open(f"/proc/{p.pid}/cgroup").read():
+        time.sleep(0.05)                                    # kept once it is in its own scope: before, it would end with this turn
+    if p.poll():
+        die(f"keep failed: exit {p.returncode}" + f", see {log}" * (log != "/dev/null"))
+    print(f"kept: pid {p.pid}, output in {log}. Stop it: kill {p.pid}, or systemctl --user stop {unit}.scope")
 
 
 def cmd_wait(a):
@@ -293,8 +292,7 @@ def cmd_wait(a):
     with store.agent(name, WHO) as ag:
         ag["wait"] = {"cmd": a.cmd, "every": max(30, a.every), "next": 0, "deadline": store.now() + minutes * 60, "note": a.note}
     print(f"set. End your turn now with 'STATE: waiting - {a.note}'. You are woken "
-          + (f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min."
-             if a.cmd else f"in {minutes:g} min."))
+          + (f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min." if a.cmd else f"in {minutes:g} min."))
 
 
 def cmd_watch(a):
@@ -530,8 +528,7 @@ def cmd_install(a):
         sys.exit(subprocess.call(["ssh", a.host, "python3 $HOME/.tt-project2-incoming/bin/ttp2 install"]))
     home = store.home()
     if (home / "lib").resolve() in store.LIB.resolve().parents:
-        die("this is the installed copy, so installing it changes nothing. Run the source's own "
-            "script: <source>/plugins/tt-project2/bin/ttp2 install")
+        die("this is the installed copy, so installing it changes nothing. Run the source's own " "script: <source>/plugins/tt-project2/bin/ttp2 install")
     version = (store.LIB / "VERSION").read_text().strip()
     dest = home / "lib" / f"{version}-{int(store.now())}"
     shutil.copytree(store.LIB, dest, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "tests"))
@@ -584,18 +581,21 @@ def cmd_daemon(a):
         else:
             unit = os.path.expanduser("~/.config/systemd/user/ttp2.service")
             os.makedirs(os.path.dirname(unit), exist_ok=True)
-            with open(unit, "w") as f:
-                f.write(f"[Unit]\nDescription=tt-project2 daemon\nStartLimitIntervalSec=0\n\n[Service]\nExecStart={exe} daemon run\n"
-                        f"Environment=PATH={path}\nRestart=always\nRestartSec=5\nKillMode=process\nOOMPolicy=continue\n"
-                        "TasksMax=4096\nMemoryMax=40%\n\n[Install]\nWantedBy=default.target\n")
+            open(unit, "w").write(f"[Unit]\nDescription=tt-project2 daemon\nStartLimitIntervalSec=0\n\n[Service]\nExecStart={exe} daemon run\n"
+                                  f"Environment=PATH={path}\nRestart=always\nRestartSec=5\nKillMode=mixed\nOOMPolicy=continue\n"
+                                  "TasksMax=4096\nMemoryMax=40%\n\n[Install]\nWantedBy=default.target\n")
+            open(os.path.join(os.path.dirname(unit), "ttp2.slice"), "w").write("[Slice]\nTasksMax=8192\nMemoryMax=50%\n")   # all turns: one cap
             subprocess.call(["systemctl", "--user", "daemon-reload"])
             r = subprocess.call(["systemctl", "--user", "enable", "--now", "ttp2.service"])
+            me, sh = pwd.getpwuid(os.getuid()).pw_name, str(store.LIB / "ttp2" / "watchdog.sh")   # root's timer, outside the user's manager
+            ok = shutil.which("sudo") and not subprocess.run(["sudo", "-n", "sh", sh, "install", me, str(os.getuid()), home], capture_output=True).returncode
+            print(f"watchdog: ttp2-watchdog-{me}.timer" if ok else "watchdog not installed, it needs root once: `sudo -v`, then `ttp2 daemon install` again")
         print("daemon installed: it starts at login and restarts if it ever exits" if r == 0 else "daemon install failed")
 
 
 def forward_if_remote(argv: list[str]) -> None:
     """A command about a project that lives on another machine runs there, with the same words."""
-    if WHO or not argv or argv[0] in ("new", "connect", "ls", "install", "daemon", "gh-spool", "budget", "lock", "hold", "push", "secret"):
+    if WHO or not argv or argv[0] in ("new", "connect", "ls", "install", "daemon", "gh-spool", "budget", "lock", "keep", "hold", "push", "secret"):
         return
     reg = store.projects()
     for word in argv[1:4]:
@@ -666,6 +666,8 @@ def main(argv: list[str] | None = None) -> None:
     s = add("wait", cmd_wait, "agent: be woken by a check or a timer instead of polling")
     s.add_argument("--note", required=True); s.add_argument("--cmd"); s.add_argument("--every", type=int, default=60)
     s.add_argument("--minutes", type=float)
+    s = add("keep", cmd_keep, "agent: start a job that outlives this turn")
+    s.add_argument("command"); s.add_argument("--log", default="/dev/null")
     s = add("pr", cmd_pr, "watch a pull request for comments and check results")
     s.add_argument("op", choices=["watch", "unwatch"]); s.add_argument("url"); s.add_argument("--who"); s.add_argument("-p", "--project")
     s = add("item", cmd_item, "the work list: add, done, drop, ls")

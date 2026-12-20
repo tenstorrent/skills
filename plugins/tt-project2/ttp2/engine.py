@@ -12,12 +12,7 @@ Engines:
 """
 from __future__ import annotations
 
-import hashlib
-import json
-import os
-import shlex
-import shutil
-import uuid
+import hashlib, json, os, shlex, shutil, uuid
 from pathlib import Path
 
 from . import store
@@ -45,8 +40,7 @@ def env_for(project: str, who: str, engine: str, model_cfg: dict | None = None) 
         env.pop(k, None)          # not a parent Claude session's identity, and never the TT key: agents get the bridge's token
     if engine == "tt":
         d = store.read_json(store.home() / "daemon.json", {}) or {}
-        env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{d.get('bridge_port', 0)}",
-                   ANTHROPIC_AUTH_TOKEN=d.get("bridge_token", ""), ANTHROPIC_API_KEY="",
+        env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{d.get('bridge_port', 0)}", ANTHROPIC_AUTH_TOKEN=d.get("bridge_token", ""), ANTHROPIC_API_KEY="",
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     if window := (model_cfg or {}).get("context"):
         env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(int(window))
@@ -106,8 +100,7 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
         r["ok"] = bool(r["result"]) and not r["error"] and exit_code == 0
     else:
         try:
-            doc = json.loads(out_text)
-            docs = doc if isinstance(doc, list) else [doc]
+            docs = doc if isinstance(doc := json.loads(out_text), list) else [doc]
         except ValueError:
             docs = store.jsonl(out_text.splitlines())
         if res := next((d for d in reversed(docs) if isinstance(d, dict) and d.get("type") == "result"), None):

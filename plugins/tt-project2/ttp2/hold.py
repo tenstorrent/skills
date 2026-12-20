@@ -9,10 +9,7 @@ machine goes by, because an address or a name that is not listed passes.
 """
 from __future__ import annotations
 
-import os
-import re
-import subprocess
-import sys
+import os, re, subprocess, sys
 
 from . import store
 
@@ -69,16 +66,27 @@ def refusal(tool: str, argv: list[str]) -> str:
         for name in (h, h.split(".")[0]):
             if name in held:
                 return (f"ttp2: {name} is on hold: {held[name].get('why', '')}. No login, copy, job, reset or "
-                        "check there. Only the user lifts a hold; if the work cannot go on without it, say so "
-                        "in chat and work on something else.")
+                        "check there. Only the user lifts a hold; if the work cannot go on without it, say so " "in chat and work on something else.")
     return ""
 
 
+def exe(tool: str) -> str | None:
+    """The tool the shim runs: when a wrapper brings it back here, the system's own by absolute path; a third time it stops."""
+    depth = int(os.environ.get("TTP2_SHIM_DEPTH") or 0) + 1
+    os.environ["TTP2_SHIM_DEPTH"] = str(depth)
+    if depth > 2:
+        sys.exit(f"ttp2: {tool} came back through a wrapper {depth - 1} times, even the system's own; stopped")
+    found = real(tool) if depth == 1 else next((x for d in ("/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin")
+                                                if os.access(x := f"{d}/{tool}", os.X_OK)), None)
+    if os.path.dirname(found or "") in ("/usr/bin", "/bin"):       # the system's own cannot loop: an ssh it starts (rsync's, a jump's) is new
+        os.environ.pop("TTP2_SHIM_DEPTH")
+    return found
+
+
 def main(tool: str) -> None:
-    argv, depth = sys.argv[1:], int(os.environ.get("TTP2_SHIM_DEPTH") or 0) + 1
-    os.environ["TTP2_SHIM_DEPTH"] = str(depth)        # a wrapper that runs our shim again by name is stopped, not run without end
-    if no := f"ttp2: {tool} came back through a wrapper {depth} times; stopped" if depth > 8 else refusal(tool, argv):
+    found, argv = exe(tool), sys.argv[1:]
+    if no := refusal(tool, argv):
         sys.exit(no)
-    if not (exe := real(tool)):
+    if not found:
         sys.exit(f"ttp2: {tool} is not installed on this machine")
-    os.execv(exe, [tool, *argv])
+    os.execv(found, [tool, *argv])

@@ -10,12 +10,7 @@ Layout (HOME is ~/.tt-project2, or $TTP2_HOME):
 """
 from __future__ import annotations
 
-import contextlib
-import fcntl
-import json
-import os
-import socket
-import time
+import contextlib, fcntl, json, os, re, shutil, socket, subprocess, time
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent
@@ -63,7 +58,6 @@ def locked(path):
 
 def append(path, row: dict) -> dict:
     """Append one row to a JSON-lines file. Rows get a running "id" where the caller left it out."""
-    path = Path(path)
     with locked(path):
         if "id" not in row:
             row = {"id": _last_id(path) + 1, **row}
@@ -94,10 +88,8 @@ def _last_id(path) -> int:
 def jsonl(lines) -> list[dict]:
     out = []
     for line in lines:
-        try:
+        with contextlib.suppress(ValueError):      # a torn last line: the writer finishes it
             out.append(json.loads(line))
-        except ValueError:
-            continue      # a torn last line: the writer finishes it
     return out
 
 
@@ -125,6 +117,37 @@ def tool_path(ours: bool = True) -> str:
     """PATH for turns and checks: our shims first, no other install's bin (it may be deleted, or its shim call ours without end)."""
     return os.pathsep.join([str(lib() / "bin")] * ours + [d for d in os.environ.get("PATH", "").split(os.pathsep)
                                                        if d and not d.startswith(str(home() / "lib") + os.sep)])
+
+
+LIMITS = {"tasks": 512, "memory": "8%"}       # a turn and all it starts, or one kept job: a runaway takes only itself
+
+
+def scoped(argv: list, words: tuple, tasks: int, memory: str) -> tuple[list, str]:
+    """argv in its own systemd scope in ttp2.slice: capped, first for the OOM killer, ended as one (scope_end); its pid is argv's."""
+    unit = re.sub(r"[^A-Za-z0-9_.-]", "_", "-".join(map(str, ("ttp2",) + words)))
+    if not (shutil.which("systemd-run") and os.path.exists(f"/run/user/{os.getuid()}/bus")):
+        return argv, unit
+    return ["systemd-run", "--user", "--scope", "-q", "--collect", f"--unit={unit}", "--slice=ttp2.slice", "-p", f"TasksMax={tasks}",
+            "-p", f"MemoryMax={memory}", "--"] + ["choom", "-n", "500", "--"] * bool(shutil.which("choom")) + argv, unit
+
+
+def scope_dir(unit: str) -> Path:
+    return Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/ttp2.slice/{unit}.scope")
+
+
+def scope_end(unit: str | None) -> list[str]:
+    """End all of a scope at once. Returns the names of the processes it still held."""
+    names = []
+    with contextlib.suppress(OSError):
+        for pid in (d := scope_dir(unit or "-")).joinpath("cgroup.procs").read_text().split():
+            with contextlib.suppress(OSError):
+                if (c := Path(f"/proc/{pid}/cmdline").read_bytes()).startswith(b"ssh: ") and b"[mux]" in c:   # a shared ssh master:
+                    Path(f"/sys/fs/cgroup{Path('/proc/self/cgroup').read_text().split(':', 2)[2].strip()}/cgroup.procs").write_text(pid)
+                    continue                       # others' commands go through it: it moves to the daemon's own group
+                names.append(Path(f"/proc/{pid}/comm").read_text().strip())
+        (d / "cgroup.kill").write_text("1")
+        subprocess.run(["systemctl", "--user", "stop", "--no-block", d.name], capture_output=True)   # systemd 249 can miss it emptied
+    return names
 
 
 def pdir(name: str) -> Path:
@@ -168,8 +191,7 @@ def chat(name: str, sender: str, kind: str, text: str, **extra) -> dict:
 
 def clock(ts: float | None = None, fmt: str = "%m-%d %H:%M") -> str:
     """A time for people: in the user's time zone (`tz` in budget.json), not the machine's."""
-    import datetime
-    import zoneinfo
+    import datetime, zoneinfo
     zone = None
     with contextlib.suppress(Exception):
         zone = zoneinfo.ZoneInfo((read_json(home() / "budget.json", {}) or {}).get("tz") or "America/Los_Angeles")

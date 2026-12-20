@@ -12,14 +12,7 @@ answer is sent as one burst of stream events. Simple, and a turn's tokens are co
 """
 from __future__ import annotations
 
-import http.server
-import json
-import os
-import secrets
-import threading
-import urllib.error
-import urllib.request
-import uuid
+import contextlib, http.server, json, os, secrets, threading, urllib.error, urllib.request, uuid
 from pathlib import Path
 
 from . import route, store
@@ -56,8 +49,7 @@ def to_openai(req: dict, tt: dict) -> dict:
             msg = {"role": "assistant", "content": _text([b for b in blocks if b.get("type") == "text"]) or None}
             if think := "\n".join(b.get("thinking", "") for b in blocks if b.get("type") == "thinking"):
                 msg["reasoning_content"] = think      # this field only: TT Cloud answers 400 to `reasoning` beside it
-            if calls := [{"id": b["id"], "type": "function",
-                          "function": {"name": b["name"], "arguments": json.dumps(b.get("input") or {})}}
+            if calls := [{"id": b["id"], "type": "function", "function": {"name": b["name"], "arguments": json.dumps(b.get("input") or {})}}
                          for b in blocks if b.get("type") == "tool_use"]:
                 msg["tool_calls"] = calls
             msgs.append(msg)
@@ -102,17 +94,14 @@ def to_anthropic(resp: dict, model: str) -> dict:
         except ValueError:
             args = {"_unparsed_arguments": fn.get("arguments")}
         content.append({"type": "tool_use", "id": c.get("id") or f"toolu_{uuid.uuid4().hex[:20]}", "name": fn.get("name", ""), "input": args})
-    if not content:
-        content.append({"type": "text", "text": ""})
+    content = content or [{"type": "text", "text": ""}]
     u = resp.get("usage") or {}
     cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
     stop = "tool_use" if any(b["type"] == "tool_use" for b in content) else \
         {"tool_calls": "tool_use", "length": "max_tokens"}.get(choice.get("finish_reason"), "end_turn")
     return {"id": f"msg_{uuid.uuid4().hex[:24]}", "type": "message", "role": "assistant", "model": model,
-            "content": content, "stop_reason": stop, "stop_sequence": None,
-            "usage": {"input_tokens": max(0, (u.get("prompt_tokens") or 0) - cached),
-                      "cache_read_input_tokens": cached, "cache_creation_input_tokens": 0,
-                      "output_tokens": u.get("completion_tokens") or 0}}
+            "content": content, "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": max(0, (u.get("prompt_tokens") or 0) - cached),
+                      "cache_read_input_tokens": cached, "cache_creation_input_tokens": 0, "output_tokens": u.get("completion_tokens") or 0}}
 
 
 def sse_events(message: dict):
@@ -191,8 +180,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 box["status"], box["resp"] = call_upstream(body, tt)
         t = threading.Thread(target=work, daemon=True)
         t.start()
-        stream = bool(req.get("stream"))
-        if stream:
+        if stream := bool(req.get("stream")):
             self.send_response(200)
             for k, v in {"content-type": "text/event-stream", "cache-control": "no-cache", "connection": "close"}.items():
                 self.send_header(k, v)
@@ -233,11 +221,9 @@ def start(saved: dict) -> dict:
     """Start the bridge in this process. The same port and token come back after a restart, so a running turn finds the new daemon."""
     Handler.token = saved.get("bridge_token") or secrets.token_urlsafe(24)
     for port in (saved.get("bridge_port") or 0, 0):
-        try:
+        with contextlib.suppress(OSError):
             srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(port)), Handler)
             break
-        except OSError:
-            continue
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return {"bridge_port": srv.server_address[1], "bridge_token": Handler.token}

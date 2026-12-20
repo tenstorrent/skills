@@ -8,8 +8,7 @@ Everything comes from the ledger (one row per turn), the items list and the asks
 """
 from __future__ import annotations
 
-import collections
-import statistics
+import collections, statistics
 
 from . import budget, hold, store
 
@@ -19,8 +18,7 @@ def items(name: str) -> dict:
     out: dict = {}
     for r in store.rows(store.pdir(name) / "items.jsonl"):
         if r["op"] == "add":
-            out[r["id"]] = {"id": r["id"], "text": r["text"], "who": r.get("who", ""), "added": r["ts"],
-                            "done": None, "evidence": "", "dropped": None}
+            out[r["id"]] = {"id": r["id"], "text": r["text"], "who": r.get("who", ""), "added": r["ts"], "done": None, "evidence": "", "dropped": None}
         elif r.get("item") in out:
             it = out[r["item"]]
             if r["op"] == "done":
@@ -50,8 +48,7 @@ def header(name: str, cfg: dict) -> str:
                 f"| today {len(mine)} turns ${sum(r.get('usd') or 0 for r in mine):.2f}",
                 f"| {a['held']}" if a.get("held") and a["status"] == "idle" else "",
                 f"| wakes on: {w['note'][:80]} (by {store.clock(w['deadline'])})" if (w := a.get("wait")) else "",
-                f"| watches {len(a['prs'])} PR(s)" if a.get("prs") else "",
-                f"| {len(a['inbox'])} message(s) queued" if a.get("inbox") else ""]
+                f"| watches {len(a['prs'])} PR(s)" if a.get("prs") else "", f"| {len(a['inbox'])} message(s) queued" if a.get("inbox") else ""]
         lines.append(" ".join(filter(None, bits)))
     for q in [q for q in store.read_json(store.pdir(name) / "asks.json", []) or [] if q["status"] == "open"]:
         left = "waits for the user" if q.get("harm") else f"default in {max(0, (q['deadline'] - now) / 60):.0f} min"
@@ -60,10 +57,8 @@ def header(name: str, cfg: dict) -> str:
     open_items = [i for i in its.values() if not i["done"] and not i["dropped"]]
     done_24 = [i for i in its.values() if i["done"] and i["done"] >= now - 86400]
     spend_24 = sum(r.get("usd") or 0 for r in led if r["ts"] >= now - 86400)
-    lines.append(f"work list: {len(open_items)} open"
-                 + (f" (oldest {store.fmt_age(now - min(i['added'] for i in open_items))})" if open_items else "")
-                 + f", {len(done_24)} delivered in 24 h for {store.usd(spend_24)}"
-                 + (f" ({store.usd(spend_24 / len(done_24))} each)" if done_24 else ""))
+    lines.append(f"work list: {len(open_items)} open" + (f" (oldest {store.fmt_age(now - min(i['added'] for i in open_items))})" if open_items else "")
+                 + f", {len(done_24)} delivered in 24 h for {store.usd(spend_24)}" + (f" ({store.usd(spend_24 / len(done_24))} each)" if done_24 else ""))
     return "\n".join(lines)
 
 
@@ -87,8 +82,7 @@ def full(name: str | None, days: float = 1) -> str:
 
     def table(title, rows):
         out.append(f"- {title}: " + "; ".join(
-            f"{k} {store.usd(v[0])} ({v[0] / total:.0%}, {v[1]} turns, {v[2] / 3600:.1f} h)" if total else f"{k} {v[1]} turns"
-            for k, v in rows[:8]))
+            f"{k} {store.usd(v[0])} ({v[0] / total:.0%}, {v[1]} turns, {v[2] / 3600:.1f} h)" if total else f"{k} {v[1]} turns" for k, v in rows[:8]))
     table("By agent", per := by(lambda r: (f"{r['project']}/" if name is None else "") + r["who"]))
     table("By kind", by(lambda r: r.get("kind", "?")))
     def model(r):
@@ -116,28 +110,23 @@ def full(name: str | None, days: float = 1) -> str:
     if delivered:
         out.append(f"- Delivered: {len(delivered)} items, {store.usd(total / len(delivered))} per item, median "
                    f"{statistics.median(it['done'] - it['added'] for _n, it in delivered) / 3600:.1f} h from ordered to delivered.")
-        for n, it in delivered[:25]:
-            out.append(f"  - {it['text'][:110]} ({it['who']}; {it['evidence'][:140]})")
+        out += [f"  - {it['text'][:110]} ({it['who']}; {it['evidence'][:140]})" for _n, it in delivered[:25]]
     else:
-        out.append(f"- Delivered: nothing in this window for {store.usd(total)}. If work was done, it was not recorded "
-                   "(ttp2 item done) or not finished.")
+        out.append(f"- Delivered: nothing in this window for {store.usd(total)}. If work was done, it was not recorded " "(ttp2 item done) or not finished.")
     streams = [r for r in led if r.get("role") == "stream"]      # what a model costs per item its streams deliver
     last = {(r.get("project"), r["who"]): model(r) for r in streams}
     got = collections.Counter(last.get((n, it.get("by"))) or last.get((n, it["who"]), "not by a stream") for n, it in delivered)
     spend = {k: sum(r.get("usd") or 0 for r in streams if model(r) == k) for k in {*map(model, streams), *got}}
     if spend:
-        out.append("- Per delivered item, by the model of its stream (the one that marked it done, else its owner; "
-                   "their spend / items): "
+        out.append("- Per delivered item, by the model of its stream (the one that marked it done, else its owner; " "their spend / items): "
                    + "; ".join(f"{k} {store.usd(v)} / {got[k]}" + (f" = {store.usd(v / got[k])} each" if got[k] and v else "")
                                for k, v in sorted(spend.items(), key=lambda x: -x[1])))
     stale = [(n, it) for n, it in opened if now - it["added"] > 3 * 86400]
     if opened:
         out.append(f"- Open items: {len(opened)}, of which {len(stale)} older than 3 days"
-                   + (": " + "; ".join(f"{it['text'][:60]} ({store.fmt_age(now - it['added'])})" for _n, it in stale[:6])
-                      if stale else "."))
+                   + (": " + "; ".join(f"{it['text'][:60]} ({store.fmt_age(now - it['added'])})" for _n, it in stale[:6]) if stale else "."))
     for n in names:
-        asks = [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if q["ts"] >= since]
-        if asks:
+        if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if q["ts"] >= since]:
             out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, "
                        f"{sum(q['status'] == 'defaulted' for q in asks)} went with the default after the wait, "
                        f"{sum(q['status'] == 'open' for q in asks)} open.")

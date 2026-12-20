@@ -17,6 +17,10 @@ On an always-on box, from your workstation:
     plugins/tt-project2/bin/ttp2 install --host <ssh-alias>
     ssh <ssh-alias> '~/.tt-project2/bin/ttp2 daemon install'
 
+On Linux, `daemon install` also tries `sudo -n` once to add a root timer, `ttp2-watchdog-<user>.timer`, that restarts the
+daemon (or the user's whole service manager) when it has stopped for 10 minutes. Without sudo it says so and skips it.
+Remove it: `sudo systemctl disable --now ttp2-watchdog-<user>.timer` and delete its files in /etc/systemd/system.
+
 Needs Python 3.9 or newer and a logged-in `claude` (or `codex`) on the machine that runs the project.
 
 ## Use

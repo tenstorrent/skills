@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fast tests for tt-project2. No model is called: tests/tt_project2_fake/claude stands in for the CLI."""
 import contextlib
+import errno
 import http.server
 import json
 import os
+import pwd
 import signal
 import shutil
 import subprocess
@@ -441,6 +443,8 @@ def test_the_daemon_unit_survives_an_oom_kill(home):
     (fake := home / "fakebin").mkdir()
     (fake / "systemctl").write_text("#!/bin/sh\nexit 0\n")
     (fake / "systemctl").chmod(0o755)
+    (fake / "sudo").write_text(f'#!/bin/sh\necho "$*" >> {fake}/sudo.log\n')
+    (fake / "sudo").chmod(0o755)
     (store.home() / "bin").mkdir(parents=True)
     (store.home() / "bin" / "ttp2").write_text("")
     env = {**os.environ, "HOME": str(home), "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}
@@ -448,6 +452,105 @@ def test_the_daemon_unit_survives_an_oom_kill(home):
     unit = (home / ".config" / "systemd" / "user" / "ttp2.service").read_text()
     assert "Restart=always" in unit and "OOMPolicy=continue" in unit     # a turn killed for memory leaves it up
     assert "TasksMax=" in unit and "MemoryMax=" in unit                   # and no turn of ours can take the whole box
+    assert "KillMode=mixed" in unit                                       # its stop leaves nothing behind
+    sl = (home / ".config" / "systemd" / "user" / "ttp2.slice").read_text()
+    assert "TasksMax=" in sl and "MemoryMax=" in sl                       # turns, jobs and checks share one cap too
+    sudo = (fake / "sudo.log").read_text()
+    assert "watchdog.sh install" in sudo   # a root timer outside the user's own manager
+
+
+def test_the_watchdog_restarts_a_daemon_that_stopped_beating(home):
+    (fake := home / "fakebin").mkdir()
+    (fake / "systemctl").write_text(f'#!/bin/sh\necho "$*" >> {fake}/calls\ncase "$*" in *is-active*) echo $STATE;; *"restart ttp2"*) exit $USER_FAILS;; esac\n')
+    (fake / "runuser").write_text('#!/bin/sh\nshift 3\nexec "$@"\n')      # -u <user> --
+    [(fake / x).chmod(0o755) for x in ("systemctl", "runuser")]
+    h = store.home()
+    h.mkdir(parents=True, exist_ok=True)
+    (h / "projects.json").write_text('{"p": {}}')
+    (h / "daemon.json").write_text("{}")
+    env = {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "USER_FAILS": "0", "STATE": "active"}
+    me = pwd.getpwuid(os.getuid()).pw_name
+
+    def tick(**e):
+        subprocess.run(["sh", str(LIB / "ttp2" / "watchdog.sh"), me, str(os.getuid()), str(h)], env={**env, **e}, check=True, timeout=30)
+        return (fake / "calls").read_text().splitlines() if (fake / "calls").exists() else []
+
+    assert tick() == []                                                   # beating: left alone
+    os.utime(h / "daemon.json", (time.time() - 700,) * 2)
+    act = f"--user -M {me}@ is-active ttp2.service"
+    assert tick() == [act, f"--user -M {me}@ restart ttp2.service"]
+    assert len(tick()) == 2                                               # once in 15 min, not every minute
+    os.utime(h / "watchdog.log", (time.time() - 1000,) * 2)
+    assert tick(USER_FAILS="1")[2:] == [act, f"--user -M {me}@ restart ttp2.service", f"restart user@{os.getuid()}.service"]   # wedged manager
+    os.utime(h / "watchdog.log", (time.time() - 1000,) * 2)
+    assert tick(STATE="inactive")[5:] == [act]                            # stopped on purpose: left stopped
+    assert "restarting" in (h / "watchdog.log").read_text()
+
+
+def test_a_turn_that_cannot_fork_waits_and_tries_again_and_says_why(home, monkeypatch):
+    new_project(home)
+    run_cli("say", "p", "hi")
+
+    def no_fork(*a, **k):
+        raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+    monkeypatch.setattr(daemon, "_forks", {"n": 0, "until": 0, "since": 0, "told": set()})
+    with monkeypatch.context() as m:
+        m.setattr(daemon.subprocess, "Popen", no_fork)
+        daemon.step("p")
+    a = agent("coordinator")
+    assert not a.get("fails") and a["status"] != "running" and not daemon.running_turns("p")   # not a failure of the turn
+    assert daemon._forks["until"] > store.now()                     # it waits before the next try, longer each time
+    note = chat_texts()[-1]
+    assert "could not start" in note and "processes" in note and "python" in note   # how many, and whose
+    daemon._forks["until"] = 0
+    spin(lambda: agent("coordinator")["turns"] == 1)
+    assert "start again" in chat_texts()[-1] and "hi" in (sorted((home / "home" / "fake-sessions").iterdir())[0]).read_text()
+
+
+scoped = pytest.mark.skipif(store.scoped(["x"], ("u",), 1, "1%")[0] == ["x"], reason="no systemd user manager here")
+
+
+def procs_named(*argv):
+    want = ("\0".join(argv) + "\0").encode()
+    return [int(p.name) for p in Path("/proc").glob("[0-9]*") if _read(p / "cmdline") == want]
+
+
+def _read(f):
+    try:
+        return f.read_bytes()
+    except OSError:
+        return b""
+
+
+@scoped
+def test_a_turn_runs_capped_and_what_it_started_ends_with_it_unless_kept(home):
+    new_project(home)
+    cg = home / "cg"
+    run_cli("say", "p", f"x\nRUN: cat /proc/self/cgroup /proc/self/oom_score_adj > {cg}\nRUN: sleep 987.123 > /dev/null 2>&1 &\n"
+            f"RUN: cd {home} && ttp2 keep 'sleep 987.124'\nRUN: bash -c 'exec -a \"ssh: m [mux]\" sleep 987.126' > /dev/null 2>&1 &")
+    spin(lambda: agent("coordinator")["turns"] == 1)
+    assert "/ttp2.slice/ttp2-p-" in cg.read_text() and cg.read_text().split()[-1] == "500"   # capped, first for the OOM killer
+    spin(lambda: not procs_named("sleep", "987.123"), seconds=5)     # a leftover ends with its turn
+    kept = procs_named("sleep", "987.124")
+    assert kept, "a kept job outlives its turn"
+    assert "/ttp2.slice/ttp2-keep-p-" in Path(f"/proc/{kept[0]}/cgroup").read_text()
+    mux = procs_named("ssh: m [mux]", "987.126")                   # a shared ssh master stays for the turns that use it
+    assert mux or "user@" not in open("/proc/self/cgroup").read()    # moving it needs the daemon inside the user's manager
+    for pid in kept + mux:
+        os.kill(pid, signal.SIGKILL)
+
+
+@scoped
+def test_a_turn_whose_processes_reach_the_cap_is_stopped_whole(home, monkeypatch):
+    new_project(home)
+    monkeypatch.setattr(daemon, "FULL_S", 3)
+    cfg = store.project("p")
+    cfg["turn_limits"] = {"tasks": 32}
+    store.write_json(store.pdir("p") / "project.json", cfg)
+    run_cli("say", "p", "x\nRUN: bash -c 'while :; do sleep 987.125 & done'")     # a fork bomb, as a runaway is
+    spin(lambda: agent("coordinator")["turns"] == 1, seconds=30)
+    assert "cap" in sorted(daemon.turn_dir("p").glob("*.json"))[-1].read_text()
+    assert not procs_named("sleep", "987.125")
 
 
 def test_after_an_outage_the_daemon_says_so_and_late_wakes_explain_themselves(home):
@@ -456,6 +559,9 @@ def test_after_an_outage_the_daemon_says_so_and_late_wakes_explain_themselves(ho
     assert not any("down" in t for t in chat_texts())
     daemon.came_back(store.now() - 7200)
     assert sum("was down from" in t for t in chat_texts()) == 1
+    (store.home() / "watchdog.log").write_text("restarting\n")
+    daemon.came_back(store.now() - 7200)
+    assert "watchdog restarted it" in chat_texts()[-1]
     run_cli("stream", "new", "s", "goal", who="coordinator")
     with store.agent("p", "s") as a:
         a["wait"] = {"note": "soak", "deadline": store.now() - 3600}
@@ -1224,9 +1330,9 @@ def test_a_projects_own_ssh_wrapper_before_our_shim_does_not_loop_through_the_gu
     (back / "ssh").write_text('#!/bin/sh\nIFS=:\nfor d in $PATH; do [ "$d/ssh" != "$0" ] && [ -x "$d/ssh" ] && exec "$d/ssh" "$@"; done\n')
     (back / "ssh").chmod(0o755)
 
-    def run(first, *path):
+    def run(first, *path, args=("box1", "true")):
         env = {**os.environ, "PATH": os.pathsep.join(map(str, (*path, "/usr/bin", "/bin")))}
-        p = subprocess.Popen([str(first), "box1", "true"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        p = subprocess.Popen([str(first), *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              start_new_session=True)
         try:
             return p.communicate(timeout=20)
@@ -1234,7 +1340,17 @@ def test_a_projects_own_ssh_wrapper_before_our_shim_does_not_loop_through_the_gu
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(p.pid, signal.SIGKILL)                  # a loop is a growing process chain: end all of it
     assert run(wrap / "ssh", wrap, LIB / "bin", tools)[0].strip() == "REAL box1 true"
-    assert "came back" in run(LIB / "bin" / "ssh", LIB / "bin", back, tools)[1]   # such a loop is stopped, not run without end
+    assert "OpenSSH" in run(LIB / "bin" / "ssh", LIB / "bin", back, tools, args=("-V",))[1]  # back again: the system's ssh, by path
+    (sys_ssh := home / "sys").mkdir()                             # and if even that comes back, it stops
+    env = {**os.environ, "TTP2_SHIM_DEPTH": "2", "PATH": os.pathsep.join(map(str, (LIB / "bin", tools, "/usr/bin", "/bin")))}
+    r = subprocess.run([str(LIB / "bin" / "ssh"), "-V"], env=env, capture_output=True, text=True, timeout=20)
+    assert r.returncode != 0 and "came back" in r.stderr
+    from ttp2 import hold                                         # the system's own ssh cannot loop: an ssh it starts (rsync's,
+    for depth in ("", "1"):                                        # a ProxyJump's) counts from zero again
+        with pytest.MonkeyPatch.context() as m:
+            m.setenv("TTP2_SHIM_DEPTH", depth)
+            m.setenv("PATH", os.pathsep.join(map(str, (LIB / "bin", "/usr/bin", "/bin"))))
+            assert hold.exe("ssh") == "/usr/bin/ssh" and "TTP2_SHIM_DEPTH" not in os.environ
 
 
 def test_listener_on_another_machine_outlives_a_dropped_connection(home, monkeypatch):

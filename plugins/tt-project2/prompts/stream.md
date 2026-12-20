@@ -65,7 +65,8 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
 - Stop only processes you started, by their process id. Never by name or pattern (`pkill`,
   `killall`, `pgrep | xargs kill`): other projects run the same programs on the same machine.
 - A machine on hold (`ttp2 hold ls`) is not touched at all: no login, copy, job, reset or check.
-- Start long device jobs detached, then `ttp2 wait` on their result file.
+- All a turn starts ends with the turn. A local job that must outlive it: `ttp2 keep "<command>" --log <file>`; on
+  a box, detached (`setsid nohup`). Then `ttp2 wait` on its result file.
 
 ## Chat and the work list
 - `ttp2 say "<text>"` when you deliver something the user asked for, or found something they must

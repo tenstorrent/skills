@@ -11,16 +11,7 @@ results back. The lab machine never holds a token and never reaches the workstat
 """
 from __future__ import annotations
 
-import hashlib
-import json
-import os
-import re
-import shutil
-import subprocess
-import sys
-import threading
-import time
-import uuid
+import contextlib, hashlib, json, os, re, shutil, subprocess, sys, threading, time, uuid
 from urllib.parse import unquote
 
 from . import store
@@ -87,8 +78,7 @@ def merge_refused(argv: list[str]) -> str:
     return ""
 
 
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=auto",
-       "-o", "ControlPath=~/.ssh/ttp2-%C", "-o", "ControlPersist=600"]
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/ttp2-%C", "-o", "ControlPersist=600"]
 
 
 def spool():
@@ -104,8 +94,7 @@ def logged_in(gh: str | None) -> bool:
 
 def request(kind: str, payload: dict, wait_s: int = 180) -> tuple[int, str, str]:
     """Lab side: ask the workstation to run something. Returns (code, stdout, stderr)."""
-    d = spool()
-    rid = uuid.uuid4().hex
+    d, rid = spool(), uuid.uuid4().hex
     store.write_json(d / "req" / f"{rid}.json", {"id": rid, "kind": kind, "ts": store.now(), **payload})
     t0 = store.now()
     while store.now() - t0 < wait_s:
@@ -167,11 +156,8 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
             bases = [b for b in req.get("bases") or [] if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", b)][:3]
             for ref, to in [(f"refs/heads/{b}", f"refs/ttp2/github/{b}") for b in [branch, *bases]] + \
                            [("HEAD", "refs/ttp2/github/HEAD")]:
-                try:
-                    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--no-tags", url, f"+{ref}:{to}"],
-                                   capture_output=True, text=True, timeout=1800)
-                except subprocess.TimeoutExpired:
-                    pass
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--no-tags", url, f"+{ref}:{to}"], capture_output=True, text=True, timeout=1800)
             try:
                 f = subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--no-tags", f"{host}:{path}",
                                     f"+{branch}:refs/heads/{branch}"], capture_output=True, text=True, timeout=600)
