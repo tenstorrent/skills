@@ -461,7 +461,8 @@ def test_the_daemon_unit_survives_an_oom_kill(home):
 
 def test_the_watchdog_restarts_a_daemon_that_stopped_beating(home):
     (fake := home / "fakebin").mkdir()
-    (fake / "systemctl").write_text(f'#!/bin/sh\necho "$*" >> {fake}/calls\ncase "$*" in *is-active*) echo $STATE;; *"restart ttp2"*) exit $USER_FAILS;; esac\n')
+    (fake / "systemctl").write_text(f'#!/bin/sh\necho "$*" >> {fake}/calls\n'
+                                    'case "$*" in *is-active*) echo $STATE;; *"restart ttp2"*) exit $USER_FAILS;; esac\n')
     (fake / "runuser").write_text('#!/bin/sh\nshift 3\nexec "$@"\n')      # -u <user> --
     [(fake / x).chmod(0o755) for x in ("systemctl", "runuser")]
     h = store.home()
@@ -481,7 +482,7 @@ def test_the_watchdog_restarts_a_daemon_that_stopped_beating(home):
     assert tick() == [act, f"--user -M {me}@ restart ttp2.service"]
     assert len(tick()) == 2                                               # once in 15 min, not every minute
     os.utime(h / "watchdog.log", (time.time() - 1000,) * 2)
-    assert tick(USER_FAILS="1")[2:] == [act, f"--user -M {me}@ restart ttp2.service", f"restart user@{os.getuid()}.service"]   # wedged manager
+    assert tick(USER_FAILS="1")[2:] == [act, f"--user -M {me}@ restart ttp2.service", f"restart user@{os.getuid()}.service"]   # wedged
     os.utime(h / "watchdog.log", (time.time() - 1000,) * 2)
     assert tick(STATE="inactive")[5:] == [act]                            # stopped on purpose: left stopped
     assert "restarting" in (h / "watchdog.log").read_text()
@@ -1388,3 +1389,22 @@ def test_version_is_the_same_everywhere():
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
     assert lines <= 3000, f"{lines} lines: the runtime is meant to stay a thin wrapper"
+
+
+def test_a_word_to_the_user_about_a_decision_carries_its_ask_whole_or_is_refused(home):
+    new_project(home)
+    q, d = "Pair-pin: fix should-fix items 1-4 (pin file, picker, models, spill test) on a new branch, or leave them?", "fix all four"
+    assert run_cli("ask", q, "--default", d, who="s").returncode == 0
+    n = len(chat_texts())
+    for text in ("Waiting on your yes for the pair-pin fixes.", "Ask #1 is still open.", "I fix items 1-4 only if you say so.",
+                 "Should I roll f201 now?", "Pair-pin fixes still open; I go with fix all four at 14:00.", "Do you want me to roll f201?",
+                 "Asks #3 and #1 are open."):
+        r = run_cli("say", text, who="s")
+        assert r.returncode != 0 and q in r.stderr and d in r.stderr, text     # refused, and told what to include
+    r = run_cli("say", "Should I roll f201 now?", who="coordinator")         # a decision with no ask behind it
+    assert r.returncode != 0 and "ttp2 ask" in r.stderr
+    assert len(chat_texts()) == n
+    assert run_cli("say", f"Still open, ask #1: {q}\nMy recommendation: {d}", who="s").returncode == 0
+    assert run_cli("say", "f201 rolled; ask #7 was answered yesterday.", who="coordinator").returncode == 0   # news, no open ask
+    assert run_cli("say", "PR 4 is waiting for your review.\nPOST to https://x/y: Should we bump it? [Authored by AI]", who="s").returncode == 0
+    assert len(chat_texts()) == n + 3

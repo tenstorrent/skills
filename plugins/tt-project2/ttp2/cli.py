@@ -14,6 +14,8 @@ from . import budget, daemon, engine, hold, relay, report, route, store
 
 WHO = os.environ.get("TTP2_WHO", "")          # set inside a turn: "coordinator" or a stream's name
 ENV_PROJECT = os.environ.get("TTP2_PROJECT", "")
+ASKY = re.compile(r"\basks? #?\d|\byour (yes|no|go|ok|okay|word|call|answer|decision|approval|reply|pick)\b|\bwait\w* (on|for) you\b"
+                  r"|\bif you (say so|agree)|(\b(should|shall|can|may) (i|we)\b|\bwant me to|\bok to|\bdo you want)[^.!\n]*\?", re.I)   # a decision
 
 
 def die(msg: str):
@@ -121,7 +123,18 @@ def cmd_say(a):
     cfg = store.project(name)
     text = text_arg(words)
     if WHO:                                             # an agent speaks to the user
-        row = store.chat(name, WHO, "say", linkify(text, cfg.get("links")))
+        text, opens = linkify(text, cfg.get("links")), daemon.open_asks(name)        # a decision put to the user carries its whole ask
+        flat = lambda s: " ".join(re.sub(r"(?m)^> ?", "", s).split()).lower()
+        m, said = ASKY.search(text.split("POST to ")[0]), flat(text.split("POST to ")[0])     # a draft for other people is theirs
+        nums = {int(n) for span in re.findall(r"asks? #?\d+(?:(?:\s*,\s*|\s+(?:and|or)\s+)#?\d+)*", said) for n in re.findall(r"\d+", span)}
+        qs = [q for q in opens if q["id"] in nums or (len((lab := flat(q["text"].split(":")[0])).split()) <= 3 and lab in said)]
+        if m and not qs and not nums:                   # the agent's own open asks; the coordinator's word may be about any
+            qs = [q for q in opens if WHO in (q["who"], "coordinator")]
+        if (miss := [q for q in qs if flat(q["text"]) not in said or flat(q["default"]) not in said]) or (m and not qs and not nums):
+            die(f"not sent: it puts a decision to the user ({m.group(0) if m else 'an open ask'!r}). If it is about an open ask, include it word "
+                "for word:\n" + "".join(f"Ask #{q['id']}: {q['text']}\nMy recommendation: {q['default']}\n" for q in miss)
+                + "If it is a new decision: ttp2 ask \"<question, with its options>\" --default \"<what you will do>\". If neither, reword it.")
+        row = store.chat(name, WHO, "say", text)
         print(f"sent to chat as #{row['id']}")
         return
     row = store.chat(name, "user", "say", text, **({"ask": a.ask} if a.ask else {}))
