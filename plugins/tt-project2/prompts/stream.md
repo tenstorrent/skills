@@ -67,7 +67,7 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
 - A machine on hold (`ttp2 hold ls`) is not touched: no login, copy, job, reset or check. One
   held `for` your project is yours; `ttp2 hold rm` it when you hand it back.
 - All a turn starts ends with the turn. A local job that must outlive it: `ttp2 keep "<command>" --log <file>`; on
-  a box, detached (`setsid nohup`). Then `ttp2 wait` on its result file.
+  a box, `setsid nohup`. Then `ttp2 wait` on its result. A crontab line runs `ttp2 cron <name> "<command>"`.
 
 ## Chat and the work list
 - `ttp2 say "<text>"` when you deliver something the user asked for, or found something they must

@@ -296,6 +296,13 @@ def cmd_keep(a):
     print(f"kept: pid {p.pid}, output in {log}. Stop it: kill {p.pid}, or systemctl --user stop {unit}.scope")
 
 
+def cmd_cron(a):
+    """A project's scheduled job (crontab: ttp2 cron <name> "<command>"): its own scope, capped like a turn, in ttp2cron.slice so cron
+    can never fill the turns' slice. What it leaves running (a detached watcher) stays in that scope, under its cap."""
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")      # cron sets none; systemd-run finds the user's bus by it
+    sys.exit(subprocess.run(store.scoped(["/bin/sh", "-c", a.command], (a.name, time.time_ns()), **store.LIMITS, slice="cron")[0]).returncode)
+
+
 def cmd_wait(a):
     if not WHO:
         die("wait is for agents")
@@ -598,7 +605,7 @@ def cmd_daemon(a):
                                   f"Environment=PATH={path}\nRestart=always\nRestartSec=5\nKillMode=mixed\nOOMPolicy=continue\n"
                                   "TasksMax=4096\nMemoryMax=40%\n\n[Install]\nWantedBy=default.target\n")
             [open(os.path.join(os.path.dirname(unit), f"{sl}.slice"), "w").write("[Slice]\nTasksMax=8192\nMemoryMax=50%\n")
-             for sl in ("ttp2", "ttp2coord")]           # streams together, coordinators together: streams at their caps leave coordinators room
+             for sl in ("ttp2", "ttp2coord", "ttp2cron")]           # streams together, coordinators together: streams at their caps leave coordinators room
             subprocess.call(["systemctl", "--user", "daemon-reload"])
             r = subprocess.call(["systemctl", "--user", "enable", "--now", "ttp2.service"])
             me, sh = pwd.getpwuid(os.getuid()).pw_name, str(store.LIB / "ttp2" / "watchdog.sh")   # root's timer, outside the user's manager
@@ -609,7 +616,7 @@ def cmd_daemon(a):
 
 def forward_if_remote(argv: list[str]) -> None:
     """A command about a project that lives on another machine runs there, with the same words."""
-    if WHO or not argv or argv[0] in ("new", "connect", "ls", "install", "daemon", "gh-spool", "budget", "lock", "keep", "hold", "push", "secret"):
+    if WHO or not argv or argv[0] in ("new", "connect", "ls", "install", "daemon", "gh-spool", "budget", "lock", "keep", "cron", "hold", "push", "secret"):
         return
     reg = store.projects()
     for word in argv[1:4]:
@@ -683,6 +690,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--minutes", type=float)
     s = add("keep", cmd_keep, "agent: start a job that outlives this turn")
     s.add_argument("command"); s.add_argument("--log", default="/dev/null")
+    s = add("cron", cmd_cron, "a crontab job in its own capped scope: ttp2 cron <name> \"<command>\"")
+    s.add_argument("name"); s.add_argument("command")
     s = add("pr", cmd_pr, "watch a pull request for comments and check results")
     s.add_argument("op", choices=["watch", "unwatch"]); s.add_argument("url"); s.add_argument("--who"); s.add_argument("-p", "--project")
     s = add("item", cmd_item, "the work list: add, done, drop, ls")

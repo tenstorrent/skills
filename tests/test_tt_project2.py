@@ -535,8 +535,8 @@ def test_a_turn_runs_capped_and_what_it_started_ends_with_it_unless_kept(home):
             f"RUN: cd {home} && ttp2 keep 'sleep 987.124'\nRUN: bash -c 'exec -a \"ssh: m [mux]\" sleep 987.126' > /dev/null 2>&1 &")
     spin(lambda: agent("coordinator")["turns"] == 1)
     assert "/ttp2coord.slice/ttp2coord-p-" in cg.read_text()     # a coordinator: outside the streams' caps, so it can mend things
-    own = open("/proc/self/oom_score_adj").read().strip()     # -1000 in the daemon, when sudo let it lower itself
-    assert cg.read_text().split()[-1] == ("-950" if own == "-1000" else own)   # then the box's OOM killer takes a coordinator last
+    own = open("/proc/self/oom_score_adj").read().strip()     # -950 under a daemon sudo let lower itself, else no lower than its own
+    assert cg.read_text().split()[-1] in ("-950", own)           # then the box's OOM killer takes a coordinator last
     spin(lambda: not procs_named("sleep", "987.123"), seconds=5)     # a leftover ends with its turn
     kept = procs_named("sleep", "987.124")
     assert kept, "a kept job outlives its turn"
@@ -561,6 +561,16 @@ def test_a_turn_whose_processes_reach_the_cap_is_stopped_whole(home, monkeypatch
     assert "/ttp2.slice/ttp2-p-" in cg.read_text() and cg.read_text().split()[-1] == "500"   # a stream: capped, first for the OOM killer
     assert "cap" in next(t for t in daemon.turn_dir("p").glob("*-s.json")).read_text()
     assert not procs_named("sleep", "987.125")
+
+
+def test_a_projects_cron_job_and_what_it_leaves_run_capped(home):
+    new_project(home)
+    cg, pid = store.home() / "cg", store.home() / "pid"
+    r = run_cli("cron", "sync", f"cat /proc/self/cgroup > {cg}; sleep 987.375 >/dev/null 2>&1 & echo $! > {pid}; echo ran; exit 3")   # a crontab line
+    assert r.returncode == 3 and r.stdout == "ran\n" and "/ttp2cron.slice/ttp2cron-sync-" in cg.read_text()
+    left = Path(f"/proc/{pid.read_text().strip()}/cgroup").read_text()      # a watcher it leaves keeps running, in its capped scope
+    assert "/ttp2cron.slice/ttp2cron-sync-" in left and (store.scope_dir(left.split("/")[-1].strip()[:-6]) / "pids.max").read_text() == "512\n"
+    os.kill(int(pid.read_text()), signal.SIGKILL)
 
 
 def test_after_an_outage_the_daemon_says_so_and_late_wakes_explain_themselves(home):
