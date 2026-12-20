@@ -415,17 +415,19 @@ def cmd_hold(a):
         if a.op == "add":
             if not a.names or not a.why:
                 die('usage: ttp2 hold add <every name the machine goes by>... --why "<who has it, until when>"')
+            if WHO and not a.user and any(h.get(n.lower(), {}).get("by", ENV_PROJECT) != ENV_PROJECT for n in a.names):
+                die("that machine is already on someone else's hold; it stays theirs")
             for n in a.names:
-                h[n.lower()] = {"why": a.why.rstrip("."), "since": store.now(), "by": WHO or "user"}
-        elif a.op == "rm":
-            if WHO:
-                die("only the user takes a machine off hold")
+                h[n.lower()] = {"why": a.why.rstrip("."), "since": store.now(), "by": ENV_PROJECT if WHO and not a.user else "user", "for": a.for_}
+        elif a.op == "rm":         # the user's hold the user lifts; a project's, that project or the one it lent the machine to
+            if WHO and (no := [v["by"] for n in a.names if (v := h.get(n.lower())) and ENV_PROJECT not in (v["by"], v.get("for"))]):
+                die(f"only {'the user' if no[0] == 'user' else no[0]} takes that machine off hold")
             for n in a.names:
                 h.pop(n.lower(), None)
         if a.op != "ls":
             store.write_json(hold.path(), h)
     for n, v in sorted(h.items()):
-        print(f"{n}: {v['why']} (since {store.clock(v['since'], '%m-%d')}, by {v['by']})")
+        print(f"{n}: {v['why']} (since {store.clock(v['since'], '%m-%d')}, by {v['by']}{', for ' + v['for'] if v.get('for') else ''})")
     if not h:
         print("no machine is on hold")
 
@@ -704,8 +706,9 @@ def main(argv: list[str] | None = None) -> None:
     s = add("lock", cmd_lock, "hold a shared resource while a command runs")
     s.add_argument("--wait", type=int, default=3600); s.add_argument("--probe", action="store_true", help="exit 0 free, 75 held")
     s.add_argument("resource"); s.add_argument("command", nargs=argparse.REMAINDER)
-    s = add("hold", cmd_hold, "machines nobody of ours touches: add <names> --why, ls, rm (the user only)")
-    s.add_argument("op", choices=["add", "rm", "ls"]); s.add_argument("names", nargs="*"); s.add_argument("--why")
+    s = add("hold", cmd_hold, "machines nobody of ours touches: add <names> --why [--user | --for <borrower project>], ls, rm")
+    s.add_argument("op", choices=["add", "rm", "ls"]); s.add_argument("names", nargs="*"); s.add_argument("--why"); s.add_argument("--for", dest="for_")
+    s.add_argument("--user", action="store_true", help="placed on the user's word: only the user lifts it")
     s = add("secret", cmd_secret, "secrets: set (typed by the user), ls, run <name>=<ENV_VAR> -- <command>")
     s.add_argument("op", choices=["set", "ls", "run"]); s.add_argument("rest", nargs=argparse.REMAINDER)
     s = add("push", cmd_push, "git push, through the workstation when this machine has no GitHub login")

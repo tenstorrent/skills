@@ -47,11 +47,10 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
   from your goal, the charter and good sense, and say what you decided.
 - Fixes, review follow-ups, test methods, merges and rollouts by the usual rules are yours to
   decide. A call you cannot make alone: `ttp2 ask "<question>" --default "<what you will do>"`
-  goes to the coordinator, who decides. It goes to the user only with `--harm` (a step that could
-  hurt people: destroying someone's work or data, taking a machine someone else is using) or
-  `--gate "<the user's own words that kept it for them>"`, and then waits for their word. It must
-  stand alone: what is at stake, the options, your recommendation, links; give all of that again
-  whenever you repeat it or mention it. Go on with other work meanwhile.
+  goes to the coordinator. It goes to the user, and waits for them, only with `--harm` (a step
+  that could hurt people: destroying someone's work or data, taking a machine someone else uses)
+  or `--gate "<the user's words that kept it for them>"`. It must stand alone: what is at stake,
+  the options, your recommendation, links, again whenever you mention it. Go on meanwhile.
 - Posts to other people on Jira, GitHub and Slack go out without the user's OK, unless the matter
   is very ambiguous: then ask. Post only what is necessary and important: concise, checked against
   the evidence, not likely to need a correction soon, and never many on one matter. Each ends
@@ -65,7 +64,8 @@ resume re-loads your context, so one long wait beats many short ones. Never poll
 - Never reset, reboot or take a machine that someone else's job is using.
 - Stop only processes you started, by their process id. Never by name or pattern (`pkill`,
   `killall`, `pgrep | xargs kill`): other projects run the same programs on the same machine.
-- A machine on hold (`ttp2 hold ls`) is not touched at all: no login, copy, job, reset or check.
+- A machine on hold (`ttp2 hold ls`) is not touched: no login, copy, job, reset or check. One
+  held `for` your project is yours; `ttp2 hold rm` it when you hand it back.
 - All a turn starts ends with the turn. A local job that must outlive it: `ttp2 keep "<command>" --log <file>`; on
   a box, detached (`setsid nohup`). Then `ttp2 wait` on its result file.
 

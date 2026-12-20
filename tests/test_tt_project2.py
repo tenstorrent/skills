@@ -1280,10 +1280,19 @@ def test_prompts_stay_small():
 
 def test_held_machine_is_refused_without_a_model(home):
     new_project(home)
-    assert run_cli("hold", "add", "Box-7", "box-7.lab", "--why", "lent to another team until they hand it back",
+    assert run_cli("hold", "add", "Box-7", "box-7.lab", "--why", "lent to another team until they hand it back", "--user",
                    who="coordinator").returncode == 0
     no = run_cli("hold", "rm", "box-7", who="coordinator")
-    assert no.returncode != 0 and "only the user" in no.stderr and "box-7" in hold.holds()
+    assert no.returncode != 0 and "only the user" in no.stderr and "box-7" in hold.holds()       # the user's hold: the user lifts it
+    assert run_cli("hold", "add", "box-7", "--why", "mine", "--for", "q", who="coordinator", project="q").returncode != 0   # not taken over
+    assert run_cli("hold", "add", "f202", "--why", "lent to p", "--for", "p", who="coordinator", project="q").returncode == 0
+    assert run_cli("hold", "add", "f203", "--why", "q's own run", who="coordinator", project="q").returncode == 0
+    assert hold.holds()["f202"]["by"] == "q" and "by q, for p" in run_cli("hold", "ls").stdout
+    assert "f202 is on hold" in hold.refusal("ssh", ["f202"]) and hold.refusal("ssh", ["f202"], project="p") == ""   # the borrower uses it
+    no = run_cli("hold", "rm", "f203", who="s")
+    assert no.returncode != 0 and "only q" in no.stderr and "f203" in hold.holds()
+    assert run_cli("hold", "rm", "f202", who="s").returncode == 0 and "f202" not in hold.holds()   # the borrower handed it back
+    assert run_cli("hold", "rm", "f203", who="s", project="q").returncode == 0 and "f203" not in hold.holds()   # its caller released it
     for tool, argv in (("ssh", ["box-7", "uptime"]), ("ssh", ["-p", "2222", "me@BOX-7"]), ("ssh", ["-J", "gw,box-7", "other"]),
                        ("ssh", ["-o", "ProxyJump=box-7", "other"]), ("ssh", ["box-7.lab.example.com"]),
                        ("scp", ["-r", "out", "me@box-7:/tmp/"]), ("rsync", ["-a", "box-7:/data/", "here/"])):

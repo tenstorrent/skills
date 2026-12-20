@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Machines on hold: lent out, reserved or someone else's. No agent logs in, copies or runs there.
 
-`ttp2 hold add <name>... --why <reason>` holds names for every project on this machine; only the
-user takes one off. The `ssh`, `scp` and `rsync` in the plugin's bin come first on an agent's PATH
+`ttp2 hold add <name>... --why <reason>` holds names for every project on this machine. Who placed
+a hold lifts it; one lent `--for` a project, that project too. The `ssh`, `scp` and `rsync` in the plugin's bin come first on an agent's PATH
 and refuse a held name, with no model involved. It is a guard rail, not a wall: hold every name a
 machine goes by, because an address or a name that is not listed passes.
 """
@@ -61,12 +61,13 @@ def targets(tool: str, argv: list[str]) -> list[str]:
     return out
 
 
-def refusal(tool: str, argv: list[str]) -> str:
+def refusal(tool: str, argv: list[str], project: str = os.environ.get("TTP2_PROJECT", "")) -> str:   # a shim is one call
     for h in targets(tool, argv) if (held := holds()) else []:
         for name in (h, h.split(".")[0]):
-            if name in held:
-                return (f"ttp2: {name} is on hold: {held[name].get('why', '')}. No login, copy, job, reset or "
-                        "check there. Only the user lifts a hold; if the work cannot go on without it, say so " "in chat and work on something else.")
+            if name in held and not (project and held[name].get("for") == project):     # the borrower uses what it was lent
+                by = held[name].get("by", "user")
+                return (f"ttp2: {name} is on hold: {held[name].get('why', '')}. No login, copy, job, reset or check there. Only "
+                        f"{'the user' if by == 'user' else by} lifts it; if the work cannot go on without it, say so in chat and work on something else.")
     return ""
 
 
