@@ -1,12 +1,6 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""Machines on hold: lent out, reserved or someone else's. No agent logs in, copies or runs there.
-
-`ttp2 hold add <name>... --why <reason>` holds names for every project on this machine. Who placed
-a hold lifts it; one lent `--for` a project, that project too. The `ssh`, `scp` and `rsync` in the plugin's bin come first on an agent's PATH
-and refuse a held name, with no model involved. It is a guard rail, not a wall: hold every name a
-machine goes by, because an address or a name that is not listed passes.
-"""
+"""Machines on hold: the plugin's ssh, scp and rsync refuse a held name. A guard rail, not a wall (DESIGN.md, Holds)."""
 from __future__ import annotations
 
 import os, re, subprocess, sys

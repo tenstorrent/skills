@@ -1,15 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
 """One agent turn = one headless run of Claude Code or Codex that resumes the agent's own session.
-
-The agent's session is the memory: every turn continues it, and the CLI compacts it by its own
-rules. Nothing here builds prompts out of state files or starts fresh sessions for follow-up work.
-
-Engines:
-  claude  Claude Code with the machine's own login.
-  codex   Codex CLI with the machine's own login.
-  tt      Claude Code pointed at this daemon's bridge to a Tenstorrent-hosted model (bridge.py).
-"""
+Engines: claude and codex with the machine's own login; tt is Claude Code pointed at the bridge to a Tenstorrent-hosted model."""
 from __future__ import annotations
 
 import hashlib, json, os, shlex, shutil, uuid
@@ -18,6 +10,13 @@ from pathlib import Path
 from . import store
 
 NO_SESSION = ("No conversation found", "no rollout found", "session not found", "No session found")
+
+
+def hand_over(a: dict, spec: dict, why: str = "") -> None:
+    """Move an agent to another model: a fresh session (no model continues another's), seeded with its own last report."""
+    a.update(spec, session=new_session(), started=False)
+    a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "text": f"You take this stream over from another model{why}. Your last reports: "
+                          f"ttp2 stream log {a['name']}. Last one:\n{a.get('last_result', '')[-1500:]}"})
 
 
 def new_session() -> str:

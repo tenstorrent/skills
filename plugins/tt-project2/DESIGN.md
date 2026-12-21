@@ -56,6 +56,9 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    grader, not the models. Cases from a model cheaper than the class default are too easy to judge
    that class. A row set aside by hand (`aside`) stays out, and hosted models in `tt.reserved` (kept
    for other people's work) get no turn, stream or benchmark arm of ours.
+   A hosted model is used only with room: a one-word call (its answer kept 10 minutes) or the bridge's
+   own 429 says no, and the next valid row is taken. A stream whose hosted model has no room goes on
+   with its class's next model in a fresh session, seeded with its own last report.
 7. **It watches itself.** Once a day each coordinator gets its own numbers (spend per delivered
    item, cold starts, failed turns, its own share of spend) and must fix the largest waste and prune
    its rules. One project, started with `--self` on a checkout of this source, also gets every

@@ -21,6 +21,8 @@ def items(name: str) -> dict:
                 it.update(done=r["ts"], evidence=r.get("evidence", ""), by=r.get("who", ""))
             elif r["op"] == "drop":
                 it.update(dropped=r["ts"], evidence=r.get("evidence", ""))
+            elif r["op"] == "reopen":         # it was not done after all
+                it.update(done=None, dropped=None, evidence=f"reopened: {r['evidence']}")
     return out
 
 
@@ -120,6 +122,10 @@ def full(name: str | None, days: float = 1) -> str:
         out.append(f"- Open items: {len(opened)}, of which {len(stale)} older than 3 days"
                    + (": " + "; ".join(f"{it['text'][:60]} ({store.fmt_age(now - it['added'])})" for _n, it in stale[:6]) if stale else "."))
     for n in names:
+        ops = collections.Counter(r["op"] + "/user" * (r.get("who") == "user") for r in store.rows(store.pdir(n) / "items.jsonl") if r["ts"] >= since)
+        if ops["done"] + ops["done/user"]:
+            out.append(f"- Accuracy ({n}): {ops['done'] + ops['done/user']} marked done, {ops['reopen'] + ops['reopen/user']} reopened, "
+                       f"{ops['reopen/user']} of them by the user.")
         if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if q["ts"] >= since]:
             out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, "
                        f"{sum(q['status'] == 'open' for q in asks)} open.")

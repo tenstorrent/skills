@@ -63,20 +63,24 @@ def too_easy(cfg: dict, klass: str, r: dict) -> str:
     return f"set '{r['set']}' comes from {o}'s work, cheaper than the class default {d['engine']}:{d['model']}"
 
 
-def pick(klass: str) -> tuple[dict, str]:
-    """The model for a class of work and the reason, in words."""
+def pick(klass: str, skip=frozenset()) -> tuple[dict, str]:
+    """The model for a class of work and the reason, in words. A hosted model with no room on TT Cloud now is passed over."""
+    from . import bridge                  # bridge imports route
     cfg = load()
-    rows = [r for r in cfg["bench"].get(klass, []) if r.get("valid") and r["n"] >= cfg["min_n"] and r["model"] not in reserved(cfg)]
+    rows = [r for r in cfg["bench"].get(klass, []) if r.get("valid") and r["n"] >= cfg["min_n"] and r["model"] not in {*reserved(cfg), *skip}]
     out = sorted({too_easy(cfg, klass, r) for r in rows} - {""})
     rows, note = [r for r in rows if not too_easy(cfg, klass, r)], "".join(f"; left out: {w}" for w in out)
-    if not rows:
-        return dict(cfg["classes"].get(klass) or cfg["classes"]["code"]), f"class default (no valid benchmark for '{klass}' yet{note})"
-    best = max(r["pass"] / r["n"] for r in rows)
-    r = min((r for r in rows if r["pass"] / r["n"] >= best - cfg["margin"]),
-            key=lambda r: (_rank(cfg, r), -r["pass"] / r["n"], r.get("secs") or float("inf")))
-    return ({"engine": r["engine"], "model": r["model"], "effort": r.get("effort", "")},
-            f"cheapest within {cfg['margin']:.0%} of the best on '{r['set']}': {r['pass']}/{r['n']} (best {best:.0%}"
-            + (f", {r['secs']:.0f} s a case" if r.get("secs") else "") + f"){note}")
+    while rows:
+        best = max(r["pass"] / r["n"] for r in rows)
+        r = min((r for r in rows if r["pass"] / r["n"] >= best - cfg["margin"]),
+                key=lambda r: (_rank(cfg, r), -r["pass"] / r["n"], r.get("secs") or float("inf")))
+        if r["engine"] == "tt" and not bridge.room(r["model"]):
+            rows, note = [x for x in rows if x is not r], note + f"; {r['model']} skipped: no room on TT Cloud now"
+            continue
+        return ({"engine": r["engine"], "model": r["model"], "effort": r.get("effort", "")},
+                f"cheapest within {cfg['margin']:.0%} of the best on '{r['set']}': {r['pass']}/{r['n']} (best {best:.0%}"
+                + (f", {r['secs']:.0f} s a case" if r.get("secs") else "") + f"){note}")
+    return dict(cfg["classes"].get(klass) or cfg["classes"]["code"]), f"class default (no valid benchmark with room for '{klass}' now{note})"
 
 
 def record(klass: str, row: dict) -> tuple[dict, str]:

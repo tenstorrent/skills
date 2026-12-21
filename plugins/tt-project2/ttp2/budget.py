@@ -1,16 +1,6 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""The money limit. One cap per machine and day, enforced before every model turn.
-
-The day's spend is the larger of ttp2's own ledger and every Claude Code session on this machine (ttp2 turns,
-the old harness, the user's chats), priced from their logs.
-
-Rules the code holds, whatever a prompt says:
-- There is always a cap. A missing or broken budget file means the default, never "no limit".
-- A raise has an end time (at most 24 h). When it ends the base cap is back, with no one acting.
-- An agent cannot change the cap: `set` and `raise` refuse when run from inside a turn.
-- Every change is written to each project's chat.
-"""
+"""The money limit: one cap per machine and day, enforced before every model turn. Its rules: DESIGN.md, Money rules."""
 from __future__ import annotations
 
 import datetime, glob, json, math, os, re, time, zoneinfo

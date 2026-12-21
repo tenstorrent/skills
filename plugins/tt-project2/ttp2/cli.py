@@ -1,11 +1,6 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""ttp2: the command line for the user's chat and for the agents themselves.
-
-Run from a chat it names the project (`ttp2 say docs "..."`). Run inside a turn the project and
-the caller come from the environment (`ttp2 say "..."`). A project that lives on another machine
-is reached over ssh with the same arguments.
-"""
+"""ttp2: the command line for the user's chat and for the agents (inside a turn, project and caller come from the environment)."""
 from __future__ import annotations
 
 import argparse, fcntl, getpass, json, os, pwd, re, shlex, shutil, subprocess, sys, time
@@ -256,7 +251,7 @@ def cmd_stream(a):
             if r.returncode != 0:
                 die(f"git worktree failed: {r.stderr.strip()[-300:]}")
         store.write_json(store.agent_path(name, a.name), {"name": a.name, "role": "stream", "goal": text_arg(a.goal), "kind": a.kind, **spec,
-            "cwd": cwd, "session": engine.new_session(), "started": False, "status": "idle", "created": store.now(),
+            "class": a.klass, "cwd": cwd, "session": engine.new_session(), "started": False, "status": "idle", "created": store.now(),
             "inbox": [{"ts": store.now(), "from": sender, "text": "Begin."}], "turns": 0, "usd": 0, "prs": {}, "ordered": a.ordered})
         print(f"stream {a.name} started on {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why}), in {cwd}")
     elif a.op == "tell":
@@ -281,10 +276,8 @@ def cmd_stream(a):
         with store.agent(name, a.name) as ag:
             route.model_cfg(a.engine or ag["engine"], a.model or ag.get("model"))
             ag.update({k: getattr(a, k) for k in ("engine", "model", "effort", "ordered") if getattr(a, k)})
-            if a.engine or a.model:          # another model cannot continue this one's session
-                ag.update(session=engine.new_session(), started=False)
-                ag["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "text": "You take this stream over from another model. Your last reports: "
-                                       f"ttp2 stream log {a.name}. Last one:\n{ag.get('last_result', '')[-1500:]}"})
+            if a.engine or a.model:
+                engine.hand_over(ag, {})
         print(f"{a.name}: now {ag['engine']}:{ag.get('model')}:{ag.get('effort')}")
 
 
@@ -352,13 +345,13 @@ def cmd_item(a):
     path = store.pdir(name) / "items.jsonl"
     if a.op == "add":
         print(f"item #{store.append(path, {'ts': store.now(), 'op': 'add', 'text': text_arg(a.words), 'who': a.who or WHO or 'user'})['id']} added")
-    elif a.op in ("done", "drop"):
+    elif a.op in ("done", "drop", "reopen"):
         iid = int(a.words[0]) if a.words and a.words[0].isdigit() else die("which item? give its number")
-        if iid not in report.items(name):
-            die(f"no item #{iid}")
-        if not a.evidence:
-            die("--evidence: the link or commit that shows it (for drop: why)")
-        store.append(path, {"ts": store.now(), "op": a.op, "item": iid, "evidence": a.evidence, "who": WHO or "user"})
+        if not (it := report.items(name).get(iid)) or a.op == "reopen" and not (it["done"] or it["dropped"]):
+            die(f"no item #{iid}" + (" that is done or dropped" if it else ""))
+        if not (ev := a.evidence or a.op == "reopen" and " ".join(a.words[1:])):
+            die("--evidence: the link or commit that shows it (for drop: why); reopen <n> \"<why>\"")
+        store.append(path, {"ts": store.now(), "op": a.op, "item": iid, "evidence": ev, "who": a.op == "reopen" and a.who or WHO or "user"})
         print(f"item #{iid} {a.op}")
     else:
         for it in report.items(name).values():
@@ -701,8 +694,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("name"); s.add_argument("command")
     s = add("pr", cmd_pr, "watch a pull request for comments and check results")
     s.add_argument("op", choices=["watch", "unwatch"]); s.add_argument("url"); s.add_argument("--who"); s.add_argument("-p", "--project")
-    s = add("item", cmd_item, "the work list: add, done, drop, ls")
-    s.add_argument("op", choices=["add", "done", "drop", "ls"]); s.add_argument("words", nargs="*")
+    s = add("item", cmd_item, "the work list: add, done, drop, reopen, ls")
+    s.add_argument("op", choices=["add", "done", "drop", "reopen", "ls"]); s.add_argument("words", nargs="*")
     s.add_argument("--evidence"); s.add_argument("--who"); s.add_argument("--all", action="store_true"); s.add_argument("-p", "--project")
     s = add("watch", cmd_watch, "checks run on a period with no model; what they print wakes the coordinator or the stream --to")
     s.add_argument("op", choices=["add", "rm", "ls"]); s.add_argument("name", nargs="?"); s.add_argument("--every"); s.add_argument("--to")

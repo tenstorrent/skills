@@ -125,6 +125,20 @@ def sse_events(message: dict):
     yield "message_stop", {"type": "message_stop"}
 
 
+def room(model: str) -> bool:
+    """Can TT Cloud take a call for this model now? A one-word call answered 429, or a 429 the bridge saw, is a no; kept 10 minutes."""
+    if store.now() < limited.get(model, 0):
+        return False
+    p = store.home() / "room.json"
+    seen = (store.read_json(p, {}) or {}).get(model) or {}
+    if store.now() - seen.get("ts", 0) > 600:
+        ask = {"model": model, "messages": [{"role": "user", "content": "Answer with one word: ok"}], "max_tokens": 16}
+        seen = {"ts": store.now(), "ok": call_upstream(ask, route.load()["tt"], 10)[0] != 429}     # other failures: the turn finds out
+        with store.locked(p):
+            store.write_json(p, {**(store.read_json(p, {}) or {}), model: seen})
+    return seen["ok"]
+
+
 def call_upstream(body: dict, tt: dict, timeout: float = 1800) -> tuple[int, dict]:
     req = urllib.request.Request(tt["base_url"].rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
                                  headers={"content-type": "application/json", "authorization": f"Bearer {upstream_key(tt)}"})

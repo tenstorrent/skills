@@ -1,14 +1,6 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""The loop that never ends. One process per machine, all projects, no model inside.
-
-Each tick, per project: collect finished turns, run out ask clocks, check wait conditions, look at
-watched pull requests, and start a turn for every agent that has something to read. All thinking is
-in the agents' own sessions; this file only moves messages, keeps time and holds the money limit.
-
-It cannot get stuck on a model: turns are separate processes with a time limit, their results are
-files, and a restarted daemon picks running turns up from disk.
-"""
+"""The loop that never ends: one model-free process per machine that collects turns, keeps clocks and starts turns (DESIGN.md)."""
 from __future__ import annotations
 
 import collections, contextlib, errno, fcntl, json, os, re, shlex, signal, subprocess, tempfile, time, traceback
@@ -88,18 +80,30 @@ def tt_hold(cfg: dict, a: dict) -> str:
     """Why a hosted-model (engine tt) turn may not start now; '' if it may."""
     if a.get("engine") != "tt":
         return ""
-    if why := route.reserved().get(a.get("model") or route.load()["tt"]["default"]):
-        return f"held: its model is reserved ({why}); move it with `ttp2 stream set --model`"
-    until, cap = bridge.held_until(a.get("model")), setting(cfg, "tt_turns_max")
-    n = sum(m["engine"] == "tt" for m in machine_turns())
-    return (f"held: its model hit TT Cloud's hourly quota (429), until {store.clock(until)}" if store.now() < until
-            else f"held: {n} tt turns run on this machine, at most {cap}" if n >= cap else "")
+    model, until = a.get("model") or route.load()["tt"]["default"], bridge.held_until(a.get("model"))
+    if why := route.reserved().get(model):
+        why = f"its model is reserved ({why})"
+    elif store.now() < until:
+        why = f"{model} hit TT Cloud's hourly quota (429), until {store.clock(until)}"
+    elif not bridge.room(model):
+        why = f"{model} has no room on TT Cloud now"
+    if why and a.get("role") == "stream":         # a stream goes on with the next model of its class, not wait out the hour
+        spec, how = route.pick(a.get("class") or "code", {model})
+        if spec["model"] != model and ("fable" not in spec["model"].lower() or a.get("ordered")):     # Fable only on the user's order
+            engine.hand_over(a, spec, f" ({why})")
+            return f"moved from {model} to {spec['engine']}:{spec['model']} ({how}): {why}"
+    if why:
+        return f"held: {why}"
+    n, cap = sum(m["engine"] == "tt" for m in machine_turns()), setting(cfg, "tt_turns_max")
+    return f"held: {n} tt turns run on this machine, at most {cap}" if n >= cap else ""
 
 
 def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: list, allow_usd: float) -> None:
     """Record the turn, take its messages, then start it: a turn that runs is always on record, a message taken only once its turn is."""
     with store.agent(name, who) as a:
         held = a["held"] = tt_hold(cfg, a)    # `ttp2 stream ls` says why it waits
+    if held.startswith("moved"):
+        log(f"{name}/{who}: {held}")
     if held or store.now() < _forks["until"]:
         return
     bud, d = budget.load(), turn_dir(name)

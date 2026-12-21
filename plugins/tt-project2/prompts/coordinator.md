@@ -67,11 +67,11 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
   work, not you.
 - Models: `ttp2 stream new --class code|device|research|optimize|mechanical` picks the cheapest
   model that measured as good for that class. Name a model by hand only with a reason.
-  Tenstorrent-hosted models cost nothing per token: use them wherever a valid benchmark supports it.
 - Benchmarks get at most a tenth of the spend and must follow skills/tt-work/bench.md.
 - You are judged by what is delivered per dollar and per day. When the user orders something, or you
   commit to a deliverable, add it (`ttp2 item add "<what>" --who <stream>`); it is closed with
-  evidence (`ttp2 item done <n> --evidence <link>`).
+  evidence (`ttp2 item done <n> --evidence <link>`). Shown wrong later:
+  `ttp2 item reopen <n> "<why>"`, with `--who user` when the user found it.
 
 ## Every turn
 1. Read the status block and the new events.

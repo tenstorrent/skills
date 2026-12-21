@@ -1,14 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""GitHub for machines that hold no GitHub login (lab boxes keep none, by security rule).
-
-On such a machine the `gh` shim and `ttp2 push` leave a request in a spool folder and wait.
-The user's workstation, where gh is logged in, pulls requests over ssh, runs them and sends the
-results back. The lab machine never holds a token and never reaches the workstation.
-
-  lab box:      bin/gh -> spool/req/<id>.json ... waits for spool/res/<id>.json
-  workstation:  daemon thread per lab host: ssh host ttp2 gh-spool pull | run | ssh host ttp2 gh-spool put
-"""
+"""GitHub for machines that hold no GitHub login: their `gh` shim and `ttp2 push` leave requests in a spool folder;
+the user's workstation pulls them over ssh, runs them and sends the results back. The lab box never holds a token."""
 from __future__ import annotations
 
 import contextlib, hashlib, json, os, re, shutil, subprocess, sys, threading, time, uuid

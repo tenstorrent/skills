@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
 """Fast tests for tt-project2. No model is called: tests/tt_project2_fake/claude stands in for the CLI."""
+import collections
 import contextlib
 import errno
 import http.server
@@ -37,6 +38,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "ENV_PROJECT", "")
     budget._cache.clear()
     daemon._jobs.clear()
+    monkeypatch.setattr(bridge, "room", lambda m: True)      # no test probes TT Cloud unless it asks to
     (tmp_path / "root").mkdir()
     yield tmp_path
     for meta in (daemon.running_turns("p") if (store.pdir("p") / "turns").exists() else []):
@@ -44,6 +46,9 @@ def home(tmp_path, monkeypatch):
             os.killpg(meta["pid"], signal.SIGKILL)                  # no turn outlives its test
         except (ProcessLookupError, PermissionError):
             pass
+
+
+ROOM = bridge.room
 
 
 def run_cli(*argv, who=None, project="p"):
@@ -799,9 +804,9 @@ def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home
     spin(lambda: agent(victim["who"])["status"] != "running")
     for _ in range(3):
         daemon.step("p")
-    a = agent(victim["who"])
-    assert not a.get("fails") and a["inbox"][0]["text"] == "Begin." and "hourly quota (429)" in a["held"]
-    assert len(tt()) == 1 and all("hourly quota" in agent(s)["held"] for s in held)
+    a = agent(victim["who"])                               # it and the held one go on with the class's next model
+    assert not a.get("fails") and len(tt()) == 1 and all(agent(s)["engine"] != "tt" for s in [victim["who"], *held])
+    assert "moved from zai-org/GLM-5.3" in (store.home() / "daemon.log").read_text()
 
 
 def test_agent_cannot_act_as_the_user_by_clearing_its_name(home):
@@ -1001,6 +1006,43 @@ def test_reserved_hosted_models_are_never_used_and_set_aside_rows_stay_out(home)
     assert "x/res" in run_cli("route").stdout and "streamer" in run_cli("route").stdout
 
 
+def test_routing_skips_a_hosted_model_without_room_and_a_held_stream_moves_on(monkeypatch):
+    hits = collections.Counter()
+
+    class Up(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            model = json.loads(self.rfile.read(int(self.headers["content-length"])))["model"]
+            hits[model] += 1
+            data = json.dumps({"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}], "usage": {}}).encode()
+            self.send_response(429 if model == "x/full" else 200)
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+    up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    monkeypatch.setenv("TTP2_TT_KEY", "k")
+    monkeypatch.setattr(bridge, "room", ROOM)
+    rows = [{"engine": e, "model": m, "effort": "", "pass": 12, "n": 12, "set": "r", "origin": "claude:opus", "secs": s, "valid": True}
+            for e, m, s in (("claude", "opus", 100), ("tt", "x/full", 100), ("tt", "x/free", 200))]
+    store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}})
+    spec, why = route.pick("code")
+    assert spec["model"] == "x/free" and "x/full" in why and "room" in why, why     # the faster one answered 429: the next row
+    route.pick("code")
+    assert hits == {"x/full": 1, "x/free": 1}                       # a probe's answer is kept a while
+    a = {"name": "s", "role": "stream", "class": "code", "engine": "tt", "model": "x/free", "session": "old", "started": True,
+         "inbox": [], "last_result": "fixed the parser; next: the tests"}
+    monkeypatch.setitem(bridge.limited, "x/free", store.now() + 600)          # its model hit the hourly quota mid-turn
+    b, held = dict(a, inbox=[]), daemon.tt_hold({}, a)
+    assert "x/free" in held and a["engine"] == "claude" and a["model"] == "opus", held       # the next row with room
+    assert a["session"] != "old" and not a["started"] and "next: the tests" in a["inbox"][0]["text"]
+    rows[0]["model"] = "fable"
+    store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}})
+    assert daemon.tt_hold({}, b).startswith("held") and b["model"] == "x/free"     # never onto Fable without the user's order
+
+
 def test_pr_watch_reports_only_changes():
     url = "https://github.com/o/r/pull/7"
     def out(comments, checks, state="OPEN", inline=()):
@@ -1191,6 +1233,12 @@ def test_report_counts_deliveries(home):
     assert "Delivered: 2 items, $2.00 per item" in full and "Cold starts (a session resumed more than an hour" in full
     assert "claude:fable:xhigh $4.00 / 2 = $2.00 each" in full                  # cost per item by the deliverer's model
     assert "delivered in 24 h for $4.00" in report.header("p", store.project("p"))
+    assert run_cli("item", "reopen", "1", "-p", "p", who="coordinator").returncode != 0       # reopen says why
+    run_cli("item", "reopen", "1", "the fix broke the build", "--who", "user", "-p", "p", who="coordinator")
+    run_cli("item", "reopen", iid, "the docs link is dead", "-p", "p", who="coordinator")
+    assert run_cli("item", "reopen", iid, "again", "-p", "p", who="coordinator").returncode != 0     # only a done item
+    assert "#1 [open]" in run_cli("item", "ls", "-p", "p").stdout and "1 delivered" not in report.header("p", store.project("p"))
+    assert "Accuracy (p): 2 marked done, 2 reopened, 1 of them by the user" in report.full("p", 1)
 
 
 def test_harness_project_gets_every_projects_numbers_daily(home):
