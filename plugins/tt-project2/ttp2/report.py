@@ -65,6 +65,10 @@ def full(name: str | None, days: float = 1) -> str:
     total = sum(r.get("usd") or 0 for r in led)
     label = f"last {days:g} day(s)" + (f", {name}" if name else f", all projects on {store.host()}")
     out = [f"## Report, {label}", f"- Spend: ${total:.2f} in {len(led)} turns. {budget.line(now)}."]
+    for n in [name] if name else store.local():     # first: a project held all day has no turns
+        if hl := [r for r in store.rows(store.pdir(n) / "held.jsonl") if r["ts"] >= since]:
+            out.append(f"- Turns held for money ({n}, once per agent, rule and day): "
+                       + ", ".join(f"{k} {v}" for k, v in collections.Counter(r["rule"] for r in hl).most_common()) + ".")
     if not led:
         return "\n".join(out + ["- No turns in this window."])
 

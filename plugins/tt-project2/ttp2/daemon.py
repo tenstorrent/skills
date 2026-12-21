@@ -302,6 +302,7 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
             a.update(status="blocked", continues=0)
             store.event(name, "stream_spinning", f"{who} ended {setting(cfg, 'auto_continue_max')} turns in a row "
                         f"still 'working'. Look at what it is doing and steer it.\nLast report:\n{tail}", who=who)
+            stopped(name, who, f"{setting(cfg, 'auto_continue_max')} turns in a row ended 'working'")
         else:
             a["status"] = "idle"
             a["inbox"].append({"ts": store.now(), "from": "ttp2", "text": "Continue."})
@@ -318,6 +319,7 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
                 a.update(status="blocked", dangling=0)
                 store.event(name, "stream_spinning", f"{who} ended 3 turns in a row waiting ({why}) with nothing set "
                             "to wake it. Tell it what to wait on, or what to do instead.", who=who)
+                stopped(name, who, "3 turns in a row ended waiting with nothing set to wake it")
             else:
                 mins = setting(cfg, "dangling_wait_min") * 2 ** (n - 1)
                 a["wait"] = {"cmd": None, "every": 60, "next": 0, "deadline": store.now() + mins * 60, "note":
@@ -355,6 +357,7 @@ def after_limit(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
         a["status"] = "blocked"
         store.event(name, "stream_spinning", text + f" Look at what it is doing (ttp2 stream log {who}) and tell it "
                     "to go on only if that is worth the money.", who=who)
+        stopped(name, who, f"a turn reached its ${r['usd']:.0f} turn limit")
 
 
 def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
@@ -387,6 +390,13 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
         a.update(status="blocked", not_before=store.now() + 86400)
         store.event(name, "stream_failed", f"{who} failed {n} turns in a row and is held for a day: "
                     f"{r['error'][:300]}\n`ttp2 stream tell {who} \"...\"` retries it now.", who=who)
+        stopped(name, who, f"{n} turns in a row failed", " Otherwise it retries in a day.")
+
+
+def stopped(name: str, who: str, rule: str, more: str = "") -> None:
+    """A stream that misbehaves stops alone, never its project; chat says which rule and what lifts it."""
+    store.chat(name, "ttp2", "notice", f"Stream {who} is stopped, the rest of the project goes on. Rule: {rule}. "
+               f"A message to it lifts the stop: `ttp2 stream tell {who} \"...\"`.{more}")
 
 
 # ---------------------------------------------------------------- asks
@@ -566,7 +576,7 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
     kind = "user" if urgent else "work"
     ok, why, usd = budget.allow(kind, engine=a["engine"], project=name)
     if not ok:
-        cap_notice(name, cfg, why, urgent)
+        cap_notice(name, "coordinator", why, urgent)
         return
     lines = [report.header(name, cfg), "", "New since your last turn:"]
     for e in pending:
@@ -584,7 +594,7 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
     from_user = any(m.get("from") == "user" for m in a["inbox"])
     ok, why, usd = budget.allow("user" if from_user else kind, engine=a["engine"], project=name)
     if not ok:
-        cap_notice(name, cfg, why, from_user)
+        cap_notice(name, a["name"], why, from_user)
         return
     msgs = list(a["inbox"])
     parts = [] if a.get("started") else [f"You are the stream `{a['name']}` of project `{name}`. Your goal:\n{a.get('goal', '')}\n"]
@@ -592,24 +602,33 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
     start_turn(name, cfg, a["name"], "\n\n".join(parts), "user" if from_user else kind, msgs, usd)
 
 
-def cap_notice(name: str, cfg: dict, why: str, for_user: bool) -> None:
-    """Say once a day, per reason, that the limit holds work. No model is asked."""
+def cap_notice(name: str, who: str, why: str, for_user: bool) -> None:
+    """Log once a day per agent and rule that money holds a turn (for the report); say it in chat once a day. No model is asked."""
     st = store.read_json(state_p := store.pdir(name) / "notices.json", {}) or {}
     day = f"{int(budget.day_start())}:"
+    rule = why.split(":")[0]
+    if (hk := f"{day}{who}:{rule}") not in (held := [k for k in st.get("held") or [] if k.startswith(day)]):
+        st["held"] = held + [hk]
+        store.write_json(state_p, st)
+        store.append(store.pdir(name) / "held.jsonl", {"ts": store.now(), "who": who, "rule": rule, "why": why})
     told = [k for k in st.get("cap") or [] if isinstance(st.get("cap"), list) and k.startswith(day)]
-    key = day + ("user" if for_user else "work")
-    if key in told:
+    if (key := f"{day}{rule}:{'user' if for_user else 'work'}") in told:
         return
     st["cap"] = told + [key]
     store.write_json(state_p, st)
-    store.chat(name, "ttp2", "notice", f"Work is held by the spend limit: {why}. {budget.line()}.\n"
+    store.chat(name, "ttp2", "notice", f"Work is held for money: {why}. {budget.line()}.\n"
                "It resumes by itself at the day's reset. To raise it for a while, on any machine: "
                "`ttp2 budget raise <usd> --hours <n> --why <reason>`.")
 
 
 def daily(name: str, cfg: dict) -> None:
     st = store.read_json(state_p := store.pdir(name) / "notices.json", {}) or {}
-    if st.get("daily") == (day := int(budget.day_start())):
+    if st.get("over") != (day := int(budget.day_start())) and (over := budget.over(name)):
+        st["over"] = day
+        store.write_json(state_p, st)
+        store.chat(name, "ttp2", "notice", f"{over}. A yardstick, not a stop: work goes on while the day's total has room; "
+                   f"only in its last {budget.LAST_STRETCH:.0%} do projects under their budget go first.")
+    if st.get("daily") == day:
         return
     first, st["daily"] = "daily" not in st, day
     store.write_json(state_p, st)

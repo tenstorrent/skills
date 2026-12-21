@@ -255,7 +255,7 @@ def cmd_stream(a):
                                capture_output=True, text=True)
             if r.returncode != 0:
                 die(f"git worktree failed: {r.stderr.strip()[-300:]}")
-        store.write_json(store.agent_path(name, a.name), {"name": a.name, "role": "stream", "goal": text_arg(a.goal), "kind": a.kind, **spec,
+        store.write_json(store.agent_path(name, a.name), {"name": a.name, "role": "stream", "goal": text_arg(a.goal), "kind": a.kind or "work", **spec,
             "class": a.klass, "cwd": cwd, "session": engine.new_session(), "started": False, "status": "idle", "created": store.now(),
             "inbox": [{"ts": store.now(), "from": sender, "text": "Begin."}], "turns": 0, "usd": 0, "prs": {}, "ordered": a.ordered})
         print(f"stream {a.name} started on {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why}), in {cwd}")
@@ -284,10 +284,10 @@ def cmd_stream(a):
     elif a.op == "set":
         with store.agent(name, a.name) as ag:
             route.model_cfg(a.engine or ag["engine"], a.model or ag.get("model"))
-            ag.update({k: getattr(a, k) for k in ("engine", "model", "effort", "ordered") if getattr(a, k)})
+            ag.update({k: getattr(a, k) for k in ("engine", "model", "effort", "ordered", "kind") if getattr(a, k)})
             if a.engine or a.model:
                 engine.hand_over(ag, {})
-        print(f"{a.name}: now {ag['engine']}:{ag.get('model')}:{ag.get('effort')}")
+        print(f"{a.name}: now {ag['engine']}:{ag.get('model')}:{ag.get('effort')}, kind {ag.get('kind', 'work')}")
 
 
 def cmd_keep(a):
@@ -396,8 +396,8 @@ def cmd_budget(a):
         cfg = budget.load()
         print(f"base cap ${cfg['daily_usd']:.0f} a day for all projects on every machine, day starts {cfg['day_start']} {cfg['tz']}; "
               f"benchmarks at most {cfg['share']['bench']:.0%}, harness self-work {cfg['share']['self']:.0%}; "
-              f"background work stops at {cfg['work_stop']:.0%} so the user's own messages still get answers; project shares (kept for "
-              "each until used; over its share a project uses what the others leave): "
+              f"background work stops at {cfg['work_stop']:.0%} so the user's own messages still get answers; project budgets (a yardstick, "
+              f"not a stop; in the last {budget.LAST_STRETCH:.0%} before work stops, projects under theirs go first): "
               + (", ".join(f"{k} {v:.0%}" for k, v in sorted(cfg["projects"].items())) or "none"))
 
 
@@ -691,7 +691,7 @@ def main(argv: list[str] | None = None) -> None:
     s = add("stream", cmd_stream, "work streams: new, tell, ls, log, stop, resume, set")
     s.add_argument("op", choices=["new", "tell", "ls", "log", "stop", "resume", "set"]); s.add_argument("name", nargs="?")
     s.add_argument("goal", nargs="*"); s.add_argument("-p", "--project"); s.add_argument("--class", dest="klass", default="code")
-    s.add_argument("--kind", default="work", choices=["work", "bench", "self"]); s.add_argument("--engine", choices=["claude", "codex", "tt"])
+    s.add_argument("--kind", choices=["work", "bench", "self"]); s.add_argument("--engine", choices=["claude", "codex", "tt"])
     s.add_argument("--model"); s.add_argument("--effort"); s.add_argument("--cwd"); s.add_argument("--worktree", action="store_true")
     s.add_argument("--base"); s.add_argument("--branch"); s.add_argument("-n", type=int, default=3); s.add_argument("--ordered")
     s.add_argument("--wake", action="store_true", help="tell: wake it now, unscreened")

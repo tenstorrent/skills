@@ -11,12 +11,13 @@ from . import store
 DEFAULT = {"daily_usd": 1000.0,                # base cap for all projects on every machine (the user's word, 12-17)
     "day_start": "08:00", "tz": "America/Los_Angeles", "raise": None,                      # {"usd":, "until":, "why":}
     "share": {"bench": 0.10, "self": 0.05},   # most of a day's cap that benchmarks / harness self-work may use
-    "work_stop": 0.90,                  # background work stops here; the rest is kept for the user's own messages
+    "work_stop": 0.98,                  # background work stops here; the rest is kept for the user's own messages
     "turn_usd": {"coordinator": 6.0, "stream": 30.0},   # most one turn may spend
     "max_parallel": 4,                  # stream turns at once on this machine
     "pace_alarm_x": 3.0,                # alarm when the last hour ran this many times the even pace
-    "projects": {},                     # project -> share of a day's cap kept for it (`ttp2 budget share`); not a wall
+    "projects": {},                     # project -> its budget, a share of a day's cap (`ttp2 budget share`): a yardstick, never a stop
 }
+LAST_STRETCH = 0.10    # the last tenth of the cap before work stops: there, projects under their budget go first
 # $ per million input and cache-read tokens. Output costs 5x input, a 5-minute cache write 1.25x, a 1-hour one 2x.
 # A model not listed counts at the dearest rates: the cap errs on the safe side.
 PRICES = {"fable-5-2": (8, .2), "opus-5-5": (4, .2), "sonnet-5-5": (2, .1), "haiku-5-5": (.1, .01),
@@ -191,19 +192,34 @@ def allow(kind: str, now: float | None = None, engine: str = "", project: str = 
     far = elsewhere(start).values()
     left = limit - (all_in := used(start) + sum(f["usd"] for f in far))
     if left <= 0.05:
-        return False, f"daily cap ${limit:.0f} for all projects reached (${all_in:.0f} spent)", 0.0
-    if kind != "user" and all_in >= cfg["work_stop"] * limit:
-        return False, f"${all_in:.0f} of ${limit:.0f} spent: the rest is kept for the user's own messages", 0.0
+        return False, f"daily cap: ${limit:.0f} for all projects reached (${all_in:.0f} spent)", 0.0
+    if kind != "user" and (left := min(left, cfg["work_stop"] * limit - all_in)) <= 0:
+        return False, f"work stop: ${all_in:.0f} of ${limit:.0f} spent, the rest is kept for the user's own messages", 0.0
     if (share := cfg["share"].get(kind)) is not None:
         if (k_used := spent(start, kind)) >= share * limit:
-            return False, f"{kind} work has used its {share:.0%} of today's cap (${k_used:.0f})", 0.0
+            return False, f"{kind} share: {kind} work has used its {share:.0%} of today's cap (${k_used:.0f})", 0.0
         left = min(left, share * limit - k_used)
-    if project and kind != "user":      # a share is kept for its project; over its own, a project uses what the others leave
-        unused = {q: max(0, s * limit - spent(start, project=q) - sum(f.get("projects", {}).get(q, 0) for f in far)) for q, s in cfg["projects"].items()}
-        held = sum(v for q, v in unused.items() if q != project)
-        if (left := max(left - held, min(left, unused.get(project, 0)))) <= 0.05:
-            return False, f"the day's total is short: what is left is kept for other projects' unused shares (${held:.0f})", 0.0
+    if project and kind != "user" and all_in >= (cfg["work_stop"] - LAST_STRETCH) * limit:
+        free = unused(start, far, cfg, limit)       # only in the last stretch: a project past its budget gives way to those under theirs
+        held = sum(v for q, v in free.items() if v < cfg["projects"][q] * limit)        # that are at work today
+        if not free.get(project) and (left := left - held) <= 0.05:
+            return False, f"last stretch: projects under their budget go first (${held:.0f} of theirs unused)", 0.0
     return True, "", left
+
+
+def unused(start: float, far, cfg: dict, limit: float) -> dict:
+    """What each project with a budget has not yet spent of it today, on every machine."""
+    return {q: max(0, b * limit - spent(start, project=q) - sum(f.get("projects", {}).get(q, 0) for f in far)) for q, b in cfg["projects"].items()}
+
+
+def over(project: str, now: float | None = None) -> str:
+    """'' or, for a project past its budget today, the numbers. A yardstick: nothing is held for it."""
+    if not (b := (cfg := load())["projects"].get(project)):
+        return ""
+    now = store.now() if now is None else now
+    (limit, _), start = cap(now, cfg), day_start(now, cfg)
+    used_p = spent(start, project=project) + sum(f.get("projects", {}).get(project, 0) for f in elsewhere(start).values())
+    return f"{project} has spent ${used_p:.0f} today, past its budget of {b:.0%} (${b * limit:.0f}) of the ${limit:.0f} cap" if used_p > b * limit else ""
 
 
 def estimate(model: str | None, secs: float) -> float:
@@ -241,8 +257,9 @@ def set_share(project: str, share: str) -> str:
         if share != "off" and not 0 < _num(share, 0) <= 1:
             raise SystemExit("ttp2: a share is a fraction of the day's cap above 0 and at most 1, or off")
         cfg["projects"] = {**{k: v for k, v in (cfg.get("projects") or {}).items() if k != project}, **({project: float(share)} if share != "off" else {})}
-        return (f"Project {project} has no share of the day's cap kept for it now." if share == "off" else f"Project {project}'s share: "
-                f"{float(share):.0%} of the day's cap is kept for it. It is no wall: over it, {project} uses what the others leave.")
+        return (f"Project {project} has no budget now." if share == "off" else f"Project {project}'s budget: {float(share):.0%} of the day's cap. "
+                f"A yardstick, not a stop: past it, chat says so once a day, and in the last {LAST_STRETCH:.0%} of the day's money "
+                "projects under their budget go first.")
     return _edit(change)
 
 

@@ -9,7 +9,8 @@ the same turn. The numbers above cover every project on this machine.
    A complaint without a number is a lead, not a finding: check it in that project's turn log first.
 2. Pick the one cause that wastes the most and fix it at its root, with the smallest change. Prefer
    removing or rewording over adding. A daemon or prompt change gets the test that covers it, one
-   review and a pull request. Mark harness work `--kind self`: it has a small share of the cap.
+   review and a pull request. Mark work the review starts by itself `--kind self` (it has a small share
+   of the cap); an item the user or lead ordered stays `work`.
 3. Prune, every day, even when nothing is wrong. Read one prompt or one module end to end and remove
    what no longer earns its place: a rule that repeats or contradicts another, a branch nothing
    reaches, a setting nobody changed. The size limits in the tests are ceilings, not targets.

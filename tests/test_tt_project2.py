@@ -101,9 +101,9 @@ def test_cap_gates_by_kind():
     budget.record({"project": "p", "who": "s", "kind": "bench", "usd": 10.0})
     assert not budget.allow("bench")[0]                             # benchmarks: a tenth of the day
     assert budget.allow("work")[0]
-    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 81.0})
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 88.0})
     ok, why, _ = budget.allow("work")
-    assert not ok and "kept for the user" in why                    # background work stops at 90%
+    assert not ok and "kept for the user" in why                    # background work stops at 98%
     assert budget.allow("user")[0]
     budget.record({"project": "p", "who": "s", "kind": "user", "usd": 9.0})
     assert not budget.allow("user")[0]                              # 100%: nothing runs
@@ -117,7 +117,7 @@ def claude_log(home, path, ts, model, usage, msg="m1"):
 
 
 def test_cap_counts_every_claude_session_on_the_machine(home):
-    store.write_json(budget.path(), {"daily_usd": 100})
+    store.write_json(budget.path(), {"daily_usd": 100, "work_stop": 0.9})
     now = store.now()
     claude_log(home, "-old/a.jsonl", budget.day_start() - 60, "claude-fable-5-2", {"output_tokens": 9_000_000}, "y")
     for _ in range(2):                              # one call is logged once per content block: counted once
@@ -125,7 +125,7 @@ def test_cap_counts_every_claude_session_on_the_machine(home):
     claude_log(home, "-old/a/subagents/b.jsonl", now, "claude-sonnet-5-5", {"input_tokens": 1_000_000}, "m2")   # $2
     claude_log(home, "-tt/t.jsonl", now, "zai-org/GLM-5.3", {"output_tokens": 9_000_000}, "m9")         # a tt model: free
     ok, _, left = budget.allow("work")
-    assert ok and abs(left - 18) < 0.01
+    assert ok and abs(left - 8) < 0.01                                               # up to the 90% line
     claude_log(home, "-chat/c.jsonl", now, "claude-opus-5-5", {"output_tokens": 300_000, "cache_read_input_tokens": 1_000_000,
                "cache_creation": {"ephemeral_1h_input_tokens": 500_000}}, "m3")        # 6 + 0.2 + 4 = $10.20
     store.write_json(p := store.home() / "sessions.json", {**store.read_json(p), "ts": 0})     # 5 minutes on
@@ -136,24 +136,33 @@ def test_cap_counts_every_claude_session_on_the_machine(home):
     assert not budget.allow("user")[0]
 
 
-def test_a_project_share_is_kept_for_it_not_a_wall(home):
-    store.write_json(budget.path(), {"daily_usd": 100})
-    assert run_cli("budget", "share", "p", "0.2", who="coordinator").returncode      # an agent cannot set it
-    r = run_cli("budget", "share", "p", "0.2")
-    assert r.returncode == 0 and "20%" in r.stdout
-    budget.set_share("q", "0.5")
-    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 45.0})       # over its share: it uses what q leaves
+def test_a_project_budget_is_a_yardstick_not_a_stop(home):
+    new_project(home)
+    store.write_json(budget.path(), {"daily_usd": 1000})
+    assert run_cli("budget", "share", "p", "0.05", who="coordinator").returncode      # an agent cannot set it
+    assert "5%" in run_cli("budget", "share", "p", "0.05").stdout
+    for q, b in (("sulphur", "0.15"), ("Quad", "0.15"), ("FastH3", "0.1"), ("tt-buddy", "0.03")):
+        budget.set_share(q, b)
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 150.0})      # the ttproject2 case of 12-21: past its 5%
     ok, _, left = budget.allow("work", project="p")
-    assert ok and abs(left - 5) < 0.01                                               # $55 left, $50 kept for q's unused share
-    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 5.0})
+    assert ok and abs(left - 830) < 0.01                                             # the old rule stopped it $27 later
+    for _ in range(3):
+        daemon.daily("p", store.project("p"))
+    assert sum("p has spent $150 today, past its budget of 5% ($50)" in t for t in chat_texts()) == 1    # said once a day
+    budget.record({"project": "x", "who": "s", "kind": "work", "usd": 735.0})       # $885: the last stretch before 98%
+    assert budget.allow("work", project="p")[0]                                     # nobody under budget is at work today
+    for q in ("sulphur", "Quad", "FastH3", "tt-buddy"):
+        budget.record({"project": q, "who": "s", "kind": "work", "usd": 1.0})       # $889
     ok, why, _ = budget.allow("work", project="p")
-    assert not ok and "kept for other projects' unused shares" in why
+    assert not ok and why.startswith("last stretch") and "$426" in why               # projects under their budget go first
+    ok, _, left = budget.allow("work", project="sulphur")
+    assert ok and abs(left - 91) < 0.01                                              # never past the 98% line
     assert budget.allow("user", project="p")[0]                                     # the user's own messages still get answers
-    ok, _, left = budget.allow("work", project="q")
-    assert ok and abs(left - 50) < 0.01                                              # q has its share and what is left
-    assert "p 20%" in run_cli("budget").stdout
-    run_cli("budget", "share", "q", "off")
-    assert budget.allow("work", project="p")[0]
+    for q in ("sulphur", "Quad", "FastH3", "tt-buddy"):
+        run_cli("budget", "share", q, "off")
+    ok, _, left = budget.allow("work", project="p")
+    assert ok and abs(left - 91) < 0.01                                              # nobody under budget: up to the 98% line
+    assert "p 5%" in run_cli("budget").stdout
 
 
 def test_one_cap_for_all_projects_on_every_machine(home):
@@ -166,10 +175,10 @@ def test_one_cap_for_all_projects_on_every_machine(home):
     mine = json.loads(got.stdout)[store.host()]                                      # the hub hears this machine's figure back
     assert mine["usd"] == 10 and mine["projects"] == {"p": 10}
     ok, _, left = budget.allow("work", project="p")
-    assert ok and abs(left - 30) < 0.01                                              # $70 of $100 spent here and on the Mac
+    assert ok and abs(left - 28) < 0.01                                              # $70 of $100 spent here and on the Mac
     assert "mac $60" in budget.line()
     budget.exchange({"mac": {"day": day, "usd": 1.0, "ts": now - 5}})                # an older figure changes nothing
-    assert abs(budget.allow("work")[2] - 30) < 0.01
+    assert abs(budget.allow("work")[2] - 28) < 0.01
     budget.exchange({"mac": {"day": day, "usd": 60.0, "ts": now + 1, "cap": 1000.0, "cap_ts": now + 1}})
     assert budget.cap()[0] == 1000 and any("$100 to $1000" in t for t in chat_texts())     # the cap set on one machine holds on all
     r = {"usd": 1500.0, "until": now + 3600, "why": "landing", "set": now}
@@ -333,6 +342,8 @@ def test_an_agent_puts_a_stream_on_fable_only_on_the_users_order(home):
     assert r.returncode == 0, r.stderr
     assert agent("f")["model"] == "fable" and "chat #12" in agent("f")["ordered"]
     run_cli("stream", "new", "s", "goal", who="coordinator")
+    assert agent("s")["kind"] == "work" and run_cli("stream", "set", "s", "--kind", "self", who="coordinator").returncode == 0
+    assert agent("s")["kind"] == "self" and agent("s")["model"] == "opus"
     assert run_cli("stream", "set", "s", "--model", "Fable", who="coordinator").returncode
     assert agent("s")["model"] == "opus"
     assert run_cli("stream", "set", "s", "--model", "fable", "-p", "p").returncode == 0     # the user at the terminal
@@ -393,7 +404,7 @@ def test_cap_reached_holds_work_and_says_so_once(home):
     for _ in range(5):
         daemon.step("p")
     assert agent("coordinator")["turns"] == 0
-    assert sum("held by the spend limit" in t for t in chat_texts()) == 1
+    assert sum("held for money" in t for t in chat_texts()) == 1
     # a hosted model costs nothing per token: the money stop does not hold its turns back
     for s, eng in (("free", "tt"), ("paid", "claude")):
         run_cli("stream", "new", s, "goal", "--engine", eng, "--model", "zai-org/GLM-5.3" if eng == "tt" else "opus",
@@ -658,6 +669,8 @@ def test_turn_that_hits_its_spend_limit_is_not_retried(home):
     assert budget.ledger()[-1]["usd"] == 3.0
     assert any(e["kind"] == "stream_spinning" and "stopped at its limit" in e["text"]
                for e in store.rows(store.pdir("p") / "events.jsonl"))
+    assert any(t.startswith("Stream s is stopped, the rest of the project goes on. Rule: a turn reached its $3 turn limit.")
+               and "ttp2 stream tell s" in t for t in chat_texts())
 
 
 def test_coordinator_stopped_at_its_limit_goes_on_by_itself_twice(home):
@@ -917,9 +930,12 @@ def test_long_rows_and_long_check_output(home):
 def test_cap_notice_is_said_once_per_reason(home):
     new_project(home)
     for _ in range(4):
-        daemon.cap_notice("p", {}, "cap reached", True)
-        daemon.cap_notice("p", {}, "cap reached", False)
-    assert sum("held by the spend limit" in t for t in chat_texts()) == 2
+        daemon.cap_notice("p", "s", "daily cap: reached", True)
+        daemon.cap_notice("p", "s", "daily cap: reached", False)
+        daemon.cap_notice("p", "b", "bench share: used", False)
+    assert sum("held for money" in t for t in chat_texts()) == 3
+    assert [r["who"] + " " + r["rule"] for r in store.rows(store.pdir("p") / "held.jsonl")] == ["s daily cap", "b bench share"]
+    assert "Turns held for money (p, once per agent, rule and day): daily cap 1, bench share 1." in report.full("p")
 
 
 def test_agent_left_running_by_a_crash_is_healed(home):

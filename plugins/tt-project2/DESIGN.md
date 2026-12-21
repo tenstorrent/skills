@@ -115,10 +115,12 @@ last report. A turn over its time limit is stopped and counted at an estimated c
 | Rule | Value |
 |---|---|
 | Cap | $1000 a day for all projects on every machine (the user's word, 12-17), outside-project Claude spend included; 0 or a broken setting means the default, never "no limit". A machine that cannot be reached counts at the last figure it sent; a cap set on one machine reaches the others |
-| Background work stops | at 90% of the cap, so the user's own messages still get answers |
+| Background work stops | at 98% of the cap, so the user's own messages still get answers. Only this and the cap itself stop a project |
 | Benchmarks | at most 10% of the cap |
-| Harness self-work | at most 5% |
-| One project | its share (`ttp2 budget share <project> 0.3`, the user's) is kept for it until used. It is no wall: over it, a project uses what the others leave, and gives way only when the total runs short |
+| Harness self-work | at most 5%; only work the harness starts by itself (daily review, clean-up), not items the user or lead ordered |
+| One project | its budget (`ttp2 budget share <project> 0.3`, the user's) is a yardstick, never a stop while the total has room: past it, chat says so once a day with the numbers. Only in the last 10% before work stops (88-98%) does a project past its budget give way to those still under theirs |
+| A stream that misbehaves | stops alone, never its project; chat says which rule fired and that a message to it lifts the stop. Rules: 8 turns in a row ending `working`; 3 turns in a row ending `waiting` with nothing set to wake it; a turn that reaches its own limit ($30); 6 failed turns in a row (held a day). Benchmarks past 10% of the day hold bench turns until the reset |
+| Held for money | each turn money holds is logged once per agent, rule and day; `ttp2 report` counts them per project and rule |
 | One turn | at most $6 (coordinator), $30 (stream), and never more than what is left |
 | A raise | needs an amount, hours (24 at most) and a reason; ends by itself |
 | Spending fast | an hour above three times the even pace raises one alarm in chat |
