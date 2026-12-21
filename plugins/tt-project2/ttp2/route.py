@@ -1,20 +1,8 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""Which model does which kind of work, decided from benchmark results that passed a validity check.
-
-models.json (in the ttp2 home) overrides the defaults below. A stream is created with a class
-(code, device, research, optimize, mechanical); `pick` returns the cheapest model whose measured
-pass rate is within `margin` of the best one for that class, the fastest (seconds per case) among
-equals. With no valid result the class default is used, so an unmeasured model never gets work by
-accident. Cases taken from a model cheaper than the class default are too easy to judge that class:
-such a set counts for a class only if its origin costs at least as much as the default, or it is public.
-
-A benchmark row counts only when:
-- it has at least `min_n` cases, and
-- the cases are known to be solvable: the model whose own past work produced them (the origin)
-  passes at least `origin_min` of them on the same set, or, for a public set, the reference
-  solutions pass at least `reference_min`.
-A set that its own origin model fails measures the cases or the grader, not the models.
+"""Which model does which kind of work: the cheapest whose valid benchmark rows pass within `margin` of the best, the
+fastest among equals, else the class default. models.json (in the ttp2 home) overrides DEFAULT. The validity rules are in
+DESIGN.md (Measured routing); `_judge` applies them. Reserved hosted models (tt.reserved) are never used.
 """
 from __future__ import annotations
 
@@ -48,8 +36,16 @@ def load() -> dict:
     return cfg
 
 
+def reserved(cfg: dict | None = None) -> dict:
+    r = (cfg or load())["tt"].get("reserved") or {}
+    return r if isinstance(r, dict) else dict.fromkeys(r, "kept for others' work (tt.reserved in models.json)")
+
+
 def model_cfg(engine: str, model: str | None, role: str = "stream") -> dict | None:
+    """The engine settings for a model; refuses a reserved one, so neither a turn nor a benchmark arm can use it."""
     cfg = load()
+    if engine == "tt" and (why := reserved(cfg).get(model := model or cfg["tt"]["default"])):
+        raise SystemExit(f"ttp2: {model} is reserved, never used by ttp2: {why}")
     return {"context": cfg["context"].get(role, 0)} if engine == "claude" else (
         cfg["tt"]["models"].get(model or cfg["tt"]["default"], {}) if engine == "tt" else None)
 
@@ -70,7 +66,7 @@ def too_easy(cfg: dict, klass: str, r: dict) -> str:
 def pick(klass: str) -> tuple[dict, str]:
     """The model for a class of work and the reason, in words."""
     cfg = load()
-    rows = [r for r in cfg["bench"].get(klass, []) if r.get("valid") and r["n"] >= cfg["min_n"]]
+    rows = [r for r in cfg["bench"].get(klass, []) if r.get("valid") and r["n"] >= cfg["min_n"] and r["model"] not in reserved(cfg)]
     out = sorted({too_easy(cfg, klass, r) for r in rows} - {""})
     rows, note = [r for r in rows if not too_easy(cfg, klass, r)], "".join(f"; left out: {w}" for w in out)
     if not rows:
@@ -99,6 +95,8 @@ def record(klass: str, row: dict) -> tuple[dict, str]:
 
 
 def _judge(cfg: dict, r: dict, same_set: list[dict]) -> tuple[bool, str]:
+    if r.get("aside"):                    # set aside by hand: a new row on the set does not bring it back
+        return False, r["aside"]
     if r["n"] < cfg["min_n"]:
         return False, f"only {r['n']} cases; at least {cfg['min_n']} are needed"
     origin = r.get("origin") or ""

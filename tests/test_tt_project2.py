@@ -977,6 +977,30 @@ def test_route_leaves_out_sets_easier_than_the_class_and_breaks_ties_on_speed(ho
     assert route.pick("code")[0]["model"] == "zai-org/GLM-5.3"     # a public set with passing references counts anywhere
 
 
+def test_reserved_hosted_models_are_never_used_and_set_aside_rows_stay_out(home):
+    def row(model, **kw):
+        return {"engine": "tt", "model": model, "effort": "", "pass": 12, "n": 12, "set": "r", "origin": "claude:opus", **kw}
+    route.record("code", {**row("opus"), "engine": "claude"})
+    store.write_json(route.path(), {"tt": {"reserved": {"x/res": "the live streamer's"}}, "bench": {"code": route.load()["bench"]["code"] + [
+        {**row("x/res"), "valid": True}, {**row("x/kimi"), "valid": False, "why": "no room", "aside": "no room at 09:01"}]}})
+    spec, why = route.pick("code")
+    assert spec["model"] == "opus", why                              # the only valid hosted row is reserved
+    route.record("code", {**row("opus"), "engine": "claude", "pass": 11})       # re-judges the set ...
+    assert [r["valid"] for r in route.load()["bench"]["code"] if r["model"] == "x/kimi"] == [False]   # ... not a row set aside by hand
+    new_project(home)
+    for argv in (["stream", "new", "s", "g", "--engine", "tt", "--model", "x/res"], ["bench", "record", "--class", "code", "--engine", "tt",
+                 "--model", "x/res", "--pass", "1", "--n", "12", "--set", "r", "--origin", "claude:opus"]):
+        r = run_cli(*argv, who="coordinator")
+        assert r.returncode and "reserved" in r.stderr and "streamer" in r.stderr, r.stderr
+    run_cli("stream", "new", "s", "g", "--engine", "claude", "--model", "opus", who="coordinator")
+    assert run_cli("stream", "set", "s", "--engine", "tt", "--model", "x/res", who="coordinator").returncode
+    assert agent("s")["model"] == "opus"
+    with pytest.raises(SystemExit):
+        route.model_cfg("tt", "x/res")                               # the bench runner's way to a model
+    assert "reserved" in daemon.tt_hold({}, {"engine": "tt", "model": "x/res"})     # a stream already on it does not start
+    assert "x/res" in run_cli("route").stdout and "streamer" in run_cli("route").stdout
+
+
 def test_pr_watch_reports_only_changes():
     url = "https://github.com/o/r/pull/7"
     def out(comments, checks, state="OPEN", inline=()):

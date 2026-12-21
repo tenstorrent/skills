@@ -88,6 +88,8 @@ def tt_hold(cfg: dict, a: dict) -> str:
     """Why a hosted-model (engine tt) turn may not start now; '' if it may."""
     if a.get("engine") != "tt":
         return ""
+    if why := route.reserved().get(a.get("model") or route.load()["tt"]["default"]):
+        return f"held: its model is reserved ({why}); move it with `ttp2 stream set --model`"
     until, cap = bridge.held_until(a.get("model")), setting(cfg, "tt_turns_max")
     n = sum(m["engine"] == "tt" for m in machine_turns())
     return (f"held: its model hit TT Cloud's hourly quota (429), until {store.clock(until)}" if store.now() < until

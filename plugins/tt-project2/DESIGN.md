@@ -47,8 +47,15 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    stream on Fable without the user's order (`--ordered`). Every change is written to chat.
 5. **Quality without stages.** A stream runs only the tests that cover its change, the wider suite
    once before human review, and exactly one review just before the PR is reported ready. The PR stays draft: only the user takes it out of draft, asks for reviewers or merges (the gh shim refuses those from agents).
-6. **Measured routing.** A class of work goes to the cheapest model that a valid benchmark supports.
-   A benchmark whose origin model fails its own past work is rejected as broken.
+6. **Measured routing.** A class of work goes to the cheapest model whose pass rate on a valid
+   benchmark is within `margin` of the best, the fastest among equals; with no valid row, the class
+   default, so an unmeasured model never gets work by accident. A row counts only with at least
+   `min_n` cases known to be solvable: the model whose own past work produced them (the origin)
+   passes at least `origin_min` of them on the same set, or, for a public set, the reference
+   solutions pass at least `reference_min`. A set its own origin fails measures the cases or the
+   grader, not the models. Cases from a model cheaper than the class default are too easy to judge
+   that class. A row set aside by hand (`aside`) stays out, and hosted models in `tt.reserved` (kept
+   for other people's work) get no turn, stream or benchmark arm of ours.
 7. **It watches itself.** Once a day each coordinator gets its own numbers (spend per delivered
    item, cold starts, failed turns, its own share of spend) and must fix the largest waste and prune
    its rules. One project, started with `--self` on a checkout of this source, also gets every

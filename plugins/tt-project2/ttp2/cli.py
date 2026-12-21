@@ -247,6 +247,7 @@ def cmd_stream(a):
         for k in ("engine", "model", "effort"):
             if getattr(a, k):
                 spec[k], why = getattr(a, k), "set by hand"
+        route.model_cfg(spec["engine"], spec["model"])          # refuses a reserved model
         cwd = os.path.abspath(os.path.expanduser(a.cwd)) if a.cwd else cfg["root"]
         if a.worktree:
             cwd = str(store.home() / "wt" / name / a.name)
@@ -278,6 +279,7 @@ def cmd_stream(a):
         print(f"{a.name}: {a.op} done")
     elif a.op == "set":
         with store.agent(name, a.name) as ag:
+            route.model_cfg(a.engine or ag["engine"], a.model or ag.get("model"))
             ag.update({k: getattr(a, k) for k in ("engine", "model", "effort", "ordered") if getattr(a, k)})
             if a.engine or a.model:          # another model cannot continue this one's session
                 ag.update(session=engine.new_session(), started=False)
@@ -401,6 +403,7 @@ def cmd_route(a):
     for k in [a.klass] if a.klass else cfg["classes"]:
         spec, why = route.pick(k)
         print(f"{k}: {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why})")
+    print("".join(f"reserved, never used by ttp2: {m} ({why})\n" for m, why in route.reserved(cfg).items()), end="")
     for k, rows in ({} if a.klass else cfg["bench"]).items():
         for r in rows:
             print(f"  bench {k} {r['engine']}:{r['model']}:{r.get('effort') or '-'} on {r['set']}: {r['pass']}/{r['n']} "
@@ -410,6 +413,7 @@ def cmd_route(a):
 def cmd_bench(a):
     if not 0 <= a.passed <= a.n:
         die("--pass must be between 0 and --n")
+    route.model_cfg(a.engine, a.model)                                   # never benchmark a reserved model
     r, why = route.record(a.klass, {"engine": a.engine, "model": a.model, "effort": a.effort or "", "pass": a.passed, "n": a.n, "set": a.set,
                                     "origin": a.origin, "reference_pass": a.reference_pass, "ts": store.now(), "notes": a.notes or "", "secs": a.secs})
     print(f"recorded {a.engine}:{a.model} {a.passed}/{a.n} on {a.set} for class {a.klass}: "

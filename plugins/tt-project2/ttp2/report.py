@@ -1,11 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""Self-awareness: what was spent, what was delivered, and where the waste is. No model is asked.
-
-`header` is the short status the coordinator reads at the top of every turn.
-`full` is the report behind `ttp2 report` and the daily self-review.
-Everything comes from the ledger (one row per turn), the items list and the asks file.
-"""
+"""What was spent, delivered and wasted, from the ledger, items and asks (no model is asked): `header` tops every coordinator
+turn, `full` is `ttp2 report` and the daily self-review."""
 from __future__ import annotations
 
 import collections, statistics

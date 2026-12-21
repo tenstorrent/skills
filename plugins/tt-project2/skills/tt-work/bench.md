@@ -32,7 +32,8 @@ Record each arm, the origin model first:
     ttp2 bench record --class code --engine tt --model <m> --pass 27 --n 30 --set <public-set> \
         --origin public --reference-pass 0.97
 
-`ttp2 bench record` says whether the row is valid and why. Only valid rows route work
+Never benchmark a hosted model listed as reserved in `ttp2 route`: it is kept for other people's
+work, and ttp2 refuses it. `ttp2 bench record` says whether the row is valid and why. Only valid rows route work
 (`ttp2 route`): the cheapest model within 10% of the best pass rate on the set gets the class.
 Tenstorrent-hosted models cost nothing per token, so they win every tie they are valid for.
 
