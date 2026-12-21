@@ -1,9 +1,7 @@
 # Launcher
 
-The setup (finding the model's facts, agreeing the run spec, and the default in-session run) is the `start-bringup`
-skill. These scripts are for the detached launch: they prepare a QB2 host and start the bring-up in its own tmux session with a
-watcher, on the host they run on (start the setup Claude session on that host). Not part of the plugin; the run
-reads none of these files.
+The detached launch, after the `start-bringup` skill's setup: these scripts prepare a QB2 host and start the
+bring-up in its own tmux session with a watcher, on the host they run on. The run reads none of these files.
 
 ## Steps
 1. `cp run.env.example run.env` and fill it in; for other run settings, copy `../run_spec.json`, edit it and name
@@ -34,6 +32,9 @@ reads none of these files.
 The checkout is marked as trusted in the Claude config before each start, so no folder-trust dialog appears.
 
 ## Supervising (detached)
+If prep or launch fails, read the output, fix what you can and rerun; ask only if you cannot. Then tell the user
+where the run is, how to attach, the command to follow its hourly lines (`tail -f /full/path/runs/<run>/PULSE`),
+when the budget ends, and where the report will be (`models/autoports/<model>/REPORT.md`, the spec next to it).
 After the launch, stay on as the supervisor (unless the user declines). Wait for the run's lines with
 `bash $WORK/runs/$RUN/wait_pulse.sh $WORK/runs/$RUN attention` as a background shell command: it exits when a
 line needs you (ATTENTION lines are copied into PULSE) or the run has finished; act on it and start it again. Not a
