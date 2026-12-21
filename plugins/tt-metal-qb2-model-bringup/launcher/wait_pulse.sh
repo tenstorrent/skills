@@ -5,7 +5,7 @@
 # ones. Run it in the background (one notification per wake, no expiry) and start it again after each; a cursor
 # file keeps lines from being missed.
 P=$1/PULSE C=$1/.pulse_seen M=${2:-all}; touch "$P"
-n=$(cat "$C" 2>/dev/null || wc -l < "$P")
+n=$(cat "$C" 2>/dev/null || echo 0)
 while :; do
   until [ "$(wc -l < "$P")" -gt "$n" ]; do sleep 20; done; sleep 2
   m=$(wc -l < "$P"); new=$(sed -n "$((n + 1)),${m}p" "$P"); n=$m; echo "$m" > "$C"

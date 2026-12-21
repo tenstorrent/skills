@@ -109,6 +109,7 @@ codex plugin add tt-debug-tools@tenstorrent-skills
 codex plugin add tt-buddy@tenstorrent-skills
 # tt-buddy ships session hooks: trust them in Codex with /hooks, then t.
 codex plugin add tt-serve-model@tenstorrent-skills
+codex plugin add tt-metal-qb2-model-bringup@tenstorrent-skills
 # Model bring-up also requires tt-autodebug:
 codex plugin add tt-model-bringup@tenstorrent-skills
 ```
@@ -132,6 +133,7 @@ Choose any optional plugins you want:
 /plugin install tt-debug-tools@tenstorrent-skills
 /plugin install tt-buddy@tenstorrent-skills
 /plugin install tt-serve-model@tenstorrent-skills
+/plugin install tt-metal-qb2-model-bringup@tenstorrent-skills
 ```
 
 For model bring-up, install `tt-autodebug` above and then:

@@ -39,10 +39,11 @@ tar -C "$KIT" --exclude=.git --exclude=launcher --exclude=CLAUDE.md --exclude=sk
 sed "s#HF_MODEL#$HF_MODEL#g" "$KIT/prompt.md" > "$RD/prompt.md"
 [ -z "${PROMPT_EXTRA:-}" ] || { echo; cat "$PROMPT_EXTRA"; } >> "$RD/prompt.md"
 jq --arg t "$(date -u +%FT%TZ)" '. + {started_at: $t}' "$IN" > "$RD/run_spec.json"
-[ -f "$CK/bringup/run_spec.json" ] || cp "$RD/run_spec.json" "$CK/bringup/"; cp "$D/run_cost.py" "$CK/bringup/"
+cp "$RD/run_spec.json" "$CK/bringup/"
+cp "$D/run_cost.py" "$CK/bringup/"
 cp "$D/session.sh" "$D/watch.sh" "$D/wait_pulse.sh" "$D/run_cost.py" "$RD/"
 printf '%s=%q\n' RUN "$RUN" CK "$CK" CB "$CB" CM "${RUN_MODEL:-claude-opus-5-5}" CE "${RUN_EFFORT:-medium}" \
-  CCD "$CCD" RUN_ENV "${RUN_ENV:-}" NO_VENV "${NO_VENV:-}" > "$RD/run.vars"
+  CCD "$CCD" HF_TOKEN_PATH "$HF_TOKEN_PATH" RUN_ENV "${RUN_ENV:-}" NO_VENV "${NO_VENV:-}" > "$RD/run.vars"
 
 # 3. the session (outlives logout), then the watcher once it works
 systemd-run --user --unit="bringup-$RUN" --property=Type=forking --property=KillMode=none --collect \

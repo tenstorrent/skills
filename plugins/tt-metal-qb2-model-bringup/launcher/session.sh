@@ -11,7 +11,8 @@
 # answer is "No, exit").
 RD=$1
 # shellcheck source=/dev/null
-. "$RD/run.vars"   # RUN CK CB CM CE CCD RUN_ENV NO_VENV
+. "$RD/run.vars"   # RUN CK CB CM CE CCD HF_TOKEN_PATH RUN_ENV NO_VENV
+export HF_TOKEN_PATH   # a user service does not inherit launch.sh's environment
 export TMUX_TMPDIR=$RD/tmux PATH=$HOME/.local/bin:$PATH CLAUDE_CODE_ENABLE_AWAY_SUMMARY=0   # no session recaps: nobody reads the run's screen
 [ -n "$CCD" ] && export CLAUDE_CONFIG_DIR=$CCD
 FLAGS="--plugin-dir $RD/kit --permission-mode auto --model $CM --effort $CE -n $RUN"
