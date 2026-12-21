@@ -21,7 +21,8 @@ Paths below are relative to the plugin's folder, two levels up from this skill's
    each reference score as `{"score": X, "source": "...", "setup": "..."}` (`"card"` for one not found, which the
    run then looks for; `setup`: what the card's score was measured with, when known). Show it to the user in a short readable form, every setting with a few words on what it means, with the host
    state, the Hugging Face login command (with a leading `!`) if the host has no token file, and a link to each
-   gated dataset the evals need whose terms the user must accept (GPQA; DeepSWE if used). For example:
+   gated dataset the evals need whose terms the user must accept (GPQA; DeepSWE if used). Every setting has a
+   default: ask only "go" or what to change, never for a choice. For example:
    > **`org/name`** (revision `<commit>`, max context N) on this host (boards free, X of Y GB RAM available, Z TB
    > disk free). Run spec, reply "go" or what to change:
    > - tt-metal: your checkout `~/tt-metal` (`<commit>`, 3 days old, built, clean): default · latest `main`
