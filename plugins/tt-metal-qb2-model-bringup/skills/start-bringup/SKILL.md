@@ -15,8 +15,8 @@ Paths below are relative to the plugin's folder, two levels up from this skill's
    (Qwen4's card lists DeepSWE v1.1), propose that one and take its score and setup from the card. Ask for the model's name only if the user gave none. Check the host:
    boards free, RAM available (not total; the board driver holds some), disk free against the weights plus ~150 GB.
    tt-metal: a `tenstorrent/tt-metal` checkout in the current folder, its parent or `~/tt-metal`; latest `main`; and,
-   if the user can read `tenstorrent/agentic-models`, the pins in its `main`'s `pins.json`. Read only: nothing in
-   the user's checkout changes before they confirm.
+   if the user can read `tenstorrent/agentic-models`, the pins in its `main`'s `pins.json`. Read only until they
+   confirm: no fetch or checkout in their checkout (`git ls-remote` for remote commits).
 2. Draft the run spec: copy `run_spec.json` into the work dir; put the model's max context in place of 128K, also when it is larger (e.g. 1M), and
    each reference score as `{"score": X, "source": "...", "setup": "..."}` (`"card"` for one not found, which the
    run then looks for; `setup`: what the card's score was measured with, when known). Show it to the user in a short readable form, every setting with a few words on what it means, with the host
