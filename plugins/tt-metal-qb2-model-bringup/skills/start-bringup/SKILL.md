@@ -59,6 +59,8 @@ No scripts: once the user confirms, you are the run. Without asking again:
 - Schedule yourself an hourly check in this session: budget used, status line, a one-line update to the user, and
   going on if you had stopped.
 - Take `prompt.md` as your brief, with the model in place of HF_MODEL and the agreed additions.
-At the budget, or when the user asks, wrap up as `launcher/session.sh stop` asks the run to, and write `COST.md` with
-`python3 bringup/run_cost.py --checkout <the folder this session started in>`. If this session exits,
-`claude --continue` resumes it.
+At the budget, start nothing new; work already started may finish. Update REPORT.md and commit, write `COST.md` with
+`python3 bringup/run_cost.py --checkout <the folder this session started in>`, and in the final summary list what
+is still running (subagents, background commands, device jobs), what each is, and that the user can ask you to stop
+it; update the report when they end. When the user asks you to stop, stop all of it and free the boards. If this
+session exits, `claude --continue` resumes it.
