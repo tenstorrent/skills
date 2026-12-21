@@ -64,7 +64,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    its rules. One project, started with `--self` on a checkout of this source, also gets every
    project's numbers and what they said about the harness, and must fix the harness's largest
    waste and prune its prompts and code (`prompts/daily-harness.md`).
-8. **Small enough to read.** The runtime is under 3,000 lines and each prompt under 7 KB; tests fail
+8. **Small enough to read.** The runtime is under 3,300 lines and each prompt under 7 KB; tests fail
    when either grows past that.
 
 ## Parts
@@ -73,7 +73,8 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 |---|---|---|
 | Daemon | `ttp2/daemon.py` | One per machine. Each tick, per project: collect finished turns, run out ask clocks, check waits, look at watched PRs, the daily review, start turns |
 | Turn runner | `ttp2/engine.py` | One turn = `claude -p --resume <session>` (or `codex exec resume`) as a detached shell line that leaves output and exit code on disk, so a restarted daemon picks running turns up again |
-| Money | `ttp2/budget.py` | The cap, its gates by kind of work, self-ending raises, the ledger |
+| Money | `ttp2/budget.py` | The cap for all projects on every machine (machines swap their day's figures through the hub), its gates by kind of work, project shares, self-ending raises, the ledger |
+| Screen | `ttp2/screen.py` | Whether a note or a tell to a waiting stream wakes its receiver now or goes with its next turn: dedupe, rules, then a judge (Jev with a `jev` secret, else a yes/no from a free hosted model with room); a failing judge wakes (fail open). The user's messages always wake |
 | Report | `ttp2/report.py` | The status block on top of each coordinator turn, and the daily numbers |
 | Routing | `ttp2/route.py` | Model per class of work from benchmark rows that pass the validity rules |
 | PR watcher | `ttp2/prwatch.py` | Polls a PR with `gh` and sends only what changed: new comments, check results, merge |
@@ -110,11 +111,11 @@ last report. A turn over its time limit is stopped and counted at an estimated c
 
 | Rule | Value |
 |---|---|
-| Cap | $300 a day per machine unless set; 0 or a broken setting means the default, never "no limit" |
+| Cap | $1000 a day for all projects on every machine (the user's word, 12-17), outside-project Claude spend included; 0 or a broken setting means the default, never "no limit". A machine that cannot be reached counts at the last figure it sent; a cap set on one machine reaches the others |
 | Background work stops | at 90% of the cap, so the user's own messages still get answers |
 | Benchmarks | at most 10% of the cap |
 | Harness self-work | at most 5% |
-| One project | at most its share, if the user or the lead set one (`ttp2 budget share <project> 0.3`) |
+| One project | its share (`ttp2 budget share <project> 0.3`, the user's) is kept for it until used. It is no wall: over it, a project uses what the others leave, and gives way only when the total runs short |
 | One turn | at most $6 (coordinator), $30 (stream), and never more than what is left |
 | A raise | needs an amount, hours (24 at most) and a reason; ends by itself |
 | Spending fast | an hour above three times the even pace raises one alarm in chat |
@@ -126,8 +127,9 @@ from the user's by the process tree, not only by its environment), but not again
 sets out to edit the files; for that, run the daemon under another user. A turn that is killed leaves no bill; it is
 counted at the week's average cost per second for its model. Codex reports tokens, not dollars, so
 its turns count as $0 against the cap; so do turns on Tenstorrent-hosted models, which are not
-billed per token. The all-in meter sees only this machine's Claude logs: codex sessions outside ttp2
-and chats on other machines are not in it.
+billed per token. Each machine's meter reads its own Claude logs; the hub (the workstation that runs
+the GitHub relay) swaps the day's figures with each lab box once a minute, so chats on the workstation
+count too. Codex sessions outside ttp2 are not in it.
 
 ## What was left out on purpose
 

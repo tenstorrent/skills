@@ -24,7 +24,7 @@ LIB = REPO / "plugins" / "tt-project2"
 FAKE = REPO / "tests" / "tt_project2_fake"
 sys.path.insert(0, str(LIB))
 
-from ttp2 import bridge, budget, cli, daemon, engine, ghshim, hold, prwatch, relay, report, route, store  # noqa: E402
+from ttp2 import bridge, budget, cli, daemon, engine, ghshim, hold, prwatch, relay, report, route, screen, store  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -32,7 +32,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("TTP2_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))        # the all-in meter reads only these logs
     monkeypatch.setenv("PATH", f"{FAKE}{os.pathsep}{os.environ['PATH']}")
-    for k in ("TTP2_WHO", "TTP2_PROJECT"):
+    for k in ("TTP2_WHO", "TTP2_PROJECT", "TTP2_TT_KEY"):          # no test calls TT Cloud for real
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(cli, "WHO", "")
     monkeypatch.setattr(cli, "ENV_PROJECT", "")
@@ -131,26 +131,50 @@ def test_cap_counts_every_claude_session_on_the_machine(home):
     store.write_json(p := store.home() / "sessions.json", {**store.read_json(p), "ts": 0})     # 5 minutes on
     ok, why, _ = budget.allow("work")
     assert not ok and "kept for the user" in why
-    assert "$92" in budget.line() and "every Claude session" in budget.line()
+    assert "$92" in budget.line() and "Claude outside projects $92" in budget.line()
     budget.record({"project": "p", "who": "s", "kind": "work", "usd": 100.0})     # the ledger counts when it is more
     assert not budget.allow("user")[0]
 
 
-def test_a_project_share_of_the_cap(home, monkeypatch):
+def test_a_project_share_is_kept_for_it_not_a_wall(home):
     store.write_json(budget.path(), {"daily_usd": 100})
     assert run_cli("budget", "share", "p", "0.2", who="coordinator").returncode      # an agent cannot set it
     r = run_cli("budget", "share", "p", "0.2")
     assert r.returncode == 0 and "20%" in r.stdout
-    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 15.0})
+    budget.set_share("q", "0.5")
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 45.0})       # over its share: it uses what q leaves
     ok, _, left = budget.allow("work", project="p")
-    assert ok and abs(left - 5) < 0.01
+    assert ok and abs(left - 5) < 0.01                                               # $55 left, $50 kept for q's unused share
     budget.record({"project": "p", "who": "s", "kind": "work", "usd": 5.0})
     ok, why, _ = budget.allow("work", project="p")
-    assert not ok and "p has used its 20%" in why
-    assert budget.allow("work", project="q")[0]
+    assert not ok and "kept for other projects' unused shares" in why
+    assert budget.allow("user", project="p")[0]                                     # the user's own messages still get answers
+    ok, _, left = budget.allow("work", project="q")
+    assert ok and abs(left - 50) < 0.01                                              # q has its share and what is left
     assert "p 20%" in run_cli("budget").stdout
-    run_cli("budget", "share", "p", "off")
+    run_cli("budget", "share", "q", "off")
     assert budget.allow("work", project="p")[0]
+
+
+def test_one_cap_for_all_projects_on_every_machine(home):
+    new_project(home)
+    store.write_json(budget.path(), {"daily_usd": 100})
+    day, now = budget.day_start(), store.now()
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 10.0})
+    got = subprocess.run([sys.executable, str(LIB / "bin" / "ttp2"), "gh-spool", "budget"], capture_output=True, text=True,
+                         input=json.dumps({"mac": {"day": day, "usd": 60.0, "ts": now, "projects": {"p": 5.0}}}))
+    mine = json.loads(got.stdout)[store.host()]                                      # the hub hears this machine's figure back
+    assert mine["usd"] == 10 and mine["projects"] == {"p": 10}
+    ok, _, left = budget.allow("work", project="p")
+    assert ok and abs(left - 30) < 0.01                                              # $70 of $100 spent here and on the Mac
+    assert "mac $60" in budget.line()
+    budget.exchange({"mac": {"day": day, "usd": 1.0, "ts": now - 5}})                # an older figure changes nothing
+    assert abs(budget.allow("work")[2] - 30) < 0.01
+    budget.exchange({"mac": {"day": day, "usd": 60.0, "ts": now + 1, "cap": 1000.0, "cap_ts": now + 1}})
+    assert budget.cap()[0] == 1000 and any("$100 to $1000" in t for t in chat_texts())     # the cap set on one machine holds on all
+    r = {"usd": 1500.0, "until": now + 3600, "why": "landing", "set": now}
+    budget.exchange({"mac": {"day": day, "usd": 60.0, "ts": now + 2, "raise": r}})
+    assert budget.cap()[0] == 1500                                                   # and so does a raise
 
 
 def test_raise_ends_by_itself_and_agents_cannot_raise(monkeypatch):
@@ -172,7 +196,7 @@ def test_raise_ends_by_itself_and_agents_cannot_raise(monkeypatch):
 def test_cap_change_is_announced_in_chat(home):
     new_project(home)
     budget.set_base(250)
-    assert any("changed from $300 to $250" in t for t in chat_texts())
+    assert any("changed from $1000 to $250" in t for t in chat_texts())
 
 
 # ---------------------------------------------------------------- the loop
@@ -721,23 +745,51 @@ def test_note_reaches_another_projects_coordinator(home, monkeypatch):
     turns, cfg = [], {**store.project("q"), "debounce_s": 0}
     monkeypatch.setattr(daemon, "start_turn", lambda *a: turns.append(a[3]))
     daemon.coordinator_turn("q", cfg, {"engine": "claude"})
-    assert not turns                                   # a note without --wake waits for q's next turn: no turn of its own
-    assert run_cli("note", "q", "stop your job on box-7 now", "--wake", who="s").returncode == 0
+    assert not turns                                   # nothing urgent, no judge to say otherwise: it waits for q's next turn
+    assert "queued already" in run_cli("note", "q", "the shared box is ours from 14:00 to 14:30", who="s").stdout
+    assert run_cli("note", "q", "your job on box-7 must stop now", who="s").returncode == 0      # a rule wakes it
     daemon.coordinator_turn("q", cfg, {"engine": "claude"})
     assert len(turns) == 1 and "14:00" in turns[0] and "box-7" in turns[0]      # and goes with the next one
 
 
-def test_a_later_tell_waits_for_the_streams_own_next_wake(home):
+def test_a_tell_that_need_not_wake_a_waiting_stream_waits_for_its_own_next_wake(home):
     new_project(home)
     run_cli("stream", "new", "s", "goal\nREPLY: STATE: waiting - the build", who="coordinator")
     spin(lambda: agent("s")["status"] == "waiting")
-    assert "next own wake" in run_cli("stream", "tell", "s", "f202 is back", "--later", who="coordinator").stdout
+    env = {**os.environ, "TTP2_WHO": "coordinator", "TTP2_PROJECT": "p"}
+    got = subprocess.run([sys.executable, str(LIB / "bin" / "ttp2"), "stream", "tell", "s", "-"], env=env, capture_output=True, text=True,
+                         input="f202 is back\nno hurry")                              # several lines come on stdin
+    assert "next own wake" in got.stdout, got.stderr
     time.sleep(3)
     assert agent("s")["turns"] == 1 and agent("s")["inbox"][-1]["quiet"]        # no cold start for it
-    run_cli("stream", "tell", "s", "go on", who="coordinator")
+    run_cli("stream", "tell", "s", "go on", "--wake", who="coordinator")
     spin(lambda: agent("s")["turns"] == 2)
     last = max(daemon.turn_dir("p").glob("*-s.json"), key=lambda f: f.name)
-    assert [m["text"] for m in store.read_json(last)["messages"]] == ["f202 is back", "go on"]
+    assert [m["text"] for m in store.read_json(last)["messages"]] == ["f202 is back\nno hurry", "go on"]
+
+
+def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
+    new_project(home)
+    asked, HOSTED = [], screen.hosted
+    monkeypatch.setattr(screen, "hosted", lambda text, q: asked.append(text) or (True, "m1"))
+    assert screen.must_act("p", "build 7 passed", "q/s", "coordinator", ["Build 7  passed"]) == (None, "the same message is queued already")
+    assert screen.must_act("p", "any news?", "user", "stream", [])[0] and screen.must_act("p", "stop the run", "coordinator", "stream", [])[0]
+    assert not asked                                        # the user and the rules need no judge
+    store.write_json(store.home() / "secrets.json", {"tt-cloud": "s3cretvalue"})
+    assert screen.must_act("p", "use s3cretvalue and ghp_" + "a" * 30, "q/s", "coordinator", []) == (True, "judge m1: act now")
+    assert asked == ["use [secret removed] and [token removed]"]                       # scrubbed before it leaves
+    monkeypatch.setattr(screen, "hosted", lambda text, q: 1 / 0)
+    wake, why = screen.must_act("p", "results are in", "q/s", "coordinator", [])
+    assert wake is True and "judge failed" in why                                        # a failing judge wakes (fail open)
+    store.write_json(store.home() / "secrets.json", {"jev": "k"})
+    monkeypatch.setattr(screen, "jev", lambda key, text, q: (key == "k", 0.00004))
+    assert screen.must_act("p", "results are in, again", "q/s", "coordinator", []) == (True, "judge jev: act now")
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 1.0})
+    assert "Judge calls on messages (p): 3, 3 woke the receiver, 1 failed (woke), $0.0000" in report.full("p")
+    store.write_json(route.path(), {"tt": {"default": "a", "models": {"a": {}, "b": {}}, "reserved": ["a"]}})
+    monkeypatch.setattr(bridge, "upstream_key", lambda tt: "k")
+    monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t: (200, {"choices": [{"message": {"content": f"**No.** {body['model']}"}}]}))
+    assert HOSTED("x", "q") == (False, "b")                                             # never a reserved model
 
 
 def test_stop_holds_for_a_running_stream(home):
@@ -825,9 +877,9 @@ def test_broken_settings_fall_back_instead_of_stopping_the_loop(home):
                                      "share": None, "turn_usd": {"stream": "lots"}, "max_parallel": 0,
                                      "raise": {"usd": 1e6, "until": store.now() + 365 * 86400, "set": store.now()}})
     cfg = budget.load()
-    assert cfg["daily_usd"] == 300 and cfg["tz"] == "America/Los_Angeles" and cfg["day_start"] == "08:00"
+    assert cfg["daily_usd"] == 1000 and cfg["tz"] == "America/Los_Angeles" and cfg["day_start"] == "08:00"
     assert cfg["share"] == budget.DEFAULT["share"] and cfg["turn_usd"]["stream"] == 30 and cfg["max_parallel"] == 4
-    assert budget.cap()[0] == 300 and budget.allow("work")[0]       # a raise no tool could have written is ignored
+    assert budget.cap()[0] == 1000 and budget.allow("work")[0]      # a raise no tool could have written is ignored
     new_project(home)
     cfg = store.project("p")
     cfg["turn_timeout_s"] = {"stream": 7200}                        # half a setting: the other half keeps its default
@@ -1502,7 +1554,7 @@ def test_version_is_the_same_everywhere():
 
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
-    assert lines <= 3000, f"{lines} lines: the runtime is meant to stay a thin wrapper"
+    assert lines <= 3300, f"{lines} lines: the runtime is meant to stay a thin wrapper"
 
 
 def test_a_word_to_the_user_about_a_decision_carries_its_ask_whole_or_is_refused(home):

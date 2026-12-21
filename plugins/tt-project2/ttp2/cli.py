@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse, fcntl, getpass, json, os, pwd, re, shlex, shutil, subprocess, sys, time
 
-from . import budget, daemon, engine, hold, relay, report, route, store
+from . import budget, daemon, engine, hold, relay, report, route, screen, store
 
 WHO = os.environ.get("TTP2_WHO", "")          # set inside a turn: "coordinator" or a stream's name
 ENV_PROJECT = os.environ.get("TTP2_PROJECT", "")
@@ -153,8 +153,13 @@ def cmd_note(a):
     if a.project == ENV_PROJECT or not (store.pdir(a.project) / "project.json").exists():
         die(f"no other project {a.project!r} on this machine (ttp2 ls). For one that runs elsewhere, write it in "
             "chat as \"For <name>: ...\" and the user's side passes it on.")
-    store.event(a.project, "note", f"{text_arg(a.words)}\n(answer with: ttp2 note {ENV_PROJECT} \"...\")", sender=f"{ENV_PROJECT}/{WHO}", wake=a.wake)
-    print(f"left for {a.project}'s coordinator: " + ("it is woken now" if a.wake else "it reads it at its next turn (--wake if it must act before)"))
+    text, sender = f"{text_arg(a.words)}\n(answer with: ttp2 note {ENV_PROJECT} \"...\")", f"{ENV_PROJECT}/{WHO}"
+    cursor = (store.read_json(store.agent_path(a.project, "coordinator")) or {}).get("cursor", 0)
+    queued = [e["text"] for e in store.rows(store.pdir(a.project) / "events.jsonl") if e["id"] > cursor and e["kind"] == "note"]
+    wake, why = (True, "--wake") if a.wake else screen.must_act(a.project, text, sender, "coordinator", queued)
+    if wake is not None:
+        store.event(a.project, "note", text, sender=sender, wake=wake, screen=why)
+    print(f"for {a.project}'s coordinator: " + ("woken now" if wake else "goes with its next turn" if wake is not None else "not sent again") + f" ({why})")
 
 
 def cmd_ask(a):
@@ -255,9 +260,13 @@ def cmd_stream(a):
             "inbox": [{"ts": store.now(), "from": sender, "text": "Begin."}], "turns": 0, "usd": 0, "prs": {}, "ordered": a.ordered})
         print(f"stream {a.name} started on {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why}), in {cwd}")
     elif a.op == "tell":
-        daemon.deliver(name, a.name, text_arg(a.goal), sender=sender, quiet=a.later)
-        print(f"queued for {a.name}. " + ("It reads it at its next own wake, not woken for it." if a.later
-                                         else daemon.busy(name, a.name) or "It reads it at the start of its next turn."))
+        s, text = store.read_json(store.agent_path(name, a.name)) or {}, text_arg(a.goal)
+        wake, why = (True, "--wake" if a.wake else f"it is {s.get('status')}, no wake of its own") if a.wake or s.get("status") != "waiting" else \
+            screen.must_act(name, text, sender, "stream", [m["text"] for m in s.get("inbox", [])])
+        if wake is not None:
+            daemon.deliver(name, a.name, text, sender=sender, quiet=not wake)
+        print(f"for {a.name}: " + ("it reads it at its next own wake, not woken for it" if wake is False else "not sent again" if wake is None
+                                   else daemon.busy(name, a.name) or "it reads it at the start of its next turn") + f" ({why})")
     elif a.op == "log":
         metas = sorted((m for p in daemon.turn_dir(name).glob(f"*-{a.name}.json") if (m := store.read_json(p))), key=lambda m: m["started"])
         for m in metas[-a.n:]:
@@ -385,9 +394,10 @@ def cmd_budget(a):
     else:
         print(budget.line())
         cfg = budget.load()
-        print(f"base cap ${cfg['daily_usd']:.0f} a day on {store.host()}, day starts {cfg['day_start']} {cfg['tz']}; "
+        print(f"base cap ${cfg['daily_usd']:.0f} a day for all projects on every machine, day starts {cfg['day_start']} {cfg['tz']}; "
               f"benchmarks at most {cfg['share']['bench']:.0%}, harness self-work {cfg['share']['self']:.0%}; "
-              f"background work stops at {cfg['work_stop']:.0%} so the user's own messages still get answers; project shares: "
+              f"background work stops at {cfg['work_stop']:.0%} so the user's own messages still get answers; project shares (kept for "
+              "each until used; over its share a project uses what the others leave): "
               + (", ".join(f"{k} {v:.0%}" for k, v in sorted(cfg["projects"].items())) or "none"))
 
 
@@ -684,7 +694,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--kind", default="work", choices=["work", "bench", "self"]); s.add_argument("--engine", choices=["claude", "codex", "tt"])
     s.add_argument("--model"); s.add_argument("--effort"); s.add_argument("--cwd"); s.add_argument("--worktree", action="store_true")
     s.add_argument("--base"); s.add_argument("--branch"); s.add_argument("-n", type=int, default=3); s.add_argument("--ordered")
-    s.add_argument("--later", action="store_true", help="tell: not worth a wake; it goes with the stream's next own wake")
+    s.add_argument("--wake", action="store_true", help="tell: wake it now, unscreened")
     s = add("wait", cmd_wait, "agent: be woken by a check or a timer instead of polling")
     s.add_argument("--note", required=True); s.add_argument("--cmd"); s.add_argument("--every", type=int, default=60)
     s.add_argument("--minutes", type=float)
@@ -724,7 +734,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("remote", nargs="?", default="origin"); s.add_argument("branch", nargs="?"); s.add_argument("--force", action="store_true")
     s = add("install", cmd_install, "install this copy here or on --host"); s.add_argument("--host")
     s = add("daemon", cmd_daemon, "run, install"); s.add_argument("op", choices=["run", "install"])
-    s = add("gh-spool", relay.cmd_spool, argparse.SUPPRESS); s.add_argument("op", choices=["pull", "put"])
+    s = add("gh-spool", relay.cmd_spool, argparse.SUPPRESS); s.add_argument("op", choices=["pull", "put", "budget"])
     a = p.parse_args(options_first(sub, argv))
     if a.cmd == "budget" and a.op != "show" and (len(a.args) != 1 + (a.op == "share") or (a.op == "raise" and not a.why)):
         die("usage: ttp2 budget set <usd> | raise <usd> --hours <n> --why <reason> | share <project> <fraction|off>")

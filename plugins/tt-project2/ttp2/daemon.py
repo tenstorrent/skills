@@ -597,7 +597,7 @@ def cap_notice(name: str, cfg: dict, why: str, for_user: bool) -> None:
     st["cap"] = told + [key]
     store.write_json(state_p, st)
     store.chat(name, "ttp2", "notice", f"Work is held by the spend limit: {why}. {budget.line()}.\n"
-               "It resumes by itself at the day's reset. To raise it for a while, run on that machine: "
+               "It resumes by itself at the day's reset. To raise it for a while, on any machine: "
                "`ttp2 budget raise <usd> --hours <n> --why <reason>`.")
 
 

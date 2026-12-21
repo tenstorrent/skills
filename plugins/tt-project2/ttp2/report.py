@@ -126,6 +126,10 @@ def full(name: str | None, days: float = 1) -> str:
         if ops["done"] + ops["done/user"]:
             out.append(f"- Accuracy ({n}): {ops['done'] + ops['done/user']} marked done, {ops['reopen'] + ops['reopen/user']} reopened, "
                        f"{ops['reopen/user']} of them by the user.")
+        if sc := [r for r in store.rows(store.pdir(n) / "screen.jsonl") if r["ts"] >= since]:
+            out.append(f"- Judge calls on messages ({n}): {len(sc)}, {sum(r['wake'] for r in sc)} woke the receiver, "
+                       f"{sum(bool(r.get('failed')) for r in sc)} failed (woke), ${sum(r['usd'] for r in sc):.4f}, "
+                       f"median {statistics.median(r['secs'] for r in sc):.1f} s.")
         if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if q["ts"] >= since]:
             out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, "
                        f"{sum(q['status'] == 'open' for q in asks)} open.")

@@ -7,7 +7,7 @@ from __future__ import annotations
 import contextlib, hashlib, json, os, re, shutil, subprocess, sys, threading, time, uuid
 from urllib.parse import unquote
 
-from . import store
+from . import budget, store
 
 # What the workstation runs for a lab box: reads, and the posts an agent needs. None = any sub-command.
 ALLOW = {"pr": {"view", "list", "create", "comment", "edit", "ready", "review", "checks", "diff", "status", "close", "reopen"},
@@ -112,6 +112,8 @@ def cmd_spool(a) -> None:
                 os.replace(p, d / "taken" / p.name)
                 out.append(r)
         print(json.dumps(out))
+    elif a.op == "budget":
+        print(json.dumps(budget.exchange(json.loads(sys.stdin.read()))))
     else:
         res = json.loads(sys.stdin.read())
         store.write_json(d / "res" / f"{res['id']}.json", res)
@@ -174,9 +176,15 @@ def answer(host: str, req: dict, gh: str) -> None:
 
 
 def relay_loop(host: str) -> None:
-    gh, back = shutil.which("gh"), 5.0
+    gh, back, synced = shutil.which("gh"), 5.0, 0.0
     while True:
         try:
+            if time.time() - synced > 60:       # the day's spend, both ways: one cap for all projects on every machine
+                synced = time.time()
+                r = subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool budget"], input=json.dumps(budget.exchange({})),
+                                   capture_output=True, text=True, timeout=60)
+                if r.returncode == 0:
+                    budget.exchange(json.loads(r.stdout))
             r = subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool pull"], capture_output=True, text=True, timeout=60)
             reqs = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else []
             back = (1.0 if reqs else 5.0) if r.returncode == 0 else min(back * 2, 120)

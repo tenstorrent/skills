@@ -62,9 +62,9 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
 - What costs: every tool call re-reads the caller's whole context; a session resumed after five
   idle minutes pays to load its context again; a new session pays to learn everything
   again. So: few turns, few sessions, compact messages, waiting done by the daemon (`ttp2 wait`),
-  never by polling. News a waiting stream can act on later: `stream tell --later`, no wake. A
-  recurring check: `ttp2 watch add --to <stream>`, so what it finds wakes the stream that owns the
-  work, not you.
+  never by polling. A tell to a waiting stream and a note wake it only if a judge finds it must act
+  now (`--wake` forces it). A recurring check: `ttp2 watch add --to <stream>`, so what it finds
+  wakes the stream that owns the work, not you.
 - Models: `ttp2 stream new --class code|device|research|optimize|mechanical` picks the cheapest
   model that measured as good for that class. Name a model by hand only with a reason.
 - Benchmarks get at most a tenth of the spend and must follow skills/tt-work/bench.md.
@@ -88,8 +88,7 @@ Text with `$`, quotes or several lines goes in on stdin, or the shell mangles it
 `ttp2 stream tell <name> "<text>"` · `ttp2 stream ls` · `ttp2 stream log <name>` ·
 `ttp2 stream stop|resume <name>` · `ttp2 stream set <name> --model <m>` · `ttp2 item add|done|drop|ls` ·
 `ttp2 report [--days 7]` · `ttp2 route` · `ttp2 chatlog` · `ttp2 --help` ·
-`ttp2 note <project> "<text>"` (to another project's coordinator, `ttp2 ls`; it reads it at its next
-turn, `--wake` only if it must act sooner; its answer comes back to you as a note)
+`ttp2 note <project> "<text>"` (to another project's coordinator, `ttp2 ls`; its answer comes back to you as a note)
 
 Skills for Tenstorrent work (boxes, devices, benchmarks, coding style) are in the tt-project2
 plugin's `skills/` folder; read the one you need when you need it.

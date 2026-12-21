@@ -1,20 +1,21 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""The money limit: one cap per machine and day, enforced before every model turn. Its rules: DESIGN.md, Money rules."""
+"""The money limit: one cap a day for all projects on every machine, enforced before every model turn. Machines swap their
+figures through the hub (relay.py); one that cannot be reached counts at its last figure. Its rules: DESIGN.md, Money rules."""
 from __future__ import annotations
 
 import datetime, glob, json, math, os, re, time, zoneinfo
 
 from . import store
 
-DEFAULT = {"daily_usd": 300.0,                 # base cap for this machine
+DEFAULT = {"daily_usd": 1000.0,                # base cap for all projects on every machine (the user's word, 12-17)
     "day_start": "08:00", "tz": "America/Los_Angeles", "raise": None,                      # {"usd":, "until":, "why":}
     "share": {"bench": 0.10, "self": 0.05},   # most of a day's cap that benchmarks / harness self-work may use
     "work_stop": 0.90,                  # background work stops here; the rest is kept for the user's own messages
     "turn_usd": {"coordinator": 6.0, "stream": 30.0},   # most one turn may spend
     "max_parallel": 4,                  # stream turns at once on this machine
     "pace_alarm_x": 3.0,                # alarm when the last hour ran this many times the even pace
-    "projects": {},                     # project -> most of a day's cap it may use (`ttp2 budget share`)
+    "projects": {},                     # project -> share of a day's cap kept for it (`ttp2 budget share`); not a wall
 }
 # $ per million input and cache-read tokens. Output costs 5x input, a 5-minute cache write 1.25x, a 1-hour one 2x.
 # A model not listed counts at the dearest rates: the cap errs on the safe side.
@@ -149,6 +150,37 @@ def used(start: float) -> float:
     return max(spent(start), sessions(start))
 
 
+def figure() -> dict:
+    """This machine's spend today, as it goes to the other machines."""
+    cfg, start = load(), day_start()
+    return {"day": start, "usd": used(start), "ts": store.now(), "cap": cfg["daily_usd"], "cap_ts": cfg.get("cap_ts", 0), "raise": cap()[1],
+            "projects": {p: spent(start, project=p) for p in {r.get("project") for r in ledger() if r.get("ts", 0) >= start} - {None}}}
+
+
+def elsewhere(start: float) -> dict:
+    """The last figure each other machine sent for this day."""
+    return {h: f for h, f in (store.read_json(store.home() / "elsewhere.json", {}) or {}).items() if f.get("day") == start and h != store.host()}
+
+
+def exchange(got: dict) -> dict:
+    """Keep the newer figures another machine sent (a newer cap set there holds here too); answer with this machine's and those it knows."""
+    p = store.home() / "elsewhere.json"
+    with store.locked(p):
+        known = store.read_json(p, {}) or {}
+        known.update({h: f for h, f in got.items() if h != store.host() and f.get("ts", 0) > known.get(h, {}).get("ts", 0)})
+        store.write_json(p, known)
+    cfg = load()
+    if (new := max(known.values(), key=lambda f: f.get("cap_ts", 0), default={})).get("cap_ts", 0) > cfg.get("cap_ts", 0):
+        set_base(new["cap"], new["cap_ts"])
+    r = max((f["raise"] for f in known.values() if isinstance(f.get("raise"), dict)), key=lambda r: r.get("set", 0), default={})
+    if r.get("set", 0) > (cfg["raise"] if isinstance(cfg["raise"], dict) else {}).get("set", 0):
+        def adopt(c):
+            c["raise"] = r
+            return f"Spend cap for all projects raised to ${r['usd']:.0f} a day until {store.clock(r['until'])} ({r['why']}), set on another machine."
+        _edit(adopt)
+    return {store.host(): figure(), **{h: f for h, f in known.items() if h not in got}}
+
+
 def allow(kind: str, now: float | None = None, engine: str = "", project: str = "") -> tuple[bool, str, float]:
     """May a turn of this kind start now? Returns (yes, why not, dollars it may spend)."""
     if engine == "tt":
@@ -156,17 +188,21 @@ def allow(kind: str, now: float | None = None, engine: str = "", project: str = 
     cfg = load()
     now = store.now() if now is None else now
     (limit, _), start = cap(now, cfg), day_start(now, cfg)
-    left = limit - (all_in := used(start))
+    far = elsewhere(start).values()
+    left = limit - (all_in := used(start) + sum(f["usd"] for f in far))
     if left <= 0.05:
-        return False, f"daily cap ${limit:.0f} reached (${all_in:.0f} spent)", 0.0
+        return False, f"daily cap ${limit:.0f} for all projects reached (${all_in:.0f} spent)", 0.0
     if kind != "user" and all_in >= cfg["work_stop"] * limit:
         return False, f"${all_in:.0f} of ${limit:.0f} spent: the rest is kept for the user's own messages", 0.0
-    for who, share, k_used in ((f"{kind} work", cfg["share"].get(kind), spent(start, kind)),
-                               (project, cfg["projects"].get(project), spent(start, project=project))):
-        if share is not None:
-            if k_used >= share * limit:
-                return False, f"{who} has used its {share:.0%} of today's cap (${k_used:.0f})", 0.0
-            left = min(left, share * limit - k_used)
+    if (share := cfg["share"].get(kind)) is not None:
+        if (k_used := spent(start, kind)) >= share * limit:
+            return False, f"{kind} work has used its {share:.0%} of today's cap (${k_used:.0f})", 0.0
+        left = min(left, share * limit - k_used)
+    if project and kind != "user":      # a share is kept for its project; over its own, a project uses what the others leave
+        unused = {q: max(0, s * limit - spent(start, project=q) - sum(f.get("projects", {}).get(q, 0) for f in far)) for q, s in cfg["projects"].items()}
+        held = sum(v for q, v in unused.items() if q != project)
+        if (left := max(left - held, min(left, unused.get(project, 0)))) <= 0.05:
+            return False, f"the day's total is short: what is left is kept for other projects' unused shares (${held:.0f})", 0.0
     return True, "", left
 
 
@@ -205,16 +241,18 @@ def set_share(project: str, share: str) -> str:
         if share != "off" and not 0 < _num(share, 0) <= 1:
             raise SystemExit("ttp2: a share is a fraction of the day's cap above 0 and at most 1, or off")
         cfg["projects"] = {**{k: v for k, v in (cfg.get("projects") or {}).items() if k != project}, **({project: float(share)} if share != "off" else {})}
-        return f"Project {project} may now use {'any part' if share == 'off' else f'{float(share):.0%}'} of the day's spend cap."
+        return (f"Project {project} has no share of the day's cap kept for it now." if share == "off" else f"Project {project}'s share: "
+                f"{float(share):.0%} of the day's cap is kept for it. It is no wall: over it, {project} uses what the others leave.")
     return _edit(change)
 
 
-def set_base(usd: float) -> str:
+def set_base(usd: float, ts: float | None = None) -> str:
+    """The cap for all projects on every machine; `ts`: when it was set on another machine."""
     def change(cfg):
         if not usd > 0:
             raise SystemExit("ttp2: the cap must be above 0")
-        old, cfg["daily_usd"] = cfg.get("daily_usd", DEFAULT["daily_usd"]), float(usd)
-        return f"Spend cap on {store.host()} changed from ${old:.0f} to ${usd:.0f} a day."
+        old, cfg["daily_usd"], cfg["cap_ts"] = cfg.get("daily_usd", DEFAULT["daily_usd"]), float(usd), ts or store.now()
+        return f"Spend cap for all projects on every machine changed from ${old:.0f} to ${usd:.0f} a day."
     return _edit(change)
 
 
@@ -228,7 +266,7 @@ def raise_cap(usd: float, hours: float, why: str) -> str:
         until = store.now() + hours * 3600
         cfg["raise"] = {"usd": float(usd), "until": until, "why": why, "set": store.now()}
         end = datetime.datetime.fromtimestamp(until, zoneinfo.ZoneInfo(load()["tz"])).strftime("%m-%d %H:%M %Z")
-        return f"Spend cap on {store.host()} raised to ${usd:.0f} a day until {end} ({why}). It returns to ${base:.0f} by itself."
+        return f"Spend cap for all projects raised to ${usd:.0f} a day until {end} ({why}). It returns to ${base:.0f} by itself."
     return _edit(change)
 
 
@@ -237,9 +275,12 @@ def line(now: float | None = None) -> str:
     cfg = load()
     now = store.now() if now is None else now
     (limit, r), start = cap(now, cfg), day_start(now, cfg)
-    all_in, own, hour = used(start), spent(start), spent(now - 3600)
-    out = (f"spend today {store.usd(all_in)} of ${limit:.0f} cap ({all_in / limit:.0%}; every Claude session on this machine, "
-           f"ttp2 turns {store.usd(own)}), ttp2 last hour {store.usd(hour)}, " f"day resets in {(start + 86400 - now) / 3600:.1f} h")
+    here, far, own, hour = used(start), elsewhere(start), spent(start), spent(now - 3600)
+    claude = sum(float(x.get("usd") or 0) for x in ledger() if x.get("ts", 0) >= start and x.get("engine") == "claude")
+    out = (f"spend today {store.usd(all_in := here + sum(f['usd'] for f in far.values()))} of ${limit:.0f} cap for all projects "
+           f"({all_in / limit:.0%}; {store.host()}: ttp2 turns {store.usd(own)}, Claude outside projects {store.usd(max(0, here - claude))}"
+           + "".join(f"; {h} {store.usd(f['usd'])}, {store.fmt_age(now - f['ts'])} old" for h, f in sorted(far.items()))
+           + f"), ttp2 last hour {store.usd(hour)}, day resets in {(start + 86400 - now) / 3600:.1f} h")
     if r:
         out += f"; raise to ${r['usd']:.0f} ends in {(r['until'] - now) / 3600:.1f} h, then ${cfg['daily_usd']:.0f}"
     return out
