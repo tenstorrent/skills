@@ -67,8 +67,8 @@ Skills work in both hosts; the unattended `multigoal` runner requires Codex's go
 ## `tt-metal-qb2-model-bringup`
 
 Use when the user wants an unattended, time-budgeted bring-up of a Hugging Face LLM on a Tenstorrent QB2 (four Blackhole
-chips) in tt-metal, with served speed and accuracy checked against the model card. It runs on the QB2 host, starts its own
-Claude session in tmux and watches it. It does not replace `tt-model-bringup`, which is the staged, in-session workflow.
+chips) in tt-metal, with served speed and accuracy checked against the model card. It runs on the QB2 host, in the user's
+session by default or detached in its own Claude session in tmux with a watcher. It does not replace `tt-model-bringup`, which is the staged, in-session workflow.
 
 Install or enable it only after the user chooses it:
 

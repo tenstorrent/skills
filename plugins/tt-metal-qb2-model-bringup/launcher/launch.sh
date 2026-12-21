@@ -16,7 +16,7 @@ export TMUX_TMPDIR=$RD/tmux HF_TOKEN_PATH=${HF_TOKEN_PATH:-$HOME/.cache/huggingf
 bad=0; no(){ echo "MISSING: $*"; bad=1; }
 for c in tmux jq git python3; do command -v $c >/dev/null || no "$c on this host"; done
 tmux has-session -t "$RUN" 2>/dev/null && no "a new run name: a run named $RUN is already running"
-[ -d "$CK/.git" ] || no "checkout at $CK (run prep.sh)"
+[ -e "$CK/.git" ] || no "checkout at $CK (run prep.sh)"
 ${CTR:+docker exec $CTR} test -x "$CK/python_env/bin/python" || no "python_env in $CK (run prep.sh)"
 lsof /dev/tenstorrent/* >/dev/null 2>&1 && no "free boards; in use by: $(lsof /dev/tenstorrent/* | awk 'NR>1{print $1"/"$2}' | sort -u | tr '\n' ' ')"
 [ -f "${CCD:-$HOME/.claude}/.credentials.json" ] || no "Claude login (claude auth login)"
@@ -35,7 +35,7 @@ loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q yes || echo "WARNING:
 
 # 2. the run folder, and the settings and cost script in the checkout
 mkdir -p "$RD/kit" "$RD/tmux" "$CK/bringup"
-tar -C "$KIT" --exclude=.git --exclude=launcher --exclude=CLAUDE.md -cf - . | tar -C "$RD/kit" -xf -
+tar -C "$KIT" --exclude=.git --exclude=launcher --exclude=CLAUDE.md --exclude=skills/start-bringup -cf - . | tar -C "$RD/kit" -xf -
 sed "s#HF_MODEL#$HF_MODEL#g" "$KIT/prompt.md" > "$RD/prompt.md"
 [ -z "${PROMPT_EXTRA:-}" ] || { echo; cat "$PROMPT_EXTRA"; } >> "$RD/prompt.md"
 jq --arg t "$(date -u +%FT%TZ)" '. + {started_at: $t}' "$IN" > "$RD/run_spec.json"

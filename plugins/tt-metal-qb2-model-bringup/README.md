@@ -8,17 +8,19 @@ added the plugin lists results).
 
 ```mermaid
 flowchart LR
-  U[You ask for a model] --> S[Setup session drafts the run spec with you]
-  S --> P[prep.sh builds tt-metal and fetches weights]
-  P --> R[Run session in tmux: fused programs, speed and accuracy first, long evals from the gate]
-  W[Watcher every 5 min: restart, hourly PULSE line, stop at the budget] -.-> R
-  R --> O[Model folder with REPORT.md, run_spec.json and COST.md]
+  U[You ask for a model] --> S[Your session drafts the run spec with you]
+  S -->|in-session, default| I[Your session readies tt-metal and runs the bring-up, hourly line]
+  S -->|detached| P[prep.sh, then a run session in tmux]
+  W[Watcher every 5 min: restart, hourly PULSE line, stop at the budget] -.-> P
+  I --> O
+  P --> O
+  O[Model folder with REPORT.md, run_spec.json and COST.md]
 ```
 
 **How it differs from `tt-model-bringup`.** `tt-model-bringup` is the staged workflow, run in a session with stage
-acceptance criteria. This plugin hands a whole bring-up to its own Claude session: you agree a run spec (budget, batch
-sizes and contexts, evals, the speed target), a launcher starts the run in tmux, and a watcher keeps it alive and
-stops it at the budget. Decode is judged by its DRAM utilization: the share of the time a decode step would take if
+acceptance criteria. This plugin hands a whole bring-up to one Claude session against a budget: you agree a run spec
+(tt-metal, budget, batch sizes and contexts, evals, the speed target), and the run works in your session by default,
+or detached in tmux with a watcher that keeps it alive and stops it at the budget. Decode is judged by its DRAM utilization: the share of the time a decode step would take if
 the chips only read the weights and cache it needs, at 512 GB/s per chip. The two plugins are independent.
 
 **Where changes go.** The run writes its fused programs and kernels in `models/autoports/<model>`; the kernels are
@@ -29,7 +31,8 @@ already-built image has not been tried.
 
 - `prompt.md` and `run_spec.json`: the brief and the run spec (defaults; agreed with you per run).
 - `skills/`: what the run loads when it needs it (speed, accuracy, serving, evals, device jobs, ttnn traps).
-- `launcher/`: prepares a host and starts an unattended run (details in `launcher/README.md`).
+- `skills/start-bringup`: the setup: the run spec chat with you, and the default in-session run.
+- `launcher/`: the scripts for a detached run in tmux, with its watcher (details in `launcher/README.md`).
 
 ## Start a bring-up
 Install it from the marketplace with `/plugin install tt-metal-qb2-model-bringup --marketplace tenstorrent/skills` (Claude Code
@@ -41,16 +44,18 @@ Install it from the marketplace with `/plugin install tt-metal-qb2-model-bringup
    cp -r /tmp/skills/plugins/tt-metal-qb2-model-bringup ~/tt-metal-qb2-model-bringup
    ```
 2. **Open Claude Code in that folder** (`cd ~/tt-metal-qb2-model-bringup && claude`) and ask it to bring up a model, e.g.
-   "Bring up Qwen/Qwen4-35B-A3B." It follows `launcher/README.md`: finds the model's max context and the card's
+   "Bring up Qwen/Qwen4-35B-A3B" (or type `/tt-metal-qb2-model-bringup:start-bringup Qwen/Qwen4-35B-A3B`). It
+   follows the `start-bringup` skill: finds the model's max context and the card's
    scores, checks the host, drafts the run spec with you, shows the full setup, and starts the run when you confirm.
-3. **Leave it.** The run is unattended until its budget ends (48 h by default). Your session tells you where the
-   hourly progress line is (follow it with `tail -f`), deals with anything that needs attention, and gives you a
-   summary at the end. The run writes its status line and results to `REPORT.md` in its model folder and commits.
+3. **Leave it.** By default the run works in your session (keep it open, in auto mode) until its budget ends (48 h
+   by default), posting an hourly line. With launch `detached` it runs in its own tmux session; your session tells
+   you where the hourly progress line is (follow it with `tail -f`), deals with anything that needs attention, and
+   gives you a summary at the end. The run writes its status line and results to `REPORT.md` in its model folder and commits.
 
 Nothing to install: the launcher loads the plugin into the run (`--plugin-dir`). Needed on the host: Claude Code
 logged in (the run uses your session's login), a Hugging Face login (`hf auth login`; accept the GPQA dataset's terms
-on its page), tmux, jq, git, Docker for SWE-style evals, and user lingering (`sudo loginctl enable-linger $USER`) so
-the run outlives your logout. Each run gets its own work folder, so its Claude memory and history start empty; a new
+on its page), git, Docker for SWE-style evals; for the detached launch also tmux, jq and user lingering (`sudo loginctl
+enable-linger $USER`) so the run outlives your logout. Each run gets its own work folder, so its Claude memory and history start empty; a new
 plugin folder per version does the same for your session.
 
 If `claude` is not found, start it as `~/.local/bin/claude` (or `export PATH=$HOME/.local/bin:$PATH`); if it is not
@@ -65,12 +70,16 @@ disk), drafts the run spec and shows it, for example:
 ```
 Qwen/Qwen4-35B-A3B (revision abc123, max context 1M) on this host (boards free, 249 GB RAM available, 1.7 TB disk free).
 Run spec, reply "go" or what to change:
-- tt-metal latest main · budget 48 h
+- tt-metal: your checkout ~/tt-metal (def5678, 3 days old, built, clean): default · latest main (abc1234):
+  recommended · agentic-models pin (3717862, 17 Nov, with its vllm-tt-plugin and vLLM): recommended for
+  agentic-models development
+- launch: in-session: default · detached: its own session with a watcher, outlives logout
+- budget 48 h
 - decode: batch 1 and 32 at 4K, 32K and 1M · prefill 4K, 32K, 1M · accuracy against fp32 at 32K and beyond
 - speed target: decode at 40% of its DRAM floor (batch 1, 32K); no long evals before it, or half the budget
 - evals: GPQA-10 and two DeepSWE tasks as checks; GPQA-198 and DeepSWE (113 tasks) after the speed work, against
   GPQA Diamond 86.9% and DeepSWE 61.8% (both from the model card, which lists no SWE-bench score)
-- the run: Claude Opus 5.5, medium effort, this session's Claude login
+- the run: this session's model and effort (detached: Claude Opus 5.5, medium effort, this session's Claude login)
 ```
 
 Reply "go", or change anything: a shorter budget, a longer context, other evals.
@@ -92,10 +101,12 @@ The **run spec** (`run_spec.json`; copy it and name your copy in `RUN_SPEC`):
 | `reference_scores` | scores to compare against, with source and setup; `"card"` makes the run look for them | `"card"` |
 
 The **run environment** (`launcher/run.env`, from `run.env.example`): `RUN` (name), `HF_MODEL` and `HF_REVISION`,
-`TT_METAL_REF` (branch, tag or commit), `WORK` (one folder per run), `RUN_SPEC`, `PROMPT_EXTRA` (a file of your own
-requests appended to the prompt), `RUN_MODEL` and `RUN_EFFORT` (default `claude-opus-5-5`, `medium`).
+`CHECKOUT` (an existing tt-metal checkout, used at its HEAD) or `TT_METAL_REF` (branch, tag or commit of a fresh clone),
+`WORK` (one folder per run), `RUN_SPEC`, `PROMPT_EXTRA` (a file of your own requests appended to the prompt),
+`RUN_MODEL` and `RUN_EFFORT` (default `claude-opus-5-5`, `medium`). Used by the detached launch only; in-session needs no settings file.
 
 ## While it runs
+In-session (the default): your session posts an hourly line; stop it by asking. Detached:
 - Follow the hourly line in `$WORK/runs/$RUN/PULSE` (`tail -f`). Anything that needs you goes to `ATTENTION`, which your
   setup session handles and reports.
 - Stop it any time with `bash $WORK/runs/$RUN/session.sh $WORK/runs/$RUN stop`: the run gets about 7 minutes to free the

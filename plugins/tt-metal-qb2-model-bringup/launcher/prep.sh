@@ -1,5 +1,6 @@
 #!/bin/bash
-# prep.sh run.env : prepares this host once: tt-metal at TT_METAL_REF (clone, submodules, build, python_env), the
+# prep.sh run.env : prepares this host once: tt-metal at TT_METAL_REF, or the checkout CHECKOUT at its HEAD (a branch
+# bringup-RUN, submodules, build, python_env), the
 # weights at HF_REVISION, and a device smoke test. Each step is skipped when already done. Runs as a user service
 # (survives logout); follow it with: tail -f $WORK/prep.log
 # If the host has no build tools (clang-20, cmake, ninja), everything is built and run inside tt-metal's dev container
@@ -10,6 +11,7 @@ D=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=/dev/null
 source "${1:?usage: prep.sh run.env}"
 CCD=${RUN_CLAUDE_CONFIG:-${CLAUDE_CONFIG_DIR:-}}   # the Claude config the container must see
+CK=${CHECKOUT:-$WORK/tt-metal}
 mkdir -p "$WORK"; cat > "$WORK/prep-steps.sh" <<EOS
 #!/bin/bash
 set -uo pipefail
@@ -17,9 +19,12 @@ ts(){ echo "\$(date -u +%FT%TZ) \$*"; }
 fail(){ ts "FAILED: \$*"; exit 1; }
 cd $WORK
 export HF_HOME=$WORK/hf HF_TOKEN_PATH=${HF_TOKEN_PATH:-\$HOME/.cache/huggingface/token}
-if [ ! -d tt-metal/.git ]; then ts clone; git clone https://github.com/tenstorrent/tt-metal.git tt-metal || fail clone; fi
-cd tt-metal
-git rev-parse -q --verify bringup >/dev/null || { git fetch -q origin $TT_METAL_REF && git checkout -b bringup FETCH_HEAD || fail "checkout $TT_METAL_REF"; }
+if [ ! -e $CK/.git ]; then ts clone; git clone https://github.com/tenstorrent/tt-metal.git $CK || fail clone; fi
+cd $CK
+if ! git rev-parse -q --verify bringup-$RUN >/dev/null; then
+  if [ -n "${CHECKOUT:-}" ]; then [ -z "\$(git status --porcelain -uno)" ] || fail "uncommitted changes in $CK (commit them, or use a worktree as CHECKOUT)"; git checkout -b bringup-$RUN || fail branch
+  else git fetch -q origin $TT_METAL_REF && git checkout -b bringup-$RUN FETCH_HEAD || fail "checkout $TT_METAL_REF"; fi
+fi
 git submodule update --init --recursive || fail submodules
 git log -1 --format='tt-metal %H %cd %s'
 [ -f .prep-built ] || { ts build; nice -n 15 ./build_metal.sh || fail build_metal; touch .prep-built; }
@@ -43,7 +48,7 @@ import ttnn
 n = ttnn.get_num_devices(); m = ttnn.open_mesh_device(ttnn.MeshShape(1, n)); print("smoke ok:", n, "devices"); ttnn.close_mesh_device(m)
 PY
 df -BG --output=avail $WORK | tail -1 | awk '{print "free disk", \$1}'
-ts PREP_DONE "checkout for launch.sh: $WORK/tt-metal"
+ts PREP_DONE "checkout for launch.sh: $CK"
 EOS
 CTR=bringup-$RUN IMG=${TT_DEV_IMAGE:-ghcr.io/tenstorrent/tt-metal/tt-metalium/ubuntu-22.04-dev-amd64:latest}
 cat > "$WORK/ctr.sh" <<EOS
