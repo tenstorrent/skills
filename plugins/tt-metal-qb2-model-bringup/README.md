@@ -29,7 +29,8 @@ already-built image has not been tried.
 
 - `prompt.md` and `run_spec.json`: the brief and the run spec (defaults; agreed with you per run).
 - `skills/`: what the run loads when it needs it (speed, accuracy, serving, evals, device jobs, ttnn traps).
-- `launcher/`: the setup steps, and the scripts that start an unattended run in tmux (details in `launcher/README.md`).
+- `skills/start-bringup`: the setup: the run spec chat with you, and the default in-session run.
+- `launcher/`: the scripts for a detached run in tmux, with its watcher (details in `launcher/README.md`).
 
 ## Start a bring-up
 Install it from the marketplace with `/plugin install tt-metal-qb2-model-bringup --marketplace tenstorrent/skills` (Claude Code
@@ -41,7 +42,8 @@ Install it from the marketplace with `/plugin install tt-metal-qb2-model-bringup
    cp -r /tmp/skills/plugins/tt-metal-qb2-model-bringup ~/tt-metal-qb2-model-bringup
    ```
 2. **Open Claude Code in that folder** (`cd ~/tt-metal-qb2-model-bringup && claude`) and ask it to bring up a model, e.g.
-   "Bring up Qwen/Qwen4-35B-A3B." It follows `launcher/README.md`: finds the model's max context and the card's
+   "Bring up Qwen/Qwen4-35B-A3B" (or type `/tt-metal-qb2-model-bringup:start-bringup Qwen/Qwen4-35B-A3B`). It
+   follows the `start-bringup` skill: finds the model's max context and the card's
    scores, checks the host, drafts the run spec with you, shows the full setup, and starts the run when you confirm.
 3. **Leave it.** By default the run works in your session (keep it open, in auto mode) until its budget ends (48 h
    by default), posting an hourly line. With launch `detached` it runs in its own tmux session; your session tells

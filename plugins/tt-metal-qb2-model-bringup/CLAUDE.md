@@ -1,1 +1,1 @@
-To bring up a model with this plugin, follow `launcher/README.md` ("For an agent doing the setup"; also the `start-bringup` skill).
+To bring up a model with this plugin, use the `start-bringup` skill (`skills/start-bringup/SKILL.md`).
