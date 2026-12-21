@@ -259,8 +259,9 @@ def cmd_stream(a):
             "inbox": [{"ts": store.now(), "from": sender, "text": "Begin."}], "turns": 0, "usd": 0, "prs": {}, "ordered": a.ordered})
         print(f"stream {a.name} started on {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why}), in {cwd}")
     elif a.op == "tell":
-        daemon.deliver(name, a.name, text_arg(a.goal), sender=sender)
-        print(f"queued for {a.name}. " + (daemon.busy(name, a.name) or "It reads it at the start of its next turn."))
+        daemon.deliver(name, a.name, text_arg(a.goal), sender=sender, quiet=a.later)
+        print(f"queued for {a.name}. " + ("It reads it at its next own wake, not woken for it." if a.later
+                                         else daemon.busy(name, a.name) or "It reads it at the start of its next turn."))
     elif a.op == "log":
         metas = sorted((m for p in daemon.turn_dir(name).glob(f"*-{a.name}.json") if (m := store.read_json(p))), key=lambda m: m["started"])
         for m in metas[-a.n:]:
@@ -686,6 +687,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--kind", default="work", choices=["work", "bench", "self"]); s.add_argument("--engine", choices=["claude", "codex", "tt"])
     s.add_argument("--model"); s.add_argument("--effort"); s.add_argument("--cwd"); s.add_argument("--worktree", action="store_true")
     s.add_argument("--base"); s.add_argument("--branch"); s.add_argument("-n", type=int, default=3); s.add_argument("--ordered")
+    s.add_argument("--later", action="store_true", help="tell: not worth a wake; it goes with the stream's next own wake")
     s = add("wait", cmd_wait, "agent: be woken by a check or a timer instead of polling")
     s.add_argument("--note", required=True); s.add_argument("--cmd"); s.add_argument("--every", type=int, default=60)
     s.add_argument("--minutes", type=float)

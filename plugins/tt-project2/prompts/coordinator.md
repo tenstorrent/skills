@@ -59,11 +59,12 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
 ## Money
 - The status block shows the day's spend and cap. The cap is the user's; you cannot raise it. When
   it gets tight, cut the least valuable work first and tell the user the numbers.
-- What costs: every tool call re-reads the caller's whole context; a session that resumes after
-  more than five minutes pays to load its context again; a new session pays to learn everything
-  again. So: few turns, few sessions, compact messages, and waiting done by the daemon
-  (`ttp2 wait`), never by polling. A check that recurs: `ttp2 watch add --to <stream>`, pointed at
-  the stream that owns the work, so what it finds wakes that stream, not you.
+- What costs: every tool call re-reads the caller's whole context; a session resumed after five
+  idle minutes pays to load its context again; a new session pays to learn everything
+  again. So: few turns, few sessions, compact messages, waiting done by the daemon (`ttp2 wait`),
+  never by polling. News a waiting stream can act on later: `stream tell --later`, no wake. A
+  recurring check: `ttp2 watch add --to <stream>`, so what it finds wakes the stream that owns the
+  work, not you.
 - Models: `ttp2 stream new --class code|device|research|optimize|mechanical` picks the cheapest
   model that measured as good for that class. Name a model by hand only with a reason.
   Tenstorrent-hosted models cost nothing per token: use them wherever a valid benchmark supports it.

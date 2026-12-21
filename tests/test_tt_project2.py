@@ -722,6 +722,19 @@ def test_note_reaches_another_projects_coordinator(home, monkeypatch):
     assert len(turns) == 1 and "14:00" in turns[0] and "box-7" in turns[0]      # and goes with the next one
 
 
+def test_a_later_tell_waits_for_the_streams_own_next_wake(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal\nREPLY: STATE: waiting - the build", who="coordinator")
+    spin(lambda: agent("s")["status"] == "waiting")
+    assert "next own wake" in run_cli("stream", "tell", "s", "f202 is back", "--later", who="coordinator").stdout
+    time.sleep(3)
+    assert agent("s")["turns"] == 1 and agent("s")["inbox"][-1]["quiet"]        # no cold start for it
+    run_cli("stream", "tell", "s", "go on", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 2)
+    last = max(daemon.turn_dir("p").glob("*-s.json"), key=lambda f: f.name)
+    assert [m["text"] for m in store.read_json(last)["messages"]] == ["f202 is back", "go on"]
+
+
 def test_stop_holds_for_a_running_stream(home):
     new_project(home)
     run_cli("stream", "new", "s", "goal\nSLEEP: 30", who="coordinator")

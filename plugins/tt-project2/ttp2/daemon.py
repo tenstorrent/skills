@@ -301,7 +301,7 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     if state == "waiting":
         a["status"] = "waiting"
         watched = [u for u, snap in (a.get("prs") or {}).items() if snap.get("errors", 0) < 6]
-        if a.get("wait") or watched or a["inbox"] or open_asks(name, who):
+        if a.get("wait") or watched or any(not m.get("quiet") for m in a["inbox"]) or open_asks(name, who):
             a["dangling"] = 0
         else:                                 # nothing is set to wake it: the daemon does, a few times
             n = a["dangling"] = a.get("dangling", 0) + 1
@@ -387,14 +387,14 @@ def open_asks(name: str, who: str | None = None) -> list[dict]:
     return [q for q in store.read_json(asks_path(name), []) or [] if q["status"] == "open" and (who is None or q["who"] == who)]
 
 
-def deliver(name: str, who: str, text: str, sender: str = "ttp2") -> None:
-    """A message for one agent: an event for the coordinator, an inbox line for a stream."""
+def deliver(name: str, who: str, text: str, sender: str = "ttp2", quiet: bool = False) -> None:
+    """A message for one agent: an event for the coordinator, an inbox line for a stream (a quiet one goes with its next wake)."""
     if who == "coordinator":
         store.event(name, "message", text, sender=sender)
         return
     with store.agent(name, who) as a:
-        a["inbox"].append({"ts": store.now(), "from": sender, "text": text})
-        if sender in ("user", "coordinator"):
+        a["inbox"].append({"ts": store.now(), "from": sender, "text": text} | ({"quiet": True} if quiet else {}))
+        if sender in ("user", "coordinator") and not quiet:
             a.update(not_before=0, fails=0)   # a word from them is a reason to try again now
 
 
