@@ -184,6 +184,23 @@ def test_one_cap_for_all_projects_on_every_machine(home):
     r = {"usd": 1500.0, "until": now + 3600, "why": "landing", "set": now}
     budget.exchange({"mac": {"day": day, "usd": 60.0, "ts": now + 2, "raise": r}})
     assert budget.cap()[0] == 1500                                                   # and so does a raise
+    later = now + 86400
+    budget.exchange({"mac": {"day": day, "usd": 60.0, "ts": now + 3, "cap": 5.0, "cap_ts": later,
+                             "raise": {"usd": 9000.0, "until": later + 3600, "why": "x", "set": later}}})
+    assert budget.cap()[0] == 1500 and budget.load()["daily_usd"] == 1000            # a cap or raise set in the future is not believed
+    budget.exchange({"mac": {"day": day, "usd": 60.0, "ts": now + 4, "raise": {"usd": 9e3, "until": now + 9e5, "why": "x", "set": now + 3}}})
+    assert budget.cap()[0] == 1500                                                   # nor a raise longer than 24 h
+    got = subprocess.run([sys.executable, str(LIB / "bin" / "ttp2"), "gh-spool", "budget"], capture_output=True, text=True, input="{}",
+                         env={**os.environ, "TTP2_WHO": "s", "TTP2_PROJECT": "p"})
+    assert got.returncode and "not an agent's" in got.stderr                         # the relay's door is not an agent's
+
+
+def test_a_new_big_log_is_read_from_near_the_days_first_line(home):
+    old = json.dumps({"type": "user", "timestamp": "2026-01-01T00:00:00.000Z", "pad": "x" * 1000}) + "\n"
+    (f := home / "log.jsonl").write_text(old * 5000 + json.dumps({"type": "user", "timestamp": "2026-12-21T09:00:00.000Z"}) + "\n")
+    with f.open("rb") as fh:
+        at = budget._day_at(fh, f.stat().st_size, "2026-12-21T08:00:00")
+    assert 5000 * len(old) - (1 << 20) - 2 * len(old) <= at <= 5000 * len(old)       # the old days are skipped, not read
 
 
 def test_raise_ends_by_itself_and_agents_cannot_raise(monkeypatch):
@@ -803,8 +820,17 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     store.write_json(store.home() / "secrets.json", {"jev": "k"})
     monkeypatch.setattr(screen, "jev", lambda key, text, q: (key == "k", 0.00004))
     assert screen.must_act("p", "results are in, again", "q/s", "coordinator", []) == (True, "judge jev: act now")
+    monkeypatch.setattr(screen, "jev", lambda key, text, q: 1 / 0)
+    monkeypatch.setattr(screen, "hosted", lambda text, q: (False, "m1"))
+    wake, why = screen.must_act("p", "results are in, a third time", "q/s", "coordinator", [])
+    assert wake is False and why.startswith("judge m1: can wait (jev: division")          # a failing Jev hands over to the hosted judge
     budget.record({"project": "p", "who": "s", "kind": "work", "usd": 1.0})
-    assert "Judge calls on messages (p): 3, 3 woke the receiver, 1 failed (woke), $0.0000" in report.full("p")
+    budget.record({"project": "p", "who": "s", "role": "stream", "engine": "tt", "usd": 0})
+    budget.record({"project": "p", "who": "w", "role": "stream", "engine": "claude", "usd": 1.0})
+    got = report.full("p")
+    assert "Judge calls on messages (p): 4, 1 held for the next turn, 3 woke the receiver, 1 of them because every judge failed" in got
+    assert "  - held, spot-check: [" in got and "to coordinator] results are in, a third time" in got
+    assert "- Hosted share of stream turns (p): 1 of 2; on paid models: w 1." in got
     store.write_json(route.path(), {"tt": {"default": "a", "models": {"a": {}, "b": {}}, "reserved": ["a"]}})
     monkeypatch.setattr(bridge, "upstream_key", lambda tt: "k")
     monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t: (200, {"choices": [{"message": {"content": f"**No.** {body['model']}"}}]}))

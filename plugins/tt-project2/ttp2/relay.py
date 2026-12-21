@@ -103,7 +103,9 @@ def request(kind: str, payload: dict, wait_s: int = 180) -> tuple[int, str, str]
 
 
 def cmd_spool(a) -> None:
-    """Workstation calls these over ssh."""
+    """Workstation calls these over ssh. Never an agent: `budget` carries the cap."""
+    if os.environ.get("TTP2_WHO"):
+        raise SystemExit("ttp2: gh-spool is the relay's, not an agent's")
     d = spool()
     if a.op == "pull":
         out = []

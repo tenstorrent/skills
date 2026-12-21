@@ -131,9 +131,14 @@ def full(name: str | None, days: float = 1) -> str:
             out.append(f"- Accuracy ({n}): {ops['done'] + ops['done/user']} marked done, {ops['reopen'] + ops['reopen/user']} reopened, "
                        f"{ops['reopen/user']} of them by the user.")
         if sc := [r for r in store.rows(store.pdir(n) / "screen.jsonl") if r["ts"] >= since]:
-            out.append(f"- Judge calls on messages ({n}): {len(sc)}, {sum(r['wake'] for r in sc)} woke the receiver, "
-                       f"{sum(bool(r.get('failed')) for r in sc)} failed (woke), ${sum(r['usd'] for r in sc):.4f}, "
-                       f"median {statistics.median(r['secs'] for r in sc):.1f} s.")
+            out.append(f"- Judge calls on messages ({n}): {len(sc)}, {sum(not r['wake'] for r in sc)} held for the next turn, "
+                       f"{sum(r['wake'] for r in sc)} woke the receiver, {sum(bool(r.get('failed')) for r in sc)} of them because every judge "
+                       f"failed, ${sum(r['usd'] for r in sc):.4f}, median {statistics.median(r['secs'] for r in sc):.1f} s.")
+            out += [f"  - held, spot-check: [{store.clock(r['ts'])} to {r['to']}] {' '.join(r['text'].split())[:200]}" for r in sc if r.get("text")][-5:]
+        if st := [r for r in led if r.get("project") == n and r.get("role") == "stream"]:
+            paid = collections.Counter(r["who"] for r in st if r.get("engine") != "tt")
+            out.append(f"- Hosted share of stream turns ({n}): {len(st) - sum(paid.values())} of {len(st)}"
+                       + ("; on paid models: " + ", ".join(f"{w} {k}" for w, k in paid.most_common(8)) if paid else "") + ".")
         if mv := [r for r in store.rows(store.pdir(n) / "moves.jsonl") if r["ts"] >= since]:
             out.append(f"- Model moves ({n}): {sum('move' in r for r in mv)}, {sum(bool(r.get('kept')) for r in mv)} kept "
                        f"the session, {sum(bool(r.get('fresh')) for r in mv)} had to start fresh after it.")

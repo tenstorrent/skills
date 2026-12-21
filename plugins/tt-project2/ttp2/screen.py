@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Must a message wake its receiver, or can it go with the receiver's next turn? Notes between projects and tells to a
 waiting stream pass here: dedupe, rules, judge. The judge is Jev when `ttp2 secret` holds `jev`, else one short yes/no
-call to a free hosted model with room (never a reserved one), else none. A judge that is slow, refused, out of funds or
-failing wakes the receiver (fail open: in yesterday's replay most failures hid a message that needed action). A message from the user always wakes, unjudged.
+call to a free hosted model with room (never a reserved one), else none; a failing Jev hands over to the hosted judge.
+When every judge is slow, refused, out of funds or failing, the receiver wakes (fail open: in yesterday's replay most
+failures hid a message that needed action). A message from the user always wakes, unjudged.
 Each message screened is a line of the project's screen.jsonl (`ttp2 report` sums it). Text is scrubbed of secrets
 before it leaves the machine."""
 from __future__ import annotations
@@ -76,18 +77,27 @@ def must_act(name: str, text: str, sender: str, to: str, queued: list[str]) -> t
         return True, "from the user"
     if m := URGENT.search(text):
         return True, f"rule: '{m[0]}'"
-    t0, key, usd, failed = time.time(), (store.read_json(store.home() / "secrets.json", {}) or {}).get("jev"), 0.0, False
+    t0, key, usd, wake, errs = time.time(), (store.read_json(store.home() / "secrets.json", {}) or {}).get("jev"), 0.0, None, []
     q, judge = QUESTION.format(to="A project's coordinator" if to == "coordinator" else "A work stream", sender=sender), "jev" if key else "hosted"
-    try:
-        if key:
+    if key:
+        try:
             wake, usd = jev(key, scrub(text), q)
-        elif (got := hosted(scrub(text), q)) is None:
+        except Exception as e:                  # slow, refused or out of funds: the hosted judge next
+            errs.append(f"jev: {str(e)[:100]}")
+    if wake is None:
+        try:
+            got = hosted(scrub(text), q)
+        except Exception as e:
+            got = None
+            errs.append(f"hosted: {str(e)[:100]}")
+        if got is None and not errs:
             return False, "rules: no urgent word (no judge on this machine)"
-        else:
-            wake, judge = got
-        why = f"judge {judge}: {'act now' if wake else 'can wait'}"
-    except Exception as e:                      # slow, refused, out of funds or down: wake, as before the screen
-        wake, why, failed = True, f"{judge} judge failed, so it wakes: {str(e)[:100]}", True
+        wake, judge = got or (None, judge)
+    if failed := wake is None:                  # every judge failed: wake, as before the screen
+        wake, why = True, "judge failed, so it wakes: " + "; ".join(errs)
+    else:
+        why = f"judge {judge}: {'act now' if wake else 'can wait'}" + (f" ({errs[0]})" if errs else "")
     store.append(store.pdir(name) / "screen.jsonl", {"ts": store.now(), "to": to, "judge": judge, "usd": usd, "wake": wake, "failed": failed,
-                                                     "secs": round(time.time() - t0, 2), "why": why})
+                                                     "secs": round(time.time() - t0, 2), "why": why}
+                 | ({} if wake else {"text": scrub(text)[:300]}))                            # held ones, for the daily spot-check
     return wake, why

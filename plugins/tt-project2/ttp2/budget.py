@@ -36,6 +36,10 @@ def _num(v, default: float) -> float:
         return default
 
 
+def _nums(d: dict, *keys) -> bool:
+    return all(isinstance(d.get(k), (int, float)) and not isinstance(d[k], bool) and math.isfinite(d[k]) for k in keys)
+
+
 def load() -> dict:
     """The settings, every broken value replaced by its default: a typo must never stop the loop or switch the limit off."""
     cfg = dict(DEFAULT)
@@ -110,7 +114,8 @@ def call_usd(model: str, u: dict) -> float:
 
 def sessions(start: float) -> float:
     """What every Claude Code session here spent since `start`, from its logs. Each byte is read once (read offsets are kept) and each
-    call (logged once per content block) counted once. Looked at once in 5 minutes at most: a look stats every log file."""
+    call (logged once per content block) counted once. Looked at once in 5 minutes at most (a look stats every log file), at once
+    again while a look left data unread. A log never read before is read from near the day's first line."""
     p, since = store.home() / "sessions.json", time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(start))
     if (st := store.read_json(p, {}) or {}).get("day") == start and store.now() - st.get("ts", 0) < 300:
         return st["usd"]
@@ -118,7 +123,7 @@ def sessions(start: float) -> float:
         st = store.read_json(p, {}) or {}
         if st.get("day") != start:
             st = {"day": start, "usd": 0.0, "keys": [], "at": st.get("at", {})}
-        keys = set(st["keys"])
+        keys, behind = set(st["keys"]), False
         root, mtime = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude") + "/projects", {}
         for f in glob.glob(f"{root}/*/*.jsonl") + glob.glob(f"{root}/*/*/subagents/*.jsonl"):
             try:
@@ -126,8 +131,11 @@ def sessions(start: float) -> float:
                 if mtime[f] < start or os.path.getsize(f) <= st["at"].get(f, 0):
                     continue
                 with open(f, "rb") as fh:
-                    fh.seek(st["at"].get(f, 0))
+                    if f not in st["at"]:
+                        st["at"][f] = _day_at(fh, os.path.getsize(f), since)
+                    fh.seek(st["at"][f])
                     data = fh.read(64 << 20)                    # a huge file is read on over several looks
+                    behind |= len(data) == 64 << 20
             except OSError:
                 continue
             st["at"][f] = st["at"].get(f, 0) + data.rfind(b"\n") + 1           # a half-written line waits
@@ -142,9 +150,19 @@ def sessions(start: float) -> float:
                         st["usd"] += call_usd(m.get("model") or "", m["usage"])
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue
-        st["keys"], st["at"], st["ts"] = sorted(keys), {f: n for f, n in st["at"].items() if mtime.get(f, 0) > start - 86400}, store.now()
+        st["keys"], st["at"], st["ts"] = sorted(keys), {f: n for f, n in st["at"].items() if mtime.get(f, 0) > start - 86400}, store.now() * (not behind)
         store.write_json(p, st)
     return st["usd"]
+
+
+def _day_at(fh, size: int, since: str) -> int:
+    """A byte offset in a log at or before its first line from `since` on (logs are written in time order), found by bisection."""
+    lo, hi = 0, size
+    while hi - lo > 1 << 20:
+        fh.seek(mid := (lo + hi) // 2)
+        m = re.search(rb'"timestamp": ?"([^"]+)"', (chunk := fh.read(1 << 16))[chunk.find(b"\n") + 1:])
+        lo, hi = (mid, hi) if m and m[1].decode(errors="replace") < since else (lo, mid)
+    return lo
 
 
 def used(start: float) -> float:
@@ -170,14 +188,17 @@ def exchange(got: dict) -> dict:
         known = store.read_json(p, {}) or {}
         known.update({h: f for h, f in got.items() if h != store.host() and f.get("ts", 0) > known.get(h, {}).get("ts", 0)})
         store.write_json(p, known)
-    cfg = load()
-    if (new := max(known.values(), key=lambda f: f.get("cap_ts", 0), default={})).get("cap_ts", 0) > cfg.get("cap_ts", 0):
+    cfg, soon = load(), store.now() + 300                 # a cap or raise set in the future (beyond clock skew) is not believed
+    caps = [f for f in known.values() if _nums(f, "cap", "cap_ts") and f["cap"] > 0 and f["cap_ts"] <= soon]
+    if (new := max(caps, key=lambda f: f["cap_ts"], default={})).get("cap_ts", 0) > cfg.get("cap_ts", 0):
         set_base(new["cap"], new["cap_ts"])
-    r = max((f["raise"] for f in known.values() if isinstance(f.get("raise"), dict)), key=lambda r: r.get("set", 0), default={})
+    r = max((r for f in known.values() if isinstance(r := f.get("raise"), dict) and _nums(r, "usd", "set", "until")
+             and r["set"] <= soon and r["until"] - r["set"] <= MAX_RAISE_H * 3600 + 60), key=lambda r: r["set"], default={})
     if r.get("set", 0) > (cfg["raise"] if isinstance(cfg["raise"], dict) else {}).get("set", 0):
         def adopt(c):
             c["raise"] = r
-            return f"Spend cap for all projects raised to ${r['usd']:.0f} a day until {store.clock(r['until'])} ({r['why']}), set on another machine."
+            return (f"Spend cap for all projects raised to ${r['usd']:.0f} a day until {store.clock(r['until'])} ({r.get('why', '')}), "
+                    "set on another machine.")
         _edit(adopt)
     return {store.host(): figure(), **{h: f for h, f in known.items() if h not in got}}
 

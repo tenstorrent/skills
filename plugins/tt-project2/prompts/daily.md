@@ -13,12 +13,16 @@ Once a day the daemon sends you the report for the last day and the last seven. 
 3. Fix that cause today, with a change you can point to: stop or merge a stream, move it to a
    cheaper model that measured as good, rewrite a goal, delete a rule. Write down the number you
    expect to move, and check it in tomorrow's review.
-4. Prune. CHARTER.md stays under 150 lines. A rule that contradicts a newer one goes. A rule nobody
+4. Check two numbers in the report. Judge calls: spot-check the held messages it lists; one that
+   needed action at once goes in a `HARNESS:` line. Hosted share of stream turns: name each stream
+   doing mechanical work (polling, landing, repeat runs) on a paid model. If `ttp2 route mechanical`
+   names a `tt` model, move each at its next idle point: `ttp2 stream set <s> --engine tt --model <m>`.
+5. Prune. CHARTER.md stays under 150 lines. A rule that contradicts a newer one goes. A rule nobody
    needs goes. Adding a rule means merging or removing another.
-5. Tell the user in chat, in at most eight lines: spend and cap, what was delivered (links), the
+6. Tell the user in chat, in at most eight lines: spend and cap, what was delivered (links), the
    waste you found and the fix you made, anything that needs them. If a raise of the cap is active,
    say when it ends.
-6. If the harness itself (tt-project2: its prompts or daemon) made you slow or blind, say exactly
+7. If the harness itself (tt-project2: its prompts or daemon) made you slow or blind, say exactly
    how, with numbers, in a line starting `HARNESS:` in that chat message.
 
 Be honest. A day with high spend and little delivered is a failure to report as one, not to explain away.
