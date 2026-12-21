@@ -472,6 +472,10 @@ def test_a_turn_found_dead_after_an_outage_is_counted_to_its_last_sign_of_life(h
     assert row["est"] and row["secs"] == 100 and row["usd"] == 1.0        # not the 21 hours the daemon was down
 
 
+scoped = pytest.mark.skipif(store.scoped(["x"], ("u",), 1, "1%")[0][0] != "systemd-run", reason="needs systemd-run and a user systemd manager (Linux)")
+
+
+@scoped
 def test_the_daemon_unit_survives_an_oom_kill(home):
     (fake := home / "fakebin").mkdir()
     (fake / "systemctl").write_text("#!/bin/sh\nexit 0\n")
@@ -492,6 +496,7 @@ def test_the_daemon_unit_survives_an_oom_kill(home):
     assert "watchdog.sh install" in sudo   # a root timer outside the user's own manager
 
 
+@scoped
 def test_the_watchdog_restarts_a_daemon_that_stopped_beating(home):
     (fake := home / "fakebin").mkdir()
     (fake / "systemctl").write_text(f'#!/bin/sh\necho "$*" >> {fake}/calls\n'
@@ -521,6 +526,7 @@ def test_the_watchdog_restarts_a_daemon_that_stopped_beating(home):
     assert "restarting" in (h / "watchdog.log").read_text()
 
 
+@scoped
 def test_a_turn_that_cannot_fork_waits_and_tries_again_and_says_why(home, monkeypatch):
     new_project(home)
     run_cli("say", "p", "hi")
@@ -541,7 +547,6 @@ def test_a_turn_that_cannot_fork_waits_and_tries_again_and_says_why(home, monkey
     assert "start again" in chat_texts()[-1] and "hi" in (sorted((home / "home" / "fake-sessions").iterdir())[0]).read_text()
 
 
-scoped = pytest.mark.skipif(store.scoped(["x"], ("u",), 1, "1%")[0] == ["x"], reason="no systemd user manager here")
 
 
 def procs_named(*argv):
@@ -592,6 +597,7 @@ def test_a_turn_whose_processes_reach_the_cap_is_stopped_whole(home, monkeypatch
     assert not procs_named("sleep", "987.125")
 
 
+@scoped
 def test_a_projects_cron_job_and_what_it_leaves_run_capped(home):
     new_project(home)
     cg, pid = store.home() / "cg", store.home() / "pid"
