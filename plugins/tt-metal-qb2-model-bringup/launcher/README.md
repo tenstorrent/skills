@@ -1,7 +1,7 @@
 # Launcher
 
-A bring-up runs by default in the setup session itself ("Running here" below), with no scripts. These scripts are
-for the other launch: they prepare a QB2 host and start an unattended bring-up in its own tmux session with a
+A bring-up runs by default in-session: in the setup session itself ("Running in-session" below), with no scripts.
+These scripts are for the detached launch: they prepare a QB2 host and start the bring-up in its own tmux session with a
 watcher, on the host they run on (start the setup Claude session on that host). Not part of the plugin; the run
 reads none of these files.
 
@@ -17,7 +17,7 @@ reads none of these files.
    with `TMUX_TMPDIR=$WORK/runs/$RUN/tmux tmux attach -t $RUN`. Enable linger (`sudo loginctl enable-linger
    $USER`) so both outlive logout.
 
-## Who does what (tmux)
+## Who does what (detached)
 - **The user** talks only to the setup session: agrees the run spec, follows the hourly lines in `PULSE` if they
   like, and gets a final summary. Nothing waits for them.
 - **The setup session** (the Claude session the user asked for the bring-up, on the host): finds the model's facts,
@@ -54,14 +54,14 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    >   (`<commit>`): recommended · agentic-models pin (`<commit>`, its date, with its vllm-tt-plugin and vLLM):
    >   recommended for agentic-models development. (No checkout: "your checkout: not found", and latest `main` is
    >   the default; no access to agentic-models: "agentic-models pin: no access".)
-   > - launch: here, in this session: default (needs auto mode; the run stops if this session closes) · tmux: its
+   > - launch: in-session: default (you see it work; needs auto mode; it stops if this session closes) · detached: its
    >   own session with a watcher, outlives logout, restarts itself
    > - budget 48 h
    > - decode: batch 1 and 32 at 4K, 32K and N · prefill 4K, 32K, N · accuracy against fp32 at 32K and beyond
    > - speed target: decode at 40% of its DRAM floor (batch 1, 32K); no long evals before it, or half the budget
    > - evals: GPQA-10 and two SWE tasks as checks; GPQA-198 and SWE-100 after the speed work, against GPQA Diamond
    >   X% and SWE-bench Verified Y% (where each was found)
-   > - the run: this session's model and effort (tmux: Claude Opus 5.5, medium effort, this session's Claude login)
+   > - the run: this session's model and effort (detached: Claude Opus 5.5, medium effort, this session's Claude login)
 3. Iterate with the user until they are happy. Put each request where it fits the bring-up best: a setting in the
    spec when one holds it. An eval the plugin does not know (e.g. DeepSWE in place of SWE) goes in the spec too: its
    name in the eval lists, and under `reference_scores` its score, source and setup (version, task set, harness,
@@ -73,7 +73,7 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    (or "none"), and model, revision, tt-metal (commit, or the checkout), launch and work dir. Go on only when the
    user confirms it. (`prep.sh` may start earlier, once the model and tt-metal are agreed: it does not depend on the
    rest.)
-5. Launch here: go on as in "Running here" below. Launch tmux: write `run.env` (with `RUN_SPEC` naming the spec,
+5. In-session: go on as in "Running in-session" below. Detached: write `run.env` (with `RUN_SPEC` naming the spec,
    `PROMPT_EXTRA` the prompt addition if any, and the checkout as `CHECKOUT` or the commit as `TT_METAL_REF`; with
    the agentic-models pin, its vllm-tt-plugin commit and vLLM version go in the prompt addition), run `prep.sh`,
    wait for it, and run `launch.sh` when the logins are in, without asking again. If prep or launch fails, read the
@@ -81,7 +81,7 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    when the budget ends, and where the report will be (`models/autoports/<model>/REPORT.md`, with the spec next to
    it).
 
-## Running here (the default)
+## Running in-session (the default)
 No scripts: once the user confirms, you are the run. Without asking again:
 - Get the agreed tt-metal ready with what the host has, adding what is missing: the user's checkout on a new branch
   `bringup-<run>` (not over uncommitted changes), or a clone at the agreed commit; built, its Python env, the
@@ -98,7 +98,7 @@ At the budget, or when the user asks you to stop, wrap up as `session.sh stop` a
 with `python3 bringup/run_cost.py --checkout <the folder this session started in>` (it reads that folder's
 transcripts from `started_at` on). Nothing restarts this session if it exits: `claude --continue` resumes it.
 
-## Supervising (tmux)
+## Supervising (detached)
 After the launch, stay on as the supervisor (unless the user declines). Wait for the run's lines with
 `bash $WORK/runs/$RUN/wait_pulse.sh $WORK/runs/$RUN attention` as a background shell command: it exits when a
 line needs you (ATTENTION lines are copied into PULSE) or the run has finished; act on it and start it again. Not a
