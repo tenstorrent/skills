@@ -7,7 +7,7 @@ description: "Decode and prefill rooflines per chip (DRAM floor and utilization 
 
 ## Roofline: the number to report and to maximize
 Measured QB2 numbers for the floors (DRAM rates, FPU cycles, program gaps, collectives) are in
-`${CLAUDE_SKILL_DIR}/hardware.md`.
+`hardware.md` (beside this file).
 - DRAM floor per step = bytes each chip must read per step ÷ 512 GB/s (nominal per chip). Bytes: every dense weight
   at its stored dtype (block-float exponents included), the routed and shared experts the batch actually touches (at
   batch > 1 the union over users, from real routes, not uniform), the LM head, and KV or state reads at the context.

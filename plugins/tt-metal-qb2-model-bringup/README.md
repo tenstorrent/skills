@@ -1,6 +1,6 @@
 # tt-metal-qb2-model-bringup
 
-A Claude Code plugin that brings a Hugging Face model up on a Tenstorrent QB2 (four Blackhole chips) in tt-metal,
+A Claude Code plugin, readable by other coding agents (`hosts.md`), that brings a Hugging Face model up on a Tenstorrent QB2 (four Blackhole chips) in tt-metal,
 unattended and against a time budget. The run writes the model's own fused decode and prefill programs and their
 kernels in `models/autoports/<model>`, serves it through vLLM, and checks accuracy against fp32 and evals against the
 model card. It steers speed by the hardware's floors; how close a run gets depends on the model (the pull request that
@@ -36,7 +36,8 @@ already-built image has not been tried.
 
 ## Start a bring-up
 Install it from the marketplace with `/plugin install tt-metal-qb2-model-bringup --marketplace tenstorrent/skills` (Claude Code
-2.1.275 or later). The steps below run from a copy of the plugin's folder.
+2.1.275 or later). Other agents: `hosts.md` says how each loads the kit, works without asking, resumes and counts
+cost; in-session works with any of them, the detached launch with Claude Code only. The steps below run from a copy of the plugin's folder.
 
 1. **On the QB2 host**, get the plugin into a folder of its own:
    ```

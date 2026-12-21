@@ -33,8 +33,8 @@ Paths below are relative to the plugin's folder, two levels up from this skill's
    >   (`<commit>`): recommended · agentic-models pin (`<commit>`, its date, with its vllm-tt-plugin and vLLM):
    >   recommended for agentic-models development. (Or "your checkout: not found" or "uncommitted changes", and
    >   latest `main` is the default; "agentic-models pin: no access".)
-   > - launch: in-session: default (you see it work; needs auto mode; it stops if this session closes) · detached: its
-   >   own session with a watcher, outlives logout, restarts itself
+   > - launch: in-session: default (you see it work; it must work without asking; it stops if this session closes) ·
+   >   detached (Claude Code only): its own session with a watcher, outlives logout, restarts itself
    > - budget 48 h
    > - product: 4 users at once, each up to N; text and images (the checkpoint's inputs); tool calls and reasoning
    >   with its off switch (the chat template's API)
@@ -62,11 +62,12 @@ No scripts: once the user confirms, you are the run. Without asking again:
   `bringup-<run>` (not over uncommitted changes), or a clone at the agreed commit; built, its Python env, the
   weights, and a short device test that opens the boards (`launcher/prep.sh` shows one way).
 - Write the spec with `started_at` to `bringup/run_spec.json` in the checkout; copy `launcher/run_cost.py` next to it.
-- Schedule yourself an hourly check in this session: budget used, status line, a one-line update to the user, and
-  going on if you had stopped.
+- Check the budget against `started_at` whenever you start an item. If your agent can schedule, also an hourly
+  check: budget used, status line, a one-line update to the user, and going on if you had stopped (`hosts.md`).
 - Take `prompt.md` as your brief, with the model in place of HF_MODEL and the agreed additions.
-At the budget, start nothing new; work already started may finish. Update REPORT.md and commit, write `COST.md` with
-`python3 bringup/run_cost.py --checkout <the folder this session started in>`, and in the final summary list what
-is still running (subagents, background commands, device jobs), what each is, and that the user can ask you to stop
-it; update the report when they end. When the user asks you to stop, stop all of it and free the boards. If this
-session exits, `claude --continue` resumes it.
+At the budget, start nothing new; work already started may finish. Update REPORT.md and commit, write `COST.md`
+(`hosts.md`; in Claude Code `python3 bringup/run_cost.py --checkout <the folder this session started in>`), and in
+the final summary list what is still running (subagents, background commands, device jobs), what each is, and that
+the user can ask you to stop it; update the report when they end. When the user asks you to stop, stop all of it and
+free the boards. The run's state is in its files, so if this session exits a new one in the checkout, told to resume
+the bring-up, picks it up from them (`hosts.md`).

@@ -44,8 +44,8 @@ How to work:
 - Keep or drop a change by what it does to served speed and to accuracy against fp32; a short eval's score moves
   too much by chance to decide it.
 - Committing before each device job ties every measurement to a commit.
-- Choose each subagent's model and effort for its job: a small model at low effort for log scans, triage and
-  digests; a strong model for kernel design and root causes.
+- If your agent has subagents, choose each one's model and effort for its job: a small model at low effort for log
+  scans, triage and digests; a strong model for kernel design and root causes.
 - The speed skill holds measured QB2 hardware facts (hardware.md); measure what you rely on. Estimate work in
   agent-hours (speed skill, Hours), not in the time a person would take. Effort is never a reason to skip an item;
   skip it only when its bound is small or the platform blocks it. Record estimated and actual hours for every
@@ -59,10 +59,12 @@ Fixed: local commits on one branch, never push; leave alone processes, container
 never loosen or delete a check to pass; when an action is denied, do not retry it another way: record it and
 move on.
 
+If bringup/ already holds this run's REPORT.md, you are resuming: read it, the spec and the commits, and go on.
 Keep one status line at the top of REPORT.md, updated whenever you start an item: current item, started at (UTC),
 next item, latest decode DRAM utilization at dram_util_target's batch and context.
 
 REPORT.md: the outcomes with numbers; what changed outside the model folder; what was not done, with estimates;
 the choices you made and why; known limits; hours and API-equivalent token cost, in total and per item
-(bringup/run_cost.py); versions (Claude Code, model id, plugin version, tt-metal base, host, firmware). Commit a copy of
+(bringup/run_cost.py where it reads your agent's logs, else the counts your agent reports); versions (agent and
+its version, model id, plugin version, tt-metal base, host, firmware). Commit a copy of
 bringup/run_spec.json next to it as the run's spec.

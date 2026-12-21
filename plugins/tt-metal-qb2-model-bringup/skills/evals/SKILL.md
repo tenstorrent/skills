@@ -8,13 +8,13 @@ description: "Runs and reads GPQA and SWE-bench Verified against the model card:
 The evals measure served speed and accuracy against the card; they are not where speed is won.
 
 ## Task lists and sizes
-- `${CLAUDE_SKILL_DIR}/tasks.json` recommends GPQA-10, the short SWE tasks and SWE-100, drawn to match each
+- `tasks.json` (beside this file) recommends GPQA-10, the short SWE tasks and SWE-100, drawn to match each
   benchmark's difficulty mix, which keeps runs and models comparable. Whatever lists you use, fix them before the
   first eval and reuse them for every recheck. GPQA-198 is GPQA Diamond in full.
 - A 10-task score has a 95% interval of about ±25–30 points and cannot compare with the card; GPQA-198 (about ±6)
   and SWE-100 (about ±10) can. Report every score with its interval next to the card's value, and per difficulty
   level.
-- What to expect (levels, tokens per task, caps, times): `${CLAUDE_SKILL_DIR}/facts.md`.
+- What to expect (levels, tokens per task, caps, times): `facts.md` (beside this file).
 
 ## Short and long evals
 - Short (minutes to an hour), in the card's setup: GPQA-10's long, concurrent answers show broken serving within
