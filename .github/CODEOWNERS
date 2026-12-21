@@ -22,7 +22,7 @@
 /plugins/tt-model-bringup/ @yieldthought @tchedaTT @odjuricicTT @mvasiljevicTT
 
 # Unattended tt-metal bring-up on QB2
-/plugins/tt-metal-qb2-model-bringup/ @mvasiljevicTT
+/plugins/tt-metal-qb2-model-bringup/ @mvasiljevicTT @vkovacevicTT @odjuricicTT
 
 # Debug tools
 /plugins/tt-debug-tools/ @ppetrovicTT
