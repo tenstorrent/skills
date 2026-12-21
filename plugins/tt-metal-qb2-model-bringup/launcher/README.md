@@ -1,7 +1,8 @@
 # Launcher
 
-Prepares a QB2 host and starts an unattended bring-up session with this plugin, on the host it runs on (start the
-setup Claude session on that host). Not part of the plugin; the run reads none of these files.
+Prepares a QB2 host and starts a bring-up with this plugin, on the host it runs on (start the setup Claude session on
+that host): by default in the setup session itself (`LAUNCH=here`), or unattended in its own tmux session with a
+watcher (`LAUNCH=tmux`). Not part of the plugin; the run reads none of these files.
 
 ## Steps
 1. `cp run.env.example run.env` and fill it in; for other run settings, copy `../run_spec.json`, edit it and name
@@ -11,11 +12,11 @@ setup Claude session on that host). Not part of the plugin; the run reads none o
 3. `./prep.sh run.env`, once per host (30–60 min, in the background): build and weights; ends with `PREP_DONE` or
    `FAILED` in `$WORK/prep.log`. Rerun after a fix; done steps are skipped. A host without build tools (clang-20,
    cmake, ninja) needs nothing extra: prep builds inside tt-metal's dev container, and the run works inside it.
-4. `./launch.sh run.env`: lists what is missing; otherwise starts the run and, once it works, the watcher. Attach
-   with `TMUX_TMPDIR=$WORK/runs/$RUN/tmux tmux attach -t $RUN`. Enable linger (`sudo loginctl enable-linger
+4. `./launch.sh run.env`: lists what is missing; otherwise fills the run folder and, with `LAUNCH=tmux`, starts the
+   run and, once it works, the watcher. Attach with `TMUX_TMPDIR=$WORK/runs/$RUN/tmux tmux attach -t $RUN`. Enable linger (`sudo loginctl enable-linger
    $USER`) so both outlive logout.
 
-## Who does what
+## Who does what (`LAUNCH=tmux`)
 - **The user** talks only to the setup session: agrees the run spec, follows the hourly lines in `PULSE` if they
   like, and gets a final summary. Nothing waits for them.
 - **The setup session** (the Claude session the user asked for the bring-up, on the host): finds the model's facts,
@@ -38,6 +39,9 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    linked report) with where each was found. If the card reports another agentic eval instead of SWE-bench Verified
    (Qwen4's card lists DeepSWE v1.1), propose that one and take its score and setup from the card. Ask for the model's name only if the user gave none. Check the host:
    boards free, RAM available (not total; the board driver holds some), disk free against the weights plus ~150 GB.
+   tt-metal: a checkout of `tenstorrent/tt-metal` in the current folder, its parent or `~/tt-metal` (its commit, age,
+   whether built and clean); latest `main`'s commit; and, if the user can read `tenstorrent/agentic-models`, the
+   `tt_metal`, `vllm_tt_plugin` and `vllm` pins in its `main`'s `pins.json`.
 2. Draft the run spec: copy the plugin's `run_spec.json` into the work dir; put the model's max context in place of 128K, also when it is larger (e.g. 1M), and
    each reference score as `{"score": X, "source": "...", "setup": "..."}` (`"card"` for one not found, which the
    run then looks for; `setup`: what the card's score was measured with, when known). Show it to the user in a short readable form, every setting with a few words on what it means, with the host
@@ -45,12 +49,18 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    gated dataset the evals need whose terms the user must accept (GPQA; DeepSWE if used). For example:
    > **`org/name`** (revision `<commit>`, max context N) on this host (boards free, X of Y GB RAM available, Z TB
    > disk free). Run spec, reply "go" or what to change:
-   > - tt-metal latest `main` · budget 48 h
+   > - tt-metal: your checkout `~/tt-metal` (`<commit>`, 3 days old, built, clean): default · latest `main`
+   >   (`<commit>`): recommended · agentic-models pin (`<commit>`, its date, with its vllm-tt-plugin and vLLM):
+   >   recommended for agentic-models development. (No checkout: "your checkout: not found", and latest `main` is
+   >   the default; no access to agentic-models: "agentic-models pin: no access".)
+   > - launch: here, in this session: default (needs auto mode; the run stops if this session closes) · tmux: its
+   >   own session with a watcher, outlives logout, restarts itself
+   > - budget 48 h
    > - decode: batch 1 and 32 at 4K, 32K and N · prefill 4K, 32K, N · accuracy against fp32 at 32K and beyond
    > - speed target: decode at 40% of its DRAM floor (batch 1, 32K); no long evals before it, or half the budget
    > - evals: GPQA-10 and two SWE tasks as checks; GPQA-198 and SWE-100 after the speed work, against GPQA Diamond
    >   X% and SWE-bench Verified Y% (where each was found)
-   > - the run: Claude Opus 5.5, medium effort, this session's Claude login
+   > - the run: this session's model and effort (tmux: Claude Opus 5.5, medium effort, this session's Claude login)
 3. Iterate with the user until they are happy. Put each request where it fits the bring-up best: a setting in the
    spec when one holds it. An eval the plugin does not know (e.g. DeepSWE in place of SWE) goes in the spec too: its
    name in the eval lists, and under `reference_scores` its score, source and setup (version, task set, harness,
@@ -59,15 +69,28 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    merge the user's words as you see fit, keeping their intent). Show what changed after each round. Recommend a
    reboot or a cleanup only when RAM or disk is short; never ask for a token's value (the user logs in).
 4. Before anything starts, show the full setup the run will get: the spec as it stands, the additional prompt text
-   (or "none"), and model, revision, tt-metal ref and work dir. Go on only when the user confirms it. (`prep.sh` may
-   start earlier, once the model and tt-metal ref are agreed: it does not depend on the rest.)
-5. Write `run.env` (with `RUN_SPEC` naming the spec, and `PROMPT_EXTRA` the prompt addition if any), run `prep.sh`,
-   wait for it, and run `launch.sh` when the logins are in, without asking again. If prep or launch fails, read the
-   output, fix what you can and rerun; ask only if you cannot. Then tell the user where the run is, how to attach, where its hourly progress lines go, with the command to follow
-   them, the path written out in full (e.g. `tail -f /path/to/work/runs/<run>/PULSE`),
+   (or "none"), and model, revision, tt-metal (commit, or the checkout), launch and work dir. Go on only when the
+   user confirms it. (`prep.sh` may start earlier, once the model and tt-metal are agreed: it does not depend on the
+   rest.)
+5. Write `run.env` (with `RUN_SPEC` naming the spec, `PROMPT_EXTRA` the prompt addition if any, `LAUNCH`, and the
+   checkout as `CHECKOUT` or the commit as `TT_METAL_REF`; with the agentic-models pin, its vllm-tt-plugin commit
+   and vLLM version go in the prompt addition), run `prep.sh`, wait for it, and run `launch.sh` when the
+   logins are in, without asking again. If prep or launch fails, read the output, fix what you can and rerun; ask
+   only if you cannot. With `LAUNCH=here`, go on as in "Running here" below. Otherwise tell the user where the run
+   is, how to attach, where its hourly progress lines go, with the command to follow them, the path written out in full (e.g. `tail -f /path/to/work/runs/<run>/PULSE`),
    when the budget ends, and where the report will be (`models/autoports/<model>/REPORT.md`, with the spec next to
    it).
 
+## Running here (`LAUNCH=here`)
+Work in the checkout, on its `bringup-<run>` branch. Tell the user the run starts now, where the report will be, and
+that they can stop it at any time; then take `$WORK/runs/$RUN/prompt.md` as your brief and follow it. Before you
+start, set yourself an hourly check in this session (a session-scoped scheduled prompt): hours used of
+`budget_hours` since `started_at`, the status line, a one-line update to the user, and going on with the next item if
+you had stopped. At the budget, wrap up as `session.sh stop` asks the run to, and write `COST.md` with
+`python3 bringup/run_cost.py --checkout <the folder this session started in>` (it reads that folder's transcripts
+from `started_at` on). Nothing restarts this session if it exits: `claude --continue` in the checkout resumes it.
+
+## Supervising (`LAUNCH=tmux`)
 After the launch, stay on as the supervisor (unless the user declines). Wait for the run's lines with
 `bash $WORK/runs/$RUN/wait_pulse.sh $WORK/runs/$RUN attention` as a background shell command: it exits when a
 line needs you (ATTENTION lines are copied into PULSE) or the run has finished; act on it and start it again. Not a

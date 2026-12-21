@@ -23,6 +23,9 @@ def ts(t):  # ISO -> epoch s
     from datetime import datetime
     return datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp()
 
+try: since = ts(json.load(open(os.path.join(ck, "bringup", "run_spec.json")))["started_at"])
+except (OSError, ValueError, KeyError): since = 0  # the run's start: earlier records (the setup chat) are not the run
+
 def cost(model, u):
     fam = next((k for k in PRICE if k in (model or "")), None)
     if not fam: return None, 0.0
@@ -54,7 +57,7 @@ for d in projs:
             try: r = json.loads(line)
             except ValueError: continue
             t = r.get("timestamp")
-            if not t: continue
+            if not t or ts(t) < since: continue
             if not sub: main_times.append(ts(t))
             m = r.get("message") or {}
             if isinstance(m, dict) and m.get("usage") and m.get("id"):

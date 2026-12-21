@@ -29,7 +29,8 @@ already-built image has not been tried.
 
 - `prompt.md` and `run_spec.json`: the brief and the run spec (defaults; agreed with you per run).
 - `skills/`: what the run loads when it needs it (speed, accuracy, serving, evals, device jobs, ttnn traps).
-- `launcher/`: prepares a host and starts an unattended run (details in `launcher/README.md`).
+- `launcher/`: prepares a host and starts the run, in your session or unattended in tmux (details in
+  `launcher/README.md`).
 
 ## Start a bring-up
 Install it from the marketplace with `/plugin install tt-metal-qb2-model-bringup --marketplace tenstorrent/skills` (Claude Code
@@ -43,9 +44,10 @@ Install it from the marketplace with `/plugin install tt-metal-qb2-model-bringup
 2. **Open Claude Code in that folder** (`cd ~/tt-metal-qb2-model-bringup && claude`) and ask it to bring up a model, e.g.
    "Bring up Qwen/Qwen4-35B-A3B." It follows `launcher/README.md`: finds the model's max context and the card's
    scores, checks the host, drafts the run spec with you, shows the full setup, and starts the run when you confirm.
-3. **Leave it.** The run is unattended until its budget ends (48 h by default). Your session tells you where the
-   hourly progress line is (follow it with `tail -f`), deals with anything that needs attention, and gives you a
-   summary at the end. The run writes its status line and results to `REPORT.md` in its model folder and commits.
+3. **Leave it.** By default the run works in your session (keep it open, in auto mode) until its budget ends (48 h
+   by default), posting an hourly line. With launch `tmux` it runs unattended in its own session; your session tells
+   you where the hourly progress line is (follow it with `tail -f`), deals with anything that needs attention, and
+   gives you a summary at the end. The run writes its status line and results to `REPORT.md` in its model folder and commits.
 
 Nothing to install: the launcher loads the plugin into the run (`--plugin-dir`). Needed on the host: Claude Code
 logged in (the run uses your session's login), a Hugging Face login (`hf auth login`; accept the GPQA dataset's terms
@@ -65,12 +67,16 @@ disk), drafts the run spec and shows it, for example:
 ```
 Qwen/Qwen4-35B-A3B (revision abc123, max context 1M) on this host (boards free, 249 GB RAM available, 1.7 TB disk free).
 Run spec, reply "go" or what to change:
-- tt-metal latest main · budget 48 h
+- tt-metal: your checkout ~/tt-metal (def5678, 3 days old, built, clean): default · latest main (abc1234):
+  recommended · agentic-models pin (3717862, 17 Nov, with its vllm-tt-plugin and vLLM): recommended for
+  agentic-models development
+- launch: here, in this session: default · tmux: its own session with a watcher, outlives logout
+- budget 48 h
 - decode: batch 1 and 32 at 4K, 32K and 1M · prefill 4K, 32K, 1M · accuracy against fp32 at 32K and beyond
 - speed target: decode at 40% of its DRAM floor (batch 1, 32K); no long evals before it, or half the budget
 - evals: GPQA-10 and two DeepSWE tasks as checks; GPQA-198 and DeepSWE (113 tasks) after the speed work, against
   GPQA Diamond 86.9% and DeepSWE 61.8% (both from the model card, which lists no SWE-bench score)
-- the run: Claude Opus 5.5, medium effort, this session's Claude login
+- the run: this session's model and effort (tmux: Claude Opus 5.5, medium effort, this session's Claude login)
 ```
 
 Reply "go", or change anything: a shorter budget, a longer context, other evals.
@@ -92,10 +98,12 @@ The **run spec** (`run_spec.json`; copy it and name your copy in `RUN_SPEC`):
 | `reference_scores` | scores to compare against, with source and setup; `"card"` makes the run look for them | `"card"` |
 
 The **run environment** (`launcher/run.env`, from `run.env.example`): `RUN` (name), `HF_MODEL` and `HF_REVISION`,
-`TT_METAL_REF` (branch, tag or commit), `WORK` (one folder per run), `RUN_SPEC`, `PROMPT_EXTRA` (a file of your own
-requests appended to the prompt), `RUN_MODEL` and `RUN_EFFORT` (default `claude-opus-5-5`, `medium`).
+`CHECKOUT` (an existing tt-metal checkout, used at its HEAD) or `TT_METAL_REF` (branch, tag or commit of a fresh clone),
+`WORK` (one folder per run), `RUN_SPEC`, `PROMPT_EXTRA` (a file of your own requests appended to the prompt), `LAUNCH`
+(`here`, the default, or `tmux`), `RUN_MODEL` and `RUN_EFFORT` (tmux; default `claude-opus-5-5`, `medium`).
 
 ## While it runs
+Here (the default): your session posts an hourly line; stop it by asking. With `tmux`:
 - Follow the hourly line in `$WORK/runs/$RUN/PULSE` (`tail -f`). Anything that needs you goes to `ATTENTION`, which your
   setup session handles and reports.
 - Stop it any time with `bash $WORK/runs/$RUN/session.sh $WORK/runs/$RUN stop`: the run gets about 7 minutes to free the

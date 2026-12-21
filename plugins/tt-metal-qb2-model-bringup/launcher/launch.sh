@@ -1,6 +1,7 @@
 #!/bin/bash
 # launch.sh run.env : starts a bring-up on this host. Checks what is missing; fills the run folder (kit, prompt,
-# run_spec.json with started_at, scripts, run.vars); starts the run's Claude session (session.sh) as a service and
+# run_spec.json with started_at, scripts, run.vars). LAUNCH=here stops there: the setup session runs the prompt itself.
+# Otherwise it starts the run's Claude session (session.sh) as a service and
 # waits until it is working (a dialog or no start in 5 min fails loudly); then starts the watcher (watch.sh).
 set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd); KIT=$(dirname "$D")
@@ -14,12 +15,13 @@ export TMUX_TMPDIR=$RD/tmux HF_TOKEN_PATH=${HF_TOKEN_PATH:-$HOME/.cache/huggingf
 
 # 1. what is missing (all listed, then stop)
 bad=0; no(){ echo "MISSING: $*"; bad=1; }
-for c in tmux jq git python3; do command -v $c >/dev/null || no "$c on this host"; done
-tmux has-session -t "$RUN" 2>/dev/null && no "a new run name: a run named $RUN is already running"
-[ -d "$CK/.git" ] || no "checkout at $CK (run prep.sh)"
+H=; [ "${LAUNCH:-here}" = here ] && H=1   # here: no tmux session, no Claude started
+for c in $([ -z "$H" ] && echo tmux) jq git python3; do command -v $c >/dev/null || no "$c on this host"; done
+[ -z "$H" ] && tmux has-session -t "$RUN" 2>/dev/null && no "a new run name: a run named $RUN is already running"
+[ -e "$CK/.git" ] || no "checkout at $CK (run prep.sh)"
 ${CTR:+docker exec $CTR} test -x "$CK/python_env/bin/python" || no "python_env in $CK (run prep.sh)"
 lsof /dev/tenstorrent/* >/dev/null 2>&1 && no "free boards; in use by: $(lsof /dev/tenstorrent/* | awk 'NR>1{print $1"/"$2}' | sort -u | tr '\n' ' ')"
-[ -f "${CCD:-$HOME/.claude}/.credentials.json" ] || no "Claude login (claude auth login)"
+[ -n "$H" ] || [ -f "${CCD:-$HOME/.claude}/.credentials.json" ] || no "Claude login (claude auth login)"
 grep -qiE '"(deep-?)?swe' "$IN" && ! docker info >/dev/null 2>&1 && no "Docker for $USER (SWE-style evals run each task in a container)"
 for r in "model:$HF_MODEL" $(grep -q '"gpqa' "$IN" && echo dataset:Idavidrein/gpqa) \
          $(grep -qi '"deep-\?swe' "$IN" && echo dataset:datacurve/deep-swe); do   # gated eval datasets: terms accepted
@@ -35,7 +37,7 @@ loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q yes || echo "WARNING:
 
 # 2. the run folder, and the settings and cost script in the checkout
 mkdir -p "$RD/kit" "$RD/tmux" "$CK/bringup"
-tar -C "$KIT" --exclude=.git --exclude=launcher --exclude=CLAUDE.md -cf - . | tar -C "$RD/kit" -xf -
+tar -C "$KIT" --exclude=.git --exclude=launcher --exclude=CLAUDE.md --exclude=skills/start-bringup -cf - . | tar -C "$RD/kit" -xf -
 sed "s#HF_MODEL#$HF_MODEL#g" "$KIT/prompt.md" > "$RD/prompt.md"
 [ -z "${PROMPT_EXTRA:-}" ] || { echo; cat "$PROMPT_EXTRA"; } >> "$RD/prompt.md"
 jq --arg t "$(date -u +%FT%TZ)" '. + {started_at: $t}' "$IN" > "$RD/run_spec.json"
@@ -43,6 +45,9 @@ jq --arg t "$(date -u +%FT%TZ)" '. + {started_at: $t}' "$IN" > "$RD/run_spec.jso
 cp "$D/session.sh" "$D/watch.sh" "$D/wait_pulse.sh" "$D/run_cost.py" "$RD/"
 printf '%s=%q\n' RUN "$RUN" CK "$CK" CB "$CB" CM "${RUN_MODEL:-claude-opus-5-5}" CE "${RUN_EFFORT:-medium}" \
   CCD "$CCD" RUN_ENV "${RUN_ENV:-}" NO_VENV "${NO_VENV:-}" > "$RD/run.vars"
+
+[ -z "$H" ] || { printf '\nEnvironment: in this checkout, with python_env activated and %s set.\n' "${RUN_ENV:-nothing else}" >> "$RD/prompt.md"
+  echo "ready to run here: prompt $RD/prompt.md, spec $CK/bringup/run_spec.json"; exit 0; }
 
 # 3. the session (outlives logout), then the watcher once it works
 systemd-run --user --unit="bringup-$RUN" --property=Type=forking --property=KillMode=none --collect \
