@@ -29,8 +29,7 @@ already-built image has not been tried.
 
 - `prompt.md` and `run_spec.json`: the brief and the run spec (defaults; agreed with you per run).
 - `skills/`: what the run loads when it needs it (speed, accuracy, serving, evals, device jobs, ttnn traps).
-- `launcher/`: prepares a host and starts the run, in your session or unattended in tmux (details in
-  `launcher/README.md`).
+- `launcher/`: the setup steps, and the scripts that start an unattended run in tmux (details in `launcher/README.md`).
 
 ## Start a bring-up
 Install it from the marketplace with `/plugin install tt-metal-qb2-model-bringup --marketplace tenstorrent/skills` (Claude Code
@@ -51,8 +50,8 @@ Install it from the marketplace with `/plugin install tt-metal-qb2-model-bringup
 
 Nothing to install: the launcher loads the plugin into the run (`--plugin-dir`). Needed on the host: Claude Code
 logged in (the run uses your session's login), a Hugging Face login (`hf auth login`; accept the GPQA dataset's terms
-on its page), tmux, jq, git, Docker for SWE-style evals, and user lingering (`sudo loginctl enable-linger $USER`) so
-the run outlives your logout. Each run gets its own work folder, so its Claude memory and history start empty; a new
+on its page), git, Docker for SWE-style evals; for launch tmux also tmux, jq and user lingering (`sudo loginctl
+enable-linger $USER`) so the run outlives your logout. Each run gets its own work folder, so its Claude memory and history start empty; a new
 plugin folder per version does the same for your session.
 
 If `claude` is not found, start it as `~/.local/bin/claude` (or `export PATH=$HOME/.local/bin:$PATH`); if it is not
@@ -99,8 +98,8 @@ The **run spec** (`run_spec.json`; copy it and name your copy in `RUN_SPEC`):
 
 The **run environment** (`launcher/run.env`, from `run.env.example`): `RUN` (name), `HF_MODEL` and `HF_REVISION`,
 `CHECKOUT` (an existing tt-metal checkout, used at its HEAD) or `TT_METAL_REF` (branch, tag or commit of a fresh clone),
-`WORK` (one folder per run), `RUN_SPEC`, `PROMPT_EXTRA` (a file of your own requests appended to the prompt), `LAUNCH`
-(`here`, the default, or `tmux`), `RUN_MODEL` and `RUN_EFFORT` (tmux; default `claude-opus-5-5`, `medium`).
+`WORK` (one folder per run), `RUN_SPEC`, `PROMPT_EXTRA` (a file of your own requests appended to the prompt),
+`RUN_MODEL` and `RUN_EFFORT` (default `claude-opus-5-5`, `medium`). Used by launch tmux only; here needs no settings file.
 
 ## While it runs
 Here (the default): your session posts an hourly line; stop it by asking. With `tmux`:

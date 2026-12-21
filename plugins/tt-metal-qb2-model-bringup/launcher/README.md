@@ -1,8 +1,9 @@
 # Launcher
 
-Prepares a QB2 host and starts a bring-up with this plugin, on the host it runs on (start the setup Claude session on
-that host): by default in the setup session itself (`LAUNCH=here`), or unattended in its own tmux session with a
-watcher (`LAUNCH=tmux`). Not part of the plugin; the run reads none of these files.
+A bring-up runs by default in the setup session itself ("Running here" below), with no scripts. These scripts are
+for the other launch: they prepare a QB2 host and start an unattended bring-up in its own tmux session with a
+watcher, on the host they run on (start the setup Claude session on that host). Not part of the plugin; the run
+reads none of these files.
 
 ## Steps
 1. `cp run.env.example run.env` and fill it in; for other run settings, copy `../run_spec.json`, edit it and name
@@ -12,11 +13,11 @@ watcher (`LAUNCH=tmux`). Not part of the plugin; the run reads none of these fil
 3. `./prep.sh run.env`, once per host (30–60 min, in the background): build and weights; ends with `PREP_DONE` or
    `FAILED` in `$WORK/prep.log`. Rerun after a fix; done steps are skipped. A host without build tools (clang-20,
    cmake, ninja) needs nothing extra: prep builds inside tt-metal's dev container, and the run works inside it.
-4. `./launch.sh run.env`: lists what is missing; otherwise fills the run folder and, with `LAUNCH=tmux`, starts the
-   run and, once it works, the watcher. Attach with `TMUX_TMPDIR=$WORK/runs/$RUN/tmux tmux attach -t $RUN`. Enable linger (`sudo loginctl enable-linger
+4. `./launch.sh run.env`: lists what is missing; otherwise starts the run and, once it works, the watcher. Attach
+   with `TMUX_TMPDIR=$WORK/runs/$RUN/tmux tmux attach -t $RUN`. Enable linger (`sudo loginctl enable-linger
    $USER`) so both outlive logout.
 
-## Who does what (`LAUNCH=tmux`)
+## Who does what (tmux)
 - **The user** talks only to the setup session: agrees the run spec, follows the hourly lines in `PULSE` if they
   like, and gets a final summary. Nothing waits for them.
 - **The setup session** (the Claude session the user asked for the bring-up, on the host): finds the model's facts,
@@ -72,25 +73,32 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    (or "none"), and model, revision, tt-metal (commit, or the checkout), launch and work dir. Go on only when the
    user confirms it. (`prep.sh` may start earlier, once the model and tt-metal are agreed: it does not depend on the
    rest.)
-5. Write `run.env` (with `RUN_SPEC` naming the spec, `PROMPT_EXTRA` the prompt addition if any, `LAUNCH`, and the
-   checkout as `CHECKOUT` or the commit as `TT_METAL_REF`; with the agentic-models pin, its vllm-tt-plugin commit
-   and vLLM version go in the prompt addition), run `prep.sh`, wait for it, and run `launch.sh` when the
-   logins are in, without asking again. If prep or launch fails, read the output, fix what you can and rerun; ask
-   only if you cannot. With `LAUNCH=here`, go on as in "Running here" below. Otherwise tell the user where the run
-   is, how to attach, where its hourly progress lines go, with the command to follow them, the path written out in full (e.g. `tail -f /path/to/work/runs/<run>/PULSE`),
+5. Launch here: go on as in "Running here" below. Launch tmux: write `run.env` (with `RUN_SPEC` naming the spec,
+   `PROMPT_EXTRA` the prompt addition if any, and the checkout as `CHECKOUT` or the commit as `TT_METAL_REF`; with
+   the agentic-models pin, its vllm-tt-plugin commit and vLLM version go in the prompt addition), run `prep.sh`,
+   wait for it, and run `launch.sh` when the logins are in, without asking again. If prep or launch fails, read the
+   output, fix what you can and rerun; ask only if you cannot. Then tell the user where the run is, how to attach, where its hourly progress lines go, with the command to follow them, the path written out in full (e.g. `tail -f /path/to/work/runs/<run>/PULSE`),
    when the budget ends, and where the report will be (`models/autoports/<model>/REPORT.md`, with the spec next to
    it).
 
-## Running here (`LAUNCH=here`)
-Work in the checkout, on its `bringup-<run>` branch. Tell the user the run starts now, where the report will be, and
-that they can stop it at any time; then take `$WORK/runs/$RUN/prompt.md` as your brief and follow it. Before you
-start, set yourself an hourly check in this session (a session-scoped scheduled prompt): hours used of
-`budget_hours` since `started_at`, the status line, a one-line update to the user, and going on with the next item if
-you had stopped. At the budget, wrap up as `session.sh stop` asks the run to, and write `COST.md` with
-`python3 bringup/run_cost.py --checkout <the folder this session started in>` (it reads that folder's transcripts
-from `started_at` on). Nothing restarts this session if it exits: `claude --continue` in the checkout resumes it.
+## Running here (the default)
+No scripts: once the user confirms, you are the run. Without asking again:
+- Get the agreed tt-metal ready with what the host has, adding what is missing: the user's checkout on a new branch
+  `bringup-<run>` (not over uncommitted changes), or a clone at the agreed commit; built, its Python env, the
+  weights, and a short device test that opens the boards. Run long steps in the background. `launcher/prep.sh`
+  shows one way, including tt-metal's dev container on a host without build tools.
+- Write the spec with `started_at` (UTC now) to `bringup/run_spec.json` in the checkout, and copy
+  `launcher/run_cost.py` next to it.
+- Set yourself an hourly check in this session (a session-scoped scheduled prompt): hours used of `budget_hours`
+  since `started_at`, the status line, a one-line update to the user, and going on with the next item if you had
+  stopped.
+- Tell the user the run starts now, where the report will be, and that they can stop it any time; then take
+  `prompt.md` as your brief, with the model in place of HF_MODEL and the agreed additions, and follow it.
+At the budget, or when the user asks you to stop, wrap up as `session.sh stop` asks the run to, and write `COST.md`
+with `python3 bringup/run_cost.py --checkout <the folder this session started in>` (it reads that folder's
+transcripts from `started_at` on). Nothing restarts this session if it exits: `claude --continue` resumes it.
 
-## Supervising (`LAUNCH=tmux`)
+## Supervising (tmux)
 After the launch, stay on as the supervisor (unless the user declines). Wait for the run's lines with
 `bash $WORK/runs/$RUN/wait_pulse.sh $WORK/runs/$RUN attention` as a background shell command: it exits when a
 line needs you (ATTENTION lines are copied into PULSE) or the run has finished; act on it and start it again. Not a
