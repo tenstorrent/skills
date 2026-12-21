@@ -12,13 +12,14 @@ answer is sent as one burst of stream events. Simple, and a turn's tokens are co
 """
 from __future__ import annotations
 
-import contextlib, http.server, json, os, secrets, threading, urllib.error, urllib.request, uuid
+import contextlib, http.server, json, os, secrets, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
 from . import route, store
 
 _slots: dict = {}
-limited: dict = {}      # model -> end of the hour in which TT Cloud answered 429: no calls, no new turns till then
+limited: dict = {}      # model -> end of the hour in which TT Cloud answered 429 TRIES times: no calls, no new turns till then
+TRIES, WAIT = 3, 20     # one 429 is often a busy moment, not a full model (12-21: DeepSeek refused 3 of 8 calls, each time answering 12 s later)
 
 
 def held_until(model: str | None) -> float:
@@ -126,14 +127,17 @@ def sse_events(message: dict):
 
 
 def room(model: str) -> bool:
-    """Can TT Cloud take a call for this model now? A one-word call answered 429, or a 429 the bridge saw, is a no; kept 10 minutes."""
+    """Can TT Cloud take a call for this model now? No once TRIES one-word calls, WAIT s apart, were all answered 429 (kept 10 minutes,
+    till one answers), or once the bridge saw TRIES refusals in a row. Other failures: the turn finds out."""
     if store.now() < limited.get(model, 0):
         return False
     p = store.home() / "room.json"
     seen = (store.read_json(p, {}) or {}).get(model) or {}
-    if store.now() - seen.get("ts", 0) > 600:
+    n = seen.get("refused", 0 if seen.get("ok", True) else TRIES)
+    if store.now() - seen.get("ts", 0) > (WAIT if 0 < n < TRIES else 600):
         ask = {"model": model, "messages": [{"role": "user", "content": "Answer with one word: ok"}], "max_tokens": 16}
-        seen = {"ts": store.now(), "ok": call_upstream(ask, route.load()["tt"], 10)[0] != 429}     # other failures: the turn finds out
+        n = min(n + 1, TRIES) if call_upstream(ask, route.load()["tt"], 10)[0] == 429 else 0
+        seen = {"ts": store.now(), "ok": n < TRIES, "refused": n}
         with store.locked(p):
             store.write_json(p, {**(store.read_json(p, {}) or {}), model: seen})
     return seen["ok"]
@@ -184,14 +188,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         tt = route.load()["tt"]
         body = to_openai(req, tt)
         if store.now() < limited.get(body["model"], 0):     # not retryable: the turn ends and waits for the hour
-            return self._error(400, "invalid_request_error", f"{body['model']} is at TT Cloud's hourly quota until "
+            return self._error(400, "invalid_request_error", f"{body['model']} was refused by TT Cloud {TRIES} times in a row; no calls until "
                                f"{store.clock(limited[body['model']])}; ttp2 starts the turn again then")
         slot = _slots.setdefault(body["model"], threading.BoundedSemaphore(int(tt.get("max_inflight", 7))))
         box: dict = {}
 
         def work():
             with slot:
-                box["status"], box["resp"] = call_upstream(body, tt)
+                for n in range(1, TRIES + 1):          # a refusal is tried again before the model counts as full
+                    box["status"], box["resp"] = call_upstream(body, tt)
+                    if box["status"] != 429 or n == TRIES:
+                        break
+                    time.sleep(WAIT * n)
         (t := threading.Thread(target=work, daemon=True)).start()
         if stream := bool(req.get("stream")):
             self.send_response(200)

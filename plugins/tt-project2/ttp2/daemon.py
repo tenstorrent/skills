@@ -84,14 +84,15 @@ def tt_hold(cfg: dict, a: dict) -> str:
     if why := route.reserved().get(model):
         why = f"its model is reserved ({why})"
     elif store.now() < until:
-        why = f"{model} hit TT Cloud's hourly quota (429), until {store.clock(until)}"
+        why = f"{model} was refused by TT Cloud (429), until {store.clock(until)}"
     elif not bridge.room(model):
         why = f"{model} has no room on TT Cloud now"
     if why and a.get("role") == "stream":         # a stream goes on with the next model of its class, not wait out the hour
         spec, how = route.pick(a.get("class") or "code", {model})
         if spec["model"] != model and ("fable" not in spec["model"].lower() or a.get("ordered")):     # Fable only on the user's order
             engine.hand_over(a, spec, f" ({why})")
-            return f"moved from {model} to {spec['engine']}:{spec['model']} ({how}): {why}"
+            tries = "" if route.reserved().get(model) else f" after {bridge.TRIES} tries"
+            return f"moved{tries} from {model} to {spec['engine']}:{spec['model']}, {'same' if a.get('moved_kept') else 'new'} session ({how}): {why}"
     if why:
         return f"held: {why}"
     n, cap = sum(m["engine"] == "tt" for m in machine_turns()), setting(cfg, "tt_turns_max")
@@ -102,8 +103,10 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
     """Record the turn, take its messages, then start it: a turn that runs is always on record, a message taken only once its turn is."""
     with store.agent(name, who) as a:
         held = a["held"] = tt_hold(cfg, a)    # `ttp2 stream ls` says why it waits
+        kept = bool(a.get("moved_kept"))
     if held.startswith("moved"):
         log(f"{name}/{who}: {held}")
+        store.append(store.pdir(name) / "moves.jsonl", {"ts": store.now(), "who": who, "move": held, "kept": kept})
     if held or store.now() < _forks["until"]:
         return
     bud, d = budget.load(), turn_dir(name)
@@ -281,7 +284,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
 
 def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     who, result = a["name"], r["result"].strip()
-    a.update(started=True, fails=0, limits=0, not_before=0, last_result=result[-6000:])
+    a.update(started=True, fails=0, limits=0, not_before=0, last_result=result[-6000:], moved_kept=False)
     if meta["engine"] == "codex" and r["session"]:
         a["session"] = r["session"]
     if a["role"] == "coordinator":
@@ -338,7 +341,7 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
 def after_limit(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     """The turn hit its own spend or step limit. Real work was paid for, so it is not retried blindly: someone decides if going on is worth it."""
     who = a["name"]
-    a.update(started=True, fails=0, last_result=(r["result"] or a.get("last_result", ""))[-6000:])
+    a.update(started=True, fails=0, last_result=(r["result"] or a.get("last_result", ""))[-6000:], moved_kept=False)
     text = f"{who}'s turn was stopped at its limit after ${r['usd']:.2f} ({r['error'][:100]})."
     if a["role"] == "coordinator":
         n = a["limits"] = a.get("limits", 0) + 1
@@ -364,7 +367,10 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     a["not_before"] = store.now() + min(60 * 2 ** n, 1800)      # every retry waits, and waits longer each time
     if meta.get("first") and (r["usd"] > 0 or r["session"]):
         a["started"] = True               # the CLI made the session before it failed: the retry resumes it
-    if r["no_session"] or (meta.get("first") and "already in use" in r["error"]):
+    if (kept := a.pop("moved_kept", False)) or r["no_session"] or (meta.get("first") and "already in use" in r["error"]):
+        if kept:                          # the session kept across a model move did not go on there: a fresh one with the hand-off
+            store.append(store.pdir(name) / "moves.jsonl", {"ts": store.now(), "who": who, "fresh": True, "error": r["error"][:300]})
+            a["inbox"] = [m for m in a["inbox"] if not m.get("moved")]
         a.update(session=engine.new_session(), started=False)
         if not (a["inbox"] and a["inbox"][0].get("handoff")):
             a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "handoff": True, "text":

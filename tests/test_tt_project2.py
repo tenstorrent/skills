@@ -835,6 +835,7 @@ def test_message_behind_a_long_turn_says_so_and_coordinator_hears_once(home):
 
 def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home, monkeypatch):
     monkeypatch.setattr(bridge, "limited", {})
+    monkeypatch.setattr(bridge, "WAIT", 0)
     new_project(home)
     for s in "abc":
         run_cli("stream", "new", s, "goal\nSLEEP: 30", "--engine", "tt", "--model", "zai-org/GLM-5.3", who="coordinator")
@@ -845,18 +846,21 @@ def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home
     held = [s for s in "abc" if agent(s)["status"] != "running"]
     assert len(tt()) == 2 and len(held) == 1 and "held: 2 tt turns run on this machine, at most 2" in run_cli(
         "stream", "-p", "p", "ls").stdout
-    # TT Cloud answers 429: the bridge holds the model to the hour's end and refuses further calls itself
+    # TT Cloud answers 429 three times: the bridge holds the model to the hour's end and refuses further calls itself
     calls = []
-    monkeypatch.setattr(bridge, "call_upstream", lambda body, t: calls.append(1) or (429, {"error": "quota"}))
+    ok = {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}], "usage": {}}
+    monkeypatch.setattr(bridge, "call_upstream", lambda body, t: calls.append(body["model"]) or (
+        (200, ok) if body["model"] == "x/busy" and len(calls) > 1 else (429, {"error": "quota"})))
     d = bridge.start({})
-    req = lambda: urllib.request.Request(f"http://127.0.0.1:{d['bridge_port']}/v1/messages", headers={
-        "authorization": f"Bearer {d['bridge_token']}"}, data=json.dumps({"model": "zai-org/GLM-5.3", "max_tokens": 5,
-                                                                          "messages": []}).encode())
+    req = lambda m="zai-org/GLM-5.3": urllib.request.Request(f"http://127.0.0.1:{d['bridge_port']}/v1/messages", headers={
+        "authorization": f"Bearer {d['bridge_token']}"}, data=json.dumps({"model": m, "max_tokens": 5, "messages": []}).encode())
+    assert urllib.request.urlopen(req("x/busy"), timeout=10).status == 200 and calls == ["x/busy"] * 2    # one refusal is tried again
+    calls.clear()
     for code in (429, 400):
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req(), timeout=10)
         assert e.value.code == code
-    assert len(calls) == 1 and bridge.held_until("zai-org/GLM-5.3") == (store.now() // 3600 + 1) * 3600
+    assert len(calls) == 3 and bridge.held_until("zai-org/GLM-5.3") == (store.now() // 3600 + 1) * 3600
     victim = tt()[0]
     os.killpg(victim["pid"], signal.SIGKILL)               # its turn fails under the quota: not counted as a try
     spin(lambda: agent(victim["who"])["status"] != "running")
@@ -864,7 +868,8 @@ def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home
         daemon.step("p")
     a = agent(victim["who"])                               # it and the held one go on with the class's next model
     assert not a.get("fails") and len(tt()) == 1 and all(agent(s)["engine"] != "tt" for s in [victim["who"], *held])
-    assert "moved from zai-org/GLM-5.3" in (store.home() / "daemon.log").read_text()
+    assert "moved after 3 tries from zai-org/GLM-5.3" in (store.home() / "daemon.log").read_text()
+    assert "Model moves (p): 2, 0 kept the session, 0 had to start fresh after it." in report.full("p")    # neither had a session yet
 
 
 def test_agent_cannot_act_as_the_user_by_clearing_its_name(home):
@@ -1083,19 +1088,25 @@ def test_routing_skips_a_hosted_model_without_room_and_a_held_stream_moves_on(mo
     threading.Thread(target=up.serve_forever, daemon=True).start()
     monkeypatch.setenv("TTP2_TT_KEY", "k")
     monkeypatch.setattr(bridge, "room", ROOM)
+    monkeypatch.setattr(bridge, "WAIT", 0)
     rows = [{"engine": e, "model": m, "effort": "", "pass": 12, "n": 12, "set": "r", "origin": "claude:opus", "secs": s, "valid": True}
             for e, m, s in (("claude", "opus", 100), ("tt", "x/full", 100), ("tt", "x/free", 200))]
     store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}})
+    assert [route.pick("code")[0]["model"] for _ in range(2)] == ["x/full"] * 2          # one or two refusals are not "no room"
     spec, why = route.pick("code")
-    assert spec["model"] == "x/free" and "x/full" in why and "room" in why, why     # the faster one answered 429: the next row
+    assert spec["model"] == "x/free" and "x/full" in why and "room" in why, why     # the faster one answered 429 three times: the next row
     route.pick("code")
-    assert hits == {"x/full": 1, "x/free": 1}                       # a probe's answer is kept a while
+    assert hits == {"x/full": 3, "x/free": 1}                       # a probe's answer is kept a while
     a = {"name": "s", "role": "stream", "class": "code", "engine": "tt", "model": "x/free", "session": "old", "started": True,
          "inbox": [], "last_result": "fixed the parser; next: the tests"}
     monkeypatch.setitem(bridge.limited, "x/free", store.now() + 600)          # its model hit the hourly quota mid-turn
     b, held = dict(a, inbox=[]), daemon.tt_hold({}, a)
-    assert "x/free" in held and a["engine"] == "claude" and a["model"] == "opus", held       # the next row with room
-    assert a["session"] != "old" and not a["started"] and "next: the tests" in a["inbox"][0]["text"]
+    assert "x/free" in held and "after 3 tries" in held and a["engine"] == "claude" and a["model"] == "opus", held   # the next row with room
+    assert a["session"] == "old" and a["started"] and "Same session" in a["inbox"][0]["text"]     # it goes on with its whole context
+    daemon.after_fail("p", {}, a, {"usd": 0, "session": "", "no_session": False, "error": "400 thinking block"}, {"messages": []})
+    assert a["session"] != "old" and not a["started"] and "next: the tests" in a["inbox"][0]["text"]  # that failed: fresh, with the hand-off
+    assert not any("Same session" in m["text"] for m in a["inbox"])
+    assert [r.get("fresh") for r in store.rows(store.pdir("p") / "moves.jsonl")] == [True]
     rows[0]["model"] = "fable"
     store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}})
     assert daemon.tt_hold({}, b).startswith("held") and b["model"] == "x/free"     # never onto Fable without the user's order
