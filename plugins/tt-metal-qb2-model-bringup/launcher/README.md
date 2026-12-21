@@ -42,7 +42,8 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    boards free, RAM available (not total; the board driver holds some), disk free against the weights plus ~150 GB.
    tt-metal: a checkout of `tenstorrent/tt-metal` in the current folder, its parent or `~/tt-metal` (its commit, age,
    whether built and clean); latest `main`'s commit; and, if the user can read `tenstorrent/agentic-models`, the
-   `tt_metal`, `vllm_tt_plugin` and `vllm` pins in its `main`'s `pins.json`.
+   `tt_metal`, `vllm_tt_plugin` and `vllm` pins in its `main`'s `pins.json`. Only read until the user confirms: no
+   fetch, checkout or write in their checkout (`git ls-remote` for remote commits).
 2. Draft the run spec: copy the plugin's `run_spec.json` into the work dir; put the model's max context in place of 128K, also when it is larger (e.g. 1M), and
    each reference score as `{"score": X, "source": "...", "setup": "..."}` (`"card"` for one not found, which the
    run then looks for; `setup`: what the card's score was measured with, when known). Show it to the user in a short readable form, every setting with a few words on what it means, with the host
@@ -52,8 +53,9 @@ The checkout is marked as trusted in the Claude config before each start, so no 
    > disk free). Run spec, reply "go" or what to change:
    > - tt-metal: your checkout `~/tt-metal` (`<commit>`, 3 days old, built, clean): default · latest `main`
    >   (`<commit>`): recommended · agentic-models pin (`<commit>`, its date, with its vllm-tt-plugin and vLLM):
-   >   recommended for agentic-models development. (No checkout: "your checkout: not found", and latest `main` is
-   >   the default; no access to agentic-models: "agentic-models pin: no access".)
+   >   recommended for agentic-models development. (No checkout: "your checkout: not found"; one with uncommitted
+   >   changes: "your checkout: uncommitted changes"; either way latest `main` is the default. No access to
+   >   agentic-models: "agentic-models pin: no access".)
    > - launch: in-session: default (you see it work; needs auto mode; it stops if this session closes) · detached: its
    >   own session with a watcher, outlives logout, restarts itself
    > - budget 48 h
