@@ -1,8 +1,14 @@
 {
   "budget_hours": 48.0,
+  "product": {
+    "seats": 4,
+    "max_context": 131072,
+    "inputs": "checkpoint",
+    "api": "checkpoint"
+  },
   "batch_sizes": [
     1,
-    32
+    4
   ],
   "decode_contexts": [
     4096,
@@ -14,7 +20,7 @@
     32768,
     131072
   ],
-  "accuracy_long": 32768,
+  "accuracy_long": 131072,
   "dram_util_target": {
     "util": 0.4,
     "batch": 1,

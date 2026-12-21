@@ -59,7 +59,8 @@ cache, prefill and trace mechanics are in ttnn-traps.
 ## Sampling
 - The device sampler draws from 32 candidates per user; the cap sits in the model (`max_device_top_k`), the
   plugin's `format_sampling_params` and the C++ op. Raising only some emits ids from outside the candidates.
-- One request above the cap moves that step's whole batch to the host sampler and shifts others' seeded streams.
+- One request above the cap, or with an option the device sampler lacks (the README's sampling limits), moves that
+  step's whole batch to the host sampler and shifts others' seeded streams.
   `generation_config.json` defaults apply to every request, so a default `top_k` above 32 puts the whole recipe on
   the host (README "Default top-k for device sampling" has the fix; record it).
 - The plugin does not log host-sampled steps; log one line per step from the adapter to count them.
@@ -70,8 +71,9 @@ cache, prefill and trace mechanics are in ttnn-traps.
 - Set `TT_METAL_TRACE_ALLOC_TRACKING=1` before ttnn is imported; warm up and capture over the cache vLLM allocated
   (ttnn-traps).
 - `VLLM_SERVER_DEV_MODE=1` exposes `POST /reset_prefix_cache` for cold-against-warm comparisons.
-- Reasoning and tool models need the reasoning parser, the tool-call parser and `--enable-auto-tool-choice`; one
-  real tool call before an eval shows they work.
+- Reasoning and tool models need the reasoning parser, the tool-call parser, the chat template and
+  `--enable-auto-tool-choice`. If the pinned vLLM has none for this model, they are model code: write them in the
+  model folder (`--tool-parser-plugin`). Check them through the API (served-check), not with one call.
 - After a crash, stop this run's leftover `EngineCore` and `vllm.entrypoints` processes; they hold the boards even
   after `tt-smi -r`.
 

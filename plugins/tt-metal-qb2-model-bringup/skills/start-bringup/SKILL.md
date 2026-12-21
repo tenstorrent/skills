@@ -12,12 +12,16 @@ Paths below are relative to the plugin's folder, two levels up from this skill's
    the card evaluates), its max context (`max_position_embeddings`, or the card's stated context if smaller), and
    the card's scores for the long evals (GPQA Diamond, SWE-bench Verified: card text and tables, eval metadata, the
    linked report) with where each was found. If the card reports another agentic eval instead of SWE-bench Verified
-   (Qwen4's card lists DeepSWE v1.1), propose that one and take its score and setup from the card. Ask for the model's name only if the user gave none. Check the host:
-   boards free, RAM available (not total; the board driver holds some), disk free against the weights plus ~150 GB.
+   (Qwen4's card lists DeepSWE v1.1), propose that one and take its score and setup from the card. The product:
+   the inputs the checkpoint takes (its processor and vision or audio config), the API its chat template defines
+   (tool calls, reasoning and its switches), and whether the pinned vLLM has parsers for them. Ask for the model's
+   name only if the user gave none. Check the host: boards free, RAM available (not total; the board driver holds some), disk free against the weights plus ~150 GB.
    tt-metal: a `tenstorrent/tt-metal` checkout in the current folder, its parent or `~/tt-metal`; latest `main`; and,
    if the user can read `tenstorrent/agentic-models`, the pins in its `main`'s `pins.json`. Read only until they
    confirm: no fetch or checkout in their checkout (`git ls-remote` for remote commits).
-2. Draft the run spec: copy `run_spec.json` into the work dir; put the model's max context in place of 128K, also when it is larger (e.g. 1M), and
+2. Draft the run spec: copy `run_spec.json` into the work dir; put the model's max context in place of 128K
+   (`product.max_context`, the contexts, `accuracy_long`), also when it is larger (e.g. 1M); make `batch_sizes` 1
+   and `product.seats`; and
    each reference score as `{"score": X, "source": "...", "setup": "..."}` (`"card"` for one not found, which the
    run then looks for; `setup`: what the card's score was measured with, when known). Show it to the user in a short readable form, every setting with a few words on what it means, with the host
    state, the Hugging Face login command (with a leading `!`) if the host has no token file, and a link to each
@@ -32,7 +36,9 @@ Paths below are relative to the plugin's folder, two levels up from this skill's
    > - launch: in-session: default (you see it work; needs auto mode; it stops if this session closes) · detached: its
    >   own session with a watcher, outlives logout, restarts itself
    > - budget 48 h
-   > - decode: batch 1 and 32 at 4K, 32K and N · prefill 4K, 32K, N · accuracy against fp32 at 32K and beyond
+   > - product: 4 users at once, each up to N; text and images (the checkpoint's inputs); tool calls and reasoning
+   >   with its off switch (the chat template's API)
+   > - decode: batch 1 and 4 at 4K, 32K and N · prefill 4K, 32K, N · accuracy against fp32 up to N
    > - speed target: decode at 40% of its DRAM floor (batch 1, 32K); no long evals before it, or half the budget
    > - evals: GPQA-10 and two SWE tasks as checks; GPQA-198 and SWE-100 after the speed work, against GPQA Diamond
    >   X% and SWE-bench Verified Y% (where each was found)

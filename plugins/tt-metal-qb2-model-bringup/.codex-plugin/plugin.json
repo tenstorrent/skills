@@ -1,6 +1,6 @@
 {
   "name": "tt-metal-qb2-model-bringup",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Run an unattended Claude bring-up of a Hugging Face LLM on a Tenstorrent QB2 in tt-metal: the run writes its own fused programs and kernels, steered by the DRAM floor, then checks accuracy against fp32, vLLM serving and card-matched evals, in your session or detached with a watcher, against a run budget.",
   "author": {
     "name": "Tenstorrent"

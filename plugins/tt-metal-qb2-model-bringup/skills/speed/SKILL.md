@@ -62,6 +62,8 @@ Measured QB2 numbers for the floors (DRAM rates, FPU cycles, program gaps, colle
   number of buffer ids (64 on Blackhole): in a big fused program, reuse them by stage lifetime.
 
 ## Method
+- A gain from an isolated test counts only once it shows in the traced step with the server's launch settings.
+- Board clocks can drop under load (hardware.md): check before trusting a timing.
 - Profile the whole traced step at served settings. Look first for fast paths that are switched off (a fused op
   disabled by a flag, async decode off, prefix reuse broken).
 - Check core balance: slowest core's span over the median above ~1.3× is a work-distribution problem. Ablate

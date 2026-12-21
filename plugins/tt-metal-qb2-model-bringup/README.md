@@ -75,7 +75,8 @@ Run spec, reply "go" or what to change:
   agentic-models development
 - launch: in-session: default · detached: its own session with a watcher, outlives logout
 - budget 48 h
-- decode: batch 1 and 32 at 4K, 32K and 1M · prefill 4K, 32K, 1M · accuracy against fp32 at 32K and beyond
+- product: 4 users at once, each up to 1M; text, images and video; tool calls and reasoning with its off switch
+- decode: batch 1 and 4 at 4K, 32K and 1M · prefill 4K, 32K, 1M · accuracy against fp32 up to 1M
 - speed target: decode at 40% of its DRAM floor (batch 1, 32K); no long evals before it, or half the budget
 - evals: GPQA-10 and two DeepSWE tasks as checks; GPQA-198 and DeepSWE (113 tasks) after the speed work, against
   GPQA Diamond 86.9% and DeepSWE 61.8% (both from the model card, which lists no SWE-bench score)
@@ -93,9 +94,10 @@ The **run spec** (`run_spec.json`; copy it and name your copy in `RUN_SPEC`):
 | Setting | What it does | Default |
 |---|---|---|
 | `budget_hours` | the run's time; at the budget it gets an hour to wrap up | 48 |
-| `batch_sizes` | batch sizes whose decode is measured | 1, 32 |
+| `product` | what is served: `seats` users at once, each up to `max_context`; `inputs` and `api` (`"checkpoint"`: every input the checkpoint takes, the API its chat template defines) | 4 seats, the model's max context |
+| `batch_sizes` | batch sizes whose decode is measured | 1 and `seats` |
 | `decode_contexts`, `prefill_lengths` | contexts and prompt lengths measured (the setup puts the model's max context in place of 128K) | 4K, 32K, 128K |
-| `accuracy_long` | longest context checked against fp32 | 32K |
+| `accuracy_long` | longest context checked against fp32 | the model's max context |
 | `dram_util_target` | the speed target (utilization, batch, context); long evals start once it is reached, or at half the budget | 40%, batch 1, 32K |
 | `short_evals`, `long_evals` | evals run as checks, and after the gate | GPQA-10 and SWE short; GPQA-198 and SWE-100 |
 | `reference_scores` | scores to compare against, with source and setup; `"card"` makes the run look for them | `"card"` |

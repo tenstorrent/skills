@@ -1,6 +1,6 @@
 ---
 name: served-check
-description: "Checks the served path for bugs that pass offline tests: a minutes-long determinism probe with long, concurrent, staggered generations, a replay of recorded agent trajectories, batched equals solo, session reuse equals cold prefill, and served GPQA-10 as a short eval and regression check. Use once served, when served output is garbled, loops or hangs, and before keeping a kernel, precision or serving change."
+description: "Checks the served path for bugs that pass offline tests: a minutes-long determinism probe with long, concurrent, staggered generations, a replay of recorded agent trajectories, batched equals solo, session reuse equals cold prefill, the product's API and load (tools, reasoning, inputs, sampling options, runaways, seats at max context), and served GPQA-10 as a short eval and regression check. Use once served, when served output is garbled, loops or hangs, and before keeping a kernel, precision or serving change."
 ---
 
 # Served check
@@ -17,6 +17,14 @@ The first time, also compare served output against the generator's.
   and KL per token against the accepted build.
 - Batched equals solo with more than four users; session reuse equals a cold prefill.
 - Async decode on, as served; a hang watchdog.
+
+## The product's API and load (before the long evals)
+- Tool calls and reasoning through every endpoint the server exposes, against varied and strict schemas; the
+  reasoning switches and effort values the template defines; each input type, alone and mixed with text.
+- Each sampling option as one request among plain ones: what it costs every seat.
+- Runaway generations at high concurrency with no `max_tokens`.
+- `seats` users at `max_context`, with preemption; non-finite logits end a request with an error, never a token.
+- The long evals are hours of served traffic: watch the server through them for crashes, stalls and errors.
 
 ## Served GPQA-10 as the regression check
 - Read its replies with the evals skill's scans. Garbled text, a loop or a hang is a regression; a lower score alone

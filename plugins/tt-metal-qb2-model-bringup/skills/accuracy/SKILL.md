@@ -25,9 +25,10 @@ description: "Measures a TT port against an fp32 CPU reference: per-layer golden
   even for fp32 (~49% top-1) and would loosen the bounds until they hide regressions.
 
 ## Bounds
-- Set them from your most precise short-context TT-vs-fp32 configuration that fits the device; if the weights must
-  be compressed to fit, the bounds include what that compression costs. For reference, ports whose weights fit
-  uncompressed measured KL p95 ~0.01–0.03 and top-1 97–99% on short reasoning text.
+- Set them from your most precise short-context TT-vs-fp32 configuration that fits the product (run_spec.json) on
+  the device; if weights, KV or tables must be compressed to fit, the bounds include what that compression costs,
+  checked up to `accuracy_long`, not only short. For reference, ports whose weights fit uncompressed measured KL
+  p95 ~0.01–0.03 and top-1 97–99% on short reasoning text.
 - Long positions: within a point or two of short-context top-1 and a similar KL. A good port's error grows little
   with context.
 - Outside the bounds is a defect to fix, not a property of the model.

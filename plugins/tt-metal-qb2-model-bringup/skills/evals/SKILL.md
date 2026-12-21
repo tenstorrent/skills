@@ -21,9 +21,9 @@ The evals measure served speed and accuracy against the card; they are not where
   minutes and serve as the regression check (served-check). The easy SWE task checks the mechanics (harness,
   container, tool calls, verifier); the hard one shows whether the model makes a reasonable long agentic attempt.
 - Long (hours each, the device serving throughout): GPQA-198 and SWE-100 give the scores against the card and catch
-  rare serving faults. Their scores belong to the setup they ran on, and faster serving shortens them. Before
-  starting one, estimate its wall time from tokens per task (facts.md) and your measured served tokens/s and
-  concurrency; record it next to the actual.
+  rare serving faults. Run them on the product's server (seats, context, flags); their scores belong to the setup
+  they ran on, and faster serving shortens them. Before starting one, estimate its wall time from tokens per task
+  (facts.md) and your measured served tokens/s and concurrency; record it next to the actual.
 - SWE-10 (the first 10 of SWE-100) is a cheap look before the other 90; far below the card's rate points to a
   problem at long context, which is a defect (accuracy skill).
 
@@ -53,6 +53,8 @@ mini-SWE-agent drops capped replies). Turn it on and check that one short reques
 reason are there, and that streaming is not buffered. Join replies to tasks by response id.
 
 ## After an eval
+- Score a reasoning model by its final answer: a harness parser that cannot read past the reasoning scores the
+  parser. A task that did not run (setup timeout, N/A) counts as failed.
 - Scans (a script): answers cut at the output cap, garbled or foreign text and stray tokens, fetched fixes. If your
   cap is below the card's, rerunning capped answers at the card's cap is a fix, not a new setup.
 - What scans cannot classify can go to small fresh-context subagents, one per failed or flagged task, returning a
