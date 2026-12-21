@@ -158,8 +158,8 @@ def cmd_note(a):
     if a.project == ENV_PROJECT or not (store.pdir(a.project) / "project.json").exists():
         die(f"no other project {a.project!r} on this machine (ttp2 ls). For one that runs elsewhere, write it in "
             "chat as \"For <name>: ...\" and the user's side passes it on.")
-    store.event(a.project, "note", f"{text_arg(a.words)}\n(answer with: ttp2 note {ENV_PROJECT} \"...\")", sender=f"{ENV_PROJECT}/{WHO}")
-    print(f"left for {a.project}'s coordinator; its answer comes to your coordinator as a note")
+    store.event(a.project, "note", f"{text_arg(a.words)}\n(answer with: ttp2 note {ENV_PROJECT} \"...\")", sender=f"{ENV_PROJECT}/{WHO}", wake=a.wake)
+    print(f"left for {a.project}'s coordinator: " + ("it is woken now" if a.wake else "it reads it at its next turn (--wake if it must act before)"))
 
 
 def cmd_ask(a):
@@ -670,6 +670,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--to", help="send straight to one stream")
     s = add("note", cmd_note, "agent: tell another project's coordinator on this machine something")
     s.add_argument("project"); s.add_argument("words", nargs="*")
+    s.add_argument("--wake", action="store_true", help="it must act before its next turn: wake it now")
     s = add("ask", cmd_ask, "agent: a decision for the user (--harm or --gate); without them it goes to the coordinator")
     s.add_argument("words", nargs="*"); s.add_argument("--default", required=True)
     s.add_argument("--harm", action="store_true", help="acting without an answer could hurt someone: wait for the user")

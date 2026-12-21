@@ -35,7 +35,7 @@ Needs Python 3.9 or newer and a logged-in `claude` (or `codex`) on the machine t
 |---|---|
 | Keep every project off a machine (lent out, reserved) | `ttp2 hold add <every name it goes by> --why "<who has it, until when>"`, `ttp2 hold ls`, `ttp2 hold rm <names>` (run them on the machine the projects run on) |
 | The daily cap (all projects on the machine) | `ttp2 budget`, `ttp2 budget set 200`, `ttp2 budget raise 500 --hours 6 --why "big landing"` |
-| One project tells another on the same machine something | its agents use `ttp2 note <project> "..."`; a project on another machine or another harness gets it through the chat as "For <name>: ..." |
+| One project tells another on the same machine something | its agents use `ttp2 note <project> "..."` (read at its next turn, `--wake` wakes it now); a project on another machine or another harness gets it through the chat as "For <name>: ..." |
 | Answer a project's question | `ttp2 say docs --ask 3 "use the staging box"` |
 | Which model does which work | `ttp2 route`; results come from `ttp2 bench record` (see `skills/tt-work/bench.md`) |
 | A secret | `ttp2 secret set <name>` (typed, hidden); agents use it with `ttp2 secret run <name>=<ENV_VAR> -- <command>` |

@@ -637,7 +637,7 @@ def test_coordinator_stopped_at_its_limit_goes_on_by_itself_twice(home):
             (store.home() / "fake-reply").write_text("x")
             with store.agent("p", "coordinator") as b:
                 b["not_before"] = 0                                     # the pause is over
-            store.event("p", "note", "HIT_LIMIT")                       # and the next turn stops at its limit too
+            store.event("p", "note", "HIT_LIMIT", wake=True)            # and the next turn stops at its limit too
     assert "goes on at the next event" in chat_texts()[-1]
     for _ in range(5):
         daemon.step("p")
@@ -703,7 +703,7 @@ def test_turn_cost_is_the_rise_of_the_session_bill():
     assert daemon.turn_cost(bill, "s1", 0.3)[0] == 0.3                 # the count began again: no negative cost
 
 
-def test_note_reaches_another_projects_coordinator(home):
+def test_note_reaches_another_projects_coordinator(home, monkeypatch):
     new_project(home)
     assert run_cli("new", "q", "--root", str(home / "root")).returncode == 0
     sent = run_cli("note", "q", "the shared box is ours from 14:00 to 14:30", who="s")
@@ -713,6 +713,13 @@ def test_note_reaches_another_projects_coordinator(home):
     assert run_cli("note", "p", "to myself", who="s").returncode != 0      # not to its own project
     assert run_cli("note", "nowhere", "x", who="s").returncode != 0
     assert run_cli("note", "q", "x").returncode != 0                       # the user talks with `say`
+    turns, cfg = [], {**store.project("q"), "debounce_s": 0}
+    monkeypatch.setattr(daemon, "start_turn", lambda *a: turns.append(a[3]))
+    daemon.coordinator_turn("q", cfg, {"engine": "claude"})
+    assert not turns                                   # a note without --wake waits for q's next turn: no turn of its own
+    assert run_cli("note", "q", "stop your job on box-7 now", "--wake", who="s").returncode == 0
+    daemon.coordinator_turn("q", cfg, {"engine": "claude"})
+    assert len(turns) == 1 and "14:00" in turns[0] and "box-7" in turns[0]      # and goes with the next one
 
 
 def test_stop_holds_for_a_running_stream(home):

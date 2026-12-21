@@ -544,11 +544,12 @@ def run_watchers(name: str, cfg: dict) -> None:
 def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
     events = [e for e in store.rows(store.pdir(name) / "events.jsonl") if e["id"] > a.get("cursor", 0)]
     pending = events + [{"id": None, "kind": "message", "text": m["text"], "ts": m["ts"], "sender": m["from"]} for m in a.get("inbox", [])]
-    fresh = any(e["kind"] == "user" and e["ts"] > a.get("last_end", 0) for e in pending)
-    if not pending or (store.now() < a.get("not_before", 0) and not fresh):   # a new word from the user ends a pause
+    woke = [e for e in pending if e["kind"] != "note" or e.get("wake")]      # a note without --wake goes with the next turn
+    fresh = any(e["kind"] == "user" and e["ts"] > a.get("last_end", 0) for e in woke)
+    if not woke or (store.now() < a.get("not_before", 0) and not fresh):   # a new word from the user ends a pause
         return
-    urgent = any(e.get("urgent") or e["kind"] == "user" for e in pending)
-    if not urgent and store.now() - min(e["ts"] for e in pending) < setting(cfg, "debounce_s"):
+    urgent = any(e.get("urgent") or e["kind"] == "user" for e in woke)
+    if not urgent and store.now() - min(e["ts"] for e in woke) < setting(cfg, "debounce_s"):
         return
     kind = "user" if urgent else "work"
     ok, why, usd = budget.allow(kind, engine=a["engine"], project=name)
