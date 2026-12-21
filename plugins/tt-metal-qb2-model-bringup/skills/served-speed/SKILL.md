@@ -18,10 +18,7 @@ Eval wall time is set mostly by serving. Find where it goes by accounting (below
   running. Where it keeps users waiting, try to grow it.
 - Prefix reuse on: in SWE, more than 90% of prompt tokens should come from the cache; server flags pinned and
   recorded; a server time limit longer than the longest eval.
-
-## Timing traps
-- Served speed holds only for the server's exact launch settings; measurement-only flags in them change it.
-- A speed client that sends an option the device sampler lacks (e.g. `min_tokens`) measures the host path.
+- Time with your own instrumentation off and the server's exact launch settings.
 
 ## Accounting (after each served eval)
 - From the server log: tokens/s per user and in total, prefill share of device time, prompt tokens recomputed, host

@@ -19,8 +19,9 @@ The first time, also compare served output against the generator's.
 - Async decode on, as served; a hang watchdog.
 
 ## The product's API and load (before the long evals)
-- Tool calls and reasoning through every endpoint the server exposes, against varied and strict schemas; the
-  reasoning switches and effort values the template defines; each input type, alone and mixed with text.
+- Tool calls and reasoning through chat completions and responses, streaming and not, against varied and strict
+  schemas; the reasoning switches and effort values the template defines; each input type, alone and mixed with
+  text.
 - Each sampling option as one request among plain ones: what it costs every seat.
 - Runaway generations at high concurrency with no `max_tokens`.
 - `seats` users at `max_context`, with preemption; non-finite logits end a request with an error, never a token.
