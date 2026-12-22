@@ -1732,6 +1732,20 @@ def test_version_is_the_same_everywhere():
         assert json.loads((LIB / host / "plugin.json").read_text())["version"] == version
 
 
+def test_the_runtime_and_the_hook_run_on_python_3_9(home):
+    """The Mac's own python3 is 3.9: every module must import there, and the chat hook must run."""
+    uv = shutil.which("uv") and subprocess.run(["uv", "python", "find", "--no-python-downloads", "3.9"], capture_output=True, text=True,
+                                               env={**os.environ, "XDG_DATA_HOME": pwd.getpwuid(os.getuid()).pw_dir + "/.local/share"}).stdout.strip()
+    py = shutil.which("python3.9") or uv
+    if not py:
+        pytest.skip("no Python 3.9 here (uv python install 3.9)")
+    mods = ", ".join(repr("ttp2." + p.stem) for p in sorted((LIB / "ttp2").glob("*.py")))
+    r = subprocess.run([py, "-c", f"import importlib; [importlib.import_module(m) for m in ({mods})]"], cwd=LIB, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    r = subprocess.run([py, str(LIB / "hooks" / "check_links.py")], input="{}", capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
     assert lines <= 3400, f"{lines} lines: the runtime is meant to stay a thin wrapper"
