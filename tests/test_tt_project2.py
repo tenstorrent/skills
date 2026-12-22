@@ -1456,7 +1456,7 @@ def test_every_reference_an_agent_puts_in_chat_is_a_link_or_the_post_is_refused(
     root = home / "root"
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
-    sha = subprocess.run(["git", "-C", str(root), "rev-parse", "--short=9", "HEAD"], capture_output=True, text=True).stdout.strip()
+    sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()   # full: a short one can be all digits
     jira = "https://tenstorrent.atlassian.net/browse/DIIM-1446"
     assert run_cli("say", QUAD_REPLY, who="s").returncode == 0
     out = chat_texts()[-1]
@@ -1479,24 +1479,34 @@ def test_every_reference_an_agent_puts_in_chat_is_a_link_or_the_post_is_refused(
     assert run_cli("say", "GLM-7 and DIIM-1", who="s").returncode == 0 and chat_texts()[-1] == "[GLM-7](https://example.com/GLM-7) and DIIM-1"
 
 
-def test_the_chat_sessions_stop_hook_sends_a_reply_with_bare_references_back_once(tmp_path):
-    def stop(reply, active=False, listens=True):
-        rows = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": "ttp2 listen q" if listens else "ls"}}]}},
-                {"type": "user", "message": {"content": [{"type": "tool_result", "content": "see `ttp2 listen q`"}]}},
-                {"type": "user", "message": {"content": "what happened?"}},
-                {"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}]
-        (tmp_path / "t.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows) + '{"type": "assist')   # a line still being written
-        env = {k: v for k, v in os.environ.items() if k != "TTP2_WHO"}
-        r = subprocess.run([sys.executable, str(LIB / "hooks" / "check_links.py")], capture_output=True, text=True, env=env,
-                           input=json.dumps({"transcript_path": str(tmp_path / "t.jsonl"), "stop_hook_active": active}))
-        assert r.returncode == 0, r.stderr
-        return json.loads(r.stdout)["reason"] if r.stdout.strip() else None
-    assert stop(QUAD_REPLY).startswith("add links to: DIIM-1446. ")                        # both bare mentions; the linked comment passes
-    assert stop("Fixed in PR #12, see ~/x/notes.md and plugins/a/b.py.").startswith("add links to: PR #12, ~/x/notes.md, plugins/a/b.py. ")
+def test_the_chat_sessions_link_check_never_sends_a_reply_back_and_tells_the_next_one(tmp_path):
+    env = {**{k: v for k, v in os.environ.items() if k != "TTP2_WHO"}, "HOME": str(tmp_path)}
+    hook = lambda mode, d: subprocess.run([sys.executable, str(LIB / "hooks" / "check_links.py"), *mode], capture_output=True, text=True,  # noqa: E731
+                                          env=env, input=json.dumps({"session_id": "s1", **d}))
+
+    def stop(*replies, listens=True):                                              # replies, then the user's next message
+        for reply in replies:
+            rows = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": "ttp2 listen q" if listens else "ls"}}]}},
+                    {"type": "user", "message": {"content": [{"type": "tool_result", "content": "see `ttp2 listen q`"}]}},
+                    {"type": "user", "message": {"content": "what happened?"}},
+                    {"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}]
+            (tmp_path / "t.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows) + '{"type": "assist')   # a line still being written
+            r = hook(["stop"], {"transcript_path": str(tmp_path / "t.jsonl")})
+            assert r.returncode == 0 and r.stdout == "", r.stderr                  # never a block: the reply is on screen (user #129)
+        r = hook(["prompt"], {"prompt": "next"})
+        assert r.returncode == 0 and hook(["prompt"], {}).stdout == ""             # handed over once
+        hook(["stop"], {"transcript_path": str(tmp_path / "t.jsonl")})             # the answer to it is not checked again
+        assert hook(["prompt"], {}).stdout == "" and not list((tmp_path / ".tt-project2" / "links-pending").glob("*"))
+        return json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"] if r.stdout else None
+    got = stop(QUAD_REPLY)
+    assert "named these with no link: DIIM-1446" in got and "ONE line" in got and "never restate" in got
+    assert "PR #12 | ~/x/notes.md | plugins/a/b.py" in stop("Fixed in PR #12, see ~/x/notes.md and plugins/a/b.py.")
     assert stop("[DIIM-1446](https://x/DIIM-1446), item #68, `a/b.py`, and/or 30 tokens/s, /tt-ponytail-review.\n```\npytest t/x.py\n```") is None
     assert "tt-diagnose vs tray-test table (`/home/smarton/quad" in stop(QUAD_325)     # user #114
-    assert stop(QUAD_REPLY, active=True) is None and stop(QUAD_REPLY, listens=False) is None    # once only; only chat sessions
-    assert json.loads((LIB / "hooks" / "hooks.json").read_text())["hooks"]["Stop"][0]["hooks"][1]["command"].endswith('hooks/check_links.py"')
+    assert stop(QUAD_REPLY, listens=False) is None                                      # only chat sessions
+    assert "no link: DIIM-7 | PR #12 | " in stop("See DIIM-7.", "Fixed in PR #12.")      # a listener's wake does not lose one
+    h = json.loads((LIB / "hooks" / "hooks.json").read_text())["hooks"]
+    assert h["Stop"][0]["hooks"][1]["command"].endswith('hooks/check_links.py"') and h["UserPromptSubmit"][0]["hooks"][0]["command"].endswith(" prompt")
 
 
 def test_a_chat_that_listens_is_woken_after_a_restart_and_cannot_end_a_turn_without_its_listener(tmp_path, monkeypatch):
@@ -1534,6 +1544,7 @@ def test_a_chat_that_listens_is_woken_after_a_restart_and_cannot_end_a_turn_with
     assert got["model"] == "opus" and got["hooks"]["Stop"][0]["hooks"][0]["command"] == "mine.sh" and len(got["hooks"]["Stop"]) == 2
     assert got["hooks"]["SessionStart"] == [{"matcher": "resume", "hooks": [{"type": "command", "command":
         'python3 "/h/.tt-project2/lib/current/hooks/keep_listening.py" resume', "asyncRewake": True, "timeout": 60}]}]
+    assert got["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].endswith('check_links.py" prompt')   # the link note reaches the next reply
     st.write_text(json.dumps(got | {"enabledPlugins": {"tt-project2@tenstorrent-skills": True}}))
     subprocess.run([sys.executable, str(hook), "install", "/h/.tt-project2/lib/current"], env=env, check=True)
     assert json.loads(st.read_text())["hooks"] == {"Stop": [{"hooks": [{"type": "command", "command": "mine.sh"}]}]}
