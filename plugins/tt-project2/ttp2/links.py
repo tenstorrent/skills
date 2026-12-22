@@ -13,8 +13,10 @@ REF = re.compile(KEEP + r"|(?<![\w/.-])(?P<key>[A-Z][A-Z0-9]+)-(?P<n>\d+)\b(?![.
                  r"|\b(?P<kind>PRs?(?= #?\d)|[Pp]ulls?(?= #)|[Ii]ssues?(?= #)) (?P<nums>#?\d+(?:(?:, | and | or )#?\d+)*)\b"
                  r"|(?<![\w/.-])(?P<repo>[\w.-]+/[\w.-]+)#(?P<rn>\d+)\b|(?<![\w/.:-])(?P<sha>(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40})\b")
 HOSTPATH = re.compile(r"\[([^\]\n]*)\]\((/[^)\s]+)\)|`(/[^`\s]+)`|(?<![\w/.:~-])(/[\w.-]+(?:/[\w.-]+)+)")    # a link to, code span or bare path
-NAMED = re.compile(r"(?<![\w./-])(?:tables?|reports?|logs?|results?|plots?|charts?|dashboards?|pages?|docs?|write-?ups?|sheets?|PRs?|pull requests?|"
-                   r"issues?|tickets?|commits?|threads?)\b")                     # things that have a link (user #117)
+# one thing that has a link (user #117), not kinds of things (lead #124); the group is case-blind, so "pr 23" counts too
+KIND = r"(?:table|report|log|result|plot|chart|dashboard|page|doc|write-?up|sheet|PR|pull request|issue|ticket|commit|thread)"
+NAMED = re.compile(rf"(?i:\b(?:the|this|that|these|those|its|our|my|your|their)\s+(?:{KIND}s?\b|"
+                   rf"(?:(?!(?:an?|any|every|each|no)\s)\S+\s+){{1,4}}{KIND}\b(?!s))|(?<![\w./-])(?:PRs?|pull requests?) #?\d)")
 PATH = re.compile(KEEP + r"|(?<![\w/.:~-])(?P<p>(?:~|\.\.?)/[\w.-]+(?:/[\w.-]+)*|/[\w.-]+(?:/[\w.-]+)+|[\w.-]+(?:/[\w.-]+)+\.[A-Za-z]\w{0,4}\b)")
 
 
@@ -63,8 +65,8 @@ def paths(text: str, gone: list) -> str:
 def unlinked(text: str) -> list[str]:
     """Clauses naming a table, report, PR or the like with no link in them, and commits or paths left in backticks."""
     body = re.sub(r"```[\s\S]*?```", "", text)
-    return [c.strip(" .")[:80] for c in re.split(r"[;:,]\s|\.\s|\s(?:and|or)\s|\n", body) if NAMED.search(c) and not re.search(r"\]\(|https?://", c)
-            ] + re.findall(r"`(?:[0-9a-f]{7,40}|/[^`\s]+)`", body)
+    return [c.strip(" .")[:80] for c in re.split(r"[;:,]\s|\.\s|\s(?:and|or)\s|\n", body)
+            if NAMED.search(re.sub(r"`[^`]*`", "", c)) and not re.search(r"\]\(|https?://", c)] + re.findall(r"`(?:[0-9a-f]{7,40}|/[^`\s]+)`", body)
 
 
 def for_chat(cfg: dict, *texts: str, who: str = "") -> list[str]:

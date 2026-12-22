@@ -1412,6 +1412,14 @@ def test_a_named_file_or_deliverable_is_a_link_the_users_side_can_open(home):
     assert r.returncode and "no link: the c31u02 results table is done | `/proj_sw/x/y.log`." in r.stderr, r.stderr   # named with no link
     assert run_cli("say", "The box keeps it in `/proj_sw/x/y.log`; the c31u02 results table is done.", who="s").returncode == 0  # it looked
     assert links.for_chat(store.project("p"), "All good.", who="s") == ["All good."]
+    for kinds in ("a post that names a report, log, PR, ticket, commit or page without a link is sent back",      # lead #124
+                  "A post naming a table, report, log, result, PR, ticket, commit, page or thread with no link is refused once with "
+                  "the list; and so does a commit in backticks",                                                 # chat #123
+                  'The "Wakes by a wait" line in `ttp2 report` now counts a wake as needless only when the STATE stays',  # chat #125
+                  "the daemon now writes logs to disk", "the user pages me"):
+        assert links.unlinked(kinds) == [], kinds                     # kinds of things, or a command: no one thing to link
+    assert links.unlinked("see PR 23; this log shows it; the nightly perf report is up") == ["see PR 23", "this log shows it",
+                                                                                            "the nightly perf report is up"]
     got = links.fetch(f"the table [{table.name}]({table}) and /nowhere/x.log", "", home / "files")    # the user's side
     assert got.startswith(f"the table [fault-class-table.html](file://{home / 'files'}{table}) and "), got
     assert (home / "files" / str(table).lstrip("/")).read_text() == "<table>" and "/nowhere/x.log (not copied from : " in got
