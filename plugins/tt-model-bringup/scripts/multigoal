@@ -424,11 +424,19 @@ def verify_enabled_installations(result: JsonObject) -> None:
         for skill in group.get("skills", [])
         if skill.get("enabled") and skill.get("path")
     }
+    available_names = {name for name, _ in available}
     expected = list((ROOT / "skills").glob("*/SKILL.md"))
     expected += [dependency_root() / "skills" / name / "SKILL.md" for name in DEPENDENCY_SKILLS]
     for path in expected:
         name = qualified_skill_name(path.parent.name)
-        if (name, str(path.resolve())) not in available:
+        exact_path_required = path.parent.name in DEPENDENCY_SKILLS
+        enabled = (name, str(path.resolve())) in available
+        if not exact_path_required:
+            # A source-checkout runner supplies its local SKILL.md path in each
+            # input item. The enabled installation provides the qualified plugin
+            # identity, but its cache path need not equal the explicit source root.
+            enabled = enabled or name in available_names
+        if not enabled:
             raise RuntimeError(
                 f"Required installed skill is missing or disabled in this Codex home: {name} ({path}). "
                 "Enable both plugins and launch their installed paths with the matching --codex-home."
