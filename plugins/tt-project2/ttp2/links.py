@@ -64,7 +64,7 @@ def paths(text: str, gone: list) -> str:
 
 def unlinked(text: str) -> list[str]:
     """Clauses naming a table, report, PR or the like with no link in them, and commits or paths left in backticks."""
-    body = re.sub(r"```[\s\S]*?```", "", text)
+    body = re.sub(r"```[\s\S]*?```|(?<!\w)\"[^\"\n]*\"|“[^”\n]*”", "", text)        # code blocks and quotes are no reference
     return [c.strip(" .")[:80] for c in re.split(r"[;:,]\s|\.\s|\s(?:and|or)\s|\n", body)
             if NAMED.search(re.sub(r"`[^`]*`", "", c)) and not re.search(r"\]\(|https?://", c)] + re.findall(r"`(?:[0-9a-f]{7,40}|/[^`\s]+)`", body)
 

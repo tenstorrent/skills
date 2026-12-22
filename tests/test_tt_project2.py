@@ -1397,6 +1397,22 @@ QUAD_325 = ("- Delivered: 2 items at $56 each: the updated tt-diagnose vs tray-t
             "(https://github.com/tenstorrent/tray-test/pull/159) landed. Most of the money went to work still open: tray-test parity "
             "(item 42) and the G/H aisle (item 47). A poor day per delivered item.")
 
+CHAT_126 = ('2.0.10 shipped and installed on g15blx04: commit '
+            '[096038f83](https://github.com/tenstorrent/skills/commit/096038f83).\n'
+            '- "Never guess a state you can read." is back in the coordinator prompt. To pay for it I cut "It plans." and '
+            '"or the shell mangles it".\n'
+            '- Link check (lead #124): it now flags only a mention of one specific thing ("the report", "this log", "the '
+            'c31u02 results table", "PR [23](https://github.com/tenstorrent/skills/pull/23)"), not a list of kinds or a '
+            "word inside inline code. The lead's sentence and my two refused reports (#123, #125) are now negative test "
+            'cases.\n'
+            '- Measured on the same last 40 real chat messages: the old check flagged 19, the new one 15. Most of the 15 '
+            'are real misses ("the edge log", "the DM thread", "that commit"). My commit message says "down from 26"; that '
+            'compares different message sets, the fair figure is 19 to 15.\n'
+            '- Still missed: mentions with no "the/this" in front, like "Perf report is up". The prompt rule covers those.\n'
+            '- #76 was already in 2.0.9 ([0d3264883](https://github.com/tenstorrent/skills/commit/0d3264883)). 107 tests '
+            'pass.\n'
+            'For the Mac chat: update to 2.0.10 (pull tt-project2, then `ttp2 install`).\n'
+            '[Authored by AI]')                                                                  # its examples in quotes were flagged (lead #127)
 
 def test_a_named_file_or_deliverable_is_a_link_the_users_side_can_open(home):
     new_project(home)
@@ -1416,8 +1432,10 @@ def test_a_named_file_or_deliverable_is_a_link_the_users_side_can_open(home):
                   "A post naming a table, report, log, result, PR, ticket, commit, page or thread with no link is refused once with "
                   "the list; and so does a commit in backticks",                                                 # chat #123
                   'The "Wakes by a wait" line in `ttp2 report` now counts a wake as needless only when the STATE stays',  # chat #125
-                  "the daemon now writes logs to disk", "the user pages me"):
+                  "the daemon now writes logs to disk", "the user pages me", 'Say "see the dashboard, the report" to them',
+                  'Most of the 15 are real misses, like "the edge log" or “that commit”.'):            # quoted examples (lead #127)
         assert links.unlinked(kinds) == [], kinds                     # kinds of things, or a command: no one thing to link
+    assert links.unlinked(CHAT_126) == ['My commit message says']    # only its one real miss, not the quoted examples
     assert links.unlinked("see PR 23; this log shows it; the nightly perf report is up") == ["see PR 23", "this log shows it",
                                                                                             "the nightly perf report is up"]
     got = links.fetch(f"the table [{table.name}]({table}) and /nowhere/x.log", "", home / "files")    # the user's side
