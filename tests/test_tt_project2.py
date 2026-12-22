@@ -1375,7 +1375,47 @@ def test_the_chat_sessions_stop_hook_sends_a_reply_with_bare_references_back_onc
     assert stop("Fixed in PR #12, see ~/x/notes.md and plugins/a/b.py.").startswith("add links to: PR #12, ~/x/notes.md, plugins/a/b.py. ")
     assert stop("[DIIM-1446](https://x/DIIM-1446), item #68, `a/b.py`, and/or 30 tokens/s, /tt-ponytail-review.\n```\npytest t/x.py\n```") is None
     assert stop(QUAD_REPLY, active=True) is None and stop(QUAD_REPLY, listens=False) is None    # once only; only chat sessions
-    assert json.loads((LIB / "hooks" / "hooks.json").read_text())["hooks"]["Stop"][0]["hooks"][0]["command"].endswith('hooks/check_links.py"')
+    assert json.loads((LIB / "hooks" / "hooks.json").read_text())["hooks"]["Stop"][0]["hooks"][1]["command"].endswith('hooks/check_links.py"')
+
+
+def test_a_chat_that_listens_is_woken_after_a_restart_and_cannot_end_a_turn_without_its_listener(tmp_path, monkeypatch):
+    hook = LIB / "hooks" / "keep_listening.py"
+
+    def run(mode, listen="ttp2 listen Zq9x --chat zq9c --once 2>&1 | tail -40", active=False, who=None, before="ttp2 listen old --once"):
+        rows = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": c}}]}} for c in (before, listen)]
+        (tmp_path / "t.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        env = {k: v for k, v in os.environ.items() if k != "TTP2_WHO"} | {"TTP2_HOOK_DELAY": "0"} | ({"TTP2_WHO": who} if who else {})
+        return subprocess.run([sys.executable, str(hook), mode], capture_output=True, text=True, env=env,
+                              input=json.dumps({"transcript_path": str(tmp_path / "t.jsonl"), "stop_hook_active": active, "source": "resume"}))
+    r = run("resume")                                  # restarted with no listener: it wakes (exit 2) and says what to run
+    assert r.returncode == 2 and "Start it again now as a background command: `ttp2 listen Zq9x --chat zq9c --once`" in r.stderr
+    r = run("stop")
+    assert r.returncode == 0 and json.loads(r.stdout)["decision"] == "block" and "`ttp2 listen Zq9x --chat zq9c --once`" in r.stdout
+    assert run("stop", active=True).stdout == "" and run("stop", who="s").stdout == "" and run("stop", listen="ls", before="ls").stdout == ""
+    assert "`ttp2 listen old --once`" in run("stop", listen="ls").stdout                 # the last listener it ran counts
+    assert run("stop", listen="ttp2 listen $(rm -rf x)").stdout == ""              # nothing odd gets echoed into a command
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "ttp2", "listen", "Zq9x", "--chat", "zq9c", "--once"])
+    try:                                               # a listener for that project and chat runs: nothing to do
+        time.sleep(0.3)
+        assert run("stop").stdout == "" and run("resume").returncode == 0
+        assert json.loads(run("stop", listen="ttp2 listen Zq9x --chat other --once").stdout)["decision"] == "block"
+    finally:
+        p.kill()
+    # install: our hooks join the user's own settings, once, and step aside for the plugin
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".claude").mkdir()
+    st = tmp_path / ".claude" / "settings.json"
+    st.write_text(json.dumps({"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine.sh"}]}]}}))
+    env = {k: v for k, v in os.environ.items() if k != "TTP2_WHO"}
+    for _ in range(2):
+        subprocess.run([sys.executable, str(hook), "install", "/h/.tt-project2/lib/current"], env=env, check=True)
+    got = json.loads(st.read_text())
+    assert got["model"] == "opus" and got["hooks"]["Stop"][0]["hooks"][0]["command"] == "mine.sh" and len(got["hooks"]["Stop"]) == 2
+    assert got["hooks"]["SessionStart"] == [{"matcher": "resume", "hooks": [{"type": "command", "command":
+        'python3 "/h/.tt-project2/lib/current/hooks/keep_listening.py" resume', "asyncRewake": True, "timeout": 60}]}]
+    st.write_text(json.dumps(got | {"enabledPlugins": {"tt-project2@tenstorrent-skills": True}}))
+    subprocess.run([sys.executable, str(hook), "install", "/h/.tt-project2/lib/current"], env=env, check=True)
+    assert json.loads(st.read_text())["hooks"] == {"Stop": [{"hooks": [{"type": "command", "command": "mine.sh"}]}]}
 
 
 def test_bridge_translation_roundtrip():

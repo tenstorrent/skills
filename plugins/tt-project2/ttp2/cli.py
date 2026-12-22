@@ -583,6 +583,7 @@ def cmd_install(a):
         shutil.rmtree(old, ignore_errors=True)
     if not budget.path().exists():
         store.write_json(budget.path(), {"daily_usd": budget.DEFAULT["daily_usd"]})
+    subprocess.call([sys.executable, str(dest / "hooks" / "keep_listening.py"), "install", str(cur)])     # the user's chats keep listening
     print(f"ttp2 {version} installed on {store.host()} at {dest}. {budget.line()}\n"
           "next: ttp2 daemon install   (a running daemon moves to the new version by itself within a minute)")
 

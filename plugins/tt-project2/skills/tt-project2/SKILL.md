@@ -24,7 +24,7 @@ unless the user asks this chat to do something itself.
 | A new project | `ttp2 new <name> --root <folder> --goal "<their words>"` (add `--host <ssh-alias>` for a box) |
 | To reach a project that already runs on a box | `ttp2 connect <name> --host <ssh-alias>` |
 | To say something | `ttp2 say <name> "<their words, unchanged>"` |
-| To hear it | run `ttp2 listen <name> --chat <a-name-for-this-chat> --once` as a background command; when it prints, show the lines and start it again |
+| To hear it | run `ttp2 listen <name> --chat <a-name-for-this-chat> --once` as a background command; when it prints, show the lines and start it again. In Claude Code, hooks from `ttp2 install` (or this plugin) wake a restarted chat to start it again and stop a turn from ending without it |
 | To answer a question | `ttp2 say <name> --ask <n> "<their answer>"` |
 | To write to one stream | `ttp2 say <name> --to <stream> "<text>"` |
 | What runs, what it costs | `ttp2 status <name>`; `ttp2 report <name> --days 7` |
