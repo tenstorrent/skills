@@ -86,6 +86,10 @@ Return `more-work-needed` when evidence shows one of these:
   explanation;
 - a required check, artifact, metric, or implementation path from the goal
   contract is missing, failing, stale, or contradicted by another artifact;
+- a PCC threshold is below the applicable default in the
+  [shared PCC policy](../model-bringup/references/pcc-acceptance.md) without a passing real
+  task-accuracy comparison against the authoritative pinned reference, or without the dataset,
+  protocol, sample count, scores, delta and contract justification required by that policy;
 - a stage adds or changes trace capture/replay but has no representative
   repeated-replay evidence with `TT_METAL_TRACE_ALLOC_TRACKING=1`, accepts a run
   that excludes program-cache allocations, or exempts an entire capture/forward/

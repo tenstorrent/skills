@@ -81,6 +81,9 @@ adaptations and parity results in the existing work log.
 
 Before final review, read [the generated README guide](references/generated-readme.md).
 Use the [stage evidence format](../model-bringup/references/stage-evidence.md) for runner checks.
+Use the [PCC acceptance policy](../model-bringup/references/pcc-acceptance.md) to classify operator,
+block and complete-model comparisons. A below-default threshold requires a passing real-data task
+evaluation and the documented contract exception described there.
 For PCC checks with random weights or random inputs, include the
 [input-control check](../model-bringup/references/stage-evidence.md#input-control-check) in the work log.
 

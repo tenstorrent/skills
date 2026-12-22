@@ -74,7 +74,11 @@ If after working on a chunked prefill implementation you have strong evidence th
 
 ## Evidence To Leave
 
-Use `PCC >= 0.995` as the default acceptance bar for prefill and decode unless the model gives a concrete reason to choose a different bar. Done means all of these are true and recorded:
+Use `PCC >= 0.995` as the stricter stage default for prefill and decode unless the model gives a
+concrete reason to choose a different bar. Any proposed value below the applicable boundary floor
+in the [shared PCC policy](../model-bringup/references/pcc-acceptance.md) also requires the passing
+real task-accuracy comparison and documented contract exception defined there. Done means all of
+these are true and recorded:
 
 - HF-vs-TTNN prefill and decode PCC and performance for each meaningful layer kind.
 - Prefill and decode on-device performance measured from warmed runs (using traced execution for decode) - these should have perf report outputs to prove it.

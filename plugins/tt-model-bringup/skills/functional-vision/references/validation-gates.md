@@ -64,6 +64,10 @@ port against ground truth. A reference that scores near chance on the real sampl
 run: fix the input convention first. A cold-cache first run and a warm run must agree; keep input
 files and reference outputs fixed while a run is in progress.
 
+This real-data check is also the only basis for accepting a PCC threshold below the boundary default
+in the [shared PCC policy](../../model-bringup/references/pcc-acceptance.md). The task metric must pass
+its declared contract rule; merely running real samples does not justify the exception.
+
 ## Top-k selection
 
 Run selectors independently, retain upstream indices and align downstream tensors by shared

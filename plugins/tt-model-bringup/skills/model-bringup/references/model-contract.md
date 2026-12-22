@@ -84,7 +84,7 @@ terms beyond their authoritative source.
     "postprocessing": ["argmax logits"],
     "risks": ["residual downsample shape"],
     "acceptance": {
-      "logits": {"metric": "pcc", "operator": ">=", "value": 0.99, "unit": "ratio"},
+      "logits": {"metric": "pcc", "operator": ">=", "value": 0.95, "unit": "ratio"},
       "top-1": {"metric": "absolute_delta", "operator": "<=", "value": 0.01, "unit": "fraction"},
       "top-5": {"metric": "absolute_delta", "operator": "<=", "value": 0.01, "unit": "fraction"}
     }
@@ -142,7 +142,11 @@ A name such as `normalize` alone is not enough.
 
 Acceptance metrics use `pcc`, `cosine_similarity`, error, delta, `exact`, or `task_score` rules.
 Higher-is-better metrics require `>=`; errors and deltas require `<=`; every rule names its unit.
-Multichip topology requires `execution.multichip_reason`.
+Choose PCC thresholds using the [shared acceptance policy](pcc-acceptance.md): the defaults are
+`0.999` for one operator, `0.99` for a block or module, and `0.95` for a complete end-to-end model.
+Keep stricter stage-specific rules. A lower threshold requires a passing real task-accuracy comparison
+and its dataset, protocol, scores, delta and justification in the contract and work log. Multichip
+topology requires `execution.multichip_reason`.
 
 Schema one remains accepted only for resuming existing runs. New runs must use schema two and its
 configuration-scope and asset disclosures.

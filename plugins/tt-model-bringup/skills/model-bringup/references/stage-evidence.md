@@ -22,7 +22,9 @@ schema-one contract without configuration names uses `default`.
 For every expected comparison include each required result. Use the metric and unit declared
 for that result in `validation.acceptance`. Report the measured value, such as PCC or the
 absolute difference between upstream and TTNN task scores. The checker reads the operator and
-threshold from the contract. Keep detailed commands, samples and per-step evidence in the work log.
+threshold from the contract. Select and justify that threshold with the
+[PCC acceptance policy](pcc-acceptance.md). Keep detailed commands, samples and per-step evidence
+in the work log.
 
 | Stage | Artifact relative to `MODEL_DIR` | Comparisons | Required results |
 | --- | --- | --- | --- |

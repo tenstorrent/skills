@@ -9,6 +9,10 @@ Own the implementation, stage gates and evidence for one target model in a tt-me
 Read the relevant stage skill and its exact goal before doing that stage. Do not skip unmet gates
 or replace acceptance criteria with a review plugin's criteria.
 
+Use the shared [PCC acceptance policy](references/pcc-acceptance.md) for operator, block and
+end-to-end comparisons. Keep stricter stage-specific thresholds. A threshold below the applicable
+default requires a passing real task-accuracy comparison and an explicit contract justification.
+
 ## Startup
 
 1. Resolve this plugin root from this file: two directories above its skill directory. Set
