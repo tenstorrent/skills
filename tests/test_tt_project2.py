@@ -38,6 +38,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "ENV_PROJECT", "")
     budget._cache.clear()
     daemon._jobs.clear()
+    screen.REST["jev"] = 0.0
     monkeypatch.setattr(bridge, "room", lambda m: True)      # no test probes TT Cloud unless it asks to
     (tmp_path / "root").mkdir()
     yield tmp_path
@@ -811,30 +812,103 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     assert screen.must_act("p", "build 7 passed", "q/s", "coordinator", ["Build 7  passed"]) == (None, "the same message is queued already")
     assert screen.must_act("p", "any news?", "user", "stream", [])[0] and screen.must_act("p", "stop the run", "coordinator", "stream", [])[0]
     assert not asked                                        # the user and the rules need no judge
+    monkeypatch.setattr(screen, "hosted", lambda text, q: None)
+    assert screen.must_act("p", "results are in", "q/s", "coordinator", []) == (False, "rules: no urgent word (no judge on this machine)")
+    monkeypatch.setattr(screen, "hosted", lambda text, q: asked.append(text) or (True, "m1"))
     store.write_json(store.home() / "secrets.json", {"tt-cloud": "s3cretvalue"})
-    assert screen.must_act("p", "use s3cretvalue and ghp_" + "a" * 30, "q/s", "coordinator", []) == (True, "judge m1: act now")
-    assert asked == ["use [secret removed] and [token removed]"]                       # scrubbed before it leaves
+    monkeypatch.setattr(bridge, "upstream_key", lambda tt: "k")
+    assert screen.must_act("p", "use s3cretvalue and ghp_" + "a" * 30 + "\n(answer with: ttp2 note q \"...\")", "q/s", "coordinator", []) == (
+        True, "judge m1: act now")
+    assert asked == ["use [secret removed] and [token removed]"]       # scrubbed, the answer hint cut, one question for the slow judge
     monkeypatch.setattr(screen, "hosted", lambda text, q: 1 / 0)
     wake, why = screen.must_act("p", "results are in", "q/s", "coordinator", [])
     assert wake is True and "judge failed" in why                                        # a failing judge wakes (fail open)
     store.write_json(store.home() / "secrets.json", {"jev": "k"})
-    monkeypatch.setattr(screen, "jev", lambda key, text, q: (key == "k", 0.00004))
-    assert screen.must_act("p", "results are in, again", "q/s", "coordinator", []) == (True, "judge jev: act now")
-    monkeypatch.setattr(screen, "jev", lambda key, text, q: 1 / 0)
+    said = {"act": 0.2, "time": 0.1}
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs: ({k: said[k] for k in qs}, 0.00004) if key == "k" else 1 / 0)
+    assert screen.must_act("p", "renders are up", "q/s", "coordinator", []) == (False, "judge jev: can wait")
+    said["time"] = 0.8                                                                    # nothing to do, but it runs against the clock
+    assert screen.must_act("p", "the window on the box starts at 3", "q/s", "coordinator", []) == (True, "judge jev: act now")
+    said.update(act=0.6, time=0.0)
+    assert screen.must_act("p", "please rebase onto main", "q/s", "coordinator", []) == (True, "judge jev: act now")
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs: 1 / 0)
     monkeypatch.setattr(screen, "hosted", lambda text, q: (False, "m1"))
     wake, why = screen.must_act("p", "results are in, a third time", "q/s", "coordinator", [])
-    assert wake is False and why.startswith("judge m1: can wait (jev: division")          # a failing Jev hands over to the hosted judge
+    assert wake is False and why.startswith("judge m1: can wait (jev: division") and screen.slow()   # a failing Jev rests, the hosted judge answers
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs: ({"acted": 0.1, "harm": 0.7, "user": 0.2}, 0.00002))
+    assert screen.must_act("p", "results are in, a fourth time", "q/s", "coordinator", [])[1] == "judge m1: can wait"      # not asked while it rests
+    screen.REST["jev"] = 0.0
     budget.record({"project": "p", "who": "s", "kind": "work", "usd": 1.0})
     budget.record({"project": "p", "who": "s", "role": "stream", "engine": "tt", "usd": 0})
     budget.record({"project": "p", "who": "w", "role": "stream", "engine": "claude", "usd": 1.0})
+    # the two records that only measure: a coordinator turn that did nothing, and how much a wrong answer to an ask could hurt
+    monkeypatch.setattr(cli, "WHO", "coordinator")
+    monkeypatch.setattr(cli, "ENV_PROJECT", "p")
+    cli.main(["ask", "may I wipe the shared disk?", "--default", "no", "--harm"])
+    run_cli("say", "p", "anything new?")
+    spin(lambda: any(r.get("use") == "turn" for r in store.rows(store.pdir("p") / "screen.jsonl")))
     got = report.full("p")
-    assert "Judge calls on messages (p): 4, 1 held for the next turn, 3 woke the receiver, 1 of them because every judge failed" in got
+    assert "Judge calls on messages (p): 7, 3 held for the next turn, 4 woke the receiver, 1 of them because every judge failed" in got
     assert "  - held, spot-check: [" in got and "to coordinator] results are in, a third time" in got
     assert "- Hosted share of stream turns (p): 1 of 2; on paid models: w 1." in got
+    assert "- Coordinator turns (p): 1 read by the judge, 1 did nothing (" in got
+    assert "The judge's reading (a wrong choice hurts someone / only the user can answer): #1 0.70 / 0.20." in got
     store.write_json(route.path(), {"tt": {"default": "a", "models": {"a": {}, "b": {}}, "reserved": ["a"]}})
-    monkeypatch.setattr(bridge, "upstream_key", lambda tt: "k")
     monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t: (200, {"choices": [{"message": {"content": f"**No.** {body['model']}"}}]}))
     assert HOSTED("x", "q") == (False, "b")                                             # never a reserved model
+
+
+def test_a_judged_wait_reads_the_check_output_and_wakes_for_the_end_or_a_break_only(home, monkeypatch):
+    new_project(home)
+    out = home / "job.log"
+    refused = run_cli("wait", "--cmd", f"cat {out}", "--when", "the build finished", who="s")
+    assert refused.returncode != 0 and "needs a judge" in refused.stderr                 # no judge on this machine: say so, set nothing
+    assert "say what you wait for" in run_cli("wait", "--when", "the build finished", who="s").stderr
+    store.write_json(store.home() / "secrets.json", {"jev": "k"})
+    read = []
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs: ({"acted": 1.0}, 0) if "acted" in qs else read.append(state) or (
+        {"met": float("BUILD OK" in state), "broken": float("Traceback" in state)}, 0.00002))
+    wait = f"RUN: ttp2 wait --cmd 'cat {out}' --every 30 --when 'the build finished'\nREPLY: STATE: waiting - the build"
+    run_cli("stream", "new", "s", "goal\n" + wait, who="coordinator")
+    spin(lambda: agent("s")["status"] == "waiting")
+    assert agent("s")["wait"]["when"] == agent("s")["wait"]["note"] == "the build finished"
+
+    def check(text=None):                                              # one round of the check, without a model
+        if text is not None:
+            out.write_text(text)
+        with store.agent("p", "s") as b:
+            b["wait"]["next"] = 0
+        spin(lambda: not agent("s")["wait"] or agent("s")["wait"]["next"] > 0)
+    check()
+    assert not read and agent("s")["turns"] == 1                      # "no such file": not there yet, no judge asked
+    check("step 3 of 9\n")
+    assert len(read) == 1 and "Waiting for: the build finished" in read[0] and "step 3 of 9" in read[0] and agent("s")["turns"] == 1
+    check()
+    assert len(read) == 1                                             # the same output is not judged twice
+    check("step 9 of 9\nBUILD OK\n")
+    spin(lambda: agent("s")["turns"] == 2)
+    last = lambda: store.read_json(max(daemon.turn_dir("p").glob("*-s.json"), key=lambda f: f.name))["messages"][-1]["text"]  # noqa: E731
+    assert last().startswith("Wait passed: the build finished (judge jev).\nCheck output:\nstep 9 of 9\nBUILD OK")
+    # a job that died is a wake too: the old exit-code wait would have run to its time limit
+    out.write_text("step 4 of 9\n")
+    run_cli("stream", "tell", "s", "again\n" + wait, "--wake", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 3 and agent("s")["status"] == "waiting")
+    check("step 4 of 9\nTraceback (most recent call last):\nMemoryError\nREPLY: STATE: waiting - the rerun\n")
+    spin(lambda: agent("s")["turns"] == 4)
+    assert last().startswith("Wait broken: the build finished. Its check's output says it broke and will not finish by itself (judge jev).")
+    # with the judge down nothing wakes it early, and the time limit still does
+    run_cli("stream", "tell", "s", "once more\n" + wait, "--wake", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 5 and agent("s")["status"] == "waiting")
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs: 1 / 0)
+    check("step 9 of 9\nBUILD OK again\n")
+    assert agent("s")["turns"] == 5 and agent("s")["wait"]["next"] >= store.now() + 140       # no Jev: read five times less often
+    with store.agent("p", "s") as b:
+        b["wait"]["deadline"] = store.now() - 1
+    spin(lambda: agent("s")["turns"] == 6)
+    assert "never showed it (judge: not yet)" in last()
+    got = report.full("p")
+    assert "Judge calls on waits (p): 4: 1 said it had happened, 1 that it broke, 2 not yet (no model turn), 1 got no answer, $0.0001." in got
+    assert "Wakes by a wait (p): 3 ($0.75), 1 went straight back to waiting ($0.25); of 3 woken by a judged wait (--when), 1 did." in got
 
 
 def test_stop_holds_for_a_running_stream(home):
@@ -1486,7 +1560,7 @@ def test_relayed_push_takes_history_from_github_not_from_the_box(home, tmp_path,
 def test_prompts_stay_small():
     """The prompt is the harness's own context cost on every call. It must not grow back."""
     assert (LIB / "prompts" / "coordinator.md").stat().st_size <= 7000
-    assert (LIB / "prompts" / "stream.md").stat().st_size <= 6000
+    assert (LIB / "prompts" / "stream.md").stat().st_size <= 6400     # +350 for the judged wait: wait wakes were a fifth of spend
     assert (LIB / "prompts" / "daily.md").stat().st_size <= 2500
     assert (LIB / "prompts" / "daily-harness.md").stat().st_size <= 2500
 
@@ -1613,7 +1687,7 @@ def test_version_is_the_same_everywhere():
 
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
-    assert lines <= 3300, f"{lines} lines: the runtime is meant to stay a thin wrapper"
+    assert lines <= 3400, f"{lines} lines: the runtime is meant to stay a thin wrapper"
 
 
 def test_a_word_to_the_user_about_a_decision_carries_its_ask_whole_or_is_refused(home):

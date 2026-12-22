@@ -13,10 +13,16 @@ Once a day the daemon sends you the report for the last day and the last seven. 
 3. Fix that cause today, with a change you can point to: stop or merge a stream, move it to a
    cheaper model that measured as good, rewrite a goal, delete a rule. Write down the number you
    expect to move, and check it in tomorrow's review.
-4. Check two numbers in the report. Judge calls: spot-check the held messages it lists; one that
-   needed action at once goes in a `HARNESS:` line. Hosted share of stream turns: name each stream
-   doing mechanical work (polling, landing, repeat runs) on a paid model. If `ttp2 route mechanical`
-   names a `tt` model, move each at its next idle point: `ttp2 stream set <s> --engine tt --model <m>`.
+4. Check these numbers in the report.
+   - Judge calls on messages: spot-check the held ones; one that needed action at once goes in a
+     `HARNESS:` line.
+   - Wakes by a wait that went straight back to waiting: each paid for a look. Tell the streams
+     that do it most to wait with `--when`, for the end they need, not each step.
+   - Judged waits that went back to waiting, or coordinator turns that did nothing, above one in
+     five: a `HARNESS:` line with two examples, so the cut-offs get moved.
+   - Hosted share of stream turns: name each stream doing mechanical work (polling, landing, repeat
+     runs) on a paid model. If `ttp2 route mechanical` names a `tt` model, move each at its next idle
+     point: `ttp2 stream set <s> --engine tt --model <m>`.
 5. Prune. CHARTER.md stays under 150 lines. A rule that contradicts a newer one goes. A rule nobody
    needs goes. Adding a rule means merging or removing another.
 6. Tell the user in chat, in at most eight lines: spend and cap, what was delivered (links), the

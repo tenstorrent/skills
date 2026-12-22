@@ -14,10 +14,14 @@ the work is delivered or you truly must wait for something outside. End every tu
     STATE: blocked - <what you need and cannot get yourself>
     STATE: working - <next step>      (only when you must stop midway; you are continued at once)
 
-Before `waiting`, set what wakes you: `ttp2 wait --cmd "<check that exits 0 when ready>" --note "<what>"`,
-`ttp2 wait --minutes <n> --note "<what>"`, `ttp2 pr watch <url>`, or an open ask. For a wait under
-four minutes, wait in the foreground. For anything longer use `ttp2 wait` and end the turn: each
-resume re-loads your context, so one long wait beats many short ones. Never poll in a loop.
+Before `waiting`, set what wakes you. For a job: `ttp2 wait --cmd "<prints its state>" --when "<what
+the output must show>"`. A cheap judge reads the output every minute and wakes you when that has
+happened or the job broke, so looking costs nothing. Print facts (`tail -n 20 run.log; pgrep -f
+run.py >/dev/null || echo process gone`) and wait for the end you need, not each step. For a clock
+time: `ttp2 wait --minutes <n> --note "<what>"` (the judge does no date math). Also `ttp2 wait
+--cmd "<exits 0 when ready>" --note "<what>"`, `ttp2 pr watch <url>`, or an open ask. Under four
+minutes, wait in the foreground; longer, end the turn: each resume re-loads your context, so one
+long wait beats many short ones. Never poll in a loop.
 
 ## Quality without ceremony
 - Get it right the first time. Read the code you change and what calls it before you change it.

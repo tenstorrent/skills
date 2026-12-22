@@ -77,7 +77,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | Daemon | `ttp2/daemon.py` | One per machine. Each tick, per project: collect finished turns, run out ask clocks, check waits, look at watched PRs, the daily review, start turns |
 | Turn runner | `ttp2/engine.py` | One turn = `claude -p --resume <session>` (or `codex exec resume`) as a detached shell line that leaves output and exit code on disk, so a restarted daemon picks running turns up again |
 | Money | `ttp2/budget.py` | The cap for all projects on every machine (machines swap their day's figures through the hub), its gates by kind of work, project shares, self-ending raises, the ledger |
-| Screen | `ttp2/screen.py` | Whether a note or a tell to a waiting stream wakes its receiver now or goes with its next turn: dedupe, rules, then a judge (Jev with a `jev` secret, else a yes/no from a free hosted model with room); a failing judge wakes (fail open). The user's messages always wake |
+| Judge | `ttp2/screen.py` | Decisions that need reading but no work, taken by Jev (a typed-decision model: a probability for a yes/no question, about 0.1 s and $0.00002) instead of a model turn; a free hosted model with room stands in, and with no judge the safe side is taken. It decides whether a note or a tell to a waiting stream wakes its receiver, and whether what an agent waits for has happened or broken, read from its check's output (`ttp2 wait --cmd --when`). It only records how risky each ask is and whether a coordinator turn did anything. The user's messages always wake. See The judge |
 | Report | `ttp2/report.py` | The status block on top of each coordinator turn, and the daily numbers |
 | Routing | `ttp2/route.py` | Model per class of work from benchmark rows that pass the validity rules |
 | PR watcher | `ttp2/prwatch.py` | Polls a PR with `gh` and sends only what changed: new comments, check results, merge |
@@ -109,6 +109,34 @@ coordinator is told; after six a stream is held for a day, until someone writes 
 stops at its own spend limit is not retried: the coordinator decides whether going on is worth the
 money. A session the CLI can no longer resume is replaced by a new one that gets the goal and the
 last report. A turn over its time limit is stopped and counted at an estimated cost.
+
+## The judge
+
+Measured 12-18..21, before it: 320 stream turns and 83 coordinator turns were wakes by a wait, 22% of
+all turn spend; 257 of the 320 went straight back to waiting (median $0.24, 66 s, 55 of them cold).
+An exit code cannot say "finished or broken", so agents woke up to look. A judged wait lets the
+daemon look for them.
+
+- Jev answers typed questions about a text with calibrated probabilities and writes nothing. One
+  condition per question, phrased so that yes is the high value; combine the answers in code. It does
+  no arithmetic or date math: compute those first.
+- Messages: held only when "must act now" is under 0.5 and "runs against the clock" is under 0.7.
+  Replay of 78 real notes and tells: 7 held, none needed action at once; the single question alone
+  held a window proposal that started "now". Notes between coordinators mostly do need action, so
+  this saves little; what Jev adds here is 0.1 s and no failures (the hosted judge: 3 s, 4 of 79 failed).
+- Waits: "happened" from 0.5, "broke" from 0.6; nothing printed, or only "no such file", needs no
+  judge. On 28 kinds of check output (running, finished, failed, killed, queued, unreachable, stale)
+  this wakes on all 16 that should wake and on none of the 12 that should not. Each case was run
+  once; the cut-offs are fitted to few cases, so the report counts judged wakes that went back to
+  waiting and the daily review moves them.
+- A wrong "happened" costs one turn. A wrong "not yet" lasts to the wait's time limit. With no judge
+  answering, a wait goes on to its limit and a message wakes.
+- Measure-only until the review finds them right: the chance that a wrong answer to an ask hurts
+  someone (10 real asks: 0.15 to 0.78, the one that could break another team's machines highest),
+  and whether a coordinator turn did anything, read from its closing text alone (45 real turns: the
+  7 under 0.3 all end "nothing needed" or with a bare waiting line, $5.73 of turns).
+- Judge calls run in the daemon's loop. Jev answers in 0.1 s and gets 4 s; after a failure it rests
+  a minute and a hosted model answers, in seconds, so waits are then read five times less often.
 
 ## Money rules
 

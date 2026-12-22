@@ -182,6 +182,7 @@ def cmd_ask(a):
              "default": default, "harm": bool(a.harm), "gate": a.gate, "status": "open", "posted": store.now()}
         asks.append(q)
         store.write_json(daemon.asks_path(name), asks)
+    screen.measure(name, "ask", WHO, f"{text}\nRecommended: {default}", screen.HARM, ask=q["id"])
     rule = "This one waits for you: " + ("acting without your word could hurt someone." if a.harm else f"you kept it for yourself: {a.gate}")
     store.chat(name, WHO, "ask", f"Ask #{q['id']}: {text}\nMy recommendation: {default}\n{rule}\n"
                f"To answer: ttp2 say {name} --ask {q['id']} \"...\"", ask=q["id"])
@@ -311,14 +312,20 @@ def cmd_cron(a):
 def cmd_wait(a):
     if not WHO:
         die("wait is for agents")
-    name = resolve(None)
-    minutes = a.minutes if a.minutes else (60 if a.cmd else None)
+    name, note = resolve(None), a.note or a.when
+    if not note or (a.when and not a.cmd):
+        die("say what you wait for: --note \"<what>\", or --cmd \"<command that prints the state>\" --when \"<what its output must show>\"")
+    if a.when and not screen.judges():
+        die("--when needs a judge, and this machine has none (ttp2 secret set jev, or a TT Cloud key): use --cmd with a check that exits 0")
+    minutes = a.minutes if a.minutes else (240 if a.when else 60 if a.cmd else None)
     if not minutes or minutes > 24 * 60:
-        die("give --minutes (at most 1440). With --cmd it is the time limit, default 60")
+        die("give --minutes (at most 1440). With --cmd it is the time limit, default 60 (240 with --when)")
     with store.agent(name, WHO) as ag:
-        ag["wait"] = {"cmd": a.cmd, "every": max(30, a.every), "next": 0, "deadline": store.now() + minutes * 60, "note": a.note}
-    print(f"set. End your turn now with 'STATE: waiting - {a.note}'. You are woken "
-          + (f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min." if a.cmd else f"in {minutes:g} min."))
+        ag["wait"] = {"cmd": a.cmd, "every": max(30, a.every), "next": 0, "deadline": store.now() + minutes * 60, "note": note} | ({"when": a.when} if a.when else {})
+    print(f"set. End your turn now with 'STATE: waiting - {note}'. You are woken "
+          + (f"when the output of `{a.cmd}` shows that {a.when}, or that it broke (read by a judge every {max(30, a.every)} s when it "
+             f"changed), or after {minutes:g} min." if a.when else
+             f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min." if a.cmd else f"in {minutes:g} min."))
 
 
 def cmd_watch(a):
@@ -696,8 +703,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--base"); s.add_argument("--branch"); s.add_argument("-n", type=int, default=3); s.add_argument("--ordered")
     s.add_argument("--wake", action="store_true", help="tell: wake it now, unscreened")
     s = add("wait", cmd_wait, "agent: be woken by a check or a timer instead of polling")
-    s.add_argument("--note", required=True); s.add_argument("--cmd"); s.add_argument("--every", type=int, default=60)
-    s.add_argument("--minutes", type=float)
+    s.add_argument("--note"); s.add_argument("--cmd"); s.add_argument("--every", type=int, default=60)
+    s.add_argument("--minutes", type=float); s.add_argument("--when", help="with --cmd: what its output must show, in words; a judge reads it")
     s = add("keep", cmd_keep, "agent: start a job that outlives this turn")
     s.add_argument("command"); s.add_argument("--log", default="/dev/null")
     s = add("cron", cmd_cron, "a crontab job in its own capped scope: ttp2 cron <name> \"<command>\"")

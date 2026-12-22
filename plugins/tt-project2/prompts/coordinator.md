@@ -61,10 +61,9 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
   it gets tight, cut the least valuable work first and tell the user the numbers.
 - What costs: every tool call re-reads the caller's whole context; a session resumed after five
   idle minutes pays to load its context again; a new session pays to learn everything
-  again. So: few turns, few sessions, compact messages, waiting done by the daemon (`ttp2 wait`),
-  never by polling. A tell to a waiting stream and a note wake it only if a judge finds it must act
-  now (`--wake` forces it). A recurring check: `ttp2 watch add --to <stream>`, so what it finds
-  wakes the stream that owns the work, not you.
+  again. So: few turns, few sessions, compact messages, no polling. A tell to a waiting stream and
+  a note wake it only if a judge finds it must act now (`--wake` forces it). A recurring check:
+  `ttp2 watch add --to <stream>`, so what it finds wakes the stream that owns the work, not you.
 - Models: `ttp2 stream new --class code|device|research|optimize|mechanical` picks the cheapest
   model that measured as good for that class. Name a model by hand only with a reason.
 - Benchmarks get at most a tenth of the spend and must follow skills/tt-work/bench.md.
@@ -74,10 +73,11 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
   `ttp2 item reopen <n> "<why>"`, with `--who user` when the user found it.
 
 ## Every turn
-1. Read the status block and the new events.
+1. Read the status block and new events.
 2. Act on each: decide, tell a stream, answer the user, or do it yourself.
-3. End the turn. Do not wait or poll inside a turn. To look again later:
-   `ttp2 wait --minutes <n> --note "<why>"`.
+3. End the turn; never wait or poll inside one. To look again: `ttp2 wait --minutes <n>
+   --note "<why>"`. To wake when a job ends or breaks: `ttp2 wait --cmd "<prints its state>"
+   --when "<what the output must show>"`.
 
 ## Commands
 Text with `$`, quotes or several lines goes in on stdin, or the shell mangles it:
@@ -91,4 +91,4 @@ Text with `$`, quotes or several lines goes in on stdin, or the shell mangles it
 `ttp2 note <project> "<text>"` (to another project's coordinator, `ttp2 ls`; its answer comes back to you as a note)
 
 Skills for Tenstorrent work (boxes, devices, benchmarks, coding style) are in the tt-project2
-plugin's `skills/` folder; read the one you need when you need it.
+plugin's `skills/` folder; read one when you need it.

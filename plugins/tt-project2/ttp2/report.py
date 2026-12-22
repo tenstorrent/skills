@@ -130,11 +130,23 @@ def full(name: str | None, days: float = 1) -> str:
         if ops["done"] + ops["done/user"]:
             out.append(f"- Accuracy ({n}): {ops['done'] + ops['done/user']} marked done, {ops['reopen'] + ops['reopen/user']} reopened, "
                        f"{ops['reopen/user']} of them by the user.")
-        if sc := [r for r in store.rows(store.pdir(n) / "screen.jsonl") if r["ts"] >= since]:
+        js = [r for r in store.rows(store.pdir(n) / "screen.jsonl") if r["ts"] >= since]
+        if sc := [r for r in js if r.get("use", "message") == "message"]:
             out.append(f"- Judge calls on messages ({n}): {len(sc)}, {sum(not r['wake'] for r in sc)} held for the next turn, "
                        f"{sum(r['wake'] for r in sc)} woke the receiver, {sum(bool(r.get('failed')) for r in sc)} of them because every judge "
                        f"failed, ${sum(r['usd'] for r in sc):.4f}, median {statistics.median(r['secs'] for r in sc):.1f} s.")
             out += [f"  - held, spot-check: [{store.clock(r['ts'])} to {r['to']}] {' '.join(r['text'].split())[:200]}" for r in sc if r.get("text")][-5:]
+        if wj := [r for r in js if r.get("use") == "wait"]:
+            said = collections.Counter(r["verdict"] for r in wj)
+            out.append(f"- Judge calls on waits ({n}): {len(wj)}: {said['met']} said it had happened, {said['broken']} that it broke, "
+                       f"{said['wait']} not yet (no model turn), {sum(bool(r.get('failed')) for r in wj)} got no answer, ${sum(r['usd'] for r in wj):.4f}.")
+        if wk := [r for r in js if r.get("use") == "woken"]:
+            back, jd = [r for r in wk if r["again"]], [r for r in wk if r.get("judged")]
+            out.append(f"- Wakes by a wait ({n}): {len(wk)} ({store.usd(sum(r['turn_usd'] for r in wk))}), {len(back)} went straight back to "
+                       f"waiting ({store.usd(sum(r['turn_usd'] for r in back))}); of {len(jd)} woken by a judged wait (--when), {sum(r['again'] for r in jd)} did.")
+        if ct := [r for r in js if r.get("use") == "turn"]:
+            idle = [r for r in ct if r["p"].get("acted", 1) < 0.3]
+            out.append(f"- Coordinator turns ({n}): {len(ct)} read by the judge, {len(idle)} did nothing ({store.usd(sum(r['turn_usd'] for r in idle))}).")
         if st := [r for r in led if r.get("project") == n and r.get("role") == "stream"]:
             paid = collections.Counter(r["who"] for r in st if r.get("engine") != "tt")
             out.append(f"- Hosted share of stream turns ({n}): {len(st) - sum(paid.values())} of {len(st)}"
@@ -143,6 +155,9 @@ def full(name: str | None, days: float = 1) -> str:
             out.append(f"- Model moves ({n}): {sum('move' in r for r in mv)}, {sum(bool(r.get('kept')) for r in mv)} kept "
                        f"the session, {sum(bool(r.get('fresh')) for r in mv)} had to start fresh after it.")
         if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if q["ts"] >= since]:
+            hm = {r.get("ask"): r["p"] for r in js if r.get("use") == "ask"}
             out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, "
-                       f"{sum(q['status'] == 'open' for q in asks)} open.")
+                       f"{sum(q['status'] == 'open' for q in asks)} open."
+                       + (" The judge's reading (a wrong choice hurts someone / only the user can answer): "
+                          + ", ".join(f"#{q['id']} {hm[q['id']]['harm']:.2f} / {hm[q['id']]['user']:.2f}" for q in asks if q["id"] in hm) + "." if hm else ""))
     return "\n".join(x for x in out if x)

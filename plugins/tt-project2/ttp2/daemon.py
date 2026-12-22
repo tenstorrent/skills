@@ -3,10 +3,10 @@
 """The loop that never ends: one model-free process per machine that collects turns, keeps clocks and starts turns (DESIGN.md)."""
 from __future__ import annotations
 
-import collections, contextlib, errno, fcntl, json, os, re, shlex, signal, subprocess, tempfile, time, traceback
+import collections, contextlib, errno, fcntl, json, os, re, shlex, signal, subprocess, tempfile, time, traceback, zlib
 from pathlib import Path
 
-from . import budget, bridge, engine, prwatch, relay, report, route, store
+from . import budget, bridge, engine, prwatch, relay, report, route, screen, store
 
 TICK_S = 2.0
 STATE_RE = re.compile(r"^\**STATE:\**\s*(working|waiting|done|blocked)\b[\s:.\-–—]*(.*)$", re.I | re.M)
@@ -280,6 +280,8 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
         if left and a["role"] == "stream":    # told with its next turn, not woken for it
             a["inbox"].append({"ts": store.now(), "from": "ttp2", "quiet": True, "text": f"Your last turn left {', '.join(left)} running: stopped "
                                "with it. A job that must outlive its turn: `ttp2 keep \"<command>\"`."})
+    if r["ok"] and meta["role"] == "coordinator":      # a record only: how many coordinator turns had nothing to do
+        screen.measure(name, "turn", who, r["result"], screen.ACTED, turn_usd=r["usd"])
 
 
 def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
@@ -292,6 +294,10 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
         return
     found = STATE_RE.findall(result)
     state, why = (found[-1][0].lower(), found[-1][1].strip()) if found else ("", "")
+    woke = [m for m in meta.get("messages", []) if not m.get("quiet")]
+    if woke and all(m.get("from") == "ttp2" and m["text"].startswith("Wait ") for m in woke):     # was the wait's wake needed?
+        screen.log(name, "woken", {}, to=who, turn_usd=r["usd"], again=state == "waiting", judged="(judge" in woke[0]["text"],
+                   by=woke[0]["text"].split(":")[0].split("(")[0].strip())
     same = bool(state) and (state, why) == (a.get("state"), a.get("state_text"))
     a.update(state=state, state_text=why, same_state=a.get("same_state", 0) + 1 if same else 0, dangling=a.get("dangling", 0) * (state == "waiting"),
              same_since=same and a.get("same_since") or store.now(), same_at=(a.get("same_at", []) if same else [])[-3:] + [store.now()])
@@ -490,18 +496,26 @@ def run_waits(name: str, cfg: dict) -> None:
             continue
         msg = None
         if store.now() >= w["deadline"]:
-            msg = (f"Wait over ({w['note']})." if not w.get("cmd")
-                   else f"Wait timed out: {w['note']}. The check never passed: {w['cmd']}") + late(w["deadline"])
+            msg = (f"Wait over ({w['note']})." if not w.get("cmd") else f"Wait timed out: {w['note']}. " + (
+                f"The output of `{w['cmd']}` never showed it (judge: not yet)" if w.get("when") else f"The check never passed: {w['cmd']}")
+                   ) + late(w["deadline"])
         elif w.get("cmd") and store.now() >= w.get("next", 0):
             got = job((name, who, "wait"), w["cmd"], a.get("cwd") or cfg["root"])
             if got is None:
                 continue
-            if got[0] == 0:
-                msg = f"Wait passed: {w['note']}.\nCheck output:\n{got[1].strip()[-800:]}"
+            out, seen = got[1].strip(), None
+            if w.get("when"):                 # the judge reads the output, and only when it changed
+                seen = f"{got[0]}:{zlib.crc32(out.encode())}"
+                verdict, why = ("wait", "") if seen == w.get("seen") else screen.met(name, who, w["when"], got[0], out)
             else:
+                verdict, why = ("met" if got[0] == 0 else "wait"), ""
+            if verdict == "wait":
                 with store.agent(name, who) as b:
                     if b.get("wait"):
-                        b["wait"]["next"] = store.now() + max(30, w.get("every", 60))
+                        b["wait"].update(next=store.now() + max(30, w.get("every", 60)) * (5 if seen and screen.slow() else 1), seen=seen)
+            else:
+                msg = (f"Wait passed: {w['note']}" if verdict == "met" else f"Wait broken: {w['note']}. Its check's output says it broke and will "
+                       "not finish by itself") + (f" ({why})" if why else "") + f".\nCheck output:\n{out[-800:]}"
         if msg:
             with store.agent(name, who) as b:
                 b["wait"] = None
