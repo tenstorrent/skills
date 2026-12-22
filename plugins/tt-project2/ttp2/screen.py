@@ -63,7 +63,7 @@ def hosted(text: str, question: str) -> tuple[bool, str] | None:
             break
         body = {"model": model, "max_tokens": 600, "temperature": 0, "reasoning_effort": "low",
                 "messages": [{"role": "system", "content": question + " Answer yes or no."}, {"role": "user", "content": text}]}
-        t1, (code, d) = time.time(), bridge.call_upstream(body, tt, left)
+        t1, (code, d) = time.time(), bridge.call_upstream(body, tt, min(left, 3))     # a slow one leaves time for the next
         if code == 429:                         # no room on it now: the next model
             continue
         said = re.search(r"\b(yes|no)\b", ((d.get("choices") or [{}])[0].get("message") or {}).get("content") or "", re.I) if code == 200 else None

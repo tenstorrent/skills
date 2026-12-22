@@ -837,6 +837,7 @@ def test_without_jev_the_judge_is_the_fastest_hosted_model_with_room(home, monke
     monkeypatch.setattr(screen, "time", type("T", (), {"time": staticmethod(lambda: clock[0])}))
 
     def call(body, tt, left):
+        assert left <= 3                                                       # one slow model cannot use up the judge's 6 s
         asked.append(m := body["model"])
         clock[0] += took.get(m, 0)
         return {"busy": (429, {}), "gone": (404, {"error": "no such model"})}.get(m, (200, {"choices": [{"message": {"content": "Yes."}}]}))
