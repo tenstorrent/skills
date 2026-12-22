@@ -829,6 +829,31 @@ def test_a_tell_that_need_not_wake_a_waiting_stream_waits_for_its_own_next_wake(
     assert [m["text"] for m in store.read_json(last)["messages"]] == ["f202 is back\nno hurry", "go on"]
 
 
+def test_without_jev_the_judge_is_the_fastest_hosted_model_with_room(home, monkeypatch):
+    cfg = {"tt": {"default": "slow", "models": dict.fromkeys(["slow", "fast", "busy", "gone", "kept"], {}), "reserved": {"kept": "theirs"}}}
+    clock, took, asked = [1000.0], {"slow": 2.0, "fast": 0.5}, []
+    monkeypatch.setattr(route, "load", lambda: cfg)
+    monkeypatch.setattr(bridge, "upstream_key", lambda tt: "k")
+    monkeypatch.setattr(screen, "time", type("T", (), {"time": staticmethod(lambda: clock[0])}))
+
+    def call(body, tt, left):
+        asked.append(m := body["model"])
+        clock[0] += took.get(m, 0)
+        return {"busy": (429, {}), "gone": (404, {"error": "no such model"})}.get(m, (200, {"choices": [{"message": {"content": "Yes."}}]}))
+    monkeypatch.setattr(bridge, "call_upstream", call)
+
+    def judge():
+        asked.clear()
+        return screen.hosted("results are in", "Act now?"), asked[:]
+    assert judge() == ((True, "slow"), ["slow"])                               # no times yet: the default goes first
+    assert judge() == ((True, "fast"), ["fast"])                               # a model with no time is measured next
+    assert judge() == ((True, "fast"), ["busy", "gone", "fast"])               # no room, then a failure, then the fastest
+    assert judge() == ((True, "fast"), ["busy", "fast"])                       # the failed one waits behind the others
+    assert store.read_json(store.home() / "judge-speed.json")["gone"][0] == 30 and "kept" not in asked
+    clock[0] += 7 * 3600                                                       # times are measured again after six hours
+    assert judge() == ((True, "slow"), ["slow"])
+
+
 def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     new_project(home)
     asked, HOSTED = [], screen.hosted

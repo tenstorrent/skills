@@ -5,7 +5,7 @@ typed-decision model) answers a yes/no question about a text with a probability,
 writes no text. Its uses here: must a message wake its receiver or can it go with the next turn (must_act); has what an
 agent waits for happened, or broken, judged from its status check's output (met); and two records that only measure
 (would a wrong answer to an ask hurt someone; did a coordinator's turn do anything). The judge is Jev when `ttp2
-secret` holds `jev`, else one short yes/no call per question to a free hosted model with room (never a reserved one),
+secret` holds `jev`, else one short yes/no call per question to our fastest free hosted model with room (never a reserved one),
 else none. A failing Jev rests a minute and hands over to the hosted judge. When every judge fails, the safe side is
 taken: a message wakes, a wait goes on to its time limit. A message from the user always wakes, unjudged. Cut-offs come
 from replays of our own messages and checks (DESIGN.md, the judge); the report shows how each use did, so the daily
@@ -51,27 +51,27 @@ def jev(key: str, state: str, qs: dict, timeout: float = 4) -> tuple[dict, float
 
 
 def hosted(text: str, question: str) -> tuple[bool, str] | None:
-    """(act now?, the model that said so); None: no TT Cloud key on this machine."""
+    """(act now?, the model that said so); None: no TT Cloud key on this machine. The fastest model first: each answer's
+    time is kept six hours in judge-speed.json (a failure counts as 30 s), and a model with no time yet is tried first."""
     cfg = route.load()
-    tt = cfg["tt"]
+    tt, path, t0, errs = cfg["tt"], store.home() / "judge-speed.json", time.time(), []
     if not bridge.upstream_key(tt):
         return None
-    t0 = time.time()
-    for model in dict.fromkeys([tt["default"], *tt["models"]]):
+    secs = {m: v[0] for m, v in (store.read_json(path, {}) or {}).items() if t0 - v[1] < 6 * 3600}
+    for model in sorted((m for m in dict.fromkeys([tt["default"], *tt["models"]]) if m not in route.reserved(cfg)), key=lambda m: secs.get(m, 0)):
         if (left := 6 - (time.time() - t0)) < 1:     # a few seconds at most, then the rules decide
             break
-        if model in route.reserved(cfg):
-            continue
         body = {"model": model, "max_tokens": 600, "temperature": 0, "reasoning_effort": "low",
                 "messages": [{"role": "system", "content": question + " Answer yes or no."}, {"role": "user", "content": text}]}
-        code, d = bridge.call_upstream(body, tt, left)
+        t1, (code, d) = time.time(), bridge.call_upstream(body, tt, left)
         if code == 429:                         # no room on it now: the next model
             continue
         said = re.search(r"\b(yes|no)\b", ((d.get("choices") or [{}])[0].get("message") or {}).get("content") or "", re.I) if code == 200 else None
-        if not said:
-            raise LookupError(f"{model} answered {code}: {str(d)[:120]}")
-        return said[1].lower() == "yes", model
-    raise LookupError("no hosted model with room")
+        store.write_json(path, (store.read_json(path, {}) or {}) | {model: [round(time.time() - t1, 2) if said else 30, round(time.time())]})
+        if said:
+            return said[1].lower() == "yes", model
+        errs.append(f"{model} answered {code}: {str(d)[:80]}")
+    raise LookupError("; ".join(errs) or "no hosted model with room")
 
 
 def judges() -> bool:
