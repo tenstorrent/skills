@@ -16,9 +16,9 @@ Once a day the daemon sends you the report for the last day and the last seven. 
 4. Check these numbers in the report.
    - Judge calls on messages: spot-check the held ones; one that needed action at once goes in a
      `HARNESS:` line.
-   - Wakes by a wait that went straight back to waiting: each paid for a look. Tell the streams
+   - Wakes by a wait that changed nothing: each paid for a look. Tell the streams
      that do it most to wait with `--when`, for the end they need, not each step.
-   - Judged waits that went back to waiting, or coordinator turns that did nothing, above one in
+   - Judged waits that changed nothing, or coordinator turns that did nothing, above one in
      five: a `HARNESS:` line with two examples, so the cut-offs get moved.
    - Hosted share of stream turns: name each stream doing mechanical work (polling, landing, repeat
      runs) on a paid model. If `ttp2 route mechanical` names a `tt` model, move each at its next idle

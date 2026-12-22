@@ -949,7 +949,7 @@ def test_a_judged_wait_reads_the_check_output_and_wakes_for_the_end_or_a_break_o
     out.write_text("step 4 of 9\n")
     run_cli("stream", "tell", "s", "again\n" + wait, "--wake", who="coordinator")
     spin(lambda: agent("s")["turns"] == 3 and agent("s")["status"] == "waiting")
-    check("step 4 of 9\nTraceback (most recent call last):\nMemoryError\nREPLY: STATE: waiting - the rerun\n")
+    check("step 4 of 9\nTraceback (most recent call last):\nMemoryError\nREPLY: STATE: waiting - the build\n")   # the same STATE as before
     spin(lambda: agent("s")["turns"] == 4)
     assert last().startswith("Wait broken: the build finished. Its check's output says it broke and will not finish by itself (judge jev).")
     # with the judge down nothing wakes it early, and the time limit still does
@@ -967,7 +967,7 @@ def test_a_judged_wait_reads_the_check_output_and_wakes_for_the_end_or_a_break_o
     assert screen.met("p", "s", "the build finished", 0, "step 4 of 9\nbuilder is not running") == ("broken", "judge jev")
     got = report.full("p")
     assert "Judge calls on waits (p): 5: 1 said it had happened, 2 that it broke, 2 not yet (no model turn), 1 got no answer, $0.0001." in got
-    assert "Wakes by a wait (p): 3 ($0.75), 1 went straight back to waiting ($0.25); of 3 woken by a judged wait (--when), 1 did." in got
+    assert "Wakes by a wait (p): 3 ($0.75), 1 of them changed nothing ($0.25); of 3 judged, 1 changed nothing." in got   # #76
 
 
 def test_stop_holds_for_a_running_stream(home):

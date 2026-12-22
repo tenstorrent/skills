@@ -316,11 +316,10 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
         return
     found = STATE_RE.findall(result)
     state, why = (found[-1][0].lower(), found[-1][1].strip()) if found else ("", "")
-    woke = [m for m in meta.get("messages", []) if not m.get("quiet")]
+    woke, same = [m for m in meta.get("messages", []) if not m.get("quiet")], bool(state) and (state, why) == (a.get("state"), a.get("state_text"))
     if woke and all(m.get("from") == "ttp2" and m["text"].startswith("Wait ") for m in woke):     # was the wait's wake needed?
-        screen.log(name, "woken", {}, to=who, turn_usd=r["usd"], again=state == "waiting", judged="(judge" in woke[0]["text"],
+        screen.log(name, "woken", {}, to=who, turn_usd=r["usd"], again=same, judged="(judge" in woke[0]["text"],   # again: changed nothing
                    by=woke[0]["text"].split(":")[0].split("(")[0].strip())
-    same = bool(state) and (state, why) == (a.get("state"), a.get("state_text"))
     a.update(state=state, state_text=why, same_state=a.get("same_state", 0) + 1 if same else 0, dangling=a.get("dangling", 0) * (state == "waiting"),
              same_since=same and a.get("same_since") or store.now(), same_at=(a.get("same_at", []) if same else [])[-3:] + [store.now()])
     tail = result[-1800:]

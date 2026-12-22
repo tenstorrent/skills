@@ -135,8 +135,8 @@ def full(name: str | None, days: float = 1) -> str:
                        f"{said['wait']} not yet (no model turn), {sum(bool(r.get('failed')) for r in wj)} got no answer, ${sum(r['usd'] for r in wj):.4f}.")
         if wk := [r for r in js if r.get("use") == "woken"]:
             back, jd = [r for r in wk if r["again"]], [r for r in wk if r.get("judged")]
-            out.append(f"- Wakes by a wait ({n}): {len(wk)} ({store.usd(sum(r['turn_usd'] for r in wk))}), {len(back)} went straight back to "
-                       f"waiting ({store.usd(sum(r['turn_usd'] for r in back))}); of {len(jd)} woken by a judged wait (--when), {sum(r['again'] for r in jd)} did.")
+            out.append(f"- Wakes by a wait ({n}): {len(wk)} ({store.usd(sum(r['turn_usd'] for r in wk))}), {len(back)} of them changed nothing "
+                       f"({store.usd(sum(r['turn_usd'] for r in back))}); of {len(jd)} judged, {sum(r['again'] for r in jd)} changed nothing.")
         if ct := [r for r in js if r.get("use") == "turn"]:
             idle = [r for r in ct if r["p"].get("acted", 1) < 0.3]
             rn = [r for r in ct if "ran" in r]           # its ttp2 commands, a fact to hold the judge's reading against
