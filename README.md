@@ -45,6 +45,7 @@ automatically for matching tasks; you can also ask your agent to make them expli
 | `tt-review-skills` | PR and diff review for TTNN, Metalium, LLK, models, serving, multi-chip, trace, precision, testing, and L1 changes |
 | `tt-autodebug` | AutoDebug and AutoTriage investigate code issues and hangs; AutoFix tests hypotheses and repairs the cause |
 | `tt-model-bringup` | Eleven stages from HF decoder through TTNN/vLLM benchmarking, with chunked-prefill guidance, required prefix caching and batched prefill with resume and burst checks, prefill/TTFT optimization, trace warmup/reuse and allocation validation, targeted path/serving checks, and fixed standard accuracy subsets plus 4K-input vLLM benchmarks at concurrency 1 and 32. Includes a standalone TTI release skill. Requires `tt-autodebug`. |
+| `tt-metal-qb2-model-bringup` | Unattended tt-metal bring-up of a Hugging Face LLM on a QB2 against a time budget, in your session or detached with a watcher: a Claude run that targets decode near the DRAM floor, accuracy against fp32, vLLM serving and card-matched evals (GPQA, SWE-bench, DeepSWE). See [`plugins/tt-metal-qb2-model-bringup/README.md`](plugins/tt-metal-qb2-model-bringup/README.md) |
 | `tt-debug-tools` | Drive the Tenstorrent debug tools and read their output: tt-triage, dprint, watcher, asserts, etc. See [`plugins/tt-debug-tools/README.md`](plugins/tt-debug-tools/README.md) |
 | `tt-buddy` | A coding agent with Tenstorrent operating principles: takes notes all the time, learns when needed, keeps the diff minimal. Device runs need [`tt-device-mcp`](https://github.com/tenstorrent/tt-device-mcp). See [`plugins/tt-buddy/README.md`](plugins/tt-buddy/README.md) |
 | `tt-serve-model` | Take a model from host discovery to a verified server on Tenstorrent hardware: discover the host (boards vs ASICs, `--tt-device` string, driver/firmware, hugepages, docker, device holders, reset verdict), retrieve the model (HF gating, tt-inference-server spec entry, image spec drift, GHCR tag/ancestry, tt-model-manager bundles, exact pull command), diagnose a launch (stage/hang/failure classification, mandatory docker flags, override safety, timing, displaced services) and verify the running server (health, correctness, mesh utilization, throughput/batching, reasoning-model checks). |
@@ -108,6 +109,7 @@ codex plugin add tt-debug-tools@tenstorrent-skills
 codex plugin add tt-buddy@tenstorrent-skills
 # tt-buddy ships session hooks: trust them in Codex with /hooks, then t.
 codex plugin add tt-serve-model@tenstorrent-skills
+codex plugin add tt-metal-qb2-model-bringup@tenstorrent-skills
 # Model bring-up also requires tt-autodebug:
 codex plugin add tt-model-bringup@tenstorrent-skills
 ```
@@ -131,6 +133,7 @@ Choose any optional plugins you want:
 /plugin install tt-debug-tools@tenstorrent-skills
 /plugin install tt-buddy@tenstorrent-skills
 /plugin install tt-serve-model@tenstorrent-skills
+/plugin install tt-metal-qb2-model-bringup@tenstorrent-skills
 ```
 
 For model bring-up, install `tt-autodebug` above and then:
