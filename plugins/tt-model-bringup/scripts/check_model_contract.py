@@ -440,6 +440,7 @@ def validate_weight_identity(data: dict[str, Any], repo: pathlib.Path) -> pathli
     except ValueError as exc:
         raise ContractError(f"weight digest manifest is outside repository: {manifest_path}") from exc
     try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise ContractError(f"weight digest manifest does not exist: {manifest_path}") from exc
     except json.JSONDecodeError as exc:
@@ -502,7 +503,7 @@ def hybrid_prompt_plan(data: dict[str, Any]) -> list[str]:
     if category not in HYBRID_CATEGORIES:
         raise ContractError("hybrid multigoal requires model.category=multimodal or vla")
     execution = data["execution"]
-if execution["profile"] != "functional" or execution["topology"] != "single-chip":
+    if execution["profile"] != "functional" or execution["topology"] != "single-chip":
         raise ContractError("hybrid multigoal currently supports functional single-chip bring-up only")
     prompts = [
         "model_bringup_cv/01-reference-contract.txt",
