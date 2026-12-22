@@ -1318,11 +1318,55 @@ def test_times_are_in_the_users_zone_and_small_money_keeps_its_cents():
     assert store.usd(0.27) == "$0.27" and store.usd(57) == "$57" and store.usd(0) == "$0"
 
 
-def test_linkify():
-    links = {"DIIM": "https://t.atlassian.net/browse/DIIM-{n}", "PR": "https://github.com/o/r/pull/{n}"}
-    out = cli.linkify("see DIIM-957 and PR 67606, not GLM-5 or [DIIM-1](x)", links)
-    assert "[DIIM-957](https://t.atlassian.net/browse/DIIM-957)" in out and "[PR 67606](https://github.com/o/r/pull/67606)" in out
-    assert "GLM-5 " in out and out.count("DIIM-1]") == 1
+QUAD_REPLY = ("blocked there with the DIIM-1446 reason. Quad's exabox stream only watched for that release, so it missed the repair.\n"
+              "What I did:\nI posted on DIIM-1446 asking DC to release the node "
+              "([comment](https://tenstorrent.atlassian.net/browse/DIIM-1446?focusedCommentId=782742)).")
+
+
+def test_every_reference_an_agent_puts_in_chat_is_a_link_or_the_post_is_refused(home):
+    new_project(home)
+    root = home / "root"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    sha = subprocess.run(["git", "-C", str(root), "rev-parse", "--short=9", "HEAD"], capture_output=True, text=True).stdout.strip()
+    jira = "https://tenstorrent.atlassian.net/browse/DIIM-1446"
+    assert run_cli("say", QUAD_REPLY, who="s").returncode == 0
+    out = chat_texts()[-1]
+    assert out.count(f"[DIIM-1446]({jira})") == 2 and f"([comment]({jira}?focusedCommentId=782742))" in out   # the link it had is kept
+    r = run_cli("say", f"Landed {sha} (PR 4); GLM-5.3, UTF-8, `SYS-1` and ask #2 stay as they are.", who="s")
+    assert r.returncode != 0 and "no link for " + sha + ", PR 4" in r.stderr                  # no GitHub repo known: refused, never guessed
+    subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "git@github.com:o/r.git"], check=True)
+    assert run_cli("say", f"Landed {sha} (PR 4); GLM-5.3, UTF-8, `SYS-1` and ask #2 stay as they are.", who="s").returncode == 0
+    assert chat_texts()[-1] == (f"Landed [{sha}](https://github.com/o/r/commit/{sha}) (PR [4](https://github.com/o/r/pull/4)); "
+                                "GLM-5.3, UTF-8, `SYS-1` and ask #2 stay as they are.")
+    r = run_cli("ask", "Retire deadbeef12 (not a commit here)?", "--default", "yes", "--harm", who="s")
+    assert r.returncode != 0 and "no link for deadbeef12" in r.stderr and "backticks" in r.stderr
+    ok = ("Issue 1: the cache. I pull 2 boxes; Q4-2026, DDR5-6400, branch DIIM-1446-fix.\n```\n3f2a1b9 fix DIIM-5\n```\n"
+          "POST to https://github.com/o/t/pull/9: rebased on a1b2c3d4 for SYS-3")
+    assert run_cli("say", ok, who="s").returncode == 0 and chat_texts()[-1] == ok                 # no reference here; a draft stays as written
+    cfg = store.project("p")
+    cfg["links"] = {"GLM": "https://example.com/GLM-{n}", "DIIM": ""}                        # the project's own map wins
+    store.write_json(store.pdir("p") / "project.json", cfg)
+    assert run_cli("say", "GLM-7 and DIIM-1", who="s").returncode == 0 and chat_texts()[-1] == "[GLM-7](https://example.com/GLM-7) and DIIM-1"
+
+
+def test_the_chat_sessions_stop_hook_sends_a_reply_with_bare_references_back_once(tmp_path):
+    def stop(reply, active=False, listens=True):
+        rows = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": "ttp2 listen q" if listens else "ls"}}]}},
+                {"type": "user", "message": {"content": [{"type": "tool_result", "content": "see `ttp2 listen q`"}]}},
+                {"type": "user", "message": {"content": "what happened?"}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}]
+        (tmp_path / "t.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows) + '{"type": "assist')   # a line still being written
+        env = {k: v for k, v in os.environ.items() if k != "TTP2_WHO"}
+        r = subprocess.run([sys.executable, str(LIB / "hooks" / "check_links.py")], capture_output=True, text=True, env=env,
+                           input=json.dumps({"transcript_path": str(tmp_path / "t.jsonl"), "stop_hook_active": active}))
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)["reason"] if r.stdout.strip() else None
+    assert stop(QUAD_REPLY).startswith("add links to: DIIM-1446. ")                        # both bare mentions; the linked comment passes
+    assert stop("Fixed in PR #12, see ~/x/notes.md and plugins/a/b.py.").startswith("add links to: PR #12, ~/x/notes.md, plugins/a/b.py. ")
+    assert stop("[DIIM-1446](https://x/DIIM-1446), item #68, `a/b.py`, and/or 30 tokens/s, /tt-ponytail-review.\n```\npytest t/x.py\n```") is None
+    assert stop(QUAD_REPLY, active=True) is None and stop(QUAD_REPLY, listens=False) is None    # once only; only chat sessions
+    assert json.loads((LIB / "hooks" / "hooks.json").read_text())["hooks"]["Stop"][0]["hooks"][0]["command"].endswith('hooks/check_links.py"')
 
 
 def test_bridge_translation_roundtrip():
@@ -1705,5 +1749,6 @@ def test_a_word_to_the_user_about_a_decision_carries_its_ask_whole_or_is_refused
     assert len(chat_texts()) == n
     assert run_cli("say", f"Still open, ask #1: {q}\nMy recommendation: {d}", who="s").returncode == 0
     assert run_cli("say", "f201 rolled; ask #7 was answered yesterday.", who="coordinator").returncode == 0   # news, no open ask
-    assert run_cli("say", "PR 4 is waiting for your review.\nPOST to https://x/y: Should we bump it? [Authored by AI]", who="s").returncode == 0
+    r = run_cli("say", "[PR 4](https://x/4) is waiting for your review.\nPOST to https://x/y: Should we bump it? [Authored by AI]", who="s")
+    assert r.returncode == 0
     assert len(chat_texts()) == n + 3

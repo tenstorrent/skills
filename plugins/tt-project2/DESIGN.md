@@ -85,6 +85,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | GitHub | `bin/gh`, `ttp2/ghshim.py`, `ttp2/relay.py` | Adds "[Authored by AI]" to every post. On a machine with no GitHub login, calls are queued and run by the user's workstation, which pulls them |
 | Holds | `bin/ssh`, `bin/scp`, `bin/rsync`, `ttp2/hold.py` | `ttp2 hold add <names> --why ...` keeps every project off a lent or reserved machine: the three commands refuse a held name. Who placed a hold lifts it (the user's, only the user; a loan, also its borrower) |
 | CLI | `ttp2/cli.py` | The user's chat and the agents use the same commands |
+| Links | `ttp2/links.py`, `hooks/check_links.py` | Every reference in chat is a link. An agent's `say` and `ask` get links for bare Jira keys (tenstorrent.atlassian.net unless the project's `links` map says otherwise), PR/issue numbers and commits of the project root's GitHub repo; a reference it cannot link refuses the post. The user's chat sessions get the same check, plus bare file paths, as a Stop hook that sends the reply back once |
 | Prompts | `prompts/` | Coordinator, stream, the two daily reviews, charter template |
 | Skills | `skills/` | The chat side, Tenstorrent boxes and devices, benchmarks, coding style |
 

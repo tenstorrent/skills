@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse, fcntl, getpass, json, os, pwd, re, shlex, shutil, subprocess, sys, time
 
-from . import budget, daemon, engine, hold, relay, report, route, screen, store
+from . import budget, daemon, engine, hold, links, relay, report, route, screen, store
 
 WHO = os.environ.get("TTP2_WHO", "")          # set inside a turn: "coordinator" or a stream's name
 ENV_PROJECT = os.environ.get("TTP2_PROJECT", "")
@@ -30,15 +30,6 @@ def text_arg(words: list[str]) -> str:
         text = sys.stdin.read().strip()
     if not text:
         die("empty message")
-    return text
-
-
-def linkify(text: str, links: dict) -> str:
-    """Turn bare ticket keys and PR numbers into links, from the project's `links` map."""
-    for key, url in (links or {}).items():
-        pat = r"(?<![\[\w/])PR #?(\d+)\b(?!\]|\w)" if key == "PR" else rf"(?<![\[\w/-]){re.escape(key)}-(\d+)\b(?!\])"
-        label = "PR " if key == "PR" else f"{key}-"
-        text = re.sub(pat, lambda m: f"[{label}{m.group(1)}]({url.format(n=m.group(1))})", text)
     return text
 
 
@@ -117,7 +108,9 @@ def cmd_say(a):
     cfg = store.project(name)
     text = text_arg(words)
     if WHO:                                             # an agent speaks to the user
-        text, opens = linkify(text, cfg.get("links")), daemon.open_asks(name)        # a decision put to the user carries its whole ask
+        head, sep, draft = text.partition("POST to ")
+        (head,), opens = links.for_chat(cfg, head), daemon.open_asks(name)   # a draft for other people stays as written
+        text = head + sep + draft                       # a decision put to the user carries its whole ask
         flat = lambda s: " ".join(re.sub(r"(?m)^> ?", "", s).split()).lower()
         m, said = ASKY.search(text.split("POST to ")[0]), flat(text.split("POST to ")[0])     # a draft for other people is theirs
         nums = {int(n) for span in re.findall(r"asks? #?\d+(?:(?:\s*,\s*|\s+(?:and|or)\s+)#?\d+)*", said) for n in re.findall(r"\d+", span)}
@@ -167,7 +160,7 @@ def cmd_ask(a):
         die("ask is for agents. To talk to a project: ttp2 say <project> \"...\"")
     name = resolve(None)
     cfg = store.project(name)
-    text, default = linkify(text_arg(a.words), cfg.get("links")), linkify(a.default, cfg.get("links"))
+    text, default = text_arg(a.words), a.default
     if not (a.harm or a.gate):       # the user decides only what could hurt people, or what they kept for themselves
         if WHO == "coordinator":
             die("not asked: nothing here can hurt people and the user set no gate on it (--gate \"<their words>\"), so decide yourself, "
@@ -176,6 +169,7 @@ def cmd_ask(a):
                        f"{text}\nIts recommendation: {default}\nDecide and tell it: ttp2 stream tell {WHO} \"...\"", sender=WHO)
         print("sent to the coordinator to decide; go on with other work, its answer comes as a message")
         return
+    text, default = links.for_chat(cfg, text, default)
     with store.locked(daemon.asks_path(name)):
         asks = store.read_json(daemon.asks_path(name), []) or []
         q = {"id": max([x["id"] for x in asks], default=0) + 1, "ts": store.now(), "who": WHO, "text": text,
