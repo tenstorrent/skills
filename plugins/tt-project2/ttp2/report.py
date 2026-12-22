@@ -114,11 +114,11 @@ def full(name: str | None, days: float = 1) -> str:
     else:
         out.append(f"- Delivered: nothing in this window for {store.usd(total)}. If work was done, it was not recorded " "(ttp2 item done) or not finished.")
     streams = [r for r in led if r.get("role") == "stream"]      # what a model costs per item its streams deliver
-    last = {(r.get("project"), r["who"]): model(r) for r in streams}
-    got = collections.Counter(last.get((n, it.get("by"))) or last.get((n, it["who"]), "not by a stream") for n, it in delivered)
+    got = collections.Counter(next((model(r) for w in (it.get("by"), it["who"]) for r in reversed(streams) if (r.get("project"), r["who"]) == (n, w)
+                                    and r["ts"] - (r.get("secs") or 0) <= it["done"] + 5), "not by a stream") for n, it in delivered)   # its last turn begun by then
     spend = {k: sum(r.get("usd") or 0 for r in streams if model(r) == k) for k in {*map(model, streams), *got}}
     if spend:
-        out.append("- Per delivered item, by the model of its stream (the one that marked it done, else its owner; " "their spend / items): "
+        out.append("- Per delivered item, by the model of its stream (its turn that marked it done, else its owner's last; " "their spend / items): "
                    + "; ".join(f"{k} {store.usd(v)} / {got[k]}" + (f" = {store.usd(v / got[k])} each" if got[k] and v else "")
                                for k, v in sorted(spend.items(), key=lambda x: -x[1])))
     stale = [(n, it) for n, it in opened if now - it["added"] > 3 * 86400]

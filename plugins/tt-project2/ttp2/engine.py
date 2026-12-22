@@ -10,6 +10,7 @@ from pathlib import Path
 from . import store
 
 NO_SESSION = ("No conversation found", "no rollout found", "session not found", "No session found")
+ACCOUNT = ("spend limit", "usage limit", "hit your limit", "credit balance is too low")   # Claude's answers when the whole account is out
 
 
 def hand_over(a: dict, spec: dict, why: str = "") -> None:
@@ -121,4 +122,5 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
     if not r["ok"] and not r["error"]:
         r["error"] = f"exit {exit_code}: {(err_text or out_text or '').strip()[-600:] or 'no output'}"
     r["no_session"] = any(s.lower() in (r["error"] + err_text).lower() for s in NO_SESSION)
+    r["account"] = engine == "claude" and not r["ok"] and not r["limit"] and any(s in r["error"].lower() for s in ACCOUNT)
     return r

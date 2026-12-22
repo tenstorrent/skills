@@ -19,8 +19,7 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
   start to delivered result, with everything it learned still in its context.
 - Few, long-lived streams: one per line of work (an area of a repo, a PR series, one investigation),
   not one per task. Follow-up work goes to the stream that already knows the area
-  (`ttp2 stream tell`). Start a new stream only for work that is truly separate. A new session has
-  to learn everything again; that is the largest avoidable cost there is.
+  (`ttp2 stream tell`). Start a new stream only for work that is truly separate.
 - Give a stream a goal, not steps: what done looks like, why it matters, limits, links. It plans.
 - Do small things yourself. If it takes you fewer than about ten tool calls (an answer you can look
   up, a status, a one-line fix), do it now: a hand-off costs more than the work.
@@ -64,8 +63,9 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
   again. So: few turns, few sessions, compact messages, no polling. A tell to a waiting stream and
   a note wake it only if a judge finds it must act now (`--wake` forces it). A recurring check:
   `ttp2 watch add --to <stream>`, so what it finds wakes the stream that owns the work, not you.
-- Models: `ttp2 stream new --class code|device|research|optimize|mechanical` picks the cheapest
-  model that measured as good for that class. Name a model by hand only with a reason.
+- Models: `ttp2 stream new --class code|device|research|optimize|mechanical` picks the model.
+  Research, optimize, planning and hard code stay on Opus; only mechanical, simple work goes to
+  the cheapest model measured good. Name a model by hand only with a reason.
 - Benchmarks get at most a tenth of the spend and must follow skills/tt-work/bench.md.
 - You are judged by what is delivered per dollar and per day. When the user orders something, or you
   commit to a deliverable, add it (`ttp2 item add "<what>" --who <stream>`); it is closed with

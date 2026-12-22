@@ -47,7 +47,9 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    stream on Fable without the user's order (`--ordered`). Every change is written to chat.
 5. **Quality without stages.** A stream runs only the tests that cover its change, the wider suite
    once before human review, and exactly one review just before the PR is reported ready. The PR stays draft: only the user takes it out of draft, asks for reviewers or merges (the gh shim refuses those from agents).
-6. **Measured routing.** A class of work goes to the cheapest model whose pass rate on a valid
+6. **Measured routing.** Hard work (research, optimize, planning, hard code: every class but those in
+   `routed`, by default only `mechanical`) stays on its class default, Opus (user, 12-22). A routed
+   class of work goes to the cheapest model whose pass rate on a valid
    benchmark is within `margin` of the best, the fastest among equals; with no valid row, the class
    default, so an unmeasured model never gets work by accident. A row counts only with at least
    `min_n` cases known to be solvable: the model whose own past work produced them (the origin)

@@ -127,8 +127,8 @@ def sse_events(message: dict):
 
 
 def room(model: str) -> bool:
-    """Can TT Cloud take a call for this model now? No once TRIES one-word calls, WAIT s apart, were all answered 429 (kept 10 minutes,
-    till one answers), or once the bridge saw TRIES refusals in a row. Other failures: the turn finds out."""
+    """Can TT Cloud take a call for this model now? No once TRIES one-word calls, WAIT s apart, were all answered 429, or one 404 (the model
+    is no longer served; 12-22 Kimi-K3.1-Pro), kept 10 minutes, or once the bridge saw either on a turn's call. Other failures: the turn finds out."""
     if store.now() < limited.get(model, 0):
         return False
     p = store.home() / "room.json"
@@ -136,7 +136,7 @@ def room(model: str) -> bool:
     n = seen.get("refused", 0 if seen.get("ok", True) else TRIES)
     if store.now() - seen.get("ts", 0) > (WAIT if 0 < n < TRIES else 600):
         ask = {"model": model, "messages": [{"role": "user", "content": "Answer with one word: ok"}], "max_tokens": 16}
-        n = min(n + 1, TRIES) if call_upstream(ask, route.load()["tt"], 10)[0] == 429 else 0
+        n = TRIES if (code := call_upstream(ask, route.load()["tt"], 10)[0]) == 404 else min(n + 1, TRIES) if code == 429 else 0
         seen = {"ts": store.now(), "ok": n < TRIES, "refused": n}
         with store.locked(p):
             store.write_json(p, {**(store.read_json(p, {}) or {}), model: seen})
@@ -188,7 +188,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         tt = route.load()["tt"]
         body = to_openai(req, tt)
         if store.now() < limited.get(body["model"], 0):     # not retryable: the turn ends and waits for the hour
-            return self._error(400, "invalid_request_error", f"{body['model']} was refused by TT Cloud {TRIES} times in a row; no calls until "
+            return self._error(400, "invalid_request_error", f"{body['model']} is full or not served on TT Cloud; no calls until "
                                f"{store.clock(limited[body['model']])}; ttp2 starts the turn again then")
         slot = _slots.setdefault(body["model"], threading.BoundedSemaphore(int(tt.get("max_inflight", 7))))
         box: dict = {}
@@ -212,7 +212,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if stream and t.is_alive():
                     self._send("ping", {"type": "ping"})
             status, resp = box.get("status", 599), box.get("resp", {"error": "no answer"})
-            if status == 429:
+            if status in (404, 429):           # full for the hour, or not served: streams move on to the next model
                 limited[body["model"]] = (store.now() // 3600 + 1) * 3600
             if status != 200:
                 kind = "rate_limit_error" if status == 429 else "overloaded_error" if status >= 500 else "api_error"

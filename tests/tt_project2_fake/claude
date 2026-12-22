@@ -4,6 +4,7 @@
   REPLY: <text to the end> the turn's final message
   COST: <usd>   SLEEP: <seconds>   FAIL_TURN   (exit 1 with no result)   HIT_LIMIT (stopped at its spend limit)
 A file $TTP2_HOME/fake-reply is the reply of every turn that has no REPLY.
+A file $TTP2_HOME/fake-error is the API error every Claude turn answers (not a hosted one: those go through the bridge).
 A --resume of a session it never saw fails the way the real CLI does, and like the real CLI it prints
 what the whole session has cost so far, not what this call cost."""
 import json
@@ -33,6 +34,11 @@ if os.path.exists(f):
     total += sum(json.loads(line).get("cost", 0) for line in open(f))
 with open(f, "a") as fh:
     fh.write(json.dumps({"argv": args, "prompt": prompt, "cost": cost}) + "\n")
+err = os.path.join(os.environ["TTP2_HOME"], "fake-error")
+if os.path.exists(err) and "127.0.0.1" not in os.environ.get("ANTHROPIC_BASE_URL", ""):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": open(err).read().strip(),
+                      "session_id": sid, "total_cost_usd": total, "usage": {}}))
+    sys.exit(1)
 if "HIT_LIMIT" in prompt:                 # the CLI's own answer when --max-budget-usd runs out
     print(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "result": "",
                       "session_id": sid, "total_cost_usd": total, "usage": {}}))

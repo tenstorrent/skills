@@ -13,6 +13,7 @@ DEFAULT = {"roles": {"coordinator": {"engine": "claude", "model": "fable", "effo
         "research": {"engine": "claude", "model": "opus", "effort": "high"}, "optimize": {"engine": "claude", "model": "opus", "effort": "xhigh"},
         "mechanical": {"engine": "claude", "model": "sonnet", "effort": "medium"}}, # cheapest first; "tt" models cost us nothing per token
     "cost_rank": ["tt", "codex", "claude:haiku", "claude:sonnet", "claude:opus", "claude:fable"],
+    "routed": ["mechanical"],     # the only classes a benchmark moves off their default (user 12-22: hard work stays on Opus)
     "margin": 0.10, "min_n": 10, "origin_min": 0.80, "reference_min": 0.95,
     # Tokens at which Claude Code compacts a Claude session (at least 100000; 0: the CLI's own rule, which
     # can be 1M). Every call re-reads the whole context, so cost per call grows with this number.
@@ -67,6 +68,8 @@ def pick(klass: str, skip=frozenset()) -> tuple[dict, str]:
     """The model for a class of work and the reason, in words. A hosted model with no room on TT Cloud now is passed over."""
     from . import bridge                  # bridge imports route
     cfg = load()
+    if klass not in cfg["routed"]:
+        return dict(cfg["classes"].get(klass) or cfg["classes"]["code"]), f"class default ('{klass}' is hard work: only {', '.join(cfg['routed'])} is routed)"
     rows = [r for r in cfg["bench"].get(klass, []) if r.get("valid") and r["n"] >= cfg["min_n"] and r["model"] not in {*reserved(cfg), *skip}]
     out = sorted({too_easy(cfg, klass, r) for r in rows} - {""})
     rows, note = [r for r in rows if not too_easy(cfg, klass, r)], "".join(f"; left out: {w}" for w in out)

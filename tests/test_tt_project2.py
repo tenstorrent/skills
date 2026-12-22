@@ -431,6 +431,30 @@ def test_cap_reached_holds_work_and_says_so_once(home):
     assert agent("paid")["turns"] == 0 and agent("coordinator")["turns"] == 0
 
 
+def test_claude_account_limit_holds_claude_turns_counts_no_failure_and_says_so_once_each_way(home, monkeypatch):
+    new_project(home)
+    err, lim = store.home() / "fake-error", store.home() / daemon.LIMIT
+    err.write_text("You've hit your org's monthly spend limit · run /usage-credits to ask your admin for a higher limit")   # 12-22, #75
+    run_cli("stream", "new", "a", "goal A", who="coordinator")
+    run_cli("stream", "tell", "a", "note B", who="coordinator")
+    spin(lambda: agent("a")["turns"] == 1 and agent("a")["status"] == "idle")
+    a = agent("a")
+    assert lim.exists() and not a.get("fails") and any("note B" in m["text"] for m in a["inbox"])     # no failure; read again later
+    run_cli("stream", "new", "h", "goal H", "--engine", "tt", "--model", "zai-org/GLM-5.3", who="coordinator")
+    spin(lambda: agent("h")["turns"] == 1)                                # hosted work goes on
+    for _ in range(3):
+        daemon.step("p")
+    assert agent("a")["turns"] == 1 and "account limit" in agent("a")["held"]          # Claude turns wait for the probe
+    err.unlink()
+    store.write_json(lim, store.read_json(lim) | {"probe": 0})            # 15 min later: one Claude turn tries
+    spin(lambda: not lim.exists())
+    said = chat_texts()
+    assert sum("wait since" in t for t in said) == 1 and sum("run again since" in t and "spend limit" in t for t in said) == 1, said
+    store.write_json(lim, {"since": 1, "probe": store.now() + 900, "error": "spend limit"})
+    monkeypatch.setattr(daemon, "machine_turns", lambda: [{"engine": "claude", "started": store.now() - 200}])
+    assert daemon.claude_hold({"engine": "claude"}) == "" and not lim.exists()     # a probe running 2 min lifts it before it ends
+
+
 def test_failed_turn_is_retried_and_lost_session_restarts(home):
     new_project(home)
     run_cli("stream", "new", "s", "the goal text", who="coordinator")
@@ -1130,6 +1154,7 @@ def test_engine_argv():
 
 
 def test_route_needs_a_valid_benchmark():
+    store.write_json(route.path(), {"routed": ["code"]})
     assert route.pick("code")[0]["model"] == "opus"
     row = {"engine": "tt", "model": "zai-org/GLM-5.3", "effort": "max", "pass": 11, "n": 12, "set": "replay-a",
            "origin": "claude:opus"}
@@ -1143,6 +1168,10 @@ def test_route_needs_a_valid_benchmark():
                           "set": "replay-a", "origin": "claude:opus"})
     spec, why = route.pick("code")
     assert spec == {"engine": "tt", "model": "zai-org/GLM-5.3", "effort": "max"}, why   # within 10%: cheapest wins
+    store.write_json(route.path(), {**store.read_json(route.path()), "routed": route.DEFAULT["routed"]})
+    spec, why = route.pick("code")              # user 12-22: hard work (code, research, optimize, device) stays on Opus, measured or not
+    assert spec["model"] == "opus" and "hard work" in why and route.pick("mechanical")[0]["model"] == "sonnet", why
+    store.write_json(route.path(), {**store.read_json(route.path()), "routed": ["code"]})
     route.record("code", {**row, "pass": 7})
     assert route.pick("code")[0]["model"] == "opus"                 # 58% is not within 10% of 100%
     r, why = route.record("device", {"engine": "tt", "model": "m", "pass": 50, "n": 60, "set": "public", "origin": "none"})
@@ -1153,6 +1182,7 @@ def test_route_leaves_out_sets_easier_than_the_class_and_breaks_ties_on_speed(ho
     def row(model, p=12, engine="tt", **kw):
         return {"engine": engine, "model": model, "effort": "", "pass": p, "n": 12, "set": "replay",
                 "origin": "claude:sonnet", **kw}
+    store.write_json(route.path(), {"routed": ["code", "mechanical"]})
     for klass in ("code", "mechanical"):
         for r in (row("sonnet", engine="claude"), row("zai-org/GLM-5.3", secs=540), row("old-row"),
                   row("moonshotai/Kimi-K3.1-Pro", secs=180)):
@@ -1188,6 +1218,9 @@ def test_reserved_hosted_models_are_never_used_and_set_aside_rows_stay_out(home)
     run_cli("stream", "new", "s", "g", "--engine", "claude", "--model", "opus", who="coordinator")
     assert run_cli("stream", "set", "s", "--engine", "tt", "--model", "x/res", who="coordinator").returncode
     assert agent("s")["model"] == "opus"
+    r = run_cli("stream", "set", "s", "--model", "sonnet", "--effort", "high", who="coordinator")      # was a KeyError 'engine'
+    assert r.returncode == 0 and (agent("s")["engine"], agent("s")["model"], agent("s")["effort"]) == ("claude", "sonnet", "high"), r.stderr
+    assert agent("s")["inbox"][0]["from"] == "ttp2"                     # handed over, told so
     with pytest.raises(SystemExit):
         route.model_cfg("tt", "x/res")                               # the bench runner's way to a model
     assert "reserved" in daemon.tt_hold({}, {"engine": "tt", "model": "x/res"})     # a stream already on it does not start
@@ -1205,7 +1238,7 @@ def test_routing_skips_a_hosted_model_without_room_and_a_held_stream_moves_on(mo
             model = json.loads(self.rfile.read(int(self.headers["content-length"])))["model"]
             hits[model] += 1
             data = json.dumps({"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}], "usage": {}}).encode()
-            self.send_response(429 if model == "x/full" else 200)
+            self.send_response(404 if model == "x/gone" else 429 if model == "x/full" else 200)
             self.send_header("content-length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -1215,13 +1248,13 @@ def test_routing_skips_a_hosted_model_without_room_and_a_held_stream_moves_on(mo
     monkeypatch.setattr(bridge, "room", ROOM)
     monkeypatch.setattr(bridge, "WAIT", 0)
     rows = [{"engine": e, "model": m, "effort": "", "pass": 12, "n": 12, "set": "r", "origin": "claude:opus", "secs": s, "valid": True}
-            for e, m, s in (("claude", "opus", 100), ("tt", "x/full", 100), ("tt", "x/free", 200))]
-    store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}})
+            for e, m, s in (("claude", "opus", 100), ("tt", "x/gone", 50), ("tt", "x/full", 100), ("tt", "x/free", 200))]
+    store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}, "routed": ["code"]})
     assert [route.pick("code")[0]["model"] for _ in range(2)] == ["x/full"] * 2          # one or two refusals are not "no room"
     spec, why = route.pick("code")
     assert spec["model"] == "x/free" and "x/full" in why and "room" in why, why     # the faster one answered 429 three times: the next row
     route.pick("code")
-    assert hits == {"x/full": 3, "x/free": 1}                       # a probe's answer is kept a while
+    assert hits == {"x/gone": 1, "x/full": 3, "x/free": 1}          # one 404 (no longer served) is no room; a probe's answer is kept a while
     a = {"name": "s", "role": "stream", "class": "code", "engine": "tt", "model": "x/free", "session": "old", "started": True,
          "inbox": [], "last_result": "fixed the parser; next: the tests"}
     monkeypatch.setitem(bridge.limited, "x/free", store.now() + 600)          # its model hit the hourly quota mid-turn
@@ -1233,7 +1266,7 @@ def test_routing_skips_a_hosted_model_without_room_and_a_held_stream_moves_on(mo
     assert not any("Same session" in m["text"] for m in a["inbox"])
     assert [r.get("fresh") for r in store.rows(store.pdir("p") / "moves.jsonl")] == [True]
     rows[0]["model"] = "fable"
-    store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}})
+    store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}, "routed": ["code"]})
     assert daemon.tt_hold({}, b).startswith("held") and b["model"] == "x/free"     # never onto Fable without the user's order
 
 
@@ -1510,6 +1543,9 @@ def test_report_counts_deliveries(home):
     full = report.full("p", 1)
     assert "Delivered: 2 items, $2.00 per item" in full and "Cold starts (a session resumed more than an hour" in full
     assert "claude:fable:xhigh $4.00 / 2 = $2.00 each" in full                  # cost per item by the deliverer's model
+    budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "usd": 0, "ok": True, "ts": store.now() + 60, "secs": 10,
+                   "engine": "tt", "model": "x/free", "effort": ""})              # its model since: not the one that delivered
+    assert "claude:fable:xhigh $4.00 / 2 = $2.00 each" in report.full("p", 1)
     assert "delivered in 24 h for $4.00" in report.header("p", store.project("p"))
     assert run_cli("item", "reopen", "1", "-p", "p", who="coordinator").returncode != 0       # reopen says why
     run_cli("item", "reopen", "1", "the fix broke the build", "--who", "user", "-p", "p", who="coordinator")

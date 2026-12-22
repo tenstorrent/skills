@@ -32,8 +32,6 @@ def log(msg: str) -> None:
             f.write(f"{store.clock(fmt='%m-%d %H:%M:%S')} {msg}\n")
 
 
-# ---------------------------------------------------------------- turns
-
 def turn_dir(name: str):
     d = store.pdir(name) / "turns"
     d.mkdir(parents=True, exist_ok=True)
@@ -42,6 +40,7 @@ def turn_dir(name: str):
 
 _procs: dict = {}     # turn id -> Popen, for turns this daemon process started itself
 _down: dict = {}      # turn id -> the daemon's last beat before it was down, for turns found dead when it came back
+LIMIT = "claude_limit.json"     # Claude's account limit on this machine: since, next probe, the error
 _forks: dict = {"n": 0, "until": 0, "since": 0, "told": set()}     # turns that could not fork: machine-wide, so one backoff
 FULL_S, _full = 30, {}     # a turn at its task cap this long is a runaway: a moment there is only a failed fork, which the agent sees
 
@@ -84,7 +83,7 @@ def tt_hold(cfg: dict, a: dict) -> str:
     if why := route.reserved().get(model):
         why = f"its model is reserved ({why})"
     elif store.now() < until:
-        why = f"{model} was refused by TT Cloud (429), until {store.clock(until)}"
+        why = f"{model} was refused by TT Cloud (429 or 404), until {store.clock(until)}"
     elif not bridge.room(model):
         why = f"{model} has no room on TT Cloud now"
     if why and a.get("role") == "stream":         # a stream goes on with the next model of its class, not wait out the hour
@@ -99,10 +98,35 @@ def tt_hold(cfg: dict, a: dict) -> str:
     return f"held: {n} tt turns run on this machine, at most {cap}" if n >= cap else ""
 
 
+def claude_hold(a: dict) -> str:
+    """Claude's whole account is out (org spend limit): Claude turns on this machine wait and one tries every 15 min; hosted ones go on."""
+    if a.get("engine") == "claude" and (lim := store.read_json(p := store.home() / LIMIT)):
+        if any(m["engine"] == "claude" and store.now() - 120 > m["started"] > lim["since"] for m in machine_turns()):
+            account_limit({"ok": True}, lim)                          # the probe has run 2 min: the account answers again
+        elif store.now() < lim["probe"]:
+            return f"held: Claude's account limit since {store.clock(lim['since'])}; one Claude turn tries again at {store.clock(lim['probe'])}"
+        else:
+            store.write_json(p, lim | {"probe": store.now() + 900})   # this turn is the probe
+    return ""
+
+
+def account_limit(r: dict, lim: dict | None) -> None:
+    """Claude's account limit began or lifted: kept in one file, said once in every project's chat each way."""
+    p = store.home() / LIMIT
+    p.unlink(missing_ok=True) if r["ok"] else store.write_json(p, {"since": (lim or {}).get("since") or store.now(), "probe": store.now() + 900,
+                                                                  "error": r["error"][:300]})
+    if not lim:
+        budget._announce(f"Claude turns on {store.host()} wait since {store.clock()}: {r['error'][:200]}. Hosted-model turns go on; one Claude "
+                         "turn tries every 15 min, no failure is counted, and this chat hears when they run again.")
+    elif r["ok"]:
+        budget._announce(f"Claude turns on {store.host()} run again since {store.clock()}; they waited from {store.clock(lim['since'])} "
+                         f"({store.fmt_age(store.now() - lim['since'])}) for: {lim['error'][:200]}")
+
+
 def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: list, allow_usd: float) -> None:
     """Record the turn, take its messages, then start it: a turn that runs is always on record, a message taken only once its turn is."""
     with store.agent(name, who) as a:
-        held = a["held"] = tt_hold(cfg, a)    # `ttp2 stream ls` says why it waits
+        held = a["held"] = tt_hold(cfg, a) or claude_hold(a)    # `ttp2 stream ls` says why it waits
         kept = bool(a.get("moved_kept"))
     if held.startswith("moved"):
         log(f"{name}/{who}: {held}")
@@ -251,11 +275,12 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
         bill = {"session": sid, "total": same["total"], "est": round(same["est"] + r["usd"], 4)}
     else:
         r["usd"], bill = turn_cost(bill, sid, r["usd"])
-    by_hand = not r["ok"] and (d / f"{tid}.stop").exists()     # `ttp2 stream stop` ended it: no failure
-    # nor, for a stream, is TT Cloud's hourly quota running out under it: it starts again in the next hour
+    by_hand = not r["ok"] and (d / f"{tid}.stop").exists()     # `ttp2 stream stop` ended it, nor is TT Cloud's quota (a stream) a failure
     quota = not r["ok"] and meta["engine"] == "tt" and meta["role"] == "stream" and store.now() < bridge.held_until(meta.get("model"))
     if by_hand:
         r["error"] = "stopped by `ttp2 stream stop`"
+    if (lim := store.read_json(store.home() / LIMIT)) and r["ok"] and meta["engine"] == "claude" and meta["started"] > lim["since"] or r["account"]:
+        account_limit(r, lim)
     budget.record({"project": name, "who": who, "role": meta["role"], "kind": meta["kind"], "engine": meta["engine"],
                    "model": meta.get("model"), "effort": meta.get("effort"), "usd": r["usd"], "in": r["in"],
                    "out": r["out"], "cache_read": r["cache_read"], "cache_write": r["cache_write"],
@@ -271,8 +296,8 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     with store.agent(name, who) as a:
         stopped = a["status"] == "stopped"
         a.update(turn=None, last_end=store.now(), usd=round(a.get("usd", 0) + r["usd"], 4), turns=a.get("turns", 0) + 1, bill=bill)
-        if by_hand or quota:                  # nothing is counted against it; what it was told is read again
-            a["inbox"][:0] = [m for m in meta.get("messages", []) if not m.get("event")]
+        if by_hand or quota or r["account"]:  # nothing is counted against it; what it was told is read again
+            put_back(a, meta)
             a.update(status="idle", started=a.get("started") or bool(meta.get("first") and (r["usd"] > 0 or r["session"])))
         else:
             (after_ok if r["ok"] else after_limit if r["limit"] else after_fail)(name, cfg, a, r, meta)
@@ -369,13 +394,17 @@ def after_limit(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
         stopped(name, who, f"a turn reached its ${r['usd']:.0f} turn limit")
 
 
+def put_back(a: dict, meta: dict) -> None:
+    a["inbox"][:0] = [m for m in meta.get("messages", []) if not m.get("event")]   # re-read next turn
+    if a["role"] == "coordinator":
+        a["cursor"] = min([a.get("cursor", 0)] + [m["event"] - 1 for m in meta.get("messages", []) if m.get("event")])
+
+
 def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     who = a["name"]
     n = a["fails"] = a.get("fails", 0) + 1
     a["status"] = "idle"
-    a["inbox"][:0] = [m for m in meta.get("messages", []) if not m.get("event")]   # re-read next turn
-    if a["role"] == "coordinator":
-        a["cursor"] = min([a.get("cursor", 0)] + [m["event"] - 1 for m in meta.get("messages", []) if m.get("event")])
+    put_back(a, meta)
     a["not_before"] = store.now() + min(60 * 2 ** n, 1800)      # every retry waits, and waits longer each time
     if meta.get("first") and (r["usd"] > 0 or r["session"]):
         a["started"] = True               # the CLI made the session before it failed: the retry resumes it
@@ -407,8 +436,6 @@ def stopped(name: str, who: str, rule: str, more: str = "") -> None:
     store.chat(name, "ttp2", "notice", f"Stream {who} is stopped, the rest of the project goes on. Rule: {rule}. "
                f"A message to it lifts the stop: `ttp2 stream tell {who} \"...\"`.{more}")
 
-
-# ---------------------------------------------------------------- asks
 
 def asks_path(name: str):
     return store.pdir(name) / "asks.json"
@@ -460,8 +487,6 @@ def run_asks(name: str) -> None:
                 next(x for x in asks if x["id"] == q["id"])["posted"] = store.now()
                 store.write_json(asks_path(name), asks)
 
-
-# ---------------------------------------------------------------- waits and background checks
 
 _jobs: dict = {}      # (project, who, what) -> Popen of a model-free check
 
@@ -577,8 +602,6 @@ def run_watchers(name: str, cfg: dict) -> None:
             deliver(name, w["to"] if st in ("idle", "waiting", "running") else "coordinator", f"Watcher {wn}:\n- " + "\n- ".join(new[:20])
                     + (f"\n(and {len(new) - 20} more)" if len(new) > 20 else ""), sender=f"watch:{wn}")
 
-
-# ---------------------------------------------------------------- dispatch
 
 def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
     events = [e for e in store.rows(store.pdir(name) / "events.jsonl") if e["id"] > a.get("cursor", 0)]

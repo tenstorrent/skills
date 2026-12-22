@@ -33,8 +33,6 @@ def text_arg(words: list[str]) -> str:
     return text
 
 
-# ---------------------------------------------------------------- projects
-
 def cmd_new(a):
     name = a.name
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,40}", name):
@@ -99,8 +97,6 @@ def cmd_pause(a):
         store.write_json(store.pdir(name) / "project.json", cfg)
     print(f"{name}: {'paused: no new turns start; running ones finish' if cfg['paused'] else 'resumed'}")
 
-
-# ---------------------------------------------------------------- chat
 
 def cmd_say(a):
     words = list(a.words)
@@ -223,8 +219,6 @@ def cmd_chatlog(a):
         print(fmt_chat(r))
 
 
-# ---------------------------------------------------------------- streams
-
 def cmd_stream(a):
     if WHO and not a.ordered and "fable" in (a.model or a.op == "new" and not a.engine and route.pick(a.klass)[0]["model"] or "").lower():
         die("a stream runs on Fable only on the user's order: give it with --ordered \"<the user's words, chat #>\"")
@@ -239,11 +233,8 @@ def cmd_stream(a):
         if store.agent_path(name, a.name).exists():
             die(f"stream {a.name} exists: ttp2 stream tell {a.name} \"...\"")
         spec, why = route.pick(a.klass)
-        if a.engine or a.model:
-            spec = {"engine": a.engine or spec["engine"], "model": a.model or "", "effort": ""}
-        for k in ("engine", "model", "effort"):
-            if getattr(a, k):
-                spec[k], why = getattr(a, k), "set by hand"
+        if a.engine or a.model or a.effort:
+            spec, why = by_hand(a, spec), "set by hand"
         route.model_cfg(spec["engine"], spec["model"])          # refuses a reserved model
         cwd = os.path.abspath(os.path.expanduser(a.cwd)) if a.cwd else cfg["root"]
         if a.worktree:
@@ -280,11 +271,17 @@ def cmd_stream(a):
         print(f"{a.name}: {a.op} done")
     elif a.op == "set":
         with store.agent(name, a.name) as ag:
-            route.model_cfg(a.engine or ag["engine"], a.model or ag.get("model"))
-            ag.update({k: getattr(a, k) for k in ("engine", "model", "effort", "ordered", "kind") if getattr(a, k)})
-            if a.engine or a.model:
-                engine.hand_over(ag, {})
+            spec = by_hand(a, {k: ag.get(k) for k in ("engine", "model", "effort")})
+            route.model_cfg(spec["engine"], spec["model"])
+            ag.update({k: getattr(a, k) for k in ("ordered", "kind") if getattr(a, k)})
+            engine.hand_over(ag, spec) if a.engine or a.model else ag.update(spec)
         print(f"{a.name}: now {ag['engine']}:{ag.get('model')}:{ag.get('effort')}, kind {ag.get('kind', 'work')}")
+
+
+def by_hand(a, spec: dict) -> dict:
+    """A hand-named engine or model starts with no model or effort of the one it replaces."""
+    return {**({"engine": spec["engine"], "model": "", "effort": ""} if a.engine or a.model else spec),
+            **{k: getattr(a, k) for k in ("engine", "model", "effort") if getattr(a, k)}}
 
 
 def cmd_keep(a):
@@ -374,8 +371,6 @@ def cmd_item(a):
                 print(f"#{it['id']} [{st}] {it['who']}, {store.fmt_age(store.now() - it['added'])}: {it['text']}"
                       + (f" -> {it['evidence']}" if it["evidence"] else ""))
 
-
-# ---------------------------------------------------------------- status, money, models
 
 def cmd_status(a):
     names = [a.project] if a.project else ([ENV_PROJECT] if ENV_PROJECT else store.local())
@@ -536,15 +531,12 @@ def cmd_push(a):
     sys.exit(code)
 
 
-# ---------------------------------------------------------------- install, daemon, remote
-
 def remote(host: str, argv: list[str]) -> int:
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30",
            "-o", "ServerAliveCountMax=4", host, "$HOME/.tt-project2/bin/ttp2 " + shlex.join(argv)]
     if argv[0] != "listen":
         return subprocess.call(cmd)
-    # A listener waits for hours, so a dropped connection must not end it. Its place is kept on the
-    # far side, so it goes on from where it was.
+    # A listener waits for hours: a dropped connection must not end it. Its place is kept on the far side.
     wait = 5
     while (r := subprocess.call(cmd)) == 255:
         print(f"ttp2: lost the connection to {host}; trying again in {wait} s", file=sys.stderr, flush=True)
