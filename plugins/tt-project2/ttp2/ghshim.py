@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """gh for agents. Two jobs, then the real gh runs:
 1. Every post (PR, issue, comment, review) ends with "[Authored by AI]": an agent never passes as a person.
-2. On a machine with no GitHub login the call goes to the user's workstation (relay.py).
-"""
+2. On a machine with no GitHub login the call goes to the user's workstation (relay.py)."""
 from __future__ import annotations
 
 import os, re, subprocess, sys

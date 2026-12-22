@@ -5,7 +5,8 @@ import json, os, re, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ttp2"))
-from links import JIRA, PATH, linkify  # noqa: E402
+from links import JIRA, PATH, linkify, unlinked  # noqa: E402
+
 
 
 def main():
@@ -27,10 +28,14 @@ def main():
             break
         said[:0] = [b.get("text", "") for b in c if b.get("type") == "text"] if r.get("type") == "assistant" and isinstance(c, list) else []
     text = d.get("last_assistant_message") or "\n".join(said)
-    if bare := list(dict.fromkeys(linkify(text)[1] + [m["p"] for m in PATH.finditer(text) if m["p"]])):
-        print(json.dumps({"decision": "block", "reason": f"add links to: {', '.join(bare)}. A Jira key links to {JIRA.format(key='KEY', n='N')}, "
-                          "a PR, issue or commit to its GitHub page, a file to its page in its repo; what cannot be linked, or is no reference, "
-                          "goes in backticks."}))
+    bare = list(dict.fromkeys(linkify(text)[1] + [m["p"] for m in PATH.finditer(text) if m["p"]]))
+    lines = unlinked(text)
+    if bare or lines:
+        print(json.dumps({"decision": "block", "reason": (f"add links to: {', '.join(bare)}. " if bare else "") + (
+            f"These name a table, report, log, result, PR, ticket or the like with no link: {' | '.join(lines)}. Give each its link "
+            "on every mention; if it truly has none, say so. " if lines else "") + f"A Jira key links to {JIRA.format(key='KEY', n='N')}, "
+            "a PR, issue or commit to its GitHub page, a file to its page in its repo; "
+            "what cannot be linked, or is no reference, goes in backticks."}))
 
 
 if __name__ == "__main__":

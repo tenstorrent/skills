@@ -24,7 +24,7 @@ LIB = REPO / "plugins" / "tt-project2"
 FAKE = REPO / "tests" / "tt_project2_fake"
 sys.path.insert(0, str(LIB))
 
-from ttp2 import bridge, budget, cli, daemon, engine, ghshim, hold, prwatch, relay, report, route, screen, store  # noqa: E402
+from ttp2 import bridge, budget, cli, daemon, engine, ghshim, hold, links, prwatch, relay, report, route, screen, store  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -402,7 +402,7 @@ def test_harm_ask_waits_and_answer_reaches_the_asker(home):
     new_project(home)
     run_cli("stream", "new", "s", "goal", who="coordinator")
     spin(lambda: agent("s")["turns"] == 1)
-    run_cli("ask", "Delete the old results folder on the box?", "--default", "keep it", "--harm", who="s")
+    run_cli("ask", "Delete the old scratch folder on the box?", "--default", "keep it", "--harm", who="s")
     asks = store.read_json(daemon.asks_path("p"))
     asks[0]["deadline"] = store.now() - 1
     store.write_json(daemon.asks_path("p"), asks)
@@ -1391,6 +1391,40 @@ QUAD_REPLY = ("blocked there with the DIIM-1446 reason. Quad's exabox stream onl
               "([comment](https://tenstorrent.atlassian.net/browse/DIIM-1446?focusedCommentId=782742)).")
 
 
+QUAD_325 = ("- Delivered: 2 items at $56 each: the updated tt-diagnose vs tray-test table "            # Quad chat #325, 12-22: user #114
+            "(`/home/smarton/quad/results/tt-diagnose-eval/fault-class-table.html`) and the blx04 power-limit round for sulphur. "
+            "Also [PR 67606](https://github.com/tenstorrent/tt-metal/pull/67606) merged and [tray-test PR 159]"
+            "(https://github.com/tenstorrent/tray-test/pull/159) landed. Most of the money went to work still open: tray-test parity "
+            "(item 42) and the G/H aisle (item 47). A poor day per delivered item.")
+
+
+def test_a_named_file_or_deliverable_is_a_link_the_users_side_can_open(home):
+    new_project(home)
+    table = home / "quad/results/tt-diagnose-eval/fault-class-table.html"
+    table.parent.mkdir(parents=True)
+    table.write_text("<table>")
+    text = QUAD_325.replace("/home/smarton/quad", str(home / "quad"))
+    assert run_cli("say", text, who="coordinator").returncode == 0
+    assert f"table ([fault-class-table.html]({table}))" in chat_texts()[-1]          # a host path in backticks becomes a link to it
+    r = run_cli("say", "Notes in /nowhere/x/notes.md and ./gone.txt", who="s")
+    assert r.returncode and "no link for /nowhere/x/notes.md, ./gone.txt" in r.stderr and "absolute path" in r.stderr
+    r = run_cli("say", "The box keeps it in `/proj_sw/x/y.log`; the c31u02 results table is done.", who="s")
+    assert r.returncode and "no link: the c31u02 results table is done | `/proj_sw/x/y.log`." in r.stderr, r.stderr   # named with no link
+    assert run_cli("say", "The box keeps it in `/proj_sw/x/y.log`; the c31u02 results table is done.", who="s").returncode == 0  # it looked
+    assert links.for_chat(store.project("p"), "All good.", who="s") == ["All good."]
+    got = links.fetch(f"the table [{table.name}]({table}) and /nowhere/x.log", "", home / "files")    # the user's side
+    assert got.startswith(f"the table [fault-class-table.html](file://{home / 'files'}{table}) and "), got
+    assert (home / "files" / str(table).lstrip("/")).read_text() == "<table>" and "/nowhere/x.log (not copied from : " in got
+    assert links.fetch(f"`{table.parent}`", "", home / "f2").endswith("(not copied from : no file)")     # a folder is not pulled over
+    for odd in (f"`{table.parent}/../x;touch${{IFS}}/tmp/p`", f"`{table.parent}/../../etc`"):           # nothing the shell or `..` takes
+        assert links.fetch(odd, "", home / "f3") == odd
+    table.write_text("<new>")
+    assert links.fetch(str(table), "", home / "files", again=False).startswith("[fault-class")       # chatlog keeps the copy it has
+    assert (home / "files" / str(table).lstrip("/")).read_text() == "<table>"
+    r = run_cli("say", f"All files are in {table.parent}.", who="s")
+    assert r.returncode and f"no link for {table.parent}" in r.stderr                                  # a folder is no link
+
+
 def test_every_reference_an_agent_puts_in_chat_is_a_link_or_the_post_is_refused(home):
     new_project(home)
     root = home / "root"
@@ -1407,6 +1441,7 @@ def test_every_reference_an_agent_puts_in_chat_is_a_link_or_the_post_is_refused(
     assert run_cli("say", f"Landed {sha} (PR 4); GLM-5.3, UTF-8, `SYS-1` and ask #2 stay as they are.", who="s").returncode == 0
     assert chat_texts()[-1] == (f"Landed [{sha}](https://github.com/o/r/commit/{sha}) (PR [4](https://github.com/o/r/pull/4)); "
                                 "GLM-5.3, UTF-8, `SYS-1` and ask #2 stay as they are.")
+    assert run_cli("say", f"Rolled `{sha}`.", who="s").returncode == 0 and chat_texts()[-1] == f"Rolled [{sha}](https://github.com/o/r/commit/{sha})."
     r = run_cli("ask", "Retire deadbeef12 (not a commit here)?", "--default", "yes", "--harm", who="s")
     assert r.returncode != 0 and "no link for deadbeef12" in r.stderr and "backticks" in r.stderr
     ok = ("Issue 1: the cache. I pull 2 boxes; Q4-2026, DDR5-6400, branch DIIM-1446-fix.\n```\n3f2a1b9 fix DIIM-5\n```\n"
@@ -1433,6 +1468,7 @@ def test_the_chat_sessions_stop_hook_sends_a_reply_with_bare_references_back_onc
     assert stop(QUAD_REPLY).startswith("add links to: DIIM-1446. ")                        # both bare mentions; the linked comment passes
     assert stop("Fixed in PR #12, see ~/x/notes.md and plugins/a/b.py.").startswith("add links to: PR #12, ~/x/notes.md, plugins/a/b.py. ")
     assert stop("[DIIM-1446](https://x/DIIM-1446), item #68, `a/b.py`, and/or 30 tokens/s, /tt-ponytail-review.\n```\npytest t/x.py\n```") is None
+    assert "tt-diagnose vs tray-test table (`/home/smarton/quad" in stop(QUAD_325)     # user #114
     assert stop(QUAD_REPLY, active=True) is None and stop(QUAD_REPLY, listens=False) is None    # once only; only chat sessions
     assert json.loads((LIB / "hooks" / "hooks.json").read_text())["hooks"]["Stop"][0]["hooks"][1]["command"].endswith('hooks/check_links.py"')
 

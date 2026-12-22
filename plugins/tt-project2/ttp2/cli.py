@@ -25,12 +25,9 @@ def resolve(name: str | None) -> str:
 
 
 def text_arg(words: list[str]) -> str:
-    text = " ".join(words).strip()
-    if text in ("", "-"):
+    if (text := " ".join(words).strip()) in ("", "-"):
         text = sys.stdin.read().strip()
-    if not text:
-        die("empty message")
-    return text
+    return text or die("empty message")
 
 
 def cmd_new(a):
@@ -70,10 +67,8 @@ def cmd_connect(a):
     """Reach a project that already runs on another machine from this one."""
     if remote(a.host, ["status", a.name]) != 0:
         die(f"no project {a.name} answered on {a.host}")
-    with store.locked(store.home() / "projects.json"):
-        reg = store.projects()
+    with store.edited(store.home() / "projects.json", {}) as reg:
         reg[a.name] = {"host": a.host}
-        store.write_json(store.home() / "projects.json", reg)
     print(f"{a.name} on {a.host} is now reachable from here: ttp2 say {a.name} \"...\"")
 
 
@@ -105,7 +100,7 @@ def cmd_say(a):
     text = text_arg(words)
     if WHO:                                             # an agent speaks to the user
         head, sep, draft = text.partition("POST to ")
-        (head,), opens = links.for_chat(cfg, head), daemon.open_asks(name)   # a draft for other people stays as written
+        (head,), opens = links.for_chat(cfg, head, who=f"{name}/{WHO}"), daemon.open_asks(name)   # a draft for other people stays as written
         text = head + sep + draft                       # a decision put to the user carries its whole ask
         flat = lambda s: " ".join(re.sub(r"(?m)^> ?", "", s).split()).lower()
         m, said = ASKY.search(text.split("POST to ")[0]), flat(text.split("POST to ")[0])     # a draft for other people is theirs
@@ -167,7 +162,7 @@ def cmd_ask(a):
                        f"{text}\nIts recommendation: {default}\nDecide and tell it: ttp2 stream tell {WHO} \"...\"", sender=WHO)
         print("sent to the coordinator to decide; go on with other work, its answer comes as a message")
         return
-    text, default = links.for_chat(cfg, text, default)
+    text, default = links.for_chat(cfg, text, default, who=f"{name}/{WHO}")
     with store.locked(daemon.asks_path(name)):
         asks = store.read_json(daemon.asks_path(name), []) or []
         q = {"id": max([x["id"] for x in asks], default=0) + 1, "ts": store.now(), "who": WHO, "text": text,
@@ -192,13 +187,11 @@ def fmt_chat(r: dict) -> str:
 
 
 def cmd_listen(a):
-    name = resolve(a.project)
-    store.project(name)
+    store.project(name := resolve(a.project))
     cur_p = store.pdir(name) / f"listen{'.' + re.sub(r'[^A-Za-z0-9_-]', '_', a.chat) if a.chat else ''}.cursor"
     after = a.after if a.after is not None else int(store.read_json(cur_p, 0) or 0)
-    beat = (store.read_json(store.home() / "daemon.json", {}) or {}).get("beat", 0)
-    if store.now() - beat > 300:
-        print(f"ttp2: warning: the daemon on {store.host()} last ran {store.fmt_age(store.now() - beat)} ago (ttp2 status)", file=sys.stderr)
+    if (age := store.now() - (store.read_json(store.home() / "daemon.json", {}) or {}).get("beat", 0)) > 300:
+        print(f"ttp2: warning: the daemon on {store.host()} last ran {store.fmt_age(age)} ago (ttp2 status)", file=sys.stderr)
     t0 = store.now()
     while True:
         new = [r for r in store.rows(store.pdir(name) / "chat.jsonl") if r["id"] > after and r["from"] != "user"]
@@ -207,9 +200,7 @@ def cmd_listen(a):
             after = r["id"]
         if new:
             store.write_json(cur_p, after)
-            if a.once:
-                return
-        if a.timeout and store.now() - t0 > a.timeout:
+        if new and a.once or a.timeout and store.now() - t0 > a.timeout:
             return
         time.sleep(1.0)
 
@@ -222,8 +213,7 @@ def cmd_chatlog(a):
 def cmd_stream(a):
     if WHO and not a.ordered and "fable" in (a.model or a.op == "new" and not a.engine and route.pick(a.klass)[0]["model"] or "").lower():
         die("a stream runs on Fable only on the user's order: give it with --ordered \"<the user's words, chat #>\"")
-    name = resolve(a.project)
-    cfg = store.project(name)
+    cfg = store.project(name := resolve(a.project))
     sender = WHO or "user"
     if a.op == "ls":
         print(report.header(name, cfg))
@@ -239,9 +229,8 @@ def cmd_stream(a):
         cwd = os.path.abspath(os.path.expanduser(a.cwd)) if a.cwd else cfg["root"]
         if a.worktree:
             cwd = str(store.home() / "wt" / name / a.name)
-            r = subprocess.run(["git", "-C", cfg["root"], "worktree", "add", "-b", a.branch or f"ttp2/{a.name}", cwd] + ([a.base] if a.base else []),
-                               capture_output=True, text=True)
-            if r.returncode != 0:
+            if (r := subprocess.run(["git", "-C", cfg["root"], "worktree", "add", "-b", a.branch or f"ttp2/{a.name}", cwd]
+                                    + ([a.base] if a.base else []), capture_output=True, text=True)).returncode != 0:
                 die(f"git worktree failed: {r.stderr.strip()[-300:]}")
         store.write_json(store.agent_path(name, a.name), {"name": a.name, "role": "stream", "goal": text_arg(a.goal), "kind": a.kind or "work", **spec,
             "class": a.klass, "cwd": cwd, "session": engine.new_session(), "started": False, "status": "idle", "created": store.now(),
@@ -315,17 +304,14 @@ def cmd_wait(a):
         die("give --minutes (at most 1440). With --cmd it is the time limit, default 60 (240 with --when)")
     with store.agent(name, WHO) as ag:
         ag["wait"] = {"cmd": a.cmd, "every": max(30, a.every), "next": 0, "deadline": store.now() + minutes * 60, "note": note} | ({"when": a.when} if a.when else {})
-    print(f"set. End your turn now with 'STATE: waiting - {note}'. You are woken "
-          + (f"when the output of `{a.cmd}` shows that {a.when}, or that it broke (read by a judge every {max(30, a.every)} s when it "
-             f"changed), or after {minutes:g} min." if a.when else
-             f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min." if a.cmd else f"in {minutes:g} min."))
+    print(f"set. End your turn now with 'STATE: waiting - {note}'. You are woken " + (f"when the output of `{a.cmd}` shows that {a.when}, "
+          f"or that it broke (read by a judge every {max(30, a.every)} s when it changed), or after {minutes:g} min." if a.when else
+          f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min." if a.cmd else f"in {minutes:g} min."))
 
 
 def cmd_watch(a):
     """Checks the daemon runs on a period with no model; a new line one prints wakes the coordinator, or the stream --to."""
-    p = store.pdir(name := resolve(a.project)) / "watchers.json"
-    with store.locked(p):
-        ws = store.read_json(p, {}) or {}
+    with store.edited(store.pdir(name := resolve(a.project)) / "watchers.json", {}) as ws:
         if a.op == "add":
             m, words = re.fullmatch(r"([1-9]\d*)([mhd])", a.every or ""), a.command[a.command[:1] == ["--"]:]
             cmd = words[0] if len(words) == 1 else shlex.join(words)      # one shell line, or words to quote
@@ -334,7 +320,6 @@ def cmd_watch(a):
             ws[a.name] = {"cmd": cmd, "every": int(m[1]) * {"m": 60, "h": 3600, "d": 86400}[m[2]], "next": 0, "seen": {}, "to": a.to}
         elif a.op == "rm" and ws.pop(a.name, None) is None:
             die(f"no watcher named {a.name}")
-        store.write_json(p, ws)
     print("\n".join(f"{n}: every {w['every'] // 60} min, to {w.get('to') or 'coordinator'}, " + (f"last ran {store.clock(w['ran'])}, "
                      f"exit {w['code']}" if w.get("ran") else "not run yet") + f": {w['cmd']}" for n, w in sorted(ws.items())) or "no watchers")
 
@@ -350,8 +335,7 @@ def cmd_pr(a):
 
 
 def cmd_item(a):
-    name = resolve(a.project)
-    path = store.pdir(name) / "items.jsonl"
+    path = store.pdir(name := resolve(a.project)) / "items.jsonl"
     if a.op == "add":
         print(f"item #{store.append(path, {'ts': store.now(), 'op': 'add', 'text': text_arg(a.words), 'who': a.who or WHO or 'user'})['id']} added")
     elif a.op in ("done", "drop", "reopen"):
@@ -373,8 +357,7 @@ def cmd_item(a):
 
 
 def cmd_status(a):
-    names = [a.project] if a.project else ([ENV_PROJECT] if ENV_PROJECT else store.local())
-    for n in names:
+    for n in [a.project] if a.project else ([ENV_PROJECT] if ENV_PROJECT else store.local()):
         print(report.header(n, store.project(n)), "\n")
     d = store.read_json(store.home() / "daemon.json", {}) or {}
     age = store.now() - d.get("beat", 0)
@@ -441,10 +424,8 @@ def cmd_hold(a):
                 h.pop(n.lower(), None)
         if a.op != "ls":
             store.write_json(hold.path(), h)
-    for n, v in sorted(h.items()):
-        print(f"{n}: {v['why']} (since {store.clock(v['since'], '%m-%d')}, by {v['by']}{', for ' + v['for'] if v.get('for') else ''})")
-    if not h:
-        print("no machine is on hold")
+    print("\n".join(f"{n}: {v['why']} (since {store.clock(v['since'], '%m-%d')}, by {v['by']}{', for ' + v['for'] if v.get('for') else ''})"
+                    for n, v in sorted(h.items())) or "no machine is on hold")
 
 
 def cmd_lock(a):
@@ -468,8 +449,7 @@ def cmd_lock(a):
                 time.sleep(2)
         if a.probe:
             return print("free")
-        f.seek(0)
-        f.truncate()
+        f.truncate(0)
         f.write(f"{ENV_PROJECT}/{WHO or 'user'} since {store.clock()}: {shlex.join(a.command)[:150]}\n")
         f.flush()
         sys.exit(subprocess.call(a.command))
@@ -487,8 +467,7 @@ def cmd_secret(a):
         with store.locked(p):
             have = store.read_json(p, {}) or {}
             have[a.rest[0]] = getpass.getpass(f"{a.rest[0]}: ").strip()
-            tmp = f"{p}.{os.getpid()}"
-            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            with os.fdopen(os.open(tmp := f"{p}.{os.getpid()}", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                 f.write(json.dumps(have))
             os.replace(tmp, p)
         print(f"stored {a.rest[0]} on {store.host()}")
@@ -507,8 +486,7 @@ def cmd_secret(a):
 
 def cmd_push(a):
     """git push that also works on a machine with no GitHub login (the workstation pushes for it)."""
-    def git(*args):
-        return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
+    git = lambda *args: subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()   # noqa: E731
     top, branch = git("rev-parse", "--show-toplevel"), a.branch or git("symbolic-ref", "--short", "-q", "HEAD")
     url = git("remote", "get-url", "--push", a.remote)
     if not top or not url or not branch:
@@ -531,18 +509,26 @@ def cmd_push(a):
     sys.exit(code)
 
 
-def remote(host: str, argv: list[str]) -> int:
+def remote(host: str, argv: list[str], project: str = "") -> int:
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30",
            "-o", "ServerAliveCountMax=4", host, "$HOME/.tt-project2/bin/ttp2 " + shlex.join(argv)]
-    if argv[0] != "listen":
+    if argv[0] not in ("listen", "chatlog"):
         return subprocess.call(cmd)
-    # A listener waits for hours: a dropped connection must not end it. Its place is kept on the far side.
-    wait = 5
-    while (r := subprocess.call(cmd)) == 255:
+    wait = 5        # a listener waits for hours: a dropped connection must not end it. Its place is kept on the far side.
+    while (r := show(cmd, host, project, argv[0] == "listen")) == 255 and argv[0] == "listen":
         print(f"ttp2: lost the connection to {host}; trying again in {wait} s", file=sys.stderr, flush=True)
         time.sleep(wait)
         wait = min(wait * 2, 300)
     return r
+
+
+def show(cmd: list[str], host: str, project: str, again: bool) -> int:
+    """The far side's chat, each file it names copied here and linked (a path on {host} does not open on the user's Mac)."""
+    p, fenced = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True), False
+    for line in iter(p.stdout.readline, ""):
+        fenced ^= line.lstrip().startswith("```")
+        print(line.rstrip("\n") if fenced else links.fetch(line.rstrip("\n"), host, store.home() / "files" / project, again), flush=True)
+    return p.wait()
 
 
 def cmd_install(a):
@@ -565,10 +551,9 @@ def cmd_install(a):
     wrapper.write_text(f'#!/bin/sh\nexec python3 "{cur}/bin/ttp2" "$@"\n')
     wrapper.chmod(0o755)
     os.makedirs(local := os.path.expanduser("~/.local/bin"), exist_ok=True)
-    link = os.path.join(local, "ttp2")
-    if os.path.islink(link) or not os.path.exists(link):
-        if os.path.islink(link):
-            os.unlink(link)
+    if os.path.islink(link := os.path.join(local, "ttp2")):
+        os.unlink(link)
+    if not os.path.exists(link):
         os.symlink(wrapper, link)
     os.chmod(home, 0o700)                 # tokens and secrets live here
     for old in sorted((p for p in (home / "lib").glob("[0-9]*") if p != dest), key=lambda p: p.stat().st_mtime)[:-2]:
@@ -581,17 +566,16 @@ def cmd_install(a):
 
 
 def cmd_daemon(a):
-    home = store.home()
     if a.op == "run":
-        daemon.run()
-    else:
-        exe, path = home / "bin" / "ttp2", store.tool_path(ours=False)
-        if not exe.exists():
-            die("run `ttp2 install` first")
-        if sys.platform == "darwin":
-            plist = os.path.expanduser("~/Library/LaunchAgents/com.tenstorrent.ttp2.plist")
-            with open(plist, "w") as f:
-                f.write(f"""<?xml version="1.0" encoding="UTF-8"?>
+        return daemon.run()
+    home = store.home()
+    exe, path = home / "bin" / "ttp2", store.tool_path(ours=False)
+    if not exe.exists():
+        die("run `ttp2 install` first")
+    if sys.platform == "darwin":
+        plist = os.path.expanduser("~/Library/LaunchAgents/com.tenstorrent.ttp2.plist")
+        with open(plist, "w") as f:
+            f.write(f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>com.tenstorrent.ttp2</string>
@@ -602,22 +586,22 @@ def cmd_daemon(a):
 <key>StandardOutPath</key><string>{home}/daemon.err</string>
 </dict></plist>
 """)
-            subprocess.call(["launchctl", "bootout", f"gui/{os.getuid()}", plist], stderr=subprocess.DEVNULL)
-            r = subprocess.call(["launchctl", "bootstrap", f"gui/{os.getuid()}", plist])
-        else:
-            unit = os.path.expanduser("~/.config/systemd/user/ttp2.service")
-            os.makedirs(os.path.dirname(unit), exist_ok=True)
-            open(unit, "w").write(f"[Unit]\nDescription=tt-project2 daemon\nStartLimitIntervalSec=0\n\n[Service]\nExecStart={exe} daemon run\n"
-                                  f"Environment=PATH={path}\nRestart=always\nRestartSec=5\nKillMode=mixed\nOOMPolicy=continue\n"
-                                  "TasksMax=4096\nMemoryMax=40%\n\n[Install]\nWantedBy=default.target\n")
-            [open(os.path.join(os.path.dirname(unit), f"{sl}.slice"), "w").write("[Slice]\nTasksMax=8192\nMemoryMax=50%\n")
-             for sl in ("ttp2", "ttp2coord", "ttp2cron")]           # streams together, coordinators together: streams at their caps leave coordinators room
-            subprocess.call(["systemctl", "--user", "daemon-reload"])
-            r = subprocess.call(["systemctl", "--user", "enable", "--now", "ttp2.service"])
-            me, sh = pwd.getpwuid(os.getuid()).pw_name, str(store.LIB / "ttp2" / "watchdog.sh")   # root's timer, outside the user's manager
-            ok = shutil.which("sudo") and not subprocess.run(["sudo", "-n", "sh", sh, "install", me, str(os.getuid()), home], capture_output=True).returncode
-            print(f"watchdog: ttp2-watchdog-{me}.timer" if ok else "watchdog not installed, it needs root once: `sudo -v`, then `ttp2 daemon install` again")
-        print("daemon installed: it starts at login and restarts if it ever exits" if r == 0 else "daemon install failed")
+        subprocess.call(["launchctl", "bootout", f"gui/{os.getuid()}", plist], stderr=subprocess.DEVNULL)
+        r = subprocess.call(["launchctl", "bootstrap", f"gui/{os.getuid()}", plist])
+    else:
+        unit = os.path.expanduser("~/.config/systemd/user/ttp2.service")
+        os.makedirs(os.path.dirname(unit), exist_ok=True)
+        open(unit, "w").write(f"[Unit]\nDescription=tt-project2 daemon\nStartLimitIntervalSec=0\n\n[Service]\nExecStart={exe} daemon run\n"
+                              f"Environment=PATH={path}\nRestart=always\nRestartSec=5\nKillMode=mixed\nOOMPolicy=continue\n"
+                              "TasksMax=4096\nMemoryMax=40%\n\n[Install]\nWantedBy=default.target\n")
+        [open(os.path.join(os.path.dirname(unit), f"{sl}.slice"), "w").write("[Slice]\nTasksMax=8192\nMemoryMax=50%\n")
+         for sl in ("ttp2", "ttp2coord", "ttp2cron")]           # streams together, coordinators together: streams at their caps leave coordinators room
+        subprocess.call(["systemctl", "--user", "daemon-reload"])
+        r = subprocess.call(["systemctl", "--user", "enable", "--now", "ttp2.service"])
+        me, sh = pwd.getpwuid(os.getuid()).pw_name, str(store.LIB / "ttp2" / "watchdog.sh")   # root's timer, outside the user's manager
+        ok = shutil.which("sudo") and not subprocess.run(["sudo", "-n", "sh", sh, "install", me, str(os.getuid()), home], capture_output=True).returncode
+        print(f"watchdog: ttp2-watchdog-{me}.timer" if ok else "watchdog not installed, it needs root once: `sudo -v`, then `ttp2 daemon install` again")
+    print("daemon installed: it starts at login and restarts if it ever exits" if r == 0 else "daemon install failed")
 
 
 def forward_if_remote(argv: list[str]) -> None:
@@ -628,7 +612,7 @@ def forward_if_remote(argv: list[str]) -> None:
     for word in argv[1:4]:
         e = reg.get(word)
         if e and e.get("host") and e["host"] != store.host():
-            sys.exit(remote(e["host"], argv))
+            sys.exit(remote(e["host"], argv, word))
 
 
 def options_first(sub, argv: list[str]) -> list[str]:

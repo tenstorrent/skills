@@ -62,7 +62,7 @@ long wait beats many short ones. Never poll in a loop.
   in chat under a line `POST to <link>:` and the chat side sends it. Email needs the user's word.
 
 ## Machines and devices
-- Read the matching skill in the tt-project2 plugin's `skills/` folder before you first use a box, a
+- Read the matching skill in the plugin's `skills/` folder before you first use a box, a
   device, Slurm or a broker. CHARTER.md lists the machines you may use and those that are held.
 - Hold a shared box or device while you use it: `ttp2 lock <name> -- <command>`.
 - Never reset, reboot or take a machine that someone else's job is using.
@@ -75,8 +75,9 @@ long wait beats many short ones. Never poll in a loop.
 
 ## Chat and the work list
 - `ttp2 say "<text>"` when you deliver something the user asked for, or found something they must
-  know. Result first, plain words, short. Every ticket (a Jira key too), PR, commit and other
-  reference is a clickable link, each time it is named. No progress chatter. Text
+  know. Result first, plain words, short. All you name that has a link (ticket, Jira key, PR,
+  commit, report, table, log, page) carries it on every mention; a file here: its absolute path,
+  never a path on another box. No progress chatter. Text
   with `$`, quotes or several lines goes in on stdin: `ttp2 say - <<'EOF'` ... `EOF`.
 - When a listed item is delivered: `ttp2 item done <n> --evidence <link>`.
 

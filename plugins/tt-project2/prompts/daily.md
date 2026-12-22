@@ -25,10 +25,11 @@ Once a day the daemon sends you the report for the last day and the last seven. 
      point: `ttp2 stream set <s> --engine tt --model <m>`.
 5. Prune. CHARTER.md stays under 150 lines. A rule that contradicts a newer one goes. A rule nobody
    needs goes. Adding a rule means merging or removing another.
-6. Tell the user in chat, in at most eight lines: spend and cap, what was delivered (links), the
+6. Tell the user in chat, in at most eight lines: spend and cap, each delivered item with its
+   evidence link, the
    waste you found and the fix you made, anything that needs them. If a raise of the cap is active,
    say when it ends.
 7. If the harness itself (tt-project2: its prompts or daemon) made you slow or blind, say exactly
    how, with numbers, in a line starting `HARNESS:` in that chat message.
 
-Be honest. A day with high spend and little delivered is a failure to report as one, not to explain away.
+Be honest. High spend and little delivered is a failure to report as one, not to explain away.

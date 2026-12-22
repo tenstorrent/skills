@@ -65,7 +65,7 @@ def full(name: str | None, days: float = 1) -> str:
     total = sum(r.get("usd") or 0 for r in led)
     label = f"last {days:g} day(s)" + (f", {name}" if name else f", all projects on {store.host()}")
     out = [f"## Report, {label}", f"- Spend: ${total:.2f} in {len(led)} turns. {budget.line(now)}."]
-    for n in [name] if name else store.local():     # first: a project held all day has no turns
+    for n in (names := [name] if name else store.local()):     # first: a project held all day has no turns
         if hl := [r for r in store.rows(store.pdir(n) / "held.jsonl") if r["ts"] >= since]:
             out.append(f"- Turns held for money ({n}, once per agent, rule and day): "
                        + ", ".join(f"{k} {v}" for k, v in collections.Counter(r["rule"] for r in hl).most_common()) + ".")
@@ -85,28 +85,21 @@ def full(name: str | None, days: float = 1) -> str:
             f"{k} {store.usd(v[0])} ({v[0] / total:.0%}, {v[1]} turns, {v[2] / 3600:.1f} h)" if total else f"{k} {v[1]} turns" for k, v in rows[:8]))
     table("By agent", per := by(lambda r: (f"{r['project']}/" if name is None else "") + r["who"]))
     table("By kind", by(lambda r: r.get("kind", "?")))
-    def model(r):
-        return f"{r.get('engine')}:{r.get('model') or 'default'}:{r.get('effort') or '-'}"
+    model = lambda r: f"{r.get('engine')}:{r.get('model') or 'default'}:{r.get('effort') or '-'}"  # noqa: E731
     table("By model", by(model))
     cold, failed = [r for r in led if r.get("cold")], [r for r in led if not r.get("ok") and not r.get("stopped")]
     tok = {k: sum(r.get(k) or 0 for r in led) for k in ("in", "out", "cache_read", "cache_write")}
     out.append(f"- Tokens: output {tok['out'] / 1e6:.2f}M, context re-read from cache {tok['cache_read'] / 1e6:.1f}M, "
                f"context written to cache {tok['cache_write'] / 1e6:.2f}M, uncached input {tok['in'] / 1e6:.2f}M. "
                f"A token costs most when it is first written to the cache; re-reads grow with context size times tool calls.")
-    out.append(f"- Cold starts (a session resumed more than an hour after its last turn: its cache has run out, so the whole "
-               f"context is written again): {len(cold)} of {len(led)} turns, "
-               f"{sum(r.get('cache_write') or 0 for r in cold) / 1e6:.2f}M tokens written to cache in them. "
-               f"Failed turns: {len(failed)}, {store.usd(sum(r.get('usd') or 0 for r in failed))}.")
+    out.append(f"- Cold starts (a session resumed more than an hour after its last turn: its cache has run out, so the whole context is "
+               f"written again): {len(cold)} of {len(led)} turns, {sum(r.get('cache_write') or 0 for r in cold) / 1e6:.2f}M tokens "
+               f"written to cache in them. Failed turns: {len(failed)}, {store.usd(sum(r.get('usd') or 0 for r in failed))}.")
     out.append("- Context per model call (each call re-reads it; `context` in models.json sets where a session compacts): "
                + "; ".join(f"{k} {v[3] / v[4] / 1000:.0f}k tokens over {v[4]} calls" for k, v in per[:8] if v[4]))
-    names = [name] if name else store.local()
-    delivered, opened = [], []
-    for n in names:
-        for it in items(n).values():
-            if it["done"] and it["done"] >= since:
-                delivered.append((n, it))
-            elif not it["done"] and not it["dropped"]:
-                opened.append((n, it))
+    its = [(n, it) for n in names for it in items(n).values()]
+    delivered = [(n, it) for n, it in its if it["done"] and it["done"] >= since]
+    opened = [(n, it) for n, it in its if not it["done"] and not it["dropped"]]
     if delivered:
         out.append(f"- Delivered: {len(delivered)} items, {store.usd(total / len(delivered))} per item, median "
                    f"{statistics.median(it['done'] - it['added'] for _n, it in delivered) / 3600:.1f} h from ordered to delivered.")
@@ -152,8 +145,7 @@ def full(name: str | None, days: float = 1) -> str:
             agree = sum((r["p"].get("acted", 1) < 0.3) == (not acts(r)) for r in rn)
             out.append(f"- Coordinator turns ({n}): {len(ct)} read by the judge, {len(idle)} did nothing ({store.usd(sum(r['turn_usd'] for r in idle))})"
                        + (f"; of {len(rn)} with a record of their ttp2 commands, the judge's reading agrees on {agree} "
-                          "(did nothing = ran only reads and waits)" if rn else "")
-                       + ".")
+                          "(did nothing = ran only reads and waits)" if rn else "") + ".")
         for use, q, what in (("post", "needed", "Posts to other people"), ("done", "shown", "Items closed as done")):
             if rs := [r for r in js if r.get("use") == use]:
                 low = [r for r in rs if r["p"].get(q, 1) < 0.5]

@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Which model does which kind of work: the cheapest whose valid benchmark rows pass within `margin` of the best, the
 fastest among equals, else the class default. models.json (in the ttp2 home) overrides DEFAULT. The validity rules are in
-DESIGN.md (Measured routing); `_judge` applies them. Reserved hosted models (tt.reserved) are never used.
-"""
+DESIGN.md (Measured routing); `_judge` applies them. Reserved hosted models (tt.reserved) are never used."""
 from __future__ import annotations
 
 from . import store
@@ -22,8 +21,7 @@ DEFAULT = {"roles": {"coordinator": {"engine": "claude", "model": "fable", "effo
         "key_file": "", "key_path": [], "default": "zai-org/GLM-5.3", "max_inflight": 7, "models": {
             "zai-org/GLM-5.3": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "max"}},
             "moonshotai/Kimi-K3.1-Pro": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "high"}},},},
-    "bench": {},      # class -> list of result rows (ttp2 bench record)
-}
+    "bench": {}}      # class -> list of result rows (ttp2 bench record)
 
 
 def path():
@@ -88,8 +86,7 @@ def pick(klass: str, skip=frozenset()) -> tuple[dict, str]:
 
 def record(klass: str, row: dict) -> tuple[dict, str]:
     """Store one benchmark result and re-judge every row of the same set. Returns (row, verdict)."""
-    with store.locked(path()):
-        user = store.read_json(path(), {}) or {}
+    with store.edited(path(), {}) as user:
         cfg = load()
         rows = [r for r in user.get("bench", {}).get(klass, []) if (r["engine"], r["model"], r.get("effort"), r["set"]) !=
                 (row["engine"], row["model"], row.get("effort"), row["set"])] + [row]
@@ -97,7 +94,6 @@ def record(klass: str, row: dict) -> tuple[dict, str]:
         for r in same:
             r["valid"], r["why"] = _judge(cfg, r, same)
         user.setdefault("bench", {})[klass] = rows
-        store.write_json(path(), user)
     return row, row["why"] + (f"; not used for '{klass}': {e}" if (e := too_easy(cfg, klass, row)) else "")
 
 

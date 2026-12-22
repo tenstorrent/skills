@@ -111,9 +111,8 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
             docs = store.jsonl(out_text.splitlines())
         if res := next((d for d in reversed(docs) if isinstance(d, dict) and d.get("type") == "result"), None):
             u = res.get("usage") or {}
-            r.update(result=res.get("result") or "", session=res.get("session_id", ""),
-                     usd=float(res.get("total_cost_usd") or 0), calls=int(res.get("num_turns") or 0),
-                     out=u.get("output_tokens", 0), cache_read=u.get("cache_read_input_tokens", 0),
+            r.update(result=res.get("result") or "", session=res.get("session_id", ""), usd=float(res.get("total_cost_usd") or 0),
+                     calls=int(res.get("num_turns") or 0), out=u.get("output_tokens", 0), cache_read=u.get("cache_read_input_tokens", 0),
                      cache_write=u.get("cache_creation_input_tokens", 0), billed=True, **{"in": u.get("input_tokens", 0)},
                      limit=res.get("subtype") in ("error_max_budget_usd", "error_max_turns"),
                      ok=not res.get("is_error") and res.get("subtype", "success") == "success")

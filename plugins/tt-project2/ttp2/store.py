@@ -6,8 +6,7 @@ Layout (HOME is ~/.tt-project2, or $TTP2_HOME):
   budget.json  ledger.jsonl  projects.json  models.json  daemon.json
   projects/<name>/project.json  CHARTER.md  chat.jsonl  events.jsonl  items.jsonl
   projects/<name>/agents/<who>.json     one per agent: "coordinator" or a stream name
-  projects/<name>/turns/<id>.{json,out,err,exit}
-"""
+  projects/<name>/turns/<id>.{json,out,err,exit}"""
 from __future__ import annotations
 
 import contextlib, datetime, fcntl, json, os, re, shutil, socket, subprocess, time, zoneinfo
@@ -49,11 +48,19 @@ def write_json(path, obj) -> None:
 @contextlib.contextmanager
 def locked(path):
     """An exclusive lock for a read-modify-write of one file."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(f"{path}.lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         yield
+
+
+@contextlib.contextmanager
+def edited(path, default=None):
+    """Read-modify-write one JSON file under its lock: `with edited(p, {}) as x: x[...] = ...`. Written back only if the body ends well."""
+    with locked(path):
+        obj = read_json(path, default) or default
+        yield obj
+        write_json(path, obj)
 
 
 def append(path, row: dict) -> dict:
@@ -173,12 +180,10 @@ def agents(name: str) -> dict:
 @contextlib.contextmanager
 def agent(name: str, who: str):
     """Read-modify-write one agent's state: `with agent(p, who) as a: a[...] = ...`."""
-    path = agent_path(name, who)
-    with locked(path):
-        if (a := read_json(path)) is None:
+    with edited(agent_path(name, who)) as a:
+        if a is None:
             raise SystemExit(f"ttp2: {name} has no agent {who!r} (ttp2 stream ls)")
         yield a
-        write_json(path, a)
 
 
 def event(name: str, kind: str, text: str, **extra) -> dict:

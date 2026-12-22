@@ -4,7 +4,7 @@
 figures through the hub (relay.py); one that cannot be reached counts at its last figure. Its rules: DESIGN.md, Money rules."""
 from __future__ import annotations
 
-import datetime, glob, json, math, os, re, time, zoneinfo
+import contextlib, datetime, glob, json, math, os, re, time, zoneinfo
 
 from . import store
 
@@ -15,8 +15,7 @@ DEFAULT = {"daily_usd": 1000.0,                # base cap for all projects on ev
     "turn_usd": {"coordinator": 6.0, "stream": 30.0},   # most one turn may spend
     "max_parallel": 4,                  # stream turns at once on this machine
     "pace_alarm_x": 3.0,                # alarm when the last hour ran this many times the even pace
-    "projects": {},                     # project -> its budget, a share of a day's cap (`ttp2 budget share`): a yardstick, never a stop
-}
+    "projects": {}}                     # project -> its budget, a share of a day's cap (`ttp2 budget share`): a yardstick, never a stop
 LAST_STRETCH = 0.10    # the last tenth of the cap before work stops: there, projects under their budget go first
 # $ per million input and cache-read tokens. Output costs 5x input, a 5-minute cache write 1.25x, a 1-hour one 2x.
 # A model not listed counts at the dearest rates: the cap errs on the safe side.
@@ -30,10 +29,9 @@ def path():
 
 
 def _num(v, default: float) -> float:
-    try:
+    with contextlib.suppress(TypeError, ValueError):
         return v if math.isfinite(v := float(v)) and v > 0 else default
-    except (TypeError, ValueError):
-        return default
+    return default
 
 
 def _nums(d: dict, *keys) -> bool:
@@ -75,12 +73,10 @@ def cap(now: float | None = None, cfg: dict | None = None) -> tuple[float, dict 
     cfg = cfg or load()
     now = store.now() if now is None else now
     r = cfg.get("raise")
-    try:
+    with contextlib.suppress(TypeError, ValueError, KeyError):
         usd, until, since = float(r["usd"]), float(r["until"]), float(r["set"])
-        if (math.isfinite(usd) and usd > cfg["daily_usd"] and since <= now < until and until - since <= MAX_RAISE_H * 3600 + 60):
+        if math.isfinite(usd) and usd > cfg["daily_usd"] and since <= now < until and until - since <= MAX_RAISE_H * 3600 + 60:
             return usd, r
-    except (TypeError, ValueError, KeyError):
-        pass
     return float(cfg["daily_usd"]), None
 
 
@@ -183,11 +179,8 @@ def elsewhere(start: float) -> dict:
 
 def exchange(got: dict) -> dict:
     """Keep the newer figures another machine sent (a newer cap set there holds here too); answer with this machine's and those it knows."""
-    p = store.home() / "elsewhere.json"
-    with store.locked(p):
-        known = store.read_json(p, {}) or {}
+    with store.edited(store.home() / "elsewhere.json", {}) as known:
         known.update({h: f for h, f in got.items() if h != store.host() and f.get("ts", 0) > known.get(h, {}).get("ts", 0)})
-        store.write_json(p, known)
     cfg, soon = load(), store.now() + 300                 # a cap or raise set in the future (beyond clock skew) is not believed
     caps = [f for f in known.values() if _nums(f, "cap", "cap_ts") and f["cap"] > 0 and f["cap_ts"] <= soon]
     if (new := max(caps, key=lambda f: f["cap_ts"], default={})).get("cap_ts", 0) > cfg.get("cap_ts", 0):
@@ -265,10 +258,8 @@ def _edit(change) -> str:
     if os.environ.get("TTP2_WHO"):
         raise SystemExit("ttp2: the spend cap is the user's to change, not an agent's. "
                          "If work is about to hit it, say so in chat with the numbers and cut the least valuable work.")
-    with store.locked(path()):
-        cfg = store.read_json(path(), {}) or {}
+    with store.edited(path(), {}) as cfg:
         msg = change(cfg)
-        store.write_json(path(), cfg)
     _announce(msg)
     return msg
 

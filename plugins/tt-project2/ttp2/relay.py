@@ -23,8 +23,7 @@ def refused(argv: list[str], stdin: str = "") -> str:
         return merge_refused(argv)
     if not argv or argv[0] not in ALLOW:
         return "this gh command"
-    verbs = ALLOW[argv[0]]
-    if verbs is not None and (len(argv) < 2 or argv[1] not in verbs):
+    if (verbs := ALLOW[argv[0]]) is not None and (len(argv) < 2 or argv[1] not in verbs):
         return f"gh {' '.join(argv[:2])}"
     if argv[0] != "api":
         return ""
@@ -97,9 +96,8 @@ def request(kind: str, payload: dict, wait_s: int = 180) -> tuple[int, str, str]
         time.sleep(0.5)
     for sub in ("req", "taken"):
         (d / sub / f"{rid}.json").unlink(missing_ok=True)
-    return 75, "", (f"ttp2: no GitHub relay answered in {wait_s} s (this machine has no gh login; the user's "
-                    "workstation runs gh for it and may be asleep). Nothing was sent. Go on with other work and "
-                    "retry later: ttp2 wait --minutes 20 --note 'GitHub relay'\n")
+    return 75, "", (f"ttp2: no GitHub relay answered in {wait_s} s (this machine has no gh login; the user's workstation runs gh for it "
+                    "and may be asleep). Nothing was sent. Go on with other work and retry later: ttp2 wait --minutes 20 --note 'GitHub relay'\n")
 
 
 def cmd_spool(a) -> None:
@@ -151,8 +149,7 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
             # The link to the box can be slow and the history large: first take what GitHub already has from GitHub (the branch, the
             # branches the box builds on, the default branch), so only new commits come from the box. Best effort: a new branch has no ref.
             bases = [b for b in req.get("bases") or [] if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", b)][:3]
-            for ref, to in [(f"refs/heads/{b}", f"refs/ttp2/github/{b}") for b in [branch, *bases]] + \
-                           [("HEAD", "refs/ttp2/github/HEAD")]:
+            for ref, to in [(f"refs/heads/{b}", f"refs/ttp2/github/{b}") for b in [branch, *bases]] + [("HEAD", "refs/ttp2/github/HEAD")]:
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--no-tags", url, f"+{ref}:{to}"], capture_output=True, text=True, timeout=1800)
             try:

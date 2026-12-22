@@ -2,10 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Watch a pull request without a model: tell the stream that owns it only when something changed.
 
-A stream runs `ttp2 pr watch <url>` once. The daemon polls GitHub every few minutes and sends the
-stream new comments, review decisions, a changed set of failing checks, all-green, conflicts and
-merge or close. Our own posts (they end "[Authored by AI]") are skipped.
-"""
+A stream runs `ttp2 pr watch <url>` once. The daemon polls GitHub every few minutes and sends the stream new comments, review decisions,
+a changed set of failing checks, all-green, conflicts and merge or close. Our own posts (they end "[Authored by AI]") are skipped."""
 from __future__ import annotations
 
 import json, re, shlex

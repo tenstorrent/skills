@@ -2,14 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """A small local bridge so Claude Code can drive a Tenstorrent-hosted model.
 
-Claude Code speaks the Anthropic Messages API; TT Cloud speaks OpenAI chat completions. This
-translates one into the other on 127.0.0.1. The upstream key stays in this process: an agent only
-gets a local token. The model's reasoning is passed back on later turns, because GLM and Kimi get
-worse when their earlier thinking is dropped.
+Claude Code speaks the Anthropic Messages API; TT Cloud speaks OpenAI chat completions. This translates one into the other on 127.0.0.1. The
+upstream key stays in this process: an agent only gets a local token. The model's reasoning is passed back on later turns, because GLM and
+Kimi get worse when their earlier thinking is dropped.
 
-The upstream call is not streamed. While it runs, the client gets keep-alive pings; then the whole
-answer is sent as one burst of stream events. Simple, and a turn's tokens are counted exactly.
-"""
+The upstream call is not streamed. While it runs, the client gets keep-alive pings; then the whole answer is sent as one burst of stream
+events. Simple, and a turn's tokens are counted exactly."""
 from __future__ import annotations
 
 import contextlib, http.server, json, os, secrets, threading, time, urllib.error, urllib.request, uuid
@@ -88,12 +86,10 @@ def to_anthropic(resp: dict, model: str) -> dict:
         content.append({"type": "text", "text": msg["content"]})
     for c in msg.get("tool_calls") or []:
         fn = c.get("function") or {}
-        try:
-            args = json.loads(fn.get("arguments") or "{}")
-            if not isinstance(args, dict):
-                raise ValueError
-        except ValueError:
-            args = {"_unparsed_arguments": fn.get("arguments")}
+        args = {"_unparsed_arguments": fn.get("arguments")}
+        with contextlib.suppress(ValueError):
+            if isinstance(got := json.loads(fn.get("arguments") or "{}"), dict):
+                args = got
         content.append({"type": "tool_use", "id": c.get("id") or f"toolu_{uuid.uuid4().hex[:20]}", "name": fn.get("name", ""), "input": args})
     content = content or [{"type": "text", "text": ""}]
     u = resp.get("usage") or {}
