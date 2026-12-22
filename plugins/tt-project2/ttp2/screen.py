@@ -2,15 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """The cheap judge: a decision that needs reading but no work goes to Jev, not to a paid model turn. Jev (TypeSafe's
 typed-decision model) answers a yes/no question about a text with a probability, in about 0.1 s for $0.00002, and
-writes no text. Its uses here: must a message wake its receiver or can it go with the next turn (must_act); has what
-an agent waits for happened, or broken, judged from its status check's output (met); and two records that only
-measure (would a wrong answer to an ask hurt someone; did a coordinator's turn do anything).
-The judge is Jev when `ttp2 secret` holds `jev`, else one short yes/no call per question to a free hosted model with
-room (never a reserved one), else none. A failing Jev rests a minute and hands over to the hosted judge. When every
-judge fails, the safe side is taken: a message wakes, a wait goes on to its time limit. A message from the user always
-wakes, unjudged. Cut-offs come from replays of our own messages and checks (DESIGN.md, the judge) and the report shows
-how each use did, so the daily review can move them. Each call is a line of the project's screen.jsonl, without the
-text judged (a held message keeps 300 characters for the spot-check). Text is scrubbed of secrets before it leaves."""
+writes no text. Its uses here: must a message wake its receiver or can it go with the next turn (must_act); has what an
+agent waits for happened, or broken, judged from its status check's output (met); and two records that only measure
+(would a wrong answer to an ask hurt someone; did a coordinator's turn do anything). The judge is Jev when `ttp2
+secret` holds `jev`, else one short yes/no call per question to a free hosted model with room (never a reserved one),
+else none. A failing Jev rests a minute and hands over to the hosted judge. When every judge fails, the safe side is
+taken: a message wakes, a wait goes on to its time limit. A message from the user always wakes, unjudged. Cut-offs come
+from replays of our own messages and checks (DESIGN.md, the judge); the report shows how each use did, so the daily
+review can move them. Each call is a line of screen.jsonl without the text judged; text is scrubbed of secrets first."""
 from __future__ import annotations
 
 import json, re, time, urllib.request
@@ -79,8 +78,7 @@ def judges() -> bool:
     return bool((store.read_json(store.home() / "secrets.json", {}) or {}).get("jev") or bridge.upstream_key(route.load()["tt"]))
 
 
-def slow() -> bool:
-    """No Jev right now: the judge is a hosted model that takes seconds, so the daemon's loop asks it less often."""
+def slow() -> bool:        # no Jev right now: the judge is a hosted model that takes seconds, so the loop asks it less often
     return not (store.read_json(store.home() / "secrets.json", {}) or {}).get("jev") or time.time() < REST["jev"]
 
 
@@ -111,8 +109,7 @@ def log(name: str, use: str, rec: dict, **more) -> None:
 
 def must_act(name: str, text: str, sender: str, to: str, queued: list[str]) -> tuple[bool | None, str]:
     """(wake now?, why) for a message to `to` in project `name`; None: the same text is queued for it already."""
-    def norm(s):
-        return " ".join(s.lower().split())
+    norm = lambda s: " ".join(s.lower().split())  # noqa: E731
     if norm(text) in map(norm, queued):
         return None, "the same message is queued already"
     if sender == "user":
@@ -136,8 +133,8 @@ def must_act(name: str, text: str, sender: str, to: str, queued: list[str]) -> t
 
 def met(name: str, who: str, when: str, code: int, out: str) -> tuple[str, str]:
     """("met" | "broken" | "wait", why): has what `who` waits for happened, judged from its status check's output. Nothing printed, or
-    only "no such file", is not there yet and needs no judge. Cut-offs from 28 kinds of check output (DESIGN.md): a wrong "met" costs
-    one turn, a wrong "wait" lasts to the wait's time limit, so "met" is taken from 0.5 and "broken" from 0.6."""
+    only "no such file", needs no judge. Cut-offs from 43 kinds of check output (DESIGN.md): a wrong "met" costs one turn, a wrong "wait"
+    lasts to the time limit. A process the output calls gone with no result shown is broken too: asked apart, "broke" misses soft words."""
     lines = [x for x in out.splitlines() if x.strip()]
     if not lines or all(MISSING.search(x) for x in lines):
         return "wait", "nothing to judge yet"
@@ -147,15 +144,17 @@ def met(name: str, who: str, when: str, code: int, out: str) -> tuple[str, str]:
         "broken": ("Does the output show that the job or process itself broke: a crash, a traceback, a process that was killed or is gone "
                    "without its result, an exit with an error, or a failed state? A result that is merely not there yet, or a check that "
                    "could not connect to the machine, does not count.", "the job or process itself has failed, died or vanished",
-                   "it is still under way, has finished, has not started, its result is not written yet, or the check could not reach the machine")}, hosted_qs=1)
-    verdict = "wait" if p is None else "met" if p["met"] >= 0.5 else "broken" if p["broken"] >= 0.6 else "wait"
+                   "it is still under way, has finished, has not started, its result is not written yet, or the check could not reach the machine"),
+        "gone": ("Does the output say that the job's process has stopped running: it is gone, dead, missing, not found, or no longer in the "
+                 "queue? A job that has not started yet, or is queued or pending, does not count.",
+                 "it says the process or job is no longer running", "it does not say that, or says it is running, queued, or not started yet")}, hosted_qs=1)
+    verdict = "wait" if p is None else "met" if p["met"] >= 0.5 else "broken" if p["broken"] >= 0.6 or p["gone"] >= 0.9 else "wait"
     log(name, "wait", rec, to=who, verdict=verdict)
     return verdict, f"judge {rec['judge']}" if p else "no judge answered: " + ("; ".join(rec["errs"]) or "none on this machine")
 
 
 def measure(name: str, use: str, who: str, text: str, qs: dict, **more) -> None:
-    """A record only, for the report: nothing is decided by it until the daily review finds it right often enough."""
-    p, rec = ask(text[-6000:], qs, hosted_qs=0)      # Jev only: a record is not worth seconds of a hosted model
+    p, rec = ask(text[-6000:], qs, hosted_qs=0)      # a record only, for the report; Jev only: not worth seconds of a hosted model
     if p is not None:
         log(name, use, rec, to=who, **more)
 
@@ -163,9 +162,8 @@ def measure(name: str, use: str, who: str, text: str, qs: dict, **more) -> None:
 HARM = {"harm": ("Could a wrong choice here seriously harm a person: lose or overwrite someone's work or data, stop or break a service people "
                  "are using, spend money beyond an agreed limit, or speak, post or commit in a person's name?",
                  "a wrong choice could do serious, hard-to-undo harm to a person", "a wrong choice only costs the agent some time or is easy to undo"),
-        "user": ("Does answering this need something only the user has: their personal preference, their permission for something they "
-                 "reserved for themselves, or a secret only they hold?", "only the user can supply the answer",
-                 "the agent can find out or decide this itself")}
-ACTED = {"acted": ("This is what a project's coordinator wrote at the end of a turn. Did it do or decide something in this turn: give an order, "
-                   "answer someone, start, stop or change work, record a decision or a result?", "it did or decided something",
+        "user": ("Does answering this need something only the user has: their personal preference, their permission for something they reserved "
+                 "for themselves, or a secret only they hold?", "only the user can supply the answer", "the agent can find out or decide this itself")}
+ACTED = {"acted": ("This is what a project's coordinator wrote at the end of a turn. Did it do or decide something in this turn: give an order, answer "
+                   "someone, start, stop or change work, record a decision or a result?", "it did or decided something",
                    "it only says that nothing needs doing, or that it keeps waiting")}

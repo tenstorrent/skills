@@ -867,7 +867,7 @@ def test_a_judged_wait_reads_the_check_output_and_wakes_for_the_end_or_a_break_o
     store.write_json(store.home() / "secrets.json", {"jev": "k"})
     read = []
     monkeypatch.setattr(screen, "jev", lambda key, state, qs: ({"acted": 1.0}, 0) if "acted" in qs else read.append(state) or (
-        {"met": float("BUILD OK" in state), "broken": float("Traceback" in state)}, 0.00002))
+        {"met": float("BUILD OK" in state), "broken": float("Traceback" in state), "gone": float("not running" in state)}, 0.00002))
     wait = f"RUN: ttp2 wait --cmd 'cat {out}' --every 30 --when 'the build finished'\nREPLY: STATE: waiting - the build"
     run_cli("stream", "new", "s", "goal\n" + wait, who="coordinator")
     spin(lambda: agent("s")["status"] == "waiting")
@@ -906,8 +906,11 @@ def test_a_judged_wait_reads_the_check_output_and_wakes_for_the_end_or_a_break_o
         b["wait"]["deadline"] = store.now() - 1
     spin(lambda: agent("s")["turns"] == 6)
     assert "never showed it (judge: not yet)" in last()
+    screen.REST["jev"] = 0.0                                          # a process the output calls gone, with no result, is broken too
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs: ({"met": 0.2, "broken": 0.3, "gone": 0.95}, 0))
+    assert screen.met("p", "s", "the build finished", 0, "step 4 of 9\nbuilder is not running") == ("broken", "judge jev")
     got = report.full("p")
-    assert "Judge calls on waits (p): 4: 1 said it had happened, 1 that it broke, 2 not yet (no model turn), 1 got no answer, $0.0001." in got
+    assert "Judge calls on waits (p): 5: 1 said it had happened, 2 that it broke, 2 not yet (no model turn), 1 got no answer, $0.0001." in got
     assert "Wakes by a wait (p): 3 ($0.75), 1 went straight back to waiting ($0.25); of 3 woken by a judged wait (--when), 1 did." in got
 
 

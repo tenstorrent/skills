@@ -125,11 +125,16 @@ daemon look for them.
   Replay of 78 real notes and tells: 7 held, none needed action at once; the single question alone
   held a window proposal that started "now". Notes between coordinators mostly do need action, so
   this saves little; what Jev adds here is 0.1 s and no failures (the hosted judge: 3 s, 4 of 79 failed).
-- Waits: "happened" from 0.5, "broke" from 0.6; nothing printed, or only "no such file", needs no
-  judge. On 28 kinds of check output (running, finished, failed, killed, queued, unreachable, stale)
-  this wakes on all 16 that should wake and on none of the 12 that should not. Each case was run
-  once; the cut-offs are fitted to few cases, so the report counts judged wakes that went back to
-  waiting and the daily review moves them.
+- Waits: "happened" from 0.5, "broke" from 0.6, "its process is gone" from 0.9 (asked apart: "broke"
+  reads "the trainer is not running" as not broken); nothing printed, or only "no such file", needs
+  no judge. On 43 kinds of check output (running, finished, failed, killed, queued, unreachable,
+  stale, process gone, PR and server states) the wake decision is right on 42: all 18 that should
+  not wake stay asleep; the one miss of the 25 that should is a PR closed unmerged while waiting for
+  its merge. Each case was
+  run once; the cut-offs are fitted to few cases, so the report counts judged wakes that went back
+  to waiting and the daily review moves them. One real wait ran end to end against the live Jev.
+- The check must be able to say "gone": `pgrep -f <name>` inside the check matches the check's own
+  shell, so it never does; `kill -0 <pid>` does.
 - A wrong "happened" costs one turn. A wrong "not yet" lasts to the wait's time limit. With no judge
   answering, a wait goes on to its limit and a message wakes.
 - Measure-only until the review finds them right: the chance that a wrong answer to an ask hurts

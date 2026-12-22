@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Every reference in chat is a link: bare Jira keys, PR/issue numbers and commit hashes get one, or the post is refused.
 The user's chat sessions get the same check as a Stop hook (hooks/check_links.py)."""
+from __future__ import annotations
+
 import re, subprocess
 
 JIRA = "https://tenstorrent.atlassian.net/browse/{key}-{n}"

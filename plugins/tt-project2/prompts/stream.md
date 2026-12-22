@@ -16,8 +16,8 @@ the work is delivered or you truly must wait for something outside. End every tu
 
 Before `waiting`, set what wakes you. For a job: `ttp2 wait --cmd "<prints its state>" --when "<what
 the output must show>"`. A cheap judge reads the output every minute and wakes you when that has
-happened or the job broke, so looking costs nothing. Print facts (`tail -n 20 run.log; pgrep -f
-run.py >/dev/null || echo process gone`) and wait for the end you need, not each step. For a clock
+happened or the job broke, so looking costs nothing. Print facts (`tail -n 20 run.log; kill -0
+<pid> 2>/dev/null || echo process gone`) and wait for the end you need, not each step. For a clock
 time: `ttp2 wait --minutes <n> --note "<what>"` (the judge does no date math). Also `ttp2 wait
 --cmd "<exits 0 when ready>" --note "<what>"`, `ttp2 pr watch <url>`, or an open ask. Under four
 minutes, wait in the foreground; longer, end the turn: each resume re-loads your context, so one
