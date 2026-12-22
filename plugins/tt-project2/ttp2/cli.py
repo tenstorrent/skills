@@ -123,6 +123,8 @@ def cmd_say(a):
                 + "If it is a new decision that could hurt people or that the user kept for themselves: ttp2 ask \"<question, with its options>\" "
                 "--default \"<what you will do>\" --harm or --gate \"<their words>\". Otherwise decide yourself and say what you decided.")
         row = store.chat(name, WHO, "say", text)
+        if draft:                                       # a record only: is the post needed?
+            screen.measure(name, "post", WHO, draft, screen.POST)
         print(f"sent to chat as #{row['id']}")
         return
     row = store.chat(name, "user", "say", text, **({"ask": a.ask} if a.ask else {}))
@@ -362,6 +364,8 @@ def cmd_item(a):
         if not (ev := a.evidence or a.op == "reopen" and " ".join(a.words[1:])):
             die("--evidence: the link or commit that shows it (for drop: why); reopen <n> \"<why>\"")
         store.append(path, {"ts": store.now(), "op": a.op, "item": iid, "evidence": ev, "who": a.op == "reopen" and a.who or WHO or "user"})
+        if a.op == "done" and WHO and not it["done"]:
+            screen.measure(name, "done", WHO, f"Item: {it['text']}\nEvidence: {ev}", screen.DONE, item=iid)
         print(f"item #{iid} {a.op}")
     else:
         for it in report.items(name).values():
@@ -739,6 +743,8 @@ def main(argv: list[str] | None = None) -> None:
     a = p.parse_args(options_first(sub, argv))
     if a.cmd == "budget" and a.op != "show" and (len(a.args) != 1 + (a.op == "share") or (a.op == "raise" and not a.why)):
         die("usage: ttp2 budget set <usd> | raise <usd> --hours <n> --why <reason> | share <project> <fraction|off>")
+    if WHO and ENV_PROJECT and (ran := store.agent_path(ENV_PROJECT, WHO).with_suffix(".ran")).parent.is_dir():
+        open(ran, "a").write(a.fn.__name__[4:] + (f" {a.op}" if isinstance(getattr(a, "op", None), str) else "") + "\n")  # a fact for the judge
     if a.cmd == "lock" and a.command[:1] == ["--"]:
         a.command = a.command[1:]
     a.fn(a)

@@ -1,7 +1,7 @@
 {
   "name": "tt-project2",
   "displayName": "Tenstorrent Project 2",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "Long-running projects run by persistent Claude Code or Codex sessions: one coordinator and a few work streams per project, kept going by a small daemon with a hard daily spend cap, chat-only questions that decide themselves after 30 minutes, and model routing from valid benchmarks.",
   "author": {
     "name": "Tenstorrent"

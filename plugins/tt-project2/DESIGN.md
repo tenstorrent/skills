@@ -67,7 +67,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    its rules. One project, started with `--self` on a checkout of this source, also gets every
    project's numbers and what they said about the harness, and must fix the harness's largest
    waste and prune its prompts and code (`prompts/daily-harness.md`).
-8. **Small enough to read.** The runtime is under 3,300 lines and each prompt under 7 KB; tests fail
+8. **Small enough to read.** The runtime is under 3,450 lines and each prompt under 7 KB; tests fail
    when either grows past that.
 
 ## Parts

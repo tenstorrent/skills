@@ -38,13 +38,13 @@ def scrub(text: str) -> str:
     return text
 
 
-def jev(key: str, state: str, qs: dict) -> tuple[dict, float]:
+def jev(key: str, state: str, qs: dict, timeout: float = 4) -> tuple[dict, float]:
     """Each question's probability of yes, and what the call cost. qs: name -> (question, what yes means, what no means)."""
     url = "https://openrouter.ai/api/alpha/decisions" if key.startswith("sk-or-") else "https://api.typesafe.ai/v1/systemone"
     body = {"model": "jev-latest", "state": state, "questions": {k: {"type": "noul", "instructions": q, "criteria": {"true": y, "false": n}}
                                                                  for k, (q, y, n) in qs.items()}}
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"authorization": f"Bearer {key}", "content-type": "application/json"})
-    with urllib.request.urlopen(req, timeout=4) as r:          # an HTTP error (402: out of funds) raises: the next judge
+    with urllib.request.urlopen(req, timeout=timeout) as r:          # an HTTP error (402: out of funds) raises: the next judge
         d = json.loads(r.read())
     u = d.get("usage") or {}
     return {k: float(d["answers"][k]["noul"]) for k in qs}, float(u.get("cost") or 0) or (u.get("input_tokens") or 0) * 0.042e-6
@@ -82,13 +82,13 @@ def slow() -> bool:        # no Jev right now: the judge is a hosted model that 
     return not (store.read_json(store.home() / "secrets.json", {}) or {}).get("jev") or time.time() < REST["jev"]
 
 
-def ask(state: str, qs: dict, hosted_qs: int = 9) -> tuple[dict | None, dict]:
+def ask(state: str, qs: dict, hosted_qs: int = 9, timeout: float = 4) -> tuple[dict | None, dict]:
     """Each question's probability of yes (the hosted judge says 1 or 0, and is asked only the first `hosted_qs` questions),
     or None when no judge answered; and the call's record: who judged, cost, seconds, what failed."""
     t0, key, state, p, usd, judge, errs = time.time(), (store.read_json(store.home() / "secrets.json", {}) or {}).get("jev"), scrub(state), None, 0.0, "none", []
     if key and time.time() >= REST["jev"]:
         try:
-            (p, usd), judge = jev(key, state, qs), "jev"
+            (p, usd), judge = jev(key, state, qs, timeout), "jev"
         except Exception as e:                  # slow, refused or out of funds: the hosted judge next
             REST["jev"] = time.time() + 60
             errs.append(f"jev: {str(e)[:100]}")
@@ -154,7 +154,7 @@ def met(name: str, who: str, when: str, code: int, out: str) -> tuple[str, str]:
 
 
 def measure(name: str, use: str, who: str, text: str, qs: dict, **more) -> None:
-    p, rec = ask(text[-6000:], qs, hosted_qs=0)      # a record only, for the report; Jev only: not worth seconds of a hosted model
+    p, rec = ask(text[-6000:], qs, hosted_qs=0, timeout=1.5)   # a record only: Jev only (~0.2 s), never seconds of a hosted model
     if p is not None:
         log(name, use, rec, to=who, **more)
 
@@ -164,6 +164,11 @@ HARM = {"harm": ("Could a wrong choice here seriously harm a person: lose or ove
                  "a wrong choice could do serious, hard-to-undo harm to a person", "a wrong choice only costs the agent some time or is easy to undo"),
         "user": ("Does answering this need something only the user has: their personal preference, their permission for something they reserved "
                  "for themselves, or a secret only they hold?", "only the user can supply the answer", "the agent can find out or decide this itself")}
+POST = {"needed": ("This is a post an AI agent sends to other people (on GitHub, Jira or Slack). Is it necessary and important for them: a "
+                   "result, news or a request they need that was not said before, not chatter or a repeat?", "they need it",
+                   "it is chatter, a repeat or not needed")}
+DONE = {"shown": ("A work item is closed as done with this evidence. Does the evidence show the item was delivered: a link, commit or measured "
+                  "result that matches what the item asked?", "the evidence shows it was delivered", "it is missing, vague or does not match")}
 ACTED = {"acted": ("This is what a project's coordinator wrote at the end of a turn. Did it do or decide something in this turn: give an order, answer "
                    "someone, start, stop or change work, record a decision or a result?", "it did or decided something",
                    "it only says that nothing needs doing, or that it keeps waiting")}

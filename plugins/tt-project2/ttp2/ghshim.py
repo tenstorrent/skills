@@ -98,6 +98,9 @@ def for_relay(argv: list[str]) -> list[str]:
 
 def main() -> None:
     argv, stdin = fix(sys.argv[1:])
+    if os.environ.get("TTP2_WHO") and os.environ.get("TTP2_PROJECT") and MARK in (whole := " ".join(argv) + (stdin or "")):
+        from . import screen                            # a record only: is the post needed? (imported here: a read stays light)
+        screen.measure(os.environ["TTP2_PROJECT"], "post", os.environ["TTP2_WHO"], whole, screen.POST)
     gh = hold.exe("gh")
     if relay.logged_in(gh) or argv[:1] in (["auth"], ["--version"], ["version"], ["help"]) or not argv:
         if not gh:

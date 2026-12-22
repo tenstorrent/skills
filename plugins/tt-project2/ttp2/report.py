@@ -146,7 +146,19 @@ def full(name: str | None, days: float = 1) -> str:
                        f"waiting ({store.usd(sum(r['turn_usd'] for r in back))}); of {len(jd)} woken by a judged wait (--when), {sum(r['again'] for r in jd)} did.")
         if ct := [r for r in js if r.get("use") == "turn"]:
             idle = [r for r in ct if r["p"].get("acted", 1) < 0.3]
-            out.append(f"- Coordinator turns ({n}): {len(ct)} read by the judge, {len(idle)} did nothing ({store.usd(sum(r['turn_usd'] for r in idle))}).")
+            rn = [r for r in ct if "ran" in r]           # its ttp2 commands, a fact to hold the judge's reading against
+            acts = lambda r: [c for c in r["ran"] if c.split()[0] not in ("wait", "status", "asks", "chatlog", "report", "ls", "listen")
+                              and not c.endswith((" ls", " log", " show"))]           # reads and waits are not acts
+            agree = sum((r["p"].get("acted", 1) < 0.3) == (not acts(r)) for r in rn)
+            out.append(f"- Coordinator turns ({n}): {len(ct)} read by the judge, {len(idle)} did nothing ({store.usd(sum(r['turn_usd'] for r in idle))})"
+                       + (f"; of {len(rn)} with a record of their ttp2 commands, the judge's reading agrees on {agree} "
+                          "(did nothing = ran only reads and waits)" if rn else "")
+                       + ".")
+        for use, q, what in (("post", "needed", "Posts to other people"), ("done", "shown", "Items closed as done")):
+            if rs := [r for r in js if r.get("use") == use]:
+                low = [r for r in rs if r["p"].get(q, 1) < 0.5]
+                out.append(f"- {what} ({n}): {len(rs)} read by the judge, {len(low)} " + ("not needed" if use == "post" else "with weak evidence")
+                           + (": " + ", ".join(f"#{r['item']}" for r in low) if use == "done" and low else "") + " (a record only, nothing held).")
         if st := [r for r in led if r.get("project") == n and r.get("role") == "stream"]:
             paid = collections.Counter(r["who"] for r in st if r.get("engine") != "tt")
             out.append(f"- Hosted share of stream turns ({n}): {len(st) - sum(paid.values())} of {len(st)}"

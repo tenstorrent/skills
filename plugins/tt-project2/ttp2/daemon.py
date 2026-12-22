@@ -132,6 +132,7 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         a.update(status="running", turn=tid)
     argv, meta["unit"] = store.scoped(["/bin/sh", "-c", line], (name, tid), **(store.COORD if role == "coordinator" else setting(cfg, "turn_limits")))
     try:
+        store.agent_path(name, who).with_suffix(".ran").unlink(missing_ok=True)   # a kept job's calls between turns are not this turn's
         proc = subprocess.Popen(argv, cwd=cwd if os.path.isdir(cwd) else cfg["root"], env=env, stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as e:
         if e.errno not in (errno.EAGAIN, errno.ENOMEM):
@@ -280,8 +281,10 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
         if left and a["role"] == "stream":    # told with its next turn, not woken for it
             a["inbox"].append({"ts": store.now(), "from": "ttp2", "quiet": True, "text": f"Your last turn left {', '.join(left)} running: stopped "
                                "with it. A job that must outlive its turn: `ttp2 keep \"<command>\"`."})
+    ran = sorted(set(f.read_text().splitlines())) if (f := store.agent_path(name, who).with_suffix(".ran")).exists() else []  # its ttp2 commands
+    f.unlink(missing_ok=True)
     if r["ok"] and meta["role"] == "coordinator":      # a record only: how many coordinator turns had nothing to do
-        screen.measure(name, "turn", who, r["result"], screen.ACTED, turn_usd=r["usd"])
+        screen.measure(name, "turn", who, r["result"], screen.ACTED, turn_usd=r["usd"], ran=ran)
 
 
 def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
@@ -498,7 +501,7 @@ def run_waits(name: str, cfg: dict) -> None:
         if store.now() >= w["deadline"]:
             msg = (f"Wait over ({w['note']})." if not w.get("cmd") else f"Wait timed out: {w['note']}. " + (
                 f"The output of `{w['cmd']}` never showed it (judge: not yet)" if w.get("when") else f"The check never passed: {w['cmd']}")
-                   ) + late(w["deadline"])
+                   ) + late(w["deadline"]) + (f"\nLast check output:\n{w['last']}" if w.get("last") else "")
         elif w.get("cmd") and store.now() >= w.get("next", 0):
             got = job((name, who, "wait"), w["cmd"], a.get("cwd") or cfg["root"])
             if got is None:
@@ -512,7 +515,7 @@ def run_waits(name: str, cfg: dict) -> None:
             if verdict == "wait":
                 with store.agent(name, who) as b:
                     if b.get("wait"):
-                        b["wait"].update(next=store.now() + max(30, w.get("every", 60)) * (5 if seen and screen.slow() else 1), seen=seen)
+                        b["wait"].update(next=store.now() + max(30, w.get("every", 60)) * (5 if seen and screen.slow() else 1), seen=seen, last=out[-800:])
             else:
                 msg = (f"Wait passed: {w['note']}" if verdict == "met" else f"Wait broken: {w['note']}. Its check's output says it broke and will "
                        "not finish by itself") + (f" ({why})" if why else "") + f".\nCheck output:\n{out[-800:]}"
