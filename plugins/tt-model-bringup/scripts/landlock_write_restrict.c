@@ -3,6 +3,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/landlock.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,7 +12,10 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char **environ;
 
 #ifndef LANDLOCK_ACCESS_FS_REFER
 #define LANDLOCK_ACCESS_FS_REFER (1ULL << 13)
@@ -35,6 +40,112 @@ static int landlock_restrict_self(int ruleset_fd, uint32_t flags) {
 static void fail(const char *message) {
     perror(message);
     exit(EXIT_FAILURE);
+}
+
+static volatile sig_atomic_t child_pid = -1;
+
+static void forward_signal(int signal_number) {
+    pid_t pid = (pid_t)child_pid;
+    if (pid > 0) {
+        kill(pid, signal_number);
+    }
+}
+
+static void add_forwarded_signal(sigset_t *signals, int signal_number) {
+    if (sigaddset(signals, signal_number) < 0) {
+        fail("sigaddset");
+    }
+
+    struct sigaction action = {
+        .sa_handler = forward_signal,
+        .sa_flags = 0,
+    };
+    if (sigemptyset(&action.sa_mask) < 0) {
+        fail("sigemptyset");
+    }
+    if (sigaction(signal_number, &action, NULL) < 0) {
+        fail("sigaction");
+    }
+}
+
+static int spawn_and_wait(char **child_argv) {
+    if (child_argv[0][0] != '/') {
+        fprintf(stderr, "COMMAND must be an absolute path: %s\n", child_argv[0]);
+        return EXIT_FAILURE;
+    }
+
+    char *executable = realpath(child_argv[0], NULL);
+    if (executable == NULL) {
+        fail("realpath COMMAND");
+    }
+
+    struct stat executable_stat;
+    if (stat(executable, &executable_stat) < 0) {
+        fail("stat COMMAND");
+    }
+    if (!S_ISREG(executable_stat.st_mode)) {
+        fprintf(stderr, "COMMAND must resolve to a regular file: %s\n", executable);
+        free(executable);
+        return EXIT_FAILURE;
+    }
+
+    sigset_t forwarded_signals;
+    sigset_t previous_mask;
+    if (sigemptyset(&forwarded_signals) < 0) {
+        fail("sigemptyset");
+    }
+    add_forwarded_signal(&forwarded_signals, SIGHUP);
+    add_forwarded_signal(&forwarded_signals, SIGINT);
+    add_forwarded_signal(&forwarded_signals, SIGQUIT);
+    add_forwarded_signal(&forwarded_signals, SIGTERM);
+    if (sigprocmask(SIG_BLOCK, &forwarded_signals, &previous_mask) < 0) {
+        fail("sigprocmask block");
+    }
+
+    posix_spawnattr_t attributes;
+    int spawn_error = posix_spawnattr_init(&attributes);
+    if (spawn_error != 0) {
+        errno = spawn_error;
+        fail("posix_spawnattr_init");
+    }
+    spawn_error = posix_spawnattr_setsigmask(&attributes, &previous_mask);
+    if (spawn_error == 0) {
+        spawn_error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK);
+    }
+
+    pid_t spawned_pid;
+    if (spawn_error == 0) {
+        spawn_error = posix_spawn(&spawned_pid, executable, NULL, &attributes, child_argv, environ);
+    }
+    posix_spawnattr_destroy(&attributes);
+    if (spawn_error != 0) {
+        sigprocmask(SIG_SETMASK, &previous_mask, NULL);
+        free(executable);
+        errno = spawn_error;
+        fail("posix_spawn");
+    }
+
+    child_pid = (sig_atomic_t)spawned_pid;
+    if (sigprocmask(SIG_SETMASK, &previous_mask, NULL) < 0) {
+        fail("sigprocmask restore");
+    }
+
+    int status;
+    while (waitpid(spawned_pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            fail("waitpid");
+        }
+    }
+    child_pid = -1;
+    free(executable);
+
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    if (WIFSIGNALED(status)) {
+        return 128 + WTERMSIG(status);
+    }
+    return EXIT_FAILURE;
 }
 
 static uint64_t write_access_for_abi(int abi) {
@@ -121,6 +232,5 @@ int main(int argc, char **argv) {
     }
     close(ruleset_fd);
 
-    execvp(argv[separator + 1], &argv[separator + 1]);
-    fail("execvp");
+    return spawn_and_wait(&argv[separator + 1]);
 }
