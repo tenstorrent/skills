@@ -3,7 +3,7 @@
 """ttp2: the command line for the user's chat and for the agents (inside a turn, project and caller come from the environment)."""
 from __future__ import annotations
 
-import argparse, fcntl, getpass, json, os, pwd, re, shlex, shutil, subprocess, sys, time
+import argparse, contextlib, fcntl, getpass, json, os, pwd, re, shlex, shutil, subprocess, sys, time
 
 from . import budget, daemon, engine, hold, links, relay, report, route, screen, store
 
@@ -86,10 +86,9 @@ def cmd_ls(a):
 
 def cmd_pause(a):
     name = resolve(a.project)
-    with store.locked(store.pdir(name) / "project.json"):
-        cfg = store.project(name)
+    store.project(name)                                 # refuses an unknown one
+    with store.edited(store.pdir(name) / "project.json", {}) as cfg:
         cfg["paused"] = a.cmd == "pause"
-        store.write_json(store.pdir(name) / "project.json", cfg)
     print(f"{name}: {'paused: no new turns start; running ones finish' if cfg['paused'] else 'resumed'}")
 
 
@@ -163,12 +162,10 @@ def cmd_ask(a):
         print("sent to the coordinator to decide; go on with other work, its answer comes as a message")
         return
     text, default = links.for_chat(cfg, text, default, who=f"{name}/{WHO}")
-    with store.locked(daemon.asks_path(name)):
-        asks = store.read_json(daemon.asks_path(name), []) or []
+    with store.edited(daemon.asks_path(name), []) as asks:
         q = {"id": max([x["id"] for x in asks], default=0) + 1, "ts": store.now(), "who": WHO, "text": text,
              "default": default, "harm": bool(a.harm), "gate": a.gate, "status": "open", "posted": store.now()}
         asks.append(q)
-        store.write_json(daemon.asks_path(name), asks)
     screen.measure(name, "ask", WHO, f"{text}\nRecommended: {default}", screen.HARM, ask=q["id"])
     rule = "This one waits for you: " + ("acting without your word could hurt someone." if a.harm else f"you kept it for yourself: {a.gate}")
     store.chat(name, WHO, "ask", f"Ask #{q['id']}: {text}\nMy recommendation: {default}\n{rule}\n"
@@ -408,8 +405,7 @@ def cmd_bench(a):
 
 def cmd_hold(a):
     """Machines nobody of ours touches: lent out, reserved or someone else's."""
-    with store.locked(hold.path()):
-        h = store.read_json(hold.path(), {}) or {}
+    with contextlib.nullcontext(hold.holds()) if a.op == "ls" else store.edited(hold.path(), {}) as h:
         if a.op == "add":
             if not a.names or not a.why:
                 die('usage: ttp2 hold add <every name the machine goes by>... --why "<who has it, until when>"')
@@ -422,8 +418,6 @@ def cmd_hold(a):
                 die(f"only {'the user' if no[0] == 'user' else no[0]} takes that machine off hold")
             for n in a.names:
                 h.pop(n.lower(), None)
-        if a.op != "ls":
-            store.write_json(hold.path(), h)
     print("\n".join(f"{n}: {v['why']} (since {store.clock(v['since'], '%m-%d')}, by {v['by']}{', for ' + v['for'] if v.get('for') else ''})"
                     for n, v in sorted(h.items())) or "no machine is on hold")
 
@@ -465,8 +459,7 @@ def cmd_secret(a):
         if WHO or not sys.stdin.isatty() or len(a.rest) != 1:
             die("usage, by the user at a terminal: ttp2 secret set <name>   (it asks for the value, hidden)")
         with store.locked(p):
-            have = store.read_json(p, {}) or {}
-            have[a.rest[0]] = getpass.getpass(f"{a.rest[0]}: ").strip()
+            have = (store.read_json(p, {}) or {}) | {a.rest[0]: getpass.getpass(f"{a.rest[0]}: ").strip()}
             with os.fdopen(os.open(tmp := f"{p}.{os.getpid()}", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                 f.write(json.dumps(have))
             os.replace(tmp, p)

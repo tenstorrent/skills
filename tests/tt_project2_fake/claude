@@ -5,6 +5,8 @@
   COST: <usd>   SLEEP: <seconds>   FAIL_TURN   (exit 1 with no result)   HIT_LIMIT (stopped at its spend limit)
 A file $TTP2_HOME/fake-reply is the reply of every turn that has no REPLY.
 A file $TTP2_HOME/fake-error is the API error every Claude turn answers (not a hosted one: those go through the bridge).
+A file $TTP2_HOME/fake-no-start is what it says on stderr when it does not start at all.
+A file $TTP2_HOME/fake-model is the model version that runs (modelUsage: the session's cost so far per version, as the real CLI prints it).
 A --resume of a session it never saw fails the way the real CLI does, and like the real CLI it prints
 what the whole session has cost so far, not what this call cost."""
 import json
@@ -14,6 +16,8 @@ import subprocess
 import sys
 import time
 
+if os.path.exists(no_start := os.path.join(os.environ["TTP2_HOME"], "fake-no-start")):
+    sys.exit(open(no_start).read())
 args = sys.argv[1:]
 prompt = sys.stdin.read()
 resume = "--resume" in args
@@ -32,8 +36,14 @@ cost = 0.0 if "FAIL_TURN" in prompt else 3.0 if "HIT_LIMIT" in prompt else float
 total = cost                              # like the real CLI, the bill is the whole session's so far
 if os.path.exists(f):
     total += sum(json.loads(line).get("cost", 0) for line in open(f))
+ver = os.path.join(os.environ["TTP2_HOME"], "fake-model")
+ver = open(ver).read().strip() if os.path.exists(ver) else ""
 with open(f, "a") as fh:
-    fh.write(json.dumps({"argv": args, "prompt": prompt, "cost": cost}) + "\n")
+    fh.write(json.dumps({"argv": args, "prompt": prompt, "cost": cost, "ver": ver}) + "\n")
+usage = {}
+for line in open(f):
+    if (row := json.loads(line)).get("ver"):
+        usage[row["ver"]] = {"costUSD": usage.get(row["ver"], {}).get("costUSD", 0) + row["cost"]}
 err = os.path.join(os.environ["TTP2_HOME"], "fake-error")
 if os.path.exists(err) and "127.0.0.1" not in os.environ.get("ANTHROPIC_BASE_URL", ""):
     print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": open(err).read().strip(),
@@ -57,6 +67,6 @@ if not m and os.path.exists(always):
     m = re.search(r"(.*)", open(always).read(), re.S)
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                   "result": m.group(1).strip() if m else "ok", "session_id": sid,
-                  "total_cost_usd": total, "num_turns": 3,
+                  "total_cost_usd": total, "num_turns": 3, "modelUsage": usage,
                   "usage": {"input_tokens": 10, "output_tokens": 200, "cache_read_input_tokens": 5000,
                             "cache_creation_input_tokens": 1000}}))

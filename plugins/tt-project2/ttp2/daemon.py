@@ -39,7 +39,7 @@ def turn_dir(name: str):
 
 _procs: dict = {}     # turn id -> Popen, for turns this daemon process started itself
 _down: dict = {}      # turn id -> the daemon's last beat before it was down, for turns found dead when it came back
-LIMIT = "claude_limit.json"     # Claude's account limit on this machine: since, next probe, the error
+LIMIT = "claude_limit.json"     # Claude's account limit or ended sign-in on this machine: since, next probe, the error, which of the two
 _forks: dict = {"n": 0, "until": 0, "since": 0, "told": set()}     # turns that could not fork: machine-wide, so one backoff
 FULL_S, _full = 30, {}     # a turn at its task cap this long is a runaway: a moment there is only a failed fork, which the agent sees
 
@@ -98,28 +98,35 @@ def tt_hold(cfg: dict, a: dict) -> str:
 
 
 def claude_hold(a: dict) -> str:
-    """Claude's whole account is out (org spend limit): Claude turns on this machine wait and one tries every 15 min; hosted ones go on."""
+    """Claude's whole account is out (org spend limit, ended sign-in): Claude turns on this machine wait and one tries every 15 min, or at
+    once when the sign-in file has changed since the last try (the user signed in); hosted ones go on."""
     if a.get("engine") == "claude" and (lim := store.read_json(p := store.home() / LIMIT)):
         if any(m["engine"] == "claude" and store.now() - 120 > m["started"] > lim["since"] for m in machine_turns()):
             account_limit({"ok": True}, lim)                          # the probe has run 2 min: the account answers again
-        elif store.now() < lim["probe"]:
-            return f"held: Claude's account limit since {store.clock(lim['since'])}; one Claude turn tries again at {store.clock(lim['probe'])}"
+        elif store.now() < lim["probe"] and not any(f.stat().st_mtime > lim["probe"] - 900 for f in Path(
+                os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").glob(".credentials.json")):
+            return (f"held: Claude's {'sign-in ended' if lim.get('kind') == 'sign-in' else 'account limit'} since {store.clock(lim['since'])}; "
+                    f"one Claude turn tries again at {store.clock(lim['probe'])}")
         else:
             store.write_json(p, lim | {"probe": store.now() + 900})   # this turn is the probe
     return ""
 
 
 def account_limit(r: dict, lim: dict | None) -> None:
-    """Claude's account limit began or lifted: kept in one file, said once in every project's chat each way."""
-    p = store.home() / LIMIT
-    p.unlink(missing_ok=True) if r["ok"] else store.write_json(p, {"since": (lim or {}).get("since") or store.now(), "probe": store.now() + 900,
-                                                                  "error": r["error"][:300]})
-    if not lim:
-        budget._announce(f"Claude turns on {store.host()} wait since {store.clock()}: {r['error'][:200]}. Hosted-model turns go on; one Claude "
-                         "turn tries every 15 min, no failure is counted, and this chat hears when they run again.")
-    elif r["ok"]:
-        budget._announce(f"Claude turns on {store.host()} run again since {store.clock()}; they waited from {store.clock(lim['since'])} "
-                         f"({store.fmt_age(store.now() - lim['since'])}) for: {lim['error'][:200]}")
+    """Claude's account limit or ended sign-in began or lifted: kept in one file, said once in every project's chat each way."""
+    p, host, now, kind, err = store.home() / LIMIT, store.host(), store.now(), r.get("account"), r.get("error", "").removeprefix("success: ")[:300]
+    if not (r["ok"] or kind):          # the probe failed for a reason of its own, which says nothing about the account: the next turn tries at once
+        return store.write_json(p, lim | {"probe": 0})
+    p.unlink(missing_ok=True) if r["ok"] else store.write_json(p, {"since": (lim or {}).get("since") or now, "probe": now + 900,
+                                                                  "error": err, "kind": kind})
+    if r["ok"]:
+        budget._announce(f"Claude turns on {host} run again since {store.clock()}; they waited from {store.clock(lim['since'])} "
+                         f"({store.fmt_age(now - lim['since'])}) for: {lim['error'][:200]}")
+    elif not lim or lim.get("kind", "account limit") != kind:
+        budget._announce((f"Claude's sign-in on {host} has ended, so Claude turns there are paused since {store.clock()}. Only you can fix it: in a "
+                          f"terminal on {host} run `claude auth login`, open the link it prints and paste the code back. Turns then go on by themselves"
+                          if kind == "sign-in" else f"Claude turns on {host} wait since {store.clock()}: the account's limit. One Claude turn tries every "
+                          "15 min") + f", and this chat says so. Hosted-model turns go on; no failure is counted. Claude's answer: {err[:200]}")
 
 
 def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: list, allow_usd: float) -> None:
@@ -249,6 +256,13 @@ def turn_cost(bill: dict | None, sid: str, total: float) -> tuple[float, dict]:
     return round(max(0.0, rise - bill["est"]), 4), {"session": sid, "total": total, "est": 0.0}
 
 
+def version(asked: str | None, bill: dict, models: dict) -> str:
+    """The model version that ran a turn ("opus" runs a newer one after a CLI update). The CLI prints the session's cost so far per model: of
+    the ones asked for, that whose cost rose most; the newest where the last bill has no such figures."""
+    old, mine = bill.get("models"), [m for m in models if (asked or "") in m] or list(models)
+    return max(mine, key=None if old is None else lambda m: models[m] - (old.get(m, 0) if models[m] >= old.get(m, 0) else 0), default="")
+
+
 def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> None:
     d, tid, who = turn_dir(name), meta["id"], meta["who"]
     _procs.pop(tid, None)
@@ -257,29 +271,30 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     r = engine.parse(meta["engine"], text("out"), text("err"), code)
     secs = (max([_down.pop(tid)] + [p.stat().st_mtime for x in ("out", "err", "exit") if (p := d / f"{tid}.{x}").exists()])
             if tid in _down else store.now()) - meta["started"]
-    est = False
+    est, ran = False, ""
     if forced_error:
-        r["ok"], r["error"] = False, forced_error
+        r.update(ok=False, error=forced_error, account="")
     before = store.read_json(store.agent_path(name, who)) or {}
     sid, bill = meta.get("session") or before.get("session", ""), before.get("bill")
     if meta["engine"] != "claude":
         r["usd"] = 0.0                        # hosted on our own machines, or a CLI that reports no dollars
     elif not r["billed"]:                     # it ended without printing its bill: count an estimate
-        r["usd"], est = budget.estimate(meta.get("model"), secs), True
+        r["usd"], est = 0.0 if r["account"] else budget.estimate(meta.get("model"), secs), True
         same = bill if bill and bill.get("session") == sid else {"total": 0.0, "est": 0.0}
-        bill = {"session": sid, "total": same["total"], "est": round(same["est"] + r["usd"], 4)}
+        bill = {**same, "session": sid, "est": round(same["est"] + r["usd"], 4)}
     else:
+        ran = version(meta.get("model"), bill if bill and bill.get("session") == sid else {"models": {}} if meta.get("first") else {}, r["models"])
         r["usd"], bill = turn_cost(bill, sid, r["usd"])
+        bill["models"] = r["models"]
     by_hand = not r["ok"] and (d / f"{tid}.stop").exists()     # `ttp2 stream stop` ended it, nor is TT Cloud's quota (a stream) a failure
     quota = not r["ok"] and meta["engine"] == "tt" and meta["role"] == "stream" and store.now() < bridge.held_until(meta.get("model"))
-    if by_hand:
-        r["error"] = "stopped by `ttp2 stream stop`"
-    if (lim := store.read_json(store.home() / LIMIT)) and r["ok"] and meta["engine"] == "claude" and meta["started"] > lim["since"] or r["account"]:
+    r["error"] = "stopped by `ttp2 stream stop`" if by_hand else r["error"]
+    if (lim := store.read_json(store.home() / LIMIT)) and meta["engine"] == "claude" and meta["started"] > lim["since"] or r["account"]:
         account_limit(r, lim)
     budget.record({"project": name, "who": who, "role": meta["role"], "kind": meta["kind"], "engine": meta["engine"], "model": meta.get("model"),
-                   "effort": meta.get("effort"), "usd": r["usd"], "in": r["in"], "out": r["out"], "cache_read": r["cache_read"],
+                   **({"ran": ran} if ran and r["usd"] else {}), "effort": meta.get("effort"), "usd": r["usd"], "in": r["in"], "out": r["out"], "cache_read": r["cache_read"],
                    "cache_write": r["cache_write"], "calls": r["calls"], "secs": round(secs), "ok": r["ok"], "cold": meta.get("cold", False),
-                   "turn": tid, **({"est": True} if est else {}), **({"stopped": True} if by_hand else {})})
+                   "turn": tid, **({"est": True} if est else {}), **({"stopped": True} if by_hand or r["account"] else {})})
     meta.update(status="ok" if r["ok"] else "stopped" if by_hand else "failed", ended=store.now(), usd=r["usd"],
                 error=r["error"], result=r["result"][-6000:])
     store.write_json(d / f"{tid}.json", meta)
@@ -457,11 +472,9 @@ def busy(name: str, who: str) -> str:
 
 
 def close_ask(name: str, ask_id: int, status: str, answer: str) -> dict | None:
-    with store.locked(asks_path(name)):
-        asks = store.read_json(asks_path(name), []) or []
+    with store.edited(asks_path(name), []) as asks:
         if q := next((x for x in asks if x["id"] == ask_id and x["status"] == "open"), None):
             q.update(status=status, answer=answer, closed=store.now())
-            store.write_json(asks_path(name), asks)
     return q
 
 
@@ -480,8 +493,7 @@ _jobs: dict = {}      # (project, who, what) -> Popen of a model-free check
 
 def job(key, cmd: str, cwd: str, timeout: int = 120):
     """Run a shell check without blocking the loop. Returns None while it runs, then (code, output)."""
-    j = _jobs.get(key)
-    if j is None:
+    if (j := _jobs.get(key)) is None:
         out = tempfile.TemporaryFile()        # a file, not a pipe: a long output must not block the check
         env = {**{k: v for k, v in os.environ.items() if k != "TTP2_TT_KEY"}, "PATH": store.tool_path()}      # gh goes through our shim
         argv, unit = store.scoped(["/bin/sh", "-c", cmd], ("check", os.getpid(), time.time_ns()), 64, "2%")
@@ -575,11 +587,10 @@ def run_watchers(name: str, cfg: dict) -> None:
         seen = {k: t for k, t in w["seen"].items() if store.now() - t < 86400}
         new = [t for k, t in dict(found[:500]).items() if k not in seen]
         seen = {**{k: store.now() for k, _ in found[:500]}, **seen}
-        with store.locked(p):
-            if (ws := store.read_json(p, {}) or {}).get(wn, {}).get("cmd") != w["cmd"]:
+        with store.edited(p, {}) as ws:
+            if ws.get(wn, {}).get("cmd") != w["cmd"]:
                 continue                                        # removed or replaced while it ran
             ws[wn].update(seen=seen, ran=store.now(), code=got[0], next=store.now() + w["every"])
-            store.write_json(p, ws)
         if new:                                                 # to its stream while it runs; held, stopped or gone: coordinator
             st = (store.read_json(store.agent_path(name, w["to"])) or {}).get("status") if w.get("to") else None
             deliver(name, w["to"] if st in ("idle", "waiting", "running") else "coordinator", f"Watcher {wn}:\n- " + "\n- ".join(new[:20])
@@ -674,10 +685,10 @@ def pace_alarm() -> None:
         return
     st["pace"] = store.now()
     store.write_json(st_p, st)
-    top: dict = {}
+    top: collections.Counter = collections.Counter()
     for r in (r for r in budget.ledger() if r["ts"] >= store.now() - 3600):
-        top[k] = top.get(k := (r["project"], r["who"]), 0) + (r.get("usd") or 0)
-    rank = sorted(top.items(), key=lambda x: -x[1])[:5]
+        top[r["project"], r["who"]] += r.get("usd") or 0
+    rank = top.most_common(5)
     text = (f"Spending fast: {store.usd(hour)} in the last hour, {hour / (limit / 24):.1f}x the even pace for a "
             f"${limit:.0f} day. Top: " + ", ".join(f"{p}/{w} {store.usd(v)}" for (p, w), v in rank)
             + ". Check that this is worth it; cut or slow the least valuable work.")

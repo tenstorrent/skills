@@ -19,7 +19,7 @@ DEFAULT = {"daily_usd": 1000.0,                # base cap for all projects on ev
 LAST_STRETCH = 0.10    # the last tenth of the cap before work stops: there, projects under their budget go first
 # $ per million input and cache-read tokens. Output costs 5x input, a 5-minute cache write 1.25x, a 1-hour one 2x.
 # A model not listed counts at the dearest rates: the cap errs on the safe side.
-PRICES = {"fable-5-2": (8, .2), "opus-5-5": (4, .2), "sonnet-5-5": (2, .1), "haiku-5-5": (.1, .01),
+PRICES = {"fable-5-2": (8, .2), "opus-5-6": (4, .2), "opus-5-5": (4, .2), "sonnet-5-6": (2, .1), "sonnet-5-5": (2, .1), "haiku-5-5": (.1, .01),
           "opus-4": (5, .5), "sonnet-4": (3, .3), "haiku-4": (1, .1)}
 MAX_RAISE_H = 24.0
 

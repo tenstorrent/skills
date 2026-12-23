@@ -113,6 +113,11 @@ stops at its own spend limit is not retried: the coordinator decides whether goi
 money. A session the CLI can no longer resume is replaced by a new one that gets the goal and the
 last report. A turn over its time limit is stopped and counted at an estimated cost.
 
+When Claude's account limit is reached or its sign-in has ended, no failure is counted: all Claude
+turns on the machine wait, hosted ones go on, and every chat is told once, with the command only the
+user can run (`claude auth login`). One Claude turn tries every 15 minutes, or at once when the
+sign-in file changes; when it works, all go on and the chats are told.
+
 ## The judge
 
 Measured 12-18..21, before it: 320 stream turns and 83 coordinator turns were wakes by a wait, 22% of

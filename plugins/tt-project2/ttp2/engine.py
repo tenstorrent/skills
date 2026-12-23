@@ -4,13 +4,16 @@
 Engines: claude and codex with the machine's own login; tt is Claude Code pointed at the bridge to a Tenstorrent-hosted model."""
 from __future__ import annotations
 
-import hashlib, json, os, shlex, shutil, uuid
+import hashlib, json, os, re, shlex, shutil, uuid
 from pathlib import Path
 
 from . import store
 
 NO_SESSION = ("No conversation found", "no rollout found", "session not found", "No session found")
-ACCOUNT = ("spend limit", "usage limit", "hit your limit", "credit balance is too low")   # Claude's answers when the whole account is out
+ACCOUNT = ("spend limit", "usage limit", "hit your limit", "credit balance is too low", "can't use your claude subscription")   # Claude's answers when the whole account is out
+# ... and when the sign-in has ended (CLI 2.1.356). Its warning before that, "this sign-in can end at any time ... Run claude auth login", is not here
+SIGNED_OUT = re.compile(r"^(?:success: |error: |exit \d+: )*(?:failed to authenticate[.:]|not logged in\b|api error: 401\b|claude code didn't start "
+                        r"because your organization sign-in has ended)|please run /login\b", re.I | re.M)
 
 
 def hand_over(a: dict, spec: dict, why: str = "") -> None:
@@ -88,7 +91,7 @@ def first_prompt(agent: dict, body: str) -> str:
 def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None = 0) -> dict:
     """What a finished turn says: ok, result text, session id, dollars, tokens, error."""
     r = {"ok": False, "result": "", "session": "", "usd": 0.0, "in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "calls": 0,
-         "error": "", "no_session": False, "billed": False, "limit": False}   # billed: the CLI printed its result; limit: it hit its own
+         "error": "", "no_session": False, "billed": False, "limit": False, "models": {}}   # billed: the CLI printed its result; limit: it hit its own
     if engine == "codex":
         for ev in store.jsonl(out_text.splitlines()):
             t = ev.get("type", "")
@@ -114,6 +117,7 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
             r.update(result=res.get("result") or "", session=res.get("session_id", ""), usd=float(res.get("total_cost_usd") or 0),
                      calls=int(res.get("num_turns") or 0), out=u.get("output_tokens", 0), cache_read=u.get("cache_read_input_tokens", 0),
                      cache_write=u.get("cache_creation_input_tokens", 0), billed=True, **{"in": u.get("input_tokens", 0)},
+                     models={m: v.get("costUSD") or 0 for m, v in (res.get("modelUsage") or {}).items()},
                      limit=res.get("subtype") in ("error_max_budget_usd", "error_max_turns"),
                      ok=not res.get("is_error") and res.get("subtype", "success") == "success")
             if not r["ok"]:
@@ -121,5 +125,6 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
     if not r["ok"] and not r["error"]:
         r["error"] = f"exit {exit_code}: {(err_text or out_text or '').strip()[-600:] or 'no output'}"
     r["no_session"] = any(s.lower() in (r["error"] + err_text).lower() for s in NO_SESSION)
-    r["account"] = engine == "claude" and not r["ok"] and not r["limit"] and any(s in r["error"].lower() for s in ACCOUNT)
+    r["account"] = "" if engine != "claude" or r["ok"] or r["limit"] else "sign-in" if SIGNED_OUT.search(r["error"] + ("" if r["billed"] else f"\n{err_text}")) else (
+        "account limit" if any(s in r["error"].lower() for s in ACCOUNT) else "")          # why every Claude turn on this machine has to wait
     return r

@@ -82,10 +82,10 @@ def full(name: str | None, days: float = 1) -> str:
 
     def table(title, rows):
         out.append(f"- {title}: " + "; ".join(
-            f"{k} {store.usd(v[0])} ({v[0] / total:.0%}, {v[1]} turns, {v[2] / 3600:.1f} h)" if total else f"{k} {v[1]} turns" for k, v in rows[:8]))
+            f"{k} {store.usd(v[0])} ({v[0] / total:.0%}, {v[1]} turns, {store.usd(v[0] / v[1])} each, {v[2] / 3600:.1f} h)" if total else f"{k} {v[1]} turns" for k, v in rows[:8]))
     table("By agent", per := by(lambda r: (f"{r['project']}/" if name is None else "") + r["who"]))
     table("By kind", by(lambda r: r.get("kind", "?")))
-    model = lambda r: f"{r.get('engine')}:{r.get('model') or 'default'}:{r.get('effort') or '-'}"  # noqa: E731
+    model = lambda r: f"{r.get('engine')}:{(r.get('ran') or r.get('model') or 'default').removeprefix('claude-')}:{r.get('effort') or '-'}"  # noqa: E731
     table("By model", by(model))
     cold, failed = [r for r in led if r.get("cold")], [r for r in led if not r.get("ok") and not r.get("stopped")]
     tok = {k: sum(r.get(k) or 0 for r in led) for k in ("in", "out", "cache_read", "cache_write")}

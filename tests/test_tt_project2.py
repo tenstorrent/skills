@@ -455,6 +455,110 @@ def test_claude_account_limit_holds_claude_turns_counts_no_failure_and_says_so_o
     assert daemon.claude_hold({"engine": "claude"}) == "" and not lim.exists()     # a probe running 2 min lifts it before it ends
 
 
+SIGNED_OUT = (           # what the real CLI (2.1.356) answers without a good sign-in; the last two are in its code, not seen live
+    "Not logged in · Please run /login",
+    "Failed to authenticate: OAuth session expired and could not be refreshed",
+    "Failed to authenticate. API Error: 401 OAuth access token is invalid.",
+    "Failed to authenticate: OAuth token revoked. Set CLAUDE_CODE_OAUTH_TOKEN to a new token, or unset it and run `claude auth login`.",
+    "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again",
+    "Claude Code didn't start because your organization sign-in has ended.")
+
+
+def test_an_ended_sign_in_is_told_from_a_warning_and_from_other_errors():
+    said = lambda text, eng="claude": engine.parse(eng, json.dumps({"type": "result", "subtype": "success", "is_error": True,  # noqa: E731
+                                                                    "result": text, "total_cost_usd": 0}), "", 1)["account"]
+    assert [said(t) for t in SIGNED_OUT] == ["sign-in"] * len(SIGNED_OUT)
+    assert engine.parse("claude", "", SIGNED_OUT[-1], 1)["account"] == "sign-in"               # plain text, no result printed
+    warn = ("Warning: this sign-in can end at any time from now until 2026-12-25 08:41 UTC. After that, Claude Code won't start. "
+            "Run claude auth login before then, or use claude setup-token for unattended jobs.")
+    for text in ("API Error: 403 Your account does not have access to this model.", "API Error: 529 Overloaded",
+                 "Failed to refresh OAuth token: another Claude Code process is refreshing it", warn):
+        assert not said(text) and not engine.parse("claude", "", text, 1)["account"], text
+    ok = engine.parse("claude", json.dumps({"type": "result", "is_error": False, "result": SIGNED_OUT[0], "total_cost_usd": 1}), warn, 0)
+    assert ok["ok"] and not ok["account"]                               # a good turn that talks about it, with the warning beside it
+    assert not said(SIGNED_OUT[2], "tt")                                # a hosted turn does not use the sign-in
+    assert said("Claude Code can't use your Claude subscription, usually because your plan has ended") == "account limit"
+
+
+def test_an_ended_sign_in_pauses_claude_turns_until_the_user_signs_in(home):
+    new_project(home)
+    assert run_cli("new", "q", "--root", str(home / "root")).returncode == 0
+    err, lim, creds = store.home() / "fake-error", store.home() / daemon.LIMIT, Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".credentials.json"
+    creds.parent.mkdir(exist_ok=True)
+    creds.write_text("{}")
+    err.write_text(SIGNED_OUT[1])
+    run_cli("stream", "new", "a", "goal A", who="coordinator")
+    spin(lambda: agent("a")["turns"] == 1 and agent("a")["status"] == "idle")
+    run_cli("stream", "new", "h", "goal H", "--engine", "tt", "--model", "zai-org/GLM-5.3", who="coordinator")
+    spin(lambda: agent("h")["turns"] == 1)                              # hosted work goes on
+    for _ in range(3):
+        daemon.step("p")
+    assert agent("a")["turns"] == 1 and "sign-in ended" in agent("a")["held"] and not agent("a").get("fails")
+    store.write_json(lim, store.read_json(lim) | {"probe": 0})          # 15 min on, still signed out: another try, no second alert
+    spin(lambda: agent("a")["turns"] == 2 and agent("a")["status"] == "idle")
+    daemon.step("p")
+    assert agent("a")["turns"] == 2 and not agent("a").get("fails") and "failed" not in report.full("p")
+    for name in ("p", "q"):
+        said = [m["text"] for m in store.rows(store.pdir(name) / "chat.jsonl")]
+        assert sum("claude auth login" in t and store.host() in t and "Only you" in t for t in said) == 1, said
+    err.unlink()
+    creds.write_text('{"new": 1}')                                      # the user signed in: no wait for the 15 min
+    os.utime(creds, (time.time() + 1, time.time() + 1))
+    spin(lambda: not lim.exists())
+    assert agent("a")["turns"] == 3 and sum("run again since" in t for t in chat_texts()) == 1
+
+
+def test_a_claude_that_does_not_start_for_its_sign_in_costs_nothing_and_a_probes_own_failure_frees_the_next(home):
+    new_project(home)
+    stop, lim = store.home() / "fake-no-start", store.home() / daemon.LIMIT
+    stop.write_text(SIGNED_OUT[-1] + " Run claude auth login to sign in again." + " More advice." * 80)      # stderr only, no bill
+    run_cli("stream", "new", "a", "goal A", who="coordinator")
+    spin(lambda: agent("a")["turns"] == 1 and agent("a")["status"] == "idle")
+    assert store.read_json(lim)["kind"] == "sign-in" and not agent("a").get("fails") and not agent("a").get("started")
+    assert [(r["usd"], r.get("ran")) for r in budget.ledger()] == [(0.0, None)]
+    stop.unlink()
+    (store.home() / "fake-error").write_text("Usage credits are required for this model.")
+    store.write_json(lim, store.read_json(lim) | {"probe": 0})
+    spin(lambda: agent("a")["turns"] == 2 and agent("a")["status"] == "idle")
+    assert agent("a")["fails"] == 1 and store.read_json(lim)["probe"] == 0      # still paused, but the next turn need not wait
+    assert not any("run again since" in t for t in chat_texts())
+    (store.home() / "fake-error").unlink()
+    run_cli("stream", "new", "b", "goal B", who="coordinator")
+    spin(lambda: agent("b")["turns"] == 1 and not lim.exists())
+
+
+def test_listing_holds_never_writes_them(home):
+    new_project(home)
+    hold.path().write_text('{"box-7": {"why": "lent"},}')                # a slip of the hand in it
+    run_cli("hold", "ls")
+    assert "box-7" in hold.path().read_text()
+
+
+def test_the_report_names_the_model_version_that_ran(home):
+    new_project(home)
+    ver = store.home() / "fake-model"
+    ver.write_text("claude-opus-5-5")
+    run_cli("stream", "new", "s", "goal\nCOST: 2", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 1 and agent("s")["status"] == "idle")
+    ver.write_text("claude-opus-5-6")                                   # the CLI was updated: the same session goes on with the new one
+    run_cli("stream", "tell", "s", "more\nCOST: 0.5", who="coordinator")
+    spin(lambda: agent("s")["turns"] == 2 and agent("s")["status"] == "idle")
+    got = [(r["model"], r["ran"], r["usd"]) for r in budget.ledger() if r["who"] == "s"]
+    assert got == [("opus", "claude-opus-5-5", 2.0), ("opus", "claude-opus-5-6", 0.5)]
+    full = report.full("p")
+    assert "claude:opus-5-5:" in full and "claude:opus-5-6:" in full and "1 turns, $2.00 each" in full, full
+    now = {"claude-haiku-5-5": 9.0, "claude-opus-5-5": 2.0, "claude-opus-5-6": 0.5}
+    assert daemon.version("opus", {}, now) == "claude-opus-5-6"         # a bill from before this count: the newest
+    assert daemon.version("opus", {"models": {}}, now) == "claude-opus-5-5"          # a first turn: the one that cost most
+    assert daemon.version("opus", {"models": {**now, "claude-opus-5-5": 1.0}}, now) == "claude-opus-5-5"
+    assert daemon.version("opus", {}, {}) == ""
+
+
+def test_opus_5_6_is_counted_at_its_list_price():                      # a real turn of 12-22: the CLI's own bill said $0.1428102
+    assert abs(budget.call_usd("claude-opus-5-6", {"input_tokens": 2, "output_tokens": 13, "cache_read_input_tokens": 12391,
+               "cache_creation": {"ephemeral_1h_input_tokens": 17508}}) - 0.1428102) < 1e-7
+
+
 def test_failed_turn_is_retried_and_lost_session_restarts(home):
     new_project(home)
     run_cli("stream", "new", "s", "the goal text", who="coordinator")
