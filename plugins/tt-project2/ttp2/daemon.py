@@ -326,7 +326,7 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     if a["role"] == "coordinator":
         a["status"] = "idle"
         return
-    found = STATE_RE.findall(result)
+    found, was = STATE_RE.findall(result), a.get("state")
     state, why = (found[-1][0].lower(), found[-1][1].strip()) if found else ("", "")
     woke, same = [m for m in meta.get("messages", []) if not m.get("quiet")], bool(state) and (state, why) == (a.get("state"), a.get("state_text"))
     if woke and all(m.get("from") == "ttp2" and m["text"].startswith("Wait ") for m in woke):     # was the wait's wake needed?
@@ -371,7 +371,10 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     elif state in ("done", "blocked"):
         a.update(status=state, **({"wait": None} if state == "done" else {}))
         unread = "".join(f"\nCame too late for it, from {m['from']}: {m['text']}" for m in a["inbox"] if state == "done" and m.get("quiet") and m["from"] != "ttp2")
-        store.event(name, f"stream_{state}", f"{who} is {state}: {why}\n{tail}{unread}", who=who)
+        text, others = f"{who} is {state}: {why}\n{tail}{unread}", store.agents(name).keys() - {"coordinator"}
+        calm = state == was == "done" and woke and {m.get("from") for m in woke} <= others
+        store.event(name, f"stream_{state}", text, who=who,       # held: it was done already and only answered other streams
+                    wake=not calm or screen.must_act(name, text, f"its stream {who}", "coordinator", [])[0])
     else:
         a["status"] = "idle"
         store.event(name, "stream_idle", f"{who} ended a turn without a STATE line.\n{tail}", who=who)
@@ -398,7 +401,7 @@ def after_limit(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
 
 
 def put_back(a: dict, meta: dict) -> None:
-    a["inbox"][:0] = [m for m in meta.get("messages", []) if not m.get("event")]   # re-read next turn
+    a.update(inbox=[m for m in meta.get("messages", []) if not m.get("event")] + a["inbox"], looked=store.now())   # re-read next turn; no news
     if a["role"] == "coordinator":
         a["cursor"] = min([a.get("cursor", 0)] + [m["event"] - 1 for m in meta.get("messages", []) if m.get("event")])
 
@@ -556,11 +559,8 @@ def run_prs(name: str, cfg: dict) -> None:
             new_snap, news = prwatch.diff(url, snap, got[0], got[1])
             new_snap["next"] = store.now() + setting(cfg, "pr_poll_s")
             with store.agent(name, who) as b:
-                if url in (b.get("prs") or {}):
-                    if new_snap.get("closed"):
-                        del b["prs"][url]
-                    else:
-                        b["prs"][url] = new_snap
+                if (b.get("prs") or {}).pop(url, None) is not None and not new_snap.get("closed"):
+                    b["prs"][url] = new_snap
             if news:
                 deliver(name, who, news, sender="github")
 
@@ -625,13 +625,13 @@ def keep_warm(name: str, cfg: dict, a: dict) -> None:
 def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
     events = [e for e in store.rows(store.pdir(name) / "events.jsonl") if e["id"] > a.get("cursor", 0) and e.get("to", "coordinator") == "coordinator"]
     pending = events + [{"id": None, "kind": "message", "text": m["text"], "ts": m["ts"], "sender": m["from"]} for m in a.get("inbox", [])]
-    woke = [e for e in pending if e["kind"] != "note" or e.get("wake")]      # a note without --wake goes with the next turn
+    woke = [e for e in pending if e.get("wake", e["kind"] != "note")]      # the others go with the next turn
     fresh = any(e["kind"] == "user" and e["ts"] > a.get("last_end", 0) for e in woke)
     if not woke:
         return keep_warm(name, cfg, a)
     if store.now() < a.get("not_before", 0) and not fresh:   # a new word from the user ends a pause
         return
-    urgent = any(e.get("urgent") or e["kind"] == "user" for e in woke)
+    urgent = any(e["kind"] == "user" for e in woke)
     if not urgent and store.now() - min(e["ts"] for e in woke) < setting(cfg, "debounce_s"):
         return
     kind = "user" if urgent else "work"
@@ -642,7 +642,7 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
     for e in pending:
         label = e["kind"] + (f" #{e['chat']}" if e.get("chat") else "") + (f" from {e['sender']}" if e.get("sender") else "")
         lines.append(f"- [{store.clock(e['ts'])} {label}] {e['text']}")
-    msgs = [{"event": e["id"], "from": e.get("sender") or e["kind"]} for e in events] + list(a.get("inbox", []))
+    msgs = [{"event": e["id"], "from": e.get("sender") or (e["kind"] if e in woke else "held")} for e in events] + list(a.get("inbox", []))
     start_turn(name, cfg, "coordinator", "\n".join(lines), kind, msgs, usd)
 
 
@@ -687,9 +687,8 @@ def daily(name: str, cfg: dict) -> None:
     st = store.read_json(state_p := store.pdir(name) / "notices.json", {}) or {}
     if st.get("daily") == (day := int(budget.day_start())):
         return
-    first, st["daily"] = "daily" not in st, day
-    store.write_json(state_p, st)
-    if first:
+    store.write_json(state_p, st | {"daily": day})
+    if "daily" not in st:
         return
     text = ("Daily self-review is due. Follow prompts/daily.md in the tt-project2 folder: "
             f"{store.lib() / 'prompts' / 'daily.md'}\n\n{report.full(name, days=1)}\n\n{report.full(name, days=7)}")
@@ -704,8 +703,7 @@ def daily(name: str, cfg: dict) -> None:
 
 def pace_alarm() -> None:
     cfg = budget.load()
-    limit, _ = budget.cap(cfg=cfg)
-    hour = budget.spent(store.now() - 3600)
+    limit, hour = budget.cap(cfg=cfg)[0], budget.spent(store.now() - 3600)
     st = store.read_json(st_p := store.home() / "alarms.json", {}) or {}
     if hour <= cfg["pace_alarm_x"] * limit / 24 or store.now() - st.get("pace", 0) < 6 * 3600:
         return
@@ -731,6 +729,12 @@ def step(name: str) -> None:
     for check in (run_waits, run_prs, run_watchers, daily):
         check(name, cfg)
     for who, a in store.agents(name).items():
+        if a["role"] == "stream" and a["status"] != "stopped" and (due := [x for x in a["inbox"] if not x.get("quiet") and any(
+                a.get("looked", 0) < x["ts"] + s <= store.now() for s in (900, 3600))]):        # a look after 15 min and after an hour
+            with store.agent(name, who) as b:
+                b["looked"] = store.now()
+            if any(x["from"] == "user" and (a["status"] != "running" or x["ts"] < store.now() - 3600) or screen.pressing(name, x["text"], who) for x in due):
+                store.event(name, "stream_busy", f"{len(a['inbox'])} message(s) wait for {who} ({a['status']}), the oldest over 15 min. " + busy(name, who), who=who)
         if a["status"] == "running":
             m = store.read_json(turn_dir(name) / f"{a['turn']}.json") if a.get("turn") else None
             if not m or m.get("status") != "running":      # its turn is over or gone (a crash in between): heal
@@ -739,10 +743,6 @@ def step(name: str) -> None:
                 if a["role"] != "coordinator":
                     store.event(name, "stream_idle", f"{who}'s last turn ended while the daemon was down, so its end "
                                 f"was not processed. Check its last report: ttp2 stream log {who}", who=who)
-            elif a["role"] == "stream" and a.get("late") != m["id"] and any(store.now() - x["ts"] > 900 and not x.get("quiet") for x in a["inbox"]):
-                with store.agent(name, who) as b:     # once per turn
-                    b["late"] = m["id"]
-                store.event(name, "stream_busy", f"{len(a['inbox'])} message(s) wait for {who}, the oldest over 15 min. " + busy(name, who), who=who)
             continue
         (keep_warm if (name, who, "warm") in _jobs else         # a no-op runs: a turn waits the few seconds it takes
          coordinator_turn if a["role"] == "coordinator" else stream_turn)(name, cfg, a)

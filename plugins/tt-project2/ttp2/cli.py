@@ -60,7 +60,7 @@ def cmd_new(a):
     if a.goal:
         store.chat(name, WHO or "user", "say", a.goal)
         store.event(name, "user", f"New project. The {WHO or 'user'}'s goal: {a.goal}\nRead {d / 'CHARTER.md'}, plan, "
-                    "start the streams it needs and say in chat what you started.", urgent=True)
+                    "start the streams it needs and say in chat what you started.")
     print(f"created {name} at {root} on {store.host()}. Charter: {d / 'CHARTER.md'}\n"
           f"talk to it: ttp2 say {name} \"...\"   hear it: ttp2 listen {name} --once")
 
@@ -120,7 +120,8 @@ def cmd_say(a):
                 "--default \"<what you will do>\" --harm or --gate \"<their words>\". Otherwise decide yourself and say what you decided.")
         more = "\n\n".join(filter(None, (report.ask_text(q, head) for q in hits)))
         text = "\n\n".join(filter(None, (head.rstrip(), more, sep + draft))) if more else head + sep + draft
-        return print(f"sent to chat as #{store.chat(name, WHO, 'say', text)['id']}")
+        return print(f"sent to chat as #{store.chat(name, WHO, 'say', text)['id']}", *(
+            tell(name, n, text, WHO, asleep=("waiting", "done")[:1 + screen.judges()]) for n in addressed(name, text)[0] if n != WHO), sep="\n")
     row = store.chat(name, "user", "say", text, **({"ask": a.ask} if a.ask else {}))
     if a.ask:
         q = (now := daemon.close_ask(name, a.ask, "answered", text)) or next(
@@ -128,11 +129,32 @@ def cmd_say(a):
         daemon.deliver(name, q["who"], f"The user answered ask #{a.ask}{'' if now else ', which was closed already'}: {text}", sender="user")
         print(f"answer to ask #{a.ask} sent to {q['who']}")
     elif a.to:
-        daemon.deliver(name, a.to, text, sender="user")
-        print(f"sent to {a.to} (#{row['id']}). {daemon.busy(name, a.to)}".strip())
+        print(f"sent (#{row['id']}), {tell(name, a.to, text, 'user')}")
     else:
-        store.event(name, "user", text, urgent=True, chat=row["id"])
-        print(f"sent (#{row['id']}); the coordinator answers in the chat")
+        to, more = addressed(name, text)
+        told = [tell(name, n, text, "user") for n in to]
+        wake = more or any(daemon.busy(name, n) and screen.pressing(name, text, n) for n in to)
+        store.event(name, "user", f"(given to {', '.join(to)} already) " * bool(to) + text, wake=wake, chat=row["id"])
+        print(f"sent (#{row['id']}){'; the coordinator answers in the chat' * wake}", *told, sep="\n")
+
+
+def addressed(name: str, text: str) -> tuple[list[str], bool]:
+    """The streams a chat line opens with ("@a @b ...") that can take it, and is it for the coordinator too: nobody named, or anyone else."""
+    at, agents = lambda s: dict.fromkeys(x.lower() for x in re.findall(r"(?<![\w.])@([\w.-]*\w)", s)), store.agents(name)  # noqa: E731
+    lead = at(re.match(r"(?:\s*@[\w.-]+[,:]?(?=\s|$))*", text)[0])
+    to = [n for n in lead if n != "coordinator" and agents.get(n, {}).get("status", "stopped") != "stopped"]
+    return to, not to or bool((lead.keys() | at(text).keys() & agents.keys()) - set(to))
+
+
+def tell(name: str, who: str, text: str, sender: str, wake: bool = False, asleep: tuple = ("waiting",)) -> str:
+    """A word for a stream; what becomes of it. It is judged for one that is `asleep`, and starts any other."""
+    s = store.read_json(store.agent_path(name, who)) or {}
+    wake, why = (True, "--wake" if wake else f"it is {s.get('status')}, no wake of its own") if wake or s.get("status") not in asleep else \
+        screen.must_act(name, text, sender, "stream", [m["text"] for m in s.get("inbox", [])])
+    if wake is not None:
+        daemon.deliver(name, who, text, sender=sender, quiet=not wake)
+    return f"for {who}: " + ("it reads it at its next own wake, not woken for it" if wake is False else "not sent again" if wake is None
+                             else daemon.busy(name, who) or "it reads it at the start of its next turn") + f" ({why})"
 
 
 def cmd_note(a):
@@ -145,11 +167,13 @@ def cmd_note(a):
     notes = lambda p: [{"to": "coordinator"} | e for e in store.rows(store.pdir(p) / "events.jsonl") if e["kind"] == "note"]  # noqa: E731
     told = max((e["ts"] for e in notes(to) if e["to"] == who and e["sender"].startswith(f"{ENV_PROJECT}/") and e.get("wake", True)), default=0)
     asked = "\n\n".join([screen.ANSWER.sub("", e["text"]) for e in notes(ENV_PROJECT) if e["sender"] == f"{to}/{who}" and e["ts"] > told][-3:])   # still open
-    if who != "coordinator" and (st := agents.get(who, {}).get("status", "unknown")) in ("done", "stopped", "unknown"):
+    if who != "coordinator" and (st := agents.get(who, {}).get("status", "unknown")) in ("stopped", "unknown"):
         text, who = f"(for {who}, which is {st}) {text}", "coordinator"
     s = agents.get(who, {})
     queued = [m["text"] for m in s.get("inbox", [])] + [e["text"] for e in notes(to) if e["to"] == who == "coordinator" and e["id"] > s.get("cursor", 0)]
     wake, why = (True, "--wake") if a.wake else screen.must_act(to, text, sender, who, queued, asked)
+    if wake is False and s.get("status") == "done":         # it has no next turn to read it in
+        text, who = f"(for {who}, which is done) {text}", "coordinator"
     if wake is not None:
         store.event(to, "note", text, sender=sender, to=who, wake=wake, screen=why)
         if who != "coordinator":
@@ -253,13 +277,7 @@ def cmd_stream(a):
         daemon.deliver(name, a.name, "Begin.", sender=sender)
         print(f"stream {a.name} started on {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why}), in {cwd}")
     elif a.op == "tell":
-        s, text = store.read_json(store.agent_path(name, a.name)) or {}, text_arg(a.goal)
-        wake, why = (True, "--wake" if a.wake else f"it is {s.get('status')}, no wake of its own") if a.wake or s.get("status") != "waiting" else \
-            screen.must_act(name, text, sender, "stream", [m["text"] for m in s.get("inbox", [])])
-        if wake is not None:
-            daemon.deliver(name, a.name, text, sender=sender, quiet=not wake)
-        print(f"for {a.name}: " + ("it reads it at its next own wake, not woken for it" if wake is False else "not sent again" if wake is None
-                                   else daemon.busy(name, a.name) or "it reads it at the start of its next turn") + f" ({why})")
+        print(tell(name, a.name, text_arg(a.goal), sender, a.wake))
     elif a.op == "log":
         metas = sorted((m for p in daemon.turn_dir(name).glob(f"*-{a.name}.json") if (m := store.read_json(p))), key=lambda m: m["started"])
         for m in metas[-a.n:]:
@@ -498,9 +516,8 @@ def cmd_push(a):
     code, out, err = relay.request("push", {"path": top, "branch": branch, "url": url, "force": a.force, "expect": seen,
                                             "bases": [b for b in merged if b not in ("HEAD", branch)][:3]}, wait_s=900)
     if code == 75 and "no GitHub relay answered" in err:
-        err = (f"ttp2: the workstation has not finished this push in 15 min. It may still be working on it (the first "
-               f"push of a big repository copies its history once) or be asleep. Do not push again yet. Check with "
-               f"`git ls-remote {a.remote} refs/heads/{branch}`, e.g. ttp2 wait --minutes 20 --note 'push of {branch}'\n")
+        err = ("ttp2: the workstation has not finished this push in 15 min: still at it (a big repository's first push is slow) or asleep. Do not "
+               f"push again yet. Check: `git ls-remote {a.remote} refs/heads/{branch}`, e.g. ttp2 wait --minutes 20 --note 'push of {branch}'\n")
     sys.stdout.write(out)
     sys.stderr.write(err)
     sys.exit(code)

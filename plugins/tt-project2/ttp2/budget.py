@@ -85,8 +85,7 @@ def ledger() -> list[dict]:
     p = store.home() / "ledger.jsonl"
     if not p.exists():
         return []
-    st = p.stat()
-    key = (str(p), st.st_size, st.st_mtime_ns)
+    key = (str(p), (st := p.stat()).st_size, st.st_mtime_ns)
     if _cache.get("key") != key:
         _cache["key"], _cache["rows"] = key, store.rows(p)
     return _cache["rows"]
@@ -106,9 +105,8 @@ def call_usd(model: str, u: dict) -> float:
 
 
 def sessions(start: float) -> float:
-    """What every Claude Code session here spent since `start`, from its logs. Each byte is read once (read offsets are kept) and each
-    call (logged once per content block) counted once. Looked at once in 5 minutes at most (a look stats every log file), at once
-    again while a look left data unread. A log never read before is read from near the day's first line."""
+    """What every Claude Code session here spent since `start`, from its logs: each byte is read once (offsets are kept), each call (logged once
+    per content block) counted once. One look in 5 minutes at most (it stats every log file), at once again while one left data unread."""
     p, since = store.home() / "sessions.json", time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(start))
     if (st := store.read_json(p, {}) or {}).get("day") == start and store.now() - st.get("ts", 0) < 300:
         return st["usd"]
@@ -135,14 +133,12 @@ def sessions(start: float) -> float:
             for line in data[:data.rfind(b"\n")].splitlines():
                 if b'"usage"' not in line or b'"assistant"' not in line:
                     continue
-                try:
+                with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
                     rec = json.loads(line)
                     m, key = rec["message"], rec["message"]["id"] + rec.get("requestId", "")
                     if rec["type"] == "assistant" and rec["timestamp"] >= since and key not in keys:
                         keys.add(key)
                         st["usd"] += call_usd(m.get("model") or "", m["usage"])
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    continue
         st["keys"], st["at"], st["ts"] = sorted(keys), {f: n for f, n in st["at"].items() if mtime.get(f, 0) > start - 86400}, store.now() * (not behind)
         store.write_json(p, st)
     return st["usd"]
@@ -303,6 +299,4 @@ def line(now: float | None = None) -> str:
            f"({all_in / limit:.0%}; {store.host()}: ttp2 turns {store.usd(own)}, Claude outside projects {store.usd(max(0, here - claude))}"
            + "".join(f"; {h} {store.usd(f['usd'])}, {store.fmt_age(now - f['ts'])} old" for h, f in sorted(far.items()))
            + f"), ttp2 last hour {store.usd(hour)}, day resets in {(start + 86400 - now) / 3600:.1f} h")
-    if r:
-        out += f"; raise to ${r['usd']:.0f} ends in {(r['until'] - now) / 3600:.1f} h, then ${cfg['daily_usd']:.0f}"
-    return out
+    return out + (f"; raise to ${r['usd']:.0f} ends in {(r['until'] - now) / 3600:.1f} h, then ${cfg['daily_usd']:.0f}" if r else "")

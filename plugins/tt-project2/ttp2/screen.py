@@ -1,15 +1,10 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""The cheap judge: a decision that needs reading but no work goes to Jev, not to a paid model turn. Jev (TypeSafe's
-typed-decision model) answers a yes/no question about a text with a probability, in about 0.1 s for $0.00002, and
-writes no text. Its uses here: must a message wake its receiver or can it go with the next turn (must_act); has what an
-agent waits for happened, or broken, judged from its status check's output (met); which earlier ask a message to the
-user speaks of (spoken_of); and one record that only measures: did a coordinator's turn do anything (acted). The judge is Jev when `ttp2
-secret` holds `jev`, else one short yes/no call per question to our fastest free hosted model with room (never a reserved one),
-else none. A failing Jev rests a minute and hands over to the hosted judge. When every judge fails, the safe side is
-taken: a message wakes, a wait goes on to its time limit. A message from the user always wakes, unjudged. Cut-offs come
-from replays of our own messages and checks (DESIGN.md, the judge); the report shows how each use did, so the daily
-review can move them. Each call is a line of screen.jsonl without the text judged; text is scrubbed of secrets first."""
+"""The cheap judge (DESIGN.md, the judge): a decision that needs reading but no work goes to Jev, not to a paid model turn. Jev (TypeSafe's
+typed-decision model) answers a yes/no question about a text with a probability, in about 0.1 s for $0.00002. The judge is Jev when `ttp2
+secret` holds `jev`, else one short yes/no call per question to our fastest free hosted model with room (never a reserved one), else none. A
+failing Jev rests a minute and hands over to the hosted judge. When every judge fails, the safe side is taken: a message wakes, a wait goes on
+to its time limit. Each call is a line of screen.jsonl without the text judged; text is scrubbed of secrets first."""
 from __future__ import annotations
 
 import json, re, time, urllib.request
@@ -115,10 +110,10 @@ def must_act(name: str, text: str, sender: str, to: str, queued: list[str], aske
     """(wake now?, why) for a message to `to` in project `name`; None: the same text is queued for it already. `asked`: the
     receiver's own notes that are still open; a message that gives what one asked for wakes it, however calm it sounds."""
     norm = lambda s: " ".join(s.lower().split())  # noqa: E731
-    if norm(text) in map(norm, queued):
-        return None, "the same message is queued already"
     if sender == "user":
         return True, "from the user"
+    if norm(text) in map(norm, queued):
+        return None, "the same message is queued already"
     if m := URGENT.search(text):
         return True, f"rule: '{m[0]}'"
     p, rec = ask(ANSWER.sub("", text), {      # held only when it need not act now and nothing in it runs against the clock
@@ -139,23 +134,32 @@ def must_act(name: str, text: str, sender: str, to: str, queued: list[str], aske
     return wake, why
 
 
+def pressing(name: str, text: str, to: str) -> bool:
+    """`to` is in the middle of a turn: must the coordinator know now that this waits for it? Yes too when no judge answers."""
+    p, rec = (None, None) if URGENT.search(text) else ask(text, {"late": (
+        "Would it do harm if the receiver read this message only in half an hour: a wrong job goes on, a machine or a time window is lost, or "
+        "someone is kept waiting?", "reading it late does harm", "half an hour later is fine")})
+    if rec:
+        log(name, "busy", rec, to=to)
+    return p is None or p["late"] >= 0.5
+
+
 def met(name: str, who: str, when: str, code: int, out: str) -> tuple[str, str]:
     """("met" | "broken" | "wait", why): has what `who` waits for happened, judged from its status check's output. Nothing printed, or
-    only "no such file", needs no judge. Cut-offs from 43 kinds of check output (DESIGN.md): a wrong "met" costs one turn, a wrong "wait"
-    lasts to the time limit. A process the output calls gone with no result shown is broken too: asked apart, "broke" misses soft words."""
+    only "no such file", needs no judge. A process the output calls gone with no result shown is broken too: asked apart, "broke" misses it."""
     lines = [x for x in out.splitlines() if x.strip()]
     if not lines or all(MISSING.search(x) for x in lines):
         return "wait", "nothing to judge yet"
     p, rec = ask(f"Waiting for: {when}\n\nCheck exit code: {code}\nCheck output:\n{out[-6000:]}", {
         "met": (f"The text is the output of a status check. Does it show that this has happened: {when}?",
                 "the output shows it has happened", "the output does not show it, or shows it is still under way"),
-        "broken": ("Does the output show that the job or process itself broke: a crash, a traceback, a process that was killed or is gone "
-                   "without its result, an exit with an error, or a failed state? A result that is merely not there yet, or a check that "
-                   "could not connect to the machine, does not count.", "the job or process itself has failed, died or vanished",
-                   "it is still under way, has finished, has not started, its result is not written yet, or the check could not reach the machine"),
-        "gone": ("Does the output say that the job's process has stopped running: it is gone, dead, missing, not found, or no longer in the "
-                 "queue? A job that has not started yet, or is queued or pending, does not count.",
-                 "it says the process or job is no longer running", "it does not say that, or says it is running, queued, or not started yet")}, hosted_qs=1)
+        "broken": ("Does the output show that the job or process itself broke: a crash, a traceback, a process that was killed or is gone without its "
+                   "result, an exit with an error, or a failed state? A result that is merely not there yet, or a check that could not connect to the "
+                   "machine, does not count.", "the job or process itself has failed, died or vanished", "it is still under way, has finished, has not "
+                   "started, its result is not written yet, or the check could not reach the machine"),
+        "gone": ("Does the output say that the job's process has stopped running: it is gone, dead, missing, not found, or no longer in the queue? A job "
+                 "that has not started yet, or is queued or pending, does not count.", "it says the process or job is no longer running",
+                 "it does not say that, or says it is running, queued, or not started yet")}, hosted_qs=1)
     verdict = "wait" if p is None else "met" if p["met"] >= 0.5 else "broken" if p["broken"] >= 0.6 or p["gone"] >= 0.9 else "wait"
     log(name, "wait", rec, to=who, verdict=verdict)
     return verdict, f"judge {rec['judge']}" if p else "no judge answered: " + ("; ".join(rec["errs"]) or "none on this machine")
@@ -174,9 +178,8 @@ def spoken_of(name: str, text: str, asks: list[dict]) -> tuple[list[int], bool] 
                                 "user? Working on the same subject without mentioning a question is a no.", "the message points back to that question",
                                 "the message does not mention that question, even if it is on the same subject")
         qs[f"need{q['id']}"] = (f"An agent asked the user this earlier, and it {state}: «{old}» Its recommendation: «{scrub(links.plain(q['default']))[:300]}». The text is a later "
-                                "message. Would the user need to look up that earlier question to understand a sentence in the message, because it speaks of the "
-                                "question, an option, a default, an answer or a decision that was put to them?",
-                                "a sentence speaks of that question, its options, its default or its answer",
+                                "message. Would the user need to look up that earlier question to understand a sentence in the message, because it speaks of the question, "
+                                "an option, a default, an answer or a decision that was put to them?", "a sentence speaks of that question, its options, its default or its answer",
                                 "the message only reports work or facts, also when on the same subject, box or ticket")
         if q["status"] != "open":       # a message about questions in general speaks of no closed one
             qs[f"same{q['id']}"] = (f"An earlier question to the user: «{old}» Is the text about that question's own subject: the same machine, job, ticket, file or thing "

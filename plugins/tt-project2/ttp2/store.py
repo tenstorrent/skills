@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""State on disk: plain JSON and JSON-lines files under one home directory.
-
-Layout (HOME is ~/.tt-project2, or $TTP2_HOME):
+"""State on disk: plain JSON and JSON-lines files under one home directory. Layout (HOME is ~/.tt-project2, or $TTP2_HOME):
   budget.json  ledger.jsonl  projects.json  models.json  daemon.json
   projects/<name>/project.json  CHARTER.md  chat.jsonl  events.jsonl  items.jsonl
   projects/<name>/agents/<who>.json     one per agent: "coordinator" or a stream name
@@ -176,7 +174,7 @@ def agent(name: str, who: str):
 
 
 def event(name: str, kind: str, text: str, **extra) -> dict:
-    """Something the coordinator must see. `urgent` wakes it at once (a user's message)."""
+    """Something the coordinator must see. `wake=False` holds it for the next turn; a user's message wakes it at once."""
     return append(pdir(name) / "events.jsonl", {"ts": now(), "kind": kind, "text": text, **extra})
 
 

@@ -1156,6 +1156,138 @@ def test_a_tell_that_need_not_wake_a_waiting_stream_waits_for_its_own_next_wake(
     assert [m["text"] for m in store.read_json(last)["messages"]] == ["f202 is back\nno hurry", "go on"]
 
 
+def test_an_existing_folder_is_named_as_it_is_and_never_refused(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    (folder := home / "runs" / "h3-1.3").mkdir(parents=True)
+    for text in (f"The clips are in {folder} now.", f"The clips are in `{folder}` now."):          # FastH3 12-23: refused twice
+        r = run_cli("say", text, who="s")
+        assert r.returncode == 0 and chat_texts()[-1] == f"The clips are in {folder} now.", r.stderr
+    assert run_cli("say", f"The clips are in {folder}/gone.log now.", who="s").returncode
+
+
+def events_of(kind, p="p"):
+    return [e for e in store.rows(store.pdir(p) / "events.jsonl") if e["kind"] == kind]
+
+
+def aged(name, secs):
+    with store.agent("p", name) as b:
+        b["inbox"][-1]["ts"] = store.now() - secs
+        b["looked"] = store.now() - secs + 895            # the last look was just before its 15 min were over
+
+
+def set_stream(name, status, **more):
+    store.write_json(store.agent_path("p", name), {"name": name, "role": "stream", "status": status, "inbox": [], "engine": "claude", "turns": 1, **more})
+
+
+def test_a_chat_line_goes_to_the_stream_it_names_and_the_coordinator_only_hears_of_it(home, monkeypatch, capsys):
+    new_project(home)
+    run_cli("pause", "p")
+    set_stream("fleet", "done"), set_stream("h3-serve", "waiting"), set_stream("off", "stopped")
+    say = lambda text, who=None: run_cli("say", *([] if who else ["p"]), text, who=who)  # noqa: E731
+    got = say("@h3-serve @fleet, use box 7").stdout
+    assert "for h3-serve: " in got and "for fleet: " in got and "coordinator answers" not in got
+    for s in ("fleet", "h3-serve"):
+        m = agent(s)["inbox"][-1]
+        assert m["from"] == "user" and m["text"] == "@h3-serve @fleet, use box 7" and not m.get("quiet")
+    assert events_of("user")[-1]["wake"] is False and events_of("user")[-1]["text"].startswith("(given to h3-serve, fleet already) @h3")
+    turns = []
+    monkeypatch.setattr(daemon, "start_turn", lambda *a: turns.append(a[3]))
+    coordinate = lambda: daemon.coordinator_turn("p", {**store.project("p"), "debounce_s": 0}, {"name": "coordinator", "engine": "claude"})  # noqa: E731
+    coordinate()
+    assert not turns                                                    # nothing for the coordinator to do
+    for text, gets in (("what does @fleet do?", 0), ("@off go on", 0), ("@nobody go on", 0), ("@fleet and @coordinator: stop", 1),
+                       ("@fleet @off go on", 1), ("@fleet ask @h3-serve for the box", 1), ("mail me@fleet", 0)):
+        had = len(agent("fleet")["inbox"])
+        assert "the coordinator answers" in say(text).stdout, text                                     # never lost: it is woken
+        assert events_of("user")[-1]["wake"] is True and len(agent("fleet")["inbox"]) == had + gets, text
+    assert not agent("off")["inbox"]
+    coordinate()
+    assert len(turns) == 1 and "(given to h3-serve, fleet already)" in turns[0] and "@off go on" in turns[0]
+    n = len(events_of("user"))
+    assert "for h3-serve: " in say("@h3-serve blx04 go", "fleet").stdout                               # sulphur #840: from a stream
+    assert agent("h3-serve")["inbox"][-1]["from"] == "fleet" and len(events_of("user")) == n
+    assert "for " not in say("@fleet is me", "fleet").stdout
+    assert "for fleet: it reads it at the start" in say("@fleet roll f201 to the release", "h3-serve").stdout      # no judge here: it starts
+    store.write_json(store.home() / "secrets.json", {"jev": "k"})
+    for how, quiet in ((("say",), True), (("stream", "tell", "fleet"), False)):                        # thanks in chat buys no turn; an order does
+        monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: (dict.fromkeys(qs, 0.1), 0))
+        monkeypatch.setattr(cli, "WHO", "h3-serve"), monkeypatch.setattr(cli, "ENV_PROJECT", "p")
+        cli.main([*how, "@fleet thanks, the box is back"])
+        assert bool(agent("fleet")["inbox"][-1].get("quiet")) is quiet
+    monkeypatch.setattr(cli, "WHO", ""), monkeypatch.setattr(cli, "ENV_PROJECT", ""), (store.home() / "secrets.json").unlink()
+    for how in ((), ("--to", "h3-serve")):                                 # the user's word counts, also when a stream said the same
+        daemon.deliver("p", "h3-serve", "@h3-serve the box is back", sender="fleet", quiet=True)
+        assert "from the user" in run_cli("say", "p", "@h3-serve the box is back", *how).stdout
+        assert agent("h3-serve")["inbox"][-1]["from"] == "user" and not agent("h3-serve")["inbox"][-1].get("quiet")
+    monkeypatch.setattr(daemon, "busy", lambda name, who: "it is in a turn")
+    for late, wake in ((0.2, False), (0.8, True), (None, True)):        # a stream in a turn: the coordinator too, if it cannot wait
+        monkeypatch.setattr(screen, "ask", lambda *a, **k: (late and {"late": late}, None))
+        cli.main(["say", "p", "@fleet use the other box"])
+        assert events_of("user")[-1]["wake"] is wake
+    capsys.readouterr()
+
+
+def test_a_done_stream_wakes_the_coordinator_unless_it_was_done_and_only_answered_streams(home, monkeypatch):
+    new_project(home)
+    set_stream("peer", "waiting")
+    monkeypatch.setattr(screen, "must_act", lambda name, text, *a: ("FAILED" in text, "judge"))
+    for was, state, sender, why, wake in (("done", "done", "coordinator", "built", True), ("done", "done", "user", "built", True),
+                                          ("done", "done", "peer", "answered", False), ("done", "done", "peer", "FAILED", True),
+                                          ("waiting", "done", "peer", "built", True),                 # the coordinator's job ends in a peer's turn
+                                          ("done", "blocked", "peer", "no box", True), ("done", "done", "p2/x", "built", True)):
+        a = {"name": "s", "role": "stream", "status": "running", "state": was, "inbox": [], "engine": "claude"}
+        daemon.after_ok("p", store.project("p"), a, {"result": f"STATE: {state} - {why}"}, {"id": "t", "engine": "claude", "messages": [{"from": sender, "text": "x", "ts": 1}]})
+        assert bool(events_of(f"stream_{state}")[-1]["wake"]) is wake, (was, state, sender, why)
+
+
+def test_messages_behind_a_long_turn_wake_the_coordinator_only_when_one_cannot_wait(home, monkeypatch):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal\nSLEEP: 30", who="coordinator")
+    spin(lambda: daemon.busy("p", "s"))
+    seen = []
+    monkeypatch.setattr(screen, "pressing", lambda name, text, to: seen.append(text) or "stop" in text)
+    for text, n in (("the table is updated", 0), ("stop the job on box 7", 1)):
+        daemon.deliver("p", "s", text, sender="user")
+        aged("s", 1000 - 90 * n)
+        for _ in range(3):
+            daemon.step("p")
+        assert len(events_of("stream_busy")) == n and seen[-1] == text
+    assert len(seen) == 2 and [m["text"] for m in agent("s")["inbox"]] == seen          # each is looked at once, and none is lost
+    set_stream("w", "waiting", not_before=store.now() + 9999)                            # held after failures: it cannot take it
+    set_stream("off", "stopped"), set_stream("long", "waiting", not_before=store.now() + 9999)
+    for s, sender in (("w", "peer"), ("off", "user"), ("long", "peer")):
+        daemon.deliver("p", s, "the table is updated", sender=sender), aged(s, 1000)
+    daemon.step("p")
+    assert len(events_of("stream_busy")) == 1
+    with store.agent("p", "w") as b:                                                     # a word from the user clears not_before: no free slot
+        b["inbox"].append({"ts": store.now() - 1000, "from": "user", "text": "the page moved"})
+        b["looked"] = 0
+    with store.agent("p", "s") as b:                                                     # an hour behind a turn: the user's line wakes it, judged or not
+        b["inbox"] = [{"ts": store.now() - 3700, "from": "user", "text": "the page moved"}]
+        b["looked"] = store.now() - 2700
+    daemon.step("p"), daemon.step("p")
+    with store.agent("p", "w") as b:                                                     # put back after a failed turn: no news for the coordinator
+        b["looked"] = 0
+        daemon.put_back(b, {"messages": [{"ts": store.now() - 1000, "from": "user", "text": "again"}]})
+    daemon.step("p")
+    assert [e["who"] for e in events_of("stream_busy")] == ["s", "s", "w"] and "for w (waiting)" in events_of("stream_busy")[-1]["text"]
+
+
+def test_a_note_goes_straight_to_a_done_stream_unless_it_can_wait(home, monkeypatch, capsys):
+    new_project(home)
+    assert run_cli("new", "q", "--root", str(home / "root")).returncode == 0
+    run_cli("pause", "p"), set_stream("s", "done")
+    monkeypatch.setattr(cli, "WHO", "coordinator"), monkeypatch.setattr(cli, "ENV_PROJECT", "q")
+    monkeypatch.setattr(screen, "must_act", lambda *a: ("now" in a[1], "judge"))
+    cli.main(["note", "p/s", "free box 7 now"])
+    assert agent("s")["inbox"][-1]["text"].startswith("free box 7 now") and events_of("note")[-1]["to"] == "s"
+    cli.main(["note", "p/s", "the page moved"])
+    last = events_of("note")[-1]
+    assert len(agent("s")["inbox"]) == 1 and last["to"] == "coordinator" and last["wake"] is False and last["text"].startswith("(for s, which is done) the page")
+    capsys.readouterr()
+
+
 def test_without_jev_the_judge_is_the_fastest_hosted_model_with_room(home, monkeypatch):
     cfg = {"tt": {"default": "slow", "models": dict.fromkeys(["slow", "fast", "busy", "gone", "kept"], {}), "reserved": {"kept": "theirs"}}}
     clock, took, asked = [1000.0], {"slow": 2.0, "fast": 0.5}, []
@@ -1775,7 +1907,7 @@ def test_a_named_file_or_deliverable_is_a_link_the_users_side_can_open(home):
     got = links.fetch(f"the table [{table.name}]({table}) and /nowhere/x.log", "", home / "files")    # the user's side
     assert got.startswith(f"the table [fault-class-table.html](file://{home / 'files'}{table}) and "), got
     assert (home / "files" / str(table).lstrip("/")).read_text() == "<table>" and "/nowhere/x.log (not copied from : " in got
-    assert links.fetch(f"`{table.parent}`", "", home / "f2").endswith("(not copied from : no file)")     # a folder is not pulled over
+    assert links.fetch(f"`{table.parent}`", "", home / "f2").endswith("(not copied from : a folder, or gone)")   # a folder is not pulled over
     for odd in (f"`{table.parent}/../x;touch${{IFS}}/tmp/p`", f"`{table.parent}/../../etc`"):           # nothing the shell or `..` takes
         assert links.fetch(odd, "", home / "f3") == odd
     table.write_text("<new>")

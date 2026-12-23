@@ -75,7 +75,7 @@ long wait beats many short ones. Never poll in a loop.
   a box, `setsid nohup`. Then `ttp2 wait` on its result. A crontab line runs `ttp2 cron <name> "<command>"`.
 
 ## Chat and the work list
-- `ttp2 say "<text>"` when you deliver something the user asked for, or found something they must
+- `ttp2 say "<text>"` to answer the user, deliver what they asked for or tell what they must
   know. Result first, plain words, short. All you name that has a link (ticket, Jira key, PR,
   commit, report, table, log, page) carries it on every mention; a file here: its absolute path,
   never a path on another box. No progress chatter. Text

@@ -146,8 +146,7 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
             for junk in (repo / "objects" / "pack").glob("tmp_pack_*"):    # left by a fetch that timed out
                 if store.now() - junk.stat().st_mtime > 900:
                     junk.unlink(missing_ok=True)
-            # The link to the box can be slow and the history large: first take what GitHub already has from GitHub (the branch, the
-            # branches the box builds on, the default branch), so only new commits come from the box. Best effort: a new branch has no ref.
+            # The link to the box can be slow: what GitHub has comes from GitHub, only new commits from the box. A new branch has no ref there.
             bases = [b for b in req.get("bases") or [] if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", b)][:3]
             for ref, to in [(f"refs/heads/{b}", f"refs/ttp2/github/{b}") for b in [branch, *bases]] + [("HEAD", "refs/ttp2/github/HEAD")]:
                 with contextlib.suppress(subprocess.TimeoutExpired):

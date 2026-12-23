@@ -106,7 +106,7 @@ that passed). It ends with one line:
 
 | Line | The daemon then |
 |---|---|
-| `STATE: done - ...` | tells the coordinator |
+| `STATE: done - ...` | tells the coordinator; with its next turn only, if the stream was done before and only other streams woke it, and the judge finds nothing to act on |
 | `STATE: blocked - ...` | tells the coordinator |
 | `STATE: waiting - ...` | wakes the stream when its `ttp2 wait` check passes, its PR changes, an ask is answered or the time is up. A wait with nothing set to end it is ended after 30 minutes |
 | `STATE: working - ...` | continues it at once, eight times at most, then tells the coordinator it is spinning |
@@ -147,6 +147,16 @@ daemon look for them.
   322 notes of 12-18..22: 180 met an open note, 61 of them held; 33 of the 61 now wake, 1 that woke is
   held (its score moves between runs). The old two questions on both texts are worse: news then wakes on
   the first note's deadlines, and that "yes" stays held.
+- Lines to a stream: a chat line that opens with "@stream" goes straight to it, from the user and from
+  streams. The coordinator reads the user's with its next turn, and is woken at once when the line
+  names it, nobody, a stopped or unknown stream or one more further on, or when the stream is in a
+  turn and the judge says half an hour is too late (0.5; no judge: woken). The same question decides
+  whether messages waiting over 15 min wake it: 13 of 23 such wakes of 12-22 are held, the two that led
+  to a step are not. The user's own wake it anyway after an hour, or when the stream is not in a turn. Which "done" reports need the coordinator the judge cannot tell (AUC 0.55 on 34), so
+  who woke the stream decides, and "must act now" is the net. A note or a `stream tell` for a done stream
+  starts it; thanks from another stream in chat do not. Replay
+  of 291 coordinator turns of 12-22 (Quad, FastH3, sulphur): 35 fall away, 18 of the 78 that did
+  nothing; their share goes from 27% to 23%.
 - Waits: "happened" from 0.5, "broke" from 0.6, "its process is gone" from 0.9 (asked apart: "broke"
   reads "the trainer is not running" as not broken); nothing printed, or only "no such file", needs
   no judge. On 43 kinds of check output (running, finished, failed, killed, queued, unreachable,

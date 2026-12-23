@@ -1,13 +1,9 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""A small local bridge so Claude Code can drive a Tenstorrent-hosted model.
-
-Claude Code speaks the Anthropic Messages API; TT Cloud speaks OpenAI chat completions. This translates one into the other on 127.0.0.1. The
-upstream key stays in this process: an agent only gets a local token. The model's reasoning is passed back on later turns, because GLM and
-Kimi get worse when their earlier thinking is dropped.
-
-The upstream call is not streamed. While it runs, the client gets keep-alive pings; then the whole answer is sent as one burst of stream
-events. Simple, and a turn's tokens are counted exactly."""
+"""A small local bridge so Claude Code (Anthropic Messages API) can drive a model on TT Cloud (OpenAI chat completions), on 127.0.0.1. The
+upstream key stays in this process: an agent only gets a local token. The model's reasoning is passed back on later turns: GLM and Kimi get
+worse without it. The upstream call is not streamed: the client gets keep-alive pings, then the whole answer as one burst of stream events,
+so a turn's tokens are counted exactly."""
 from __future__ import annotations
 
 import contextlib, http.server, json, os, secrets, threading, time, urllib.error, urllib.request, uuid
@@ -38,9 +34,7 @@ def _text(content) -> str:
 
 
 def to_openai(req: dict, tt: dict) -> dict:
-    model = req.get("model") or ""
-    if aux := "/" not in model:         # Claude Code's own small-model calls (titles, summaries)
-        model = tt["default"]
+    model = tt["default"] if (aux := "/" not in (req.get("model") or "")) else req["model"]     # aux: Claude Code's own small-model calls (titles)
     msgs = [{"role": "system", "content": _text(req["system"])}] if req.get("system") else []
     for m in req.get("messages", []):
         blocks = m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"]}]
@@ -152,8 +146,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     token = ""
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, *a):
-        pass
+    log_message = lambda *a: None  # noqa: E731
 
     def _json(self, code: int, obj: dict, extra: dict | None = None):
         data = json.dumps(obj).encode()

@@ -62,8 +62,8 @@ def paths(text: str, gone: list) -> str:
             return m[0]
         if os.path.isfile(full := os.path.abspath(os.path.expanduser(p))):
             return f"[{os.path.basename(full)}]({full})"
-        gone.extend([p] * (not span or os.path.exists(full)))   # in backticks and not here: on another machine, it stays; a folder is no link
-        return m[0]
+        gone.extend([p] * (not span and not os.path.isdir(full)))   # in backticks and not here: on another machine, it stays
+        return p if os.path.isdir(full) else m[0]                   # a folder has no link
     return PATH.sub(one, text)
 
 
@@ -103,7 +103,7 @@ def fetch(text: str, host: str, into, again: bool = True) -> str:
             try:
                 r = subprocess.run(["rsync", "-t", "--max-size=200m", f"{host}:{path}" if host else path, f"{dest.parent}/"],
                                    capture_output=True, text=True, timeout=120)
-                why = (r.stderr.strip().splitlines() or ["rsync failed"])[-1][:120] if r.returncode else "" if dest.is_file() else "no file"
+                why = (r.stderr.strip().splitlines() or ["rsync failed"])[-1][:120] if r.returncode else "" if dest.is_file() else "a folder, or gone"
             except subprocess.TimeoutExpired:
                 why = "took over 120 s"
             if why:
