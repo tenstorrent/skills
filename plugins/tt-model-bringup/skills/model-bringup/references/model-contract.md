@@ -176,3 +176,8 @@ An output tree strictly inside a forbidden parent is supported when its ancestor
 the current run's output. In restricted runs, the runner checks the entire write tree and
 accepts directories and regular files. Dry runs can still plan a restricted run outside the
 container.
+
+When Docker or Podman is unavailable on a Linux execution host, an operator may explicitly approve
+the [user-namespace and Landlock fallback](unshare-isolation.md). It must preserve the same visibility,
+write, device, persistent-state and resume boundaries. Do not use this fallback merely to bypass a
+working runner sandbox, and do not start the live run when any isolation invariant fails.

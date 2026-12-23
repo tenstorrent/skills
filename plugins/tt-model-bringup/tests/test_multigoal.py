@@ -8,6 +8,7 @@ import pathlib
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 from contextlib import ExitStack, redirect_stderr
 from unittest import mock
@@ -47,6 +48,36 @@ class ShellProfileConfigTests(unittest.TestCase):
                 "shell_environment_policy.experimental_use_profile=false",
                 "model_reasoning_effort=high",
             ],
+        )
+
+
+class SandboxPolicyTests(unittest.TestCase):
+    def test_workspace_write_is_scoped_to_repo_without_ambient_tmp(self) -> None:
+        repo = pathlib.Path("/persistent/curated-repo")
+        args = types.SimpleNamespace(
+            approval_policy="never",
+            sandbox="workspace-write",
+            model=None,
+            effort=None,
+            summary=None,
+            service_tier=None,
+        )
+
+        self.assertEqual(
+            MULTIGOAL.turn_params(args, repo)["sandboxPolicy"],
+            {
+                "type": "workspaceWrite",
+                "writableRoots": [str(repo)],
+                "networkAccess": False,
+                "excludeTmpdirEnvVar": True,
+                "excludeSlashTmp": True,
+            },
+        )
+
+    def test_other_sandbox_policies_are_unchanged(self) -> None:
+        self.assertEqual(
+            MULTIGOAL.turn_sandbox_policy("read-only", pathlib.Path("/repo")),
+            {"type": "readOnly"},
         )
 
 
