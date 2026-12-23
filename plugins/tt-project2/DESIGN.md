@@ -113,7 +113,8 @@ that passed). It ends with one line:
 | none | tells the coordinator |
 
 At most `max_parallel` stream turns (8) run at once on a machine. One that carries the user's own
-message, or one the coordinator passed on in a turn the user's message woke, starts anyway.
+message, or one the coordinator passed on in a turn the user's message woke, may use 4 slots more
+(12 in all): past that it waits, and gets the next free slot before other work.
 
 A failed turn is retried with growing pauses (up to 30 minutes). After three failures the
 coordinator is told; after six a stream is held for a day, until someone writes to it. A turn that

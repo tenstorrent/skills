@@ -822,6 +822,19 @@ def test_the_users_word_and_an_order_passed_on_start_when_all_slots_are_taken(ho
     assert agent("b")["turns"] == 0 and agent("a")["status"] == "running"     # other work waits for a slot
 
 
+def test_the_users_orders_get_four_slots_more_and_the_next_free_one(home, monkeypatch):
+    new_project(home)
+    cfg, started, busy = store.project("p"), [], []
+    monkeypatch.setattr(daemon, "machine_turns", lambda: [{"who": "coordinator"}] * 3 + [{"who": "s"}] * busy[-1])
+    monkeypatch.setattr(daemon, "start_turn", lambda name, cfg, who, *a: started.append((busy[-1], who)))
+    base = {"status": "idle", "engine": "claude", "started": True}
+    for n in (12, 11, 8, 7):
+        busy.append(n)
+        for who, sender in (("work", "coordinator"), ("order", "user")):
+            daemon.stream_turn("p", cfg, base | {"name": who, "inbox": [{"from": sender, "text": "go", "ts": 1}]})
+    assert started == [(11, "order"), (8, "order"), (7, "work"), (7, "order")]
+
+
 def test_the_watchdog_restarts_a_daemon_that_stopped_beating(home):
     (fake := home / "fakebin").mkdir()
     (fake / "systemctl").write_text(f'#!/bin/sh\necho "$*" >> {fake}/calls\n'

@@ -650,7 +650,7 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
     if not any(not m.get("quiet") for m in a.get("inbox", [])):
         return keep_warm(name, cfg, a)
     if (store.now() < a.get("not_before", 0) or a["status"] == "stopped"
-            or not of_user(a["inbox"]) and sum(m["who"] != "coordinator" for m in machine_turns()) >= budget.load()["max_parallel"]):
+            or sum(m["who"] != "coordinator" for m in machine_turns()) >= budget.load()["max_parallel"] + 4 * bool(of_user(a["inbox"]))):   # 4 extra
         return
     kind = "user" if any(m.get("from") == "user" for m in a["inbox"]) else a.get("kind", "work")
     ok, why, usd = budget.allow(kind, engine=a["engine"], project=name)
