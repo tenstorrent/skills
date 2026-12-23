@@ -60,8 +60,7 @@ def load() -> dict:
 
 
 def day_start(now: float | None = None, cfg: dict | None = None) -> float:
-    cfg = cfg or load()
-    now = store.now() if now is None else now
+    cfg, now = cfg or load(), now or store.now()
     hh, mm = (int(x) for x in cfg["day_start"].split(":"))
     t = datetime.datetime.fromtimestamp(now, zoneinfo.ZoneInfo(cfg["tz"]))
     start = t.replace(hour=hh, minute=mm, second=0, microsecond=0)
@@ -70,8 +69,7 @@ def day_start(now: float | None = None, cfg: dict | None = None) -> float:
 
 def cap(now: float | None = None, cfg: dict | None = None) -> tuple[float, dict | None]:
     """Today's cap and the raise in force, if any. A raise counts only if this tool could have written it: set in the past, ending within 24 h."""
-    cfg = cfg or load()
-    now = store.now() if now is None else now
+    cfg, now = cfg or load(), now or store.now()
     r = cfg.get("raise")
     with contextlib.suppress(TypeError, ValueError, KeyError):
         usd, until, since = float(r["usd"]), float(r["until"]), float(r["set"])
@@ -200,7 +198,6 @@ def allow(kind: str, now: float | None = None, engine: str = "", project: str = 
     if engine == "tt":
         return True, "", 1e6          # a hosted model costs nothing per token: the money stop does not hold it
     cfg = load()
-    now = store.now() if now is None else now
     (limit, _), start = cap(now, cfg), day_start(now, cfg)
     far = elsewhere(start).values()
     left = limit - (all_in := used(start) + sum(f["usd"] for f in far))
@@ -229,7 +226,6 @@ def over(project: str, now: float | None = None) -> str:
     """'' or, for a project past its budget today, the numbers. A yardstick: nothing is held for it."""
     if not (b := (cfg := load())["projects"].get(project)):
         return ""
-    now = store.now() if now is None else now
     (limit, _), start = cap(now, cfg), day_start(now, cfg)
     used_p = spent(start, project=project) + sum(f.get("projects", {}).get(project, 0) for f in elsewhere(start).values())
     return f"{project} has spent ${used_p:.0f} today, past its budget of {b:.0%} (${b * limit:.0f}) of the ${limit:.0f} cap" if used_p > b * limit else ""
@@ -299,8 +295,7 @@ def raise_cap(usd: float, hours: float, why: str) -> str:
 
 def line(now: float | None = None) -> str:
     """One line for status headers and chat."""
-    cfg = load()
-    now = store.now() if now is None else now
+    cfg, now = load(), now or store.now()
     (limit, r), start = cap(now, cfg), day_start(now, cfg)
     here, far, own, hour = used(start), elsewhere(start), spent(start), spent(now - 3600)
     claude = sum(float(x.get("usd") or 0) for x in ledger() if x.get("ts", 0) >= start and x.get("engine") == "claude")

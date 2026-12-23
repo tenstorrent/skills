@@ -85,8 +85,7 @@ def cmd_ls(a):
 
 
 def cmd_pause(a):
-    name = resolve(a.project)
-    store.project(name)                                 # refuses an unknown one
+    store.project(name := resolve(a.project))           # refuses an unknown one
     with store.edited(store.pdir(name) / "project.json", {}) as cfg:
         cfg["paused"] = a.cmd == "pause"
     print(f"{name}: {'paused: no new turns start; running ones finish' if cfg['paused'] else 'resumed'}")
@@ -132,26 +131,29 @@ def cmd_say(a):
 
 
 def cmd_note(a):
-    """A word from one project's agent to another project's coordinator on this machine."""
-    if not WHO:
-        die("note is for agents. To talk to a project: ttp2 say <project> \"...\"")
-    if a.project == ENV_PROJECT or not (store.pdir(a.project) / "project.json").exists():
-        die(f"no other project {a.project!r} on this machine (ttp2 ls). For one that runs elsewhere, write it in "
+    """A word from one project's agent to another project on this machine: to its coordinator, or to the stream that asked."""
+    (to, _, who), sender = a.project.partition("/"), f"{ENV_PROJECT}/{WHO}"
+    if to == ENV_PROJECT or not (store.pdir(to) / "project.json").exists():
+        die(f"no other project {to!r} on this machine (ttp2 ls). For one that runs elsewhere, write it in "
             "chat as \"For <name>: ...\" and the user's side passes it on.")
-    text, sender = f"{text_arg(a.words)}\n(answer with: ttp2 note {ENV_PROJECT} \"...\")", f"{ENV_PROJECT}/{WHO}"
-    cursor = (store.read_json(store.agent_path(a.project, "coordinator")) or {}).get("cursor", 0)
-    queued = [e["text"] for e in store.rows(store.pdir(a.project) / "events.jsonl") if e["id"] > cursor and e["kind"] == "note"]
-    wake, why = (True, "--wake") if a.wake else screen.must_act(a.project, text, sender, "coordinator", queued)
+    who, agents, text = who or "coordinator", store.agents(to), f"{text_arg(a.words)}\n(answer with: ttp2 note {sender} \"...\")"
+    notes = lambda p: [{"to": "coordinator"} | e for e in store.rows(store.pdir(p) / "events.jsonl") if e["kind"] == "note"]  # noqa: E731
+    told = max((e["ts"] for e in notes(to) if e["to"] == who and e["sender"].startswith(f"{ENV_PROJECT}/") and e.get("wake", True)), default=0)
+    asked = "\n\n".join([screen.ANSWER.sub("", e["text"]) for e in notes(ENV_PROJECT) if e["sender"] == f"{to}/{who}" and e["ts"] > told][-3:])   # still open
+    if who != "coordinator" and (st := agents.get(who, {}).get("status", "unknown")) in ("done", "stopped", "unknown"):
+        text, who = f"(for {who}, which is {st}) {text}", "coordinator"
+    s = agents.get(who, {})
+    queued = [m["text"] for m in s.get("inbox", [])] + [e["text"] for e in notes(to) if e["to"] == who == "coordinator" and e["id"] > s.get("cursor", 0)]
+    wake, why = (True, "--wake") if a.wake else screen.must_act(to, text, sender, who, queued, asked)
     if wake is not None:
-        store.event(a.project, "note", text, sender=sender, wake=wake, screen=why)
-    print(f"for {a.project}'s coordinator: " + ("woken now" if wake else "goes with its next turn" if wake is not None else "not sent again") + f" ({why})")
+        store.event(to, "note", text, sender=sender, to=who, wake=wake, screen=why)
+        if who != "coordinator":
+            daemon.deliver(to, who, text, sender=sender, quiet=not wake)
+    print(f"for {to}'s {who}: " + ("woken now" if wake else "goes with its next turn" if wake is not None else "not sent again") + f" ({why})")
 
 
 def cmd_ask(a):
-    if not WHO:
-        die("ask is for agents. To talk to a project: ttp2 say <project> \"...\"")
-    name = resolve(None)
-    cfg = store.project(name)
+    cfg = store.project(name := resolve(None))
     text, default = text_arg(a.words), a.default
     if not (a.harm or a.gate):       # the user decides only what could hurt people, or what they kept for themselves
         if WHO == "coordinator":
@@ -289,8 +291,6 @@ def cmd_cron(a):
 
 
 def cmd_wait(a):
-    if not WHO:
-        die("wait is for agents")
     name, note = resolve(None), a.note or a.when
     if not note or (a.when and not a.cmd):
         die("say what you wait for: --note \"<what>\", or --cmd \"<command that prints the state>\" --when \"<what its output must show>\"")
@@ -348,8 +348,7 @@ def cmd_item(a):
     else:
         for it in report.items(name).values():
             if a.all or (not it["done"] and not it["dropped"]):
-                st = "done" if it["done"] else "dropped" if it["dropped"] else "open"
-                print(f"#{it['id']} [{st}] {it['who']}, {store.fmt_age(store.now() - it['added'])}: {it['text']}"
+                print(f"#{it['id']} [{'done' if it['done'] else 'dropped' if it['dropped'] else 'open'}] {it['who']}, {store.fmt_age(store.now() - it['added'])}: {it['text']}"
                       + (f" -> {it['evidence']}" if it["evidence"] else ""))
 
 
@@ -424,6 +423,7 @@ def cmd_hold(a):
 
 def cmd_lock(a):
     """Hold a named resource (a box, a device) while a command runs; others wait their turn."""
+    a.command = a.command[a.command[:1] == ["--"]:]
     (d := store.home() / "locks").mkdir(parents=True, exist_ok=True)
     with open(d / re.sub(r"[^A-Za-z0-9_.-]", "_", a.resource), "a+") as f:
         if not (a.command or a.probe):
@@ -467,8 +467,7 @@ def cmd_secret(a):
         if not pairs or not cmd or not all("=" in x for x in pairs):
             die("usage: ttp2 secret run <name>=<ENV_VAR> [...] -- <command>")
         env = dict(os.environ)
-        for x in pairs:
-            name, var = x.split("=", 1)
+        for name, var in (x.split("=", 1) for x in pairs):
             if name not in have:
                 die(f"no secret named {name} on {store.host()}: the user runs `ttp2 secret set {name}` there")
             env[var] = have[name]
@@ -592,9 +591,8 @@ def forward_if_remote(argv: list[str]) -> None:
         return
     reg = store.projects()
     for word in argv[1:4]:
-        e = reg.get(word)
-        if e and e.get("host") and e["host"] != store.host():
-            sys.exit(remote(e["host"], argv, word))
+        if (host := reg.get(word, {}).get("host")) and host != store.host():
+            sys.exit(remote(host, argv, word))
 
 
 def options_first(sub, argv: list[str]) -> list[str]:
@@ -640,7 +638,7 @@ def main(argv: list[str] | None = None) -> None:
     s = add("say", cmd_say, "user: talk to a project. agent: write to the chat")
     s.add_argument("words", nargs="*"); s.add_argument("--ask", type=int, help="this answers that ask")
     s.add_argument("--to", help="send straight to one stream")
-    s = add("note", cmd_note, "agent: tell another project's coordinator on this machine something")
+    s = add("note", cmd_note, "agent: tell another project on this machine something: its coordinator, or <project>/<stream>")
     s.add_argument("project"); s.add_argument("words", nargs="*")
     s.add_argument("--wake", action="store_true", help="it must act before its next turn: wake it now")
     s = add("ask", cmd_ask, "agent: a decision for the user (--harm or --gate); without them it goes to the coordinator")
@@ -704,8 +702,8 @@ def main(argv: list[str] | None = None) -> None:
         die("usage: ttp2 budget set <usd> | raise <usd> --hours <n> --why <reason> | share <project> <fraction|off>")
     if WHO and ENV_PROJECT and (ran := store.agent_path(ENV_PROJECT, WHO).with_suffix(".ran")).parent.is_dir():
         open(ran, "a").write(a.fn.__name__[4:] + (f" {a.op}" if isinstance(getattr(a, "op", None), str) else "") + "\n")  # a fact for the judge
-    if a.cmd == "lock" and a.command[:1] == ["--"]:
-        a.command = a.command[1:]
+    if a.fn in (cmd_note, cmd_ask, cmd_wait) and not WHO:
+        die(f"{a.fn.__name__[4:]} is for agents. To talk to a project: ttp2 say <project> \"...\"")
     a.fn(a)
 
 

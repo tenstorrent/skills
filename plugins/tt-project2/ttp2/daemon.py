@@ -365,7 +365,8 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
                         f"Check that the thing it waits for can still happen.", who=who)
     elif state in ("done", "blocked"):
         a.update(status=state, **({"wait": None} if state == "done" else {}))
-        store.event(name, f"stream_{state}", f"{who} is {state}: {why}\n{tail}", who=who)
+        unread = "".join(f"\nCame too late for it, from {m['from']}: {m['text']}" for m in a["inbox"] if state == "done" and m.get("quiet") and m["from"] != "ttp2")
+        store.event(name, f"stream_{state}", f"{who} is {state}: {why}\n{tail}{unread}", who=who)
     else:
         a["status"] = "idle"
         store.event(name, "stream_idle", f"{who} ended a turn without a STATE line.\n{tail}", who=who)
@@ -618,7 +619,7 @@ def keep_warm(name: str, cfg: dict, a: dict) -> None:
 
 
 def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
-    events = [e for e in store.rows(store.pdir(name) / "events.jsonl") if e["id"] > a.get("cursor", 0)]
+    events = [e for e in store.rows(store.pdir(name) / "events.jsonl") if e["id"] > a.get("cursor", 0) and e.get("to", "coordinator") == "coordinator"]
     pending = events + [{"id": None, "kind": "message", "text": m["text"], "ts": m["ts"], "sender": m["from"]} for m in a.get("inbox", [])]
     woke = [e for e in pending if e["kind"] != "note" or e.get("wake")]      # a note without --wake goes with the next turn
     fresh = any(e["kind"] == "user" and e["ts"] > a.get("last_end", 0) for e in woke)

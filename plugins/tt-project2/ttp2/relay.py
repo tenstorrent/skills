@@ -141,6 +141,7 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
             force = [f"--force-with-lease=refs/heads/{branch}:{req['expect']}"]
         name = re.sub(r"^(https://github\.com/|git@github\.com:)|\.git$", "", url).lower()    # one copy per repository,
         repo = store.home() / "relay-git" / hashlib.sha1(name.encode()).hexdigest()[:16]      # however its URL is spelt
+        git = lambda *args, t=600: subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=t)  # noqa: E731
         with _push_lock:                            # pushes share these copies: one at a time
             subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)            # harmless when it exists
             for junk in (repo / "objects" / "pack").glob("tmp_pack_*"):    # left by a fetch that timed out
@@ -151,17 +152,15 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
             bases = [b for b in req.get("bases") or [] if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", b)][:3]
             for ref, to in [(f"refs/heads/{b}", f"refs/ttp2/github/{b}") for b in [branch, *bases]] + [("HEAD", "refs/ttp2/github/HEAD")]:
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--no-tags", url, f"+{ref}:{to}"], capture_output=True, text=True, timeout=1800)
+                    git("fetch", "-q", "--no-tags", url, f"+{ref}:{to}", t=1800)
             try:
-                f = subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--no-tags", f"{host}:{path}",
-                                    f"+{branch}:refs/heads/{branch}"], capture_output=True, text=True, timeout=600)
+                f = git("fetch", "-q", "--no-tags", f"{host}:{path}", f"+{branch}:refs/heads/{branch}")
             except subprocess.TimeoutExpired:
                 return {"code": 75, "err": f"ttp2 relay: copying {branch} from {host} did not finish in 600 s. What "
                                            "was copied is kept, so a retry goes on from there: run ttp2 push again.\n"}
             if f.returncode != 0:
                 return {"code": f.returncode, "err": f"fetch from {host} failed: {f.stderr[-500:]}"}
-            p = subprocess.run(["git", "-C", str(repo), "push", *force, url,
-                                f"refs/heads/{branch}:refs/heads/{branch}"], capture_output=True, text=True, timeout=600)
+            p = git("push", *force, url, f"refs/heads/{branch}:refs/heads/{branch}")
             return {"code": p.returncode, "out": p.stdout, "err": p.stderr[-2000:]}
     return {"code": 2, "err": f"ttp2 relay: unknown request kind {req['kind']}\n"}
 

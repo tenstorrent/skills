@@ -136,6 +136,12 @@ daemon look for them.
   Replay of 78 real notes and tells: 7 held, none needed action at once; the single question alone
   held a window proposal that started "now". Notes between coordinators mostly do need action, so
   this saves little; what Jev adds here is 0.1 s and no failures (the hosted judge: 3 s, 4 of 79 failed).
+- Answers: a calm "yes, no reply needed" scores as news, so on 12-22 one came too late. When the
+  receiver has open notes to the sender's project (its last 3 since a note from there last woke it), a
+  held note is judged once more with those next to it: does it give what was asked for (0.5)? Replay of
+  322 notes of 12-18..22: 180 met an open note, 61 of them held; 33 of the 61 now wake, 1 that woke is
+  held (its score moves between runs). The old two questions on both texts are worse: news then wakes on
+  the first note's deadlines, and that "yes" stays held.
 - Waits: "happened" from 0.5, "broke" from 0.6, "its process is gone" from 0.9 (asked apart: "broke"
   reads "the trainer is not running" as not broken); nothing printed, or only "no such file", needs
   no judge. On 43 kinds of check output (running, finished, failed, killed, queued, unreachable,

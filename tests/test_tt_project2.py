@@ -1044,6 +1044,47 @@ def test_note_reaches_another_projects_coordinator(home, monkeypatch):
     assert len(turns) == 1 and "14:00" in turns[0] and "box-7" in turns[0]      # and goes with the next one
 
 
+def test_an_answer_goes_to_the_stream_that_asked_and_wakes_it(home, monkeypatch):
+    new_project(home)
+    assert run_cli("new", "q", "--root", str(home / "root")).returncode == 0
+    run_cli("pause", "p"), run_cli("pause", "q")                        # messages stay where they land
+    for name, status in (("labs", "waiting"), ("old", "done"), ("off", "stopped")):
+        store.write_json(store.agent_path("p", name), {"name": name, "role": "stream", "status": status, "inbox": [], "engine": "claude"})
+    events = lambda p: store.rows(store.pdir(p) / "events.jsonl")  # noqa: E731
+    note = lambda to, text, who="coordinator", frm="q": run_cli("note", to, text, who=who, project=frm).stdout  # noqa: E731
+    assert "next turn" in note("p/labs", "our round has ended")         # plain news wakes nobody
+    assert agent("labs")["inbox"][-1]["quiet"]
+    note("q", "may we reboot the box at 9?", who="labs", frm="p")
+    assert "(answer with: ttp2 note p/labs " in events("q")[-1]["text"]
+    assert "coordinator: goes with" in note("p", "our disk is full of logs")       # news for another agent there: the question stays open
+    store.event("p", "note", "got it, looking", sender="q/coordinator", to="labs", wake=False)      # a held one closes no question
+    note("q", "by the way, the page has moved", who="labs", frm="p")    # nor does a later note hide it
+    got = note("p/labs", "yes to the reboot. No reply needed.")
+    assert "p's labs: woken now" in got and "open question" in got
+    m = agent("labs")["inbox"][-1]
+    assert m["text"].startswith("yes to the reboot") and m["from"] == "q/coordinator" and not m.get("quiet")
+    assert "next turn" in note("p/labs", "the box looks fine from here")            # answered: news again
+    note("q", "the round is over", who="labs", frm="p")
+    assert "next turn" in note("p/labs", "thanks, seen")                # without a judge only a note with a question mark is a question
+    assert "coordinator: goes with" in note("p/old", "the table is updated") and "coordinator: goes with" in note("p/off", "so is the page")
+    assert "coordinator: woken now" in note("p/gone", "stop your job on box-7") and not agent("old")["inbox"]
+    turns = []
+    monkeypatch.setattr(daemon, "start_turn", lambda *a: turns.append(a[3]))
+    daemon.coordinator_turn("p", {**store.project("p"), "debounce_s": 0}, {"name": "coordinator", "engine": "claude"})
+    assert "(for old, which is done) the table" in turns[0] and "(for off, which is stopped)" in turns[0] and "(for gone, which is unknown)" in turns[0]
+    assert "reboot" not in turns[0]                                     # what a stream got is not told to its coordinator too
+
+
+def test_quiet_news_that_a_stream_ends_without_reading_goes_to_the_coordinator(home):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal\nSLEEP 3\nREPLY: STATE: done - built", who="coordinator")
+    spin(lambda: agent("s")["status"] == "running")
+    daemon.deliver("p", "s", "yes, use box-7", sender="q/coordinator", quiet=True)
+    spin(lambda: agent("s")["status"] == "done")
+    done = [e["text"] for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "stream_done"]
+    assert "Came too late for it, from q/coordinator: yes, use box-7" in done[-1]
+
+
 def test_a_tell_that_need_not_wake_a_waiting_stream_waits_for_its_own_next_wake(home):
     new_project(home)
     run_cli("stream", "new", "s", "goal\nREPLY: STATE: waiting - the build", who="coordinator")
@@ -1112,6 +1153,13 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     assert screen.must_act("p", "the window on the box starts at 3", "q/s", "coordinator", []) == (True, "judge jev: act now")
     said.update(act=0.6, time=0.0)
     assert screen.must_act("p", "please rebase onto main", "q/s", "coordinator", []) == (True, "judge jev: act now")
+    said.update(act=0.2, given=0.9)                                                       # calm words, but the receiver asked for them
+    assert screen.must_act("p", "yes, no reply needed", "q/s", "s", []) == (False, "judge jev: can wait")
+    assert screen.must_act("p", "yes, no reply needed", "q/s", "s", [], "may we reboot?") == (True, "judge jev: act now")
+    row = store.rows(store.pdir("p") / "screen.jsonl")[-1]
+    assert row["p"] == {"act": 0.2, "time": 0.0, "given": 0.9} and row["usd"] == 0.00008
+    said["given"] = 0.1
+    assert screen.must_act("p", "our round has ended", "q/s", "s", [], "may we reboot?") == (False, "judge jev: can wait")
     monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: 1 / 0)
     monkeypatch.setattr(screen, "hosted", lambda text, q: (False, "m1"))
     wake, why = screen.must_act("p", "results are in, a third time", "q/s", "coordinator", [])
@@ -1132,7 +1180,7 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     run_cli("say", "p", "anything new?")
     spin(lambda: any(r.get("use") == "turn" for r in store.rows(store.pdir("p") / "screen.jsonl")))
     got = report.full("p")
-    assert "Judge calls on messages (p): 7, 3 held for the next turn, 4 woke the receiver, 1 of them because every judge failed" in got
+    assert "Judge calls on messages (p): 10, 5 held for the next turn, 5 woke the receiver, 1 of them because every judge failed" in got
     assert "  - held, spot-check: [" in got and "to coordinator] results are in, a third time" in got
     assert "- Hosted share of stream turns (p): 1 of 2; on paid models: w 1." in got
     assert "- Coordinator turns (p): 1 read by the judge, 1 did nothing (" in got
