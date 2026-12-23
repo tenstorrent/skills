@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from . import store
 
-DEFAULT = {"roles": {"coordinator": {"engine": "claude", "model": "fable", "effort": "high"}}, "classes": {
+DEFAULT = {"roles": {"coordinator": {"engine": "claude", "model": "opus", "effort": "high"}}, "classes": {
         "code": {"engine": "claude", "model": "opus", "effort": "high"}, "device": {"engine": "claude", "model": "opus", "effort": "high"},
         "research": {"engine": "claude", "model": "opus", "effort": "high"}, "optimize": {"engine": "claude", "model": "opus", "effort": "xhigh"},
         "mechanical": {"engine": "claude", "model": "sonnet", "effort": "medium"}}, # cheapest first; "tt" models cost us nothing per token

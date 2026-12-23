@@ -354,6 +354,7 @@ def test_agents_are_given_lib_current_which_outlives_the_next_install(home, monk
 
 def test_an_agent_puts_a_stream_on_fable_only_on_the_users_order(home):
     new_project(home)
+    assert agent("coordinator")["model"] == "opus"                # Fable cost twice as much for the same work (12-23)
     r = run_cli("stream", "new", "f", "goal", "--model", "fable", who="coordinator")
     assert r.returncode and "user" in r.stderr and not store.agent_path("p", "f").exists()
     r = run_cli("stream", "new", "f", "goal", "--model", "fable", "--ordered", "chat #12: put f on Fable", who="coordinator")
