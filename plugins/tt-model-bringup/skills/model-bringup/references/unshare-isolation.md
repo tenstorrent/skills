@@ -38,7 +38,9 @@ resume arguments unchanged inside the namespace.
 
 The packaged `scripts/landlock_write_restrict.c` is the write-policy helper. Compile it into the
 ignored run directory with warnings treated as errors; do not run a prebuilt binary from an
-untrusted location.
+untrusted location. Pass the child executable as an absolute path. The helper rejects PATH lookup,
+canonicalizes the executable path and launches it without a shell; keep that executable on one of
+the namespace's approved read-only mounts.
 
 ## Gates before live execution
 
