@@ -36,8 +36,7 @@ def ask_text(q: dict, said: str = "") -> str:
 
 def header(name: str, cfg: dict) -> str:
     day, led = budget.day_start(now := store.now()), [r for r in budget.ledger() if r.get("project") == name]
-    lines = [f"== {name} on {store.host()}, {store.clock(now, '%Y-%m-%d %H:%M %Z')} =="
-             + (" PAUSED: no new turns start until `ttp2 resume`" if cfg.get("paused") else ""),
+    lines = [f"== {name} on {store.host()}, {store.clock(now, '%Y-%m-%d %H:%M %Z')} ==" + " PAUSED: no new turns start until `ttp2 resume`" * bool(cfg.get("paused")),
              f"money: {budget.line(now)}; this project today {store.usd(sum(r.get('usd') or 0 for r in led if r['ts'] >= day))}"]
     if hold.holds():
         lines.append("on hold, never touch (`ttp2 hold ls` says why): " + ", ".join(sorted(hold.holds())))
@@ -161,7 +160,6 @@ def full(name: str | None, days: float = 1) -> str:
             out.append(f"- Model moves ({n}): {sum('move' in r for r in mv)}, {sum(bool(r.get('kept')) for r in mv)} kept "
                        f"the session, {sum(bool(r.get('fresh')) for r in mv)} had to start fresh after it.")
         if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if max(q["ts"], q.get("closed") or 0) >= since]:
-            out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, "
-                       f"{sum(q['status'] == 'open' for q in asks)} open"
+            out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, {sum(q['status'] == 'open' for q in asks)} open"
                        + "".join(f"; #{q['id']} closed with no answer from the user: {q['answer']}" for q in asks if q["status"] == "superseded") + ".")
     return "\n".join(x for x in out if x)

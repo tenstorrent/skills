@@ -791,6 +791,37 @@ def test_a_turn_that_ended_after_an_update_re_executed_the_daemon_is_finished(ho
     p.returncode = 0                                                                 # reaped above: nothing left for Popen to wait for
 
 
+def test_a_restarted_daemon_clears_the_children_it_had_before(home):
+    d = subprocess.Popen(["/bin/sh", "-c", f"sleep 0 & sleep 2 & sleep 60 & exec '{sys.executable}' '{LIB / 'bin' / 'ttp2'}' daemon run"], start_new_session=True)
+    kids = lambda: subprocess.run(["ps", "-A", "-o", "ppid=", "-o", "stat="], capture_output=True, text=True).stdout.splitlines()  # noqa: E731
+    mine = lambda: [x.split()[1][0] for x in kids() if x.split()[0] == str(d.pid)]  # noqa: E731
+    try:
+        t0 = time.time()
+        while (time.time() - t0 < 3 or mine() != ["S"]) and time.time() - t0 < 20:
+            time.sleep(0.2)
+        assert mine() == ["S"] and d.poll() is None                  # the ended two are gone, the live one is left alone
+    finally:
+        os.killpg(d.pid, signal.SIGKILL)
+        d.wait()
+
+
+def test_the_users_word_and_an_order_passed_on_start_when_all_slots_are_taken(home):
+    new_project(home)
+    store.write_json(budget.path(), {"max_parallel": 1})
+    run_cli("stream", "new", "a", "goal\nSLEEP: 30", who="coordinator")
+    spin(lambda: agent("a")["status"] == "running")
+    for s in "bcd":
+        run_cli("stream", "new", s, "goal", who="coordinator")
+    run_cli("say", "p", "go on", "--to", "c")                         # the user's own message
+    spin(lambda: agent("c")["turns"] == 1)
+    run_cli("say", "p", "let d do it\nSLEEP: 8")                      # the user's order to the coordinator, which passes it on
+    spin(lambda: agent("coordinator")["status"] == "running")
+    run_cli("stream", "tell", "d", "the user wants it", who="coordinator")
+    run_cli("stream", "new", "e", "goal", who="coordinator")
+    spin(lambda: agent("d")["turns"] == 1 and agent("e")["turns"] == 1)
+    assert agent("b")["turns"] == 0 and agent("a")["status"] == "running"     # other work waits for a slot
+
+
 def test_the_watchdog_restarts_a_daemon_that_stopped_beating(home):
     (fake := home / "fakebin").mkdir()
     (fake / "systemctl").write_text(f'#!/bin/sh\necho "$*" >> {fake}/calls\n'
@@ -1135,6 +1166,16 @@ def test_without_jev_the_judge_is_the_fastest_hosted_model_with_room(home, monke
     assert store.read_json(store.home() / "judge-speed.json")["gone"][0] == 30 and "kept" not in asked
     clock[0] += 7 * 3600                                                       # times are measured again after six hours
     assert judge() == ((True, "slow"), ["slow"])
+
+
+def test_the_judge_not_the_word_rule_reads_not_urgent(home, monkeypatch):
+    new_project(home)
+    store.write_json(store.home() / "secrets.json", {"jev": "k"})
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: (dict.fromkeys(qs, 0.1), 0.00004))
+    for calm in ("Not urgent: do this after the day's money resets at 08:00 PST 12-23, not before", "No need to stop the run.", "Don't revert it.", "Please don’t kill it", "Not right now"):
+        assert screen.must_act("p", calm, "coordinator", "s", []) == (False, "judge jev: can wait"), calm
+    for now in ("Urgent: stop the run.", "Not good. Stop it.", "Do not wait, stop it.", "The run did not stop: end it.", "The job won't stop.", "If not stop it at step 5"):
+        assert screen.must_act("p", now, "coordinator", "s", [])[0] and "judge" not in screen.must_act("p", now, "coordinator", "s", [])[1], now
 
 
 def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
@@ -2276,7 +2317,11 @@ def test_the_judge_finds_an_ask_a_word_to_the_user_speaks_of_without_its_number(
     monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: ({k: said.get(k, 0.1) for k in qs}, 0.0001))
     cli.main(["say", "b02u08 is back in the pool."])
     assert chat_texts()[-1] == "b02u08 is back in the pool."
-    said.update(any=0.9, need1=0.6, back1=0.8)
+    said.update(any=0.45, back1=0.3, need1=0.67, same1=0.5)                                # about asks in general: a closed one is not guessed
+    about = "When a message to the user refers to an old question, the harness now adds it. Status block: open asks in full."
+    cli.main(["say", about])
+    assert chat_texts()[-1] == about
+    said.update(any=0.9, need1=0.6, back1=0.8, same1=0.9)
     cli.main(["say", "b02u08 gave up slot 2, as you chose."])
     assert "> Ask #1 from s" in chat_texts()[-1] and ASK_2 not in chat_texts()[-1]
     monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: seen.append(str(qs)) or ({k: said.get(k, 0.1) for k in qs}, 0.0001))
@@ -2286,7 +2331,7 @@ def test_the_judge_finds_an_ask_a_word_to_the_user_speaks_of_without_its_number(
     with pytest.raises(SystemExit, match="speaks of an earlier question"):
         cli.main(["say", "It hangs on my earlier question."])
     assert "fix all four" in seen[0] and "k-123456" not in seen[0]
-    assert len(chat_texts()) == n + 2
+    assert len(chat_texts()) == n + 3
     capsys.readouterr()
 
 

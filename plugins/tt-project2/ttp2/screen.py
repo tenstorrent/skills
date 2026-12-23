@@ -16,7 +16,7 @@ import json, re, time, urllib.request
 
 from . import bridge, links, route, store
 
-URGENT = re.compile(r"\b(stop|halt|abort|kill|urgent|asap|immediately|right now|revert|outage)\b", re.I)
+URGENT = re.compile(r"(?<!\bdo not )(?<!\bdon['’]t )(?<!\bnot (?=urgent|asap|immediately|right))(?<!\bnon-)(?<!\bnothing )(?<!\bno need to )\b(stop|halt|abort|kill|urgent|asap|immediately|right now|revert|outage)\b", re.I)
 SECRET = [(re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S), "[key removed]"),
           (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"
                       r"|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+)"), "[token removed]"),
@@ -178,12 +178,15 @@ def spoken_of(name: str, text: str, asks: list[dict]) -> tuple[list[int], bool] 
                                 "question, an option, a default, an answer or a decision that was put to them?",
                                 "a sentence speaks of that question, its options, its default or its answer",
                                 "the message only reports work or facts, also when on the same subject, box or ticket")
+        if q["status"] != "open":       # a message about questions in general speaks of no closed one
+            qs[f"same{q['id']}"] = (f"An earlier question to the user: «{old}» Is the text about that question's own subject: the same machine, job, ticket, file or thing "
+                                    "to decide?", "it is about the same machine, job, ticket, file or thing", "it is about something else, or about questions in general")
     if not asks:
         return [], True
     p, rec = ask(links.plain(text)[:6000], qs, hosted_qs=0)
     if p is None:
         return None
-    both = {q["id"]: (p[f"need{q['id']}"], p[f"back{q['id']}"]) for q in asks}
+    both = {q["id"]: (p[f"need{q['id']}"], p[f"back{q['id']}"]) for q in asks if p.get(f"same{q['id']}", 1) >= 0.7}
     ids, clear = [i for i, (n, b) in both.items() if n >= 0.8 or min(n + 0.25, b, p["any"]) >= 0.7], True
     if not ids and ASKED.search(text):      # "until the user's answer", "my open question": there is one, so the likeliest, if one leads
         low = {i: min(v) for i, v in both.items() if min(v) >= 0.3}

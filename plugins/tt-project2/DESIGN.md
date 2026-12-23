@@ -112,6 +112,9 @@ that passed). It ends with one line:
 | `STATE: working - ...` | continues it at once, eight times at most, then tells the coordinator it is spinning |
 | none | tells the coordinator |
 
+At most `max_parallel` stream turns (8) run at once on a machine. One that carries the user's own
+message, or one the coordinator passed on in a turn the user's message woke, starts anyway.
+
 A failed turn is retried with growing pauses (up to 30 minutes). After three failures the
 coordinator is told; after six a stream is held for a day, until someone writes to it. A turn that
 stops at its own spend limit is not retried: the coordinator decides whether going on is worth the
@@ -161,9 +164,10 @@ daemon look for them.
   is asked three things, since posts on the same box or ticket score high on any single one: does the
   message speak of a question put to the user (any), does it point back to this one (back), would the
   user have to look this one up (need). Yes from need 0.8, or from 0.7 for the lowest of any, back and
-  need + 0.25. Replay of 1,196 posts of 12-18..23 (1,105 with an earlier ask): 29 get a text, all read
-  by eye; 11 are refused, a decision with no ask behind it, as before. Scores move by 0.1 between
-  runs, so 1 to 3 borderline posts differ from run to run. With no judge: 16 and 16. $0.14 in all.
+  need + 0.25. A closed one must also share the message's subject (same, 0.7): a post about asks in
+  general got one added in 1 of 60 runs, now in none. Replay of 1,250 posts of 12-18..23 (1,159 with
+  an earlier ask), three times: 28 to 32 get a text; 11 are refused, a decision with no ask behind
+  it. Scores move by 0.1 between runs. With no judge only open asks count: 15 and 16. $0.20 a run.
 - Measure-only until the review finds it right: whether a coordinator turn did anything, read from
   its closing text alone (45 real turns: the 7 under 0.3 all end "nothing needed" or with a bare
   waiting line, $5.73 of turns). Three more records went on 12-23: nothing was ever held on them, all

@@ -63,9 +63,8 @@ def argv_for(agent: dict, max_usd: float, model_cfg: dict | None = None) -> list
         return [shutil.which("codex") or "codex", "exec", *(["resume", sid] if resumed else []), "--json", "--skip-git-repo-check",
                 "--dangerously-bypass-approvals-and-sandbox", *(["-m", model] if model else []), *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []), "-"]
     # Questions go to the coordinator or the chat (ttp2 ask): a dialog would block for good.
-    return [shutil.which("claude") or "claude", "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
-            "--append-system-prompt", system_prompt(agent["role"]), "--max-budget-usd", f"{max(0.5, max_usd):.2f}",
-            *(["--model", model] if model else []), *(["--effort", effort] if effort and engine == "claude" else []),
+    return [shutil.which("claude") or "claude", "-p", "--output-format", "json", "--permission-mode", "bypassPermissions", "--append-system-prompt", system_prompt(agent["role"]),
+            "--max-budget-usd", f"{max(0.5, max_usd):.2f}", *(["--model", model] if model else []), *(["--effort", effort] if effort and engine == "claude" else []),
             "--disallowedTools", "AskUserQuestion", *(["WebFetch", "WebSearch"] if engine == "tt" else []),
             *(["--resume", sid] if resumed else ["--session-id", sid])]
 
@@ -113,11 +112,10 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
         if res := next((d for d in reversed(docs) if isinstance(d, dict) and d.get("type") == "result"), None):
             last = ((u := res.get("usage") or {}).get("iterations") or [u])[-1]         # the last model call: how large the context is now
             r.update(result=res.get("result") or "", session=res.get("session_id", ""), usd=float(res.get("total_cost_usd") or 0),
-                     calls=int(res.get("num_turns") or 0), out=u.get("output_tokens", 0), cache_read=u.get("cache_read_input_tokens", 0),
-                     cache_write=u.get("cache_creation_input_tokens", 0), billed=True, **{"in": u.get("input_tokens", 0)}, usage=u,
-                     models={m: v.get("costUSD") or 0 for m, v in (res.get("modelUsage") or {}).items()},
+                     calls=int(res.get("num_turns") or 0), out=u.get("output_tokens", 0), cache_read=u.get("cache_read_input_tokens", 0), usage=u, billed=True,
+                     cache_write=u.get("cache_creation_input_tokens", 0), models={m: v.get("costUSD") or 0 for m, v in (res.get("modelUsage") or {}).items()},
                      ctx=sum(v or 0 for k, v in last.items() if k.endswith("input_tokens")), limit=res.get("subtype") in ("error_max_budget_usd", "error_max_turns"),
-                     ok=not res.get("is_error") and res.get("subtype", "success") == "success")
+                     ok=not res.get("is_error") and res.get("subtype", "success") == "success", **{"in": u.get("input_tokens", 0)})
             if not r["ok"]:
                 r["error"] = f"{res.get('subtype', 'error')}: {(res.get('result') or '')[:400]}"
     if not r["ok"] and not r["error"]:

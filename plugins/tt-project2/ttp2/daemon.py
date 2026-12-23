@@ -51,15 +51,23 @@ def running_turns(name: str) -> list[dict]:
     return [m for m in metas if m and m.get("status") == "running"]
 
 
+def parents() -> dict[str, str]:
+    out = subprocess.run(["sh", "-c", "ps -A -o pid= -o ppid="], capture_output=True, text=True).stdout
+    return dict(line.split() for line in out.splitlines())
+
+
 def inside_turn() -> bool:
     """Is this process a descendant of a running turn? Tells an agent from the user even when its environment says otherwise."""
     if not (pids := {str(m["pid"]) for n in store.local() for m in running_turns(n) if m.get("pid")}):
         return False
-    out = subprocess.run(["sh", "-c", "ps -A -o pid= -o ppid="], capture_output=True, text=True).stdout
-    parent, pid = dict(line.split() for line in out.splitlines()), str(os.getpid())
+    parent, pid = parents(), str(os.getpid())
     while pid and pid not in pids:
         pid = parent.pop(pid, "")
     return bool(pid)
+
+
+# Do messages carry the user's own word, or an order the coordinator passed on in a turn that did?
+of_user = lambda messages: any("user" in (m.get("from"), m.get("for")) for m in messages)  # noqa: E731
 
 
 def machine_turns() -> list[dict]:
@@ -123,8 +131,7 @@ def account_limit(r: dict, lim: dict | None) -> None:
 def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: list, allow_usd: float) -> None:
     """Record the turn, take its messages, then start it: a turn that runs is always on record, a message taken only once its turn is."""
     with store.agent(name, who) as a:
-        held = a["held"] = tt_hold(cfg, a) or claude_hold(a)    # `ttp2 stream ls` says why it waits
-        kept = bool(a.get("moved_kept"))
+        a["held"], kept = (held := tt_hold(cfg, a) or claude_hold(a)), bool(a.get("moved_kept"))    # `ttp2 stream ls` says why it waits
     if held.startswith("moved"):
         log(f"{name}/{who}: {held}")
         store.append(store.pdir(name) / "moves.jsonl", {"ts": store.now(), "who": who, "move": held, "kept": kept})
@@ -135,8 +142,7 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         role, tid = a["role"], f"{int(store.now() * 1000)}-{who}"
         (prompt := d / f"{tid}.prompt").write_text(engine.first_prompt(a, body))
         model_cfg = route.model_cfg(a["engine"], a.get("model"), role)
-        max_usd = min(allow_usd, bud["turn_usd"][role])
-        line = engine.shell_line(engine.argv_for(a, max_usd, model_cfg), prompt, d / f"{tid}.out", d / f"{tid}.err", d / f"{tid}.exit")
+        line = engine.shell_line(engine.argv_for(a, max_usd := min(allow_usd, bud["turn_usd"][role]), model_cfg), prompt, d / f"{tid}.out", d / f"{tid}.err", d / f"{tid}.exit")
         cwd = a.get("cwd") or cfg["root"]
         meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(), "status": "running",
                 "engine": a["engine"], "model": a.get("model"), "effort": a.get("effort"), "messages": messages, "timeout": setting(cfg, "turn_timeout_s")[role],
@@ -446,8 +452,9 @@ def deliver(name: str, who: str, text: str, sender: str = "ttp2", quiet: bool = 
     if who == "coordinator":
         store.event(name, "message", text, sender=sender)
         return
+    passed = sender == "coordinator" and any(m["who"] == sender and of_user(m.get("messages", [])) for m in running_turns(name))
     with store.agent(name, who) as a:
-        a["inbox"].append({"ts": store.now(), "from": sender, "text": text} | ({"quiet": True} if quiet else {}))
+        a["inbox"].append({"ts": store.now(), "from": sender, "text": text} | ({"quiet": True} if quiet else {}) | ({"for": "user"} if passed else {}))
         if sender in ("user", "coordinator") and not quiet:
             a.update(not_before=0, fails=0)   # a word from them is a reason to try again now
 
@@ -635,7 +642,7 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
     for e in pending:
         label = e["kind"] + (f" #{e['chat']}" if e.get("chat") else "") + (f" from {e['sender']}" if e.get("sender") else "")
         lines.append(f"- [{store.clock(e['ts'])} {label}] {e['text']}")
-    msgs = [{"event": e["id"]} for e in events] + list(a.get("inbox", []))
+    msgs = [{"event": e["id"], "from": e.get("sender") or e["kind"]} for e in events] + list(a.get("inbox", []))
     start_turn(name, cfg, "coordinator", "\n".join(lines), kind, msgs, usd)
 
 
@@ -643,7 +650,7 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
     if not any(not m.get("quiet") for m in a.get("inbox", [])):
         return keep_warm(name, cfg, a)
     if (store.now() < a.get("not_before", 0) or a["status"] == "stopped"
-            or sum(m["who"] != "coordinator" for m in machine_turns()) >= budget.load()["max_parallel"]):
+            or not of_user(a["inbox"]) and sum(m["who"] != "coordinator" for m in machine_turns()) >= budget.load()["max_parallel"]):
         return
     kind = "user" if any(m.get("from") == "user" for m in a["inbox"]) else a.get("kind", "work")
     ok, why, usd = budget.allow(kind, engine=a["engine"], project=name)
@@ -766,9 +773,9 @@ def run() -> None:
     d.update(pid=os.getpid(), started=store.now(), beat=store.now(), lib=str(store.LIB), **bridge.start(d))
     store.write_json(home / "daemon.json", d)
     log(f"daemon up, pid {os.getpid()}, lib {store.LIB}")
-    last_slow = 0.0
+    last_slow, kids = 0.0, [int(k) for k, up in parents().items() if up == str(os.getpid())]     # from before an update: no Popen waits for them
     while True:
-        t0 = store.now()
+        t0, kids = store.now(), [k for k in kids if not gone({"id": "", "pid": k})]
         for name in store.local():
             try:
                 step(name)

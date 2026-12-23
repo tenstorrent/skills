@@ -79,8 +79,7 @@ def cmd_ls(a):
         if e.get("host") and e["host"] != store.host():
             print(f"{name}: on {e['host']}")
             continue
-        cfg = store.read_json(store.pdir(name) / "project.json", {}) or {}
-        ag = store.agents(name)
+        cfg, ag = store.read_json(store.pdir(name) / "project.json", {}) or {}, store.agents(name)
         run = [w for w, x in ag.items() if x["status"] == "running"]
         print(f"{name}: {cfg.get('root')}{' [paused]' if cfg.get('paused') else ''}, {len(ag) - 1} streams, " f"running: {', '.join(run) or 'nothing'}")
     print(budget.line())
@@ -101,9 +100,7 @@ def spoken_of(name: str, asks: list[dict], text: str) -> tuple[list[dict], bool]
     waits = re.search(r"\b(until|(a?wait|pending)\w*)\b[^.\n]*\banswer\b", text, re.I)          # that is an open one
     if got := screen.spoken_of(name, text, [q for q in asks if q["status"] == "open" or not waits and q in asks[-8:]]):
         return [q for q in asks if q["id"] in got[0]], got[1]
-    own = [q for q in asks if WHO in (q["who"], "coordinator", "")] if screen.ASKED.search(bare) else []
-    own = [q for q in own if q["status"] == "open"] or own[-3:]
-    return own, len(own) < 2
+    return (own := [q for q in asks if q["status"] == "open" and WHO in (q["who"], "coordinator")] if screen.ASKED.search(bare) else []), len(own) < 2
 
 
 def cmd_say(a):
@@ -252,7 +249,8 @@ def cmd_stream(a):
                 die(f"git worktree failed: {r.stderr.strip()[-300:]}")
         store.write_json(store.agent_path(name, a.name), {"name": a.name, "role": "stream", "goal": text_arg(a.goal), "kind": a.kind or "work", **spec,
             "class": a.klass, "cwd": cwd, "session": engine.new_session(), "started": False, "status": "idle", "created": store.now(),
-            "inbox": [{"ts": store.now(), "from": sender, "text": "Begin."}], "turns": 0, "usd": 0, "prs": {}, "ordered": a.ordered})
+            "inbox": [], "turns": 0, "usd": 0, "prs": {}, "ordered": a.ordered})
+        daemon.deliver(name, a.name, "Begin.", sender=sender)
         print(f"stream {a.name} started on {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why}), in {cwd}")
     elif a.op == "tell":
         s, text = store.read_json(store.agent_path(name, a.name)) or {}, text_arg(a.goal)
@@ -338,9 +336,8 @@ def cmd_watch(a):
 
 
 def cmd_pr(a):
-    name = resolve(a.project)
     who = a.who or WHO or die("which stream? --who")
-    with store.agent(name, who) as ag:
+    with store.agent(resolve(a.project), who) as ag:
         prs = ag.setdefault("prs", {})
         prs.setdefault(a.url, {}) if a.op == "watch" else prs.pop(a.url, None)
     print(f"{who} {'now watches' if a.op == 'watch' else 'stopped watching'} {a.url}"
@@ -386,10 +383,9 @@ def cmd_budget(a):
         print(budget.set_base(float(a.args[0])) if a.op == "set" else budget.raise_cap(float(a.args[0]), a.hours, a.why))
     else:
         cfg = budget.load()
-        print(f"{budget.line()}\nbase cap ${cfg['daily_usd']:.0f} a day for all projects on every machine, day starts {cfg['day_start']} {cfg['tz']}; "
-              f"benchmarks at most {cfg['share']['bench']:.0%}, harness self-work {cfg['share']['self']:.0%}; "
-              f"background work stops at {cfg['work_stop']:.0%} so the user's own messages still get answers; project budgets "
-              f"(a yardstick, not a stop; in the last {budget.LAST_STRETCH:.0%} before work stops, projects under theirs go first): "
+        print(f"{budget.line()}\nbase cap ${cfg['daily_usd']:.0f} a day for all projects on every machine, day starts {cfg['day_start']} {cfg['tz']}; benchmarks at "
+              f"most {cfg['share']['bench']:.0%}, harness self-work {cfg['share']['self']:.0%}; background work stops at {cfg['work_stop']:.0%} so the user's own "
+              f"messages still get answers; project budgets (a yardstick, not a stop; in the last {budget.LAST_STRETCH:.0%} before work stops, projects under theirs go first): "
               + (", ".join(f"{k} {v:.0%}" for k, v in sorted(cfg["projects"].items())) or "none"))
 
 
@@ -464,8 +460,7 @@ def cmd_lock(a):
 
 def cmd_secret(a):
     """Secrets are typed in by the user and handed to commands by name; they never pass through chat."""
-    p = store.home() / "secrets.json"
-    have = store.read_json(p, {}) or {}
+    have = store.read_json(p := store.home() / "secrets.json", {}) or {}
     if a.op == "ls":
         print("\n".join(sorted(have)) or "(none)")
     elif a.op == "set":
