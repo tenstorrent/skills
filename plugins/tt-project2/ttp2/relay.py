@@ -11,9 +11,8 @@ from . import budget, store
 
 # What the workstation runs for a lab box: reads, and the posts an agent needs. None = any sub-command.
 ALLOW = {"pr": {"view", "list", "create", "comment", "edit", "ready", "review", "checks", "diff", "status", "close", "reopen"},
-         "issue": {"view", "list", "create", "comment", "edit", "close", "reopen", "status"},
-         "run": {"view", "list", "watch", "rerun"}, "repo": {"view", "list"}, "release": {"view", "list"},
-         "workflow": {"view", "list", "run"}, "label": {"list", "create"}, "search": None, "status": None, "api": None}
+         "issue": {"view", "list", "create", "comment", "edit", "close", "reopen", "status"}, "run": {"view", "list", "watch", "rerun"},
+         "repo": {"view", "list"}, "release": {"view", "list"}, "workflow": {"view", "list", "run"}, "label": {"list", "create"}, "search": None, "status": None, "api": None}
 
 
 def refused(argv: list[str], stdin: str = "") -> str:

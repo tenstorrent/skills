@@ -42,8 +42,8 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
 - Ask the user only when a step could hurt people (`--harm`) or they kept the call for themselves
   in their own words (`--gate "<their words>"`): `ttp2 ask "<question>" --default "<what you will
   do>" --harm|--gate ...`. It must stand alone: what is at stake, the options, your recommendation,
-  links; give all of that again whenever you mention it. It waits for the user; work on other
-  things. A stream's ask without those comes to you: decide and tell it.
+  links. Later name it by number (ask #3): its text is added. It waits for the user; work on
+  other things. A stream's ask without those comes to you: decide and tell it.
 - When the user lends or reserves a machine, hold every name it goes by at once: `ttp2 hold add
   <names> --why "<who has it, until when>" --user`; only the user lifts it. Your own hold you
   lift when done; one lent `--for <project>`, also that project.
@@ -84,12 +84,12 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
 Text with `$`, quotes or several lines goes in on stdin:
 `ttp2 say - <<'EOF'` ... `EOF` (the same for `ask` and `stream tell`).
 
-`ttp2 say "<text>"` · `ttp2 asks` ·
+`ttp2 say "<text>"` · `ttp2 asks [--close <n> --why "<link>"]` ·
 `ttp2 stream new <name> "<goal>" --class <c> [--worktree --base <ref>] [--cwd <dir>] [--kind bench|self]` ·
 `ttp2 stream tell <name> "<text>"` · `ttp2 stream ls` · `ttp2 stream log <name>` ·
 `ttp2 stream stop|resume <name>` · `ttp2 stream set <name> --model <m>` · `ttp2 item add|done|drop|ls` ·
 `ttp2 report [--days 7]` · `ttp2 route` · `ttp2 chatlog` · `ttp2 --help` ·
-`ttp2 note <project> "<text>"` (to another project, `ttp2 ls`; answer a note with the command it ends with)
+`ttp2 note <project> "<text>"` (another project; answer a note with the command it ends with)
 
 Skills for Tenstorrent work (boxes, devices, benchmarks, coding style) are in the tt-project2
-plugin's `skills/` folder; read one when you need it.
+plugin's `skills/`; read one when needed.

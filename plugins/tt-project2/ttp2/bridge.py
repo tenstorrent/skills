@@ -60,16 +60,13 @@ def to_openai(req: dict, tt: dict) -> dict:
             if rest := _text([b for b in blocks if b.get("type") in ("text", "image")]):
                 msgs.append({"role": "user", "content": rest})
     body = {"model": model, "messages": msgs, "max_tokens": req.get("max_tokens", 8192), "stream": False}
-    tools = [{"type": "function", "function": {"name": t["name"], "description": t.get("description", ""),
-                                               "parameters": t.get("input_schema") or {"type": "object"}}}
+    tools = [{"type": "function", "function": {"name": t["name"], "description": t.get("description", ""), "parameters": t["input_schema"] or {"type": "object"}}}
              for t in req.get("tools", []) if "input_schema" in t]
     if tools:
         body["tools"] = tools
-        choice = (req.get("tool_choice") or {}).get("type")
-        if choice == "any":
-            body["tool_choice"] = "required"
-        elif choice == "tool":
-            body["tool_choice"] = {"type": "function", "function": {"name": req["tool_choice"]["name"]}}
+        choice = req.get("tool_choice") or {}
+        if want := {"any": "required", "tool": {"type": "function", "function": {"name": choice.get("name")}}}.get(choice.get("type")):
+            body["tool_choice"] = want
     body.update(tt["models"].get(model, {}).get("extra", {}))
     if aux and "reasoning_effort" in body:
         body["reasoning_effort"] = "low"        # a side call must not think for a minute

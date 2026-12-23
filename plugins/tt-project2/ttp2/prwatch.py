@@ -38,10 +38,9 @@ def diff(url: str, snap: dict, code: int, output: str) -> tuple[dict, str]:
                       "and gh access, or stop watching it (ttp2 pr unwatch)." if snap["errors"] % 6 == 0 else "")
     snap["errors"] = 0
     first, seen, news = "seen" not in snap, set(snap.get("seen", [])), []
-    comments = ([{"id": f"c{c.get('id')}", "user": (c.get("author") or {}).get("login", "?"), "body": c.get("body", ""),
-                  "url": c.get("url", ""), "where": ""} for c in pr.get("comments", [])]
-                + [{"id": f"r{c.get('id')}", "user": (c.get("author") or {}).get("login", "?"),
-                    "body": f"[review: {c.get('state', '')}] {c.get('body', '')}", "url": url, "where": ""}
+    by = lambda c: (c.get("author") or {}).get("login", "?")  # noqa: E731
+    comments = ([{"id": f"c{c.get('id')}", "user": by(c), "body": c.get("body", ""), "url": c.get("url", ""), "where": ""} for c in pr.get("comments", [])]
+                + [{"id": f"r{c.get('id')}", "user": by(c), "body": f"[review: {c.get('state', '')}] {c.get('body', '')}", "url": url, "where": ""}
                    for c in pr.get("reviews", []) if c.get("body") or c.get("state") in ("CHANGES_REQUESTED", "APPROVED")]
                 + [{"id": f"i{c['id']}", "user": c.get("user", "?"), "body": c.get("body", ""), "url": c.get("url", ""),
                     "where": f" on {c.get('path')}:{c.get('line')}" if c.get("path") else ""} for c in inline])

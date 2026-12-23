@@ -394,8 +394,8 @@ def test_only_what_could_hurt_people_or_the_user_gated_is_asked_of_the_user(home
     asks[0]["ts"] = asks[0]["posted"] = store.now() - 90000
     store.write_json(daemon.asks_path("p"), asks)
     daemon.run_asks("p")
-    assert daemon.open_asks("p") and "Still open, ask #1" in chat_texts()[-1]     # it waits for the user, never defaults
-    assert "ask #1 from s (waits for the user)" in report.header("p", store.project("p"))
+    assert daemon.open_asks("p") and "> Ask #1 from s" in chat_texts()[-1] and "> Still open: it waits for the user's word." in chat_texts()[-1]
+    assert "> Roll f201 to the new firmware?\n> Recommendation: roll it\n> Still open" in report.header("p", store.project("p"))
 
 
 def test_harm_ask_waits_and_answer_reaches_the_asker(home):
@@ -1164,19 +1164,12 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     monkeypatch.setattr(screen, "hosted", lambda text, q: (False, "m1"))
     wake, why = screen.must_act("p", "results are in, a third time", "q/s", "coordinator", [])
     assert wake is False and why.startswith("judge m1: can wait (jev: division") and screen.slow()   # a failing Jev rests, the hosted judge answers
-    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: ({k: {"acted": 0.1, "harm": 0.7, "user": 0.2}.get(k, 0.3) for k in qs}, 0.00002))
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: ({k: 0.1 if k == "acted" else 0.3 for k in qs}, 0.00002))
     assert screen.must_act("p", "results are in, a fourth time", "q/s", "coordinator", [])[1] == "judge m1: can wait"      # not asked while it rests
     screen.REST["jev"] = 0.0
     budget.record({"project": "p", "who": "s", "kind": "work", "usd": 1.0})
     budget.record({"project": "p", "who": "s", "role": "stream", "engine": "tt", "usd": 0})
     budget.record({"project": "p", "who": "w", "role": "stream", "engine": "claude", "usd": 1.0})
-    # the two records that only measure: a coordinator turn that did nothing, and how much a wrong answer to an ask could hurt
-    monkeypatch.setattr(cli, "WHO", "coordinator")
-    monkeypatch.setattr(cli, "ENV_PROJECT", "p")
-    cli.main(["ask", "may I wipe the shared disk?", "--default", "no", "--harm"])
-    cli.main(["say", "Rebased.\nPOST to https://x/1: rebased again [Authored by AI]"])       # a draft for other people: is it needed?
-    cli.main(["item", "add", "fix the cache"])
-    cli.main(["item", "done", "1", "--evidence", "trust me"])
     run_cli("say", "p", "anything new?")
     spin(lambda: any(r.get("use") == "turn" for r in store.rows(store.pdir("p") / "screen.jsonl")))
     got = report.full("p")
@@ -1185,9 +1178,6 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     assert "- Hosted share of stream turns (p): 1 of 2; on paid models: w 1." in got
     assert "- Coordinator turns (p): 1 read by the judge, 1 did nothing (" in got
     assert "; of 1 with a record of their ttp2 commands, the judge's reading agrees on 1 (did nothing = ran only reads and waits)." in got  # its calls before the turn are not the turn's
-    assert "- Posts to other people (p): 1 read by the judge, 1 not needed (a record only, nothing held)." in got
-    assert "- Items closed as done (p): 1 read by the judge, 1 with weak evidence: #1 (a record only, nothing held)." in got
-    assert "The judge's reading (a wrong choice hurts someone / only the user can answer): #1 0.70 / 0.20." in got
     store.write_json(route.path(), {"tt": {"default": "a", "models": {"a": {}, "b": {}}, "reserved": ["a"]}})
     monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t: (200, {"choices": [{"message": {"content": f"**No.** {body['model']}"}}]}))
     assert HOSTED("x", "q") == (False, "b")                                             # never a reserved model
@@ -2211,21 +2201,137 @@ def test_runtime_stays_small():
     assert lines <= 3450, f"{lines} lines: the runtime is meant to stay a thin wrapper"
 
 
-def test_a_word_to_the_user_about_a_decision_carries_its_ask_whole_or_is_refused(home):
+def two_asks(home, status="answered", answer="the user: go, but only slot 2"):
+    """The stream s asked twice: #1 is closed, #2 is open."""
     new_project(home)
-    q, d = "Pair-pin: fix should-fix items 1-4 (pin file, picker, models, spill test) on a new branch, or leave them?", "fix all four"
-    assert run_cli("ask", q, "--default", d, "--gate", "the user: pair-pin is mine to call", who="s").returncode == 0
-    n = len(chat_texts())
-    for text in ("Waiting on your yes for the pair-pin fixes.", "Ask #1 is still open.", "I fix items 1-4 only if you say so.",
-                 "Should I roll f201 now?", "Pair-pin fixes still open; I go with fix all four at 14:00.", "Do you want me to roll f201?",
-                 "Asks #3 and #1 are open."):
+    for q, d in ((ASK_1, "option b"), (ASK_2, "fix all four")):
+        assert run_cli("ask", q, "--default", d, "--gate", "the user: mine to call", who="s").returncode == 0
+    daemon.close_ask("p", 1, status, answer)
+    return len(chat_texts())
+
+
+ASK_1 = "Which slot does b02u08 give up: a) slot 1, b) slot 2?"
+ASK_2 = "Pair-pin: fix should-fix items 1-4 on a new branch, or leave them?"
+FULL_1 = f"from s, {{}}:\n> {ASK_1}\n> Recommendation: option b\n> Answer: the user: go, but only slot 2"
+FULL_2 = f"{ASK_2}\n> Recommendation: fix all four\n> Still open: it waits for the user's word."
+
+
+def test_a_word_to_the_user_that_names_an_ask_gets_its_full_text(home):
+    n = two_asks(home)
+    when = store.clock(store.read_json(daemon.asks_path("p"))[0]["ts"])
+    for text in ("This also settles open question #1 (option b).", "Ask #1 on b02u08 is settled: slot 2.", "Your answer (question #1) is in."):
+        assert run_cli("say", text, who="x").returncode == 0 and chat_texts()[-1] == f"{text}\n\n> Ask #1 {FULL_1.format(when)}", text
+    assert run_cli("say", "Waiting on you for asks #2 and #1.", who="coordinator").returncode == 0
+    assert FULL_1.format(when) in chat_texts()[-1] and FULL_2 in chat_texts()[-1]
+    draft = "POST to https://x/y: this settles question #1 [Authored by AI]"
+    assert run_cli("say", f"Ask #2 is open.\n{draft}", who="s").returncode == 0             # the ask goes to the user, not into the draft
+    assert chat_texts()[-1].startswith("Ask #2 is open.\n\n> Ask #2") and chat_texts()[-1].endswith(f"{FULL_2}\n\n{draft}")
+    n += 5
+    for text in (f"Still open, ask #2: {ASK_2}\nMy recommendation: fix all four", f"Ask #1 ({ASK_1} I advised option b) is settled: the user: go, but only slot 2.",
+                 "[PR 4](https://x/4), `ask #1` and issue [#2](https://x/2) are in question no more.", "f201 rolled; ask #7 was answered yesterday.",
+                 "I will ask 2 people for access.", "```\nask #1\n```\nis what it printed."):
         r = run_cli("say", text, who="s")
-        assert r.returncode != 0 and q in r.stderr and d in r.stderr, text     # refused, and told what to include
-    r = run_cli("say", "Should I roll f201 now?", who="coordinator")         # a decision with no ask behind it
-    assert r.returncode != 0 and "ttp2 ask" in r.stderr
-    assert len(chat_texts()) == n
-    assert run_cli("say", f"Still open, ask #1: {q}\nMy recommendation: {d}", who="s").returncode == 0
-    assert run_cli("say", "f201 rolled; ask #7 was answered yesterday.", who="coordinator").returncode == 0   # news, no open ask
+        assert r.returncode == 0 and chat_texts()[-1] == text, r.stderr or text    # it has it all, or names no ask of ours
+    assert len(chat_texts()) == n + 6
+    assert run_cli("say", "Ask 1 is settled and 2 streams are done.", who="s").returncode == 0 and ASK_2 not in chat_texts()[-1]    # 2 is no ask here
+    q = {"id": 3, "who": "s", "ts": store.now(), "text": "Wipe it?", "default": "leave it as it is for now", "status": "answered", "answer": "no"}
+    assert "> Answer: no" in report.ask_text(q, "Ask #3 (Wipe it? leave it as it is for now) is known now.")          # "no" is in "known"
+    assert "no answer came" in report.ask_text({**q, "status": "defaulted", "answer": q["default"]}, "Ask #3: Wipe it? leave it as it is for now")
+
+
+def test_a_word_to_the_user_about_a_decision_with_no_ask_or_an_unclear_one_is_refused(home):
+    n = two_asks(home)
+    assert run_cli("say", "That settles my open question about the pins.", who="s").returncode == 0    # one is open: that one
+    assert chat_texts()[-1].endswith(FULL_2) and ASK_1 not in chat_texts()[-1]
+    assert run_cli("ask", "Roll f201 now?", "--default", "yes", "--harm", who="s").returncode == 0
+    r = run_cli("say", "That settles my open question.", who="s")
+    assert r.returncode != 0 and "name it (ask #<n>)" in r.stderr and FULL_2 in r.stderr and "> Roll f201 now?" in r.stderr
+    with store.edited(daemon.asks_path("p"), []) as asks:
+        asks.append({**asks[0], "id": 9, "text": "f203 is stuck. May I wipe it?"})
+    assert run_cli("say", "Ask #9 (May I wipe it?) was answered: yes.", who="s").returncode == 0     # the closed question quoted is no new one
+    n += 1
+    for text in ("Ask #1 is settled. I am waiting for your ok to wipe f202.", "I fix items 1-4 only if you say so.", "Should I roll f202 now?", "Do you want me to roll f202?"):
+        r = run_cli("say", text, who="s")
+        assert r.returncode != 0 and FULL_2 in r.stderr and "ttp2 ask" in r.stderr, text
     r = run_cli("say", "[PR 4](https://x/4) is waiting for your review.\nPOST to https://x/y: Should we bump it? [Authored by AI]", who="s")
-    assert r.returncode == 0
-    assert len(chat_texts()) == n + 3
+    assert r.returncode == 0 and len(chat_texts()) == n + 3
+
+
+def test_the_judge_finds_an_ask_a_word_to_the_user_speaks_of_without_its_number(home, monkeypatch, capsys):
+    n = two_asks(home)
+    monkeypatch.setattr(cli, "WHO", "x")
+    monkeypatch.setattr(cli, "ENV_PROJECT", "p")
+    store.write_json(store.home() / "secrets.json", {"jev": "k-123456"})
+    said, seen = {}, []
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: ({k: said.get(k, 0.1) for k in qs}, 0.0001))
+    cli.main(["say", "b02u08 is back in the pool."])
+    assert chat_texts()[-1] == "b02u08 is back in the pool."
+    said.update(any=0.9, need1=0.6, back1=0.8)
+    cli.main(["say", "b02u08 gave up slot 2, as you chose."])
+    assert "> Ask #1 from s" in chat_texts()[-1] and ASK_2 not in chat_texts()[-1]
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: seen.append(str(qs)) or ({k: said.get(k, 0.1) for k in qs}, 0.0001))
+    with store.edited(daemon.asks_path("p"), []) as asks:
+        asks[1]["default"] += " k-123456"                                                  # a secret in an ask does not reach the judge
+    said.update(any=0.5, need1=0.5, back1=0.5, need2=0.45, back2=0.5)                      # both alike: which one is unclear
+    with pytest.raises(SystemExit, match="speaks of an earlier question"):
+        cli.main(["say", "It hangs on my earlier question."])
+    assert "fix all four" in seen[0] and "k-123456" not in seen[0]
+    assert len(chat_texts()) == n + 2
+    capsys.readouterr()
+
+
+def test_an_ask_settled_elsewhere_is_closed_with_a_reason_and_is_a_yes_only_in_the_users_words(home):
+    two_asks(home, "defaulted", "")
+    assert run_cli("stream", "new", "s", "wait", "--engine", "claude").returncode == 0
+    close = lambda *a, who="s": run_cli("asks", "--close", *a, who=who)  # noqa: E731
+    for args, who, why in ((("2", "--why", "obsolete"), "s", "a link in the reason"), (("2",), "s", "give --why"), (("1", "--why", "https://x"), "s", "not open"),
+                           (("2", "--why", "https://x"), "w", "s's: it or the coordinator"), (("2", "--why", "said so", "--chat", "1"), "s", "user's own words")):
+        r = close(*args, who=who)
+        assert r.returncode != 0 and why in r.stderr, (args, r.stderr)
+    for text in ("[Mac chat] fix them all", "From the Mac relayer: yes", "x-mac's answer to x's note: yes", "@s it is ok for the user"):    # another agent wrote it
+        assert "user's own words" in close("2", "--why", "said so", "--chat", str(store.chat("p", "user", "say", text)["id"])).stderr, text
+    store.append(home / "root" / "chat.jsonl", {"ts": store.now() + 9, "from": "user", "kind": "say", "text": "yes"})      # a file is no project
+    assert "user's own words" in close("2", "--why", "said so", "--chat", f"{home / 'root'}/1").stderr
+    assert run_cli("new", "own", "--root", str(home / "root"), "--goal", "yes, fix all", who="s").returncode == 0           # nor is an agent's goal the user's
+    assert "user's own words" in close("2", "--why", "said so", "--chat", "own/1").stderr
+    r = close("2", "--why", "replaced by https://x/5", who="coordinator")
+    assert r.returncode == 0 and "this is no yes" in r.stdout and "this is no yes" in agent("s")["inbox"][-1]["text"]
+    assert not daemon.open_asks("p") and run_cli("asks", "p").stdout.strip() == ""
+    got = run_cli("asks", "p", "--all").stdout
+    assert "> Outcome: closed with no answer from the user: replaced by https://x/5" in got and "> Outcome: no answer came, the recommendation was taken." in got
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 1.0})
+    assert "- Asks (p): 2 asked, 0 answered, 0 open; #2 closed with no answer from the user: replaced by https://x/5." in report.full("p")
+    assert run_cli("ask", "Roll f201 now?", "--default", "yes", "--harm", who="s").returncode == 0
+    assert run_cli("stream", "new", "user", "wait", "--engine", "claude", who="s").returncode != 0                         # no stream is called user
+    while (got := daemon.job(("p", "s", "wait"), 'echo "$TTP2_PROJECT/$TTP2_WHO"', str(home))) is None:                    # nor does its check speak as one
+        time.sleep(0.05)
+    assert got[1].strip() == "p/s"
+    row = store.chat("p", "user", "say", "yes, but only f201")
+    r = close("3", "--why", "answered in chat", "--chat", f"p/{row['id']}")
+    assert r.returncode == 0 and '"yes, but only f201"' in r.stdout and "Do only what those words allow" in r.stdout
+    q = store.read_json(daemon.asks_path("p"))[2]
+    assert q["status"] == "answered" and "yes, but only f201" in q["answer"]
+    assert run_cli("say", "p", "--ask", "3", "no, stop").returncode == 0 and run_cli("say", "p", "--ask", "77", "no").returncode != 0
+    assert agent("s")["inbox"][-1]["text"] == "The user answered ask #3, which was closed already: no, stop"               # a late word is not lost
+
+
+def test_the_users_own_chat_shows_the_ask_its_reply_speaks_of_without_a_second_reply(home, tmp_path):
+    two_asks(home)
+    env = {k: v for k, v in os.environ.items() if k not in ("TTP2_WHO", "TTP2_PROJECT")}
+
+    def stop(reply):
+        rows = [{"type": "user", "message": {"content": "status?"}},
+                {"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": "ttp2 listen p"}}]}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}]
+        (tmp_path / "t.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        r = subprocess.run([sys.executable, str(LIB / "hooks" / "check_links.py"), "stop"], capture_output=True, text=True, env=env,
+                           input=json.dumps({"session_id": "s1", "transcript_path": str(tmp_path / "t.jsonl")}))
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout) if r.stdout else {}
+    got = stop("Ask #1 on b02u08 is settled: slot 2.")
+    assert list(got) == ["systemMessage"] and got["systemMessage"].startswith("The question this reply speaks of, from p:\n> Ask #1 from s")   # no "decision": no block
+    assert ASK_1 in got["systemMessage"] and "> Answer: the user: go, but only slot 2" in got["systemMessage"]
+    assert stop("b02u08 is back in the pool.") == {} and stop(f"Ask #2 is open: {ASK_2} It would fix all four. \ud83d") == {}
+    store.write_json(store.home() / "projects.json", {"p": {"host": "no-host.invalid"}})                              # the project cannot be reached
+    assert "Its full text could not be fetched now: ttp2 asks p --all" in stop("Ask #1 is settled.")["systemMessage"]
+    assert stop("b02u08 is back in the pool.") == {}

@@ -83,7 +83,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | Daemon | `ttp2/daemon.py` | One per machine. Each tick, per project: collect finished turns, run out ask clocks, check waits, look at watched PRs, the daily review, start turns |
 | Turn runner | `ttp2/engine.py` | One turn = `claude -p --resume <session>` (or `codex exec resume`) as a detached shell line that leaves output and exit code on disk, so a restarted daemon picks running turns up again |
 | Money | `ttp2/budget.py` | The cap for all projects on every machine (machines swap their day's figures through the hub), its gates by kind of work, project shares, self-ending raises, the ledger |
-| Judge | `ttp2/screen.py` | Decisions that need reading but no work, taken by Jev (a typed-decision model: a probability for a yes/no question, about 0.1 s and $0.00002) instead of a model turn; the fastest free hosted model with room stands in (by its measured answer time), and with no judge the safe side is taken. It decides whether a note or a tell to a waiting stream wakes its receiver, and whether what an agent waits for has happened or broken, read from its check's output (`ttp2 wait --cmd --when`). It only records how risky each ask is and whether a coordinator turn did anything. The user's messages always wake. See The judge |
+| Judge | `ttp2/screen.py` | Decisions that need reading but no work, taken by Jev (a typed-decision model: a probability for a yes/no question, about 0.1 s and $0.00002) instead of a model turn; the fastest free hosted model with room stands in (by its measured answer time), and with no judge the safe side is taken. It decides whether a note or a tell to a waiting stream wakes its receiver, and whether what an agent waits for has happened or broken, read from its check's output (`ttp2 wait --cmd --when`), and which earlier ask a message to the user speaks of. It only records whether a coordinator turn did anything. The user's messages always wake. See The judge |
 | Report | `ttp2/report.py` | The status block on top of each coordinator turn, and the daily numbers |
 | Routing | `ttp2/route.py` | Model per class of work from benchmark rows that pass the validity rules |
 | PR watcher | `ttp2/prwatch.py` | Polls a PR with `gh` and sends only what changed: new comments, check results, merge |
@@ -91,7 +91,8 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | GitHub | `bin/gh`, `ttp2/ghshim.py`, `ttp2/relay.py` | Adds "[Authored by AI]" to every post. On a machine with no GitHub login, calls are queued and run by the user's workstation, which pulls them |
 | Holds | `bin/ssh`, `bin/scp`, `bin/rsync`, `ttp2/hold.py` | `ttp2 hold add <names> --why ...` keeps every project off a lent or reserved machine: the three commands refuse a held name. Who placed a hold lifts it (the user's, only the user; a loan, also its borrower) |
 | CLI | `ttp2/cli.py` | The user's chat and the agents use the same commands |
-| Links | `ttp2/links.py`, `hooks/check_links.py` | Every reference in chat is a link. An agent's `say` and `ask` get links for bare Jira keys (tenstorrent.atlassian.net unless the project's `links` map says otherwise), PR/issue numbers and commits of the project root's GitHub repo; a reference it cannot link refuses the post. The user's chat sessions get the same check, plus bare file paths, as a Stop hook that sends the reply back once |
+| Links | `ttp2/links.py`, `hooks/check_links.py` | Every reference in chat is a link. An agent's `say` and `ask` get links for bare Jira keys (tenstorrent.atlassian.net unless the project's `links` map says otherwise), PR/issue numbers and commits of the project root's GitHub repo; a reference it cannot link refuses the post. The user's chat sessions get the same check, plus bare file paths, as a Stop hook; it never sends a reply back (it would show twice) but hands the missing links to the next one |
+| Asks | `ttp2/cli.py`, `ttp2/report.py`, `hooks/check_links.py` | A question for the user is kept in `asks.json`. The harness, not the agent, adds its full text, recommendation and outcome to every message that speaks of it: `say` for agents, the Stop hook's `systemMessage` below the reply for the user's own chat (no model turn). See The judge for how it finds which |
 | Prompts | `prompts/` | Coordinator, stream, the two daily reviews, charter template |
 | Skills | `skills/` | The chat side, Tenstorrent boxes and devices, benchmarks, coding style |
 
@@ -154,10 +155,19 @@ daemon look for them.
   shell, so it never does; `kill -0 <pid>` does.
 - A wrong "happened" costs one turn. A wrong "not yet" lasts to the wait's time limit. With no judge
   answering, a wait goes on to its limit and a message wakes.
-- Measure-only until the review finds them right: the chance that a wrong answer to an ask hurts
-  someone (10 real asks: 0.15 to 0.78, the one that could break another team's machines highest),
-  and whether a coordinator turn did anything, read from its closing text alone (45 real turns: the
-  7 under 0.3 all end "nothing needed" or with a bare waiting line, $5.73 of turns).
+- Asks: agents were told six times to give old questions in full and did not, so the harness adds the
+  text. An ask is found by its number ("ask 4", "question #4"; not a bare #4, nor in backticks), else
+  by the judge, in the open asks and the last 8, else by the wording ("my open question"). The judge
+  is asked three things, since posts on the same box or ticket score high on any single one: does the
+  message speak of a question put to the user (any), does it point back to this one (back), would the
+  user have to look this one up (need). Yes from need 0.8, or from 0.7 for the lowest of any, back and
+  need + 0.25. Replay of 1,196 posts of 12-18..23 (1,105 with an earlier ask): 29 get a text, all read
+  by eye; 11 are refused, a decision with no ask behind it, as before. Scores move by 0.1 between
+  runs, so 1 to 3 borderline posts differ from run to run. With no judge: 16 and 16. $0.14 in all.
+- Measure-only until the review finds it right: whether a coordinator turn did anything, read from
+  its closing text alone (45 real turns: the 7 under 0.3 all end "nothing needed" or with a bare
+  waiting line, $5.73 of turns). Three more records went on 12-23: nothing was ever held on them, all
+  39 posts to others read as needed, and a bare link as evidence cannot be judged.
 - Judge calls run in the daemon's loop. Jev answers in 0.1 s and gets 4 s; after a failure it rests
   a minute and a hosted model answers, in seconds, so waits are then read five times less often.
 

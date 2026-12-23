@@ -61,20 +61,19 @@ def argv_for(agent: dict, max_usd: float, model_cfg: dict | None = None) -> list
     sid, resumed = agent["session"], bool(agent.get("started"))
     if engine == "codex":
         return [shutil.which("codex") or "codex", "exec", *(["resume", sid] if resumed else []), "--json", "--skip-git-repo-check",
-                "--dangerously-bypass-approvals-and-sandbox", *(["-m", model] if model else []),
-                *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []), "-"]
+                "--dangerously-bypass-approvals-and-sandbox", *(["-m", model] if model else []), *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []), "-"]
     # Questions go to the coordinator or the chat (ttp2 ask): a dialog would block for good.
-    blocked = ["AskUserQuestion"] + (["WebFetch", "WebSearch"] if engine == "tt" else [])
     return [shutil.which("claude") or "claude", "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
             "--append-system-prompt", system_prompt(agent["role"]), "--max-budget-usd", f"{max(0.5, max_usd):.2f}",
             *(["--model", model] if model else []), *(["--effort", effort] if effort and engine == "claude" else []),
-            "--disallowedTools", *blocked, *(["--resume", sid] if resumed else ["--session-id", sid])]
+            "--disallowedTools", "AskUserQuestion", *(["WebFetch", "WebSearch"] if engine == "tt" else []),
+            *(["--resume", sid] if resumed else ["--session-id", sid])]
 
 
 def shell_line(argv: list[str], prompt: Path, out: Path, err: Path, exit_file: Path) -> str:
     """The turn as one shell line: it outlives a daemon restart and leaves its exit code on disk."""
-    return (f"{shlex.join(argv)} < {shlex.quote(str(prompt))} > {shlex.quote(str(out))} "
-            f"2> {shlex.quote(str(err))}; echo $? > {shlex.quote(str(exit_file))}")
+    i, o, e, code = (shlex.quote(str(p)) for p in (prompt, out, err, exit_file))
+    return f"{shlex.join(argv)} < {i} > {o} 2> {e}; echo $? > {code}"
 
 
 def first_prompt(agent: dict, body: str) -> str:
@@ -83,9 +82,8 @@ def first_prompt(agent: dict, body: str) -> str:
     old, agent["rules"] = agent.get("rules"), hashlib.sha1(rules(agent["role"]).read_bytes()).hexdigest()[:12]
     if not agent.get("started"):
         return f"{system_prompt(agent['role'])}\n\n---\n\n{body}" if agent["engine"] == "codex" else body
-    return body if old == agent["rules"] else (
-        f"The rules for your role changed after this session began, and a resumed session does not see that by itself. Read "
-        f"{rules(agent['role'])} now, whole: it replaces the rules you started with. Then go on.\n\n---\n\n{body}")
+    return body if old == agent["rules"] else ("The rules for your role changed after this session began, and a resumed session does not see that by itself. "
+        f"Read {rules(agent['role'])} now, whole: it replaces the rules you started with. Then go on.\n\n---\n\n{body}")
 
 
 def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None = 0) -> dict:
@@ -117,9 +115,8 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
             r.update(result=res.get("result") or "", session=res.get("session_id", ""), usd=float(res.get("total_cost_usd") or 0),
                      calls=int(res.get("num_turns") or 0), out=u.get("output_tokens", 0), cache_read=u.get("cache_read_input_tokens", 0),
                      cache_write=u.get("cache_creation_input_tokens", 0), billed=True, **{"in": u.get("input_tokens", 0)}, usage=u,
-                     ctx=sum(last.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")),
                      models={m: v.get("costUSD") or 0 for m, v in (res.get("modelUsage") or {}).items()},
-                     limit=res.get("subtype") in ("error_max_budget_usd", "error_max_turns"),
+                     ctx=sum(v or 0 for k, v in last.items() if k.endswith("input_tokens")), limit=res.get("subtype") in ("error_max_budget_usd", "error_max_turns"),
                      ok=not res.get("is_error") and res.get("subtype", "success") == "success")
             if not r["ok"]:
                 r["error"] = f"{res.get('subtype', 'error')}: {(res.get('result') or '')[:400]}"

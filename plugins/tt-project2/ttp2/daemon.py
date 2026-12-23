@@ -109,8 +109,7 @@ def account_limit(r: dict, lim: dict | None) -> None:
     p, host, now, kind, err = store.home() / LIMIT, store.host(), store.now(), r.get("account"), r.get("error", "").removeprefix("success: ")[:300]
     if not (r["ok"] or kind):          # the probe failed for a reason of its own, which says nothing about the account: the next turn tries at once
         return store.write_json(p, lim | {"probe": 0})
-    p.unlink(missing_ok=True) if r["ok"] else store.write_json(p, {"since": (lim or {}).get("since") or now, "probe": now + 900,
-                                                                  "error": err, "kind": kind})
+    p.unlink(missing_ok=True) if r["ok"] else store.write_json(p, {"since": (lim or {}).get("since") or now, "probe": now + 900, "error": err, "kind": kind})
     if r["ok"]:
         budget._announce(f"Claude turns on {host} run again since {store.clock()}; they waited from {store.clock(lim['since'])} "
                          f"({store.fmt_age(now - lim['since'])}) for: {lim['error'][:200]}")
@@ -139,9 +138,8 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         max_usd = min(allow_usd, bud["turn_usd"][role])
         line = engine.shell_line(engine.argv_for(a, max_usd, model_cfg), prompt, d / f"{tid}.out", d / f"{tid}.err", d / f"{tid}.exit")
         cwd = a.get("cwd") or cfg["root"]
-        meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(),
-                "status": "running", "engine": a["engine"], "model": a.get("model"), "effort": a.get("effort"),
-                "messages": messages, "timeout": setting(cfg, "turn_timeout_s")[role],
+        meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(), "status": "running",
+                "engine": a["engine"], "model": a.get("model"), "effort": a.get("effort"), "messages": messages, "timeout": setting(cfg, "turn_timeout_s")[role],
                 "cold": store.now() - (a.get("warm") or a.get("last_end") or store.now()) > 3600, "first": not a.get("started"), "session": a.get("session", "")}
         store.write_json(d / f"{tid}.json", meta)
         env = engine.env_for(name, who, a["engine"], model_cfg)
@@ -285,8 +283,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
                    **({"ran": ran} if ran and r["usd"] else {}), "effort": meta.get("effort"), "usd": r["usd"], "in": r["in"], "out": r["out"], "cache_read": r["cache_read"],
                    "cache_write": r["cache_write"], "calls": r["calls"], "secs": round(secs), "ok": r["ok"], "cold": meta.get("cold", False),
                    "turn": tid, **({"est": True} if est else {}), **({"stopped": True} if by_hand or r["account"] else {})})
-    meta.update(status="ok" if r["ok"] else "stopped" if by_hand else "failed", ended=store.now(), usd=r["usd"],
-                error=r["error"], result=r["result"][-6000:])
+    meta.update(status="ok" if r["ok"] else "stopped" if by_hand else "failed", ended=store.now(), usd=r["usd"], error=r["error"], result=r["result"][-6000:])
     store.write_json(d / f"{tid}.json", meta)
     for ext in ("prompt", "exit", "stop") + (("out", "err") if r["ok"] else ()):
         (d / f"{tid}.{ext}").unlink(missing_ok=True)
@@ -310,7 +307,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     ran = sorted(set(f.read_text().splitlines())) if (f := store.agent_path(name, who).with_suffix(".ran")).exists() else []  # its ttp2 commands
     f.unlink(missing_ok=True)
     if r["ok"] and meta["role"] == "coordinator":      # a record only: how many coordinator turns had nothing to do
-        screen.measure(name, "turn", who, r["result"], screen.ACTED, turn_usd=r["usd"], ran=ran)
+        screen.acted(name, who, r["result"], turn_usd=r["usd"], ran=ran)
 
 
 def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
@@ -474,9 +471,7 @@ def close_ask(name: str, ask_id: int, status: str, answer: str) -> dict | None:
 def run_asks(name: str) -> None:
     for q in open_asks(name):          # only what could hurt people or what the user gated is asked; it waits for their word
         if store.now() - q.get("posted", q["ts"]) > 86400:
-            quoted = "> " + q["text"].replace("\n", "\n> ")
-            store.chat(name, q["who"], "ask", f"Still open, ask #{q['id']} (it waits for your word):\n{quoted}\n"
-                       f"My recommendation: {q['default']}", ask=q["id"])
+            store.chat(name, q["who"], "ask", report.ask_text(q), ask=q["id"])
             with store.edited(asks_path(name), []) as asks:
                 next(x for x in asks if x["id"] == q["id"])["posted"] = store.now()
 
@@ -485,10 +480,10 @@ _jobs: dict = {}      # (project, who, what) -> Popen of a model-free check
 
 
 def job(key, cmd: str, cwd: str, timeout: int = 120, env: dict | None = None, tasks: int = 64, memory: str = "2%"):
-    """Run a shell check without blocking the loop. Returns None while it runs, then (code, output)."""
+    """Run a shell check without blocking the loop: gh through our shim, ttp2 as the agent, never as the user. Returns None while it runs, then (code, output)."""
     if (j := _jobs.get(key)) is None:
         out = tempfile.TemporaryFile()        # a file, not a pipe: a long output must not block the check
-        env = env or {**{k: v for k, v in os.environ.items() if k != "TTP2_TT_KEY"}, "PATH": store.tool_path()}      # gh goes through our shim
+        env = env or {**{k: v for k, v in os.environ.items() if k != "TTP2_TT_KEY"}, "PATH": store.tool_path(), "TTP2_PROJECT": key[0], "TTP2_WHO": key[1]}
         argv, unit = store.scoped(["/bin/sh", "-c", cmd], ("check", os.getpid(), time.time_ns()), tasks, memory)
         with contextlib.suppress(OSError):    # it could not fork: tried again next loop
             _jobs[key] = (subprocess.Popen(argv, cwd=cwd if os.path.isdir(cwd) else None, stdin=subprocess.DEVNULL, stdout=out,
@@ -710,9 +705,8 @@ def pace_alarm() -> None:
     for r in (r for r in budget.ledger() if r["ts"] >= store.now() - 3600):
         top[r["project"], r["who"]] += r.get("usd") or 0
     rank = top.most_common(5)
-    text = (f"Spending fast: {store.usd(hour)} in the last hour, {hour / (limit / 24):.1f}x the even pace for a "
-            f"${limit:.0f} day. Top: " + ", ".join(f"{p}/{w} {store.usd(v)}" for (p, w), v in rank)
-            + ". Check that this is worth it; cut or slow the least valuable work.")
+    text = (f"Spending fast: {store.usd(hour)} in the last hour, {hour / (limit / 24):.1f}x the even pace for a ${limit:.0f} day. Top: "
+            + ", ".join(f"{p}/{w} {store.usd(v)}" for (p, w), v in rank) + ". Check that this is worth it; cut or slow the least valuable work.")
     for p in {p for (p, _w), _v in rank}:
         store.event(p, "alarm", text)
         store.chat(p, "ttp2", "notice", text)

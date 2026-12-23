@@ -28,7 +28,7 @@ unless the user asks this chat to do something itself.
 | To answer a question | `ttp2 say <name> --ask <n> "<their answer>"` |
 | To write to one stream | `ttp2 say <name> --to <stream> "<text>"` |
 | What runs, what it costs | `ttp2 status <name>`; `ttp2 report <name> --days 7` |
-| Open questions | `ttp2 asks <name>` |
+| Open questions, in full | `ttp2 asks <name>` (`--all`: closed ones too) |
 | To stop or go on | `ttp2 pause <name>` / `ttp2 resume <name>` |
 
 A project on another machine takes the same commands: they run there over ssh.
@@ -50,6 +50,8 @@ A project on another machine takes the same commands: they run there over ssh.
 - Whenever a question or a draft comes up again (a reminder, a list of what is open, your own
   summary), show it whole again: the question or the draft text itself, what is at stake, the
   options, the recommendation, the links. Never point back at an earlier message.
+  In Claude Code a hook shows the stored question below a reply that names one without its text; do
+  not write the reply again for it.
 - Text under a line `POST to <link>:` is a finished post the project could not send from its
   machine. Check that it makes sense and agrees with what you can verify, send it with your own
   connector (Jira, Slack) ending "[Authored by AI]" where the connector does not add it, and tell

@@ -18,6 +18,11 @@ KIND = r"(?:table|report|log|result|plot|chart|dashboard|page|doc|write-?up|shee
 NAMED = re.compile(rf"(?i:\b(?:the|this|that|these|those|its|our|my|your|their)\s+(?:{KIND}s?\b|"
                    rf"(?:(?!(?:an?|any|every|each|no)\s)\S+\s+){{1,4}}{KIND}\b(?!s))|(?<![\w./-])(?:PRs?|pull requests?) #?\d)")
 PATH = re.compile(KEEP + r"|(?<![\w/.:~-])(?P<p>(?:~|\.\.?)/[\w.-]+(?:/[\w.-]+)*|/[\w.-]+(?:/[\w.-]+)+|[\w.-]+(?:/[\w.-]+)+\.[A-Za-z]\w{0,4}\b)")
+ASK = re.compile(r"\b(?:asks?|questions?) (?:no\.? ?)?#\d+(?:(?:, | and | or |, and )#\d+)*\b|\bask \d+(?= (?:is|was|has|about|stays)\b|[.,:;)]|$)", re.I | re.M)
+
+
+def plain(text: str) -> str:
+    return re.sub(r"\[([^\]\n]*)\]\([^)\s]*\)", r"\1", text)       # a link's words without its address
 
 
 def git(root: str, *args) -> subprocess.CompletedProcess:

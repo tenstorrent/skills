@@ -4,9 +4,9 @@
 turn, `full` is `ttp2 report` and the daily self-review."""
 from __future__ import annotations
 
-import collections, statistics
+import collections, re, statistics
 
-from . import budget, hold, store
+from . import budget, hold, links, store
 
 
 def items(name: str) -> dict:
@@ -16,39 +16,41 @@ def items(name: str) -> dict:
         if r["op"] == "add":
             out[r["id"]] = {"id": r["id"], "text": r["text"], "who": r.get("who", ""), "added": r["ts"], "done": None, "evidence": "", "dropped": None}
         elif r.get("item") in out:
-            it = out[r["item"]]
-            if r["op"] == "done":
-                it.update(done=r["ts"], evidence=r.get("evidence", ""), by=r.get("who", ""))
-            elif r["op"] == "drop":
-                it.update(dropped=r["ts"], evidence=r.get("evidence", ""))
-            elif r["op"] == "reopen":         # it was not done after all
-                it.update(done=None, dropped=None, evidence=f"reopened: {r['evidence']}")
+            ev = r.get("evidence", "")            # reopen: it was not done after all
+            out[r["item"]].update({"done": {"done": r["ts"], "evidence": ev, "by": r.get("who", "")}, "drop": {"dropped": r["ts"], "evidence": ev},
+                                   "reopen": {"done": None, "dropped": None, "evidence": f"reopened: {ev}"}}.get(r["op"], {}))
     return out
 
 
+def ask_text(q: dict, said: str = "") -> str:
+    """An ask in full, quoted: the question with its options, the recommendation, how it ended. "" for what `said` holds already."""
+    flat = lambda s: " ".join(["", *re.findall(r"\w+", links.plain(s).lower()), ""])  # noqa: E731
+    whole, answer, said = flat(q["text"]) in flat(said) and flat(q["default"]) in flat(said), q.get("answer") or "", flat(said)
+    if whole and (q["status"] == "open" or q["status"] != "defaulted" and len(answer) > 20 and flat(answer) in said):    # a bare "no" proves nothing
+        return ""
+    end = {"open": "Still open: it waits for the user's word.", "answered": f"Answer: {answer}",
+           "defaulted": "Outcome: no answer came, the recommendation was taken."}.get(q["status"], f"Outcome: closed with no answer from the user: {answer}")
+    return "> " + "\n".join([f"Ask #{q['id']} from {q['who']}, {store.clock(q['ts'])}:"] + ([] if whole else [q["text"], f"Recommendation: {q['default']}"])
+                     + [end]).replace("\n", "\n> ")
+
+
 def header(name: str, cfg: dict) -> str:
-    now = store.now()
-    day = budget.day_start(now)
-    led = [r for r in budget.ledger() if r.get("project") == name]
+    day, led = budget.day_start(now := store.now()), [r for r in budget.ledger() if r.get("project") == name]
     lines = [f"== {name} on {store.host()}, {store.clock(now, '%Y-%m-%d %H:%M %Z')} =="
              + (" PAUSED: no new turns start until `ttp2 resume`" if cfg.get("paused") else ""),
              f"money: {budget.line(now)}; this project today {store.usd(sum(r.get('usd') or 0 for r in led if r['ts'] >= day))}"]
     if hold.holds():
         lines.append("on hold, never touch (`ttp2 hold ls` says why): " + ", ".join(sorted(hold.holds())))
-    streams = [a for a in store.agents(name).values() if a["role"] == "stream"]
-    lines.append(f"streams ({len(streams)}):" if streams else "streams: none yet")
+    lines.append(f"streams ({len(streams)}):" if (streams := [a for a in store.agents(name).values() if a["role"] == "stream"]) else "streams: none yet")
     for a in streams:
         mine = [r for r in led if r["who"] == a["name"] and r["ts"] >= day and r.get("kind") != "warm"]
-        bits = [f"  {a['name']} [{a['status']}] {a.get('engine')}:{a.get('model') or 'default'}",
-                f"- {a['state_text'][:140]}" if a.get("state_text") else "",
-                f"| last turn {store.fmt_age(now - a['last_end'])} ago" if a.get("last_end") else "| no turn yet",
-                f"| today {len(mine)} turns ${sum(r.get('usd') or 0 for r in mine):.2f}",
+        bits = [f"  {a['name']} [{a['status']}] {a.get('engine')}:{a.get('model') or 'default'}", f"- {a['state_text'][:140]}" if a.get("state_text") else "",
+                f"| last turn {store.fmt_age(now - a['last_end'])} ago" if a.get("last_end") else "| no turn yet", f"| today {len(mine)} turns ${sum(r.get('usd') or 0 for r in mine):.2f}",
                 f"| {a['held']}" if a.get("held") and a["status"] == "idle" else "",
                 f"| wakes on: {w['note'][:80]} (by {store.clock(w['deadline'])})" if (w := a.get("wait")) else "",
                 f"| watches {len(a['prs'])} PR(s)" if a.get("prs") else "", f"| {len(a['inbox'])} message(s) queued" if a.get("inbox") else ""]
         lines.append(" ".join(filter(None, bits)))
-    for q in [q for q in store.read_json(store.pdir(name) / "asks.json", []) or [] if q["status"] == "open"]:
-        lines.append(f"ask #{q['id']} from {q['who']} (waits for the user): {q['text'][:120]}")
+    lines += [ask_text(q) for q in store.read_json(store.pdir(name) / "asks.json", []) or [] if q["status"] == "open"]
     its = items(name)
     open_items = [i for i in its.values() if not i["done"] and not i["dropped"]]
     done_24 = [i for i in its.values() if i["done"] and i["done"] >= now - 86400]
@@ -151,11 +153,6 @@ def full(name: str | None, days: float = 1) -> str:
             out.append(f"- Coordinator turns ({n}): {len(ct)} read by the judge, {len(idle)} did nothing ({store.usd(sum(r['turn_usd'] for r in idle))})"
                        + (f"; of {len(rn)} with a record of their ttp2 commands, the judge's reading agrees on {agree} "
                           "(did nothing = ran only reads and waits)" if rn else "") + ".")
-        for use, q, what in (("post", "needed", "Posts to other people"), ("done", "shown", "Items closed as done")):
-            if rs := [r for r in js if r.get("use") == use]:
-                low = [r for r in rs if r["p"].get(q, 1) < 0.5]
-                out.append(f"- {what} ({n}): {len(rs)} read by the judge, {len(low)} " + ("not needed" if use == "post" else "with weak evidence")
-                           + (": " + ", ".join(f"#{r['item']}" for r in low) if use == "done" and low else "") + " (a record only, nothing held).")
         if st := [r for r in led if r.get("project") == n and r.get("role") == "stream"]:
             paid = collections.Counter(r["who"] for r in st if r.get("engine") != "tt")
             out.append(f"- Hosted share of stream turns ({n}): {len(st) - sum(paid.values())} of {len(st)}"
@@ -163,10 +160,8 @@ def full(name: str | None, days: float = 1) -> str:
         if mv := [r for r in store.rows(store.pdir(n) / "moves.jsonl") if r["ts"] >= since]:
             out.append(f"- Model moves ({n}): {sum('move' in r for r in mv)}, {sum(bool(r.get('kept')) for r in mv)} kept "
                        f"the session, {sum(bool(r.get('fresh')) for r in mv)} had to start fresh after it.")
-        if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if q["ts"] >= since]:
-            hm = {r.get("ask"): r["p"] for r in js if r.get("use") == "ask"}
+        if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if max(q["ts"], q.get("closed") or 0) >= since]:
             out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, "
-                       f"{sum(q['status'] == 'open' for q in asks)} open."
-                       + (" The judge's reading (a wrong choice hurts someone / only the user can answer): "
-                          + ", ".join(f"#{q['id']} {hm[q['id']]['harm']:.2f} / {hm[q['id']]['user']:.2f}" for q in asks if q["id"] in hm) + "." if hm else ""))
+                       f"{sum(q['status'] == 'open' for q in asks)} open"
+                       + "".join(f"; #{q['id']} closed with no answer from the user: {q['answer']}" for q in asks if q["status"] == "superseded") + ".")
     return "\n".join(x for x in out if x)

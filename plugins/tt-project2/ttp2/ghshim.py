@@ -41,10 +41,9 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
     if not mine and (argv[:2] in (["pr", "ready"], ["pr", "merge"]) and "--undo" not in argv or any(
             argv[0] == "pr" and re.match(r"--(add-)?reviewer|-r$", a) or is_api and "requested_reviewers" in a
             and {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"} & set(argv) for a in argv)):
-        sys.exit("ttp2 gh: taking a pull request out of draft, asking for reviewers and merging are the user's. Keep it draft and "
-                 "say in chat that it is ready for review. Only where CHARTER.md gives you this repository: TTP2_USER_OK=1 gh ...; "
-                 "a merge from a lab box also needs -R owner/repo, --match-head-commit <tested sha> and the repository "
-                 "on the user's list on the workstation (~/.tt-project2/merge-repos)")
+        sys.exit("ttp2 gh: taking a pull request out of draft, asking for reviewers and merging are the user's. Keep it draft and say in chat that it "
+                 "is ready for review. Only where CHARTER.md gives you this repository: TTP2_USER_OK=1 gh ...; a merge from a lab box "
+                 "also needs -R owner/repo, --match-head-commit <tested sha> and the repository on the user's list on the workstation (~/.tt-project2/merge-repos)")
     while i < len(argv):
         a = argv[i]
         key, eq, val = a.partition("=")
@@ -97,9 +96,6 @@ def for_relay(argv: list[str]) -> list[str]:
 
 def main() -> None:
     argv, stdin = fix(sys.argv[1:])
-    if os.environ.get("TTP2_WHO") and os.environ.get("TTP2_PROJECT") and MARK in (whole := " ".join(argv) + (stdin or "")):
-        from . import screen                            # a record only: is the post needed? (imported here: a read stays light)
-        screen.measure(os.environ["TTP2_PROJECT"], "post", os.environ["TTP2_WHO"], whole, screen.POST)
     gh = hold.exe("gh")
     if relay.logged_in(gh) or argv[:1] in (["auth"], ["--version"], ["version"], ["help"]) or not argv:
         if not gh:
