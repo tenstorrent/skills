@@ -28,11 +28,9 @@ def host() -> str:
 
 
 def read_json(path, default=None):
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return default
+    with contextlib.suppress(OSError, ValueError), open(path) as f:
+        return json.load(f)
+    return default
 
 
 def write_json(path, obj) -> None:
@@ -74,22 +72,13 @@ def append(path, row: dict) -> dict:
 
 
 def _last_id(path) -> int:
-    try:
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            size, back = f.tell(), 65536
-            while True:                      # one row can be longer than the first look back
-                f.seek(max(0, size - back))
-                for line in reversed(f.read().splitlines()):
-                    try:
-                        return int(json.loads(line).get("id", 0))
-                    except (ValueError, AttributeError):
-                        continue
-                if back >= size:
-                    return 0
-                back *= 8
-    except OSError:
-        return 0
+    with contextlib.suppress(OSError), open(path, "rb") as f:
+        size = f.seek(0, os.SEEK_END)
+        for back in (65536, size):           # one row can be longer than the first look back
+            f.seek(max(0, size - back))
+            if got := jsonl(f.read().splitlines()):
+                return int(got[-1].get("id", 0))
+    return 0
 
 
 def jsonl(lines) -> list[dict]:

@@ -534,6 +534,133 @@ def test_listing_holds_never_writes_them(home):
     assert "box-7" in hold.path().read_text()
 
 
+USED = {"input_tokens": 2, "output_tokens": 4, "cache_read_input_tokens": 90_000, "cache_creation_input_tokens": 100,
+        "cache_creation": {"ephemeral_1h_input_tokens": 100}}
+
+
+def idle_for(minutes, who="a", **state):
+    with store.agent("p", who) as a:
+        a.update(warm=store.now() - minutes * 60, **state)
+
+
+def noops():
+    return [r for r in budget.ledger() if r["kind"] == "warm"]
+
+
+def test_an_idle_session_is_kept_warm_by_a_noop_that_is_no_turn(home):
+    new_project(home)
+    (store.home() / "fake-model").write_text("claude-opus-5-6")
+    (store.home() / "fake-usage").write_text(json.dumps(USED | {"cache_read_input_tokens": 300_000, "iterations": [USED, USED]}))
+    run_cli("stream", "new", "a", "goal A\nREPLY: made it\nSTATE: done - made it", "--engine", "claude", "--model", "opus", who="coordinator")
+    spin(lambda: agent("a")["status"] == "done")
+    before = agent("a")
+    assert before["ctx"] == 90_102 and before["warms"] == 0 and store.now() - before["warm"] < 30       # the last call's size, not the turn's sum
+    session = store.home() / "fake-sessions" / before["session"]
+    saved = session.read_text()
+    (store.home() / "fake-usage").write_text(json.dumps(USED))
+    for n in range(1, 5):
+        idle_for(54)
+        daemon.step("p")
+        assert not daemon._jobs                                              # not yet
+        idle_for(56)
+        spin(lambda: len(noops()) == n)
+        assert agent("a")["warms"] == n and store.now() - agent("a")["warm"] < 30
+    idle_for(56)
+    daemon.step("p")
+    assert not daemon._jobs and len(noops()) == 4                            # at most 4 in a row
+    now = agent("a")
+    assert {k: v for k, v in now.items() if k not in ("warm", "warms")} == {k: v for k, v in before.items() if k not in ("warm", "warms")}
+    assert session.read_text() == saved                                      # the session never sees it
+    turn = json.loads(saved.splitlines()[0])["argv"]
+    call = json.loads((session.parent / f"{session.name}.unsaved").read_text().splitlines()[0])
+    argv = call["argv"]
+    assert argv[-5:] == ["--max-turns", "1", "--no-session-persistence", "--settings", daemon.NO_TOOLS] and "Use no tools" in call["prompt"]
+    for opt in ("--model", "--append-system-prompt", "--disallowedTools", "--effort"):          # what the cache is keyed by stays as in a turn
+        assert (opt in argv) == (opt in turn) and (opt not in turn or argv[argv.index(opt) + 1] == turn[turn.index(opt) + 1])
+    row = noops()[0]
+    assert row["ran"] == "claude-opus-5-6" and row["usd"] == round((4 * (2 + 5 * 4 + 2 * 100) + .2 * 90_000) / 1e6, 4)
+    full = report.full("p", 1)
+    assert " turns and 4 no-ops" in full
+    assert "4 no-ops, $0.08, 0.36M tokens read, 0.00M written; 0 missed the cache" in full and "warm $" not in full
+    assert "Cold starts" in full and "): 0 of" in full
+    run_cli("stream", "tell", "a", "more", who="coordinator")
+    spin(lambda: agent("a")["turns"] == before["turns"] + 1 and agent("a")["status"] != "running")
+    assert agent("a")["warms"] == 0                                          # a real turn begins the count again
+
+
+def test_a_noop_is_not_sent_where_it_could_waste_money_or_meet_a_turn(home, monkeypatch):
+    new_project(home)
+    run_cli("stream", "new", "a", "goal A\nREPLY: STATE: done - made it", "--engine", "claude", "--model", "opus", who="coordinator")
+    spin(lambda: agent("a")["status"] == "done")
+    cfg, good = store.project("p"), agent("a") | {"ctx": 90_000, "warm": store.now() - 56 * 60}
+    ran = []
+    monkeypatch.setattr(daemon, "job", lambda key, *a, **k: ran.append(key))
+    daemon.keep_warm("p", cfg, good)
+    assert ran == [("p", "a", "warm")]
+    for bad in ({"status": "blocked"}, {"status": "stopped"}, {"engine": "tt"}, {"engine": "codex"}, {"started": False}, {"ctx": 20_000}, {"warms": 4},
+                {"moved_kept": True}, {"warm": store.now() - 61 * 60}, {"warm": 0}, {"wait": {"deadline": store.now() + 60}}):
+        daemon.keep_warm("p", cfg, good | bad)
+        assert len(ran) == 1, bad
+    store.write_json(lim := store.home() / daemon.LIMIT, {"since": store.now(), "probe": 0, "error": "spend limit"})
+    daemon.keep_warm("p", cfg, good)
+    lim.unlink()
+    monkeypatch.setattr(budget, "allow", lambda *a, **k: (False, "the day's cap", 0))
+    daemon.keep_warm("p", cfg, good)
+    assert len(ran) == 1
+
+
+def test_a_turn_waits_for_a_running_noop_and_one_that_missed_the_cache_ends_the_row(home):
+    new_project(home)
+    run_cli("stream", "new", "a", "goal A\nREPLY: STATE: done - made it", "--engine", "claude", "--model", "opus", who="coordinator")
+    spin(lambda: agent("a")["status"] == "done")
+    daemon.job(("p", "a", "warm"), "sleep 2", str(home))                     # a no-op that runs
+    run_cli("stream", "tell", "a", "more", who="coordinator")
+    daemon.step("p")
+    assert ("p", "a", "warm") in daemon._jobs and agent("a")["turn"] is None and agent("a")["inbox"]     # never two calls at once on one session
+    spin(lambda: agent("a")["turns"] == 2 and agent("a")["status"] != "running")
+    assert len(noops()) == 1
+    (store.home() / "fake-usage").write_text(json.dumps(USED | {"cache_read_input_tokens": 0, "cache_creation_input_tokens": 90_000}))
+    idle_for(56, ctx=90_000)
+    spin(lambda: len(noops()) == 2)
+    assert "read 0 and wrote 90000" in (store.home() / "daemon.log").read_text() and agent("a")["warms"] == 4
+    assert store.now() - agent("a")["warm"] < 30                             # it wrote the context, so the hour begins there
+    (store.home() / "fake-no-start").write_text("no")
+    idle_for(56, warms=0)
+    spin(lambda: len(noops()) == 3)
+    a = agent("a")
+    assert a["warms"] == 4 and store.now() - a["warm"] > 54 * 60             # it reached no model, so the cache is as old as before
+    assert not a.get("fails") and noops()[2]["usd"] == 0
+
+
+def test_a_turn_after_an_hour_without_a_model_call_is_cold_even_when_a_failed_one_came_between(home):
+    new_project(home)
+    run_cli("stream", "new", "a", "goal A\nREPLY: STATE: waiting - x", who="coordinator")
+    spin(lambda: agent("a")["turns"] == 1 and agent("a")["status"] != "running")
+    idle_for(90)
+    (store.home() / "fake-no-start").write_text("no")
+    run_cli("stream", "tell", "a", "one", "--wake", who="coordinator")
+    spin(lambda: agent("a")["turns"] == 2 and agent("a")["status"] != "running")
+    assert store.now() - agent("a")["last_end"] < 60 < 80 * 60 < store.now() - agent("a")["warm"]
+    (store.home() / "fake-no-start").unlink()
+    with store.agent("p", "a") as a:
+        a["not_before"] = 0
+    spin(lambda: agent("a")["turns"] == 3 and agent("a")["status"] != "running")
+    assert [r["cold"] for r in budget.ledger() if r["who"] == "a"] == [False, True, True]
+    run_cli("stream", "tell", "a", "two", "--wake", who="coordinator")
+    daemon.step("p")
+    tid = agent("a")["turn"]
+    exited = daemon.turn_dir("p") / f"{tid}.exit"
+    while not exited.exists():
+        time.sleep(0.05)
+    meta = store.read_json(daemon.turn_dir("p") / f"{tid}.json")
+    store.write_json(daemon.turn_dir("p") / f"{tid}.json", meta | {"started": meta["started"] - 7200})
+    for ext in ("out", "err", "exit"):
+        os.utime(daemon.turn_dir("p") / f"{tid}.{ext}", (store.now() - 7000,) * 2)
+    daemon._down[tid] = store.now() - 7100                                   # it ended while the daemon was down: the hour began then
+    daemon.step("p")
+    assert agent("a")["turns"] == 4 and 6900 < store.now() - agent("a")["warm"] < 7100
+
+
 def test_the_report_names_the_model_version_that_ran(home):
     new_project(home)
     ver = store.home() / "fake-model"
@@ -909,11 +1036,11 @@ def test_note_reaches_another_projects_coordinator(home, monkeypatch):
     assert run_cli("note", "q", "x").returncode != 0                       # the user talks with `say`
     turns, cfg = [], {**store.project("q"), "debounce_s": 0}
     monkeypatch.setattr(daemon, "start_turn", lambda *a: turns.append(a[3]))
-    daemon.coordinator_turn("q", cfg, {"engine": "claude"})
+    daemon.coordinator_turn("q", cfg, {"name": "coordinator", "engine": "claude"})
     assert not turns                                   # nothing urgent, no judge to say otherwise: it waits for q's next turn
     assert "queued already" in run_cli("note", "q", "the shared box is ours from 14:00 to 14:30", who="s").stdout
     assert run_cli("note", "q", "your job on box-7 must stop now", who="s").returncode == 0      # a rule wakes it
-    daemon.coordinator_turn("q", cfg, {"engine": "claude"})
+    daemon.coordinator_turn("q", cfg, {"name": "coordinator", "engine": "claude"})
     assert len(turns) == 1 and "14:00" in turns[0] and "box-7" in turns[0]      # and goes with the next one
 
 

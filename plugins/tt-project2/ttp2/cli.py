@@ -3,7 +3,7 @@
 """ttp2: the command line for the user's chat and for the agents (inside a turn, project and caller come from the environment)."""
 from __future__ import annotations
 
-import argparse, contextlib, fcntl, getpass, json, os, pwd, re, shlex, shutil, subprocess, sys, time
+import argparse, contextlib, fcntl, getpass, os, plistlib, pwd, re, shlex, shutil, subprocess, sys, time
 
 from . import budget, daemon, engine, hold, links, relay, report, route, screen, store
 
@@ -458,11 +458,9 @@ def cmd_secret(a):
     elif a.op == "set":
         if WHO or not sys.stdin.isatty() or len(a.rest) != 1:
             die("usage, by the user at a terminal: ttp2 secret set <name>   (it asks for the value, hidden)")
-        with store.locked(p):
-            have = (store.read_json(p, {}) or {}) | {a.rest[0]: getpass.getpass(f"{a.rest[0]}: ").strip()}
-            with os.fdopen(os.open(tmp := f"{p}.{os.getpid()}", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                f.write(json.dumps(have))
-            os.replace(tmp, p)
+        os.umask(0o077)                   # the file is the user's alone
+        with store.edited(p, {}) as have:
+            have[a.rest[0]] = getpass.getpass(f"{a.rest[0]}: ").strip()
         print(f"stored {a.rest[0]} on {store.host()}")
     else:
         pairs, cmd = (a.rest[:a.rest.index("--")], a.rest[a.rest.index("--") + 1:]) if "--" in a.rest else ([], [])
@@ -567,18 +565,9 @@ def cmd_daemon(a):
         die("run `ttp2 install` first")
     if sys.platform == "darwin":
         plist = os.path.expanduser("~/Library/LaunchAgents/com.tenstorrent.ttp2.plist")
-        with open(plist, "w") as f:
-            f.write(f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>com.tenstorrent.ttp2</string>
-<key>ProgramArguments</key><array><string>{exe}</string><string>daemon</string><string>run</string></array>
-<key>EnvironmentVariables</key><dict><key>PATH</key><string>{path}</string></dict>
-<key>KeepAlive</key><true/><key>RunAtLoad</key><true/>
-<key>StandardErrorPath</key><string>{home}/daemon.err</string>
-<key>StandardOutPath</key><string>{home}/daemon.err</string>
-</dict></plist>
-""")
+        with open(plist, "wb") as f:
+            plistlib.dump({"Label": "com.tenstorrent.ttp2", "ProgramArguments": [str(exe), "daemon", "run"], "EnvironmentVariables": {"PATH": path},
+                           "KeepAlive": True, "RunAtLoad": True, "StandardErrorPath": f"{home}/daemon.err", "StandardOutPath": f"{home}/daemon.err"}, f)
         subprocess.call(["launchctl", "bootout", f"gui/{os.getuid()}", plist], stderr=subprocess.DEVNULL)
         r = subprocess.call(["launchctl", "bootstrap", f"gui/{os.getuid()}", plist])
     else:

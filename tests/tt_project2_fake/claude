@@ -7,6 +7,8 @@ A file $TTP2_HOME/fake-reply is the reply of every turn that has no REPLY.
 A file $TTP2_HOME/fake-error is the API error every Claude turn answers (not a hosted one: those go through the bridge).
 A file $TTP2_HOME/fake-no-start is what it says on stderr when it does not start at all.
 A file $TTP2_HOME/fake-model is the model version that runs (modelUsage: the session's cost so far per version, as the real CLI prints it).
+A file $TTP2_HOME/fake-usage is the usage it prints (JSON).
+With --no-session-persistence the call is kept in fake-sessions/<session>.unsaved, not in the session.
 A --resume of a session it never saw fails the way the real CLI does, and like the real CLI it prints
 what the whole session has cost so far, not what this call cost."""
 import json
@@ -38,7 +40,7 @@ if os.path.exists(f):
     total += sum(json.loads(line).get("cost", 0) for line in open(f))
 ver = os.path.join(os.environ["TTP2_HOME"], "fake-model")
 ver = open(ver).read().strip() if os.path.exists(ver) else ""
-with open(f, "a") as fh:
+with open(f + ".unsaved" * ("--no-session-persistence" in args), "a") as fh:
     fh.write(json.dumps({"argv": args, "prompt": prompt, "cost": cost, "ver": ver}) + "\n")
 usage = {}
 for line in open(f):
@@ -65,8 +67,9 @@ m = re.search(r"^REPLY: (.*)", prompt, re.M | re.S)
 always = os.path.join(os.environ["TTP2_HOME"], "fake-reply")      # a reply for every turn of a test
 if not m and os.path.exists(always):
     m = re.search(r"(.*)", open(always).read(), re.S)
+given = os.path.join(os.environ["TTP2_HOME"], "fake-usage")
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                   "result": m.group(1).strip() if m else "ok", "session_id": sid,
                   "total_cost_usd": total, "num_turns": 3, "modelUsage": usage,
-                  "usage": {"input_tokens": 10, "output_tokens": 200, "cache_read_input_tokens": 5000,
+                  "usage": json.load(open(given)) if os.path.exists(given) else {"input_tokens": 10, "output_tokens": 200, "cache_read_input_tokens": 5000,
                             "cache_creation_input_tokens": 1000}}))

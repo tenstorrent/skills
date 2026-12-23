@@ -85,10 +85,9 @@ _cache: dict = {}
 
 def ledger() -> list[dict]:
     p = store.home() / "ledger.jsonl"
-    try:
-        st = p.stat()
-    except OSError:
+    if not p.exists():
         return []
+    st = p.stat()
     key = (str(p), st.st_size, st.st_mtime_ns)
     if _cache.get("key") != key:
         _cache["key"], _cache["rows"] = key, store.rows(p)
@@ -294,8 +293,7 @@ def raise_cap(usd: float, hours: float, why: str) -> str:
             raise SystemExit(f"ttp2: ${usd:.0f} is not above the base cap ${base:.0f}")
         until = store.now() + hours * 3600
         cfg["raise"] = {"usd": float(usd), "until": until, "why": why, "set": store.now()}
-        end = datetime.datetime.fromtimestamp(until, zoneinfo.ZoneInfo(load()["tz"])).strftime("%m-%d %H:%M %Z")
-        return f"Spend cap for all projects raised to ${usd:.0f} a day until {end} ({why}). It returns to ${base:.0f} by itself."
+        return f"Spend cap for all projects raised to ${usd:.0f} a day until {store.clock(until, '%m-%d %H:%M %Z')} ({why}). It returns to ${base:.0f} by itself."
     return _edit(change)
 
 

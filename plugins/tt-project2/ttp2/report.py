@@ -38,7 +38,7 @@ def header(name: str, cfg: dict) -> str:
     streams = [a for a in store.agents(name).values() if a["role"] == "stream"]
     lines.append(f"streams ({len(streams)}):" if streams else "streams: none yet")
     for a in streams:
-        mine = [r for r in led if r["who"] == a["name"] and r["ts"] >= day]
+        mine = [r for r in led if r["who"] == a["name"] and r["ts"] >= day and r.get("kind") != "warm"]
         bits = [f"  {a['name']} [{a['status']}] {a.get('engine')}:{a.get('model') or 'default'}",
                 f"- {a['state_text'][:140]}" if a.get("state_text") else "",
                 f"| last turn {store.fmt_age(now - a['last_end'])} ago" if a.get("last_end") else "| no turn yet",
@@ -61,10 +61,11 @@ def header(name: str, cfg: dict) -> str:
 def full(name: str | None, days: float = 1) -> str:
     """Numbers for one project (or the whole machine with name=None) over the last `days`."""
     since = (now := store.now()) - days * 86400
-    led = [r for r in budget.ledger() if r["ts"] >= since and (name is None or r.get("project") == name)]
-    total = sum(r.get("usd") or 0 for r in led)
+    every = [r for r in budget.ledger() if r["ts"] >= since and (name is None or r.get("project") == name)]
+    led, noops = [r for r in every if r.get("kind") != "warm"], [r for r in every if r.get("kind") == "warm"]
+    total = sum(r.get("usd") or 0 for r in every)
     label = f"last {days:g} day(s)" + (f", {name}" if name else f", all projects on {store.host()}")
-    out = [f"## Report, {label}", f"- Spend: ${total:.2f} in {len(led)} turns. {budget.line(now)}."]
+    out = [f"## Report, {label}", f"- Spend: ${total:.2f} in {len(led)} turns and {len(noops)} no-ops. {budget.line(now)}."]
     for n in (names := [name] if name else store.local()):     # first: a project held all day has no turns
         if hl := [r for r in store.rows(store.pdir(n) / "held.jsonl") if r["ts"] >= since]:
             out.append(f"- Turns held for money ({n}, once per agent, rule and day): "
@@ -92,9 +93,13 @@ def full(name: str | None, days: float = 1) -> str:
     out.append(f"- Tokens: output {tok['out'] / 1e6:.2f}M, context re-read from cache {tok['cache_read'] / 1e6:.1f}M, "
                f"context written to cache {tok['cache_write'] / 1e6:.2f}M, uncached input {tok['in'] / 1e6:.2f}M. "
                f"A token costs most when it is first written to the cache; re-reads grow with context size times tool calls.")
-    out.append(f"- Cold starts (a session resumed more than an hour after its last turn: its cache has run out, so the whole context is "
+    out.append(f"- Cold starts (a session resumed more than an hour after its last model call: its cache has run out, so the whole context is "
                f"written again): {len(cold)} of {len(led)} turns, {sum(r.get('cache_write') or 0 for r in cold) / 1e6:.2f}M tokens "
                f"written to cache in them. Failed turns: {len(failed)}, {store.usd(sum(r.get('usd') or 0 for r in failed))}.")
+    if noops:
+        out.append(f"- Kept warm (a no-op after 55 idle minutes reads the context, so the cache lasts; no turn, not in the figures by agent, kind and "
+                   f"model): {len(noops)} no-ops, {store.usd(sum(r['usd'] for r in noops))}, {sum(r['cache_read'] for r in noops) / 1e6:.2f}M tokens read, "
+                   f"{sum(r['cache_write'] for r in noops) / 1e6:.2f}M written; {sum(r['cache_read'] <= r['cache_write'] for r in noops)} missed the cache.")
     out.append("- Context per model call (each call re-reads it; `context` in models.json sets where a session compacts): "
                + "; ".join(f"{k} {v[3] / v[4] / 1000:.0f}k tokens over {v[4]} calls" for k, v in per[:8] if v[4]))
     its = [(n, it) for n in names for it in items(n).values()]

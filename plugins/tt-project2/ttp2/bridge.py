@@ -202,7 +202,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for k, v in {"content-type": "text/event-stream", "cache-control": "no-cache", "connection": "close"}.items():
                 self.send_header(k, v)
             self.end_headers()
-        try:
+        self.close_connection = True
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             while t.is_alive():
                 t.join(10)
                 if stream and t.is_alive():
@@ -224,10 +225,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self._send(name, data)
             else:
                 self._json(200, message)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        finally:
-            self.close_connection = True
 
     def _send(self, event: str, data: dict):
         self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())

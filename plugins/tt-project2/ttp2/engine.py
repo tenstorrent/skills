@@ -91,7 +91,7 @@ def first_prompt(agent: dict, body: str) -> str:
 def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None = 0) -> dict:
     """What a finished turn says: ok, result text, session id, dollars, tokens, error."""
     r = {"ok": False, "result": "", "session": "", "usd": 0.0, "in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "calls": 0,
-         "error": "", "no_session": False, "billed": False, "limit": False, "models": {}}   # billed: the CLI printed its result; limit: it hit its own
+         "error": "", "no_session": False, "billed": False, "limit": False, "models": {}, "usage": {}, "ctx": 0}   # billed: the CLI printed its result; limit: it hit its own
     if engine == "codex":
         for ev in store.jsonl(out_text.splitlines()):
             t = ev.get("type", "")
@@ -113,10 +113,11 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
         except ValueError:
             docs = store.jsonl(out_text.splitlines())
         if res := next((d for d in reversed(docs) if isinstance(d, dict) and d.get("type") == "result"), None):
-            u = res.get("usage") or {}
+            last = ((u := res.get("usage") or {}).get("iterations") or [u])[-1]         # the last model call: how large the context is now
             r.update(result=res.get("result") or "", session=res.get("session_id", ""), usd=float(res.get("total_cost_usd") or 0),
                      calls=int(res.get("num_turns") or 0), out=u.get("output_tokens", 0), cache_read=u.get("cache_read_input_tokens", 0),
-                     cache_write=u.get("cache_creation_input_tokens", 0), billed=True, **{"in": u.get("input_tokens", 0)},
+                     cache_write=u.get("cache_creation_input_tokens", 0), billed=True, **{"in": u.get("input_tokens", 0)}, usage=u,
+                     ctx=sum(last.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")),
                      models={m: v.get("costUSD") or 0 for m, v in (res.get("modelUsage") or {}).items()},
                      limit=res.get("subtype") in ("error_max_budget_usd", "error_max_turns"),
                      ok=not res.get("is_error") and res.get("subtype", "success") == "success")
