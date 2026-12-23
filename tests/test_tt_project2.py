@@ -781,6 +781,16 @@ def test_the_daemon_unit_survives_an_oom_kill(home):
 
 
 @scoped
+def test_a_turn_that_ended_after_an_update_re_executed_the_daemon_is_finished(home):
+    p = subprocess.Popen(["/bin/sh", "-c", "sleep 0.3"], start_new_session=True)     # still our child, but not in _procs, as after an execv
+    meta = {"id": "1-a", "pid": p.pid}
+    assert not daemon.gone(meta)
+    time.sleep(0.8)
+    assert Path(f"/proc/{p.pid}/stat").read_text().split()[2] == "Z" if Path("/proc/self/stat").exists() else True
+    assert daemon.gone(meta) and daemon.gone(meta) and not Path(f"/proc/{p.pid}").exists()
+    p.returncode = 0                                                                 # reaped above: nothing left for Popen to wait for
+
+
 def test_the_watchdog_restarts_a_daemon_that_stopped_beating(home):
     (fake := home / "fakebin").mkdir()
     (fake / "systemctl").write_text(f'#!/bin/sh\necho "$*" >> {fake}/calls\n'
@@ -1330,7 +1340,7 @@ def test_broken_settings_fall_back_instead_of_stopping_the_loop(home):
                                      "raise": {"usd": 1e6, "until": store.now() + 365 * 86400, "set": store.now()}})
     cfg = budget.load()
     assert cfg["daily_usd"] == 1000 and cfg["tz"] == "America/Los_Angeles" and cfg["day_start"] == "08:00"
-    assert cfg["share"] == budget.DEFAULT["share"] and cfg["turn_usd"]["stream"] == 30 and cfg["max_parallel"] == 4
+    assert cfg["share"] == budget.DEFAULT["share"] and cfg["turn_usd"]["stream"] == 30 and cfg["max_parallel"] == 8
     assert budget.cap()[0] == 1000 and budget.allow("work")[0]      # a raise no tool could have written is ignored
     new_project(home)
     cfg = store.project("p")

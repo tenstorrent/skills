@@ -210,6 +210,8 @@ def gone(meta: dict) -> bool:
         return p.poll() is not None
     if not meta.get("pid"):
         return True
+    with contextlib.suppress(ChildProcessError):     # still our child after an update re-executed this daemon: a zombie has ended
+        return os.waitpid(meta["pid"], os.WNOHANG)[0] != 0
     try:
         os.kill(meta["pid"], 0)
     except OSError as e:
@@ -253,8 +255,8 @@ def version(asked: str | None, bill: dict, models: dict) -> str:
 
 def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> None:
     d, tid, who = turn_dir(name), meta["id"], meta["who"]
-    _procs.pop(tid, None)
     left = sorted(set(store.scope_end(meta.get("unit"))))    # all a turn started ends with it, but shared ssh masters
+    gone(meta), _procs.pop(tid, None)                        # leaves no zombie behind
     text = lambda ext: (d / f"{tid}.{ext}").read_text(errors="replace") if (d / f"{tid}.{ext}").exists() else ""  # noqa: E731
     r = engine.parse(meta["engine"], text("out"), text("err"), code)
     secs = (max([_down.pop(tid)] + [p.stat().st_mtime for x in ("out", "err", "exit") if (p := d / f"{tid}.{x}").exists()])

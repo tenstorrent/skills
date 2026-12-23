@@ -13,7 +13,7 @@ DEFAULT = {"daily_usd": 1000.0,                # base cap for all projects on ev
     "share": {"bench": 0.10, "self": 0.05},   # most of a day's cap that benchmarks / harness self-work may use
     "work_stop": 0.98,                  # background work stops here; the rest is kept for the user's own messages
     "turn_usd": {"coordinator": 6.0, "stream": 30.0},   # most one turn may spend
-    "max_parallel": 4,                  # stream turns at once on this machine
+    "max_parallel": 8,                  # stream turns at once on this machine, all projects together
     "pace_alarm_x": 3.0,                # alarm when the last hour ran this many times the even pace
     "projects": {}}                     # project -> its budget, a share of a day's cap (`ttp2 budget share`): a yardstick, never a stop
 LAST_STRETCH = 0.10    # the last tenth of the cap before work stops: there, projects under their budget go first
