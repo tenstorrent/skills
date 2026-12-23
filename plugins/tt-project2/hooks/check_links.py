@@ -2,26 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check of the user's chat sessions: their own replies do not go through `ttp2 say`, so their references are checked here.
 It never sends a reply back: the reply is already on screen, and one sent back came twice (user #129). What lacked a link is
-handed to the session before its next reply (UserPromptSubmit), to give in one line. An earlier question the reply speaks of
-(ask #4) is shown to the user in full below it, by the hook itself (`systemMessage`): no model turn, no second reply."""
-import json, os, re, subprocess, sys
+handed to the session before its next reply (UserPromptSubmit), to give in one line. It prints nothing on
+screen: text from a Stop hook shows as raw "Stop says:" lines under the reply."""
+import json, os, re, sys
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB / "ttp2"))
-from keep_listening import listener  # noqa: E402
-from links import ASK, JIRA, PATH, linkify, unlinked  # noqa: E402
-
-
-def asked(project: str, text: str) -> str:
-    """The earlier questions the reply speaks of, whole, from the machine the project runs on (ttp2 goes there by itself)."""
-    try:
-        r = subprocess.run([sys.executable, str(LIB / "bin" / "ttp2"), "asks", project, "--missing"], input=text, capture_output=True, text=True, timeout=8)
-        if not r.returncode:
-            return r.stdout.strip() and f"The question this reply speaks of, from {project}:\n{r.stdout.strip()}"
-    except subprocess.TimeoutExpired:
-        pass
-    return f"This reply speaks of an earlier question. Its full text could not be fetched now: ttp2 asks {project} --all" if ASK.search(text) else ""
+from links import JIRA, PATH, linkify, unlinked  # noqa: E402
 
 
 def main():
@@ -55,8 +43,6 @@ def main():
             break
         said[:0] = [b.get("text", "") for b in c if b.get("type") == "text"] if r.get("type") == "assistant" and isinstance(c, list) else []
     text = (d.get("last_assistant_message") or "\n".join(said)).encode("utf-8", "replace").decode()      # half an emoji cannot be passed on
-    if (chat := listener(d["transcript_path"])) and (full := asked(chat[0], text)):
-        print(json.dumps({"systemMessage": full}))
     if told.is_file():                                                            # the reply that answers a note: its links are not checked again
         return told.unlink()
     bare = list(dict.fromkeys(linkify(text)[1] + [m["p"] for m in PATH.finditer(text) if m["p"]]))

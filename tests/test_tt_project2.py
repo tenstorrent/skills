@@ -2315,7 +2315,7 @@ def test_an_ask_settled_elsewhere_is_closed_with_a_reason_and_is_a_yes_only_in_t
     assert agent("s")["inbox"][-1]["text"] == "The user answered ask #3, which was closed already: no, stop"               # a late word is not lost
 
 
-def test_the_users_own_chat_shows_the_ask_its_reply_speaks_of_without_a_second_reply(home, tmp_path):
+def test_the_stop_hook_prints_nothing_under_a_reply_that_speaks_of_an_ask(home, tmp_path):
     two_asks(home)
     env = {k: v for k, v in os.environ.items() if k not in ("TTP2_WHO", "TTP2_PROJECT")}
 
@@ -2328,10 +2328,4 @@ def test_the_users_own_chat_shows_the_ask_its_reply_speaks_of_without_a_second_r
                            input=json.dumps({"session_id": "s1", "transcript_path": str(tmp_path / "t.jsonl")}))
         assert r.returncode == 0, r.stderr
         return json.loads(r.stdout) if r.stdout else {}
-    got = stop("Ask #1 on b02u08 is settled: slot 2.")
-    assert list(got) == ["systemMessage"] and got["systemMessage"].startswith("The question this reply speaks of, from p:\n> Ask #1 from s")   # no "decision": no block
-    assert ASK_1 in got["systemMessage"] and "> Answer: the user: go, but only slot 2" in got["systemMessage"]
-    assert stop("b02u08 is back in the pool.") == {} and stop(f"Ask #2 is open: {ASK_2} It would fix all four. \ud83d") == {}
-    store.write_json(store.home() / "projects.json", {"p": {"host": "no-host.invalid"}})                              # the project cannot be reached
-    assert "Its full text could not be fetched now: ttp2 asks p --all" in stop("Ask #1 is settled.")["systemMessage"]
-    assert stop("b02u08 is back in the pool.") == {}
+    assert stop("Ask #1 on b02u08 is settled: slot 2.") == {} and stop("b02u08 is back in the pool. \ud83d") == {}

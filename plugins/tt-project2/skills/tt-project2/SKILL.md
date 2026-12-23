@@ -50,8 +50,7 @@ A project on another machine takes the same commands: they run there over ssh.
 - Whenever a question or a draft comes up again (a reminder, a list of what is open, your own
   summary), show it whole again: the question or the draft text itself, what is at stake, the
   options, the recommendation, the links. Never point back at an earlier message.
-  In Claude Code a hook shows the stored question below a reply that names one without its text; do
-  not write the reply again for it.
+  `ttp2 asks <name> --all` prints it. Write it as part of the reply, once.
 - Text under a line `POST to <link>:` is a finished post the project could not send from its
   machine. Check that it makes sense and agrees with what you can verify, send it with your own
   connector (Jira, Slack) ending "[Authored by AI]" where the connector does not add it, and tell

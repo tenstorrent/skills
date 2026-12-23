@@ -184,9 +184,6 @@ def cmd_ask(a):
 
 def cmd_asks(a):
     asks = store.read_json(daemon.asks_path(name := resolve(a.project)), []) or []
-    if a.missing:                                       # the user's own chat: its reply comes in, what it leaves out of an ask goes out
-        text = sys.stdin.read()
-        return print("\n\n".join(filter(None, (report.ask_text(q, text) for q in spoken_of(name, asks, text)[0]))))
     if not a.close:
         return print("\n".join(report.ask_text(q) for q in asks if q["status"] == "open" or a.all))
     q = next((q for q in asks if q["id"] == a.close and q["status"] == "open"), None) or die(f"ask #{a.close} is not open (ttp2 asks --all)")
@@ -658,7 +655,7 @@ def main(argv: list[str] | None = None) -> None:
     add("ask", cmd_ask, "agent: a decision for the user (--harm or --gate); without them it goes to the coordinator", "words*", ("--default", need),
         ("--harm!", {"help": "acting without an answer could hurt someone: wait for the user"}),
         ("--gate", {"help": "the user's own words that kept this decision for themselves"}))
-    add("asks", cmd_asks, "open questions", "project?", "--all!", ("--missing!", {"help": argparse.SUPPRESS}), ("--why", {"help": "the reason, with a link"}),
+    add("asks", cmd_asks, "open questions", "project?", "--all!", ("--why", {"help": "the reason, with a link"}),
         ("--close", {"type": int, "metavar": "N", "help": "agent: it is superseded, or was answered elsewhere"}),
         ("--chat", {"default": "", "help": "the user's message that answers it: [project/]<number>"}))
     add("listen", cmd_listen, "print what the project says in chat", "project?", ("--after", whole), "--once!", ("--timeout", {"type": float, "default": 0}),
