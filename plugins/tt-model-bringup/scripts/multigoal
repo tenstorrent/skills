@@ -504,7 +504,7 @@ def turn_params(args: argparse.Namespace, repo: pathlib.Path) -> JsonObject:
     params: JsonObject = {
         "cwd": str(repo),
         "approvalPolicy": args.approval_policy,
-        "sandboxPolicy": {"type": sandbox_policy_type(args.sandbox)},
+        "sandboxPolicy": turn_sandbox_policy(args.sandbox, repo),
     }
     if args.model:
         params["model"] = args.model
@@ -524,6 +524,24 @@ def sandbox_policy_type(value: str) -> str:
         "read-only": "readOnly",
         "external-sandbox": "externalSandbox",
     }.get(value, value)
+
+
+def turn_sandbox_policy(value: str, repo: pathlib.Path) -> JsonObject:
+    policy: JsonObject = {"type": sandbox_policy_type(value)}
+    if value == "workspace-write":
+        # The selected repo is already the turn cwd and its only writable root.  Avoid
+        # automatically exposing /tmp or an ambient TMPDIR: containerized execution hosts can
+        # report an overlay path there that the nested sandbox cannot mount, and model
+        # bring-up launchers redirect their required temporary files beneath the repo.
+        policy.update(
+            {
+                "writableRoots": [str(repo)],
+                "networkAccess": False,
+                "excludeTmpdirEnvVar": True,
+                "excludeSlashTmp": True,
+            }
+        )
+    return policy
 
 
 def thread_start_params(args: argparse.Namespace, repo: pathlib.Path) -> JsonObject:
