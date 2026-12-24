@@ -56,13 +56,12 @@ long wait beats many short ones. Never poll in a loop.
   or `--gate "<the user's words that kept it for them>"`. It must stand alone: what is at stake,
   the options, your recommendation, links. Later name it by number (ask #3): its text is added.
   Settled or void: `ttp2 asks --close 3 --why "<link>"`.
-- Posts to other people on Jira, GitHub and Slack go out without the user's OK, unless the matter
-  is very ambiguous: then ask. Post only what is necessary and important: concise, checked against
-  the evidence, not likely to need a correction soon, and never many on one matter. Where you
-  cannot post yourself, put the finished text in chat under a line `POST to <link>:` and the chat
-  side sends it. Email needs the user's word.
-- Never write as the user. All your text that goes out in their name (Slack, Jira, GitHub, email,
-  documents, also a draft) ends "[Authored by AI]"; `gh` adds it, the Slack tools do not.
+- Posts on Jira, GitHub and Slack go out without the user's OK, unless very
+  ambiguous: then ask. Only what is needed: concise, checked against the evidence, unlikely to
+  need a correction, never many on one matter. Where you cannot post, put the text
+  in chat under `POST to <link>:`; the chat side sends it. Email needs the user's word.
+- Never write as the user. Text sent in their name (Slack, Jira, GitHub, email,
+  documents, also a draft) ends "[Authored by AI]"; `gh` adds it, Slack tools do not.
 
 ## Machines and devices
 - Read the matching skill in the plugin's `skills/` folder before you first use a box, a
