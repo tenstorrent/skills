@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
 """gh for agents. Two jobs, then the real gh runs:
-1. Every post (PR, issue, comment, review) ends with "[Authored by AI]": an agent never passes as a person.
+1. Every post ends with "[Authored by AI]": an agent never passes as a person (user #151). hooks/ai_tag.py does the same for connectors.
 2. On a machine with no GitHub login the call goes to the user's workstation (relay.py)."""
 from __future__ import annotations
 
-import os, re, subprocess, sys
+import json, os, re, subprocess, sys
 
-from . import hold, relay
+from . import hold, links, relay
 
 MARK = "[Authored by AI]"
 NEEDS_TEXT = {("pr", "create"), ("pr", "comment"), ("issue", "create"), ("issue", "comment")}
@@ -28,16 +28,32 @@ def marked(text: str) -> str:
     return text if text.rstrip().endswith(MARK) else f"{text.rstrip()}\n\n{MARK}"
 
 
+def marked_json(raw: str) -> str:
+    """The JSON of a `gh api --input` call with the mark on every body in it: a review's, and its comments'."""
+    try:
+        return json.dumps(json.loads(raw, object_hook=lambda d: {**d, "body": marked(d["body"])} if isinstance(d.get("body"), str) and d["body"].strip() else d))
+    except ValueError:
+        return raw
+
+
+def drafts(text: str) -> str:
+    """Each text under a `POST to <link>:` line with the mark, inside its code fence if it ends with one: it is pasted as it stands."""
+    return "".join(p if MARK in p or not re.match(r"POST to [^\n]*https?:", p) else re.sub(r"(\s*\n```)?\s*\Z", rf"\n\n{MARK}\1\n\n", p, count=1)
+                   for p in re.split(r"(?m)^(?=POST to )", text)).rstrip()
+
+
 def _read(path: str) -> str:
     return sys.stdin.read() if path == "-" else open(path).read()
 
 
 def fix(argv: list[str]) -> tuple[list[str], str | None]:
     """argv with the mark on every text, files read into the call, and stdin if the call needs it."""
-    out, stdin, i, has_text = [], None, 0, False
+    out, stdin, i, has_text, is_api = [], None, 0, False, argv[:1] == ["api"]
+    if is_api:                                              # --field=body=x and -fbody=x as two words
+        argv = [y for a in argv for y in (a.split("=", 1) if re.match(r"--((raw-)?field|input)=", a) else [a[:2], a[2:]] if re.match(r"-[fF].", a) else [a])]
     TEXT, FILES = text_options(*(argv + ["", ""])[:2])
     opts = {**{k: (v, marked) for k, v in TEXT.items()}, **{k: (v, lambda p: marked(_read(p))) for k, v in FILES.items()}}
-    posts, is_api, mine = bool(TEXT), argv[:1] == ["api"], bool(os.environ.get("TTP2_USER_OK"))
+    posts, mine = bool(TEXT), bool(os.environ.get("TTP2_USER_OK"))
     if not mine and (argv[:2] in (["pr", "ready"], ["pr", "merge"]) and "--undo" not in argv or any(
             argv[0] == "pr" and re.match(r"--(add-)?reviewer|-r$", a) or is_api and "requested_reviewers" in a
             and {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"} & set(argv) for a in argv)):
@@ -56,7 +72,7 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
                 val, a = _read(val[1:]), "-f"
             out += [a, "body=" + marked(val)]; i += 2
         elif is_api and a == "--input" and nxt is not None:
-            stdin = _read(nxt)
+            stdin = marked_json(_read(nxt))
             out += ["--input", "-"]; i += 2
         else:
             out.append(a); i += 1
@@ -72,8 +88,7 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
 
 def for_relay(argv: list[str]) -> list[str]:
     """The workstation has no checkout, so name the repository and the branch outright."""
-    def git(*args):
-        return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
+    git = lambda *args: links.git(".", *args).stdout.strip()  # noqa: E731
     m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?$", git("remote", "get-url", "origin"))
     branch = git("symbolic-ref", "--short", "-q", "HEAD")       # empty when no branch is checked out
     if not m or not argv:

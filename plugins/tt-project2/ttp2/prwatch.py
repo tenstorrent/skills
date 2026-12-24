@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json, re, shlex
 
-MARK = "[Authored by AI]"
+from .ghshim import MARK
 SEP = "===TTP2-INLINE==="
 BAD = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
 

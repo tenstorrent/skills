@@ -40,8 +40,7 @@ def _nums(d: dict, *keys) -> bool:
 
 def load() -> dict:
     """The settings, every broken value replaced by its default: a typo must never stop the loop or switch the limit off."""
-    cfg = dict(DEFAULT)
-    got = store.read_json(path(), {}) or {}
+    cfg, got = dict(DEFAULT), store.read_json(path(), {}) or {}
     for k, v in (got.items() if isinstance(got, dict) else ()):
         cfg[k] = {**DEFAULT[k], **v} if isinstance(DEFAULT.get(k), dict) and isinstance(v, dict) else v
     for k in ("daily_usd", "work_stop", "pace_alarm_x", "max_parallel"):

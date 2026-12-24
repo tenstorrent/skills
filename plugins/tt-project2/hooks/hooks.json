@@ -39,6 +39,18 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "mcp__.*|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ai_tag.py\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

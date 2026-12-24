@@ -1822,6 +1822,65 @@ def test_gh_shim_marks_every_post(tmp_path):
         ghshim.fix(["api", "graphql", "-f", "query=mutation { addComment(input: {body: \"hi\"}) { clientMutationId } }"])
 
 
+def test_gh_api_calls_and_drafts_are_marked_too(tmp_path):
+    f, m = tmp_path / "in.json", "\n\n[Authored by AI]"
+    f.write_text(json.dumps({"body": "review", "event": "COMMENT", "comments": [{"path": "a", "line": 1, "body": "nit"}, {"body": ""}]}))
+    d = json.loads(ghshim.fix(["api", "repos/o/r/pulls/1/reviews", "--input", str(f)])[1])
+    assert d == {"body": "review" + m, "event": "COMMENT", "comments": [{"path": "a", "line": 1, "body": "nit" + m}, {"body": ""}]}
+    f.write_text('[1, "x"]')
+    assert ghshim.fix(["api", "x", f"--input={f}"]) == (["api", "x", "--input", "-"], '[1, "x"]')
+    for one in (["--field=body=ok"], ["-fbody=ok"], ["--raw-field", "body=ok"]):
+        assert ghshim.fix(["api", "repos/o/r/issues/1/comments", *one])[0][-1] == "body=ok" + m, one
+    # a draft in chat is pasted as it stands
+    assert ghshim.drafts("Sent. I POST to https://x: later.") == "Sent. I POST to https://x: later."
+    assert ghshim.drafts("Two:\nPOST to https://x/1:\nhi\n\nPOST to [K-1](https://x/2):\n```\nyo\n```\n") == (
+        f"Two:\nPOST to https://x/1:\nhi{m}\n\nPOST to [K-1](https://x/2):\n```\nyo{m}\n```")
+    done = f"POST to https://x/1:\nhi{m}"
+    assert ghshim.drafts(done) == done
+
+
+def test_a_call_that_writes_as_the_user_is_refused(tmp_path):
+    m = "\n\n[Authored by AI]"
+
+    def refused(tool, args, who=None):
+        env = {k: v for k, v in os.environ.items() if k != "TTP2_WHO"} | ({"TTP2_WHO": who} if who else {})
+        r = subprocess.run([sys.executable, str(LIB / "hooks" / "ai_tag.py")], capture_output=True, text=True, env=env,
+                           input=json.dumps({"tool_name": tool, "tool_input": args, "cwd": str(tmp_path)}))
+        assert r.returncode == 0 and "systemMessage" not in r.stdout, r.stderr
+        return bool(r.stdout) and json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    S, A, G = "mcp__claude_ai_Slack__slack_", "mcp__claude_ai_Atlassian_MCP__", "mcp__claude_ai_Google_"
+    adf = lambda t: {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": t}]}]}  # noqa: E731
+    for tool, args in (                                            # each is refused as it is and passes with the mark
+            (S + "send_message_draft", lambda t: {"channel_id": "C1", "message": t}), (S + "send_message", lambda t: {"message": t}),
+            (S + "schedule_message", lambda t: {"message": t, "post_at": 1}), (S + "add_list_comment", lambda t: {"comment_text": t}),
+            (S + "create_canvas", lambda t: {"title": "T", "content": t}), (A + "addOrEditJiraIssueComment", lambda t: {"commentBody": t}),
+            (A + "addOrEditJiraIssueComment", lambda t: {"commentBody": adf(t)}), (A + "createJiraIssue", lambda t: {"summary": "s", "description": t}),
+            (A + "editJiraIssue", lambda t: {"fields": [{"name": "labels", "value": "x"}, {"name": "description", "value": t}]}),
+            (A + "createConfluenceContent", lambda t: {"body": {"format": "html", "value": f"<p>{t}</p>"}}),
+            (A + "executeWrite", lambda t: {"name": "op", "inputs": json.dumps({"body": t})}), (G + "Drive__create_file", lambda t: {"textContent": t}),
+            ("mcp__claude_ai_Gmail__create_draft", lambda t: {"to": "a@b.c", "subject": "s", "body": t}),
+            (G + "Docs__update_doc", lambda t: {"requests": [{"insertText": {"text": "long " * 120 + t}}]}),
+            ("mcp__github__add_issue_comment", lambda t: {"body": t})):
+        assert refused(tool, args("hi")) and refused(tool, args("hi"), who="s") and not refused(tool, args("hi" + m)), tool
+    assert not refused(A + "editJiraIssue", {"fields": [{"id": "description", "value": "x\n\n\\[Authored by AI\\]"}]})     # as Jira gives it back
+    for tool, args in ((S + "read_channel", {"channel_id": "C1"}), (S + "search_public", {"text": "hi"}), (S + "add_reaction", {"emoji": "x"}), (S + "add_list_record", {"fields": [{"text": "x"}]}),
+                       (A + "editJiraIssue", {"fields": [{"name": "labels", "value": "x"}]}), (G + "Docs__update_doc", {"requests": [{"insertText": {"text": "typo"}}]}),
+                       (G + "Drive__create_file", {"textContent": "a,b", "contentMimeType": "text/csv"}), ("mcp__claude_ai_Claude_Docs__update", {"payload": "hi"}),
+                       ("mcp__github__create_or_update_file", {"message": "commit", "content": "x"}), ("Edit", {"content": "x"}), ("Bash", {"command": "ls"})):
+        assert not refused(tool, args), tool
+    (tmp_path / "ok.md").write_text("hi" + m)
+    (tmp_path / "no.md").write_text("hi")
+    for cmd in ("gh pr comment 1 --body hi", "cd x && gh issue create -t t -F no.md", "gh pr create --fill", "gh pr review 1 --approve -b lgtm",
+                "gh api repos/o/r/issues/1/comments -f body=hi", "gh api repos/o/r/pulls/1/reviews --input no.md"):
+        assert refused("Bash", {"command": cmd}) and not refused("Bash", {"command": cmd}, who="s"), cmd        # an agent's own gh adds the mark
+        assert not refused("Bash", {"command": f"{cmd.replace('no.md', 'ok.md').replace('--fill', '--body hi')} # {m if 'no.md' not in cmd else ''}"}), cmd
+    post = "curl -X POST https://slack.com/api/chat.postMessage -d '{\"text\": \"hi%s\"}'"
+    assert refused("Bash", {"command": post % ""}, who="s") and not refused("Bash", {"command": post % " [Authored by AI]"})
+    for cmd in ("gh pr view 1 --json body", "gh pr close 1", "gh api repos/o/r/pulls/1", "git commit -m 'gh pr comment --body x'", "curl https://slack.com/api/chat.x",
+                "gh pr review 1 --approve", "gh pr list; grep -b x y"):
+        assert not refused("Bash", {"command": cmd}), cmd
+
+
 def test_relayed_gh_names_repo_and_branch(tmp_path, monkeypatch):
     repo = tmp_path / "co"
     subprocess.run(f"git init -q -b feat/x {repo} && git -C {repo} remote add origin git@github.com:acme/widgets.git",
@@ -1938,7 +1997,7 @@ def test_every_reference_an_agent_puts_in_chat_is_a_link_or_the_post_is_refused(
     assert r.returncode != 0 and "no link for deadbeef12" in r.stderr and "backticks" in r.stderr
     ok = ("Issue 1: the cache. I pull 2 boxes; Q4-2026, DDR5-6400, branch DIIM-1446-fix.\n```\n3f2a1b9 fix DIIM-5\n```\n"
           "POST to https://github.com/o/t/pull/9: rebased on a1b2c3d4 for SYS-3")
-    assert run_cli("say", ok, who="s").returncode == 0 and chat_texts()[-1] == ok                 # no reference here; a draft stays as written
+    assert run_cli("say", ok, who="s").returncode == 0 and chat_texts()[-1] == ok + "\n\n[Authored by AI]"    # no link is added to a draft, the mark is
     cfg = store.project("p")
     cfg["links"] = {"GLM": "https://example.com/GLM-{n}", "DIIM": ""}                        # the project's own map wins
     store.write_json(store.pdir("p") / "project.json", cfg)
@@ -2011,6 +2070,7 @@ def test_a_chat_that_listens_is_woken_after_a_restart_and_cannot_end_a_turn_with
     assert got["hooks"]["SessionStart"] == [{"matcher": "resume", "hooks": [{"type": "command", "command":
         'python3 "/h/.tt-project2/lib/current/hooks/keep_listening.py" resume', "asyncRewake": True, "timeout": 60}]}]
     assert got["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].endswith('check_links.py" prompt')   # the link note reaches the next reply
+    assert len(got["hooks"]["PreToolUse"]) == 1 and got["hooks"]["PreToolUse"][0]["hooks"][0]["command"].endswith('/hooks/ai_tag.py"')
     st.write_text(json.dumps(got | {"enabledPlugins": {"tt-project2@tenstorrent-skills": True}}))
     subprocess.run([sys.executable, str(hook), "install", "/h/.tt-project2/lib/current"], env=env, check=True)
     assert json.loads(st.read_text())["hooks"] == {"Stop": [{"hooks": [{"type": "command", "command": "mine.sh"}]}]}
@@ -2389,13 +2449,14 @@ def test_the_runtime_and_the_hook_run_on_python_3_9(home):
     mods = ", ".join(repr("ttp2." + p.stem) for p in sorted((LIB / "ttp2").glob("*.py")))
     r = subprocess.run([py, "-c", f"import importlib; [importlib.import_module(m) for m in ({mods})]"], cwd=LIB, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    r = subprocess.run([py, str(LIB / "hooks" / "check_links.py")], input="{}", capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
+    for f, d in (("check_links.py", {}), ("ai_tag.py", {"tool_name": "Bash", "tool_input": {"command": "ls"}})):
+        r = subprocess.run([py, str(LIB / "hooks" / f)], input=json.dumps(d), capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
 
 
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
-    assert lines <= 3450, f"{lines} lines: the runtime is meant to stay a thin wrapper"
+    assert lines <= 3465, f"{lines} lines: the runtime is meant to stay a thin wrapper"
 
 
 def two_asks(home, status="answered", answer="the user: go, but only slot 2"):

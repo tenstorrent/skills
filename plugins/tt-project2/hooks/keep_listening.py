@@ -69,6 +69,7 @@ def install(lib: Path) -> str:
             {"type": "command", "command": run("keep_listening.py", "resume"), "asyncRewake": True, "timeout": 60}]})
         hooks.setdefault("Stop", []).append({"hooks": [{"type": "command", "command": run("keep_listening.py", "stop"), "timeout": 10},
                                                        {"type": "command", "command": run("check_links.py"), "timeout": 10}]})
+        hooks.setdefault("PreToolUse", []).append({"matcher": "mcp__.*|Bash", "hooks": [{"type": "command", "command": run("ai_tag.py"), "timeout": 10}]})
         hooks.setdefault("UserPromptSubmit", []).append({"hooks": [{"type": "command", "command": run("check_links.py", "prompt"), "timeout": 10}]})
     if not hooks:
         del cfg["hooks"]

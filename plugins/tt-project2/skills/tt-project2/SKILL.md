@@ -53,9 +53,12 @@ A project on another machine takes the same commands: they run there over ssh.
   `ttp2 asks <name> --all` prints it. Write it as part of the reply, once.
 - Text under a line `POST to <link>:` is a finished post the project could not send from its
   machine. Check that it makes sense and agrees with what you can verify, send it with your own
-  connector (Jira, Slack) ending "[Authored by AI]" where the connector does not add it, and tell
-  the project the link. Do not ask the user first unless the matter is very ambiguous. Post only
+  connector (Jira, Slack) and tell the project the link. Do not ask the user first unless the matter is very ambiguous. Post only
   what is necessary; fold near-duplicates and quick corrections into one post.
+- Never write as the user. All text an agent writes that goes out in the user's name (Slack, Jira,
+  GitHub, email, documents) ends "[Authored by AI]" on its last line, also a draft and text the user
+  will paste. The only exception is a tool that marks the message itself; the Slack tools, drafts
+  included, do not. A hook refuses a call without it: add the line, do not look for another way.
 - A secret is typed by the user, on the machine that needs it: `ttp2 secret set <name>`. Never take
   one in chat, never print one.
 

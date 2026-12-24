@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse, contextlib, fcntl, getpass, os, plistlib, pwd, re, shlex, shutil, subprocess, sys, time
 
-from . import budget, daemon, engine, hold, links, relay, report, route, screen, store
+from . import budget, daemon, engine, ghshim, hold, links, relay, report, route, screen, store
 
 WHO = os.environ.get("TTP2_WHO", "")          # set inside a turn: "coordinator" or a stream's name
 ENV_PROJECT = os.environ.get("TTP2_PROJECT", "")
@@ -108,8 +108,8 @@ def cmd_say(a):
     cfg = store.project(name := resolve(ENV_PROJECT or (words.pop(0) if words and words[0] in store.projects() else None)))
     text = text_arg(words)
     if WHO:                                             # an agent speaks to the user
-        head, sep, draft = text.partition("POST to ")
-        (head,), asks = links.for_chat(cfg, head, who=f"{name}/{WHO}"), store.read_json(daemon.asks_path(name), []) or []   # a draft for others stays as written
+        head, sep, draft = ghshim.drafts(text).partition("POST to ")        # a draft goes out in the user's name: it ends with the mark
+        (head,), asks = links.for_chat(cfg, head, who=f"{name}/{WHO}"), store.read_json(daemon.asks_path(name), []) or []
         hits, clear = spoken_of(name, asks, head)
         m = not hits and YOURS.search(head) or not any(q["status"] == "open" for q in hits) and next(       # a new one, not the closed one quoted
             (m for m in NEW.finditer(head) if not any(m[0].lower() in q["text"].lower() for q in hits)), None)
@@ -252,8 +252,7 @@ def cmd_chatlog(a):
 def cmd_stream(a):
     if WHO and not a.ordered and "fable" in (a.model or a.op == "new" and not a.engine and route.pick(a.klass)[0]["model"] or "").lower():
         die("a stream runs on Fable only on the user's order: give it with --ordered \"<the user's words, chat #>\"")
-    cfg = store.project(name := resolve(a.project))
-    sender = WHO or "user"
+    cfg, sender = store.project(name := resolve(a.project)), WHO or "user"
     if a.op == "ls":
         print(report.header(name, cfg))
     elif a.op == "new":
