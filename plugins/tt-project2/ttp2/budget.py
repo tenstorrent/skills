@@ -160,8 +160,8 @@ def used(start: float) -> float:
 def figure() -> dict:
     """This machine's spend today, as it goes to the other machines."""
     cfg, start = load(), day_start()
-    return {"day": start, "usd": used(start), "ts": store.now(), "cap": cfg["daily_usd"], "cap_ts": cfg.get("cap_ts", 0), "raise": cap()[1],
-            "projects": {p: spent(start, project=p) for p in {r.get("project") for r in ledger() if r.get("ts", 0) >= start} - {None}}}
+    return {"lib": (store.LIB / "VERSION").read_text().strip(), "day": start, "usd": used(start), "ts": store.now(), "cap": cfg["daily_usd"],
+            "cap_ts": cfg.get("cap_ts", 0), "raise": cap()[1], "projects": {p: spent(start, project=p) for p in {r.get("project") for r in ledger() if r.get("ts", 0) >= start} - {None}}}
 
 
 def elsewhere(start: float) -> dict:

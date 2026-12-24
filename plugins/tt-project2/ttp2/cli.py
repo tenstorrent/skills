@@ -13,6 +13,7 @@ YOUR = r"your (yes|no|go|ok|okay|word|call|answer|decision|approval|reply|pick)"
 YOURS = re.compile(rf"\b{YOUR}\b|\bwait\w* (on|for) you\b", re.I)     # a decision, put to them
 NEW = re.compile(rf"\bif you (say so|agree)|(\b(should|shall|can|may) (i|we)\b|\bwant me to|\bok to|\bdo you want)[^.!\n]*\?|\bwait\w* (on|for) (you|{YOUR})\b", re.I)    # maybe a new one
 RELAYED = re.compile(r"\s*[\[@]|.{0,200}?(\brelay|\b(Mac|lead) chat\b|\bthe user\b|\bthe user'?s\b|\bnot typed\b|\bword for word\b|\w's (\w+ )?(note|answer|request|order)\b)", re.I | re.S)
+LEAD = re.compile(r"[\d\s:.,*-]*(?:for\s+)?(?:@[\w./-]+[,:*]*(?:\s+|$))*", re.I)     # whom a chat line opens with, also "07:52: @a go", "**@a: ..." and "For @a: ..."
 
 
 def die(msg: str):
@@ -80,8 +81,7 @@ def cmd_ls(a):
             print(f"{name}: on {e['host']}")
             continue
         cfg, ag = store.read_json(store.pdir(name) / "project.json", {}) or {}, store.agents(name)
-        run = [w for w, x in ag.items() if x["status"] == "running"]
-        print(f"{name}: {cfg.get('root')}{' [paused]' if cfg.get('paused') else ''}, {len(ag) - 1} streams, " f"running: {', '.join(run) or 'nothing'}")
+        print(f"{name}: {cfg.get('root')}{' [paused]' if cfg.get('paused') else ''}, {len(ag) - 1} streams, running: {', '.join(w for w, x in ag.items() if x['status'] == 'running') or 'nothing'}")
     print(budget.line())
 
 
@@ -120,7 +120,7 @@ def cmd_say(a):
                 "--default \"<what you will do>\" --harm or --gate \"<their words>\". Otherwise decide yourself and say what you decided.")
         more = "\n\n".join(filter(None, (report.ask_text(q, head) for q in hits)))
         text = "\n\n".join(filter(None, (head.rstrip(), more, sep + draft))) if more else head + sep + draft
-        up = WHO != "coordinator" and re.match(r"(?:\s*@[\w./-]+[,:]?)*?\s*@coordinator\b", text, re.I) and store.event(name, "note", text, sender=WHO, wake=False)
+        up = WHO != "coordinator" and re.match(LEAD.pattern + r"@coordinator\b", text, re.I) and store.event(name, "note", text, sender=WHO, wake=False)
         return print(f"sent to chat as #{store.chat(name, WHO, 'say', text)['id']}", *["for coordinator: with its next turn; to ask it: ttp2 ask"][:bool(up)], *(
             tell(name, n, text, WHO, asleep=("waiting", "done")[:1 + screen.judges()]) for n in addressed(name, text)[0] if n != WHO), sep="\n")
     row = store.chat(name, "user", "say", text, **({"ask": a.ask} if a.ask else {}))
@@ -142,7 +142,7 @@ def cmd_say(a):
 def addressed(name: str, text: str) -> tuple[list[str], bool]:
     """The streams a chat line opens with ("@a @b ...") that can take it, and is it for the coordinator too: nobody named, or anyone else."""
     at, agents = lambda s: dict.fromkeys(x.lower() for x in re.findall(r"(?<![\w.])@([\w.-]*\w)", s)), store.agents(name)  # noqa: E731
-    lead = at(re.match(r"(?:\s*@[\w.-]+[,:]?(?=\s|$))*", text)[0])
+    lead = at(LEAD.match(text)[0])
     to = [n for n in lead if n != "coordinator" and agents.get(n, {}).get("status", "stopped") != "stopped"]
     return to, not to or bool((lead.keys() | at(text).keys() & agents.keys()) - set(to))
 

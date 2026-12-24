@@ -153,8 +153,9 @@ daemon look for them.
   322 notes of 12-18..22: 180 met an open note, 61 of them held; 33 of the 61 now wake, 1 that woke is
   held (its score moves between runs). The old two questions on both texts are worse: news then wakes on
   the first note's deadlines, and that "yes" stays held.
-- Lines to a stream: a chat line that opens with "@stream" goes straight to it, from the user and from
-  streams. The coordinator reads the user's with its next turn, and is woken at once when the line
+- Lines to a stream: a chat line that opens with "@stream" (also "07:52: @stream", "**@stream: ..." or
+  "For @stream: ...") goes straight to it, from the user and from streams. The coordinator reads
+  the user's with its next turn, and is woken at once when the line
   names it, nobody, a stopped or unknown stream or one more further on, or when the stream is in a
   turn and the judge says half an hour is too late (0.5; no judge: woken). The same question decides
   whether messages waiting over 15 min wake it: 13 of 23 such wakes of 12-22 are held, the two that led

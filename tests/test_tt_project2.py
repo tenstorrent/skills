@@ -174,7 +174,7 @@ def test_one_cap_for_all_projects_on_every_machine(home):
     got = subprocess.run([sys.executable, str(LIB / "bin" / "ttp2"), "gh-spool", "budget"], capture_output=True, text=True,
                          input=json.dumps({"mac": {"day": day, "usd": 60.0, "ts": now, "projects": {"p": 5.0}}}))
     mine = json.loads(got.stdout)[store.host()]                                      # the hub hears this machine's figure back
-    assert mine["usd"] == 10 and mine["projects"] == {"p": 10}
+    assert mine["usd"] == 10 and mine["projects"] == {"p": 10} and mine["lib"] == (LIB / "VERSION").read_text().strip()
     ok, _, left = budget.allow("work", project="p")
     assert ok and abs(left - 28) < 0.01                                              # $70 of $100 spent here and on the Mac
     assert "mac $60" in budget.line()
@@ -1208,6 +1208,10 @@ def test_a_chat_line_goes_to_the_stream_it_names_and_the_coordinator_only_hears_
     assert "for h3-serve: " in say("@h3-serve blx04 go", "fleet").stdout                               # sulphur #840: from a stream
     assert agent("h3-serve")["inbox"][-1]["from"] == "fleet" and len(events_of("user")) == n
     assert "for " not in say("@fleet is me", "fleet").stdout
+    for text in ("07:52: @h3-serve blx04 ready", "**@h3-serve: a branch is ready**", "For @h3-serve, on #7: agreed"):         # sulphur #846, #976, #1039
+        assert "for h3-serve: " in say(text, "fleet").stdout, text
+    for text in ('"@h3-serve go" is what I wait for', "(@h3-serve said go) so I start"):                  # quoted or told of, not said to it
+        assert "for " not in say(text, "fleet").stdout, text
     assert "for fleet: it reads it at the start" in say("@fleet roll f201 to the release", "h3-serve").stdout      # no judge here: it starts
     store.write_json(store.home() / "secrets.json", {"jev": "k"})
     for how, quiet in ((("say",), True), (("stream", "tell", "fleet"), False)):                        # thanks in chat buys no turn; an order does
@@ -1341,6 +1345,8 @@ def test_a_streams_line_to_the_coordinator_rides_with_its_next_turn(home):
     run_cli("say", "I told @coordinator so", who="s")
     run_cli("say", "@coordinator here", who="coordinator")
     assert len(events_of("note")) == 1
+    for text in ("@coordinator! h29u08 is down", "07:52: @fleet @coordinator, done"):
+        assert "for coordinator: " in run_cli("say", text, who="s").stdout, text
 
 
 def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
