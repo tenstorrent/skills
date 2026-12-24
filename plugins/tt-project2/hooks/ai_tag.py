@@ -6,12 +6,14 @@ the reason. It never rewrites a call: a hook that does so would also have to app
 import json, os, re, sys
 
 MARK = "[Authored by AI]"
+PR_MARK = "Generated with [Claude Code]"        # on a pull request's description, which carries only that line (user 12-24)
 SERVERS = re.compile(r"slack|atlassian|jira|confluence|gmail|google|mail|outlook|microsoft|github|linear|notion|teams|zoom", re.I)
 READS = re.compile(r"(slack_)?(read|search|get|list|find|fetch|query|download|lookup|discover|show|executeRead)(_|[A-Z]|$)")
 TEXT = {"message", "text", "comment", "comment_text", "commentBody", "body", "htmlBody", "description", "content", "textContent", "value"}
 PARTS = {"slack_update_canvas", "update_doc", "updateConfluenceContent"}     # edits inside a text that may be the user's own
 WHY = (f"Refused: this text would go out in the user's name without saying that an AI wrote it. End it with {MARK} on its own last line and call "
-       "again. That holds for drafts and scheduled messages too. Never write as if the user wrote it.")
+       "again. That holds for drafts and scheduled messages too; a pull request's description ends with the Claude Code line instead. "
+       "Never write as if the user wrote it.")
 
 
 def ends(text):
@@ -57,7 +59,7 @@ def connector(tool, args):
     got = [t for t in texts(args, keys) if t.strip()]
     if verb in PARTS and not isinstance(args.get("body"), dict):
         return sum(map(len, got)) >= 500 and not any(MARK in t.replace("\\", "") for t in got)
-    return any(not ends(t) for t in got)
+    return any(not ends(t) and not (verb.endswith("pull_request") and PR_MARK in t) for t in got)
 
 
 def shell(cmd, cwd):
@@ -68,11 +70,13 @@ def shell(cmd, cwd):
     post = post or re.search(at + r"curl\b", cmd) and re.search(
         r"hooks\.slack\.com|slack\.com/api/chat\.|atlassian\.net/\S*(?:comment|issue)|api\.github\.com/\S*(?:comments|issues|pulls|reviews)", cmd) \
         and re.search(r"\s(?:-d|-F|--data\S*|--json|--form\S*)[\s=]", cmd)
-    if not post or MARK in cmd:
+    marks = [MARK] + [PR_MARK] * bool(re.search(at + r"gh\s+(?:pr\s+(?:create|edit)\b|api\b[^;|]*?/pulls(?:/\d+)?(?=[\s\"']))", cmd))
+    if not post or any(m in cmd for m in marks):
         return False
     for f in re.findall(r"(?:--body-file|--input|-F|-d|--data\S*|--json)[\s=]+[\"']?(?:body=)?@?([^\s\"';|&)]+)", cmd):
         try:
-            if MARK in open(os.path.join(cwd, os.path.expanduser(f)), encoding="utf-8", errors="replace").read():
+            text = open(os.path.join(cwd, os.path.expanduser(f)), encoding="utf-8", errors="replace").read()
+            if any(m in text for m in marks):
                 return False
         except (OSError, ValueError):
             pass

@@ -58,8 +58,8 @@ long wait beats many. Never poll in a loop.
   ambiguous: then ask. Only what is needed: concise, checked against the evidence, unlikely to
   need a correction, never many on one matter. Where you cannot post, put the text
   in chat under `POST to <link>:`; the chat side sends it. Email needs the user's word.
-- Never write as the user. Text sent in their name (Slack, Jira, GitHub, email,
-  documents, also a draft) ends "[Authored by AI]"; `gh` adds it, Slack tools do not.
+- Never write as the user. Text in their name (Slack, Jira, GitHub, email, drafts) ends
+  "[Authored by AI]"; `gh` adds it, Slack does not. PR text, commits: Claude Code line only.
 
 ## Machines and devices
 - Read the matching skill in the plugin's `skills/` folder before you first use a box, a
@@ -67,7 +67,7 @@ long wait beats many. Never poll in a loop.
 - Hold a shared box or device while you use it: `ttp2 lock <name> -- <command>`.
 - Never reset, reboot or take a machine that someone else's job is using.
 - On a host with chips, run a repository's tests as `nohw <command>` (no chips, BMC or sudo); tests
-  that need chips go through the broker. tt-smi's own tests once reset a live host.
+  that need chips go through the broker. A test once reset a host.
 - Stop only processes you started, by their process id. Never by name or pattern (`pkill`,
   `killall`, `pgrep | xargs kill`): other projects run the same programs on the same machine.
 - A machine on hold (`ttp2 hold ls`) is not touched: no login, copy, job, reset or check. One

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
 """gh for agents. Two jobs, then the real gh runs:
-1. Every post ends with "[Authored by AI]": an agent never passes as a person (user #151). hooks/ai_tag.py does the same for connectors.
+1. Every post ends with "[Authored by AI]" (user #151), a PR description with the Claude Code line alone (12-24); hooks/ai_tag.py: connectors.
 2. On a machine with no GitHub login the call goes to the user's workstation (relay.py)."""
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import json, os, re, subprocess, sys
 
 from . import hold, links, relay
 
-MARK = "[Authored by AI]"
+MARK, PR_MARK = "[Authored by AI]", "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 NEEDS_TEXT = {("pr", "create"), ("pr", "comment"), ("issue", "create"), ("issue", "comment")}
 
 
@@ -24,14 +24,15 @@ def text_options(noun: str, verb: str) -> tuple[dict, dict]:
     return {}, {}
 
 
-def marked(text: str) -> str:
-    return text if text.rstrip().endswith(MARK) else f"{text.rstrip()}\n\n{MARK}"
+def marked(text: str, pr: bool = False) -> str:
+    text, mark = (re.sub(r"(?m)^\[Authored by AI\][ \t]*(\n+|\Z)", "", text), PR_MARK) if pr else (text, MARK)
+    return text if ("Generated with [Claude Code]" in text if pr else text.rstrip().endswith(mark)) else f"{text.rstrip()}\n\n{mark}"
 
 
-def marked_json(raw: str) -> str:
+def marked_json(raw: str, pr: bool = False) -> str:
     """The JSON of a `gh api --input` call with the mark on every body in it: a review's, and its comments'."""
     try:
-        return json.dumps(json.loads(raw, object_hook=lambda d: {**d, "body": marked(d["body"])} if isinstance(d.get("body"), str) and d["body"].strip() else d))
+        return json.dumps(json.loads(raw, object_hook=lambda d: {**d, "body": marked(d["body"], pr)} if isinstance(d.get("body"), str) and d["body"].strip() else d))
     except ValueError:
         return raw
 
@@ -52,8 +53,9 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
     if is_api:                                              # --field=body=x and -fbody=x as two words
         argv = [y for a in argv for y in (a.split("=", 1) if re.match(r"--((raw-)?field|input)=", a) else [a[:2], a[2:]] if re.match(r"-[fF].", a) else [a])]
     TEXT, FILES = text_options(*(argv + ["", ""])[:2])
-    opts = {**{k: (v, marked) for k, v in TEXT.items()}, **{k: (v, lambda p: marked(_read(p))) for k, v in FILES.items()}}
-    posts, mine = bool(TEXT), bool(os.environ.get("TTP2_USER_OK"))
+    pr = argv[:2] in (["pr", "create"], ["pr", "edit"]) or is_api and any(re.fullmatch(r"/?repos/[^/]+/[^/]+/pulls(/\d+)?", a) for a in argv)
+    opts = {**{k: (v, lambda t: marked(t, pr)) for k, v in TEXT.items()}, **{k: (v, lambda p: marked(_read(p), pr)) for k, v in FILES.items()}}
+    mine = bool(os.environ.get("TTP2_USER_OK"))
     if not mine and (argv[:2] in (["pr", "ready"], ["pr", "merge"]) and "--undo" not in argv or any(
             argv[0] == "pr" and re.match(r"--(add-)?reviewer|-r$", a) or is_api and "requested_reviewers" in a
             and {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"} & set(argv) for a in argv)):
@@ -64,24 +66,24 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
         a = argv[i]
         key, eq, val = a.partition("=")
         nxt = argv[i + 1] if i + 1 < len(argv) else None
-        if posts and key in opts and (eq and key.startswith("--") or not eq and nxt is not None):
+        if key in opts and (eq and key.startswith("--") or not eq and nxt is not None):
             out += [opts[key][0], opts[key][1](val if eq else nxt)]; has_text = True; i += 1 + (not eq)
         elif is_api and a in ("-f", "-F", "--field", "--raw-field") and nxt is not None and nxt.startswith("body="):
             val = nxt[5:]
             if a in ("-F", "--field") and val.startswith("@"):
                 val, a = _read(val[1:]), "-f"
-            out += [a, "body=" + marked(val)]; i += 2
+            out += [a, "body=" + marked(val, pr)]; i += 2
         elif is_api and a == "--input" and nxt is not None:
-            stdin = marked_json(_read(nxt))
+            stdin = marked_json(_read(nxt), pr)
             out += ["--input", "-"]; i += 2
         else:
             out.append(a); i += 1
     if tuple(argv[:2]) in NEEDS_TEXT and not has_text and "--web" not in argv:
-        sys.exit(f"ttp2 gh: give the text with --body (the mark {MARK} is added for you); --fill and the editor are not used by agents")
+        sys.exit(f"ttp2 gh: give the text with --body (the AI mark is added for you); --fill and the editor are not used by agents")
     if argv[:2] == ["pr", "create"] and not mine and not {"--draft", "-d"} & set(out):
         out.insert(2, "--draft")
     whole = " ".join(out) + (stdin or "")
-    if is_api and "graphql" in argv and "mutation" in whole and re.search(r"\bbody\b", whole) and MARK not in whole:
+    if is_api and "graphql" in argv and "mutation" in whole and re.search(r"\bbody\b", whole) and not (MARK in whole or PR_MARK in whole):
         sys.exit(f"ttp2 gh: a GraphQL call that posts text must end that text with {MARK}")
     return out, stdin
 
@@ -100,11 +102,9 @@ def for_relay(argv: list[str]) -> list[str]:
     if argv[0] in ("pr", "issue", "run", "release", "workflow", "label", "repo") and not any(
             a in ("-R", "--repo") or a.startswith("--repo=") or "github.com/" in a for a in out):
         out += ["-R", f"{owner}/{repo}"]
-    if not branch:
-        return out
-    if out[:2] == ["pr", "create"] and not any(a in ("--head", "-H") or a.startswith("--head=") for a in out):
+    if branch and out[:2] == ["pr", "create"] and not any(a in ("--head", "-H") or a.startswith("--head=") for a in out):
         out += ["--head", branch]
-    elif out[0] == "pr" and out[1:2] and out[1] not in ("create", "list", "status") and (len(out) == 2 or out[2].startswith("-")):
+    elif branch and out[0] == "pr" and out[1:2] and out[1] not in ("create", "list", "status") and (len(out) == 2 or out[2].startswith("-")):
         out.insert(2, branch)                 # "the pull request of this branch"
     return out
 

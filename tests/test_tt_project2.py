@@ -1833,18 +1833,39 @@ def test_gh_shim_marks_every_post(tmp_path):
     f = tmp_path / "body.md"
     f.write_text("from a file")
     assert ghshim.fix(["pr", "comment", "1", "--body", "hi"])[0][-1].endswith("hi\n\n[Authored by AI]")
-    assert ghshim.fix(["pr", "create", "--title", "t", "--body-file", str(f)])[0][-2:] == ["--body", "from a file\n\n[Authored by AI]"]
+    assert ghshim.fix(["pr", "create", "--title", "t", "--body-file", str(f)])[0][-2:] == ["--body", "from a file\n\n" + ghshim.PR_MARK]
     assert ghshim.fix(["issue", "comment", "1", "-b", "x\n\n[Authored by AI]"])[0][-1].count("[Authored by AI]") == 1
     assert ghshim.fix(["api", "repos/o/r/pulls/1/comments", "-f", "body=ok", "-F", "line=3"])[0][3] == "body=ok\n\n[Authored by AI]"
     assert ghshim.fix(["pr", "view", "1", "--json", "body"])[0] == ["pr", "view", "1", "--json", "body"]
     with pytest.raises(SystemExit):
         ghshim.fix(["pr", "create", "--fill"])
     assert ghshim.fix(["pr", "close", "1", "--comment", "not needed"])[0][-1].endswith("[Authored by AI]")
-    assert ghshim.fix(["pr", "edit", "1", f"--body-file={f}"])[0][-1] == "from a file\n\n[Authored by AI]"
+    assert ghshim.fix(["pr", "edit", "1", f"--body-file={f}"])[0][-1] == "from a file\n\n" + ghshim.PR_MARK
     assert ghshim.fix(["release", "create", "v1", "--notes", "n"])[0][-1].endswith("[Authored by AI]")
     assert ghshim.fix(["pr", "review", "1", "--comment", "--body", "x"])[0][3:] == ["--comment", "--body", "x\n\n[Authored by AI]"]
     with pytest.raises(SystemExit):
         ghshim.fix(["api", "graphql", "-f", "query=mutation { addComment(input: {body: \"hi\"}) { clientMutationId } }"])
+
+
+def test_a_pull_requests_description_carries_only_the_claude_code_line(tmp_path):
+    """User 12-24, on tt-smi #303: "[Authored by AI]" stood before and after the Claude Code line."""
+    line, m, f = ghshim.PR_MARK, "[Authored by AI]", tmp_path / "in.json"
+    want = f"Fixes #302\n\n{line}"
+    f.write_text(json.dumps({"title": "t", "body": f"Fixes #302\n\n{m}\n"}))
+    for body in ("Fixes #302", want, f"Fixes #302\n\n{m}\n\n{line}\n\n{m}"):
+        assert ghshim.fix(["pr", "edit", "303", "--body", body])[0][-1].rstrip() == want, body
+        assert ghshim.fix(["api", "repos/o/r/pulls/303", "-X", "PATCH", "-f", f"body={body}"])[0][-1].rstrip() == "body=" + want, body
+    assert json.loads(ghshim.fix(["api", "repos/{owner}/{repo}/pulls", "--input", str(f)])[1]) == {"title": "t", "body": want}
+    assert ghshim.fix(["pr", "comment", "303", "--body", line])[0][-1].endswith(m)           # a comment keeps its own mark
+
+    def refused(cmd):
+        r = subprocess.run([sys.executable, str(LIB / "hooks" / "ai_tag.py")], capture_output=True, text=True, check=True,
+                           env={k: v for k, v in os.environ.items() if k != "TTP2_WHO"},
+                           input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(tmp_path)}))
+        return "deny" in r.stdout
+    assert not refused(f'gh pr create --title t --body "x\n\n{line}"') and refused('gh pr create --title t --body "x"')
+    assert not refused(f'gh api repos/o/r/pulls/3 -X PATCH -f body="{line}"') and refused(f'gh api repos/o/r/pulls/3/comments -f body="{line}"')
+    assert refused(f'gh pr comment 3 --body "{line}"')
 
 
 def test_gh_api_calls_and_drafts_are_marked_too(tmp_path):

@@ -53,8 +53,8 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
   ambiguous: then ask. Post only what is needed: concise, checked against the evidence, unlikely to
   need a correction, never many on one matter. Where this machine cannot post, put the finished text
   in chat under a line `POST to <link>:`; the chat side sends it. Email needs the user's word.
-- Never write as the user. All your text sent in their name (Slack, Jira, GitHub, email,
-  documents, also a draft) ends "[Authored by AI]"; `gh` adds it, the Slack tools do not.
+- Never write as the user. Text in their name (Slack, Jira, GitHub, email, drafts) ends
+  "[Authored by AI]"; `gh` adds it, Slack does not. PR text, commits: Claude Code line only.
 
 ## Money
 - The status block shows the day's spend and cap. The cap is the user's; you cannot raise it. When
