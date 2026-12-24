@@ -72,10 +72,11 @@ implementing a block. Scope the search to the operator or model family and respe
 - `models/demos/vision/segmentation/segformer/tt/` for overlapping patch embedding,
   spatial-reduction attention and segmentation heads.
 
-Reuse or adapt a block when its semantics, shapes and layout fit the target contract. Check the
-adaptation against the target model's intermediates from the upstream reference runtime. Use that
-runtime and the pinned weights for goldens and reference metrics. Record reused source paths,
-adaptations and parity results in the existing work log.
+When a block from another model fits the target contract, use the
+[model-local reuse rule](../model-bringup/SKILL.md#model-local-component-reuse).
+Validate the copied block against the target model's upstream intermediates. Use the pinned
+upstream runtime and weights for goldens and reference metrics. Record the source and destination
+paths, adaptations and parity results in the work log.
 
 ## Evidence
 

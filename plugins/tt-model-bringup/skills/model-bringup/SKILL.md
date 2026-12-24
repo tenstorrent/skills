@@ -65,6 +65,15 @@ default requires a passing real task-accuracy comparison and an explicit contrac
    server logs over the size limit go in gzipped. Record licensing and commercial-use terms for
    every source, weight, checkpoint, and dataset used during bring-up.
 
+## Model-local component reuse
+
+Treat other model packages as read-only sources. When reusing a component from another
+model, copy the complete component and its model-specific dependencies into `MODEL_DIR`,
+preserve the source notices, and point the new model at the local copy. Make adaptations
+in that copy. Shared TTNN and common-library APIs remain available as unchanged dependencies.
+Record the source paths and revision. Before device validation and each stage commit,
+check that the bring-up diff contains no edits to another model's files.
+
 ## Dependency selection
 
 Treat upstream documentation and the selected source tree as the authority for dependency
