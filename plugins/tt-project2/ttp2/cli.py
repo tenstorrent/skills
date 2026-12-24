@@ -120,7 +120,8 @@ def cmd_say(a):
                 "--default \"<what you will do>\" --harm or --gate \"<their words>\". Otherwise decide yourself and say what you decided.")
         more = "\n\n".join(filter(None, (report.ask_text(q, head) for q in hits)))
         text = "\n\n".join(filter(None, (head.rstrip(), more, sep + draft))) if more else head + sep + draft
-        return print(f"sent to chat as #{store.chat(name, WHO, 'say', text)['id']}", *(
+        up = WHO != "coordinator" and re.match(r"(?:\s*@[\w./-]+[,:]?)*?\s*@coordinator\b", text, re.I) and store.event(name, "note", text, sender=WHO, wake=False)
+        return print(f"sent to chat as #{store.chat(name, WHO, 'say', text)['id']}", *["for coordinator: with its next turn; to ask it: ttp2 ask"][:bool(up)], *(
             tell(name, n, text, WHO, asleep=("waiting", "done")[:1 + screen.judges()]) for n in addressed(name, text)[0] if n != WHO), sep="\n")
     row = store.chat(name, "user", "say", text, **({"ask": a.ask} if a.ask else {}))
     if a.ask:

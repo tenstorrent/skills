@@ -11,7 +11,8 @@ import json, re, time, urllib.request
 
 from . import bridge, links, route, store
 
-URGENT = re.compile(r"(?<!\bdo not )(?<!\bdon['’]t )(?<!\bnot (?=urgent|asap|immediately|right))(?<!\bnon-)(?<!\bnothing )(?<!\bno need to )\b(stop|halt|abort|kill|urgent|asap|immediately|right now|revert|outage)\b", re.I)
+ORDER = re.compile(r"(?:^\W*(?:\d+\W+)?(?:@[\w./-]+[,:]?\s+)*|[.!?:;,)–—-]\s+|\b(?:please|can you|could you|you must|you should|(?<!if )(?<!case )you (?:(?!not)\w+ )?to) )(stop|halt|abort|kill|revert)\b"
+                   r"|(?<!\bnot )(?<!\bnon-)(?<!\bnothing )(?<!\bneither )(?<!\bno need to )\b(urgent|asap|immediately|right now|outage)\b", re.I | re.M)
 SECRET = [(re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S), "[key removed]"),
           (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"
                       r"|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+)"), "[token removed]"),
@@ -109,13 +110,12 @@ def log(name: str, use: str, rec: dict, **more) -> None:
 def must_act(name: str, text: str, sender: str, to: str, queued: list[str], asked: str = "") -> tuple[bool | None, str]:
     """(wake now?, why) for a message to `to` in project `name`; None: the same text is queued for it already. `asked`: the
     receiver's own notes that are still open; a message that gives what one asked for wakes it, however calm it sounds."""
-    norm = lambda s: " ".join(s.lower().split())  # noqa: E731
     if sender == "user":
         return True, "from the user"
-    if norm(text) in map(norm, queued):
+    if text.lower().split() in (q.lower().split() for q in queued):
         return None, "the same message is queued already"
-    if m := URGENT.search(text):
-        return True, f"rule: '{m[0]}'"
+    if m := ORDER.search(text):
+        return True, f"rule: '{m[m.lastindex]}'"
     p, rec = ask(ANSWER.sub("", text), {      # held only when it need not act now and nothing in it runs against the clock
         "act": (QUESTION.format(to="A project's coordinator" if to == "coordinator" else "A work stream", sender=sender),
                 "it must act before its next turn", "it can wait for its next turn"),
@@ -123,7 +123,8 @@ def must_act(name: str, text: str, sender: str, to: str, queued: list[str], aske
                  "few hours, or say that someone is waiting on the receiver?", "something in it is due soon or already runs against the clock",
                  "nothing in it depends on the receiver reading it soon")}, hosted_qs=1)
     if p is None and not rec["errs"]:
-        return "?" in asked, f"rules: {'it may answer an open question' if '?' in asked else 'no urgent word'} (no judge on this machine)"
+        m = re.search(r"\b(stop|halt|abort|kill|revert)\b", text, re.I)
+        return bool(m) or "?" in asked, f"rules: {repr(m[0]) if m else 'it may answer an open question' if '?' in asked else 'no urgent word'} (no judge on this machine)"
     wake = p is None or p["act"] >= 0.5 or p["time"] >= 0.7
     if asked and not wake:       # apart, on both texts: put next to the answer, the question's own times and asks wake plain news
         p, more = ask(f"The receiver's own earlier note:\n{asked}\n\nThe message that came back:\n{ANSWER.sub('', text)}", GIVEN)
@@ -136,7 +137,7 @@ def must_act(name: str, text: str, sender: str, to: str, queued: list[str], aske
 
 def pressing(name: str, text: str, to: str) -> bool:
     """`to` is in the middle of a turn: must the coordinator know now that this waits for it? Yes too when no judge answers."""
-    p, rec = (None, None) if URGENT.search(text) else ask(text, {"late": (
+    p, rec = (None, None) if ORDER.search(text) else ask(text, {"late": (
         "Would it do harm if the receiver read this message only in half an hour: a wrong job goes on, a machine or a time window is lost, or "
         "someone is kept waiting?", "reading it late does harm", "half an hour later is fine")})
     if rec:

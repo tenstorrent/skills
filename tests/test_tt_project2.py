@@ -1318,10 +1318,29 @@ def test_the_judge_not_the_word_rule_reads_not_urgent(home, monkeypatch):
     new_project(home)
     store.write_json(store.home() / "secrets.json", {"jev": "k"})
     monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: (dict.fromkeys(qs, 0.1), 0.00004))
-    for calm in ("Not urgent: do this after the day's money resets at 08:00 PST 12-23, not before", "No need to stop the run.", "Don't revert it.", "Please don’t kill it", "Not right now"):
-        assert screen.must_act("p", calm, "coordinator", "s", []) == (False, "judge jev: can wait"), calm
-    for now in ("Urgent: stop the run.", "Not good. Stop it.", "Do not wait, stop it.", "The run did not stop: end it.", "The job won't stop.", "If not stop it at step 5"):
-        assert screen.must_act("p", now, "coordinator", "s", [])[0] and "judge" not in screen.must_act("p", now, "coordinator", "s", [])[1], now
+    calm = ("Not urgent: do this after the day's money resets at 08:00 PST 12-23, not before", "No need to stop the run.", "Don't revert it.", "Please don’t kill it",
+            "Not right now", "Our soak runs to 07:00.\nTo stop it for good: touch /mnt/STOP on the box. No reply needed.", "I want you not to stop",
+            "If you want to stop it: touch /mnt/STOP",
+            "The run did not stop: end it.", "The job won't stop.", "If not stop it at step 5")          # no order in words: the judge reads it
+    for text in calm:
+        assert screen.must_act("p", text, "coordinator", "s", []) == (False, "judge jev: can wait"), text
+    for text in ("Urgent: stop the run.", "Not good. Stop it.", "Do not wait, stop it.", "I need you to stop the job", "Please stop", "Two things:\n- kill job 12",
+                 "You have to halt now", "Can you revert it?", "There is an outage", "@fleet @q/s, stop the run", "Disk full - stop the run", "1) Stop the run"):
+        wake, why = screen.must_act("p", text, "coordinator", "s", [])
+        assert wake and why.startswith("rule: "), text
+    monkeypatch.setitem(screen.REST, "jev", time.time() + 60)                           # no judge now: any such word wakes
+    assert screen.must_act("p", "The job won't stop.", "coordinator", "s", []) == (True, "rules: 'stop' (no judge on this machine)")
+
+
+def test_a_streams_line_to_the_coordinator_rides_with_its_next_turn(home):
+    new_project(home)
+    run_cli("pause", "p")
+    set_stream("s", "waiting")
+    assert "for coordinator: with its next turn" in run_cli("say", "@fleet @coordinator the box is back", who="s").stdout
+    assert [(e["text"], e["sender"], e["wake"]) for e in events_of("note")] == [("@fleet @coordinator the box is back", "s", False)]
+    run_cli("say", "I told @coordinator so", who="s")
+    run_cli("say", "@coordinator here", who="coordinator")
+    assert len(events_of("note")) == 1
 
 
 def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):

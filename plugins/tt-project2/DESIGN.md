@@ -142,6 +142,11 @@ daemon look for them.
   Replay of 78 real notes and tells: 7 held, none needed action at once; the single question alone
   held a window proposal that started "now". Notes between coordinators mostly do need action, so
   this saves little; what Jev adds here is 0.1 s and no failures (the hosted judge: 3 s, 4 of 79 failed).
+- Orders wake without the judge: "stop", "kill", "halt", "abort" or "revert" that opens a line or a
+  clause or follows "please", "can you", "I need you to"; "urgent", "asap" and the like anywhere. "To
+  stop it: touch ..." is no order, so the judge reads it. Of the 47 different notes a bare word woke
+  in 6 days (12-18..23) the judge would hold 14, none an order: 11 are now held, 3 still wake
+  ("2. Stop check in warmup()"). With no judge the bare word wakes.
 - Answers: a calm "yes, no reply needed" scores as news, so on 12-22 one came too late. When the
   receiver has open notes to the sender's project (its last 3 since a note from there last woke it), a
   held note is judged once more with those next to it: does it give what was asked for (0.5)? Replay of
@@ -153,8 +158,10 @@ daemon look for them.
   names it, nobody, a stopped or unknown stream or one more further on, or when the stream is in a
   turn and the judge says half an hour is too late (0.5; no judge: woken). The same question decides
   whether messages waiting over 15 min wake it: 13 of 23 such wakes of 12-22 are held, the two that led
-  to a step are not. The user's own wake it anyway after an hour, or when the stream is not in a turn. Which "done" reports need the coordinator the judge cannot tell (AUC 0.55 on 34), so
-  who woke the stream decides, and "must act now" is the net. A note or a `stream tell` for a done stream
+  to a step are not. The user's own wake it anyway after an hour, or when the stream is not in a turn.
+  A stream's line that opens with "@coordinator" is read with its next turn (39 in a day in sulphur,
+  mostly news, never read before). Which "done" reports need the coordinator the judge cannot tell
+  (AUC 0.55 on 34), so who woke the stream decides, and "must act now" is the net. A note or a `stream tell` for a done stream
   starts it; thanks from another stream in chat do not. Replay
   of 291 coordinator turns of 12-22 (Quad, FastH3, sulphur): 35 fall away, 18 of the 78 that did
   nothing; their share goes from 27% to 23%.
