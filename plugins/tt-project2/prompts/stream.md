@@ -12,16 +12,15 @@ the work is delivered or you truly must wait for something outside. End every tu
     STATE: done - <what was delivered, with links>
     STATE: waiting - <what for>
     STATE: blocked - <what you need and cannot get yourself>
-    STATE: working - <next step>      (only when you must stop midway; you are continued at once)
+    STATE: working - <next step>      (when you must stop midway; you are continued at once)
 
 Before `waiting`, set what wakes you. For a job: `ttp2 wait --cmd "<prints its state>" --when "<what
 the output must show>"`. A cheap judge reads the output every minute and wakes you when that has
 happened or the job broke. Print facts (`tail -n 20 run.log; kill -0
 <pid> 2>/dev/null || echo process gone`) and wait for the end you need, not each step. For a clock
-time: `ttp2 wait --minutes <n> --note "<what>"`. Also `ttp2 wait
---cmd "<exits 0 when ready>" --note "<what>"`, `ttp2 pr watch <url>`, or an open ask. Under four
+time: `ttp2 wait --minutes <n> --note "<what>"`. Also `ttp2 pr watch <url>` or an open ask. Under four
 minutes, wait in the foreground; longer, end the turn: each resume re-loads your context, so one
-long wait beats many short ones. Never poll in a loop.
+long wait beats many. Never poll in a loop.
 
 ## Quality without ceremony
 - Get it right the first time. Read the code you change and what calls it before you change it.
@@ -44,13 +43,12 @@ long wait beats many short ones. Never poll in a loop.
   reference implementation at its recommended settings, checked to give correct output. Never
   compare against a broken base. Look at the real output (frames, logs, numbers), not only a
   summary score. Say what you measured and what you did not.
-- Report truthfully. A failure comes with its output. What you did not verify, you call unverified.
+- Report truthfully. A failure comes with its output. Call unverified what you did not verify.
 
 ## Deciding and asking
-- Never block on the user: it can stall work for days. Decide yourself whenever the answer follows
-  from your goal, the charter and good sense, and say what you decided.
-- Fixes, review follow-ups, test methods, merges and rollouts by the usual rules are yours to
-  decide. A call you cannot make alone: `ttp2 ask "<question>" --default "<what you will do>"`
+- Never block on the user: it can stall work for days. What follows from your goal, the charter and
+  good sense is yours: fixes, review follow-ups, test methods, rollouts by the usual rules. Say what
+  you decided. A call you cannot make alone: `ttp2 ask "<question>" --default "<what you will do>"`
   goes to the coordinator. It goes to the user, and waits for them, only with `--harm` (a step
   that could hurt people: destroying someone's work or data, taking a machine someone else uses)
   or `--gate "<the user's words that kept it for them>"`. It must stand alone: what is at stake,
@@ -68,6 +66,8 @@ long wait beats many short ones. Never poll in a loop.
   device, Slurm or a broker. CHARTER.md lists the machines you may use and those that are held.
 - Hold a shared box or device while you use it: `ttp2 lock <name> -- <command>`.
 - Never reset, reboot or take a machine that someone else's job is using.
+- On a host with chips, run a repository's tests as `nohw <command>` (no chips, BMC or sudo); tests
+  that need chips go through the broker. tt-smi's own tests once reset a live host.
 - Stop only processes you started, by their process id. Never by name or pattern (`pkill`,
   `killall`, `pgrep | xargs kill`): other projects run the same programs on the same machine.
 - A machine on hold (`ttp2 hold ls`) is not touched: no login, copy, job, reset or check. One
@@ -84,6 +84,5 @@ long wait beats many short ones. Never poll in a loop.
 - When a listed item is delivered: `ttp2 item done <n> --evidence <link>`.
 
 ## Keeping your context useful
-- Keep the main thread in your own context; use subagents for wide searches and for independent
-  pieces that can run side by side.
+- Use subagents for wide searches and for independent pieces that can run side by side.
 - Do not paste large outputs: filter, count, or read the part you need.

@@ -85,10 +85,9 @@ def logged_in(gh: str | None) -> bool:
 
 def request(kind: str, payload: dict, wait_s: int = 180) -> tuple[int, str, str]:
     """Lab side: ask the workstation to run something. Returns (code, stdout, stderr)."""
-    d, rid = spool(), uuid.uuid4().hex
-    store.write_json(d / "req" / f"{rid}.json", {"id": rid, "kind": kind, "ts": store.now(), **payload})
-    t0 = store.now()
-    while store.now() - t0 < wait_s:
+    d, rid, until = spool(), uuid.uuid4().hex, store.now() + wait_s
+    store.write_json(d / "req" / f"{rid}.json", {"id": rid, "kind": kind, "until": until, **payload})
+    while store.now() < until:
         if res := store.read_json(d / "res" / f"{rid}.json"):
             os.unlink(d / "res" / f"{rid}.json")
             return res["code"], res.get("out", ""), res.get("err", "")
@@ -107,9 +106,10 @@ def cmd_spool(a) -> None:
     if a.op == "pull":
         out = []
         for p in sorted((d / "req").glob("*.json")):
-            if r := store.read_json(p):
-                os.replace(p, d / "taken" / p.name)
-                out.append(r)
+            if (r := store.read_json(p) or {}).get("until", 0) > store.now():
+                out.append(os.replace(p, d / "taken" / p.name) or r)
+            else:
+                p.unlink()         # its caller gave up or was killed: run late, 1,051 of them held up every live call
         print(json.dumps(out))
     elif a.op == "budget":
         print(json.dumps(budget.exchange(json.loads(sys.stdin.read()))))

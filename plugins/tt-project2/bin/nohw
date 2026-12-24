@@ -1,0 +1,10 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+# SPDX-License-Identifier: Apache-2.0
+# nohw <command...>: run a command that cannot reach this host's chips or BMC; sudo fails in it.
+# 2026-12-23: tt-smi's own test file reset every chip of a live host. Without bwrap it does not run.
+args=(--dev-bind / /)
+[ -d /dev/tenstorrent ] && args+=(--tmpfs /dev/tenstorrent)
+for d in /dev/ipmi*; do [ -e "$d" ] && args+=(--bind /dev/null "$d"); done
+[ ${#args[@]} -eq 3 ] && exec "$@"      # no chips and no BMC here
+exec bwrap "${args[@]}" -- "$@"

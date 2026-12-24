@@ -40,7 +40,8 @@ over ssh, in a checkout that lives there; this machine only drives it.
    while it is in use. A preemptable job queued through the box's broker is always fine.
 5. Never reset, reboot, power-cycle or reload the driver on a box where someone else's job or
    tenant runs: its owner decides. A label, a neighbouring host or a site habit is no hold; real
-   use, a lock, a charter hold or a pause is.
+   use, a lock, a charter hold or a pause is. A test suite can send a real reset: on a host with
+   chips run it as `nohw <command>`, and tests that need chips as a broker job.
 6. Hold the device only while a command uses it: through the box's broker, else
    `ttp2 lock <alias>-device -- <command>`. Never go around a held lock.
 7. Never start a second broker. Never stop, restart, reconfigure or hand-edit the box's broker.

@@ -2230,6 +2230,8 @@ def test_github_relay_runs_allowed_calls_only(home):
     assert relay.serve_one("h", {"kind": "push", "branch": "main", "url": "https://github.com/o/r", "path": "/x"}, "")["code"] == 2
     got = {}
     t = threading.Thread(target=lambda: got.update(r=relay.request("gh", {"argv": ["pr", "view", "7"]}, wait_s=20)))
+    for old in ({"until": store.now() - 1}, {"ts": store.now()}):       # nobody waits for these any more: never run late
+        store.write_json(relay.spool() / "req" / f"0{next(iter(old))}.json", {"id": "0", "kind": "gh", "argv": ["pr", "view", "1"], **old})
     t.start()
     exe = [sys.executable, str(LIB / "bin" / "ttp2"), "gh-spool"]
     for _ in range(100):                                            # the workstation's side of the exchange
@@ -2240,7 +2242,7 @@ def test_github_relay_runs_allowed_calls_only(home):
     res = relay.serve_one("h", reqs[0], "/bin/echo")
     subprocess.run(exe + ["put"], input=json.dumps({"id": reqs[0]["id"], **res}), text=True, check=True)
     t.join(20)
-    assert got["r"][0] == 0 and got["r"][1].strip() == "pr view 7"
+    assert got["r"][0] == 0 and got["r"][1].strip() == "pr view 7" and not list((relay.spool() / "req").iterdir())
 
 
 def test_relay_merges_only_listed_repos_at_the_tested_head(home):
@@ -2610,3 +2612,10 @@ def test_the_stop_hook_prints_nothing_under_a_reply_that_speaks_of_an_ask(home, 
         assert r.returncode == 0, r.stderr
         return json.loads(r.stdout) if r.stdout else {}
     assert stop("Ask #1 on b02u08 is settled: slot 2.") == {} and stop("b02u08 is back in the pool. \ud83d") == {}
+
+
+def test_nohw_hides_the_chips_and_the_bmc_and_passes_the_command_through():
+    """12-23: tt-smi's own test file, run on the live host, reset all its chips."""
+    look = "ls -A /dev/tenstorrent 2>/dev/null; for d in /dev/ipmi*; do [ -e $d ] && stat -c %t:%T $d; done; echo \"$1\"; exit 7"
+    r = subprocess.run([LIB / "bin" / "nohw", "sh", "-c", look, "sh", "a b"], capture_output=True, text=True)
+    assert r.returncode == 7 and set(r.stdout.splitlines()) - {"1:3"} == {"a b"}, r.stdout + r.stderr   # 1:3 is /dev/null
