@@ -182,8 +182,7 @@ def exchange(got: dict) -> dict:
     if r.get("set", 0) > (cfg["raise"] if isinstance(cfg["raise"], dict) else {}).get("set", 0):
         def adopt(c):
             c["raise"] = r
-            return (f"Spend cap for all projects raised to ${r['usd']:.0f} a day until {store.clock(r['until'])} ({r.get('why', '')}), "
-                    "set on another machine.")
+            return (f"Spend cap for all projects raised to ${r['usd']:.0f} a day until {store.clock(r['until'])} ({r.get('why', '')}), set on another machine.")
         _edit(adopt)
     return {store.host(): figure(), **{h: f for h, f in known.items() if h not in got}}
 
@@ -228,8 +227,7 @@ def over(project: str, now: float | None = None) -> str:
 
 def estimate(model: str | None, secs: float) -> float:
     """A Claude turn that ended without printing its bill (killed, crashed) counts at what such turns cost per second this week."""
-    rows = [r for r in ledger() if r.get("engine") == "claude" and r.get("ts", 0) > store.now() - 7 * 86400
-            and r.get("usd") and r.get("secs") and not r.get("est")]
+    rows = [r for r in ledger() if r.get("engine") == "claude" and r.get("ts", 0) > store.now() - 7 * 86400 and r.get("usd") and r.get("secs") and not r.get("est")]
     same = [r for r in rows if r.get("model") == model] or rows
     return round(secs * sum(r["usd"] for r in same) / sum(r["secs"] for r in same), 2) if same else 0.0
 
@@ -238,19 +236,19 @@ def record(row: dict) -> dict:
     return store.append(store.home() / "ledger.jsonl", {"ts": store.now(), "host": store.host(), **row})
 
 
-def _announce(text: str) -> None:
+def _announce(text: str, user: bool = True) -> None:       # else for each coordinator, with its next turn
     for name in store.local():
-        store.chat(name, "ttp2", "notice", text)
+        store.chat(name, "ttp2", "notice", text) if user else store.event(name, "budget", text, wake=False)
 
 
 def _edit(change) -> str:
-    """Refuse agents, change the settings file under its lock, tell every project's chat."""
+    """Refuse agents, change the settings file under its lock, tell every coordinator."""
     if os.environ.get("TTP2_WHO"):
         raise SystemExit("ttp2: the spend cap is the user's to change, not an agent's. "
-                         "If work is about to hit it, say so in chat with the numbers and cut the least valuable work.")
+                         "If work is about to hit it, cut the least valuable work; if that is not enough, tell the user the numbers once.")
     with store.edited(path(), {}) as cfg:
         msg = change(cfg)
-    _announce(msg)
+    _announce(msg, user=False)
     return msg
 
 
@@ -260,7 +258,7 @@ def set_share(project: str, share: str) -> str:
             raise SystemExit("ttp2: a share is a fraction of the day's cap above 0 and at most 1, or off")
         cfg["projects"] = {**{k: v for k, v in (cfg.get("projects") or {}).items() if k != project}, **({project: float(share)} if share != "off" else {})}
         return (f"Project {project} has no budget now." if share == "off" else f"Project {project}'s budget: {float(share):.0%} of the day's cap. "
-                f"A yardstick, not a stop: past it, chat says so once a day, and in the last {LAST_STRETCH:.0%} of the day's money "
+                f"A yardstick, not a stop: past it, the coordinator hears so once a day, and in the last {LAST_STRETCH:.0%} of the day's money "
                 "projects under their budget go first.")
     return _edit(change)
 

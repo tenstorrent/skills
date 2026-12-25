@@ -135,6 +135,9 @@ def full(name: str | None, days: float = 1) -> str:
                        f"{sum(r['wake'] for r in sc)} woke the receiver, {sum(bool(r.get('failed')) for r in sc)} of them because every judge "
                        f"failed, ${sum(r['usd'] for r in sc):.4f}, median {statistics.median(r['secs'] for r in sc):.1f} s.")
             out += [f"  - held, spot-check: [{store.clock(r['ts'])} to {r['to']}] {' '.join(r['text'].split())[:200]}" for r in sc if r.get("text")][-5:]
+        if said := [r for r in store.rows(store.pdir(n) / "chat.jsonl") if r["ts"] >= since and r["from"] not in ("user", "ttp2")]:
+            out.append(f"- Agents' chat messages ({n}): {len(said)}, {sum(r.get('held', False) for r in said)} kept from the user. Was one of these wanted?")
+            out += [f"  - #{r['id']} {r['from']}: {' '.join(r['text'].split())[:200]}" for r in said if r.get("held")][-8:]
         if wj := [r for r in js if r.get("use") == "wait"]:
             said = collections.Counter(r["verdict"] for r in wj)
             out.append(f"- Judge calls on waits ({n}): {len(wj)}: {said['met']} said it had happened, {said['broken']} that it broke, "
@@ -156,9 +159,6 @@ def full(name: str | None, days: float = 1) -> str:
             paid = collections.Counter(r["who"] for r in st if r.get("engine") != "tt")
             out.append(f"- Hosted share of stream turns ({n}): {len(st) - sum(paid.values())} of {len(st)}"
                        + ("; on paid models: " + ", ".join(f"{w} {k}" for w, k in paid.most_common(8)) if paid else "") + ".")
-        if mv := [r for r in store.rows(store.pdir(n) / "moves.jsonl") if r["ts"] >= since]:
-            out.append(f"- Model moves ({n}): {sum('move' in r for r in mv)}, {sum(bool(r.get('kept')) for r in mv)} kept "
-                       f"the session, {sum(bool(r.get('fresh')) for r in mv)} had to start fresh after it.")
         if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if max(q["ts"], q.get("closed") or 0) >= since]:
             out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, {sum(q['status'] == 'open' for q in asks)} open"
                        + "".join(f"; #{q['id']} closed with no answer from the user: {q['answer']}" for q in asks if q["status"] == "superseded") + ".")

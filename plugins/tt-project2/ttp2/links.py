@@ -101,8 +101,7 @@ def fetch(text: str, host: str, into, again: bool = True) -> str:
         if again or not (dest := into / path.lstrip("/")).is_file():
             (dest := into / path.lstrip("/")).parent.mkdir(parents=True, exist_ok=True)
             try:
-                r = subprocess.run(["rsync", "-t", "--max-size=200m", f"{host}:{path}" if host else path, f"{dest.parent}/"],
-                                   capture_output=True, text=True, timeout=120)
+                r = subprocess.run(["rsync", "-t", "--max-size=200m", f"{host}:{path}" if host else path, f"{dest.parent}/"], capture_output=True, text=True, timeout=120)
                 why = (r.stderr.strip().splitlines() or ["rsync failed"])[-1][:120] if r.returncode else "" if dest.is_file() else "a folder, or gone"
             except subprocess.TimeoutExpired:
                 why = "took over 120 s"

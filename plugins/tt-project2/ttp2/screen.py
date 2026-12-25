@@ -28,6 +28,18 @@ GIVEN = {"given": ("The text is a note its receiver sent, then the message that 
                    "a fact, a result) that its sender needs before it can go on, and does the message give it?",
                    "the message gives what the note asked for and its sender needs to go on", "the note asked for nothing, or the message does not give it")}
 
+UNASKED = {
+    "hold": ('A busy user ordered: "Reduce the frequency of updates. Only update when you have a final verdict that needs a human. The high frequency updates and '
+             'corrections are too distracting." An agent now wants to put THE MESSAGE in the user\'s chat. Should it be held back?',
+             "hold it: progress (running, started, written, now testing, passed on, queued), a plan or schedule, interim numbers, routine news or a review nobody "
+             "has to act on, a small correction or addition that changes no decision, or talk between agents", "let it through: it answers what the user asked, gives "
+             "the outcome of something the user ordered, needs a person to do or decide something, or warns of harm, danger or loss"),
+    "answers": ("An agent wants to post the message at the end in the chat a busy user reads. Above it are the user's latest words. Does the message answer a "
+                "question of the user, or give the result of something the user asked for or ordered?", "it answers the user or brings a result the user asked for",
+                "the user did not ask for this, or it only says that the work is under way"),
+    "must": ("Must a person do something themselves after reading it, that the agent cannot do: review, merge, approve, choose, repair, send, sign in?",
+             "a person must do it", "the agents go on by themselves")}
+
 
 def scrub(text: str) -> str:
     for v in (store.read_json(store.home() / "secrets.json", {}) or {}).values():
@@ -198,6 +210,21 @@ def spoken_of(name: str, text: str, asks: list[dict]) -> tuple[list[int], bool] 
         clear = len(ids) < 2
     log(name, "spoken", rec, asks=ids, clear=clear)
     return ids, clear
+
+
+def unasked(name: str, who: str, text: str, talk: bool) -> bool:
+    """Is this message kept from the user's chat: news that answers nothing and needs nobody? `talk`: it opens with the names of agents only. Never one that
+    speaks to the user ("you", "please") or another project ("For <name>: ..."), or warns; none without a judge. Cut-offs: DESIGN.md; the first since the user wrote passes more easily."""
+    if ORDER.search(text) or re.match(r"\W*For[^\w@]+\w[^:\n]{0,60}:", text) or not talk and re.search(r"\b(you|your|please)\b", re.sub(r'"[^"]*"', "", links.plain(text)), re.I):
+        return False
+    rows, cited = store.rows(store.pdir(name) / "chat.jsonl"), re.findall(r"#(\d+)\b", text)
+    said = [r for r in rows if r["from"] == "user" and (r["ts"] > store.now() - 86400 or str(r["id"]) in cited)]
+    last = max((r["id"] for r in rows if r["from"] == who and r["kind"] == "say" and not r.get("held")), default=0)
+    p, rec = ask("What the user wrote in the last day:\n" + "\n".join(f"- (#{r['id']}, {(store.now() - r['ts']) / 60:.0f} min before) {links.plain(r['text'])[:700]}" for r in sorted(
+        sorted(said, key=lambda r: (str(r["id"]) in cited, r["id"]))[-8:], key=lambda r: r["id"])) + f"\n\nTHE MESSAGE, from the agent {who}:\n{links.plain(text)[:5000]}", UNASKED, hosted_qs=0)
+    held = p is not None and p["hold"] >= 0.6 and p["hold"] - p["answers"] - p["must"] >= (0.25 if any(r["id"] > last for r in said) else -0.05) - 0.25 * talk
+    log(name, "chat", rec, to=who, held=held)
+    return held
 
 
 def acted(name: str, who: str, text: str, **more) -> None:

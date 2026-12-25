@@ -61,7 +61,7 @@ def refusal(tool: str, argv: list[str], project: str = os.environ.get("TTP2_PROJ
             if name in held and not (project and held[name].get("for") == project):     # the borrower uses what it was lent
                 by = held[name].get("by", "user")
                 return (f"ttp2: {name} is on hold: {held[name].get('why', '')}. No login, copy, job, reset or check there. Only "
-                        f"{'the user' if by == 'user' else by} lifts it; if the work cannot go on without it, say so in chat and work on something else.")
+                        f"{'the user' if by == 'user' else by} lifts it; if the work cannot go on without it, tell the user so once and work on something else.")
     return ""
 
 
@@ -71,8 +71,7 @@ def exe(tool: str) -> str | None:
     os.environ["TTP2_SHIM_DEPTH"] = str(depth)
     if depth > 2:
         sys.exit(f"ttp2: {tool} came back through a wrapper {depth - 1} times, even the system's own; stopped")
-    found = real(tool) if depth == 1 else next((x for d in ("/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin")
-                                                if os.access(x := f"{d}/{tool}", os.X_OK)), None)
+    found = real(tool) if depth == 1 else next((x for d in ("/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin") if os.access(x := f"{d}/{tool}", os.X_OK)), None)
     if os.path.dirname(found or "") in ("/usr/bin", "/bin"):       # the system's own cannot loop: an ssh it starts (rsync's, a jump's) is new
         os.environ.pop("TTP2_SHIM_DEPTH")
     return found

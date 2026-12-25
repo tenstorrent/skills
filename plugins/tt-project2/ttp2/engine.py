@@ -21,8 +21,7 @@ def hand_over(a: dict, spec: dict, why: str = "") -> None:
     from Codex, or when the kept session's first turn fails (daemon.after_fail): a fresh session seeded with its last report."""
     if a.get("started") and {a["engine"], spec["engine"]} <= {"tt", "claude"}:
         a.update(spec, moved_kept=True)
-        a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "moved": True,
-                              "text": f"From this turn you run on {spec['model']}{why}. Same session: go on."})
+        a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "moved": True, "text": f"From this turn you run on {spec['model']}{why}. Same session: go on."})
         return
     a.update(spec, session=new_session(), started=False, moved_kept=False)
     a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "text": f"You take this stream over from another model{why}. Your last reports: "

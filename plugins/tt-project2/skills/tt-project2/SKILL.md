@@ -76,4 +76,4 @@ A project on another machine takes the same commands: they run there over ssh.
 - Change it only on the user's word, with their amount: `ttp2 budget set <usd>`.
 - A raise always ends by itself: `ttp2 budget raise <usd> --hours <n> --why "<reason>"` (24 hours at
   most). Never raise it because work is held: tell the user the numbers and let them decide.
-- Agents cannot change the cap. Every change is written to each project's chat.
+- Agents cannot change the cap. Each project's coordinator is told of every change.

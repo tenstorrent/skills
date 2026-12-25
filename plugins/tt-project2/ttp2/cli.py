@@ -60,10 +60,8 @@ def cmd_new(a):
         "started": False, "status": "idle", "inbox": [], "cursor": 0, "created": store.now(), "turns": 0, "usd": 0})
     if a.goal:
         store.chat(name, WHO or "user", "say", a.goal)
-        store.event(name, "user", f"New project. The {WHO or 'user'}'s goal: {a.goal}\nRead {d / 'CHARTER.md'}, plan, "
-                    "and start the streams it needs.")
-    print(f"created {name} at {root} on {store.host()}. Charter: {d / 'CHARTER.md'}\n"
-          f"talk to it: ttp2 say {name} \"...\"   hear it: ttp2 listen {name} --once")
+        store.event(name, "user", f"New project. The {WHO or 'user'}'s goal: {a.goal}\nRead {d / 'CHARTER.md'}, plan, and start the streams it needs.")
+    print(f"created {name} at {root} on {store.host()}. Charter: {d / 'CHARTER.md'}\ntalk to it: ttp2 say {name} \"...\"   hear it: ttp2 listen {name} --once")
 
 
 def cmd_connect(a):
@@ -117,11 +115,16 @@ def cmd_say(a):
             die("not sent: it " + (f"puts a decision to the user ({m.group(0)!r})" if m else "speaks of an earlier question") + ". If it is about one of "
                 "these, name it (ask #<n>): its full text is then added by itself.\n" + "\n".join(map(report.ask_text, daemon.open_asks(name) if m else hits))
                 + "\nIf it is a new decision that could hurt people or that the user kept for themselves: ttp2 ask \"<question, with its options>\" "
-                "--default \"<what you will do>\" --harm or --gate \"<their words>\". Otherwise decide yourself and say what you decided.")
+                "--default \"<what you will do>\" --harm or --gate \"<their words>\". Otherwise decide yourself and act.")
         more = "\n\n".join(filter(None, (report.ask_text(q, head) for q in hits)))
         text = "\n\n".join(filter(None, (head.rstrip(), more, sep + draft))) if more else head + sep + draft
         up = WHO != "coordinator" and re.match(LEAD.pattern + r"@coordinator\b", text, re.I) and store.event(name, "note", text, sender=WHO, wake=False)
-        return print(f"sent to chat as #{store.chat(name, WHO, 'say', text)['id']}", *["for coordinator: with its next turn; to ask it: ttp2 ask"][:bool(up)], *(
+        lead = {x.lower() for x in re.findall(r"@([\w.-]*\w)", LEAD.match(text)[0])}
+        held = not (more or sep) and screen.unasked(name, WHO, text, talk=bool(lead) and lead <= store.agents(name).keys())
+        row = store.chat(name, WHO, "say", text, **({"held": True} if held else {}))
+        return print(f"kept as #{row['id']} in the chat log (ttp2 chatlog), not shown to the user: they want only answers and final verdicts that need a person. Do not send it "
+                     "again; what the coordinator should know goes in your STATE line. If it does answer them or needs them, say so to them (\"you ...\")."
+                     if held else f"sent to chat as #{row['id']}", *["for coordinator: with its next turn; to ask it: ttp2 ask"][:bool(up)], *(
             tell(name, n, text, WHO, asleep=("waiting", "done")[:1 + screen.judges()]) for n in addressed(name, text)[0] if n != WHO), sep="\n")
     row = store.chat(name, "user", "say", text, **({"ask": a.ask} if a.ask else {}))
     if a.ask:
@@ -162,8 +165,7 @@ def cmd_note(a):
     """A word from one project's agent to another project on this machine: to its coordinator, or to the stream that asked."""
     (to, _, who), sender = a.project.partition("/"), f"{ENV_PROJECT}/{WHO}"
     if to == ENV_PROJECT or not (store.pdir(to) / "project.json").exists():
-        die(f"no other project {to!r} on this machine (ttp2 ls). For one that runs elsewhere, write it in "
-            "chat as \"For <name>: ...\" and the user's side passes it on.")
+        die(f"no other project {to!r} on this machine (ttp2 ls). For one that runs elsewhere, write it in chat as \"For <name>: ...\" and the user's side passes it on.")
     who, agents, text = who or "coordinator", store.agents(to), f"{text_arg(a.words)}\n(answer with: ttp2 note {sender} \"...\")"
     notes = lambda p: [{"to": "coordinator"} | e for e in store.rows(store.pdir(p) / "events.jsonl") if e["kind"] == "note"]  # noqa: E731
     told = max((e["ts"] for e in notes(to) if e["to"] == who and e["sender"].startswith(f"{ENV_PROJECT}/") and e.get("wake", True)), default=0)
@@ -187,8 +189,8 @@ def cmd_ask(a):
     text, default = text_arg(a.words), a.default
     if not (a.harm or a.gate):       # the user decides only what could hurt people, or what they kept for themselves
         if WHO == "coordinator":
-            die("not asked: nothing here can hurt people and the user set no gate on it (--gate \"<their words>\"), so decide yourself, "
-                "act, and say in chat what you decided and why")
+            die("not asked: nothing here can hurt people and the user set no gate on it (--gate \"<their words>\"), so decide yourself "
+                "and act; the user hears the outcome if it needs them")
         daemon.deliver(name, "coordinator", f"{WHO} asks you to decide (the user decides only what could hurt people, or what they gated): "
                        f"{text}\nIts recommendation: {default}\nDecide and tell it: ttp2 stream tell {WHO} \"...\"", sender=WHO)
         print("sent to the coordinator to decide; go on with other work, its answer comes as a message")
@@ -227,7 +229,7 @@ def cmd_asks(a):
 
 
 def fmt_chat(r: dict) -> str:
-    return f"[#{r['id']} {store.clock(r['ts'])} {r['from']}{'' if r['kind'] == 'say' else ' ' + r['kind']}] {r['text']}"
+    return f"[#{r['id']} {store.clock(r['ts'])} {r['from']}{'' if r['kind'] == 'say' else ' ' + r['kind']}{', not shown' * r.get('held', False)}] {r['text']}"
 
 
 def cmd_listen(a):
@@ -238,7 +240,7 @@ def cmd_listen(a):
         print(f"ttp2: warning: the daemon on {store.host()} last ran {store.fmt_age(age)} ago (ttp2 status)", file=sys.stderr)
     t0 = store.now()
     while True:
-        if new := [r for r in store.rows(store.pdir(name) / "chat.jsonl") if r["id"] > after and r["from"] != "user"]:
+        if new := [r for r in store.rows(store.pdir(name) / "chat.jsonl") if r["id"] > after and r["from"] != "user" and not r.get("held")]:
             print(*map(fmt_chat, new), sep="\n", flush=True)
             store.write_json(cur_p, after := new[-1]["id"])
         if new and a.once or a.timeout and store.now() - t0 > a.timeout:
@@ -425,8 +427,7 @@ def cmd_bench(a):
     route.model_cfg(a.engine, a.model)                                   # never benchmark a reserved model
     r, why = route.record(a.klass, {"engine": a.engine, "model": a.model, "effort": a.effort or "", "pass": a.passed, "n": a.n, "set": a.set,
                                     "origin": a.origin, "reference_pass": a.reference_pass, "ts": store.now(), "notes": a.notes or "", "secs": a.secs})
-    print(f"recorded {a.engine}:{a.model} {a.passed}/{a.n} on {a.set} for class {a.klass}: "
-          f"{'valid' if r['valid'] else 'NOT VALID, it is not used for routing'} ({why})")
+    print(f"recorded {a.engine}:{a.model} {a.passed}/{a.n} on {a.set} for class {a.klass}: {'valid' if r['valid'] else 'NOT VALID, it is not used for routing'} ({why})")
 
 
 def cmd_hold(a):

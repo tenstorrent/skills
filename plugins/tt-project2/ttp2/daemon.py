@@ -131,10 +131,9 @@ def account_limit(r: dict, lim: dict | None) -> None:
 def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: list, allow_usd: float) -> None:
     """Record the turn, take its messages, then start it: a turn that runs is always on record, a message taken only once its turn is."""
     with store.agent(name, who) as a:
-        a["held"], kept = (held := tt_hold(cfg, a) or claude_hold(a)), bool(a.get("moved_kept"))    # `ttp2 stream ls` says why it waits
+        a["held"] = held = tt_hold(cfg, a) or claude_hold(a)          # `ttp2 stream ls` says why it waits
     if held.startswith("moved"):
         log(f"{name}/{who}: {held}")
-        store.append(store.pdir(name) / "moves.jsonl", {"ts": store.now(), "who": who, "move": held, "kept": kept})
     if held or store.now() < _forks["until"]:
         return
     bud, d = budget.load(), turn_dir(name)
@@ -166,13 +165,16 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
             a["inbox"][:0] = taken
             a.update(status="idle", turn=None, **({"cursor": cursor} if role == "coordinator" else {}))
         _forks.update(n=_forks["n"] + 1, until=store.now() + min(15 * 2 ** _forks["n"], 600), since=_forks["since"] or store.now())
-        if name not in _forks["told"]:
+        if store.now() - _forks["since"] > 600 and name not in _forks["told"]:      # a short one mends itself: only the coordinator hears of it
             _forks["told"].add(name)
-            store.chat(name, "ttp2", "notice", f"A turn could not start: {e.strerror}. {procs()} Retried, waiting longer each time; told here when it works")
+            store.chat(name, "ttp2", "notice", f"No turn could start for 10 min: {e.strerror}. "
+                       f"`ps -u $USER` on {store.host()} shows what holds the processes. Retried; told here when it works.")
         return
     if _forks["n"]:
+        again = f"Turns start again; for {(store.now() - _forks['since']) / 60:.0f} min they could not fork."
+        store.event(name, "alarm", again, wake=False)
         for p in _forks["told"]:
-            store.chat(p, "ttp2", "notice", f"Turns start again; for {(store.now() - _forks['since']) / 60:.0f} min they could not fork.")
+            store.chat(p, "ttp2", "notice", again)
         _forks.update(n=0, since=0, told=set())
     _procs[tid] = proc
     meta["pid"] = proc.pid
@@ -186,18 +188,6 @@ def kill_turn(meta: dict) -> None:
         time.sleep(2)
         store.scope_end(meta.get("unit"))
         os.killpg(meta["pid"], signal.SIGKILL)
-
-
-def procs() -> str:
-    """Who holds the processes, read from /proc and the cgroup files: forking is what fails."""
-    names = collections.Counter()
-    for p in Path("/proc").glob("[0-9]*"):
-        with contextlib.suppress(OSError):
-            names.update([(p / "comm").read_text().strip()] * (p.stat().st_uid == os.getuid()))
-    sl = ""
-    with contextlib.suppress(OSError):                 # the turns' own cap, which forking may have hit
-        sl = " ttp2.slice holds {} of {} tasks.".format(*((store.scope_dir("ttp2-").parent / f"pids.{x}").read_text().strip() for x in ("current", "max")))
-    return f"{sum(names.values())} processes run under this user, most: " + ", ".join(f"{k} {v}" for k, v in names.most_common(5)) + "." + sl
 
 
 def scope_full(unit: str | None) -> int:
@@ -341,7 +331,6 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
             a.update(status="blocked", continues=0)
             store.event(name, "stream_spinning", f"{who} ended {setting(cfg, 'auto_continue_max')} turns in a row "
                         f"still 'working'. Look at what it is doing and steer it.\nLast report:\n{tail}", who=who)
-            stopped(name, who, f"{setting(cfg, 'auto_continue_max')} turns in a row ended 'working'")
         else:
             a["status"] = "idle"
             a["inbox"].append({"ts": store.now(), "from": "ttp2", "text": "Continue."})
@@ -358,7 +347,6 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
                 a.update(status="blocked", dangling=0)
                 store.event(name, "stream_spinning", f"{who} ended 3 turns in a row waiting ({why}) with nothing set "
                             "to wake it. Tell it what to wait on, or what to do instead.", who=who)
-                stopped(name, who, "3 turns in a row ended waiting with nothing set to wake it")
             else:
                 mins = setting(cfg, "dangling_wait_min") * 2 ** (n - 1)
                 a["wait"] = {"cmd": None, "every": 60, "next": 0, "deadline": store.now() + mins * 60, "note":
@@ -391,13 +379,11 @@ def after_limit(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
         if n <= 2:      # nobody above the coordinator can tell it to go on: wake it twice by itself, then wait
             a["not_before"] = store.now() + (600 if n == 1 else 3600)
             store.event(name, "limit", text + " Go on from where you stopped, in smaller steps: give long reading and long work to a stream.")
-        store.chat(name, "ttp2", "notice", text + (" It goes on by itself after a pause." if n <= 2 else
-                                                   " It goes on at the next event, with its context intact."))
+        else:
+            store.chat(name, "ttp2", "notice", text + " It goes on at the next event, with its context intact.")
     else:
         a["status"] = "blocked"
-        store.event(name, "stream_spinning", text + f" Look at what it is doing (ttp2 stream log {who}) and tell it "
-                    "to go on only if that is worth the money.", who=who)
-        stopped(name, who, f"a turn reached its ${r['usd']:.0f} turn limit")
+        store.event(name, "stream_spinning", text + f" Look at what it is doing (ttp2 stream log {who}) and tell it to go on only if that is worth the money.", who=who)
 
 
 def put_back(a: dict, meta: dict) -> None:
@@ -416,7 +402,6 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
         a["started"] = True               # the CLI made the session before it failed: the retry resumes it
     if (kept := a.pop("moved_kept", False)) or r["no_session"] or (meta.get("first") and "already in use" in r["error"]):
         if kept:                          # the session kept across a model move did not go on there: a fresh one with the hand-off
-            store.append(store.pdir(name) / "moves.jsonl", {"ts": store.now(), "who": who, "fresh": True, "error": r["error"][:300]})
             a["inbox"] = [m for m in a["inbox"] if not m.get("moved")]
         a.update(session=engine.new_session(), started=False)
         if not (a["inbox"] and a["inbox"][0].get("handoff")):
@@ -433,13 +418,6 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
         a.update(status="blocked", not_before=store.now() + 86400)
         store.event(name, "stream_failed", f"{who} failed {n} turns in a row and is held for a day: "
                     f"{r['error'][:300]}\n`ttp2 stream tell {who} \"...\"` retries it now.", who=who)
-        stopped(name, who, f"{n} turns in a row failed", " Otherwise it retries in a day.")
-
-
-def stopped(name: str, who: str, rule: str, more: str = "") -> None:
-    """A stream that misbehaves stops alone, never its project; chat says which rule and what lifts it."""
-    store.chat(name, "ttp2", "notice", f"Stream {who} is stopped, the rest of the project goes on. Rule: {rule}. "
-               f"A message to it lifts the stop: `ttp2 stream tell {who} \"...\"`.{more}")
 
 
 def asks_path(name: str):
@@ -682,8 +660,8 @@ def cap_notice(name: str, who: str, why: str, for_user: bool) -> None:
 
 def daily(name: str, cfg: dict) -> None:
     if (over := budget.over(name)) and once(name, "over"):
-        store.chat(name, "ttp2", "notice", f"{over}. A yardstick, not a stop: work goes on while the day's total has room; "
-                   f"only in its last {budget.LAST_STRETCH:.0%} do projects under their budget go first.")
+        store.event(name, "budget", f"{over}. A yardstick, not a stop: work goes on while the day's total has room; "
+                    f"only in its last {budget.LAST_STRETCH:.0%} do projects under their budget go first.", wake=False)
     st = store.read_json(state_p := store.pdir(name) / "notices.json", {}) or {}
     if st.get("daily") == (day := int(budget.day_start())):
         return
@@ -716,7 +694,6 @@ def pace_alarm() -> None:
             + ", ".join(f"{p}/{w} {store.usd(v)}" for (p, w), v in rank) + ". Check that this is worth it; cut or slow the least valuable work.")
     for p in {p for (p, _w), _v in rank}:
         store.event(p, "alarm", text)
-        store.chat(p, "ttp2", "notice", text)
 
 
 def step(name: str) -> None:
@@ -752,11 +729,11 @@ def late(due: float) -> str:
     return f" (due {store.clock(due)}, handled late: the daemon was down or the project paused)" if store.now() - due > 600 else ""
 
 
-def came_back(beat) -> None:          # after a gap in the daemon's beat, every project's chat hears it once
+def came_back(beat) -> None:          # after a gap in the daemon's beat, every project's coordinator hears it once
     if beat and store.now() - beat > 600:
         _down.update({m["id"]: beat for n in store.local() for m in running_turns(n) if gone(m)})
         budget._announce(f"The ttp2 daemon on {store.host()} was down from {store.clock(beat)} to {store.clock()}: asks and waits due then come late."
-                         + " The watchdog restarted it." * ((w := store.home() / "watchdog.log").exists() and w.stat().st_mtime > beat))
+                         + " The watchdog restarted it." * ((w := store.home() / "watchdog.log").exists() and w.stat().st_mtime > beat), user=False)
 
 
 def run() -> None:

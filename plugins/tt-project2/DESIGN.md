@@ -192,6 +192,18 @@ daemon look for them.
   general got one added in 1 of 60 runs, now in none. Replay of 1,250 posts of 12-18..23 (1,159 with
   an earlier ask), three times: 28 to 32 get a text; 11 are refused, a decision with no ask behind
   it. Scores move by 0.1 between runs. With no judge only open asks count: 15 and 16. $0.20 a run.
+- Chat: agents post only an answer or a final verdict that needs a human (user, 12-24); the harness
+  holds what plainly is neither. Asked with the user's messages of the last 24 h and those it cites:
+  does this need nothing from the user (hold), does it answer or deliver what they asked for (answers),
+  must they see it (must). Held from hold 0.6 and hold - answers - must -0.05, or 0.25 when the user
+  wrote since the agent's last shown message; 0.25 less for a line to other agents. A held one stays in
+  the chat log ("not shown"), wakes no listener, still reaches the agents it names, and the sender is
+  told. Never held: asks, "POST to" drafts, "For <project>: ..." (its only way to another machine),
+  "you" or "please" to the user, urgent words; no judge: it goes through. Replay of 1,188 messages of
+  12-22..24, three times: 100 to 102 held, none labelled wanted, 97 the same each time. Of the 732 that
+  fresh readers labelled it holds 92 to 94 of the 401 not wanted: the prompts must do the rest. The
+  cut-offs are set on those same messages; at -0.15 one wanted message was held in two of three runs.
+  The report lists the held ones.
 - Measure-only until the review finds it right: whether a coordinator turn did anything, read from
   its closing text alone (45 real turns: the 7 under 0.3 all end "nothing needed" or with a bare
   waiting line, $5.73 of turns). Three more records went on 12-23: nothing was ever held on them, all
@@ -207,12 +219,12 @@ daemon look for them.
 | Background work stops | at 98% of the cap, so the user's own messages still get answers. Only this and the cap itself stop a project |
 | Benchmarks | at most 10% of the cap |
 | Harness self-work | at most 5%; only work the harness starts by itself (daily review, clean-up), not items the user or lead ordered |
-| One project | its budget (`ttp2 budget share <project> 0.3`, the user's) is a yardstick, never a stop while the total has room: past it, chat says so once a day with the numbers. Only in the last 10% before work stops (88-98%) does a project past its budget give way to those still under theirs |
-| A stream that misbehaves | stops alone, never its project; chat says which rule fired and that a message to it lifts the stop. Rules: 8 turns in a row ending `working`; 3 turns in a row ending `waiting` with nothing set to wake it; a turn that reaches its own limit ($30); 6 failed turns in a row (held a day). Benchmarks past 10% of the day hold bench turns until the reset |
+| One project | its budget (`ttp2 budget share <project> 0.3`, the user's) is a yardstick, never a stop while the total has room: past it, the coordinator hears so once a day with the numbers. Only in the last 10% before work stops (88-98%) does a project past its budget give way to those still under theirs |
+| A stream that misbehaves | stops alone, never its project; the coordinator hears which rule fired and that a message to it lifts the stop. Rules: 8 turns in a row ending `working`; 3 turns in a row ending `waiting` with nothing set to wake it; a turn that reaches its own limit ($30); 6 failed turns in a row (held a day). Benchmarks past 10% of the day hold bench turns until the reset |
 | Held for money | each turn money holds is logged once per agent, rule and day; `ttp2 report` counts them per project and rule |
 | One turn | at most $6 (coordinator), $30 (stream), and never more than what is left |
 | A raise | needs an amount, hours (24 at most) and a reason; ends by itself |
-| Spending fast | an hour above three times the even pace raises one alarm in chat |
+| Spending fast | an hour above three times the even pace tells the coordinators of the five largest spenders, at most every 6 hours |
 
 Known limits: turns that are already running when the cap is reached may finish, so a day can end
 over the cap by at most the running turns' own limits. Agents run as the same operating-system user

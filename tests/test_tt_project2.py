@@ -82,6 +82,11 @@ def chat_texts():
     return [r["text"] for r in store.rows(store.pdir("p") / "chat.jsonl")]
 
 
+def quiet_events():
+    """What waits for the coordinator's next turn, without a wake."""
+    return [e["text"] for e in store.rows(store.pdir("p") / "events.jsonl") if e.get("wake") is False]
+
+
 def agent(who):
     return store.read_json(store.agent_path("p", who))
 
@@ -149,7 +154,8 @@ def test_a_project_budget_is_a_yardstick_not_a_stop(home):
     assert ok and abs(left - 830) < 0.01                                             # the old rule stopped it $27 later
     for _ in range(3):
         daemon.daily("p", store.project("p"))
-    assert sum("p has spent $150 today, past its budget of 5% ($50)" in t for t in chat_texts()) == 1    # said once a day
+    assert sum("p has spent $150 today, past its budget of 5% ($50)" in t for t in quiet_events()) == 1    # once a day, to the coordinator
+    assert not chat_texts()                                                          # nothing the user must act on
     budget.record({"project": "x", "who": "s", "kind": "work", "usd": 735.0})       # $885: the last stretch before 98%
     assert budget.allow("work", project="p")[0]                                     # nobody under budget is at work today
     for q in ("sulphur", "Quad", "FastH3", "tt-buddy"):
@@ -181,7 +187,7 @@ def test_one_cap_for_all_projects_on_every_machine(home):
     budget.exchange({"mac": {"day": day, "usd": 1.0, "ts": now - 5}})                # an older figure changes nothing
     assert abs(budget.allow("work")[2] - 28) < 0.01
     budget.exchange({"mac": {"day": day, "usd": 60.0, "ts": now + 1, "cap": 1000.0, "cap_ts": now + 1}})
-    assert budget.cap()[0] == 1000 and any("$100 to $1000" in t for t in chat_texts())     # the cap set on one machine holds on all
+    assert budget.cap()[0] == 1000 and any("$100 to $1000" in t for t in quiet_events())     # the cap set on one machine holds on all
     r = {"usd": 1500.0, "until": now + 3600, "why": "landing", "set": now}
     budget.exchange({"mac": {"day": day, "usd": 60.0, "ts": now + 2, "raise": r}})
     assert budget.cap()[0] == 1500                                                   # and so does a raise
@@ -220,10 +226,13 @@ def test_raise_ends_by_itself_and_agents_cannot_raise(monkeypatch):
         budget.set_base(900)
 
 
-def test_cap_change_is_announced_in_chat(home):
+def test_cap_change_and_fast_spending_reach_the_coordinator_not_the_chat(home):
     new_project(home)
     budget.set_base(250)
-    assert any("changed from $1000 to $250" in t for t in chat_texts())
+    assert any("changed from $1000 to $250" in t for t in quiet_events())
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 200.0})
+    daemon.pace_alarm()
+    assert store.rows(store.pdir("p") / "events.jsonl")[-1]["text"].startswith("Spending fast: $200") and not chat_texts()
 
 
 # ---------------------------------------------------------------- the loop
@@ -876,14 +885,16 @@ def test_a_turn_that_cannot_fork_waits_and_tries_again_and_says_why(home, monkey
     with monkeypatch.context() as m:
         m.setattr(daemon.subprocess, "Popen", no_fork)
         daemon.step("p")
-    a = agent("coordinator")
-    assert not a.get("fails") and a["status"] != "running" and not daemon.running_turns("p")   # not a failure of the turn
-    assert daemon._forks["until"] > store.now()                     # it waits before the next try, longer each time
-    note = chat_texts()[-1]
-    assert "could not start" in note and "processes" in note and "python" in note   # how many, and whose
+        a = agent("coordinator")
+        assert not a.get("fails") and a["status"] != "running" and not daemon.running_turns("p")   # not a failure of the turn
+        assert daemon._forks["until"] > store.now() and len(chat_texts()) == 1      # it tries again, later each time; the user is not told yet
+        for _ in range(2):
+            daemon._forks.update(until=0, since=store.now() - 700)
+            daemon.step("p")
+        assert len(chat_texts()) == 2 and "No turn could start for 10 min" in chat_texts()[-1]     # it lasts: once
     daemon._forks["until"] = 0
     spin(lambda: agent("coordinator")["turns"] == 1)
-    assert "start again" in chat_texts()[-1] and "hi" in (sorted((home / "home" / "fake-sessions").iterdir())[0]).read_text()
+    assert "start again" in quiet_events()[-1] and "start again" in chat_texts()[-1] and "hi" in (sorted((home / "home" / "fake-sessions").iterdir())[0]).read_text()
 
 
 
@@ -950,12 +961,12 @@ def test_a_projects_cron_job_and_what_it_leaves_run_capped(home):
 def test_after_an_outage_the_daemon_says_so_and_late_wakes_explain_themselves(home):
     new_project(home)
     daemon.came_back(store.now() - 60)
-    assert not any("down" in t for t in chat_texts())
+    assert not quiet_events()
     daemon.came_back(store.now() - 7200)
-    assert sum("was down from" in t for t in chat_texts()) == 1
+    assert sum("was down from" in t for t in quiet_events()) == 1
     (store.home() / "watchdog.log").write_text("restarting\n")
     daemon.came_back(store.now() - 7200)
-    assert "watchdog restarted it" in chat_texts()[-1]
+    assert "watchdog restarted it" in quiet_events()[-1] and not chat_texts()
     run_cli("stream", "new", "s", "goal", who="coordinator")
     with store.agent("p", "s") as a:
         a["wait"] = {"note": "soak", "deadline": store.now() - 3600}
@@ -997,8 +1008,7 @@ def test_turn_that_hits_its_spend_limit_is_not_retried(home):
     assert budget.ledger()[-1]["usd"] == 3.0
     assert any(e["kind"] == "stream_spinning" and "stopped at its limit" in e["text"]
                for e in store.rows(store.pdir("p") / "events.jsonl"))
-    assert any(t.startswith("Stream s is stopped, the rest of the project goes on. Rule: a turn reached its $3 turn limit.")
-               and "ttp2 stream tell s" in t for t in chat_texts())
+    assert not chat_texts()                                         # the coordinator steers it, the user need not
 
 
 def test_coordinator_stopped_at_its_limit_goes_on_by_itself_twice(home):
@@ -1006,6 +1016,7 @@ def test_coordinator_stopped_at_its_limit_goes_on_by_itself_twice(home):
     for n in (1, 2, 3):
         spin(lambda: agent("coordinator")["turns"] == n and agent("coordinator")["status"] == "idle")
         a = agent("coordinator")
+        assert sum("goes on at the next event" in t for t in chat_texts()) == (n == 3)      # the user hears it only when it stops for good
         assert a["limits"] == n and (a["not_before"] > store.now() + 500) == (n <= 2)
         if n < 3:
             daemon.step("p")
@@ -1014,7 +1025,6 @@ def test_coordinator_stopped_at_its_limit_goes_on_by_itself_twice(home):
             with store.agent("p", "coordinator") as b:
                 b["not_before"] = 0                                     # the pause is over
             store.event("p", "note", "HIT_LIMIT", wake=True)            # and the next turn stops at its limit too
-    assert "goes on at the next event" in chat_texts()[-1]
     for _ in range(5):
         daemon.step("p")
         time.sleep(0.1)
@@ -1532,7 +1542,6 @@ def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home
     a = agent(victim["who"])                               # it and the held one go on with the class's next model
     assert not a.get("fails") and len(tt()) == 1 and all(agent(s)["engine"] != "tt" for s in [victim["who"], *held])
     assert "moved after 3 tries from zai-org/GLM-5.3" in (store.home() / "daemon.log").read_text()
-    assert "Model moves (p): 2, 0 kept the session, 0 had to start fresh after it." in report.full("p")    # neither had a session yet
 
 
 def test_agent_cannot_act_as_the_user_by_clearing_its_name(home):
@@ -1781,7 +1790,6 @@ def test_routing_skips_a_hosted_model_without_room_and_a_held_stream_moves_on(mo
     daemon.after_fail("p", {}, a, {"usd": 0, "session": "", "no_session": False, "error": "400 thinking block"}, {"messages": []})
     assert a["session"] != "old" and not a["started"] and "next: the tests" in a["inbox"][0]["text"]  # that failed: fresh, with the hand-off
     assert not any("Same session" in m["text"] for m in a["inbox"])
-    assert [r.get("fresh") for r in store.rows(store.pdir("p") / "moves.jsonl")] == [True]
     rows[0]["model"] = "fable"
     store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}, "routed": ["code"]})
     assert daemon.tt_hold({}, b).startswith("held") and b["model"] == "x/free"     # never onto Fable without the user's order
@@ -2588,6 +2596,74 @@ def test_the_judge_finds_an_ask_a_word_to_the_user_speaks_of_without_its_number(
     assert "fix all four" in seen[0] and "k-123456" not in seen[0]
     assert len(chat_texts()) == n + 3
     capsys.readouterr()
+
+
+def test_news_that_needs_nobody_is_kept_from_the_chat_and_wanted_messages_never(home, monkeypatch, capsys):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    run_cli("stream", "new", "t", "goal", who="coordinator")
+    monkeypatch.setattr(cli, "WHO", "s")
+    monkeypatch.setattr(cli, "ENV_PROJECT", "p")
+    store.write_json(store.home() / "secrets.json", {"jev": "k"})
+    seen, p = [], {"hold": 0.9, "answers": 0.3, "must": 0.5}
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: (seen.append(state) or p if "hold" in qs else dict.fromkeys(qs, 0.1), 0.00002))
+
+    def say(text):
+        cli.main(["say", text])
+        return store.rows(store.pdir("p") / "chat.jsonl")[-1].get("held", False), capsys.readouterr().out
+    held, out = say("The run has started; numbers follow at 15:00.")
+    assert held and "kept as #1" in out and "not shown to the user" in out and "STATE line" in out            # nothing lost, and the sender knows
+    cli.main(["chatlog", "p"])
+    assert " s, not shown] The run has started" in capsys.readouterr().out
+    monkeypatch.setattr(cli, "WHO", "")
+    cli.main(["listen", "p", "--timeout", "0.1"])
+    assert "The run" not in capsys.readouterr().out                                                      # it wakes no listener
+    monkeypatch.setattr(cli, "WHO", "s")
+    n = len(seen)
+    for text in ("[PR 4](https://x/4) is done: please merge it.", "The box in your list is down.", "Outage on b02: the broker is stopped.", "**For quad and buddy:** our run on c21 ends at 15:00.",
+                 "Text is ready.\nPOST to https://x/y: The run has started. [Authored by AI]"):
+        assert not say(text)[0], text
+    assert len(seen) == n                                                                                # not even judged
+    assert say('The run has started, as "you" is quoted.')[0]
+    p.update(hold=0.8)                                             # 0.8 - 0.3 - 0.5 = 0: held, unless the user wrote since its last message
+    assert say("The run is at step 2.")[0]
+    store.chat("p", "user", "say", "how far is the run?")
+    assert not say("The run is at step 3.")[0] and "how far is the run?" in seen[-1]
+    assert say("The run is at step 4.")[0]
+    store.chat("p", "user", "say", "and now?")
+    p.update(hold=1.0, answers=0.2)
+    assert say("The run is still going.")[0]
+    assert say("For @t: the run is still going.")[0]
+    p.update(hold=0.8, answers=0.3)
+    assert not say("It ended.")[0]                                 # one that was held has not answered the user
+    p.update(hold=0.6)                                             # -0.2: only talk between agents is held, and it still arrives
+    assert not say("The run is at step 6.")[0]
+    held, out = say("@t your step 7 can start.")
+    assert held and "for t: " in out and "step 7" in agent("t")["inbox"][-1]["text"]
+    assert not say("@user @t step 8 can start.")[0]
+    p.update(hold=0.5, answers=0.0, must=0.0)                      # a coin toss is not sure enough
+    assert not say("The run is at step 8.")[0]
+    store.append(chat := store.pdir("p") / "chat.jsonl", {"ts": store.now() - 3 * 86400, "from": "user", "kind": "say", "text": "test the old box"})
+    say("The run is at step 8b.")
+    assert "the old box" not in seen[-1]
+    say(f"On #{next(r['id'] for r in store.rows(chat) if r['text'] == 'test the old box')}: the test is done.")
+    assert "the old box" in seen[-1]                               # an order is judged with its result, however old
+    p.update(hold=1.0, answers=0.2, must=0.5)
+    screen.REST["jev"] = time.time() + 60                          # no judge now: it goes through
+    assert not say("The run is at step 9.")[0]
+    screen.REST["jev"] = 0.0
+    monkeypatch.setattr(screen, "jev", lambda *_: 1 / 0)
+    assert not say("The run is at step 10.")[0]
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: (p if "hold" in qs else dict.fromkeys(qs, 0.1), 0.00002))
+    screen.REST["jev"] = 0.0
+    cli.main(["ask", "Power off b02?", "--default", "wait", "--harm"])
+    assert not store.rows(store.pdir("p") / "chat.jsonl")[-1].get("held")
+    monkeypatch.setattr(cli, "WHO", "")
+    cli.main(["listen", "p", "--once"])
+    out = capsys.readouterr().out
+    assert "Ask #1" in out and "step 9" in out and "step 4" not in out
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 1.0})
+    assert "7 kept from the user. Was one of these wanted?" in report.full("p") and "  - #1 s: The run has started" in report.full("p")
 
 
 def test_an_ask_settled_elsewhere_is_closed_with_a_reason_and_is_a_yes_only_in_the_users_words(home):

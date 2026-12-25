@@ -135,8 +135,7 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
             return {"code": 2, "err": "ttp2 relay: only branches other than main/master are pushed, and only to GitHub\n"}
         if req.get("force"):
             if not re.fullmatch(r"[0-9a-f]{40}", req.get("expect") or ""):
-                return {"code": 2, "err": "ttp2 relay: a forced push needs the commit this machine last saw on the "
-                                          "remote branch; run `git fetch` there first\n"}
+                return {"code": 2, "err": "ttp2 relay: a forced push needs the commit this machine last saw on the remote branch; run `git fetch` there first\n"}
             force = [f"--force-with-lease=refs/heads/{branch}:{req['expect']}"]
         name = re.sub(r"^(https://github\.com/|git@github\.com:)|\.git$", "", url).lower()    # one copy per repository,
         repo = store.home() / "relay-git" / hashlib.sha1(name.encode()).hexdigest()[:16]      # however its URL is spelt
