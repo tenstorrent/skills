@@ -175,8 +175,7 @@ def relay_loop(host: str) -> None:
         try:
             if time.time() - synced > 60:       # the day's spend, both ways: one cap for all projects on every machine
                 synced = time.time()
-                r = subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool budget"], input=json.dumps(budget.exchange({})),
-                                   capture_output=True, text=True, timeout=60)
+                r = subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool budget"], input=json.dumps(budget.exchange({})), capture_output=True, text=True, timeout=60)
                 if r.returncode == 0:
                     budget.exchange(json.loads(r.stdout))
             r = subprocess.run(SSH + [host, "$HOME/.tt-project2/bin/ttp2 gh-spool pull"], capture_output=True, text=True, timeout=60)

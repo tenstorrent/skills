@@ -98,8 +98,7 @@ def spent(since: float, kind: str | None = None, until: float | None = None, pro
 def call_usd(model: str, u: dict) -> float:
     i, read = (0, 0) if "/" in model else next((p for k, p in PRICES.items() if k in model), (10, 1))   # a/b: a tt model, free
     w1 = int((u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0)
-    usd = i * (u.get("input_tokens", 0) + 5 * u.get("output_tokens", 0) + 2 * w1
-               + 1.25 * max(0, (u.get("cache_creation_input_tokens") or 0) - w1)) + read * u.get("cache_read_input_tokens", 0)
+    usd = i * (u.get("input_tokens", 0) + 5 * u.get("output_tokens", 0) + 2 * w1 + 1.25 * max(0, (u.get("cache_creation_input_tokens") or 0) - w1)) + read * u.get("cache_read_input_tokens", 0)
     return usd / 1e6 * (2 if u.get("speed") == "fast" else 1) * (1.1 if u.get("inference_geo") == "us" else 1)
 
 

@@ -53,8 +53,7 @@ def cmd_new(a):
         store.write_json(store.home() / "projects.json", reg)
     d = store.pdir(name)
     store.write_json(d / "project.json", {"name": name, "root": root, "created": store.now(), "links": {}, **({"self": True} if a.self_ else {})})
-    (d / "CHARTER.md").write_text((store.LIB / "prompts" / "CHARTER.template.md").read_text().replace("{name}", name).replace(
-        "{goal}", a.goal or "(the user has not said yet: ask in chat)"))
+    (d / "CHARTER.md").write_text((store.LIB / "prompts" / "CHARTER.template.md").read_text().replace("{name}", name).replace("{goal}", a.goal or "(the user has not said yet: ask in chat)"))
     store.write_json(store.agent_path(name, "coordinator"), {
         "name": "coordinator", "role": "coordinator", **route.load()["roles"]["coordinator"], "cwd": root, "session": str(uuid.uuid4()),
         "started": False, "status": "idle", "inbox": [], "cursor": 0, "created": store.now(), "turns": 0, "usd": 0})
@@ -121,24 +120,28 @@ def cmd_say(a):
         up = WHO != "coordinator" and re.match(LEAD.pattern + r"@coordinator\b", text, re.I) and store.event(name, "note", text, sender=WHO, wake=False)
         lead = {x.lower() for x in re.findall(r"@([\w.-]*\w)", LEAD.match(text)[0])}
         held = not (more or sep) and screen.unasked(name, WHO, text, talk=bool(lead) and lead <= store.agents(name).keys())
-        row = store.chat(name, WHO, "say", text, **({"held": True} if held else {}))
-        return print(f"kept as #{row['id']} in the chat log (ttp2 chatlog), not shown to the user: they want only answers and final verdicts that need a person. Do not send it "
-                     "again; what the coordinator should know goes in your STATE line. If it does answer them or needs them, say so to them (\"you ...\")."
-                     if held else f"sent to chat as #{row['id']}", *["for coordinator: with its next turn; to ask it: ttp2 ask"][:bool(up)], *(
-            tell(name, n, text, WHO, asleep=("waiting", "done")[:1 + screen.judges()]) for n in addressed(name, text)[0] if n != WHO), sep="\n")
-    row = store.chat(name, "user", "say", text, **({"ask": a.ask} if a.ask else {}))
+        row = store.chat(name, WHO, "say", text, **({"held": held} if held else {}))
+        return print({"chat": f"sent to the chat side as #{row['id']}: it answers them, not the user. What the user must know: open with \"For the user:\"",
+               True: f"kept as #{row['id']} in the chat log (ttp2 chatlog), not shown to the user: they want only answers and final verdicts that need a person. Do not send it again; what the "
+                     "coordinator should know goes in your STATE line. If it does answer them or needs them, say so to them (\"you ...\")."}.get(held, f"sent to chat as #{row['id']}"),
+              *["for coordinator: with its next turn; to ask it: ttp2 ask"][:bool(up)], *(
+                  tell(name, n, text, WHO, asleep=("waiting", "done")[:1 + screen.judges()]) for n in addressed(name, text)[0] if n != WHO), sep="\n")
+    by, heard = screen.speaker(text)
+    row, own = store.chat(name, by, "say", text, **({"ask": a.ask} if a.ask else {})), by == "chat"
+    if own:
+        print("Taken as this chat's own words, not the user's. If they are the user's, send them again opening with: From the user:")
     if a.ask:
-        q = (now := daemon.close_ask(name, a.ask, "answered", text)) or next(
+        q = (now := not own and daemon.close_ask(name, a.ask, "answered", text)) or next(
             (q for q in store.read_json(daemon.asks_path(name), []) or [] if q["id"] == a.ask), None) or die(f"no ask #{a.ask} (ttp2 asks {name} --all)")
-        daemon.deliver(name, q["who"], f"The user answered ask #{a.ask}{'' if now else ', which was closed already'}: {text}", sender="user")
-        print(f"answer to ask #{a.ask} sent to {q['who']}")
+        daemon.deliver(name, q["who"], f"{'On' if own else 'The user answered'} ask #{a.ask}{', which was closed already' * (not now and q['status'] != 'open')}: {heard}", sender=by)
+        print(f"{'answer' if now else 'message'} to ask #{a.ask} sent to {q['who']}{'; the ask still waits for the user' * (own and q['status'] == 'open')}")
     elif a.to:
-        print(f"sent (#{row['id']}), {tell(name, a.to, text, 'user')}")
+        print(f"sent (#{row['id']}), {tell(name, a.to, heard, by)}")
     else:
         to, more = addressed(name, text)
-        told = [tell(name, n, text, "user") for n in to]
-        wake = more or any(daemon.busy(name, n) and screen.pressing(name, text, n) for n in to)
-        store.event(name, "user", f"(given to {', '.join(to)} already) " * bool(to) + text, wake=wake, chat=row["id"])
+        told = [tell(name, n, heard, by) for n in to]
+        wake = more and screen.must_act(name, text, by, "coordinator", [])[0] or any(daemon.busy(name, n) and screen.pressing(name, text, n) for n in to)
+        store.event(name, "message" if own else "user", f"(given to {', '.join(to)} already) " * bool(to) + heard, wake=wake, chat=row["id"], sender=by if own else None)
         print(f"sent (#{row['id']}){'; the coordinator answers in the chat' * wake}", *told, sep="\n")
 
 
@@ -219,15 +222,18 @@ def cmd_asks(a):
         die("give --why \"<reason>\", and the user's words (--chat <their message's number>) or a link in the reason")
     if not daemon.close_ask(name, a.close, "answered" if said else "superseded", f"\"{said}\" (the user, chat {a.chat}; {why})" if said else why):
         die(f"ask #{a.close} was answered just now (ttp2 asks --all)")
-    told = f"Ask #{a.close} is closed by {WHO or 'the user'}: " + (f"the user wrote \"{said}\" ({why}). Do only what those words allow." if said else
+    told = f"Ask #{a.close} is closed by {WHO or 'the chat side'}: " + (f"the user wrote \"{said}\" ({why}). Do only what those words allow." if said else
             f"{why}. The user did not answer it: this is no yes, and a step that needs their word still needs it.")
     if WHO != q["who"]:
-        daemon.deliver(name, q["who"], told, sender=WHO or "user")
+        daemon.deliver(name, q["who"], told, sender=WHO or ("user" if said else "chat"))
     print(told)
 
 
+HELD = {True: ", not shown", "chat": ", to this chat, not for the user"}
+
+
 def fmt_chat(r: dict) -> str:
-    return f"[#{r['id']} {store.clock(r['ts'])} {r['from']}{'' if r['kind'] == 'say' else ' ' + r['kind']}{', not shown' * r.get('held', False)}] {r['text']}"
+    return f"[#{r['id']} {store.clock(r['ts'])} {r['from']}{'' if r['kind'] == 'say' else ' ' + r['kind']}{HELD.get(r.get('held'), '')}] {r['text']}"
 
 
 def cmd_listen(a):
@@ -238,7 +244,7 @@ def cmd_listen(a):
         print(f"ttp2: warning: the daemon on {store.host()} last ran {store.fmt_age(age)} ago (ttp2 status)", file=sys.stderr)
     t0 = store.now()
     while True:
-        if new := [r for r in store.rows(store.pdir(name) / "chat.jsonl") if r["id"] > after and r["from"] != "user" and not r.get("held")]:
+        if new := [r for r in store.rows(store.pdir(name) / "chat.jsonl") if r["id"] > after and r["from"] not in ("user", "chat") and r.get("held") is not True]:
             print(*map(fmt_chat, new), sep="\n", flush=True)
             store.write_json(cur_p, after := new[-1]["id"])
         if new and a.once or a.timeout and store.now() - t0 > a.timeout:
@@ -257,7 +263,7 @@ def cmd_stream(a):
     if a.op == "ls":
         print(report.header(name, cfg))
     elif a.op == "new":
-        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,40}", a.name) or a.name in ("coordinator", "user", "ttp2"):
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,40}", a.name) or a.name in ("coordinator", "user", "ttp2", "chat"):
             die("a stream name is lowercase letters, digits, '-', '_' or '.'")
         if store.agent_path(name, a.name).exists():
             die(f"stream {a.name} exists: ttp2 stream tell {a.name} \"...\"")
@@ -277,7 +283,8 @@ def cmd_stream(a):
         daemon.deliver(name, a.name, "Begin.", sender=sender)
         print(f"stream {a.name} started on {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why}), in {cwd}")
     elif a.op == "tell":
-        print(tell(name, a.name, text_arg(a.goal), sender, a.wake))
+        by, text = (WHO, text_arg(a.goal)) if WHO else screen.speaker(text_arg(a.goal))
+        print(tell(name, a.name, text, by, a.wake))
     elif a.op == "log":
         metas = sorted((m for p in daemon.turn_dir(name).glob(f"*-{a.name}.json") if (m := store.read_json(p))), key=lambda m: m["started"])
         for m in metas[-a.n:]:
@@ -300,8 +307,7 @@ def cmd_stream(a):
 
 def by_hand(a, spec: dict) -> dict:
     """A hand-named engine or model starts with no model or effort of the one it replaces."""
-    return {**({"engine": spec["engine"], "model": "", "effort": ""} if a.engine or a.model else spec),
-            **{k: getattr(a, k) for k in ("engine", "model", "effort") if getattr(a, k)}}
+    return {**({"engine": spec["engine"], "model": "", "effort": ""} if a.engine or a.model else spec), **{k: getattr(a, k) for k in ("engine", "model", "effort") if getattr(a, k)}}
 
 
 def cmd_keep(a):
@@ -358,8 +364,7 @@ def cmd_pr(a):
     with store.agent(resolve(a.project), who) as ag:
         prs = ag.setdefault("prs", {})
         prs.setdefault(a.url, {}) if a.op == "watch" else prs.pop(a.url, None)
-    print(f"{who} {'now watches' if a.op == 'watch' else 'stopped watching'} {a.url}"
-          + (": new comments, check results and merges arrive as messages" if a.op == "watch" else ""))
+    print(f"{who} {'now watches' if a.op == 'watch' else 'stopped watching'} {a.url}" + (": new comments, check results and merges arrive as messages" if a.op == "watch" else ""))
 
 
 def cmd_item(a):
@@ -511,8 +516,7 @@ def cmd_push(a):
     seen = git("rev-parse", "--verify", "-q", f"refs/remotes/{a.remote}/{branch}")   # what a forced push may replace
     # remote branches this one builds on: the workstation takes their history from GitHub, not from here
     merged = git("for-each-ref", "--merged", branch, "--sort=-committerdate", "--count=4", "--format=%(refname:lstrip=3)", f"refs/remotes/{a.remote}").split()
-    code, out, err = relay.request("push", {"path": top, "branch": branch, "url": url, "force": a.force, "expect": seen,
-                                            "bases": [b for b in merged if b not in ("HEAD", branch)][:3]}, wait_s=900)
+    code, out, err = relay.request("push", {"path": top, "branch": branch, "url": url, "force": a.force, "expect": seen, "bases": [b for b in merged if b not in ("HEAD", branch)][:3]}, wait_s=900)
     if code == 75 and "no GitHub relay answered" in err:
         err = ("ttp2: the workstation has not finished this push in 15 min: still at it (a big repository's first push is slow) or asleep. Do not "
                f"push again yet. Check: `git ls-remote {a.remote} refs/heads/{branch}`, e.g. ttp2 wait --minutes 20 --note 'push of {branch}'\n")
@@ -522,8 +526,7 @@ def cmd_push(a):
 
 
 def remote(host: str, argv: list[str], project: str = "") -> int:
-    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30",
-           "-o", "ServerAliveCountMax=4", host, "$HOME/.tt-project2/bin/ttp2 " + shlex.join(argv)]
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4", host, "$HOME/.tt-project2/bin/ttp2 " + shlex.join(argv)]
     if argv[0] not in ("listen", "chatlog"):
         return subprocess.call(cmd)
     wait = 5        # a listener waits for hours: a dropped connection must not end it. Its place is kept on the far side.
@@ -656,8 +659,7 @@ def main(argv: list[str] | None = None) -> None:
     add("ls", cmd_ls, "projects on this machine")
     for c in ("pause", "resume"):
         add(c, cmd_pause, f"{c} a project", "project?")
-    add("say", cmd_say, "user: talk to a project. agent: write to the chat", "words*", ("--ask", {"type": int, "help": "this answers that ask"}),
-        ("--to", {"help": "send straight to one stream"}))
+    add("say", cmd_say, "user: talk to a project. agent: write to the chat", "words*", ("--ask", {"type": int, "help": "this answers that ask"}), ("--to", {"help": "send straight to one stream"}))
     add("note", cmd_note, "agent: tell another project on this machine something: its coordinator, or <project>/<stream>", "project", "words*",
         ("--wake!", {"help": "it must act before its next turn: wake it now"}))
     add("ask", cmd_ask, "agent: a decision for the user (--harm or --gate); without them it goes to the coordinator", "words*", ("--default", need),
@@ -678,8 +680,7 @@ def main(argv: list[str] | None = None) -> None:
     add("keep", cmd_keep, "agent: start a job that outlives this turn", "command", ("--log", {"default": "/dev/null"}))
     add("cron", cmd_cron, "a crontab job in its own capped scope: ttp2 cron <name> \"<command>\"", "name", "command")
     add("pr", cmd_pr, "watch a pull request for comments and check results", one_of("watch", "unwatch"), "url", "--who", "-p --project")
-    add("item", cmd_item, "the work list: add, done, drop, reopen, ls", one_of("add", "done", "drop", "reopen", "ls"), "words*", "--evidence", "--who",
-        "--all!", "-p --project")
+    add("item", cmd_item, "the work list: add, done, drop, reopen, ls", one_of("add", "done", "drop", "reopen", "ls"), "words*", "--evidence", "--who", "--all!", "-p --project")
     add("watch", cmd_watch, "checks run on a period with no model; what they print wakes the coordinator or the stream --to", one_of("add", "rm", "ls"),
         "name?", "--every", "--to", "-p --project", ("command", rest))
     add("status", cmd_status, "what runs, money, asks", "project?")
@@ -690,8 +691,7 @@ def main(argv: list[str] | None = None) -> None:
     add("bench", cmd_bench, "record a benchmark result for routing", one_of("record"), ("--class", {"dest": "klass", **need}), ("--engine", need), ("--model", need),
         "--effort", ("--pass", {"dest": "passed", **whole, **need}), ("--n", {**whole, **need}), ("--set", need), ("--origin", {"default": ""}),
         ("--reference-pass", frac), "--notes", ("--secs", {"type": float, "help": "measured seconds per case"}))
-    add("lock", cmd_lock, "hold a shared resource while a command runs", ("--wait", {"type": int, "default": 3600}),
-        ("--probe!", {"help": "exit 0 free, 75 held"}), "resource", ("command", rest))
+    add("lock", cmd_lock, "hold a shared resource while a command runs", ("--wait", {"type": int, "default": 3600}), ("--probe!", {"help": "exit 0 free, 75 held"}), "resource", ("command", rest))
     add("hold", cmd_hold, "machines nobody of ours touches: add <names> --why [--user | --for <borrower project>], ls, rm", one_of("add", "rm", "ls"),
         "names*", "--why", ("--for", {"dest": "for_"}), ("--user!", {"help": "placed on the user's word: only the user lifts it"}))
     add("secret", cmd_secret, "secrets: set (typed by the user), ls, run <name>=<ENV_VAR> -- <command>", one_of("set", "ls", "run"), ("rest", rest))

@@ -6,8 +6,8 @@ description: "Start, connect to and talk with a tt-project2 project: a long-runn
 # tt-project2: the chat side
 
 A project runs under a daemon on this machine or on an always-on box. This chat is how the user
-talks to it. You relay the user's words, show what the project says, and keep out of its work
-unless the user asks this chat to do something itself.
+talks to it. You relay the user's words, show what the project says, and keep out of its work:
+no steering, decisions or questions of your own unless the user asked this chat for them.
 
 ## Set up, once per machine
 
@@ -35,8 +35,10 @@ A project on another machine takes the same commands: they run there over ssh.
 
 ## Rules
 
-- Pass the user's words on unchanged. Show the project's replies lightly formatted, with nothing
-  added. Every ticket (a Jira key too), PR, commit and other reference you show is a clickable
+- Pass the user's words on unchanged. Open what you write yourself with "[Mac chat note, not typed
+  by the user]": the project takes it as advice, not as their order, and marks its answer "to this
+  chat". Tell the user only what they need of those. Show its other replies lightly formatted, with
+  nothing added. Every ticket (a Jira key too), PR, commit and other reference you show is a clickable
   link, also in your own summaries.
 - A rule the user gives for tt-project2 itself, not for one project, goes to every project and into
   the harness defaults (`prompts/`, this skill), not only to the project at hand.
@@ -72,7 +74,7 @@ A project on another machine takes the same commands: they run there over ssh.
 - The user lends out or reserves a machine: hold it at once, on the box the projects run on:
   `ssh <ssh-alias> '~/.tt-project2/bin/ttp2 hold add <every name it goes by> --why "<who, until when>"'`.
   Take it off (`hold rm`) only on the user's word.
-- Every machine has one daily cap for all its projects: `ttp2 budget` shows it (on a box:
+- One daily cap covers all projects on all machines: `ttp2 budget` shows it (on a box:
   `ssh <ssh-alias> '~/.tt-project2/bin/ttp2 budget'`).
 - Change it only on the user's word, with their amount: `ttp2 budget set <usd>`.
 - A raise always ends by itself: `ttp2 budget raise <usd> --hours <n> --why "<reason>"` (24 hours at

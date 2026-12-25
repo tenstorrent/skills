@@ -44,8 +44,7 @@ def model_cfg(engine: str, model: str | None, role: str = "stream") -> dict | No
     cfg = load()
     if engine == "tt" and (why := reserved(cfg).get(model := model or cfg["tt"]["default"])):
         raise SystemExit(f"ttp2: {model} is reserved, never used by ttp2: {why}")
-    return {"context": cfg["context"].get(role, 0)} if engine == "claude" else (
-        cfg["tt"]["models"].get(model or cfg["tt"]["default"], {}) if engine == "tt" else None)
+    return {"context": cfg["context"].get(role, 0)} if engine == "claude" else (cfg["tt"]["models"].get(model or cfg["tt"]["default"], {}) if engine == "tt" else None)
 
 
 def _rank(cfg: dict, row: dict) -> int:

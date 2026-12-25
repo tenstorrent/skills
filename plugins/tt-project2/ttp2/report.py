@@ -69,8 +69,7 @@ def full(name: str | None, days: float = 1) -> str:
     out = [f"## Report, {label}", f"- Spend: ${total:.2f} in {len(led)} turns and {len(noops)} no-ops. {budget.line(now)}."]
     for n in (names := [name] if name else store.local()):     # first: a project held all day has no turns
         if hl := [r for r in store.rows(store.pdir(n) / "held.jsonl") if r["ts"] >= since]:
-            out.append(f"- Turns held for money ({n}, once per agent, rule and day): "
-                       + ", ".join(f"{k} {v}" for k, v in collections.Counter(r["rule"] for r in hl).most_common()) + ".")
+            out.append(f"- Turns held for money ({n}, once per agent, rule and day): " + ", ".join(f"{k} {v}" for k, v in collections.Counter(r["rule"] for r in hl).most_common()) + ".")
     if not led:
         return "\n".join(out + ["- No turns in this window."])
 
@@ -132,8 +131,8 @@ def full(name: str | None, days: float = 1) -> str:
                        f"{sum(bool(r.get('failed')) for r in sc)} of them because every judge failed, ${sum(r['usd'] for r in sc):.4f}, median {statistics.median(r['secs'] for r in sc):.1f} s.")
             out += [f"  - held, spot-check: [{store.clock(r['ts'])} to {r['to']}] {' '.join(r['text'].split())[:200]}" for r in sc if r.get("text")][-5:]
         for file, what in (("chat", "chat messages"), ("posts", "posts on Jira, Slack and GitHub")):
-            if said := [r for r in store.rows(store.pdir(n) / f"{file}.jsonl") if r["ts"] >= since and r["from"] not in ("user", "ttp2")]:
-                out.append(f"- Agents' {what} ({n}): {len(said)}, {sum(r.get('held', False) for r in said)} held back. Was one of these wanted?")
+            if said := [r for r in store.rows(store.pdir(n) / f"{file}.jsonl") if r["ts"] >= since and r["from"] not in ("user", "chat", "ttp2")]:
+                out.append(f"- Agents' {what} ({n}): {len(said)}, {sum(bool(r.get('held')) for r in said)} held back. Was one of these wanted?")
                 out += [f"  - #{r['id']} {r['from']}: {' '.join(r['text'].split())[:200]}" for r in said if r.get("held")][-8:]
         if wj := [r for r in js if r.get("use") == "wait"]:
             said = collections.Counter(r["verdict"] for r in wj)

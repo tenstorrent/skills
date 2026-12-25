@@ -2667,6 +2667,75 @@ def test_news_that_needs_nobody_is_kept_from_the_chat_and_wanted_messages_never(
     assert "7 held back. Was one of these wanted?" in report.full("p") and "  - #1 s: The run has started" in report.full("p")
 
 
+def test_what_the_chat_side_writes_itself_is_not_the_users_word_and_in_doubt_it_is():
+    for own in ("[Mac chat note, not typed by the user] Use box 7.", "On #1177: ship it. (Relayer's decision; the user's words behind it: \"realtime\")", "webui: start the pass. [Authored by AI]",
+                "From the Mac relayer: what is the load on b02?", "@fleet [Mac chat finding] DIIM-1520: Luis replied.", "On #7: not good enough. The user's goal is 9 s; ask the user first."):
+        by, heard = screen.speaker(own)
+        assert by == "chat" and heard.endswith(own) and "not the user's" in heard, own
+    for theirs in ("stop the run", "From the user, verbatim: \"use box 7\" [Authored by AI]", "use box 7 [Mac chat context, not typed by the user] Box 7 is b02.", "[Mac chat note] The user allowed the MT1 work.",
+                   "why does it end with [Authored by AI] twice?", "[Mac chat note] The user's go was: \"yeah run it now\"", "[Mac chat note] The user told me to drop it.", "the user's goal is speed, the user said so",
+                   "PR texts should not end with [Authored by AI]", "You decided this as relayer. Never again.", "[Mac chat note] the user already said yes", "[Mac chat note] the user cancelled the run",
+                   "From the Mac relayer: ask #4 is answered with the user's own 12-13 words: 5-10 min, so proceed. [Authored by AI]", "@a--- " * 3000 + "x"):
+        assert screen.speaker(theirs) == ("user", theirs), theirs[:200]
+
+
+def test_the_chat_sides_own_words_reach_the_agents_but_carry_no_right_of_the_user(home, monkeypatch, capsys):
+    new_project(home)
+    run_cli("pause", "p")
+    set_stream("s", "waiting")
+    store.write_json(store.home() / "secrets.json", {"jev": "k"})
+    seen, p, mark = [], {"hold": 0.9, "answers": 0.3, "must": 0.5, "act": 0.1, "time": 0.1}, "[Mac chat note, not typed by the user] "
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: (seen.append((state, list(qs))) or {k: p[k] if k in p else 0.1 for k in qs}, 0.00002))
+    monkeypatch.setattr(cli, "ENV_PROJECT", "p")
+
+    def say(*words, who=""):
+        monkeypatch.setattr(cli, "WHO", who)
+        cli.main(["say", *words])
+        return store.rows(store.pdir("p") / "chat.jsonl")[-1], capsys.readouterr().out
+    monkeypatch.setattr(cli, "WHO", "s")
+    cli.main(["ask", "Power off b02?", "--default", "wait", "--harm"])
+    row, out = say(mark + "how far is the run?")
+    assert row["from"] == "chat" and "send them again opening with: From the user:" in out and "coordinator answers" not in out
+    e = events_of("message")[-1]
+    assert e["sender"] == "chat" and not e["wake"] and "not the user's" in e["text"] and not events_of("user")
+    p["act"] = 0.9
+    assert "the coordinator answers" in say(mark + "b02 burns")[1] and events_of("message")[-1]["wake"]
+    say("@s " + mark + "use b03")
+    assert agent("s")["inbox"][-1]["from"] == "chat"
+    row, out = say("--ask", "1", mark + "I would wait")
+    assert row["from"] == "chat" and "still waits for the user" in out and daemon.open_asks("p")
+    cli.main(["stream", "tell", "s", mark + "use b04", "-p", "p"])
+    assert agent("s")["inbox"][-1]["from"] == "chat" and "use b04" in agent("s")["inbox"][-1]["text"]
+    row, out = say("From the user: how far is it?")
+    assert row["from"] == "user" and "Taken as" not in out and events_of("user")[-1]["wake"]
+    say("--ask", "1", "yes")
+    assert not daemon.open_asks("p")
+    # Agents' messages: one that answers only the chat side goes to it alone, even with "you"; one for the user goes on as before.
+    say("It is at step 2.", who="s")
+    asked, _ = say(mark + "which step is it at?")
+    p.update(hold=0.5)
+    row, out = say(f"On #{asked['id']}: your run is at step 3.", who="s")
+    assert row["held"] == "chat" and "answers them, not the user" in out and "which step" not in seen[-1][0]
+    p.update(answers=0.95)
+    assert not say(f"On #{asked['id']}: your run is at step 4.", who="s")[0].get("held")              # it answers the user too
+    p.update(hold=1.0, answers=0.2)
+    assert not say(f"On #{asked['id']}: outage on b02.", who="s")[0].get("held")
+    assert say("It is at step 5.", who="s")[0]["held"] is True and seen[-1][1] == ["answers"] and "which step" in seen[-1][0]
+    with monkeypatch.context() as m:           # the second question fails: the listener still gets it
+        m.setattr(screen, "jev", lambda key, state, qs, *_: 1 / 0 if list(qs) == ["answers"] else ({k: p.get(k, 0.1) for k in qs}, 0.00002))
+        assert say("It is at step 7.", who="s")[0]["held"] == "chat"
+    monkeypatch.setitem(screen.REST, "jev", 0.0)
+    ours, _ = say("and now?")
+    assert not say(f"On #{asked['id']} and #{ours['id']}: your run is at step 6.", who="s")[0].get("held")
+    monkeypatch.setattr(cli, "WHO", "")
+    cli.main(["listen", "p", "--once"])
+    out = capsys.readouterr().out
+    assert " s, to this chat, not for the user] On #" in out and "step 3" in out and "step 5" not in out and "which step" not in out
+    assert "Taken as" not in run_cli("stream", "new", "p", "chat", "goal").stdout and not store.agent_path("p", "chat").exists()
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 1.0})
+    assert "3 held back" in report.full("p")
+
+
 def test_a_progress_post_is_refused_on_jira_slack_and_github_and_a_wanted_one_never(home, monkeypatch, tmp_path, capsys):
     new_project(home)
     store.write_json(store.home() / "secrets.json", {"jev": "k-secret"})
@@ -2762,6 +2831,9 @@ def test_an_ask_settled_elsewhere_is_closed_with_a_reason_and_is_a_yes_only_in_t
     row = store.chat("p", "user", "say", "yes, but only f201")
     r = close("3", "--why", "answered in chat", "--chat", f"p/{row['id']}")
     assert r.returncode == 0 and '"yes, but only f201"' in r.stdout and "Do only what those words allow" in r.stdout
+    assert run_cli("ask", "Roll f202 now?", "--default", "yes", "--harm", who="s").returncode == 0
+    assert run_cli("asks", "p", "--close", "4", "--why", "https://x/6", who="").returncode == 0                      # the chat side, with no word of the user's
+    assert agent("s")["inbox"][-1]["from"] == "chat" and "closed by the chat side" in agent("s")["inbox"][-1]["text"]
     q = store.read_json(daemon.asks_path("p"))[2]
     assert q["status"] == "answered" and "yes, but only f201" in q["answer"]
     assert run_cli("say", "p", "--ask", "3", "no, stop").returncode == 0 and run_cli("say", "p", "--ask", "77", "no").returncode != 0

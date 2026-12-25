@@ -109,8 +109,7 @@ def lib() -> Path:
 
 def tool_path(ours: bool = True) -> str:
     """PATH for turns and checks: our shims first, no other install's bin (it may be deleted, or its shim call ours without end)."""
-    return os.pathsep.join([str(lib() / "bin")] * ours + [d for d in os.environ.get("PATH", "").split(os.pathsep)
-                                                       if d and not d.startswith(str(home() / "lib") + os.sep)])
+    return os.pathsep.join([str(lib() / "bin")] * ours + [d for d in os.environ.get("PATH", "").split(os.pathsep) if d and not d.startswith(str(home() / "lib") + os.sep)])
 
 
 LIMITS, COORD = {"tasks": 512, "memory": "8%"}, {"tasks": 4096, "memory": "40%", "slice": "coord"}   # a turn and all it starts: a runaway takes only itself
@@ -179,7 +178,7 @@ def event(name: str, kind: str, text: str, **extra) -> dict:
 
 
 def chat(name: str, sender: str, kind: str, text: str, **extra) -> dict:
-    """One line of the project's chat. sender is "user" or the agent's name."""
+    """One line of the project's chat. sender is "user", "chat" (the chat side's own words) or the agent's name."""
     return append(pdir(name) / "chat.jsonl", {"ts": now(), "from": sender, "kind": kind, "text": text, **extra})
 
 
@@ -197,5 +196,4 @@ def usd(x: float) -> str:
 
 def fmt_age(seconds: float) -> str:
     seconds = max(0, int(seconds))
-    return (f"{seconds}s" if seconds < 90 else f"{seconds // 60}m" if seconds < 5400 else f"{seconds / 3600:.1f}h" if seconds < 172800
-            else f"{seconds // 86400}d")
+    return (f"{seconds}s" if seconds < 90 else f"{seconds // 60}m" if seconds < 5400 else f"{seconds / 3600:.1f}h" if seconds < 172800 else f"{seconds // 86400}d")

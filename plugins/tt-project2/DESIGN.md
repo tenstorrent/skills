@@ -204,6 +204,16 @@ daemon look for them.
   fresh readers labelled it holds 92 to 94 of the 401 not wanted: the prompts must do the rest. The
   cut-offs are set on those same messages; at -0.15 one wanted message was held in two of three runs.
   The report lists the held ones.
+- The chat side's own words (user, 12-24: "NEVER impersonate a user"): `ttp2 say` stores a message with
+  its marks ("[Mac chat ...", "[Authored by AI]" at the end, "Relayer's decision") as from "chat", unless
+  a sign in it says it carries the user's words; in doubt it is the user's. Agents read it as advice, it
+  wakes them only if a judge says so, closes no ask and takes none of the user's money. An agent's message
+  that cites only such rows of the last day is held from hold 0.4 with answers under 0.9; any other held
+  one is asked once more against the chat's rows. If it answers them (0.5) the listener still gets it,
+  marked "to this chat, not for the user". Replay of sulphur and Quad, 12-23 08:00 to 12-25 08:00,
+  388 agent messages, two runs, all held ones read: held 17-19 before, 60-62 now (sulphur 8 -> 47-50, Quad
+  9-10 -> 12-13). Of those 18 stay out of sight (none that needed the user) and 41-45 go to the chat side. Of
+  738 messages stored as the user's in all projects 264 are the chat side's by this rule, none the user's own.
 - Posts: the same order for Jira, Slack and GitHub (user, 12-24). A new Jira comment or Slack
   message (hooks/ai_tag.py) and a new comment on an issue or pull request (`gh`) is refused from
   news 0.45: is it progress, a plan, interim numbers, or an addition that an edit of the agent's

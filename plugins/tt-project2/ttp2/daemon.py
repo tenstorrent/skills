@@ -119,8 +119,7 @@ def account_limit(r: dict, lim: dict | None) -> None:
         return store.write_json(p, lim | {"probe": 0})
     p.unlink(missing_ok=True) if r["ok"] else store.write_json(p, {"since": (lim or {}).get("since") or now, "probe": now + 900, "error": err, "kind": kind})
     if r["ok"]:
-        budget._announce(f"Claude turns on {host} run again since {store.clock()}; they waited from {store.clock(lim['since'])} "
-                         f"({store.fmt_age(now - lim['since'])}) for: {lim['error'][:200]}")
+        budget._announce(f"Claude turns on {host} run again since {store.clock()}; they waited from {store.clock(lim['since'])} ({store.fmt_age(now - lim['since'])}) for: {lim['error'][:200]}")
     elif not lim or lim.get("kind", "account limit") != kind:
         budget._announce((f"Claude's sign-in on {host} has ended, so Claude turns there are paused since {store.clock()}. Only you can fix it: in a "
                           f"terminal on {host} run `claude auth login`, open the link it prints and paste the code back. Turns then go on by themselves"
@@ -167,8 +166,7 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         _forks.update(n=_forks["n"] + 1, until=store.now() + min(15 * 2 ** _forks["n"], 600), since=_forks["since"] or store.now())
         if store.now() - _forks["since"] > 600 and name not in _forks["told"]:      # a short one mends itself: only the coordinator hears of it
             _forks["told"].add(name)
-            store.chat(name, "ttp2", "notice", f"No turn could start for 10 min: {e.strerror}. "
-                       f"`ps -u $USER` on {store.host()} shows what holds the processes. Retried; told here when it works.")
+            store.chat(name, "ttp2", "notice", f"No turn could start for 10 min: {e.strerror}. `ps -u $USER` on {store.host()} shows what holds the processes. Retried; told here when it works.")
         return
     if _forks["n"]:
         again = f"Turns start again; for {(store.now() - _forks['since']) / 60:.0f} min they could not fork."
@@ -255,8 +253,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     gone(meta), _procs.pop(tid, None)                        # leaves no zombie behind
     text = lambda ext: (d / f"{tid}.{ext}").read_text(errors="replace") if (d / f"{tid}.{ext}").exists() else ""  # noqa: E731
     r = engine.parse(meta["engine"], text("out"), text("err"), code)
-    secs = (max([_down.pop(tid)] + [p.stat().st_mtime for x in ("out", "err", "exit") if (p := d / f"{tid}.{x}").exists()])
-            if tid in _down else store.now()) - meta["started"]
+    secs = (max([_down.pop(tid)] + [p.stat().st_mtime for x in ("out", "err", "exit") if (p := d / f"{tid}.{x}").exists()]) if tid in _down else store.now()) - meta["started"]
     est, ran = False, ""
     if forced_error:
         r.update(ok=False, error=forced_error, account="")
@@ -285,8 +282,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     store.write_json(d / f"{tid}.json", meta)
     for ext in ("prompt", "exit", "stop") + (("out", "err") if r["ok"] else ()):
         (d / f"{tid}.{ext}").unlink(missing_ok=True)
-    log(f"{name}/{who}: turn {tid} {'ok' if r['ok'] else 'stopped' if by_hand else 'FAILED'} in {secs / 60:.1f} min, "
-        f"${r['usd']:.2f}" + ("" if r["ok"] else f": {r['error'][:200]}"))
+    log(f"{name}/{who}: turn {tid} {'ok' if r['ok'] else 'stopped' if by_hand else 'FAILED'} in {secs / 60:.1f} min, ${r['usd']:.2f}" + ("" if r["ok"] else f": {r['error'][:200]}"))
     with store.agent(name, who) as a:
         stopped = a["status"] == "stopped"
         a.update(turn=None, last_end=store.now(), usd=round(a.get("usd", 0) + r["usd"], 4), turns=a.get("turns", 0) + 1, bill=bill)
@@ -345,17 +341,14 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
             n = a["dangling"] = a.get("dangling", 0) + 1
             if n >= 3:
                 a.update(status="blocked", dangling=0)
-                store.event(name, "stream_spinning", f"{who} ended 3 turns in a row waiting ({why}) with nothing set "
-                            "to wake it. Tell it what to wait on, or what to do instead.", who=who)
+                store.event(name, "stream_spinning", f"{who} ended 3 turns in a row waiting ({why}) with nothing set to wake it. Tell it what to wait on, or what to do instead.", who=who)
             else:
                 mins = setting(cfg, "dangling_wait_min") * 2 ** (n - 1)
-                a["wait"] = {"cmd": None, "every": 60, "next": 0, "deadline": store.now() + mins * 60, "note":
-                             "you ended a turn waiting with nothing set to wake you (ttp2 wait); check and go on"}
+                a["wait"] = {"cmd": None, "every": 60, "next": 0, "deadline": store.now() + mins * 60, "note": "you ended a turn waiting with nothing set to wake you (ttp2 wait); check and go on"}
         n, hours = a["same_state"] + 1, (store.now() - a["same_since"]) / 3600  # alarm once per wait: stood 8 h, or 4 wakes in 1 h
         if (hours >= 8 or len(a["same_at"]) == 4 and store.now() - a["same_at"][0] < 3600) and a.get("spun") != a["same_since"]:
             a["spun"] = a["same_since"]
-            store.event(name, "stream_spinning", f"{who} has reported the same wait {n} turns in a row over {hours:.1f} h: {why}\n"
-                        f"Check that the thing it waits for can still happen.", who=who)
+            store.event(name, "stream_spinning", f"{who} has reported the same wait {n} turns in a row over {hours:.1f} h: {why}\nCheck that the thing it waits for can still happen.", who=who)
     elif state in ("done", "blocked"):
         a.update(status=state, **({"wait": None} if state == "done" else {}))
         unread = "".join(f"\nCame too late for it, from {m['from']}: {m['text']}" for m in a["inbox"] if state == "done" and m.get("quiet") and m["from"] != "ttp2")
@@ -405,19 +398,15 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
             a["inbox"] = [m for m in a["inbox"] if not m.get("moved")]
         a.update(session=str(uuid.uuid4()), started=False)
         if not (a["inbox"] and a["inbox"][0].get("handoff")):
-            a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "handoff": True, "text": "Your earlier session could not be resumed, so "
-                                  f"this is a new one. Your goal: {a.get('goal', '')}\nRead CHARTER.md and your last reports (ttp2 stream log {who}) "
-                                  "first." + (f"\nYour last report:\n{a.get('last_result', '')[-1500:]}" if a.get("last_result") else "")})
+            a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "handoff": True, "text": f"Your earlier session could not be resumed, so this is a new one. Your goal: {a.get('goal', '')}\nRead "
+                                  f"CHARTER.md and your last reports (ttp2 stream log {who}) first." + (f"\nYour last report:\n{a.get('last_result', '')[-1500:]}" if a.get("last_result") else "")})
     if n == 3 and a["role"] == "coordinator":
-        store.chat(name, "ttp2", "notice", f"The coordinator's turn failed 3 times in a row: {r['error'][:300]}\n"
-                   "It keeps retrying every 30 minutes. `ttp2 status` shows more.")
+        store.chat(name, "ttp2", "notice", f"The coordinator's turn failed 3 times in a row: {r['error'][:300]}\nIt keeps retrying every 30 minutes. `ttp2 status` shows more.")
     elif n == 3:
-        store.event(name, "stream_failed", f"{who}'s turn failed 3 times in a row: {r['error'][:400]}\n"
-                    "It retries a few more times. Fix the cause, or stop it and start a new stream.", who=who)
+        store.event(name, "stream_failed", f"{who}'s turn failed 3 times in a row: {r['error'][:400]}\nIt retries a few more times. Fix the cause, or stop it and start a new stream.", who=who)
     elif n >= 6 and a["role"] != "coordinator":
         a.update(status="blocked", not_before=store.now() + 86400)
-        store.event(name, "stream_failed", f"{who} failed {n} turns in a row and is held for a day: "
-                    f"{r['error'][:300]}\n`ttp2 stream tell {who} \"...\"` retries it now.", who=who)
+        store.event(name, "stream_failed", f"{who} failed {n} turns in a row and is held for a day: {r['error'][:300]}\n`ttp2 stream tell {who} \"...\"` retries it now.", who=who)
 
 
 def asks_path(name: str):
@@ -446,9 +435,8 @@ def busy(name: str, who: str) -> str:
     m = store.read_json(turn_dir(name) / f"{a['turn']}.json") if a.get("turn") and a.get("role") == "stream" else None
     if not m or m.get("status") != "running":
         return ""
-    return (f"{who} is in a turn since {store.clock(m['started'])} ({store.fmt_age(store.now() - m['started'])}) and "
-            f"reads messages when it ends. To deliver now: `ttp2 stream -p {name} stop {who} && ttp2 stream -p {name} resume {who}` (kills "
-            "what the turn runs in its foreground; the session is kept and the stopped turn's messages are read again).")
+    return (f"{who} is in a turn since {store.clock(m['started'])} ({store.fmt_age(store.now() - m['started'])}) and reads messages when it ends. To deliver now: `ttp2 stream -p {name} stop {who} && "
+            f"ttp2 stream -p {name} resume {who}` (kills what the turn runs in its foreground; the session is kept and the stopped turn's messages are read again).")
 
 
 def close_ask(name: str, ask_id: int, status: str, answer: str) -> dict | None:
@@ -668,8 +656,7 @@ def daily(name: str, cfg: dict) -> None:
     store.write_json(state_p, st | {"daily": day})
     if "daily" not in st:
         return
-    text = ("Daily self-review is due. Follow prompts/daily.md in the tt-project2 folder: "
-            f"{store.lib() / 'prompts' / 'daily.md'}\n\n{report.full(name, days=1)}\n\n{report.full(name, days=7)}")
+    text = (f"Daily self-review is due. Follow prompts/daily.md in the tt-project2 folder: {store.lib() / 'prompts' / 'daily.md'}\n\n{report.full(name, days=1)}\n\n{report.full(name, days=7)}")
     if cfg.get("self"):       # the project that owns the harness's own source also reviews the harness
         others = [n for n in store.local() if n != name]
         notes = [f"{n}: {line}" for n in others if (f := store.pdir(n) / "review.md").exists() and f.stat().st_mtime > store.now() - 86400
@@ -718,8 +705,7 @@ def step(name: str) -> None:
                 with store.agent(name, who) as b:
                     b.update(status="idle", turn=None)
                 if a["role"] != "coordinator":
-                    store.event(name, "stream_idle", f"{who}'s last turn ended while the daemon was down, so its end "
-                                f"was not processed. Check its last report: ttp2 stream log {who}", who=who)
+                    store.event(name, "stream_idle", f"{who}'s last turn ended while the daemon was down, so its end was not processed. Check its last report: ttp2 stream log {who}", who=who)
             continue
         (keep_warm if (name, who, "warm") in _jobs else         # a no-op runs: a turn waits the few seconds it takes
          coordinator_turn if a["role"] == "coordinator" else stream_turn)(name, cfg, a)
