@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """PreToolUse hook: no agent writes as the user (user #151). Text that leaves under the user's name through a connector (Slack, Jira,
 Confluence, mail, calendar, documents) or a shell command (gh, curl) ends with "[Authored by AI]", drafts too, or the call is refused with
-the reason. It never rewrites a call: a hook that does so would also have to approve it. Agents' own `gh` adds the mark (ttp2/ghshim.py)."""
-import json, os, re, sys
+the reason. An agent's new Jira comment or Slack message that is only progress is refused too (screen.news, user 12-24). It never rewrites
+a call: a hook that does so would also have to approve it. Agents' own `gh` adds the mark and asks the same (ttp2/ghshim.py)."""
+import html, json, os, re, sys
 
 MARK = "[Authored by AI]"
 PR_MARK = "Generated with [Claude Code]"        # on a pull request's description, which carries only that line (user 12-24)
@@ -83,13 +84,29 @@ def shell(cmd, cwd):
     return True
 
 
+def news(tool, args):
+    """Why an agent's new Jira comment or Slack message is refused (screen.news), or None. An edit goes through, and all does when the check fails."""
+    who, name, jira = os.environ.get("TTP2_WHO"), os.environ.get("TTP2_PROJECT"), tool.endswith("__addOrEditJiraIssueComment")
+    if not (who and name) or args.get("commentId") or not (jira or tool.endswith(("__slack_send_message", "__slack_schedule_message"))):
+        return None
+    text = "\n".join(texts(args, TEXT))
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+        from ttp2 import screen
+        return screen.news(name, who, str(args.get("issueIdOrKey") or args.get("channel_id")).rsplit("/")[-1],
+                           html.unescape(re.sub(r"</?[a-zA-Z][^<>]*>", " ", text)) if jira else text, bool(args.get("thread_ts")))
+    except Exception:
+        return None
+
+
 def main():
     d = json.load(sys.stdin)
     tool, args = str(d.get("tool_name") or ""), d.get("tool_input")
     if not isinstance(args, dict):
         return
-    if connector(tool, args) if tool.startswith("mcp__") else tool == "Bash" and shell(str(args.get("command") or ""), d.get("cwd") or "."):
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": WHY}}))
+    why = WHY if (connector(tool, args) if tool.startswith("mcp__") else tool == "Bash" and shell(str(args.get("command") or ""), d.get("cwd") or ".")) else news(tool, args)
+    if why:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}))
 
 
 if __name__ == "__main__":

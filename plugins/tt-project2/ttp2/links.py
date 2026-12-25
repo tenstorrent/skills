@@ -87,9 +87,8 @@ def for_chat(cfg: dict, *texts: str, who: str = "") -> list[str]:
     sent, key = store.home() / "links-refused.json", hashlib.sha1("".join(texts).encode()).hexdigest()
     if (bare := unlinked("\n".join(t for t, _, _ in out))) and (store.read_json(sent, {}) or {}).get(who) != key:
         store.write_json(sent, {**(store.read_json(sent, {}) or {}), who: key})
-        raise SystemExit(f"ttp2: not sent: these name something with no link: {' | '.join(bare)}. Every table, report, log, result, PR, "
-                         "ticket, commit, file, page or thread you name gets its link on every mention (a file on this host: its absolute path). "
-                         "If one truly has none, send the same text again and it goes.")
+        raise SystemExit(f"ttp2: not sent: these name something with no link: {' | '.join(bare)}. Every table, report, log, result, PR, ticket, commit, file, page or thread you name gets its link on "
+                         "every mention (a file on this host: its absolute path). If one truly has none, send the same text again and it goes.")
     return [t for t, _, _ in out]
 
 

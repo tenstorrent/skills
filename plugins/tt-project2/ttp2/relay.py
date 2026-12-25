@@ -153,8 +153,7 @@ def serve_one(host: str, req: dict, gh: str) -> dict:
             try:
                 f = git("fetch", "-q", "--no-tags", f"{host}:{path}", f"+{branch}:refs/heads/{branch}")
             except subprocess.TimeoutExpired:
-                return {"code": 75, "err": f"ttp2 relay: copying {branch} from {host} did not finish in 600 s. What "
-                                           "was copied is kept, so a retry goes on from there: run ttp2 push again.\n"}
+                return {"code": 75, "err": f"ttp2 relay: copying {branch} from {host} did not finish in 600 s. What was copied is kept, so a retry goes on from there: run ttp2 push again.\n"}
             if f.returncode != 0:
                 return {"code": f.returncode, "err": f"fetch from {host} failed: {f.stderr[-500:]}"}
             p = git("push", *force, url, f"refs/heads/{branch}:refs/heads/{branch}")

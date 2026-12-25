@@ -105,13 +105,11 @@ def _judge(cfg: dict, r: dict, same_set: list[dict]) -> tuple[bool, str]:
     if origin in ("", "none", "public"):
         ref = r.get("reference_pass")
         if ref is None or ref < cfg["reference_min"]:
-            return False, ("no origin model and no reference pass rate: show that the reference solutions pass "
-                           f"at least {cfg['reference_min']:.0%} of the cases (--reference-pass)")
+            return False, (f"no origin model and no reference pass rate: show that the reference solutions pass at least {cfg['reference_min']:.0%} of the cases (--reference-pass)")
         return True, f"reference solutions pass {ref:.0%}"
     o = next((x for x in same_set if f"{x['engine']}:{x['model']}" == origin), None)
     if o is None:
         return False, f"the origin model {origin} is not measured on this set yet; run it first"
     if o["pass"] / o["n"] < cfg["origin_min"]:
-        return False, (f"the origin model {origin} passes only {o['pass']}/{o['n']} of cases taken from its own work: "
-                       "the cases or the grader are broken. Fix them before comparing models")
+        return False, (f"the origin model {origin} passes only {o['pass']}/{o['n']} of cases taken from its own work: the cases or the grader are broken. Fix them before comparing models")
     return True, f"origin model {origin} passes {o['pass']}/{o['n']}"

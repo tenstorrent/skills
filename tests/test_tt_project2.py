@@ -5,6 +5,8 @@ import collections
 import contextlib
 import errno
 import http.server
+import importlib.util
+import io
 import json
 import os
 import pwd
@@ -1407,7 +1409,6 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     got = report.full("p")
     assert "Judge calls on messages (p): 10, 5 held for the next turn, 5 woke the receiver, 1 of them because every judge failed" in got
     assert "  - held, spot-check: [" in got and "to coordinator] results are in, a third time" in got
-    assert "- Hosted share of stream turns (p): 1 of 2; on paid models: w 1." in got
     assert "- Coordinator turns (p): 1 read by the judge, 1 did nothing (" in got
     assert "; of 1 with a record of their ttp2 commands, the judge's reading agrees on 1 (did nothing = ran only reads and waits)." in got  # its calls before the turn are not the turn's
     store.write_json(route.path(), {"tt": {"default": "a", "models": {"a": {}, "b": {}}, "reserved": ["a"]}})
@@ -2663,7 +2664,73 @@ def test_news_that_needs_nobody_is_kept_from_the_chat_and_wanted_messages_never(
     out = capsys.readouterr().out
     assert "Ask #1" in out and "step 9" in out and "step 4" not in out
     budget.record({"project": "p", "who": "s", "kind": "work", "usd": 1.0})
-    assert "7 kept from the user. Was one of these wanted?" in report.full("p") and "  - #1 s: The run has started" in report.full("p")
+    assert "7 held back. Was one of these wanted?" in report.full("p") and "  - #1 s: The run has started" in report.full("p")
+
+
+def test_a_progress_post_is_refused_on_jira_slack_and_github_and_a_wanted_one_never(home, monkeypatch, tmp_path, capsys):
+    new_project(home)
+    store.write_json(store.home() / "secrets.json", {"jev": "k-secret"})
+    seen, p, m = [], {"news": 0.45}, "\n\n[Authored by AI]"
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: (seen.append(state) or p, 0.00002))
+    monkeypatch.setenv("TTP2_WHO", "s")
+    monkeypatch.setenv("TTP2_PROJECT", "p")
+    spec = importlib.util.spec_from_file_location("ai_tag", LIB / "hooks" / "ai_tag.py")
+    spec.loader.exec_module(hook := importlib.util.module_from_spec(spec))
+    J, S = "mcp__claude_ai_Atlassian_MCP__addOrEditJiraIssueComment", "mcp__claude_ai_Slack__slack_send_message"
+
+    def call(tool, **args):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"tool_name": tool, "tool_input": args})))
+        hook.main()
+        return (out := capsys.readouterr().out) and json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def gh(*argv):
+        monkeypatch.setattr(sys, "argv", ["gh", *argv])
+        monkeypatch.setattr(ghshim.hold, "exe", lambda _: "/bin/gh")
+        monkeypatch.setattr(ghshim.relay, "logged_in", lambda _: True)
+        monkeypatch.setattr(ghshim.os, "execv", lambda *_: sys.exit(0))      # the real gh takes over
+        with pytest.raises(SystemExit) as e:
+            ghshim.main()
+        return e.value.code
+    news = "The run has started; its key is k-secret."
+    assert "Keep it for the final verdict" in call(J, issueIdOrKey="K-1", commentBody=f"<p>{news}</p>{m}") and "k-secret" not in seen[-1] and "<p>" not in seen[-1]
+    assert "Not posted" in call(S, channel_id="C1", message=news + m) and "Not posted" in gh("pr", "comment", "4", "-R", "o/r", "--body", news)
+    assert "Not posted" in gh("api", "repos/o/r/issues/4/comments", "-f", f"body={news}")
+    monkeypatch.setattr(ghshim.links, "git", lambda _, *a: subprocess.CompletedProcess(a, 0, "git@github.com:o/r.git" if a[0] == "remote" else "br"))
+    assert "Not posted" in gh("issue", "comment", "https://github.com/x/y/issues/4", "-b", news)
+    assert "Not posted" in gh("pr", "comment", "4", "-b", f"{news} See https://github.com/x/y/pull/9")          # a link in the text is not where it goes
+    held = store.rows(store.pdir("p") / "posts.jsonl")
+    assert [r["where"] for r in held] == ["K-1", "C1", "o/r#4", "o/r#4", "x/y#4", "o/r#4"] and all(r["held"] and "k-secret" not in r["text"] for r in held)
+    budget.record({"project": "p", "who": "s", "kind": "work", "usd": 1.0})
+    assert "Agents' posts on Jira, Slack and GitHub (p): 6, 6 held back." in report.full("p")
+    assert "[Authored by AI]" in call(J, issueIdOrKey="K-1", commentBody=news) and len(seen) == 6             # no mark: that is the reason given
+    # never even judged: an edit, a review or a reply in one, a new ticket or pull request, a read, words to a person
+    assert not call(J, issueIdOrKey="K-1", commentId="7", commentBody=news + m)
+    assert not call("mcp__claude_ai_Atlassian_MCP__createJiraIssue", summary="t", description=news + m)
+    for argv in (["pr", "comment", "4", "--edit-last", "-b", news], ["pr", "review", "4", "--comment", "-b", news], ["pr", "create", "-t", "t", "-b", news],
+                 ["issue", "create", "-t", "t", "-b", news], ["api", "repos/o/r/pulls/4/comments/9/replies", "-f", f"body={news}"],
+                 ["api", "repos/o/r/issues/comments/9", "-X", "PATCH", "-f", f"body={news}"], ["api", "repos/o/r/issues/4/comments"], ["pr", "view", "4"]):
+        assert not gh(*argv), argv
+    for text in ("@ann the run has started.", "Your run has started.", "Is it the fan?", "Please look at b02.", "Outage on b02."):
+        assert not call(S, channel_id="C1", message=text + m), text
+    assert not call(S, channel_id="C2", thread_ts="1.2", message="Yes, b02 runs firmware 19.4." + m)      # an answer in a thread
+    assert len(seen) == 6
+    p["news"] = 0.44
+    assert not call(J, issueIdOrKey="K-2", commentBody="Verdict: the fan is broken." + m)
+    p["news"] = 0.9
+    assert "Edit your earlier post there by its id" in call(J, issueIdOrKey="https://x.atlassian.net/browse/K-2", commentBody="One more number: 41." + m)
+    assert "Keep it" in call(S, channel_id="C2", thread_ts="1.2", message="One more number: 41." + m) and "firmware 19.4" in seen[-1]     # Slack has no edit
+    assert call(J, issueIdOrKey="K-2", commentBody="One more number: 41.5." + m)
+    assert "Verdict: the fan" in seen[-1].split("THE NEW POST")[0]                                         # judged next to the earlier post there
+    assert "Not posted" in call(J, issueIdOrKey="K-2", commentBody="One more number: 42." + m)
+    assert "number: 41" not in seen[-1]                                                                    # a refused one was never posted
+    assert not call(J, issueIdOrKey="K-2", commentBody="Verdict: the fan is broken." + m)                  # sent again, as after a failed call
+    monkeypatch.setattr(screen, "jev", lambda *_: 1 / 0)                                                   # no judge: it goes through
+    assert not call(S, channel_id="C1", message=news + m) and not gh("pr", "comment", "4", "-R", "o/r", "--body", news)
+    monkeypatch.setattr(screen, "news", lambda *_: 1 / 0)
+    assert not call(S, channel_id="C1", message=news + m) and not gh("pr", "comment", "4", "-R", "o/r", "--body", news)
+    monkeypatch.setattr(screen, "news", lambda *_: "refused")
+    monkeypatch.delenv("TTP2_WHO")                                                                         # the user's own session is not checked
+    assert not call(S, channel_id="C1", message=news + m) and not gh("pr", "comment", "4", "-R", "o/r", "--body", news)
 
 
 def test_an_ask_settled_elsewhere_is_closed_with_a_reason_and_is_a_yes_only_in_the_users_words(home):

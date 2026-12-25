@@ -91,12 +91,10 @@ def full(name: str | None, days: float = 1) -> str:
     table("By model", by(model))
     cold, failed = [r for r in led if r.get("cold")], [r for r in led if not r.get("ok") and not r.get("stopped")]
     tok = {k: sum(r.get(k) or 0 for r in led) for k in ("in", "out", "cache_read", "cache_write")}
-    out.append(f"- Tokens: output {tok['out'] / 1e6:.2f}M, context re-read from cache {tok['cache_read'] / 1e6:.1f}M, "
-               f"context written to cache {tok['cache_write'] / 1e6:.2f}M, uncached input {tok['in'] / 1e6:.2f}M. "
-               f"A token costs most when it is first written to the cache; re-reads grow with context size times tool calls.")
-    out.append(f"- Cold starts (a session resumed more than an hour after its last model call: its cache has run out, so the whole context is "
-               f"written again): {len(cold)} of {len(led)} turns, {sum(r.get('cache_write') or 0 for r in cold) / 1e6:.2f}M tokens "
-               f"written to cache in them. Failed turns: {len(failed)}, {store.usd(sum(r.get('usd') or 0 for r in failed))}.")
+    out.append(f"- Tokens: output {tok['out'] / 1e6:.2f}M, context re-read from cache {tok['cache_read'] / 1e6:.1f}M, context written to cache {tok['cache_write'] / 1e6:.2f}M, uncached input "
+               f"{tok['in'] / 1e6:.2f}M. A token costs most when it is first written to the cache; re-reads grow with context size times tool calls.")
+    out.append(f"- Cold starts (a session resumed more than an hour after its last model call: its cache has run out, so the whole context is written again): {len(cold)} of {len(led)} turns, "
+               f"{sum(r.get('cache_write') or 0 for r in cold) / 1e6:.2f}M tokens written to cache in them. Failed turns: {len(failed)}, {store.usd(sum(r.get('usd') or 0 for r in failed))}.")
     if noops:
         out.append(f"- Kept warm (a no-op after 55 idle minutes reads the context, so the cache lasts; no turn, not in the figures by agent, kind and "
                    f"model): {len(noops)} no-ops, {store.usd(sum(r['usd'] for r in noops))}, {sum(r['cache_read'] for r in noops) / 1e6:.2f}M tokens read, "
@@ -127,17 +125,16 @@ def full(name: str | None, days: float = 1) -> str:
     for n in names:
         ops = collections.Counter(r["op"] + "/user" * (r.get("who") == "user") for r in store.rows(store.pdir(n) / "items.jsonl") if r["ts"] >= since)
         if ops["done"] + ops["done/user"]:
-            out.append(f"- Accuracy ({n}): {ops['done'] + ops['done/user']} marked done, {ops['reopen'] + ops['reopen/user']} reopened, "
-                       f"{ops['reopen/user']} of them by the user.")
+            out.append(f"- Accuracy ({n}): {ops['done'] + ops['done/user']} marked done, {ops['reopen'] + ops['reopen/user']} reopened, {ops['reopen/user']} of them by the user.")
         js = [r for r in store.rows(store.pdir(n) / "screen.jsonl") if r["ts"] >= since]
         if sc := [r for r in js if r.get("use", "message") == "message"]:
-            out.append(f"- Judge calls on messages ({n}): {len(sc)}, {sum(not r['wake'] for r in sc)} held for the next turn, "
-                       f"{sum(r['wake'] for r in sc)} woke the receiver, {sum(bool(r.get('failed')) for r in sc)} of them because every judge "
-                       f"failed, ${sum(r['usd'] for r in sc):.4f}, median {statistics.median(r['secs'] for r in sc):.1f} s.")
+            out.append(f"- Judge calls on messages ({n}): {len(sc)}, {sum(not r['wake'] for r in sc)} held for the next turn, {sum(r['wake'] for r in sc)} woke the receiver, "
+                       f"{sum(bool(r.get('failed')) for r in sc)} of them because every judge failed, ${sum(r['usd'] for r in sc):.4f}, median {statistics.median(r['secs'] for r in sc):.1f} s.")
             out += [f"  - held, spot-check: [{store.clock(r['ts'])} to {r['to']}] {' '.join(r['text'].split())[:200]}" for r in sc if r.get("text")][-5:]
-        if said := [r for r in store.rows(store.pdir(n) / "chat.jsonl") if r["ts"] >= since and r["from"] not in ("user", "ttp2")]:
-            out.append(f"- Agents' chat messages ({n}): {len(said)}, {sum(r.get('held', False) for r in said)} kept from the user. Was one of these wanted?")
-            out += [f"  - #{r['id']} {r['from']}: {' '.join(r['text'].split())[:200]}" for r in said if r.get("held")][-8:]
+        for file, what in (("chat", "chat messages"), ("posts", "posts on Jira, Slack and GitHub")):
+            if said := [r for r in store.rows(store.pdir(n) / f"{file}.jsonl") if r["ts"] >= since and r["from"] not in ("user", "ttp2")]:
+                out.append(f"- Agents' {what} ({n}): {len(said)}, {sum(r.get('held', False) for r in said)} held back. Was one of these wanted?")
+                out += [f"  - #{r['id']} {r['from']}: {' '.join(r['text'].split())[:200]}" for r in said if r.get("held")][-8:]
         if wj := [r for r in js if r.get("use") == "wait"]:
             said = collections.Counter(r["verdict"] for r in wj)
             out.append(f"- Judge calls on waits ({n}): {len(wj)}: {said['met']} said it had happened, {said['broken']} that it broke, "
@@ -153,12 +150,7 @@ def full(name: str | None, days: float = 1) -> str:
                               and not c.endswith((" ls", " log", " show"))]           # reads and waits are not acts
             agree = sum((r["p"].get("acted", 1) < 0.3) == (not acts(r)) for r in rn)
             out.append(f"- Coordinator turns ({n}): {len(ct)} read by the judge, {len(idle)} did nothing ({store.usd(sum(r['turn_usd'] for r in idle))})"
-                       + (f"; of {len(rn)} with a record of their ttp2 commands, the judge's reading agrees on {agree} "
-                          "(did nothing = ran only reads and waits)" if rn else "") + ".")
-        if st := [r for r in led if r.get("project") == n and r.get("role") == "stream"]:
-            paid = collections.Counter(r["who"] for r in st if r.get("engine") != "tt")
-            out.append(f"- Hosted share of stream turns ({n}): {len(st) - sum(paid.values())} of {len(st)}"
-                       + ("; on paid models: " + ", ".join(f"{w} {k}" for w, k in paid.most_common(8)) if paid else "") + ".")
+                       + (f"; of {len(rn)} with a record of their ttp2 commands, the judge's reading agrees on {agree} (did nothing = ran only reads and waits)" if rn else "") + ".")
         if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if max(q["ts"], q.get("closed") or 0) >= since]:
             out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, {sum(q['status'] == 'open' for q in asks)} open"
                        + "".join(f"; #{q['id']} closed with no answer from the user: {q['answer']}" for q in asks if q["status"] == "superseded") + ".")

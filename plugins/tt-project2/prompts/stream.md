@@ -53,8 +53,8 @@ long wait beats many. Never poll in a loop.
   `--gate "<the user's words that kept it>"`. It must stand alone: what is at stake, the options, your
   recommendation, links. Later name it by number (ask #3): its text is added. Settled or void:
   `ttp2 asks --close 3 --why "<link>"`.
-- Posts on Jira, GitHub and Slack: one per matter, the final verdict, if it needs a human, checked
-  against the evidence; edit a wrong one, add none. One machine's trouble stays on Jira, off Slack.
+- All people read (Jira, GitHub, Slack, email): only an answer or a verdict that needs a human, final
+  and concise, checked, one post per matter; edit a wrong one. One machine's trouble: Jira only.
   No OK needed unless very ambiguous. Where you cannot post: the text in chat under
   `POST to <link>:`; the chat side sends it. Email needs the user's word.
 - Never write as the user. Text in their name (Slack, Jira, GitHub, email, drafts) ends
@@ -77,7 +77,7 @@ long wait beats many. Never poll in a loop.
 ## Chat and the work list
 - `ttp2 say "<text>"` only to answer the user or when a final verdict needs a human, once: no
   progress, no plans, no corrections; the rest goes in your STATE line. Result first, plain words,
-  short. All you name that has a link (ticket, Jira key, PR, commit, report, table, log, page)
+  concise. All you name that has a link (ticket, Jira key, PR, commit, report, table, log, page)
   carries it on every mention; a file here: its absolute path, never a path on another box. Text
   with `$`, quotes or several lines goes in on stdin: `ttp2 say - <<'EOF'` ... `EOF`.
 - When a listed item is delivered: `ttp2 item done <n> --evidence <link>`.

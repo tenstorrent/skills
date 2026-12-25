@@ -204,16 +204,12 @@ def allow(kind: str, now: float | None = None, engine: str = "", project: str = 
             return False, f"{kind} share: {kind} work has used its {share:.0%} of today's cap (${k_used:.0f})", 0.0
         left = min(left, share * limit - k_used)
     if project and kind != "user" and all_in >= (cfg["work_stop"] - LAST_STRETCH) * limit:
-        free = unused(start, far, cfg, limit)       # only in the last stretch: a project past its budget gives way to those under theirs
+        free = {q: max(0, b * limit - spent(start, project=q) - sum(f.get("projects", {}).get(q, 0) for f in far))      # what each has left of its budget today:
+                for q, b in cfg["projects"].items()}       # only in the last stretch, a project past its budget gives way to those under theirs
         held = sum(v for q, v in free.items() if v < cfg["projects"][q] * limit)        # that are at work today
         if not free.get(project) and (left := left - held) <= 0.05:
             return False, f"last stretch: projects under their budget go first (${held:.0f} of theirs unused)", 0.0
     return True, "", left
-
-
-def unused(start: float, far, cfg: dict, limit: float) -> dict:
-    """What each project with a budget has not yet spent of it today, on every machine."""
-    return {q: max(0, b * limit - spent(start, project=q) - sum(f.get("projects", {}).get(q, 0) for f in far)) for q, b in cfg["projects"].items()}
 
 
 def over(project: str, now: float | None = None) -> str:
@@ -244,8 +240,7 @@ def _announce(text: str, user: bool = True) -> None:       # else for each coord
 def _edit(change) -> str:
     """Refuse agents, change the settings file under its lock, tell every coordinator."""
     if os.environ.get("TTP2_WHO"):
-        raise SystemExit("ttp2: the spend cap is the user's to change, not an agent's. "
-                         "If work is about to hit it, cut the least valuable work; if that is not enough, tell the user the numbers once.")
+        raise SystemExit("ttp2: the spend cap is the user's to change, not an agent's. If work is about to hit it, cut the least valuable work; if that is not enough, tell the user the numbers once.")
     with store.edited(path(), {}) as cfg:
         msg = change(cfg)
     _announce(msg, user=False)
@@ -257,9 +252,8 @@ def set_share(project: str, share: str) -> str:
         if share != "off" and not 0 < _num(share, 0) <= 1:
             raise SystemExit("ttp2: a share is a fraction of the day's cap above 0 and at most 1, or off")
         cfg["projects"] = {**{k: v for k, v in (cfg.get("projects") or {}).items() if k != project}, **({project: float(share)} if share != "off" else {})}
-        return (f"Project {project} has no budget now." if share == "off" else f"Project {project}'s budget: {float(share):.0%} of the day's cap. "
-                f"A yardstick, not a stop: past it, the coordinator hears so once a day, and in the last {LAST_STRETCH:.0%} of the day's money "
-                "projects under their budget go first.")
+        return (f"Project {project} has no budget now." if share == "off" else f"Project {project}'s budget: {float(share):.0%} of the day's cap. A yardstick, not a stop: past it, the coordinator "
+                f"hears so once a day, and in the last {LAST_STRETCH:.0%} of the day's money projects under their budget go first.")
     return _edit(change)
 
 

@@ -3,7 +3,7 @@
 """ttp2: the command line for the user's chat and for the agents (inside a turn, project and caller come from the environment)."""
 from __future__ import annotations
 
-import argparse, contextlib, fcntl, getpass, os, plistlib, pwd, re, shlex, shutil, subprocess, sys, time
+import argparse, contextlib, fcntl, getpass, os, plistlib, pwd, re, shlex, shutil, subprocess, sys, time, uuid
 
 from . import budget, daemon, engine, ghshim, hold, links, relay, report, route, screen, store
 
@@ -56,7 +56,7 @@ def cmd_new(a):
     (d / "CHARTER.md").write_text((store.LIB / "prompts" / "CHARTER.template.md").read_text().replace("{name}", name).replace(
         "{goal}", a.goal or "(the user has not said yet: ask in chat)"))
     store.write_json(store.agent_path(name, "coordinator"), {
-        "name": "coordinator", "role": "coordinator", **route.load()["roles"]["coordinator"], "cwd": root, "session": engine.new_session(),
+        "name": "coordinator", "role": "coordinator", **route.load()["roles"]["coordinator"], "cwd": root, "session": str(uuid.uuid4()),
         "started": False, "status": "idle", "inbox": [], "cursor": 0, "created": store.now(), "turns": 0, "usd": 0})
     if a.goal:
         store.chat(name, WHO or "user", "say", a.goal)
@@ -189,8 +189,7 @@ def cmd_ask(a):
     text, default = text_arg(a.words), a.default
     if not (a.harm or a.gate):       # the user decides only what could hurt people, or what they kept for themselves
         if WHO == "coordinator":
-            die("not asked: nothing here can hurt people and the user set no gate on it (--gate \"<their words>\"), so decide yourself "
-                "and act; the user hears the outcome if it needs them")
+            die("not asked: nothing here can hurt people and the user set no gate on it (--gate \"<their words>\"), so decide yourself and act; the user hears the outcome if it needs them")
         daemon.deliver(name, "coordinator", f"{WHO} asks you to decide (the user decides only what could hurt people, or what they gated): "
                        f"{text}\nIts recommendation: {default}\nDecide and tell it: ttp2 stream tell {WHO} \"...\"", sender=WHO)
         print("sent to the coordinator to decide; go on with other work, its answer comes as a message")
@@ -201,8 +200,7 @@ def cmd_ask(a):
              "default": default, "harm": bool(a.harm), "gate": a.gate, "status": "open", "posted": store.now()}
         asks.append(q)
     rule = "This one waits for you: " + ("acting without your word could hurt someone." if a.harm else f"you kept it for yourself: {a.gate}")
-    store.chat(name, WHO, "ask", f"Ask #{q['id']}: {text}\nMy recommendation: {default}\n{rule}\n"
-               f"To answer: ttp2 say {name} --ask {q['id']} \"...\"", ask=q["id"])
+    store.chat(name, WHO, "ask", f"Ask #{q['id']}: {text}\nMy recommendation: {default}\n{rule}\nTo answer: ttp2 say {name} --ask {q['id']} \"...\"", ask=q["id"])
     print(f"ask #{q['id']} is in the chat. It stays open until the user answers; work on other things.")
 
 
@@ -274,7 +272,7 @@ def cmd_stream(a):
                                     + ([a.base] if a.base else []), capture_output=True, text=True)).returncode != 0:
                 die(f"git worktree failed: {r.stderr.strip()[-300:]}")
         store.write_json(store.agent_path(name, a.name), {"name": a.name, "role": "stream", "goal": text_arg(a.goal), "kind": a.kind or "work", **spec,
-            "class": a.klass, "cwd": cwd, "session": engine.new_session(), "started": False, "status": "idle", "created": store.now(),
+            "class": a.klass, "cwd": cwd, "session": str(uuid.uuid4()), "started": False, "status": "idle", "created": store.now(),
             "inbox": [], "turns": 0, "usd": 0, "prs": {}, "ordered": a.ordered})
         daemon.deliver(name, a.name, "Begin.", sender=sender)
         print(f"stream {a.name} started on {spec['engine']}:{spec.get('model')}:{spec.get('effort')} ({why}), in {cwd}")
@@ -417,8 +415,7 @@ def cmd_route(a):
     print("".join(f"reserved, never used by ttp2: {m} ({why})\n" for m, why in route.reserved(cfg).items()), end="")
     for k, rows in ({} if a.klass else cfg["bench"]).items():
         for r in rows:
-            print(f"  bench {k} {r['engine']}:{r['model']}:{r.get('effort') or '-'} on {r['set']}: {r['pass']}/{r['n']} "
-                  f"{'valid' if r.get('valid') else 'NOT VALID'} ({r.get('why')})")
+            print(f"  bench {k} {r['engine']}:{r['model']}:{r.get('effort') or '-'} on {r['set']}: {r['pass']}/{r['n']} {'valid' if r.get('valid') else 'NOT VALID'} ({r.get('why')})")
 
 
 def cmd_bench(a):
@@ -576,8 +573,7 @@ def cmd_install(a):
     if not budget.path().exists():
         store.write_json(budget.path(), {"daily_usd": budget.DEFAULT["daily_usd"]})
     subprocess.call([sys.executable, str(dest / "hooks" / "keep_listening.py"), "install", str(cur)])     # the user's chats keep listening
-    print(f"ttp2 {version} installed on {store.host()} at {dest}. {budget.line()}\n"
-          "next: ttp2 daemon install   (a running daemon moves to the new version by itself within a minute)")
+    print(f"ttp2 {version} installed on {store.host()} at {dest}. {budget.line()}\nnext: ttp2 daemon install   (a running daemon moves to the new version by itself within a minute)")
 
 
 def cmd_daemon(a):
@@ -597,9 +593,8 @@ def cmd_daemon(a):
     else:
         unit = os.path.expanduser("~/.config/systemd/user/ttp2.service")
         os.makedirs(os.path.dirname(unit), exist_ok=True)
-        open(unit, "w").write(f"[Unit]\nDescription=tt-project2 daemon\nStartLimitIntervalSec=0\n\n[Service]\nExecStart={exe} daemon run\n"
-                              f"Environment=PATH={path}\nRestart=always\nRestartSec=5\nKillMode=mixed\nOOMPolicy=continue\n"
-                              "TasksMax=4096\nMemoryMax=40%\n\n[Install]\nWantedBy=default.target\n")
+        open(unit, "w").write(f"[Unit]\nDescription=tt-project2 daemon\nStartLimitIntervalSec=0\n\n[Service]\nExecStart={exe} daemon "
+                              f"run\nEnvironment=PATH={path}\nRestart=always\nRestartSec=5\nKillMode=mixed\nOOMPolicy=continue\nTasksMax=4096\nMemoryMax=40%\n\n[Install]\nWantedBy=default.target\n")
         [open(os.path.join(os.path.dirname(unit), f"{sl}.slice"), "w").write("[Slice]\nTasksMax=8192\nMemoryMax=50%\n")
          for sl in ("ttp2", "ttp2coord", "ttp2cron")]           # streams together, coordinators together: streams at their caps leave coordinators room
         subprocess.call(["systemctl", "--user", "daemon-reload"])
@@ -712,7 +707,3 @@ def main(argv: list[str] | None = None) -> None:
     if a.fn in (cmd_note, cmd_ask, cmd_wait) and not WHO:
         die(f"{a.fn.__name__[4:]} is for agents. To talk to a project: ttp2 say <project> \"...\"")
     a.fn(a)
-
-
-if __name__ == "__main__":
-    main()

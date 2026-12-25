@@ -5,9 +5,9 @@
 2. On a machine with no GitHub login the call goes to the user's workstation (relay.py)."""
 from __future__ import annotations
 
-import json, os, re, subprocess, sys
+import contextlib, json, os, re, subprocess, sys
 
-from . import hold, links, relay
+from . import hold, links, relay, screen
 
 MARK, PR_MARK = "[Authored by AI]", "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 NEEDS_TEXT = {("pr", "create"), ("pr", "comment"), ("issue", "create"), ("issue", "comment")}
@@ -15,13 +15,10 @@ NEEDS_TEXT = {("pr", "create"), ("pr", "comment"), ("issue", "create"), ("issue"
 
 def text_options(noun: str, verb: str) -> tuple[dict, dict]:
     """The options of this command that carry text other people will read: (inline, from a file)."""
-    if noun == "release" and verb in ("create", "edit"):
-        return {"--notes": "--notes", "-n": "--notes"}, {"--notes-file": "--notes", "-F": "--notes"}
-    if noun in ("pr", "issue") and verb == "close":
-        return {"--comment": "--comment", "-c": "--comment"}, {}
-    if noun in ("pr", "issue") and verb in ("create", "comment", "review", "edit"):
-        return {"--body": "--body", "-b": "--body"}, {"--body-file": "--body", "-F": "--body"}
-    return {}, {}
+    ticket = noun in ("pr", "issue")
+    name = ("--notes" if noun == "release" and verb in ("create", "edit") else "--comment" if ticket and verb == "close" else
+            "--body" if ticket and verb in ("create", "comment", "review", "edit") else "")
+    return {name: name, name[1:3]: name} if name else {}, {f"{name}-file": name, "-F": name} if name in ("--notes", "--body") else {}
 
 
 def marked(text: str, pr: bool = False) -> str:
@@ -100,7 +97,7 @@ def for_relay(argv: list[str]) -> list[str]:
         return [a.replace("{owner}", owner).replace("{repo}", repo).replace("{branch}", branch) for a in argv]
     out = list(argv)
     if argv[0] in ("pr", "issue", "run", "release", "workflow", "label", "repo") and not any(
-            a in ("-R", "--repo") or a.startswith("--repo=") or "github.com/" in a for a in out):
+            a in ("-R", "--repo") or a.startswith("--repo=") or re.match(r"(https?://)?github\.com/\S+$", a) for a in out):
         out += ["-R", f"{owner}/{repo}"]
     if branch and out[:2] == ["pr", "create"] and not any(a in ("--head", "-H") or a.startswith("--head=") for a in out):
         out += ["--head", branch]
@@ -109,8 +106,24 @@ def for_relay(argv: list[str]) -> list[str]:
     return out
 
 
+def comment(argv: list[str], stdin: str | None) -> tuple[str, str] | None:
+    """(owner/repo#number, text) of a new comment on an issue or a pull request; None for all else: an edit, a review or a reply in one, a new ticket."""
+    api = next((m for a in argv if (m := re.search(r"repos/([^/]+/[^/]+)/issues/(\d+)/comments$", a))), None) if argv[:1] == ["api"] else None
+    if api and (text := next((a[5:] for a in argv if a.startswith("body=")), "") or json.loads(stdin or "{}").get("body")):
+        return f"{api[1]}#{api[2]}", text
+    if argv[1:2] != ["comment"] or {"--edit-last", "--delete-last"} & set(argv) or "--body" not in argv:
+        return None
+    text = argv.pop(argv.index("--body") + 1)
+    m = re.search(r"github\.com/([^/]+/[^/]+)/\w+/(\d+)", line := " ".join(argv)) or re.search(r"(?=.*(?:-R|--repo)[ =](\S+)).*? #?(\d+)(?= |$)", line)
+    return (f"{m[1]}#{m[2]}" if m else line), text
+
+
 def main() -> None:
     argv, stdin = fix(sys.argv[1:])
+    who, name = os.environ.get("TTP2_WHO"), os.environ.get("TTP2_PROJECT")
+    with contextlib.suppress(Exception):                    # a check that fails stops no post
+        if who and name and (new := comment([*for_relay(argv)], stdin)) and (why := screen.news(name, who, *new)):
+            sys.exit(f"ttp2 gh: {why}")
     gh = hold.exe("gh")
     if relay.logged_in(gh) or argv[:1] in (["auth"], ["--version"], ["version"], ["help"]) or not argv:
         if not gh:

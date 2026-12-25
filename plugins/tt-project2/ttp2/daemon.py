@@ -3,7 +3,7 @@
 """The loop that never ends: one model-free process per machine that collects turns, keeps clocks and starts turns (DESIGN.md)."""
 from __future__ import annotations
 
-import collections, contextlib, errno, fcntl, os, re, shlex, signal, subprocess, tempfile, time, traceback, zlib
+import collections, contextlib, errno, fcntl, os, re, shlex, signal, subprocess, tempfile, time, traceback, uuid, zlib
 from pathlib import Path
 
 from . import budget, bridge, engine, prwatch, relay, report, route, screen, store
@@ -403,7 +403,7 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     if (kept := a.pop("moved_kept", False)) or r["no_session"] or (meta.get("first") and "already in use" in r["error"]):
         if kept:                          # the session kept across a model move did not go on there: a fresh one with the hand-off
             a["inbox"] = [m for m in a["inbox"] if not m.get("moved")]
-        a.update(session=engine.new_session(), started=False)
+        a.update(session=str(uuid.uuid4()), started=False)
         if not (a["inbox"] and a["inbox"][0].get("handoff")):
             a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "handoff": True, "text": "Your earlier session could not be resumed, so "
                                   f"this is a new one. Your goal: {a.get('goal', '')}\nRead CHARTER.md and your last reports (ttp2 stream log {who}) "

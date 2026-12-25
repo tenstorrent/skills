@@ -94,7 +94,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | Bridge | `ttp2/bridge.py` | Lets Claude Code drive a Tenstorrent-hosted model: Anthropic Messages in, OpenAI chat completions out. The upstream key stays in the daemon |
 | GitHub | `bin/gh`, `ttp2/ghshim.py`, `ttp2/relay.py` | Adds "[Authored by AI]" to every post. On a machine with no GitHub login, calls are queued and run by the user's workstation, which pulls them |
 | Holds | `bin/ssh`, `bin/scp`, `bin/rsync`, `ttp2/hold.py` | `ttp2 hold add <names> --why ...` keeps every project off a lent or reserved machine: the three commands refuse a held name. Who placed a hold lifts it (the user's, only the user; a loan, also its borrower) |
-| AI mark | `hooks/ai_tag.py`, `ttp2/ghshim.py` | No agent writes as the user. A PreToolUse hook in every Claude session of the user refuses a Slack, Jira, Confluence, mail or document call, and a plain `gh` or `curl` post, whose text does not end with "[Authored by AI]". `ttp2 say` adds it to a draft under `POST to <link>:`. Not checked: edits under 500 characters inside an existing document, and files uploaded as base64 |
+| AI mark | `hooks/ai_tag.py`, `ttp2/ghshim.py` | No agent writes as the user. A PreToolUse hook in every Claude session of the user refuses a Slack, Jira, Confluence, mail or document call, and a plain `gh` or `curl` post, whose text does not end with "[Authored by AI]". It also holds back agents' progress posts (The judge, Posts). `ttp2 say` adds it to a draft under `POST to <link>:`. Not checked: edits under 500 characters inside an existing document, and files uploaded as base64 |
 | CLI | `ttp2/cli.py` | The user's chat and the agents use the same commands |
 | Links | `ttp2/links.py`, `hooks/check_links.py` | Every reference in chat is a link. An agent's `say` and `ask` get links for bare Jira keys (tenstorrent.atlassian.net unless the project's `links` map says otherwise), PR/issue numbers and commits of the project root's GitHub repo; a reference it cannot link refuses the post. The user's chat sessions get the same check, plus bare file paths, as a Stop hook; it never sends a reply back (it would show twice) but hands the missing links to the next one |
 | Asks | `ttp2/cli.py`, `ttp2/report.py` | A question for the user is kept in `asks.json`. The harness, not the agent, adds its full text, recommendation and outcome to every message an agent posts with `say` that speaks of it. The user's own chat writes the question into its reply itself (SKILL.md); a hook does not add it, since hook text shows as raw "Stop says:" lines. See The judge for how it finds which |
@@ -204,6 +204,19 @@ daemon look for them.
   fresh readers labelled it holds 92 to 94 of the 401 not wanted: the prompts must do the rest. The
   cut-offs are set on those same messages; at -0.15 one wanted message was held in two of three runs.
   The report lists the held ones.
+- Posts: the same order for Jira, Slack and GitHub (user, 12-24). A new Jira comment or Slack
+  message (hooks/ai_tag.py) and a new comment on an issue or pull request (`gh`) is refused from
+  news 0.45: is it progress, a plan, interim numbers, or an addition that an edit of the agent's
+  earlier post there (its last 3 in 48 h, posts.jsonl) would serve? The refusal names the way out.
+  Never refused: an edit, a review or a reply in one, a new ticket or pull request; a Slack thread
+  reply where no agent of the project posted in 48 h; a text with "you", "please", "thanks", an @ or
+  a question; urgent words; the same text sent again; no judge. So a second post on a matter is
+  refused only when it also reads as news: "same matter" alone scored wanted posts .75 to .91.
+  Replay of the 84 such posts of 12-18..24, three times: 6, 6 and 4 refused, none of the 74 labelled
+  wanted, of the 10 not wanted. The cut-off is set on those same 84, the labels are from readers of
+  one model. An answer with none of these signs can be refused; the refusal says how to send it. Not
+  checked: posts by `curl` or `executeWrite`, `gh ... close --comment`, the user's own sessions, and
+  drafts the chat side sends.
 - Measure-only until the review finds it right: whether a coordinator turn did anything, read from
   its closing text alone (45 real turns: the 7 under 0.3 all end "nothing needed" or with a bare
   waiting line, $5.73 of turns). Three more records went on 12-23: nothing was ever held on them, all

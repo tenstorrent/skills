@@ -23,13 +23,9 @@ def hand_over(a: dict, spec: dict, why: str = "") -> None:
         a.update(spec, moved_kept=True)
         a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "moved": True, "text": f"From this turn you run on {spec['model']}{why}. Same session: go on."})
         return
-    a.update(spec, session=new_session(), started=False, moved_kept=False)
+    a.update(spec, session=str(uuid.uuid4()), started=False, moved_kept=False)
     a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "text": f"You take this stream over from another model{why}. Your last reports: "
                           f"ttp2 stream log {a['name']}. Last one:\n{a.get('last_result', '')[-1500:]}"})
-
-
-def new_session() -> str:
-    return str(uuid.uuid4())
 
 
 def rules(role: str) -> Path:

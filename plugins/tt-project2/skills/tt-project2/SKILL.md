@@ -54,8 +54,9 @@ A project on another machine takes the same commands: they run there over ssh.
 - Text under a line `POST to <link>:` is a finished post the project could not send from its
   machine. Check that it makes sense and agrees with what you can verify, send it with your own
   connector (Jira, Slack) and tell the project the link. Do not ask the user first unless the matter is very ambiguous.
-- Fewer updates, everywhere (user 12-24): show or post only an answer the user asked for or a final
-  verdict that needs a human. No progress posts, no corrections of an earlier post: edit that one.
+- Fewer updates, in everything a person reads (user 12-24: chat, Jira, Slack, GitHub comments, email):
+  only an answer someone asked for or a verdict that needs a human, final and concise before it goes
+  out. No progress posts, no corrections of an earlier post: edit that one.
   Send one post per matter; trouble with one machine stays on Jira, off Slack. A line from a project
   that needs nothing from the user is not shown and wakes nobody; go on listening.
 - Never write as the user. All text an agent writes that goes out in the user's name (Slack, Jira,
