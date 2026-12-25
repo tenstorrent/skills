@@ -61,7 +61,7 @@ def cmd_new(a):
     if a.goal:
         store.chat(name, WHO or "user", "say", a.goal)
         store.event(name, "user", f"New project. The {WHO or 'user'}'s goal: {a.goal}\nRead {d / 'CHARTER.md'}, plan, "
-                    "start the streams it needs and say in chat what you started.")
+                    "and start the streams it needs.")
     print(f"created {name} at {root} on {store.host()}. Charter: {d / 'CHARTER.md'}\n"
           f"talk to it: ttp2 say {name} \"...\"   hear it: ttp2 listen {name} --once")
 

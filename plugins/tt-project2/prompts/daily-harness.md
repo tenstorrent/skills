@@ -20,5 +20,5 @@ the same turn. The numbers above cover every project on this machine.
 5. After a harness change lands, install it (`plugins/tt-project2/bin/ttp2 install` in your
    folder; the daemon moves to it within a minute) and write down which number should move. Check
    that number in tomorrow's review and revert the change if it did not.
-6. Tell the user in chat, in at most six lines: what the harness cost or blocked, the change you
+6. Add to your `review.md`, in at most six lines: what the harness cost or blocked, the change you
    made (link), what you removed, and the number you expect to move.

@@ -694,8 +694,8 @@ def daily(name: str, cfg: dict) -> None:
             f"{store.lib() / 'prompts' / 'daily.md'}\n\n{report.full(name, days=1)}\n\n{report.full(name, days=7)}")
     if cfg.get("self"):       # the project that owns the harness's own source also reviews the harness
         others = [n for n in store.local() if n != name]
-        notes = [f"{n}: {r['text']}" for n in others for r in store.rows(store.pdir(n) / "chat.jsonl")
-                 if r["ts"] > store.now() - 86400 and "HARNESS:" in r["text"]]
+        notes = [f"{n}: {line}" for n in others if (f := store.pdir(n) / "review.md").exists() and f.stat().st_mtime > store.now() - 86400
+                 for line in f.read_text(encoding="utf-8", errors="replace").splitlines() if "HARNESS:" in line]
         text += (f"\n\nYou also own the harness itself. Then follow {store.lib() / 'prompts' / 'daily-harness.md'}\n\n"
                  + report.full(None, days=1) + "\n\nWhat projects said about the harness in the last day:\n" + ("\n".join(notes)[-6000:] or "(nothing)"))
     store.event(name, "daily", text)

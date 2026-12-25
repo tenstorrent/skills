@@ -2230,7 +2230,7 @@ def test_harness_project_gets_every_projects_numbers_daily(home):
     new_project(home)
     r = run_cli("new", "meta", "--root", str(home / "root"), "--self")
     assert r.returncode == 0, r.stderr
-    store.chat("p", "coordinator", "say", "all fine.\nHARNESS: 14 cold starts cost $31 because waits end every 5 min")
+    (store.pdir("p") / "review.md").write_text("all fine.\nHARNESS: 14 cold starts cost $31 because waits end every 5 min\n")
     for n in ("p", "meta"):
         store.write_json(store.pdir(n) / "notices.json", {"daily": 0})   # a day has passed
         daemon.daily(n, store.project(n))

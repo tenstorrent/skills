@@ -19,10 +19,10 @@ Once a day the daemon sends you the report for the last day and the last seven. 
    - A stream that does only mechanical work (polling, landing, repeat runs) on Opus: move it at its
      next idle point to what `ttp2 route mechanical` names.
 5. Prune CHARTER.md: what is done, what a newer rule contradicts, what nobody needs.
-6. Tell the user in chat, in at most eight lines: spend and cap, each delivered item with its
-   evidence link, the waste you found and the fix you made, anything that needs them. If a raise of
-   the cap is active, say when it ends.
+6. Write the review to `review.md` in your project folder, over the last one, in at most eight
+   lines: spend and cap, each delivered item with its evidence link, the waste you found and the fix
+   you made. Do not post it. Only what needs the user's own action goes to the chat.
 7. If the harness itself (tt-project2: its prompts or daemon) made you slow or blind, say exactly
-   how, with numbers, in a line starting `HARNESS:` in that chat message.
+   how, with numbers, in one line starting `HARNESS:` in that file: tt-project2's owner gets it.
 
 Be honest. High spend and little delivered is a failure to report as one, not to explain away.

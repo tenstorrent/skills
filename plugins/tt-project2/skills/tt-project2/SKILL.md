@@ -53,8 +53,11 @@ A project on another machine takes the same commands: they run there over ssh.
   `ttp2 asks <name> --all` prints it. Write it as part of the reply, once.
 - Text under a line `POST to <link>:` is a finished post the project could not send from its
   machine. Check that it makes sense and agrees with what you can verify, send it with your own
-  connector (Jira, Slack) and tell the project the link. Do not ask the user first unless the matter is very ambiguous. Post only
-  what is necessary; fold near-duplicates and quick corrections into one post.
+  connector (Jira, Slack) and tell the project the link. Do not ask the user first unless the matter is very ambiguous.
+- Fewer updates, everywhere (user 12-24): show or post only an answer the user asked for or a final
+  verdict that needs a human. No progress posts, no corrections of an earlier post: edit that one.
+  Send one post per matter; trouble with one machine stays on Jira, off Slack. A line from a project
+  that needs nothing from the user is not shown and wakes nobody; go on listening.
 - Never write as the user. All text an agent writes that goes out in the user's name (Slack, Jira,
   GitHub, email, documents) ends "[Authored by AI]" on its last line, also a draft and text the user
   will paste. PR descriptions and commits carry only the "🤖 Generated with [Claude Code]" line
