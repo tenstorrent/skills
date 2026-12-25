@@ -596,10 +596,10 @@ def run_watchers(name: str, cfg: dict) -> None:
 
 def keep_warm(name: str, cfg: dict, a: dict) -> None:
     """The prompt cache lasts an hour; to write it again costs 40 times a read. So an idle Claude session gets a no-op 55 min after its last model
-    call, at most 4 in a row: a turn's own call, but refused every tool and never saved. One that did not mostly read the cache ends the row."""
+    call, at most 24 in a row: a turn's own call, but refused every tool and never saved. One that did not mostly read the cache ends the row."""
     who, now, end = a["name"], store.now(), a.get("warm", 0) + 3600
     if new := (key := (name, who, "warm")) not in _jobs:
-        if (a["engine"] != "claude" or not a.get("started") or a.get("moved_kept") or a["status"] not in ("idle", "waiting", "done") or a.get("warms", 0) >= 4
+        if (a["engine"] != "claude" or not a.get("started") or a.get("moved_kept") or a["status"] not in ("idle", "waiting", "done") or a.get("warms", 0) >= 24
                 or a.get("ctx", 0) < 30_000 or not 20 < end - now <= 300 or (a.get("wait") or {}).get("deadline", end) < end - 20    # a turn is due
                 or (store.home() / LIMIT).exists() or not budget.allow(a.get("kind", "work"), project=name)[0]):
             return
@@ -619,7 +619,7 @@ def keep_warm(name: str, cfg: dict, a: dict) -> None:
     if read <= wrote:
         log(f"{name}/{who}: a keep-warm no-op read {read} and wrote {wrote} tokens. {r['error'][:200]}")
         with store.agent(name, who) as b:         # one that reached no model kept nothing warm
-            b.update(warms=4, warm=b["warm"] if wrote else b["warm"] - 3300)
+            b.update(warms=24, warm=b["warm"] if wrote else b["warm"] - 3300)
 
 
 def coordinator_turn(name: str, cfg: dict, a: dict) -> None:

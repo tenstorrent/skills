@@ -30,10 +30,14 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    models.json: 150k for the coordinator, 200k for a stream). Turns of one session come minutes
    apart, so a turn asks for the one-hour prompt cache: with the five-minute one almost every turn
    would write its whole context again. A write costs 40 times a read, so an idle Claude session of 30k
-   tokens or more gets a no-op 55 minutes after its last model call, at most four in a row: the turn's
-   own command with one step, every tool refused and nothing saved, so it reads the context and the
-   cache lasts another hour. It is no turn: it wakes nobody and changes no state, and the report shows
-   its cost on its own line. The daily report shows the context each agent re-read per
+   tokens or more gets a no-op 55 minutes after its last model call, at most 24 in a row (22 hours): the
+   turn's own command with one step, every tool refused and nothing saved, so it reads the context and
+   the cache lasts another hour. It is no turn: it wakes nobody and changes no state, and the report
+   shows its cost on its own line. Measured 12-22..24, 48.5 hours at four in a row: 138 cold starts
+   avoided ($113), 380 no-ops ($9); of the 34 still cold 22 were idle past the fourth ($17). Replay of
+   434 idle gaps of 6 days: at most 4 nets $260, 8 $282, 16 $303, 24 $306, 48 $302. Compacting such a
+   session before it cools costs a call and still leaves about 50k tokens to write; eight more no-ops
+   cost $0.20. The daily report shows the context each agent re-read per
    call and the turns that started after the cache ran out, so both are tuned from measurements.
    A session gets its role's rules once, when it starts: a resumed Claude Code session keeps the
    system prompt it began with (measured). So when a rules file changes, each running session's

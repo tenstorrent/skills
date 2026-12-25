@@ -566,10 +566,10 @@ def test_an_idle_session_is_kept_warm_by_a_noop_that_is_no_turn(home):
         idle_for(56)
         spin(lambda: len(noops()) == n)
         assert agent("a")["warms"] == n and store.now() - agent("a")["warm"] < 30
-    idle_for(56)
-    daemon.step("p")
-    assert not daemon._jobs and len(noops()) == 4                            # at most 4 in a row
     now = agent("a")
+    idle_for(56, warms=24)
+    daemon.step("p")
+    assert not daemon._jobs and len(noops()) == 4                            # at most 24 in a row
     assert {k: v for k, v in now.items() if k not in ("warm", "warms")} == {k: v for k, v in before.items() if k not in ("warm", "warms")}
     assert session.read_text() == saved                                      # the session never sees it
     turn = json.loads(saved.splitlines()[0])["argv"]
@@ -593,12 +593,12 @@ def test_a_noop_is_not_sent_where_it_could_waste_money_or_meet_a_turn(home, monk
     new_project(home)
     run_cli("stream", "new", "a", "goal A\nREPLY: STATE: done - made it", "--engine", "claude", "--model", "opus", who="coordinator")
     spin(lambda: agent("a")["status"] == "done")
-    cfg, good = store.project("p"), agent("a") | {"ctx": 90_000, "warm": store.now() - 56 * 60}
+    cfg, good = store.project("p"), agent("a") | {"ctx": 90_000, "warms": 23, "warm": store.now() - 56 * 60}
     ran = []
     monkeypatch.setattr(daemon, "job", lambda key, *a, **k: ran.append(key))
     daemon.keep_warm("p", cfg, good)
     assert ran == [("p", "a", "warm")]
-    for bad in ({"status": "blocked"}, {"status": "stopped"}, {"engine": "tt"}, {"engine": "codex"}, {"started": False}, {"ctx": 20_000}, {"warms": 4},
+    for bad in ({"status": "blocked"}, {"status": "stopped"}, {"engine": "tt"}, {"engine": "codex"}, {"started": False}, {"ctx": 20_000}, {"warms": 24},
                 {"moved_kept": True}, {"warm": store.now() - 61 * 60}, {"warm": 0}, {"wait": {"deadline": store.now() + 60}}):
         daemon.keep_warm("p", cfg, good | bad)
         assert len(ran) == 1, bad
@@ -623,13 +623,13 @@ def test_a_turn_waits_for_a_running_noop_and_one_that_missed_the_cache_ends_the_
     (store.home() / "fake-usage").write_text(json.dumps(USED | {"cache_read_input_tokens": 0, "cache_creation_input_tokens": 90_000}))
     idle_for(56, ctx=90_000)
     spin(lambda: len(noops()) == 2)
-    assert "read 0 and wrote 90000" in (store.home() / "daemon.log").read_text() and agent("a")["warms"] == 4
+    assert "read 0 and wrote 90000" in (store.home() / "daemon.log").read_text() and agent("a")["warms"] == 24
     assert store.now() - agent("a")["warm"] < 30                             # it wrote the context, so the hour begins there
     (store.home() / "fake-no-start").write_text("no")
     idle_for(56, warms=0)
     spin(lambda: len(noops()) == 3)
     a = agent("a")
-    assert a["warms"] == 4 and store.now() - a["warm"] > 54 * 60             # it reached no model, so the cache is as old as before
+    assert a["warms"] == 24 and store.now() - a["warm"] > 54 * 60             # it reached no model, so the cache is as old as before
     assert not a.get("fails") and noops()[2]["usd"] == 0
 
 
