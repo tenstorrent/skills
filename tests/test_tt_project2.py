@@ -956,7 +956,7 @@ def test_a_projects_cron_job_and_what_it_leaves_run_capped(home):
     r = run_cli("cron", "sync", f"cat /proc/self/cgroup > {cg}; sleep 987.375 >/dev/null 2>&1 & echo $! > {pid}; echo ran; exit 3")   # a crontab line
     assert r.returncode == 3 and r.stdout == "ran\n" and "/ttp2cron.slice/ttp2cron-sync-" in cg.read_text()
     left = Path(f"/proc/{pid.read_text().strip()}/cgroup").read_text()      # a watcher it leaves keeps running, in its capped scope
-    assert "/ttp2cron.slice/ttp2cron-sync-" in left and (store.scope_dir(left.split("/")[-1].strip()[:-6]) / "pids.max").read_text() == "512\n"
+    assert "/ttp2cron.slice/ttp2cron-sync-" in left and (store.scope_dir(left.split("/")[-1].strip()[:-6]) / "pids.max").read_text() == f"{store.LIMITS['tasks']}\n"
     os.kill(int(pid.read_text()), signal.SIGKILL)
 
 

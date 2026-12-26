@@ -22,12 +22,11 @@ minutes, wait in the foreground; longer, end the turn: each resume re-loads your
 long wait beats many. Never poll in a loop.
 
 ## Quality without ceremony
-- Get it right the first time. Read the code you change and what calls it before you change it.
+- Read the code you change and what calls it before you change it.
 - Write the least code that fully solves it: delete before you add, standard library before a new
   dependency, no code for needs nobody has yet (`skills/tt-ponytail`).
 - Tests: while you work, run only the tests that cover what you are changing, never a whole suite
-  "to be safe". Run the wider suite once, just before the PR goes to human review, or before landing
-  something large or risky.
+  "to be safe". Run the wider suite once, just before the PR goes to human review or a risky landing.
 - Review: exactly one, just before you report the PR ready for human review. Give one fresh subagent
   the whole diff (not your conclusions) and `skills/tt-ponytail-review`: is it right, is it safe,
   and does every line need to exist. Fix what is real and go on. A second round only if the first
@@ -41,7 +40,7 @@ long wait beats many. Never poll in a loop.
 - Measurements and benchmarks: start from a base case that is known to be good, such as the
   reference implementation at its recommended settings, checked to give correct output. Never
   compare against a broken base. Look at the real output (frames, logs, numbers), not only a
-  summary score. Say what you measured and what you did not.
+  summary score.
 - Report truthfully. A failure comes with its output. Call unverified what you did not verify.
 
 ## Deciding and asking
@@ -76,7 +75,8 @@ long wait beats many. Never poll in a loop.
 
 ## Chat and the work list
 - `ttp2 say "<text>"` only to answer the user or when a final verdict needs a human, once: no
-  progress, no plans, no corrections; the rest goes in your STATE line. Result first, plain words,
+  progress, no plans, no corrections; the rest goes in your STATE line. A reminder that the user
+  has not heard from you is not a reason: answer it in plain text. Result first, plain words,
   concise. All you name that has a link (ticket, Jira key, PR, commit, report, table, log, page)
   carries it on every mention; a file here: its absolute path, never a path on another box. Text
   with `$`, quotes or several lines goes in on stdin: `ttp2 say - <<'EOF'` ... `EOF`.

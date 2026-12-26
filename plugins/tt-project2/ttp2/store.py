@@ -112,7 +112,7 @@ def tool_path(ours: bool = True) -> str:
     return os.pathsep.join([str(lib() / "bin")] * ours + [d for d in os.environ.get("PATH", "").split(os.pathsep) if d and not d.startswith(str(home() / "lib") + os.sep)])
 
 
-LIMITS, COORD = {"tasks": 512, "memory": "8%"}, {"tasks": 4096, "memory": "40%", "slice": "coord"}   # a turn and all it starts: a runaway takes only itself
+LIMITS, COORD = {"tasks": 2048, "memory": "8%"}, {"tasks": 4096, "memory": "40%", "slice": "coord"}   # a turn and all it starts: a runaway takes only itself
 
 
 def scoped(argv: list, words: tuple, tasks: int, memory: str, slice: str = "") -> tuple[list, str]:
