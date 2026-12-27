@@ -1816,6 +1816,14 @@ def test_pr_watch_reports_only_changes():
     assert "all 1 green" in news and "state: MERGED" in news and snap["closed"]
     snap, news = prwatch.diff(url, snap, 1, "HTTP 502")
     assert news == "" and snap["errors"] == 1
+    for _ in range(20):                                             # the workstation is away (12-26: 85 turns woken for one outage)
+        snap, news = prwatch.diff(url, snap, 75, "ttp2: no GitHub relay answered in 180 s (this machine has no gh login)")
+        assert news == "" and snap["errors"] == 1
+    told = []
+    for _ in range(20):                                             # a dead link is told once, not every sixth time
+        snap, news = prwatch.diff(url, snap, 1, "HTTP 404")
+        told += [news] * bool(news)
+    assert len(told) == 1 and "could not be read 6 times" in told[0]
 
 
 def test_gh_shim_leaves_draft_reviewers_and_merges_to_the_user(monkeypatch):
@@ -2669,10 +2677,11 @@ def test_news_that_needs_nobody_is_kept_from_the_chat_and_wanted_messages_never(
 
 def test_what_the_chat_side_writes_itself_is_not_the_users_word_and_in_doubt_it_is():
     for own in ("[Mac chat note, not typed by the user] Use box 7.", "On #1177: ship it. (Relayer's decision; the user's words behind it: \"realtime\")", "webui: start the pass. [Authored by AI]",
-                "From the Mac relayer: what is the load on b02?", "@fleet [Mac chat finding] DIIM-1520: Luis replied.", "On #7: not good enough. The user's goal is 9 s; ask the user first."):
+                "From the Mac relayer: what is the load on b02?", "@fleet [Mac chat finding] DIIM-1520: Luis replied.", "On #7: not good enough. The user's goal is 9 s; ask the user first.",
+                "From the relayer, my own words, on #1289: the old rule lost.", "From the relayer, my own words, for fleet: go ahead with the roll. The user wants streams without stalls."):
         by, heard = screen.speaker(own)
         assert by == "chat" and heard.endswith(own) and "not the user's" in heard, own
-    for theirs in ("stop the run", "From the user, verbatim: \"use box 7\" [Authored by AI]", "use box 7 [Mac chat context, not typed by the user] Box 7 is b02.", "[Mac chat note] The user allowed the MT1 work.",
+    for theirs in ("stop the run", "From the relayer, my own words. The user said yes to the sound fix.", "From the relayer, my own words: the user asks \"where is the page?\"", "From the user, verbatim: \"use box 7\" [Authored by AI]", "use box 7 [Mac chat context, not typed by the user] Box 7 is b02.", "[Mac chat note] The user allowed the MT1 work.",
                    "why does it end with [Authored by AI] twice?", "[Mac chat note] The user's go was: \"yeah run it now\"", "[Mac chat note] The user told me to drop it.", "the user's goal is speed, the user said so",
                    "PR texts should not end with [Authored by AI]", "You decided this as relayer. Never again.", "[Mac chat note] the user already said yes", "[Mac chat note] the user cancelled the run",
                    "From the Mac relayer: ask #4 is answered with the user's own 12-13 words: 5-10 min, so proceed. [Authored by AI]", "@a--- " * 3000 + "x"):

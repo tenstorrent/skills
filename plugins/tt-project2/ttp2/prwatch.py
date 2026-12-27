@@ -31,9 +31,9 @@ def diff(url: str, snap: dict, code: int, output: str) -> tuple[dict, str]:
         pr = json.loads(head)
         inline = [c for line in inline_txt.splitlines() if line.strip().startswith("[") for c in json.loads(line)]
     except ValueError as e:
-        snap["errors"] = snap.get("errors", 0) + 1
+        snap["errors"] = snap.get("errors", 0) + (fault := "no GitHub relay answered" not in output)    # else the workstation is away: nothing to tell
         return snap, (f"PR {url}: GitHub could not be read {snap['errors']} times in a row ({e}). Check the link "
-                      "and gh access, or stop watching it (ttp2 pr unwatch)." if snap["errors"] % 6 == 0 else "")
+                      "and gh access, or stop watching it (ttp2 pr unwatch)." if fault and snap["errors"] == 6 else "")
     snap["errors"] = 0
     first, seen, news = "seen" not in snap, set(snap.get("seen", [])), []
     by = lambda c: (c.get("author") or {}).get("login", "?")  # noqa: E731
@@ -61,6 +61,5 @@ def diff(url: str, snap: dict, code: int, output: str) -> tuple[dict, str]:
         if val != snap.get(key, "") and not first and (key != "mergeable" or val == "CONFLICTING"):
             news.append(f"- {label}: {val or 'none'}")
         snap[key] = val
-    if pr.get("state") in ("MERGED", "CLOSED"):
-        snap["closed"] = True
+    snap["closed"] = pr.get("state") in ("MERGED", "CLOSED")
     return snap, f"PR {url} ({pr.get('title', '')}):\n" + "\n".join(news) if news else ""
