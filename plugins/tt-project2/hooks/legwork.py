@@ -1,8 +1,11 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""PreToolUse hook, two uses (user 12-28, #165). An Opus stream's turn (TTP2_METER: a file, one mark per call): after FREE calls by hand it is
-refused once per FREE and sent to `ttp2 do`. A hosted agent (TTP2_HOSTED): what cannot be undone or reaches people is refused."""
+"""PreToolUse hook, three uses (user 12-28, #165). An Opus stream's turn (TTP2_METER: a file, one mark per call): after FREE calls by hand it is
+refused once per FREE and sent to `ttp2 do`. A hosted agent (TTP2_HOSTED): what cannot be undone or reaches people is refused. A hosted first reader of a wake (TTP2_HOSTED=wake) only looks: a command it may run is on a
+list, here and on any box it reaches."""
 import json, os, re, sys
+
+from looks import acts
 
 FREE = 10
 AT = (r"(?:^|[;&|(\n`{]|\$\(|\b(?:then|do|else|sudo|env|nohup|nohw|exec|time|xargs)\s|\b(?:timeout|nice)\s+\S+\s|\b(?:ssh|bash|sh|eval|srun)\b[^;&|\n]*?[\s\"'])"
@@ -17,6 +20,8 @@ NEVER = re.compile(AT + r"(?:git\s+(?:-[Cc]\s+\S+\s+|--\S+\s+)*(?:push|pull|comm
 
 def why(d):
     tool, cmd = d.get("tool_name"), str((d.get("tool_input") or {}).get("command") or "")
+    if os.environ.get("TTP2_HOSTED") == "wake" and (bad := tool in ("Edit", "Write") and "to write a file" or tool == "Bash" and acts(cmd)):
+        return f"Refused: {bad}. The first reader of a wake only looks. Look another way, or leave it to the stream's own model: STATE: pass."
     if os.environ.get("TTP2_HOSTED"):
         return tool == "Bash" and NEVER.search(cmd) and ("Refused: this cannot be undone, or reaches other people, and is the owner's to do. Go on without it; if the task "
                                                          "needs it, stop and say so in your last message.")

@@ -2720,7 +2720,7 @@ def test_the_runtime_and_the_hook_run_on_python_3_9(home):
 
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
-    assert lines <= 3900, f"{lines} lines: the runtime is meant to stay a thin wrapper"
+    assert lines <= 3940, f"{lines} lines: the runtime is meant to stay a thin wrapper"
 
 
 def two_asks(home, status="answered", answer="the user: go, but only slot 2"):
@@ -3161,8 +3161,10 @@ def test_an_opus_streams_legwork_by_hand_is_stopped_at_the_limit(home):
     m = do.meter("p", "s")
     env = {"TTP2_METER": str(m)}
     assert [bool(legwork("Read", {}, **env)) for _ in range(12)] == [False] * 10 + [True, False]
-    hook = json.loads(do.hook()[1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"].replace("legwork.py", "gone.py")          # rolled back under a running turn
-    assert [subprocess.run(["sh", "-c", hook], env={**os.environ, **e}, input=b"{}", capture_output=True).returncode for e in ({}, {"TTP2_HOSTED": "1"})] == [1, 2]
+    hook = json.loads(do.hook()[1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]          # rolled back under a running turn, or broken
+    for h, x in ((hook.replace("legwork.py", "gone.py"), b"{}"), (hook, b"no json")):
+        assert [subprocess.run(["sh", "-c", h], env={**os.environ, **e}, input=x, capture_output=True).returncode for e in ({}, {"TTP2_HOSTED": "1"})] == [1, 2]
+    assert subprocess.run(["sh", "-c", hook], env={**os.environ, "TTP2_HOSTED": "1"}, input=b"{}", capture_output=True).returncode == 0
     assert legwork("Bash", {"command": "ttp2 do x"}, **env) == "" == legwork("Read", {}, also={"agent_id": "a1"}, **env) and m.stat().st_size == 12
     assert run_cli("do", "--by-hand", "a race, step by step", who="s").returncode == 0 and not m.exists()
     assert "by hand on purpose 1" in report.hosted("p", 0, store.now())
@@ -3177,3 +3179,110 @@ def test_an_opus_streams_legwork_by_hand_is_stopped_at_the_limit(home):
         "find . -name x", "rsync -a a/ b/", "git log --oneline", "systemctl --user status a", "docker logs x", "cat docs/shutdown.md")])
 def test_a_hosted_agent_is_refused_what_cannot_be_undone(cmd, no):
     assert bool(legwork("Bash", {"command": cmd}, TTP2_HOSTED="1")) == no and legwork("Bash", {"command": cmd}) == ""
+
+
+# ---------------------------------------------------------------- the hosted first reader of a wait (user 12-28, #165)
+
+LOOKS = ("tail -n 3 run.log; kill -0 12 2>/dev/null || echo gone", "grep -E 'a|b (c)' x | sort -rn | head", 'cd "$HOME" && ls -la', "for i in 1 2; do kill -0 5 || break; sleep 5; done",
+         "ssh -o BatchMode=yes -n u@box 'tail x; ps aux | grep y'", "timeout 60 ssh box uptime", "git -C /r log --oneline -3", "git diff --stat", "git log", "gh pr checks 5 -R a/b", "gh api repos/a/b/pulls/3",
+         "curl -s -m 5 http://localhost:80/health", "sed -n 1,20p f", "find . -name '*.log' -mmin -5", "T=$(ls -t d | head -1); cat $T", "wc -l < f", "echo 'a > b; rm x'", "systemctl --user status a",
+         "ttp2 wait --cmd \"tail -n 3 r.log; kill -0 7 || echo gone\" --when 'a line DONE'", "ttp2 wait --minutes 5 --note x", "squeue -u me", "tt-smi -s", "awk '{print $1}' f", "docker logs x 2>&1 | tail", "sed -n '/a b/,/c d/p;30q' f",
+         "sed 's/a b/c/g; s|x|y|'", "awk -F: -v x=1 '$1>5 {print $2, \"a b\"}' f", "date -u '+%F %T'", 'X=/a/b; ssh box "tail $X"', "ssh box 'T=$(ls | head -1); cat $T'", 'D=~/x; ttp2 wait --cmd "tail $D/r" --when z')
+ACTS = ("rm x", "cat () { rm x; }; cat", "echo x > f", "echo x >> f", "tail x | tee f", "tail x; rm y", "echo $(rm x)", 'echo "$(rm x)"', "echo `rm x`", "cat <<E\nx\nE", "bash -c 'ls'", "python3 x.py",
+        "ssh box 'rm x'", "ssh box 'echo x > f'", "ssh box", "ssh -o ProxyCommand=x box ls", "git push", "git checkout x", "git branch -D x", "git log --output=f", "git grep -Orm x", "git -c core.pager=x log",
+        "gh pr comment 5 --body x", "gh api -X POST repos/a", "gh api repos/a -f b=c", "curl -d x http://h", "curl -o f http://h", "sed -i s/a/b/ f", "sed -n 'w f' g", "find . -delete", "find . -exec rm {} +",
+        "sort -o f g", "awk 'BEGIN{system(\"rm x\")}'", "awk '{print > \"f\"}' g", "kill 5", "kill -9 5", "systemctl --user restart a", "tt-smi -r", "docker rm x", "ttp2 wait --cmd 'rm x' --when y",
+        "ttp2 wait --cmd='rm x'", "ttp2 say hi", "ttp2 note a b", "ttp2 stream stop s", "ttp2 asks --close 3", "PATH=/x ls", "GIT_PAGER=x git log", "xargs rm < f", "sudo ls", "journalctl --vacuum-size=1",
+        "date -s 1", "if true; then rm x; fi", "echo 'open", "tail x &\nrm y", "eval ls", "alias cat=rm", "{ rm x; }", "( rm x )", "! rm x", "timeout 5 rm x", "find -exec mv {} /tmp/x +", "find -fprint o",
+        "sed 's/x/y/wout' f", "sed -n '/E/wfound' f", "sed '1etouch x' f", "sed 'p ;w f' g", "sed -n p -i f", "awk '{printf(\"%s;%s\",$1,$2) > \"o\"}' f", "awk 'BEGIN{print \"a;b\" | \"sh\"}'",
+        "awk -o x", "ssh box date 010203042026", "kill -0 -s KILL 5", 'ssh box "echo $(cat log)"', "X='; rm y'; ssh box \"echo $X\"", 'T=$(cat l); ssh box "echo $T"', 'for f in $(ls); do ssh box "cat $f"; done',
+        'ttp2 wait --cmd "echo $(cat l)" --when y', 'T=$(cat l); echo $(ssh box "echo $T")', 'X=rm; ssh box "$X y"')
+
+
+def test_the_first_reader_of_a_wake_only_looks(home):
+    sys.path.insert(0, str(LIB / "hooks"))
+    import looks
+    assert [c for c in LOOKS if looks.acts(c)] == [] == [c for c in ACTS if not looks.acts(c)]
+    wake = {"TTP2_HOSTED": "wake"}
+    assert "only looks" in legwork("Bash", {"command": "rm x"}, **wake) and "only looks" in legwork("Edit", {}, **wake) and "only looks" in legwork("Write", {}, **wake)
+    assert legwork("Bash", {"command": LOOKS[0]}, **wake) == "" == legwork("Read", {"file_path": "/x"}, **wake) == legwork("Bash", {"command": "rm x"}, TTP2_HOSTED="7")
+
+
+def waited(home, reply, **more):
+    """Stream s waits; the wait ends and its daemon runs until the next turn is over. Returns that turn's row and the stream."""
+    hosted_project(home)
+    (store.home() / "fake-reply").write_text("STATE: waiting - the job")
+    spin(lambda: agent("s")["turns"] == 1)
+    (store.home() / "fake-reply").write_text(reply)
+    return wake(**more)
+
+
+def wake(text="Wait passed: the job", sender="ttp2", **more):
+    with store.agent("p", "s") as a:
+        a.update(wait=None, **more)
+        a["inbox"] = [*a["inbox"], {"ts": store.now(), "from": sender, "text": text}]
+    n, cfg = agent("s")["turns"], store.project("p")
+    spin(lambda: agent("s")["turn"])
+    for _ in range(200):                                # its end alone, not yet the turn that follows
+        daemon.reap("p", cfg)
+        if agent("s")["turns"] > n:
+            break
+        time.sleep(0.05)
+    return budget.ledger()[-1], agent("s")
+
+
+SET = "RUN: ttp2 wait --minutes 90 --note 'the job goes on'\n"
+
+
+def test_a_routine_wait_is_read_by_a_hosted_model_on_an_unsaved_copy(home, monkeypatch):
+    monkeypatch.setattr(do, "WAKE", home / "wake.md")
+    (home / "wake.md").write_text("FIRST READER\n" + SET)
+    row, a = waited(home, "Still at 40%.\nSTATE: waiting - the job, at 40%")
+    assert (row["engine"], row["usd"]) == ("tt", 0.0) and a["status"] == "waiting", a["inbox"]
+    assert a["wait"]["note"] == "the job goes on" and "40%" in a["state_text"]
+    assert all(m["quiet"] for m in a["inbox"]) and "read this wake for you" in a["inbox"][-1]["text"] and "Still at 40%" in a["inbox"][-1]["text"]
+    kept = store.home() / "fake-sessions" / a["session"]
+    copy = json.loads(kept.with_suffix(".unsaved").read_text().splitlines()[-1])
+    assert len(kept.read_text().splitlines()) == 1 and copy["prompt"].startswith("FIRST READER") and "Wait passed: the job" in copy["prompt"]
+    assert "--tools=Bash,Read,Grep,Glob" in copy["argv"] and "legwork.py" in " ".join(copy["argv"]) and "--strict-mcp-config" in copy["argv"]
+    assert "first readers of a wait: 1 handled, 0 passed on, 0 failed" in report.hosted("p", 0, store.now())
+    row, a = wake("stop that", "user")                  # a word from anyone else: its own model, which reads what the reader did
+    assert row["engine"] == "claude" and "Still at 40%" in kept.read_text().splitlines()[1] and a["inbox"] == []
+
+
+@pytest.mark.parametrize("reply,why", [("Exit 1 in run.log.\nSTATE: pass - judge the failure", "leaves this to you"), ("STATE: waiting - with nothing set", "leaves this to you"),
+                                       ("STATE: done - all well", "leaves this to you"), ("no state", "leaves this to you"), (None, "and failed: ")])
+def test_what_the_reader_passes_on_goes_to_the_streams_own_model_with_what_it_found(home, monkeypatch, reply, why):
+    monkeypatch.setattr(do, "WAKE", home / "wake.md")
+    (home / "wake.md").write_text("" if reply else "FAIL_TURN\n")
+    row, a = waited(home, reply or "x")
+    assert row["engine"] == "tt" and a["status"] == "idle" and a["wait"] is None and a["fails"] == 0 and not any(m.get("quiet") for m in a["inbox"])
+    assert "done" not in str(quiet_events()) and a["state"] == "waiting"                  # a hosted reader's "done" reaches nobody
+    spin(lambda: agent("s")["turns"] == a["turns"] + 1)
+    last = json.loads((store.home() / "fake-sessions" / a["session"]).read_text().splitlines()[1])
+    assert budget.ledger()[-1]["engine"] == "claude" and "Wait passed: the job" in last["prompt"] and why in last["prompt"]
+
+
+@pytest.mark.parametrize("text,reply", [("Wait passed: x", "STATE: waiting - the job\nNow exit 1.\nSTATE: pass - judge it"), ("Wait broken: x", "STATE: waiting - the job")])
+def test_a_wake_is_not_done_when_the_reader_passed_it_after_all_or_the_wait_broke(home, text, reply):
+    a = {"name": "s", "role": "stream", "status": "running", "wait": {"note": "n"}, "inbox": []}
+    new_project(home)
+    daemon.after_read("p", store.project("p"), a, {"ok": True, "result": reply, "usd": 0, "error": ""}, {"model": "m", "engine": "tt", "started": store.now(), "messages": [{"from": "ttp2", "text": text}]})
+    assert a["wait"] is None and a["status"] == "idle" and not a["inbox"][0].get("quiet") and "leaves this to you" in a["inbox"][1]["text"]
+
+
+def test_when_the_streams_own_model_reads_a_wake_itself(home, monkeypatch):
+    hosted_project(home)
+    wait = {"ts": 1, "from": "ttp2", "text": "Wait passed: x"}
+    a, cfg = {"role": "stream", "engine": "claude", "model": "sonnet", "started": True, "ctx": 50_000, "inbox": [wait]}, store.project("p")
+    monkeypatch.setattr(route, "hosted", lambda cfg, m: {"context": 200_000})
+    assert do.reader(cfg, a)["engine"] == "tt"
+    read = {"ts": 1, "from": "ttp2", "quiet": True, "reader": True, "text": "x"}
+    assert do.reader(cfg, a | {"inbox": [read] * 4 + [wait]}) and not do.reader(cfg, a | {"inbox": [read] * 5 + [wait]})
+    for other in ({"engine": "tt"}, {"engine": "codex"}, {"started": False}, {"ctx": 130_000}, {"moved_kept": True}, {"inbox": [wait, wait | {"from": "user"}]},
+                  {"inbox": [wait | {"text": "Hosted task #3 passed"}]}, {"warm": store.now() - 3400},
+                  {"inbox": [wait, wait | {"from": "coordinator", "quiet": True}]}):
+        assert not do.reader(cfg, a | other), other
+    assert not do.reader(cfg | {"hosted": False}, a)
+    monkeypatch.setattr(bridge, "usable", lambda m: False)
+    assert not do.reader(cfg, a)

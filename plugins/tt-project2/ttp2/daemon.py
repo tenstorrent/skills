@@ -131,10 +131,11 @@ def account_limit(r: dict, lim: dict | None) -> None:
                           "15 min") + f", and this chat says so. Hosted-model turns go on; no failure is counted. Claude's answer: {err[:200]}")
 
 
-def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: list, allow_usd: float) -> None:
-    """Record the turn, take its messages, then start it: a turn that runs is always on record, a message taken only once its turn is."""
+def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: list, allow_usd: float, reader: dict | None = None) -> None:
+    """Record the turn, take its messages, then start it: a turn that runs is always on record, a message taken only once its turn is.
+    With a reader (do.reader) that hosted model runs it, on an unsaved copy of the session."""
     with store.agent(name, who) as a:
-        a["held"] = held = tt_hold(cfg, a) or claude_hold(a)          # `ttp2 stream ls` says why it waits
+        a["held"] = held = "" if reader else tt_hold(cfg, a) or claude_hold(a)          # `ttp2 stream ls` says why it waits
     if held.startswith("moved"):
         log(f"{name}/{who}: {held}")
     if held or store.now() < _forks["until"]:
@@ -142,16 +143,17 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
     bud, d = budget.load(), turn_dir(name)
     with store.agent(name, who) as a:
         role, tid = a["role"], f"{int(store.now() * 1000)}-{who}"
-        (prompt := d / f"{tid}.prompt").write_text(engine.first_prompt(a, body))
-        model_cfg = route.model_cfg(a["engine"], a.get("model"), role)
-        argv = engine.argv_for(a, max_usd := min(allow_usd, bud["turn_usd"][role]), model_cfg) + do.hook() * (metered := do.metered(cfg, a))
+        (prompt := d / f"{tid}.prompt").write_text(do.WAKE.read_text() + body if reader else engine.first_prompt(a, body))
+        model_cfg = route.model_cfg((run := a | (reader or {}))["engine"], run.get("model"), role)
+        argv = engine.argv_for(run, max_usd := min(allow_usd, bud["turn_usd"][role]), model_cfg) + do.hook(reader and store.LIB) * ((metered := do.metered(cfg, run)) or bool(reader))
+        argv = [str(store.lib() / "bin" / "nohw"), *argv, "--no-session-persistence", "--strict-mcp-config", "--tools=Bash,Read,Grep,Glob"] if reader else argv
         line = engine.shell_line(argv, prompt, d / f"{tid}.out", d / f"{tid}.err", d / f"{tid}.exit")
         cwd = a.get("cwd") or cfg["root"]
         meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(), "status": "running",
-                "engine": a["engine"], "model": a.get("model"), "effort": a.get("effort"), "messages": messages, "timeout": setting(cfg, "turn_timeout_s")[role],
+                "engine": run["engine"], "model": run.get("model"), "effort": run.get("effort"), "messages": messages, "timeout": 300 if reader else setting(cfg, "turn_timeout_s")[role], "reader": bool(reader),
                 "cold": store.now() - (a.get("warm") or a.get("last_end") or store.now()) > 3600, "first": not a.get("started"), "session": a.get("session", "")}
         store.write_json(d / f"{tid}.json", meta)
-        env = engine.env_for(name, who, a["engine"], model_cfg)
+        env = engine.env_for(name, who, run["engine"], model_cfg) | ({"TTP2_HOSTED": "wake"} if reader else {})
         if metered:
             (m := do.meter(name, who)).parent.mkdir(exist_ok=True)
             m.unlink(missing_ok=True)
@@ -294,9 +296,11 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     with store.agent(name, who) as a:
         stopped = a["status"] == "stopped"
         a.update(turn=None, last_end=store.now(), usd=round(a.get("usd", 0) + r["usd"], 4), turns=a.get("turns", 0) + 1, bill=bill)
-        if r["out"] or r["usd"]:              # it reached the model (a turn refused by an outage did not): the cache lasts an hour from here
+        if (r["out"] or r["usd"]) and not meta.get("reader"):              # it reached the model (a turn refused by an outage did not): the cache lasts an hour from here
             a.update(warm=meta["started"] + secs, warms=0, ctx=r["ctx"] or a.get("ctx", 0))
-        if by_hand or quota or r["account"]:  # nothing is counted against it; what it was told is read again
+        if meta.get("reader") and not by_hand:
+            after_read(name, cfg, a, r, meta)
+        elif by_hand or quota or r["account"]:  # nothing is counted against it; what it was told is read again
             put_back(a, meta)
             a.update(status="idle", started=a.get("started") or bool(meta.get("first") and (r["usd"] > 0 or r["session"])))
         else:
@@ -363,6 +367,22 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     else:
         a["status"] = "idle"
         store.event(name, "stream_idle", f"{who} ended a turn without a STATE line.\n{tail}", who=who)
+
+
+def after_read(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
+    """A hosted first reader ended. It waits on, with a wait set: the wake is done, and the stream's own model reads of it with its next turn.
+    All else (passed on, failed, no wait set): that model takes the wake now, with what was found."""
+    msgs, state, said = meta["messages"], (re.findall(r"^\W*STATE:\W*(\w+)", r["result"], re.M) or [""])[-1].lower(), r["result"].strip()[-3500:]
+    end = "unread" if not r["ok"] else "handled" if state == "waiting" and a.get("wait") and not any(m["text"].startswith("Wait broken") for m in msgs) else "passed on"
+    if end == "handled":
+        after_ok(name, cfg, a, r, meta)
+        msgs = [m | {"quiet": True} for m in msgs]
+    else:
+        a.update(status="idle", wait=None)
+    text = {"handled": f"A hosted model ({meta['model']}) read this wake for you and waits on:\n{said}", "unread": f"A hosted model was to read this wake first and failed: {r['error'][:200]}",
+            "passed on": f"A hosted model ({meta['model']}) looked first, changed nothing and leaves this to you. Build on what it found; check again only what a decision rests on:\n{said}"}[end]
+    a["inbox"] = [*msgs, {"ts": store.now(), "from": "ttp2", "reader": True, "quiet": end == "handled", "text": text}, *a["inbox"]]
+    store.append(store.pdir(name) / "do.jsonl", {"ts": store.now(), "ev": "wake", "who": a["name"], "end": end, "model": meta["model"], "secs": round(store.now() - meta["started"])})
 
 
 def after_limit(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
@@ -630,7 +650,8 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
         return cap_notice(name, a["name"], why, kind == "user")
     parts = [] if a.get("started") else [f"You are the stream `{a['name']}` of project `{name}`. Your goal:\n{a.get('goal', '')}\n"]
     parts += [f"[{store.clock(m['ts'])} from {m['from']}] {m['text']}" for m in a["inbox"]]
-    start_turn(name, cfg, a["name"], "\n\n".join(parts), kind, a["inbox"], usd)
+    room = sum(m.get("engine") == "tt" for m in machine_turns()) < bridge.turns_max()
+    start_turn(name, cfg, a["name"], "\n\n".join(parts), kind, a["inbox"], usd, room and do.reader(cfg, a) or None)
 
 
 def once(name: str, key: str) -> bool:

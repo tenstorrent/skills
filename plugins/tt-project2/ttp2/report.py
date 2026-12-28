@@ -69,13 +69,13 @@ def hosted(name: str | None, since: float, until: float) -> str:
     paid, free = sum(r.get("usd") or 0 for r in led), [r for r in led if r.get("engine") == "tt"]
     share = lambda k: sum(r.get(k) or 0 for r in free) / (sum(r.get(k) or 0 for r in led) or 1)  # noqa: E731
     did = [r for n in names for r in inside(store.rows(store.pdir(n) / "do.jsonl"))]
-    end, back = collections.Counter(r["end"] if r["end"] != "passed" or r["tries"] < 2 else "retried" for r in did if r["ev"] == "end"), sum(
+    end, back = collections.Counter(r["end"] if r["end"] != "passed" or r["tries"] < 2 else "retried" for r in did if r["ev"] in ("end", "wake")), sum(
         r["op"] == "reopen" for n in names for r in inside(store.rows(store.pdir(n) / "items.jsonl")))
     done, moves = sum(bool(i["done"]) and since <= i["done"] < until for n in names for i in items(n).values()), collections.Counter(
         r["ev"] for r in inside(store.rows(store.home() / "hosted.jsonl")))
     return (f"paid {store.usd(paid)} ({store.usd(paid * 86400 / (until - since))} a day), {store.usd(paid / done) if done else '-'} per delivered item ({done}), {back} reopened; hosted "
             f"{share('calls'):.0%} of calls, {share('out'):.0%} of output tokens" + (f"; hosted tasks: {end['passed']} passed, {end['unchecked']} had no check, {end['retried']} passed on the second "
-            f"try, {end['failed'] + end['stuck'] + end['no room']} taken over by Opus; by hand on purpose {sum(r['ev'] == 'by-hand' for r in did)}" if did else "")
+            f"try, {end['failed'] + end['stuck'] + end['no room']} taken over by Opus; by hand on purpose {sum(r['ev'] == 'by-hand' for r in did)}; first readers of a wait: {end['handled']} handled, {end['passed on']} passed on, {end['unread']} failed" if did else "")
             + (f"; on this machine {moves['failover']} failovers, {moves['paid']} back to a paid model" if moves else ""))
 
 

@@ -43,6 +43,7 @@ Needs Python 3.9 or newer and a logged-in `claude` (or `codex`) on the machine t
 | A secret | `ttp2 secret set <name>` (typed, hidden); agents use it with `ttp2 secret run <name>=<ENV_VAR> -- <command>` |
 | Tenstorrent-hosted models | `ttp2 secret set tt-cloud`, then a stream with `--engine tt --model <model>` |
 | Opus streams hand searches, test runs and small edits to a free hosted model | by itself, with the `tt-cloud` secret set: `ttp2 do` in a stream; `ttp2 do --off -p <name>` ends it for a project |
+| The end of a stream's wait is read first by a free hosted model, which only looks and waits on, or passes it to the stream's own model with what it found | by itself; the same switch ends it |
 
 To let the harness improve itself, start one project on a checkout of this repository with
 `ttp2 new <name> --root <checkout> --self`: once a day it reviews every project's numbers and fixes

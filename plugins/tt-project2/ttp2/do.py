@@ -9,14 +9,15 @@ import contextlib, fcntl, json, os, re, shlex, signal, subprocess, sys, time, uu
 from . import bridge, budget, engine, route, store
 
 NOTE, WAIT_S, LIMIT_S = "hosted tasks", 570, 2700      # how long the caller waits; the longest try
+WAKE = store.LIB / "prompts" / "wake.md"
 
 
-def hook() -> list[str]:
+def hook(lib=None) -> list[str]:
     """The settings that put hooks/legwork.py on a session: a hosted agent's limits, or an Opus stream's meter. The file can be gone after a
     roll-back: a stream then goes on, a hosted agent does nothing more."""
-    f = shlex.quote(str(store.lib() / "hooks" / "legwork.py"))
+    f = shlex.quote(str((lib or store.lib()) / "hooks" / "legwork.py"))
     return ["--settings", json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash|Read|Edit|Write|Grep|Glob", "hooks": [
-        {"type": "command", "command": f"[ -f {f} ] || exit ${{TTP2_HOSTED:+2}}; python3 {f}", "timeout": 10}]}]}})]
+        {"type": "command", "command": f"[ -f {f} ] && python3 {f} || exit ${{TTP2_HOSTED:+2}}", "timeout": 10}]}]}})]
 
 
 def meter(name: str, who: str):
@@ -27,6 +28,17 @@ def metered(cfg: dict, a: dict) -> bool:
     """Is this turn's legwork counted, and sent to a hosted model past a limit? Not where none can take it, nor after `ttp2 do --off`."""
     return (a["role"] == "stream" and a["engine"] == "claude" and "opus" in (a.get("model") or "opus") and cfg.get("hosted", True)
             and route.pick("mechanical")[0]["engine"] == "tt")
+
+
+def reader(cfg: dict, a: dict) -> dict | None:
+    """The hosted model that reads this wake first, for a wait's end and nothing else; None: the stream's own model does. It works on a copy of
+    the session that is never saved. After it passed or failed, or five wakes it handled in a row, the own model is next; also when that one's cache is in its last 5 minutes."""
+    said, age = [m for m in a["inbox"] if m.get("reader")], store.now() - a.get("warm", 0)
+    if (a["engine"] != "claude" or not a.get("started") or a.get("moved_kept") or not cfg.get("hosted", True) or len(said) >= 5 or 3300 < age < 3600 or not all(
+            m["from"] == "ttp2" and (m.get("quiet") or m["text"].startswith("Wait ")) for m in a["inbox"])):
+        return None
+    spec, size = route.pick("mechanical")[0], a.get("ctx", 0) * 1.45 + 20_000           # hosted tokenizers count up to 1.4 times Claude's
+    return spec if spec["engine"] == "tt" and size < route.hosted(route.load(), spec["model"]).get("context", 0) and next(bridge.line(spec["model"], size), None) else None
 
 
 def slot(until: float):
@@ -82,7 +94,7 @@ def sh(t: dict, cmd: str, limit: int = 900) -> tuple[int, str]:
 def attempt(t: dict, a: dict, prompt: str) -> dict:
     cfg = route.model_cfg(a["engine"], a["model"])
     env = engine.env_for(t["project"], t["who"], a["engine"], cfg) | {"TTP2_HOSTED": str(t["id"])}
-    code, out, err = nohw(t, [*engine.argv_for(a, 30, cfg), "--tools=Bash,Read,Edit,Write,Grep,Glob", "--strict-mcp-config", *hook()], LIMIT_S, prompt, env)
+    code, out, err = nohw(t, [*engine.argv_for(a, 30, cfg), "--tools=Bash,Read,Edit,Write,Grep,Glob", "--strict-mcp-config", *hook(store.LIB)], LIMIT_S, prompt, env)
     r = engine.parse(a["engine"], out, err, code)
     budget.record({"project": t["project"], "who": t["who"], "role": "do", "kind": "do", "engine": a["engine"], "model": a["model"], "ok": r["ok"], "calls": r["calls"],
                    "usd": 0.0, **{k: r[k] for k in ("in", "out", "cache_read", "cache_write")}})
