@@ -37,20 +37,15 @@ def cmd_new(a):
     name = a.name
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,40}", name):
         die("a project name is letters, digits, '-', '_' or '.'")
-    with store.locked(store.home() / "projects.json"):
-        reg = store.projects()
-        if a.host and a.host != store.host():
-            reg[name] = {"host": a.host}
-            store.write_json(store.home() / "projects.json", reg)
-            argv = ["new", name, "--root", a.root] + (["--goal", a.goal] if a.goal else []) + (["--self"] if a.self_ else [])
-            sys.exit(remote(a.host, argv))
+    if a.host and a.host != store.host():
+        sys.exit(remote(a.host, ["new", name, "--root", a.root] + (["--goal", a.goal] if a.goal else []) + (["--self"] if a.self_ else [])) or cmd_connect(a))
+    with store.edited(store.home() / "projects.json", {}) as reg:
         if (store.pdir(name) / "project.json").exists():
             die(f"{name} exists already")
         root = os.path.abspath(os.path.expanduser(a.root))
         if not os.path.isdir(root):
             die(f"no such folder: {root}")
         reg[name] = {"root": root}
-        store.write_json(store.home() / "projects.json", reg)
     d = store.pdir(name)
     store.write_json(d / "project.json", {"name": name, "root": root, "created": store.now(), "links": {}, **({"self": True} if a.self_ else {})})
     (d / "CHARTER.md").write_text((store.LIB / "prompts" / "CHARTER.template.md").read_text().replace("{name}", name).replace("{goal}", a.goal or "(the user has not said yet: ask in chat)"))
@@ -448,7 +443,7 @@ def cmd_bench(a):
         die("--pass must be between 0 and --n")
     route.model_cfg(a.engine, a.model)                                   # never benchmark a reserved model
     r, why = route.record(a.klass, {"engine": a.engine, "model": a.model, "effort": a.effort or "", "pass": a.passed, "n": a.n, "set": a.set,
-                                    "origin": a.origin, "reference_pass": a.reference_pass, "ts": store.now(), "notes": a.notes or "", "secs": a.secs})
+                                    "origin": a.origin, "ts": store.now(), "notes": a.notes or "", "secs": a.secs})
     print(f"recorded {a.engine}:{a.model} {a.passed}/{a.n} on {a.set} for class {a.klass}: {'valid' if r['valid'] else 'NOT VALID, it is not used for routing'} ({why})")
 
 
@@ -712,7 +707,7 @@ def main(argv: list[str] | None = None) -> None:
     add("route", cmd_route, "which model does which class of work", "klass?")
     add("bench", cmd_bench, "record a benchmark result for routing", one_of("record"), ("--class", {"dest": "klass", **need}), ("--engine", need), ("--model", need),
         "--effort", ("--pass", {"dest": "passed", **whole, **need}), ("--n", {**whole, **need}), ("--set", need), ("--origin", {"default": ""}),
-        ("--reference-pass", frac), "--notes", ("--secs", {"type": float, "help": "measured seconds per case"}))
+        "--notes", ("--secs", {"type": float, "help": "measured seconds per case"}))
     add("lock", cmd_lock, "hold a shared resource while a command runs", ("--wait", {"type": int, "default": 3600}), ("--probe!", {"help": "exit 0 free, 75 held"}), "resource", ("command", rest))
     add("hold", cmd_hold, "machines nobody of ours touches: add <names> --why [--user | --for <borrower project>], ls, rm", one_of("add", "rm", "ls"),
         "names*", "--why", ("--for", {"dest": "for_"}), ("--user!", {"help": "placed on the user's word: only the user lifts it"}))

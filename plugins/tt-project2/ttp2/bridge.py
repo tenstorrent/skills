@@ -19,7 +19,7 @@ _recent: collections.deque = collections.deque(maxlen=5000)       # (time, statu
 
 def state() -> dict:
     """What we know of TT Cloud: `out` (model -> until when it gets no calls, and why), `turns` (how many hosted turns may run at
-    once) and what discover.py found: `gone`, `tried`, `looked`, `bench`."""
+    once) and what discover.py found (`gone`, `sizes`, `windows`, ...)."""
     return store.read_json(store.home() / "hosted.json", {}) or {}
 
 
@@ -31,6 +31,8 @@ def event(ev: str, model: str = "", **more) -> None:
 def take_out(model: str, why: str, until: float) -> None:
     with store.edited(store.home() / "hosted.json", {}) as s:
         s.setdefault("out", {})[model] = {"until": until, "why": why}
+        if why.startswith("404") and store.now() - s.setdefault("lost", {}).get(model, 0) > 86400:
+            s["lost"][model], s["read"] = store.now(), 0       # is it gone? One extra read of TT Cloud's list (discover.daily)
     event("out", model, why=why, until=until)
 
 

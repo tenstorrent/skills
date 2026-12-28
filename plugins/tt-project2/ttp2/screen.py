@@ -104,10 +104,6 @@ def judges() -> bool:
     return bool((store.read_json(store.home() / "secrets.json", {}) or {}).get("jev") or bridge.upstream_key(route.load()["tt"]))
 
 
-def slow() -> bool:        # no Jev right now: the judge is a hosted model that takes seconds, so the loop asks it less often
-    return not (store.read_json(store.home() / "secrets.json", {}) or {}).get("jev") or time.time() < REST["jev"]
-
-
 def ask(state: str, qs: dict, hosted_qs: int = 9) -> tuple[dict | None, dict]:
     """Each question's probability of yes (the hosted judge says 1 or 0, and is asked only the first `hosted_qs` questions),
     or None when no judge answered; and the call's record: who judged, cost, seconds, what failed."""

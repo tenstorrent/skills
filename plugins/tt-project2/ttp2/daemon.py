@@ -531,9 +531,10 @@ def run_waits(name: str, cfg: dict) -> None:
             else:
                 verdict, why = ("met" if got[0] == 0 else "wait"), ""
             if verdict == "wait":
+                jev = (store.read_json(store.home() / "secrets.json", {}) or {}).get("jev") and time.time() >= screen.REST["jev"]     # a hosted judge is slower: asked less often
                 with store.agent(name, who) as b:
                     if b.get("wait"):
-                        b["wait"].update(next=store.now() + max(30, w.get("every", 60)) * (5 if seen and screen.slow() else 1), seen=seen, last=out[-800:])
+                        b["wait"].update(next=store.now() + max(30, w.get("every", 60)) * (1 if jev or not seen else 5), seen=seen, last=out[-800:])
             else:
                 msg = (f"Wait passed: {w['note']}" if verdict == "met" else f"Wait broken: {w['note']}. Its check's output says it broke and will "
                        "not finish by itself") + (f" ({why})" if why else "") + f".\nCheck output:\n{out[-800:]}"
@@ -677,11 +678,7 @@ def daily(name: str, cfg: dict) -> None:
     if (over := budget.over(name)) and once(name, "over"):
         store.event(name, "budget", f"{over}. A yardstick, not a stop: work goes on while the day's total has room; "
                     f"only in its last {budget.LAST_STRETCH:.0%} do projects under their budget go first.", wake=False)
-    st = store.read_json(state_p := store.pdir(name) / "notices.json", {}) or {}
-    if st.get("daily") == (day := int(budget.day_start())):
-        return
-    store.write_json(state_p, st | {"daily": day})
-    if "daily" not in st:
+    if not once(name, "daily") or cfg.get("created", 0) > budget.day_start():       # not on its first day
         return
     text = (f"Daily self-review is due. Follow prompts/daily.md in the tt-project2 folder: {store.lib() / 'prompts' / 'daily.md'}\n\n{report.full(name, days=1)}\n\n{report.full(name, days=7)}")
     if cfg.get("self"):       # the project that owns the harness's own source also reviews the harness
@@ -781,7 +778,7 @@ def run() -> None:
                 relay.start_threads()
                 d["beat"] = t0
                 store.write_json(home / "daemon.json", d)
-                discover.hourly()
+                discover.daily()
                 current = (home / "lib" / "current").resolve()
                 if current.exists() and current != store.LIB and (current / "bin" / "ttp2").exists() and not any(k[-1] == "warm" for k in _jobs):
                     log(f"new version at {current}: restarting into it (running turns go on)")

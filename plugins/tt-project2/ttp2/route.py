@@ -13,11 +13,11 @@ DEFAULT = {"roles": {"coordinator": {"engine": "claude", "model": "opus", "effor
         "mechanical": {"engine": "claude", "model": "sonnet", "effort": "medium"}}, # cheapest first; "tt" models cost us nothing per token
     "cost_rank": ["tt", "codex", "claude:haiku", "claude:sonnet", "claude:opus", "claude:fable"],
     "routed": ["mechanical"],     # the only classes a benchmark moves off their default (user 12-22: hard work stays on Opus)
-    "margin": 0.10, "min_n": 10, "origin_min": 0.80, "reference_min": 0.95,
+    "margin": 0.10, "min_n": 10, "origin_min": 0.80,
     # Tokens at which Claude Code compacts a session (at least 100000; 0: the CLI's own rule, up to 1M). Each call re-reads them all.
     "context": {"coordinator": 150000, "stream": 200000}, "tt": {"base_url": "https://console.tenstorrent.com/v1",
         "secret": "tt-cloud",            # `ttp2 secret set tt-cloud`; or key_file + key_path to read another store
-        "key_file": "", "key_path": [], "default": "zai-org/GLM-5.3", "max_inflight": 7, "turns": 2, "models": {
+        "key_file": "", "key_path": [], "default": "zai-org/GLM-5.3", "min_b": 100, "max_inflight": 7, "turns": 2, "models": {
             "zai-org/GLM-5.3": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "max"}},
             "moonshotai/Kimi-K3.1-Pro": {"context": 300000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "high"}},},},
     "bench": {}}      # class -> list of result rows (ttp2 bench record)
@@ -41,13 +41,17 @@ def load(gone: bool = True) -> dict:
 
 
 def reserved(cfg: dict | None = None) -> dict:
-    r = (cfg or load())["tt"].get("reserved") or {}
-    return r if isinstance(r, dict) else dict.fromkeys(r, "kept for others' work (tt.reserved in models.json)")
+    """The hosted models never used, and why: kept for others (tt.reserved), or not known to have tt.min_b billion parameters (user 12-28, #168)."""
+    tt = (cfg or load())["tt"]
+    sizes = {**((store.read_json(store.home() / "hosted.json", {}) or {}).get("sizes") or {}), **(tt.get("sizes") or {})}
+    kept = r if isinstance(r := tt.get("reserved") or {}, dict) else dict.fromkeys(r, "kept for others' work (tt.reserved in models.json)")
+    return {m: f"too small: {n:g} billion parameters, the floor is {tt['min_b']}" if n else "its size is not known: say it in tt.sizes"
+            for m, n in sizes.items() if isinstance(n, (int, float)) and n < tt["min_b"]} | kept
 
 
 def hosted(cfg: dict, model: str) -> dict:
     """A hosted model's settings; for a new one only the window discover.py measured."""
-    return cfg["tt"]["models"].get(model) or {"context": ((store.read_json(store.home() / "hosted.json", {}) or {}).get("passed") or {}).get(model, 128000)}
+    return cfg["tt"]["models"].get(model) or {"context": ((store.read_json(store.home() / "hosted.json", {}) or {}).get("windows") or {}).get(model, 128000)}
 
 
 def model_cfg(engine: str, model: str | None, role: str = "stream") -> dict | None:
@@ -66,7 +70,7 @@ def _rank(cfg: dict, row: dict) -> int:
 def too_easy(cfg: dict, klass: str, r: dict) -> str:
     """Why a set does not count for this class ('' if it does)."""
     d, o = cfg["classes"].get(klass) or cfg["classes"]["code"], r.get("origin") or ""
-    if o in ("", "none", "public") or _rank(cfg, dict(zip(("engine", "model"), o.split(":", 1)))) >= _rank(cfg, d):
+    if not o or _rank(cfg, dict(zip(("engine", "model"), o.split(":", 1)))) >= _rank(cfg, d):
         return ""
     return f"set '{r['set']}' comes from {o}'s work, cheaper than the class default {d['engine']}:{d['model']}"
 
@@ -119,13 +123,7 @@ def _judge(cfg: dict, r: dict, same_set: list[dict]) -> tuple[bool, str]:
         return False, r["aside"]
     if r["n"] < cfg["min_n"]:
         return False, f"only {r['n']} cases; at least {cfg['min_n']} are needed"
-    origin = r.get("origin") or ""
-    if origin in ("", "none", "public"):
-        ref = r.get("reference_pass")
-        if ref is None or ref < cfg["reference_min"]:
-            return False, (f"no origin model and no reference pass rate: show that the reference solutions pass at least {cfg['reference_min']:.0%} of the cases (--reference-pass)")
-        return True, f"reference solutions pass {ref:.0%}"
-    o = next((x for x in same_set if f"{x['engine']}:{x['model']}" == origin), None)
+    o = next((x for x in same_set if f"{x['engine']}:{x['model']}" == (origin := r.get("origin"))), None)
     if o is None:
         return False, f"the origin model {origin} is not measured on this set yet; run it first"
     if o["pass"] / o["n"] < cfg["origin_min"]:

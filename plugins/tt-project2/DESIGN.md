@@ -61,8 +61,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    benchmark is within `margin` of the best, among equally cheap ones the fastest; with no valid row, the class
    default, so an unmeasured model never gets work by accident. A row counts only with at least
    `min_n` cases known to be solvable: the model whose own past work produced them (the origin)
-   passes at least `origin_min` of them on the same set, or, for a public set, the reference
-   solutions pass at least `reference_min`. A set its own origin fails measures the cases or the
+   passes at least `origin_min` of them on the same set. A set its own origin fails measures the cases or the
    grader, not the models. Cases from a model cheaper than the class default are too easy to judge
    that class. A row set aside by hand (`aside`) stays out, and hosted models in `tt.reserved` (kept
    for other people's work) get no turn, stream or benchmark arm of ours.
@@ -82,10 +81,14 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    if that resume fails. Each move is logged. No stream changes models turn by turn: each change
    writes its context to a cold cache, and whether a turn only waits or checks shows only at its end
    (12-28: 3% of the largest stream's spend). A plain job gets its own `--class mechanical` stream.
-   TT Cloud's list of models is read every hour. A name that is gone leaves every list at once and
-   comes back when it is listed again. A new one gets a tool-call test the same hour and its window is measured (what it reads in 45 s); if it passes,
-   the command `tt.bench` in models.json, given the names, measures it by itself (every hour until it
-   has a row). Only with a row does it get work.
+   TT Cloud's list of models is read once a day, and once more when a model answers 404. A name that is
+   gone leaves every list at once and comes back when it is listed again. A model under `tt.min_b`
+   (100) billion parameters is never used or tested; its size is in its name or on its public model
+   card, else the coordinator is asked once (`tt.sizes`). A new big one must call a tool and find a
+   value in a long answer (which measures its window); then the command `tt.bench` in models.json,
+   given the names, measures it in steps: 3 easy cases with speed, 3 hard ones, the full 12. The
+   first failed step ends it for good. A refusal (429, 5xx) is no failure: it is tried again the next
+   day, on 3 days at most. Only with a full row does it get work.
 7. **It watches itself.** Once a day each coordinator gets its own numbers (spend per delivered
    item, cold starts, failed turns, its own share of spend) and must fix the largest waste and prune
    its rules. One project, started with `--self` on a checkout of this source, also gets every
@@ -106,7 +109,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | Routing | `ttp2/route.py` | Model per class of work from benchmark rows that pass the validity rules |
 | PR watcher | `ttp2/prwatch.py` | Polls a PR with `gh` and sends only what changed: new comments, check results, merge |
 | Bridge | `ttp2/bridge.py` | Lets Claude Code drive a Tenstorrent-hosted model: Anthropic Messages in, OpenAI chat completions out. The upstream key stays in the daemon |
-| Discovery | `ttp2/discover.py` | Every hour: which hosted models are gone, which are new, the test of a new one and the start of its benchmark |
+| Discovery | `ttp2/discover.py` | Once a day: which hosted models are gone, which are new, how big they are, the test of a new big one and the start of its benchmark |
 | Legwork | `ttp2/do.py`, `hooks/legwork.py`, `prompts/do.md` | `ttp2 do "<task>" --check "<command>"`: a hosted model with a shell does one scoped task in the stream's folder, without chips, BMC or sudo. The harness runs the check: failed, it gets one more try, then the stream does it itself. A hook counts an Opus stream's calls by hand and refuses every 11th with this command in the answer; for the hosted agent it refuses what cannot be undone. `ttp2 do --off` ends both for a project. Rows in `do.jsonl`; `ttp2 report` shows them beside the paid dollars |
 | First reader | `do.reader`, `daemon.after_read`, `hooks/looks.py`, `prompts/wake.md` | A stream's wake that is only the end of a wait goes first to a hosted model, on a copy of the session that is not saved. It only looks: the hook lets through a list of reading commands, here and over ssh, and `ttp2 wait`. It may do one thing, wait on with a new wait set; the stream's own model reads of it with its next turn, at the latest after five such wakes. All else, and every failure, goes to the own model at once, with what was found. No coordinator: of 32 past events 3 were routine, one of them judged wrongly |
 | GitHub | `bin/gh`, `ttp2/ghshim.py`, `ttp2/relay.py` | Adds "[Authored by AI]" to every post. On a machine with no GitHub login, calls are queued and run by the user's workstation, which pulls them |

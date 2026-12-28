@@ -1398,7 +1398,7 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: 1 / 0)
     monkeypatch.setattr(screen, "hosted", lambda text, q: (False, "m1"))
     wake, why = screen.must_act("p", "results are in, a third time", "q/s", "coordinator", [])
-    assert wake is False and why.startswith("judge m1: can wait (jev: division") and screen.slow()   # a failing Jev rests, the hosted judge answers
+    assert wake is False and why.startswith("judge m1: can wait (jev: division") and screen.REST["jev"] > time.time()   # a failing Jev rests, the hosted judge answers
     monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: ({k: 0.3 for k in qs}, 0.00002))
     assert screen.must_act("p", "results are in, a fourth time", "q/s", "coordinator", [])[1] == "judge m1: can wait"      # not asked while it rests
     screen.REST["jev"] = 0.0
@@ -1409,7 +1409,7 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     got = report.full("p")
     assert "Judge calls on messages (p): 10, 5 held for the next turn, 5 woke the receiver, 1 of them because every judge failed" in got
     assert "  - held, spot-check: [" in got and "to coordinator] results are in, a third time" in got
-    store.write_json(route.path(), {"tt": {"default": "a", "models": {"a": {}, "b": {}}, "reserved": ["a"]}})
+    store.write_json(route.path(), {"tt": {"default": "a", "models": {"a": {}, "b": {}}, "reserved": {"a": "others"}}})
     monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t, **_: (200, {"choices": [{"message": {"content": f"**No.** {body['model']}"}}]}))
     assert HOSTED("x", "q") == (False, "b")                                             # never a reserved model
 
@@ -1702,8 +1702,8 @@ def test_route_needs_a_valid_benchmark():
     store.write_json(route.path(), {**store.read_json(route.path()), "routed": ["code"]})
     route.record("code", {**row, "pass": 7})
     assert route.pick("code")[0]["model"] == "opus"                 # 58% is not within 10% of 100%
-    r, why = route.record("device", {"engine": "tt", "model": "m", "pass": 50, "n": 60, "set": "public", "origin": "none"})
-    assert not r["valid"] and "reference" in why
+    r, why = route.record("device", {"engine": "tt", "model": "m", "pass": 50, "n": 60, "set": "public"})
+    assert not r["valid"] and "not measured on this set" in why
 
 
 def test_route_leaves_out_sets_easier_than_the_class_and_breaks_ties_on_speed(home):
@@ -1728,8 +1728,6 @@ def test_route_leaves_out_sets_easier_than_the_class_and_breaks_ties_on_speed(ho
                   "--set", "replay", "--origin", "claude:sonnet", "--secs", "100").stdout
     assert "not used for 'code'" in out and "claude:sonnet" in out, out
     assert [r.get("secs") for r in route.load()["bench"]["code"] if r["model"] == "m"] == [100.0]
-    route.record("code", {**row("zai-org/GLM-5.3"), "set": "pub", "origin": "public", "reference_pass": 1.0})
-    assert route.pick("code")[0]["model"] == "zai-org/GLM-5.3"     # a public set with passing references counts anywhere
 
 
 def test_reserved_hosted_models_are_never_used_and_set_aside_rows_stay_out(home):
@@ -1944,71 +1942,111 @@ def test_routing_skips_a_hosted_model_that_is_out_and_a_held_stream_moves_on(mon
     assert daemon.tt_hold({}, b).startswith("held") and b["model"] == "x/free"     # never onto Fable without the user's order
 
 
-def test_a_model_tt_cloud_drops_leaves_every_list_and_a_new_one_is_tested_and_benchmarked_unasked(home, monkeypatch):
+def test_tt_clouds_list_is_read_daily_and_only_big_new_models_are_tested_in_steps(home, monkeypatch):
     new_project(home)
     with store.edited(store.pdir("p") / "project.json", {}) as cfg:
         cfg["self"] = True
-    rows = [{"engine": "tt", "model": m, "pass": 12, "n": 12, "set": "s", "secs": secs, "valid": True} for m, secs in (("x/old", 5), ("x/a", 50))]
-    store.write_json(route.path(), {"tt": {"default": "x/old", "models": {"x/old": {}, "x/a": {}, "x/res": {}}, "reserved": {"x/res": "others"}, "bench": "bench"},
-                                    "bench": {"mechanical": rows}})
-    listed, asked, kept, smoke_ok = ["x/a", "x/old", "x/res"], [], [], True
+    rows = [{"engine": "tt", "model": m, "pass": 12, "n": 12, "set": "s", "secs": secs, "valid": True} for m, secs in (("x/old", 5), ("x/a", 50), ("x/tiny-27B", 1))]
+    store.write_json(route.path(), {"tt": {"default": "x/old", "models": {"x/old": {}, "x/a": {}, "x/res": {}, "x/tiny-27B": {}}, "reserved": {"x/res": "others"},
+                                           "bench": "bench"}, "bench": {"mechanical": rows}})
+    listed, asked, kept, cards, does = ["x/a", "x/old", "x/res", "x/tiny-27B"], [], [], {"x/a": 700, "x/old": 700}, {}
 
     def upstream(body, tt, t=0, path="", who=""):
         if body is None:
             return (200, {"data": [{"id": m} for m in listed]}) if listed is not None else (599, {"error": "timed out"})
-        if "tools" not in body:                                                                # its window: 300,000 tokens is too much for this one
-            return (200, {"choices": [{"message": {"content": "482913"}}]}) if len(body["messages"][0]["content"]) < 10 ** 6 else (599, {"error": "timed out"})
+        does_now, long = does.get(body["model"], ""), len(body["messages"]) == 3
         asked.append(body["model"])
-        if len(body["messages"]) == 3:
-            return 200, {"choices": [{"message": {"content": "417"}}]}
+        if long:                                                                               # 300,000 tokens is too much for each of them
+            if does_now == "refused late" or len(body["messages"][2]["content"]) > 10 ** 6 or does_now == "slow":
+                return (503, {"error": "down"}) if does_now == "refused late" else (599, {"error": "TimeoutError: timed out"})
+            return 200, {"choices": [{"message": {"content": "482913"}}]}
         call = {"id": "c", "type": "function", "function": {"name": "read_sensor", "arguments": '{"name": "north"}'}}
-        return 200, {"choices": [{"message": {"content": None, "tool_calls": [call]} if smoke_ok else {"content": "It is 417."}}]}
+        return (does_now, {"error": "no"}) if does_now in (401, 429) else (200, {"choices": [{"message": {"content": "417"} if does_now == "no tools" else {"content": None, "tool_calls": [call]}}]})
+
+    def card(url, timeout):
+        looked_up.append(m := url.split("/api/models/")[1])
+        if m not in cards:
+            raise urllib.error.HTTPError(url, 401, "no such model", {}, None)
+        return io.BytesIO(json.dumps({"safetensors": {"total": cards[m] * 10 ** 9}}).encode())
+    looked_up = []
     monkeypatch.setattr(bridge, "call_upstream", upstream)
+    monkeypatch.setattr(discover.urllib.request, "urlopen", card)
     monkeypatch.setattr(discover.subprocess, "run", lambda argv, **kw: kept.append((argv[2], kw["env"]["TTP2_PROJECT"])))
     monkeypatch.setenv("TTP2_TT_KEY", "k")
-    for looked in (store.now(), 0):                                                            # once an hour, in a thread of its own
-        discover.note(looked=looked)
-        discover.hourly()
+    told = lambda: "\n".join(e["text"] for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "models")  # noqa: E731
+    clock, shift = store.now, [0]
+    monkeypatch.setattr(store, "now", lambda: clock() + shift[0])
+
+    def next_day():
+        shift[0] += 86400
+        discover.look()
+    assert [discover.size(m) for m in ("openai/gpt-oss-120b", "Q/Qwen4-35B-A3B", "m/Mix-8x22B-v0.1", "m/K-1.5T", "tt-x/ours", "TT-x/ours")] == [120, 35, 176, 1500, 0, 0] and not looked_up
+    assert discover.size("m/Mav-17B-128E") == 0 and looked_up.pop() == "m/Mav-17B-128E"        # one expert of 128: the card says
+    for read in (store.now() - 80000, 0):                                                      # once a day, in a thread of its own
+        discover.note(read=read)
+        discover.daily()
         [t.join() for t in threading.enumerate() if "look" in t.name]
-        assert ("gone" in bridge.state()) == (not looked)
-    assert "discover.hourly()" in Path(daemon.__file__).read_text()
-    assert route.pick("mechanical")[0]["model"] == "x/old" and not kept and not asked        # all as before; the reserved one is never asked
+        assert ("gone" in bridge.state()) == (not read)
+    busy = threading.Event()
+    threading.Thread(target=busy.wait, name="look").start()                                    # a read still runs: no second one beside it
+    discover.note(read=0)
+    discover.daily()
+    assert bridge.state()["read"] == 0
+    busy.set()
+    assert "discover.daily()" in Path(daemon.__file__).read_text()
     for unread in (None, []):                                                                  # a list we could not read says nothing about a model
         listed = unread
         discover.look()
-        assert route.pick("mechanical")[0]["model"] == "x/old" and store.now() - bridge.state()["looked"] >= 3000
-    listed = ["x/a", "x/res", "x/new"]
+        assert route.pick("mechanical")[0]["model"] == "x/old" and 82700 < store.now() - bridge.state()["read"] < 82900
+    # under the floor: no work, no backup, no judge, no benchmark, whatever its row says
+    assert "27 billion" in route.reserved()["x/tiny-27B"] and "x/tiny-27B" not in list(bridge.line("x/old")) and not asked and looked_up == ["x/a", "x/old"]
+    with pytest.raises(SystemExit):
+        route.model_cfg("tt", "x/tiny-27B")
+    listed, cards["x/new"] = ["x/a", "x/res", "x/new", "x/new-70b", "x/who"], 235
     discover.look()
     assert route.pick("mechanical")[0]["model"] == "x/a" and route.load()["tt"]["default"] == "x/a" and not bridge.usable("x/old")
     assert list(bridge.line("x/old")) == ["x/a"] and "x/old" not in route.load()["tt"]["models"] and "x/old" in route.load(gone=False)["tt"]["models"]
-    assert asked == ["x/new"] * 2 and "x/new" not in route.load()["tt"]["models"] and kept == [("bench x/new", "p")]     # no work before it has a row
-    assert route.model_cfg("tt", "x/new") == {"context": 128000} and bridge.state()["passed"] == {"x/new": 128000}
-    discover.note(passed={"x/new": 300000})
-    assert route.model_cfg("tt", "x/new") == {"context": 300000}
+    assert asked == ["x/new"] * 3 and "x/new" not in route.load()["tt"]["models"] and kept == [("bench x/new", "p")]     # no work before it has a row
+    assert route.model_cfg("tt", "x/new") == {"context": 128000}
+    assert "x/old is no longer" in told() and told().count("How big is x/who?") == 1 and "x/new is new" in told() and "not known" in route.reserved()["x/who"]
+    for _ in range(5):                                                                         # more reads on the same day are one try
+        discover.look()
+    assert bridge.state()["failed"] == {}
+    for _ in range(4):                                                                         # no row on three days: given up, told once
+        next_day()
+    assert asked == ["x/new"] * 3 and len(kept) == 8 and told().count("x/new is out for good: no result on 3 days") == 1 and told().count("How big") == 1
+    # its size said by hand: tested; what fails is out for good, a refusal is asked again the next day
+    with store.edited(route.path()) as cfg:
+        cfg["tt"] |= {"sizes": {"x/who": 400, "x/typo": "235B"}, "reserved": ["x/res"]}          # a list or a word there breaks nothing
+    listed += ["x/n;touch PWN", "x/full", "x/key", "x/late", "x/slow", "x/dumb"]
+    cards |= dict.fromkeys(["x/n%3Btouch%20PWN", "x/full", "x/key", "x/late", "x/slow", "x/dumb"], 300)
+    does |= {"x/full": 429, "x/key": 401, "x/late": "refused late", "x/slow": "slow", "x/dumb": "no tools"}
     discover.look()
-    assert asked == ["x/new"] * 2 and len(kept) == 2                                           # started again until it has a row; it keeps what is done
-    assert [(r["ev"], r["model"]) for r in store.rows(store.home() / "hosted.jsonl")] == [("gone", "x/old"), ("smoke", "x/new"), ("bench", "x/new")]
-    smoke_ok, listed = False, ["x/a", "x/old", "x/res", "x/new", "x/bad"]
+    assert kept[-1][0] == "bench 'x/n;touch PWN' x/who" and {*bridge.state()["failed"]} == {"x/new", "x/slow", "x/dumb"}     # a name from outside is never shell code
+    does.clear()
+    asked.clear()
     discover.look()
+    assert {*asked} == {"x/full", "x/key", "x/late"} and kept[-1][0] == "bench x/full x/key x/late 'x/n;touch PWN' x/who"
+    with store.edited(route.path()) as cfg:                                                    # stopped at a step: its short row ends it
+        cfg["bench"]["mechanical"].append({"engine": "tt", "model": "x/who", "pass": 2, "n": 3, "set": "s", "valid": False})
     discover.look()
-    assert asked[2:] == ["x/bad"]                                                              # one that fails is tried again a day later, and told once
-    discover.note(tried={"x/bad": 1})
-    discover.look()
-    assert asked[2:] == ["x/bad"] * 2
-    smoke_ok, listed = True, [*listed, "x/n;touch PWN"]
-    discover.look()
-    assert kept[-1][0] == "bench x/new 'x/n;touch PWN'"                                        # a name from outside is never shell code
+    assert "x/who" not in kept[-1][0]
+    # a model that answers 404 brings one extra read, not one for each 404
+    for was, after in ((5, 0), (6, 6)):
+        discover.note(read=was)
+        bridge.take_out("x/a", "404: gone", store.now())
+        assert bridge.state()["read"] == after
     good, n = route.path().read_text(), len(asked)
     route.path().write_text(good + ",")                                                        # a slip in a hand edit: no reserved model is asked, nothing lost
-    listed.append("x/newer")
+    listed.append("x/newer-500b")
     discover.look()
     with pytest.raises(SystemExit):
         route.record("mechanical", rows[0])
     assert len(asked) == n and route.path().read_text() == good + ","
     route.path().write_text(good)
+    listed.append("x/old")
+    discover.look()
     assert route.pick("mechanical")[0]["model"] == "x/old" and bridge.usable("x/old")          # listed again: back as it was
-    told = [e["text"] for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "models"]
-    assert len(told) == 3 and "x/old is no longer" in told[0] and "x/new is new" in told[0] and "no tool call" in told[1]
 
 
 def test_pr_watch_reports_only_changes():
@@ -2465,7 +2503,11 @@ def test_harness_project_gets_every_projects_numbers_daily(home):
     assert r.returncode == 0, r.stderr
     (store.pdir("p") / "review.md").write_text("all fine.\nHARNESS: 14 cold starts cost $31 because waits end every 5 min\n")
     for n in ("p", "meta"):
-        store.write_json(store.pdir(n) / "notices.json", {"daily": 0})   # a day has passed
+        daemon.daily(n, store.project(n))
+        assert not [e for e in store.rows(store.pdir(n) / "events.jsonl") if e["kind"] == "daily"]       # not on its first day
+        (store.pdir(n) / "notices.json").unlink()                        # a day has passed
+        with store.edited(store.pdir(n) / "project.json") as cfg:
+            cfg["created"] -= 86400
         daemon.daily(n, store.project(n))
     ev = lambda n: [e for e in store.rows(store.pdir(n) / "events.jsonl") if e["kind"] == "daily"][-1]["text"]
     assert "daily-harness.md" in ev("meta") and "14 cold starts cost $31" in ev("meta") and "all projects" in ev("meta")
@@ -3093,7 +3135,7 @@ def test_nohw_hides_the_chips_and_the_bmc_and_passes_the_command_through():
 
 # ---------------------------------------------------------------- legwork on hosted models (user 12-28, #165)
 
-HOSTED_ROW = {"engine": "tt", "model": "zai-org/GLM-5.3", "effort": "", "pass": 12, "n": 12, "set": "s", "valid": True, "reference_pass": 1.0}
+HOSTED_ROW = {"engine": "tt", "model": "zai-org/GLM-5.3", "effort": "", "pass": 12, "n": 12, "set": "s", "valid": True}
 
 
 def hosted_project(home):
@@ -3104,7 +3146,7 @@ def hosted_project(home):
 
 def legwork(tool, args, **env):
     r = subprocess.run([sys.executable, str(LIB / "hooks" / "legwork.py")], input=json.dumps({"tool_name": tool, "tool_input": args, **env.pop("also", {})}),
-                       capture_output=True, text=True, env={**os.environ, **env})
+                       capture_output=True, text=True, env={**os.environ, "TTP2_METER": "", **env})
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if r.stdout else ""
 

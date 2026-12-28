@@ -16,9 +16,8 @@ ten doubtful runs settle nothing. Read this before you measure a model, a pipeli
 | Rule | Why |
 |---|---|
 | At least 10 cases, better 20 to 30, of the kind of work the result will route | Fewer says nothing; a 1-case difference at 10 cases is noise |
-| Cases come from real delivered work (a merged change with the test that proves it), or from a public set with reference solutions | Invented cases measure the inventor |
+| Cases come from real delivered work (a merged change with the test that proves it) | Invented cases measure the inventor |
 | **The origin check.** For cases taken from a model's own past work, run that same model first, in the same harness. It must pass at least 80% | If the model that did the work cannot redo it, the cases or the grader are broken. Fix them before any comparison |
-| **The reference check.** For a public set, the reference solutions must pass at least 95% under your grader | Same reason |
 | Grade with a command that passes or fails (the case's own test), not with a model's opinion | Opinions drift and flatter |
 | Every arm gets the same harness, tools, time limit, repository state and instructions | Otherwise you measure the set-up |
 | Each model runs at its maker's recommended settings and its best effort level; write them down | A model at wrong settings is a broken base case |
@@ -29,8 +28,6 @@ Record each arm, the origin model first:
         --set replay-2026-12 --origin claude:opus
     ttp2 bench record --class code --engine tt --model zai-org/GLM-5.3 --effort max --pass 10 --n 12 \
         --set replay-2026-12 --origin claude:opus
-    ttp2 bench record --class code --engine tt --model <m> --pass 27 --n 30 --set <public-set> \
-        --origin public --reference-pass 0.97
 
 Never benchmark a hosted model listed as reserved in `ttp2 route`: it is kept for other people's
 work, and ttp2 refuses it. `ttp2 bench record` says whether the row is valid and why. Only valid rows route work
