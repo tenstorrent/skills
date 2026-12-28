@@ -41,17 +41,23 @@ def reader(cfg: dict, a: dict) -> dict | None:
     return spec if spec["engine"] == "tt" and size < route.hosted(route.load(), spec["model"]).get("context", 0) and next(bridge.line(spec["model"], size), None) else None
 
 
+def grab(path, how: int):
+    """The file, locked, or None: someone has it."""
+    f = open(path, "w")
+    try:
+        fcntl.flock(f, how | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        f.close()
+
+
 def slot(until: float):
     """A place on this machine, held by a file lock (it ends with the process); None when none came free in time. Four beside the hosted turns
     and as many as those may be: bridge.tune counts both, so both follow what TT Cloud takes."""
     while True:
         for i in range(4 + bridge.turns_max()):
-            f = open(store.home() / "locks" / f"do-{i}", "w")
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if f := grab(store.home() / "locks" / f"do-{i}", fcntl.LOCK_EX):
                 return f
-            except OSError:
-                f.close()
         if store.now() > until:
             return None
         time.sleep(3)
@@ -59,14 +65,7 @@ def slot(until: float):
 
 def taken() -> int:
     """How many places are taken now."""
-    n = 0
-    for p in (store.home() / "locks").glob("do-*"):
-        with open(p, "w") as f:
-            try:
-                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except OSError:
-                n += 1
-    return n
+    return sum(not grab(p, fcntl.LOCK_SH) for p in (store.home() / "locks").glob("do-*"))
 
 
 def nohw(t: dict, argv: list, limit: int, text: str = "", env: dict | None = None) -> tuple[int, str, str]:
@@ -76,9 +75,10 @@ def nohw(t: dict, argv: list, limit: int, text: str = "", env: dict | None = Non
         out, err = p.communicate(text.encode(), limit)
         return p.returncode, out.decode(errors="replace"), err.decode(errors="replace")
     except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL)
         return 124, "", f"ran over {limit // 60} min and was stopped"
     finally:
+        with contextlib.suppress(OSError):
+            os.killpg(p.pid, signal.SIGKILL)
         with contextlib.suppress(OSError):
             pids = (store.scope_dir(t["unit"]) / "cgroup.procs").read_text().split()
             for pid in pids * (str(os.getpid()) in pids):
@@ -142,7 +142,11 @@ def show(t: dict, r: dict) -> str:
 def run(name: str, tid: int) -> None:
     """The task's own process, apart from the turn that asked for it."""
     from . import daemon                       # daemon imports the rest
-    t = store.read_json(p := store.pdir(name) / "do" / f"{tid}.json")
+    signal.signal(signal.SIGTERM, signal.default_int_handler)            # from stop(): nohw() still ends what it started
+    _held = grab((p := store.pdir(name) / "do" / f"{tid}.json").with_suffix(".lock"), fcntl.LOCK_EX)       # as long as this process lives
+    if "result" in (t := store.read_json(p) | {"pid": os.getpid()}):       # stopped before it began
+        return
+    store.write_json(p, t)
     with store.agent(name, t["who"]) as a:             # should this process die, the wait ends at its deadline
         a["wait"] = a.get("wait") or {"cmd": None, "every": 60, "next": 0, "deadline": t["ts"] + 3 * LIMIT_S, "note": NOTE}
     try:
@@ -160,14 +164,17 @@ def run(name: str, tid: int) -> None:
 
 
 def running(name: str, who: str) -> list:
-    """The task files of a stream's hosted tasks that still run."""
-    return [p for p in (store.pdir(name) / "do").glob("*.json") if (t := store.read_json(p) or {}).get("who") == who and "result" not in t and store.scope_dir(t["unit"]).exists()]
+    """The task files of a stream's hosted tasks that still run, or are about to."""
+    return [p for p in (store.pdir(name) / "do").glob("*.json") if (t := store.read_json(p) or {}).get("who") == who and "result" not in t and (
+        "pid" not in t and store.now() < t["ts"] + 60 or not grab(p.with_suffix(".lock"), fcntl.LOCK_SH))]
 
 
 def stop(name: str, who: str) -> None:
     """With its stream (`ttp2 stream stop`): nothing of it edits the folder any more."""
     for p in running(name, who):
-        store.scope_end((t := store.read_json(p))["unit"])
+        with contextlib.suppress(OSError, KeyError):
+            os.kill((t := store.read_json(p))["pid"], signal.SIGTERM)
+        store.scope_end(t["unit"])
         store.write_json(p, t | {"result": {"end": "stopped"}})
 
 

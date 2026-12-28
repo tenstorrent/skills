@@ -63,20 +63,17 @@ def append(path, row: dict) -> dict:
     """Append one row to a JSON-lines file. Rows get a running "id" where the caller left it out."""
     with locked(path):
         if "id" not in row:
-            row = {"id": _last_id(path) + 1, **row}
+            row = {"id": 1, **row}
+            with contextlib.suppress(OSError), open(path, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                for back in (65536, size):           # one row can be longer than the first look back
+                    f.seek(max(0, size - back))
+                    if got := jsonl(f.read().splitlines()):
+                        row["id"] = int(got[-1].get("id", 0)) + 1
+                        break
         with open(path, "a") as f:
             f.write(json.dumps(row, sort_keys=True) + "\n")
     return row
-
-
-def _last_id(path) -> int:
-    with contextlib.suppress(OSError), open(path, "rb") as f:
-        size = f.seek(0, os.SEEK_END)
-        for back in (65536, size):           # one row can be longer than the first look back
-            f.seek(max(0, size - back))
-            if got := jsonl(f.read().splitlines()):
-                return int(got[-1].get("id", 0))
-    return 0
 
 
 def jsonl(lines) -> list[dict]:

@@ -184,7 +184,7 @@ def broken(resp) -> str:
         return f"broken answer ({type(e).__name__})"
 
 
-def call_upstream(body: dict | None, tt: dict, timeout: float = LONGEST, path: str = "/chat/completions", who: str = "") -> tuple[int, dict]:
+def call_upstream(body: dict | None, tt: dict, timeout: float = LONGEST, path: str = "/chat/completions", who: str = "", **note) -> tuple[int, dict]:
     """(status, answer) of one call. 599: no connection or too slow; 0: a 200 with an empty or broken answer."""
     t0, model = time.time(), (body or {}).get("model", "")
     req = urllib.request.Request(tt["base_url"].rstrip("/") + path, data=json.dumps(body).encode() if body else None,
@@ -207,7 +207,7 @@ def call_upstream(body: dict | None, tt: dict, timeout: float = LONGEST, path: s
     if body:
         u = (resp.get("usage") if status == 200 else None) or {}
         _recent.append((store.now(), status))
-        event("call", model, who=who, status=status, secs=round(time.time() - t0, 1), busy=busy, **{"in": u.get("prompt_tokens") or 0, "out": u.get("completion_tokens") or 0})
+        event("call", model, who=who, status=status, secs=round(time.time() - t0, 1), busy=busy, **{"in": u.get("prompt_tokens") or 0, "out": u.get("completion_tokens") or 0}, **note)
     return status, resp
 
 
@@ -237,7 +237,7 @@ def answer(req: dict, tt: dict, who: str, models) -> tuple[int, dict, str]:
                     if was not in ("", model):
                         event("failover", was, to=model, who=who, why=why)
                     was = ""
-                    got, resp = call_upstream(body, tt, who=who)
+                    got, resp = call_upstream(body, tt, who=who, backup=model != req["model"], waited=round(time.time() - t0, 1))
                     if got != 429 or wait is None:
                         break
                     time.sleep(wait * random.uniform(0.8, 1.2))          # not all calls at the same moment
@@ -293,10 +293,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.path.split("?")[0].endswith("/messages"):
             return self._error(404, "not_found_error", self.path)
         tt = route.load()["tt"]
-        who, box, asked = self.headers.get("x-ttp2-who") or "", {}, m if "/" in (m := req.get("model") or "") else tt["default"]
-        models = filter(usable, [asked]) if who.startswith("bench-sandbox/") else line(asked, len(json.dumps(req)) / 3 + (req.get("max_tokens") or 0))      # a benchmark measures one model
+        who, box, req["model"] = self.headers.get("x-ttp2-who") or "", {}, m if "/" in (m := req.get("model") or "") else tt["default"]
+        models = filter(usable, [req["model"]]) if who.startswith("bench-sandbox/") else line(req["model"], len(json.dumps(req)) / 3 + (req.get("max_tokens") or 0))      # a benchmark measures one model
         if not (first := next(models, None)):           # not retryable: the turn ends, and the daemon finds it another model
-            return self._error(400, "invalid_request_error", f"{asked} is full or not served on TT Cloud now, and no other hosted model can take this call")
+            return self._error(400, "invalid_request_error", f"{req['model']} is full or not served on TT Cloud now, and no other hosted model can take this call")
 
         def work():
             box["got"] = answer(req, tt, who, itertools.chain([first], models))

@@ -13,14 +13,6 @@ MARK, PR_MARK = "[Authored by AI]", "🤖 Generated with [Claude Code](https://c
 NEEDS_TEXT = {("pr", "create"), ("pr", "comment"), ("issue", "create"), ("issue", "comment")}
 
 
-def text_options(noun: str, verb: str) -> tuple[dict, dict]:
-    """The options of this command that carry text other people will read: (inline, from a file)."""
-    ticket = noun in ("pr", "issue")
-    name = ("--notes" if noun == "release" and verb in ("create", "edit") else "--comment" if ticket and verb == "close" else
-            "--body" if ticket and verb in ("create", "comment", "review", "edit") else "")
-    return {name: name, name[1:3]: name} if name else {}, {f"{name}-file": name, "-F": name} if name in ("--notes", "--body") else {}
-
-
 def marked(text: str, pr: bool = False) -> str:
     text, mark = (re.sub(r"(?m)^\[Authored by AI\][ \t]*(\n+|\Z)", "", text), PR_MARK) if pr else (text, MARK)
     return text if ("Generated with [Claude Code]" in text if pr else text.rstrip().endswith(mark)) else f"{text.rstrip()}\n\n{mark}"
@@ -49,7 +41,10 @@ def fix(argv: list[str]) -> tuple[list[str], str | None]:
     out, stdin, i, has_text, is_api = [], None, 0, False, argv[:1] == ["api"]
     if is_api:                                              # --field=body=x and -fbody=x as two words
         argv = [y for a in argv for y in (a.split("=", 1) if re.match(r"--((raw-)?field|input)=", a) else [a[:2], a[2:]] if re.match(r"-[fF].", a) else [a])]
-    TEXT, FILES = text_options(*(argv + ["", ""])[:2])
+    noun, verb = (argv + ["", ""])[:2]      # the options of this command that carry text other people will read: (inline, from a file)
+    name = ("--notes" if noun == "release" and verb in ("create", "edit") else "--comment" if noun in ("pr", "issue") and verb == "close" else
+            "--body" if noun in ("pr", "issue") and verb in ("create", "comment", "review", "edit") else "")
+    TEXT, FILES = {name: name, name[1:3]: name} if name else {}, {f"{name}-file": name, "-F": name} if name in ("--notes", "--body") else {}
     pr = argv[:2] in (["pr", "create"], ["pr", "edit"]) or is_api and any(re.fullmatch(r"/?repos/[^/]+/[^/]+/pulls(/\d+)?", a) for a in argv)
     opts = {**{k: (v, lambda t: marked(t, pr)) for k, v in TEXT.items()}, **{k: (v, lambda p: marked(_read(p), pr)) for k, v in FILES.items()}}
     mine = bool(os.environ.get("TTP2_USER_OK"))

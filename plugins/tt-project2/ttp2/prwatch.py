@@ -12,12 +12,10 @@ BAD = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"
 
 
 def command(url: str) -> str:
-    m = re.match(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)", url)
-    if not m:
+    if not (m := re.match(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)", url)):
         return f"echo 'not a GitHub pull request link: {url}'; exit 2"
-    o, r, n = m.groups()
     fields = "number,title,state,isDraft,mergeable,reviewDecision,statusCheckRollup,comments,reviews,url"
-    return (f"gh pr view {shlex.quote(url)} --json {fields} && echo && echo {SEP} && " f"gh api repos/{o}/{r}/pulls/{n}/comments --paginate "
+    return (f"gh pr view {shlex.quote(url)} --json {fields} && echo && echo {SEP} && gh api repos/{m[1]}/{m[2]}/pulls/{m[3]}/comments --paginate "
             "--jq '[.[] | {id: .id, user: .user.login, body: .body, path: .path, line: .line, url: .html_url}]'")
 
 

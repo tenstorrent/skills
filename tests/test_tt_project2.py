@@ -34,7 +34,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("TTP2_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))        # the all-in meter reads only these logs
     monkeypatch.setenv("PATH", f"{FAKE}{os.pathsep}{os.environ['PATH']}")
-    for k in ("TTP2_WHO", "TTP2_PROJECT", "TTP2_TT_KEY", "TTP2_HOSTED", "ANTHROPIC_BASE_URL"):    # no test calls TT Cloud for real
+    for k in ("TTP2_WHO", "TTP2_PROJECT", "TTP2_TT_KEY", "TTP2_HOSTED", "TTP2_METER", "ANTHROPIC_BASE_URL"):    # no test calls TT Cloud for real
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(cli, "WHO", "")
     monkeypatch.setattr(cli, "ENV_PROJECT", "")
@@ -1833,6 +1833,10 @@ def test_a_hosted_model_that_fails_is_replaced_inside_the_call(home, monkeypatch
     assert ask_bridge("x/a") == ("x/c", "from c") and hits["x/b"] == n + 3 and "x/b" not in bridge.state()["out"]
     assert [c["status"] for c in hosted_rows("call")[-4:]] == [429, 429, 429, 200]
     assert hosted_rows("call")[-1] | {"in": 7, "out": 3, "who": "p/s", "model": "x/c"} == hosted_rows("call")[-1]
+    assert [c["backup"] for c in hosted_rows("call")[-4:]] == [True] * 4 and all(c["waited"] >= 0 for c in hosted_rows("call")[-4:])
+    got = [r for r in hosted_rows("call") if r["status"] == 200 and "waited" in r]
+    assert (f"{sum(not r['backup'] for r in got)} calls answered by the first model, {sum(r['backup'] for r in got)} by a backup, " in report.hosted(None, 0, store.now() + 1)
+            and 0 < sum(r["backup"] for r in got) < len(got))
     assert ask_bridge("x/a") == ("x/c", "from c") and hits["x/b"] == n + 4     # the next call asks the full one once
     seen, c_ok = [], does["x/c"]
     monkeypatch.setattr(bridge.time, "sleep", lambda s: seen.append(s) or (len(seen) == 4 and does.update({"x/b": say("room again")})))
@@ -3137,7 +3141,16 @@ def test_a_broken_hosted_turn_goes_back_to_its_owner_never_to_a_paid_model_and_a
     assert not do.metered(store.project("p"), agent("s")) and "no room" in run_cli("do", "x", who="s").stdout
 
 
-def test_a_hosted_task_that_outlasts_its_caller_comes_as_a_message(home, monkeypatch):
+@pytest.fixture(params=["scopes", "none"])
+def scopes(request, monkeypatch):
+    """With systemd scopes and without them (a Mac)."""
+    if request.param == "none":
+        monkeypatch.setattr(store, "scoped", lambda argv, words, **_: (argv, "ttp2-" + "-".join(map(str, words))))
+    elif not shutil.which("systemd-run"):
+        pytest.skip("no scopes here")
+
+
+def test_a_hosted_task_that_outlasts_its_caller_comes_as_a_message(home, monkeypatch, scopes):
     hosted_project(home)
     monkeypatch.setattr(do, "WAIT_S", 0)
     until = lambda ok: any(ok() or time.sleep(0.2) for _ in range(100)) or pytest.fail("not in 20 s")  # noqa: E731
@@ -3151,9 +3164,7 @@ def test_a_hosted_task_that_outlasts_its_caller_comes_as_a_message(home, monkeyp
     assert "late after 5" in came()[1] and agent("s")["wait"] is None and do.taken() == 0
 
 
-def test_what_a_hosted_task_started_ends_with_it_and_it_ends_with_its_stream(home, monkeypatch):
-    if not shutil.which("systemd-run"):
-        pytest.skip("no scopes here")
+def test_what_a_hosted_task_started_ends_with_it_and_it_ends_with_its_stream(home, monkeypatch, scopes):
     hosted_project(home)
     left = lambda f: time.sleep(3.5) or (home / f).exists()  # noqa: E731
     r = run_cli("do", "x\nREPLY: ok", "--check", f"(sleep 3; touch {home}/late) >/dev/null 2>&1 & exit 0", who="s")
