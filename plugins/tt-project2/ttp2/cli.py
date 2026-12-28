@@ -338,10 +338,11 @@ def cmd_wait(a):
     if not minutes or minutes > 24 * 60:
         die("give --minutes (at most 1440). With --cmd it is the time limit, default 60 (240 with --when)")
     with store.agent(name, WHO) as ag:
-        ag["wait"] = {"cmd": a.cmd, "every": max(30, a.every), "next": 0, "deadline": store.now() + minutes * 60, "note": note} | ({"when": a.when} if a.when else {})
+        old, ag["wait"] = ag.get("wait"), {"cmd": a.cmd, "every": max(30, a.every), "next": 0, "deadline": store.now() + minutes * 60, "note": note} | ({"when": a.when} if a.when else {})
     print(f"set. End your turn now with 'STATE: waiting - {note}'. You are woken " + (f"when the output of `{a.cmd}` shows that {a.when}, "
           f"or that it broke (read by a judge every {max(30, a.every)} s when it changed), or after {minutes:g} min." if a.when else
-          f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min." if a.cmd else f"in {minutes:g} min."))
+          f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min." if a.cmd else f"in {minutes:g} min.")
+          + (f" It replaces your wait '{old['note']}': an agent has one, so put both ends in one check." if old and old["note"] != note else ""))
 
 
 def cmd_watch(a):
@@ -702,8 +703,6 @@ def main(argv: list[str] | None = None) -> None:
     a = p.parse_args(options_first(sub, argv))
     if a.cmd == "budget" and a.op != "show" and (len(a.args) != 1 + (a.op == "share") or (a.op == "raise" and not a.why)):
         die("usage: ttp2 budget set <usd> | raise <usd> --hours <n> --why <reason> | share <project> <fraction|off>")
-    if WHO and ENV_PROJECT and (ran := store.agent_path(ENV_PROJECT, WHO).with_suffix(".ran")).parent.is_dir():
-        open(ran, "a").write(a.fn.__name__[4:] + (f" {a.op}" if isinstance(getattr(a, "op", None), str) else "") + "\n")  # a fact for the judge
     if a.fn in (cmd_note, cmd_ask, cmd_wait) and not WHO:
         die(f"{a.fn.__name__[4:]} is for agents. To talk to a project: ttp2 say <project> \"...\"")
     a.fn(a)

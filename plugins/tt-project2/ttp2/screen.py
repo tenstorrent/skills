@@ -29,6 +29,9 @@ NO_SIGN = re.compile(r"\bnot (typed by |a quote from |from )?the user('s( own)? 
 USERS = re.compile(r"(?<!\S)[^\s@]\S*\s+\[(Mac|lead) chat\b|\b(verbatim|word for word|their( own)? words|own text)\b|\b(from|by) the user\b|\buser ?(\([^)]*\))?:|\buser\b[^\"“\n]{0,60}[\"“][\w-]"
                    r"|\buser('?s)? ((own|exact|new|standing|explicit|also|just|now|had|has|then|already|[\d-]+) )*(words|go\b|orders?|answers?|request|ask|decision|quote|want|sa[iy]|told|cho[so]"
                    r"|confirm|approv|decid|pick|agree|wrote|suggest|repl[iy]|allow|overrul|reject|call|point|mean|think|expect|insist|need|complain|raised|explicit|gave|authori|cancel)", re.I)
+# One that opens "From the relayer, not the user" (or "my own words") says itself whose it is: only a word of the user it brings anew makes it theirs.
+OWN = re.compile(r"\A\W*from the [\w ]*\brelayer\W+(my own words|not the user)\b", re.I)
+BROUGHT = re.compile(r"\bfrom the user\b|\buser ((has|just|now|already|then) )*(said|asks|approved|allowed|agreed|confirmed|authori[sz]ed|answered|accepted|ordered|cancell?ed)\b", re.I)
 ASKED = re.compile(r"\b(your|the user'?s) answer\b|\b(my|our|open|old|earlier) (open )?(ask|question)s?\b", re.I)
 GIVEN = {"given": ("The text is a note its receiver sent, then the message that came back. Did the note ask for something (a yes or no, a permission, "
                    "a fact, a result) that its sender needs before it can go on, and does the message give it?",
@@ -222,16 +225,15 @@ def spoken_of(name: str, text: str, asks: list[dict]) -> tuple[list[int], bool] 
 
 def speaker(text: str) -> tuple[str, str]:
     """Whose words does the chat side send, "user" or "chat" (its own), and what agents get to read. By its marks; in any doubt the user's: their order is never held or delayed."""
-    signs = re.sub(r"\buser (wants|needs)\b", "", NO_SIGN.sub("", text)) if "my own words" in text[:120] else NO_SIGN.sub("", text)
-    if CHATS.search(text) and ("relayer's decision" in text.lower() or not USERS.search(signs)):
+    if CHATS.search(text) and ("relayer's decision" in text.lower() or not (BROUGHT if OWN.match(text) else USERS).search(NO_SIGN.sub("", text))):
         return "chat", f"(the chat side's own words, not the user's: advice, no order) {text}"
     return "user", text
 
 
 def unasked(name: str, who: str, text: str, talk: bool) -> bool | str:
     """Is this message kept from the user's chat: news that answers nothing and needs nobody? "chat": it answers the chat side, which gets it. `talk`: it opens with the names of agents only.
-    Never one that speaks to the user ("you", "please") or another project ("For <name>: ..."), or warns; none without a judge. Cut-offs: DESIGN.md; the first since they wrote passes easier."""
-    if ORDER.search(text) or re.match(r"\W*For[^\w@]+\w[^:\n]{0,60}:", text):
+    Never one that speaks to the user ("you", "please") or another project ("For <name>: ..."), opens with their order ("You asked ..."), or warns; none without a judge. Cut-offs: DESIGN.md; the first since they wrote passes easier."""
+    if ORDER.search(text) or re.match(r"\W*(For[^\w@]+\w[^:\n]{0,60}:|You (asked|ordered|told|wanted)\b)", text):
         return False
     rows, cited = store.rows(store.pdir(name) / "chat.jsonl"), re.findall(r"(?<!PR )(?<!ask )(?<!item )(?<![\w\[])#(\d+)\b", text)
     said = {by: [r for r in rows if r["from"] == by and (r["ts"] > store.now() - 86400 or str(r["id"]) in cited)] for by in ("user", "chat")}

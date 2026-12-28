@@ -1410,7 +1410,6 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     assert "Judge calls on messages (p): 10, 5 held for the next turn, 5 woke the receiver, 1 of them because every judge failed" in got
     assert "  - held, spot-check: [" in got and "to coordinator] results are in, a third time" in got
     assert "- Coordinator turns (p): 1 read by the judge, 1 did nothing (" in got
-    assert "; of 1 with a record of their ttp2 commands, the judge's reading agrees on 1 (did nothing = ran only reads and waits)." in got  # its calls before the turn are not the turn's
     store.write_json(route.path(), {"tt": {"default": "a", "models": {"a": {}, "b": {}}, "reserved": ["a"]}})
     monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t: (200, {"choices": [{"message": {"content": f"**No.** {body['model']}"}}]}))
     assert HOSTED("x", "q") == (False, "b")                                             # never a reserved model
@@ -1430,6 +1429,9 @@ def test_a_judged_wait_reads_the_check_output_and_wakes_for_the_end_or_a_break_o
     run_cli("stream", "new", "s", "goal\n" + wait, who="coordinator")
     spin(lambda: agent("s")["status"] == "waiting")
     assert agent("s")["wait"]["when"] == agent("s")["wait"]["note"] == "the build finished"
+    assert "replaces" not in run_cli("wait", "--cmd", f"cat {out}", "--every", "30", "--when", "the build finished", who="s").stdout
+    assert "It replaces your wait 'the build finished'" in run_cli("wait", "--minutes", "5", "--note", "other", who="s").stdout
+    run_cli("wait", "--cmd", f"cat {out}", "--every", "30", "--when", "the build finished", who="s")
 
     def check(text=None):                                              # one round of the check, without a model
         if text is not None:
@@ -2650,6 +2652,7 @@ def test_news_that_needs_nobody_is_kept_from_the_chat_and_wanted_messages_never(
     held, out = say("@t your step 7 can start.")
     assert held and "for t: " in out and "step 7" in agent("t")["inbox"][-1]["text"]
     assert not say("@user @t step 8 can start.")[0]
+    assert not say("You asked to hear at once when a chip drops: b02 lost one.")[0]     # the user's own order goes before the rule on updates
     p.update(hold=0.5, answers=0.0, must=0.0)                      # a coin toss is not sure enough
     assert not say("The run is at step 8.")[0]
     store.append(chat := store.pdir("p") / "chat.jsonl", {"ts": store.now() - 3 * 86400, "from": "user", "kind": "say", "text": "test the old box"})
@@ -2678,10 +2681,12 @@ def test_news_that_needs_nobody_is_kept_from_the_chat_and_wanted_messages_never(
 def test_what_the_chat_side_writes_itself_is_not_the_users_word_and_in_doubt_it_is():
     for own in ("[Mac chat note, not typed by the user] Use box 7.", "On #1177: ship it. (Relayer's decision; the user's words behind it: \"realtime\")", "webui: start the pass. [Authored by AI]",
                 "From the Mac relayer: what is the load on b02?", "@fleet [Mac chat finding] DIIM-1520: Luis replied.", "On #7: not good enough. The user's goal is 9 s; ask the user first.",
-                "From the relayer, my own words, on #1289: the old rule lost.", "From the relayer, my own words, for fleet: go ahead with the roll. The user wants streams without stalls."):
+                "From the relayer, my own words, on #1289: the old rule lost.", "From the relayer, my own words, for fleet: go ahead with the roll. The user wants streams without stalls.",
+                "From the relayer, not the user. Install it now: the user's standing order is that merges need no question. PR 97 waits for the user's answer.",
+                "From the Mac relayer (not the user): run it. The user's rule: \"5-10min would be more appropriate\"."):
         by, heard = screen.speaker(own)
         assert by == "chat" and heard.endswith(own) and "not the user's" in heard, own
-    for theirs in ("stop the run", "From the relayer, my own words. The user said yes to the sound fix.", "From the relayer, my own words: the user asks \"where is the page?\"", "From the user, verbatim: \"use box 7\" [Authored by AI]", "use box 7 [Mac chat context, not typed by the user] Box 7 is b02.", "[Mac chat note] The user allowed the MT1 work.",
+    for theirs in ("stop the run", "From the relayer, not the user. The user has approved PR 9.", "From the relayer, not the user: go on.\n\nFrom the user: \"use box 7\"", "From the relayer, my own words. The user said yes to the sound fix.", "From the relayer, my own words: the user asks \"where is the page?\"", "From the user, verbatim: \"use box 7\" [Authored by AI]", "use box 7 [Mac chat context, not typed by the user] Box 7 is b02.", "[Mac chat note] The user allowed the MT1 work.",
                    "why does it end with [Authored by AI] twice?", "[Mac chat note] The user's go was: \"yeah run it now\"", "[Mac chat note] The user told me to drop it.", "the user's goal is speed, the user said so",
                    "PR texts should not end with [Authored by AI]", "You decided this as relayer. Never again.", "[Mac chat note] the user already said yes", "[Mac chat note] the user cancelled the run",
                    "From the Mac relayer: ask #4 is answered with the user's own 12-13 words: 5-10 min, so proceed. [Authored by AI]", "@a--- " * 3000 + "x"):

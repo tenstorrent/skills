@@ -144,12 +144,7 @@ def full(name: str | None, days: float = 1) -> str:
                        f"({store.usd(sum(r['turn_usd'] for r in back))}); of {len(jd)} judged, {sum(r['again'] for r in jd)} changed nothing.")
         if ct := [r for r in js if r.get("use") == "turn"]:
             idle = [r for r in ct if r["p"].get("acted", 1) < 0.3]
-            rn = [r for r in ct if "ran" in r]           # its ttp2 commands, a fact to hold the judge's reading against
-            acts = lambda r: [c for c in r["ran"] if c.split()[0] not in ("wait", "status", "asks", "chatlog", "report", "ls", "listen")
-                              and not c.endswith((" ls", " log", " show"))]           # reads and waits are not acts
-            agree = sum((r["p"].get("acted", 1) < 0.3) == (not acts(r)) for r in rn)
-            out.append(f"- Coordinator turns ({n}): {len(ct)} read by the judge, {len(idle)} did nothing ({store.usd(sum(r['turn_usd'] for r in idle))})"
-                       + (f"; of {len(rn)} with a record of their ttp2 commands, the judge's reading agrees on {agree} (did nothing = ran only reads and waits)" if rn else "") + ".")
+            out.append(f"- Coordinator turns ({n}): {len(ct)} read by the judge, {len(idle)} did nothing ({store.usd(sum(r['turn_usd'] for r in idle))}).")
         if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if max(q["ts"], q.get("closed") or 0) >= since]:
             out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, {sum(q['status'] == 'open' for q in asks)} open"
                        + "".join(f"; #{q['id']} closed with no answer from the user: {q['answer']}" for q in asks if q["status"] == "superseded") + ".")
