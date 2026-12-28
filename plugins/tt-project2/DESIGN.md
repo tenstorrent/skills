@@ -81,7 +81,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    writes its context to a cold cache, and whether a turn only waits or checks shows only at its end
    (12-28: 3% of the largest stream's spend). A plain job gets its own `--class mechanical` stream.
    TT Cloud's list of models is read every hour. A name that is gone leaves every list at once and
-   comes back when it is listed again. A new one gets a tool-call test the same hour; if it passes,
+   comes back when it is listed again. A new one gets a tool-call test the same hour and its window is measured (what it reads in 45 s); if it passes,
    the command `tt.bench` in models.json, given the names, measures it by itself (every hour until it
    has a row). Only with a row does it get work.
 7. **It watches itself.** Once a day each coordinator gets its own numbers (spend per delivered

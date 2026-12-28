@@ -56,7 +56,7 @@ def line(model: str | None, size: float = float("inf")):
     """The models that may take a call for `model` now, one by one: itself, then the backups (route.backups). A backup whose window is smaller
     than the asked one's must still hold the conversation (size, in tokens)."""
     tt = (cfg := route.load())["tt"]
-    window = lambda m: tt["models"].get(m, {}).get("context", 128000)  # noqa: E731
+    window = lambda m: route.hosted(cfg, m).get("context", 128000)  # noqa: E731
     for m in dict.fromkeys([model := model or tt["default"], *route.backups(cfg)]):
         if m not in route.reserved(cfg) and (m == model or window(m) >= min(window(model), size)) and usable(m):
             yield m

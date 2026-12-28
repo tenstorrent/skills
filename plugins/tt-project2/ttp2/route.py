@@ -19,7 +19,7 @@ DEFAULT = {"roles": {"coordinator": {"engine": "claude", "model": "opus", "effor
         "secret": "tt-cloud",            # `ttp2 secret set tt-cloud`; or key_file + key_path to read another store
         "key_file": "", "key_path": [], "default": "zai-org/GLM-5.3", "max_inflight": 7, "turns": 2, "models": {
             "zai-org/GLM-5.3": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "max"}},
-            "moonshotai/Kimi-K3.1-Pro": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "high"}},},},
+            "moonshotai/Kimi-K3.1-Pro": {"context": 300000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "high"}},},},
     "bench": {}}      # class -> list of result rows (ttp2 bench record)
 
 
@@ -45,12 +45,17 @@ def reserved(cfg: dict | None = None) -> dict:
     return r if isinstance(r, dict) else dict.fromkeys(r, "kept for others' work (tt.reserved in models.json)")
 
 
+def hosted(cfg: dict, model: str) -> dict:
+    """A hosted model's settings; for a new one only the window discover.py measured."""
+    return cfg["tt"]["models"].get(model) or {"context": ((store.read_json(store.home() / "hosted.json", {}) or {}).get("passed") or {}).get(model, 128000)}
+
+
 def model_cfg(engine: str, model: str | None, role: str = "stream") -> dict | None:
     """The engine settings for a model; refuses a reserved one, so neither a turn nor a benchmark arm can use it."""
     cfg = load()
     if engine == "tt" and (why := reserved(cfg).get(model := model or cfg["tt"]["default"])):
         raise SystemExit(f"ttp2: {model} is reserved, never used by ttp2: {why}")
-    return {"context": cfg["context"].get(role, 0)} if engine == "claude" else (cfg["tt"]["models"].get(model or cfg["tt"]["default"], {"context": 128000}) if engine == "tt" else None)
+    return {"context": cfg["context"].get(role, 0)} if engine == "claude" else (hosted(cfg, model or cfg["tt"]["default"]) if engine == "tt" else None)
 
 
 def _rank(cfg: dict, row: dict) -> int:

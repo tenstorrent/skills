@@ -1939,6 +1939,8 @@ def test_a_model_tt_cloud_drops_leaves_every_list_and_a_new_one_is_tested_and_be
     def upstream(body, tt, t=0, path="", who=""):
         if body is None:
             return (200, {"data": [{"id": m} for m in listed]}) if listed is not None else (599, {"error": "timed out"})
+        if "tools" not in body:                                                                # its window: 300,000 tokens is too much for this one
+            return (200, {"choices": [{"message": {"content": "482913"}}]}) if len(body["messages"][0]["content"]) < 10 ** 6 else (599, {"error": "timed out"})
         asked.append(body["model"])
         if len(body["messages"]) == 3:
             return 200, {"choices": [{"message": {"content": "417"}}]}
@@ -1963,7 +1965,9 @@ def test_a_model_tt_cloud_drops_leaves_every_list_and_a_new_one_is_tested_and_be
     assert route.pick("mechanical")[0]["model"] == "x/a" and route.load()["tt"]["default"] == "x/a" and not bridge.usable("x/old")
     assert list(bridge.line("x/old")) == ["x/a"] and "x/old" not in route.load()["tt"]["models"] and "x/old" in route.load(gone=False)["tt"]["models"]
     assert asked == ["x/new"] * 2 and "x/new" not in route.load()["tt"]["models"] and kept == [("bench x/new", "p")]     # no work before it has a row
-    assert route.model_cfg("tt", "x/new") == {"context": 128000}
+    assert route.model_cfg("tt", "x/new") == {"context": 128000} and bridge.state()["passed"] == {"x/new": 128000}
+    discover.note(passed={"x/new": 300000})
+    assert route.model_cfg("tt", "x/new") == {"context": 300000}
     discover.look()
     assert asked == ["x/new"] * 2 and len(kept) == 2                                           # started again until it has a row; it keeps what is done
     assert [(r["ev"], r["model"]) for r in store.rows(store.home() / "hosted.jsonl")] == [("gone", "x/old"), ("smoke", "x/new"), ("bench", "x/new")]
