@@ -431,6 +431,73 @@ def test_functional_gate_requires_every_configuration():
         check_stage_evidence.validate_stage_evidence("cv-functional", contract, "expected", evidence)
 
 
+def test_structured_cv_task_scope_must_match_the_measured_reduction(tmp_path):
+    contract = valid_contract()
+    rules = contract["validation"]["acceptance"]
+    for rule in rules.values():
+        rule.update(data_unit="volume", reducer="min")
+    contract_module.validate_contract(contract)
+    baseline = tmp_path / "cv-eval-baseline.json"
+    check_stage_evidence.freeze_cv_protocol(contract, baseline)
+
+    results = {name: {key: value for key, value in rule.items() if key != "operator"} for name, rule in rules.items()}
+    report = {
+        "contract_sha256": "expected",
+        "configurations": {"default": {"task_eval": {"sample_count": 10, "results": results}}},
+    }
+    evidence = tmp_path / "task_eval.json"
+    check_stage_evidence.check_cv_revision(contract, baseline, report, evidence, tmp_path)
+    check_stage_evidence.validate_stage_evidence("cv-eval", contract, "expected", report)
+
+    results["logits"]["data_unit"] = "slice"
+    with pytest.raises(check_stage_evidence.EvidenceError, match="expected data_unit 'volume'"):
+        check_stage_evidence.validate_stage_evidence("cv-eval", contract, "expected", report)
+    results["logits"]["data_unit"] = "volume"
+    del results["logits"]["reducer"]
+    with pytest.raises(check_stage_evidence.EvidenceError, match="expected reducer 'min'"):
+        check_stage_evidence.validate_stage_evidence("cv-eval", contract, "expected", report)
+
+    del rules["logits"]["reducer"]
+    with pytest.raises(contract_module.ContractError, match="acceptance.logits.reducer"):
+        contract_module.validate_contract(contract)
+
+
+def test_cv_post_result_protocol_revision_keeps_original_gate_evidence(tmp_path):
+    contract = valid_contract()
+    rules = contract["validation"]["acceptance"]
+    for rule in rules.values():
+        rule.update(data_unit="slice", reducer="min")
+    baseline = tmp_path / "cv-eval-baseline.json"
+    check_stage_evidence.freeze_cv_protocol(contract, baseline)
+    frozen = baseline.read_bytes()
+    rules["logits"]["data_unit"] = "volume"
+
+    with pytest.raises(check_stage_evidence.EvidenceError, match="already exists"):
+        check_stage_evidence.freeze_cv_protocol(contract, baseline)
+    assert baseline.read_bytes() == frozen
+
+    artifact = tmp_path / "task_eval.json"
+    report = {}
+    with pytest.raises(check_stage_evidence.EvidenceError, match="requires a protocol_revision"):
+        check_stage_evidence.check_cv_revision(contract, baseline, report, artifact, tmp_path)
+
+    revision = {
+        "previous_sha256": check_stage_evidence._protocol_digest(json.loads(frozen)),
+        "current_sha256": check_stage_evidence._protocol_digest(check_stage_evidence._cv_protocol(contract)),
+        "timing": "after-results",
+        "reason": "Evaluate the case volume protocol",
+        "timing_evidence": "work log evaluation entry",
+    }
+    report["protocol_revision"] = revision
+    with pytest.raises(check_stage_evidence.EvidenceError, match="operator_message"):
+        check_stage_evidence.check_cv_revision(contract, baseline, report, artifact, tmp_path)
+    revision.update(operator_message="operator message approving the volume gate", previous_evidence="original.json")
+    with pytest.raises(check_stage_evidence.EvidenceError, match="preserved artifact"):
+        check_stage_evidence.check_cv_revision(contract, baseline, report, artifact, tmp_path)
+    (tmp_path / "original.json").write_text('{"logits": 0.92}', encoding="utf-8")
+    check_stage_evidence.check_cv_revision(contract, baseline, report, artifact, tmp_path)
+
+
 def test_cv_runner_builds_existing_prompt_paths(tmp_path):
     contract = valid_contract()
     contract_path = tmp_path / "contract.json"

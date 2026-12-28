@@ -39,6 +39,35 @@ in the work log.
 raw-output comparisons and task scores from the evaluation run. Keep the dataset split and
 sample selection identical across the reference and TTNN runs.
 
+## CV task protocol
+
+For new CV runs, the stage 01 check freezes the task protocol in `cv-eval-baseline.json` inside the
+runner log directory. This records the dataset, transforms, outputs, metrics and acceptance rules
+before task results are available. For manual staged runs, invoke `check_stage_evidence.py
+cv-reference --contract <contract> --model-dir <model-dir> --baseline <path>` at the end of stage 01
+and pass the same baseline path to `cv-eval`. Keep the baseline across resumes.
+
+Add the actual `data_unit` and `reducer` to each stage 05 result row. For example, a PCC result
+pooled per volume and minimized across volumes uses:
+
+```json
+{"metric": "pcc", "unit": "ratio", "value": 0.998, "data_unit": "volume", "reducer": "min"}
+```
+
+The checker matches the reported scope to the contract rule before applying its threshold.
+Keep the pairing, masks, unit coverage and diagnostics alongside the results as described in
+the [evaluation protocol](../../functional-vision/references/evaluation-protocol.md).
+
+When the frozen protocol and current contract differ, include a top-level `protocol_revision`
+record in the stage 05 report. Include `previous_sha256` and `current_sha256` as reported by
+the checker, `reason`, `timing` (`before-results` or `after-results`), and `timing_evidence`
+pointing to the run evidence that establishes when the decision was made. After results,
+also include `operator_message` identifying the explicit approval and `previous_evidence` as
+a path within `MODEL_DIR` to the preserved original output or report. The checker validates
+the record and its protocol bindings. Stage review verifies the calculation, chronology and
+actual approval. Existing runs without structured task rules or a frozen baseline retain the
+prior scalar check and review process.
+
 ## Input-control check
 
 For each configuration validated with random weights or random inputs, pair the normal PCC

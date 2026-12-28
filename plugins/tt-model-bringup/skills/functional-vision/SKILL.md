@@ -14,8 +14,10 @@ parallelize, serve or release the model.
 2. Validate `MODEL_DIR/doc/model_contract.json`;
    [resolve required assets when needed](references/validation-gates.md#required-assets).
 3. Read [family contracts](references/family-contracts.md).
-4. Confirm the fresh output and forbidden read roots.
-5. Use `$tt-device-usage` before any device action.
+4. Define the [numerical and semantic evaluation protocol](references/evaluation-protocol.md),
+   including the data unit and reducer for each gate, before running acceptance tests.
+5. Confirm the fresh output and forbidden read roots.
+6. Use `$tt-device-usage` before any device action.
 
 ## Functional workflow
 

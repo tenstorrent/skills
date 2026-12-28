@@ -10,6 +10,7 @@ Completion requirements:
 - Assemble the complete inference graph declared by the contract.
 - Preserve advertised input shapes and raw output semantics.
 - Compare every declared raw output against PyTorch.
+- Use the declared end-to-end boundary, data unit and reducer for each parity gate.
 - For outputs downstream of top-k selection, follow $functional-vision's top-k selection gate
   before PCC.
 - Run full-model parity for every declared configuration.

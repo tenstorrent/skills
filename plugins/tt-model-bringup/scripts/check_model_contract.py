@@ -80,6 +80,7 @@ VALIDATION_KEYS = {
     "stage_outputs",
 }
 ACCEPTANCE_KEYS = {"metric", "operator", "value", "unit"}
+CV_TASK_SCOPE_KEYS = ("data_unit", "reducer")
 ACCEPTANCE_METRICS = {
     "pcc",
     "cosine_similarity",
@@ -200,7 +201,7 @@ def _is_within(path: pathlib.PurePosixPath, root: pathlib.PurePosixPath) -> bool
     return path == root or root in path.parents
 
 
-def _acceptance(parent: dict[str, Any], expected: set[str]) -> None:
+def _acceptance(parent: dict[str, Any], expected: set[str], structured_cv: bool) -> None:
     value = parent.get("acceptance")
     if not isinstance(value, dict) or not value:
         raise ContractError("validation.acceptance must be a non-empty object")
@@ -210,10 +211,18 @@ def _acceptance(parent: dict[str, Any], expected: set[str]) -> None:
     unknown = sorted(set(value) - expected)
     if unknown:
         raise ContractError(f"validation.acceptance has unknown outputs or metrics: {', '.join(unknown)}")
+    scope_keys = set(CV_TASK_SCOPE_KEYS) if structured_cv else set()
+    has_task_scope = structured_cv and any(
+        isinstance(rule, dict) and scope_keys & rule.keys() for rule in value.values()
+    )
     for name, rule in value.items():
         if not isinstance(rule, dict):
             raise ContractError(f"validation.acceptance.{name} must be an object")
-        _reject_unknown(rule, ACCEPTANCE_KEYS, f"validation.acceptance.{name}")
+        prefix = f"validation.acceptance.{name}"
+        _reject_unknown(rule, ACCEPTANCE_KEYS | scope_keys, prefix)
+        if has_task_scope:
+            for key in CV_TASK_SCOPE_KEYS:
+                _string(rule, key, prefix)
         metric = _choice(rule, "metric", f"validation.acceptance.{name}", ACCEPTANCE_METRICS)
         operator = _choice(rule, "operator", f"validation.acceptance.{name}", {"<=", "==", ">="})
         threshold = rule.get("value")
@@ -334,7 +343,7 @@ def validate_contract(data: dict[str, Any]) -> dict[str, Any]:
     _strings(validation, "preprocessing", "validation", required=True)
     _strings(validation, "postprocessing", "validation", required=False)
     _strings(validation, "risks", "validation", required=False)
-    _acceptance(validation, set(raw_outputs + metrics))
+    _acceptance(validation, set(raw_outputs + metrics), structured_cv=category == "vision" and schema_version == 2)
 
     return data
 

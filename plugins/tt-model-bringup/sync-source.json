@@ -225,7 +225,7 @@
       "destination": "skills/stage-review/SKILL.md",
       "blob": "7c89b9d281aa1a853a273d3ff4b1c16ad8ccac0d",
       "source_sha256": "b84c344e6a2c0130569dc7e4147ad748d44aa04afa11f181b0711d00afbe3466",
-      "packaged_sha256": "0cabbe2ef578457289eaf988937ff523290ac7359b13de010aab3d2b2e428393"
+      "packaged_sha256": "d690f9b678a7bfa84eeaac2512d9743d9440117f7160c6d7e48da1d757c660f9"
     },
     {
       "source": ".agents/skills/stage-review/agents/openai.yaml",

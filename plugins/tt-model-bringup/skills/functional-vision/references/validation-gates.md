@@ -52,15 +52,45 @@ establish the convention independently before building any golden:
    record the evidence. ORT and the converted PyTorch only prove graph equivalence, not input
    semantics.
 
+### Published results and target preprocessing
+
+When using a published score, find the upstream evaluation code, config or instructions associated
+with that score. Record the checkpoint, split, input geometry and transforms, postprocessing, and
+metric aggregation. Capture relevant resize, crop and pad settings, interpolation, input range,
+channel order and normalization. Mark any setting that cannot be verified.
+
+Record the target convention in `validation.preprocessing`. In `doc/reference/golden_plan.md`, note
+any differences between that convention and the published protocol and which protocol each score
+or absolute quality gate uses. For a relevant published score, define what constitutes a material
+shortfall before measuring acceptance. Use the documented metric, units and expected variation
+for the task. Evaluate the port and pinned reference under the same target protocol.
+
+If the target reference has a material shortfall, stage 05 requires a pinned upstream control
+under the published protocol, a verified equivalent run, or a documented reason reproduction is
+blocked. Record the observed gap and its disposition. When using a blocked disposition, identify
+the missing dependency or evidence and the quality claims it limits. Stage review checks that
+disposition before closure. Resolve reproducible shortfalls under the published protocol or record
+the unresolved cause and limit claims to the verified protocol. Apply each absolute gate to the
+protocol it specifies.
+
+For example, a U-Net whose published Dice used `256 × 256` can have `480 × 640` as its contracted
+input. To investigate a Dice shortfall, run upstream at both settings on the same cases, keeping
+other settings fixed where possible. Compare TTNN with upstream at `480 × 640` and label the
+`256 × 256` reference score separately. Apply the task-evaluation preflight below if needed.
+
 ## Real-data check
+
+Use the predeclared [evaluation protocol](evaluation-protocol.md) for the raw-output gate's data
+unit and reducer, the task comparisons, and the separate diagnostic results.
 
 Synthetic-input parity cannot show that a port is correct on the task, and a task that depends on
 convention (see above) can hide a systematic error. Before the final review run the port and the
 reference on the contract's real dataset samples (or an authorised subset, with the licence terms
 recorded) in the same order, including the first frame and later frames for stateful models.
-Report, per raw output, minimum and median PCC and error over frames, the worst frame, task-level
-agreement (for example matched detections, trajectory L2) and the task metric of both reference and
-port against ground truth. A reference that scores near chance on the real samples invalidates the
+Report, per raw output, minimum and median finite PCC and error over frames or equivalent units,
+the worst cases and any declared signal groups, task-level agreement (for example matched
+detections, trajectory L2) and the task metric of both reference and port against ground truth.
+A reference that scores near chance on the real samples invalidates the
 run: fix the input convention first. A cold-cache first run and a warm run must agree; keep input
 files and reference outputs fixed while a run is in progress.
 

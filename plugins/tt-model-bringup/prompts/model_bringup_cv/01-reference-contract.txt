@@ -19,6 +19,14 @@ Completion requirements:
 - Mark unknown commercial or redistribution terms explicitly.
 - Write MODEL_DIR/doc/reference/source_manifest.json.
 - Write MODEL_DIR/doc/reference/golden_plan.md.
+- Use $functional-vision's evaluation protocol to declare architecture boundaries, data units,
+  reducers, any low-signal rules, and semantic pairings. Identify gates and diagnostics before
+  measuring acceptance.
+- Set `data_unit` and `reducer` for every task acceptance rule so the runner can freeze the
+  protocol after this stage.
+- When using a published score, record its upstream evaluation protocol and any differences from
+  the target protocol under $functional-vision's input preprocessing provenance guidance. Define
+  what would constitute a material reference shortfall before the scored run.
 - For multimodal or VLA, record the pinned upstream component and integration boundaries in
   MODEL_DIR/doc/reference/component_contract.md using the model-bringup composed-workflows guide.
 - Instantiate every contract-supported upstream PyTorch configuration.

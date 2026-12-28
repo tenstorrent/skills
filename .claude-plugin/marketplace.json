@@ -23,7 +23,7 @@
     {
       "name": "tt-model-bringup",
       "source": "./plugins/tt-model-bringup",
-      "description": "TTNN bring-up for text and computer vision, plus experimental functional multimodal and vision-language-action workflows. Supports optional restricted workspaces. Requires tt-autodebug."
+      "description": "TTNN bring-up for text and computer vision, plus experimental functional multimodal and vision-language-action workflows. Vision checks task evaluation units and reducers against the declared protocol. Supports optional restricted workspaces. Requires tt-autodebug."
     },
     {
       "name": "tt-metal-qb2-model-bringup",

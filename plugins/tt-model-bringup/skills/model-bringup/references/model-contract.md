@@ -84,9 +84,18 @@ terms beyond their authoritative source.
     "postprocessing": ["argmax logits"],
     "risks": ["residual downsample shape"],
     "acceptance": {
-      "logits": {"metric": "pcc", "operator": ">=", "value": 0.95, "unit": "ratio"},
-      "top-1": {"metric": "absolute_delta", "operator": "<=", "value": 0.01, "unit": "fraction"},
-      "top-5": {"metric": "absolute_delta", "operator": "<=", "value": 0.01, "unit": "fraction"}
+      "logits": {
+        "metric": "pcc", "operator": ">=", "value": 0.95, "unit": "ratio",
+        "data_unit": "image", "reducer": "min"
+      },
+      "top-1": {
+        "metric": "absolute_delta", "operator": "<=", "value": 0.01, "unit": "fraction",
+        "data_unit": "dataset", "reducer": "identity"
+      },
+      "top-5": {
+        "metric": "absolute_delta", "operator": "<=", "value": 0.01, "unit": "fraction",
+        "data_unit": "dataset", "reducer": "identity"
+      }
     }
   },
   "assets": [
@@ -147,6 +156,16 @@ Choose PCC thresholds using the [shared acceptance policy](pcc-acceptance.md): t
 Keep stricter stage-specific rules. A lower threshold requires a passing real task-accuracy comparison
 and its dataset, protocol, scores, delta and justification in the contract and work log. Multichip
 topology requires `execution.multichip_reason`.
+
+For vision, use the [evaluation protocol](../../functional-vision/references/evaluation-protocol.md)
+to record the architecture boundary, data unit, reducer and pairing for numerical and semantic
+checks. In new vision contracts, each rule in `validation.acceptance` includes the task-evaluation
+`data_unit` and `reducer`, such as `volume` and `min`. Use `identity` for a metric computed once on
+the declared unit, such as a single dataset-wide mAP. Additional task-only gates, such as
+foreground-slice PCC, are named in `validation.metrics`. Record the dataset and split in
+`validation.dataset` and the full comparison plan in `doc/reference/golden_plan.md`. These rule
+fields apply to CV stage 05, where the [evidence checker](stage-evidence.md#cv-task-protocol) matches
+them against the reported measurements.
 
 Schema one remains accepted only for resuming existing runs. New runs must use schema two and its
 configuration-scope and asset disclosures.

@@ -12,6 +12,7 @@ Completion requirements:
 - Inventory required TTNN operations and unsupported operators.
 - Implement the contract's major modules under MODEL_DIR.
 - Add parity tests for every declared configuration's shapes.
+- Use the planned architecture boundaries and data units for numerical checks.
 - Derive module dimensions from configuration, never checkpoints.
 - Cover odd, padded and dynamic shapes from the contract.
 - Keep preprocessing and postprocessing outside measured TTNN modules.
