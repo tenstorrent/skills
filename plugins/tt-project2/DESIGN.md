@@ -89,7 +89,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    its rules. One project, started with `--self` on a checkout of this source, also gets every
    project's numbers and what they said about the harness, and must fix the harness's largest
    waste and prune its prompts and code (`prompts/daily-harness.md`).
-8. **Small enough to read.** The runtime is under 3,450 lines and each prompt under 7 KB; tests fail
+8. **Small enough to read.** The runtime is under 3,900 lines and each prompt under 7 KB; tests fail
    when either grows past that.
 
 ## Parts
@@ -105,6 +105,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | PR watcher | `ttp2/prwatch.py` | Polls a PR with `gh` and sends only what changed: new comments, check results, merge |
 | Bridge | `ttp2/bridge.py` | Lets Claude Code drive a Tenstorrent-hosted model: Anthropic Messages in, OpenAI chat completions out. The upstream key stays in the daemon |
 | Discovery | `ttp2/discover.py` | Every hour: which hosted models are gone, which are new, the test of a new one and the start of its benchmark |
+| Legwork | `ttp2/do.py`, `hooks/legwork.py`, `prompts/do.md` | `ttp2 do "<task>" --check "<command>"`: a hosted model with a shell does one scoped task in the stream's folder, without chips, BMC or sudo. The harness runs the check: failed, it gets one more try, then the stream does it itself. A hook counts an Opus stream's calls by hand and refuses every 11th with this command in the answer; for the hosted agent it refuses what cannot be undone. `ttp2 do --off` ends both for a project. Rows in `do.jsonl`; `ttp2 report` shows them beside the paid dollars |
 | GitHub | `bin/gh`, `ttp2/ghshim.py`, `ttp2/relay.py` | Adds "[Authored by AI]" to every post. On a machine with no GitHub login, calls are queued and run by the user's workstation, which pulls them |
 | Holds | `bin/ssh`, `bin/scp`, `bin/rsync`, `ttp2/hold.py` | `ttp2 hold add <names> --why ...` keeps every project off a lent or reserved machine: the three commands refuse a held name. Who placed a hold lifts it (the user's, only the user; a loan, also its borrower) |
 | AI mark | `hooks/ai_tag.py`, `ttp2/ghshim.py` | No agent writes as the user. A PreToolUse hook in every Claude session of the user refuses a Slack, Jira, Confluence, mail or document call, and a plain `gh` or `curl` post, whose text does not end with "[Authored by AI]". It also holds back agents' progress posts (The judge, Posts). `ttp2 say` adds it to a draft under `POST to <link>:`. Not checked: edits under 500 characters inside an existing document, and files uploaded as base64 |

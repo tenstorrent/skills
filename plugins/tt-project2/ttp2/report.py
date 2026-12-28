@@ -42,7 +42,7 @@ def header(name: str, cfg: dict) -> str:
         lines.append("on hold, never touch (`ttp2 hold ls` says why): " + ", ".join(sorted(hold.holds())))
     lines.append(f"streams ({len(streams)}):" if (streams := [a for a in store.agents(name).values() if a["role"] == "stream"]) else "streams: none yet")
     for a in streams:
-        mine = [r for r in led if r["who"] == a["name"] and r["ts"] >= day and r.get("kind") != "warm"]
+        mine = [r for r in led if r["who"] == a["name"] and r["ts"] >= day and r.get("kind") not in ("warm", "do")]
         bits = [f"  {a['name']} [{a['status']}] {a.get('engine')}:{a.get('model') or 'default'}", f"- {a['state_text'][:140]}" if a.get("state_text") else "",
                 f"| last turn {store.fmt_age(now - a['last_end'])} ago" if a.get("last_end") else "| no turn yet", f"| today {len(mine)} turns ${sum(r.get('usd') or 0 for r in mine):.2f}",
                 f"| {a['held']}" if a.get("held") and a["status"] == "idle" else "",
@@ -59,14 +59,35 @@ def header(name: str, cfg: dict) -> str:
     return "\n".join(lines)
 
 
+BASE = 1798041600, 1798473600        # 12-23 to 12-28, 08:00 PST: the five days before work moved to hosted models (user #165)
+
+
+def hosted(name: str | None, since: float, until: float) -> str:
+    """Paid dollars and what ran on hosted models instead, in one window. Hosted tokens at list price are not savings, so none are named."""
+    names, inside = [name] if name else store.local(), lambda rows: [r for r in rows if since <= r["ts"] < until]  # noqa: E731
+    led = [r for r in inside(budget.ledger()) if name in (None, r.get("project"))]
+    paid, free = sum(r.get("usd") or 0 for r in led), [r for r in led if r.get("engine") == "tt"]
+    share = lambda k: sum(r.get(k) or 0 for r in free) / (sum(r.get(k) or 0 for r in led) or 1)  # noqa: E731
+    did = [r for n in names for r in inside(store.rows(store.pdir(n) / "do.jsonl"))]
+    end, back = collections.Counter(r["end"] if r["end"] != "passed" or r["tries"] < 2 else "retried" for r in did if r["ev"] == "end"), sum(
+        r["op"] == "reopen" for n in names for r in inside(store.rows(store.pdir(n) / "items.jsonl")))
+    done, moves = sum(bool(i["done"]) and since <= i["done"] < until for n in names for i in items(n).values()), collections.Counter(
+        r["ev"] for r in inside(store.rows(store.home() / "hosted.jsonl")))
+    return (f"paid {store.usd(paid)} ({store.usd(paid * 86400 / (until - since))} a day), {store.usd(paid / done) if done else '-'} per delivered item ({done}), {back} reopened; hosted "
+            f"{share('calls'):.0%} of calls, {share('out'):.0%} of output tokens" + (f"; hosted tasks: {end['passed']} passed, {end['unchecked']} had no check, {end['retried']} passed on the second "
+            f"try, {end['failed'] + end['stuck'] + end['no room']} taken over by Opus; by hand on purpose {sum(r['ev'] == 'by-hand' for r in did)}" if did else "")
+            + (f"; on this machine {moves['failover']} failovers, {moves['paid']} back to a paid model" if moves else ""))
+
+
 def full(name: str | None, days: float = 1) -> str:
     """Numbers for one project (or the whole machine with name=None) over the last `days`."""
     since = (now := store.now()) - days * 86400
     every = [r for r in budget.ledger() if r["ts"] >= since and (name is None or r.get("project") == name)]
-    led, noops = [r for r in every if r.get("kind") != "warm"], [r for r in every if r.get("kind") == "warm"]
+    led, noops = [r for r in every if r.get("kind") not in ("warm", "do")], [r for r in every if r.get("kind") == "warm"]
     total = sum(r.get("usd") or 0 for r in every)
     label = f"last {days:g} day(s)" + (f", {name}" if name else f", all projects on {store.host()}")
-    out = [f"## Report, {label}", f"- Spend: ${total:.2f} in {len(led)} turns and {len(noops)} no-ops. {budget.line(now)}."]
+    out = [f"## Report, {label}", f"- Spend: ${total:.2f} in {len(led)} turns and {len(noops)} no-ops. {budget.line(now)}.",
+           f"- Hosted instead of paid: {hosted(name, since, now)}.", f"  - Before (12-23 to 12-28): {hosted(name, *BASE)}."][:4 if any(r["ts"] < BASE[1] for r in budget.ledger()) else 3]
     for n in (names := [name] if name else store.local()):     # first: a project held all day has no turns
         if hl := [r for r in store.rows(store.pdir(n) / "held.jsonl") if r["ts"] >= since]:
             out.append(f"- Turns held for money ({n}, once per agent, rule and day): " + ", ".join(f"{k} {v}" for k, v in collections.Counter(r["rule"] for r in hl).most_common()) + ".")

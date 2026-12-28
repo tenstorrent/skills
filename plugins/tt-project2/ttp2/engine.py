@@ -35,7 +35,7 @@ def hand_over(a: dict, spec: dict, why: str = "") -> None:
 
 
 def rules(role: str) -> Path:
-    return store.LIB / "prompts" / ("coordinator.md" if role == "coordinator" else "stream.md")
+    return store.LIB / "prompts" / ({"coordinator": "coordinator.md", "do": "do.md"}.get(role, "stream.md"))
 
 
 def system_prompt(role: str) -> str:

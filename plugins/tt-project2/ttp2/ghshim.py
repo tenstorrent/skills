@@ -119,6 +119,9 @@ def comment(argv: list[str], stdin: str | None) -> tuple[str, str] | None:
 
 
 def main() -> None:
+    if os.environ.get("TTP2_HOSTED") and (not re.match(r"(pr (view|list|diff|checks|status)|(issue|run|release|repo|workflow) (view|list)|search|api|auth status)\b", " ".join(sys.argv[1:]))
+                                          or sys.argv[1:2] == ["api"] and re.search(r"\s(-X|--method|-f|-F|--field|--raw-field|--input|graphql)", " ".join(sys.argv))):
+        sys.exit("ttp2 gh: a hosted helper only reads on GitHub: put it in your last message, the owner does it")
     argv, stdin = fix(sys.argv[1:])
     who, name = os.environ.get("TTP2_WHO"), os.environ.get("TTP2_PROJECT")
     with contextlib.suppress(Exception):                    # a check that fails stops no post

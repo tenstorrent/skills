@@ -6,7 +6,7 @@ from __future__ import annotations
 import collections, contextlib, errno, fcntl, os, re, shlex, signal, subprocess, tempfile, time, traceback, uuid, zlib
 from pathlib import Path
 
-from . import budget, bridge, discover, engine, prwatch, relay, report, route, screen, store
+from . import budget, bridge, discover, do, engine, prwatch, relay, report, route, screen, store
 
 TICK_S = 2.0
 STATE_RE = re.compile(r"^\**STATE:\**\s*(working|waiting|done|blocked)\b[\s:.\-–—]*(.*)$", re.I | re.M)
@@ -144,13 +144,18 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         role, tid = a["role"], f"{int(store.now() * 1000)}-{who}"
         (prompt := d / f"{tid}.prompt").write_text(engine.first_prompt(a, body))
         model_cfg = route.model_cfg(a["engine"], a.get("model"), role)
-        line = engine.shell_line(engine.argv_for(a, max_usd := min(allow_usd, bud["turn_usd"][role]), model_cfg), prompt, d / f"{tid}.out", d / f"{tid}.err", d / f"{tid}.exit")
+        argv = engine.argv_for(a, max_usd := min(allow_usd, bud["turn_usd"][role]), model_cfg) + do.hook() * (metered := do.metered(cfg, a))
+        line = engine.shell_line(argv, prompt, d / f"{tid}.out", d / f"{tid}.err", d / f"{tid}.exit")
         cwd = a.get("cwd") or cfg["root"]
         meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(), "status": "running",
                 "engine": a["engine"], "model": a.get("model"), "effort": a.get("effort"), "messages": messages, "timeout": setting(cfg, "turn_timeout_s")[role],
                 "cold": store.now() - (a.get("warm") or a.get("last_end") or store.now()) > 3600, "first": not a.get("started"), "session": a.get("session", "")}
         store.write_json(d / f"{tid}.json", meta)
         env = engine.env_for(name, who, a["engine"], model_cfg)
+        if metered:
+            (m := do.meter(name, who)).parent.mkdir(exist_ok=True)
+            m.unlink(missing_ok=True)
+            env["TTP2_METER"] = str(m)
         taken, cursor = [m for m in messages if not m.get("event")], a.get("cursor", 0)
         a["inbox"] = [m for m in a["inbox"] if m not in taken]
         if role == "coordinator":
@@ -751,7 +756,7 @@ def run() -> None:
             last_slow = t0
             try:
                 pace_alarm()
-                bridge.tune(sum(m["engine"] == "tt" for m in machine_turns()))
+                bridge.tune(sum(m["engine"] == "tt" for m in machine_turns()) + do.taken())
                 relay.start_threads()
                 d["beat"] = t0
                 store.write_json(home / "daemon.json", d)

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse, contextlib, fcntl, getpass, os, plistlib, pwd, re, shlex, shutil, subprocess, sys, time, uuid
 
-from . import budget, daemon, engine, ghshim, hold, links, relay, report, route, screen, store
+from . import budget, daemon, do, engine, ghshim, hold, links, relay, report, route, screen, store
 
 WHO = os.environ.get("TTP2_WHO", "")          # set inside a turn: "coordinator" or a stream's name
 ENV_PROJECT = os.environ.get("TTP2_PROJECT", "")
@@ -295,6 +295,7 @@ def cmd_stream(a):
         for m in [m for m in daemon.running_turns(name) if a.op == "stop" and m["who"] == a.name]:
             (daemon.turn_dir(name) / f"{m['id']}.stop").touch()      # the daemon reads it: stopped, not failed
             daemon.kill_turn(m)
+        a.op == "stop" and do.stop(name, a.name)
         print(f"{a.name}: {a.op} done")
     elif a.op == "set":
         with store.agent(name, a.name) as ag:
@@ -321,6 +322,26 @@ def cmd_keep(a):
     if p.poll():
         die(f"keep failed: exit {p.returncode}" + f", see {log}" * (log != "/dev/null"))
     print(f"kept: pid {p.pid}, output in {log}. Stop it: kill {p.pid}, or systemctl --user stop {unit}.scope")
+
+
+def cmd_do(a):
+    if a.run:
+        return do.run(a.project, a.run)
+    if a.on or a.off:
+        if WHO not in ("", "coordinator"):
+            die("only the user or the coordinator switches hosted work on or off")
+        with store.edited(store.pdir(name := resolve(a.project)) / "project.json") as cfg:
+            cfg["hosted"] = a.on
+        return print(f"{name}: legwork goes to hosted models: {'on' if a.on else 'off'}")
+    if not WHO:
+        die("do is for agents")
+    if a.by_hand:
+        do.meter(ENV_PROJECT, WHO).unlink(missing_ok=True)
+        store.append(store.pdir(ENV_PROJECT) / "do.jsonl", {"ts": store.now(), "ev": "by-hand", "who": WHO, "text": a.by_hand})
+        return print("noted: go on by hand")
+    if not store.project(ENV_PROJECT).get("hosted", True):
+        die("hosted work is off in this project: do it yourself")
+    print(do.start(ENV_PROJECT, WHO, text_arg(a.words), a.check or "", os.getcwd()))
 
 
 def cmd_cron(a):
@@ -636,6 +657,8 @@ def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not WHO and daemon.inside_turn():
         die("this runs inside an agent's turn but without its identity (TTP2_WHO was removed). Refused: the user's commands are the user's.")
+    if os.environ.get("TTP2_HOSTED") and argv[:1] != ["lock"] and argv[:2] != ["hold", "ls"]:
+        die("not for a hosted helper: put it in your last message, the owner does it")
     forward_if_remote(argv)
     p = argparse.ArgumentParser(prog="ttp2", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -674,6 +697,9 @@ def main(argv: list[str] | None = None) -> None:
     add("wait", cmd_wait, "agent: be woken by a check or a timer instead of polling", "--note", "--cmd", ("--every", {"type": int, "default": 60}),
         ("--minutes", frac), ("--when", {"help": "with --cmd: what its output must show, in words; a judge reads it"}))
     add("keep", cmd_keep, "agent: start a job that outlives this turn", "command", ("--log", {"default": "/dev/null"}))
+    add("do", cmd_do, "agent: hand a scoped piece of legwork to a hosted model with tools in this folder", "words*", ("--check", {"help": "command that must exit 0 when it is done"}),
+        ("--by-hand", {"metavar": "WHY", "help": "this legwork needs your own judgement at each step"}), ("--on!", {"help": "user: use hosted models in this project"}),
+        ("--off!", {"help": "user: use none"}), "-p --project", ("--run", {"type": int, "help": argparse.SUPPRESS}))
     add("cron", cmd_cron, "a crontab job in its own capped scope: ttp2 cron <name> \"<command>\"", "name", "command")
     add("pr", cmd_pr, "watch a pull request for comments and check results", one_of("watch", "unwatch"), "url", "--who", "-p --project")
     add("item", cmd_item, "the work list: add, done, drop, reopen, ls", one_of("add", "done", "drop", "reopen", "ls"), "words*", "--evidence", "--who", "--all!", "-p --project")
