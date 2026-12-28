@@ -172,26 +172,22 @@ configuration-scope and asset disclosures.
 
 ## Restricted bring-up
 
-`paths.forbidden_read_roots` applies to text, vision and other staged bring-ups through
-`multigoal`. Use an empty list for normal access to approved implementation examples and shared
-TTNN code. List specific repository-relative paths for an independently evaluated port or any
-operator-imposed source restriction. Golden outputs still come from the pinned upstream runtime.
+Use `paths.forbidden_read_roots` to bring up a model that already has a port in the checkout, without
+reading that port. List repository-relative paths. Leave the list empty for ordinary runs. It applies
+to every staged bring-up through `multigoal`. `paths.write_root` can sit inside a forbidden path.
+Golden outputs still come from the pinned upstream runtime.
 
-For a non-empty list, run the whole workflow inside an operator-prepared Docker or Podman
-container. Prepare a disposable copy of the target tree with the forbidden paths excluded and
-initialize a fresh Git repository from the curated files. Keep the copy and its Git directory
-for stage commits and resumes. Mount the selected upstream checkout, weights, datasets and
-plugins read-only, and give the run its own writable checkout, Codex state and logs. Use the
-container paths in the contract and runner arguments. Pass through only the assigned TT device
-and use a writable TT kernel cache. Use the same isolated workspace, contract and Codex state
-for resumes.
+The run uses the normal checkout. The runner adds the restriction to each goal. After each stage it
+audits the commands logged for every attempt, including those of subagents, and writes
+`<stage>.source-access.log` in the run directory:
 
-Keep the original target checkout, its Git object store, the host home and the container engine
-socket outside the container. The operator controls the container's other mounts and network
-access and must also exclude copies of restricted sources from those inputs. Do not use a
-privileged container. The runner checks that it is in a container, rejects visible forbidden
-paths and checks reachable Git history. Those checks supplement the container's mount policy.
-An output tree strictly inside a forbidden parent is supported when its ancestors expose only
-the current run's output. In restricted runs, the runner checks the entire write tree and
-accepts directories and regular files. Dry runs can still plan a restricted run outside the
-container.
+- `read`: a command opened, searched or imported a forbidden path, or its output shows forbidden file
+  content. The runner stops with exit code 8, even if the stage's own checks passed.
+- `listing`: a command only listed names. This is reported and does not stop the run.
+
+Review the recorded command before acting on a stop. After a real read, discard the stage output and
+start a new run. After a false alarm, run the remaining prompts in a new log directory and copy
+`cv-eval-baseline.json` there for vision runs.
+
+This check detects accidental reuse; it does not block access. It cannot see reads made inside a script or
+through a relative path after `cd`. Claims of independent development need stronger isolation.

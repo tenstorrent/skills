@@ -148,6 +148,36 @@ class PersistentLogTests(unittest.TestCase):
             self.assertTrue(manifest.read_text().startswith(original_manifest))
             self.assertEqual(MULTIGOAL.read_manifest(manifest)["stage_4_resume_1_terminal_status"], "complete")
 
+    def test_forbidden_read_stops_the_run_after_the_stage(self) -> None:
+        contract = {
+            "model": {"category": "vision"},
+            "paths": {"reference_root": "/upstream", "write_root": "models/new", "forbidden_read_roots": ["models/old"]},
+        }
+        second = self.root / "next.txt"
+        second.write_text("/goal Next stage.\n")
+        goal_inputs = []
+
+        def read_port(_client, args, _repo, _objective, output_log, **_kwargs):
+            MULTIGOAL.source_access_input(args, goal_inputs)
+            item = {"type": "commandExecution", "command": "cat models/old/model.py"}
+            event = {"message": {"method": "item/completed", "params": {"item": item}}}
+            output_log.write_text(MULTIGOAL.json.dumps(event) + "\n")
+            return "complete", "thread", None
+
+        argv = ["multigoal", str(self.prompt), str(second), "--repo", str(self.repo), "--codex-bin", "unused"]
+        argv += ["--bringup-contract", "contract.json"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(MULTIGOAL, "AppServerClient"), mock.patch.object(
+            MULTIGOAL, "load_contract", return_value=contract
+        ), mock.patch.object(MULTIGOAL, "validate_reference_checkout"), mock.patch.object(
+            MULTIGOAL, "validate_weight_identity"
+        ), mock.patch.object(MULTIGOAL, "execute_goal", side_effect=read_port) as execute:
+            self.assertEqual(MULTIGOAL.main(), 8)
+
+        execute.assert_called_once()
+        self.assertIn("models/old", goal_inputs[0]["text"])
+        self.assertEqual(MULTIGOAL.read_manifest(self.log_dir / "manifest.txt")["stage_1_source_access"], "fail")
+        self.assertIn("read\tmodels/old/model.py", (self.log_dir / "01-goal.source-access.log").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ python "$TT_MODEL_BRINGUP_ROOT/scripts/hybrid_multigoal.py" \
 Remove `--dry-run` to run the plan. The existing multigoal runner executes its stages in order
 on the selected device. The two component stages share the same pinned fixture and can be
 validated independently. Integration consumes both accepted outputs. Use the same contract,
-workspace, Codex state and logs on resume. The shared restricted-workspace policy applies.
+workspace, Codex state and logs on resume. The shared source restriction applies.
 
 ## Reference component contract
 

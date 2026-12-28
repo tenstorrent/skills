@@ -23,10 +23,10 @@ from typing import Any, Callable
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from environment import ROOT, DEPENDENCY_SKILLS, dependency_root, environment
 from telemetry_hooks import load_telemetry
-from bringup_isolation import verify_run_isolation
 from check_model_contract import (
     HYBRID_CATEGORIES, ContractError, load_contract, validate_reference_checkout, validate_weight_identity,
 )
+from source_access import SourceAccess
 
 
 MAX_GOAL_OBJECTIVE_CHARS = 4_000
@@ -753,6 +753,30 @@ def telemetry_input(args, input_items):
             input_items.append({"type": "text", "text": instruction})
 
 
+def source_access_input(args, input_items):
+    access = getattr(args, "_source_access", None)
+    if access is not None and access.roots:
+        input_items.append({"type": "text", "text": access.instructions()})
+
+
+def source_access_passes(args, log_dir: pathlib.Path, manifest: pathlib.Path, index: int, name: str) -> bool:
+    """Audit every attempt of a stage, including remediation, resumes and subagents."""
+    access = getattr(args, "_source_access", None)
+    if access is None or not access.roots:
+        return True
+    found = access.audit(sorted(log_dir.glob(f"{name}*.jsonl")))
+    reads = [item for item in found if item.kind == "read"]
+    status = "fail" if reads else "pass"
+    report = log_dir / f"{name}.source-access.log"
+    lines = [f"{item.kind}\t{item.path}\t{json.dumps(item.command)}\n" for item in found]
+    report.write_text(f"status={status} reads={len(reads)} listings={len(found) - len(reads)}\n" + "".join(lines))
+    append_manifest(manifest, [f"stage_{index}_source_access={status}"])
+    if reads:
+        append_status(log_dir, name, "source-access", "critical-fail", getattr(args, "_telemetry", None))
+        print(f"Stopping after stage {index}: forbidden sources were read. See {report}", file=sys.stderr)
+    return not reads
+
+
 @tracked_goal
 def execute_goal(
     client: AppServerClient,
@@ -769,6 +793,7 @@ def execute_goal(
     Returns (terminal_status, thread_id, last_turn_error).
     """
     input_items, _missing = input_items_for_objective(repo, objective)
+    source_access_input(args, input_items)
     telemetry_input(args, input_items)
     with output_log.open("w", encoding="utf-8") as log:
         started = client.request("thread/start", thread_start_params(args, repo), log)
@@ -851,6 +876,7 @@ def execute_resumed_goal(
         ]
     )
     input_items, _missing = input_items_for_resume(repo, message, objective)
+    source_access_input(args, input_items)
     telemetry_input(args, input_items)
     with output_log.open("w", encoding="utf-8") as log:
         resumed = client.request("thread/resume", thread_resume_params(args, repo, thread_id), log)
@@ -1339,8 +1365,7 @@ def main() -> int:
                 raise ContractError(
                     f"{args.bringup_workflow} workflow requires model.category={expected}; contract declares {category}"
                 )
-            if not args.dry_run:
-                verify_run_isolation(contract, repo)
+            args._source_access = SourceAccess(contract, repo)
             if category in {"text", "vision", *HYBRID_CATEGORIES}:
                 validate_reference_checkout(contract, repo)
                 validate_weight_identity(contract, repo)
@@ -1442,6 +1467,8 @@ def main() -> int:
                         prompt_path,
                         replacements,
                     )
+                if not source_access_passes(args, log_dir, manifest, index, stage_name(index, prompt_path)):
+                    code = 8
                 if telemetry is not None:
                     telemetry.safe_hook("end_stage")
                 if code != 0:

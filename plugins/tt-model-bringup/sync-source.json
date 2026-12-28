@@ -120,7 +120,7 @@
       "destination": "scripts/multigoal",
       "blob": "11ba52778be9b7d6e86483df6e77b270063c93fd",
       "source_sha256": "ef6e721f22958f5b99e22867370c20d4d9db8f87a16fce1cb7603693dcc1e4b8",
-      "packaged_sha256": "64128cbb187f3108be792edb11e64e62fc88286c27079abaf2915141e8cd06b1"
+      "packaged_sha256": "6c4799405250ca530d55b734603e2fbf3500fab4e277c1aa52db349fd6b6e762"
     },
     {
       "source": ".agents/skills/datatype-sweep/SKILL.md",
@@ -288,7 +288,7 @@
       "destination": "tests/test_multigoal.py",
       "blob": "223fd6e354bd667d8e956269d556c756cad28bba",
       "source_sha256": "0b14f1f455d6ca03beb404f5bbb2fd5f5d42b1c685201e60ca4aea047d190f91",
-      "packaged_sha256": "e984891b1e201265826fe9ca62958caa8a38e529dd844d224fd0f0d726150ad8"
+      "packaged_sha256": "c59613db282d2369f54d3bb1b93648238c9c99f53287781feb47f5a76d5ca2c8"
     },
     {
       "source": "models/common/readiness_check/__init__.py",

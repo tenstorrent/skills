@@ -80,7 +80,7 @@ require separate hardware measurements with recorded implementation identity,
 protocol and sample coverage. Benchmark completion checks measurement integrity and
 report completeness; accuracy acceptance belongs to the bringup owner.
 
-## CV, multimodal/VLA and restricted workspaces (0.2.0)
+## CV, multimodal/VLA and source restrictions (0.2.0)
 
 - CV uses schema-two contracts that record the user's pinned or generic configuration scope
   and licensing policy for external assets. Existing schema-one contracts remain readable on
@@ -90,8 +90,8 @@ report completeness; accuracy acceptance belongs to the bringup owner.
   optimization stages can consult permitted TTNN ops, tests and model examples. The pinned
   upstream runtime provides goldens and reference metrics. A standalone benchmark is optional.
 - The validator rejects dirty upstream checkouts and verifies weight artifact paths and digests.
-  The shared runner checks forbidden roots before a live run. Restricted runs require an
-  operator-prepared container with curated files and Git history.
+  For contracts with forbidden roots, the shared runner audits each stage's commands and stops
+  when one read a forbidden source.
 - `text_multigoal.py` selects the existing 11 text stages from `prompts/model_bringup_text/`.
   Update explicit paths in older commands. `sync-source.json` keeps upstream sources under
   `.agents/prompts/model_bringup_multigoal/`.
