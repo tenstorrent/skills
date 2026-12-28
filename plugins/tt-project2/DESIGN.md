@@ -68,8 +68,10 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    for other people's work) get no turn, stream or benchmark arm of ours.
    A hosted call that fails (404, 5xx, timeout, empty or broken answer) goes at once to the next
    model, inside the call: those with a valid row for plain work within `margin` of all it passes,
-   fastest first, whose window holds the conversation. A 429 is first tried three times (20 and 40 s
-   apart). A 404 or three 429s take the model out, for 10 minutes or till the hour's end; so do 3
+   fastest first, whose window holds the conversation. A 429 "server is full" passes within seconds
+   (12-28: never longer than 12 s): the same model is asked for about 20 s, then the next; when all
+   are full, the call waits up to 5 minutes, and a full model is not taken out. A 404
+   takes a model out for 10 minutes, a used-up quota till the hour's end, and 10 minutes also 3
    failures in its last 10 calls that another model could answer (if none can, TT Cloud is down and
    Claude Code tries again). Then one probe brings it back. A benchmark's calls stay on its model.
    Hosted turns at once: `tt.turns`, one more every 10 minutes while at most 2% of the calls are

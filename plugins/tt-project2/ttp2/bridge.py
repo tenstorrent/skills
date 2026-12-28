@@ -6,12 +6,13 @@ worse without it. The upstream call is not streamed: the client gets keep-alive 
 so a turn's tokens are counted exactly."""
 from __future__ import annotations
 
-import collections, contextlib, http.client, http.server, itertools, json, os, secrets, threading, time, urllib.error, urllib.request, uuid
+import collections, contextlib, http.client, http.server, itertools, json, os, random, secrets, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
 from . import route, store
 
-TRIES, WAIT, LONGEST = 3, 20, 600     # one 429 is often a busy moment, not a full model (12-21: DeepSeek refused 3 of 8 calls, each time answering 12 s later)
+WAITS, PATIENCE, LONGEST = [1, 2, 3, 4, 5, 5], 300, 600     # a 429 says "the server is full now", for seconds: 12-28, one call every 1.5 s: 30 of 50 refused, never longer than 12 s
+_full: dict = {}       # model -> until when a call asks it once only: one has just waited for it in vain
 _slots, _busy, _last, _lock = {}, {}, {}, threading.Lock()       # per model: its slots, calls in flight, and which of its last 10 calls failed; `turns`: hosted turns at once since tune()
 _recent: collections.deque = collections.deque(maxlen=5000)       # (time, status) of this process's calls, for tune()
 
@@ -220,35 +221,46 @@ def score(model: str, bad: bool, why: str = "") -> None:
 
 
 def answer(req: dict, tt: dict, who: str, models) -> tuple[int, dict, str]:
-    """One call of an agent: (status, answer, the model that gave it). A model that fails is followed at once by the next one of `models`; a 429
-    first gets its short retries. A failure counts against a model only when another one answered the same call: else TT Cloud itself is in
-    trouble, or the call is, and Claude Code tries again."""
-    was, why, failed, first = "", "", {}, None
-    for model in models:
-        body, got = to_openai(req, tt, model), None
-        with _slots.setdefault(model, threading.BoundedSemaphore(int(tt.get("max_inflight", 7)))):
-            for n in range(1, TRIES + 1):
-                if state().get("out", {}).get(model, {}).get("until", 0) > store.now():      # another call took it out while this one waited
-                    break
-                if was and n == 1:
-                    event("failover", was, to=model, who=who, why=why)
-                got, resp = call_upstream(body, tt, who=who)
-                if got != 429 or n == TRIES:
-                    break
-                time.sleep(WAIT * n)
-        if got == 200:
-            score(model, False)
-            for m, w in failed.items():
-                score(m, True, w)
-            return got, resp, model
-        if got is None:
-            continue
-        was, why, first = model, f"{got}: {str(resp.get('error'))[:200]}", first or (got, resp, model)
-        if got in (404, 429):         # full: left alone for the rest of the hour
-            take_out(model, why, (store.now() // 3600 + 1) * 3600 if got == 429 else store.now() + 600)
-        elif got >= 500 or not got:
-            failed[model] = why
-    return first or (599, {"error": "no answer"}, "")
+    """One call of an agent: (status, answer, the model that gave it). A model that fails is followed at once by the next one of `models`. A full
+    one (429) is asked again for about 20 s first, or only once while another call has just found it full; when all are full, the round starts
+    again, for 5 minutes. A failure counts against a model only when another one answered the same call: else TT Cloud itself is in trouble, or
+    the call is, and Claude Code tries again."""
+    was, why, failed, first, t0, models = "", "", {}, None, time.time(), iter(models)
+    while True:
+        full = []
+        for model in models:
+            body, got = to_openai(req, tt, model), None
+            with _slots.setdefault(model, threading.BoundedSemaphore(int(tt.get("max_inflight", 7)))):
+                for wait in ([] if _full.get(model, 0) > time.time() else WAITS) + [None]:
+                    if state().get("out", {}).get(model, {}).get("until", 0) > store.now():      # another call took it out while this one waited
+                        break
+                    if was not in ("", model):
+                        event("failover", was, to=model, who=who, why=why)
+                    was = ""
+                    got, resp = call_upstream(body, tt, who=who)
+                    if got != 429 or wait is None:
+                        break
+                    time.sleep(wait * random.uniform(0.8, 1.2))          # not all calls at the same moment
+            if got == 200:
+                _full.pop(model, None)
+                score(model, False)
+                for m, w in failed.items():
+                    score(m, True, w)
+                return got, resp, model
+            if got is None:
+                continue
+            was, why, first = model, f"{got}: {str(resp.get('error'))[:200]}", first or (got, resp, model)
+            if got == 429 and "quota" not in why:
+                _full[model] = time.time() + 30
+                full.append(model)
+            elif got in (404, 429):         # a used-up quota comes back with the hour
+                take_out(model, why, (store.now() // 3600 + 1) * 3600 if got == 429 else store.now() + 600)
+            elif got >= 500 or not got:
+                failed[model] = why
+        if not full or time.time() - t0 > PATIENCE:
+            return first or (599, {"error": "no answer"}, "")
+        time.sleep(WAITS[-1])
+        models = iter(full)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

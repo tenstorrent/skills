@@ -1508,8 +1508,9 @@ def test_message_behind_a_long_turn_says_so_and_coordinator_hears_once(home):
     spin(lambda: any("hello" in m.get("text", "") for t in daemon.running_turns("p") for m in t["messages"]))
 
 
-def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home, monkeypatch):
-    monkeypatch.setattr(bridge, "WAIT", 0)
+def test_hosted_turns_take_two_slots_and_a_used_up_quota_holds_the_model_for_the_hour(home, monkeypatch):
+    monkeypatch.setattr(bridge, "WAITS", [0, 0])
+    bridge._full.clear()
     new_project(home)
     for s in "abc":
         run_cli("stream", "new", s, "goal\nSLEEP: 30", "--engine", "tt", "--model", "zai-org/GLM-5.3", who="coordinator")
@@ -1520,7 +1521,7 @@ def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home
     held = [s for s in "abc" if agent(s)["status"] != "running"]
     assert len(tt()) == 2 and len(held) == 1 and "held: 2 tt turns run on this machine, at most 2" in run_cli(
         "stream", "-p", "p", "ls").stdout
-    # TT Cloud answers 429 three times: the bridge holds the model to the hour's end and refuses further calls itself
+    # TT Cloud says three times that the quota is used up: the bridge holds the model to the hour's end and refuses further calls itself
     calls = []
     ok = {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}], "usage": {}}
     monkeypatch.setattr(bridge, "call_upstream", lambda body, *_, **__: calls.append(body["model"]) or (
@@ -1799,7 +1800,8 @@ def test_a_hosted_model_that_fails_is_replaced_inside_the_call(home, monkeypatch
     up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up)
     threading.Thread(target=up.serve_forever, daemon=True).start()
     monkeypatch.setenv("TTP2_TT_KEY", "k")
-    monkeypatch.setattr(bridge, "WAIT", 0)
+    monkeypatch.setattr(bridge, "WAITS", [0, 0])
+    bridge._full.clear()
     row = lambda m, secs, n=12, **more: {"engine": "tt", "model": m, "effort": "", "pass": n, "n": 12, "set": "r", "secs": secs, "valid": True, **more}  # noqa: E731
     tt = {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1", "reserved": {"x/res": "others"}, "models": {
         "x/a": {"context": 128000}, "x/b": {"context": 128000}, "x/c": {"context": 128000}, "x/tiny": {"context": 1}}}
@@ -1826,11 +1828,22 @@ def test_a_hosted_model_that_fails_is_replaced_inside_the_call(home, monkeypatch
         does["x/a"] = say("from a")
         ask_bridge("x/a")
     assert 590 < bridge.state()["out"]["x/a"]["until"] - store.now() <= 600 and "3 of its last 10" in hosted_rows("out")[-1]["why"]
-    does["x/b"] = (429, {})                                                  # a refusal is tried three times, then the next, and it rests till the hour's end
+    does["x/b"] = (429, {"error": "the server is full now"})                  # full: asked again a few times, then the next; not taken out
     n = hits["x/b"]
-    assert ask_bridge("x/a") == ("x/c", "from c") and hits["x/b"] == n + 3
-    assert bridge.state()["out"]["x/b"]["until"] == (store.now() // 3600 + 1) * 3600 and [c["status"] for c in hosted_rows("call")[-4:]] == [429, 429, 429, 200]
+    assert ask_bridge("x/a") == ("x/c", "from c") and hits["x/b"] == n + 3 and "x/b" not in bridge.state()["out"]
+    assert [c["status"] for c in hosted_rows("call")[-4:]] == [429, 429, 429, 200]
     assert hosted_rows("call")[-1] | {"in": 7, "out": 3, "who": "p/s", "model": "x/c"} == hosted_rows("call")[-1]
+    assert ask_bridge("x/a") == ("x/c", "from c") and hits["x/b"] == n + 4     # the next call asks the full one once
+    seen, c_ok = [], does["x/c"]
+    monkeypatch.setattr(bridge.time, "sleep", lambda s: seen.append(s) or (len(seen) == 4 and does.update({"x/b": say("room again")})))
+    does["x/c"] = (429, {"error": "the server is full now"})
+    assert ask_bridge("x/a") == ("x/b", "room again") and len(seen) >= 4      # all full: the call waits for room and the turn goes on
+    monkeypatch.setattr(bridge, "PATIENCE", -1)
+    does["x/b"] = does["x/c"]
+    assert ask_bridge("x/a")[0] == 429                                        # but not for ever
+    does["x/c"] = c_ok
+    ask_bridge("x/a")
+    bridge.take_out("x/b", "404: gone", store.now() + 600)
     assert ask_bridge("x/a", who="bench-sandbox/bench-a")[0] == 400           # a benchmark measures its own model only
     does["x/c"] = say("", "length")
     assert ask_bridge("x/c") == ("x/c", "")                                   # cut at max_tokens is an answer
