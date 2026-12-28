@@ -98,7 +98,7 @@ class StageRecovery:
                     stub.symlink_to(".")
                 else:
                     stub.touch()
-                    stub.chmod(0o755 if mode == "100755" else 0o644)
+                    stub.chmod(0o700 if mode == "100755" else 0o600)
             if entries.keys() != paths:
                 raise RecoveryError("intent-to-add entry is missing from the saved index")
 
