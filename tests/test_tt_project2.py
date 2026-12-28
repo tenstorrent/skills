@@ -1843,6 +1843,7 @@ def test_a_hosted_model_that_fails_is_replaced_inside_the_call(home, monkeypatch
     monkeypatch.setattr(bridge, "PATIENCE", -1)
     does["x/b"] = does["x/c"]
     assert ask_bridge("x/a")[0] == 429                                        # but not for ever
+    assert [r[1] for r in bridge._recent][-2:] == [200, 0] and bridge._recent[-1][3] == "p/s"      # what tune() reads: the wait of each call, given up or not
     does["x/c"] = c_ok
     ask_bridge("x/a")
     bridge.take_out("x/b", "404: gone", store.now() + 600)
@@ -1874,17 +1875,18 @@ def test_a_hosted_model_that_fails_is_replaced_inside_the_call(home, monkeypatch
     assert code == 400 and "no other hosted model" in said                    # nobody left: the turn ends, the daemon moves it
 
 
-def test_hosted_turns_at_once_follow_the_refusals(home, monkeypatch):
-    def after(calls, refused, busy):
+def test_hosted_turns_at_once_follow_the_time_lost_to_waiting(home, monkeypatch):
+    def after(calls, lost, busy, who="p/s"):                                 # `lost`: seconds each of these calls waited
         with store.edited(store.home() / "hosted.json", {}) as st:
             st.pop("tuned", None)
         bridge._recent.clear()
-        bridge._recent.extend([(store.now(), 429 if i < refused else 200) for i in range(calls)])
+        bridge._recent.extend([(store.now(), 200, lost, who)] * calls)
         bridge.tune(busy)
         return bridge.turns_max()
     assert after(5, 0, 2) == 2 and after(40, 0, 2) == 3 and after(40, 0, 1) == 3       # one more only when the turns allowed were in use
-    assert after(100, 2, 3) == 4 and after(100, 5, 9) == 4 and after(100, 11, 9) == 3 and after(9, 9, 1) == 2 and after(9, 9, 1) == 2
-    bridge._recent.extend([(store.now(), 200)] * 50)
+    assert after(100, .8, 3) == 4 and after(100, 2, 4) == 4                  # 80 s of three turns' 1800 is little, 200 s of 2400 is not
+    assert after(2, 300, 3, "bench-sandbox/bench-x") == 4 and after(100, 9, 4) == 3 and after(2, 300, 1) == 2 and after(2, 300, 1) == 2
+    bridge._recent.extend([(store.now(), 200, 0, "p/s")] * 50)
     bridge.tune(9)
     assert bridge.turns_max() == 2                                           # at most one step in ten minutes
     assert [(e["old"], e["new"]) for e in hosted_rows("turns")] == [(2, 3), (3, 4), (4, 3), (3, 2)]

@@ -73,8 +73,9 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    takes a model out for 10 minutes, a used-up quota till the hour's end, and 10 minutes also 3
    failures in its last 10 calls that another model could answer (if none can, TT Cloud is down and
    Claude Code tries again). Then one probe brings it back. A benchmark's calls stay on its model.
-   Hosted turns at once: `tt.turns`, one more every 10 minutes while at most 2% of the calls are
-   refused and all were in use, one less above 10%. hosted.jsonl has a row for every call and move.
+   Hosted turns at once: `tt.turns`, one more every 10 minutes while calls are answered, all
+   were in use and waiting for TT Cloud took at most 5% of the turns' time, one less when it took over
+   25%. How many calls were refused does not count: that is everybody's load. hosted.jsonl has a row for every call and move.
    A stream none of them can take, or whose turn there failed, goes back to what it ran on before, else to its class's next
    model (after a failed turn: the class default), in the same session (a Claude Code resume keeps
    the whole context, hosted or not); a fresh session with its last report only to or from Codex, or

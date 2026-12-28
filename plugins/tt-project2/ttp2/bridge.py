@@ -14,7 +14,7 @@ from . import route, store
 WAITS, PATIENCE, LONGEST = [1, 2, 3, 4, 5, 5], 300, 600     # a 429 says "the server is full now", for seconds: 12-28, one call every 1.5 s: 30 of 50 refused, never longer than 12 s
 _full: dict = {}       # model -> until when a call asks it once only: one has just waited for it in vain
 _slots, _busy, _last, _lock = {}, {}, {}, threading.Lock()       # per model: its slots, calls in flight, and which of its last 10 calls failed; `turns`: hosted turns at once since tune()
-_recent: collections.deque = collections.deque(maxlen=5000)       # (time, status) of this process's calls, for tune()
+_recent: collections.deque = collections.deque(maxlen=5000)       # (time, status, seconds lost before the answering call began, who) of the agents' calls, for tune()
 
 
 def state() -> dict:
@@ -70,18 +70,18 @@ def turns_max() -> int:
 
 
 def tune(running: int) -> None:
-    """How many hosted turns at once: every 10 minutes one more while TT Cloud refuses at most 2% of the calls and the turns allowed were in
-    use, one less above 10%, never under tt.turns. Its quota is per model and hour, and the whole company's."""
-    now, _busy["turns"] = store.now(), max(running, _busy.get("turns", 0))
+    """How many hosted turns at once: every 10 minutes one more while calls are answered, waiting took at most 5% of the turns' time and the turns
+    allowed were in use; one less when it took over 25%, never under tt.turns. Refusals alone do not count: they come from everybody's load."""
+    now, _ = store.now(), _busy.setdefault("turns", []).append(running)
     if now - state().get("tuned", 0) < 600:
         return
-    calls, used = [c for c in list(_recent) if c[0] > now - 600], _busy.pop("turns")
-    n, no, old = len(calls), sum(c[1] == 429 for c in calls), turns_max()
-    new = max(route.load()["tt"]["turns"], old - 1) if no > max(1, n / 10) else old + (n >= 20 and no <= n / 50 and used >= old)
+    calls, used = [c for c in list(_recent) if c[0] > now - 600 and not c[3].startswith("bench-")], _busy.pop("turns")
+    n, lost, spent, old = sum(c[1] == 200 for c in calls), round(sum(c[2] for c in calls)), 600 * sum(used) / len(used), turns_max()
+    new = max(route.load()["tt"]["turns"], old - 1) if lost > max(60, spent / 4) else old + (n >= 20 and lost <= spent / 20 and max(used) >= old)
     with store.edited(store.home() / "hosted.json", {}) as s:
         s.update(tuned=now, turns=new)
     if new != old:
-        event("turns", old=old, new=new, calls=n, refused=no)
+        event("turns", old=old, new=new, calls=n, waited=lost, spent=round(spent))
 
 
 def upstream_key(tt: dict) -> str:
@@ -208,7 +208,6 @@ def call_upstream(body: dict | None, tt: dict, timeout: float = LONGEST, path: s
         _busy[model] -= 1
     if body:
         u = (resp.get("usage") if status == 200 else None) or {}
-        _recent.append((store.now(), status))
         event("call", model, who=who, status=status, secs=round(time.time() - t0, 1), busy=busy, **{"in": u.get("prompt_tokens") or 0, "out": u.get("completion_tokens") or 0}, **note)
     return status, resp
 
@@ -239,12 +238,14 @@ def answer(req: dict, tt: dict, who: str, models) -> tuple[int, dict, str]:
                     if was not in ("", model):
                         event("failover", was, to=model, who=who, why=why)
                     was = ""
-                    got, resp = call_upstream(body, tt, who=who, backup=model != req["model"], waited=round(time.time() - t0, 1))
+                    lost = round(time.time() - t0, 1)
+                    got, resp = call_upstream(body, tt, who=who, backup=model != req["model"], waited=lost)
                     if got != 429 or wait is None:
                         break
                     time.sleep(wait * random.uniform(0.8, 1.2))          # not all calls at the same moment
             if got == 200:
                 _full.pop(model, None)
+                _recent.append((store.now(), got, lost, who))
                 score(model, False)
                 for m, w in failed.items():
                     score(m, True, w)
@@ -260,6 +261,7 @@ def answer(req: dict, tt: dict, who: str, models) -> tuple[int, dict, str]:
             elif got >= 500 or not got:
                 failed[model] = why
         if not full or time.time() - t0 > PATIENCE:
+            _recent.append((store.now(), 0, time.time() - t0, who))
             return first or (599, {"error": "no answer"}, "")
         time.sleep(WAITS[-1])
         models = iter(full)
