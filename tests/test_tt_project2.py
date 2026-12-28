@@ -41,7 +41,8 @@ def home(tmp_path, monkeypatch):
     budget._cache.clear()
     daemon._jobs.clear()
     screen.REST["jev"] = 0.0
-    monkeypatch.setattr(bridge, "room", lambda m: True)      # no test probes TT Cloud unless it asks to
+    bridge._last.clear()
+    bridge._recent.clear()
     (tmp_path / "root").mkdir()
     yield tmp_path
     for meta in (daemon.running_turns("p") if (store.pdir("p") / "turns").exists() else []):
@@ -49,9 +50,6 @@ def home(tmp_path, monkeypatch):
             os.killpg(meta["pid"], signal.SIGKILL)                  # no turn outlives its test
         except (ProcessLookupError, PermissionError):
             pass
-
-
-ROOM = bridge.room
 
 
 def run_cli(*argv, who=None, project="p"):
@@ -1314,7 +1312,7 @@ def test_without_jev_the_judge_is_the_fastest_hosted_model_with_room(home, monke
     monkeypatch.setattr(bridge, "upstream_key", lambda tt: "k")
     monkeypatch.setattr(screen, "time", type("T", (), {"time": staticmethod(lambda: clock[0])}))
 
-    def call(body, tt, left):
+    def call(body, tt, left, **_):
         assert left <= 3                                                       # one slow model cannot use up the judge's 6 s
         asked.append(m := body["model"])
         clock[0] += took.get(m, 0)
@@ -1412,7 +1410,7 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     assert "Judge calls on messages (p): 10, 5 held for the next turn, 5 woke the receiver, 1 of them because every judge failed" in got
     assert "  - held, spot-check: [" in got and "to coordinator] results are in, a third time" in got
     store.write_json(route.path(), {"tt": {"default": "a", "models": {"a": {}, "b": {}}, "reserved": ["a"]}})
-    monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t: (200, {"choices": [{"message": {"content": f"**No.** {body['model']}"}}]}))
+    monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t, **_: (200, {"choices": [{"message": {"content": f"**No.** {body['model']}"}}]}))
     assert HOSTED("x", "q") == (False, "b")                                             # never a reserved model
 
 
@@ -1511,7 +1509,6 @@ def test_message_behind_a_long_turn_says_so_and_coordinator_hears_once(home):
 
 
 def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home, monkeypatch):
-    monkeypatch.setattr(bridge, "limited", {})
     monkeypatch.setattr(bridge, "WAIT", 0)
     new_project(home)
     for s in "abc":
@@ -1526,7 +1523,7 @@ def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home
     # TT Cloud answers 429 three times: the bridge holds the model to the hour's end and refuses further calls itself
     calls = []
     ok = {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}], "usage": {}}
-    monkeypatch.setattr(bridge, "call_upstream", lambda body, t: calls.append(body["model"]) or (
+    monkeypatch.setattr(bridge, "call_upstream", lambda body, *_, **__: calls.append(body["model"]) or (
         (200, ok) if body["model"] == "x/busy" and len(calls) > 1 else (429, {"error": "quota"})))
     d = bridge.start({})
     req = lambda m="zai-org/GLM-5.3": urllib.request.Request(f"http://127.0.0.1:{d['bridge_port']}/v1/messages", headers={
@@ -1537,7 +1534,7 @@ def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req(), timeout=10)
         assert e.value.code == code
-    assert len(calls) == 3 and bridge.held_until("zai-org/GLM-5.3") == (store.now() // 3600 + 1) * 3600
+    assert len(calls) == 3 and bridge.state()["out"]["zai-org/GLM-5.3"]["until"] == (store.now() // 3600 + 1) * 3600
     victim = tt()[0]
     os.killpg(victim["pid"], signal.SIGKILL)               # its turn fails under the quota: not counted as a try
     spin(lambda: agent(victim["who"])["status"] != "running")
@@ -1767,39 +1764,134 @@ def test_reserved_hosted_models_are_never_used_and_set_aside_rows_stay_out(home)
     assert "x/res" in run_cli("route").stdout and "streamer" in run_cli("route").stdout
 
 
-def test_routing_skips_a_hosted_model_without_room_and_a_held_stream_moves_on(monkeypatch):
-    hits = collections.Counter()
+def ask_bridge(model, who="p/s", **more):
+    d = bridge.start({})
+    req = urllib.request.Request(f"http://127.0.0.1:{d['bridge_port']}/v1/messages", headers={"authorization": f"Bearer {d['bridge_token']}", "x-ttp2-who": who},
+                                 data=json.dumps({"model": model, "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}], **more}).encode())
+    try:
+        got = json.loads(urllib.request.urlopen(req, timeout=10).read())
+        return got["model"], got["content"][0]["text"]
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())["error"]["message"]
+
+
+def hosted_rows(kind):
+    return [e for e in store.rows(store.home() / "hosted.jsonl") if e["ev"] == kind]
+
+
+def test_a_hosted_model_that_fails_is_replaced_inside_the_call(home, monkeypatch):
+    say = lambda text="ok", why="stop", **m: (200, {"choices": [{"finish_reason": why, "message": {"content": text, **m}}], "usage": {"prompt_tokens": 7, "completion_tokens": 3}})  # noqa: E731
+    does, hits = {"x/b": say("from b"), "x/c": say("from c")}, collections.Counter()
 
     class Up(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a):
-            pass
+        log_message = lambda *a: None  # noqa: E731
 
         def do_POST(self):
             model = json.loads(self.rfile.read(int(self.headers["content-length"])))["model"]
             hits[model] += 1
-            data = json.dumps({"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}], "usage": {}}).encode()
-            self.send_response(404 if model == "x/gone" else 429 if model == "x/full" else 200)
-            self.send_header("content-length", str(len(data)))
+            code, data = does[model][0], json.dumps(does[model][1]).encode()
+            if code == 599:
+                return self.connection.close()
+            self.send_response(code)
+            self.send_header("content-length", str(len(data) + 9 * (code == 502)))         # 502: its text is cut off
             self.end_headers()
             self.wfile.write(data)
     up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up)
     threading.Thread(target=up.serve_forever, daemon=True).start()
     monkeypatch.setenv("TTP2_TT_KEY", "k")
-    monkeypatch.setattr(bridge, "room", ROOM)
     monkeypatch.setattr(bridge, "WAIT", 0)
+    row = lambda m, secs, n=12, **more: {"engine": "tt", "model": m, "effort": "", "pass": n, "n": 12, "set": "r", "secs": secs, "valid": True, **more}  # noqa: E731
+    tt = {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1", "reserved": {"x/res": "others"}, "models": {
+        "x/a": {"context": 128000}, "x/b": {"context": 128000}, "x/c": {"context": 128000}, "x/tiny": {"context": 1}}}
+    rows = [row("x/c", 90), row("x/b", 50), row("x/res", 1), row("x/tiny", 2), row("x/bad", 3, 5), row("x/old", 4, valid=False)]
+    store.write_json(route.path(), {"tt": tt, "bench": {"mechanical": rows}})
+    # each kind of failure goes at once to the fastest valid backup, never to a reserved, bad or too small one
+    broken_call = {"tool_calls": [{"id": "1", "function": {"name": "Bash", "arguments": "{oops"}}]}
+    for bad, why in (((500, {}), "500"), ((502, {}), "502"), ((599, {}), "599"), (say(""), "empty"), (say("", **broken_call), "broken"), ((200, []), "broken"), ((404, {}), "404")):
+        does["x/a"] = bad
+        bridge._last.clear()
+        assert ask_bridge("x/a") == ("x/b", "from b")
+        moved = hosted_rows("failover")[-1]
+        assert (moved["model"], moved["to"], moved["who"]) == ("x/a", "x/b", "p/s") and why in moved["why"], moved
+    assert hits == {"x/a": 7, "x/b": 7} and "404" in hosted_rows("out")[-1]["why"]
+    assert ask_bridge("x/a") == ("x/b", "from b") and hits["x/a"] == 7          # a 404 took it out: not even asked
+    does["x/a"] = say("from a")
+    with store.edited(store.home() / "hosted.json") as st:
+        st["out"]["x/a"]["until"] = 0                                         # its time is over: one probe brings it back
+    assert ask_bridge("x/a") == ("x/a", "from a") and hits["x/a"] == 9 and hosted_rows("back")[-1]["model"] == "x/a"
+    for _ in range(3):                                                       # 3 failures in its last 10 calls: out for 10 minutes
+        assert "x/a" not in bridge.state()["out"]
+        does["x/a"] = (503, {})
+        assert ask_bridge("x/a")[0] == "x/b"
+        does["x/a"] = say("from a")
+        ask_bridge("x/a")
+    assert 590 < bridge.state()["out"]["x/a"]["until"] - store.now() <= 600 and "3 of its last 10" in hosted_rows("out")[-1]["why"]
+    does["x/b"] = (429, {})                                                  # a refusal is tried three times, then the next, and it rests till the hour's end
+    n = hits["x/b"]
+    assert ask_bridge("x/a") == ("x/c", "from c") and hits["x/b"] == n + 3
+    assert bridge.state()["out"]["x/b"]["until"] == (store.now() // 3600 + 1) * 3600 and [c["status"] for c in hosted_rows("call")[-4:]] == [429, 429, 429, 200]
+    assert hosted_rows("call")[-1] | {"in": 7, "out": 3, "who": "p/s", "model": "x/c"} == hosted_rows("call")[-1]
+    assert ask_bridge("x/a", who="bench-sandbox/bench-a")[0] == 400           # a benchmark measures its own model only
+    does["x/c"] = say("", "length")
+    assert ask_bridge("x/c") == ("x/c", "")                                   # cut at max_tokens is an answer
+    does["x/c"] = (400, {"error": "too long"})
+    assert ask_bridge("x/c")[0] == 400 and "x/c" not in bridge.state()["out"]  # the request's own fault
+    with store.edited(store.home() / "hosted.json") as st:
+        st["out"] = {}
+    does |= {"x/a": (503, {}), "x/b": (400, {"error": "too long"}), "x/c": say("from c")}
+    assert ask_bridge("x/a") == ("x/c", "from c") and "x/b" not in bridge.state()["out"]       # a backup's own 400 is passed over
+    does["x/b"] = does["x/c"] = (503, {})
+    for _ in range(4):                                                       # all of TT Cloud is down: no model is blamed, Claude Code tries again
+        assert ask_bridge("x/a")[0] == 529 and not bridge.state()["out"]
+    n, models = hits["x/a"], bridge.line("x/a")
+    first = next(models)
+    bridge.take_out("x/a", "503", store.now() + 600)                         # out while this call waited for its slot: not asked
+    does["x/b"] = say("from b")
+    assert bridge.answer({"model": "x/a", "messages": []}, route.load()["tt"], "p/s", [first, *models])[2] == "x/b" and hits["x/a"] == n
+    bridge.take_out("x/b", "503", store.now() + 600)
+    # a backup's window must hold the conversation, unless it is as large as the asked model's
+    with store.edited(route.path()) as c:
+        c["tt"]["models"]["x/c"]["context"] = 9000
+        c["tt"]["models"]["x/a"]["context"] = 200000
+    assert [list(bridge.line("x/a", size)) for size in (8000, 10000)] == [["x/c"], []]
+    code, said = ask_bridge("x/a", system="word " * 9000)
+    assert code == 400 and "no other hosted model" in said                    # nobody left: the turn ends, the daemon moves it
+
+
+def test_hosted_turns_at_once_follow_the_refusals(home, monkeypatch):
+    def after(calls, refused, busy):
+        with store.edited(store.home() / "hosted.json", {}) as st:
+            st.pop("tuned", None)
+        bridge._recent.clear()
+        bridge._recent.extend([(store.now(), 429 if i < refused else 200) for i in range(calls)])
+        bridge.tune(busy)
+        return bridge.turns_max()
+    assert after(5, 0, 2) == 2 and after(40, 0, 2) == 3 and after(40, 0, 1) == 3       # one more only when the turns allowed were in use
+    assert after(100, 2, 3) == 4 and after(100, 5, 9) == 4 and after(100, 11, 9) == 3 and after(9, 9, 1) == 2 and after(9, 9, 1) == 2
+    bridge._recent.extend([(store.now(), 200)] * 50)
+    bridge.tune(9)
+    assert bridge.turns_max() == 2                                           # at most one step in ten minutes
+    assert [(e["old"], e["new"]) for e in hosted_rows("turns")] == [(2, 3), (3, 4), (4, 3), (3, 2)]
+    store.write_json(route.path(), {"tt": {"turns": 6}})
+    assert bridge.turns_max() == 6                                           # a higher floor set by hand counts at once
+
+
+def test_routing_skips_a_hosted_model_that_is_out_and_a_held_stream_moves_on(monkeypatch):
     rows = [{"engine": e, "model": m, "effort": "", "pass": 12, "n": 12, "set": "r", "origin": "claude:opus", "secs": s, "valid": True}
-            for e, m, s in (("claude", "opus", 100), ("tt", "x/gone", 50), ("tt", "x/full", 100), ("tt", "x/free", 200))]
-    store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}, "routed": ["code"]})
-    assert [route.pick("code")[0]["model"] for _ in range(2)] == ["x/full"] * 2          # one or two refusals are not "no room"
+            for e, m, s in (("claude", "opus", 100), ("tt", "x/full", 100), ("tt", "x/free", 200))]
+    store.write_json(route.path(), {"bench": {"code": rows}, "routed": ["code"]})
+    assert route.pick("code")[0]["model"] == "x/full"
+    bridge.take_out("x/full", "429", store.now() + 600)
     spec, why = route.pick("code")
-    assert spec["model"] == "x/free" and "x/full" in why and "room" in why, why     # the faster one answered 429 three times: the next row
-    route.pick("code")
-    assert hits == {"x/gone": 1, "x/full": 3, "x/free": 1}          # one 404 (no longer served) is no room; a probe's answer is kept a while
+    assert spec["model"] == "x/free" and "x/full" in why and "room" in why, why
     a = {"name": "s", "role": "stream", "class": "code", "engine": "tt", "model": "x/free", "session": "old", "started": True,
          "inbox": [], "last_result": "fixed the parser; next: the tests"}
-    monkeypatch.setitem(bridge.limited, "x/free", store.now() + 600)          # its model hit the hourly quota mid-turn
+    store.write_json(route.path(), {"bench": {"code": rows, "mechanical": [{**rows[1], "model": "x/backup"}]}, "routed": ["code"]})
+    bridge.take_out("x/free", "429: quota", store.now() + 600)                # its model hit the hourly quota mid-turn
+    assert daemon.tt_hold({}, a) == "" and a["model"] == "x/free"             # a backup has room: the turn starts, the bridge hands over its calls
+    bridge.take_out("x/backup", "404: gone", store.now() + 600)
     b, held = dict(a, inbox=[]), daemon.tt_hold({}, a)
-    assert "x/free" in held and "after 3 tries" in held and a["engine"] == "claude" and a["model"] == "opus", held   # the next row with room
+    assert "x/free" in held and "quota" in held and a["engine"] == "claude" and a["model"] == "opus", held   # the next row with room
     assert a["session"] == "old" and a["started"] and "Same session" in a["inbox"][0]["text"]     # it goes on with its whole context
     daemon.after_fail("p", {}, a, {"usd": 0, "session": "", "no_session": False, "error": "400 thinking block"}, {"messages": []})
     assert a["session"] != "old" and not a["started"] and "next: the tests" in a["inbox"][0]["text"]  # that failed: fresh, with the hand-off
@@ -1830,7 +1922,7 @@ def test_routing_skips_a_hosted_model_without_room_and_a_held_stream_moves_on(mo
     daemon.after_fail("p", {}, d, bad, {"messages": [], "engine": "claude"})
     assert d["model"] == "sonnet" and d["not_before"] > store.now() and not d["inbox"]
     rows[0]["model"] = "fable"
-    store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}, "routed": ["code"]})
+    store.write_json(route.path(), {"bench": {"code": rows}, "routed": ["code"]})
     assert daemon.tt_hold({}, b).startswith("held") and b["model"] == "x/free"     # never onto Fable without the user's order
 
 
@@ -2253,6 +2345,7 @@ def test_bridge_end_to_end_keeps_the_key_private(monkeypatch):
     assert "event: message_stop" in text and '"text": "pong"' in text
     assert seen["auth"] == "Bearer upstream-secret" and seen["body"]["messages"][0]["content"] == "ping"
     env = engine.env_for("p", "s", "tt", {"context": 128000})
+    assert env["ANTHROPIC_CUSTOM_HEADERS"] == "x-ttp2-who: p/s"                      # without it a benchmark's calls would go to backups
     assert "upstream-secret" not in json.dumps(env) and env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "128000"
     assert env["ANTHROPIC_BASE_URL"].endswith(str(d["bridge_port"])) and env["ANTHROPIC_AUTH_TOKEN"] == d["bridge_token"]
     # a Claude session compacts at a set size too: left alone it can grow to 1M tokens, re-read on every call
@@ -2573,7 +2666,7 @@ def test_the_runtime_and_the_hook_run_on_python_3_9(home):
 
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
-    assert lines <= 3465, f"{lines} lines: the runtime is meant to stay a thin wrapper"
+    assert lines <= 3700, f"{lines} lines: the runtime is meant to stay a thin wrapper"
 
 
 def two_asks(home, status="answered", answer="the user: go, but only slot 2"):

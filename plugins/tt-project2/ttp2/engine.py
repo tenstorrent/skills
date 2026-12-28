@@ -49,7 +49,7 @@ def env_for(project: str, who: str, engine: str, model_cfg: dict | None = None) 
         env.pop(k, None)          # not a parent Claude session's identity, and never the TT key: agents get the bridge's token
     if engine == "tt":
         d = store.read_json(store.home() / "daemon.json", {}) or {}
-        env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{d.get('bridge_port', 0)}", ANTHROPIC_AUTH_TOKEN=d.get("bridge_token", ""), ANTHROPIC_API_KEY="",
+        env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{d.get('bridge_port', 0)}", ANTHROPIC_AUTH_TOKEN=d.get("bridge_token", ""), ANTHROPIC_API_KEY="", ANTHROPIC_CUSTOM_HEADERS=f"x-ttp2-who: {project}/{who}",
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     if window := (model_cfg or {}).get("context"):
         env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(int(window))

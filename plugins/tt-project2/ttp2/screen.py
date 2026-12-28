@@ -82,13 +82,14 @@ def hosted(text: str, question: str) -> tuple[bool, str] | None:
     tt, path, t0, errs = cfg["tt"], store.home() / "judge-speed.json", time.time(), []
     if not bridge.upstream_key(tt):
         return None
+    out = {m for m, o in bridge.state().get("out", {}).items() if o["until"] > t0}
     secs = {m: v[0] for m, v in (store.read_json(path, {}) or {}).items() if t0 - v[1] < 6 * 3600}
-    for model in sorted((m for m in dict.fromkeys([tt["default"], *tt["models"]]) if m not in route.reserved(cfg)), key=lambda m: secs.get(m, 0)):
+    for model in sorted((m for m in dict.fromkeys([tt["default"], *tt["models"]]) if m not in route.reserved(cfg) and m not in out), key=lambda m: secs.get(m, 0)):
         if (left := 6 - (time.time() - t0)) < 1:     # a few seconds at most, then the rules decide
             break
         body = {"model": model, "max_tokens": 600, "temperature": 0, "reasoning_effort": "low",
                 "messages": [{"role": "system", "content": question + " Answer yes or no."}, {"role": "user", "content": text}]}
-        t1, (code, d) = time.time(), bridge.call_upstream(body, tt, min(left, 3))     # a slow one leaves time for the next
+        t1, (code, d) = time.time(), bridge.call_upstream(body, tt, min(left, 3), who="judge")     # a slow one leaves time for the next
         if code == 429:                         # no room on it now: the next model
             continue
         said = re.search(r"\b(yes|no)\b", ((d.get("choices") or [{}])[0].get("message") or {}).get("content") or "", re.I) if code == 200 else None

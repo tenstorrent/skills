@@ -11,7 +11,6 @@ from . import budget, bridge, engine, prwatch, relay, report, route, screen, sto
 TICK_S = 2.0
 STATE_RE = re.compile(r"^\**STATE:\**\s*(working|waiting|done|blocked)\b[\s:.\-–—]*(.*)$", re.I | re.M)
 DEFAULTS = {"debounce_s": 45,            # routine events wait this long so one coordinator turn reads several
-    "tt_turns_max": 2,           # TT Cloud's hourly quota is the whole company's: hosted turns at once, machine-wide
     "auto_continue_max": 8,      # "STATE: working" turns in a row before the coordinator hears of it
     "dangling_wait_min": 30,     # a "waiting" stream with nothing set to wake it is woken after this
     "pr_poll_s": 300, "turn_limits": store.LIMITS, "turn_timeout_s": {"coordinator": 1800, "stream": 14400}}
@@ -74,7 +73,7 @@ def machine_turns() -> list[dict]:
     return [m for n in store.local() for m in running_turns(n)]
 
 
-def off_hosted(a: dict, why: str, failed: bool = False) -> str:
+def off_hosted(name: str, a: dict, why: str, failed: bool = False) -> str:
     """Move a stream off its hosted model: to what it ran on before, else to its class's next model (failed turn: the class default). '' if none."""
     model, classes, klass = a.get("model") or route.load()["tt"]["default"], route.load()["classes"], a.get("class")
     fits = lambda s: s and s["model"] != model and ("fable" not in (s["model"] or "").lower() or a.get("ordered"))  # noqa: E731 - Fable only on the user's order
@@ -83,6 +82,8 @@ def off_hosted(a: dict, why: str, failed: bool = False) -> str:
     if not fits(spec):
         return ""
     engine.hand_over(a, spec, f" ({why})")
+    if spec["engine"] != "tt":
+        bridge.event("paid", model, to=spec["model"], who=f"{name}/{a.get('name')}", why=why[:300])
     return f"moved from {model} to {spec['engine']}:{spec['model']}, {'same' if a.get('moved_kept') else 'new'} session ({how}): {why}"
 
 
@@ -90,16 +91,13 @@ def tt_hold(cfg: dict, a: dict) -> str:
     """Why a hosted-model (engine tt) turn may not start now; '' if it may."""
     if a.get("engine") != "tt":
         return ""
-    model, until = a.get("model") or route.load()["tt"]["default"], bridge.held_until(a.get("model"))
-    if why := route.reserved().get(model):
+    if why := route.reserved().get(model := a.get("model") or route.load()["tt"]["default"]):
         why = f"its model is reserved ({why})"
-    elif store.now() < until:
-        why = f"{model} was refused by TT Cloud (429 after {bridge.TRIES} tries, or 404), until {store.clock(until)}"
-    elif not bridge.room(model):
-        why = f"{model} has no room on TT Cloud now (429 after {bridge.TRIES} tries, or 404)"
+    elif not next(bridge.line(model), None):      # with a backup the turn starts: the bridge hands it each call
+        why = "no hosted model can take it now: " + "; ".join(f"{m} {o['why']}" for m, o in bridge.state().get("out", {}).items())[:400]
     if why:                                       # a stream goes on with another model, not wait out the hour
-        return a.get("role") == "stream" and off_hosted(a, why) or f"held: {why}"
-    n, cap = sum(m["engine"] == "tt" for m in machine_turns()), setting(cfg, "tt_turns_max")
+        return a.get("role") == "stream" and off_hosted(cfg.get("name", ""), a, why) or f"held: {why}"
+    n, cap = sum(m["engine"] == "tt" for m in machine_turns()), bridge.turns_max()
     return f"held: {n} tt turns run on this machine, at most {cap}" if n >= cap else ""
 
 
@@ -275,7 +273,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
         r["usd"], bill = turn_cost(bill, sid, r["usd"])
         bill["models"] = r["models"]
     by_hand = not r["ok"] and (d / f"{tid}.stop").exists()     # `ttp2 stream stop` ended it, nor is TT Cloud's quota (a stream) a failure
-    quota = not r["ok"] and meta["engine"] == "tt" and meta["role"] == "stream" and store.now() < bridge.held_until(meta.get("model"))
+    quota = not r["ok"] and meta["engine"] == "tt" and meta["role"] == "stream" and not next(bridge.line(meta.get("model")), None)
     r["error"] = "stopped by `ttp2 stream stop`" if by_hand else r["error"]
     if (lim := store.read_json(store.home() / LIMIT)) and meta["engine"] == "claude" and meta["started"] > lim["since"] or r["account"]:
         account_limit(r, lim)
@@ -397,7 +395,7 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     kept, moved = a.pop("moved_kept", False), ""
     if (a["role"] == "stream" and a["engine"] == "tt" and (meta.get("engine"), meta.get("model")) == ("tt", a.get("model")) and "no exit code" not in r["error"]
             and budget.allow(a.get("kind") or "work", project=name)[0] and not (store.home() / LIMIT).exists()):       # Claude can take it now
-        moved = off_hosted(a, f"the turn on {a.get('model') or 'the hosted model'} failed: {r['error'][:200]}", failed=True)
+        moved = off_hosted(name, a, f"the turn on {a.get('model') or 'the hosted model'} failed: {r['error'][:200]}", failed=True)
     if moved:
         log(f"{name}/{who}: {moved}")
     if kept and not moved or r["no_session"] or (meta.get("first") and "already in use" in r["error"]):
@@ -768,6 +766,7 @@ def run() -> None:
             last_slow = t0
             try:
                 pace_alarm()
+                bridge.tune(sum(m["engine"] == "tt" for m in machine_turns()))
                 relay.start_threads()
                 d["beat"] = t0
                 store.write_json(home / "daemon.json", d)

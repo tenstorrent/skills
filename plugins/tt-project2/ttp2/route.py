@@ -17,7 +17,7 @@ DEFAULT = {"roles": {"coordinator": {"engine": "claude", "model": "opus", "effor
     # Tokens at which Claude Code compacts a session (at least 100000; 0: the CLI's own rule, up to 1M). Each call re-reads them all.
     "context": {"coordinator": 150000, "stream": 200000}, "tt": {"base_url": "https://console.tenstorrent.com/v1",
         "secret": "tt-cloud",            # `ttp2 secret set tt-cloud`; or key_file + key_path to read another store
-        "key_file": "", "key_path": [], "default": "zai-org/GLM-5.3", "max_inflight": 7, "models": {
+        "key_file": "", "key_path": [], "default": "zai-org/GLM-5.3", "max_inflight": 7, "turns": 2, "models": {
             "zai-org/GLM-5.3": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "max"}},
             "moonshotai/Kimi-K3.1-Pro": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "high"}},},},
     "bench": {}}      # class -> list of result rows (ttp2 bench record)
@@ -60,6 +60,12 @@ def too_easy(cfg: dict, klass: str, r: dict) -> str:
     return f"set '{r['set']}' comes from {o}'s work, cheaper than the class default {d['engine']}:{d['model']}"
 
 
+def backups(cfg: dict) -> list[str]:
+    """The hosted models that take over a call another one failed: those with a valid row for plain work within `margin` of all it passes, fastest first."""
+    rows = [r for r in cfg["bench"].get("mechanical", []) if r["engine"] == "tt" and r.get("valid") and r["n"] >= cfg["min_n"] and r["pass"] / r["n"] >= 1 - cfg["margin"]]
+    return [r["model"] for r in sorted(rows, key=lambda r: r.get("secs") or float("inf"))]
+
+
 def pick(klass: str, skip=frozenset()) -> tuple[dict, str]:
     """The model for a class of work and the reason, in words. A hosted model with no room on TT Cloud now is passed over."""
     from . import bridge                  # bridge imports route
@@ -73,7 +79,7 @@ def pick(klass: str, skip=frozenset()) -> tuple[dict, str]:
         best = max(r["pass"] / r["n"] for r in rows)
         good = [r for r in rows if r["pass"] / r["n"] >= best - cfg["margin"]]
         r = min(good, key=lambda r: (_rank(cfg, r), r.get("secs") or float("inf"), -r["pass"] / r["n"]))
-        if r["engine"] == "tt" and not bridge.room(r["model"]):
+        if r["engine"] == "tt" and not bridge.usable(r["model"]):
             rows, note = [x for x in rows if x is not r], note + f"; {r['model']} skipped: no room on TT Cloud now"
             continue
         return ({"engine": r["engine"], "model": r["model"], "effort": r.get("effort", "")},

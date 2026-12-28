@@ -6,18 +6,76 @@ worse without it. The upstream call is not streamed: the client gets keep-alive 
 so a turn's tokens are counted exactly."""
 from __future__ import annotations
 
-import contextlib, http.server, json, os, secrets, threading, time, urllib.error, urllib.request, uuid
+import collections, contextlib, http.client, http.server, itertools, json, os, secrets, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
 from . import route, store
 
-_slots: dict = {}
-limited: dict = {}      # model -> end of the hour in which TT Cloud answered 429 TRIES times: no calls, no new turns till then
-TRIES, WAIT = 3, 20     # one 429 is often a busy moment, not a full model (12-21: DeepSeek refused 3 of 8 calls, each time answering 12 s later)
+TRIES, WAIT, LONGEST = 3, 20, 600     # one 429 is often a busy moment, not a full model (12-21: DeepSeek refused 3 of 8 calls, each time answering 12 s later)
+_slots, _busy, _last, _lock = {}, {}, {}, threading.Lock()       # per model: its slots, calls in flight, and which of its last 10 calls failed; `turns`: hosted turns at once since tune()
+_recent: collections.deque = collections.deque(maxlen=5000)       # (time, status) of this process's calls, for tune()
 
 
-def held_until(model: str | None) -> float:
-    return limited.get(model or route.load()["tt"]["default"], 0)
+def state() -> dict:
+    """What we know of TT Cloud: `out` (model -> until when it gets no calls, and why) and `turns` (how many hosted turns may run at once)."""
+    return store.read_json(store.home() / "hosted.json", {}) or {}
+
+
+def event(ev: str, model: str = "", **more) -> None:
+    """One row of hosted.jsonl: call, failover, out, back, paid, turns. The daily numbers are counted from it."""
+    store.append(store.home() / "hosted.jsonl", {"ts": round(store.now(), 1), "ev": ev, "model": model, **more})
+
+
+def take_out(model: str, why: str, until: float) -> None:
+    with store.edited(store.home() / "hosted.json", {}) as s:
+        s.setdefault("out", {})[model] = {"until": until, "why": why}
+    event("out", model, why=why, until=until)
+
+
+def usable(model: str) -> bool:
+    """May this model take a call now? One that was taken out is asked one word when its time is over: an answer brings it back."""
+    if not (out := state().get("out", {}).get(model)):
+        return True
+    with store.edited(store.home() / "hosted.json", {}) as s:
+        if store.now() < s["out"].get(model, out)["until"]:
+            return False
+        s["out"][model] = out | {"until": store.now() + 600}       # nobody else asks meanwhile
+    ask = {"model": model, "messages": [{"role": "user", "content": "Answer with one word: ok"}], "max_tokens": 16}
+    if call_upstream(ask, route.load()["tt"], 10, who="probe")[0] != 200:
+        return False
+    with store.edited(store.home() / "hosted.json", {}) as s:
+        s["out"].pop(model, None)
+    event("back", model)
+    return True
+
+
+def line(model: str | None, size: float = float("inf")):
+    """The models that may take a call for `model` now, one by one: itself, then the backups (route.backups). A backup whose window is smaller
+    than the asked one's must still hold the conversation (size, in tokens)."""
+    tt = (cfg := route.load())["tt"]
+    window = lambda m: tt["models"].get(m, {}).get("context", 128000)  # noqa: E731
+    for m in dict.fromkeys([model := model or tt["default"], *route.backups(cfg)]):
+        if m not in route.reserved(cfg) and (m == model or window(m) >= min(window(model), size)) and usable(m):
+            yield m
+
+
+def turns_max() -> int:
+    return max(state().get("turns") or 0, route.load()["tt"]["turns"])
+
+
+def tune(running: int) -> None:
+    """How many hosted turns at once: every 10 minutes one more while TT Cloud refuses at most 2% of the calls and the turns allowed were in
+    use, one less above 10%, never under tt.turns. Its quota is per model and hour, and the whole company's."""
+    now, _busy["turns"] = store.now(), max(running, _busy.get("turns", 0))
+    if now - state().get("tuned", 0) < 600:
+        return
+    calls, used = [c for c in list(_recent) if c[0] > now - 600], _busy.pop("turns")
+    n, no, old = len(calls), sum(c[1] == 429 for c in calls), turns_max()
+    new = max(route.load()["tt"]["turns"], old - 1) if no > max(1, n / 10) else old + (n >= 20 and no <= n / 50 and used >= old)
+    with store.edited(store.home() / "hosted.json", {}) as s:
+        s.update(tuned=now, turns=new)
+    if new != old:
+        event("turns", old=old, new=new, calls=n, refused=no)
 
 
 def upstream_key(tt: dict) -> str:
@@ -32,8 +90,9 @@ def _text(content) -> str:
         "[image left out: this model reads text only]" for b in content or [] if b.get("type") in ("text", "image"))
 
 
-def to_openai(req: dict, tt: dict) -> dict:
-    model = tt["default"] if (aux := "/" not in (req.get("model") or "")) else req["model"]     # aux: Claude Code's own small-model calls (titles)
+def to_openai(req: dict, tt: dict, model: str = "") -> dict:
+    aux = "/" not in (req.get("model") or "")     # Claude Code's own small-model calls (titles)
+    model = model or (tt["default"] if aux else req["model"])
     msgs = [{"role": "system", "content": _text(req["system"])}] if req.get("system") else []
     for m in req.get("messages", []):
         blocks = m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"]}]
@@ -110,33 +169,83 @@ def sse_events(message: dict):
     yield "message_stop", {"type": "message_stop"}
 
 
-def room(model: str) -> bool:
-    """Can TT Cloud take a call for this model now? No once TRIES one-word calls, WAIT s apart, were all answered 429, or one 404 (the model
-    is no longer served; 12-22 Kimi-K3.1-Pro), kept 10 minutes, or once the bridge saw either on a turn's call. Other failures: the turn finds out."""
-    if store.now() < limited.get(model, 0):
-        return False
-    p = store.home() / "room.json"
-    seen = (store.read_json(p, {}) or {}).get(model) or {}
-    n = seen.get("refused", 0 if seen.get("ok", True) else TRIES)
-    if store.now() - seen.get("ts", 0) > (WAIT if 0 < n < TRIES else 600):
-        ask = {"model": model, "messages": [{"role": "user", "content": "Answer with one word: ok"}], "max_tokens": 16}
-        n = TRIES if (code := call_upstream(ask, route.load()["tt"], 10)[0]) == 404 else min(n + 1, TRIES) if code == 429 else 0
-        seen = {"ts": store.now(), "ok": n < TRIES, "refused": n}
-        with store.locked(p):
-            store.write_json(p, {**(store.read_json(p, {}) or {}), model: seen})
-    return seen["ok"]
+def broken(resp) -> str:
+    """Why a 200 is no answer: empty, or a tool call that is not JSON ('' if it is one, or was cut at max_tokens)."""
+    try:
+        if (choice := resp["choices"][0]).get("finish_reason") == "length":
+            return ""
+        calls = [json.loads(c["function"].get("arguments") or "{}") for c in choice["message"].get("tool_calls") or []]
+        return "" if calls or (choice["message"].get("content") or "").strip() else "empty answer"
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError) as e:
+        return f"broken answer ({type(e).__name__})"
 
 
-def call_upstream(body: dict | None, tt: dict, timeout: float = 1800, path: str = "/chat/completions") -> tuple[int, dict]:
+def call_upstream(body: dict | None, tt: dict, timeout: float = LONGEST, path: str = "/chat/completions", who: str = "") -> tuple[int, dict]:
+    """(status, answer) of one call. 599: no connection or too slow; 0: a 200 with an empty or broken answer."""
+    t0, model = time.time(), (body or {}).get("model", "")
     req = urllib.request.Request(tt["base_url"].rstrip("/") + path, data=json.dumps(body).encode() if body else None,
                                  headers={"content-type": "application/json", "authorization": f"Bearer {upstream_key(tt)}"})
+    with _lock:
+        _busy[model] = busy = _busy.get(model, 0) + 1
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, json.loads(r.read())
+            status, resp = r.status, json.loads(r.read())
+        if body and (bad := broken(resp)):
+            status, resp = 0, {"error": bad}
     except urllib.error.HTTPError as e:
-        return e.code, {"error": e.read().decode(errors="replace")[:800]}
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
-        return 599, {"error": f"{type(e).__name__}: {e}"}
+        status, resp = e.code, {"error": e.reason}
+        with contextlib.suppress(OSError, http.client.HTTPException):        # its text can be cut off
+            resp = {"error": e.read().decode(errors="replace")[:800]}
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as e:
+        status, resp = 599, {"error": f"{type(e).__name__}: {e}"}
+    with _lock:
+        _busy[model] -= 1
+    if body:
+        u = (resp.get("usage") if status == 200 else None) or {}
+        _recent.append((store.now(), status))
+        event("call", model, who=who, status=status, secs=round(time.time() - t0, 1), busy=busy, **{"in": u.get("prompt_tokens") or 0, "out": u.get("completion_tokens") or 0})
+    return status, resp
+
+
+def score(model: str, bad: bool, why: str = "") -> None:
+    with _lock:
+        (last := _last.setdefault(model, collections.deque(maxlen=10))).append(bad)
+        if out := sum(last) >= 3:
+            last.clear()
+    if out:
+        take_out(model, f"3 of its last 10 calls failed, last {why}", store.now() + 600)
+
+
+def answer(req: dict, tt: dict, who: str, models) -> tuple[int, dict, str]:
+    """One call of an agent: (status, answer, the model that gave it). A model that fails is followed at once by the next one of `models`; a 429
+    first gets its short retries. A failure counts against a model only when another one answered the same call: else TT Cloud itself is in
+    trouble, or the call is, and Claude Code tries again."""
+    was, why, failed, status, resp = "", "", {}, 599, {"error": "no answer"}
+    for model in models:
+        body, got = to_openai(req, tt, model), None
+        with _slots.setdefault(model, threading.BoundedSemaphore(int(tt.get("max_inflight", 7)))):
+            for n in range(1, TRIES + 1):
+                if state().get("out", {}).get(model, {}).get("until", 0) > store.now():      # another call took it out while this one waited
+                    break
+                if was and n == 1:
+                    event("failover", was, to=model, who=who, why=why)
+                got, resp = status, resp = call_upstream(body, tt, who=who)
+                if status != 429 or n == TRIES:
+                    break
+                time.sleep(WAIT * n)
+        if status == 200:
+            score(model, False)
+            for m, w in failed.items():
+                score(m, True, w)
+            return status, resp, model
+        if got is None:
+            continue
+        was, why = model, f"{status}: {str(resp.get('error'))[:200]}"
+        if status in (404, 429):         # full: left alone for the rest of the hour
+            take_out(model, why, (store.now() // 3600 + 1) * 3600 if status == 429 else store.now() + 600)
+        elif status >= 500 or not status:
+            failed[model] = why
+    return status, resp, was
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -169,20 +278,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.path.split("?")[0].endswith("/messages"):
             return self._error(404, "not_found_error", self.path)
         tt = route.load()["tt"]
-        body = to_openai(req, tt)
-        if store.now() < limited.get(body["model"], 0):     # not retryable: the turn ends and waits for the hour
-            return self._error(400, "invalid_request_error", f"{body['model']} is full or not served on TT Cloud; no calls until "
-                               f"{store.clock(limited[body['model']])}; ttp2 starts the turn again then")
-        slot = _slots.setdefault(body["model"], threading.BoundedSemaphore(int(tt.get("max_inflight", 7))))
-        box: dict = {}
+        who, box, asked = self.headers.get("x-ttp2-who") or "", {}, m if "/" in (m := req.get("model") or "") else tt["default"]
+        models = filter(usable, [asked]) if who.startswith("bench-sandbox/") else line(asked, len(json.dumps(req)) / 3 + (req.get("max_tokens") or 0))      # a benchmark measures one model
+        if not (first := next(models, None)):           # not retryable: the turn ends, and the daemon finds it another model
+            return self._error(400, "invalid_request_error", f"{asked} is full or not served on TT Cloud now, and no other hosted model can take this call")
 
         def work():
-            with slot:
-                for n in range(1, TRIES + 1):          # a refusal is tried again before the model counts as full
-                    box["status"], box["resp"] = call_upstream(body, tt)
-                    if box["status"] != 429 or n == TRIES:
-                        break
-                    time.sleep(WAIT * n)
+            box["got"] = answer(req, tt, who, itertools.chain([first], models))
         (t := threading.Thread(target=work, daemon=True)).start()
         if stream := bool(req.get("stream")):
             self.send_response(200)
@@ -195,18 +297,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 t.join(10)
                 if stream and t.is_alive():
                     self._send("ping", {"type": "ping"})
-            status, resp = box.get("status", 599), box.get("resp", {"error": "no answer"})
-            if status in (404, 429):           # full for the hour, or not served: streams move on to the next model
-                limited[body["model"]] = (store.now() // 3600 + 1) * 3600
+            status, resp, model = box.get("got") or (599, {"error": "no answer"}, "")
             if status != 200:
-                kind = "rate_limit_error" if status == 429 else "overloaded_error" if status >= 500 else "api_error"
+                kind = "rate_limit_error" if status == 429 else "overloaded_error" if status >= 500 or not status else "api_error"
                 text = f"TT Cloud answered {status}: {resp.get('error')}"
                 if stream:
                     self._send("error", {"type": "error", "error": {"type": kind, "message": text}})
                 else:
-                    self._error(429 if status == 429 else 529 if status >= 500 else status, kind, text, {"retry-after": "30"})
+                    self._error(529 if status >= 500 or not status else status, kind, text, {"retry-after": "30"})
                 return
-            message = to_anthropic(resp, body["model"])
+            message = to_anthropic(resp, model)
             if stream:
                 for name, data in sse_events(message):
                     self._send(name, data)
