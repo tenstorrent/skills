@@ -1089,6 +1089,9 @@ def test_turn_cost_is_the_rise_of_the_session_bill():
     assert cost == 0.6
     assert daemon.turn_cost(bill, "s2", 0.5)[0] == 0.5                 # a new session starts from nothing
     assert daemon.turn_cost(bill, "s1", 0.3)[0] == 0.3                 # the count began again: no negative cost
+    assert daemon.turn_cost({**bill, "total": 2.3600004}, "s1", 2.36)[0] == 0        # less by a rounding only: it did not
+    said = {"type": "result", "result": "x", "total_cost_usd": 1.36, "modelUsage": {"claude-opus-5-6": {"costUSD": 0.94}, "zai-org/GLM-5.3": {"costUSD": 0.42}}}
+    assert engine.parse("claude", json.dumps(said), "", 0)["usd"] == 0.94       # a session's hosted turns are free, though the CLI counts them in
 
 
 def test_note_reaches_another_projects_coordinator(home, monkeypatch):
@@ -1398,18 +1401,16 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     monkeypatch.setattr(screen, "hosted", lambda text, q: (False, "m1"))
     wake, why = screen.must_act("p", "results are in, a third time", "q/s", "coordinator", [])
     assert wake is False and why.startswith("judge m1: can wait (jev: division") and screen.slow()   # a failing Jev rests, the hosted judge answers
-    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: ({k: 0.1 if k == "acted" else 0.3 for k in qs}, 0.00002))
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: ({k: 0.3 for k in qs}, 0.00002))
     assert screen.must_act("p", "results are in, a fourth time", "q/s", "coordinator", [])[1] == "judge m1: can wait"      # not asked while it rests
     screen.REST["jev"] = 0.0
     budget.record({"project": "p", "who": "s", "kind": "work", "usd": 1.0})
     budget.record({"project": "p", "who": "s", "role": "stream", "engine": "tt", "usd": 0})
     budget.record({"project": "p", "who": "w", "role": "stream", "engine": "claude", "usd": 1.0})
     run_cli("say", "p", "anything new?")
-    spin(lambda: any(r.get("use") == "turn" for r in store.rows(store.pdir("p") / "screen.jsonl")))
     got = report.full("p")
     assert "Judge calls on messages (p): 10, 5 held for the next turn, 5 woke the receiver, 1 of them because every judge failed" in got
     assert "  - held, spot-check: [" in got and "to coordinator] results are in, a third time" in got
-    assert "- Coordinator turns (p): 1 read by the judge, 1 did nothing (" in got
     store.write_json(route.path(), {"tt": {"default": "a", "models": {"a": {}, "b": {}}, "reserved": ["a"]}})
     monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t: (200, {"choices": [{"message": {"content": f"**No.** {body['model']}"}}]}))
     assert HOSTED("x", "q") == (False, "b")                                             # never a reserved model
@@ -1423,7 +1424,7 @@ def test_a_judged_wait_reads_the_check_output_and_wakes_for_the_end_or_a_break_o
     assert "say what you wait for" in run_cli("wait", "--when", "the build finished", who="s").stderr
     store.write_json(store.home() / "secrets.json", {"jev": "k"})
     read = []
-    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: ({"acted": 1.0}, 0) if "acted" in qs else read.append(state) or (
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: read.append(state) or (
         {"met": float("BUILD OK" in state), "broken": float("Traceback" in state), "gone": float("not running" in state)}, 0.00002))
     wait = f"RUN: ttp2 wait --cmd 'cat {out}' --every 30 --when 'the build finished'\nREPLY: STATE: waiting - the build"
     run_cli("stream", "new", "s", "goal\n" + wait, who="coordinator")
@@ -1544,7 +1545,7 @@ def test_hosted_turns_take_two_slots_and_a_429_holds_the_model_for_the_hour(home
         daemon.step("p")
     a = agent(victim["who"])                               # it and the held one go on with the class's next model
     assert not a.get("fails") and len(tt()) == 1 and all(agent(s)["engine"] != "tt" for s in [victim["who"], *held])
-    assert "moved after 3 tries from zai-org/GLM-5.3" in (store.home() / "daemon.log").read_text()
+    assert "moved from zai-org/GLM-5.3" in (store.home() / "daemon.log").read_text()
 
 
 def test_agent_cannot_act_as_the_user_by_clearing_its_name(home):
@@ -1721,6 +1722,10 @@ def test_route_leaves_out_sets_easier_than_the_class_and_breaks_ties_on_speed(ho
     assert "left out" in why and "'replay'" in why and "claude:sonnet" in why
     spec, why = route.pick("mechanical")        # tied on cost and pass rate: the faster; a row without seconds loses
     assert spec["model"] == "moonshotai/Kimi-K3.1-Pro" and "left out" not in why, why
+    route.record("mechanical", row("x/fast", 11, secs=90))
+    route.record("mechanical", row("x/worse", 10, secs=30))        # 83%: not within 10% of the best
+    spec, why = route.pick("mechanical")        # within the margin a faster model wins over a higher pass rate (user 12-28)
+    assert spec["model"] == "x/fast" and "11/12 (best 100%, 90 s a case)" in why, why
     out = run_cli("bench", "record", "--class", "code", "--engine", "tt", "--model", "m", "--pass", "12", "--n", "12",
                   "--set", "replay", "--origin", "claude:sonnet", "--secs", "100").stdout
     assert "not used for 'code'" in out and "claude:sonnet" in out, out
@@ -1750,6 +1755,12 @@ def test_reserved_hosted_models_are_never_used_and_set_aside_rows_stay_out(home)
     r = run_cli("stream", "set", "s", "--model", "sonnet", "--effort", "high", who="coordinator")      # was a KeyError 'engine'
     assert r.returncode == 0 and (agent("s")["engine"], agent("s")["model"], agent("s")["effort"]) == ("claude", "sonnet", "high"), r.stderr
     assert agent("s")["inbox"][0]["from"] == "ttp2"                     # handed over, told so
+    r = run_cli("stream", "set", "s", "--model", "tt:x/kimi", who="coordinator")       # was stored as tt:tt:x/kimi
+    assert r.returncode and "--engine tt --model x/kimi" in r.stderr and agent("s")["model"] == "sonnet"
+    r = run_cli("stream", "tell", "s", "--now", "go on", who="coordinator")             # was sent as text, and woke a finished stream
+    assert r.returncode and "no option --now" in r.stderr and "Nothing was sent" in r.stderr and "go on" not in str(agent("s")["inbox"])
+    assert run_cli("stream", "tell", "s", "use", "-x", "-", "a -- b", "--", "--now is the flag", who="coordinator").returncode == 0
+    assert agent("s")["inbox"][-1]["text"].endswith("--now is the flag")
     with pytest.raises(SystemExit):
         route.model_cfg("tt", "x/res")                               # the bench runner's way to a model
     assert "reserved" in daemon.tt_hold({}, {"engine": "tt", "model": "x/res"})     # a stream already on it does not start
@@ -1793,9 +1804,48 @@ def test_routing_skips_a_hosted_model_without_room_and_a_held_stream_moves_on(mo
     daemon.after_fail("p", {}, a, {"usd": 0, "session": "", "no_session": False, "error": "400 thinking block"}, {"messages": []})
     assert a["session"] != "old" and not a["started"] and "next: the tests" in a["inbox"][0]["text"]  # that failed: fresh, with the hand-off
     assert not any("Same session" in m["text"] for m in a["inbox"])
+    c = dict(b, inbox=[], **{"class": "mechanical", "engine": "claude", "model": "sonnet", "effort": "high"})
+    engine.hand_over(c, {"engine": "tt", "model": "x/free", "effort": ""})
+    assert c["home"]["model"] == "sonnet" and c["session"] == "old"
+    assert "what it ran on before" in daemon.tt_hold({}, c) and (c["model"], c["effort"], "home" in c) == ("sonnet", "high", False)   # no room
+    assert [("sonnet" in m["text"], "x/free (" not in m["text"]) for m in c["inbox"]] == [(True, True)]      # told of the last move only
+    bad, meta = {"usd": 0, "session": "", "no_session": False, "error": "500 upstream"}, {"messages": [], "engine": "tt", "model": "x/free"}
+    d = dict(c, inbox=[], engine="tt", model="x/free", home={"engine": "claude", "model": "haiku", "effort": ""})
+    daemon.after_fail("p", {}, d, bad, meta)                       # a failed turn there: back at once, in its session, still counted
+    assert (d["model"], d["session"], d["started"], d["not_before"], d["fails"]) == ("haiku", "old", True, 0, 1) and "the turn on x/free failed: 500 upstream" in d["inbox"][0]["text"]
+    for home in ({}, {"home": {"engine": "claude", "model": "fable", "effort": ""}}):       # made on the hosted model, or came from Fable, which only
+        d = dict(c, inbox=[], engine="tt", model="x/free", fails=0, **home)                 # the user orders: the class default
+        daemon.after_fail("p", {}, d, bad, meta)
+        assert (d["engine"], d["model"]) == ("claude", "sonnet")
+    d = dict(c, inbox=[], engine="tt", model="x/free", fails=5)     # its sixth failure moves it: it is not also held for a day
+    daemon.after_fail("p", {}, d, bad, meta)
+    assert d["model"] == "sonnet" and d["status"] != "blocked" and not d["not_before"]
+    for r2, meta2, cap in ((bad, meta, "daily cap"), (bad | {"error": "gone with no exit code (killed or reboot)"}, meta, ""), (bad, meta | {"model": "x/a"}, "")):
+        with monkeypatch.context() as m:                             # Claude is held for money, a reboot, or the turn ran on another model: it stays
+            m.setattr(budget, "allow", lambda *_, **__: (not cap, cap, 1.0))
+            d = dict(c, inbox=[], engine="tt", model="x/free", moved_kept=True, fails=0)
+            daemon.after_fail("p", {}, d, r2, meta2)
+            assert d["model"] == "x/free" and d["not_before"] > store.now() and d["session"] != "old"      # a kept session that failed: a fresh one
+    d = dict(c, inbox=[], engine="claude", moved_kept=False, fails=0)     # a Claude turn that fails stays and waits, as before
+    daemon.after_fail("p", {}, d, bad, {"messages": [], "engine": "claude"})
+    assert d["model"] == "sonnet" and d["not_before"] > store.now() and not d["inbox"]
     rows[0]["model"] = "fable"
     store.write_json(route.path(), {"tt": {"base_url": f"http://127.0.0.1:{up.server_address[1]}/v1"}, "bench": {"code": rows}, "routed": ["code"]})
     assert daemon.tt_hold({}, b).startswith("held") and b["model"] == "x/free"     # never onto Fable without the user's order
+
+
+def test_the_daily_review_names_a_model_tt_cloud_no_longer_lists(home, monkeypatch):
+    store.write_json(route.path(), {"tt": {"default": "x/a", "models": {"x/a": {}, "x/gone": {}, "x/res": {}}, "reserved": {"x/res": "others"}},
+                                    "bench": {"code": [{"engine": "tt", "model": "x/bench", "valid": True}, {"engine": "tt", "model": "x/old", "valid": False}]}})
+    assert daemon.models_gone() == ""                                 # no TT Cloud key on this machine: nothing to compare
+    monkeypatch.setenv("TTP2_TT_KEY", "k")
+    said = (200, {"data": [{"id": m} for m in ("x/a", "x/gone", "zai-org/GLM-5.3", "moonshotai/Kimi-K3.1-Pro", "x/bench")]})
+    monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t, path: said if (body, path) == (None, "/models") else 1 / 0)
+    assert daemon.models_gone() == ""
+    said = (200, {"data": said[1]["data"][:1] + [{"id": "x/new"}]})
+    assert "no longer lists x/bench, x/gone, which" in daemon.models_gone() and "x/new" in daemon.models_gone()
+    for said in ((599, {"error": "timed out"}), (200, {}), (200, []), (200, {"data": []}), (401, {"error": "key"})):       # a list we could not read says nothing about a model
+        assert "could not be read" in daemon.models_gone() and "x/gone" not in daemon.models_gone()
 
 
 def test_pr_watch_reports_only_changes():

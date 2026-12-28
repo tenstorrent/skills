@@ -18,12 +18,18 @@ SIGNED_OUT = re.compile(r"^(?:success: |error: |exit \d+: )*(?:failed to authent
 
 def hand_over(a: dict, spec: dict, why: str = "") -> None:
     """Move an agent to another model. Claude Code to Claude Code (hosted or not) keeps the session, a resume carries the whole context. To or
-    from Codex, or when the kept session's first turn fails (daemon.after_fail): a fresh session seeded with its last report."""
+    from Codex, or when the kept session's first turn fails (daemon.after_fail): a fresh session seeded with its last report.
+    A stream put on a hosted model keeps in `home` what it ran on, to go back to (daemon.off_hosted)."""
+    a["inbox"] = [m for m in a["inbox"] if not m.get("moved")]
+    if spec["engine"] != "tt":
+        a.pop("home", None)
+    elif a["engine"] != "tt":
+        a["home"] = {k: a.get(k) for k in ("engine", "model", "effort")}
     if a.get("started") and {a["engine"], spec["engine"]} <= {"tt", "claude"}:
-        a.update(spec, moved_kept=True)
-        a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "moved": True, "text": f"From this turn you run on {spec['model']}{why}. Same session: go on."})
+        a.update(spec, moved_kept=True, not_before=0)
+        a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "moved": True, "text": f"From this turn you run on {spec['model'] or spec['engine']}{why}. Same session: go on."})
         return
-    a.update(spec, session=str(uuid.uuid4()), started=False, moved_kept=False)
+    a.update(spec, session=str(uuid.uuid4()), started=False, moved_kept=False, not_before=0)
     a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "text": f"You take this stream over from another model{why}. Your last reports: "
                           f"ttp2 stream log {a['name']}. Last one:\n{a.get('last_result', '')[-1500:]}"})
 
@@ -92,8 +98,7 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
                 r["result"] = ev["item"].get("text", "")
             elif t == "turn.completed":
                 u = ev.get("usage") or {}
-                r["cache_read"] += u.get("cached_input_tokens", 0)
-                r["in"] += u.get("input_tokens", 0) - u.get("cached_input_tokens", 0)
+                r["in"], r["cache_read"] = r["in"] + u.get("input_tokens", 0) - (hit := u.get("cached_input_tokens", 0)), r["cache_read"] + hit
                 r["out"], r["calls"] = r["out"] + u.get("output_tokens", 0), r["calls"] + 1
             elif t in ("error", "turn.failed"):
                 r["error"] = str(ev.get("message") or (ev.get("error") or {}).get("message") or ev)[:500]
@@ -105,9 +110,10 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
             docs = store.jsonl(out_text.splitlines())
         if res := next((d for d in reversed(docs) if isinstance(d, dict) and d.get("type") == "result"), None):
             last = ((u := res.get("usage") or {}).get("iterations") or [u])[-1]         # the last model call: how large the context is now
-            r.update(result=res.get("result") or "", session=res.get("session_id", ""), usd=float(res.get("total_cost_usd") or 0),
-                     calls=int(res.get("num_turns") or 0), out=u.get("output_tokens", 0), cache_read=u.get("cache_read_input_tokens", 0), usage=u, billed=True,
-                     cache_write=u.get("cache_creation_input_tokens", 0), models={m: v.get("costUSD") or 0 for m, v in (res.get("modelUsage") or {}).items()},
+            models = {m: v.get("costUSD") or 0 for m, v in (res.get("modelUsage") or {}).items()}      # a/b: hosted, free, but the CLI prices it
+            r.update(result=res.get("result") or "", session=res.get("session_id", ""), models=models, usage=u, billed=True, calls=int(res.get("num_turns") or 0),
+                     usd=round(float(res.get("total_cost_usd") or 0) - sum(v for m, v in models.items() if "/" in m), 6), out=u.get("output_tokens", 0),
+                     cache_read=u.get("cache_read_input_tokens", 0), cache_write=u.get("cache_creation_input_tokens", 0),
                      ctx=sum(v or 0 for k, v in last.items() if k.endswith("input_tokens")), limit=res.get("subtype") in ("error_max_budget_usd", "error_max_turns"),
                      ok=not res.get("is_error") and res.get("subtype", "success") == "success", **{"in": u.get("input_tokens", 0)})
             if not r["ok"]:

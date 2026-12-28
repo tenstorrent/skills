@@ -58,7 +58,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 6. **Measured routing.** Hard work (research, optimize, planning, hard code: every class but those in
    `routed`, by default only `mechanical`) stays on its class default, Opus (user, 12-22). A routed
    class of work goes to the cheapest model whose pass rate on a valid
-   benchmark is within `margin` of the best, the fastest among equals; with no valid row, the class
+   benchmark is within `margin` of the best, among equally cheap ones the fastest; with no valid row, the class
    default, so an unmeasured model never gets work by accident. A row counts only with at least
    `min_n` cases known to be solvable: the model whose own past work produced them (the origin)
    passes at least `origin_min` of them on the same set, or, for a public set, the reference
@@ -69,9 +69,13 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    A hosted model is used only with room. One refusal is not "no room" (TT Cloud's 429 is often a busy
    moment): three one-word calls 20 s apart, or three tries of a call in the bridge (20 and 40 s
    apart), must all be refused; then the next valid row is taken. A stream whose hosted model has no
-   room goes on with its class's next model in the same session (a Claude Code resume keeps the
-   whole context, hosted or not); a fresh session with its last report only to or from Codex, or if
-   that resume fails. Each move is logged with its tries; `ttp2 report` counts them.
+   room, or whose turn there failed, goes back to what it ran on before, else to its class's next
+   model (after a failed turn: the class default), in the same session (a Claude Code resume keeps
+   the whole context, hosted or not); a fresh session with its last report only to or from Codex, or
+   if that resume fails. Each move is logged. No stream changes models turn by turn: each change
+   writes its context to a cold cache, and whether a turn only waits or checks shows only at its end
+   (12-28: 3% of the largest stream's spend). A plain job gets its own `--class mechanical` stream.
+   The daily review names each model of models.json that TT Cloud no longer lists.
 7. **It watches itself.** Once a day each coordinator gets its own numbers (spend per delivered
    item, cold starts, failed turns, its own share of spend) and must fix the largest waste and prune
    its rules. One project, started with `--self` on a checkout of this source, also gets every

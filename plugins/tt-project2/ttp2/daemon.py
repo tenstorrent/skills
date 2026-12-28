@@ -74,6 +74,18 @@ def machine_turns() -> list[dict]:
     return [m for n in store.local() for m in running_turns(n)]
 
 
+def off_hosted(a: dict, why: str, failed: bool = False) -> str:
+    """Move a stream off its hosted model: to what it ran on before, else to its class's next model (failed turn: the class default). '' if none."""
+    model, classes, klass = a.get("model") or route.load()["tt"]["default"], route.load()["classes"], a.get("class")
+    fits = lambda s: s and s["model"] != model and ("fable" not in (s["model"] or "").lower() or a.get("ordered"))  # noqa: E731 - Fable only on the user's order
+    spec, how = ((a["home"], "what it ran on before") if fits(a.get("home")) else (classes.get(klass) or classes["code"], "class default") if failed
+                 else route.pick(klass or "code", {model}))
+    if not fits(spec):
+        return ""
+    engine.hand_over(a, spec, f" ({why})")
+    return f"moved from {model} to {spec['engine']}:{spec['model']}, {'same' if a.get('moved_kept') else 'new'} session ({how}): {why}"
+
+
 def tt_hold(cfg: dict, a: dict) -> str:
     """Why a hosted-model (engine tt) turn may not start now; '' if it may."""
     if a.get("engine") != "tt":
@@ -82,17 +94,11 @@ def tt_hold(cfg: dict, a: dict) -> str:
     if why := route.reserved().get(model):
         why = f"its model is reserved ({why})"
     elif store.now() < until:
-        why = f"{model} was refused by TT Cloud (429 or 404), until {store.clock(until)}"
+        why = f"{model} was refused by TT Cloud (429 after {bridge.TRIES} tries, or 404), until {store.clock(until)}"
     elif not bridge.room(model):
-        why = f"{model} has no room on TT Cloud now"
-    if why and a.get("role") == "stream":         # a stream goes on with the next model of its class, not wait out the hour
-        spec, how = route.pick(a.get("class") or "code", {model})
-        if spec["model"] != model and ("fable" not in spec["model"].lower() or a.get("ordered")):     # Fable only on the user's order
-            engine.hand_over(a, spec, f" ({why})")
-            tries = "" if route.reserved().get(model) else f" after {bridge.TRIES} tries"
-            return f"moved{tries} from {model} to {spec['engine']}:{spec['model']}, {'same' if a.get('moved_kept') else 'new'} session ({how}): {why}"
-    if why:
-        return f"held: {why}"
+        why = f"{model} has no room on TT Cloud now (429 after {bridge.TRIES} tries, or 404)"
+    if why:                                       # a stream goes on with another model, not wait out the hour
+        return a.get("role") == "stream" and off_hosted(a, why) or f"held: {why}"
     n, cap = sum(m["engine"] == "tt" for m in machine_turns()), setting(cfg, "tt_turns_max")
     return f"held: {n} tt turns run on this machine, at most {cap}" if n >= cap else ""
 
@@ -235,7 +241,7 @@ def turn_cost(bill: dict | None, sid: str, total: float) -> tuple[float, dict]:
     for turns that printed none (the next bill includes them). Returns the turn's cost and the new bill state."""
     if not bill or bill.get("session") != sid:
         bill = {"total": 0.0, "est": 0.0}
-    rise = total - bill["total"] if total >= bill["total"] else total      # a lower total: the count began again
+    rise = total - bill["total"] if total >= bill["total"] - 0.0001 else total      # a lower total: the count began again (less by a rounding: not)
     return round(max(0.0, rise - bill["est"]), 4), {"session": sid, "total": total, "est": 0.0}
 
 
@@ -297,8 +303,6 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
         if left and a["role"] == "stream":    # told with its next turn, not woken for it
             a["inbox"].append({"ts": store.now(), "from": "ttp2", "quiet": True, "text": f"Your last turn left {', '.join(left)} running: stopped "
                                "with it. A job that must outlive its turn: `ttp2 keep \"<command>\"`."})
-    if r["ok"] and meta["role"] == "coordinator":      # a record only: how many coordinator turns had nothing to do
-        screen.acted(name, who, r["result"], turn_usd=r["usd"])
 
 
 def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
@@ -390,10 +394,15 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     a["not_before"] = store.now() + min(60 * 2 ** n, 1800)      # every retry waits, and waits longer each time
     if meta.get("first") and (r["usd"] > 0 or r["session"]):
         a["started"] = True               # the CLI made the session before it failed: the retry resumes it
-    if (kept := a.pop("moved_kept", False)) or r["no_session"] or (meta.get("first") and "already in use" in r["error"]):
-        if kept:                          # the session kept across a model move did not go on there: a fresh one with the hand-off
-            a["inbox"] = [m for m in a["inbox"] if not m.get("moved")]
-        a.update(session=str(uuid.uuid4()), started=False)
+    kept, moved = a.pop("moved_kept", False), ""
+    if (a["role"] == "stream" and a["engine"] == "tt" and (meta.get("engine"), meta.get("model")) == ("tt", a.get("model")) and "no exit code" not in r["error"]
+            and budget.allow(a.get("kind") or "work", project=name)[0] and not (store.home() / LIMIT).exists()):       # Claude can take it now
+        moved = off_hosted(a, f"the turn on {a.get('model') or 'the hosted model'} failed: {r['error'][:200]}", failed=True)
+    if moved:
+        log(f"{name}/{who}: {moved}")
+    if kept and not moved or r["no_session"] or (meta.get("first") and "already in use" in r["error"]):
+        a["inbox"] = [m for m in a["inbox"] if not m.get("moved")]         # a kept session that did not go on: a fresh one with the hand-off
+        a.update(session=str(uuid.uuid4()), started=False, moved_kept=False)
         if not (a["inbox"] and a["inbox"][0].get("handoff")):
             a["inbox"].insert(0, {"ts": store.now(), "from": "ttp2", "handoff": True, "text": f"Your earlier session could not be resumed, so this is a new one. Your goal: {a.get('goal', '')}\nRead "
                                   f"CHARTER.md and your last reports (ttp2 stream log {who}) first." + (f"\nYour last report:\n{a.get('last_result', '')[-1500:]}" if a.get("last_result") else "")})
@@ -401,7 +410,7 @@ def after_fail(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
         store.chat(name, "ttp2", "notice", f"The coordinator's turn failed 3 times in a row: {r['error'][:300]}\nIt keeps retrying every 30 minutes. `ttp2 status` shows more.")
     elif n == 3:
         store.event(name, "stream_failed", f"{who}'s turn failed 3 times in a row: {r['error'][:400]}\nIt retries a few more times. Fix the cause, or stop it and start a new stream.", who=who)
-    elif n >= 6 and a["role"] != "coordinator":
+    elif n >= 6 and a["role"] != "coordinator" and not moved:
         a.update(status="blocked", not_before=store.now() + 86400)
         store.event(name, "stream_failed", f"{who} failed {n} turns in a row and is held for a day: {r['error'][:300]}\n`ttp2 stream tell {who} \"...\"` retries it now.", who=who)
 
@@ -594,11 +603,9 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
         return keep_warm(name, cfg, a)
     if store.now() < a.get("not_before", 0) and not fresh:   # a new word from the user ends a pause
         return
-    urgent = any(e["kind"] == "user" for e in woke)
-    if not urgent and store.now() - min(e["ts"] for e in woke) < setting(cfg, "debounce_s"):
+    if not (urgent := any(e["kind"] == "user" for e in woke)) and store.now() - min(e["ts"] for e in woke) < setting(cfg, "debounce_s"):
         return
-    kind = "user" if urgent else "work"
-    ok, why, usd = budget.allow(kind, engine=a["engine"], project=name)
+    ok, why, usd = budget.allow(kind := "user" if urgent else "work", engine=a["engine"], project=name)
     if not ok:
         return cap_notice(name, "coordinator", why, urgent)
     lines = [report.header(name, cfg), "", "New since your last turn:"]
@@ -615,8 +622,7 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
     if (store.now() < a.get("not_before", 0) or a["status"] == "stopped"
             or sum(m["who"] != "coordinator" for m in machine_turns()) >= budget.load()["max_parallel"] + 4 * bool(of_user(a["inbox"]))):   # 4 extra
         return
-    kind = "user" if any(m.get("from") == "user" for m in a["inbox"]) else a.get("kind", "work")
-    ok, why, usd = budget.allow(kind, engine=a["engine"], project=name)
+    ok, why, usd = budget.allow(kind := "user" if any(m.get("from") == "user" for m in a["inbox"]) else a.get("kind", "work"), engine=a["engine"], project=name)
     if not ok:
         return cap_notice(name, a["name"], why, kind == "user")
     parts = [] if a.get("started") else [f"You are the stream `{a['name']}` of project `{name}`. Your goal:\n{a.get('goal', '')}\n"]
@@ -643,6 +649,21 @@ def cap_notice(name: str, who: str, why: str, for_user: bool) -> None:
                    "To raise it for a while, on any machine: `ttp2 budget raise <usd> --hours <n> --why <reason>`.")
 
 
+def models_gone() -> str:
+    """For the daily review of the project that owns the harness: the models models.json names that TT Cloud no longer lists."""
+    if not bridge.upstream_key(tt := (cfg := route.load())["tt"]):
+        return ""
+    try:
+        listed = {m["id"] for m in bridge.call_upstream(None, tt, 10, "/models")[1]["data"]}
+        assert listed, "an empty list"
+    except Exception as e:                # that says nothing about a model
+        return f"\n\nTT Cloud's list of models could not be read today ({e!r:.200})."
+    used = {r["model"] for r in [*cfg["classes"].values(), *(r for rows in cfg["bench"].values() for r in rows if r.get("valid"))] if r["engine"] == "tt"}
+    gone = sorted({tt["default"], *tt["models"], *used} - listed - {*route.reserved()})
+    return bool(gone) * (f"\n\nTT Cloud no longer lists {', '.join(gone)}, which {route.path()} (or route.py's defaults) names. Take it out there, or "
+                         f"name and benchmark what replaced it. Listed now: {', '.join(sorted(listed))}.")
+
+
 def daily(name: str, cfg: dict) -> None:
     if (over := budget.over(name)) and once(name, "over"):
         store.event(name, "budget", f"{over}. A yardstick, not a stop: work goes on while the day's total has room; "
@@ -659,7 +680,7 @@ def daily(name: str, cfg: dict) -> None:
         notes = [f"{n}: {line}" for n in others if (f := store.pdir(n) / "review.md").exists() and f.stat().st_mtime > store.now() - 86400
                  for line in f.read_text(encoding="utf-8", errors="replace").splitlines() if "HARNESS:" in line]
         text += (f"\n\nYou also own the harness itself. Then follow {store.lib() / 'prompts' / 'daily-harness.md'}\n\n"
-                 + report.full(None, days=1) + "\n\nWhat projects said about the harness in the last day:\n" + ("\n".join(notes)[-6000:] or "(nothing)"))
+                 + report.full(None, days=1) + "\n\nWhat projects said about the harness in the last day:\n" + ("\n".join(notes)[-6000:] or "(nothing)") + models_gone())
     store.event(name, "daily", text)
 
 

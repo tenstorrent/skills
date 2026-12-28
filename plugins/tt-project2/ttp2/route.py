@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
 """Which model does which kind of work: the cheapest whose valid benchmark rows pass within `margin` of the best, the
-fastest among equals, else the class default. models.json (in the ttp2 home) overrides DEFAULT. The validity rules are in
+fastest among equally cheap ones, else the class default. models.json (in the ttp2 home) overrides DEFAULT. The validity rules are in
 DESIGN.md (Measured routing); `_judge` applies them. Reserved hosted models (tt.reserved) are never used."""
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def pick(klass: str, skip=frozenset()) -> tuple[dict, str]:
     while rows:
         best = max(r["pass"] / r["n"] for r in rows)
         good = [r for r in rows if r["pass"] / r["n"] >= best - cfg["margin"]]
-        r = min(good, key=lambda r: (_rank(cfg, r), -r["pass"] / r["n"], r.get("secs") or float("inf")))
+        r = min(good, key=lambda r: (_rank(cfg, r), r.get("secs") or float("inf"), -r["pass"] / r["n"]))
         if r["engine"] == "tt" and not bridge.room(r["model"]):
             rows, note = [x for x in rows if x is not r], note + f"; {r['model']} skipped: no room on TT Cloud now"
             continue

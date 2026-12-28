@@ -142,9 +142,6 @@ def full(name: str | None, days: float = 1) -> str:
             back, jd = [r for r in wk if r["again"]], [r for r in wk if r.get("judged")]
             out.append(f"- Wakes by a wait ({n}): {len(wk)} ({store.usd(sum(r['turn_usd'] for r in wk))}), {len(back)} of them changed nothing "
                        f"({store.usd(sum(r['turn_usd'] for r in back))}); of {len(jd)} judged, {sum(r['again'] for r in jd)} changed nothing.")
-        if ct := [r for r in js if r.get("use") == "turn"]:
-            idle = [r for r in ct if r["p"].get("acted", 1) < 0.3]
-            out.append(f"- Coordinator turns ({n}): {len(ct)} read by the judge, {len(idle)} did nothing ({store.usd(sum(r['turn_usd'] for r in idle))}).")
         if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if max(q["ts"], q.get("closed") or 0) >= since]:
             out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, {sum(q['status'] == 'open' for q in asks)} open"
                        + "".join(f"; #{q['id']} closed with no answer from the user: {q['answer']}" for q in asks if q["status"] == "superseded") + ".")

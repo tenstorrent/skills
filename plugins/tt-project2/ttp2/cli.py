@@ -307,6 +307,8 @@ def cmd_stream(a):
 
 def by_hand(a, spec: dict) -> dict:
     """A hand-named engine or model starts with no model or effort of the one it replaces."""
+    if m := re.match(r"(claude|codex|tt):(.*)", a.model or ""):
+        die(f"name the engine by itself: --engine {m[1]} --model {m[2]}")
     return {**({"engine": spec["engine"], "model": "", "effort": ""} if a.engine or a.model else spec), **{k: getattr(a, k) for k in ("engine", "model", "effort") if getattr(a, k)}}
 
 
@@ -394,10 +396,6 @@ def cmd_status(a):
     age = store.now() - d.get("beat", 0)
     print(f"daemon: pid {d.get('pid')}, lib {os.path.basename(d.get('lib') or '')}, last beat {store.fmt_age(age)} ago"
           + ("" if age < 300 else "  <- not running?") if d.get("beat") else "daemon: not running (ttp2 daemon install)")
-
-
-def cmd_report(a):
-    print(report.full(a.project or (ENV_PROJECT or None), a.days))
 
 
 def cmd_budget(a):
@@ -507,8 +505,7 @@ def cmd_secret(a):
 def cmd_push(a):
     """git push that also works on a machine with no GitHub login (the workstation pushes for it)."""
     git = lambda *args: subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()   # noqa: E731
-    top, branch = git("rev-parse", "--show-toplevel"), a.branch or git("symbolic-ref", "--short", "-q", "HEAD")
-    url = git("remote", "get-url", "--push", a.remote)
+    top, branch, url = git("rev-parse", "--show-toplevel"), a.branch or git("symbolic-ref", "--short", "-q", "HEAD"), git("remote", "get-url", "--push", a.remote)
     if not top or not url or not branch:
         die(f"not on a branch in a git checkout with a remote named {a.remote}")
     force = ["--force-with-lease"] if a.force else []
@@ -556,14 +553,12 @@ def cmd_install(a):
     home = store.home()
     if (home / "lib").resolve() in store.LIB.resolve().parents:
         die("this is the installed copy, so installing it changes nothing. Run the source's own " "script: <source>/plugins/tt-project2/bin/ttp2 install")
-    version = (store.LIB / "VERSION").read_text().strip()
-    dest = home / "lib" / f"{version}-{int(store.now())}"
+    dest = home / "lib" / f"{(version := (store.LIB / 'VERSION').read_text().strip())}-{int(store.now())}"
     shutil.copytree(store.LIB, dest, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "tests"))
     cur = home / "lib" / "current"
     os.symlink(dest, tmp := home / "lib" / f".current.{os.getpid()}")
     os.replace(tmp, cur)
-    (home / "bin").mkdir(exist_ok=True)
-    wrapper = home / "bin" / "ttp2"
+    (wrapper := home / "bin" / "ttp2").parent.mkdir(exist_ok=True)
     wrapper.write_text(f'#!/bin/sh\nexec python3 "{cur}/bin/ttp2" "$@"\n')
     wrapper.chmod(0o755)
     os.makedirs(local := os.path.expanduser("~/.local/bin"), exist_ok=True)
@@ -583,8 +578,7 @@ def cmd_install(a):
 def cmd_daemon(a):
     if a.op == "run":
         return daemon.run()
-    home = store.home()
-    exe, path = home / "bin" / "ttp2", store.tool_path(ours=False)
+    exe, path = (home := store.home()) / "bin" / "ttp2", store.tool_path(ours=False)
     if not exe.exists():
         die("run `ttp2 install` first")
     if sys.platform == "darwin":
@@ -595,8 +589,7 @@ def cmd_daemon(a):
         subprocess.call(["launchctl", "bootout", f"gui/{os.getuid()}", plist], stderr=subprocess.DEVNULL)
         r = subprocess.call(["launchctl", "bootstrap", f"gui/{os.getuid()}", plist])
     else:
-        unit = os.path.expanduser("~/.config/systemd/user/ttp2.service")
-        os.makedirs(os.path.dirname(unit), exist_ok=True)
+        os.makedirs(os.path.dirname(unit := os.path.expanduser("~/.config/systemd/user/ttp2.service")), exist_ok=True)
         open(unit, "w").write(f"[Unit]\nDescription=tt-project2 daemon\nStartLimitIntervalSec=0\n\n[Service]\nExecStart={exe} daemon "
                               f"run\nEnvironment=PATH={path}\nRestart=always\nRestartSec=5\nKillMode=mixed\nOOMPolicy=continue\nTasksMax=4096\nMemoryMax=40%\n\n[Install]\nWantedBy=default.target\n")
         [open(os.path.join(os.path.dirname(unit), f"{sl}.slice"), "w").write("[Slice]\nTasksMax=8192\nMemoryMax=50%\n")
@@ -628,6 +621,8 @@ def options_first(sub, argv: list[str]) -> list[str]:
     while rest:
         t = rest.pop(0)
         act = known.get(t.split("=", 1)[0]) if t.startswith("-") else None
+        if argv[0] == "stream" and act is None and re.fullmatch(r"--\w[\w-]*(=.*)?", t):
+            die(f"ttp2 stream has no option {t.split('=')[0]}. Nothing was sent. If it is part of the text, put `--` before the text.")
         if t == "--":
             words += rest
             break
@@ -685,7 +680,7 @@ def main(argv: list[str] | None = None) -> None:
     add("watch", cmd_watch, "checks run on a period with no model; what they print wakes the coordinator or the stream --to", one_of("add", "rm", "ls"),
         "name?", "--every", "--to", "-p --project", ("command", rest))
     add("status", cmd_status, "what runs, money, asks", "project?")
-    add("report", cmd_report, "spend, deliveries and waste", "project?", ("--days", {"type": float, "default": 1}))
+    add("report", lambda a: print(report.full(a.project or ENV_PROJECT or None, a.days)), "spend, deliveries and waste", "project?", ("--days", {"type": float, "default": 1}))
     add("budget", cmd_budget, "the spend cap: show, set, raise", ("op?", {"default": "show", "choices": ["show", "set", "raise", "share"]}), "args*",
         ("--hours", {"type": float, "default": 0}), ("--why", {"default": ""}))
     add("route", cmd_route, "which model does which class of work", "klass?")

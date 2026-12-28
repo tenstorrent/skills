@@ -14,8 +14,7 @@ Once a day the daemon sends you the report for the last day and the last seven. 
 4. Check these numbers in the report.
    - Held judge calls: spot-check them; one that needed action at once goes in a `HARNESS:` line.
    - Waits that woke you for nothing: tell the streams that do it most to wait with `--when`, for
-     the end they need, not each step. These, or coordinator turns that did nothing, above one in
-     five: a `HARNESS:` line with two examples.
+     the end they need, not each step. Above one in five: a `HARNESS:` line with two examples.
    - A stream that does only mechanical work (polling, landing, repeat runs) on Opus: move it at its
      next idle point to what `ttp2 route mechanical` names.
 5. Prune CHARTER.md: what is done, what a newer rule contradicts, what nobody needs.

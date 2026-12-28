@@ -24,8 +24,7 @@ def upstream_key(tt: dict) -> str:
     node = (store.read_json(Path(tt["key_file"]).expanduser(), {}) if tt.get("key_file") else {}) or {}
     for k in tt.get("key_path", []):
         node = node.get(k, {}) if isinstance(node, dict) else {}
-    return (os.environ.get("TTP2_TT_KEY") or (store.read_json(store.home() / "secrets.json", {}) or {}).get(tt.get("secret") or "")
-            or (node if isinstance(node, str) else ""))
+    return (os.environ.get("TTP2_TT_KEY") or (store.read_json(store.home() / "secrets.json", {}) or {}).get(tt.get("secret") or "") or (node if isinstance(node, str) else ""))
 
 
 def _text(content) -> str:
@@ -85,8 +84,7 @@ def to_anthropic(resp: dict, model: str) -> dict:
     content = content or [{"type": "text", "text": ""}]
     u = resp.get("usage") or {}
     cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
-    stop = "tool_use" if any(b["type"] == "tool_use" for b in content) else \
-        {"tool_calls": "tool_use", "length": "max_tokens"}.get(choice.get("finish_reason"), "end_turn")
+    stop = "tool_use" if any(b["type"] == "tool_use" for b in content) else {"tool_calls": "tool_use", "length": "max_tokens"}.get(choice.get("finish_reason"), "end_turn")
     return {"id": f"msg_{uuid.uuid4().hex[:24]}", "type": "message", "role": "assistant", "model": model,
             "content": content, "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": max(0, (u.get("prompt_tokens") or 0) - cached),
                       "cache_read_input_tokens": cached, "cache_creation_input_tokens": 0, "output_tokens": u.get("completion_tokens") or 0}}
@@ -98,8 +96,7 @@ def sse_events(message: dict):
     yield "message_start", {"type": "message_start", "message": start}
     for i, b in enumerate(message["content"]):
         if b["type"] == "thinking":
-            first, deltas = {**b, "thinking": "", "signature": ""}, [{"type": "thinking_delta", "thinking": b["thinking"]},
-                                                                      {"type": "signature_delta", "signature": b["signature"]}]
+            first, deltas = {**b, "thinking": "", "signature": ""}, [{"type": "thinking_delta", "thinking": b["thinking"]}, {"type": "signature_delta", "signature": b["signature"]}]
         elif b["type"] == "text":
             first, deltas = {**b, "text": ""}, [{"type": "text_delta", "text": b["text"]}]
         else:
@@ -130,8 +127,8 @@ def room(model: str) -> bool:
     return seen["ok"]
 
 
-def call_upstream(body: dict, tt: dict, timeout: float = 1800) -> tuple[int, dict]:
-    req = urllib.request.Request(tt["base_url"].rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
+def call_upstream(body: dict | None, tt: dict, timeout: float = 1800, path: str = "/chat/completions") -> tuple[int, dict]:
+    req = urllib.request.Request(tt["base_url"].rstrip("/") + path, data=json.dumps(body).encode() if body else None,
                                  headers={"content-type": "application/json", "authorization": f"Bearer {upstream_key(tt)}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
