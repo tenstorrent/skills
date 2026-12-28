@@ -80,6 +80,8 @@ single-chip bring-up without mandatory optimization, multichip or serving work.
 The [vision evaluation protocol](plugins/tt-model-bringup/skills/functional-vision/references/evaluation-protocol.md)
 defines numerical parity and semantic task comparisons. New CV runs freeze their task protocol
 at stage 01 and check each result's data unit and reducer at evaluation.
+Source-audited stage recovery preserves the scoped Git index and tracks active commands when a
+stage resumes.
 Experimental [multimodal and VLA plans](plugins/tt-model-bringup/skills/model-bringup/references/composed-workflows.md)
 compose vision and language bring-up on one chip, adding an offline action stage for VLA.
 For top-k-driven vision outputs, parity aligns downstream tensors by selected candidate index

@@ -26,7 +26,8 @@ from telemetry_hooks import load_telemetry
 from check_model_contract import (
     HYBRID_CATEGORIES, ContractError, load_contract, validate_reference_checkout, validate_weight_identity,
 )
-from source_access import SourceAccess
+from source_access import AccessMonitor, SourceAccess
+from stage_recovery import RecoveryError, StageRecovery
 
 
 MAX_GOAL_OBJECTIVE_CHARS = 4_000
@@ -52,6 +53,8 @@ WORKFLOW_CATEGORIES = {
 CHECK_PASS = 0
 CHECK_ADVISORY = 1
 CHECK_CRITICAL = 2
+FORBIDDEN_READ = "forbiddenRead"
+STOP_TIMEOUT_SECONDS = 60
 
 
 JsonObject = dict[str, Any]
@@ -75,6 +78,7 @@ class StageState:
     last_turn_error: str | None = None
     ignore_stale_goal_objective: bool = False
     stale_goal_objective_ignored: bool = False
+    monitor: AccessMonitor | None = None
 
 
 class AppServerClient:
@@ -552,21 +556,17 @@ def goal_from_response(result: JsonObject) -> JsonObject:
     return goal
 
 
-def in_progress_turn_ids(result: JsonObject) -> list[str]:
+def in_progress_turns(result: JsonObject) -> list[JsonObject]:
     thread = result.get("thread")
     if not isinstance(thread, dict):
         return []
     turns = thread.get("turns")
     if not isinstance(turns, list):
         return []
-    ids: list[str] = []
-    for turn in turns:
-        if not isinstance(turn, dict) or turn.get("status") != "inProgress":
-            continue
-        turn_id = turn.get("id")
-        if isinstance(turn_id, str):
-            ids.append(turn_id)
-    return ids
+    return [
+        turn for turn in turns
+        if isinstance(turn, dict) and turn.get("status") == "inProgress" and isinstance(turn.get("id"), str)
+    ]
 
 
 def update_stage_state(state: StageState, message: JsonObject) -> None:
@@ -574,6 +574,8 @@ def update_stage_state(state: StageState, message: JsonObject) -> None:
     params = message.get("params")
     if not isinstance(method, str) or not isinstance(params, dict):
         return
+    if state.monitor is not None:
+        state.monitor.observe(message)
     if params.get("threadId") != state.thread_id:
         return
 
@@ -640,7 +642,40 @@ def wait_for_stage_terminal(client: AppServerClient, log: Any, state: StageState
                 file=sys.stderr,
             )
             last_notice = now
+        if state.monitor is not None and state.monitor.can_stop:
+            break
+    if state.monitor is not None and state.monitor.read_found:
+        stop_stage_threads(client, log, state)
+        return FORBIDDEN_READ
     return state.terminal_status
+
+
+def stop_stage_threads(client: AppServerClient, log: Any, state: StageState) -> None:
+    """Interrupt the stage's agent and subagents, and return once no turn or command is active."""
+    def observe(message: JsonObject) -> None:
+        update_stage_state(state, message)
+
+    if state.terminal_status is None:
+        client.request("thread/goal/set", {"threadId": state.thread_id, "status": "paused"}, log, observe)
+    deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
+    while state.monitor.turns or state.monitor.running:
+        if state.monitor.running:
+            # Killing a command can leave the device hung, and it can outlive its turn.
+            client.read_event(log, observe)
+            deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
+            continue
+        if time.monotonic() > deadline:
+            raise RuntimeError("agent turns are still active after a forbidden read; not restarting the stage")
+        for thread_id, turn_id in list(state.monitor.turns.items()):
+            if state.monitor.running:
+                break
+            try:
+                client.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, log, observe)
+            except RuntimeError as exc:
+                # The turn can finish before the request arrives. The loop condition decides.
+                print(f"turn/interrupt: {exc}", file=sys.stderr)
+        time.sleep(0.5)
+        client.request("thread/goal/get", {"threadId": state.thread_id}, log, observe)
 
 
 def wait_for_turn_started(
@@ -759,6 +794,11 @@ def source_access_input(args, input_items):
         input_items.append({"type": "text", "text": access.instructions()})
 
 
+def source_access_monitor(args) -> AccessMonitor | None:
+    access = getattr(args, "_source_access", None)
+    return AccessMonitor(access) if access is not None and access.roots else None
+
+
 def source_access_passes(args, log_dir: pathlib.Path, manifest: pathlib.Path, index: int, name: str) -> bool:
     """Audit every attempt of a stage, including remediation, resumes and subagents."""
     access = getattr(args, "_source_access", None)
@@ -772,8 +812,7 @@ def source_access_passes(args, log_dir: pathlib.Path, manifest: pathlib.Path, in
     report.write_text(f"status={status} reads={len(reads)} listings={len(found) - len(reads)}\n" + "".join(lines))
     append_manifest(manifest, [f"stage_{index}_source_access={status}"])
     if reads:
-        append_status(log_dir, name, "source-access", "critical-fail", getattr(args, "_telemetry", None))
-        print(f"Stopping after stage {index}: forbidden sources were read. See {report}", file=sys.stderr)
+        print(f"Stage {index} read forbidden sources. See {report}", file=sys.stderr)
     return not reads
 
 
@@ -803,7 +842,7 @@ def execute_goal(
         thread_id = thread["id"]
         if on_thread_started is not None:
             on_thread_started(thread_id)
-        state = StageState(thread_id=thread_id, objective=objective)
+        state = StageState(thread_id=thread_id, objective=objective, monitor=source_access_monitor(args))
 
         set_paused = client.request(
             "thread/goal/set",
@@ -879,9 +918,29 @@ def execute_resumed_goal(
     source_access_input(args, input_items)
     telemetry_input(args, input_items)
     with output_log.open("w", encoding="utf-8") as log:
-        resumed = client.request("thread/resume", thread_resume_params(args, repo, thread_id), log)
-        state = StageState(thread_id=thread_id, objective=objective, ignore_stale_goal_objective=True)
-        state.active_turns.update(in_progress_turn_ids(resumed))
+        state = StageState(
+            thread_id=thread_id,
+            objective=objective,
+            ignore_stale_goal_objective=True,
+            monitor=source_access_monitor(args),
+        )
+        notifications: list[JsonObject] = []
+        resumed = client.request(
+            "thread/resume", thread_resume_params(args, repo, thread_id), log,
+            notifications.append if state.monitor is not None else None,
+        )
+        active_turns = in_progress_turns(resumed)
+        state.active_turns.update(turn["id"] for turn in active_turns)
+        if state.monitor is not None:
+            for turn in active_turns:
+                state.monitor.resume_turn(thread_id, turn)
+            # Process notifications after the snapshot so completions received during
+            # the request can clear commands already shown in the returned turn.
+            for notification in notifications:
+                update_stage_state(state, notification)
+            if state.monitor.read_found:
+                stop_stage_threads(client, log, state)
+                return FORBIDDEN_READ, state.last_turn_error
         if state.active_turns:
             active = client.request(
                 "thread/goal/set",
@@ -1317,6 +1376,55 @@ def run_resumed_stage(
     return 0
 
 
+def run_audited_stage(
+    client: AppServerClient,
+    args: argparse.Namespace,
+    repo: pathlib.Path,
+    log_dir: pathlib.Path,
+    manifest: pathlib.Path,
+    index: int,
+    prompt_path: pathlib.Path,
+    replacements: list[tuple[str, str]],
+    manifest_values: dict[str, str],
+) -> int:
+    """Run or resume a stage. Restart it once from a clean state if it read a forbidden source."""
+    stage_args = (client, args, repo, log_dir, manifest, index, prompt_path, replacements)
+    # An empty thread id means the run ended between a rollback and the restarted attempt.
+    resuming = args.resume_stage == index and manifest_values.get(f"stage_{index}_thread_id") != ""
+
+    def attempt() -> int:
+        return run_resumed_stage(*stage_args, manifest_values) if resuming else run_stage(*stage_args)
+
+    access = getattr(args, "_source_access", None)
+    if access is None or not access.roots:
+        return attempt()
+
+    name = stage_name(index, prompt_path)
+    recovery = StageRecovery(repo, access.write_root, log_dir.resolve(), name)
+    try:
+        if not resuming:
+            recovery.save()
+        code = attempt()
+        if not source_access_passes(args, log_dir, manifest, index, name):
+            commits = recovery.roll_back()
+            append_manifest(
+                manifest, [f"stage_{index}_rejected_commits={','.join(commits)}", f"stage_{index}_thread_id="]
+            )
+            access.reject_attempt(recovery.rejected, commits)
+            print(f"Restarting stage {index} from its starting point. Rejected: {recovery.rejected}", file=sys.stderr)
+            recovery.save()
+            resuming = False
+            code = attempt()
+            if not source_access_passes(args, log_dir, manifest, index, name):
+                raise RecoveryError("the restarted attempt also read a forbidden source")
+    except RecoveryError as exc:
+        print(f"Stopping at stage {index}: {exc}", file=sys.stderr)
+        return 8
+    if code == 0:
+        recovery.discard()
+    return code
+
+
 def main() -> int:
     args = parse_args()
     repo = args.repo.expanduser().resolve()
@@ -1366,6 +1474,11 @@ def main() -> int:
                     f"{args.bringup_workflow} workflow requires model.category={expected}; contract declares {category}"
                 )
             args._source_access = SourceAccess(contract, repo)
+            for path in log_dir.resolve().glob("*.rejected"):
+                args._source_access.reject_attempt(path, [])
+            for key, value in manifest_values.items():
+                if key.endswith("_rejected_commits") and value:
+                    args._source_access.commits.extend(value.split(","))
             if category in {"text", "vision", *HYBRID_CATEGORIES}:
                 validate_reference_checkout(contract, repo)
                 validate_weight_identity(contract, repo)
@@ -1444,31 +1557,9 @@ def main() -> int:
                     continue
                 if telemetry is not None:
                     telemetry.safe_hook("begin_stage", index)
-                if args.resume_stage is not None and index == args.resume_stage:
-                    code = run_resumed_stage(
-                        client,
-                        args,
-                        repo,
-                        log_dir,
-                        manifest,
-                        index,
-                        prompt_path,
-                        replacements,
-                        manifest_values,
-                    )
-                else:
-                    code = run_stage(
-                        client,
-                        args,
-                        repo,
-                        log_dir,
-                        manifest,
-                        index,
-                        prompt_path,
-                        replacements,
-                    )
-                if not source_access_passes(args, log_dir, manifest, index, stage_name(index, prompt_path)):
-                    code = 8
+                code = run_audited_stage(
+                    client, args, repo, log_dir, manifest, index, prompt_path, replacements, manifest_values
+                )
                 if telemetry is not None:
                     telemetry.safe_hook("end_stage")
                 if code != 0:

@@ -90,8 +90,10 @@ report completeness; accuracy acceptance belongs to the bringup owner.
   optimization stages can consult permitted TTNN ops, tests and model examples. The pinned
   upstream runtime provides goldens and reference metrics. A standalone benchmark is optional.
 - The validator rejects dirty upstream checkouts and verifies weight artifact paths and digests.
-  For contracts with forbidden roots, the shared runner audits each stage's commands and stops
-  when one read a forbidden source.
+  For contracts with forbidden roots, the shared runner audits each stage's commands. A
+  forbidden read rolls back the stage after reported active commands finish, including commands
+  found on resume. The rollback restores the scoped index, including intent-to-add entries, and
+  restarts the stage once. A second read stops the run.
 - `text_multigoal.py` selects the existing 11 text stages from `prompts/model_bringup_text/`.
   Update explicit paths in older commands. `sync-source.json` keeps upstream sources under
   `.agents/prompts/model_bringup_multigoal/`.

@@ -191,7 +191,8 @@ For any bring-up using a model contract, the shared runner loads
 `MODEL_DIR/doc/model_contract.json` when present. Use `--bringup-contract <path>` for a
 contract stored elsewhere. CV passes its contract explicitly. Leave `forbidden_read_roots`
 empty for ordinary runs. To exclude an existing port, list its path there; the runner
-[audits each stage's commands](references/model-contract.md#restricted-bring-up) for reads of it.
+[audits each stage's commands](references/model-contract.md#restricted-bring-up) for reads of it
+and restarts a stage once after a read.
 
 Inspect the expanded prompt copies and manifest under `bringup/artifacts/multigoal-runs/`.
 Remove `--dry-run` to execute the reviewed goals; choose the requested model with `--model` and

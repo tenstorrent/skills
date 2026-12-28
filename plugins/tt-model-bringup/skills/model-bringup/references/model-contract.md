@@ -182,11 +182,25 @@ audits the commands logged for every attempt, including those of subagents, and 
 `<stage>.source-access.log` in the run directory:
 
 - `read`: a command opened, searched or imported a forbidden path, or its output shows forbidden file
-  content. The runner stops with exit code 8, even if the stage's own checks passed.
+  content. The runner rejects the attempt, even if the stage's own checks passed.
 - `listing`: a command only listed names. This is reported and does not stop the run.
 
-Review the recorded command before acting on a stop. After a real read, discard the stage output and
-start a new run. After a false alarm, run the remaining prompts in a new log directory and copy
+After a read, the runner waits for running commands to finish, interrupts the agent and its subagents,
+and restarts the stage once with a new agent. It first restores `paths.write_root` to its state before
+the stage, including staged changes and `git add -N` entries in that directory. On resume the runner
+tracks in-progress commands reported in the resumed turn and command notifications received during
+reattachment. The rejected output and logs move to `<stage>.rejected/` in the run directory, which the
+new agent must not read. Commits made by the rejected attempt stay in the history, followed by a
+commit that restores the files.
+
+The runner stops with exit code 8 if the restarted attempt also reads a forbidden source, or if it cannot
+restore the stage: the attempt changed files outside `paths.write_root`, switched branches or rewrote
+history. Older snapshots that cannot distinguish a staged empty file from an intent-to-add entry also
+prevent automatic rollback. Edits outside `paths.write_root` during the stage prevent the restart.
+Background device jobs keep running after an interrupt; check the device queue before resuming.
+
+Review the recorded command after a stop. After a real read, discard the stage output and start a new
+run. After a false alarm, run the remaining prompts in a new log directory and copy
 `cv-eval-baseline.json` there for vision runs.
 
 This check detects accidental reuse; it does not block access. It cannot see reads made inside a script or
