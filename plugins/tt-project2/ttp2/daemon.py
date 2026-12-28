@@ -6,7 +6,7 @@ from __future__ import annotations
 import collections, contextlib, errno, fcntl, os, re, shlex, signal, subprocess, tempfile, time, traceback, uuid, zlib
 from pathlib import Path
 
-from . import budget, bridge, engine, prwatch, relay, report, route, screen, store
+from . import budget, bridge, discover, engine, prwatch, relay, report, route, screen, store
 
 TICK_S = 2.0
 STATE_RE = re.compile(r"^\**STATE:\**\s*(working|waiting|done|blocked)\b[\s:.\-–—]*(.*)$", re.I | re.M)
@@ -647,21 +647,6 @@ def cap_notice(name: str, who: str, why: str, for_user: bool) -> None:
                    "To raise it for a while, on any machine: `ttp2 budget raise <usd> --hours <n> --why <reason>`.")
 
 
-def models_gone() -> str:
-    """For the daily review of the project that owns the harness: the models models.json names that TT Cloud no longer lists."""
-    if not bridge.upstream_key(tt := (cfg := route.load())["tt"]):
-        return ""
-    try:
-        listed = {m["id"] for m in bridge.call_upstream(None, tt, 10, "/models")[1]["data"]}
-        assert listed, "an empty list"
-    except Exception as e:                # that says nothing about a model
-        return f"\n\nTT Cloud's list of models could not be read today ({e!r:.200})."
-    used = {r["model"] for r in [*cfg["classes"].values(), *(r for rows in cfg["bench"].values() for r in rows if r.get("valid"))] if r["engine"] == "tt"}
-    gone = sorted({tt["default"], *tt["models"], *used} - listed - {*route.reserved()})
-    return bool(gone) * (f"\n\nTT Cloud no longer lists {', '.join(gone)}, which {route.path()} (or route.py's defaults) names. Take it out there, or "
-                         f"name and benchmark what replaced it. Listed now: {', '.join(sorted(listed))}.")
-
-
 def daily(name: str, cfg: dict) -> None:
     if (over := budget.over(name)) and once(name, "over"):
         store.event(name, "budget", f"{over}. A yardstick, not a stop: work goes on while the day's total has room; "
@@ -678,7 +663,7 @@ def daily(name: str, cfg: dict) -> None:
         notes = [f"{n}: {line}" for n in others if (f := store.pdir(n) / "review.md").exists() and f.stat().st_mtime > store.now() - 86400
                  for line in f.read_text(encoding="utf-8", errors="replace").splitlines() if "HARNESS:" in line]
         text += (f"\n\nYou also own the harness itself. Then follow {store.lib() / 'prompts' / 'daily-harness.md'}\n\n"
-                 + report.full(None, days=1) + "\n\nWhat projects said about the harness in the last day:\n" + ("\n".join(notes)[-6000:] or "(nothing)") + models_gone())
+                 + report.full(None, days=1) + "\n\nWhat projects said about the harness in the last day:\n" + ("\n".join(notes)[-6000:] or "(nothing)"))
     store.event(name, "daily", text)
 
 
@@ -770,6 +755,7 @@ def run() -> None:
                 relay.start_threads()
                 d["beat"] = t0
                 store.write_json(home / "daemon.json", d)
+                discover.hourly()
                 current = (home / "lib" / "current").resolve()
                 if current.exists() and current != store.LIB and (current / "bin" / "ttp2").exists() and not any(k[-1] == "warm" for k in _jobs):
                     log(f"new version at {current}: restarting into it (running turns go on)")

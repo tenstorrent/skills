@@ -27,10 +27,16 @@ def path():
     return store.home() / "models.json"
 
 
-def load() -> dict:
+def load(gone: bool = True) -> dict:
+    """The settings now. A hosted model that TT Cloud no longer lists (discover.py) is in none of its lists, unless `gone` is False."""
     cfg = {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULT.items()}
     for k, v in (store.read_json(path(), {}) or {}).items():
         cfg[k] = {**cfg[k], **v} if isinstance(cfg.get(k), dict) and isinstance(v, dict) and k != "bench" else v
+    if away := gone and (store.read_json(store.home() / "hosted.json", {}) or {}).get("gone"):
+        cfg["bench"] = {k: [r | {"valid": False} if r["engine"] == "tt" and r["model"] in away else r for r in rows] for k, rows in cfg["bench"].items()}
+        tt = cfg["tt"] = cfg["tt"] | {"models": {m: v for m, v in cfg["tt"]["models"].items() if m not in away}}
+        if tt["default"] in away:
+            tt["default"] = next((m for m in [*backups(cfg), *tt["models"]] if m not in reserved(cfg)), tt["default"])
     return cfg
 
 
@@ -44,7 +50,7 @@ def model_cfg(engine: str, model: str | None, role: str = "stream") -> dict | No
     cfg = load()
     if engine == "tt" and (why := reserved(cfg).get(model := model or cfg["tt"]["default"])):
         raise SystemExit(f"ttp2: {model} is reserved, never used by ttp2: {why}")
-    return {"context": cfg["context"].get(role, 0)} if engine == "claude" else (cfg["tt"]["models"].get(model or cfg["tt"]["default"], {}) if engine == "tt" else None)
+    return {"context": cfg["context"].get(role, 0)} if engine == "claude" else (cfg["tt"]["models"].get(model or cfg["tt"]["default"], {"context": 128000}) if engine == "tt" else None)
 
 
 def _rank(cfg: dict, row: dict) -> int:
@@ -90,6 +96,8 @@ def pick(klass: str, skip=frozenset()) -> tuple[dict, str]:
 
 def record(klass: str, row: dict) -> tuple[dict, str]:
     """Store one benchmark result and re-judge every row of the same set. Returns (row, verdict)."""
+    if path().exists() and store.read_json(path()) is None:
+        raise SystemExit(f"ttp2: {path()} is not valid JSON: nothing recorded, so nothing in it is lost")
     with store.edited(path(), {}) as user:
         cfg = load()
         rows = [r for r in user.get("bench", {}).get(klass, []) if (r["engine"], r["model"], r.get("effort"), r["set"]) !=

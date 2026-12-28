@@ -26,7 +26,7 @@ LIB = REPO / "plugins" / "tt-project2"
 FAKE = REPO / "tests" / "tt_project2_fake"
 sys.path.insert(0, str(LIB))
 
-from ttp2 import bridge, budget, cli, daemon, engine, ghshim, hold, links, prwatch, relay, report, route, screen, store  # noqa: E402
+from ttp2 import bridge, budget, cli, daemon, discover, engine, ghshim, hold, links, prwatch, relay, report, route, screen, store  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -1840,7 +1840,8 @@ def test_a_hosted_model_that_fails_is_replaced_inside_the_call(home, monkeypatch
         st["out"] = {}
     does |= {"x/a": (503, {}), "x/b": (400, {"error": "too long"}), "x/c": say("from c")}
     assert ask_bridge("x/a") == ("x/c", "from c") and "x/b" not in bridge.state()["out"]       # a backup's own 400 is passed over
-    does["x/b"] = does["x/c"] = (503, {})
+    does["x/b"] = (400, {})
+    does["x/c"] = (503, {})
     for _ in range(4):                                                       # all of TT Cloud is down: no model is blamed, Claude Code tries again
         assert ask_bridge("x/a")[0] == 529 and not bridge.state()["out"]
     n, models = hits["x/a"], bridge.line("x/a")
@@ -1926,18 +1927,67 @@ def test_routing_skips_a_hosted_model_that_is_out_and_a_held_stream_moves_on(mon
     assert daemon.tt_hold({}, b).startswith("held") and b["model"] == "x/free"     # never onto Fable without the user's order
 
 
-def test_the_daily_review_names_a_model_tt_cloud_no_longer_lists(home, monkeypatch):
-    store.write_json(route.path(), {"tt": {"default": "x/a", "models": {"x/a": {}, "x/gone": {}, "x/res": {}}, "reserved": {"x/res": "others"}},
-                                    "bench": {"code": [{"engine": "tt", "model": "x/bench", "valid": True}, {"engine": "tt", "model": "x/old", "valid": False}]}})
-    assert daemon.models_gone() == ""                                 # no TT Cloud key on this machine: nothing to compare
+def test_a_model_tt_cloud_drops_leaves_every_list_and_a_new_one_is_tested_and_benchmarked_unasked(home, monkeypatch):
+    new_project(home)
+    with store.edited(store.pdir("p") / "project.json", {}) as cfg:
+        cfg["self"] = True
+    rows = [{"engine": "tt", "model": m, "pass": 12, "n": 12, "set": "s", "secs": secs, "valid": True} for m, secs in (("x/old", 5), ("x/a", 50))]
+    store.write_json(route.path(), {"tt": {"default": "x/old", "models": {"x/old": {}, "x/a": {}, "x/res": {}}, "reserved": {"x/res": "others"}, "bench": "bench"},
+                                    "bench": {"mechanical": rows}})
+    listed, asked, kept, smoke_ok = ["x/a", "x/old", "x/res"], [], [], True
+
+    def upstream(body, tt, t=0, path="", who=""):
+        if body is None:
+            return (200, {"data": [{"id": m} for m in listed]}) if listed is not None else (599, {"error": "timed out"})
+        asked.append(body["model"])
+        if len(body["messages"]) == 3:
+            return 200, {"choices": [{"message": {"content": "417"}}]}
+        call = {"id": "c", "type": "function", "function": {"name": "read_sensor", "arguments": '{"name": "north"}'}}
+        return 200, {"choices": [{"message": {"content": None, "tool_calls": [call]} if smoke_ok else {"content": "It is 417."}}]}
+    monkeypatch.setattr(bridge, "call_upstream", upstream)
+    monkeypatch.setattr(discover.subprocess, "run", lambda argv, **kw: kept.append((argv[2], kw["env"]["TTP2_PROJECT"])))
     monkeypatch.setenv("TTP2_TT_KEY", "k")
-    said = (200, {"data": [{"id": m} for m in ("x/a", "x/gone", "zai-org/GLM-5.3", "moonshotai/Kimi-K3.1-Pro", "x/bench")]})
-    monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t, path: said if (body, path) == (None, "/models") else 1 / 0)
-    assert daemon.models_gone() == ""
-    said = (200, {"data": said[1]["data"][:1] + [{"id": "x/new"}]})
-    assert "no longer lists x/bench, x/gone, which" in daemon.models_gone() and "x/new" in daemon.models_gone()
-    for said in ((599, {"error": "timed out"}), (200, {}), (200, []), (200, {"data": []}), (401, {"error": "key"})):       # a list we could not read says nothing about a model
-        assert "could not be read" in daemon.models_gone() and "x/gone" not in daemon.models_gone()
+    for looked in (store.now(), 0):                                                            # once an hour, in a thread of its own
+        discover.note(looked=looked)
+        discover.hourly()
+        [t.join() for t in threading.enumerate() if "look" in t.name]
+        assert ("gone" in bridge.state()) == (not looked)
+    assert "discover.hourly()" in Path(daemon.__file__).read_text()
+    assert route.pick("mechanical")[0]["model"] == "x/old" and not kept and not asked        # all as before; the reserved one is never asked
+    for unread in (None, []):                                                                  # a list we could not read says nothing about a model
+        listed = unread
+        discover.look()
+        assert route.pick("mechanical")[0]["model"] == "x/old" and store.now() - bridge.state()["looked"] >= 3000
+    listed = ["x/a", "x/res", "x/new"]
+    discover.look()
+    assert route.pick("mechanical")[0]["model"] == "x/a" and route.load()["tt"]["default"] == "x/a" and not bridge.usable("x/old")
+    assert list(bridge.line("x/old")) == ["x/a"] and "x/old" not in route.load()["tt"]["models"] and "x/old" in route.load(gone=False)["tt"]["models"]
+    assert asked == ["x/new"] * 2 and "x/new" not in route.load()["tt"]["models"] and kept == [("bench x/new", "p")]     # no work before it has a row
+    assert route.model_cfg("tt", "x/new") == {"context": 128000}
+    discover.look()
+    assert asked == ["x/new"] * 2 and len(kept) == 2                                           # started again until it has a row; it keeps what is done
+    assert [(r["ev"], r["model"]) for r in store.rows(store.home() / "hosted.jsonl")] == [("gone", "x/old"), ("smoke", "x/new"), ("bench", "x/new")]
+    smoke_ok, listed = False, ["x/a", "x/old", "x/res", "x/new", "x/bad"]
+    discover.look()
+    discover.look()
+    assert asked[2:] == ["x/bad"]                                                              # one that fails is tried again a day later, and told once
+    discover.note(tried={"x/bad": 1})
+    discover.look()
+    assert asked[2:] == ["x/bad"] * 2
+    smoke_ok, listed = True, [*listed, "x/n;touch PWN"]
+    discover.look()
+    assert kept[-1][0] == "bench x/new 'x/n;touch PWN'"                                        # a name from outside is never shell code
+    good, n = route.path().read_text(), len(asked)
+    route.path().write_text(good + ",")                                                        # a slip in a hand edit: no reserved model is asked, nothing lost
+    listed.append("x/newer")
+    discover.look()
+    with pytest.raises(SystemExit):
+        route.record("mechanical", rows[0])
+    assert len(asked) == n and route.path().read_text() == good + ","
+    route.path().write_text(good)
+    assert route.pick("mechanical")[0]["model"] == "x/old" and bridge.usable("x/old")          # listed again: back as it was
+    told = [e["text"] for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "models"]
+    assert len(told) == 3 and "x/old is no longer" in told[0] and "x/new is new" in told[0] and "no tool call" in told[1]
 
 
 def test_pr_watch_reports_only_changes():

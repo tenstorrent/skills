@@ -80,7 +80,10 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    if that resume fails. Each move is logged. No stream changes models turn by turn: each change
    writes its context to a cold cache, and whether a turn only waits or checks shows only at its end
    (12-28: 3% of the largest stream's spend). A plain job gets its own `--class mechanical` stream.
-   The daily review names each model of models.json that TT Cloud no longer lists.
+   TT Cloud's list of models is read every hour. A name that is gone leaves every list at once and
+   comes back when it is listed again. A new one gets a tool-call test the same hour; if it passes,
+   the command `tt.bench` in models.json, given the names, measures it by itself (every hour until it
+   has a row). Only with a row does it get work.
 7. **It watches itself.** Once a day each coordinator gets its own numbers (spend per delivered
    item, cold starts, failed turns, its own share of spend) and must fix the largest waste and prune
    its rules. One project, started with `--self` on a checkout of this source, also gets every
@@ -101,6 +104,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | Routing | `ttp2/route.py` | Model per class of work from benchmark rows that pass the validity rules |
 | PR watcher | `ttp2/prwatch.py` | Polls a PR with `gh` and sends only what changed: new comments, check results, merge |
 | Bridge | `ttp2/bridge.py` | Lets Claude Code drive a Tenstorrent-hosted model: Anthropic Messages in, OpenAI chat completions out. The upstream key stays in the daemon |
+| Discovery | `ttp2/discover.py` | Every hour: which hosted models are gone, which are new, the test of a new one and the start of its benchmark |
 | GitHub | `bin/gh`, `ttp2/ghshim.py`, `ttp2/relay.py` | Adds "[Authored by AI]" to every post. On a machine with no GitHub login, calls are queued and run by the user's workstation, which pulls them |
 | Holds | `bin/ssh`, `bin/scp`, `bin/rsync`, `ttp2/hold.py` | `ttp2 hold add <names> --why ...` keeps every project off a lent or reserved machine: the three commands refuse a held name. Who placed a hold lifts it (the user's, only the user; a loan, also its borrower) |
 | AI mark | `hooks/ai_tag.py`, `ttp2/ghshim.py` | No agent writes as the user. A PreToolUse hook in every Claude session of the user refuses a Slack, Jira, Confluence, mail or document call, and a plain `gh` or `curl` post, whose text does not end with "[Authored by AI]". It also holds back agents' progress posts (The judge, Posts). `ttp2 say` adds it to a draft under `POST to <link>:`. Not checked: edits under 500 characters inside an existing document, and files uploaded as base64 |

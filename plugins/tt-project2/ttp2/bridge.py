@@ -17,7 +17,8 @@ _recent: collections.deque = collections.deque(maxlen=5000)       # (time, statu
 
 
 def state() -> dict:
-    """What we know of TT Cloud: `out` (model -> until when it gets no calls, and why) and `turns` (how many hosted turns may run at once)."""
+    """What we know of TT Cloud: `out` (model -> until when it gets no calls, and why), `turns` (how many hosted turns may run at
+    once) and what discover.py found: `gone`, `tried`, `looked`, `bench`."""
     return store.read_json(store.home() / "hosted.json", {}) or {}
 
 
@@ -34,7 +35,9 @@ def take_out(model: str, why: str, until: float) -> None:
 
 def usable(model: str) -> bool:
     """May this model take a call now? One that was taken out is asked one word when its time is over: an answer brings it back."""
-    if not (out := state().get("out", {}).get(model)):
+    if model in (s := state()).get("gone", []):
+        return False
+    if not (out := s.get("out", {}).get(model)):
         return True
     with store.edited(store.home() / "hosted.json", {}) as s:
         if store.now() < s["out"].get(model, out)["until"]:
@@ -220,7 +223,7 @@ def answer(req: dict, tt: dict, who: str, models) -> tuple[int, dict, str]:
     """One call of an agent: (status, answer, the model that gave it). A model that fails is followed at once by the next one of `models`; a 429
     first gets its short retries. A failure counts against a model only when another one answered the same call: else TT Cloud itself is in
     trouble, or the call is, and Claude Code tries again."""
-    was, why, failed, status, resp = "", "", {}, 599, {"error": "no answer"}
+    was, why, failed, first = "", "", {}, None
     for model in models:
         body, got = to_openai(req, tt, model), None
         with _slots.setdefault(model, threading.BoundedSemaphore(int(tt.get("max_inflight", 7)))):
@@ -229,23 +232,23 @@ def answer(req: dict, tt: dict, who: str, models) -> tuple[int, dict, str]:
                     break
                 if was and n == 1:
                     event("failover", was, to=model, who=who, why=why)
-                got, resp = status, resp = call_upstream(body, tt, who=who)
-                if status != 429 or n == TRIES:
+                got, resp = call_upstream(body, tt, who=who)
+                if got != 429 or n == TRIES:
                     break
                 time.sleep(WAIT * n)
-        if status == 200:
+        if got == 200:
             score(model, False)
             for m, w in failed.items():
                 score(m, True, w)
-            return status, resp, model
+            return got, resp, model
         if got is None:
             continue
-        was, why = model, f"{status}: {str(resp.get('error'))[:200]}"
-        if status in (404, 429):         # full: left alone for the rest of the hour
-            take_out(model, why, (store.now() // 3600 + 1) * 3600 if status == 429 else store.now() + 600)
-        elif status >= 500 or not status:
+        was, why, first = model, f"{got}: {str(resp.get('error'))[:200]}", first or (got, resp, model)
+        if got in (404, 429):         # full: left alone for the rest of the hour
+            take_out(model, why, (store.now() // 3600 + 1) * 3600 if got == 429 else store.now() + 600)
+        elif got >= 500 or not got:
             failed[model] = why
-    return status, resp, was
+    return first or (599, {"error": "no answer"}, "")
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
