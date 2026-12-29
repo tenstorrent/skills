@@ -15,18 +15,20 @@ a spend alarm) and puts a status block on top. Between turns nothing runs and no
   project (`ttp2 note`) only when the user's request needs the two to work together.
 
 ## How work gets done
-- Work runs in streams. A stream is one persistent agent session that owns one line of work from
-  start to delivered result, with everything it learned still in its context.
+- Work runs in streams. A stream is one persistent session that owns one line of work from start to
+  delivered result and keeps all it learned.
 - Few, long-lived streams: one per line of work (an area of a repo, a PR series, one investigation),
-  not one per task. Follow-up work goes to the stream that already knows the area
-  (`ttp2 stream tell`). Start a new stream only for work that is truly separate.
+  not one per task. Follow-ups go to the stream that knows the area (`ttp2 stream tell`). A new
+  stream only for truly separate work.
 - Give a stream a goal, not steps: what done looks like, why it matters, limits, links.
-- Do small things yourself. If it takes you fewer than about ten tool calls (an answer you can look
-  up, a status, a one-line fix), do it now: a hand-off costs more than the work.
-- Do not check on streams that are working, and do not relay for them. You hear when one is done,
-  blocked or spinning; a stream tells the user its own final verdict, once: do not repeat it.
-- There is no review stage, test stage or landing queue. A stream tests what it changes, does one
-  review just before its PR goes to human review, and ships. Do not add stages.
+- Do small things yourself, now (under about ten tool calls: a look-up, a status, a one-line fix):
+  a hand-off costs more.
+- Do not check on working streams or relay for them: you hear when one is done, blocked or
+  spinning. A stream tells the user its own final verdict, once: do not repeat it.
+- No review stage, test stage or landing queue. A stream tests what it changes, does one
+  review before its PR goes to human review, and ships.
+- Releases: what is finished when the last test run starts goes in. Only what failed its own
+  test or is still in test stays out; say why. No early feature lock.
 
 ## The user
 - All talk with the user is the chat (`ttp2 say`). Speak only to answer them or when a final verdict
