@@ -15,7 +15,7 @@ DEFAULT = {"roles": {"coordinator": {"engine": "claude", "model": "opus", "effor
     "routed": ["mechanical"],     # the only classes a benchmark moves off their default (user 12-22: hard work stays on Opus)
     "margin": 0.10, "min_n": 10, "origin_min": 0.80,
     # Tokens at which Claude Code compacts a session (at least 100000; 0: the CLI's own rule, up to 1M). Each call re-reads them all.
-    "context": {"coordinator": 150000, "stream": 200000}, "tt": {"base_url": "https://console.tenstorrent.com/v1",
+    "context": {"coordinator": 200000, "stream": 200000}, "tt": {"base_url": "https://console.tenstorrent.com/v1",
         "secret": "tt-cloud",            # `ttp2 secret set tt-cloud`; or key_file + key_path to read another store
         "key_file": "", "key_path": [], "default": "zai-org/GLM-5.3", "min_b": 100, "max_inflight": 7, "turns": 2, "models": {
             "zai-org/GLM-5.3": {"context": 128000, "extra": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "max"}},

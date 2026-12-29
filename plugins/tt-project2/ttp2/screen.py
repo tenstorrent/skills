@@ -33,26 +33,29 @@ USERS = re.compile(r"(?<!\S)[^\s@]\S*\s+\[(Mac|lead) chat\b|\b(verbatim|word for
 OWN = re.compile(r"\A\W*from the [\w ]*\brelayer\W+(my own words|not the user)\b", re.I)
 BROUGHT = re.compile(r"\bfrom the user\b|\buser ((has|just|now|already|then) )*(said|asks|approved|allowed|agreed|confirmed|authori[sz]ed|answered|accepted|ordered|cancell?ed)\b", re.I)
 ASKED = re.compile(r"\b(your|the user'?s) answer\b|\b(my|our|open|old|earlier) (open )?(ask|question)s?\b", re.I)
-GIVEN = {"given": ("The text is a note its receiver sent, then the message that came back. Did the note ask for something (a yes or no, a permission, "
-                   "a fact, a result) that its sender needs before it can go on, and does the message give it?",
-                   "the message gives what the note asked for and its sender needs to go on", "the note asked for nothing, or the message does not give it")}
+GIVEN = {"given": ("The text is a note its receiver sent, then the message that came back. Did the note ask for something (a yes or no, a permission, a fact, a result) "
+                   "that its sender needs before it can go on, and does the message give it?", "the message gives what the note asked for and its sender needs to go on", "the note asked for nothing, or the message does not give it")}
 
+CALM = {
+    "news": ("Does this message only inform the receiver, confirm, thank, or speak of something later, with no new work to do now, no change or stop of work it is doing, no question to it, and not "
+             "what it was waiting for so that it can go on?", "it only informs, confirms, thanks, or speaks of something later", "new work, a change, a question, or what it waited for"),
+    "calm": ("Would it do no harm if the receiver read this message only in ten minutes: no wrong job goes on, no machine or time window is lost, no person is kept waiting?",
+             "ten minutes later is fine", "reading it ten minutes late does harm")}
 UNASKED = {
-    "hold": ('A busy user ordered: "Reduce the frequency of updates. Only update when you have a final verdict that needs a human. The high frequency updates and '
-             'corrections are too distracting." An agent now wants to put THE MESSAGE in the user\'s chat. Should it be held back?',
-             "hold it: progress (running, started, written, now testing, passed on, queued), a plan or schedule, interim numbers, routine news or a review nobody "
-             "has to act on, a small correction or addition that changes no decision, or talk between agents", "let it through: it answers what the user asked, gives "
-             "the outcome of something the user ordered, needs a person to do or decide something, or warns of harm, danger or loss"),
-    "answers": ("An agent wants to post the message at the end in the chat a busy user reads. Above it are the user's latest words. Does the message answer a "
-                "question of the user, or give the result of something the user asked for or ordered?", "it answers the user or brings a result the user asked for",
-                "the user did not ask for this, or it only says that the work is under way"),
-    "must": ("Must a person do something themselves after reading it, that the agent cannot do: review, merge, approve, choose, repair, send, sign in?",
-             "a person must do it", "the agents go on by themselves")}
-
-POST = {"news": ('People ordered: "Reduce the frequency of updates. Only update when you have a final verdict that needs a human. The high frequency updates and corrections are '
-                 'too distracting." Should this new post be held back?', "hold it: progress, a plan, interim numbers, news nobody has to act on, or a correction or addition "
-                 "to the author's earlier post that an edit of that post would serve", "let it out: it answers a person, asks a person for something, gives the final "
-                 "verdict, or keeps a person from doing the wrong thing")}
+    "hold": ('A busy user ordered: "Reduce the frequency of updates. Only update when you have a final verdict that needs a human. The high frequency updates and corrections are too '
+             'distracting." An agent now wants to put THE MESSAGE in the user\'s chat. Should it be held back?', "hold it: progress (running, started, written, now testing, passed on, "
+             "queued), a plan or schedule, interim numbers, routine news or a review nobody has to act on, a small correction or addition that changes no decision, or talk between agents",
+             "let it through: it answers what the user asked, gives the outcome of something the user ordered, needs a person to do or decide something, or warns of harm, danger or loss"),
+    "answers": ("An agent wants to post the message at the end in the chat a busy user reads. Above it are the user's latest words. Does the message answer a question of the user, or "
+                "give the result of something the user asked for or ordered?", "it answers the user or brings a result the user asked for", "the user did not ask for this, or it only "
+                "says that the work is under way"),
+    "must": ("Must a person do something themselves after reading it, that the agent cannot do: review, merge, approve, choose, repair, send, sign in?", "a person must do it", "the "
+             "agents go on by themselves")}
+POST = {
+    "news": ('People ordered: "Reduce the frequency of updates. Only update when you have a final verdict that needs a human. The high frequency updates and corrections are too '
+             'distracting." Should this new post be held back?', "hold it: progress, a plan, interim numbers, news nobody has to act on, or a correction or addition to the author's "
+             "earlier post that an edit of that post would serve", "let it out: it answers a person, asks a person for something, gives the final verdict, or keeps a person from doing "
+             "the wrong thing")}
 
 
 def scrub(text: str) -> str:
@@ -128,40 +131,41 @@ def log(name: str, use: str, rec: dict, **more) -> None:
     store.append(store.pdir(name) / "screen.jsonl", {"ts": store.now(), "use": use} | {k: v for k, v in rec.items() if k != "errs"} | more)
 
 
-def must_act(name: str, text: str, sender: str, to: str, queued: list[str], asked: str = "") -> tuple[bool | None, str]:
-    """(wake now?, why) for a message to `to` in project `name`; None: the same text is queued for it already. `asked`: the
-    receiver's own notes that are still open; a message that gives what one asked for wakes it, however calm it sounds."""
+def must_act(name: str, text: str, sender: str, to: str, queued: list[str], asked: str = "", doing: str = "") -> tuple[bool | str | None, str]:
+    """(wake?, why) for a message to `to` in project `name`: True now, "soon" within 10 min with what else comes by then (streams only), False with its own next wake, None: queued
+    already. `asked`: the receiver's own open notes; a message that gives what one asked for wakes it, however calm it sounds. `doing`: a stream's last status."""
     if sender == "user":
         return True, "from the user"
     if text.lower().split() in (q.lower().split() for q in queued):
         return None, "the same message is queued already"
     if m := ORDER.search(text):
         return True, f"rule: '{m[m.lastindex]}'"
-    p, rec = ask(ANSWER.sub("", text), {      # held only when it need not act now and nothing in it runs against the clock
+    p, rec = ask(("" if to == "coordinator" else f"The receiver's own last status:\n{doing or 'unknown'}\n\nThe message it gets now:\n") + ANSWER.sub("", text), {
         "act": (QUESTION.format(to="A project's coordinator" if to == "coordinator" else "A work stream", sender=sender),
                 "it must act before its next turn", "it can wait for its next turn"),
-        "time": ("Does the message name a start time, a deadline or a time window on a shared machine that begins or ends within the next "
-                 "few hours, or say that someone is waiting on the receiver?", "something in it is due soon or already runs against the clock",
-                 "nothing in it depends on the receiver reading it soon")}, hosted_qs=1)
+        "time": ("Does the message name a start time, a deadline or a time window on a shared machine that begins or ends within the next few hours, or say that someone is waiting on the receiver?",
+                 "something in it is due soon or already runs against the clock", "nothing in it depends on the receiver reading it soon")} | ({} if to == "coordinator" else CALM), hosted_qs=1)
     if p is None and not rec["errs"]:
         m = re.search(r"\b(stop|halt|abort|kill|revert)\b", text, re.I)
         return bool(m) or "?" in asked, f"rules: {repr(m[0]) if m else 'it may answer an open question' if '?' in asked else 'no urgent word'} (no judge on this machine)"
-    wake = p is None or p["act"] >= 0.5 or p["time"] >= 0.7
+    wake = p is None or p["time"] >= 0.7 or p["act"] >= 0.5 and p.get("news", 0) < 0.4
     if asked and not wake:       # apart, on both texts: put next to the answer, the question's own times and asks wake plain news
         p, more = ask(f"The receiver's own earlier note:\n{asked}\n\nThe message that came back:\n{ANSWER.sub('', text)}", GIVEN)
         wake, rec = p is None or p["given"] >= 0.5, more | {"usd": rec["usd"] + more["usd"], "p": rec["p"] | more["p"]}
-    why = ("judge failed, so it wakes: " + "; ".join(rec["errs"]) if p is None else f"judge {rec['judge']}: {'act now' if wake else 'can wait'}" + (f" ({rec['errs'][0]})" if rec["errs"] else ""))
-    log(name, "message", rec, to=to, wake=wake, why=why, **({} if wake else {"text": scrub(text)[:300]}))     # held ones, for the daily spot-check
+    wake = "soon" if wake and p and not asked and p.get("calm", 0) >= 0.5 and p["time"] < 0.7 else wake
+    why = ("judge failed, so it wakes: " + "; ".join(rec["errs"]) if p is None else
+           f"judge {rec['judge']}: {'act soon' if wake == 'soon' else 'act now' if wake else 'can wait'}" + (f" ({rec['errs'][0]})" if rec["errs"] else ""))
+    log(name, "message", rec, to=to, wake=bool(wake), why=why, **({} if wake else {"text": scrub(text)[:300]}))     # held ones, for the daily spot-check
     return wake, why
 
 
 def pressing(name: str, text: str, to: str) -> bool:
     """`to` is in the middle of a turn: must the coordinator know now that this waits for it? Yes too when no judge answers."""
-    p, rec = (None, None) if ORDER.search(text) else ask(text, {"late": (
-        "Would it do harm if the receiver read this message only in half an hour: a wrong job goes on, a machine or a time window is lost, or "
-        "someone is kept waiting?", "reading it late does harm", "half an hour later is fine")})
-    if rec:
-        log(name, "busy", rec, to=to)
+    if ORDER.search(text):
+        return True
+    p, rec = ask(text, {"late": ("Would it do harm if the receiver read this message only in half an hour: a wrong job goes on, a machine or a time window is lost, or "
+                                 "someone is kept waiting?", "reading it late does harm", "half an hour later is fine")})
+    log(name, "busy", rec, to=to)
     return p is None or p["late"] >= 0.5
 
 
@@ -174,12 +178,11 @@ def met(name: str, who: str, when: str, code: int, out: str) -> tuple[str, str]:
     p, rec = ask(f"Waiting for: {when}\n\nCheck exit code: {code}\nCheck output:\n{out[-6000:]}", {
         "met": (f"The text is the output of a status check. Does it show that this has happened: {when}?",
                 "the output shows it has happened", "the output does not show it, or shows it is still under way"),
-        "broken": ("Does the output show that the job or process itself broke: a crash, a traceback, a process that was killed or is gone without its "
-                   "result, an exit with an error, or a failed state? A result that is merely not there yet, or a check that could not connect to the "
-                   "machine, does not count.", "the job or process itself has failed, died or vanished", "it is still under way, has finished, has not "
-                   "started, its result is not written yet, or the check could not reach the machine"),
-        "gone": ("Does the output say that the job's process has stopped running: it is gone, dead, missing, not found, or no longer in the queue? A job "
-                 "that has not started yet, or is queued or pending, does not count.", "it says the process or job is no longer running",
+        "broken": ("Does the output show that the job or process itself broke: a crash, a traceback, a process that was killed or is gone without its result, an exit with an error, or a "
+                   "failed state? A result that is merely not there yet, or a check that could not connect to the machine, does not count.", "the job or process itself has failed, died or "
+                   "vanished", "it is still under way, has finished, has not started, its result is not written yet, or the check could not reach the machine"),
+        "gone": ("Does the output say that the job's process has stopped running: it is gone, dead, missing, not found, or no longer in the queue? A job that has not started yet, or is "
+                 "queued or pending, does not count.", "it says the process or job is no longer running",
                  "it does not say that, or says it is running, queued, or not started yet")}, hosted_qs=1)
     verdict = "wait" if p is None else "met" if p["met"] >= 0.5 else "broken" if p["broken"] >= 0.6 or p["gone"] >= 0.9 else "wait"
     log(name, "wait", rec, to=who, verdict=verdict)
@@ -189,18 +192,18 @@ def met(name: str, who: str, when: str, code: int, out: str) -> tuple[str, str]:
 def spoken_of(name: str, text: str, asks: list[dict]) -> tuple[list[int], bool] | None:
     """Which of these asks does a message to the user speak of, in any words, and is it clear which? None: no judge. Asked in three ways, as the same subject alone
     (a box, a ticket) must not count: cut-offs from 1,186 posts (DESIGN.md)."""
-    qs = {"any": ("The text is a message to the user from an agent. Does it speak of a question, choice or decision that an agent put to the user: that it was "
-                  "asked, that the user answered it, an option or default taken, that it is settled, or that something waits for the user's word?",
+    qs = {"any": ("The text is a message to the user from an agent. Does it speak of a question, choice or decision that an agent put to the user: that it was asked, that the user answered "
+                  "it, an option or default taken, that it is settled, or that something waits for the user's word?",
                   "it speaks of such a question, option, default or answer", "it only reports work, facts, or decisions the agent took alone")}
     for q in asks:
         old, state = scrub(links.plain(q["text"]))[:2000], "is still open" if q["status"] == "open" else "is closed by now"
         qs[f"back{q['id']}"] = (f"The text is a message to the user. Earlier the user was asked this question, which {state}: «{old}». Does the message point back to that "
-                                "question itself: name it, its number or one of its options, or say that it is answered, settled, dropped or still waits for the "
-                                "user? Working on the same subject without mentioning a question is a no.", "the message points back to that question",
+                                "question itself: name it, its number or one of its options, or say that it is answered, settled, dropped or still waits for the user? Working on the same "
+                                "subject without mentioning a question is a no.", "the message points back to that question",
                                 "the message does not mention that question, even if it is on the same subject")
         qs[f"need{q['id']}"] = (f"An agent asked the user this earlier, and it {state}: «{old}» Its recommendation: «{scrub(links.plain(q['default']))[:300]}». The text is a later "
-                                "message. Would the user need to look up that earlier question to understand a sentence in the message, because it speaks of the question, "
-                                "an option, a default, an answer or a decision that was put to them?", "a sentence speaks of that question, its options, its default or its answer",
+                                "message. Would the user need to look up that earlier question to understand a sentence in the message, because it speaks of the question, an option, a "
+                                "default, an answer or a decision that was put to them?", "a sentence speaks of that question, its options, its default or its answer",
                                 "the message only reports work or facts, also when on the same subject, box or ticket")
         if q["status"] != "open":       # a message about questions in general speaks of no closed one
             qs[f"same{q['id']}"] = (f"An earlier question to the user: «{old}» Is the text about that question's own subject: the same machine, job, ticket, file or thing "

@@ -27,7 +27,8 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    work goes to the session that already knows the area. Context is not free: every model call
    re-reads the whole session, so cost per call grows with its size, and a session left to itself
    can grow to a million tokens. A Claude session therefore compacts at a set size (`context` in
-   models.json: 150k for the coordinator, 200k for a stream). Turns of one session come minutes
+   models.json: 200k, which compacts near 165k; replay of 28,700 calls of 12-23..28: flat between 165k
+   and 240k, and 150k cost coordinators $7 a day more in rewritten context). Turns of one session come minutes
    apart, so a turn asks for the one-hour prompt cache: with the five-minute one almost every turn
    would write its whole context again. A write costs 40 times a read, so an idle Claude session of 30k
    tokens or more gets a no-op 55 minutes after its last model call, at most 24 in a row (22 hours): the
@@ -191,6 +192,14 @@ daemon look for them.
   starts it; thanks from another stream in chat do not. Replay
   of 291 coordinator turns of 12-22 (Quad, FastH3, sulphur): 35 fall away, 18 of the 78 that did
   nothing; their share goes from 27% to 23%.
+- What wakes a stream, for one that waits and for one in a turn (its next turn then starts at once, or not):
+  the judge also reads the stream's own last status, and two more questions. "Only informs, confirms,
+  thanks" from 0.4: it is read with the next turn. "Ten minutes later does no harm" from 0.5, with no
+  time in it and no open note of its own: it wakes the stream after 10 min, together with what else came. Replay of 263 messages of
+  12-28 that each had a turn of their own: 26 of the 111 whose turn did nothing (2 calls or fewer) are now
+  held, and 8 of 152 others (cut-off of time first: 11 fewer held, 8 of them such idle turns); with the 10 min, 6 to 8% fewer turns.
+  A hosted judge answers only the first question, so then all is as before.
+- A hosted task whose check passed waits up to 10 min for the stream's other tasks that still run: one turn reads them all.
 - Waits: "happened" from 0.5, "broke" from 0.6, "its process is gone" from 0.9 (asked apart: "broke"
   reads "the trainer is not running" as not broken); nothing printed, or only "no such file", needs
   no judge. On 43 kinds of check output (running, finished, failed, killed, queued, unreachable,

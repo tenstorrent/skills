@@ -593,7 +593,7 @@ def test_an_idle_session_is_kept_warm_by_a_noop_that_is_no_turn(home):
     assert row["ran"] == "claude-opus-5-6" and row["usd"] == round((4 * (2 + 5 * 4 + 2 * 100) + .2 * 90_000) / 1e6, 4)
     full = report.full("p", 1)
     assert " turns and 4 no-ops" in full
-    assert "4 no-ops, $0.08, 0.36M tokens read, 0.00M written; 0 missed the cache" in full and "warm $" not in full
+    assert "4 no-ops, $0.08, 0 missed the cache" in full and "warm $" not in full
     assert "Cold starts" in full and "): 0 of" in full
     run_cli("stream", "tell", "a", "more", who="coordinator")
     spin(lambda: agent("a")["turns"] == before["turns"] + 1 and agent("a")["status"] != "running")
@@ -1241,7 +1241,7 @@ def test_a_chat_line_goes_to_the_stream_it_names_and_the_coordinator_only_hears_
         assert agent("h3-serve")["inbox"][-1]["from"] == "user" and not agent("h3-serve")["inbox"][-1].get("quiet")
     monkeypatch.setattr(daemon, "busy", lambda name, who: "it is in a turn")
     for late, wake in ((0.2, False), (0.8, True), (None, True)):        # a stream in a turn: the coordinator too, if it cannot wait
-        monkeypatch.setattr(screen, "ask", lambda *a, **k: (late and {"late": late}, None))
+        monkeypatch.setattr(screen, "ask", lambda *a, **k: (late and {"late": late}, {}))
         cli.main(["say", "p", "@fleet use the other box"])
         assert events_of("user")[-1]["wake"] is wake
     capsys.readouterr()
@@ -1383,7 +1383,7 @@ def test_a_streams_line_to_the_coordinator_rides_with_its_next_turn(home):
 
 def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     new_project(home)
-    asked, HOSTED = [], screen.hosted
+    asked, seen, HOSTED = [], [], screen.hosted
     monkeypatch.setattr(screen, "hosted", lambda text, q: asked.append(text) or (True, "m1"))
     assert screen.must_act("p", "build 7 passed", "q/s", "coordinator", ["Build 7  passed"]) == (None, "the same message is queued already")
     assert screen.must_act("p", "any news?", "user", "stream", [])[0] and screen.must_act("p", "stop the run", "coordinator", "stream", [])[0]
@@ -1400,18 +1400,22 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     wake, why = screen.must_act("p", "results are in", "q/s", "coordinator", [])
     assert wake is True and "judge failed" in why                                        # a failing judge wakes (fail open)
     store.write_json(store.home() / "secrets.json", {"jev": "k"})
-    said = {"act": 0.2, "time": 0.1}
-    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: ({k: said[k] for k in qs}, 0.00004) if key == "k" else 1 / 0)
+    said = {"act": 0.2, "time": 0.1, "news": 0.1, "calm": 0.1}
+    monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: seen.append(state) or ({k: said[k] for k in qs}, 0.00004) if key == "k" else 1 / 0)
     assert screen.must_act("p", "renders are up", "q/s", "coordinator", []) == (False, "judge jev: can wait")
     said["time"] = 0.8                                                                    # nothing to do, but it runs against the clock
     assert screen.must_act("p", "the window on the box starts at 3", "q/s", "coordinator", []) == (True, "judge jev: act now")
     said.update(act=0.6, time=0.0)
     assert screen.must_act("p", "please rebase onto main", "q/s", "coordinator", []) == (True, "judge jev: act now")
+    assert [screen.must_act("p", "please rebase onto main", "q/s", "s", [], "", "waiting: the suite")[0] for said["calm"], said["time"], said["news"] in (
+        (0.1, 0.0, 0.1), (0.9, 0.0, 0.1), (0.9, 0.8, 0.1), (0.9, 0.8, 0.5), (0.1, 0.0, 0.5))] == [True, "soon", True, True, False]       # a stream's: an acknowledgement never wakes it
+    assert "last status:\nwaiting: the suite\n" in seen[-1] and "last status" not in seen[-6]
+    said.update(time=0.0, news=0.1, calm=0.1)
     said.update(act=0.2, given=0.9)                                                       # calm words, but the receiver asked for them
     assert screen.must_act("p", "yes, no reply needed", "q/s", "s", []) == (False, "judge jev: can wait")
     assert screen.must_act("p", "yes, no reply needed", "q/s", "s", [], "may we reboot?") == (True, "judge jev: act now")
     row = store.rows(store.pdir("p") / "screen.jsonl")[-1]
-    assert row["p"] == {"act": 0.2, "time": 0.0, "given": 0.9} and row["usd"] == 0.00008
+    assert row["p"] == {"act": 0.2, "time": 0.0, "news": 0.1, "calm": 0.1, "given": 0.9} and row["usd"] == 0.00008
     said["given"] = 0.1
     assert screen.must_act("p", "our round has ended", "q/s", "s", [], "may we reboot?") == (False, "judge jev: can wait")
     monkeypatch.setattr(screen, "jev", lambda key, state, qs, *_: 1 / 0)
@@ -1426,7 +1430,7 @@ def test_the_screen_decides_whom_a_message_wakes(home, monkeypatch):
     budget.record({"project": "p", "who": "w", "role": "stream", "engine": "claude", "usd": 1.0})
     run_cli("say", "p", "anything new?")
     got = report.full("p")
-    assert "Judge calls on messages (p): 10, 5 held for the next turn, 5 woke the receiver, 1 of them because every judge failed" in got
+    assert "Judge calls on messages (p): 15, 6 held for the next turn, 9 woke the receiver, 1 of them because every judge failed" in got
     assert "  - held, spot-check: [" in got and "to coordinator] results are in, a third time" in got
     store.write_json(route.path(), {"tt": {"default": "a", "models": {"a": {}, "b": {}}, "reserved": {"a": "others"}}})
     monkeypatch.setattr(bridge, "call_upstream", lambda body, tt, t, **_: (200, {"choices": [{"message": {"content": f"**No.** {body['model']}"}}]}))
@@ -2483,7 +2487,7 @@ def test_bridge_end_to_end_keeps_the_key_private(monkeypatch):
     assert "upstream-secret" not in json.dumps(env) and env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "128000"
     assert env["ANTHROPIC_BASE_URL"].endswith(str(d["bridge_port"])) and env["ANTHROPIC_AUTH_TOKEN"] == d["bridge_token"]
     # a Claude session compacts at a set size too: left alone it can grow to 1M tokens, re-read on every call
-    for role, window in (("coordinator", "150000"), ("stream", "200000")):
+    for role, window in (("coordinator", "200000"), ("stream", "200000")):
         cfg = route.model_cfg("claude", "opus", role)
         assert engine.env_for("p", "s", "claude", cfg)["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == window
     assert route.model_cfg("codex", None) is None
@@ -3227,8 +3231,43 @@ def test_a_hosted_task_that_outlasts_its_caller_comes_as_a_message(home, monkeyp
     until(lambda: do.taken() == 2)
     until(lambda: came())
     assert "late after 1" in came()[0] and agent("s")["wait"]["note"] == do.NOTE          # the other still runs: its stream still waits
+    assert not agent("s")["inbox"][-1].get("quiet")                                       # no check ran: it wakes at once
     until(lambda: len(came()) == 2)
     assert "late after 5" in came()[1] and agent("s")["wait"] is None and do.taken() == 0
+    for n in (1, 5):
+        do.start("p", "s", f"SLEEP: {n}\nREPLY: checked after {n}", "true", str(home))
+    until(lambda: len(came()) == 4)
+    assert [bool(m.get("after")) for m in agent("s")["inbox"][-2:]] == [True, False]      # its check passed and the other still ran: the last one wakes it for both
+
+
+def test_messages_that_can_wait_ten_minutes_are_read_in_one_turn(home, monkeypatch, capsys):
+    new_project(home)
+    set_stream("s", "running", started=True, turn=None), set_stream("peer", "waiting")
+    monkeypatch.setattr(cli, "WHO", "peer"), monkeypatch.setattr(cli, "ENV_PROJECT", "p")
+    monkeypatch.setattr(screen, "judges", lambda: True)
+    monkeypatch.setattr(screen, "must_act", lambda *a: ({"thanks": False, "stop": True}.get(a[1], "soon"), "judge"))
+    turns = []
+    monkeypatch.setattr(daemon, "start_turn", lambda name, cfg, who, prompt, kind, msgs, *a: turns.append([m["text"] for m in msgs]))
+    look = lambda: daemon.stream_turn("p", store.project("p"), agent("s")) or len(turns)  # noqa: E731
+    cli.main(["stream", "tell", "s", "thanks"]), cli.main(["stream", "tell", "s", "rebase it"])      # judged though it is in a turn
+    assert "within 10 min" in capsys.readouterr().out
+    set_stream("s", "waiting", started=True, inbox=agent("s")["inbox"])
+    assert look() == 0
+    cli.main(["stream", "tell", "s", "rename it"])
+    with store.agent("p", "s") as a:
+        a["inbox"][1]["after"] -= 601
+    assert look() == 1 and turns == [["thanks", "rebase it", "rename it"]]
+    set_stream("s", "waiting", started=True)
+    cli.main(["stream", "tell", "s", "rebase it"]), cli.main(["stream", "tell", "s", "stop"])         # what cannot wait takes the rest with it
+    assert look() == 2 and turns[-1] == ["rebase it", "stop"]
+    set_stream("s", "waiting", started=True)
+    monkeypatch.setattr(cli, "WHO", "coordinator"), monkeypatch.setattr(daemon, "running_turns", lambda n: [{"who": "coordinator", "messages": [{"from": "user"}]}])
+    cli.main(["stream", "tell", "s", "thanks"])
+    assert look() == 3 and "next turn" in capsys.readouterr().out                         # the user's word, passed on: never held
+    monkeypatch.setattr(daemon, "running_turns", lambda n: [])
+    set_stream("s", "idle", started=True)
+    cli.main(["stream", "tell", "s", "thanks"])
+    assert look() == 4                                                                    # nothing else may ever wake an idle one
 
 
 def test_what_a_hosted_task_started_ends_with_it_and_it_ends_with_its_stream(home, monkeypatch, scopes):

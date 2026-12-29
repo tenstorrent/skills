@@ -66,7 +66,7 @@ def hosted(name: str | None, since: float, until: float) -> str:
     """Paid dollars and what ran on hosted models instead, in one window. Hosted tokens at list price are not savings, so none are named."""
     names, inside = [name] if name else store.local(), lambda rows: [r for r in rows if since <= r["ts"] < until]  # noqa: E731
     led = [r for r in inside(budget.ledger()) if name in (None, r.get("project"))]
-    paid, free = sum(r.get("usd") or 0 for r in led), [r for r in led if r.get("engine") == "tt"]
+    paid, turns, free = sum(r.get("usd") or 0 for r in led), sum(r.get("engine") != "tt" and r.get("kind") != "warm" for r in led), [r for r in led if r.get("engine") == "tt"]
     share = lambda k: sum(r.get(k) or 0 for r in free) / (sum(r.get(k) or 0 for r in led) or 1)  # noqa: E731
     did = [r for n in names for r in inside(store.rows(store.pdir(n) / "do.jsonl"))]
     end, back = collections.Counter(r["end"] if r["end"] != "passed" or r["tries"] < 2 else "retried" for r in did if r["ev"] in ("end", "wake")), sum(
@@ -74,7 +74,7 @@ def hosted(name: str | None, since: float, until: float) -> str:
     done, tt = sum(bool(i["done"]) and since <= i["done"] < until for n in names for i in items(n).values()), inside(store.rows(store.home() / "hosted.jsonl"))
     got, moves = [r for r in tt if r.get("status") == 200 and "waited" in r and not r["who"].startswith("bench-")], collections.Counter(r["ev"] for r in tt)
     late = sum(r["backup"] for r in got)
-    return (f"paid {store.usd(paid)} ({store.usd(paid * 86400 / (until - since))} a day), {store.usd(paid / done) if done else '-'} per delivered item ({done}), {back} reopened; hosted "
+    return (f"paid {store.usd(paid)} ({store.usd(paid * 86400 / (until - since))} a day), {store.usd(paid / done) if done else '-'} and {f'{turns / done:.0f}' if done else '-'} paid turns per delivered item ({done}), {back} reopened; hosted "
             f"{share('calls'):.0%} of calls, {share('out'):.0%} of output tokens" + (f"; hosted tasks: {end['passed']} passed, {end['unchecked']} had no check, {end['retried']} passed on the second "
             f"try, {end['failed'] + end['stuck'] + end['no room']} taken over by Opus; by hand on purpose {sum(r['ev'] == 'by-hand' for r in did)}; first readers of a wait: {end['handled']} handled, {end['passed on']} passed on, {end['unread']} failed; agents' messages worked on first: {end['worked']}, {end['work failed']} failed" if did else "")
             + (f"; on this machine {len(got) - late} calls answered by the first model, {late} by a backup, {sum(r['waited'] for r in got):.0f} s waited for them, {moves['paid']} turns given to paid Claude" if tt else ""))
@@ -117,17 +117,15 @@ def full(name: str | None, days: float = 1) -> str:
     out.append(f"- Cold starts (a session resumed more than an hour after its last model call: its cache has run out, so the whole context is written again): {len(cold)} of {len(led)} turns, "
                f"{sum(r.get('cache_write') or 0 for r in cold) / 1e6:.2f}M tokens written to cache in them. Failed turns: {len(failed)}, {store.usd(sum(r.get('usd') or 0 for r in failed))}.")
     if noops:
-        out.append(f"- Kept warm (a no-op after 55 idle minutes reads the context, so the cache lasts; no turn, not in the figures by agent, kind and "
-                   f"model): {len(noops)} no-ops, {store.usd(sum(r['usd'] for r in noops))}, {sum(r['cache_read'] for r in noops) / 1e6:.2f}M tokens read, "
-                   f"{sum(r['cache_write'] for r in noops) / 1e6:.2f}M written; {sum(r['cache_read'] <= r['cache_write'] for r in noops)} missed the cache.")
+        out.append(f"- Kept warm (after 55 idle minutes; in no other figure by agent, kind or model): {len(noops)} no-ops, {store.usd(sum(r['usd'] for r in noops))}, "
+                   f"{sum(r['cache_read'] <= r['cache_write'] for r in noops)} missed the cache.")
     out.append("- Context per model call (each call re-reads it; `context` in models.json sets where a session compacts): "
                + "; ".join(f"{k} {v[3] / v[4] / 1000:.0f}k tokens over {v[4]} calls" for k, v in per[:8] if v[4]))
     its = [(n, it) for n in names for it in items(n).values()]
     delivered = [(n, it) for n, it in its if it["done"] and it["done"] >= since]
     opened = [(n, it) for n, it in its if not it["done"] and not it["dropped"]]
     if delivered:
-        out.append(f"- Delivered: {len(delivered)} items, {store.usd(total / len(delivered))} per item, median "
-                   f"{statistics.median(it['done'] - it['added'] for _n, it in delivered) / 3600:.1f} h from ordered to delivered.")
+        out.append(f"- Delivered: {len(delivered)} items, {store.usd(total / len(delivered))} per item, median {statistics.median(it['done'] - it['added'] for _n, it in delivered) / 3600:.1f} h to deliver.")
         out += [f"  - {it['text'][:110]} ({it['who']}; {it['evidence'][:140]})" for _n, it in delivered[:25]]
     else:
         out.append(f"- Delivered: nothing in this window for {store.usd(total)}. If work was done, it was not recorded " "(ttp2 item done) or not finished.")
@@ -136,13 +134,11 @@ def full(name: str | None, days: float = 1) -> str:
                                     and r["ts"] - (r.get("secs") or 0) <= it["done"] + 5), "not by a stream") for n, it in delivered)   # its last turn begun by then
     spend = {k: sum(r.get("usd") or 0 for r in streams if model(r) == k) for k in {*map(model, streams), *got}}
     if spend:
-        out.append("- Per delivered item, by the model of its stream (its turn that marked it done, else its owner's last; " "their spend / items): "
-                   + "; ".join(f"{k} {store.usd(v)} / {got[k]}" + (f" = {store.usd(v / got[k])} each" if got[k] and v else "")
-                               for k, v in sorted(spend.items(), key=lambda x: -x[1])))
+        out.append("- Per delivered item, by the model of its stream (their spend / items): " + "; ".join(
+            f"{k} {store.usd(v)} / {got[k]}" + (f" = {store.usd(v / got[k])} each" if got[k] and v else "") for k, v in sorted(spend.items(), key=lambda x: -x[1])))
     stale = [(n, it) for n, it in opened if now - it["added"] > 3 * 86400]
     if opened:
-        out.append(f"- Open items: {len(opened)}, of which {len(stale)} older than 3 days"
-                   + (": " + "; ".join(f"{it['text'][:60]} ({store.fmt_age(now - it['added'])})" for _n, it in stale[:6]) if stale else "."))
+        out.append(f"- Open items: {len(opened)}, of which {len(stale)} older than 3 days" + (": " + "; ".join(f"{it['text'][:60]} ({store.fmt_age(now - it['added'])})" for _n, it in stale[:6]) if stale else "."))
     for n in names:
         ops = collections.Counter(r["op"] + "/user" * (r.get("who") == "user") for r in store.rows(store.pdir(n) / "items.jsonl") if r["ts"] >= since)
         if ops["done"] + ops["done/user"]:
@@ -158,8 +154,8 @@ def full(name: str | None, days: float = 1) -> str:
                 out += [f"  - #{r['id']} {r['from']}: {' '.join(r['text'].split())[:200]}" for r in said if r.get("held")][-8:]
         if wj := [r for r in js if r.get("use") == "wait"]:
             said = collections.Counter(r["verdict"] for r in wj)
-            out.append(f"- Judge calls on waits ({n}): {len(wj)}: {said['met']} said it had happened, {said['broken']} that it broke, "
-                       f"{said['wait']} not yet (no model turn), {sum(bool(r.get('failed')) for r in wj)} got no answer, ${sum(r['usd'] for r in wj):.4f}.")
+            out.append(f"- Judge calls on waits ({n}): {len(wj)}: {said['met']} said it had happened, {said['broken']} that it broke, {said['wait']} not yet (no model turn), "
+                       f"{sum(bool(r.get('failed')) for r in wj)} got no answer, ${sum(r['usd'] for r in wj):.4f}.")
         if wk := [r for r in js if r.get("use") == "woken"]:
             back, jd = [r for r in wk if r["again"]], [r for r in wk if r.get("judged")]
             out.append(f"- Wakes by a wait ({n}): {len(wk)} ({store.usd(sum(r['turn_usd'] for r in wk))}), {len(back)} of them changed nothing "

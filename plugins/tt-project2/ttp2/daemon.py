@@ -447,15 +447,16 @@ def open_asks(name: str, who: str | None = None) -> list[dict]:
     return [q for q in store.read_json(asks_path(name), []) or [] if q["status"] == "open" and (who is None or q["who"] == who)]
 
 
-def deliver(name: str, who: str, text: str, sender: str = "ttp2", quiet: bool = False):
-    """A message for one agent: an event for the coordinator, an inbox line for a stream (a quiet one goes with its next wake)."""
+def deliver(name: str, who: str, text: str, sender: str = "ttp2", quiet: bool = False, soon: bool = False):
+    """A message for one agent: an event for the coordinator, an inbox line for a stream (`quiet`: goes with its next wake; `soon`: wakes it in 10 min). True: the user's word passed on, it wakes now."""
     if who == "coordinator":
         return store.event(name, "message", text, sender=sender, wake=not quiet)
     passed = sender == "coordinator" and any(m["who"] == sender and of_user(m.get("messages", [])) for m in running_turns(name))
     with store.agent(name, who) as a:
-        a["inbox"].append({"ts": store.now(), "from": sender, "text": text} | ({"quiet": True} if quiet else {}) | ({"for": "user"} if passed else {}))
+        a["inbox"].append({"ts": store.now(), "from": sender, "text": text} | ({"for": "user"} if passed else {"quiet": True} if quiet else {"after": store.now() + 600} if soon else {}))
         if sender in ("user", "coordinator") and not quiet:
             a.update(not_before=0, fails=0)   # a word from them is a reason to try again now
+    return passed
 
 
 def busy(name: str, who: str) -> str:
@@ -641,7 +642,7 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
 
 
 def stream_turn(name: str, cfg: dict, a: dict) -> None:
-    if not any(not m.get("quiet") for m in a.get("inbox", [])):
+    if not any(not m.get("quiet") and m.get("after", 0) <= store.now() for m in a.get("inbox", [])):
         return keep_warm(name, cfg, a)
     if (store.now() < a.get("not_before", 0) or a["status"] == "stopped"
             or sum(m["who"] != "coordinator" for m in machine_turns()) >= budget.load()["max_parallel"] + 4 * bool(of_user(a["inbox"]))):   # 4 extra

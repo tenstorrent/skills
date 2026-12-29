@@ -163,7 +163,7 @@ def run(name: str, tid: int) -> None:
             a["wait"] = None
     time.sleep(3)
     if not (store.read_json(p) or {}).get("read"):
-        daemon.deliver(name, t["who"], show(t, r))
+        daemon.deliver(name, t["who"], show(t, r), soon=r["end"] == "passed" and bool(running(name, t["who"])))      # the last to end wakes it for all
 
 
 def running(name: str, who: str) -> list:

@@ -149,14 +149,14 @@ def addressed(name: str, text: str) -> tuple[list[str], bool]:
 
 
 def tell(name: str, who: str, text: str, sender: str, wake: bool = False, asleep: tuple = ("waiting",)) -> str:
-    """A word for an agent; what becomes of it. It is judged for a stream that is `asleep`, and starts any other."""
+    """A word for an agent; what becomes of it. It is judged for a stream that is `asleep` and, where there is a judge, one in a turn; it starts any other."""
     s, up = store.read_json(store.agent_path(name, who)) or {}, who == "coordinator"       # `up`: only a stream's report to it is judged
-    awake = not (sender in store.agents(name) and screen.judges()) if up else s.get("status") not in asleep
+    awake = not (sender in store.agents(name) and screen.judges()) if up else s.get("status") not in asleep + ("running",) * screen.judges()
     wake, why = (True, "--wake" if wake else f"it is {s.get('status')}, no wake of its own" * (not up)) if wake or awake else \
-        screen.must_act(name, text, f"its stream {sender}" if up else sender, "coordinator" if up else "stream", [m["text"] for m in s.get("inbox", [])])
+        screen.must_act(name, text, f"its stream {sender}" if up else sender, "coordinator" if up else "stream", [m["text"] for m in s.get("inbox", [])], "", s.get("state_text") or "")
     if wake is not None:
-        daemon.deliver(name, who, text, sender=sender, quiet=not wake)
-    return f"for {who}: " + ("it reads it at its next own wake, not woken for it" if wake is False else "not sent again" if wake is None
+        wake = daemon.deliver(name, who, text, sender=sender, quiet=not wake, soon=wake == "soon") is True or wake
+    return f"for {who}: " + ("it reads it at its next own wake, not woken for it" if wake is False else "not sent again" if wake is None else "it reads it within 10 min, with what else comes by then" if wake == "soon"
                              else daemon.busy(name, who) or "it reads it at the start of its next turn") + f" ({why})"
 
 
@@ -173,14 +173,14 @@ def cmd_note(a):
         text, who = f"(for {who}, which is {st}) {text}", "coordinator"
     s = agents.get(who, {})
     queued = [m["text"] for m in s.get("inbox", [])] + [e["text"] for e in notes(to) if e["to"] == who == "coordinator" and e["id"] > s.get("cursor", 0)]
-    wake, why = (True, "--wake") if a.wake else screen.must_act(to, text, sender, who, queued, asked)
+    wake, why = (True, "--wake") if a.wake else screen.must_act(to, text, sender, who, queued, asked, s.get("state_text") or "")
     if wake is False and s.get("status") == "done":         # it has no next turn to read it in
         text, who = f"(for {who}, which is done) {text}", "coordinator"
     if wake is not None:
         store.event(to, "note", text, sender=sender, to=who, wake=wake, screen=why)
         if who != "coordinator":
-            daemon.deliver(to, who, text, sender=sender, quiet=not wake)
-    print(f"for {to}'s {who}: " + ("woken now" if wake else "goes with its next turn" if wake is not None else "not sent again") + f" ({why})")
+            daemon.deliver(to, who, text, sender=sender, quiet=not wake, soon=wake == "soon")
+    print(f"for {to}'s {who}: " + ("woken within 10 min" if wake == "soon" else "woken now" if wake else "goes with its next turn" if wake is not None else "not sent again") + f" ({why})")
 
 
 def cmd_ask(a):
@@ -190,7 +190,7 @@ def cmd_ask(a):
         if WHO == "coordinator":
             die("not asked: nothing here can hurt people and the user set no gate on it (--gate \"<their words>\"), so decide yourself and act; the user hears the outcome if it needs them")
         daemon.deliver(name, "coordinator", f"{WHO} asks you to decide (the user decides only what could hurt people, or what they gated): "
-                       f"{text}\nIts recommendation: {default}\nDecide and tell it: ttp2 stream tell {WHO} \"...\"", sender=WHO)
+                       f"{text}\nIts recommendation: {default}\nDecide and tell it: ttp2 stream tell {WHO} --wake \"...\"", sender=WHO)
         print("sent to the coordinator to decide; go on with other work, its answer comes as a message")
         return
     text, default = links.for_chat(cfg, text, default, who=f"{name}/{WHO}")
