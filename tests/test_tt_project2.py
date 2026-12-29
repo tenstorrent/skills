@@ -38,6 +38,8 @@ def home(tmp_path, monkeypatch):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(cli, "WHO", "")
     monkeypatch.setattr(cli, "ENV_PROJECT", "")
+    scoped = store.scoped                    # test runs side by side all have a project "p": two turns begun in the same ms are still two units
+    monkeypatch.setattr(store, "scoped", lambda argv, words, *more, **kw: scoped(argv, (*words, os.getpid()), *more, **kw))
     budget._cache.clear()
     daemon._jobs.clear()
     screen.REST["jev"] = 0.0
