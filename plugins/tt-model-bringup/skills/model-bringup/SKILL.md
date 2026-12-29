@@ -22,8 +22,8 @@ default requires a passing real task-accuracy comparison and an explicit contrac
    files directly.
    For a new Codex multigoal run, follow [automatic telemetry setup](references/telemetry-setup.md):
    use an enabled integration or quietly check access to `tenstorrent/ar-dashboard`
-   and automatically install/use its telemetry plugin when accessible. Continue silently
-   when access is unavailable. Respect explicit opt-outs and retain recorded telemetry
+   and automatically install/use its telemetry plugin when accessible. Keep access checks quiet.
+   Report the resulting collection mode to the user before execution. Respect explicit opt-outs and retain recorded telemetry
    on resumes. Select only enabled installations; never search arbitrary cached copies.
 2. Verify `tt-autodebug` is installed **and enabled** in the current host using its plugin inventory.
    This dependency is declared in [dependencies.json](../../dependencies.json). If missing, stop
@@ -65,17 +65,25 @@ default requires a passing real task-accuracy comparison and an explicit contrac
    server logs over the size limit go in gzipped. Record licensing and commercial-use terms for
    every source, weight, checkpoint, and dataset used during bring-up.
 
-## Local progress for every workflow
+## Progress and collection status for every workflow
 
-At the start of **each stage**, including resumes and retries, offer the user a clickable
-**Bring-up progress** link to the absolute `<log-dir>/progress.html` path in your first update.
-Use the same path for the entire run, including when optional telemetry is disabled. Use the
-selected stage order and the runner's stage numbers, even when prompt filenames have gaps.
-Keep the report in the run directory. Never create a separate model-specific template.
+Before the first live stage and whenever execution mode changes, tell the user whether
+telemetry is active locally, off, or unverified. Repeat the status with one clickable
+**Bring-up progress** link at the start of **each stage**, including retries and resumes.
+Use the absolute path printed by the runner. Never infer live collection from installation,
+a dry run, an old report, or a directory named `telemetry`.
 
-- Automated runs print the path at launch and stage entry. The runner manages state and checks.
-  Record available verified numeric measurements with the stage's supplied `--metric` command.
-  The report summarizes evidence. The original check scripts and stage gates remain authoritative.
+- When the launch creates a fresh live `telemetry/run.json` and `telemetry/progress.html`,
+  offer the latter as the primary report. Follow the selected integration's instructions
+  for evidence. Report upload or accounting failures separately from local collection.
+- When telemetry is off or unverified, warn the user before continuing that automatic
+  token and cost tracking is unavailable or unconfirmed. Offer `<log-dir>/progress.html`
+  as the fallback. Use the supplied `--metric` command for verified numbers. A reporting
+  problem never changes a stage gate. Do not create a second model-specific report.
+- If switching from a dry run or automated run to direct execution, explicitly warn
+  **before continuing** that hand-run work has no automatic telemetry, including tokens
+  and cost. Keep previous automated evidence intact. Use a fresh log directory for a
+  new hand-run plan and keep its path stable across stages.
 - For hand-run stages, first use the appropriate launcher's `--dry-run --log-dir LOG_DIR`
   with the selected prompts. Use the same directory and stage number in the following commands.
   Run the first command before offering the link. Replace the example outcome and measurement
@@ -87,7 +95,7 @@ python "$TT_MODEL_BRINGUP_ROOT/scripts/progress.py" --log-dir LOG_DIR --stage 1 
 python "$TT_MODEL_BRINGUP_ROOT/scripts/progress.py" --log-dir LOG_DIR --stage 1 --status complete --check pass --metric PCC=0.999
 ```
 
-Keep `progress-data.js` beside the HTML while running. The page reads it every ten seconds.
+For the fallback, keep `progress-data.js` beside the HTML while running. It is read every ten seconds.
 A dry run and a terminal report do not poll. Reopen the link on live launch or resume.
 The final HTML is self-contained. If reporting fails, tell the user and continue the stage.
 
@@ -234,7 +242,7 @@ recorded thread and appends attempt logs. Do not restart earlier completed stage
 
 [Startup telemetry setup](references/telemetry-setup.md) automatically installs the
 optional `tenstorrent/ar-dashboard` integration for users whose existing credentials
-can read it. Unavailable access is silent and never blocks bringup. Installation and
+can read it. Report missing collection briefly and continue bringup. Installation and
 selection happen during agent setup; the runner itself does not install plugins.
 
 The runner accepts `--telemetry-plugin PATH` or `TT_BRINGUP_TELEMETRY_ROOT` for an

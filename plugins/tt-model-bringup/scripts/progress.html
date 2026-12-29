@@ -49,6 +49,7 @@ footer { font-size: 13px }
   <header>
     <div class="line"><strong>TTNN &nbsp; / &nbsp; MODEL BRING-UP</strong><span id="state"></span></div>
     <h1 id="model"></h1>
+    <p id="telemetry"></p>
     <div class="line"><span id="count"></span><span id="updated"></span></div>
     <progress id="bar" aria-label="Stages completed"></progress>
   </header>
@@ -127,6 +128,7 @@ function showProgress(data) {
   }
   document.title = data.model + " · Bring-up progress";
   byId("model").textContent = data.model;
+  byId("telemetry").textContent = data.telemetry || "Local progress only · No telemetry attached";
   byId("state").textContent = data.status;
   byId("state").classList.toggle("warn", !!warnings || ["interrupted","stopped"].includes(data.status));
   byId("updated").textContent = "Updated " + data.updated;

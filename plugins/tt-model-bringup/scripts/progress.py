@@ -37,6 +37,38 @@ def _read(directory: Path) -> dict:
     return data
 
 
+def telemetry_revision(directory: Path) -> dict:
+    """Capture each file separately so a partial previous run cannot look fresh."""
+    stamps = {}
+    for name in ("run.json", "progress.html"):
+        path = directory / "telemetry" / name
+        try:
+            st = path.stat()
+            if st.st_size and path.is_file():
+                stamps[name] = (st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            pass
+    return stamps
+
+
+def telemetry_report(directory: Path, previous: dict, dry_run: bool, *, stage_start=False) -> Path | None:
+    """Check both files on launch. The HTML stays stable during live stage updates."""
+    current = telemetry_revision(directory)
+    if len(current) != 2 or current["run.json"] == previous.get("run.json"):
+        return None
+    if not stage_start and current["progress.html"] == previous.get("progress.html"):
+        return None
+    root = directory.resolve() / "telemetry"
+    try:
+        state = json.loads((root / "run.json").read_text(encoding="utf-8"))
+        if (isinstance(state, dict) and state.get("run_id")
+                and state.get("status") == ("dry-run" if dry_run else "running")):
+            return root / "progress.html"
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -169,6 +201,8 @@ def main():
         if args.status == "running":
             if args.metric or args.check:
                 parser.error("start the stage before reporting measurements or checks")
+            print("WARNING: Telemetry OFF for hand-run stages. No automatic token or cost accounting.",
+                  file=sys.stderr)
             report.begin(args.stage)
             return
         if report.state["status"] == "dry-run" and args.status != "skipped":

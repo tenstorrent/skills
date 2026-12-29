@@ -1,5 +1,10 @@
 # Automatic telemetry setup for Codex multigoal bringup
 
+Always report the resulting collection status before work begins. When disabled or
+unavailable, say that automatic token and cost accounting is off. Keep access errors
+private. Explicit opt-outs require no further probing. If the agent runs stages by
+hand after a dry run, warn that the preview does not collect those stages.
+
 For a new Codex multigoal run, install and use `tt-bringup-telemetry` from
 `tenstorrent/ar-dashboard` automatically when the current execution host can read
 that repository. This is the model-bringup workflow's optional telemetry default;
@@ -33,7 +38,7 @@ do not silently substitute or upgrade to the current default plugin.
    ```
 
    Exit 0 prints the accessible repository, clone URL and authentication method. Exit 1 with no output
-   means telemetry is unavailable: continue ordinary bringup silently. Missing
+   means telemetry is unavailable. Tell the user collection is off and continue bringup. Missing
    tools, missing credentials, denied access, network failure and timeout are all
    normal reasons to skip. Do not request access, start login, copy credentials,
    explain private-repository errors to public users, or keep retrying. Probe only
@@ -75,8 +80,9 @@ do not silently substitute or upgrade to the current default plugin.
    `TT_BRINGUP_TELEMETRY_ROOT`, and use its `scripts/multigoal` launcher for both the
    dry run and live run. Preserve every model-bringup goal, replacement and check.
    Verify local `telemetry/run.json` and `telemetry/progress.html` in the dry run,
-   then identify this as the optional telemetry report at startup. Offer the main
-   `<log-dir>/progress.html` link at every stage start and resume. Before live launch,
+   and label this as a preview only. Verify fresh artifacts again on live launch.
+   At each stage start and resume offer the verified `telemetry/progress.html`
+   as the primary report, or the runner's local fallback if unavailable. Before live launch,
    save the exact launcher command, plugin root/version, telemetry arguments and
    environment alongside the run's setup notes or launch wrapper. Record disabled
    telemetry explicitly too. On resume, read and reuse that record; do not assume

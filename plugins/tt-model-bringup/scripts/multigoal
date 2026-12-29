@@ -24,7 +24,7 @@ from typing import Any, Callable
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from environment import ROOT, DEPENDENCY_SKILLS, dependency_root, environment
 from telemetry_hooks import load_telemetry
-from progress import Progress
+from progress import Progress, telemetry_report, telemetry_revision
 from check_model_contract import (
     HYBRID_CATEGORIES, ContractError, load_contract, validate_reference_checkout, validate_weight_identity,
 )
@@ -782,8 +782,33 @@ def tracked_goal(function):
     return run
 
 
+def setup_progress(args, log_dir, model, resume):
+    """Offer a single report and distinguish collection from an installed extension."""
+    report = args._telemetry_report
+    if report:
+        status = ("Telemetry preview only. No live collection." if args.dry_run
+                  else "Telemetry ON locally. Upload and cost coverage are separate.")
+    else:
+        if args._telemetry is None:
+            status = "WARNING: Telemetry OFF. No automatic token or cost accounting."
+        else:
+            status = "WARNING: Telemetry report unverified. Token and cost accounting unconfirmed."
+        args._progress = Progress.plan(log_dir, model, args.prompt_files, args.start_index, resume, args.dry_run)
+        args._progress.state["telemetry"] = status
+        report_event(args, "publish", True)
+        if args._progress:
+            report = args._progress.path
+    args._telemetry_status = status
+    print(status, file=sys.stderr, flush=True)
+    if report:
+        print(f"BRING-UP PROGRESS: {report}", file=sys.stderr, flush=True)
+
+
 def report_event(args, method, *values):
     """A report failure must never change a goal, check or recovery outcome."""
+    report = getattr(args, "_telemetry_report", None)
+    if report is not None and method in ("begin", "announce"):
+        print(f"Stage {values[0]} progress: {report}", file=sys.stderr, flush=True)
     progress = getattr(args, "_progress", None)
     if progress is not None:
         try:
@@ -794,17 +819,27 @@ def report_event(args, method, *values):
 
 
 def progress_input(args, input_items):
+    report = getattr(args, "_telemetry_report", None)
+    status = getattr(args, "_telemetry_status", "")
+    if report is not None:
+        input_items.append({"type": "text", "text": (
+            f"In your first update for this stage tell the user: {status} "
+            f"Offer [Bring-up progress]({report.as_uri()})."
+        )})
+        return
     progress = getattr(args, "_progress", None)
     if progress is not None and progress.active is not None:
         command = shlex.join([sys.executable, str(ROOT / "scripts/progress.py"),
                               "--log-dir", str(progress.directory), "--stage", str(progress.active)])
         input_items.append({"type": "text", "text": (
-            "At the start of this stage, offer the user this local progress link in your first update: "
+            f"In your first update tell the user: {status} Offer this local progress link: "
             f"[Bring-up progress]({progress.path.as_uri()}). The runner updates stage state automatically. "
             "When verified scalar metrics are available, add them with "
             f'`{command} --metric "LABEL=VALUE"` (repeat --metric for each measurement). '
             "Use actual labels and numbers only. Reporting failures do not change stage gates."
         )})
+    elif status:
+        input_items.append({"type": "text", "text": f"In your first update tell the user: {status}"})
 
 
 def telemetry_input(args, input_items):
@@ -1247,7 +1282,8 @@ def run_stage(
         print(f"+ missing skill paths: {', '.join(missing_skills)}", file=sys.stderr)
 
     if args.dry_run:
-        output_log.write_text(objective)
+        if args.resume_stage is None:
+            output_log.write_text(objective)
         check_script = find_check_script(prompt_path)
         append_manifest(
             manifest,
@@ -1535,23 +1571,21 @@ def main() -> int:
         if missing:
             raise SystemExit("Missing packaged skills: " + ", ".join(missing))
 
-    args._telemetry = load_telemetry(
-        args.telemetry_plugin, log_dir=log_dir, repo=repo, args=args, env=env,
-        codex_bin=codex_bin, hf_model=replacement_value(replacements, "HF_MODEL"),
-    )
-
-    model = (replacement_value(replacements, "MODEL_NAME") or replacement_value(replacements, "HF_MODEL")
-             or manifest_values.get("hf_model") or model_dir or "Model bring-up")
-    args._progress = None
-    # Previewing a resume must preserve the last real report.
-    if not (args.dry_run and args.resume_stage is not None):
-        args._progress = Progress.plan(log_dir, model, args.prompt_files, args.start_index,
-                                       args.resume_stage, args.dry_run)
-        report_event(args, "publish", True)
-    if args._progress is not None:
-        print(f"BRING-UP PROGRESS: {args._progress.path}", file=sys.stderr, flush=True)
-    elif args.dry_run and args.resume_stage is not None and (log_dir / "progress.html").is_file():
-        print(f"Previous progress: {(log_dir / 'progress.html').resolve()}", file=sys.stderr)
+    args._telemetry = args._telemetry_report = args._progress = None
+    if args.dry_run and args.resume_stage is not None:
+        # A factory may rewrite the live run record. Never launch one for a resume preview.
+        print("Resume preview only. No telemetry collected. Existing reports preserved.", file=sys.stderr)
+    else:
+        before = telemetry_revision(log_dir)
+        args._telemetry = load_telemetry(
+            args.telemetry_plugin, log_dir=log_dir, repo=repo, args=args, env=env,
+            codex_bin=codex_bin, hf_model=replacement_value(replacements, "HF_MODEL"),
+        )
+        if args._telemetry is not None:
+            args._telemetry_report = telemetry_report(log_dir, before, args.dry_run)
+        model = (replacement_value(replacements, "MODEL_NAME") or replacement_value(replacements, "HF_MODEL")
+                 or manifest_values.get("hf_model") or model_dir or "Model bring-up")
+        setup_progress(args, log_dir, model, args.resume_stage)
 
     if args.dry_run:
         client: AppServerClient | None = None
@@ -1604,7 +1638,11 @@ def main() -> int:
                 if args.resume_stage is not None and index < args.resume_stage:
                     continue
                 if telemetry is not None:
+                    before = telemetry_revision(log_dir)
                     telemetry.safe_hook("begin_stage", index)
+                    if args._telemetry_report and not telemetry_report(log_dir, before, False, stage_start=True):
+                        args._telemetry_report = None
+                        setup_progress(args, log_dir, model, index)
                 args._stage_result = ("interrupted", "")
                 code = run_audited_stage(
                     client, args, repo, log_dir, manifest, index, prompt_path, replacements, manifest_values

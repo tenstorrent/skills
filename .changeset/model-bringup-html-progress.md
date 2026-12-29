@@ -2,5 +2,5 @@
 "tt-model-bringup": patch
 ---
 
-Offer a local HTML progress report at each stage start and resume across all bring-up
-workflows. Update stage details in place and save an offline snapshot when execution stops.
+Offer the verified telemetry report at every stage start and resume. Warn about missing
+collection and provide a local HTML fallback with live updates and a final offline snapshot.

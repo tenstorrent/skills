@@ -1,6 +1,7 @@
 """Local progress through the runner, without models, devices or private plugins."""
 import importlib.machinery
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -50,7 +51,8 @@ def test_hand_run(launch, tmp_path):
     assert launch("--dry-run") == 0
     page = tmp_path / "progress.html"
     assert progress._read(tmp_path)["status"] == "dry-run"
-    assert str(page) in update(tmp_path, 1, "--status", "running").stderr
+    notice = update(tmp_path, 1, "--status", "running").stderr
+    assert str(page) in notice and "Telemetry OFF" in notice
     live = page.read_bytes()
     update(tmp_path, 1, "--status", "complete", "--check", "pass", "--metric", "PCC=0.999")
     assert page.read_bytes() == live
@@ -75,6 +77,7 @@ def test_checks_resume_and_stage_links(launch, tmp_path, capsys, monkeypatch):
         items = []
         runner.progress_input(args, items)
         assert page.as_uri() in items[0]["text"]
+        assert "Telemetry OFF" in items[0]["text"]
         assert f"--stage {index}" in items[0]["text"]
         assert progress._read(tmp_path)["stages"][str(index)]["status"] == "running"
         on_thread_started(str(index))
@@ -195,3 +198,84 @@ def test_open_report_updates_in_place_and_stops(tmp_path):
         assert page.inner_text("#state").lower() == "stopped"
         assert len(requests) == count + 1
         browser.close()
+
+
+@pytest.mark.parametrize("mode", ["dry-run", "running"])
+def test_verified_telemetry_is_the_only_report(launch, tmp_path, monkeypatch, capsys, mode):
+    directory = tmp_path / "telemetry"
+    page = directory / "progress.html"
+
+    def create(*args, **kwargs):
+        directory.mkdir()
+        (directory / "run.json").write_text(json.dumps({"run_id": "sample", "status": mode}))
+        page.write_text("<html>Report</html>")
+        extension = MagicMock()
+
+        def hook(method, *values):
+            if method == "begin_stage":
+                (directory / "run.json").write_text(json.dumps({
+                    "run_id": "sample", "status": mode, "stage": values[0],
+                }))
+
+        extension.safe_hook.side_effect = hook
+        return extension
+
+    def goal(client, args, *values, **kwargs):
+        items = []
+        runner.progress_input(args, items)
+        assert page.as_uri() in items[0]["text"]
+        assert "Telemetry ON locally" in items[0]["text"]
+        assert "--metric" not in items[0]["text"]
+        return "complete", "thread", None
+
+    monkeypatch.setattr(runner, "load_telemetry", create)
+    monkeypatch.setattr(runner, "execute_goal", goal)
+    assert (launch("--dry-run") if mode == "dry-run" else launch()) == 0
+    log = capsys.readouterr().err
+    assert ("preview only" if mode == "dry-run" else "Telemetry ON locally") in log
+    assert all(f"Stage {n} progress: {page}" in log for n in (1, 2))
+    assert not (tmp_path / "progress.html").exists()
+    assert not (tmp_path / "progress-data.js").exists()
+
+
+@pytest.mark.parametrize("mode", ["missing", "stale", "broken", "preview"])
+def test_telemetry_unavailable_or_unverified(launch, tmp_path, monkeypatch, capsys, mode):
+    directory = tmp_path / "telemetry"
+    directory.mkdir()
+    page = directory / "progress.html"
+    page.write_text("<html>Old report</html>")
+    state = directory / "run.json"
+    state.write_text(json.dumps({"run_id": "older", "status": "running"}))
+
+    def create(*args, **kwargs):
+        if mode == "missing":
+            return None
+        if mode != "stale":
+            page.write_text("<html>Changed</html>")
+            state.write_text("{" if mode == "broken" else json.dumps({"run_id": "new", "status": "dry-run"}))
+        return MagicMock()
+
+    monkeypatch.setattr(runner, "load_telemetry", create)
+    monkeypatch.setattr(runner, "execute_goal", MagicMock(return_value=("complete", "thread", None)))
+    assert launch() == 0
+    log = capsys.readouterr().err
+    assert ("Telemetry OFF" if mode == "missing" else "Telemetry report unverified") in log
+    assert str(page) not in log and str(tmp_path / "progress.html") in log
+    assert "WARNING:" in progress._read(tmp_path)["telemetry"]
+
+
+def test_stalled_telemetry_downgrades_at_stage_start(launch, tmp_path, monkeypatch, capsys):
+    def create(*args, **kwargs):
+        directory = tmp_path / "telemetry"
+        directory.mkdir()
+        (directory / "run.json").write_text(json.dumps({"run_id": "sample", "status": "running"}))
+        (directory / "progress.html").write_text("<html>Startup</html>")
+        return MagicMock()  # No new run record at stage entry.
+
+    monkeypatch.setattr(runner, "load_telemetry", create)
+    monkeypatch.setattr(runner, "execute_goal", MagicMock(return_value=("complete", "thread", None)))
+    assert launch() == 0
+    log = capsys.readouterr().err
+    assert "Telemetry report unverified" in log
+    assert f"Stage 1 progress: {tmp_path / 'progress.html'}" in log
+    assert progress._read(tmp_path)["status"] == "complete"
