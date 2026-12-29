@@ -3346,6 +3346,18 @@ def test_a_hosted_agent_is_refused_what_cannot_be_undone(cmd, no):
     assert bool(legwork("Bash", {"command": cmd}, TTP2_HOSTED="1")) == no and legwork("Bash", {"command": cmd}) == ""
 
 
+@pytest.mark.parametrize("who", ["work", "settle"])
+def test_a_first_hand_only_looks_on_other_machines_and_in_the_check_of_a_wait(who):
+    """The daemon runs the check of a wait itself, without the limits of a hosted agent (review of 12-29)."""
+    for c in ("git push origin x", "gh pr comment 5 --body hi", "tt-smi -r 0", "ttp2 say p hi", "curl -d hi https://h.x/x", "pytest -q"):
+        assert "you only look" in legwork("Bash", {"command": f'cd /x && ttp2 wait --cmd "{c}" --when y'}, TTP2_HOSTED=who), c
+    for c in ("ssh box 'nohup ./run.sh &'", "ssh box sbatch j.sh", "sbatch j.sh", "scp a box:b"):
+        assert "you only look" in legwork("Bash", {"command": c}, TTP2_HOSTED=who), c
+    for c in ("ttp2 wait --cmd 'tail -n 3 r.log' --when DONE", "ttp2 wait --minutes 5 --note x", "ssh box 'tail -n 3 r.log'", "python3 sum.py > out.txt", "pytest -q tests"):
+        assert legwork("Bash", {"command": c}, TTP2_HOSTED=who) == "", c
+    assert legwork("Edit", {"file_path": "/x"}, TTP2_HOSTED=who) == "" == legwork("Bash", {"command": "ssh box ./run.sh"}, TTP2_HOSTED="7")
+
+
 # ---------------------------------------------------------------- the hosted first reader of a wait (user 12-28, #165)
 
 LOOKS = ("tail -n 3 run.log; kill -0 12 2>/dev/null || echo gone", "grep -E 'a|b (c)' x | sort -rn | head", 'cd "$HOME" && ls -la', "for i in 1 2; do kill -0 5 || break; sleep 5; done",
@@ -3374,6 +3386,11 @@ def test_the_first_reader_of_a_wake_only_looks(home):
     assert legwork("Bash", {"command": LOOKS[0]}, **wake) == "" == legwork("Read", {"file_path": "/x"}, **wake) == legwork("Bash", {"command": "rm x"}, TTP2_HOSTED="7")
 
 
+def msg_ts(odd=False):
+    """A message time whose millisecond is even ("wake" reader) or odd ("settle")."""
+    return (int(store.now() * 1000) // 2 * 2 + odd + 0.5) / 1000
+
+
 def waited(home, reply, **more):
     """Stream s waits; the wait ends and its daemon runs until the next turn is over. Returns that turn's row and the stream."""
     hosted_project(home)
@@ -3383,10 +3400,10 @@ def waited(home, reply, **more):
     return wake(**more)
 
 
-def wake(text="Wait passed: the job", sender="ttp2", **more):
+def wake(text="Wait passed: the job", sender="ttp2", ts=None, **more):
     with store.agent("p", "s") as a:
         a.update(wait=None, **more)
-        a["inbox"] = [*a["inbox"], {"ts": store.now(), "from": sender, "text": text}]
+        a["inbox"] = [*a["inbox"], {"ts": msg_ts() if ts is None else ts, "from": sender, "text": text}]
     n, cfg = agent("s")["turns"], store.project("p")
     spin(lambda: agent("s")["turn"])
     for _ in range(200):                                # its end alone, not yet the turn that follows
@@ -3433,8 +3450,104 @@ def test_what_the_reader_passes_on_goes_to_the_streams_own_model_with_what_it_fo
 def test_a_wake_is_not_done_when_the_reader_passed_it_after_all_or_the_wait_broke(home, text, reply):
     a = {"name": "s", "role": "stream", "status": "running", "wait": {"note": "n"}, "inbox": []}
     new_project(home)
-    daemon.after_read("p", store.project("p"), a, {"ok": True, "result": reply, "usd": 0, "error": ""}, {"model": "m", "engine": "tt", "started": store.now(), "messages": [{"from": "ttp2", "text": text}]})
+    daemon.after_read("p", store.project("p"), a, {"ok": True, "result": reply, "usd": 0, "error": ""},
+                      {"id": "1-s", "model": "m", "engine": "tt", "started": store.now(), "reader": "wake", "messages": [{"from": "ttp2", "text": text}]})
     assert a["wait"] is None and a["status"] == "idle" and not a["inbox"][0].get("quiet") and "leaves this to you" in a["inbox"][1]["text"]
+
+
+def after_reader(home, reader="settle", ok=True, result="STATE: waiting - the job\nNOT SEEN: nothing\nDUE NOW: nothing", text="Wait passed: x"):
+    a = {"name": "s", "role": "stream", "status": "running", "wait": {"note": "n"}, "inbox": []}
+    new_project(home)
+    daemon.after_read("p", store.project("p"), a, {"ok": ok, "result": result, "usd": 0, "error": "" if ok else "boom"},
+                      {"id": "1-s", "model": "m", "engine": "tt", "started": store.now(), "reader": reader, "messages": [{"from": "ttp2", "text": text}]})
+    return a
+
+
+def test_reader_picks_settle_by_an_odd_time_and_wake_by_an_even_one_and_work_for_an_agents_message(home):
+    hosted_project(home)
+    cfg, wait = store.project("p"), {"ts": msg_ts(), "from": "ttp2", "text": "Wait passed: x"}
+    a = {"role": "stream", "engine": "claude", "model": "sonnet", "started": True, "ctx": 50_000}
+    for odd, reader, limit in ((True, "settle", 600), (False, "wake", 300)):
+        inbox = a | {"inbox": [wait | {"ts": msg_ts(odd)}]}
+        got = do.reader(cfg, inbox)
+        assert got == do.reader(cfg, inbox) and (got["reader"], got["timeout"]) == (reader, limit)
+    told = wait | {"from": "coordinator", "job": ["1-tt"]}
+    for parity in (False, True):
+        assert do.reader(cfg, a | {"inbox": [told | {"ts": msg_ts(parity)}, wait]})["reader"] == "work"
+        assert do.reader(cfg, a | {"inbox": [wait, told | {"ts": msg_ts(parity)}]})["reader"] == "work"
+
+
+def test_a_settle_reader_gets_work_md_edit_and_write_and_runs_as_settle(home, monkeypatch):
+    monkeypatch.setattr(do, "WAKE", home / "wake.md")
+    (home / "wake.md").write_text("ONLY LOOKS\n")
+    (home / "work.md").write_text("FIRST HAND\n" + f"RUN: echo $TTP2_HOSTED > {home}/kind\n" + SET)
+    row, a = waited(home, "Still at 40%.\nNOT SEEN: nothing\nDUE NOW: nothing\nSTATE: waiting - the job, at 40%", ts=msg_ts(True))
+    copy = json.loads((store.home() / "fake-sessions" / a["session"]).with_suffix(".unsaved").read_text().splitlines()[-1])
+    assert copy["prompt"].startswith("FIRST HAND") and "ONLY LOOKS" not in copy["prompt"] and "Wait passed: the job" in copy["prompt"]
+    assert "--tools=Bash,Read,Grep,Glob,Edit,Write" in copy["argv"] and "legwork.py" in " ".join(copy["argv"])
+    assert (home / "kind").read_text() == "settle\n" and a["wait"]["note"] == "the job goes on" and row["engine"] == "tt"
+    do_row = store.rows(store.pdir("p") / "do.jsonl")[-1]
+    assert (do_row["reader"], do_row["end"]) == ("settle", "handled") and do_row["turn"]
+
+
+@pytest.mark.parametrize("reply,end", [
+    ("STATE: waiting - the job\nNOT SEEN: nothing\nDUE NOW: nothing", "handled"),
+    ("STATE: waiting - the job\nNOT SEEN: nothing\nDUE NOW: tell the coordinator", "passed on"),
+    ("STATE: waiting - the job\nNOT SEEN: the box\nDUE NOW: nothing", "passed on"),
+    ("STATE: waiting - the job", "passed on"),
+    ("NOT SEEN: nothing\nDUE NOW: nothing\nDUE NOW: post it\nSTATE: waiting - the job", "passed on"),
+    ("**NOT SEEN:** nothing.\n**DUE NOW:** Nothing\nSTATE: waiting - the job", "handled"),
+    ("STATE: waiting - the job\nNOT SEEN: nothing\nDUE NOW: nothing, but post it", "passed on"),
+])
+def test_a_settle_reader_is_handled_only_on_due_now_nothing(home, reply, end):
+    a = after_reader(home, "settle", result=reply)
+    assert bool(a["inbox"][0].get("quiet")) is (end == "handled") and a["status"] == ("waiting" if end == "handled" else "idle") and bool(a["wait"]) is (end == "handled")
+    assert ("did what your plan spells out" if end == "handled" else "did legwork on this first") in a["inbox"][1]["text"]
+    row = store.rows(store.pdir("p") / "do.jsonl")[-1]
+    assert (row["end"], row["reader"], row["turn"]) == (end, "settle", "1-s")
+
+
+def test_a_wake_reader_without_a_due_now_line_still_handles_the_wait(home):
+    a = after_reader(home, "wake", result="STATE: waiting - the job")
+    assert a["status"] == "waiting" and a["wait"]["note"] == "n" and a["inbox"][0]["quiet"]
+    assert "read this wake for you and waits on" in a["inbox"][1]["text"]
+
+
+def test_a_failed_settle_reader_is_unread_and_tells_the_own_model_to_check_git_status(home):
+    a = after_reader(home, ok=False, result="")
+    assert a["status"] == "idle" and a["wait"] is None and not a["inbox"][0].get("quiet")
+    assert "failed: boom" in a["inbox"][1]["text"] and "check git status" in a["inbox"][1]["text"]
+    assert store.rows(store.pdir("p") / "do.jsonl")[-1]["end"] == "unread"
+
+
+def test_a_settle_reader_stopped_by_hand_still_warns_it_may_have_changed_files(home):
+    hosted_project(home)
+    d, tid = daemon.turn_dir("p"), "9-s"
+    meta = {"id": tid, "who": "s", "role": "stream", "kind": "work", "pid": 0, "started": store.now(), "status": "running",
+            "engine": "tt", "model": "m", "effort": "", "messages": [{"from": "ttp2", "text": "Wait passed: x"}], "job": [],
+            "timeout": 600, "cold": False, "first": False, "session": "", "reader": "settle"}
+    store.write_json(d / f"{tid}.json", meta)
+    (d / f"{tid}.stop").touch()
+    with store.agent("p", "s") as a:
+        a.update(status="running", turn=tid, started=True, wait={"note": "n"})
+    daemon.finish("p", store.project("p"), meta, 143, "")
+    a = agent("s")
+    assert a["status"] == "idle" and a["wait"] is None and not a["inbox"][0].get("quiet")
+    assert "stopped by `ttp2 stream stop`" in a["inbox"][1]["text"] and "may have changed files" in a["inbox"][1]["text"]
+    assert store.rows(store.pdir("p") / "do.jsonl")[-1]["end"] == "unread"
+
+
+def test_only_a_settle_reader_may_run_ttp2_wait(home, monkeypatch):
+    hosted_project(home)
+    monkeypatch.setenv("TTP2_HOSTED", "settle")
+    r = run_cli("wait", "--minutes", "5", "--note", "x", who="s")
+    assert r.returncode == 0 and agent("s")["wait"]["note"] == "x", r.stderr
+    for argv in (["say", "p", "hi"], ["do", "x"], ["stream", "ls"]):
+        r = run_cli(*argv, who="s")
+        assert r.returncode and "not for a hosted helper" in r.stderr, argv
+    monkeypatch.setenv("TTP2_HOSTED", "work")
+    r = run_cli("wait", "--minutes", "5", "--note", "x", who="s")
+    assert r.returncode and "not for a hosted helper" in r.stderr
 
 
 @pytest.mark.parametrize("fails", [False, True])

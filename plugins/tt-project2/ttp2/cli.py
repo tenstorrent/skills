@@ -660,7 +660,7 @@ def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not WHO and daemon.inside_turn():
         die("this runs inside an agent's turn but without its identity (TTP2_WHO was removed). Refused: the user's commands are the user's.")
-    if (os.environ.get("TTP2_HOSTED") or "wake") != "wake" and argv[:1] != ["lock"] and argv[:2] != ["hold", "ls"]:
+    if (os.environ.get("TTP2_HOSTED") or "wake") != "wake" and argv[:1] != ["lock"] and argv[:2] != ["hold", "ls"] and [os.environ["TTP2_HOSTED"], *argv[:1]] != ["settle", "wait"]:
         die("not for a hosted helper: put it in your last message, the owner does it")
     forward_if_remote(argv)
     p = argparse.ArgumentParser(prog="ttp2", description=__doc__.split("\n")[0])

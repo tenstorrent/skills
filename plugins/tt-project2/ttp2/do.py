@@ -31,13 +31,13 @@ def metered(cfg: dict, a: dict) -> bool:
 
 
 def reader(cfg: dict, a: dict) -> dict | None:
-    """The hosted model that takes this wake first, on a copy of the session that is never saved; None: the stream's own model does. It reads a wait's end ("wake": it only looks,
-    and may wait on), or does the legwork on other agents' messages ("work"), in jobs whose lot is "tt" (store.mark). Then, after five wakes it handled in a row, and
-    when that one's cache would run out meanwhile, the own model is next."""
+    """The hosted model that takes this wake first, on a copy of the session that is never saved; None: the stream's own model does. A wait's end it only reads ("wake") or, by lot, half
+    of them, also does the steps the plan spells out ("settle"), and may wait on; on other agents' messages it does the legwork ("work"). Only in jobs whose lot is "tt" (store.mark).
+    After five wakes it handled in a row, and when that one's cache would run out meanwhile, the own model is next."""
     said, age = [m for m in a["inbox"] if m.get("reader")], store.now() - a.get("warm", 0)
     rest = [m for m in a["inbox"] if m["from"] != "ttp2" or not (m.get("quiet") or m["text"].startswith("Wait "))]
-    reads, limit = ("work", 600) if rest else ("wake", 300)
-    if (a["engine"] != "claude" or not a.get("started") or a.get("moved_kept") or not cfg.get("hosted", True) or len(said) >= 5 or 3600 - limit < age < 3600
+    reads, limit = ("work", 600) if rest else ("settle", 600) if a["inbox"] and int(a["inbox"][-1]["ts"] * 1000) % 2 else ("wake", 300)
+    if (a["engine"] != "claude" or not a.get("started") or a.get("moved_kept") or not cfg.get("hosted", True) or len(said) >= 5 or 3000 < age < 3600
             or rest and all(m.get("quiet") for m in rest) or store.side(store.woke_by(a["inbox"])) == "opus" or not all(m["from"] in store.agents(cfg["name"]) and "for" not in m for m in rest)):
         return None
     spec, size = route.pick("mechanical")[0], a.get("ctx", 0) * 1.45 + 20_000           # hosted tokenizers count up to 1.4 times Claude's
