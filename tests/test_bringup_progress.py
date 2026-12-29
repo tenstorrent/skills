@@ -1,0 +1,181 @@
+"""Local progress through the runner, without models, devices or private plugins."""
+import importlib.machinery
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+from unittest.mock import MagicMock
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "plugins/tt-model-bringup/scripts"
+loader = importlib.machinery.SourceFileLoader("progress_runner", str(SCRIPTS / "multigoal"))
+runner = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+sys.modules[loader.name] = runner
+loader.exec_module(runner)
+progress = sys.modules[runner.Progress.__module__]
+
+
+@pytest.fixture
+def launch(tmp_path, monkeypatch):
+    prompts = [tmp_path / "03-functional-model.txt", tmp_path / "05-task-eval.txt"]
+    for prompt in prompts:
+        prompt.write_text("/goal Exercise this stage.")
+    monkeypatch.setenv("TT_AUTODEBUG_ROOT", str(ROOT / "plugins/tt-autodebug"))
+    monkeypatch.delenv("TT_BRINGUP_TELEMETRY_ROOT", raising=False)
+    monkeypatch.setattr(runner, "AppServerClient", MagicMock())
+    monkeypatch.setattr(runner, "verify_enabled_installations", lambda *_: None)
+
+    def run(*extra):
+        monkeypatch.setattr(sys, "argv", [
+            "multigoal", *map(str, prompts), "--repo", str(tmp_path), "--log-dir", str(tmp_path),
+            "--codex-bin", sys.executable, "--replace", "HF_MODEL=example/model",
+            "--replace", "MODEL_DIR=models/example", "--check-retries", "0", *extra,
+        ])
+        return runner.main()
+
+    return run
+
+
+def update(directory, stage, *options):
+    return subprocess.run([
+        sys.executable, str(SCRIPTS / "progress.py"), "--log-dir", str(directory),
+        "--stage", str(stage), *options,
+    ], check=True, capture_output=True, text=True)
+
+
+def test_hand_run(launch, tmp_path):
+    assert launch("--dry-run") == 0
+    page = tmp_path / "progress.html"
+    assert progress._read(tmp_path)["status"] == "dry-run"
+    assert str(page) in update(tmp_path, 1, "--status", "running").stderr
+    live = page.read_bytes()
+    update(tmp_path, 1, "--status", "complete", "--check", "pass", "--metric", "PCC=0.999")
+    assert page.read_bytes() == live
+    assert str(page) in update(tmp_path, 2, "--status", "running").stderr
+    update(tmp_path, 2, "--status", "blocked")
+    assert progress._read(tmp_path)["status"] == "stopped"
+    update(tmp_path, 2, "--status", "running")
+    update(tmp_path, 2, "--status", "complete", "--metric", "bbox AP=0.35")
+    assert progress._read(tmp_path)["status"] == "complete"
+    assert '"bbox AP": 0.35' in page.read_text()
+    assert '"PCC": 0.999' in page.read_text()
+
+
+def test_checks_resume_and_stage_links(launch, tmp_path, capsys, monkeypatch):
+    page = tmp_path / "progress.html"
+    (tmp_path / "05-task-eval.check.sh").write_text("exit 2")
+    check = MagicMock(return_value=runner.CHECK_CRITICAL)
+    monkeypatch.setattr(runner, "run_check_script", check)
+
+    def goal(client, args, repo, objective, output_log, on_thread_started):
+        index = args._progress.active
+        items = []
+        runner.progress_input(args, items)
+        assert page.as_uri() in items[0]["text"]
+        assert f"--stage {index}" in items[0]["text"]
+        assert progress._read(tmp_path)["stages"][str(index)]["status"] == "running"
+        on_thread_started(str(index))
+        update(tmp_path, index, "--metric", "PCC=0.99")
+        return "complete", str(index), None
+
+    monkeypatch.setattr(runner, "execute_goal", goal)
+    assert launch() == 6
+    data = progress._read(tmp_path)
+    assert data["status"] == "stopped"
+    assert data["stages"]["2"]["check"] == "critical-fail"
+    assert data["stages"]["2"]["metrics"] == {"PCC": 0.99}
+    log = capsys.readouterr().err
+    for n in (1, 2):
+        assert f"Stage {n} progress: {page}" in log
+    assert launch("--resume-stage", "2", "--dry-run") == 0
+    assert progress._read(tmp_path) == data
+
+    def resume(*args):
+        state = progress._read(tmp_path)["stages"]
+        assert state["1"] == data["stages"]["1"]
+        assert state["2"]["status"] == "resuming"
+        assert state["2"]["metrics"] == {}
+        return "complete", None
+
+    monkeypatch.setattr(runner, "execute_resumed_goal", resume)
+    check.return_value = runner.CHECK_PASS
+    assert launch("--resume-stage", "2") == 0
+    assert f"Stage 2 progress: {page}" in capsys.readouterr().err
+    assert progress._read(tmp_path)["status"] == "complete"
+    assert progress._read(tmp_path)["stages"]["2"]["check"] == "pass"
+
+
+def test_interruption(launch, tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "execute_goal", MagicMock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        launch()
+    data = progress._read(tmp_path)
+    assert data["status"] == data["stages"]["1"]["status"] == "interrupted"
+    assert data["stages"]["2"]["status"] == "pending"
+
+
+@pytest.mark.parametrize("workflow", ["text", "cv", "hybrid"])
+def test_selected_plan_and_safe_snapshot(tmp_path, workflow):
+    prompts = sorted((SCRIPTS.parent / "prompts" / f"model_bringup_{workflow}").glob("*.txt"))
+    assert prompts
+    report = progress.Progress.plan(tmp_path, "</script><img>", prompts, 3)
+    report.publish()
+    assert report.state["stages"]["3"]["name"] == prompts[0].stem
+    assert len(report.state["stages"]) == len(prompts)
+    html = report.path.read_text()
+    assert "data-server-no-reload" in html
+    assert "location.reload" not in html and 'http-equiv="refresh"' not in html
+    assert "</script><img>" not in html
+
+
+def test_report_failure_does_not_stop_goals(launch, monkeypatch, capsys):
+    monkeypatch.setattr(progress, "_replace", MagicMock(side_effect=OSError("read only")))
+    goal = MagicMock(return_value=("complete", "thread", None))
+    monkeypatch.setattr(runner, "execute_goal", goal)
+    assert launch() == 0
+    assert goal.call_count == 2
+    assert "Progress report unavailable" in capsys.readouterr().err
+
+
+def test_open_report_updates_in_place_and_stops(tmp_path):
+    browser_api = pytest.importorskip("playwright.sync_api")
+    prompts = [Path(f"stage-{n}.txt") for n in range(12)]
+    report = progress.Progress.plan(tmp_path, "Sample", prompts, 1)
+    report.begin(1)
+    with browser_api.sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch()
+        except browser_api.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("No Chromium installation")
+            raise
+        page = browser.new_page(viewport={"width": 830, "height": 440})
+        requests, navigations = [], []
+        page.on("request", lambda req: requests.append(req.url))
+        page.on("framenavigated", lambda frame: navigations.append(frame.url))
+        page.clock.install()
+        page.goto(report.path.as_uri())
+        page.select_option("select", "open")
+        page.click("#stage-1 summary")
+        page.evaluate("window.scrollTo(0, 110)")
+        report.checking(1, "checking")
+        page.clock.fast_forward(10001)
+        page.wait_for_selector('#stage-1[data-status="checking"]', timeout=3000)
+        assert page.evaluate("window.scrollY") == 110
+        assert page.locator("#stage-1").get_attribute("open") is not None
+        assert page.locator("select").input_value() == "open"
+        report.end(1, "blocked", "not-run")
+        report.finish("stopped")
+        page.clock.fast_forward(10001)
+        page.wait_for_selector("#state:text('stopped')", timeout=3000)
+        count = len(requests)
+        page.clock.fast_forward(60000)
+        assert len(requests) == count and len(navigations) == 1
+        (tmp_path / progress.DATA).unlink()
+        page.goto(report.path.as_uri())
+        assert page.inner_text("#state").lower() == "stopped"
+        assert len(requests) == count + 1
+        browser.close()

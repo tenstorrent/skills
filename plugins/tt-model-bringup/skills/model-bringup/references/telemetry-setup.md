@@ -75,7 +75,8 @@ do not silently substitute or upgrade to the current default plugin.
    `TT_BRINGUP_TELEMETRY_ROOT`, and use its `scripts/multigoal` launcher for both the
    dry run and live run. Preserve every model-bringup goal, replacement and check.
    Verify local `telemetry/run.json` and `telemetry/progress.html` in the dry run,
-   then report the live report path prominently at startup. Before live launch,
+   then identify this as the optional telemetry report at startup. Offer the main
+   `<log-dir>/progress.html` link at every stage start and resume. Before live launch,
    save the exact launcher command, plugin root/version, telemetry arguments and
    environment alongside the run's setup notes or launch wrapper. Record disabled
    telemetry explicitly too. On resume, read and reuse that record; do not assume

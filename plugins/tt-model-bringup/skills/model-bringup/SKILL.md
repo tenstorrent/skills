@@ -65,6 +65,32 @@ default requires a passing real task-accuracy comparison and an explicit contrac
    server logs over the size limit go in gzipped. Record licensing and commercial-use terms for
    every source, weight, checkpoint, and dataset used during bring-up.
 
+## Local progress for every workflow
+
+At the start of **each stage**, including resumes and retries, offer the user a clickable
+**Bring-up progress** link to the absolute `<log-dir>/progress.html` path in your first update.
+Use the same path for the entire run, including when optional telemetry is disabled. Use the
+selected stage order and the runner's stage numbers, even when prompt filenames have gaps.
+Keep the report in the run directory. Never create a separate model-specific template.
+
+- Automated runs print the path at launch and stage entry. The runner manages state and checks.
+  Record available verified numeric measurements with the stage's supplied `--metric` command.
+  The report summarizes evidence. The original check scripts and stage gates remain authoritative.
+- For hand-run stages, first use the appropriate launcher's `--dry-run --log-dir LOG_DIR`
+  with the selected prompts. Use the same directory and stage number in the following commands.
+  Run the first command before offering the link. Replace the example outcome and measurement
+  with observed results, omitting unavailable fields. Report `blocked`, `failed` or `interrupted`
+  if execution stops and `skipped` for explicitly omitted work in the plan.
+
+```bash
+python "$TT_MODEL_BRINGUP_ROOT/scripts/progress.py" --log-dir LOG_DIR --stage 1 --status running
+python "$TT_MODEL_BRINGUP_ROOT/scripts/progress.py" --log-dir LOG_DIR --stage 1 --status complete --check pass --metric PCC=0.999
+```
+
+Keep `progress-data.js` beside the HTML while running. The page reads it every ten seconds.
+A dry run and a terminal report do not poll. Reopen the link on live launch or resume.
+The final HTML is self-contained. If reporting fails, tell the user and continue the stage.
+
 ## Model-local component reuse
 
 Treat other model packages as read-only sources. When reusing a component from another

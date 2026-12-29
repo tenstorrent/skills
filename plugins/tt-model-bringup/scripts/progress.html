@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model bring-up progress</title>
+<style>
+* { box-sizing: border-box }
+body { background: #f1f6f6; color: #16333c; font: 15px/1.5 system-ui,sans-serif; margin: 0 }
+main { width: min(1120px,94%); margin: 4vh auto }
+header, section { padding: 24px; border-radius: 16px; margin-bottom: 16px }
+header { background: #10363e; color: white }
+h1 { margin: 6px 0 16px; font-size: clamp(24px,4vw,42px); overflow-wrap: anywhere }
+h2 { font-size: 20px; margin: 0 }
+.line { display: flex; align-items: center; gap: 12px; justify-content: space-between; flex-wrap: wrap }
+#state { color: #c9f572; font-weight: 700; text-transform: uppercase; letter-spacing: .08em }
+progress { display: block; width: 100%; height: 14px; margin-top: 14px; accent-color: #b9eb79 }
+section { background: white; border: 1px solid #d7e4e4 }
+select, button { font: inherit; padding: 5px 10px; border: 1px solid #bccfd2; border-radius: 6px; background: white; color: inherit }
+details { padding: 14px 0; border-top: 1px solid #dce6e6 }
+details:first-child { margin-top: 16px }
+summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere }
+summary span { display: inline-block; width: min(32%, 170px); font-weight: 500 }
+summary small { display: inline-block; margin-left: 14px; color: #546a75 }
+[data-status="complete"] summary span { color: #006a4c }
+[data-status="pending"] summary span, footer, .info { color: #506872 }
+[data-status="running"] summary span, [data-status="checking"] summary span { color: #005ca8 }
+.warn, #state.warn, summary small.warn { color: #a63116 }
+#state.warn { color: #ffbc9a }
+.info { font-size: 14px; margin: 8px 0 0 18px; white-space: pre-line; overflow-wrap: anywhere }
+footer { font-size: 13px }
+@media(max-width: 600px) {
+  header, section { padding: 16px }
+  summary span { width: auto; margin-right: 12px }
+  summary small { display: block; margin-left: 18px }
+}
+@media print {
+  select, button { display: none }
+  header { color: inherit; background: white }
+  #state, #state.warn { color: inherit }
+  details { break-inside: avoid }
+}
+</style>
+</head>
+<body data-server-no-reload>
+<main>
+  <header>
+    <div class="line"><strong>TTNN &nbsp; / &nbsp; MODEL BRING-UP</strong><span id="state"></span></div>
+    <h1 id="model"></h1>
+    <div class="line"><span id="count"></span><span id="updated"></span></div>
+    <progress id="bar" aria-label="Stages completed"></progress>
+  </header>
+  <section>
+    <div class="line">
+      <h2>Stage progress</h2>
+      <select id="filter" aria-label="Filter stages">
+        <option value="all">All stages</option>
+        <option value="open">Unfinished</option>
+        <option value="done">Completed</option>
+        <option value="issues">Needs attention</option>
+      </select>
+    </div>
+    <div id="stages"></div>
+    <p id="empty" hidden>No matching stages.</p>
+  </section>
+  <footer class="line"><span id="note" role="status"></span><button onclick="window.print()">Print / PDF</button></footer>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const initial = __PROGRESS_DATA__;
+let last;
+function filterRows() {
+  const mode = byId("filter").value;
+  let visible = 0;
+  for (const row of byId("stages").children) {
+    row.hidden = mode !== "all" && !row.classList.contains(mode);
+    if (!row.hidden) visible++;
+  }
+  byId("empty").hidden = visible !== 0;
+}
+byId("filter").addEventListener("change", filterRows);
+
+function showProgress(data) {
+  if (data.run !== initial.run) {
+    last.status = "replaced";
+    byId("note").textContent = "A new run is available · Reopen this report";
+    return;
+  }
+  if (JSON.stringify(data) === JSON.stringify(last)) return;
+  const stages = Object.entries(data.stages);
+  let completed = 0, skipped = 0, warnings = 0;
+  for (const [number, stage] of stages) {
+    const done = stage.status === "complete", skip = stage.status === "skipped";
+    const issue = /fail|error/i.test(stage.check) ||
+        !["pending","prior","running","resuming","checking","remediating","complete","skipped"].includes(stage.status);
+    if (done) completed++;
+    if (skip) skipped++;
+    if (issue) warnings++;
+    if (last && JSON.stringify(stage) === JSON.stringify(last.stages[number])) continue;
+    const id = "stage-" + number;
+    let row = byId(id);
+    if (!row) {
+      row = document.createElement("details");
+      row.id = id;
+      row.innerHTML = '<summary><span></span><b></b><small></small></summary><div class="info"></div>';
+      byId("stages").append(row);
+    }
+    row.className = (done ? "done" : skip ? "skipped" : "open") + (issue ? " issues" : "");
+    row.dataset.status = stage.status;
+    const state = row.querySelector("span");
+    state.textContent = stage.status;
+    state.className = issue ? "warn" : "";
+    row.querySelector("b").textContent = number + " · " + stage.name.replace(/^\d+-/, "").replaceAll("-", " ");
+    const check = row.querySelector("small");
+    check.textContent = stage.check ? "Check · " + stage.check : "";
+    check.className = issue ? "warn" : "";
+    const info = [stage.name];
+    if (stage.started) info.push("Started " + stage.started);
+    if (stage.ended) info.push("Ended " + stage.ended);
+    for (const [label,value] of Object.entries(stage.metrics)) info.push(label + " · " + value);
+    row.querySelector(".info").textContent = info.join("\n");
+  }
+  document.title = data.model + " · Bring-up progress";
+  byId("model").textContent = data.model;
+  byId("state").textContent = data.status;
+  byId("state").classList.toggle("warn", !!warnings || ["interrupted","stopped"].includes(data.status));
+  byId("updated").textContent = "Updated " + data.updated;
+  byId("count").textContent = completed + " / " + stages.length + " completed" +
+    (skipped ? " · " + skipped + " skipped" : "") + (warnings ? " · " + warnings + " flagged" : "");
+  byId("bar").max = stages.length;
+  byId("bar").value = completed + skipped;
+  byId("note").textContent = data.status === "running" ? "Live · Updates every 10 seconds" :
+    data.status === "dry-run" ? "Plan only · No stages executed" : "Snapshot · Automatic updates stopped";
+  last = data;
+  filterRows();
+}
+
+// Only the small local data file changes while this page is open. Keep the
+// same DOM nodes so filters, expanded stages, keyboard focus and scroll survive.
+function schedule(delay = 10000) {
+  if (last.status !== "running") return;
+  setTimeout(() => {
+    const script = document.createElement("script");
+    script.src = "progress-data.js?t=" + Date.now();
+    script.onload = script.onerror = () => { script.remove(); schedule(); };
+    document.head.append(script);
+  }, delay);
+}
+showProgress(initial);
+schedule(0);
+</script>
+</body>
+</html>
