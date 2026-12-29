@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
+import secrets
 import sys
 from tempfile import NamedTemporaryFile
 import uuid
@@ -80,8 +81,9 @@ class Progress:
         # and embed the same snapshot so the final HTML travels on its own.
         _replace(self.directory / DATA, CALLBACK + payload + ");\n")
         if snapshot or self.state["status"] != "running" or not self.path.exists():
-            page = TEMPLATE.read_text(encoding="utf-8").replace("__PROGRESS_DATA__", payload)
-            _replace(self.path, page)
+            template = TEMPLATE.read_text(encoding="utf-8")
+            page = template.replace("__REPORT_NONCE__", secrets.token_urlsafe(24))
+            _replace(self.path, page.replace("__PROGRESS_DATA__", payload))
 
     def announce(self, index):
         print(f"Stage {index} progress: {self.path}", file=sys.stderr, flush=True)

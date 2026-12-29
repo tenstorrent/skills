@@ -127,6 +127,8 @@ def test_selected_plan_and_safe_snapshot(tmp_path, workflow):
     assert len(report.state["stages"]) == len(prompts)
     html = report.path.read_text()
     assert "data-server-no-reload" in html
+    assert "__REPORT_NONCE__" not in html
+    assert "Content-Security-Policy" in html
     assert "location.reload" not in html and 'http-equiv="refresh"' not in html
     assert "</script><img>" not in html
 
@@ -157,7 +159,21 @@ def test_open_report_updates_in_place_and_stops(tmp_path):
         page.on("request", lambda req: requests.append(req.url))
         page.on("framenavigated", lambda frame: navigations.append(frame.url))
         page.clock.install()
-        page.goto(report.path.as_uri())
+        # The embedded preview injects its client after the first <head...>
+        # match (including <header>), or the body if there is no such match.
+        html = report.path.read_text()
+        insertion = html.find("<head")
+        if insertion < 0:
+            insertion = html.index("<body")
+        start = html.index(">", insertion) + 1
+        (tmp_path / "preview.js").write_text("window.previewClientStarted = true")
+        preview = tmp_path / "preview.html"
+        preview.write_text(html[:start] + '<script src="preview.js"></script>' + html[start:])
+        page.goto(preview.as_uri())
+        assert not page.evaluate("window.previewClientStarted")
+        page.evaluate("window.print = () => { window.printCalled = true }")
+        page.locator("#print").click()
+        assert page.evaluate("window.printCalled")
         page.select_option("select", "open")
         page.click("#stage-1 summary")
         page.evaluate("window.scrollTo(0, 110)")

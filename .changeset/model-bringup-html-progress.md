@@ -1,5 +1,5 @@
 ---
-"tt-model-bringup": minor
+"tt-model-bringup": patch
 ---
 
 Offer a local HTML progress report at each stage start and resume across all bring-up

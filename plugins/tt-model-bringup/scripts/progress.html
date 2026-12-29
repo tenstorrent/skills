@@ -1,7 +1,9 @@
 <!doctype html>
 <html lang="en">
-<head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-__REPORT_NONCE__'; base-uri 'none'">
+<!-- Omit the optional head start tag so the policy precedes preview scripts.
+     Live Preview can otherwise reload its entire panel even with page refresh off. -->
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Model bring-up progress</title>
 <style>
@@ -63,10 +65,12 @@ footer { font-size: 13px }
     <div id="stages"></div>
     <p id="empty" hidden>No matching stages.</p>
   </section>
-  <footer class="line"><span id="note" role="status"></span><button onclick="window.print()">Print / PDF</button></footer>
+  <footer class="line"><span id="note" role="status"></span><button id="print">Print / PDF</button></footer>
 </main>
-<script>
+<script nonce="__REPORT_NONCE__">
 "use strict";
+const reportNonce = document.currentScript.nonce;
+document.getElementById("print").addEventListener("click", () => window.print());
 const byId = id => document.getElementById(id);
 const initial = __PROGRESS_DATA__;
 let last;
@@ -142,6 +146,7 @@ function schedule(delay = 10000) {
   if (last.status !== "running") return;
   setTimeout(() => {
     const script = document.createElement("script");
+    script.nonce = reportNonce;
     script.src = "progress-data.js?t=" + Date.now();
     script.onload = script.onerror = () => { script.remove(); schedule(); };
     document.head.append(script);
