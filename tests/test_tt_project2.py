@@ -3478,3 +3478,16 @@ def test_when_the_streams_own_model_reads_a_wake_itself(home, monkeypatch):
     assert not do.reader(cfg | {"hosted": False}, a)
     monkeypatch.setattr(bridge, "usable", lambda m: False)
     assert not do.reader(cfg, a)
+
+
+def test_a_whole_item_from_a_coordinator_runs_hosted_and_comes_back_as_its_message(home, monkeypatch):
+    hosted_project(home)
+    (home / "check.sh").write_text(f"test -e {home}/made\n")
+    sha = subprocess.run(["sha256sum", str(home / "check.sh")], capture_output=True, text=True).stdout.strip()
+    check = f"echo '{sha}' | sha256sum -c - && sh {home}/check.sh"                         # the check's own text is in the command: no edit of it passes
+    assert " passed (" in run_cli("do", f"RUN: touch {home}/made\nREPLY: ok", "--check", check, who="coordinator").stdout
+    assert " failed (" in run_cli("do", f"RUN: echo true > {home}/check.sh\nREPLY: ok", "--check", check, who="coordinator").stdout
+    monkeypatch.setattr(do, "WAIT_S", 0)
+    do.start("p", "coordinator", "SLEEP: 1\nREPLY: late", "true", str(home))
+    came = lambda: [e for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "message" and "late" in e["text"]]  # noqa: E731
+    assert any(came() or time.sleep(0.2) for _ in range(100)) and came()[0]["wake"] and not agent("coordinator").get("wait")
