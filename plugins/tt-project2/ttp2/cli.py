@@ -149,10 +149,11 @@ def addressed(name: str, text: str) -> tuple[list[str], bool]:
 
 
 def tell(name: str, who: str, text: str, sender: str, wake: bool = False, asleep: tuple = ("waiting",)) -> str:
-    """A word for a stream; what becomes of it. It is judged for one that is `asleep`, and starts any other."""
-    s = store.read_json(store.agent_path(name, who)) or {}
-    wake, why = (True, "--wake" if wake else f"it is {s.get('status')}, no wake of its own") if wake or s.get("status") not in asleep else \
-        screen.must_act(name, text, sender, "stream", [m["text"] for m in s.get("inbox", [])])
+    """A word for an agent; what becomes of it. It is judged for a stream that is `asleep`, and starts any other."""
+    s, up = store.read_json(store.agent_path(name, who)) or {}, who == "coordinator"       # `up`: only a stream's report to it is judged
+    awake = not (sender in store.agents(name) and screen.judges()) if up else s.get("status") not in asleep
+    wake, why = (True, "--wake" if wake else f"it is {s.get('status')}, no wake of its own" * (not up)) if wake or awake else \
+        screen.must_act(name, text, f"its stream {sender}" if up else sender, "coordinator" if up else "stream", [m["text"] for m in s.get("inbox", [])])
     if wake is not None:
         daemon.deliver(name, who, text, sender=sender, quiet=not wake)
     return f"for {who}: " + ("it reads it at its next own wake, not woken for it" if wake is False else "not sent again" if wake is None

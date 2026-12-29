@@ -446,11 +446,10 @@ def open_asks(name: str, who: str | None = None) -> list[dict]:
     return [q for q in store.read_json(asks_path(name), []) or [] if q["status"] == "open" and (who is None or q["who"] == who)]
 
 
-def deliver(name: str, who: str, text: str, sender: str = "ttp2", quiet: bool = False) -> None:
+def deliver(name: str, who: str, text: str, sender: str = "ttp2", quiet: bool = False):
     """A message for one agent: an event for the coordinator, an inbox line for a stream (a quiet one goes with its next wake)."""
     if who == "coordinator":
-        store.event(name, "message", text, sender=sender)
-        return
+        return store.event(name, "message", text, sender=sender, wake=not quiet)
     passed = sender == "coordinator" and any(m["who"] == sender and of_user(m.get("messages", [])) for m in running_turns(name))
     with store.agent(name, who) as a:
         a["inbox"].append({"ts": store.now(), "from": sender, "text": text} | ({"quiet": True} if quiet else {}) | ({"for": "user"} if passed else {}))

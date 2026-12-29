@@ -1307,6 +1307,23 @@ def test_a_note_goes_straight_to_a_done_stream_unless_it_can_wait(home, monkeypa
     capsys.readouterr()
 
 
+def test_a_streams_plain_report_does_not_wake_its_coordinator(home, monkeypatch, capsys):
+    new_project(home)
+    run_cli("pause", "p"), set_stream("s", "waiting")
+    monkeypatch.setattr(cli, "WHO", "s"), monkeypatch.setattr(cli, "ENV_PROJECT", "p")
+    monkeypatch.setattr(screen, "must_act", lambda *a: ("now" in a[1], "judge"))
+    monkeypatch.setattr(screen, "judges", lambda: True)
+    tell = lambda *words: (cli.main(["stream", "tell", "coordinator", *words]), events_of("message")[-1]["wake"])[1]  # noqa: E731
+    assert [tell("suite passed"), tell("box 7 is down now"), tell("suite passed", "--wake")] == [False, True, True]
+    cli.main(["ask", "roll it?", "--default", "yes"])
+    assert events_of("message")[-1]["wake"] is True                            # a question always wakes it
+    monkeypatch.setattr(cli, "WHO", "")
+    assert tell("suite passed")                                                # so does a word from outside
+    monkeypatch.setattr(cli, "WHO", "s"), monkeypatch.setattr(screen, "judges", lambda: False)
+    assert tell("suite passed")                                                # and all of them where no judge can read them
+    capsys.readouterr()
+
+
 def test_without_jev_the_judge_is_the_fastest_hosted_model_with_room(home, monkeypatch):
     cfg = {"tt": {"default": "slow", "models": dict.fromkeys(["slow", "fast", "busy", "gone", "kept"], {}), "reserved": {"kept": "theirs"}}}
     clock, took, asked = [1000.0], {"slow": 2.0, "fast": 0.5}, []
