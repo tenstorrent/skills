@@ -13,7 +13,7 @@ SSH = re.compile(rf"(?:-[46nqTtxva]+\s|-o\s?{O}\s|-[ipl]\s\S+\s)*(?:\w+@)?\w[\w.
 RE = r"/(?:\\.|[^/\\])*/I?"
 SED = rf"(?:(?:(?:\d+|\$|{RE})(?:,(?:[+~]?\d+|\$|{RE}))?!?)?(?:[pdq=]|s([/|#,@])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gpI\d]*)(?:[;\x01]+|$|(?=\s)))+"
 ONLY = {k: re.compile(v, re.S) for k, v in {                   # for these the arguments decide: joined by spaces (one inside a word is \x01), they must match whole
-    "sort": r"(?!.*(?:^|\s)(?:-\w*[oT]|--o|--c|--t|--f)).*", "uniq": r"(?:-\S+(?:\s\d+)?(?:\s|$))*", "date": r"(?:(?:\+\S*|-u|-R|-I\w*|-[dr]\s?\S+|--date=\S*)(?:\s|$))*", "hostname": r"(?:-\w+)?",
+    "printf": r"(?!-v).*", "sort": r"(?!.*(?:^|\s)(?:-\w*[oT]|--o|--c|--t|--f)).*", "uniq": r"(?:-\S+(?:\s\d+)?(?:\s|$))*", "date": r"(?:(?:\+\S*|-u|-R|-I\w*|-[dr]\s?\S+|--date=\S*)(?:\s|$))*", "hostname": r"(?:-\w+)?",
     "ss": r"(?!.*(?:-\w*[KD]|--k|--d)).*", "rg": r"(?!.*--(?:pre|hostname-bin)).*", "kill": r"-0(?:\s[^-\s]\S*)+", "tt-smi": r"-(?:s|ls)", "tt-device-mcp": r"(?:status|queue|logs)\b.*",
     "sed": rf"(?:-[nErsu]+\s)*(?:-e\s)?{SED}(?:\s(?!-)\S+)*",
     "awk": r"(?:-[Fv]\s?\S+\s)*(?!-)(?!\S*(?:system|getline|@|\|&|print\S*[>|]))\S+(?:\s(?!-)\S+)*", "find": r"(?!.*(?:^|\s)-(?:delete|exec|ok|fprint|fls)).*",
@@ -102,7 +102,7 @@ def acts(line, deep=0, odd=False):
         cmds, inner = split(line)
     except ValueError as e:
         return str(e)
-    odd = odd or any(re.search(r"[\x02;|&<>()`\n]", w) for p in cmds for w in (p if p[0] == "for" else [w for w in p if SETS.fullmatch(w)]))
+    odd = odd or any(re.search(r"[\x02;|&<>()`\n'\"\\]", w) for p in cmds for w in (p if "for" in p else [w for w in p if SETS.fullmatch(w)]))
 
     def there(text):                                            # a line another shell runs: what this one puts into it must be plain
         return "$( ) or a variable from one, put into a line another shell runs" if "\x02" in text or odd and "\x03" in text else acts(text.replace("\x03", "$"), deep + 1)

@@ -157,8 +157,7 @@ def to_anthropic(resp: dict, model: str) -> dict:
 
 def sse_events(message: dict):
     """The finished message as the event sequence a streaming client expects."""
-    start = {**message, "content": [], "stop_reason": None, "usage": {**message["usage"], "output_tokens": 0}}
-    yield "message_start", {"type": "message_start", "message": start}
+    yield "message_start", {"type": "message_start", "message": {**message, "content": [], "stop_reason": None, "usage": {**message["usage"], "output_tokens": 0}}}
     for i, b in enumerate(message["content"]):
         if b["type"] == "thinking":
             first, deltas = {**b, "thinking": "", "signature": ""}, [{"type": "thinking_delta", "thinking": b["thinking"]}, {"type": "signature_delta", "signature": b["signature"]}]
@@ -285,8 +284,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._json(code, {"type": "error", "error": {"type": kind, "message": message}}, extra)
 
     def do_POST(self):
-        got = self.headers.get("x-api-key") or (self.headers.get("authorization") or "").removeprefix("Bearer ").strip()
-        if not secrets.compare_digest(got, self.token):
+        if not secrets.compare_digest(self.headers.get("x-api-key") or (self.headers.get("authorization") or "").removeprefix("Bearer ").strip(), self.token):
             return self._error(401, "authentication_error", "wrong token for the ttp2 bridge")
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)))

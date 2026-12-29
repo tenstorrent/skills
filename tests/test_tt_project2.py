@@ -3251,13 +3251,19 @@ def test_an_opus_streams_legwork_by_hand_is_stopped_at_the_limit(home):
     assert "legwork.py" in " ".join(argv["s"]) and "legwork.py" not in " ".join(argv["fleet"])
     m = do.meter("p", "s")
     env = {"TTP2_METER": str(m)}
-    assert [bool(legwork("Read", {}, **env)) for _ in range(12)] == [False] * 10 + [True, False]
+    count = lambda: [bool(legwork("Read", {}, **env)) for _ in range(12)]  # noqa: E731
+    assert count() == [False] * 10 + [True, True]                                             # refused until a task is handed over
     hook = json.loads(do.hook()[1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]          # rolled back under a running turn, or broken
     for h, x in ((hook.replace("legwork.py", "gone.py"), b"{}"), (hook, b"no json")):
         assert [subprocess.run(["sh", "-c", h], env={**os.environ, **e}, input=x, capture_output=True).returncode for e in ({}, {"TTP2_HOSTED": "1"})] == [1, 2]
     assert subprocess.run(["sh", "-c", hook], env={**os.environ, "TTP2_HOSTED": "1"}, input=b"{}", capture_output=True).returncode == 0
     assert legwork("Bash", {"command": "ttp2 do x"}, **env) == "" == legwork("Read", {}, also={"agent_id": "a1"}, **env) and m.stat().st_size == 12
-    assert run_cli("do", "--by-hand", "a race, step by step", who="s").returncode == 0 and not m.exists()
+    assert [legwork("Bash", {"command": c}, **env) for c in ("cd /w && ttp2 do x", "timeout 600 ttp2 do x", "cat > t <<E\nx\nE\nttp2 do - < t")] == [""] * 3 and m.stat().st_size == 12
+    assert legwork("Bash", {"command": "git push"}, **env) == "" == legwork("Read", {"file_path": "/a/B.PNG"}, **env) and m.stat().st_size == 12     # not a hosted agent's to do
+    assert run_cli("do", "--by-hand", "a race, step by step", who="s").returncode == 0 and count() == [False] * 10 + [True, True]
+    assert "once already" in legwork("Read", {}, **env) and "once already" in run_cli("do", "--by-hand", "again", who="s").stderr and legwork("Read", {}, **env)
+    assert run_cli("do", "x\nREPLY: ok", who="s").returncode == 0 and count() == [False] * 10 + [True, True]
+    assert "--by-hand" in legwork("Read", {}, **env) and run_cli("do", "--off").returncode == 0 and run_cli("do", "x", who="s").returncode == 1 and not m.exists()
     assert "by hand on purpose 1" in report.hosted("p", 0, store.now())
 
 
@@ -3287,7 +3293,8 @@ ACTS = ("rm x", "cat () { rm x; }; cat", "echo x > f", "echo x >> f", "tail x | 
         "date -s 1", "if true; then rm x; fi", "echo 'open", "tail x &\nrm y", "eval ls", "alias cat=rm", "{ rm x; }", "( rm x )", "! rm x", "timeout 5 rm x", "find -exec mv {} /tmp/x +", "find -fprint o",
         "sed 's/x/y/wout' f", "sed -n '/E/wfound' f", "sed '1etouch x' f", "sed 'p ;w f' g", "sed -n p -i f", "awk '{printf(\"%s;%s\",$1,$2) > \"o\"}' f", "awk 'BEGIN{print \"a;b\" | \"sh\"}'",
         "awk -o x", "ssh box date 010203042026", "kill -0 -s KILL 5", 'ssh box "echo $(cat log)"', "X='; rm y'; ssh box \"echo $X\"", 'T=$(cat l); ssh box "echo $T"', 'for f in $(ls); do ssh box "cat $f"; done',
-        'ttp2 wait --cmd "echo $(cat l)" --when y', 'T=$(cat l); echo $(ssh box "echo $T")', 'X=rm; ssh box "$X y"')
+        'ttp2 wait --cmd "echo $(cat l)" --when y', 'T=$(cat l); echo $(ssh box "echo $T")', 'X=rm; ssh box "$X y"',
+        '''X="'"; ssh box "echo $X 'a; rm y'"''', 'while true; do for f in $(ls); do ssh box "cat $f"; done; done', "printf -v PATH %s /x; ls")
 
 
 def test_the_first_reader_of_a_wake_only_looks(home):
@@ -3362,6 +3369,56 @@ def test_a_wake_is_not_done_when_the_reader_passed_it_after_all_or_the_wait_brok
     assert a["wait"] is None and a["status"] == "idle" and not a["inbox"][0].get("quiet") and "leaves this to you" in a["inbox"][1]["text"]
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_hosted_model_does_the_legwork_on_an_agents_message_and_the_own_model_goes_on(home, monkeypatch, fails):
+    hosted_project(home)
+    monkeypatch.setattr(do, "WAKE", home / "wake.md")
+    (home / "work.md").write_text("FIRST HAND\n" + ("FAIL_TURN\n" if fails else f"RUN: echo $TTP2_HOSTED > {home}/kind\n"))
+    (store.home() / "fake-reply").write_text("STATE: waiting - the job")
+    spin(lambda: agent("s")["turns"] == 1)
+    (store.home() / "fake-reply").write_text("Fixed x in a.py.\nSTATE: waiting - the job")
+    monkeypatch.setattr(do.zlib, "crc32", lambda b: 0)
+    with store.agent("p", "s") as a:
+        a.update(wait={"cmd": None, "every": 60, "next": 0, "deadline": store.now() + 9000, "note": "the job"}, inbox=[{"ts": store.now(), "from": "coordinator", "text": "fix x"}])
+    n = agent("s")["turns"]
+    spin(lambda: agent("s")["turns"] == n + 2)
+    a, rows = agent("s"), [json.loads(x) for x in (store.home() / "fake-sessions" / agent("s")["session"]).read_text().splitlines()]
+    copy = json.loads((store.home() / "fake-sessions" / a["session"]).with_suffix(".unsaved").read_text().splitlines()[-1])
+    assert [r["engine"] for r in budget.ledger()[-2:]] == ["tt", "claude"] and len(rows) == 2 and copy["prompt"].startswith("FIRST HAND") and "fix x" in copy["prompt"]
+    assert "--tools=Bash,Read,Grep,Glob,Edit,Write" in copy["argv"] and (fails or (home / "kind").read_text() == "work\n") and a["wait"]["note"] == "the job"
+    assert "fix x" in rows[1]["prompt"] and ("may have changed files" if fails else "Fixed x in a.py") in rows[1]["prompt"]
+    assert ("worked on first: 0, 1 failed" if fails else "worked on first: 1, 0 failed") in report.hosted("p", 0, store.now())
+
+
+def test_the_messages_a_hosted_model_had_when_the_daemon_died_come_back(home):
+    hosted_project(home)
+    spin(lambda: agent("s")["turns"] == 1)
+    for reader in ("work", None):
+        store.write_json(daemon.turn_dir("p") / "9-s.json", {"id": "9-s", "who": "s", "status": "ok", "started": 0, "messages": [{"ts": 1, "from": "coordinator", "text": "fix x"}], "reader": reader})
+        with store.agent("p", "s") as a:
+            a.update(status="running", turn="9-s", inbox=[])
+        daemon.step("p")
+        assert [m["text"] for m in agent("s")["inbox"]] == ["fix x"] * bool(reader)
+
+
+def test_a_stream_stopped_while_a_hosted_model_works_goes_on_with_its_own_model(home, monkeypatch):
+    hosted_project(home)
+    monkeypatch.setattr(do, "WAKE", home / "wake.md")
+    (home / "work.md").write_text("SLEEP: 20\n")
+    spin(lambda: agent("s")["turns"] == 1)
+    monkeypatch.setattr(do.zlib, "crc32", lambda b: 0)
+    daemon.deliver("p", "s", "fix x", sender="coordinator")
+    spin(lambda: agent("s")["turn"])
+    assert run_cli("stream", "stop", "s").returncode == 0
+    spin(lambda: not agent("s")["turn"])
+    a = agent("s")
+    assert a["status"] == "stopped" and [m["text"][:5] for m in a["inbox"]][0] == "fix x" and "may have changed files" in a["inbox"][1]["text"]
+    daemon.deliver("p", "s", "do y instead", sender="coordinator")
+    assert run_cli("stream", "resume", "s").returncode == 0
+    spin(lambda: agent("s")["turns"] == a["turns"] + 1)
+    assert budget.ledger()[-1]["engine"] == "claude" and agent("s")["inbox"] == []
+
+
 def test_when_the_streams_own_model_reads_a_wake_itself(home, monkeypatch):
     hosted_project(home)
     wait = {"ts": 1, "from": "ttp2", "text": "Wait passed: x"}
@@ -3372,8 +3429,13 @@ def test_when_the_streams_own_model_reads_a_wake_itself(home, monkeypatch):
     assert do.reader(cfg, a | {"inbox": [read] * 4 + [wait]}) and not do.reader(cfg, a | {"inbox": [read] * 5 + [wait]})
     for other in ({"engine": "tt"}, {"engine": "codex"}, {"started": False}, {"ctx": 130_000}, {"moved_kept": True}, {"inbox": [wait, wait | {"from": "user"}]},
                   {"inbox": [wait | {"text": "Hosted task #3 passed"}]}, {"warm": store.now() - 3400},
-                  {"inbox": [wait, wait | {"from": "coordinator", "quiet": True}]}):
+                  {"inbox": [wait, wait | {"from": "github"}]}, {"inbox": [wait, wait | {"from": "coordinator", "quiet": True}]}, {"inbox": [wait | {"from": "coordinator", "for": "user"}]}):
         assert not do.reader(cfg, a | other), other
+    told = [wait | {"from": "coordinator", "ts": n} for n in range(200)]              # other agents' messages: half of them, the same ones at every look
+    first = [do.reader(cfg, a | {"inbox": [m, wait]}) for m in told]
+    assert 70 < sum(map(bool, first)) < 130 and first == [do.reader(cfg, a | {"inbox": [m, wait]}) for m in told] and {f["reader"] for f in first if f} == {"work"}
+    mine = told[[*map(bool, first)].index(True)]
+    assert do.reader(cfg, a | {"inbox": [mine], "warm": store.now() - 2900}) and not do.reader(cfg, a | {"inbox": [mine], "warm": store.now() - 3100})      # its 10 min would outlast the cache
     assert not do.reader(cfg | {"hosted": False}, a)
     monkeypatch.setattr(bridge, "usable", lambda m: False)
     assert not do.reader(cfg, a)

@@ -24,8 +24,8 @@ Each call you make re-reads your whole context: keep yours for deciding, hard de
 Searches, reading code and logs, numbers, test runs, edits you can describe:
 `ttp2 do "<one scoped task: paths, what to report>" --check "<command that must exit 0>"` with Bash
 timeout 600000, several side by side. A free model with a shell does it in this folder and sees only
-your text. Look at its evidence or diff; if it fails, it is yours. After 10 calls by hand in a turn
-you are stopped. Subagents: only for the review. Large outputs: filter, count, read a part.
+your text. Look at its evidence or diff; if it fails, it is yours. 10 calls by hand
+stop you until you hand one over. Subagents: only for the review. Large outputs: filter, count, read a part.
 
 ## Quality without ceremony
 - Before you change code, read it and what calls it.

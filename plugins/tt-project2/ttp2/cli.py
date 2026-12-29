@@ -282,8 +282,7 @@ def cmd_stream(a):
         by, text = (WHO, text_arg(a.goal)) if WHO else screen.speaker(text_arg(a.goal))
         print(tell(name, a.name, text, by, a.wake))
     elif a.op == "log":
-        metas = sorted((m for p in daemon.turn_dir(name).glob(f"*-{a.name}.json") if (m := store.read_json(p))), key=lambda m: m["started"])
-        for m in metas[-a.n:]:
+        for m in sorted((m for p in daemon.turn_dir(name).glob(f"*-{a.name}.json") if (m := store.read_json(p))), key=lambda m: m["started"])[-a.n:]:
             print(f"--- {store.clock(m['started'])} {m['status']} ${m.get('usd', 0):.2f} {m.get('error') or ''}\n{m.get('result', '')}\n")
     elif a.op in ("stop", "resume"):
         with store.agent(name, a.name) as ag:
@@ -331,12 +330,15 @@ def cmd_do(a):
         return print(f"{name}: legwork goes to hosted models: {'on' if a.on else 'off'}")
     if not WHO:
         die("do is for agents")
+    m = do.meter(ENV_PROJECT, WHO)
     if a.by_hand:
-        do.meter(ENV_PROJECT, WHO).unlink(missing_ok=True)
+        if (had := m.exists()) and m.read_bytes()[:1] == b"h":
+            die("you went on by hand once already: hand a task over first (ttp2 do \"<task>\"); that opens the next calls, also while it runs")
+        had and m.write_bytes(b"h")
         store.append(store.pdir(ENV_PROJECT) / "do.jsonl", {"ts": store.now(), "ev": "by-hand", "who": WHO, "text": a.by_hand})
         return print("noted: go on by hand")
     if not store.project(ENV_PROJECT).get("hosted", True):
-        die("hosted work is off in this project: do it yourself")
+        m.unlink(missing_ok=True) or die("hosted work is off in this project: do it yourself")
     print(do.start(ENV_PROJECT, WHO, text_arg(a.words), a.check or "", os.getcwd()))
 
 
@@ -664,8 +666,7 @@ def main(argv: list[str] | None = None) -> None:
         s = sub.add_parser(name, help=help_)
         s.set_defaults(fn=fn)
         for words, more in (x if isinstance(x, tuple) else (x, {}) for x in args):
-            kind = {"?": {"nargs": "?"}, "*": {"nargs": "*"}, "!": {"action": "store_true"}}.get(words[-1], {})
-            s.add_argument(*words.rstrip("?*!").split(), **kind, **more)
+            s.add_argument(*words.rstrip("?*!").split(), **{"?": {"nargs": "?"}, "*": {"nargs": "*"}, "!": {"action": "store_true"}}.get(words[-1], {}), **more)
     need, whole, frac, rest = {"required": True}, {"type": int}, {"type": float}, {"nargs": argparse.REMAINDER}
     one_of = lambda *ops: ("op", {"choices": list(ops)})  # noqa: E731
     add("new", cmd_new, "create a project", "name", ("--root", need), "--goal", "--host",

@@ -79,8 +79,7 @@ def look() -> None:
                 tell(f"How big is {m}? It is new on TT Cloud, and neither its name nor a public model card says. It gets no test and no work until its billions "
                      f"of parameters are in models.json under tt.sizes, as {{\"{m}\": 235}}. This is asked once.")
     note(gone=gone, sizes=sizes)
-    known = {*sizes, *(tt.get("sizes") or {})} - {*route.reserved(cfg)}
-    for m in sorted(listed & known - rows - {*failed}) if owner and tt.get("bench") else ():
+    for m in sorted(listed & {*sizes, *(tt.get("sizes") or {})} - {*route.reserved(cfg)} - rows - {*failed}) if owner and tt.get("bench") else ():
         why, tests[m] = "", sorted({*tests.get(m, []), int(store.now() // 86400)})
         if len(tests[m]) > DAYS:
             why = f"no result on {DAYS} days, TT Cloud refused or broke off"

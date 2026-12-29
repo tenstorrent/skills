@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""PreToolUse hook, three uses (user 12-28, #165). An Opus stream's turn (TTP2_METER: a file, one mark per call): after FREE calls by hand it is
-refused once per FREE and sent to `ttp2 do`. A hosted agent (TTP2_HOSTED): what cannot be undone or reaches people is refused. A hosted first reader of a wake (TTP2_HOSTED=wake) only looks: a command it may run is on a
+"""PreToolUse hook, three uses (user 12-28, #165). An Opus stream's turn (TTP2_METER: a file, one mark per call a hosted agent could have made): after FREE
+of them it is refused and sent to `ttp2 do`, which empties the file. `ttp2 do --by-hand` starts it anew with an "h", once until then. A hosted agent (TTP2_HOSTED): what cannot be undone or reaches people is refused. A hosted first reader of a wake (TTP2_HOSTED=wake) only looks: a command it may run is on a
 list, here and on any box it reaches."""
 import json, os, re, sys
 
@@ -25,15 +25,18 @@ def why(d):
     if os.environ.get("TTP2_HOSTED"):
         return tool == "Bash" and NEVER.search(cmd) and ("Refused: this cannot be undone, or reaches other people, and is the owner's to do. Go on without it; if the task "
                                                          "needs it, stop and say so in your last message.")
-    if not (f := os.environ.get("TTP2_METER")) or d.get("agent_id") or tool == "Bash" and re.match(r"\s*ttp2 ", cmd):
-        return None                                                # no meter, a subagent's call, or a call to ttp2 itself
+    if not (f := os.environ.get("TTP2_METER")) or d.get("agent_id") or tool == "Bash" and (re.match(r"\s*ttp2 |(?s:.*)(?:^|[;&|(\n])\s*(?:timeout\s+\S+\s+)?ttp2 do\s", cmd) or NEVER.search(cmd)) or (
+            tool == "Read" and re.search(r"\.(png|jpe?g|webp|gif)$", str((d.get("tool_input") or {}).get("file_path")), re.I)):
+        return None                                                # no meter, a subagent's call, ttp2 itself, or what a hosted agent cannot do
     with open(f, "ab") as m:
         m.write(b"x")
-    n = os.path.getsize(f)
-    return n % (FREE + 1) == 0 and (
-        f"{FREE} tool calls by hand in this turn; each re-reads your whole context at Opus prices. Hand the legwork over: ttp2 do \"<one scoped task, with paths and what to "
+    with open(f, "rb") as m:
+        marks = m.read()
+    return marks.count(b"x") > FREE and (
+        f"{FREE} tool calls by hand since the last task you handed over; each re-reads your whole context at Opus prices. Hand the legwork over: ttp2 do \"<one scoped task, with paths and what to "
         "report>\" --check \"<command that must exit 0>\" (Bash timeout 600000; several can run side by side). It runs free of charge on a hosted model in this folder. "
-        "Only if what is left needs your own judgement at each step: ttp2 do --by-hand \"<why>\", then repeat this call.")
+        + ("You went on by hand once already: any task handed over opens the next calls, also while it runs." if marks[:1] == b"h" else
+           "Only if what is left needs your own judgement at each step, once: ttp2 do --by-hand \"<why>\", then repeat this call."))
 
 
 if __name__ == "__main__":

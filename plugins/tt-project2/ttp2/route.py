@@ -92,8 +92,7 @@ def pick(klass: str, skip=frozenset()) -> tuple[dict, str]:
     rows, note = [r for r in rows if not too_easy(cfg, klass, r)], "".join(f"; left out: {w}" for w in out)
     while rows:
         best = max(r["pass"] / r["n"] for r in rows)
-        good = [r for r in rows if r["pass"] / r["n"] >= best - cfg["margin"]]
-        r = min(good, key=lambda r: (_rank(cfg, r), r.get("secs") or float("inf"), -r["pass"] / r["n"]))
+        r = min([r for r in rows if r["pass"] / r["n"] >= best - cfg["margin"]], key=lambda r: (_rank(cfg, r), r.get("secs") or float("inf"), -r["pass"] / r["n"]))
         if r["engine"] == "tt" and not bridge.usable(r["model"]):
             rows, note = [x for x in rows if x is not r], note + f"; {r['model']} skipped: no room on TT Cloud now"
             continue
