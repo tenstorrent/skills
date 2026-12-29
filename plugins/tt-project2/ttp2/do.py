@@ -4,7 +4,7 @@
 result that fails it gets one more try, then its owner takes over. It runs on when the caller stops waiting; the result then comes as a message."""
 from __future__ import annotations
 
-import contextlib, fcntl, json, os, re, shlex, signal, subprocess, sys, time, uuid
+import contextlib, fcntl, json, os, random, re, shlex, signal, subprocess, sys, time, uuid
 
 from . import bridge, budget, engine, route, store
 
@@ -94,13 +94,26 @@ def sh(t: dict, cmd: str, limit: int = 900) -> tuple[int, str]:
     return code, f"{out}{err}".rstrip()
 
 
+def lot(t: dict) -> dict | None:
+    """The paid model that takes this task, to compare it with the hosted one on the same kind of tasks (user 12-29, #180): each [model, effort] in `tt.lot` of models.json
+    gets one in ten of those with a check, until it has 40 finished, as long as the benchmarks' share of the day has room for the dearest task."""
+    model, effort = dict(enumerate(route.load()["tt"].get("lot") or [])).get(random.randrange(10), ("", ""))
+    if (model and t["check"] and "ANTHROPIC_BASE_URL" not in os.environ and not (store.home() / "claude_limit.json").exists() and budget.allow("bench")[2] >= 30
+            and sum(r.get("first") == model for n in store.local() for r in store.rows(store.pdir(n) / "do.jsonl")) < 40):
+        return {"engine": "claude", "model": model, "effort": effort}
+
+
 def attempt(t: dict, a: dict, prompt: str) -> dict:
-    cfg = route.model_cfg(a["engine"], a["model"])
-    env = engine.env_for(t["project"], t["who"], a["engine"], cfg) | {"TTP2_HOSTED": str(t["id"])}
-    code, out, err = nohw(t, [*engine.argv_for(a, 30, cfg), "--tools=Bash,Read,Edit,Write,Grep,Glob", "--strict-mcp-config", *hook(store.LIB)], LIMIT_S, prompt, env)
+    from . import daemon
+    cfg, t0, usd = route.model_cfg(a["engine"], a["model"]), store.now(), 0.0
+    env = engine.env_for(t["project"], t["who"], a["engine"], cfg) | {"TTP2_HOSTED": str(t["id"]), "CLAUDE_CODE_PROMPT_CACHE_TTL": "5m"}      # its calls come close together
+    code, out, err = nohw(t, [*engine.argv_for(a, 30 - t.get("usd", 0), cfg), "--tools=Bash,Read,Edit,Write,Grep,Glob", "--strict-mcp-config", *hook(store.LIB)], LIMIT_S, prompt, env)
     r = engine.parse(a["engine"], out, err, code)
-    budget.record({"project": t["project"], "who": t["who"], "role": "do", "kind": "do", "engine": a["engine"], "model": a["model"], "ok": r["ok"], "calls": r["calls"],
-                   "usd": 0.0, "job": store.JOB.get("*", []), **{k: r[k] for k in ("in", "out", "cache_read", "cache_write")}})
+    if a["engine"] != "tt":
+        usd, a["bill"] = daemon.turn_cost(a.get("bill"), a["session"], r["usd"]) if r["billed"] else (budget.estimate(a["model"], store.now() - t0), None)
+        t["usd"] = round(t.get("usd", 0) + usd, 4)
+    budget.record({"project": t["project"], "who": t["who"], "role": "do", "kind": "do" if a["engine"] == "tt" else "bench", "engine": a["engine"], "model": a["model"], "ok": r["ok"], "calls": r["calls"],
+                   "usd": usd, "job": store.JOB.get("*", []), **{k: r[k] for k in ("in", "out", "cache_read", "cache_write")}})
     return r
 
 
@@ -111,14 +124,15 @@ def work(t: dict) -> dict:
     if not (held := slot(t0 + 180)):
         return {"end": "no room", "text": "Every hosted place on this machine was busy for 3 min.", "tries": 0, "secs": 180}
     a, prompt, skip, before = {}, told, set(), sh(t, "git status --porcelain", 60)[1]
-    out = {"end": "no room", "text": "No hosted model can take work now.", "tries": 0}
+    out, paid = {"end": "no room", "text": "No hosted model can take work now.", "tries": 0}, lot(t)
     for n in (1, 2):
         if not a:
-            if (spec := route.pick("mechanical", skip)[0])["engine"] != "tt":
+            if (spec := n == 1 and paid or route.pick("mechanical", skip)[0])["engine"] != "tt" and spec is not paid:
                 break
             a = {"role": "do", "session": str(uuid.uuid4()), "started": False, **spec}
         r = attempt(t, a, prompt)
-        out = {"model": a["model"], "tries": n, "text": r["result"].strip() or r["error"], "end": "failed"}
+        first = not r["account"] and (first if n == 2 else route.load()["tt"].get("lot") and t["check"] and a["model"])     # whose task it counts as, if any
+        out = {"model": a["model"], "first": first, "usd": t.get("usd", 0), "tries": n, "text": r["result"].strip() or r["error"], "end": "failed"}
         if not r["ok"]:                      # the turn broke: another model starts afresh
             skip.add(a["model"])
             a = {}
@@ -156,7 +170,7 @@ def run(name: str, tid: int) -> None:
         r = work(t)
     except (Exception, SystemExit) as e:
         r = {"end": "failed", "text": f"{type(e).__name__}: {e}", "tries": 0, "secs": round(store.now() - t["ts"])}
-    store.append(store.pdir(name) / "do.jsonl", {"ts": store.now(), "ev": "end", "task": tid, "who": t["who"], **{k: r.get(k) for k in ("end", "model", "tries", "secs")}})
+    store.append(store.pdir(name) / "do.jsonl", {"ts": store.now(), "ev": "end", "task": tid, "who": t["who"], **{k: r.get(k) for k in ("end", "model", "tries", "secs", "first", "usd")}})
     store.write_json(p, t | {"result": r})
     with store.agent(name, t["who"]) as a:
         if (a.get("wait") or {}).get("note") == NOTE and not running(name, t["who"]):

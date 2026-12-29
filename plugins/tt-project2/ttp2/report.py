@@ -42,7 +42,7 @@ def header(name: str, cfg: dict) -> str:
         lines.append("on hold, never touch (`ttp2 hold ls` says why): " + ", ".join(sorted(hold.holds())))
     lines.append(f"streams ({len(streams)}):" if (streams := [a for a in store.agents(name).values() if a["role"] == "stream"]) else "streams: none yet")
     for a in streams:
-        mine = [r for r in led if r["who"] == a["name"] and r["ts"] >= day and r.get("kind") not in ("warm", "do")]
+        mine = [r for r in led if r["who"] == a["name"] and r["ts"] >= day and r.get("kind") != "warm" and r.get("role") != "do"]
         bits = [f"  {a['name']} [{a['status']}] {a.get('engine')}:{a.get('model') or 'default'}", f"- {a['state_text'][:140]}" if a.get("state_text") else "",
                 f"| last turn {store.fmt_age(now - a['last_end'])} ago" if a.get("last_end") else "| no turn yet", f"| today {len(mine)} turns ${sum(r.get('usd') or 0 for r in mine):.2f}",
                 f"| {a['held']}" if a.get("held") and a["status"] == "idle" else "",
@@ -64,7 +64,7 @@ def hosted(name: str | None, since: float) -> str:
     led = [r for r in inside(budget.ledger()) if name in (None, r.get("project"))]
     paid, free = sum(r.get("usd") or 0 for r in led), [r for r in led if r.get("engine") == "tt"]
     share = lambda k: sum(r.get(k) or 0 for r in free) / (sum(r.get(k) or 0 for r in led) or 1)  # noqa: E731
-    did = [r for n in names for r in inside(store.rows(store.pdir(n) / "do.jsonl"))]
+    did = [r for n in names for r in inside(store.rows(store.pdir(n) / "do.jsonl")) if not r.get("usd")]
     end = collections.Counter(r["end"] if r["end"] != "passed" or r["tries"] < 2 else "retried" for r in did if r["ev"] in ("end", "wake"))
     tt = inside(store.rows(store.home() / "hosted.jsonl"))
     got, moves = [r for r in tt if r.get("status") == 200 and "waited" in r and not r["who"].startswith("bench-")], collections.Counter(r["ev"] for r in tt)
@@ -156,6 +156,15 @@ def jobs(name: str | None, since: float) -> list[str]:
     return out + [f"- Waste (target under 10%): {sum(waste.values()) / total:.0%} of paid spend" + "".join(f"; {k} {store.usd(v)}" for k, v in waste.most_common()) + "."]
 
 
+def compared(names: list[str]) -> str:
+    """Hosted and paid models on the same kind of tasks: those with a check since the lot began (do.lot), each counted for the model that had it first."""
+    by = collections.defaultdict(list)
+    for r in (r for n in names for r in store.rows(store.pdir(n) / "do.jsonl") if r.get("first")):
+        by[r["first"]].append(r | {"won": r["tries"] * (r["end"] == "passed" and r["model"] == r["first"])})
+    return "; ".join(f"{m} {len(rs)} tasks, {(won := [r['won'] for r in rs]).count(1)} passed first try, {won.count(2)} second try, {won.count(0)} failed or stuck, median "
+                     f"{statistics.median(r['secs'] for r in rs):.0f} s, {store.usd(sum(r['usd'] for r in rs) / len(rs))} paid per task" for m, rs in sorted(by.items()))
+
+
 def full(name: str | None, days: float = 1) -> str:
     """Numbers for one project (or the whole machine with name=None) over the last `days`."""
     since = (now := store.now()) - days * 86400
@@ -165,6 +174,8 @@ def full(name: str | None, days: float = 1) -> str:
     label = f"last {days:g} day(s)" + (f", {name}" if name else f", all projects on {store.host()}")
     out = [f"## Report, {label}", f"- Spend: ${total:.2f} in {len(led)} turns and {len(noops)} no-ops. {budget.line(now)}.",
            *jobs(name, since), f"- Hosted instead of paid: {hosted(name, since)}."]
+    if by := compared([name] if name else store.local()):
+        out.append(f"- Handed-over tasks with a check, by lot, all since it began: {by}.")
     for n in (names := [name] if name else store.local()):     # first: a project held all day has no turns
         if hl := [r for r in store.rows(store.pdir(n) / "held.jsonl") if r["ts"] >= since]:
             out.append(f"- Turns held for money ({n}, once per agent, rule and day): " + ", ".join(f"{k} {v}" for k, v in collections.Counter(r["rule"] for r in hl).most_common()) + ".")

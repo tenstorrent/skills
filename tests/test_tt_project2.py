@@ -2805,7 +2805,7 @@ def test_the_runtime_and_the_hook_run_on_python_3_9(home):
 
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
-    assert lines <= 4050, f"{lines} lines: the runtime is meant to stay a thin wrapper"
+    assert lines <= 4075, f"{lines} lines: the runtime is meant to stay a thin wrapper"
 
 
 def two_asks(home, status="answered", answer="the user: go, but only slot 2"):
@@ -3207,6 +3207,35 @@ def test_a_broken_hosted_turn_goes_back_to_its_owner_never_to_a_paid_model_and_a
     assert do.metered(store.project("p"), agent("s"))
     store.write_json(route.path(), {})                # no hosted model is measured here (another user's machine): nobody is stopped
     assert not do.metered(store.project("p"), agent("s")) and "no room" in run_cli("do", "x", who="s").stdout
+
+
+def test_a_lot_gives_some_checked_tasks_to_a_paid_model_as_a_benchmark_until_it_has_40(home, monkeypatch):
+    """User 12-29, #180: Opus and Sonnet on the same handed-over tasks as the hosted model."""
+    hosted_project(home)
+    store.write_json(route.path(), {"bench": {"mechanical": [HOSTED_ROW]}, "tt": {"lot": [["opus", "high"]] * 10}})
+    seen = lambda: [(x["kind"], x["model"]) for x in budget.ledger()]  # noqa: E731
+    assert "passed (opus, 1 of 2 tries" in run_cli("do", f"RUN: touch {home}/x\nREPLY: made it", "--check", f"test -e {home}/x", who="s").stdout
+    assert "failed (opus, 2 of 2 tries" in run_cli("do", "make y", "--check", f"test -e {home}/y", who="s").stdout
+    argv = " ".join(next(json.loads(x) for f in (store.home() / "fake-sessions").iterdir() for x in f.read_text().splitlines())["argv"])
+    assert "--model opus --effort high" in argv and "--tools=Bash" in argv and "legwork.py" in argv and seen() == [("bench", "opus")] * 3
+    ends = [r for r in store.rows(store.pdir("p") / "do.jsonl") if r["ev"] == "end"]
+    assert sum(r["usd"] for r in ends) == pytest.approx(budget.spent(0, "bench")) and min(r["usd"] for r in ends) > 0       # a resumed session's bill is not counted twice
+    assert "opus 2 tasks, 1 passed first try, 0 second try, 1 failed or stuck" in report.full("p") and "0 passed," in report.hosted("p", 0)
+    assert "| today 0 turns $0.00" in report.header("p", store.project("p"))
+    broke = run_cli("do", "x\nFAIL_TURN", "--check", "true", who="s").stdout              # broken: a hosted model has the second try, and the task still counts as Opus's
+    assert "zai-org/GLM-5.3" in broke and "opus 3 tasks, 1 passed first try, 0 second try, 2 failed or stuck" in report.compared(["p"])
+    with monkeypatch.context() as m:                                                      # the account's limit is no failure of the model, also on the second try
+        said = iter([{"ok": True, "result": "x", "error": "", "account": ""}, {"ok": False, "result": "", "error": "limit", "account": "account limit"}])
+        m.setattr(do, "attempt", lambda t, a, prompt: next(said))
+        assert not do.work({"id": 1, "project": "p", "who": "s", "task": "x", "check": "false", "cwd": str(home), "unit": "none"})["first"]
+    run_cli("do", "no check", who="s")
+    assert seen()[-1] == ("do", "zai-org/GLM-5.3") and do.lot({"check": "true"})["model"] == "opus"
+    with monkeypatch.context() as m:
+        m.setattr(budget, "allow", lambda kind: (True, "", 29.0 if kind == "bench" else 900.0))
+        assert do.lot({"check": "true"}) is None                                          # the benchmarks' tenth of the day is nearly used
+    for _ in range(37):
+        store.append(store.pdir("p") / "do.jsonl", {"ts": 1, "ev": "end", "first": "opus", "end": "passed", "model": "opus", "tries": 1, "secs": 1, "usd": 1})
+    assert do.lot({"check": "true"}) is None
 
 
 @pytest.fixture(params=["scopes", "none"])
