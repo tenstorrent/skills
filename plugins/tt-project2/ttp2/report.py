@@ -53,31 +53,107 @@ def header(name: str, cfg: dict) -> str:
     its = items(name)
     open_items = [i for i in its.values() if not i["done"] and not i["dropped"]]
     done_24 = [i for i in its.values() if i["done"] and i["done"] >= now - 86400]
-    spend_24 = sum(r.get("usd") or 0 for r in led if r["ts"] >= now - 86400)
     lines.append(f"work list: {len(open_items)} open" + (f" (oldest {store.fmt_age(now - min(i['added'] for i in open_items))})" if open_items else "")
-                 + f", {len(done_24)} delivered in 24 h for {store.usd(spend_24)}" + (f" ({store.usd(spend_24 / len(done_24))} each)" if done_24 else ""))
+                 + f", {len(done_24)} delivered in 24 h")
     return "\n".join(lines)
 
 
-BASE = 1798041600, 1798473600        # 12-23 to 12-28, 08:00 PST: the five days before work moved to hosted models (user #165)
-
-
-def hosted(name: str | None, since: float, until: float) -> str:
-    """Paid dollars and what ran on hosted models instead, in one window. Hosted tokens at list price are not savings, so none are named."""
-    names, inside = [name] if name else store.local(), lambda rows: [r for r in rows if since <= r["ts"] < until]  # noqa: E731
+def hosted(name: str | None, since: float) -> str:
+    """Paid dollars and what ran on hosted models instead. Hosted tokens at list price are not savings, so none are named."""
+    names, inside = [name] if name else store.local(), lambda rows: [r for r in rows if r["ts"] >= since]  # noqa: E731
     led = [r for r in inside(budget.ledger()) if name in (None, r.get("project"))]
-    paid, turns, free = sum(r.get("usd") or 0 for r in led), sum(r.get("engine") != "tt" and r.get("kind") != "warm" for r in led), [r for r in led if r.get("engine") == "tt"]
+    paid, free = sum(r.get("usd") or 0 for r in led), [r for r in led if r.get("engine") == "tt"]
     share = lambda k: sum(r.get(k) or 0 for r in free) / (sum(r.get(k) or 0 for r in led) or 1)  # noqa: E731
     did = [r for n in names for r in inside(store.rows(store.pdir(n) / "do.jsonl"))]
-    end, back = collections.Counter(r["end"] if r["end"] != "passed" or r["tries"] < 2 else "retried" for r in did if r["ev"] in ("end", "wake")), sum(
-        r["op"] == "reopen" for n in names for r in inside(store.rows(store.pdir(n) / "items.jsonl")))
-    done, tt = sum(bool(i["done"]) and since <= i["done"] < until for n in names for i in items(n).values()), inside(store.rows(store.home() / "hosted.jsonl"))
+    end = collections.Counter(r["end"] if r["end"] != "passed" or r["tries"] < 2 else "retried" for r in did if r["ev"] in ("end", "wake"))
+    tt = inside(store.rows(store.home() / "hosted.jsonl"))
     got, moves = [r for r in tt if r.get("status") == 200 and "waited" in r and not r["who"].startswith("bench-")], collections.Counter(r["ev"] for r in tt)
     late = sum(r["backup"] for r in got)
-    return (f"paid {store.usd(paid)} ({store.usd(paid * 86400 / (until - since))} a day), {store.usd(paid / done) if done else '-'} and {f'{turns / done:.0f}' if done else '-'} paid turns per delivered item ({done}), {back} reopened; hosted "
-            f"{share('calls'):.0%} of calls, {share('out'):.0%} of output tokens" + (f"; hosted tasks: {end['passed']} passed, {end['unchecked']} had no check, {end['retried']} passed on the second "
+    return (f"paid {store.usd(paid)} ({store.usd(paid * 86400 / (store.now() - since))} a day); hosted {share('calls'):.0%} of calls, "
+            f"{share('out'):.0%} of output tokens (long-term about 90%; no proof of saving by itself)" + (f"; hosted tasks: {end['passed']} passed, {end['unchecked']} had no check, {end['retried']} passed on the second "
             f"try, {end['failed'] + end['stuck'] + end['no room']} taken over by Opus; by hand on purpose {sum(r['ev'] == 'by-hand' for r in did)}; first readers of a wait: {end['handled']} handled, {end['passed on']} passed on, {end['unread']} failed; agents' messages worked on first: {end['worked']}, {end['work failed']} failed" if did else "")
             + (f"; on this machine {len(got) - late} calls answered by the first model, {late} by a backup, {sum(r['waited'] for r in got):.0f} s waited for them, {moves['paid']} turns given to paid Claude" if tt else ""))
+
+
+def like(js: list, capped: bool = True) -> tuple[float, float, str] | None:
+    """(saving, its variance, the figures in words) of TT first against Opus only in one kind of jobs, each side cut at its own 95th percentile (one cap for both would hide saving). A family is one unit, and 10 a side are needed."""
+    got = []
+    for s in ("tt", "opus"):
+        xs, fam = sorted((r["usd"], r["family"]) for r in js if r["side"] == s), collections.Counter()
+        if len({f for _x, f in xs}) < 10:
+            return None
+        mean = statistics.mean(cut := [min(x, xs[int(0.95 * (len(xs) - 1))][0]) if capped else x for x, _f in xs])
+        for x, (_x, f) in zip(cut, xs):
+            fam[f] += x - mean
+        got += len(xs), mean, sum(d * d for d in fam.values()) / len(xs) ** 2
+    n, tt, vt, m, opus, vo = got
+    return opus and (1 - tt / opus, (vt + (tt / opus) ** 2 * vo) / opus ** 2, f"TT first {n} jobs at {store.usd(tt)}, Opus only {m} at {store.usd(opus)}") or None
+
+
+def jobs(name: str | None, since: float) -> list[str]:
+    """Saving on like jobs, quality on both sides, and waste (user 12-29, #176; the rules: DESIGN.md, What it saves). Cost is never divided by delivered items."""
+    names, every, cost, turns, end = [name] if name else store.local(), [r for r in budget.ledger() if r["ts"] >= since and r.get("kind") != "bench"], collections.Counter(), collections.Counter(), {}
+    paid = lambda r: (r.get("usd") or 0) if r.get("engine") != "tt" else 0  # noqa: E731
+    for r in every:
+        for j in r.get("job") or ["-"]:
+            end[j] = max(r["ts"], end.get(j, 0))
+            cost[j] += paid(r) / len(r.get("job") or "-")
+            turns[j] += (r.get("engine") != "tt" and "turn" in r) / len(r.get("job") or "-")
+    led = [r for r in every if name in (None, r.get("project"))]
+    total, share = sum(map(paid, led)) or 1, lambda rows: sum(map(paid, rows)) / total  # noqa: E731
+    all_ = {f"{r['id']}-{r['side']}": r | {"family": r.get("root") or r["id"]} for r in store.rows(store.home() / "jobs.jsonl")}
+    live = {j for n in names for a in store.agents(n).values() for m in [*(m for m in a.get("inbox", []) if not m.get("quiet")), a.get("wait") or {}, a.get("turn") and store.read_json(store.pdir(n) / "turns" / f"{a['turn']}.json") or {}]
+            for j in m.get("job") or []} | {j for n in names for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if q["status"] == "open" for j in q.get("job") or []}
+    mine = [r | {"usd": cost[j], "turns": turns[j], "live": j in live, "secs": end.get(j, r["ts"]) - r["ts"]} for j, r in all_.items() if r["ts"] >= since and r["project"] in names]
+    kinds, bill, before = collections.defaultdict(list), collections.Counter(), 0.0        # the bill counts every job of a kind, the comparison those begun in this window
+    for r, j in ((r, all_[j]) for r in led for j in r.get("job") or [] if j in all_):
+        before += (usd := paid(r) / len(r["job"]) / total) * (j["ts"] < since)
+        bill[j["kind"]] += usd * j["route"]
+    [kinds[r["kind"]].append(r) for r in mine if r["route"]] + [kinds[k] for k, usd in bill.items() if usd]
+    small = [k for k, js in kinds.items() if not like([r for r in js if not r["live"]])]
+    if small:
+        kinds["stream/other"], bill["stream/other"] = [r for k in small for r in kinds.pop(k)], sum(bill[k] for k in small)
+    saved, plain, var, said, none = 0.0, 0.0, 0.0, [], 1.0
+    for k, js in sorted(kinds.items(), key=lambda x: -bill[x[0]]):
+        w, done = bill[k], [r for r in js if not r["live"]]
+        none -= w
+        if got := like(done):
+            raw = like(done, False)         # its variance: that of the capped means is too small, as the cap is an estimate too
+            saved, plain, var = saved + w * got[0], plain + w * raw[0], var + w * w * raw[1]
+            said.append(f"{k} {got[0]:.0%} of {w:.0%} of the bill ({got[2]})")
+        else:
+            said.append(f"{k} too few jobs to tell, {w:.0%} of the bill, counted as 0%")
+    wide = 1.96 * var ** 0.5
+    out = ["- Saved on like jobs, TT first against Opus only by lot, of the whole bill (target 50%): " + (f"{saved:.0%}, likely {saved - wide:.0%} to {saved + wide:.0%}" + " (wider than 20 points either way: no verdict)" * (wide > 0.2)
+           + f"; {plain:.0%} by plain means, without the cap at the 95th percentile" if var else "no number yet") + f". By kind: {'; '.join(said) or '-'}; no hosted route or no job known, 0%: {none:.0%} of the bill."]
+    out.append(f"- Jobs: {len(mine)} started, {sum(r['live'] for r in mine)} still open ({before:.0%} of the bill went to jobs begun before this window), {sum(r['turns'] for r in mine) / (len(mine) or 1):.1f} paid turns per job; "
+               f"{share([r for r in led if len({j.rpartition('-')[2] for j in r.get('job') or []}) > 1]):.0%} of the dollars went to turns with jobs of both sides.")
+    bad, back, ended = collections.Counter(store.side(r.get("job")) for r in led if paid(r) and not r.get("ok") and not r.get("stopped")), collections.Counter(), collections.Counter()
+    owns, again, of = {}, {}, {}        # family -> were all its items dropped; family -> when an item was reopened in it
+    fams = lambda r: {all_[j]["family"] for j in r.get("job") or [] if j in all_}  # noqa: E731
+    for n in names:
+        by, its = {}, items(n)
+        for r in store.rows(store.pdir(n) / "items.jsonl"):
+            if r["op"] == "add":
+                of[n, r["id"]] = fams(r)
+                [owns.setdefault(f, []).append(bool(its[r["id"]]["dropped"])) for f in fams(r)]
+            elif r["op"] == "done":
+                by[r["item"]] = store.side(r.get("job"))
+                ended[by[r["item"]]] += r["ts"] >= since
+            elif r["op"] == "reopen":
+                back[by.get(r["item"], "")] += r["ts"] >= since
+                [again.setdefault(f, r["ts"]) for f in fams(r) | of.get((n, r["item"]), set())]
+    out.append("- Delivered work (TT first may be reopened at most 25 points more often and take at most 25% longer; failed turns are only for information): " + "; ".join(
+        f"{what} {back[s]} of {ended[s]} items reopened, median job {statistics.median([r['secs'] for r in mine if r['route'] and r['side'] == s and not r['live']] or [0]) / 3600:.1f} h, {bad[s]} failed turns"
+        for s, what in (("tt", "TT first"), ("opus", "Opus only"), ("", "no lot"))) + ".")
+    waste, last = collections.Counter(), {}
+    for r in sorted((r for r in led if paid(r) and r.get("turn")), key=lambda r: r["ts"]):        # each turn once: the first rule that fits
+        state = re.findall(r"STATE:.*", (store.read_json(store.pdir(r["project"]) / "turns" / f"{r['turn']}.json") or {}).get("result") or "")[-1:]
+        same, last[r["project"], r["who"]] = state and state == last.get((r["project"], r["who"])), state
+        waste["failed turns" if not r.get("ok") and not r.get("stopped") else "dropped items" if any(all(owns.get(f, [False])) for f in fams(r)) else "work after an item was reopened"
+              if any(r["ts"] > again.get(f, 1e12) for f in fams(r)) else "turns that changed nothing" if same or r["role"] == "coordinator" and r.get("calls") == 1 else ""] += paid(r)
+    waste.pop("", None)
+    return out + [f"- Waste (target under 10%): {sum(waste.values()) / total:.0%} of paid spend" + "".join(f"; {k} {store.usd(v)}" for k, v in waste.most_common()) + "."]
 
 
 def full(name: str | None, days: float = 1) -> str:
@@ -88,7 +164,7 @@ def full(name: str | None, days: float = 1) -> str:
     total = sum(r.get("usd") or 0 for r in every)
     label = f"last {days:g} day(s)" + (f", {name}" if name else f", all projects on {store.host()}")
     out = [f"## Report, {label}", f"- Spend: ${total:.2f} in {len(led)} turns and {len(noops)} no-ops. {budget.line(now)}.",
-           f"- Hosted instead of paid: {hosted(name, since, now)}.", f"  - Before (12-23 to 12-28): {hosted(name, *BASE)}."][:4 if any(r["ts"] < BASE[1] for r in budget.ledger()) else 3]
+           *jobs(name, since), f"- Hosted instead of paid: {hosted(name, since)}."]
     for n in (names := [name] if name else store.local()):     # first: a project held all day has no turns
         if hl := [r for r in store.rows(store.pdir(n) / "held.jsonl") if r["ts"] >= since]:
             out.append(f"- Turns held for money ({n}, once per agent, rule and day): " + ", ".join(f"{k} {v}" for k, v in collections.Counter(r["rule"] for r in hl).most_common()) + ".")
@@ -125,24 +201,14 @@ def full(name: str | None, days: float = 1) -> str:
     delivered = [(n, it) for n, it in its if it["done"] and it["done"] >= since]
     opened = [(n, it) for n, it in its if not it["done"] and not it["dropped"]]
     if delivered:
-        out.append(f"- Delivered: {len(delivered)} items, {store.usd(total / len(delivered))} per item, median {statistics.median(it['done'] - it['added'] for _n, it in delivered) / 3600:.1f} h to deliver.")
+        out.append(f"- Delivered: {len(delivered)} items, median {statistics.median(it['done'] - it['added'] for _n, it in delivered) / 3600:.1f} h to deliver.")
         out += [f"  - {it['text'][:110]} ({it['who']}; {it['evidence'][:140]})" for _n, it in delivered[:25]]
     else:
-        out.append(f"- Delivered: nothing in this window for {store.usd(total)}. If work was done, it was not recorded " "(ttp2 item done) or not finished.")
-    streams = [r for r in led if r.get("role") == "stream"]      # what a model costs per item its streams deliver
-    got = collections.Counter(next((model(r) for w in (it.get("by"), it["who"]) for r in reversed(streams) if (r.get("project"), r["who"]) == (n, w)
-                                    and r["ts"] - (r.get("secs") or 0) <= it["done"] + 5), "not by a stream") for n, it in delivered)   # its last turn begun by then
-    spend = {k: sum(r.get("usd") or 0 for r in streams if model(r) == k) for k in {*map(model, streams), *got}}
-    if spend:
-        out.append("- Per delivered item, by the model of its stream (their spend / items): " + "; ".join(
-            f"{k} {store.usd(v)} / {got[k]}" + (f" = {store.usd(v / got[k])} each" if got[k] and v else "") for k, v in sorted(spend.items(), key=lambda x: -x[1])))
+        out.append("- Delivered: nothing in this window. If work was done, it was not recorded (ttp2 item done) or not finished.")
     stale = [(n, it) for n, it in opened if now - it["added"] > 3 * 86400]
     if opened:
         out.append(f"- Open items: {len(opened)}, of which {len(stale)} older than 3 days" + (": " + "; ".join(f"{it['text'][:60]} ({store.fmt_age(now - it['added'])})" for _n, it in stale[:6]) if stale else "."))
     for n in names:
-        ops = collections.Counter(r["op"] + "/user" * (r.get("who") == "user") for r in store.rows(store.pdir(n) / "items.jsonl") if r["ts"] >= since)
-        if ops["done"] + ops["done/user"]:
-            out.append(f"- Accuracy ({n}): {ops['done'] + ops['done/user']} marked done, {ops['reopen'] + ops['reopen/user']} reopened, {ops['reopen/user']} of them by the user.")
         js = [r for r in store.rows(store.pdir(n) / "screen.jsonl") if r["ts"] >= since]
         if sc := [r for r in js if r.get("use", "message") == "message"]:
             out.append(f"- Judge calls on messages ({n}): {len(sc)}, {sum(not r['wake'] for r in sc)} held for the next turn, {sum(r['wake'] for r in sc)} woke the receiver, "
@@ -156,10 +222,6 @@ def full(name: str | None, days: float = 1) -> str:
             said = collections.Counter(r["verdict"] for r in wj)
             out.append(f"- Judge calls on waits ({n}): {len(wj)}: {said['met']} said it had happened, {said['broken']} that it broke, {said['wait']} not yet (no model turn), "
                        f"{sum(bool(r.get('failed')) for r in wj)} got no answer, ${sum(r['usd'] for r in wj):.4f}.")
-        if wk := [r for r in js if r.get("use") == "woken"]:
-            back, jd = [r for r in wk if r["again"]], [r for r in wk if r.get("judged")]
-            out.append(f"- Wakes by a wait ({n}): {len(wk)} ({store.usd(sum(r['turn_usd'] for r in wk))}), {len(back)} of them changed nothing "
-                       f"({store.usd(sum(r['turn_usd'] for r in back))}); of {len(jd)} judged, {sum(r['again'] for r in jd)} changed nothing.")
         if asks := [q for q in store.read_json(store.pdir(n) / "asks.json", []) or [] if max(q["ts"], q.get("closed") or 0) >= since]:
             out.append(f"- Asks ({n}): {len(asks)} asked, {sum(q['status'] == 'answered' for q in asks)} answered, {sum(q['status'] == 'open' for q in asks)} open"
                        + "".join(f"; #{q['id']} closed with no answer from the user: {q['answer']}" for q in asks if q["status"] == "superseded") + ".")

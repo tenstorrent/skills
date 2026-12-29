@@ -91,12 +91,12 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    given the names, measures it in steps: 3 easy cases with speed, 3 hard ones, the full 12. The
    first failed step ends it for good. A refusal (429, 5xx) is no failure: it is tried again the next
    day, on 3 days at most. Only with a full row does it get work.
-7. **It watches itself.** Once a day each coordinator gets its own numbers (spend per delivered
-   item, cold starts, failed turns, its own share of spend) and must fix the largest waste and prune
+7. **It watches itself.** Once a day each coordinator gets its own numbers (saving on like
+   jobs, waste, cold starts, failed turns, its own share of spend) and must fix the largest waste and prune
    its rules. One project, started with `--self` on a checkout of this source, also gets every
    project's numbers and what they said about the harness, and must fix the harness's largest
    waste and prune its prompts and code (`prompts/daily-harness.md`).
-8. **Small enough to read.** The runtime is under 3,940 lines and each prompt under 7 KB; tests fail
+8. **Small enough to read.** The runtime is under 4,050 lines and each prompt under 7 KB; tests fail
    when either grows past that.
 
 ## Parts
@@ -113,7 +113,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
 | Bridge | `ttp2/bridge.py` | Lets Claude Code drive a Tenstorrent-hosted model: Anthropic Messages in, OpenAI chat completions out. The upstream key stays in the daemon |
 | Discovery | `ttp2/discover.py` | Once a day: which hosted models are gone, which are new, how big they are, the test of a new big one and the start of its benchmark |
 | Legwork | `ttp2/do.py`, `hooks/legwork.py`, `prompts/do.md` | `ttp2 do "<task>" --check "<command>"`: a hosted model with a shell does one scoped task in the stream's folder, without chips, BMC or sudo. The harness runs the check: failed, it gets one more try, then the stream does it itself. A hook counts the calls by hand of an Opus stream that a hosted agent could have made and refuses all past the 10th, with this command in the answer. `ttp2 do --by-hand` opens 10 more, once; any task handed over starts the count anew; for the hosted agent it refuses what cannot be undone. `ttp2 do --off` ends both for a project. Rows in `do.jsonl`; `ttp2 report` shows them beside the paid dollars |
-| First reader | `do.reader`, `daemon.after_read`, `hooks/looks.py`, `prompts/wake.md`, `prompts/work.md` | A stream's wake that is only the end of a wait goes first to a hosted model, on a copy of the session that is not saved. It only looks: the hook lets through a list of reading commands, here and over ssh, and `ttp2 wait`. It may do one thing, wait on with a new wait set; the stream's own model reads of it with its next turn, at the latest after five such wakes. All else, and every failure, goes to the own model at once, with what was found. A wake by other agents' messages (never the user's, nor one the coordinator passes on in a turn the user woke) goes to a hosted model with `prompts/work.md` for up to 10 min: it does the legwork, also edits, under the limits of a hosted agent, and always hands over to the own model. For now this is a trial on a random half of them (`crc32` of the first message's time), so that the other half shows what it saves. No coordinator: of 32 past events 3 were routine, one of them judged wrongly |
+| First reader | `do.reader`, `daemon.after_read`, `hooks/looks.py`, `prompts/wake.md`, `prompts/work.md` | A stream's wake that is only the end of a wait goes first to a hosted model, on a copy of the session that is not saved. It only looks: the hook lets through a list of reading commands, here and over ssh, and `ttp2 wait`. It may do one thing, wait on with a new wait set; the stream's own model reads of it with its next turn, at the latest after five such wakes. All else, and every failure, goes to the own model at once, with what was found. A wake by other agents' messages (never the user's, nor one the coordinator passes on in a turn the user woke) goes to a hosted model with `prompts/work.md` for up to 10 min: it does the legwork, also edits, under the limits of a hosted agent, and always hands over to the own model. Only in jobs whose lot is "tt" (What it saves). No coordinator: of 32 past events 3 were routine, one of them judged wrongly |
 | GitHub | `bin/gh`, `ttp2/ghshim.py`, `ttp2/relay.py` | Adds "[Authored by AI]" to every post. On a machine with no GitHub login, calls are queued and run by the user's workstation, which pulls them |
 | Holds | `bin/ssh`, `bin/scp`, `bin/rsync`, `ttp2/hold.py` | `ttp2 hold add <names> --why ...` keeps every project off a lent or reserved machine: the three commands refuse a held name. Who placed a hold lifts it (the user's, only the user; a loan, also its borrower) |
 | AI mark | `hooks/ai_tag.py`, `ttp2/ghshim.py` | No agent writes as the user. A PreToolUse hook in every Claude session of the user refuses a Slack, Jira, Confluence, mail or document call, and a plain `gh` or `curl` post, whose text does not end with "[Authored by AI]". It also holds back agents' progress posts (The judge, Posts). `ttp2 say` adds it to a draft under `POST to <link>:`. Not checked: edits under 500 characters inside an existing document, and files uploaded as base64 |
@@ -290,6 +290,33 @@ billed per token. Each machine's meter reads its own Claude logs; the hub (the w
 the GitHub relay) swaps the day's figures with each lab box once a minute, so chats on the workstation
 count too. Codex sessions outside ttp2 are not in it.
 
+## What it saves
+
+Paid dollars are never divided by delivered items (user 12-29, chat #176: items differ too much). `ttp2 report` has three
+numbers instead; their rules were written down before the first result.
+
+- **A job** is one thing that wakes an agent, and all that is paid because of it: a message of the user, the
+  chat side or GitHub, a clock, a coordinator's order. Its id goes with every message, wait, ask, item and
+  `ttp2 do` task that the turn makes (`store.mark`, `TTP2_JOB`) and stands on each ledger line; a turn woken by several
+  splits its cost evenly over them. A coordinator's answer to a stream's own message stays in that stream's job; after
+  the stream's `done` its next word is a new order. An order's job belongs to the family of the job it came from.
+- **The lot** is drawn once per family, in pairs within project and kind (`jobs.jsonl`). "tt": hosted models go
+  first (first reader, 10-call rule, `ttp2 do`). "opus": none of these. A turn woken by several jobs follows the
+  newest, and what it sends or waits for goes on with that one alone, or old jobs would never end. The report shows the
+  share of dollars in turns of both sides, which pull the number towards 0.
+- **Saving** of a kind = 1 - mean cost "tt" / mean cost "opus", over jobs that ended, each side cut at its
+  own 95th percentile (one cap for both hides saving: in a replay of 12-28 with every "tt" job at half cost it
+  showed 37% of a true 43%). The plain means stand beside it. Kinds count by their share of paid spend; coordinators
+  and streams that are not on Opus count as 0% saved. Kinds under 10 families a side are put together. The range is 95%, with a
+  family as one unit and the spread of the uncapped costs (with the capped one it held the truth only 83 to 89% of the time);
+  over 20 points either way there is no verdict. Rows of kind "bench" are left out.
+- **Waste** is paid spend that led to nothing. Each turn counts once, by the first rule that fits: it failed; all items
+  of its family were dropped; an item was reopened in its family before it; it changed nothing (the same STATE line as the
+  turn before, or a coordinator turn of one call). Keep-warm no-ops are shown apart.
+- **Quality** is judged on what was delivered (user 12-29, #178, #180): items reopened at most 25 points more often in "tt", and
+  the median time from a job's start to its last turn at most 25% longer. A kind past either limit, with enough jobs to be sure,
+  leaves "TT first". Failed turns are shown only for information: what they cost is in the saving.
+
 ## What was left out on purpose
 
 - Tasks, task kinds, a task database, review tasks, check stages, a landing queue.
@@ -313,4 +340,4 @@ where that evidence is weighed, and where a rule that no longer earns its place 
 3. Start its model-free watchers on the new side (`ttp2 watch add`) before the old project is
    paused: pausing it stops its command schedules too. Stop the old project (`ttp stop <name>`)
    once the new one has taken over its open work.
-4. Compare after a week: delivered items per dollar and per day, from `ttp2 report --days 7`.
+4. Compare after a week: waste, quality and what was delivered, from `ttp2 report --days 7`.

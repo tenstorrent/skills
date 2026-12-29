@@ -4,7 +4,7 @@
 result that fails it gets one more try, then its owner takes over. It runs on when the caller stops waiting; the result then comes as a message."""
 from __future__ import annotations
 
-import contextlib, fcntl, json, os, re, shlex, signal, subprocess, sys, time, uuid, zlib
+import contextlib, fcntl, json, os, re, shlex, signal, subprocess, sys, time, uuid
 
 from . import bridge, budget, engine, route, store
 
@@ -32,13 +32,13 @@ def metered(cfg: dict, a: dict) -> bool:
 
 def reader(cfg: dict, a: dict) -> dict | None:
     """The hosted model that takes this wake first, on a copy of the session that is never saved; None: the stream's own model does. It reads a wait's end ("wake": it only looks,
-    and may wait on), or does the legwork on other agents' messages ("work": for a random half of them, to see what it saves). Then, after five wakes it handled in a row, and
+    and may wait on), or does the legwork on other agents' messages ("work"), in jobs whose lot is "tt" (store.mark). Then, after five wakes it handled in a row, and
     when that one's cache would run out meanwhile, the own model is next."""
     said, age = [m for m in a["inbox"] if m.get("reader")], store.now() - a.get("warm", 0)
     rest = [m for m in a["inbox"] if m["from"] != "ttp2" or not (m.get("quiet") or m["text"].startswith("Wait "))]
     reads, limit = ("work", 600) if rest else ("wake", 300)
     if (a["engine"] != "claude" or not a.get("started") or a.get("moved_kept") or not cfg.get("hosted", True) or len(said) >= 5 or 3600 - limit < age < 3600
-            or rest and (all(m.get("quiet") for m in rest) or zlib.crc32(str(rest[0]["ts"]).encode()) % 2) or not all(m["from"] in store.agents(cfg["name"]) and "for" not in m for m in rest)):
+            or rest and all(m.get("quiet") for m in rest) or store.side(store.woke_by(a["inbox"])) == "opus" or not all(m["from"] in store.agents(cfg["name"]) and "for" not in m for m in rest)):
         return None
     spec, size = route.pick("mechanical")[0], a.get("ctx", 0) * 1.45 + 20_000           # hosted tokenizers count up to 1.4 times Claude's
     return spec | {"reader": reads, "timeout": limit} if spec["engine"] == "tt" and size < route.hosted(route.load(), spec["model"]).get("context", 0) and next(bridge.line(spec["model"], size), None) else None
@@ -100,7 +100,7 @@ def attempt(t: dict, a: dict, prompt: str) -> dict:
     code, out, err = nohw(t, [*engine.argv_for(a, 30, cfg), "--tools=Bash,Read,Edit,Write,Grep,Glob", "--strict-mcp-config", *hook(store.LIB)], LIMIT_S, prompt, env)
     r = engine.parse(a["engine"], out, err, code)
     budget.record({"project": t["project"], "who": t["who"], "role": "do", "kind": "do", "engine": a["engine"], "model": a["model"], "ok": r["ok"], "calls": r["calls"],
-                   "usd": 0.0, **{k: r[k] for k in ("in", "out", "cache_read", "cache_write")}})
+                   "usd": 0.0, "job": store.JOB.get("*", []), **{k: r[k] for k in ("in", "out", "cache_read", "cache_write")}})
     return r
 
 
@@ -151,7 +151,7 @@ def run(name: str, tid: int) -> None:
         return
     store.write_json(p, t)
     with store.agent(name, t["who"]) as a:             # should this process die, the wait ends at its deadline
-        a["wait"] = a.get("wait") or {"cmd": None, "every": 60, "next": 0, "deadline": t["ts"] + 3 * LIMIT_S, "note": NOTE}
+        a["wait"] = a.get("wait") or {"cmd": None, "every": 60, "next": 0, "deadline": t["ts"] + 3 * LIMIT_S, "note": NOTE, "job": store.job()}
     try:
         r = work(t)
     except (Exception, SystemExit) as e:

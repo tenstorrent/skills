@@ -128,7 +128,8 @@ def cmd_say(a):
     if a.ask:
         q = (now := not own and daemon.close_ask(name, a.ask, "answered", text)) or next(
             (q for q in store.read_json(daemon.asks_path(name), []) or [] if q["id"] == a.ask), None) or die(f"no ask #{a.ask} (ttp2 asks {name} --all)")
-        daemon.deliver(name, q["who"], f"{'On' if own else 'The user answered'} ask #{a.ask}{', which was closed already' * (not now and q['status'] != 'open')}: {heard}", sender=by)
+        with store.on(q.get("job")):
+            daemon.deliver(name, q["who"], f"{'On' if own else 'The user answered'} ask #{a.ask}{', which was closed already' * (not now and q['status'] != 'open')}: {heard}", sender=by)
         print(f"{'answer' if now else 'message'} to ask #{a.ask} sent to {q['who']}{'; the ask still waits for the user' * (own and q['status'] == 'open')}")
     elif a.to:
         print(f"sent (#{row['id']}), {tell(name, a.to, heard, by)}")
@@ -196,7 +197,7 @@ def cmd_ask(a):
     text, default = links.for_chat(cfg, text, default, who=f"{name}/{WHO}")
     with store.edited(daemon.asks_path(name), []) as asks:
         q = {"id": max([x["id"] for x in asks], default=0) + 1, "ts": store.now(), "who": WHO, "text": text,
-             "default": default, "harm": bool(a.harm), "gate": a.gate, "status": "open", "posted": store.now()}
+             "default": default, "harm": bool(a.harm), "gate": a.gate, "job": store.job(), "status": "open", "posted": store.now()}
         asks.append(q)
     rule = "This one waits for you: " + ("acting without your word could hurt someone." if a.harm else f"you kept it for yourself: {a.gate}")
     store.chat(name, WHO, "ask", f"Ask #{q['id']}: {text}\nMy recommendation: {default}\n{rule}\nTo answer: ttp2 say {name} --ask {q['id']} \"...\"", ask=q["id"])
@@ -221,7 +222,8 @@ def cmd_asks(a):
     told = f"Ask #{a.close} is closed by {WHO or 'the chat side'}: " + (f"the user wrote \"{said}\" ({why}). Do only what those words allow." if said else
             f"{why}. The user did not answer it: this is no yes, and a step that needs their word still needs it.")
     if WHO != q["who"]:
-        daemon.deliver(name, q["who"], told, sender=WHO or ("user" if said else "chat"))
+        with store.on(q.get("job")):
+            daemon.deliver(name, q["who"], told, sender=WHO or ("user" if said else "chat"))
     print(told)
 
 
@@ -310,7 +312,7 @@ def by_hand(a, spec: dict) -> dict:
 
 def cmd_keep(a):
     """A job that outlives the turn that starts it (all else a turn started ends with it): its own capped scope, output in a log."""
-    (argv, unit), log = store.scoped(["/bin/sh", "-c", a.command], ("keep", ENV_PROJECT, WHO or "user", time.time_ns()), **store.LIMITS), a.log
+    (argv, unit), log = store.scoped(["env", "-u", "TTP2_JOB", "/bin/sh", "-c", a.command], ("keep", ENV_PROJECT, WHO or "user", time.time_ns()), **store.LIMITS), a.log
     p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=open(log, "ab"), stderr=subprocess.STDOUT, start_new_session=True)
     while argv[0] == "systemd-run" and p.poll() is None and unit not in open(f"/proc/{p.pid}/cgroup").read():
         time.sleep(0.05)                                    # kept once it is in its own scope: before, it would end with this turn
@@ -330,6 +332,8 @@ def cmd_do(a):
         return print(f"{name}: legwork goes to hosted models: {'on' if a.on else 'off'}")
     if not WHO:
         die("do is for agents")
+    if WHO != "coordinator" and store.side(store.JOB.get("*")) == "opus" and not a.by_hand:
+        die("this job is in the random half that runs without hosted models, to measure what they save: do it yourself")
     m = do.meter(ENV_PROJECT, WHO)
     if a.by_hand:
         if (had := m.exists()) and m.read_bytes()[:1] == b"h":
@@ -359,7 +363,8 @@ def cmd_wait(a):
     if not minutes or minutes > 24 * 60:
         die("give --minutes (at most 1440). With --cmd it is the time limit, default 60 (240 with --when)")
     with store.agent(name, WHO) as ag:
-        old, ag["wait"] = ag.get("wait"), {"cmd": a.cmd, "every": max(30, a.every), "next": 0, "deadline": store.now() + minutes * 60, "note": note} | ({"when": a.when} if a.when else {})
+        old, ag["wait"] = ag.get("wait"), {"cmd": a.cmd, "every": max(30, a.every), "next": 0, "deadline": store.now() + minutes * 60, "note": note,
+                                              "job": store.job() if a.cmd or WHO != "coordinator" else []} | ({"when": a.when} if a.when else {})
     print(f"set. End your turn now with 'STATE: waiting - {note}'. You are woken " + (f"when the output of `{a.cmd}` shows that {a.when}, "
           f"or that it broke (read by a judge every {max(30, a.every)} s when it changed), or after {minutes:g} min." if a.when else
           f"when `{a.cmd}` exits 0 (checked every {max(30, a.every)} s), or after {minutes:g} min." if a.cmd else f"in {minutes:g} min.")
@@ -392,14 +397,14 @@ def cmd_pr(a):
 def cmd_item(a):
     path = store.pdir(name := resolve(a.project)) / "items.jsonl"
     if a.op == "add":
-        print(f"item #{store.append(path, {'ts': store.now(), 'op': 'add', 'text': text_arg(a.words), 'who': a.who or WHO or 'user'})['id']} added")
+        print(f"item #{store.append(path, {'ts': store.now(), 'op': 'add', 'text': text_arg(a.words), 'who': a.who or WHO or 'user', 'job': store.job()})['id']} added")
     elif a.op in ("done", "drop", "reopen"):
         iid = int(a.words[0]) if a.words and a.words[0].isdigit() else die("which item? give its number")
         if not (it := report.items(name).get(iid)) or a.op == "reopen" and not (it["done"] or it["dropped"]):
             die(f"no item #{iid}" + (" that is done or dropped" if it else ""))
         if not (ev := a.evidence or a.op == "reopen" and " ".join(a.words[1:])):
             die("--evidence: the link or commit that shows it (for drop: why); reopen <n> \"<why>\"")
-        store.append(path, {"ts": store.now(), "op": a.op, "item": iid, "evidence": ev, "who": a.op == "reopen" and a.who or WHO or "user"})
+        store.append(path, {"ts": store.now(), "op": a.op, "item": iid, "evidence": ev, "who": a.op == "reopen" and a.who or WHO or "user", "job": store.job()})
         print(f"item #{iid} {a.op}")
     else:
         for it in report.items(name).values():

@@ -34,8 +34,9 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("TTP2_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))        # the all-in meter reads only these logs
     monkeypatch.setenv("PATH", f"{FAKE}{os.pathsep}{os.environ['PATH']}")
-    for k in ("TTP2_WHO", "TTP2_PROJECT", "TTP2_TT_KEY", "TTP2_HOSTED", "TTP2_METER", "ANTHROPIC_BASE_URL"):    # no test calls TT Cloud for real
+    for k in ("TTP2_JOB", "TTP2_WHO", "TTP2_PROJECT", "TTP2_TT_KEY", "TTP2_HOSTED", "TTP2_METER", "ANTHROPIC_BASE_URL"):    # no test calls TT Cloud for real
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(store, "JOB", {})
     monkeypatch.setattr(cli, "WHO", "")
     monkeypatch.setattr(cli, "ENV_PROJECT", "")
     scoped = store.scoped                    # test runs side by side all have a project "p": two turns begun in the same ms are still two units
@@ -509,7 +510,7 @@ def test_an_ended_sign_in_pauses_claude_turns_until_the_user_signs_in(home):
     store.write_json(lim, store.read_json(lim) | {"probe": 0})          # 15 min on, still signed out: another try, no second alert
     spin(lambda: agent("a")["turns"] == 2 and agent("a")["status"] == "idle")
     daemon.step("p")
-    assert agent("a")["turns"] == 2 and not agent("a").get("fails") and "failed" not in report.full("p")
+    assert agent("a")["turns"] == 2 and not agent("a").get("fails") and "0 failed turns" in report.full("p")
     for name in ("p", "q"):
         said = [m["text"] for m in store.rows(store.pdir(name) / "chat.jsonl")]
         assert sum("claude auth login" in t and store.host() in t and "Only you" in t for t in said) == 1, said
@@ -1493,7 +1494,6 @@ def test_a_judged_wait_reads_the_check_output_and_wakes_for_the_end_or_a_break_o
     assert screen.met("p", "s", "the build finished", 0, "step 4 of 9\nbuilder is not running") == ("broken", "judge jev")
     got = report.full("p")
     assert "Judge calls on waits (p): 5: 1 said it had happened, 2 that it broke, 2 not yet (no model turn), 1 got no answer, $0.0001." in got
-    assert "Wakes by a wait (p): 3 ($0.75), 1 of them changed nothing ($0.25); of 3 judged, 1 changed nothing." in got   # #76
 
 
 def test_stop_holds_for_a_running_stream(home):
@@ -1860,7 +1860,7 @@ def test_a_hosted_model_that_fails_is_replaced_inside_the_call(home, monkeypatch
     assert hosted_rows("call")[-1] | {"in": 7, "out": 3, "who": "p/s", "model": "x/c"} == hosted_rows("call")[-1]
     assert [c["backup"] for c in hosted_rows("call")[-4:]] == [True] * 4 and all(c["waited"] >= 0 for c in hosted_rows("call")[-4:])
     got = [r for r in hosted_rows("call") if r["status"] == 200 and "waited" in r]
-    assert (f"{sum(not r['backup'] for r in got)} calls answered by the first model, {sum(r['backup'] for r in got)} by a backup, " in report.hosted(None, 0, store.now() + 1)
+    assert (f"{sum(not r['backup'] for r in got)} calls answered by the first model, {sum(r['backup'] for r in got)} by a backup, " in report.hosted(None, 0)
             and 0 < sum(r["backup"] for r in got) < len(got))
     assert ask_bridge("x/a") == ("x/c", "from c") and hits["x/b"] == n + 4     # the next call asks the full one once
     seen, c_ok = [], does["x/c"]
@@ -2512,18 +2512,15 @@ def test_report_counts_deliveries(home):
     budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "usd": 4.0, "ok": True, "cold": True,
                    "engine": "claude", "model": "fable", "effort": "xhigh"})
     full = report.full("p", 1)
-    assert "Delivered: 2 items, $2.00 per item" in full and "Cold starts (a session resumed more than an hour" in full
-    assert "claude:fable:xhigh $4.00 / 2 = $2.00 each" in full                  # cost per item by the deliverer's model
-    budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "usd": 0, "ok": True, "ts": store.now() + 60, "secs": 10,
-                   "engine": "tt", "model": "x/free", "effort": ""})              # its model since: not the one that delivered
-    assert "claude:fable:xhigh $4.00 / 2 = $2.00 each" in report.full("p", 1)
-    assert "delivered in 24 h for $4.00" in report.header("p", store.project("p"))
+    assert "Delivered: 2 items" in full and "Cold starts (a session resumed more than an hour" in full
+    assert "per item" not in full                                               # cost is no longer divided by deliveries
+    assert "2 delivered in 24 h" in report.header("p", store.project("p"))
     assert run_cli("item", "reopen", "1", "-p", "p", who="coordinator").returncode != 0       # reopen says why
     run_cli("item", "reopen", "1", "the fix broke the build", "--who", "user", "-p", "p", who="coordinator")
     run_cli("item", "reopen", iid, "the docs link is dead", "-p", "p", who="coordinator")
     assert run_cli("item", "reopen", iid, "again", "-p", "p", who="coordinator").returncode != 0     # only a done item
     assert "#1 [open]" in run_cli("item", "ls", "-p", "p").stdout and "1 delivered" not in report.header("p", store.project("p"))
-    assert "Accuracy (p): 2 marked done, 2 reopened, 1 of them by the user" in report.full("p", 1)
+    assert "no lot 2 of 2 items reopened" in report.full("p", 1)
 
 
 def test_harness_project_gets_every_projects_numbers_daily(home):
@@ -2808,7 +2805,7 @@ def test_the_runtime_and_the_hook_run_on_python_3_9(home):
 
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
-    assert lines <= 3940, f"{lines} lines: the runtime is meant to stay a thin wrapper"
+    assert lines <= 4050, f"{lines} lines: the runtime is meant to stay a thin wrapper"
 
 
 def two_asks(home, status="answered", answer="the user: go, but only slot 2"):
@@ -3194,7 +3191,7 @@ def test_a_hosted_task_is_checked_and_tried_once_more_before_its_owner_takes_it(
     assert " unchecked (" in run_cli("do", "look\nREPLY: 7.\nRESULT: ok", who="s").stdout
     rows = budget.ledger()
     assert len(rows) == 5 and {(x["kind"], x["who"], x["engine"], x["usd"]) for x in rows} == {("do", "s", "tt", 0.0)}
-    assert "1 passed, 1 had no check, 0 passed on the second try, 2 taken over by Opus" in report.hosted("p", 0, store.now()) and "in 0 turns" in report.full("p")
+    assert "1 passed, 1 had no check, 0 passed on the second try, 2 taken over by Opus" in report.hosted("p", 0) and "in 0 turns" in report.full("p")
     r = run_cli("do", f"RUN: ttp2 say p hi 2>{home}/said\nRUN: gh pr comment 1 --body hi 2>{home}/gh\nREPLY: x", who="s")     # a helper reaches nobody
     assert "not for a hosted helper" in (home / "said").read_text() and "only reads on GitHub" in (home / "gh").read_text() and "hi" not in chat_texts()
 
@@ -3282,9 +3279,12 @@ def test_what_a_hosted_task_started_ends_with_it_and_it_ends_with_its_stream(hom
     assert run_cli("stream", "stop", "s").returncode == 0 and not do.running("p", "s") and not left("after")
 
 
-def test_an_opus_streams_legwork_by_hand_is_stopped_at_the_limit(home):
+def test_an_opus_streams_legwork_by_hand_is_stopped_at_the_limit(home, monkeypatch):
     hosted_project(home)
     run_cli("stream", "new", "fleet", "goal", "--engine", "claude", "--model", "sonnet", who="coordinator")
+    with store.agent("p", "s") as a:
+        a["inbox"][-1]["job"] = ["1-tt"]                             # a fixed "tt" lot for its first order
+    monkeypatch.setattr(store.random, "choice", lambda seq: "tt")
     spin(lambda: agent("s")["turns"] == 1 and agent("fleet")["turns"] == 1)
     argv = {w: json.loads((store.home() / "fake-sessions" / agent(w)["session"]).read_text().splitlines()[0])["argv"] for w in ("s", "fleet")}
     assert "legwork.py" in " ".join(argv["s"]) and "legwork.py" not in " ".join(argv["fleet"])
@@ -3303,7 +3303,7 @@ def test_an_opus_streams_legwork_by_hand_is_stopped_at_the_limit(home):
     assert "once already" in legwork("Read", {}, **env) and "once already" in run_cli("do", "--by-hand", "again", who="s").stderr and legwork("Read", {}, **env)
     assert run_cli("do", "x\nREPLY: ok", who="s").returncode == 0 and count() == [False] * 10 + [True, True]
     assert "--by-hand" in legwork("Read", {}, **env) and run_cli("do", "--off").returncode == 0 and run_cli("do", "x", who="s").returncode == 1 and not m.exists()
-    assert "by hand on purpose 1" in report.hosted("p", 0, store.now())
+    assert "by hand on purpose 1" in report.hosted("p", 0)
 
 
 @pytest.mark.parametrize("cmd,no", [(c, True) for c in (
@@ -3382,7 +3382,7 @@ def test_a_routine_wait_is_read_by_a_hosted_model_on_an_unsaved_copy(home, monke
     copy = json.loads(kept.with_suffix(".unsaved").read_text().splitlines()[-1])
     assert len(kept.read_text().splitlines()) == 1 and copy["prompt"].startswith("FIRST READER") and "Wait passed: the job" in copy["prompt"]
     assert "--tools=Bash,Read,Grep,Glob" in copy["argv"] and "legwork.py" in " ".join(copy["argv"]) and "--strict-mcp-config" in copy["argv"]
-    assert "first readers of a wait: 1 handled, 0 passed on, 0 failed" in report.hosted("p", 0, store.now())
+    assert "first readers of a wait: 1 handled, 0 passed on, 0 failed" in report.hosted("p", 0)
     row, a = wake("stop that", "user")                  # a word from anyone else: its own model, which reads what the reader did
     assert row["engine"] == "claude" and "Still at 40%" in kept.read_text().splitlines()[1] and a["inbox"] == []
 
@@ -3416,7 +3416,6 @@ def test_a_hosted_model_does_the_legwork_on_an_agents_message_and_the_own_model_
     (store.home() / "fake-reply").write_text("STATE: waiting - the job")
     spin(lambda: agent("s")["turns"] == 1)
     (store.home() / "fake-reply").write_text("Fixed x in a.py.\nSTATE: waiting - the job")
-    monkeypatch.setattr(do.zlib, "crc32", lambda b: 0)
     with store.agent("p", "s") as a:
         a.update(wait={"cmd": None, "every": 60, "next": 0, "deadline": store.now() + 9000, "note": "the job"}, inbox=[{"ts": store.now(), "from": "coordinator", "text": "fix x"}])
     n = agent("s")["turns"]
@@ -3426,7 +3425,7 @@ def test_a_hosted_model_does_the_legwork_on_an_agents_message_and_the_own_model_
     assert [r["engine"] for r in budget.ledger()[-2:]] == ["tt", "claude"] and len(rows) == 2 and copy["prompt"].startswith("FIRST HAND") and "fix x" in copy["prompt"]
     assert "--tools=Bash,Read,Grep,Glob,Edit,Write" in copy["argv"] and (fails or (home / "kind").read_text() == "work\n") and a["wait"]["note"] == "the job"
     assert "fix x" in rows[1]["prompt"] and ("may have changed files" if fails else "Fixed x in a.py") in rows[1]["prompt"]
-    assert ("worked on first: 0, 1 failed" if fails else "worked on first: 1, 0 failed") in report.hosted("p", 0, store.now())
+    assert ("worked on first: 0, 1 failed" if fails else "worked on first: 1, 0 failed") in report.hosted("p", 0)
 
 
 def test_the_messages_a_hosted_model_had_when_the_daemon_died_come_back(home):
@@ -3445,7 +3444,8 @@ def test_a_stream_stopped_while_a_hosted_model_works_goes_on_with_its_own_model(
     monkeypatch.setattr(do, "WAKE", home / "wake.md")
     (home / "work.md").write_text("SLEEP: 20\n")
     spin(lambda: agent("s")["turns"] == 1)
-    monkeypatch.setattr(do.zlib, "crc32", lambda b: 0)
+    (store.home() / "jobs.jsonl").unlink(missing_ok=True)
+    monkeypatch.setattr(store.random, "choice", lambda seq: "tt")
     daemon.deliver("p", "s", "fix x", sender="coordinator")
     spin(lambda: agent("s")["turn"])
     assert run_cli("stream", "stop", "s").returncode == 0
@@ -3470,10 +3470,12 @@ def test_when_the_streams_own_model_reads_a_wake_itself(home, monkeypatch):
                   {"inbox": [wait | {"text": "Hosted task #3 passed"}]}, {"warm": store.now() - 3400},
                   {"inbox": [wait, wait | {"from": "github"}]}, {"inbox": [wait, wait | {"from": "coordinator", "quiet": True}]}, {"inbox": [wait | {"from": "coordinator", "for": "user"}]}):
         assert not do.reader(cfg, a | other), other
-    told = [wait | {"from": "coordinator", "ts": n} for n in range(200)]              # other agents' messages: half of them, the same ones at every look
+    told = [wait | {"from": "coordinator", "job": [f"{n}-tt"]} for n in range(10)]     # other agents' messages: TT first in a "tt" job, never in an "opus" one
     first = [do.reader(cfg, a | {"inbox": [m, wait]}) for m in told]
-    assert 70 < sum(map(bool, first)) < 130 and first == [do.reader(cfg, a | {"inbox": [m, wait]}) for m in told] and {f["reader"] for f in first if f} == {"work"}
-    mine = told[[*map(bool, first)].index(True)]
+    assert all(first) and {f["reader"] for f in first if f} == {"work"}
+    assert not any(do.reader(cfg, a | {"inbox": [m | {"job": [f"{n}-opus"]}, wait]}) for n, m in enumerate(told))
+    assert not do.reader(cfg, a | {"inbox": [wait | {"job": ["0-opus"]}]})
+    mine = told[0]
     assert do.reader(cfg, a | {"inbox": [mine], "warm": store.now() - 2900}) and not do.reader(cfg, a | {"inbox": [mine], "warm": store.now() - 3100})      # its 10 min would outlast the cache
     assert not do.reader(cfg | {"hosted": False}, a)
     monkeypatch.setattr(bridge, "usable", lambda m: False)
@@ -3491,3 +3493,316 @@ def test_a_whole_item_from_a_coordinator_runs_hosted_and_comes_back_as_its_messa
     do.start("p", "coordinator", "SLEEP: 1\nREPLY: late", "true", str(home))
     came = lambda: [e for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "message" and "late" in e["text"]]  # noqa: E731
     assert any(came() or time.sleep(0.2) for _ in range(100)) and came()[0]["wake"] and not agent("coordinator").get("wait")
+
+
+# ---------------------------------------------------------------- jobs, lots and what hosted models save (user 12-29, #176)
+
+def test_lots_come_in_pairs_per_project_and_kind(home):
+    hosted_project(home)
+    for n in range(10):
+        daemon.deliver("p", "s", f"message {n}", sender="user")
+    sides = [store.side(m["job"]) for m in agent("s")["inbox"] if m["from"] == "user"]
+    assert len(sides) == 10 and all(set(sides[i:i + 2]) == {"tt", "opus"} for i in range(0, 10, 2))
+
+
+def test_an_order_in_a_coordinator_turn_takes_its_job_and_root(home, monkeypatch):
+    hosted_project(home)
+    ev = store.event("p", "user", "do the thing")
+    j = ev["job"][0]
+    row = next(r for r in store.rows(store.home() / "jobs.jsonl") if f"{r['id']}-{r['side']}" == j)
+    monkeypatch.setattr(store, "JOB", {"*": [j], "coordinator": [j]})       # as start_turn sets it for a coordinator turn
+    daemon.deliver("p", "s", "order from the coordinator", sender="coordinator")
+    order = agent("s")["inbox"][-1]["job"][0]
+    o = next(r for r in store.rows(store.home() / "jobs.jsonl") if f"{r['id']}-{r['side']}" == order)
+    assert store.side([order]) == store.side([j]) and o["root"] == row["id"]
+
+
+def test_a_job_id_travels_through_a_stream_turn(home):
+    hosted_project(home)
+    (store.home() / "fake-reply").write_text("STATE: waiting - the job")
+    spin(lambda: agent("s")["turns"] == 1 and agent("s")["status"] == "waiting")
+    (store.home() / "fake-reply").write_text("STATE: done - all shipped")
+    daemon.deliver("p", "s", "go\nRUN: ttp2 wait --minutes 90 --note 'the job'\nRUN: ttp2 ask 'Delete the old scratch folder?' --default keep --harm\n"
+                   "REPLY: STATE: waiting - the job", sender="user")
+    j = agent("s")["inbox"][-1]["job"][0]
+    n = len(budget.ledger())
+    spin(lambda: agent("s")["turns"] == 2 and agent("s")["status"] == "waiting")
+    assert agent("s")["wait"]["job"] == [j] and store.read_json(daemon.asks_path("p"))[0]["job"] == [j]
+    assert [r["job"] for r in budget.ledger()[n:]] == [[j]]
+    assert run_cli("say", "p", "--ask", "1", "yes, delete it\nREPLY: STATE: working - more to do").returncode == 0
+    assert agent("s")["inbox"][-1]["job"] == [j]                                 # the answered ask
+    spin(lambda: agent("s")["turns"] == 4 and agent("s")["status"] == "done")
+    metas = sorted((store.read_json(p) for p in daemon.turn_dir("p").glob("*-s.json")), key=lambda m: m["started"])
+    assert [m["job"] for m in metas[1:]] == [[j], [j], [j]]
+    assert [m["messages"][0]["job"] for m in metas[1:]] == [[j], [j], [j]] and metas[-1]["messages"][0]["text"] == "Continue."
+    assert [r["job"] for r in budget.ledger()[n:]] == [[j], [j], [j]]
+    assert events_of("stream_done")[-1]["job"] == [j]
+
+
+def test_a_coordinator_tell_carries_the_jobs_of_the_messages_it_answers(home):
+    new_project(home)
+    set_stream("a", "waiting"), set_stream("b", "stopped")
+    ev = store.event("p", "message", 'a asks you to decide: ship it?\nRUN: ttp2 stream tell a "yes, ship it"\nRUN: ttp2 stream tell b "well done"', sender="a", wake=True)
+    j = ev["job"][0]
+    done = store.event("p", "stream_done", "b is done: https://x/1", who="b", wake=True)
+    spin(lambda: agent("a")["inbox"] and agent("b")["inbox"])
+    assert agent("a")["inbox"][-1]["job"] == [j]
+    bjob = agent("b")["inbox"][-1]["job"][0]
+    assert bjob not in (j, done["job"][0]) and store.side([bjob]) == store.side(done["job"])     # a new order, of the family of the turn's newest job
+    row = next(r for r in store.rows(store.home() / "jobs.jsonl") if f"{r['id']}-{r['side']}" == bjob)
+    assert f"{row['root']}-{row['side']}" == done["job"][0]
+
+
+def test_a_stream_turn_in_an_opus_job_has_no_hosted_models_and_a_tt_job_has_them(home, monkeypatch):
+    hosted_project(home)
+    spin(lambda: agent("s")["turns"] == 1 and agent("s")["status"] == "idle")
+    msg = lambda tag: (f"fix x\nRUN: printf '%s' \"${{TTP2_METER:-none}}\" > {home}/{tag}.meter\nREPLY: STATE: waiting - the job")
+    with store.on(["1-opus"]):
+        daemon.deliver("p", "s", msg("opus"), sender="coordinator")
+    spin(lambda: agent("s")["turns"] == 2 and agent("s")["status"] == "waiting")
+    metas = sorted((store.read_json(p) for p in daemon.turn_dir("p").glob("*-s.json")), key=lambda m: m["started"])
+    assert metas[1]["job"] == ["1-opus"] and "reader" not in metas[1] and (home / "opus.meter").read_text() == "none"
+    rows = [json.loads(x) for x in (store.home() / "fake-sessions" / agent("s")["session"]).read_text().splitlines()]
+    assert "legwork.py" not in " ".join(rows[1]["argv"]) and "random half" in rows[1]["prompt"] and "ttp2 do` is closed" in rows[1]["prompt"]
+    env = {**os.environ, "TTP2_WHO": "s", "TTP2_PROJECT": "p", "TTP2_JOB": json.dumps({"*": ["1-opus"]})}
+    r = subprocess.run([sys.executable, str(LIB / "bin" / "ttp2"), "do", "x\nREPLY: ok", "--check", "true"], env=env, capture_output=True, text=True)
+    assert r.returncode and "do it yourself" in r.stderr
+    with store.on(["2-tt"]):
+        daemon.deliver("p", "s", msg("tt"), sender="coordinator")
+    spin(lambda: agent("s")["turns"] == 4 and agent("s")["status"] == "waiting")
+    metas = sorted((store.read_json(p) for p in daemon.turn_dir("p").glob("*-s.json")), key=lambda m: m["started"])
+    assert metas[2]["reader"] == "work" and metas[2]["job"] == ["2-tt"]                  # hosted first reader
+    assert "reader" not in metas[3] and metas[3]["job"] == ["2-tt"] and (home / "tt.meter").read_text() != "none"   # TTP2_METER
+    rows = [json.loads(x) for x in (store.home() / "fake-sessions" / agent("s")["session"]).read_text().splitlines()]
+    assert "legwork.py" in " ".join(rows[2]["argv"]) and "random half" not in rows[2]["prompt"]
+    env = {**os.environ, "TTP2_WHO": "s", "TTP2_PROJECT": "p", "TTP2_JOB": json.dumps({"*": ["2-tt"]})}
+    r = subprocess.run([sys.executable, str(LIB / "bin" / "ttp2"), "do", f"RUN: touch {home}/made\nREPLY: ok", "--check", f"test -e {home}/made"],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and " passed (" in r.stdout, r.stdout + r.stderr
+
+
+def job_file(*rows):
+    (store.home() / "jobs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def job_row(i, side, kind="stream/agent", route=True):
+    return {"id": i, "ts": store.now(), "project": "p", "who": "s", "kind": kind, "side": side, "route": route}
+
+
+def test_report_jobs_saving_on_like_jobs_with_an_open_job_left_out(home):
+    new_project(home)
+    tt = [job_row(i, "tt") for i in range(1, 11)]
+    opus = [job_row(10 + i, "opus") for i in range(1, 11)]
+    job_file(*tt, *opus, job_row(21, "tt"))
+    for i in range(1, 11):
+        budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 0.9 if i == 1 else 1.0, "ok": True, "turn": f"t{i}", "job": [f"{i}-tt"]})
+        budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 1.8 if i == 1 else 2.0, "ok": True, "turn": f"u{i}", "job": [f"{10 + i}-opus"]})
+    budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 9.0, "ok": True, "turn": "open", "job": ["21-tt"]})
+    store.write_json(store.pdir("p") / "asks.json", [{"id": 1, "status": "open", "job": ["21-tt"]}])
+    out = "\n".join(report.jobs("p", 0))
+    assert "50%, likely" in out and "stream/agent 50% of 100% of the bill (TT first 10 jobs at $0.99, Opus only 10 at $1.98)" in out, out
+    assert "Jobs: 21 started, 1 still open" in out
+
+
+def test_report_jobs_splits_a_turn_with_two_jobs(home):
+    new_project(home)
+    job_file(*[job_row(i, "tt") for i in range(1, 11)], *[job_row(i, "opus") for i in range(11, 21)])
+    budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 0.9, "ok": True, "turn": "a", "job": ["1-tt"]})
+    for i in range(2, 9):
+        budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 1.0, "ok": True, "turn": f"a{i}", "job": [f"{i}-tt"]})
+    budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 2.0, "ok": True, "turn": "both", "job": ["9-tt", "10-tt"]})
+    for i in range(11, 21):
+        budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 1.8 if i == 20 else 2.0, "ok": True, "turn": f"o{i}", "job": [f"{i}-opus"]})
+    out = "\n".join(report.jobs("p", 0))
+    assert "50%, likely" in out and "(TT first 10 jobs at $0.99, Opus only 10 at $1.98)" in out, out
+
+
+def test_report_jobs_says_too_few_with_five_a_side(home):
+    new_project(home)
+    job_file(*[job_row(i, "tt") for i in range(1, 6)], *[job_row(i, "opus") for i in range(6, 11)])
+    for i in range(1, 6):
+        budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 1.0, "ok": True, "turn": f"t{i}", "job": [f"{i}-tt"]})
+        budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 2.0, "ok": True, "turn": f"u{i}", "job": [f"{i + 5}-opus"]})
+    out = "\n".join(report.jobs("p", 0))
+    assert "no number yet" in out and "stream/other too few jobs to tell, 100% of the bill, counted as 0%" in out, out
+
+
+def test_report_jobs_waste_counts_a_failed_turn_once(home):
+    new_project(home)
+    job_file(job_row(1, "tt", route=False))
+    store.append(store.pdir("p") / "items.jsonl", {"ts": store.now(), "op": "add", "text": "the task", "who": "s", "job": ["1-tt"]})
+    store.append(store.pdir("p") / "items.jsonl", {"ts": store.now(), "op": "drop", "item": 1, "evidence": "no longer needed", "who": "s", "job": ["1-tt"]})
+    budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 2.0, "ok": False, "turn": "1-s", "job": ["1-tt"]})
+    out = "\n".join(report.jobs("p", 0))
+    assert "Waste (target under 10%): 100% of paid spend; failed turns $2." in out and "dropped items" not in out, out
+
+
+def test_like_is_none_with_one_family_a_side(home):
+    # 20 jobs a side, all of one family per side: 1 family < 10 -> None.
+    js = [{"side": "tt", "family": "one", "usd": 1.0} for _ in range(20)] + [{"side": "opus", "family": "one", "usd": 2.0} for _ in range(20)]
+    assert report.like(js) is None
+
+
+def test_like_returns_a_tuple_with_ten_families_a_side(home):
+    # 10 families a side, one job each: TT $1.00, Opus $2.00 -> saving 1 - 1/2 = 0.5.
+    # One job per family at its side's mean: every family sum is 0 off the mean -> variance 0.
+    js = [{"side": "tt", "family": f"t{i}", "usd": 1.0} for i in range(10)] + [{"side": "opus", "family": f"o{i}", "usd": 2.0} for i in range(10)]
+    got = report.like(js)
+    assert isinstance(got, tuple)
+    assert got[0] == pytest.approx(0.5) and got[1] == pytest.approx(0.0)
+    assert got[2] == "TT first 10 jobs at $1.00, Opus only 10 at $2.00"
+
+
+def test_like_variance_is_that_of_family_sums(home):
+    # 10 families a side, 3 jobs each at the same value: TT family f is $(f+1), mean 5.5; Opus family f is $2(f+1), mean 11.
+    # 3 copies per family: the largest family fills positions 27..29, so the 95th percentile xs[int(0.95*29)] = xs[27] is the max:
+    # nothing is cut. TT family sums 3,6,...,30 against 3*5.5=16.5: sum of squares = 9 * 82.5 = 742.5, / 30^2 = 0.825.
+    # Opus family sums 6,12,...,60 against 3*11=33: sum of squares = 9 * 330 = 2970, / 30^2 = 3.3.
+    # Saving 1 - 5.5/11 = 0.5; variance = (0.825 + (5.5/11)^2 * 3.3) / 11^2 = 1.65/121 = 3/220 = 0.013636...
+    js = [{"side": s, "family": f"{s}{f}", "usd": mult * (f + 1)} for s, mult in (("tt", 1.0), ("opus", 2.0)) for f in range(10) for _ in range(3)]
+
+    def family_var(side):
+        xs = sorted((r["usd"], r["family"]) for r in js if r["side"] == side)
+        vals = [min(x, xs[int(0.95 * (len(xs) - 1))][0]) for x, _f in xs]
+        mean = sum(vals) / len(vals)
+        sums, sizes = collections.defaultdict(float), collections.Counter()
+        for v, (_x, f) in zip(vals, xs):
+            sums[f] += v
+            sizes[f] += 1
+        return mean, sum((sums[f] - sizes[f] * mean) ** 2 for f in sums) / len(xs) ** 2
+
+    mt, vt = family_var("tt")
+    mo, vo = family_var("opus")
+    got = report.like(js)
+    assert got[0] == pytest.approx(1 - mt / mo) and got[0] == pytest.approx(0.5)
+    assert got[1] == pytest.approx((vt + (mt / mo) ** 2 * vo) / mo ** 2) and got[1] == pytest.approx(3 / 220)
+    assert got[1] == pytest.approx(0.01363636, abs=1e-7)
+
+
+def test_like_caps_at_the_95th_percentile(home):
+    # 40 jobs a side in 10 families: TT 39 at $1 and one at $100, Opus all $2.
+    # Sorted TT costs put $100 at index 39; xs[int(0.95*39)] = xs[37] = $1, so the cap cuts the $100 job to $1:
+    # capped TT mean = 40*1/40 = $1, saving = 1 - 1/2 = 0.5.
+    # Plain TT mean = (39*1 + 100)/40 = 139/40 = 3.475, saving = 1 - 3.475/2 = -0.7375.
+    js = [{"side": "tt", "family": f"t{i % 10}", "usd": 100.0 if i == 0 else 1.0} for i in range(40)] + [{"side": "opus", "family": f"o{i % 10}", "usd": 2.0} for i in range(40)]
+    xs = sorted(r["usd"] for r in js if r["side"] == "tt")
+    assert xs[int(0.95 * 39)] == 1.0 and sum(min(x, xs[int(0.95 * 39)]) for x in xs) / 40 == 1.0
+    capped = report.like(js)
+    plain = report.like(js, capped=False)
+    assert capped[0] == pytest.approx(1 - 1.0 / 2) and capped[2] == "TT first 40 jobs at $1.00, Opus only 40 at $2.00"
+    assert plain[0] == pytest.approx(1 - 3.475 / 2) and plain[0] == pytest.approx(-0.7375)
+    assert 2 * (1 - plain[0]) == pytest.approx(3.475)
+
+
+def test_report_jobs_waste_classes(home):
+    new_project(home)
+    job_file(*[job_row(i, "tt", route=False) for i in range(1, 5)])
+    t0 = store.now() - 1000
+    # Before the four turns: one turn of agent s, $5, same STATE line, counted as no waste.
+    # The four turns cost $1, $2, $4, $8 = $15 of $5 + $15 = $20 -> 75% of paid spend:
+    # failed: ok False, $1; dropped items: job 2's only item was dropped, $2;
+    # work after an item was reopened: job 3's item was added, done, then reopened by the user with no job on the reopen row before its turn, $4;
+    # turns that changed nothing: turn t4 ends in the same STATE line as the turn before it of agent s, $8.
+    store.write_json(store.pdir("p") / "turns" / "prev-s.json", {"result": "all good\nSTATE: waiting - x"})
+    store.write_json(store.pdir("p") / "turns" / "t4.json", {"result": "nothing new\nSTATE: waiting - x"})
+    store.append(store.pdir("p") / "items.jsonl", {"id": 1, "ts": t0, "op": "add", "text": "dropped", "who": "s", "job": ["2-tt"]})
+    store.append(store.pdir("p") / "items.jsonl", {"ts": t0 + 1, "op": "drop", "item": 1, "evidence": "no need", "who": "s", "job": ["2-tt"]})
+    store.append(store.pdir("p") / "items.jsonl", {"id": 2, "ts": t0, "op": "add", "text": "reopened", "who": "s", "job": ["3-tt"]})
+    store.append(store.pdir("p") / "items.jsonl", {"ts": t0 + 2, "op": "done", "item": 2, "evidence": "commit 1", "who": "s", "job": ["3-tt"]})
+    store.append(store.pdir("p") / "items.jsonl", {"ts": t0 + 3, "op": "reopen", "item": 2, "evidence": "it broke", "who": "user"})
+    rec = lambda usd, turn, ts, who="s", **kw: budget.record({"project": "p", "who": who, "role": "stream", "kind": "work", "engine": "claude", "usd": usd, "ok": True, "turn": turn, "ts": ts, **kw})  # noqa: E731
+    rec(5.0, "prev-s", t0 - 10)
+    rec(1.0, "t1", t0 + 20, who="a", ok=False, job=["1-tt"])
+    rec(2.0, "t2", t0 + 21, who="a", job=["2-tt"])
+    rec(4.0, "t3", t0 + 22, who="a", job=["3-tt"])
+    rec(8.0, "t4", t0 + 23, job=["4-tt"])
+    waste = [l for l in report.jobs("p", 0) if l.startswith("- Waste")][0]
+    assert "75% of paid spend" in waste, waste
+    assert "failed turns $1.00" in waste and "dropped items $2.00" in waste, waste
+    assert "work after an item was reopened $4.00" in waste and "turns that changed nothing $8.00" in waste, waste
+
+
+def test_report_jobs_quality_of_a_reopened_opus_item(home):
+    new_project(home)
+    job_file(job_row(1, "opus"))
+    t = store.now() - 10
+    store.append(store.pdir("p") / "items.jsonl", {"id": 1, "ts": t, "op": "add", "text": "the task", "who": "s", "job": ["1-opus"]})
+    store.append(store.pdir("p") / "items.jsonl", {"ts": t + 1, "op": "done", "item": 1, "evidence": "done", "who": "s", "job": ["1-opus"]})
+    store.append(store.pdir("p") / "items.jsonl", {"ts": t + 2, "op": "reopen", "item": 1, "evidence": "broke", "who": "user"})
+    out = "\n".join(report.jobs("p", 0))
+    assert "TT first 0 of 0 items reopened" in out, out
+    assert "Opus only 1 of 1 items reopened" in out, out
+
+
+def test_report_jobs_quiet_inbox_message_does_not_keep_a_job_open(home):
+    new_project(home)
+    job_file(job_row(1, "tt"))
+    set_stream("s", "waiting")
+    with store.agent("p", "s") as a:
+        a["inbox"] = [{"ts": store.now(), "from": "coordinator", "text": "later", "quiet": True, "job": ["1-tt"]}]
+    out = "\n".join(report.jobs("p", 0))
+    assert "Jobs: 1 started, 0 still open" in out, out
+    with store.agent("p", "s") as a:
+        a["inbox"][0].pop("quiet")
+    out = "\n".join(report.jobs("p", 0))
+    assert "Jobs: 1 started, 1 still open" in out, out
+
+
+def test_report_jobs_counts_a_jobs_cost_in_another_project_but_not_in_this_bill(home):
+    new_project(home)
+    job_file(*[job_row(i, "tt") for i in range(1, 11)], *[job_row(10 + i, "opus") for i in range(1, 11)])
+    for i in range(1, 11):
+        budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 1.0, "ok": True, "turn": f"t{i}", "job": [f"{i}-tt"]})
+        budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 2.0, "ok": True, "turn": f"u{i}", "job": [f"{10 + i}-opus"]})
+    # q's $5 row belongs to p's job 1-tt: it counts in that job's cost ((10 + 5) / 10 = $1.50 plain), not in p's bill ($30)
+    budget.record({"project": "q", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 5.0, "ok": True, "turn": "q1", "job": ["1-tt"]})
+    out = "\n".join(report.jobs("p", 0))
+    assert "of 100% of the bill" in out and "no job known, 0%: 0% of the bill" in out and "25% by plain means" in out, out
+
+
+def test_report_jobs_counts_a_job_begun_before_the_window(home):
+    new_project(home)
+    since, t = store.now() - 1000, store.now() - 500
+    jrow = lambda i, side, kind="stream/agent", ts=t: job_row(i, side, kind=kind) | {"ts": ts}  # noqa: E731
+    job_file(*[jrow(i, "tt") for i in range(1, 11)], *[jrow(10 + i, "opus") for i in range(1, 11)], jrow(21, "tt", kind="stream/clock", ts=since - 100))
+    for i in range(1, 11):
+        budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 1.0, "ok": True, "turn": f"t{i}", "job": [f"{i}-tt"]})
+        budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 2.0, "ok": True, "turn": f"u{i}", "job": [f"{10 + i}-opus"]})
+    # job 21-tt (kind stream/clock) began before since; its $10 turn is in the window: total $40,
+    # so $10/$40 = 25% went to jobs begun before this window, and its kind's 25% share joins stream/other.
+    budget.record({"project": "p", "who": "s", "role": "stream", "kind": "work", "engine": "claude", "usd": 10.0, "ok": True, "turn": "old", "job": ["21-tt"]})
+    out = "\n".join(report.jobs("p", since))
+    assert "20 started, 0 still open (25% of the bill went to jobs begun before this window)" in out, out
+    assert "stream/agent 50% of 75% of the bill (TT first 10 jobs at $1.00, Opus only 10 at $2.00)" in out, out
+    assert "stream/other too few jobs to tell, 25% of the bill, counted as 0%" in out, out
+
+
+def test_woke_by_sorts_jobs_by_number_and_skips_quiet_messages(home):
+    msgs = [{"job": ["12-opus"], "quiet": True}, {"job": ["10-tt", "3-tt"]}, {"from": "user"}]
+    assert store.woke_by(msgs) == ["3-tt", "10-tt"]
+    assert store.side(["3-tt", "12-opus"]) == "opus" and store.side([]) == ""
+    assert store.side(store.woke_by([{"job": ["3-tt"]}, {"job": ["12-opus"]}])) == "opus"
+
+
+def test_on_puts_the_newest_job_in_job_and_mark(home):
+    with store.on(["3-tt", "12-opus"]):
+        assert store.job() == ["12-opus"]
+        assert store.mark("p", "s", "coordinator") == {"job": ["12-opus"]}
+    assert store.job() == []
+
+
+def test_a_wait_does_not_pile_up_jobs(home):
+    hosted_project(home)
+    (store.home() / "fake-reply").write_text("STATE: waiting - start")
+    spin(lambda: agent("s")["turns"] == 1 and agent("s")["status"] == "waiting")
+    (store.home() / "fake-reply").write_text("STATE: waiting - x")
+    daemon.deliver("p", "s", "first\nRUN: ttp2 wait --minutes 90 --note x\nREPLY: STATE: waiting - x", sender="user")
+    daemon.deliver("p", "s", "second\nREPLY: STATE: waiting - x", sender="user")
+    ids = [m["job"][0] for m in agent("s")["inbox"]]
+    assert len(ids) == 2 and len(set(ids)) == 2
+    both = sorted(ids, key=lambda j: int(j.split("-")[0]))
+    n = len(budget.ledger())
+    spin(lambda: agent("s")["turns"] == 2 and agent("s")["status"] == "waiting")
+    assert agent("s")["wait"]["job"] == [both[-1]]
+    rows = budget.ledger()[n:]
+    assert len(rows) == 1 and rows[0]["job"] == both

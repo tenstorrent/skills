@@ -3,7 +3,7 @@
 """The loop that never ends: one model-free process per machine that collects turns, keeps clocks and starts turns (DESIGN.md)."""
 from __future__ import annotations
 
-import collections, contextlib, errno, fcntl, os, re, shlex, signal, subprocess, tempfile, time, traceback, uuid, zlib
+import collections, contextlib, errno, fcntl, json, os, re, shlex, signal, subprocess, tempfile, time, traceback, uuid, zlib
 from pathlib import Path
 
 from . import budget, bridge, discover, do, engine, prwatch, relay, report, route, screen, store
@@ -142,18 +142,20 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
         return
     bud, d = budget.load(), turn_dir(name)
     with store.agent(name, who) as a:
-        role, tid = a["role"], f"{int(store.now() * 1000)}-{who}"
+        role, tid, ids = a["role"], f"{int(store.now() * 1000)}-{who}", store.woke_by(messages)
         (prompt := d / f"{tid}.prompt").write_text(do.WAKE.with_name(f"{reader['reader']}.md").read_text() + body if reader else engine.first_prompt(a, body))
         model_cfg = route.model_cfg((run := a | (reader or {}))["engine"], run.get("model"), role)
-        argv = engine.argv_for(run, max_usd := min(allow_usd, bud["turn_usd"][role]), model_cfg) + do.hook(reader and store.LIB) * ((metered := do.metered(cfg, run)) or bool(reader))
+        argv = engine.argv_for(run, max_usd := min(allow_usd, bud["turn_usd"][role]), model_cfg) + do.hook(reader and store.LIB) * ((metered := do.metered(cfg, run) and store.side(ids) != "opus") or bool(reader))
         argv = [str(store.lib() / "bin" / "nohw"), *argv, "--no-session-persistence", "--strict-mcp-config", "--tools=Bash,Read,Grep,Glob" + ",Edit,Write" * (reader["reader"] == "work")] if reader else argv
         line = engine.shell_line(argv, prompt, d / f"{tid}.out", d / f"{tid}.err", d / f"{tid}.exit")
         cwd = a.get("cwd") or cfg["root"]
         meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(), "status": "running",
-                "engine": run["engine"], "model": run.get("model"), "effort": run.get("effort"), "messages": messages, "timeout": setting(cfg, "turn_timeout_s")[role],
+                "engine": run["engine"], "model": run.get("model"), "effort": run.get("effort"), "messages": messages, "job": ids, "timeout": setting(cfg, "turn_timeout_s")[role],
                 "cold": store.now() - (a.get("warm") or a.get("last_end") or store.now()) > 3600, "first": not a.get("started"), "session": a.get("session", "")} | (reader or {})
         store.write_json(d / f"{tid}.json", meta)
         env = engine.env_for(name, who, run["engine"], model_cfg) | ({"TTP2_HOSTED": reader["reader"]} if reader else {})
+        of = {m.get("by") or m["from"]: store.woke_by([x for x in messages if (x.get("by") or x["from"]) == (m.get("by") or m["from"])]) for m in messages}
+        env["TTP2_JOB"] = json.dumps(of | {"*": ids, "" if role == "stream" else who: ids[-1:]})
         if metered:
             (m := do.meter(name, who)).parent.mkdir(exist_ok=True)
             m.unlink(missing_ok=True)
@@ -287,13 +289,13 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
     budget.record({"project": name, "who": who, "role": meta["role"], "kind": meta["kind"], "engine": meta["engine"], "model": meta.get("model"),
                    **({"ran": ran} if ran and r["usd"] else {}), "effort": meta.get("effort"), "usd": r["usd"], "in": r["in"], "out": r["out"], "cache_read": r["cache_read"],
                    "cache_write": r["cache_write"], "calls": r["calls"], "secs": round(secs), "ok": r["ok"], "cold": meta.get("cold", False),
-                   "turn": tid, **({"est": True} if est else {}), **({"stopped": True} if by_hand or r["account"] else {})})
+                   "turn": tid, "job": meta.get("job", []), **({"est": True} if est else {}), **({"stopped": True} if by_hand or r["account"] else {})})
     meta.update(status="ok" if r["ok"] else "stopped" if by_hand else "failed", ended=store.now(), usd=r["usd"], error=r["error"], result=r["result"][-6000:])
     store.write_json(d / f"{tid}.json", meta)
     for ext in ("prompt", "exit", "stop") + (("out", "err") if r["ok"] else ()):
         (d / f"{tid}.{ext}").unlink(missing_ok=True)
     log(f"{name}/{who}: turn {tid} {'ok' if r['ok'] else 'stopped' if by_hand else 'FAILED'} in {secs / 60:.1f} min, ${r['usd']:.2f}" + ("" if r["ok"] else f": {r['error'][:200]}"))
-    with store.agent(name, who) as a:
+    with store.on(meta.get("job")), store.agent(name, who) as a:
         stopped = a["status"] == "stopped"
         a.update(turn=None, last_end=store.now(), usd=round(a.get("usd", 0) + r["usd"], 4), turns=a.get("turns", 0) + 1, bill=bill)
         if (r["out"] or r["usd"]) and not meta.get("reader"):              # it reached the model (a turn refused by an outage did not): the cache lasts an hour from here
@@ -323,9 +325,6 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     found, was = STATE_RE.findall(result), a.get("state")
     state, why = (found[-1][0].lower(), found[-1][1].strip()) if found else ("", "")
     woke, same = [m for m in meta.get("messages", []) if not m.get("quiet")], bool(state) and (state, why) == (a.get("state"), a.get("state_text"))
-    if woke and all(m.get("from") == "ttp2" and m["text"].startswith("Wait ") for m in woke):     # was the wait's wake needed?
-        screen.log(name, "woken", {}, to=who, turn_usd=r["usd"], again=same, judged="(judge" in woke[0]["text"],   # again: changed nothing
-                   by=woke[0]["text"].split(":")[0].split("(")[0].strip())
     a.update(state=state, state_text=why, dangling=a.get("dangling", 0) * (state == "waiting"),
              same_since=same and a.get("same_since") or store.now(), same_at=(a.get("same_at", []) if same else [])[-3:] + [store.now()] * all(m.get("from") == "ttp2" for m in woke))
     tail = result[-1800:]
@@ -337,7 +336,7 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
                         f"still 'working'. Look at what it is doing and steer it.\nLast report:\n{tail}", who=who)
         else:
             a["status"] = "idle"
-            a["inbox"].append({"ts": store.now(), "from": "ttp2", "text": "Continue."})
+            a["inbox"].append({"ts": store.now(), "from": "ttp2", "text": "Continue.", "job": store.job()})
         return
     a["continues"] = 0
     if state == "waiting":
@@ -352,7 +351,7 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
                 store.event(name, "stream_spinning", f"{who} ended 3 turns in a row waiting ({why}) with nothing set to wake it. Tell it what to wait on, or what to do instead.", who=who)
             else:
                 mins = setting(cfg, "dangling_wait_min") * 2 ** (n - 1)
-                a["wait"] = {"cmd": None, "every": 60, "next": 0, "deadline": store.now() + mins * 60, "note": "you ended a turn waiting with nothing set to wake you (ttp2 wait); check and go on"}
+                a["wait"] = {"cmd": None, "every": 60, "next": 0, "deadline": store.now() + mins * 60, "job": store.job(), "note": "you ended a turn waiting with nothing set to wake you (ttp2 wait); check and go on"}
         hours = (store.now() - a["same_since"]) / 3600  # alarm once per wait, by turns no message caused: 8 h and 3 of them, or 4 in 1 h
         if (hours >= 8 and len(a["same_at"]) > 2 or len(a["same_at"]) == 4 and store.now() - a["same_at"][0] < 3600) and a.get("spun") != a["same_since"]:
             a["spun"] = a["same_since"]
@@ -452,8 +451,9 @@ def deliver(name: str, who: str, text: str, sender: str = "ttp2", quiet: bool = 
     if who == "coordinator":
         return store.event(name, "message", text, sender=sender, wake=not quiet)
     passed = sender == "coordinator" and any(m["who"] == sender and of_user(m.get("messages", [])) for m in running_turns(name))
+    job = store.mark(name, who, "user" if passed else sender, passed or not quiet)
     with store.agent(name, who) as a:
-        a["inbox"].append({"ts": store.now(), "from": sender, "text": text} | ({"for": "user"} if passed else {"quiet": True} if quiet else {"after": store.now() + 600} if soon else {}))
+        a["inbox"].append({"ts": store.now(), "from": sender, "text": text} | job | ({"for": "user"} if passed else {"quiet": True} if quiet else {"after": store.now() + 600} if soon else {}))
         if sender in ("user", "coordinator") and not quiet:
             a.update(not_before=0, fails=0)   # a word from them is a reason to try again now
     return passed
@@ -542,7 +542,8 @@ def run_waits(name: str, cfg: dict) -> None:
         if msg:
             with store.agent(name, who) as b:
                 b["wait"] = None
-            deliver(name, who, msg)
+            with store.on(w.get("job")):
+                deliver(name, who, msg)
 
 
 def run_prs(name: str, cfg: dict) -> None:
@@ -637,7 +638,9 @@ def coordinator_turn(name: str, cfg: dict, a: dict) -> None:
     for e in pending:
         label = e["kind"] + (f" #{e['chat']}" if e.get("chat") else "") + (f" from {e['sender']}" if e.get("sender") else "")
         lines.append(f"- [{store.clock(e['ts'])} {label}] {e['text']}")
-    msgs = [{"event": e["id"], "from": e.get("sender") or (e["kind"] if e in woke else "held")} for e in events] + list(a.get("inbox", []))
+    over = {e.get("who") for e in events if e["kind"] == "stream_done"}       # the next word to a stream that is done is a new order
+    msgs = [{"event": e["id"], "from": e.get("sender") or (e["kind"] if e in woke else "held")}
+            | ({"job": e.get("job", []), "by": (by := e.get("sender") or e.get("who")) not in over and by or "-"} if e in woke else {}) for e in events] + list(a.get("inbox", []))
     start_turn(name, cfg, "coordinator", "\n".join(lines), kind, msgs, usd)
 
 
@@ -652,6 +655,8 @@ def stream_turn(name: str, cfg: dict, a: dict) -> None:
         return cap_notice(name, a["name"], why, kind == "user")
     parts = [] if a.get("started") else [f"You are the stream `{a['name']}` of project `{name}`. Your goal:\n{a.get('goal', '')}\n"]
     parts += [f"[{store.clock(m['ts'])} from {m['from']}] {m['text']}" for m in a["inbox"]]
+    if store.side(store.woke_by(a["inbox"])) == "opus" and do.metered(cfg, a):
+        parts.append("(This job is in the random half that runs without hosted models, to measure what they save. `ttp2 do` is closed for it: do its legwork yourself.)")
     room = sum(m.get("engine") == "tt" for m in machine_turns()) < bridge.turns_max()
     start_turn(name, cfg, a["name"], "\n\n".join(parts), kind, a["inbox"], usd, room and do.reader(cfg, a) or None)
 

@@ -7,7 +7,7 @@
   projects/<name>/turns/<id>.{json,out,err,exit}"""
 from __future__ import annotations
 
-import contextlib, datetime, fcntl, json, os, re, shutil, socket, subprocess, time, zoneinfo
+import contextlib, datetime, fcntl, json, os, random, re, shutil, socket, subprocess, time, zoneinfo
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent
@@ -169,9 +169,54 @@ def agent(name: str, who: str):
         yield a
 
 
+JOB = json.loads(os.environ.get("TTP2_JOB") or "{}")   # the jobs of the turn this process is part of: "*" all of them, "" what its words carry on, <sender> those of that one's messages
+
+
+@contextlib.contextmanager
+def on(ids: list | None):
+    """The daemon or the user's side goes on with a turn, a wait or an ask: what is sent carries on its jobs."""
+    global JOB
+    old, JOB = JOB, {"*": ids, "": ids[-1:]} if ids else {}
+    try:
+        yield
+    finally:
+        JOB = old
+
+
+def woke_by(msgs: list) -> list:
+    """The jobs of a turn, the newest last: what the turn sends, asks or waits for goes on with that one alone, or old jobs would never end."""
+    return sorted({j for m in msgs if not m.get("quiet") for j in m.get("job") or []}, key=lambda j: int(j.split("-")[0]))
+
+
+job = lambda: JOB.get("*", [])[-1:]  # noqa: E731
+
+
+def side(ids: list | None) -> str:
+    """"tt": hosted models go first in this turn; "opus": they stay out of it; "": no lot was drawn. Woken by several jobs, the newest counts."""
+    return ids[-1].rpartition("-")[2] if ids else ""
+
+
+def mark(name: str, who: str, sender: str | None, wake: bool = True) -> dict:
+    """The jobs a message belongs to (#176). It carries on those of the turn that sends it: of a coordinator, those the receiver's own message brought up.
+    All else that wakes someone starts a job: the user, chat, GitHub, a clock, a coordinator's order. One lot per job, in pairs within project and kind: "tt"
+    or "opus". An order takes over the lot of the job it came from, else the two sides would mix."""
+    if ids := JOB.get(who if name == os.environ.get("TTP2_PROJECT") else f"{name}/{who}") or JOB.get(""):
+        return {"job": ids}
+    if not wake:
+        return {}
+    a, had, up = read_json(agent_path(name, who)) or {}, rows(home() / "jobs.jsonl"), JOB.get("*")
+    kind = ("coordinator/" if who == "coordinator" else "stream/") + (sender if sender in ("user", "chat", "github") else "clock" if sender in (None, "ttp2") else "order" if sender == "coordinator" else "agent")
+    pair = [r["side"] for r in had if (r["project"], r["kind"], r.get("root")) == (name, kind, None)]
+    lot = side(up) or (random.choice(("tt", "opus")) if len(pair) % 2 == 0 else "opus" if pair[-1] == "tt" else "tt")
+    root = {"root": next((r.get("root") or r["id"] for r in had if up[-1] == f"{r['id']}-{r['side']}"), None)} if up else {}
+    route = who != "coordinator" and a.get("engine") == "claude" and "opus" in (a.get("model") or "opus") and (read_json(pdir(name) / "project.json") or {}).get("hosted", True)
+    return {"job": [f"{append(home() / 'jobs.jsonl', {'ts': now(), 'project': name, 'who': who, 'kind': kind, 'side': lot, 'route': route} | root)['id']}-{lot}"]}
+
+
 def event(name: str, kind: str, text: str, **extra) -> dict:
     """Something the coordinator must see. `wake=False` holds it for the next turn; a user's message wakes it at once."""
-    return append(pdir(name) / "events.jsonl", {"ts": now(), "kind": kind, "text": text, **extra})
+    job = mark(name, "coordinator", "user" if kind == "user" else extra.get("sender"), extra.get("wake", kind != "note")) if extra.get("to", "coordinator") == "coordinator" else {}
+    return append(pdir(name) / "events.jsonl", {"ts": now(), "kind": kind, "text": text, **job, **extra})
 
 
 def chat(name: str, sender: str, kind: str, text: str, **extra) -> dict:

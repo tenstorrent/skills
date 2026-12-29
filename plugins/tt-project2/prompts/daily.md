@@ -2,12 +2,12 @@
 
 Once a day the daemon sends you the report for the last day and the last seven. Do this in one turn.
 
-1. Judge the day in numbers. Spend against the cap. What was delivered (items with evidence), what
-   each cost, how long from ordered to delivered. Is that a fair price for that work? Compare with
-   what one engineer in one Claude Code session would have needed.
+1. Judge the day in numbers: spend against the cap; what was delivered (items with evidence) and how
+   long that took; "Saved on like jobs" (a range over 20 points either way is no verdict); quality on
+   both sides. Never divide cost by delivered items: they differ too much.
 2. Find the largest waste and name its cause. Look for: turns that produced nothing; streams that
    wait on things that cannot happen; the same work done twice; many cold starts; a coordinator
-   share above a tenth of spend; cost per delivered item going up; items open for days; asks the
+   share above a tenth of spend; waste over a tenth of spend; items open for days; asks the
    user had to answer that you could have decided.
 3. Fix that cause today, with a change you can point to: stop or merge a stream, rewrite a goal,
    delete a rule. Write down the number you expect to move, and check it in tomorrow's review.

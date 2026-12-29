@@ -4,7 +4,7 @@
 Engines: claude and codex with the machine's own login; tt is Claude Code pointed at the bridge to a Tenstorrent-hosted model."""
 from __future__ import annotations
 
-import hashlib, json, os, re, shlex, shutil, uuid
+import hashlib, os, re, shlex, shutil, uuid
 from pathlib import Path
 
 from . import store
@@ -104,10 +104,7 @@ def parse(engine: str, out_text: str, err_text: str = "", exit_code: int | None 
                 r["error"] = str(ev.get("message") or (ev.get("error") or {}).get("message") or ev)[:500]
         r["ok"] = bool(r["result"]) and not r["error"] and exit_code == 0
     else:
-        try:
-            docs = doc if isinstance(doc := json.loads(out_text), list) else [doc]
-        except ValueError:
-            docs = store.jsonl(out_text.splitlines())
+        docs = [d for x in store.jsonl(out_text.splitlines()) for d in (x if isinstance(x, list) else [x])]
         if res := next((d for d in reversed(docs) if isinstance(d, dict) and d.get("type") == "result"), None):
             last = ((u := res.get("usage") or {}).get("iterations") or [u])[-1]         # the last model call: how large the context is now
             models = {m: v.get("costUSD") or 0 for m, v in (res.get("modelUsage") or {}).items()}      # a/b: hosted, free, but the CLI prices it

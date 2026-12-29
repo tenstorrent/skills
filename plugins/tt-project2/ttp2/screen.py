@@ -163,9 +163,8 @@ def pressing(name: str, text: str, to: str) -> bool:
     """`to` is in the middle of a turn: must the coordinator know now that this waits for it? Yes too when no judge answers."""
     if ORDER.search(text):
         return True
-    p, rec = ask(text, {"late": ("Would it do harm if the receiver read this message only in half an hour: a wrong job goes on, a machine or a time window is lost, or "
+    p, _rec = ask(text, {"late": ("Would it do harm if the receiver read this message only in half an hour: a wrong job goes on, a machine or a time window is lost, or "
                                  "someone is kept waiting?", "reading it late does harm", "half an hour later is fine")})
-    log(name, "busy", rec, to=to)
     return p is None or p["late"] >= 0.5
 
 
@@ -210,7 +209,7 @@ def spoken_of(name: str, text: str, asks: list[dict]) -> tuple[list[int], bool] 
                                     "to decide?", "it is about the same machine, job, ticket, file or thing", "it is about something else, or about questions in general")
     if not asks:
         return [], True
-    p, rec = ask(links.plain(text)[:6000], qs, hosted_qs=0)
+    p, _rec = ask(links.plain(text)[:6000], qs, hosted_qs=0)
     if p is None:
         return None
     both = {q["id"]: (p[f"need{q['id']}"], p[f"back{q['id']}"]) for q in asks if p.get(f"same{q['id']}", 1) >= 0.7}
@@ -219,7 +218,6 @@ def spoken_of(name: str, text: str, asks: list[dict]) -> tuple[list[int], bool] 
         low = {i: min(v) for i, v in both.items() if min(v) >= 0.3}
         ids = [i for i, v in low.items() if v > max(low.values()) - 0.15]
         clear = len(ids) < 2
-    log(name, "spoken", rec, asks=ids, clear=clear)
     return ids, clear
 
 
@@ -244,13 +242,12 @@ def unasked(name: str, who: str, text: str, talk: bool) -> bool | str:
         return False
     state = {by: "What the user wrote in the last day:\n" + "\n".join(f"- (#{r['id']}, {(store.now() - r['ts']) / 60:.0f} min before) {links.plain(r['text'])[:700]}" for r in sorted(
         sorted(rs, key=lambda r: (str(r["id"]) in cited, r["id"]))[-8:], key=lambda r: r["id"])) + f"\n\nTHE MESSAGE, from the agent {who}:\n{links.plain(text)[:5000]}" for by, rs in said.items()}
-    p, rec = ask(state["user"], UNASKED, hosted_qs=0)
+    p, _rec = ask(state["user"], UNASKED, hosted_qs=0)
     held = p is not None and (p["hold"] >= 0.4 and p["answers"] < 0.9 if whom == {"chat"} else
                               p["hold"] >= 0.6 and p["hold"] - p["answers"] - p["must"] >= (0.25 if fresh else -0.05) - 0.25 * talk)
     if held and said["chat"]:
-        p, more = ({"answers": 1}, {"usd": 0}) if whom or you else ask(state["chat"], {"answers": UNASKED["answers"]}, hosted_qs=0)
-        held, rec = "chat" if p is None or p["answers"] >= 0.5 else True, rec | {"usd": rec["usd"] + more["usd"]}
-    log(name, "chat", rec, to=who, held=held)
+        p, _rec = ({"answers": 1}, {}) if whom or you else ask(state["chat"], {"answers": UNASKED["answers"]}, hosted_qs=0)
+        held = "chat" if p is None or p["answers"] >= 0.5 else True
     return held
 
 
@@ -260,9 +257,8 @@ def news(name: str, who: str, where: str, text: str, reply: bool = False) -> str
     path, text, p, now = store.pdir(name) / "posts.jsonl", scrub(links.plain(text)), None, store.now()
     old = [r for r in store.rows(path) if r["where"] == where and not r["held"] and r["ts"] > now - 2 * 86400]
     if not (reply and not old or ORDER.search(text) or re.search(r"\b(you|your|please|thanks?)\b|\?(\s|$)|(?<!\w)@\w|\[~", text, re.I) or text in (r["text"] for r in old)):
-        p, rec = ask("The author's own earlier posts there:\n" + ("\n\n".join(f"({(now - r['ts']) / 3600:.1f} h before) {r['text'][:1500]}" for r in old[-3:]) or "none")
+        p, _rec = ask("The author's own earlier posts there:\n" + ("\n\n".join(f"({(now - r['ts']) / 3600:.1f} h before) {r['text'][:1500]}" for r in old[-3:]) or "none")
                      + f"\n\nTHE NEW POST:\n{text[:5000]}", POST, hosted_qs=0)
-        log(name, "post", rec, to=who, where=where)
     store.append(path, {"ts": now, "from": who, "where": where, "text": text, "held": (held := p is not None and p["news"] >= 0.45)})
     edit = "Edit your earlier post there by its id (never --edit-last: that can be the user's own), or keep" if old and re.search("[-#]", where) else "Keep"    # Slack has no edit
     return held * (f"Not posted: people asked for fewer updates, so one post per matter: the final verdict, if it needs a human. This reads as progress or an addition. {edit} it for "
