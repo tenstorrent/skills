@@ -1,7 +1,7 @@
 {
   "name": "tt-model-bringup",
-  "version": "0.1.23",
-  "description": "Bring Hugging Face text models to TTNN through eleven verified stages. Requires tt-autodebug. Codex multigoal setup automatically adds optional telemetry when tenstorrent/ar-dashboard is accessible.",
+  "version": "0.2.0",
+  "description": "Bring text and computer-vision models to TTNN, with experimental composed stages for multimodal and vision-language-action models. Requires tt-autodebug. Codex multigoal setup automatically adds optional telemetry when tenstorrent/ar-dashboard is accessible.",
   "author": {
     "name": "Tenstorrent"
   },
@@ -16,18 +16,20 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Tenstorrent Model Bring-up",
-    "shortDescription": "Implement and validate HF models on TTNN",
-    "longDescription": "Bring Hugging Face text models to TTNN through eleven verified stages. Requires tt-autodebug. Codex multigoal setup automatically adds optional telemetry when tenstorrent/ar-dashboard is accessible.",
+    "shortDescription": "Implement and validate text and vision models on TTNN",
+    "longDescription": "Text keeps the eleven-stage vLLM workflow. Vision uses functional-first bring-up with optional performance stages. Experimental single-chip multimodal and VLA plans compose vision, language and action stages. Requires tt-autodebug.",
     "developerName": "Tenstorrent",
     "category": "Developer Tools",
     "capabilities": [
       "Staged model implementation",
+      "Functional computer-vision bring-up",
+      "Model category and contract routing",
       "Evidence gates",
       "Persistent goal orchestration"
     ],
     "websiteURL": "https://github.com/tenstorrent/skills",
     "defaultPrompt": [
-      "Use model-bringup to bring this Hugging Face model to TTNN."
+      "Use model-bringup to classify and bring this model to TTNN."
     ]
   }
 }

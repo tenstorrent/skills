@@ -3,6 +3,9 @@
 This plugin is the canonical source for the model bring-up workflow. Its skills,
 prompts, runner and verification tools are maintained together inside this directory.
 
+The model-classification and functional-vision skills, CV prompts, model-contract checker and CV
+planner are authored in this plugin. They have no tt-metal source entry in `sync-source.json`.
+
 ## Source tracking
 
 `sync-source.json` records the source path, Git blob, source SHA-256 and packaged
@@ -30,6 +33,8 @@ target tt-metal checkout.
 - Persistent runner logs support stage resume. Stage gates cover implementation
   identity, context contracts and real-weight coverage for each decoder-layer kind.
   Preserve stage goals, checker exit meanings and resume behavior when importing.
+- Vision bring-up uses `doc/model_contract.json` and `scripts/cv_multigoal.py`. Functional vision
+  stops after task evaluation and never enters text-only vLLM stages.
 - Use operator-selected paths and limit Docker cleanup to the recorded run container.
 - The benchmark runtime is in `runtime/benchmark_stage`; Stage 11 uses fixed lm-eval
   subsets through native-chat vLLM and 4K-input performance at concurrency 1 and 32.
@@ -74,6 +79,29 @@ These tests use synthetic generators and tokenizers. Model accuracy and performa
 require separate hardware measurements with recorded implementation identity,
 protocol and sample coverage. Benchmark completion checks measurement integrity and
 report completeness; accuracy acceptance belongs to the bringup owner.
+
+## CV, multimodal/VLA and source restrictions (0.2.0)
+
+- CV uses schema-two contracts that record the user's pinned or generic configuration scope
+  and licensing policy for external assets. Existing schema-one contracts remain readable on
+  resume. Generated READMEs disclose restricted or unknown terms and link Torch-inspected
+  structures for each configuration.
+- CV stages scope Git status and diffs to the generated directory. Functional, fusion and
+  optimization stages can consult permitted TTNN ops, tests and model examples. The pinned
+  upstream runtime provides goldens and reference metrics. A standalone benchmark is optional.
+- The validator rejects dirty upstream checkouts and verifies weight artifact paths and digests.
+  For contracts with forbidden roots, the shared runner audits each stage's commands. A
+  forbidden read rolls back the stage after reported active commands finish, including commands
+  found on resume. The rollback restores the scoped index, including intent-to-add entries, and
+  restarts the stage once. A second read stops the run.
+- `text_multigoal.py` selects the existing 11 text stages from `prompts/model_bringup_text/`.
+  Update explicit paths in older commands. `sync-source.json` keeps upstream sources under
+  `.agents/prompts/model_bringup_multigoal/`.
+- The experimental `hybrid_multigoal.py` composes and evaluates vision and language components
+  on one chip. Multimodal and VLA use the same `model_bringup_hybrid` workflow. VLA adds an
+  offline action stage before task evaluation.
+- CV parity, stateful sequence and task evaluation, plus Hybrid integration, action and task
+  evaluation, have runner-side gates that apply contract acceptance rules to JSON evidence.
 
 ## Trace allocation guidance (0.1.19)
 

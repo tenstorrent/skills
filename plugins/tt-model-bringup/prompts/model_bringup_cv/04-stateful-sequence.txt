@@ -1,0 +1,19 @@
+/goal Use $functional-vision and $tt-device-usage to validate stateful inference for MODEL_NAME.
+
+As the user, I explicitly authorize subagents when a selected skill requires them.
+
+Use MODEL_CONTRACT. This stage applies only to temporal or iterative state. Do not inspect forbidden read roots.
+
+Scope every Git command and file inventory to MODEL_DIR or an authorized upstream path. Never run repository-wide `git status`, `git diff`, `rg`, `find` or equivalent discovery.
+
+Completion requirements:
+- Validate empty-state or initial-iteration behavior.
+- Validate the next frame or iteration using each implementation's own preceding state.
+- At a scene boundary or deterministic restart, compare against a fresh upstream run using the
+  same input or seed. Include a cold-start control.
+- Compare every state tensor declared by the contract.
+- Fix seeds and schedules for iterative models.
+- Write MODEL_DIR/doc/functional_vision/sequence_parity.json in the model-bringup stage evidence
+  format. Record per-step measurements and sequence limitations in the work log.
+- Run $stage-review; fix findings; obtain `clean-pass`.
+- Commit stage-owned changes locally; never push.

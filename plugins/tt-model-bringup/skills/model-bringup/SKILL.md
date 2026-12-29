@@ -1,13 +1,17 @@
 ---
 name: model-bringup
-description: Implement Hugging Face text models in TTNN through staged decoder, multi-chip, full-model, datatype, vLLM and benchmark work. Use for model bring-up or resuming its staged goals; requires separately installed tt-autodebug.
+description: Implement text, computer-vision, multimodal, and vision-language-action models in TTNN. Use staged decoder, component, full-model, evaluation, and optional performance workflows appropriate to the model. Requires separately installed tt-autodebug.
 ---
 
 # Model bring-up
 
-Own the implementation, stage gates and evidence for one target HF model in a tt-metal checkout.
+Own the implementation, stage gates and evidence for one target model in a tt-metal checkout.
 Read the relevant stage skill and its exact goal before doing that stage. Do not skip unmet gates
 or replace acceptance criteria with a review plugin's criteria.
+
+Use the shared [PCC acceptance policy](references/pcc-acceptance.md) for operator, block and
+end-to-end comparisons. Keep stricter stage-specific thresholds. A threshold below the applicable
+default requires a passing real task-accuracy comparison and an explicit contract justification.
 
 ## Startup
 
@@ -43,17 +47,32 @@ or replace acceptance criteria with a review plugin's criteria.
    Run this setup in shells used for model work. The runner also supplies these exports to its
    child. `PYTHONPATH` exposes the packaged `readiness_check` module; it does not copy files into
    tt-metal. Shell commands using package resources must quote the expanded absolute paths.
-4. Confirm the HF model/revision, target checkout, acceptance contract and already-authorized
-   hardware. Resolve model directory as `models/autoports/<lowercase HF ID with non-alphanumeric
-   characters replaced by underscores>`. Do not acquire hardware just because a plugin was installed.
-   Record any serving-plugin interface change that the operator authorizes for this run.
+4. Confirm the upstream model/revision, target checkout, acceptance contract and already-authorized
+   hardware. Before implementation, ask whether configuration support is pinned to one named
+   configuration or generic across multiple named configurations. Record the explicit choice in a
+   schema-two model contract; never infer it from the chosen checkpoint. Use `$model-classification`
+   when the category is not already proven. Text models retain
+   `models/autoports/<lowercase HF ID with non-alphanumeric characters replaced by underscores>`.
+   Vision models use the fresh target and access boundaries from
+   [the model contract](references/model-contract.md). Do not acquire hardware just because a plugin
+   was installed. Record any serving-plugin interface change that the operator authorizes for this run.
 5. Keep the checkout, `CODEX_HOME`, runner logs and artifacts on persistent storage. Runtime model
    changes belong in the target checkout; workflow fixes belong in this plugin. Changes to the
    TT vLLM plugin or vLLM follow [plugin changes](../vllm-integration/references/plugin-changes.md).
    Record exact commands, commits, hardware identity and evidence. Keep weights, credentials and
    private logs out of published commits. Run the repository's commit hooks (formatters, file-size
    limit) before the first device run of each commit so the evidence SHA is the shipped code;
-   server logs over the size limit go in gzipped.
+   server logs over the size limit go in gzipped. Record licensing and commercial-use terms for
+   every source, weight, checkpoint, and dataset used during bring-up.
+
+## Model-local component reuse
+
+Treat other model packages as read-only sources. When reusing a component from another
+model, copy the complete component and its model-specific dependencies into `MODEL_DIR`,
+preserve the source notices, and point the new model at the local copy. Make adaptations
+in that copy. Shared TTNN and common-library APIs remain available as unchanged dependencies.
+Record the source paths and revision. Before device validation and each stage commit,
+check that the bring-up diff contains no edits to another model's files.
 
 ## Dependency selection
 
@@ -64,9 +83,10 @@ versions and recommendation source, then retain them across resumes. Re-resolve 
 explicit restart or migration, preserving prior evidence and revalidating affected checks.
 For serving, follow [vLLM stack setup](../vllm-integration/references/serving-stack.md).
 
-## Execution
+## Text execution
 
-The eleven [goal templates](../../prompts/model_bringup_multigoal) run in order:
+For `model.category=text`, the existing eleven
+[goal templates](../../prompts/model_bringup_text) run in order:
 
 1. Functional decoder — `functional-decoder`
 2. Fused decoder — `graph-fusing`
@@ -86,6 +106,41 @@ For an optional standalone TTI release handoff once serving is ready, use
 When the authorized hardware is one chip, stages 4 and 5 are recorded as skipped by the
 operator in the run record and the full-model goal starts from `tt/optimized_decoder.py`;
 single-chip is then the target topology, not a fallback, and the later stages say so.
+
+## Vision execution
+
+For `model.category=vision`, validate the model contract and let the CV planner select stages:
+
+```bash
+python "$TT_MODEL_BRINGUP_ROOT/scripts/check_model_contract.py" \
+  MODEL_DIR/doc/model_contract.json --print-plan
+python "$TT_MODEL_BRINGUP_ROOT/scripts/cv_multigoal.py" \
+  --contract MODEL_DIR/doc/model_contract.json --repo "$PWD" -- --dry-run
+```
+
+The functional profile runs reference-contract, functional-modules, functional-model, conditional
+stateful-sequence and task-eval goals. It excludes fusion, optimization, datatype selection and
+serving. Multichip runs only when topology explicitly requests it. `optimized` and `release` add
+only stages explicitly selected by the contract.
+Pure vision never uses vLLM. A requested multichip topology must record a capacity or throughput
+reason; single-chip is the default. Set `execution.benchmark=true` for a separate measurement
+stage after the selected implementation and task API stages.
+
+For `model.category=multimodal` or `vla`, use the experimental functional single-chip
+[composed workflow](references/composed-workflows.md). It stages vision and language components,
+integrates both outputs and adds an action stage for VLA. For `model.category=other`, stop
+and report the missing workflow.
+
+In vision, multimodal and VLA stages, pair PCC checks that use random weights or random
+inputs with the [input-control check](references/stage-evidence.md#input-control-check).
+
+Resume an interrupted CV stage with the same contract, Codex home and persistent log directory:
+
+```bash
+python "$TT_MODEL_BRINGUP_ROOT/scripts/cv_multigoal.py" \
+  --contract MODEL_DIR/doc/model_contract.json --repo "$PWD" -- \
+  --log-dir bringup/artifacts/multigoal-runs/<run-id> --resume-stage <stage-number>
+```
 
 `tt-device-usage`, `tt-enable-tracing`, `qualitative-check` and `stage-review` provide shared
 requirements. AutoDebug/AutoTriage/AutoFix come from the explicit dependency. Implementation
@@ -121,15 +176,23 @@ setup selected an integration, use its launcher instead of the command below; th
 launcher must retain the same prompt files, replacements and checks.
 
 ```bash
-python "$TT_MODEL_BRINGUP_ROOT/scripts/multigoal" \
-  "$TT_MODEL_BRINGUP_ROOT"/prompts/model_bringup_multigoal/*.txt \
+python "$TT_MODEL_BRINGUP_ROOT/scripts/text_multigoal.py" \
   --repo "$PWD" --replace HF_MODEL=org/model \
   --replace MODEL_DIR=models/autoports/org_model --dry-run
 ```
 
+The text launcher selects the eleven text prompts in stage order and forwards runner options.
+For a custom stage subset, pass the selected prompts directly to `scripts/multigoal`.
 The dry run validates package contents without starting Codex. Before the first live goal, the
 runner verifies both packages are enabled in the selected Codex home through `skills/list`. It
 binds short workflow skill names to their installed, qualified plugin names and paths.
+
+For any bring-up using a model contract, the shared runner loads
+`MODEL_DIR/doc/model_contract.json` when present. Use `--bringup-contract <path>` for a
+contract stored elsewhere. CV passes its contract explicitly. Leave `forbidden_read_roots`
+empty for ordinary runs. To exclude an existing port, list its path there; the runner
+[audits each stage's commands](references/model-contract.md#restricted-bring-up) for reads of it
+and restarts a stage once after a read.
 
 Inspect the expanded prompt copies and manifest under `bringup/artifacts/multigoal-runs/`.
 Remove `--dry-run` to execute the reviewed goals; choose the requested model with `--model` and

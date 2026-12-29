@@ -86,6 +86,19 @@ Return `more-work-needed` when evidence shows one of these:
   explanation;
 - a required check, artifact, metric, or implementation path from the goal
   contract is missing, failing, stale, or contradicted by another artifact;
+- a CV task-evaluation gate's measured data unit or reducer differs from the declared rule, or
+  the reported scalar cannot be traced to the paired data and reduction. Compare the stage 01
+  baseline, exact evaluation code and retained results. For a revised gate, verify when the change
+  was decided and retain the original evidence. For changes after results, confirm the explicit
+  approval in the actual operator message before accepting the replacement. A numeric pass or
+  a populated approval field alone is insufficient;
+- a CV reference has a material shortfall from a relevant published result and the task stage
+  lacks the published-protocol control, a verified equivalent run, or the documented blocker and
+  limitations required by [vision validation](../functional-vision/references/validation-gates.md#published-results-and-target-preprocessing);
+- a PCC threshold is below the applicable default in the
+  [shared PCC policy](../model-bringup/references/pcc-acceptance.md) without a passing real
+  task-accuracy comparison against the authoritative pinned reference, or without the dataset,
+  protocol, sample count, scores, delta and contract justification required by that policy;
 - a stage adds or changes trace capture/replay but has no representative
   repeated-replay evidence with `TT_METAL_TRACE_ALLOC_TRACKING=1`, accepts a run
   that excludes program-cache allocations, or exempts an entire capture/forward/
