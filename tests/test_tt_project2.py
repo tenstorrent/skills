@@ -1630,7 +1630,8 @@ def test_a_wait_is_spinning_when_it_stands_long_or_keeps_waking_fast(home, monke
     monkeypatch.setattr(store, "now", lambda: clock[0])
     alarms = lambda: sum(e["kind"] == "stream_spinning" for e in store.rows(store.pdir("p") / "events.jsonl"))
 
-    def turns(why, n, gap_h):
+    def turns(why, n, gap_h, sender="ttp2"):
+        meta["messages"] = [{"from": sender, "text": "x"}]
         for _ in range(n):
             with store.agent("p", "s") as a:
                 a["wait"] = {"cmd": None, "note": "x"}
@@ -1642,6 +1643,9 @@ def test_a_wait_is_spinning_when_it_stands_long_or_keeps_waking_fast(home, monke
     assert alarms() == 1
     turns("route to f202", 1, 2)
     turns("route to f202", 6, 0.1)                                  # later woken 4 times in under an hour, no progress: told once
+    assert alarms() == 2
+    turns("clips on g30u02", 6, 0.1, "renders")                     # other agents' messages woke it, not its wait: quiet (7 false alarms on 12-28)
+    turns("DC shift tomorrow", 2, 9)                                # one long wait that ended once: quiet
     assert alarms() == 2
 
 

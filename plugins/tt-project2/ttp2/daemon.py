@@ -326,8 +326,8 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     if woke and all(m.get("from") == "ttp2" and m["text"].startswith("Wait ") for m in woke):     # was the wait's wake needed?
         screen.log(name, "woken", {}, to=who, turn_usd=r["usd"], again=same, judged="(judge" in woke[0]["text"],   # again: changed nothing
                    by=woke[0]["text"].split(":")[0].split("(")[0].strip())
-    a.update(state=state, state_text=why, same_state=a.get("same_state", 0) + 1 if same else 0, dangling=a.get("dangling", 0) * (state == "waiting"),
-             same_since=same and a.get("same_since") or store.now(), same_at=(a.get("same_at", []) if same else [])[-3:] + [store.now()])
+    a.update(state=state, state_text=why, dangling=a.get("dangling", 0) * (state == "waiting"),
+             same_since=same and a.get("same_since") or store.now(), same_at=(a.get("same_at", []) if same else [])[-3:] + [store.now()] * all(m.get("from") == "ttp2" for m in woke))
     tail = result[-1800:]
     if state == "working":
         a["continues"] = a.get("continues", 0) + 1
@@ -353,10 +353,10 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
             else:
                 mins = setting(cfg, "dangling_wait_min") * 2 ** (n - 1)
                 a["wait"] = {"cmd": None, "every": 60, "next": 0, "deadline": store.now() + mins * 60, "note": "you ended a turn waiting with nothing set to wake you (ttp2 wait); check and go on"}
-        n, hours = a["same_state"] + 1, (store.now() - a["same_since"]) / 3600  # alarm once per wait: stood 8 h, or 4 wakes in 1 h
-        if (hours >= 8 or len(a["same_at"]) == 4 and store.now() - a["same_at"][0] < 3600) and a.get("spun") != a["same_since"]:
+        hours = (store.now() - a["same_since"]) / 3600  # alarm once per wait, by turns no message caused: 8 h and 3 of them, or 4 in 1 h
+        if (hours >= 8 and len(a["same_at"]) > 2 or len(a["same_at"]) == 4 and store.now() - a["same_at"][0] < 3600) and a.get("spun") != a["same_since"]:
             a["spun"] = a["same_since"]
-            store.event(name, "stream_spinning", f"{who} has reported the same wait {n} turns in a row over {hours:.1f} h: {why}\nCheck that the thing it waits for can still happen.", who=who)
+            store.event(name, "stream_spinning", f"{who} has reported the same wait for {hours:.1f} h, its wake-ups changing nothing: {why}\nCheck that the thing it waits for can still happen.", who=who)
     elif state in ("done", "blocked"):
         a.update(status=state, **({"wait": None} if state == "done" else {}))
         unread = "".join(f"\nCame too late for it, from {m['from']}: {m['text']}" for m in a["inbox"] if state == "done" and m.get("quiet") and m["from"] != "ttp2")
