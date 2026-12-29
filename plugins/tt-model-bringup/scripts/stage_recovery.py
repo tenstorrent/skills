@@ -117,6 +117,8 @@ class StageRecovery:
     def save(self) -> None:
         if self.write_root == ".":
             raise RecoveryError("forbidden_read_roots requires paths.write_root to be a subdirectory")
+        if self.log_dir.resolve().is_relative_to((self.repo / self.write_root).resolve()):
+            raise RecoveryError("the stage log directory must be outside paths.write_root")
         if self.snapshot.exists():
             shutil.rmtree(self.snapshot)
         state = {
