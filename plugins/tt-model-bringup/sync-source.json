@@ -120,7 +120,7 @@
       "destination": "scripts/multigoal",
       "blob": "11ba52778be9b7d6e86483df6e77b270063c93fd",
       "source_sha256": "ef6e721f22958f5b99e22867370c20d4d9db8f87a16fce1cb7603693dcc1e4b8",
-      "packaged_sha256": "58de8bb226e936fbb2bd46d7287e536081c57feaa9161ebd6dc99e2a41b5440e"
+      "packaged_sha256": "cedb6c114662f23faa356c5b6049c1a909caa2de9f768dcb4b1e56d30dbbf82d"
     },
     {
       "source": ".agents/skills/datatype-sweep/SKILL.md",

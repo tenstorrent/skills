@@ -54,6 +54,12 @@ Dry runs invoke the factory for local previews only; the extension must inspect
 `args.dry_run` and avoid networking, helpers and hardware. Remaining callbacks do not
 run in dry-run mode. `close()` must tolerate unfinished or already-closed stages.
 
+A question pauses the goal. The attempt, stage and run can end with status
+`waiting_for_user` and an unrun gate. Ordinary blockers keep status `blocked` on the stage.
+The runner sends only statuses through these callbacks. After the extension closes, the
+runner adds an escaped notice to its local HTML snapshot. The runner does not put question
+text or options in dashboard payloads. Replies are part of the resumed local turn log.
+
 This API is optional and does not require an endpoint, credentials or a telemetry package
 in model-bringup. Evidence text is appended separately to the goal's input; the goal
 objective and its acceptance checks stay unchanged.

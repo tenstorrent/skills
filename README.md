@@ -104,6 +104,12 @@ with exit 9 when local collection cannot be verified. Restore the integration or
 explicit approval for `--allow-without-telemetry`. Hand-run stages require the same
 approval. A dry run only previews the plan. Dashboard delivery is independent.
 
+The coordinator monitors the runner and relays worker questions and blockers to the user.
+A pending decision appears as `waiting_for_user` in the local report. The runner saves the
+question and choices in `attention.json` and exits with code 10. See
+[worker questions and blockers](plugins/tt-model-bringup/skills/model-bringup/SKILL.md#worker-questions-and-blockers)
+for how to deliver the answer on resume.
+
 For new Codex multigoal runs, model-bringup automatically installs and uses the telemetry
 plugin from `tenstorrent/ar-dashboard` when the execution host's existing credentials can
 read that repository. When access is unavailable, the agent explains the pause without prompting for login. Explicit opt-outs and disabled integrations are respected. The

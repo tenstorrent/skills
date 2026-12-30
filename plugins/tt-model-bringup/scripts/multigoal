@@ -24,7 +24,7 @@ from typing import Any, Callable
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from environment import ROOT, DEPENDENCY_SKILLS, dependency_root, environment
 from telemetry_hooks import load_telemetry
-from progress import Progress, telemetry_report, telemetry_revision
+from progress import Progress, annotate_snapshot, publish_attention, telemetry_report, telemetry_revision
 from check_model_contract import (
     HYBRID_CATEGORIES, ContractError, load_contract, validate_reference_checkout, validate_weight_identity,
 )
@@ -56,6 +56,8 @@ CHECK_PASS = 0
 CHECK_ADVISORY = 1
 CHECK_CRITICAL = 2
 FORBIDDEN_READ = "forbiddenRead"
+WAITING = "waiting_for_user"
+WAITING_EXIT = 10
 STOP_TIMEOUT_SECONDS = 60
 
 
@@ -81,6 +83,9 @@ class StageState:
     ignore_stale_goal_objective: bool = False
     stale_goal_objective_ignored: bool = False
     monitor: AccessMonitor | None = None
+    questions: list[JsonObject] = field(default_factory=list)
+    final_message: str = ""
+    on_attention: Callable[[StageState, str], None] | None = None
 
 
 class AppServerClient:
@@ -339,6 +344,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--summary")
     parser.add_argument("--service-tier")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--reply-file", type=pathlib.Path,
+                        help="UTF-8 user reply for the selected --resume-stage thread only.")
     parser.add_argument("--allow-without-telemetry", action="store_true",
                         help="Use only with explicit user approval to proceed if local telemetry is unavailable.")
     parser.add_argument("--telemetry-plugin", type=pathlib.Path,
@@ -348,6 +355,8 @@ def parse_args() -> argparse.Namespace:
     args.config = with_shell_profile_default(args.config)
     if args.start_index < 1:
         raise SystemExit("--start-index must be >= 1")
+    if args.reply_file is not None and args.resume_stage is None:
+        parser.error("--reply-file requires --resume-stage")
     if args.resume_stage is not None and args.resume_stage < 1:
         raise SystemExit("--resume-stage must be >= 1")
     if args.resume_stage is not None and args.log_dir is None:
@@ -573,6 +582,27 @@ def in_progress_turns(result: JsonObject) -> list[JsonObject]:
     ]
 
 
+def worker_questions(item):
+    """Only explicit, public agent questions can pause the coordinator."""
+    questions = []
+    raw = item.get("questions")
+    for question in (raw if isinstance(raw, list) else []):
+        if not isinstance(question, dict):
+            continue
+        title = question.get("title")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        options = question.get("options")
+        choices = [s for s in options if isinstance(s, str)] if isinstance(options, list) else []
+        questions.append({"title": title, "options": choices})
+    text = item.get("text")
+    if not questions and item.get("phase") == "final_answer" and isinstance(text, str):
+        marker, _, prompt = text.partition(":")
+        if marker == "WAITING_FOR_USER" and prompt.strip():
+            questions.append({"title": prompt.strip(), "options": []})
+    return questions
+
+
 def update_stage_state(state: StageState, message: JsonObject) -> None:
     method = message.get("method")
     params = message.get("params")
@@ -581,6 +611,16 @@ def update_stage_state(state: StageState, message: JsonObject) -> None:
     if state.monitor is not None:
         state.monitor.observe(message)
     if params.get("threadId") != state.thread_id:
+        return
+
+    if method == "item/completed":
+        item = params.get("item") or {}
+        if item.get("type") == "agentMessage":
+            if item.get("phase") == "final_answer" and isinstance(item.get("text"), str):
+                state.final_message = item["text"]
+            for question in worker_questions(item):
+                if question not in state.questions:
+                    state.questions.append(question)
         return
 
     if method == "turn/started":
@@ -637,7 +677,26 @@ def update_stage_state(state: StageState, message: JsonObject) -> None:
 
 def wait_for_stage_terminal(client: AppServerClient, log: Any, state: StageState) -> str:
     last_notice = time.monotonic()
-    while state.terminal_status is None:
+    sent = 0
+    while True:
+        if state.monitor is not None and state.monitor.can_stop:
+            break
+        if state.questions and state.terminal_status != "turnFailed":
+            if len(state.questions) != sent:
+                if state.on_attention:
+                    state.on_attention(state, WAITING)
+                first = sent == 0
+                sent = len(state.questions)
+                if first and state.terminal_status is None:
+                    # Prevent automatic follow-up turns. Let in-flight work drain safely.
+                    client.request("thread/goal/set", {"threadId": state.thread_id, "status": "paused"},
+                                   log, lambda msg: update_stage_state(state, msg))
+                    continue
+            if not state.active_turns and not (state.monitor and (state.monitor.running or state.monitor.turns)):
+                state.terminal_status = WAITING
+                break
+        elif state.terminal_status is not None:
+            break
         client.read_event(log, lambda msg: update_stage_state(state, msg))
         now = time.monotonic()
         if now - last_notice > 300:
@@ -646,11 +705,11 @@ def wait_for_stage_terminal(client: AppServerClient, log: Any, state: StageState
                 file=sys.stderr,
             )
             last_notice = now
-        if state.monitor is not None and state.monitor.can_stop:
-            break
     if state.monitor is not None and state.monitor.read_found:
         stop_stage_threads(client, log, state)
         return FORBIDDEN_READ
+    if state.terminal_status == "blocked" and state.on_attention:
+        state.on_attention(state, "blocked")
     return state.terminal_status
 
 
@@ -924,6 +983,71 @@ def telemetry_input(args, input_items):
             input_items.append({"type": "text", "text": instruction})
 
 
+def operator_input(input_items):
+    input_items.append({"type": "text", "text": (
+        "When a user decision is required, ask a structured user question with the reason, "
+        "options and consequences, then end the turn without continuing the goal. If structured "
+        "questions are unavailable, start your final answer with WAITING_FOR_USER: followed by "
+        "the question and choices. For a non-interactive block report the cause in a short final "
+        "answer before marking the goal blocked. Keep secrets out of questions and blocker summaries."
+    )})
+
+
+class ReplyRequired(Exception):
+    """The operator has not answered the saved question yet."""
+
+
+def resume_reply(args, directory, manifest):
+    if args.resume_stage is None or args.dry_run:
+        return None
+    path = directory / "attention.json"
+    notice = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not isinstance(notice, dict):
+        raise ValueError("Invalid attention.json")
+    index = args.resume_stage
+    thread = manifest.get(f"stage_{index}_thread_id")
+    pending = manifest.get("waiting_for_user_stage")
+    if pending and pending != str(index):
+        raise SystemExit(f"Pending question belongs to a different stage. Use --resume-stage {pending}")
+    if notice and (notice.get("stage") != index or notice.get("thread_id") != thread):
+        raise SystemExit("Operator notice belongs to a different stage or thread")
+    if args.reply_file is None:
+        if pending or notice.get("status") == WAITING:
+            if notice:
+                print("BRINGUP_ATTENTION " + json.dumps(notice), file=sys.stderr, flush=True)
+            print("Waiting for the user's answer. Resume with --reply-file FILE.", file=sys.stderr)
+            raise ReplyRequired
+        return None
+    if not thread:
+        raise SystemExit("--reply-file requires an existing stage thread")
+    reply = args.reply_file.read_text(encoding="utf-8").strip()
+    if not reply:
+        raise SystemExit("--reply-file must contain the user's answer")
+    return reply
+
+
+def clear_attention(directory):
+    append_manifest(directory / "manifest.txt", ["waiting_for_user_stage="])
+    (directory / "attention.json").unlink(missing_ok=True)
+
+
+def notify_coordinator(args, state, status):
+    index = args._stage_index
+    notice = {
+        "status": status, "stage": index, "name": args.prompt_files[index - args.start_index].stem,
+        "thread_id": state.thread_id, "questions": list(state.questions),
+        "reason": "" if state.questions else state.final_message or "Worker blocked without a final explanation.",
+    }
+    args._attention = notice
+    if status == WAITING:
+        append_manifest(args._run_dir / "manifest.txt", [f"waiting_for_user_stage={index}"])
+    try:
+        publish_attention(args._run_dir, notice)
+    except OSError as exc:
+        print(f"Could not save operator request: {exc}", file=sys.stderr)
+    report_event(args, "attention", notice)
+
+
 def source_access_input(args, input_items):
     access = getattr(args, "_source_access", None)
     if access is not None and access.roots:
@@ -971,6 +1095,7 @@ def execute_goal(
     source_access_input(args, input_items)
     telemetry_input(args, input_items)
     progress_input(args, input_items)
+    operator_input(input_items)
     with output_log.open("w", encoding="utf-8") as log:
         started = client.request("thread/start", thread_start_params(args, repo), log)
         thread = started.get("thread")
@@ -979,7 +1104,10 @@ def execute_goal(
         thread_id = thread["id"]
         if on_thread_started is not None:
             on_thread_started(thread_id)
-        state = StageState(thread_id=thread_id, objective=objective, monitor=source_access_monitor(args))
+        state = StageState(
+            thread_id=thread_id, objective=objective, monitor=source_access_monitor(args),
+            on_attention=functools.partial(notify_coordinator, args),
+        )
 
         set_paused = client.request(
             "thread/goal/set",
@@ -1051,15 +1179,19 @@ def execute_resumed_goal(
             "When the original goal is genuinely complete, mark the goal complete. If it is impossible to proceed, mark it blocked with the concrete blocker.",
         ]
     )
+    if getattr(args, "_reply", None):
+        message += "\n\nUser reply for this stage:\n" + args._reply
     input_items, _missing = input_items_for_resume(repo, message, objective)
     source_access_input(args, input_items)
     telemetry_input(args, input_items)
     progress_input(args, input_items)
+    operator_input(input_items)
     with output_log.open("w", encoding="utf-8") as log:
         state = StageState(
             thread_id=thread_id,
             objective=objective,
             ignore_stale_goal_objective=True,
+            on_attention=functools.partial(notify_coordinator, args),
             monitor=source_access_monitor(args),
         )
         notifications: list[JsonObject] = []
@@ -1076,10 +1208,16 @@ def execute_resumed_goal(
             # the request can clear commands already shown in the returned turn.
             for notification in notifications:
                 update_stage_state(state, notification)
+            # Replay is history. Only messages from the new turn may ask for another reply.
+            if not state.active_turns:
+                state.questions.clear()
+                state.final_message = ""
             if state.monitor.read_found:
                 stop_stage_threads(client, log, state)
                 return FORBIDDEN_READ, state.last_turn_error
         if state.active_turns:
+            if getattr(args, "_reply", None):
+                raise RuntimeError("Cannot deliver a reply while a prior turn is still active")
             active = client.request(
                 "thread/goal/set",
                 {"threadId": thread_id, "objective": objective, "status": "active"},
@@ -1117,6 +1255,8 @@ def execute_resumed_goal(
         )
         turn = turn_started.get("turn")
         if isinstance(turn, dict) and isinstance(turn.get("id"), str):
+            if getattr(args, "_run_dir", None) and turn.get("status") in ("inProgress", "completed"):
+                clear_attention(args._run_dir)
             turn_id = turn["id"]
             if turn.get("status") == "inProgress":
                 state.active_turns.add(turn_id)
@@ -1321,6 +1461,10 @@ def run_stage_checks(
             manifest,
             [f"{manifest_key_prefix}_remediation_{attempt + 1}_terminal_status={terminal}"],
         )
+        if terminal in (WAITING, "blocked"):
+            # A reply belongs to the repair thread. On resume, rerun the original stage checks.
+            append_manifest(manifest, [f"stage_{index}_thread_id={_thread_id}"])
+            return terminal
         if terminal != "complete":
             detail = f": {turn_error}" if turn_error else ""
             print(f"remediation goal ended {terminal}{detail}", file=sys.stderr)
@@ -1396,7 +1540,7 @@ def run_stage(
     if terminal != "complete":
         append_status(log_dir, name, terminal, "not-run", args)
         print(f"Stopping after stage {index}: goal is {terminal}", file=sys.stderr)
-        return 3
+        return WAITING_EXIT if terminal == WAITING else 3
 
     check_status = run_stage_checks(
         client,
@@ -1411,6 +1555,9 @@ def run_stage(
         prompt_copy,
         replacements,
     )
+    if check_status in (WAITING, "blocked"):
+        append_status(log_dir, name, check_status, "not-run", args)
+        return WAITING_EXIT if check_status == WAITING else 3
     append_status(log_dir, name, terminal, check_status, args)
     if check_status == "critical-fail":
         print(
@@ -1486,7 +1633,7 @@ def run_resumed_stage(
     if terminal != "complete":
         append_status(log_dir, resume_name, terminal, "not-run", args)
         print(f"Stopping after resumed stage {index}: goal is {terminal}", file=sys.stderr)
-        return 3
+        return WAITING_EXIT if terminal == WAITING else 3
 
     check_status = run_stage_checks(
         client,
@@ -1502,6 +1649,9 @@ def run_resumed_stage(
         replacements,
         manifest_key_prefix=f"stage_{index}_resume_{attempt}",
     )
+    if check_status in (WAITING, "blocked"):
+        append_status(log_dir, resume_name, check_status, "not-run", args)
+        return WAITING_EXIT if check_status == WAITING else 3
     append_status(log_dir, resume_name, terminal, check_status, args)
     if check_status == "critical-fail":
         print(
@@ -1551,6 +1701,9 @@ def run_audited_stage(
         code = attempt()
         if not source_access_passes(args, log_dir, manifest, index, name):
             commits = recovery.roll_back()
+            if getattr(args, "_attention", None):
+                clear_attention(log_dir)
+                args._attention = None
             append_manifest(
                 manifest, [f"stage_{index}_rejected_commits={','.join(commits)}", f"stage_{index}_thread_id="]
             )
@@ -1592,6 +1745,13 @@ def main() -> int:
     if args.resume_stage is not None and not manifest.exists():
         raise SystemExit(f"--resume-stage requires an existing manifest: {manifest}")
     manifest_values = read_manifest(manifest) if args.resume_stage is not None else {}
+    args._attention = None
+    try:
+        args._reply = resume_reply(args, log_dir, manifest_values)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Cannot read the pending decision or reply: {exc}") from exc
+    except ReplyRequired:
+        return WAITING_EXIT
     model_dir = resolve_model_dir_for_launch(
         replacements=replacements,
         manifest_values=manifest_values,
@@ -1745,7 +1905,7 @@ def main() -> int:
                 if telemetry is not None:
                     telemetry.safe_hook("end_stage")
                 if code != 0:
-                    run_status = "stopped"
+                    run_status = WAITING if code == WAITING_EXIT else "stopped"
                     return code
 
         run_status = "complete"
@@ -1765,6 +1925,11 @@ def main() -> int:
                 telemetry.safe_hook("finish", run_status)
             finally:
                 telemetry.close()
+            if args._attention and args._telemetry_report:
+                try:
+                    annotate_snapshot(args._telemetry_report, args._attention)
+                except (OSError, ValueError) as exc:
+                    print(f"Could not display operator request: {exc}", file=sys.stderr)
 
     print(f"\nAll {len(args.prompt_files)} goals completed.", file=sys.stderr)
     print(f"Logs: {log_dir}", file=sys.stderr)

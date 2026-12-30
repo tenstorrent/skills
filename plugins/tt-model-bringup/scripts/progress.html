@@ -25,7 +25,8 @@ h2 { font-size: 18px; margin: 0 }
 section { margin-top: 24px }
 select, button, .badge { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 7px 11px }
 .badge { display: inline-block; padding: 1px 6px; font-size: 12px; vertical-align: middle; color: var(--muted); overflow-wrap: anywhere }
-#telemetry { color: var(--amber); background: #2a251d; border-left: 3px solid var(--amber); padding: 10px 14px; overflow-wrap: anywhere }
+#attention { white-space: pre-wrap; margin: 14px 0 }
+#attention, #telemetry { color: var(--amber); background: #2a251d; border-left: 3px solid var(--amber); padding: 10px 14px; overflow-wrap: anywhere }
 #meta { display: flex; flex-wrap: wrap; gap: 14px 32px; margin: 16px 0; font-variant-numeric: tabular-nums }
 #meta b, .columns { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .055em; color: var(--muted) }
 #strip { display: flex; gap: 3px; flex-wrap: wrap }
@@ -74,6 +75,7 @@ button, select { cursor: pointer }
   <p id="subtitle">Run progress, stage checks and measured results.</p>
   <h2><span id="model"></span> <span class="badge" id="state"></span></h2>
   <p id="telemetry" role="status"></p>
+  <aside id="attention" role="alert" hidden></aside>
   <div id="meta">
     <div><b>Stages</b><span id="count"></span></div>
     <div><b>Started</b><span id="started"></span></div>
@@ -169,6 +171,8 @@ function showProgress(data) {
   document.title = data.model + " · Bring-up progress";
   byId("model").textContent = data.model;
   byId("telemetry").textContent = data.telemetry || "Local progress only · No telemetry attached";
+  byId("attention").textContent = data.attention || "";
+  byId("attention").hidden = !data.attention;
   byId("state").textContent = data.status;
   byId("state").classList.toggle("warn", !!warnings || ["interrupted","stopped","paused"].includes(data.status));
   byId("updated").textContent = "Updated " + data.updated;

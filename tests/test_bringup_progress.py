@@ -455,3 +455,200 @@ def test_attempt_requires_new_telemetry_record(launch, tmp_path, monkeypatch, ca
     assert launch() == 9
     assert "was not updated" in capsys.readouterr().err
     assert "thread/start" not in str(runner.AppServerClient.mock_calls)
+
+
+class StageClient:
+    """Minimal app-server transcript with questions emitted inside the active turn."""
+
+    def __init__(self, messages):
+        self.messages = iter(messages)
+        self.turns = []
+        self.goals = []
+        self.thread = "main"
+        self.objective = ""
+
+    def request(self, method, params, log, on_event=None):
+        if method == "thread/start":
+            self.thread = f"thread-{len(self.turns)}"
+            return {"thread": {"id": self.thread}}
+        if method == "thread/resume":
+            self.thread = params["threadId"]
+            return {"thread": {"id": self.thread, "turns": []}}
+        if method == "thread/goal/set":
+            self.objective = params.get("objective", self.objective)
+            self.goals.append(params["status"])
+            return {"goal": {"objective": self.objective, "status": params["status"]}}
+        if method == "turn/start":
+            self.turns.append(params)
+            return {"turn": {"id": "turn", "status": "inProgress"}}
+        assert method in ("initialize", "skills/list")
+        return {}
+
+    def _send(self, *args):
+        pass
+
+    def read_event(self, log, on_event):
+        method, params = next(self.messages)
+        if method == "thread/goal/updated":
+            params["goal"]["objective"] = self.objective
+        event = {"method": method, "params": {"threadId": self.thread, **params}}
+        on_event(event)
+        return event
+
+
+def decision_events():
+    # Shape emitted by an async user question in an app-server worker thread.
+    question = {"title": "Which scope? <img src=x>", "options": ["Full dataset", "Pilot only"]}
+    item = {"type": "agentMessage", "phase": "final_answer", "delivery": "async",
+            "questions": [question], "text": "Which scope?"}
+    return [
+        ("item/completed", {"threadId": "other", "item": item}),
+        ("item/completed", {"item": {"type": "reasoning", "text": "private", "questions": [question]}}),
+        ("item/completed", {"item": item}),
+        ("item/completed", {"item": item}),
+        ("turn/completed", {"turn": {"status": "completed", "id": "turn"}}),
+    ]
+
+
+def finished(status):
+    return ("thread/goal/updated", {"goal": {"status": status}})
+
+
+def test_question_pauses_and_reply_reaches_only_the_waiting_thread(launch, tmp_path, capsys):
+    client = StageClient(decision_events())
+    runner.AppServerClient.return_value.__enter__.return_value = client
+    opts = ["--allow-without-telemetry"]
+    assert launch(*opts) == 10
+    assert client.goals == ["paused", "active", "paused"]
+    assert len(client.turns) == 1
+    notice = tmp_path / "attention.json"
+    payload = json.loads(notice.read_text())
+    assert payload["status"] == "waiting_for_user" and payload["stage"] == 1
+    assert payload["name"] == "03-functional-model"
+    assert payload["questions"] == [decision_events()[2][1]["item"]["questions"][0]]
+    events = [line for line in capsys.readouterr().err.splitlines() if line.startswith("BRINGUP_ATTENTION ")]
+    assert len(events) == 1 and json.loads(events[0].split(" ", 1)[1]) == payload
+    assert runner.read_manifest(tmp_path / "manifest.txt")["waiting_for_user_stage"] == "1"
+    assert "private" not in events[0]
+    state = progress._read(tmp_path)
+    assert state["status"] == state["stages"]["1"]["status"] == "waiting_for_user"
+    assert "Pilot only" in state["attention"]
+    page = tmp_path / "progress.html"
+    saved = page.read_bytes()
+    assert b"<img src=x>" not in saved and b"Full dataset" in saved
+    resume = [*opts, "--resume-stage", "1"]
+    assert launch(*resume, "--dry-run") == 0
+    assert launch(*resume) == 10
+    assert len(client.turns) == 1 and page.read_bytes() == saved
+    reply = tmp_path / "reply.txt"
+    reply.write_text("  ")
+    with pytest.raises(SystemExit, match="answer"):
+        launch(*resume, "--reply-file", str(reply))
+    reply.write_text("Pilot only, please.")
+    with pytest.raises(SystemExit, match="different stage"):
+        launch(*opts, "--resume-stage", "2", "--reply-file", str(reply))
+    client.messages = iter([finished("complete"), finished("complete")])
+    assert launch(*resume, "--reply-file", str(reply)) == 0
+    assert client.turns[1]["threadId"] == payload["thread_id"]
+    assert "Pilot only, please." in client.turns[1]["input"][0]["text"]
+    assert "Pilot only, please." not in str(client.turns[2])
+    assert not notice.exists() and "attention" not in progress._read(tmp_path)
+    assert not runner.read_manifest(tmp_path / "manifest.txt")["waiting_for_user_stage"]
+
+
+def test_blocker_alert_does_not_treat_plain_text_as_a_question(launch, tmp_path, capsys):
+    client = StageClient([
+        ("item/completed", {"item": {"type": "agentMessage", "phase": "final_answer",
+                                      "text": "Device unavailable. Check reservation?"}}),
+        finished("blocked"),
+    ])
+    runner.AppServerClient.return_value.__enter__.return_value = client
+    assert launch("--allow-without-telemetry") == 3
+    notice = json.loads((tmp_path / "attention.json").read_text())
+    assert notice["status"] == "blocked" and notice["questions"] == []
+    assert "Device unavailable" in notice["reason"]
+    assert "BRINGUP_ATTENTION " in capsys.readouterr().err
+    assert "Device unavailable" in progress._read(tmp_path)["attention"]
+
+
+def test_question_on_verified_telemetry_is_local_and_escaped(launch, tmp_path, monkeypatch):
+    directory = tmp_path / "telemetry"
+    page = directory / "progress.html"
+    client = StageClient([finished("complete"), *decision_events()])
+    runner.AppServerClient.return_value.__enter__.return_value = client
+    extension = MagicMock()
+    record = {"run_id": "r", "status": "running", "revision": 0}
+
+    def save(method, *args):
+        record["revision"] += 1
+        if method == "begin_stage":
+            record["stages"] = [{"index": args[0], "status": "active"}]
+        if method == "begin_attempt":
+            record["stages"][0]["attempts"] = [{"status": "active"}]
+        if method == "stage_result":
+            record["stages"][0]["status"] = args[0]
+        (directory / "run.json").write_text(json.dumps(record))
+        page.write_text("<html><body data-source='collector'>Original report</body></html>")
+
+    def create(*args, **kwargs):
+        directory.mkdir()
+        save("start")
+        extension.safe_hook.side_effect = save
+        extension.close.side_effect = lambda: save("close")
+        return extension
+
+    monkeypatch.setattr(runner, "load_telemetry", create)
+    assert launch() == 10
+    assert record["stages"][0]["index"] == 2
+    assert record["stages"][0]["status"] == "waiting_for_user"
+    assert "Which scope" not in (directory / "run.json").read_text()
+    html = page.read_text()
+    assert "Original report" in html and "Stage 2 · 05-task-eval" in html
+    assert "&lt;img src=x&gt;" in html and "<img src=x>" not in html
+    assert "Full dataset" in html and not (tmp_path / "progress.html").exists()
+
+
+def test_remediation_question_keeps_its_thread_and_rechecks_gate(launch, tmp_path, monkeypatch):
+    client = StageClient([finished("complete"), *decision_events()])
+    runner.AppServerClient.return_value.__enter__.return_value = client
+    (tmp_path / "03-functional-model.check.sh").touch()
+    check = MagicMock(side_effect=[runner.CHECK_ADVISORY, runner.CHECK_PASS])
+    monkeypatch.setattr(runner, "run_check_script", check)
+    assert launch("--allow-without-telemetry", "--check-retries", "1") == 10
+    notice = json.loads((tmp_path / "attention.json").read_text())
+    assert notice["thread_id"] == "thread-1" and len(client.turns) == 2
+    reply = tmp_path / "answer.txt"
+    reply.write_text("Run the full dataset.")
+    client.messages = iter([finished("complete"), finished("complete")])
+    assert launch("--allow-without-telemetry", "--resume-stage", "1", "--reply-file", str(reply)) == 0
+    assert client.turns[2]["threadId"] == "thread-1"
+    assert check.call_count == 2
+    assert progress._read(tmp_path)["stages"]["1"]["check"] == "pass"
+
+
+def test_second_question_after_resume_does_not_reuse_an_old_answer(launch, tmp_path):
+    client = StageClient(decision_events())
+    runner.AppServerClient.return_value.__enter__.return_value = client
+    assert launch("--allow-without-telemetry") == 10
+    reply = tmp_path / "reply"
+    reply.write_text("Run the full dataset.")
+    client.messages = iter([
+        ("item/completed", {"item": {"type": "agentMessage", "phase": "final_answer",
+                                      "text": "WAITING_FOR_USER: Run the extra controls?"}}),
+        ("turn/completed", {"turn": {"id": "turn", "status": "completed"}}),
+    ])
+    resume = ["--allow-without-telemetry", "--resume-stage", "1"]
+    assert launch(*resume, "--reply-file", str(reply)) == 10
+    assert launch(*resume) == 10
+    notice = json.loads((tmp_path / "attention.json").read_text())
+    assert notice["questions"] == [{"title": "Run the extra controls?", "options": []}]
+    assert len(client.turns) == 2
+
+
+def test_missing_notice_cannot_silently_resume_a_waiting_stage(launch, tmp_path):
+    client = StageClient(decision_events())
+    runner.AppServerClient.return_value.__enter__.return_value = client
+    assert launch("--allow-without-telemetry") == 10
+    (tmp_path / "attention.json").unlink()
+    assert launch("--resume-stage", "1", "--allow-without-telemetry") == 10
+    assert len(client.turns) == 1

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import html
 import json
 import math
+import re
 from pathlib import Path
 import secrets
 import sys
@@ -85,6 +87,37 @@ def telemetry_report(directory: Path, previous: dict, dry_run: bool, *, stage=No
     return root / "progress.html"
 
 
+def attention_text(notice):
+    lines = [f"Stage {notice['stage']} · {notice['name']} · {notice['status']}"]
+    if notice.get("reason"):
+        lines.append(notice["reason"])
+    for question in notice["questions"]:
+        lines.append(question["title"])
+        lines.extend(f"• {option}" for option in question["options"])
+    return "\n".join(lines)
+
+
+def publish_attention(directory, notice):
+    """Notify the attached coordinator even when progress rendering is disabled."""
+    payload = json.dumps(notice, ensure_ascii=False)
+    print("BRINGUP_ATTENTION " + payload, file=sys.stderr, flush=True)
+    _replace(directory / "attention.json", payload + "\n")
+
+
+def annotate_snapshot(path, notice):
+    """Add local operator context only after the telemetry renderer has closed."""
+    if path.is_symlink():
+        raise ValueError("unexpected symlink for telemetry report")
+    page = path.read_text(encoding="utf-8")
+    opening = re.search(r"<body\b[^>]*>", page, re.I)
+    if opening:
+        message = html.escape(attention_text(notice))
+        banner = ('<aside role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere;'
+                  'padding:1em;background:#302617;color:#ffdc98;border-left:4px solid #e0ad54">'
+                  + message + '</aside>')
+        _replace(path, page[:opening.end()] + banner + page[opening.end():])
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -138,6 +171,7 @@ class Progress:
 
     def begin(self, index, status="running"):
         row = self.state["stages"][str(index)]
+        self.state.pop("attention", None)
         row.update(status=status, started=_now(), check="", metrics={})
         row.pop("ended", None)
         self.active = index
@@ -155,6 +189,12 @@ class Progress:
                 row["metrics"].update(data["stages"][str(index)]["metrics"])
         except (OSError, ValueError, KeyError, TypeError):
             pass
+
+    def attention(self, notice):
+        self.state["attention"] = attention_text(notice)
+        if notice["status"] == "waiting_for_user":
+            self.state["status"] = "waiting_for_user"
+        self.checking(notice["stage"], notice["status"])
 
     def checking(self, index, status):
         self._collect_metrics(index)
