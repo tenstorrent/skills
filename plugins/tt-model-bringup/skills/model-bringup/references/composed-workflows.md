@@ -10,7 +10,8 @@ python "$TT_MODEL_BRINGUP_ROOT/scripts/hybrid_multigoal.py" \
   --contract MODEL_DIR/doc/model_contract.json --repo "$PWD" -- --dry-run
 ```
 
-Remove `--dry-run` to run the plan. The existing multigoal runner executes its stages in order
+Follow the [default execution sequence](../SKILL.md#default-execution-sequence).
+Check telemetry, then remove `--dry-run` and run the same plan with multigoal. It executes stages in order
 on the selected device. The two component stages share the same pinned fixture and can be
 validated independently. Integration consumes both accepted outputs. Use the same contract,
 workspace, Codex state and logs on resume. The shared source restriction applies.

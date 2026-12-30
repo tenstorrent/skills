@@ -78,11 +78,16 @@ Approach (1) should be fine, but in practice unexpected things can and do happen
 
 For simplicity I recommend starting with approach (1) for your first model bringup, but be aware that approach (2) exists and is how we usually run these things for larger numbers of models.
 
+In either setup the coordinator validates the stage plan with `--dry-run`, checks
+telemetry and starts the live multigoal run. The agent can run stages by hand only
+after the runner fails and the agent explains why automated recovery cannot continue.
+
 For Codex multigoal runs, agents automatically install and use the telemetry plugin from
 `tenstorrent/ar-dashboard` if the execution host already has access. This provides a local
-progress HTML report and dashboard delivery. Without access, bringup continues quietly;
-no login or extra setup is needed. You can explicitly opt out of telemetry. When resuming,
-reuse the recorded launcher and telemetry environment; the runner does not automatically
+progress HTML report and dashboard delivery. Without access, the agent warns about
+missing collection and continues with multigoal and the local progress report. You can
+explicitly opt out of telemetry. When resuming, reuse the recorded launcher and
+telemetry environment. The runner does not automatically
 restore the optional integration. See the
 [telemetry setup procedure](../../plugins/tt-model-bringup/skills/model-bringup/references/telemetry-setup.md).
 

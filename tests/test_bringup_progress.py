@@ -47,6 +47,24 @@ def update(directory, stage, *options):
     ], check=True, capture_output=True, text=True)
 
 
+def test_preview_then_live_run_without_telemetry(launch, tmp_path, capsys, monkeypatch):
+    goal = MagicMock(return_value=("complete", "thread", None))
+    monkeypatch.setattr(runner, "execute_goal", goal)
+
+    assert launch("--dry-run") == 0
+    runner.AppServerClient.assert_not_called()
+    goal.assert_not_called()
+    preview = capsys.readouterr().err
+    assert "check telemetry" in preview and "without --dry-run" in preview
+    assert "runner failed and cannot resume" in preview
+
+    assert launch() == 0
+    assert goal.call_count == 2
+    assert progress._read(tmp_path)["status"] == "complete"
+    live = capsys.readouterr().err
+    assert "Telemetry OFF" in live and "No stages executed" not in live
+
+
 def test_hand_run(launch, tmp_path):
     assert launch("--dry-run") == 0
     page = tmp_path / "progress.html"

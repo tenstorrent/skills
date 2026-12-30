@@ -92,6 +92,10 @@ See the [Agentic Research guide](docs/agentic-research/getting-started.md#model-
 run a bring-up, and [startup and stage orchestration](plugins/tt-model-bringup/skills/model-bringup/SKILL.md)
 for detailed setup, dry-run, and resume instructions.
 
+For a new bring-up, the agent validates the plan with `--dry-run`, checks telemetry
+and runs the same multigoal workflow without `--dry-run`. Direct execution is reserved
+for a runner failure that the agent explains before continuing by hand.
+
 At each stage start and on resume, the agent reports telemetry status and offers one
 **Bring-up progress** link. A verified `<log-dir>/telemetry/progress.html` is primary.
 Otherwise the runner warns about missing or unconfirmed accounting and offers

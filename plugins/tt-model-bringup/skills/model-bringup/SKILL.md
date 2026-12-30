@@ -65,6 +65,31 @@ default requires a passing real task-accuracy comparison and an explicit contrac
    server logs over the size limit go in gzipped. Record licensing and commercial-use terms for
    every source, weight, checkpoint, and dataset used during bring-up.
 
+## Default execution sequence
+
+For a new text, vision, multimodal or VLA bring-up, the coordinating agent follows
+these steps. A worker already running a stage executes its assigned goal without
+starting a nested runner.
+
+1. **Validate the plan.** Run the workflow launcher with `--dry-run`. Inspect the
+   manifest, selected stages, expanded prompts, inputs and checks. Resolve validation
+   errors before proceeding. Stop here if the user requested only a preview.
+2. **Check telemetry.** Confirm the selected integration and its preview files, or
+   report that collection is off or unverified. A preview cannot prove live collection.
+   Missing telemetry alone never justifies switching to direct execution.
+3. **Run multigoal.** For an authorized bring-up, rerun the same launcher without
+   `--dry-run`. Preserve the reviewed prompts, replacements, contract, checks, Codex
+   home and telemetry settings. Verify live collection at stage entry. If collection
+   fails, continue the automated run with the local progress report.
+4. **Use direct execution only after a runner failure.** First try to recover or
+   resume the automated run when possible. Before doing any stage by hand, tell the
+   user which launch or stage failed, what error was observed, why the runner cannot
+   continue and which stages you will handle directly. Record that explanation in
+   the run notes. Warn that direct execution disables automatic telemetry, including
+   token and cost tracking. Preserve all source restrictions, checks and independent reviews.
+   A failed model check must go through normal remediation and cannot justify bypassing
+   the runner.
+
 ## Progress and collection status for every workflow
 
 Before the first live stage and whenever execution mode changes, tell the user whether
@@ -80,12 +105,11 @@ a dry run, an old report, or a directory named `telemetry`.
   token and cost tracking is unavailable or unconfirmed. Offer `<log-dir>/progress.html`
   as the fallback. Use the supplied `--metric` command for verified numbers. A reporting
   problem never changes a stage gate. Do not create a second model-specific report.
-- If switching from a dry run or automated run to direct execution, explicitly warn
-  **before continuing** that hand-run work has no automatic telemetry, including tokens
-  and cost. Keep previous automated evidence intact. Use a fresh log directory for a
-  new hand-run plan and keep its path stable across stages.
-- For hand-run stages, first use the appropriate launcher's `--dry-run --log-dir LOG_DIR`
-  with the selected prompts. Use the same directory and stage number in the following commands.
+- After explaining a runner failure, preserve the automated logs. To track the
+  remaining hand-run stages, prepare the same plan in a fresh directory using
+  `--dry-run --log-dir LOG_DIR` with the workflow launcher. Omit `--telemetry-plugin`
+  and unset `TT_BRINGUP_TELEMETRY_ROOT` for this preview only so it creates the local
+  progress files. Use the same directory and stage number in the following commands.
   Run the first command before offering the link. Replace the example outcome and measurement
   with observed results, omitting unavailable fields. Report `blocked`, `failed` or `interrupted`
   if execution stops and `skipped` for explicitly omitted work in the plan.
@@ -152,6 +176,15 @@ python "$TT_MODEL_BRINGUP_ROOT/scripts/cv_multigoal.py" \
   --contract MODEL_DIR/doc/model_contract.json --repo "$PWD" -- --dry-run
 ```
 
+After checking telemetry, launch the reviewed CV plan on the authorized device:
+
+```bash
+python "$TT_MODEL_BRINGUP_ROOT/scripts/cv_multigoal.py" \
+  --contract MODEL_DIR/doc/model_contract.json --repo "$PWD"
+```
+
+Keep any additional runner options after `--`. Omit only `--dry-run`.
+
 The functional profile runs reference-contract, functional-modules, functional-model, conditional
 stateful-sequence and task-eval goals. It excludes fusion, optimization, datatype selection and
 serving. Multichip runs only when topology explicitly requests it. `optimized` and `release` add
@@ -205,9 +238,9 @@ permissions before starting a costly run. The runner defaults to `--approval-pol
 and `--sandbox danger-full-access`; override these for environments that require narrower access.
 It uses the supplied Codex home's authentication and removes ambient OpenAI/Codex API keys.
 
-From the target tt-metal checkout, first perform a no-model dry run. When telemetry
-setup selected an integration, use its launcher instead of the command below; that
-launcher must retain the same prompt files, replacements and checks.
+From the target tt-metal checkout, first perform a no-model dry run. For text,
+the following example uses the standard launcher. Keep the selected telemetry
+environment or integration launcher for both preview and live execution.
 
 ```bash
 python "$TT_MODEL_BRINGUP_ROOT/scripts/text_multigoal.py" \
@@ -229,9 +262,9 @@ empty for ordinary runs. To exclude an existing port, list its path there; the r
 and restarts a stage once after a read.
 
 Inspect the expanded prompt copies and manifest under `bringup/artifacts/multigoal-runs/`.
-Remove `--dry-run` to execute the reviewed goals; choose the requested model with `--model` and
-reasoning effort with `--effort`. This runner requires Codex. Claude can execute individual stage
-skills and check scripts directly, preserving the same stage order and acceptance criteria.
+Check telemetry and remove `--dry-run` to execute the reviewed goals. Set the requested
+model with `--model` and reasoning effort with `--effort`. The runner requires Codex.
+Claude Code coordinators also follow the [default execution sequence](#default-execution-sequence).
 
 To resume a stopped stage, use the same prompt selection/replacements, Codex home and preserved
 `--log-dir`, adding `--resume-stage N`. Keep the original `--start-index` for that prompt selection;

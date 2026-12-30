@@ -2,8 +2,9 @@
 
 Always report the resulting collection status before work begins. When disabled or
 unavailable, say that automatic token and cost accounting is off. Keep access errors
-private. Explicit opt-outs require no further probing. If the agent runs stages by
-hand after a dry run, warn that the preview does not collect those stages.
+private. Explicit opt-outs require no further probing. Follow the
+[default execution sequence](../SKILL.md#default-execution-sequence). If the report is missing or
+unverified, continue with multigoal and offer the local progress link.
 
 For a new Codex multigoal run, install and use `tt-bringup-telemetry` from
 `tenstorrent/ar-dashboard` automatically when the current execution host can read
@@ -77,8 +78,9 @@ do not silently substitute or upgrade to the current default plugin.
 4. Verify the plugin is enabled in the worker's inventory. Read its installed
    `skills/model-bringup-telemetry/SKILL.md` directly if it was just installed and
    has not appeared in this agent's initial skill list. Follow that skill, set
-   `TT_BRINGUP_TELEMETRY_ROOT`, and use its `scripts/multigoal` launcher for both the
-   dry run and live run. Preserve every model-bringup goal, replacement and check.
+   `TT_BRINGUP_TELEMETRY_ROOT` in the workflow launcher's environment for the dry run
+   and live run. If using the integration's `scripts/multigoal` launcher directly,
+   preserve every model-bringup goal, replacement, contract option and check.
    Verify local `telemetry/run.json` and `telemetry/progress.html` in the dry run,
    and label this as a preview only. Verify fresh artifacts again on live launch.
    At each stage start and resume offer the verified `telemetry/progress.html`

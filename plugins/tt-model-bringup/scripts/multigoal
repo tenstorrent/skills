@@ -1605,6 +1605,12 @@ def main() -> int:
             )
             if code != 0:
                 return code
+        print(
+            "Plan validated. No stages executed. For an authorized bring-up, check telemetry and "
+            "rerun the same launcher without --dry-run. Only run stages directly after explaining "
+            "to the user why the runner failed and cannot resume.",
+            file=sys.stderr,
+        )
         return 0
 
     telemetry = args._telemetry
