@@ -129,7 +129,7 @@ def cmd_say(a):
         q = (now := not own and daemon.close_ask(name, a.ask, "answered", text)) or next(
             (q for q in store.read_json(daemon.asks_path(name), []) or [] if q["id"] == a.ask), None) or die(f"no ask #{a.ask} (ttp2 asks {name} --all)")
         with store.on(q.get("job")):
-            daemon.deliver(name, q["who"], f"{'On' if own else 'The user answered'} ask #{a.ask}{', which was closed already' * (not now and q['status'] != 'open')}: {heard}", sender=by)
+            daemon.deliver(name, q["who"], f"{'On' if own else 'The user answered'} ask #{a.ask}{', which was closed already' * (not now and q['status'] != 'open')}: {heard}", sender=by, items=q.get("items"))
         print(f"{'answer' if now else 'message'} to ask #{a.ask} sent to {q['who']}{'; the ask still waits for the user' * (own and q['status'] == 'open')}")
     elif a.to:
         print(f"sent (#{row['id']}), {tell(name, a.to, heard, by)}")
@@ -184,6 +184,21 @@ def cmd_note(a):
     print(f"for {to}'s {who}: " + ("woken within 10 min" if wake == "soon" else "woken now" if wake else "goes with its next turn" if wake is not None else "not sent again") + f" ({why})")
 
 
+def tie(name, who, given=None, instead=""):
+    """The open items a new wake is for: those named, else a stream's only one (the coordinator's wakes are mostly for others' work). Says which of the others nothing watches."""
+    work, agents = report.items(name, True), store.agents(name)
+    own = [n for n, i in work.items() if i["who"] == who]
+    if bad := set(given or []) - {0, *own}:
+        die(f"--item {min(bad)}: not an open item of {who}. Open: {', '.join(map(str, own)) or 'none'}; 0: for none of them")
+    items = sorted({*given} - {0}) if given else own if len(own) == 1 and who != "coordinator" else []
+    agents.get(who, {}).update({"status": "waiting", "dangling": 0, instead: None})       # as after this turn; `instead`: the wait it replaces
+    print("".join(f"This is for item #{n}" + " (for something else: --item 0)" * (not given) + ".\n" for n in items), end="")
+    if left := [f"#{n} ({work[n]['text'][:60]})" for n in own if n not in items and not daemon.covered(name, work[n], work, agents)]:
+        print(f"Nothing is set for {', '.join(left)}: 30 minutes of that count as stopped and wake the coordinator. Before you end this turn give each what moves it: `--item <n>,<m>` on a check that "
+              "sees them all, or `ttp2 item report <n> \"<why>\"` with `--behind <m>` (it is queued behind item #m) or `--within <minutes to your next report>`.")
+    return items
+
+
 def cmd_ask(a):
     cfg = store.project(name := resolve(None))
     text, default = text_arg(a.words), a.default
@@ -194,10 +209,10 @@ def cmd_ask(a):
                        f"{text}\nIts recommendation: {default}\nDecide and tell it: ttp2 stream tell {WHO} --wake \"...\"", sender=WHO)
         print("sent to the coordinator to decide; go on with other work, its answer comes as a message")
         return
-    text, default = links.for_chat(cfg, text, default, who=f"{name}/{WHO}")
+    text, default, items = *links.for_chat(cfg, text, default, who=f"{name}/{WHO}"), tie(name, WHO, a.item)
     with store.edited(daemon.asks_path(name), []) as asks:
         q = {"id": max([x["id"] for x in asks], default=0) + 1, "ts": store.now(), "who": WHO, "text": text,
-             "default": default, "harm": bool(a.harm), "gate": a.gate, "job": store.job(), "status": "open", "posted": store.now()}
+             "default": default, "harm": bool(a.harm), "gate": a.gate, "job": store.job(), "items": items, "status": "open", "posted": store.now()}
         asks.append(q)
     rule = "This one waits for you: " + ("acting without your word could hurt someone." if a.harm else f"you kept it for yourself: {a.gate}")
     store.chat(name, WHO, "ask", f"Ask #{q['id']}: {text}\nMy recommendation: {default}\n{rule}\nTo answer: ttp2 say {name} --ask {q['id']} \"...\"", ask=q["id"])
@@ -223,7 +238,7 @@ def cmd_asks(a):
             f"{why}. The user did not answer it: this is no yes, and a step that needs their word still needs it.")
     if WHO != q["who"]:
         with store.on(q.get("job")):
-            daemon.deliver(name, q["who"], told, sender=WHO or ("user" if said else "chat"))
+            daemon.deliver(name, q["who"], told, sender=WHO or ("user" if said else "chat"), items=q.get("items"))
     print(told)
 
 
@@ -370,8 +385,9 @@ def cmd_wait(a):
         die("give --minutes (at most 1440). With --cmd it is the time limit, default 60 (240 with --when)")
     if not a.cmd and minutes > 30 and "no command" not in note and ((screen.ask(note, {"job": screen.BY_CLOCK}, 0)[0] or {}).get("job") or 0) >= 0.65:
         die("this waits by the clock for something that runs: if it ends or dies early, nobody sees it. Give --cmd that prints its state and --when; if none can show it, write \"no command can show it\" in the note")
+    items = tie(name, WHO, a.item, "wait")
     with store.agent(name, WHO) as ag:
-        old, ag["wait"] = ag.get("wait"), {"cmd": a.cmd, "every": (every := min(max(30, a.every), 300)), "next": 0, "deadline": store.now() + minutes * 60, "note": note,
+        old, ag["wait"] = ag.get("wait"), {"cmd": a.cmd, "every": (every := min(max(30, a.every), 300)), "next": 0, "deadline": store.now() + minutes * 60, "note": note, "items": items,
                                               "job": store.job() if a.cmd or WHO != "coordinator" else []} | ({"when": a.when} if a.when else {})
     print(f"set. End your turn now with 'STATE: waiting - {note}'. You are woken " + (f"when the output of `{a.cmd}` shows that {a.when}, "
           f"or that it broke (read by a judge every {every} s when it changed), or after {minutes:g} min." if a.when else
@@ -396,23 +412,24 @@ def cmd_watch(a):
 
 def cmd_pr(a):
     who = a.who or WHO or die("which stream? --who")
-    with store.agent(resolve(a.project), who) as ag:
+    with store.agent(name := resolve(a.project), who) as ag:
         prs = ag.setdefault("prs", {})
-        prs.setdefault(a.url, {}) if a.op == "watch" else prs.pop(a.url, None)
+        prs.setdefault(a.url, {}).update(items=tie(name, who, a.item)) if a.op == "watch" else prs.pop(a.url, None)
     print(f"{who} {'now watches' if a.op == 'watch' else 'stopped watching'} {a.url}" + (": new comments, check results and merges arrive as messages" if a.op == "watch" else ""))
 
 
 def cmd_item(a):
-    path, most, its = store.pdir(name := resolve(a.project)) / "items.jsonl", 1440 if WHO else 120, report.items(name)
+    path, most, its = store.pdir(name := resolve(a.project)) / "items.jsonl", 1440 if WHO else 120, report.items(name, a.op == "ls" and not a.all)
     row = {"ts": store.now(), "op": a.op, "who": WHO or "user", "job": store.job()} | ({"due": store.now() + a.within * 60} if a.within else {})
     if a.op == "ls":
         for it in its.values():
-            if a.all or (not it["done"] and not it["dropped"]):
-                print(f"#{it['id']} [{'done' if it['done'] else 'dropped' if it['dropped'] else 'open'}] {it['who']}, {store.fmt_age(store.now() - it['added'])}: {it['text']}"
-                      + (f" -> {it['evidence']}" if it["evidence"] else ""))
+            print(f"#{it['id']} [{'done' if it['done'] else 'dropped' if it['dropped'] else 'open'}] {it['who']}, {store.fmt_age(store.now() - it['added'])}: {it['text']}"
+                  + (f" -> {it['evidence']}" if it["evidence"] else ""))
         return
-    if (a.op == "report" or a.chat and a.op == "add") and not (0 < (a.within or 0) <= most and (a.op == "report" or a.next and a.check)):
-        die(f"give --within <minutes to your next report, at most {most}>" + " and --next \"<step>\" --check \"<command that shows its state>\"" * (a.op == "add"))
+    if (a.op == "report" or a.chat and a.op == "add") and not (0 < (a.within or 0) <= most and (a.op == "report" or a.next and a.check) or a.behind and not a.within and WHO and a.op == "report"):
+        die(f"give --within <minutes to your next report, at most {most}>" + (" and --next \"<step>\" --check \"<command that shows its state>\"" if a.op == "add" else ", or (a stream) --behind <the open item it waits for>"))
+    if a.behind and (a.op != "report" or str(a.behind) == (a.words or [""])[0] or a.behind not in report.items(name, True)):
+        die(f"--behind {a.behind}: with `ttp2 item report <n>`, and another item that is open")
     if a.op == "add":
         it = {"who": f"chat {a.chat}" if a.chat else a.who or row["who"]}
         row |= it | {"text": text_arg(a.words) + (f" Next: {a.next}. Check: `{a.check}`" if a.chat else "")}
@@ -422,10 +439,10 @@ def cmd_item(a):
             die(f"item #{it['id']} is {'open' if a.op == 'reopen' else 'closed'}")
         if a.op == "report" and not WHO and not it["who"].startswith("chat ") or a.op == "give" and a.who not in store.agents(name):
             die(f"item #{it['id']} is {it['who']}'s. Give it to an agent of this project: ttp2 item give <n> --who <stream>")
-        row |= {"item": it["id"], "who": a.op in ("reopen", "give") and a.who or row["who"], "evidence": a.op == "give" or a.evidence or a.op in ("reopen", "report") and " ".join(a.words[1:])
+        row |= {"item": it["id"], "behind": a.behind, "who": a.op in ("reopen", "give") and a.who or row["who"], "evidence": a.op == "give" or a.evidence or a.op in ("reopen", "report") and " ".join(a.words[1:])
                 or die("--evidence: the link or commit that shows it (for drop: why); reopen <n> \"<why>\"; report <n> \"<state, next step>\"")}
     got = store.append(path, row)
-    print(f"item #{it.get('id') or got['id']} " + (f"kept by {it['who']}, report by {int(row['due'])} ({store.clock(row['due'])})" if a.within else "added" if a.op == "add" else a.op))     # hooks/handover.py reads it
+    print(f"item #{it.get('id') or got['id']} " + (f"kept by {it['who']}, report by {int(row['due'])} ({store.clock(row['due'])})" if a.within else "added" if a.op == "add" else f"queued behind #{a.behind}" if a.behind else a.op))     # hooks/handover.py reads it
 
 
 def cmd_status(a):
@@ -685,6 +702,7 @@ def main(argv: list[str] | None = None) -> None:
         for words, more in (x if isinstance(x, tuple) else (x, {}) for x in args):
             s.add_argument(*words.rstrip("?*!").split(), **{"?": {"nargs": "?"}, "*": {"nargs": "*"}, "!": {"action": "store_true"}}.get(words[-1], {}), **more)
     need, whole, frac, rest = {"required": True}, {"type": int}, {"type": float}, {"nargs": argparse.REMAINDER}
+    item = ("--item", {"action": "extend", "type": lambda s: [int(x) for x in s.replace("#", "").split(",")], "help": "n,m: your open items this is for; it covers no other (0: none)"})
     one_of = lambda *ops: ("op", {"choices": list(ops)})  # noqa: E731
     add("new", cmd_new, "create a project", "name", ("--root", need), "--goal", "--host",
         ("--self!", {"dest": "self_", "help": "root is tt-project2's own source: this project reviews and improves the harness daily"}))
@@ -695,7 +713,7 @@ def main(argv: list[str] | None = None) -> None:
     add("say", cmd_say, "user: talk to a project. agent: write to the chat", "words*", ("--ask", {"type": int, "help": "this answers that ask"}), ("--to", {"help": "send straight to one stream"}))
     add("note", cmd_note, "agent: tell another project on this machine something: its coordinator, or <project>/<stream>", "project", "words*",
         ("--wake!", {"help": "it must act before its next turn: wake it now"}))
-    add("ask", cmd_ask, "agent: a decision for the user (--harm or --gate); without them it goes to the coordinator", "words*", ("--default", need),
+    add("ask", cmd_ask, "agent: a decision for the user (--harm or --gate); without them it goes to the coordinator", "words*", ("--default", need), item,
         ("--harm!", {"help": "acting without an answer could hurt someone: wait for the user"}),
         ("--gate", {"help": "the user's own words that kept this decision for themselves"}))
     add("asks", cmd_asks, "open questions", "project?", "--all!", ("--why", {"help": "the reason, with a link"}),
@@ -709,15 +727,16 @@ def main(argv: list[str] | None = None) -> None:
         ("--engine", {"choices": ["claude", "codex", "tt"]}), "--model", "--effort", "--cwd", "--worktree!", "--base", "--branch",
         ("-n", {"type": int, "default": 3}), "--ordered", ("--wake!", {"help": "tell: wake it now, unscreened"}))
     add("wait", cmd_wait, "agent: be woken by a check or a timer instead of polling", "--note", "--cmd", ("--every", {"type": int, "default": 60}),
-        ("--minutes", frac), ("--when", {"help": "with --cmd: what its output must show, in words; a judge reads it"}))
+        ("--minutes", frac), ("--when", {"help": "with --cmd: what its output must show, in words; a judge reads it"}), item)
     add("keep", cmd_keep, "agent: start a job that outlives this turn", "command", ("--log", {"default": "/dev/null"}))
     add("do", cmd_do, "agent: hand a scoped piece of legwork to a hosted model with tools in this folder", "words*", ("--check", {"help": "command that must exit 0 when it is done"}),
         ("--by-hand", {"metavar": "WHY", "help": "this legwork needs your own judgement at each step"}), ("--on!", {"help": "user: use hosted models in this project"}),
         ("--off!", {"help": "user: use none"}), "-p --project", ("--run", {"type": int, "help": argparse.SUPPRESS}))
     add("cron", cmd_cron, "a crontab job in its own capped scope: ttp2 cron <name> \"<command>\"", "name", "command")
-    add("pr", cmd_pr, "watch a pull request for comments and check results", one_of("watch", "unwatch"), "url", "--who", "-p --project")
+    add("pr", cmd_pr, "watch a pull request for comments and check results", one_of("watch", "unwatch"), "url", "--who", "-p --project", item)
     add("item", cmd_item, "the work list: add, give, report, done, drop, reopen, ls. A chat keeps work until the project reaches the box: add \"<goal>\" --chat --next --check --within",
-        one_of("add", "give", "report", "done", "drop", "reopen", "ls"), "words*", "--evidence", "--who", "--all!", "-p --project", "--chat", "--next", "--check", ("--within", {"type": int}))
+        one_of("add", "give", "report", "done", "drop", "reopen", "ls"), "words*", "--evidence", "--who", "--all!", "-p --project", "--chat", "--next", "--check", ("--within", whole),
+        ("--behind", {"type": int, "help": "report: it is queued behind this open item"}))
     add("watch", cmd_watch, "checks run on a period with no model; what they print wakes the coordinator or the stream --to", one_of("add", "rm", "ls"),
         "name?", "--every", "--to", "-p --project", ("command", rest))
     add("status", cmd_status, "what runs, money, asks", "project?")

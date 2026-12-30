@@ -10,6 +10,7 @@ from . import budget, bridge, discover, do, engine, prwatch, relay, report, rout
 
 TICK_S = 2.0
 STATE_RE = re.compile(r"^\**STATE:\**\s*(working|waiting|done|blocked)\b[\s:.\-–—]*(.*)$", re.I | re.M)
+NAMES = re.compile(r"(?<!\bask )(?<!\bchat )(?<!\buser )(?<!\bPR )(?<!hosted task )(?<![\w/])#(\d+)\b", re.I)      # "#12" for an item; not an ask, a chat line, a PR
 DEFAULTS = {"debounce_s": 45,            # routine events wait this long so one coordinator turn reads several
     "auto_continue_max": 8,      # "STATE: working" turns in a row before the coordinator hears of it
     "pr_poll_s": 300, "turn_limits": store.LIMITS, "turn_timeout_s": {"coordinator": 1800, "stream": 14400}}
@@ -333,11 +334,11 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
             store.event(name, "stream_spinning", f"{who} ended {setting(cfg, 'auto_continue_max')} turns in a row still 'working'. Look at what it is doing and steer it.\nLast report:\n{tail}", who=who)
         else:
             a["status"] = "idle"
-            a["inbox"].append({"ts": store.now(), "from": "ttp2", "text": "Continue.", "job": store.job()})
+            a["inbox"].append({"ts": store.now(), "from": "ttp2", "text": "Continue." + "".join(f"\nFor item #{n}." for n in dict.fromkeys(NAMES.findall("\n".join(m["text"] for m in woke)))), "job": store.job()})
         return
     a["continues"] = 0
     if state == "waiting":
-        a.update(status="waiting", dangling=0 if awaits(name, a) else a.get("dangling", 0) + 1)
+        a.update(status="waiting", dangling=0 if covered(name, i := {"id": who, "who": who, "due": None}, {who: i}, {who: a | {"status": "waiting", "dangling": 0}}) else a.get("dangling", 0) + 1)
         if n := a["dangling"]:                # nothing is set to wake it: the daemon does, each time later
             a["wait"] = {"cmd": None, "deadline": store.now() + min(1800 * 2 ** (n - 1), 86400), "job": store.job(), "note": "you ended a turn waiting with nothing set to wake you (ttp2 wait); check and go on"}
     elif state in ("done", "blocked"):
@@ -426,31 +427,44 @@ def open_asks(name: str, who: str | None = None) -> list[dict]:
     return [q for q in store.read_json(asks_path(name), []) or [] if q["status"] == "open" and (who is None or q["who"] == who)]
 
 
-def awaits(name: str, a: dict) -> bool:
-    """Is something set that wakes this agent?"""
-    return a.get("not_before", 0) < store.now() + 1800 and bool(a.get("wait") or any(
-        snap.get("errors", 0) < 6 for snap in (a.get("prs") or {}).values()) or open_asks(name, a["name"]) or any(not m.get("quiet") for m in a["inbox"]))
+def covered(name: str, i: dict, work: dict, agents: dict, seen: tuple = ()) -> bool:
+    """Will something tied to this very item move it on? Its time to report; the open item it is queued behind, itself covered; its owner's wake or turn for it.
+    A wait with no "items" is for all: ttp2 set it (check and go on), or it is older than ties. What else names none is for a stream's only item."""
+    who, now, key = i["who"], store.now(), i["id"]
+    if (i["due"] or 0) > now or (b := work.get(i.get("behind"))) and b["id"] not in seen and covered(name, b, work, agents, (*seen, key)):
+        return True
+    a = agents.get(who) or {"status": "stopped"}
+    if a["status"] == "stopped" or a["status"] != "running" and (a.get("not_before", 0) >= now + 1800 or a.get("dangling", 0) > 1):
+        return False
+    only = (stream := a["role"] == "stream") and [x["id"] for x in work.values() if x["who"] == who] == [key]
+    turn = (store.read_json(turn_dir(name) / f"{a.get('turn')}.json") or {}) if stream and a["status"] == "running" else {}
+    said = [m.get("text", "") for m in a["inbox"] + turn.get("messages", []) if not m.get("quiet")]
+    tied = lambda x, old: isinstance(key, str) or (old if x.get("items") is None else key in x["items"])  # noqa: E731
+    return bool((only or stream and turn.get("first")) and (said or a["status"] == "running") or stream and str(key) in NAMES.findall("\n".join(said))
+                or (w := a.get("wait")) and tied(w, stream) or any(snap.get("errors", 0) < 6 and tied(snap, only) for snap in (a.get("prs") or {}).values())
+                or any(tied(q, only) for q in open_asks(name, who)))
 
 
 def stalled(name: str, cfg: dict) -> None:
-    """Open work nobody moves, found with no model: an item, or a stream without one, that had no turn for 30 min and has nothing set to wake it, or whose time to report has passed.
-    The coordinator's own wait excuses none of its items: it may be for something else. Nor does the wait ttp2 set for a stream that again set none.
+    """Open work nobody moves, found with no model: an item, or a stream without one, that nothing tied to it has covered for 30 min, or whose time to report has passed.
     Its owner hears it (the coordinator, or the chat that keeps it); 30 min later the user, once, and the coordinator, again at doubling gaps up to a day."""
-    now, agents, told, lines, late = store.now(), store.agents(name), store.read_json(p := store.pdir(name) / "stalled.json", {}) or {}, [], []
-    work = [i for i in report.items(name).values() if not i["done"] and not i["dropped"]]
-    work += [{"id": w, "who": w, "text": a.get("goal", ""), "at": 0, "due": None} for w, a in agents.items()
-             if a["role"] == "stream" and a["status"] not in ("running", "done", "stopped") and w not in {i["who"] for i in work}]
-    for i in work:
-        a, due = agents.get(who := i["who"], {"name": who, "status": "stopped"}), i["due"] or 0
-        stream = a.get("role") == "stream"
-        if due > now or stream and (a["status"] == "running" or a["status"] != "stopped" and a.get("dangling", 0) < 2 and awaits(name, a)):
+    now, agents, was, lines, late, work = store.now(), store.agents(name), store.read_json(p := store.pdir(name) / "stalled.json", {}) or {}, [], [], report.items(name, True)
+    work |= {w: {"id": w, "who": w, "text": a.get("goal", ""), "at": a.get("last_end", 0), "due": None} for w, a in agents.items()
+             if a["role"] == "stream" and a["status"] not in ("running", "done", "stopped") and w not in {i["who"] for i in work.values()}}
+    told = {k: was[k] for k in map(str, work) if k in was}          # item -> [since when nothing covers it, last told, times, the item's "at"]; None: covered
+    for i in work.values():
+        who, due, key = i["who"], i["due"] or 0, str(i["id"])
+        if covered(name, i, work, agents):
+            told[key] = None if due <= now else 0         # 0: it counts from that time on
             continue
-        since = max(due - 1800 if due else i["at"], a.get("last_end", 0) * stream)
-        last, n = t[1:] if (t := told.get(str(i["id"]))) and t[0] == since else (since, 0)
+        if not (t := told.get(key)) or t[3:] != [i["at"]]:
+            t = [due - 1800 if due and (t or told.get(key, 0) == 0) else now] * 2 + [0, i["at"]]
+        since, last, n, _ = told[key] = t
         if now - last < min(1800 * 2 ** max(n - 1, 0), 86400) or n == 1 and agents["coordinator"]["status"] == "running":
             continue
-        told[str(i["id"])] = [since, now, n + 1]
-        line = f"- #{i['id']}, {who}, " + (f"should have reported by {store.clock(due)}" if due else f"nothing for {store.fmt_age(now - since)}") + f": {i['text'][:600]}"
+        told[key] = [since, now, n + 1, i["at"]]
+        line = (f"- #{key}, {who}, " + (f"should have reported by {store.clock(due)}" if due else f"nothing for {store.fmt_age(now - since)}")
+                + (f", queued behind #{i['behind']}, " + ("which has stopped too" if i["behind"] in work else "which is closed") if i.get("behind") else "") + f": {i['text'][:600]}")
         late += [line] * (n == 1)
         if n or not who.startswith("chat "):
             lines.append(line)
@@ -461,13 +475,15 @@ def stalled(name: str, cfg: dict) -> None:
     if late:
         store.chat(name, "ttp2", "notice", "This work has stopped. Its owner was woken 30 minutes ago and nothing moved; the coordinator is woken again now:\n" + "\n".join(late))
     if lines:
-        store.event(name, "stalled", "Open work that nobody moves, with nothing set to wake its owner:\n" + "\n".join(lines) + "\nMove each on now: tell its stream, start one, give it to another (`ttp2 "
-                    "item give <n> --who <stream>`), or close it (done, drop). What must wait: a stream with a `ttp2 wait`, or `ttp2 item report <n> \"<why, next step>\" --within <minutes>`.")
+        store.event(name, "stalled", "Open work that nobody moves, with nothing set for it:\n" + "\n".join(lines) + "\nMove each on now: tell its stream (say `#<n>`), start one, "
+                    "`ttp2 item give <n> --who <stream>`, or close it (done, drop). To rest: its owner's `ttp2 wait --item <n>`, or `ttp2 item report <n> \"<why>\"` with `--within <minutes>` or `--behind <m>` (after item #m).")
+    if told != was:
         store.write_json(p, told)         # after the messages: a stop in between repeats them, it does not lose them
 
 
-def deliver(name: str, who: str, text: str, sender: str = "ttp2", quiet: bool = False, soon: bool = False):
+def deliver(name: str, who: str, text: str, sender: str = "ttp2", quiet: bool = False, soon: bool = False, items: list | None = None):
     """A message for one agent: an event for the coordinator, an inbox line for a stream (`quiet`: goes with its next wake; `soon`: wakes it in 10 min). True: the user's word passed on, it wakes now."""
+    text += "".join(f"\nFor item #{n}." for n in items or [])           # covered() reads it
     if who == "coordinator":
         return store.event(name, "message", text, sender=sender, wake=not quiet)
     passed = sender == "coordinator" and any(m["who"] == sender and of_user(m.get("messages", [])) for m in running_turns(name))
@@ -574,7 +590,7 @@ def run_waits(name: str, cfg: dict) -> None:
             with store.agent(name, who) as b:
                 b["wait"] = None
             with store.on(w.get("job")):
-                deliver(name, who, msg)
+                deliver(name, who, msg, items=w.get("items"))
 
 
 def run_prs(name: str, cfg: dict) -> None:
@@ -586,12 +602,12 @@ def run_prs(name: str, cfg: dict) -> None:
             if got is None:
                 continue
             new_snap, news = prwatch.diff(url, snap, got[0], got[1])
-            new_snap["next"] = store.now() + setting(cfg, "pr_poll_s")
+            new_snap |= {"next": store.now() + setting(cfg, "pr_poll_s"), "items": snap.get("items")}
             with store.agent(name, who) as b:
                 if (b.get("prs") or {}).pop(url, None) is not None and not new_snap.get("closed"):
                     b["prs"][url] = new_snap
             if news:
-                deliver(name, who, news, sender="github")
+                deliver(name, who, news, sender="github", items=snap.get("items"))
 
 
 def run_watchers(name: str, cfg: dict) -> None:

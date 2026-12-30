@@ -9,17 +9,17 @@ import collections, re, statistics
 from . import budget, hold, links, store
 
 
-def items(name: str) -> dict:
-    """The work list, folded from its log: id -> {text, who, added, done, evidence, dropped}."""
+def items(name: str, still: bool = False) -> dict:
+    """The work list, folded from its log: id -> {text, who, added, done, evidence, dropped}. `still`: only what is still open."""
     out: dict = {}
     for r in store.rows(store.pdir(name) / "items.jsonl"):
         if r["op"] == "add":
-            out[r["id"]] = {"id": r["id"], "text": r["text"], "who": r.get("who", ""), "added": r["ts"], "at": r["ts"], "due": r.get("due"), "done": None, "evidence": "", "dropped": None}
+            out[r["id"]] = {"id": r["id"], "text": r["text"], "who": r.get("who", ""), "added": r["ts"], "at": r["ts"], "due": r.get("due"), "behind": None, "done": None, "evidence": "", "dropped": None}
         elif r.get("item") in out:
             ev, by = r.get("evidence", ""), r.get("who", "")            # reopen: it was not done after all
-            out[r["item"]].update({"at": r["ts"], "due": r.get("due")} | {"report": {"evidence": ev}, "give": {"who": by}, "done": {"done": r["ts"], "evidence": ev, "by": by},
+            out[r["item"]].update({"at": r["ts"], "due": r.get("due"), "behind": r.get("behind")} | {"report": {"evidence": ev}, "give": {"who": by}, "done": {"done": r["ts"], "evidence": ev, "by": by},
                                    "drop": {"dropped": r["ts"], "evidence": ev}, "reopen": {"done": None, "dropped": None, "evidence": f"reopened: {ev}"}}.get(r["op"], {}))
-    return out
+    return {n: i for n, i in out.items() if not (still and (i["done"] or i["dropped"]))}
 
 
 def ask_text(q: dict, said: str = "") -> str:

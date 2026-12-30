@@ -97,7 +97,7 @@ So tt-project2 is that session, kept alive. Everything else is as small as it ca
    its rules. One project, started with `--self` on a checkout of this source, also gets every
    project's numbers and what they said about the harness, and must fix the harness's largest
    waste and prune its prompts and code (`prompts/daily-harness.md`).
-8. **Small enough to read.** The runtime is under 4,075 lines (4,050 again when `tt.lot` comes out) and each prompt under 7 KB; tests fail
+8. **Small enough to read.** The runtime is under 4,110 lines (4,085 again when `tt.lot` comes out) and each prompt under 7 KB; tests fail
    when either grows past that.
 
 ## Parts
@@ -141,12 +141,19 @@ that passed). It ends with one line:
 | `STATE: working - ...` | continues it at once, eight times at most, then tells the coordinator it is spinning |
 | none | tells the coordinator |
 
-Open work that nobody moves, checked by the daemon with no model: an open item of the work list, or a stream with none, whose owner
-had no turn for 30 minutes and has nothing set to wake it (stopped: whatever is set). The coordinator is woken; 30 minutes later, if
-nothing moved, the user reads it in chat, once, and the coordinator is woken again, then at doubling gaps up to a day, until the item is
-given to a stream, reported on or closed. A stream with a live wait, a watched PR or an open ask counts as at work. The coordinator's
-own wait excuses none of its items, nor does the wait that ttp2 sets for a stream which again set none. Work that must rest gets a time
-to report: `ttp2 item report <n> "<why>" --within <minutes>`.
+Open work that nobody moves, checked by the daemon with no model: an open item of the work list, or a stream with none, that nothing
+tied to it has covered for 30 minutes. The coordinator is woken; 30 minutes later, if nothing moved, the user reads it in chat, once,
+and the coordinator is woken again, then at doubling gaps up to a day, until something is set for it or it is closed. Each item is
+judged alone; what its owner waits for otherwise covers nothing. What covers it:
+- a wait, a watched PR or an open ask of its owner that is for it: `--item <n>[,<m>]` on `ttp2 wait`, `pr watch` and `ask`. With no
+  `--item` it is for a stream's only open item, and for none if there are several (or for the coordinator); the command says for which,
+  and which of the owner's items nothing is set for;
+- a message or a turn of its stream that names it (`#<n>`); any, when it is the stream's only item, or the turn its first;
+- a time to report: `ttp2 item report <n> "<why>" --within <minutes>`;
+- `ttp2 item report <n> "<why>" --behind <m>`: queued behind item #m, as long as that one is open and itself covered.
+A `ttp2 keep` job or a watcher covers nothing by itself: the wait for its end does. Nor does a stopped owner's wait, or the one ttp2 sets
+for a stream that again set none. A wait older than 2.0.57 is for all
+of its stream's items until it is replaced; an older PR watch or ask only for a stream's one item.
 
 Work a chat of the user keeps, until the project has a route to the box, is an item too: `ttp2 item add "<goal>" --chat <name> --next
 --check --within <minutes, at most 120>`. When its report is due, that chat hears it (a chat line only its listener prints), 30 minutes

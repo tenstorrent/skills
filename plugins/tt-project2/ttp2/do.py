@@ -158,14 +158,14 @@ def show(t: dict, r: dict) -> str:
 
 def run(name: str, tid: int) -> None:
     """The task's own process, apart from the turn that asked for it."""
-    from . import daemon                       # daemon imports the rest
+    from . import cli, daemon                       # daemon imports the rest
     signal.signal(signal.SIGTERM, signal.default_int_handler)            # from stop(): nohw() still ends what it started
     _held = grab((p := store.pdir(name) / "do" / f"{tid}.json").with_suffix(".lock"), fcntl.LOCK_EX)       # as long as this process lives
     if "result" in (t := store.read_json(p) | {"pid": os.getpid()}):       # stopped before it began
         return
     store.write_json(p, t)
     with store.agent(name, t["who"]) as a:             # should this process die, the wait ends at its deadline
-        a["wait"] = a.get("wait") or {"cmd": None, "every": 60, "next": 0, "deadline": t["ts"] + 3 * LIMIT_S, "note": NOTE, "job": store.job()}
+        a["wait"] = a.get("wait") or {"cmd": None, "every": 60, "next": 0, "deadline": t["ts"] + 3 * LIMIT_S, "note": NOTE, "job": store.job(), "items": cli.tie(name, t["who"])}
     try:
         r = work(t)
     except (Exception, SystemExit) as e:

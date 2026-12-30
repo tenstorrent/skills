@@ -16,8 +16,8 @@ Before `waiting`, set what wakes you. For a job: `ttp2 wait --cmd "<prints its s
 the output must show>"`. A cheap judge reads the output every minute and wakes you when that has
 happened or it broke. Print facts (`tail -n 20 run.log; kill -0
 <pid> 2>/dev/null || echo process gone`) and wait for the end you need, not each step. For a clock
-time: `ttp2 wait --minutes <n> --note "<what>"`. Or `ttp2 pr watch <url>` or an open ask. Under four
-minutes, wait in the foreground; longer, end the turn: one long wait beats many.
+time: `ttp2 wait --minutes <n> --note "<what>"`. Or `ttp2 pr watch <url>` or an open ask. Several
+items open: `--item <n>`. Under four minutes, wait in the foreground, else end it.
 
 ## Legwork goes to a hosted model
 Each call you make re-reads your whole context: keep yours for deciding, hard debugging, checking.

@@ -2500,7 +2500,7 @@ def test_a_chat_may_keep_work_it_registered_with_the_project(tmp_path):
 
 
 def stalled_at(monkeypatch):
-    """A set clock: after(minutes) runs the daemon's check and gives (what the coordinator heard, what the user read, what the chat 'mac' heard)."""
+    """A set clock: after(minutes) runs the daemon's check each minute, as if it had run all along, and gives (what the coordinator heard, what the user read, what the chat 'mac' heard)."""
     clock = [store.now()]
     monkeypatch.setattr(store, "now", lambda: clock[0])
 
@@ -2509,16 +2509,18 @@ def stalled_at(monkeypatch):
         return ([e["text"] for e in store.rows(store.pdir("p") / "events.jsonl") if e["kind"] == "stalled"], [r["text"] for r in chat if not r.get("chat")], [r["text"] for r in chat if r.get("chat") == "mac"])
 
     def after(mins):
-        clock[0] += mins * 60
         was = heard()
-        daemon.stalled("p", {})
+        for _ in range(mins):
+            clock[0] += 60
+            daemon.stalled("p", {})
         return tuple("".join(new[len(old):]) for old, new in zip(was, heard()))
+    daemon.stalled("p", {})
     return after
 
 
 def test_open_work_nobody_moves_wakes_the_coordinator_until_it_moves(home, monkeypatch):
     new_project(home)
-    after, now = stalled_at(monkeypatch), store.now()
+    now = store.now()
     for who, status, more in (("done", "done", {}), ("runs", "running", {}), ("waits", "waiting", {"wait": {"note": "soak", "deadline": now + 9e6, "cmd": "x"}}), ("held", "blocked", {}),
                               ("stops", "stopped", {"wait": {"note": "n", "deadline": now + 9e6}})):
         store.write_json(store.agent_path("p", who), {"name": who, "role": "stream", "status": status, "inbox": [], "last_end": now, **more})
@@ -2528,6 +2530,7 @@ def test_open_work_nobody_moves_wakes_the_coordinator_until_it_moves(home, monke
     for who, more in (("coordinator", {"wait": {"note": "another thing", "deadline": now + 9e6}}),                       # its own wait excuses none of its items
                       ("lost", {"dangling": 2, "wait": {"note": "set by ttp2", "deadline": now + 9e6}}), ("day", {"not_before": now + 86400, "wait": {"note": "n", "deadline": now + 9e6}})):
         store.write_json(store.agent_path("p", who), (store.read_json(store.agent_path("p", who)) or {"name": who, "role": "stream", "status": "waiting", "inbox": [], "last_end": now, "goal": "g"}) | more)
+    after = stalled_at(monkeypatch)
     assert after(29) == ("", "", "")
     got, user, _ = after(2)
     assert "#lost, lost," in got and "#day, day," in got
@@ -2539,7 +2542,7 @@ def test_open_work_nobody_moves_wakes_the_coordinator_until_it_moves(home, monke
     assert after(28) == ("", "", "")
     got, user, _ = after(3)
     assert "#1, done" in got and "#1, done" in user and "Its owner was woken 30 minutes ago" in user
-    assert not after(58)[0] and after(3)[0] and not after(118)[0]       # again after 1 h, 2 h ...
+    assert not after(57)[0] and after(3)[0] and not after(117)[0]       # again after 1 h, 2 h ...
     got, user, _ = after(3)
     assert got and not user                                             # the user hears it once
     assert run_cli("item", "give", "6", "--who", "nobody", who="coordinator").returncode == 1
@@ -2552,7 +2555,10 @@ def test_open_work_nobody_moves_wakes_the_coordinator_until_it_moves(home, monke
     got = after(241)[0]
     assert "#1, done" in got and got.count("- #") == 1
     with store.agent("p", "done") as a:
-        a.update(last_end=store.now())                                  # it had a turn: the count starts again
+        a["status"] = "running"
+    after(1)
+    with store.agent("p", "done") as a:
+        a["status"] = "done"                                            # it had a turn: the count starts again
     assert not after(29)[0] and "#1, done" in after(2)[0]
     assert "#4, held, should have reported by" in after(400)[0]         # the time it gave has passed
 
@@ -2584,6 +2590,102 @@ def test_proof_work_whose_owner_is_killed_wakes_someone_at_30_minutes_and_reache
     assert "#2" not in "".join(after(59)) and "#2, chat mac" in after(2)[2]
     shown = lambda c: run_cli("listen", "p", "--chat", c, "--once", "--after", "0", "--timeout", "1", who="").stdout  # noqa: E731
     assert "for this chat, not for the user" in shown("mac") and "for this chat" not in shown("other") and "This work has stopped" in shown("other")
+
+
+def test_proof_an_unrelated_wait_of_the_owner_hides_no_stopped_work(home, monkeypatch):
+    """User 12-30, #182, and chat #191: a job is killed while its owner lives on and waits 8 h for something else. Each item is judged by its own wake."""
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    for text in ("the soak", "the page", "after the soak"):
+        run_cli("item", "add", text, "--who", "s", who="coordinator")
+    spin(lambda: agent("s")["turns"] and agent("s")["status"] != "running" and not daemon.machine_turns())
+    with store.agent("p", "s") as a:
+        a["status"] = "waiting"
+    soak = subprocess.Popen(["sleep", "300"])
+    run_cli("wait", "--cmd", f"! kill -0 {soak.pid}", "--minutes", "480", "--note", "the soak", "--item", "1,2", who="s")
+    assert run_cli("item", "report", "3", "needs the soak's box", "--behind", "1", who="s").stdout == "item #3 queued behind #1\n"
+    run_cli("item", "add", "-p", "p", "trip repro on b20", "--chat", "mac", "--next", "start run 2", "--check", "x", "--within", "30", who="")
+    got = run_cli("wait", "--cmd", "test -e page", "--minutes", "480", "--note", "the page", "--item", "2", who="s").stdout       # takes the place of the soak's wait
+    assert "This is for item #2.\n" in got and "Nothing is set for #1 (the soak), #3 (after the soak): " in got      # said while it can still act
+    assert run_cli("wait", "--minutes", "480", "--note", "no command: another job", who="coordinator").returncode == 0
+    soak.kill()
+    soak.wait()
+    after = stalled_at(monkeypatch)
+    assert after(28) == ("", "", "")
+    owner, user, chat = after(3)
+    assert "#1, s, nothing for 30m" in owner and "#3, s, nothing for 30m, queued behind #1, which has stopped too" in owner and "\n- #2" not in owner and not user and ", chat mac, should have" in chat
+    owner, user, _ = after(31)
+    assert all("- #1, s" in x and "- #3, s" in x and ", chat mac, should have" in x and "\n- #2" not in x for x in (owner, user))
+    assert agent("s")["wait"]["items"] == [2]                                   # that wait stood all along
+
+
+def test_work_queued_behind_another_item_is_quiet_only_while_that_one_moves(home, monkeypatch):
+    new_project(home)
+    now = store.now()
+    for who, more in (("s", {"wait": {"note": "soak", "deadline": now + 9e6, "items": [1]}}), ("t", {"wait": {"note": "x", "deadline": now + 9e6, "items": []}})):
+        store.write_json(store.agent_path("p", who), {"name": who, "role": "stream", "status": "waiting", "inbox": [], "last_end": now, **more})
+    for who in ("s", "s", "t"):
+        run_cli("item", "add", "work", "--who", who, who="coordinator")
+    assert run_cli("item", "report", "2", "same box", "--behind", "9", who="s").returncode == run_cli("item", "report", "2", "same box", "--behind", "2", who="s").returncode == 1
+    assert run_cli("item", "report", "2", "--behind", "1", who="s").returncode == 1              # no reason given
+    run_cli("item", "report", "2", "same box", "--behind", "1", who="s")
+    run_cli("item", "report", "3", "same box", "--behind", "2", who="t")
+    after = stalled_at(monkeypatch)
+    assert after(300) == ("", "", "")
+    with store.agent("p", "s") as a:
+        a["wait"] = None                                                        # the job of #1 is gone
+    got = after(31)[0]
+    assert all(f"- #{n}, " in got for n in (1, 2, 3))                           # and what is queued behind it stands too
+    run_cli("item", "done", "1", "--evidence", "x", who="s")
+    monkeypatch.setattr(cli, "WHO", "s")
+    cli.main(["item", "report", "2", "same box", "--behind", "3", "-p", "p"])    # each behind the other: a ring moves nobody
+    got = after(31)[0]
+    assert "- #2, s, " in got and "- #3, t, " in got
+    cli.main(["item", "report", "3", "own way", "--within", "600", "-p", "p"])
+    assert not after(300)[0]                                                    # #3 has a time to report: #2 rests with it
+    run_cli("item", "done", "3", "--evidence", "x", who="t")
+    assert "- #2, s, nothing for 30m, queued behind #3, which is closed" in after(31)[0]
+
+
+def test_a_wake_says_which_item_it_is_for(home, monkeypatch):
+    new_project(home)
+    run_cli("stream", "new", "s", "goal", who="coordinator")
+    wait = lambda *more, who="s": run_cli("wait", "--minutes", "20", "--note", "n", *more, who=who)  # noqa: E731
+    spin(lambda: agent("s")["turns"] and not daemon.machine_turns())
+    assert "item" not in wait().stdout and agent("s")["wait"]["items"] == []
+    run_cli("item", "add", "one", "--who", "s", who="coordinator")
+    assert "This is for item #1 (for something else: --item 0).\n" in wait().stdout and agent("s")["wait"]["items"] == [1]
+    assert "Nothing is set for #1 (one): " in wait("--item", "0").stdout and agent("s")["wait"]["items"] == []
+    run_cli("item", "add", "two", "--who", "s", who="coordinator")
+    run_cli("item", "add", "mine", "--who", "coordinator", who="coordinator")
+    assert "Nothing is set for #1 (one), #2 (two): " in wait().stdout
+    assert "Nothing" not in wait("--item", "1,2").stdout and agent("s")["wait"]["items"] == [1, 2]
+    assert "not an open item of s" in wait("--item", "3").stderr
+    assert "Nothing is set for #3 (mine)" in wait(who="coordinator").stdout and "This is for item #3" in wait("--item", "3", who="coordinator").stdout
+    run_cli("pr", "watch", "https://github.com/o/r/pull/1", "--item", "2", who="s")
+    assert "Nothing" not in wait("--item", "1").stdout                          # the PR covers #2
+    assert run_cli("ask", "Delete X?", "--default", "no", "--harm", "--item", "1", who="s").returncode == 0
+    assert daemon.open_asks("p")[0]["items"] == [1] and "Nothing" not in wait("--item", "0").stdout
+    monkeypatch.setattr(daemon, "job", lambda *a, **k: (0, "{}"))
+    monkeypatch.setattr(prwatch, "diff", lambda *a: ({"errors": 0}, ""))
+    daemon.run_prs("p", store.project("p"))
+    assert list(agent("s")["prs"].values())[0]["items"] == [2]                  # kept over each look at the PR
+    items = lambda: report.items("p", True)  # noqa: E731
+    said = lambda text, n=1: daemon.covered("p", items()[n], items(), {"s": {"name": "s", "role": "stream", "status": "idle", "inbox": [{"text": text}]}} )  # noqa: E731
+    with store.edited(daemon.asks_path("p"), []) as asks:
+        asks.clear()
+    assert all(said(x) for x in ("go on with #1", "see that #1 ends", "task #1 first", "browser #1")) and not said("go on with #1", 2)
+    assert not any(said(x) for x in ("Ask #1 is closed", "see PR #1", "tenstorrent/tt-metal#1", "Hosted task #1 passed", "user #1", "go on"))
+    assert run_cli("item", "report", "1", "x", "--behind", "2", "--within", "100000", who="s").returncode == 1       # no way around the limit
+    assert run_cli("item", "add", "x", "--behind", "2", who="s").returncode == 1
+    a = {"name": "s", "role": "stream", "status": "running", "inbox": [], "turn": "t1"}
+    turn = lambda **m: store.write_json(daemon.turn_dir("p") / "t1.json", {"status": "running", "messages": [{"text": "Begin."}], **m})  # noqa: E731
+    turn(first=True)
+    assert daemon.covered("p", items()[1], items(), {"s": a}) and daemon.covered("p", items()[2], items(), {"s": a})        # the first turn is for all it has
+    turn(messages=[{"text": "Wait passed: x.\nFor item #2."}])
+    assert daemon.covered("p", items()[2], items(), {"s": a}) and not daemon.covered("p", items()[1], items(), {"s": a})
+    daemon.deliver("p", "s", "merged", sender="github", items=[2])
+    assert agent("s")["inbox"][-1]["text"] == "merged\nFor item #2."
 
 
 def test_a_chat_keeps_work_only_with_a_next_step_a_check_and_a_time_to_report(home):
@@ -3057,7 +3159,7 @@ def test_the_runtime_and_the_hook_run_on_python_3_9(home):
 
 def test_runtime_stays_small():
     lines = sum(len(p.read_text().splitlines()) for p in (LIB / "ttp2").glob("*.py"))
-    assert lines <= 4075, f"{lines} lines: the runtime is meant to stay a thin wrapper"
+    assert lines <= 4110, f"{lines} lines: the runtime is meant to stay a thin wrapper"
 
 
 def two_asks(home, status="answered", answer="the user: go, but only slot 2"):
