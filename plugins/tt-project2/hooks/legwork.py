@@ -36,7 +36,7 @@ def why(d):
         marks = m.read()
     return marks.count(b"x") > FREE and (
         f"{FREE} tool calls by hand since the last task you handed over; each re-reads your whole context at Opus prices. Hand the legwork over: ttp2 do \"<one scoped task, with paths and what to "
-        "report>\" --check \"<command that must exit 0>\" (Bash timeout 600000; several can run side by side). It runs free of charge on a hosted model in this folder. "
+        "report>\" --check \"<command that must exit 0>\" (Bash timeout 600000; several can run side by side). It runs free of charge on a hosted model in this folder, with your ssh logins and scripts. "
         + ("You went on by hand once already: any task handed over opens the next calls, also while it runs." if marks[:1] == b"h" else
            "Only if what is left needs your own judgement at each step, once: ttp2 do --by-hand \"<why>\", then repeat this call."))
 

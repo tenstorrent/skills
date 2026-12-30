@@ -127,6 +127,10 @@ def acts(line, deep=0, odd=False):
             continue
         if name == "ssh" and (bad := there(m[1]) if (m := SSH.fullmatch(" ".join(p[1:]))) else "no command"):
             return f"ssh: {bad}"
+        if re.fullmatch(r"(?:\S*/)?[\w.]+-ssh", name):           # a project's own way to one box (Quad's exabox-ssh): all its words are the line run there
+            if bad := there(" ".join(p[1:])) if p[1:] else "no command":
+                return f"{name}: {bad}"
+            continue
         if name not in READS or name in ONLY and not ONLY[name].fullmatch(rest):
             return re.sub("[\x01-\x03]", lambda m: " ?$"[ord(m[0]) - 1], f"{name} {rest}")[:90]
     return ""

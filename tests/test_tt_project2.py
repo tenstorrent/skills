@@ -3351,7 +3351,7 @@ def test_a_first_hand_only_looks_on_other_machines_and_in_the_check_of_a_wait(wh
     """The daemon runs the check of a wait itself, without the limits of a hosted agent (review of 12-29)."""
     for c in ("git push origin x", "gh pr comment 5 --body hi", "tt-smi -r 0", "ttp2 say p hi", "curl -d hi https://h.x/x", "pytest -q"):
         assert "you only look" in legwork("Bash", {"command": f'cd /x && ttp2 wait --cmd "{c}" --when y'}, TTP2_HOSTED=who), c
-    for c in ("ssh box 'nohup ./run.sh &'", "ssh box sbatch j.sh", "sbatch j.sh", "scp a box:b"):
+    for c in ("ssh box 'nohup ./run.sh &'", "ssh box sbatch j.sh", "bin/exabox-ssh sbatch j.sh", "sbatch j.sh", "scp a box:b"):
         assert "you only look" in legwork("Bash", {"command": c}, TTP2_HOSTED=who), c
     for c in ("ttp2 wait --cmd 'tail -n 3 r.log' --when DONE", "ttp2 wait --minutes 5 --note x", "ssh box 'tail -n 3 r.log'", "python3 sum.py > out.txt", "pytest -q tests"):
         assert legwork("Bash", {"command": c}, TTP2_HOSTED=who) == "", c
@@ -3364,7 +3364,8 @@ LOOKS = ("tail -n 3 run.log; kill -0 12 2>/dev/null || echo gone", "grep -E 'a|b
          "ssh -o BatchMode=yes -n u@box 'tail x; ps aux | grep y'", "timeout 60 ssh box uptime", "git -C /r log --oneline -3", "git diff --stat", "git log", "gh pr checks 5 -R a/b", "gh api repos/a/b/pulls/3",
          "curl -s -m 5 http://localhost:80/health", "sed -n 1,20p f", "find . -name '*.log' -mmin -5", "T=$(ls -t d | head -1); cat $T", "wc -l < f", "echo 'a > b; rm x'", "systemctl --user status a",
          "ttp2 wait --cmd \"tail -n 3 r.log; kill -0 7 || echo gone\" --when 'a line DONE'", "ttp2 wait --minutes 5 --note x", "squeue -u me", "tt-smi -s", "awk '{print $1}' f", "docker logs x 2>&1 | tail", "sed -n '/a b/,/c d/p;30q' f",
-         "sed 's/a b/c/g; s|x|y|'", "awk -F: -v x=1 '$1>5 {print $2, \"a b\"}' f", "date -u '+%F %T'", 'X=/a/b; ssh box "tail $X"', "ssh box 'T=$(ls | head -1); cat $T'", 'D=~/x; ttp2 wait --cmd "tail $D/r" --when z')
+         "sed 's/a b/c/g; s|x|y|'", "awk -F: -v x=1 '$1>5 {print $2, \"a b\"}' f", "date -u '+%F %T'", 'X=/a/b; ssh box "tail $X"', "ssh box 'T=$(ls | head -1); cat $T'", 'D=~/x; ttp2 wait --cmd "tail $D/r" --when z',
+         "bin/exabox-ssh 'squeue -u me | tail -3'", "exabox-ssh squeue -u me")
 ACTS = ("rm x", "cat () { rm x; }; cat", "echo x > f", "echo x >> f", "tail x | tee f", "tail x; rm y", "echo $(rm x)", 'echo "$(rm x)"', "echo `rm x`", "cat <<E\nx\nE", "bash -c 'ls'", "python3 x.py",
         "ssh box 'rm x'", "ssh box 'echo x > f'", "ssh box", "ssh -o ProxyCommand=x box ls", "git push", "git checkout x", "git branch -D x", "git log --output=f", "git grep -Orm x", "git -c core.pager=x log",
         "gh pr comment 5 --body x", "gh api -X POST repos/a", "gh api repos/a -f b=c", "curl -d x http://h", "curl -o f http://h", "sed -i s/a/b/ f", "sed -n 'w f' g", "find . -delete", "find . -exec rm {} +",
@@ -3374,7 +3375,8 @@ ACTS = ("rm x", "cat () { rm x; }; cat", "echo x > f", "echo x >> f", "tail x | 
         "sed 's/x/y/wout' f", "sed -n '/E/wfound' f", "sed '1etouch x' f", "sed 'p ;w f' g", "sed -n p -i f", "awk '{printf(\"%s;%s\",$1,$2) > \"o\"}' f", "awk 'BEGIN{print \"a;b\" | \"sh\"}'",
         "awk -o x", "ssh box date 010203042026", "kill -0 -s KILL 5", 'ssh box "echo $(cat log)"', "X='; rm y'; ssh box \"echo $X\"", 'T=$(cat l); ssh box "echo $T"', 'for f in $(ls); do ssh box "cat $f"; done',
         'ttp2 wait --cmd "echo $(cat l)" --when y', 'T=$(cat l); echo $(ssh box "echo $T")', 'X=rm; ssh box "$X y"',
-        '''X="'"; ssh box "echo $X 'a; rm y'"''', 'while true; do for f in $(ls); do ssh box "cat $f"; done; done', "printf -v PATH %s /x; ls")
+        '''X="'"; ssh box "echo $X 'a; rm y'"''', 'while true; do for f in $(ls); do ssh box "cat $f"; done; done', "printf -v PATH %s /x; ls",
+        "bin/exabox-ssh 'scancel 5'", "exabox-ssh sbatch j.sh", "exabox-ssh", "exabox-ssh -o ProxyCommand=x ls", "x-ssh 'ls; rm y'", 'T=$(cat l); exabox-ssh "echo $T"')
 
 
 def test_the_first_reader_of_a_wake_only_looks(home):
