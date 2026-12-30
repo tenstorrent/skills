@@ -113,6 +113,10 @@ def test_checks_resume_and_stage_links(launch, tmp_path, capsys, monkeypatch):
         assert f"Stage {n} progress: {page}" in log
     assert launch("--resume-stage", "2", "--dry-run") == 0
     assert progress._read(tmp_path) == data
+    preview = capsys.readouterr().err
+    assert "Resume preview only" in preview
+    assert "Stage 1 progress:" not in preview
+    assert preview.count(f"Stage 2 progress: {page}") == 1
 
     def resume(*args):
         state = progress._read(tmp_path)["stages"]
@@ -297,3 +301,85 @@ def test_stalled_telemetry_downgrades_at_stage_start(launch, tmp_path, monkeypat
     assert "Telemetry report unverified" in log
     assert f"Stage 1 progress: {tmp_path / 'progress.html'}" in log
     assert progress._read(tmp_path)["status"] == "complete"
+
+
+@pytest.mark.parametrize("scenario", ["late", "recovered", "stalled"])
+def test_stage_entry_selects_one_report_and_resume_preserves_it(launch, tmp_path, monkeypatch, capsys, scenario):
+    local = tmp_path / "progress.html"
+    directory = tmp_path / "telemetry"
+    page = directory / "progress.html"
+    record = directory / "run.json"
+    selected = {"late": [page, page], "recovered": [local, page], "stalled": [page, local]}[scenario]
+
+    def refresh(stage):
+        if not page.exists():
+            directory.mkdir()
+            page.write_text("<html>Report</html>")
+        record.write_text(json.dumps({"run_id": "sample", "status": "running", "stage": stage}))
+
+    def hook(method, *values):
+        if method == "begin_stage" and selected[values[0] - 1] == page:
+            refresh(values[0])
+
+    def create(*args, **kwargs):
+        if scenario != "late":
+            refresh(0)
+        extension = MagicMock()
+        extension.safe_hook.side_effect = hook
+        return extension
+
+    def goal(client, args, *values, **kwargs):
+        items = []
+        runner.progress_input(args, items)
+        report = next(expected)
+        assert report.as_uri() in items[0]["text"]
+        assert ("Telemetry ON locally" in items[0]["text"]) == (report == page)
+        return "complete", "thread", None
+
+    expected = iter(selected)
+    factory = MagicMock(side_effect=create)
+    monkeypatch.setattr(runner, "load_telemetry", factory)
+    monkeypatch.setattr(runner, "execute_goal", goal)
+    assert launch() == 0
+    log = capsys.readouterr().err
+    for index, report in enumerate(selected, 1):
+        assert log.count(f"Stage {index} progress:") == 1
+        assert f"Stage {index} progress: {report}" in log
+    if selected[-1] == page:
+        assert progress._read(tmp_path)["status"] == "replaced"
+    else:
+        assert progress._read(tmp_path)["status"] == "complete"
+
+    saved = {p: p.read_bytes() for p in (local, tmp_path / progress.DATA, page, record)}
+    assert launch("--dry-run", "--resume-stage", "2") == 0
+    factory.assert_called_once()
+    assert all(p.read_bytes() == data for p, data in saved.items())
+    preview = capsys.readouterr().err
+    assert "Resume preview only" in preview and "Telemetry ON" not in preview
+    assert "Stage 1 progress:" not in preview
+    assert preview.count("Stage 2 progress:") == 1
+    assert f"Stage 2 progress: {selected[-1]}" in preview
+
+
+def test_resume_preview_without_saved_report(launch, tmp_path, capsys):
+    assert launch("--dry-run") == 0
+    capsys.readouterr()
+    (tmp_path / "progress.html").unlink()
+    assert launch("--dry-run", "--resume-stage", "1") == 0
+    log = capsys.readouterr().err
+    assert "No saved progress report" in log
+    assert "Stage 1 progress:" not in log
+    assert not (tmp_path / "progress.html").exists()
+
+
+@pytest.mark.parametrize("folder", [".", "telemetry"])
+def test_resume_preview_with_legacy_manifest(launch, tmp_path, capsys, folder):
+    (tmp_path / "manifest.txt").write_text("stage_1_thread_id=previous\n")
+    page = tmp_path / folder / "progress.html"
+    page.parent.mkdir(exist_ok=True)
+    page.write_text("<html>Preserved</html>")
+    assert launch("--dry-run", "--resume-stage", "1") == 0
+    log = capsys.readouterr().err
+    assert "Resume preview only" in log and "Telemetry ON" not in log
+    assert all(f"Stage {n} progress: {page}" in log for n in (1, 2))
+    assert page.read_text() == "<html>Preserved</html>"

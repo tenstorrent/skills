@@ -782,10 +782,38 @@ def tracked_goal(function):
     return run
 
 
+def saved_report(log_dir, manifest_values):
+    """Only reopen a saved page. A resume preview must not start a collector or publish."""
+    log_dir = log_dir.resolve()
+    pages = {"local": log_dir / "progress.html", "telemetry": log_dir / "telemetry" / "progress.html"}
+    selected = manifest_values.get("progress_report")
+    # Older manifests did not record the selection. Use the most recent saved page.
+    candidates = [pages[selected]] if selected in pages else pages.values()
+    available = {}
+    for path in candidates:
+        try:
+            if path.is_file() and (stat := path.stat()).st_size:
+                available[path] = stat.st_mtime_ns
+        except OSError:
+            continue
+    return max(available, key=available.get, default=None)
+
+
+def show_progress(args, status, report):
+    args._telemetry_status = status
+    print(status, file=sys.stderr, flush=True)
+    if report:
+        print(f"BRING-UP PROGRESS: {report}", file=sys.stderr, flush=True)
+
+
 def setup_progress(args, log_dir, model, resume):
     """Offer a single report and distinguish collection from an installed extension."""
     report = args._telemetry_report
     if report:
+        if args._progress is not None:
+            # Stop polling the old local page before announcing the verified report.
+            report_event(args, "finish", "replaced")
+            args._progress = None
         status = ("Telemetry preview only. No live collection." if args.dry_run
                   else "Telemetry ON locally. Upload and cost coverage are separate.")
     else:
@@ -798,15 +826,20 @@ def setup_progress(args, log_dir, model, resume):
         report_event(args, "publish", True)
         if args._progress:
             report = args._progress.path
-    args._telemetry_status = status
-    print(status, file=sys.stderr, flush=True)
+    show_progress(args, status, report)
     if report:
-        print(f"BRING-UP PROGRESS: {report}", file=sys.stderr, flush=True)
+        selected = "telemetry" if args._telemetry_report else "local"
+        try:
+            append_manifest(log_dir / "manifest.txt", [f"progress_report={selected}"])
+        except OSError as exc:
+            print(f"Could not record progress report: {exc}", file=sys.stderr)
 
 
 def report_event(args, method, *values):
     """A report failure must never change a goal, check or recovery outcome."""
     report = getattr(args, "_telemetry_report", None)
+    if method == "announce":
+        report = getattr(args, "_preview_report", None) or report
     if report is not None and method in ("begin", "announce"):
         print(f"Stage {values[0]} progress: {report}", file=sys.stderr, flush=True)
     progress = getattr(args, "_progress", None)
@@ -1574,7 +1607,11 @@ def main() -> int:
     args._telemetry = args._telemetry_report = args._progress = None
     if args.dry_run and args.resume_stage is not None:
         # A factory may rewrite the live run record. Never launch one for a resume preview.
-        print("Resume preview only. No telemetry collected. Existing reports preserved.", file=sys.stderr)
+        args._preview_report = saved_report(log_dir, manifest_values)
+        status = "Resume preview only. No telemetry collected."
+        if args._preview_report is None:
+            status += " No saved progress report available."
+        show_progress(args, status, args._preview_report)
     else:
         before = telemetry_revision(log_dir)
         args._telemetry = load_telemetry(
@@ -1646,8 +1683,9 @@ def main() -> int:
                 if telemetry is not None:
                     before = telemetry_revision(log_dir)
                     telemetry.safe_hook("begin_stage", index)
-                    if args._telemetry_report and not telemetry_report(log_dir, before, False, stage_start=True):
-                        args._telemetry_report = None
+                    report = telemetry_report(log_dir, before, False, stage_start=True)
+                    if report != args._telemetry_report:
+                        args._telemetry_report = report
                         setup_progress(args, log_dir, model, index)
                 args._stage_result = ("interrupted", "")
                 code = run_audited_stage(
