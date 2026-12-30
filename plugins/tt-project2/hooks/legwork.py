@@ -22,8 +22,8 @@ def why(d):
     tool, cmd = d.get("tool_name"), str((d.get("tool_input") or {}).get("command") or "")
     if os.environ.get("TTP2_HOSTED") == "wake" and (bad := tool in ("Edit", "Write") and "to write a file" or tool == "Bash" and acts(cmd)):
         return f"Refused: {bad}. The first reader of a wake only looks. Look another way, or leave it to the stream's own model: STATE: pass."
-    if os.environ.get("TTP2_HOSTED") in ("work", "settle") and tool == "Bash" and re.search(r"\b(?:ttp2\s+wait|ssh|scp|rsync|sbatch|srun)\b", cmd) and (bad := acts(cmd)):
-        return f"Refused: {bad}. On another machine and in the check of a `ttp2 wait` you only look; put it apart from what you do here, or leave it to the stream's own model."
+    if os.environ.get("TTP2_HOSTED") == "work" and tool == "Bash" and re.search(r"\b(?:ssh|scp|rsync|sbatch|srun)\b", cmd) and (bad := acts(cmd)):
+        return f"Refused: {bad}. On another machine you only look; put it apart from what you do here, or leave it to the stream's own model."
     if os.environ.get("TTP2_HOSTED"):
         return tool == "Bash" and NEVER.search(cmd) and ("Refused: this cannot be undone, or reaches other people, and is the owner's to do. Go on without it; if the task "
                                                          "needs it, stop and say so in your last message.")

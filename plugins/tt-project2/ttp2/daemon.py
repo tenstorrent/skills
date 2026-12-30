@@ -143,10 +143,10 @@ def start_turn(name: str, cfg: dict, who: str, body: str, kind: str, messages: l
     bud, d = budget.load(), turn_dir(name)
     with store.agent(name, who) as a:
         role, tid, ids = a["role"], f"{int(store.now() * 1000)}-{who}", store.woke_by(messages)
-        (prompt := d / f"{tid}.prompt").write_text(do.WAKE.with_name("wake.md" if reader["reader"] == "wake" else "work.md").read_text() + body if reader else engine.first_prompt(a, body))
+        (prompt := d / f"{tid}.prompt").write_text(do.WAKE.with_name(f"{reader['reader']}.md").read_text() + body if reader else engine.first_prompt(a, body))
         model_cfg = route.model_cfg((run := a | (reader or {}))["engine"], run.get("model"), role)
         argv = engine.argv_for(run, max_usd := min(allow_usd, bud["turn_usd"][role]), model_cfg) + do.hook(reader and store.LIB) * ((metered := do.metered(cfg, run) and store.side(ids) != "opus") or bool(reader))
-        argv = [str(store.lib() / "bin" / "nohw"), *argv, "--no-session-persistence", "--strict-mcp-config", "--tools=Bash,Read,Grep,Glob" + ",Edit,Write" * (reader["reader"] != "wake")] if reader else argv
+        argv = [str(store.lib() / "bin" / "nohw"), *argv, "--no-session-persistence", "--strict-mcp-config", "--tools=Bash,Read,Grep,Glob" + ",Edit,Write" * (reader["reader"] == "work")] if reader else argv
         line = engine.shell_line(argv, prompt, d / f"{tid}.out", d / f"{tid}.err", d / f"{tid}.exit")
         cwd = a.get("cwd") or cfg["root"]
         meta = {"id": tid, "who": who, "role": role, "kind": kind, "pid": 0, "started": store.now(), "status": "running",
@@ -300,7 +300,7 @@ def finish(name: str, cfg: dict, meta: dict, code: int, forced_error: str) -> No
         a.update(turn=None, last_end=store.now(), usd=round(a.get("usd", 0) + r["usd"], 4), turns=a.get("turns", 0) + 1, bill=bill)
         if (r["out"] or r["usd"]) and not meta.get("reader"):              # it reached the model (a turn refused by an outage did not): the cache lasts an hour from here
             a.update(warm=meta["started"] + secs, warms=0, ctx=r["ctx"] or a.get("ctx", 0))
-        if meta.get("reader") and (not by_hand or meta["reader"] != "wake"):         # stopped, it may have changed files too
+        if meta.get("reader") and (not by_hand or meta["reader"] == "work"):         # stopped, it may have changed files too
             after_read(name, cfg, a, r, meta)
         elif by_hand or quota or r["account"]:  # nothing is counted against it; what it was told is read again
             put_back(a, meta)
@@ -356,16 +356,15 @@ def after_ok(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
 def after_read(name: str, cfg: dict, a: dict, r: dict, meta: dict) -> None:
     """A hosted first reader ended: it waits on, with a wait set, and the stream's own model reads of it with its next turn; or that model takes the wake now, with what was found."""
     msgs, state, said = meta["messages"], (re.findall(r"^\W*STATE:\W*(\w+)", r["result"], re.M) or [""])[-1].lower(), r["result"].strip()[-3500:]
-    work, acts, due = meta["reader"] == "work", meta["reader"] != "wake", dict(re.findall(r"^\W*(not seen|due now):\W*(.*?)\W*$", said.lower(), re.M)) != {"not seen": "nothing", "due now": "nothing"}
-    waits = state == "waiting" and a.get("wait") and not (acts and due) and not any(m["text"].startswith("Wait broken") for m in msgs)
-    end = ("work failed" if work else "unread") if not r["ok"] else "worked" if work else "handled" if waits else "passed on"
-    a.update(status="idle", wait=a.get("wait") if work or end == "handled" else None)
+    work, stuck, stays = meta["reader"] == "work", any(m["text"].startswith(("Wait broken", "Wait unchanged")) for m in msgs), any("the wait stays set" in m["text"] for m in msgs)
+    end = ("work failed" if work else "unread") if not r["ok"] else "worked" if work else "handled" if state == "waiting" and a.get("wait") and not stuck else "passed on"
+    a.update(status="idle", wait=a.get("wait") if work or stays or end == "handled" else None)
     if end == "handled":
         after_ok(name, cfg, a, r, meta)
     text = f"A hosted model ({meta['model']}) " + (
-        f"was to take this wake first and failed: {r['error'][:200]}" + "\nIt may have changed files: check git status." * acts if not r["ok"] else
-        f"read this wake for you{', did what your plan spells out' * acts} and waits on:\n{said}" if end == "handled" else
-        f"did legwork on this first. Check git status, its diff and what a decision rests on; decide and finish it:\n{said}" if acts else
+        f"was to take this wake first and failed: {r['error'][:200]}" + "\nIt may have changed files: check git status." * work if not r["ok"] else
+        f"read this wake for you and waits on:\n{said}" if end == "handled" else
+        f"did legwork on this first. Check git status, its diff and what a decision rests on; decide and finish it:\n{said}" if work else
         f"looked first, changed nothing and leaves this to you. Build on what it found; check again only what a decision rests on:\n{said}")
     a["inbox"] = [*(m | {"quiet": True} if end == "handled" else m for m in msgs), {"ts": store.now(), "from": "ttp2", "reader": True, "quiet": end == "handled", "text": text}, *a["inbox"]]
     store.append(store.pdir(name) / "do.jsonl", {"ts": store.now(), "ev": "wake", "who": a["name"], "end": end, "reader": meta["reader"], "turn": meta["id"], "model": meta["model"], "secs": round(store.now() - meta["started"])})

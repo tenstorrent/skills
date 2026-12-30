@@ -13,7 +13,7 @@ from . import route, store
 
 WAITS, PATIENCE, LONGEST = [1, 2, 3, 4, 5, 5], 300, 600     # a 429 says "the server is full now", for seconds: 12-28, one call every 1.5 s: 30 of 50 refused, never longer than 12 s
 _full: dict = {}       # model -> until when a call asks it once only: one has just waited for it in vain
-_slots, _busy, _last, _lock = {}, {}, {}, threading.Lock()       # per model: its slots, calls in flight, and which of its last 10 calls failed; `turns`: hosted turns at once since tune()
+_slots, _busy, _last, _lock = {}, {}, {}, threading.Lock()       # per model: its slots (tests have 2 of their own), calls in flight, and which of its last 10 calls failed; `turns`: hosted turns at once since tune()
 _recent: collections.deque = collections.deque(maxlen=5000)       # (time, status, seconds lost before the answering call began, who) of the agents' calls, for tune()
 
 
@@ -225,12 +225,12 @@ def answer(req: dict, tt: dict, who: str, models) -> tuple[int, dict, str]:
     one (429) is asked again for about 20 s first, or only once while another call has just found it full; when all are full, the round starts
     again, for 5 minutes. A failure counts against a model only when another one answered the same call: else TT Cloud itself is in trouble, or
     the call is, and Claude Code tries again."""
-    was, why, failed, first, t0, models = "", "", {}, None, time.time(), iter(models)
+    was, why, failed, first, t0, models, bench = "", "", {}, None, time.time(), iter(models), who.startswith("bench-")
     while True:
         full = []
         for model in models:
             body, got = to_openai(req, tt, model), None
-            with _slots.setdefault(model, threading.BoundedSemaphore(int(tt.get("max_inflight", 7)))):
+            with _slots.setdefault((model, bench), threading.BoundedSemaphore(2 if bench else int(tt.get("max_inflight", 7)))):     # 12-29: a test with 7 calls at once was refused 2,418 of 3,756 times
                 for wait in ([] if _full.get(model, 0) > time.time() else WAITS) + [None]:
                     if state().get("out", {}).get(model, {}).get("until", 0) > store.now():      # another call took it out while this one waited
                         break
